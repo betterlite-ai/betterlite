@@ -1,13 +1,13 @@
 id: B10680
 milestone: R2 bug fixes
 title: "Parse redirect cookie Expires dates as CPython's CookieJar does"
-status: todo
+status: done
 depends_on: [B10669]
 file: tasks/B10680-redirect-cookie-dates.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4857

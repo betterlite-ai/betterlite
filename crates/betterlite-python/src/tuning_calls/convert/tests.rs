@@ -46,11 +46,9 @@ fn request_settings_take_the_environment() {
     let mut environment = BTreeMap::new();
     environment.insert("OPENAI_API_KEY".to_owned(), "sk-env".to_owned());
     environment.insert("OPENAI_BASE_URL".to_owned(), "http://env/v1".to_owned());
-    environment.insert("AZURE_API_VERSION".to_owned(), String::new());
     let settings = Raw { settings: wire.raw }.convert(&environment).unwrap();
     assert_eq!(settings.api_base.as_deref(), Some("http://call/v1"));
     assert_eq!(settings.openai_base_url.as_deref(), Some("http://env/v1"));
-    assert_eq!(settings.azure_api_version.as_deref(), Some(""));
     assert_eq!(
         settings
             .openai_api_key

@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -13,6 +14,7 @@ use betterlite_sdk::completion_call::target_async::AsyncCompletionTarget;
 use betterlite_sdk::completion_request::ports::ProviderLookup;
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Deadline;
 
+use crate::app::mcp::llm_tools::McpLlmTools;
 use crate::routes::chat::streaming::ChatCalls;
 
 use super::Client;
@@ -78,6 +80,17 @@ where
     }
 }
 
+pub(in crate::app::inference) fn attempt_mcp(
+    client: &Client,
+    timeout: Duration,
+    caller: Option<&UserAPIKeyAuth>,
+) -> McpLlmTools<Json> {
+    let mut mcp = client.mcp.clone();
+    mcp.key = caller.cloned().map(Arc::new);
+    mcp.timeout = timeout;
+    mcp
+}
+
 pub(crate) async fn call_target<T>(
     target: &T,
     request: RequestMap,
@@ -95,9 +108,7 @@ where
     let deadline = Deadline(deployment.timeout);
     let bridge = client.bridge();
     let calls = Arc::<ChatCalls>::clone(&client.calls);
-    let mut mcp = client.mcp.clone();
-    mcp.key = caller.cloned().map(Arc::new);
-    mcp.timeout = deployment.timeout;
+    let mcp = attempt_mcp(client, deployment.timeout, caller);
     let mut inner = client.target(deployment, &bridge, &deadline, calls)?;
     inner.mcp = &mcp;
     let attempt = match kind {

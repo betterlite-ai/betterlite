@@ -288,7 +288,6 @@ fn resolve_settings(
     harness_base(&mut settings.api_base, api_base);
     harness_base(&mut settings.openai_base_url, api_base);
     harness_base(&mut settings.openai_api_base, api_base);
-    harness_base(&mut settings.azure_api_base, api_base);
     Ok((settings, config.sections.azure_endpoints))
 }
 

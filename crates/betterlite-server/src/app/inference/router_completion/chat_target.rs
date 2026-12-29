@@ -1,27 +1,31 @@
+mod sdk;
 pub(crate) mod tests;
 
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
+use betterlite_error::error::class_message;
+use betterlite_error::rate_limit::{RateLimitCategory, RateLimitDimension};
+use betterlite_logging::logging_failure::{FailureClock as _, FailureReport};
+use betterlite_logging::logging_metadata::exception::{ExceptionFacts, failure_facts};
 use betterlite_logging::logging_state::updates::update_environment_variables;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::call_setup::correlation::CallOutcome;
-use betterlite_sdk::call_setup::function_setup::environment::setup_environment;
-use betterlite_sdk::call_wrapper::error::{CallError, field_error, plain_error};
+use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError, Provider};
+use betterlite_router::router_observations::logged::model_info_id;
+use betterlite_sdk::call_setup::{RequestMap, correlation::CallOutcome};
+use betterlite_sdk::call_wrapper::error::{
+    CallError, class_name, class_status, field_error, plain_error,
+};
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
-use betterlite_sdk::completion_request::ports::{ModelMetadata as _, ProviderLookup};
 use secrecy::SecretString;
 
-use crate::app::inference::completion_target::targets::{
-    Attempt, CallKind, DeploymentPick, call_target,
-};
+use crate::app::inference::completion_target::targets::{Attempt, DeploymentPick};
 use crate::app::inference::completion_target::{Client, CompletionError};
+use crate::app::inference::failure_logging::FailureExit;
 use crate::server::chat_setup::entry::{RowError, RowInputs};
 use crate::server::error::ChatSetupError;
 
@@ -39,31 +43,58 @@ pub(crate) struct ChatTarget {
     pub(crate) leg: Leg,
 }
 
-impl ChatTarget {
+// Embeddings reuse the deployment picker without opening a chat failure exit.
+pub(super) struct LoggedTarget {
+    pub(super) picker: ChatTarget,
+    pub(super) failure: Arc<FailureExit>,
+}
+
+impl LoggedTarget {
     async fn attempt(
         &self,
-        request: RequestMap,
+        mut request: RequestMap,
         logging: Option<&LoggingHandle>,
         attempt: Attempt,
         caller: Option<&UserAPIKeyAuth>,
     ) -> Result<CallOutcome, CallError> {
-        let kind = match (self.leg, attempt) {
-            (Leg::Async, Attempt::Call) => CallKind::AsyncCall,
-            (Leg::Async, Attempt::Retry) => CallKind::AsyncRetry,
-            (Leg::Blocking, Attempt::Call) => CallKind::BlockingCall,
-            (Leg::Blocking, Attempt::Retry) => CallKind::BlockingRetry,
-        };
+        let picker = &self.picker;
+        if model_info_id(&request).is_none() {
+            return picker.direct(request, logging, attempt, caller).await;
+        }
+        let clock = &self.failure.runtime.clock;
+        let start = clock.now();
         if let Some(handle) = logging {
+            let asynchronous = matches!(picker.leg, Leg::Async);
+            request.insert("acompletion".to_owned(), Json::Bool(asynchronous));
             record_attempt(handle, &request)?;
         }
-        call_target(self, request, logging, kind, caller).await
+        let outcome = picker.dispatch(request, logging, attempt, caller).await;
+        if let (Some(handle), Err(error)) = (logging, &outcome) {
+            let end = clock.now();
+            let mut exception = exception_facts(error);
+            let provider = &mut exception.llm_provider;
+            // The blocking SDK can leave the provider empty, even on a timeout before headers.
+            if matches!(provider.as_deref(), None | Some("")) {
+                let state = handle.state.lock().unwrap_or_else(PoisonError::into_inner);
+                provider.clone_from(&state.custom_llm_provider);
+            }
+            let report = FailureReport {
+                exception: Arc::new(exception),
+                traceback: String::new(),
+                start_time: Some(start),
+                end_time: Some(end),
+            };
+            // The retry must see the cooldown before it picks a deployment and overwrites this attempt's state.
+            self.failure.log_call(&handle.state, report).await;
+        }
+        outcome
     }
 }
 
 #[async_trait]
-impl CallTarget for ChatTarget {
+impl CallTarget for LoggedTarget {
     fn name(&self) -> &'static str {
-        match self.leg {
+        match self.picker.leg {
             Leg::Async => "acompletion",
             Leg::Blocking => "completion",
         }
@@ -95,6 +126,38 @@ impl CallTarget for ChatTarget {
     }
 }
 
+fn exception_facts(error: &CallError) -> ExceptionFacts {
+    let class = &error.class;
+    let metadata = class.metadata();
+    let mut facts = failure_facts(class_name(class), class_message(class), class_status(class));
+    facts.llm_provider = metadata.provider;
+    facts.code = metadata.openai_code;
+    facts.category = metadata.rate_limit_category.map(|category| {
+        match category {
+            RateLimitCategory::VendorRateLimit => "vendor_rate_limit",
+            RateLimitCategory::VendorBatchRateLimit => "vendor_batch_rate_limit",
+            RateLimitCategory::LitellmRateLimit => "litellm_rate_limit",
+            RateLimitCategory::LitellmBatchRateLimit => "litellm_batch_rate_limit",
+        }
+        .to_owned()
+    });
+    facts.rate_limit_type = metadata.rate_limit_dimension.map(|dimension| {
+        match dimension {
+            RateLimitDimension::Requests => "requests",
+            RateLimitDimension::Tokens => "tokens",
+            RateLimitDimension::ConcurrentRequests => "concurrent_requests",
+            RateLimitDimension::Budget => "budget",
+            RateLimitDimension::MaxIterations => "max_iterations",
+        }
+        .to_owned()
+    });
+    facts.litellm_response_headers = error
+        .response_headers
+        .as_ref()
+        .map(|headers| headers.0.clone());
+    facts
+}
+
 impl DeploymentPick for ChatTarget {
     fn client(&self) -> &Client {
         &self.client
@@ -102,48 +165,50 @@ impl DeploymentPick for ChatTarget {
 
     // a config row keeps its startup deployment and client by model_info.id; a row the router gained later resolves here
     fn pick(&self, request: &RequestMap) -> Result<ChatDeployment, CallError> {
-        let info = match request.get("model_info") {
-            Some(Json::Object(info)) => Some(info),
-            Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_))
-            | None => None,
+        let wanted = model_info_id(request);
+        let startup = &self.client.calls.executor.deployments;
+        let matching = wanted.and_then(|id| startup.iter().find(|row| row.model_id == id));
+        let mut picked = if let Some(found) = matching {
+            for_attempt(found, request)
+        } else {
+            let mut row = row_of(request, wanted);
+            // An object without an id leaves generation to ChatDeployment, even when it is empty.
+            if !matches!(request.get("model_info"), Some(Json::Object(_))) {
+                row.model_info.id = Some(self.direct_key(request, &row.litellm_params)?);
+            }
+            self.rows.resolve(&row, request).map_err(|error| {
+                row_error(&self.client, &row.model_name, error, wanted.is_some())
+            })?
         };
-        let wanted = info.and_then(|fields| fields.get("id"));
-        let startup = self.client.calls.executor.deployments.iter().find(
-            |deployment| matches!(wanted, Some(Json::Text(id)) if *id == deployment.model_id),
-        );
-        if let Some(found) = startup {
-            return Ok(found.clone());
+        if wanted.is_some() {
+            sdk::apply_timeout(request, &mut picked)?;
         }
-        let no_info = JsonObject::new();
-        let mut row = row_of(request, info.unwrap_or(&no_info));
-        // no model_info is litellm.acompletion called without the router, which B5656 keys by the SDK's resolved name
-        if info.is_none() {
-            row.model_info.id = Some(direct_key(&self.client, request, &row.litellm_params)?);
-        }
-        self.rows
-            .resolve(&row, request)
-            .map_err(|error| row_error(&self.client, &row.model_name, error))
+        Ok(picked)
     }
 }
 
-// the model get_llm_provider gives the call's own model and credentials, the name the SDK dispatch looks its deployment up by
-fn direct_key(
-    client: &Client,
-    request: &RequestMap,
-    params: &LiteLlmParams,
-) -> Result<String, CallError> {
-    let provider = text(request, "custom_llm_provider");
-    let lookup = ProviderLookup {
-        model: params.model.as_deref().unwrap_or_default(),
-        custom_llm_provider: provider.as_deref(),
-        api_base: params.api_base.as_deref(),
-        api_key: params.api_key.as_ref(),
-    };
-    let resolved = client
-        .metadata
-        .resolve_provider(&lookup)
-        .map_err(|error| client.deployment_error(lookup.model, CompletionError::Resolve(error)))?;
-    Ok(resolved.model)
+fn for_attempt(found: &ChatDeployment, request: &RequestMap) -> ChatDeployment {
+    let mut picked = found.clone();
+    if let Some(Json::Text(key)) = request.get("api_key") {
+        picked.api_key = Some(SecretString::from(key.clone()));
+    }
+    if picked.litellm_model.contains('*')
+        && let Some(Json::Text(model)) = request.get("model")
+    {
+        picked.litellm_model.clone_from(model);
+        match &mut picked.provider {
+            Provider::OpenAi { model: name } => model
+                .strip_prefix("openai/")
+                .unwrap_or(model)
+                .clone_into(name),
+            Provider::Unsupported { model: name } => {
+                let prefix = name.strip_suffix(&found.litellm_model).unwrap_or_default();
+                let bare = model.strip_prefix(prefix).unwrap_or(model);
+                *name = format!("{prefix}{bare}");
+            }
+        }
+    }
+    picked
 }
 
 // main.py's update_environment_variables on the passed logging object, with the model_info and api_base the router wrote
@@ -154,14 +219,7 @@ pub(in crate::app::inference) fn record_attempt(
     let Some(Json::Text(model)) = request.get("model") else {
         return Err(field_error("model", "a string"));
     };
-    let mut environment = setup_environment(model.clone(), request);
-    for key in ["model_info", "api_base"] {
-        if let Some(value) = request.get(key) {
-            environment
-                .litellm_params
-                .insert(key.to_owned(), value.clone());
-        }
-    }
+    let environment = sdk::attempt_environment(model.clone(), request);
     let mut state = handle
         .state
         .lock()
@@ -171,8 +229,15 @@ pub(in crate::app::inference) fn record_attempt(
 }
 
 // the picked row read back from the attempt's kwargs, which _update_kwargs_with_deployment merged its litellm_params into
-fn row_of(request: &RequestMap, info: &JsonObject) -> ModelDeployment {
+fn row_of(request: &RequestMap, id: Option<&str>) -> ModelDeployment {
     let model = text(request, "model");
+    let direct_seconds = |key: &str| {
+        if let (None, Some(Json::Number(value))) = (id, request.get(key)) {
+            value.as_f64()
+        } else {
+            None
+        }
+    };
     let model_name = model_group(request)
         .or_else(|| model.clone())
         .unwrap_or_default();
@@ -189,25 +254,26 @@ fn row_of(request: &RequestMap, info: &JsonObject) -> ModelDeployment {
             api_base: text(request, "api_base"),
             api_key: text(request, "api_key").map(SecretString::from),
             api_version: text(request, "api_version"),
-            timeout: seconds(request, "timeout"),
-            stream_timeout: seconds(request, "stream_timeout"),
+            timeout: direct_seconds("timeout"),
+            stream_timeout: direct_seconds("stream_timeout"),
             max_retries: None,
             rpm: None,
             tpm: None,
             weight: None,
         },
         model_info: ModelInfo {
-            id: text(info, "id"),
+            id: id.map(str::to_owned),
             access_groups: Vec::new(),
         },
     }
 }
 
 // an invalid deployment raises inside litellm.acompletion, so a row that does not resolve answers resolve_with's error
-fn row_error(client: &Client, model: &str, error: RowError) -> CallError {
+fn row_error(client: &Client, model: &str, error: RowError, routed: bool) -> CallError {
     let message = error.to_string();
     if let RowError::Setup(setup) = error
         && let ChatSetupError::Deployment { source } = *setup
+        && (!routed || matches!(source, DeploymentError::Resolution { .. }))
     {
         return client.deployment_error(model, CompletionError::Deployment(source));
     }
@@ -229,14 +295,6 @@ fn text(fields: &JsonObject, key: &str) -> Option<String> {
     match fields.get(key) {
         Some(Json::Text(value)) => Some(value.clone()),
         Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
-        | None => None,
-    }
-}
-
-fn seconds(fields: &JsonObject, key: &str) -> Option<f64> {
-    match fields.get(key) {
-        Some(Json::Number(number)) => number.as_f64(),
-        Some(Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_))
         | None => None,
     }
 }
