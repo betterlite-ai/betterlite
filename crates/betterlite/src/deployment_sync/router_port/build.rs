@@ -49,7 +49,7 @@ pub(super) fn build_router(
         construction,
         timezones: TimeZoneDatabase::from_env(),
     };
-    match ProxyRouter::build_live(parts, lookups.clone()) {
+    match ProxyRouter::build_live_over(parts, handle.cost_store(), lookups.clone()) {
         Ok(router) => {
             if !handle.install(router) {
                 tracing::debug!("another load installed the router first");

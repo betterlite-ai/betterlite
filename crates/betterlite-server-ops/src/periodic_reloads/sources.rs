@@ -14,7 +14,7 @@ use betterlite_models::fetch_policy::retry::JitterSource;
 use betterlite_models::reload::CatalogService;
 use betterlite_models::reload::FetchLimits;
 use betterlite_models::reload::NoRuntimeRegistrations;
-use betterlite_models::reload::ReloadOutcome;
+use betterlite_models::reload::{ReloadOutcome, RuntimeRegistrations};
 use betterlite_models::source::{CatalogSnapshot, CatalogSource, CatalogStore};
 use chrono::Utc;
 use rand::rngs::{StdRng, SysError, SysRng};
@@ -178,11 +178,24 @@ pub fn catalog_service(
     settings: &catalog_source::Settings,
     current: Arc<CatalogStore>,
 ) -> Arc<CatalogService> {
-    Arc::new(CatalogService {
+    Arc::new(registered_catalog_service(
+        settings,
+        current,
+        Arc::new(NoRuntimeRegistrations),
+    ))
+}
+
+#[must_use]
+pub fn registered_catalog_service(
+    settings: &catalog_source::Settings,
+    current: Arc<CatalogStore>,
+    registrations: Arc<dyn RuntimeRegistrations>,
+) -> CatalogService {
+    CatalogService {
         source: CatalogSource::from_settings(settings.local, &settings.url),
         bundled: Mutex::new(BundledCatalog::default()),
         clock: Arc::new(Utc::now),
-        registrations: Arc::new(NoRuntimeRegistrations),
+        registrations,
         current,
-    })
+    }
 }

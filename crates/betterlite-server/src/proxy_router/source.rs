@@ -30,7 +30,8 @@ pub(crate) fn deployment_model_info(
     model_id: &str,
     model_name: &str,
 ) -> Option<JsonObject> {
-    let installed = InstalledRouter::new(router);
+    let current = router.lookup.model_cost.load();
+    let installed = InstalledRouter::over(router, &current);
     let catalog = CatalogSnapshot {
         catalog: &installed.snapshot,
     };
@@ -50,7 +51,8 @@ pub(crate) fn model_group_info(
     router: &Arc<ProxyRouter>,
     model_group: &str,
 ) -> Result<Option<ModelGroupInfo>, GroupInfoError<ResolutionError>> {
-    let installed = InstalledRouter::new(router);
+    let current = router.lookup.model_cost.load();
+    let installed = InstalledRouter::over(router, &current);
     let catalog = CatalogSnapshot {
         catalog: &installed.snapshot,
     };
@@ -77,17 +79,17 @@ where
     Source: ModelMetadataSource,
 {
     let providers = ContextProviderResolver { resolution };
-    let cost_map = router.cost_map_snapshot();
+    let costs = router.costs();
     let parameters = ChatParams {
         resolution,
-        cost_map: &cost_map,
+        cost_map: &costs.map,
     };
     let sources = GroupSources {
         deployment_info: metadata,
         providers: &providers,
         parameters: &parameters,
-        cost_map: &cost_map,
-        fast_mode_catalog: &router.fast_mode,
+        cost_map: &costs.map,
+        fast_mode_catalog: &costs.fast_mode,
     };
     let mut keys = ModelCostKeys::default();
     let answer = queries

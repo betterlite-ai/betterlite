@@ -169,7 +169,7 @@ pub fn boot_router(inputs: RouterBootInputs<'_>) -> Result<(), RouterBootError> 
         client: client.clone(),
         credentials: SelfHostedCredentials::from_config(config),
     };
-    let mut router = ProxyRouter::build_live(parts, lookups)?;
+    let mut router = ProxyRouter::build_live_over(parts, handle.cost_store(), lookups)?;
     attach_plugins(config, resolved, &mut router);
     if !handle.install(router) {
         warn!("RouterHandle already holds a router; startup router was not installed");
