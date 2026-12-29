@@ -2,11 +2,12 @@ use std::sync::{Arc, PoisonError};
 use std::time::Instant;
 
 use async_trait::async_trait;
+use betterlite_config::sections::openai_credentials::DEFAULT_API_BASE;
 use betterlite_http::user_url::httpx_url::HttpxUrl;
 use betterlite_logging::logging_pre_post::masking::mask_api_base;
 use betterlite_logging::logging_state::updates::{CallUpdate, update_environment_variables};
 use betterlite_models::decisions::Json;
-use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
+use betterlite_openai::chat::deployment::Provider;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
@@ -134,19 +135,34 @@ impl JudgeSdk for SdkJudge {
 // main.py marks the logging object asynchronous only when the provider environment is ready.
 struct JudgeEnvironment<'call> {
     handle: &'call LoggingHandle,
-    api_base: String,
+    base: JudgeBase<'call>,
 }
 
-pub(super) fn judge_api_base(deployment: &ChatDeployment) -> String {
-    let Provider::OpenAi { .. } = &deployment.provider else {
-        return mask_api_base(&deployment.api_base);
+pub(super) enum JudgeBase<'call> {
+    OpenAi(&'call [String]),
+    Other(String),
+}
+
+impl JudgeBase<'_> {
+    pub(super) fn logged(&self, prepared: Option<&str>) -> String {
+        let defaults = match self {
+            Self::OpenAi(defaults) => defaults,
+            Self::Other(base) => return mask_api_base(base),
+        };
+        // HTTPX needs the original spelling. The transport URL has already encoded apostrophes.
+        let resolved = prepared
+            .into_iter()
+            .chain(defaults.iter().map(String::as_str))
+            .find(|candidate| !candidate.is_empty())
+            .unwrap_or(DEFAULT_API_BASE);
+        logged_openai_base(resolved)
+    }
+}
+
+fn logged_openai_base(resolved: &str) -> String {
+    let Ok(mut base) = HttpxUrl::parse(resolved) else {
+        return mask_api_base(resolved);
     };
-    let Ok(mut base) = HttpxUrl::parse(&deployment.api_base) else {
-        return mask_api_base(&deployment.api_base);
-    };
-    // The deployment stores the base without its query. Its endpoint still has both URL suffixes.
-    base.query = deployment.endpoint.query().map(str::to_owned);
-    base.fragment = deployment.endpoint.fragment().map(str::to_owned);
     // OpenAI appends to HTTPX raw_path, which includes the query and uses "/" for an empty path.
     match &mut base.query {
         Some(query) if !query.ends_with('/') => {
@@ -166,9 +182,10 @@ impl CompletionLogging for JudgeEnvironment<'_> {
         let provider = update
             .custom_llm_provider
             .map_or(Json::Null, |name| Json::Text(name.to_owned()));
+        let api_base = self.base.logged(update.litellm_params.api_base.as_deref());
         let params = RequestMap::from([
             (ASYNC_CALL.to_owned(), Json::Bool(true)),
-            ("api_base".to_owned(), Json::Text(self.api_base.clone())),
+            ("api_base".to_owned(), Json::Text(api_base)),
             ("custom_llm_provider".to_owned(), provider.clone()),
             (
                 "drop_params".to_owned(),
@@ -208,10 +225,13 @@ impl SdkJudge {
         let client = &self.target.client;
         let bridge = client.bridge();
         let deadline = Deadline(deployment.timeout);
-        // The deployment has resolved environment defaults that the SDK arguments can omit.
+        // Use the same ordered defaults as the picker when the SDK provides no explicit base.
         let environment = JudgeEnvironment {
             handle,
-            api_base: judge_api_base(&deployment),
+            base: match &deployment.provider {
+                Provider::OpenAi { .. } => JudgeBase::OpenAi(&self.target.rows.defaults.api_bases),
+                Provider::Unsupported { .. } => JudgeBase::Other(deployment.api_base.clone()),
+            },
         };
         let calls = Arc::clone(&client.calls);
         let mut inner = client.target(deployment, &bridge, &deadline, calls)?;
