@@ -30,6 +30,8 @@ description: >-
   separate when sending the request with the caller's boundary.
 scope:
   paths:
+    - "crates/betterlite-http/src/proxy.rs"
+    - "crates/betterlite-http/src/proxy/redirect.rs"
     - crates/betterlite-http/src/proxy/outbound.rs
     - crates/betterlite-http/src/proxy/outbound/tests.rs
     - crates/betterlite-python/src/router_call/endpoints/provider/media/client.rs
