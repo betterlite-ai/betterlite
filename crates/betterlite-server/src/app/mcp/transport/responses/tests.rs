@@ -2,11 +2,69 @@
 
 use super::AppStream;
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_core::api::responses_stream_driver::source::{PayloadSource as _, PrefetchedSource};
+use betterlite_core::api::responses_mcp_events::event::{McpEventKind, StreamEvent};
+use betterlite_core::api::responses_stream_driver::source::{
+    PayloadSource as _, PrefetchedSource, SourceFailure,
+};
+use serde::Deserialize;
+
+const ADDED: &str = r#"{"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"id":"msg_a","type":"message","role":"assistant","status":"in_progress","content":[]}}"#;
+
+#[derive(Deserialize)]
+struct Sequence {
+    sequence_number: i64,
+}
+
+#[tokio::test]
+async fn discovery_and_upstream_share_sequence() {
+    let created = r#"{"type":"response.created","sequence_number":0,"response":{"id":"resp_a","object":"response","created_at":1741476542,"status":"in_progress","model":"gpt-4o","output":[]}}"#;
+    let delta = r#"{"type":"response.output_text.delta","sequence_number":2,"item_id":"msg_a","output_index":0,"content_index":0,"delta":"hi"}"#;
+    let ahead = r#"{"type":"response.output_text.done","sequence_number":8,"item_id":"msg_a","output_index":0,"content_index":0,"text":"hi"}"#;
+    let source = PrefetchedSource::new(
+        [created, created, ADDED, delta, ahead, "[DONE]"]
+            .into_iter()
+            .map(|payload| Ok(payload.as_bytes().to_vec()))
+            .collect(),
+    );
+    let mut stream = AppStream {
+        opened: false,
+        last_sequence: 0,
+        events: vec![
+            StreamEvent::new(McpEventKind::ListToolsInProgress, 1, 0),
+            StreamEvent::new(McpEventKind::ListToolsCompleted, 2, 0),
+            StreamEvent::new(McpEventKind::OutputItemDone, 1, 0),
+        ]
+        .into_iter(),
+        source: Box::new(source),
+    };
+    for expected in [0, 0, 1, 2, 3, 4, 5, 8] {
+        let payload = stream.next_payload().await.unwrap().unwrap();
+        let sequence: Sequence = serde_json::from_slice(&payload).unwrap();
+        assert_eq!(sequence.sequence_number, expected);
+    }
+    assert_eq!(
+        stream.next_payload().await.unwrap().unwrap().as_slice(),
+        b"[DONE]"
+    );
+    assert!(stream.next_payload().await.is_none());
+}
+
+#[tokio::test]
+async fn discovery_sequence_overflow_is_reported() {
+    let source = PrefetchedSource::new(vec![Ok(ADDED.as_bytes().to_vec())]);
+    let mut stream = AppStream {
+        opened: false,
+        last_sequence: i64::MAX,
+        events: Vec::new().into_iter(),
+        source: Box::new(source),
+    };
+    let error = stream.next_payload().await.unwrap().unwrap_err();
+    assert!(matches!(error, SourceFailure::Decode(message) if message.contains("overflow")));
+}
 
 #[tokio::test]
 async fn discovery_event_limit() {
-    let mut payload = br#"{"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"id":"msg_a","type":"message","role":"assistant","status":"in_progress","content":[]}}"#.to_vec();
+    let mut payload = ADDED.as_bytes().to_vec();
     let limit = ApiLimits::default().max_event_bytes;
     payload.resize(limit, b' ');
     let mut oversized = payload.clone();
@@ -14,6 +72,7 @@ async fn discovery_event_limit() {
     let source = PrefetchedSource::new(vec![Ok(oversized.clone()), Ok(payload.clone())]);
     let mut stream = AppStream {
         opened: false,
+        last_sequence: 0,
         events: Vec::new().into_iter(),
         source: Box::new(source),
     };

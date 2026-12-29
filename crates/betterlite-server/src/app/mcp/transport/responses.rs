@@ -22,16 +22,14 @@ use betterlite_core::api::responses_mcp_tool_selection::should_auto_execute_tool
 use betterlite_core::api::responses_parameters::mcp_headers::extract_mcp_headers;
 use betterlite_core::api::responses_stream_driver::source::{PayloadSource, SourceFailure};
 use betterlite_mcp::tools::schemas::{McpTool, mcp_tool_to_responses_api};
-use betterlite_openai::api::responses_event_records::{
-    records::{KnownResponseEvent, ResponsesAPIStreamingResponse},
-    wire::decode_responses_event_record,
-};
-use betterlite_openai::api::responses_shapes::wire::WireDecodeLimits;
+use betterlite_openai::api::responses_event_records::event_types::Extra;
+use betterlite_openai::api::responses_shapes::wire::{WireDecodeLimits, decode_responses_shapes};
 use betterlite_server_mcp::mcp::ops_auth::HeaderInput;
 use betterlite_server_mcp::mcp::ops_gateway::backend::{GatewayBackend as _, ListingCall};
 use betterlite_server_mcp::mcp_path_routes::lookups::McpPathLookups as _;
 use percent_encoding::percent_decode_str;
 use secrecy::SecretString;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{McpState, Ports, mounted_backend};
@@ -83,8 +81,7 @@ pub(crate) async fn discover(
     let separator = &ports.mcp.core.registry.prefixes.separator;
     let filtered = filter_by_allowed_tools(&tools, &[config], separator);
     let (unique, _servers) = deduplicate_mcp_tools(&filtered, &names, separator);
-    let server = transcode(tool)?;
-    plan(call, server, &unique, generate()).map(Some)
+    plan(call, transcode(tool)?, &unique, generate()).map(Some)
 }
 
 async fn backend(state: &Arc<ServerState>, name: &str, caller: &Caller) -> Option<Arc<Ports>> {
@@ -171,6 +168,7 @@ impl Discovery {
         let CreateLive { setup, source } = *live;
         let stream = AppStream {
             opened: false,
+            last_sequence: 0,
             events: self.events.into_iter(),
             source,
         };
@@ -183,39 +181,56 @@ impl Discovery {
 
 struct AppStream {
     opened: bool,
+    last_sequence: i64,
     events: IntoIter<StreamEvent>,
     source: Box<dyn PayloadSource>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct SequencedEvent {
+    r#type: String,
+    sequence_number: Option<i64>,
+    #[serde(flatten)]
+    fields: Extra,
 }
 
 #[async_trait]
 impl PayloadSource for AppStream {
     async fn next_payload(&mut self) -> Option<Result<Vec<u8>, SourceFailure>> {
-        if self.opened
-            && let Some(event) = self.events.next()
-        {
-            return Some(
-                serde_json::to_vec(&event)
-                    .map_err(|error| SourceFailure::Decode(error.to_string())),
-            );
-        }
-        let result = self.source.next_payload().await?;
-        // The Responses iterator inserts discovery after the first output item opens.
-        if !self.opened
-            && let Ok(payload) = &result
-        {
-            let limits = ApiLimits::default();
-            let wire = WireDecodeLimits {
-                max_json_bytes: limits.max_json_bytes,
-                max_event_bytes: limits.max_event_bytes,
-                max_items: limits.max_items,
-            };
-            if let Ok(ResponsesAPIStreamingResponse::Known(event)) =
-                decode_responses_event_record(payload, wire)
-            {
-                self.opened = matches!(*event, KnownResponseEvent::OutputItemAdded(_));
+        let payload = match self.opened.then(|| self.events.next()).flatten() {
+            Some(event) => {
+                serde_json::to_vec(&event).map_err(|error| SourceFailure::Decode(error.to_string()))
             }
+            None => self.source.next_payload().await?,
+        };
+        Some(payload.and_then(|body| self.sequence(body)))
+    }
+}
+
+impl AppStream {
+    fn sequence(&mut self, payload: Vec<u8>) -> Result<Vec<u8>, SourceFailure> {
+        let limits = ApiLimits::default();
+        let wire = WireDecodeLimits {
+            max_json_bytes: limits.max_json_bytes,
+            max_event_bytes: limits.max_event_bytes,
+            max_items: limits.max_items,
+        };
+        let Ok(mut event) = decode_responses_shapes::<SequencedEvent>(&payload, wire) else {
+            return Ok(payload);
+        };
+        self.opened |= event.r#type == "response.output_item.added";
+        if let Some(number) = event.sequence_number {
+            if self.last_sequence > 0 && number <= self.last_sequence {
+                self.last_sequence = self.last_sequence.checked_add(1).ok_or_else(|| {
+                    SourceFailure::Decode("Responses event sequence number overflow".to_owned())
+                })?;
+                event.sequence_number = Some(self.last_sequence);
+                return serde_json::to_vec(&event)
+                    .map_err(|error| SourceFailure::Decode(error.to_string()));
+            }
+            self.last_sequence = self.last_sequence.max(number);
         }
-        Some(result)
+        Ok(payload)
     }
 }
 
