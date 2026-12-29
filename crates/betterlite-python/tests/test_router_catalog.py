@@ -6,6 +6,7 @@ from collections.abc import Generator, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, nullcontext
 from copy import deepcopy
+from enum import Enum
 from http import HTTPStatus
 from threading import Event, get_ident
 from types import FunctionType
@@ -16,8 +17,6 @@ import test_native_router_cooldown as cooldown
 from batch_server import parameter_rows
 from completion_server import GOOD_KEY, GOOD_MODEL, CompletionRequest, CompletionServer
 from fastapi.encoders import jsonable_encoder
-from litellm.types.router import RouterRateLimitError as ReferenceLimitError
-from litellm.types.router import RoutingStrategy as ReferenceStrategy
 from opentelemetry.trace import INVALID_SPAN_CONTEXT, NonRecordingSpan
 from pydantic import BaseModel, JsonValue
 from test_model_info import REFERENCE_COST
@@ -66,7 +65,6 @@ EXCLUDED: Final[dict[str, JsonValue]] = {"_excluded_deployment_ids": ["red-1"]}
 LATENCY: Final = "latency-based-routing"
 USAGE: Final = "usage-based-routing"
 LEGACY: Final = [USAGE, "provider-budget-routing"]
-REFERENCE_LIMIT: Final[type[ReferenceLimitError]] = ReferenceLimitError
 
 
 def deployment(name: str, key: str, info: dict[str, JsonValue], **params: JsonValue) -> Deployment:
@@ -80,13 +78,19 @@ class Dumpable(Protocol):
     def __init__(self, **fields: JsonValue) -> None: ...
     def model_dump(self) -> dict[str, JsonValue]: ...
 
+
+class LimitDetails(BaseModel):
+    model: str
+
+
 class Probe(Router):
     unrelated: bool
+
 
 class Peer(Protocol):
     timeout: float | None
     cooldown_time: float
-    routing_strategy: str | ReferenceStrategy
+    routing_strategy: str | Enum
     fallbacks: list[JsonValue] | None
     context_window_fallbacks: list[JsonValue] | None
     optional_callbacks: list[BaseModel] | None
@@ -119,7 +123,7 @@ class Peer(Protocol):
     def delete_deployment(self, key: str) -> dict[str, JsonValue] | None: ...
     def get_settings(self) -> dict[str, JsonValue | Dumpable]: ...
     def update_settings(
-        self, **settings: JsonValue | Dumpable | ReferenceStrategy | list[Dumpable]
+        self, **settings: JsonValue | Dumpable | Enum | list[Dumpable]
         | Mapping[str, JsonValue | Dumpable],
     ) -> None: ...
     def get_available_deployment(self, model: str,
@@ -135,6 +139,7 @@ class Module(Protocol[T_co]):
 
 REFERENCE: Final[Module[Peer]] = importlib.import_module("litellm")
 MODELS: Final[Module[Dumpable]] = importlib.import_module("litellm.types.router")
+ERRORS: Final[Module[ValueError]] = importlib.import_module("litellm.types.router")
 PROXY_TYPES: Final[Module[BaseModel]] = importlib.import_module("litellm.proxy._types")
 
 @pytest.fixture(autouse=False)
@@ -653,13 +658,13 @@ def test_write_provider_warning(router_log: pytest.LogCaptureFixture) -> None:
 @pytest.mark.parametrize("package", ["betterlite", "litellm"])
 class TestSelection:
     router: Router | Peer
-    error: type[RouterRateLimitError | ReferenceLimitError]
+    error: type[ValueError]
 
     @pytest.fixture(autouse=True)
     def configure(self, routers: tuple[Router, Peer], package: str) -> None:
         ours = package == "betterlite"
         self.router = routers[0] if ours else routers[1]
-        self.error = RouterRateLimitError if ours else REFERENCE_LIMIT
+        self.error = RouterRateLimitError if ours else ERRORS.RouterRateLimitError
         row = deployment("red", "red-1", {}, api_key=GOOD_KEY, tpm=1)
         self.router.set_model_list([row.model_dump(exclude_none=True)])
         fallbacks: list[JsonValue] = [{"*": ["red"]}]
@@ -667,9 +672,9 @@ class TestSelection:
 
     @contextmanager
     def rejects(self, expected: str) -> Generator[Router | Peer, None, None]:
-        with pytest.RaisesExc[RouterRateLimitError | ReferenceLimitError](self.error) as caught:
+        with pytest.RaisesExc[ValueError](self.error) as caught:
             yield self.router
-        assert caught.value.model == expected
+        assert LimitDetails.model_validate(caught.value, from_attributes=True).model == expected
         assert f"Passed model={expected}." in str(caught.value)
 
     @pytest.mark.parametrize("name", ["missing", "nick", "pool", GPT])

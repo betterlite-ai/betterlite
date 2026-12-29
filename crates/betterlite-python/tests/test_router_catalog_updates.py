@@ -1,14 +1,13 @@
 import asyncio
 import importlib
 from copy import deepcopy
+from enum import Enum
 from typing import Final
 
 import litellm
 import pytest
 import test_router_catalog as cases
 from litellm.exceptions import BadRequestError as ReferenceBadRequest
-from litellm.types.router import RouterRateLimitError as ReferenceLimitError
-from litellm.types.router import RoutingStrategy as ReferenceStrategy
 from opentelemetry.trace import INVALID_SPAN_CONTEXT, NonRecordingSpan
 from pydantic import BaseModel, Field, InstanceOf, JsonValue, TypeAdapter
 from test_router_calls import PROMPT, hidden
@@ -18,6 +17,7 @@ from test_router_catalog import (
     PARAMS,
     POOL,
     AuthBucket,
+    LimitDetails,
     Peer,
     compare_settings,
     router_defaults,
@@ -29,13 +29,20 @@ from betterlite._completion.arguments import JSON_OBJECT
 from betterlite._settings import callbacks
 from betterlite._settings.callbacks import Callback
 from betterlite.exceptions import BadRequestError
-from betterlite.types.router import RetryPolicy, RouterRateLimitError, RoutingStrategy
+from betterlite.types.router import (
+    RetryPolicy,
+    RouterModelGroupAliasItem,
+    RouterRateLimitError,
+    RoutingStrategy,
+)
 
 routers = cases.routers
 red_pair = cases.red_pair
 provider = cases.provider
 SPAN: Final = "litellm_parent_otel_span"
 REFERENCE_BAD_REQUEST: Final[type[ReferenceBadRequest]] = ReferenceBadRequest
+STRATEGIES: Final[cases.Module[Enum]] = importlib.import_module("litellm.types.router")
+REFERENCE_LATENCY: Final = STRATEGIES.RoutingStrategy["LATENCY_BASED"]
 BAD_ARGS: Final[dict[str, JsonValue]] = {"confidence_threshold_low": 0.8}
 LISTS: Final = ("fallbacks", "context_window_fallbacks")
 CHAIN: Final[list[JsonValue]] = [{"red": ["blue"]}]
@@ -54,14 +61,14 @@ def weighted(red_pair: Router, routers: tuple[Router, Peer]) -> None:
 @pytest.mark.parametrize("package", ["betterlite", "litellm"])
 class TestCatalog:
     router: Router | Peer
-    error: type[RouterRateLimitError | ReferenceLimitError]
+    error: type[ValueError]
     bad_request: type[BadRequestError | ReferenceBadRequest]
 
     @pytest.fixture(autouse=True)
     def configure(self, routers: tuple[Router, Peer], package: str) -> None:
         ours = package == "betterlite"
         self.router = routers[0] if ours else routers[1]
-        self.error = RouterRateLimitError if ours else cases.REFERENCE_LIMIT
+        self.error = RouterRateLimitError if ours else cases.ERRORS.RouterRateLimitError
         self.bad_request = BadRequestError if ours else REFERENCE_BAD_REQUEST
 
     @pytest.mark.parametrize(("model", "group", "sdk", "allowed"), [
@@ -90,7 +97,7 @@ class TestCatalog:
         if allowed:
             assert asyncio.run(select("public", options))["model_info"]["id"] == "blue-2"
         else:
-            with pytest.RaisesExc[RouterRateLimitError | ReferenceLimitError](self.error):
+            with pytest.RaisesExc[ValueError](self.error):
                 asyncio.run(select("public", options))
 
     def test_select_team_ambiguity(self) -> None:
@@ -113,7 +120,7 @@ class TestCatalog:
         ):
             asyncio.run(select(cases.GPT, deepcopy(options), specific_deployment=True))
         del options["model"]
-        with pytest.RaisesExc[RouterRateLimitError | ReferenceLimitError](self.error):
+        with pytest.RaisesExc[ValueError](self.error):
             asyncio.run(select(cases.GPT, deepcopy(options), specific_deployment=True))
         options["metadata"] = {"user_api_key_auth": admin, "user_api_key_team_id": "west"}
         options["model"] = "east"
@@ -215,9 +222,9 @@ class TestCatalog:
         result = asyncio.run(router.async_get_available_deployment("nick", deepcopy(mapped)))
         assert result["model_info"]["id"] == "red-1"
         mapped["_excluded_deployment_ids"] = ["red-1", "two"]
-        with pytest.RaisesExc[RouterRateLimitError | ReferenceLimitError](self.error) as caught:
+        with pytest.RaisesExc[ValueError](self.error) as caught:
             router.get_available_deployment("nick", request_kwargs=mapped)
-        assert caught.value.model == "green"
+        assert LimitDetails.model_validate(caught.value, from_attributes=True).model == "green"
 
     def test_settings_order(self) -> None:
         router = self.router
@@ -442,7 +449,7 @@ class TestCatalog:
             case Router():
                 latency.routing_strategy = RoutingStrategy.LATENCY_BASED
             case object():
-                latency.routing_strategy = ReferenceStrategy.LATENCY_BASED
+                latency.routing_strategy = REFERENCE_LATENCY
         assert latency.get_settings()["routing_strategy_args"] == {"ttl": 10}
         latency.update_settings(routing_strategy=LATENCY)
         assert latency.routing_strategy_args == {"ttl": 10}
@@ -475,7 +482,7 @@ class TestCatalog:
             case Router():
                 latency.update_settings(routing_strategy=RoutingStrategy.LATENCY_BASED, **args)
             case object():
-                latency.update_settings(routing_strategy=ReferenceStrategy.LATENCY_BASED, **args)
+                latency.update_settings(routing_strategy=REFERENCE_LATENCY, **args)
         assert latency.routing_strategy_args == {"ttl": 42}
         self.assert_latency(10)
 
@@ -672,8 +679,8 @@ def test_settings_direct_alias(routers: tuple[Router, Peer]) -> None:
     router, reference = routers
     for target in routers:
         target.update_settings(model_group_alias={"old": "red"})
-    router.model_group_alias = {"green": "red"}
-    aliases = router.model_group_alias
+    aliases: dict[str, str | RouterModelGroupAliasItem] = {"green": "red"}
+    router.model_group_alias = aliases
     reference.model_group_alias = {"green": "red"}
     for target in routers:
         target.update_settings(timeout=5)
