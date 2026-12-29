@@ -45,6 +45,8 @@ struct SuccessDetails {
     call_id: Option<Json>,
     parameter_id: Option<Json>,
     acompletion: Option<Json>,
+    api_base: Option<Json>,
+    drop_params: Option<Json>,
 }
 
 #[derive(Debug)]
@@ -79,6 +81,8 @@ impl CallbackLogger for Recorder {
             call_id: call.call_details.get("litellm_call_id").cloned(),
             parameter_id: params.get("litellm_call_id").cloned(),
             acompletion: params.get("acompletion").cloned(),
+            api_base: params.get("api_base").cloned(),
+            drop_params: params.get("drop_params").cloned(),
         });
         self.0
             .lock()
@@ -207,7 +211,12 @@ fn assert_forwarded_identity(logged: &LoggerEvent, origin: &str) {
     assert!(!metadata.contains_key(BUDGET_RESERVATION));
 }
 
-fn assert_billed(events: &[Delivery], origin: &str, body: &Json, dispatch: &str) {
+fn assert_billed<'event>(
+    events: &'event [Delivery],
+    origin: &str,
+    body: &Json,
+    dispatch: &str,
+) -> &'event SuccessDetails {
     let [Delivery::Success(logged, details)] = events else {
         panic!("expected exactly one success, got {events:?}");
     };
@@ -232,6 +241,7 @@ fn assert_billed(events: &[Delivery], origin: &str, body: &Json, dispatch: &str)
             .any(|line| line.contains("call finished") && line.contains(id)),
         "the dispatch log must identify the billed call {id}"
     );
+    details
 }
 
 fn assert_failed<'event>(events: &'event [Delivery], origin: &str) -> &'event LoggerEvent {
@@ -337,12 +347,37 @@ async fn sdk_judge_bills_usage_once_without_an_installed_router() {
         .unwrap();
     drop(guard);
     let events = seen.drained(&state).await;
-    assert_billed(&events, "shadow_eval_judge", &body, &dispatch.contents());
+    let details = assert_billed(&events, "shadow_eval_judge", &body, &dispatch.contents());
+    assert_eq!(details.api_base, Some(Json::Text(provider.base.clone())));
+    assert_eq!(details.drop_params, Some(Json::Bool(true)));
     let requests = provider.requests().await;
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].authorization, "Bearer fixture-key");
     assert_eq!(requests[0].body["model"], Json::Text("gpt-4o".to_owned()));
     assert!(!requests[0].body.contains_key("litellm_call_id"));
+}
+
+#[tokio::test]
+async fn sdk_judge_logs_the_sanitized_override_and_explicit_false() {
+    let provider = upstream(json_reply(StatusCode::OK, ANSWER)).await;
+    let state = bare_state(&SDK_BASES, &format!("{}/fallback", provider.base));
+    let seen = record(&state);
+    let judge = judge_sdk(&state).unwrap();
+    let mut call = judge_leg(PUBLIC_MODEL, None);
+    call.drop_params = false;
+    let base = provider
+        .base
+        .replacen("http://", "http://user:fixture-password@", 1);
+    call.params.insert("api_base".to_owned(), Json::Text(base));
+    judge.acompletion(call).await.unwrap();
+    let events = seen.drained(&state).await;
+    let [Delivery::Success(logged, details)] = events.as_slice() else {
+        panic!("expected one SDK success, got {events:?}");
+    };
+    assert_eq!(logged.payload.api_base, provider.base);
+    assert_eq!(details.api_base, Some(Json::Text(provider.base.clone())));
+    assert_eq!(details.drop_params, Some(Json::Bool(false)));
+    assert_eq!(provider.requests().await.len(), 1);
 }
 
 #[rstest]
@@ -371,6 +406,7 @@ async fn sdk_judge_logs_a_provider_failure_once(
     assert!(!error.message.contains("fixture-key"));
     let events = seen.drained(&state).await;
     let failed = assert_failed(&events, "shadow_eval_judge");
+    assert_eq!(failed.payload.api_base, provider.base);
     let info = failed.payload.error_information.as_ref().unwrap();
     assert_eq!(info.error_class.as_ref().unwrap().as_deref(), Some(class));
     assert_eq!(
