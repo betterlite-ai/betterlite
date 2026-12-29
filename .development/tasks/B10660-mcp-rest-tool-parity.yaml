@@ -258,6 +258,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
+  - "MCP handler ownership across admin reload, server deletion, database rows that shadow configured servers, route restoration precedence and short-prefix candidate sets when a registration fails: B10693. This task keeps main's reload, retirement and prefix behavior."
   - B8626 owns route mounting and the aggregate no-server expectation in rest/tools/tests.rs:74.
   - B8626 owns filtering configured credential headers and removing credentials from post-call guardrail data.
 pitfalls:
