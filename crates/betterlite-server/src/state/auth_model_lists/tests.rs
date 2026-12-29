@@ -19,7 +19,7 @@ use betterlite_models::source::CatalogStore;
 use indexmap::IndexMap;
 use rstest::rstest;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::task::{JoinSet, yield_now};
 use tokio::time::{advance, timeout};
 
@@ -111,9 +111,13 @@ async fn loopback() -> (TcpListener, String) {
 
 // The one loopback reply the listing's GET reaches, with the request head it read back.
 async fn serve_once(listener: &TcpListener, reply: Reply) -> String {
-    let Ok(Ok((mut socket, _))) = timeout(Duration::from_secs(5), listener.accept()).await else {
+    let Ok(Ok((socket, _))) = timeout(Duration::from_secs(5), listener.accept()).await else {
         return String::new();
     };
+    respond(socket, reply).await
+}
+
+async fn respond(mut socket: TcpStream, reply: Reply) -> String {
     let mut received = Vec::new();
     while !received.ends_with(b"\r\n\r\n") {
         let Ok(byte) = socket.read_u8().await else {
@@ -233,6 +237,153 @@ async fn deployment_rows_cache_tags(#[case] private_path: &str) {
     timeout(Duration::from_millis(100), pending.accept())
         .await
         .unwrap_err();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deployment_rows_cache_rpm() {
+    let (listener, base) = loopback().await;
+    let source = format!(
+        "{CHECKED}model_list:
+  - model_name: ollama/*
+    litellm_params: {{model: ollama/*, api_base: '{base}', api_key: sk-same, rpm: 10}}
+    model_info: {{id: '*'}}
+  - model_name: ollama/*
+    litellm_params: {{model: ollama/*, api_base: '{base}', api_key: sk-same, rpm: 20}}
+    model_info: {{id: second}}
+"
+    );
+    let state = installed(&source, BTreeMap::new());
+    let first = Reply {
+        status: 200,
+        body: ONE_TAG,
+    };
+    let second = Reply {
+        status: 200,
+        body: TAGS,
+    };
+    let mut server = JoinSet::new();
+    server.spawn(serve_pair(listener, first, second));
+    let groups = IndexMap::new();
+    let listing = request(&groups);
+    let slot = &state.auth_model_lists;
+    let names = slot.authorized_models(&listing).unwrap();
+    assert_eq!(names, ["ollama/llama3", "ollama/llama3", "ollama/qwen"]);
+    let (low, high, pending) = server.join_next().await.unwrap().unwrap();
+    assert!(low.starts_with("GET /api/tags "));
+    assert!(high.starts_with("GET /api/tags "));
+    assert_eq!(authorization(&low), ["Bearer sk-same"]);
+    assert_eq!(authorization(&high), ["Bearer sk-same"]);
+    assert_eq!(slot.authorized_models(&listing).unwrap(), names);
+    timeout(Duration::from_millis(100), pending.accept())
+        .await
+        .unwrap_err();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deployment_rows_equal_params() {
+    let (listener, base) = loopback().await;
+    let source = format!(
+        "{CHECKED}model_list:
+  - model_name: ollama/*
+    litellm_params: {{model: ollama/*, api_base: '{base}', rpm: 20}}
+    model_info: {{id: '*'}}
+  - model_name: ollama/*
+    litellm_params: {{rpm: 20, api_base: '{base}', model: ollama/*}}
+    model_info: {{id: second}}
+"
+    );
+    let state = installed(&source, BTreeMap::new());
+    let groups = IndexMap::new();
+    let reply = Reply {
+        status: 200,
+        body: TAGS,
+    };
+    let call = Call::Authorized(&groups);
+    let (names, wire) = listed(listener, reply, &state.auth_model_lists, call).await;
+    assert!(wire.starts_with("GET /api/tags "));
+    assert_eq!(
+        names,
+        [
+            "ollama/llama3",
+            "ollama/qwen",
+            "ollama/llama3",
+            "ollama/qwen"
+        ]
+    );
+}
+
+fn start_listing(
+    tasks: &mut JoinSet<Vec<String>>,
+    slot: &Slot,
+    provider: &'static str,
+    parameters: ModelParameters,
+) {
+    let providers = Arc::clone(&slot.providers);
+    tasks.spawn_blocking(move || {
+        providers
+            .valid_models(Some(provider), Some(&parameters))
+            .unwrap()
+    });
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deployment_rows_concurrent() {
+    let slot = slot(CHECKED, &BTreeMap::new(), CATALOG);
+    let (fast, base) = loopback().await;
+    let cached = litellm_parameters(&base, None);
+    let reply = Reply {
+        status: 200,
+        body: TAGS,
+    };
+    let call = Call::Valid(Some("ollama"), &cached);
+    let (warm, _) = listed(fast, reply, &slot, call).await;
+    assert_eq!(warm, ["ollama/llama3", "ollama/qwen"]);
+
+    let (slow, url) = loopback().await;
+    let parameters = litellm_parameters(&url, None);
+    let mut misses = JoinSet::new();
+    start_listing(&mut misses, &slot, "lemonade", parameters.clone());
+    let (socket, _) = timeout(Duration::from_secs(5), slow.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    start_listing(&mut misses, &slot, "lemonade", parameters);
+    let mut hits = JoinSet::new();
+    start_listing(&mut hits, &slot, "ollama", cached);
+    let hit = timeout(Duration::from_secs(2), hits.join_next()).await;
+    let duplicate = timeout(Duration::from_millis(100), slow.accept()).await;
+    drop(slow);
+    let success = Reply {
+        status: 200,
+        body: LEMONADE_MODELS,
+    };
+    assert!(respond(socket, success).await.starts_with("GET /models "));
+    assert_eq!(hit.unwrap().unwrap().unwrap(), warm);
+    duplicate.unwrap_err();
+    let first = misses.join_next().await.unwrap().unwrap();
+    assert_eq!(first, ["lemonade/test-model"]);
+    assert_eq!(misses.join_next().await.unwrap().unwrap(), first);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deployment_rows_inferred_hit() {
+    let (listener, base) = loopback().await;
+    let source = format!("{CHECKED}environment_variables: {{OLLAMA_API_KEY: sk-test}}\n");
+    let slot = slot(&source, &BTreeMap::new(), CATALOG);
+    let parameters = litellm_parameters(&base, None);
+    let reply = Reply {
+        status: 200,
+        body: TAGS,
+    };
+    let (names, wire) = listed(listener, reply, &slot, Call::Valid(None, &parameters)).await;
+    assert!(wire.starts_with("GET /api/tags "));
+    assert_eq!(names, ["ollama/llama3", "ollama/qwen"]);
+    assert_eq!(
+        slot.providers
+            .valid_models(Some("ollama"), Some(&parameters)),
+        Some(names)
+    );
+    assert_eq!(slot.providers.valid_models(Some("unknown"), None), None);
 }
 
 #[tokio::test(flavor = "multi_thread")]

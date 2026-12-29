@@ -1,28 +1,39 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError, TryLockError};
+use std::hash::{BuildHasher as _, RandomState};
+use std::pin::pin;
+use std::slice;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use betterlite_auth::auth_model_lists::complete_list::ListingRequest;
 use betterlite_auth::auth_model_lists::listing::ListingService;
 use betterlite_auth::auth_model_lists::parameters::ModelParameters;
 use betterlite_auth::auth_model_lists::providers::{ProviderModels, provider_list};
 use betterlite_auth::auth_model_lists::wildcard::{DeploymentLookup, WildcardError};
+use betterlite_auth::spend_reseed::locks::LockRegistry;
 use betterlite_config::types::Config;
-use betterlite_models::available_models::cache::AvailableModelsCache;
+use betterlite_models::available_models::cache::{AvailableModelsCache, CacheError};
 use betterlite_models::available_models::environment::EnvironmentSnapshot;
+use betterlite_models::available_models::listing::{ListingCredentials, ModelListing};
 use betterlite_models::available_models::parameters::LiteLlmParams;
 use betterlite_models::available_models::{EnumerationRequest, get_valid_models};
 use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_models::provider_metadata_factory::selection::ProviderModelMetadata;
 use betterlite_models::provider_model_sets::ProviderModelSets;
 use betterlite_models::source::derived::CatalogDerived;
 use betterlite_models::source::{CatalogSnapshot, CatalogStore};
-use secrecy::{ExposeSecret as _, SecretString};
+use betterlite_provider::self_hosted_dispatch::error::LemonadeError;
+use futures_util::FutureExt as _;
+use secrecy::ExposeSecret;
+use tokio::runtime::Handle;
 use tokio::task::block_in_place;
-use tokio::time::Instant;
+use tokio::time::error::Elapsed;
+use tokio::time::{Instant, timeout};
 
 use crate::proxy_router::handle::RouterHandle;
 use crate::state::shared::Shared;
 
-use self::deployments::RouterListing;
+use self::deployments::{RouterListing, available_parameters};
 use self::endpoint::{EndpointCall, ProviderEndpointListing, ollama_catalog};
 
 pub(crate) mod deployments;
@@ -89,20 +100,51 @@ pub(crate) struct CatalogModels {
     check_provider_endpoint: bool,
     endpoint: ProviderEndpointListing,
     cache: Mutex<AvailableModelsCache>,
+    clock: Arc<dyn Fn() -> f64 + Send + Sync>,
+    misses: LockRegistry,
+    hasher: RandomState,
 }
 impl CatalogModels {
     fn from_config(config: &Config, shared: &Shared, sets: Arc<ProviderSets>) -> Self {
         let started = Instant::now();
-        let cache =
-            AvailableModelsCache::with_clock(Arc::new(move || started.elapsed().as_secs_f64()));
+        let clock: Arc<dyn Fn() -> f64 + Send + Sync> =
+            Arc::new(move || started.elapsed().as_secs_f64());
         Self {
             sets,
             provider_list: provider_list(),
             environment: EnvironmentSnapshot::from(&environment_variables(config)),
             check_provider_endpoint: config.sections.available_models.check_provider_endpoint,
             endpoint: ProviderEndpointListing::new(config, shared),
-            cache: Mutex::new(cache),
+            cache: Mutex::new(AvailableModelsCache::with_clock(Arc::clone(&clock))),
+            clock,
+            misses: LockRegistry::from(1_000_i64),
+            hasher: RandomState::new(),
         }
+    }
+
+    fn enumerate(
+        &self,
+        mut request: EnumerationRequest<'_>,
+        endpoint: &EndpointCall<'_>,
+    ) -> Vec<String> {
+        // Enumeration borrows its working cache throughout I/O. Only the endpoint adapter shares answers between requests.
+        let mut local = AvailableModelsCache::with_clock(Arc::clone(&self.clock));
+        if !request.check_provider_endpoint {
+            return get_valid_models(&request, &mut local, endpoint).models;
+        }
+        let mut models = Vec::new();
+        // Some providers share an adapter. Infer eligibility one id at a time so each gets its own cache entry.
+        for provider in request.provider_list {
+            request.provider_list = slice::from_ref(provider);
+            let cached = CachedEndpoint {
+                catalog: self,
+                provider: *provider,
+                parameters: &request.parameters,
+                endpoint,
+            };
+            models.extend(get_valid_models(&request, &mut local, &cached).models);
+        }
+        models
     }
 }
 
@@ -128,14 +170,16 @@ impl ProviderModels for CatalogModels {
     ) -> Option<Vec<String>> {
         let snapshot = self.sets.model_cost.load();
         let listings = self.sets.listings.get(&snapshot, grown_listings);
-        if let Some(requested) = provider
-            && !listings
-                .models_by_provider
-                .keys()
-                .any(|known| known.to_string() == requested)
-        {
-            return None;
-        }
+        let providers = match provider {
+            Some(name) => {
+                let known = listings
+                    .models_by_provider
+                    .keys()
+                    .find(|id| id.to_string() == name)?;
+                slice::from_ref(known)
+            }
+            None => self.provider_list.as_slice(),
+        };
         let request = EnumerationRequest {
             check_provider_endpoint: self.check_provider_endpoint,
             global_check_provider_endpoint: false,
@@ -143,7 +187,7 @@ impl ProviderModels for CatalogModels {
             parameters: parameters.map_or_else(LiteLlmParams::default, available_parameters),
             api_key: None,
             api_base: None,
-            provider_list: &self.provider_list,
+            provider_list: providers,
             models_by_provider: &listings.models_by_provider,
             environment: &self.environment,
         };
@@ -151,29 +195,85 @@ impl ProviderModels for CatalogModels {
             endpoint: &self.endpoint,
             ollama_catalog: &listings.ollama,
         };
-        // A cache miss can be waiting on a provider, so let Tokio run other tasks during contention.
-        let mut cache = match self.cache.try_lock() {
-            Ok(held) => held,
-            Err(TryLockError::Poisoned(error)) => error.into_inner(),
-            Err(TryLockError::WouldBlock) => {
-                block_in_place(|| self.cache.lock().unwrap_or_else(PoisonError::into_inner))
-            }
+        Some(self.enumerate(request, &endpoint))
+    }
+}
+
+struct CachedEndpoint<'call> {
+    catalog: &'call CatalogModels,
+    provider: ProviderId,
+    parameters: &'call LiteLlmParams,
+    endpoint: &'call EndpointCall<'call>,
+}
+
+#[derive(Debug, thiserror::Error)]
+enum ListingError {
+    #[error(transparent)]
+    Cache(#[from] CacheError),
+    #[error(transparent)]
+    Endpoint(#[from] LemonadeError),
+    #[error(transparent)]
+    Timeout(#[from] Elapsed),
+}
+
+impl CachedEndpoint<'_> {
+    fn lookup(&self) -> Result<Option<Vec<String>>, CacheError> {
+        self.catalog
+            .cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(
+                Some(self.provider),
+                Some(self.parameters),
+                &self.catalog.environment,
+            )
+    }
+}
+
+impl ModelListing for CachedEndpoint<'_> {
+    type Error = ListingError;
+
+    fn get_models(
+        &self,
+        adapter: &ProviderModelMetadata,
+        credentials: ListingCredentials<'_>,
+    ) -> Result<Vec<String>, Self::Error> {
+        if let Some(models) = self.lookup()? {
+            return Ok(models);
+        }
+        let params = self.parameters;
+        let key = self
+            .catalog
+            .hasher
+            .hash_one((
+                self.provider,
+                &params.model,
+                credentials.api_base,
+                credentials.api_key.map(ExposeSecret::expose_secret),
+                &params.api_version,
+                params.custom_llm_provider,
+            ))
+            .to_string();
+        let mut pending = pin!(self.catalog.misses.hold(&key));
+        let _flight = match pending.as_mut().now_or_never() {
+            Some(guard) => guard,
+            None => block_in_place(|| {
+                Handle::current().block_on(timeout(Duration::from_mins(100), pending))
+            })?,
         };
-        let enumeration = get_valid_models(&request, &mut cache, &endpoint);
-        Some(enumeration.models)
+        if let Some(models) = self.lookup()? {
+            return Ok(models);
+        }
+        let models = self.endpoint.get_models(adapter, credentials)?;
+        self.catalog
+            .cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .set(self.provider, Some(params), &models)?;
+        Ok(models)
     }
 }
-fn available_parameters(parameters: &ModelParameters) -> LiteLlmParams {
-    LiteLlmParams {
-        model: parameters.model().to_owned(),
-        api_key: parameters.text("api_key").map(SecretString::from),
-        api_base: parameters.text("api_base").map(str::to_owned),
-        api_version: parameters.text("api_version").map(str::to_owned),
-        custom_llm_provider: parameters
-            .text("custom_llm_provider")
-            .and_then(|provider| provider.parse().ok()),
-    }
-}
+
 // `environment_variables:` is the proxy's own env source; an unset reference keeps the name only.
 fn environment_variables(config: &Config) -> BTreeMap<String, String> {
     config
