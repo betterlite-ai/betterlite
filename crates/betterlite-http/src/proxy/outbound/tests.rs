@@ -241,7 +241,7 @@ async fn redirect_cookie_headers() {
 fn replays_the_set_cookie_corpus(#[files("fuzz/corpus/set_cookie/*")] path: PathBuf) {
     let url = Url::parse("http://api.example.org:8000/v1/a%2fb/start").unwrap();
     let bytes = fs::read(&path).unwrap();
-    let Ok(text) = str::from_utf8(bytes.get(..16_384).unwrap_or(&bytes)) else {
+    let Ok(text) = str::from_utf8(bytes.get(..0x4000).unwrap_or(&bytes)) else {
         return;
     };
     let parsed = parse_redirect_cookie(text, &url, OffsetDateTime::UNIX_EPOCH);
@@ -322,6 +322,32 @@ fn expired_before_port_check() {
 }
 
 #[rstest]
+#[case::before_epoch(
+    "route=other; Path=/; Expires=Wed, 31 Dec 1969 23:59:59 GMT; Expires=Wed, 09 Jun 2038 10:18:14 GMT; Port=9000",
+    Some("route=ok")
+)]
+#[case::before_epoch_then_expired(
+    "route=other; Path=/; Expires=Wed, 31 Dec 1969 23:59:59 GMT; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Port=9000",
+    None
+)]
+#[case::before_epoch_only(
+    "route=other; Path=/; Expires=Wed, 31 Dec 1969 23:59:59 GMT",
+    Some("route=other")
+)]
+#[case::utc_before_expired(
+    "route=other; Path=/; Expires=Wed, 09 Jun 2038 10:18:14 UTC; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Port=9000",
+    Some("route=ok")
+)]
+#[case::utc_epoch(
+    "route=other; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 UTC; Expires=Wed, 09 Jun 2038 10:18:14 GMT",
+    None
+)]
+#[case::universal_time("route=other; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 ut", None)]
+#[case::zulu("route=other; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 Z", None)]
+#[case::unknown_zone(
+    "route=other; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 PST",
+    Some("route=other")
+)]
 #[case::future_first(
     "route=other; Path=/; Expires=Wed, 09 Jun 2038 10:18:14 GMT; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Port=9000",
     Some("route=ok")
@@ -385,6 +411,26 @@ fn unicode_cookie_integers() {
     let expired = HeaderValue::from_str("route=gone; Max-Age=\u{660}").unwrap();
     jar.set_cookies(&mut once(&expired), &url);
     assert_eq!(jar.cookies(&next).unwrap(), "port=yes");
+}
+
+#[rstest]
+#[case::latin_last(b"region=west; Path=/; Comment=chosen\xe9", "route=ok; region=west")]
+#[case::utf8_last(b"region=west; Path=/; Comment=chosen\xc3\xa9", "region=west")]
+#[case::ascii_last(b"region=west; Path=/; Comment=chosen", "region=west")]
+fn cookie_batch_encoding(#[case] sibling: &[u8], #[case] expected: &str) {
+    let url = Url::parse("http://host:8000/start").unwrap();
+    let jar = redirects(&url, &["route=ok; Path=/"]);
+    let expired = HeaderValue::from_str("route=gone; Path=/; Max-Age=\u{660}").unwrap();
+    let region = HeaderValue::from_bytes(sibling).unwrap();
+    let next = url.join("/next").unwrap();
+    let fields = [expired, region];
+    jar.set_cookies(&mut fields.iter(), &url);
+    assert_eq!(jar.cookies(&next).unwrap(), expected);
+    let fresh = redirects(&url, &["route=ok; Path=/"]);
+    fresh.set_cookies(&mut fields.iter().rev(), &url);
+    assert_eq!(fresh.cookies(&next).unwrap(), expected);
+    jar.set_cookies(&mut fields.iter().take(1), &url);
+    assert_eq!(jar.cookies(&next).unwrap(), "region=west");
 }
 
 #[test]

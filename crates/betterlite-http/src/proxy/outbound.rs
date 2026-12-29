@@ -1,10 +1,11 @@
 use crate::interactions::base::transport::response::header_text;
+use crate::proxy::limits::body_text::{decode_value as decode, header_encoding};
 use crate::proxy::multipart::{MultipartPart as Part, encode};
 use crate::proxy::transport_error::TransportError;
 use crate::proxy::{ProxiedClient, UpstreamResponse, base_builder, policy_builder};
 use cookie_store::{Cookie, CookieDomain, CookiePath, RawCookie};
 use dec_from_char::DecimalExtended as _;
-use http::{HeaderMap, HeaderValue as Value, Request as HttpRequest, header::CONTENT_TYPE};
+use http::{HeaderMap, HeaderValue as Value, Request as HttpRequest, header};
 use indexmap::IndexMap;
 use percent_encoding::percent_encode_byte;
 use reqwest::{Body, Client, Method, Request, Url, cookie::CookieStore};
@@ -102,19 +103,22 @@ fn unquote(value: &str) -> &str {
 #[must_use]
 pub fn parse_redirect_cookie(text: &str, url: &Url, now: OffsetDateTime) -> Option<Stored> {
     let mut raw = RawCookie::parse(text.split(';').next()?).ok()?;
-    raw.set_secure(attributes(text, "secure").next().is_some());
+    let first = |name| attributes(text, name).next();
+    raw.set_secure(first("secure").is_some());
     let mut expires = attributes(text, "expires").flatten().find_map(|value| {
-        let date = format!("x=; Expires={}", unquote(value));
-        RawCookie::parse(date).ok()?.expires_datetime()
+        let (date, zone) = unquote(value).rsplit_once(' ')?;
+        let utc = ["GMT", "UT", "UTC", "Z"].contains(&zone.to_ascii_uppercase().as_str());
+        let raw_date = RawCookie::parse(format!("x=; Expires={date} GMT")).ok()?;
+        let stamp = raw_date.expires_datetime()?;
+        (utc && stamp.year() >= 1970).then_some(stamp)
     });
     for age in attributes(text, "max-age") {
         expires = Some(now.saturating_add(SignedDuration::seconds(cookie_integer(age?)?.max(0))));
     }
     raw.set_expires(expires);
     let mut cookie = Cookie::try_from_raw_cookie(&raw, url).ok()?;
-    let version = attributes(text, "version").next().unwrap_or(Some("0"))?;
-    let number = cookie_integer(unquote(version))?;
-    let path = attributes(text, "path").next().unwrap_or(Some(""))?;
+    let number = cookie_integer(unquote(first("version").unwrap_or(Some("0"))?))?;
+    let path = first("path").unwrap_or(Some(""))?;
     let scope = match (path, number) {
         ("", 0) => cookie_path(&cookie.path),
         (_, 2..) if !cookie.expires_by(&now) => return None,
@@ -125,7 +129,7 @@ pub fn parse_redirect_cookie(text: &str, url: &Url, now: OffsetDateTime) -> Opti
     let host = url.host_str()?;
     let local = if host.contains('.') { "" } else { ".local" };
     let mut visible = true;
-    if let Some(domain) = attributes(text, "domain").next() {
+    if let Some(domain) = first("domain") {
         let name = domain?;
         let suffix = name.strip_prefix('.').unwrap_or(name).to_ascii_lowercase();
         let matches = format!(".{host}{local}").ends_with(&format!(".{suffix}"));
@@ -136,8 +140,7 @@ pub fn parse_redirect_cookie(text: &str, url: &Url, now: OffsetDateTime) -> Opti
         cookie.domain = CookieDomain::Suffix(suffix);
     }
     let port = cookie_port(url);
-    let specified = attributes(text, "port").next();
-    let ports = specified.map(|list| list.unwrap_or(&port).split_whitespace().collect());
+    let ports = first("port").map(|list| list.unwrap_or(&port).split_whitespace().collect());
     Some((cookie.into_owned(), ports, visible))
 }
 
@@ -148,7 +151,10 @@ impl CookieStore for RedirectCookies {
         let port = cookie_port(url);
         let mut live = Vec::new();
         let now = (self.1)().truncate_to_second();
-        let batch = cookie_headers.map(header_text);
+        let fields = cookie_headers.map(|value| (header::SET_COOKIE, value.clone()));
+        let headers: HeaderMap = fields.collect();
+        let codec = header_encoding(&headers);
+        let batch = headers.values().map(|raw| decode(raw.as_bytes(), codec));
         let parsed = batch.filter_map(|text| parse_redirect_cookie(&text, url, now));
         for (cookie, ports, visible) in parsed {
             let key = (String::from(&cookie.path), cookie.name().to_owned());
@@ -193,7 +199,6 @@ impl CookieStore for RedirectCookies {
     }
 }
 
-// A key in the URL beats the same key in the explicit params; repeats stay inside their own source.
 pub fn merge_query(url: &mut Url, explicit: &[(String, String)]) {
     if !explicit.is_empty() {
         let original: Vec<_> = url.query_pairs().into_owned().collect();
@@ -225,18 +230,16 @@ impl OutboundRequest {
 
     fn encode_body(&mut self) -> Result<Vec<u8>, TransportError> {
         merge_query(&mut self.url, &self.query);
-        let headers = &mut self.headers;
-        let data = match replace(&mut self.body, RequestBody::Empty) {
-            RequestBody::Empty => Vec::new(),
-            RequestBody::Json(data) => {
-                let json = Value::from_static("application/json");
-                headers.entry(CONTENT_TYPE).or_insert(json);
-                data
+        for (name, value) in &mut self.headers {
+            let auth = matches!(name.as_str(), "authorization" | "proxy-authorization");
+            if auth || matches!(name.as_str(), "x-api-key" | "api-key") {
+                value.set_sensitive(true);
             }
-            RequestBody::Bytes { content_type, data } => {
-                headers.entry(CONTENT_TYPE).or_insert(content_type);
-                data
-            }
+        }
+        let (kind, data) = match replace(&mut self.body, RequestBody::Empty) {
+            RequestBody::Empty => return Ok(Vec::new()),
+            RequestBody::Json(data) => (Value::from_static("application/json"), data),
+            RequestBody::Bytes { content_type, data } => (content_type, data),
             RequestBody::Multipart { boundary, parts } => {
                 let content_type = format!("multipart/form-data; boundary={boundary}");
                 let value = Value::try_from(content_type).map_err(|source| {
@@ -245,18 +248,11 @@ impl OutboundRequest {
                         source,
                     }
                 })?;
-                headers.insert(CONTENT_TYPE, value);
-                encode(&boundary, &parts)?
+                self.headers.insert(header::CONTENT_TYPE, value);
+                return encode(&boundary, &parts);
             }
         };
-        for (name, value) in headers {
-            if matches!(
-                name.as_str(),
-                "authorization" | "proxy-authorization" | "x-api-key" | "api-key"
-            ) {
-                value.set_sensitive(true);
-            }
-        }
+        self.headers.entry(header::CONTENT_TYPE).or_insert(kind);
         Ok(data)
     }
 
@@ -291,7 +287,10 @@ pub fn text_request(
 }
 
 #[must_use]
-pub fn text_headers<Pairs: FromIterator<(String, String)>>(headers: &HeaderMap) -> Pairs {
+pub fn text_headers<Pairs>(headers: &HeaderMap) -> Pairs
+where
+    Pairs: FromIterator<(String, String)>,
+{
     headers
         .iter()
         .map(|(name, value)| (name.as_str().to_owned(), header_text(value)))
