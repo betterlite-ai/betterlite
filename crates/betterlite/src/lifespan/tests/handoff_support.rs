@@ -237,3 +237,14 @@ impl Handoff {
         finish_run(&self.prepared.recording, Ok(())).await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn handoff_shares_strategies() {
+    let run = start_handoff(PLAIN).await;
+    let started = run.started();
+    let outputs = started.outputs();
+    assert!(Arc::ptr_eq(&started.strategies, &outputs.strategies));
+    assert!(outputs.strategies.get().is_none());
+    drop(outputs);
+    run.stop().await;
+}

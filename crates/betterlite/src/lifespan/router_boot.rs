@@ -28,6 +28,7 @@ use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server::shared_ports::cache::{CacheAttachTargets, CacheRuntime, CacheRuntimeEnv};
+use betterlite_server::state::shared::StrategiesSlot;
 use betterlite_server_inference::routing_plugins::PluginResolveError;
 use betterlite_server_ops::cache_settings_update::manager::CacheReinitError;
 use betterlite_server_ops::deployment_checks::DeploymentCheckError;
@@ -57,6 +58,7 @@ pub struct CacheBootInputs<'inputs> {
 }
 
 pub struct CacheBoot {
+    pub strategies: StrategiesSlot,
     pub runtime: CacheRuntime,
     pub usage_redis: Option<Arc<RedisCache>>,
     pub cache_writes: Arc<CacheWriteTracker>,
@@ -137,6 +139,7 @@ pub fn boot_cache(inputs: CacheBootInputs<'_>) -> Result<CacheBoot, RouterBootEr
         cancellation: CancellationToken::new(),
     });
     Ok(CacheBoot {
+        strategies: Arc::default(),
         usage_redis: runtime.usage_redis(),
         runtime,
         cache_writes,
