@@ -132,7 +132,8 @@ class TestCatalog:
     @pytest.mark.parametrize("model", ["lost", "nick"])
     def test_select_fallback_weights(self, model: str, monkeypatch: pytest.MonkeyPatch) -> None:
         router = self.router
-        router.update_settings(fallbacks=[{"*": ["red"]}], model_group_alias={"nick": "lost"})
+        fallbacks: list[JsonValue] = [{"*": ["red"]}]
+        router.update_settings(fallbacks=fallbacks, model_group_alias={"nick": "lost"})
         weights: dict[str, JsonValue] = {
             "nick": {"red-1": 1}, "lost": {"two": 1}, "red": {"red-1": 1},
         }
@@ -181,10 +182,9 @@ def assert_latency(router: Router | Peer, ttl: int) -> None:
     args = router.get_settings()["routing_strategy_args"]
     match args:
         case str():
-            parsed = JSON_OBJECT.validate_json(args)
+            assert JSON_OBJECT.validate_json(args)["ttl"] == ttl
         case object():
-            parsed = JSON_OBJECT.validate_python(args)
-    assert parsed["ttl"] == ttl
+            assert JSON_OBJECT.validate_python(args)["ttl"] == ttl
 
 
 def test_settings_alias_order(routers: tuple[Router, Peer]) -> None:

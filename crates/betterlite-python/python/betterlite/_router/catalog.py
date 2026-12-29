@@ -80,12 +80,6 @@ def _selection(model: str, messages: Messages | None, inputs: str | list[JsonVal
                request: _Request, *, specific: bool | None) -> str:
     options = dict(request)
     options.pop(_PARENT, None)
-    match request.get("litellm_params"):
-        case {"metadata": Mapping() as metadata} as params:
-            clean = {name: value for name, value in metadata.items() if name != _PARENT}
-            options["litellm_params"] = {**params, "metadata": clean}
-        case object():
-            pass
     for name in ("metadata", "litellm_metadata"):
         match request.get(name):
             case Mapping() as bucket:
@@ -108,7 +102,8 @@ def _selection(model: str, messages: Messages | None, inputs: str | list[JsonVal
         "messages": None if messages is None else messages_value(list(messages)),
         "model": model, "input": inputs, "specific_deployment": specific, "request_kwargs": options,
     }
-    return to_json(payload).decode()
+    exclude = {"request_kwargs": {"litellm_params": {"metadata": {_PARENT}}}}
+    return to_json(payload, exclude=exclude).decode()
 
 
 class RouterCatalog:
@@ -133,38 +128,41 @@ class RouterCatalog:
     @routing_strategy_args.setter
     def routing_strategy_args(self, value: dict[str, JsonValue] | None) -> None:
         self._strategy_args = value
+        if self._ready:
+            return
         # This is the last catalog field set before apply_default_settings can open a reader.
-        if not self._ready:
-            cfg = _Attributes.model_validate(self, from_attributes=True)
-            data = cfg.model_dump_json(exclude_unset=True)
-            self._catalog = NativeRouterCatalog(self._native_router, data)
-            self._ready = True
+        cfg = _Attributes.model_validate(self, from_attributes=True)
+        data = cfg.model_dump_json(exclude_unset=True)
+        self._catalog = NativeRouterCatalog(self._native_router, data)
+        self._ready = True
 
     @contextmanager
     def _change(self, *fields: str) -> Iterator[NativeRouterCatalog]:
         with native_errors():
-            live = self._catalog
             try:
-                yield live
+                yield self._catalog
             finally:
-                self.model_list, self.model_names, cfg = _CATALOG.validate_json(live.attributes())
-                if "num_retries" in fields:
-                    self.num_retries = cfg.num_retries
-                if "allowed_fails" in fields:
-                    self.allowed_fails = cfg.allowed_fails
-                if "timeout" in fields:
-                    self.timeout = cfg.timeout
-                if "cooldown_time" in fields:
-                    self.cooldown_time = cfg.cooldown_time
-                if "max_retries" in fields and "max_retries" in cfg.model_fields_set:
-                    self.max_retries = cfg.max_retries
-                if "retry_after" in fields:
-                    self.retry_after = cfg.retry_after
-                if "retry_policy" in fields:
-                    self._retry_policy = cfg.retry_policy
-                if "model_group_retry_policy" in fields:
-                    self.model_group_retry_policy = cfg.model_group_retry_policy
-                self._refresh_routing(cfg, fields)
+                self._refresh(fields)
+
+    def _refresh(self, fields: tuple[str, ...]) -> None:
+        self.model_list, self.model_names, cfg = _CATALOG.validate_json(self._catalog.attributes())
+        if "num_retries" in fields:
+            self.num_retries = cfg.num_retries
+        if "allowed_fails" in fields:
+            self.allowed_fails = cfg.allowed_fails
+        if "timeout" in fields:
+            self.timeout = cfg.timeout
+        if "cooldown_time" in fields:
+            self.cooldown_time = cfg.cooldown_time
+        if "max_retries" in fields and "max_retries" in cfg.model_fields_set:
+            self.max_retries = cfg.max_retries
+        if "retry_after" in fields:
+            self.retry_after = cfg.retry_after
+        if "retry_policy" in fields:
+            self._retry_policy = cfg.retry_policy
+        if "model_group_retry_policy" in fields:
+            self.model_group_retry_policy = cfg.model_group_retry_policy
+        self._refresh_routing(cfg, fields)
 
     def _refresh_routing(self, cfg: _Attributes, fields: tuple[str, ...]) -> None:
         if "model_group_alias" in fields:
@@ -266,8 +264,9 @@ class RouterCatalog:
             "routing_strategy" not in kwargs or kwargs["routing_strategy"] == self.routing_strategy
         ) and kwargs.get("routing_strategy_args") == self._strategy_args:
             kwargs.pop("routing_strategy_args", None)
+        pairs: list[tuple[str, InitValue | models.RoutingStrategy]] = list(kwargs.items())
         with self._change(*kwargs) as catalog:
-            catalog.update_settings(to_json(list(kwargs.items())).decode())
+            catalog.update_settings(to_json(pairs).decode())
 
     def get_available_deployment(
         self, model: str, messages: Messages | None = None,
