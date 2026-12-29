@@ -323,7 +323,7 @@ fn gateway_preserves_upstream_status_and_loads_one_account() {
 
 #[test]
 fn registered_vertex_aliases_override_global_settings() {
-    use betterlite_config::sections::vertex_credential_sources::VertexSettings;
+    use betterlite_config::loader::ConfigLoader;
     use std::collections::BTreeMap;
 
     let fields = BTreeMap::from([
@@ -331,12 +331,13 @@ fn registered_vertex_aliases_override_global_settings() {
         ("vertex_ai_location", "us-east1"),
         ("vertex_ai_credentials", "docs-account.json"),
     ]);
-    let settings = VertexSettings {
-        project: Some("common".to_owned()),
-        location: Some("us-central1".to_owned()),
-        ..VertexSettings::default()
-    };
-    let entry = VertexServicePrepared::configured(&settings, None, &|key| {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("litellm_settings: {vertex_project: common, vertex_location: us-central1}")
+    .unwrap();
+    let settings = &config.sections.vertex_credential_sources;
+    let entry = VertexServicePrepared::configured(settings, None, &|key| {
         fields.get(key).map(|value| (*value).to_owned())
     })
     .unwrap();

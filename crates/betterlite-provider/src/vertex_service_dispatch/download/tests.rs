@@ -18,7 +18,7 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_logging::gcs_mock::payload::MOCK_LOGGING_PAYLOAD;
 use betterlite_models::controls::call_params::TrustedCredentials;
-use betterlite_openai::batches::sdk::Timeout;
+use betterlite_openai::batches::sdk::{Timeout, TimeoutError};
 use betterlite_openai::files::error::FilesError;
 use betterlite_openai::files::records::FileContentRequest;
 use betterlite_vertex::vertex_batch_download::records::ConversionContext;
@@ -31,7 +31,7 @@ use secrecy::SecretString;
 use url::ParseError;
 use uuid::Uuid;
 
-use super::{FileProviderConfig, download, failure, open, streamed};
+use super::{DownloadError, FileProviderConfig, download, open, streamed};
 
 fn client() -> ProxiedClient {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
@@ -96,11 +96,11 @@ async fn downloads_use_the_selected_bucket_and_mock_transport(
     };
     let result = download(&config, &env, &http, &content, operation).await;
     if bucket == "other" {
-        let Err(FilesError::Status(details)) = result else {
-            panic!("expected a bucket mismatch")
+        let Err(error @ (DownloadError::Target(_) | DownloadError::Buffered(_))) = result else {
+            panic!("expected a bucket mismatch");
         };
         assert_eq!(
-            details.message,
+            error.to_string(),
             "file_id bucket does not match the configured storage bucket"
         );
         return;
@@ -176,9 +176,9 @@ async fn invalid_stream_url_keeps_the_parse_error() {
     .await;
     assert!(matches!(
         result,
-        Err(FilesError::BaseUrl {
+        Err(DownloadError::Files(FilesError::BaseUrl {
             source: ParseError::RelativeUrlWithoutBase
-        })
+        }))
     ));
 }
 
@@ -195,7 +195,7 @@ async fn upstream_rejection_is_not_a_prediction_row() {
         None,
     )
     .await;
-    let Err(FilesError::Status(details)) = result else {
+    let Err(DownloadError::Files(FilesError::Status(details))) = result else {
         panic!("expected upstream status")
     };
     assert_eq!(details.status, 429);
@@ -206,11 +206,18 @@ async fn upstream_rejection_is_not_a_prediction_row() {
     assert!(server.finish().unwrap().body.is_empty());
 }
 
-#[test]
-fn missing_bucket_surfaces_the_configuration_error() {
-    let FilesError::Status(details) = failure("bucket is required") else {
-        panic!("expected status")
-    };
-    assert_eq!(details.status, 500);
-    assert_eq!(details.message, "bucket is required");
+#[tokio::test]
+async fn invalid_stream_deadline_keeps_the_timeout_error() {
+    let result = open(
+        &client(),
+        "https://storage.googleapis.com/file",
+        HeaderMap::new(),
+        Timeout::Seconds(-1.0_f64),
+        None,
+    )
+    .await;
+    assert!(matches!(
+        result,
+        Err(DownloadError::Deadline(TimeoutError::Invalid { .. }))
+    ));
 }

@@ -265,19 +265,23 @@ pub(in crate::api) async fn vertex_file(
         fetcher: &(),
         local: &LocalTimeContext { zone },
     };
+    let failure = |status, error: &dyn Display| {
+        FilesError::Status(Box::new(StatusError {
+            status,
+            message: error.to_string(),
+            error_type: None,
+            param: None,
+            code: None,
+        }))
+    };
     let deadline = sdk_timeout(timeout)
         .duration()
-        .map_err(|error| vertex_error(400, &error))?;
+        .map_err(|error| failure(400, &error))?;
     let result = run_file(deployment, operation, deadline, &services)
         .await
-        .map_err(|error| vertex_error(error.status(), &error))?;
+        .map_err(|error| failure(error.status(), &error))?;
     let VertexServiceResult::File(file) = result else {
-        return Err(vertex_error(500, &"expected Vertex file metadata"));
+        return Err(failure(500, &"expected Vertex file metadata"));
     };
     Ok(file)
-}
-
-pub(in crate::api) fn vertex_error(status: u16, error: &dyn Display) -> FilesError {
-    let details = StatusError::from_response(status, error.to_string().as_bytes());
-    FilesError::Status(Box::new(details))
 }

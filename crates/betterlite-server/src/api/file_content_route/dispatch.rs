@@ -34,7 +34,7 @@ use betterlite_openai::files::{
 use betterlite_provider::api::file_provider_selection::{
     FileProviderConfig, file_config_selection,
 };
-use betterlite_provider::vertex_service_dispatch::download::download;
+use betterlite_provider::vertex_service_dispatch::download::{DownloadError, download};
 use chrono::{DateTime, FixedOffset};
 
 use super::open::{NoCache, NoMaterializer};
@@ -45,6 +45,8 @@ use betterlite_vertex::studio_files::RequestParams;
 pub(super) enum DispatchError {
     #[error(transparent)]
     Files(#[from] FilesError),
+    #[error(transparent)]
+    Vertex(#[from] DownloadError),
     #[error(transparent)]
     Azure(#[from] AzureFilesError),
     #[error("the {config} file content call is not implemented in this build")]

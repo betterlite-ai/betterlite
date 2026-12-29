@@ -165,10 +165,12 @@ impl Deployment {
     #[must_use]
     pub fn params(&self) -> VertexParams<'_> {
         VertexParams {
-            credentials: self.credentials.as_deref(),
             project: self.project.as_deref(),
+            ai_project: None,
+            credentials: self.credentials.as_deref(),
+            ai_credentials: None,
             location: self.location.as_deref(),
-            ..VertexParams::default()
+            ai_location: None,
         }
     }
     pub fn resolved(

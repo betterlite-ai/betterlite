@@ -20,6 +20,7 @@ use betterlite_models::resolution::ResolutionContext;
 use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_openai::files::FilesApi;
 use betterlite_openai::files::error::{FilesError, StatusError};
+use betterlite_provider::vertex_service_dispatch::download::DownloadError;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use chrono::Utc;
 use secrecy::SecretString;
@@ -239,10 +240,12 @@ pub(super) fn failure(error: FileContentError<DispatchError>) -> OpenFailure {
 fn dispatch_failure(error: DispatchError) -> OpenFailure {
     match error {
         DispatchError::Files(FilesError::Status(status))
+        | DispatchError::Vertex(DownloadError::Files(FilesError::Status(status)))
         | DispatchError::Azure(AzureFilesError::Files {
             source: FilesError::Status(status),
         }) => OpenFailure::Status(status),
         DispatchError::Files(files) => OpenFailure::Failure(files.to_string()),
+        DispatchError::Vertex(vertex) => OpenFailure::Failure(vertex.to_string()),
         DispatchError::Azure(azure) => OpenFailure::Failure(azure.to_string()),
         DispatchError::Unbuilt { config } => OpenFailure::Failure(format!(
             "the {config} file content call is not implemented in this build"
