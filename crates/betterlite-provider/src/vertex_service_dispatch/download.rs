@@ -1,4 +1,4 @@
-use super::VertexServicePrepared;
+use super::{VertexServicePrepared, files::Storage};
 use betterlite_config::types::Config;
 use betterlite_core::api::batch_provider_cancel::http::sdk_timeout;
 use betterlite_core::api::file_content_stream::target::{
@@ -13,28 +13,26 @@ use betterlite_logging::gcs_client::gcs_storage_auth::{
 };
 use betterlite_logging::gcs_logger::{auth::GoogleCloudAuth, transport::PooledGcsClient};
 use betterlite_logging::gcs_mock::auth::VertexAuth;
-use betterlite_logging::gcs_mock::client::GcsHttpClient;
+use betterlite_logging::gcs_mock::client::{GcsHttpClient, GcsMockClient};
+use betterlite_logging::gcs_mock::request::{GcsReadRequest, GcsRequest};
 use betterlite_models::decisions::Json;
 use betterlite_openai::batches::sdk::Timeout;
 use betterlite_openai::files::error::{FilesError, StatusError};
+use betterlite_openai::files::records::FileContentRequest;
 use betterlite_openai::files::stream::{FileContentStreamingResult, read_error_body};
 use betterlite_vertex::google_count_tokens::transport::header_map;
 use betterlite_vertex::vertex_batch_download::records::ConversionContext;
 use betterlite_vertex::vertex_batch_download::streaming::FileContentStreamingResult as Source;
 use betterlite_vertex::vertex_batch_download::streaming::transform_file_content_stream;
-use betterlite_vertex::vertex_file_content::execution::{
-    ContentRead, error::FileContentError, file_content,
-};
+use betterlite_vertex::vertex_file_content::execution::{ContentRead, file_content};
 use betterlite_vertex::vertex_file_content::settings::ReadDeployment;
 use betterlite_vertex::vertex_files::targets::{ReadTarget, read_url};
 use betterlite_vertex::vertex_gcs_access::bucket::configured_bucket_name;
+use futures_util::stream::once;
 use http::{HeaderMap, Method};
 use jiff::Timestamp;
-use secrecy::{ExposeSecret as _, SecretString};
-use std::collections::BTreeMap;
-use std::fmt::Display;
-use std::num::NonZeroUsize;
-use std::sync::Arc;
+use secrecy::ExposeSecret as _;
+use std::{collections::BTreeMap, fmt::Display, future::ready, num::NonZeroUsize, sync::Arc};
 use uuid::Uuid;
 
 fn failure<E: Display>(error: E) -> FilesError {
@@ -55,10 +53,6 @@ pub async fn download<Provider>(
     let entry = VertexServicePrepared::files(vertex, env, trusted, None).map_err(failure)?;
     let storage = entry.storage;
     let bucket = configured_bucket_name(&storage.buckets).map_err(failure)?;
-    let supplied = trusted.and_then(|fields| fields.values.get("vertex_credentials"));
-    let secret = env.get("VERTEXAI_CREDENTIALS");
-    let fallback = secret.cloned().map(SecretString::from);
-    let account = supplied.or(fallback.as_ref());
     let http = PooledGcsClient {
         client: client.clone(),
     };
@@ -69,31 +63,26 @@ pub async fn download<Provider>(
         ids: Box::new(Uuid::new_v4),
     };
     let disabled = settings.batch_cost_finalize.disable_output_transformation;
-    let (request, chunk_size) = match operation {
+    let (id, chunk_size) = match operation {
         ContentOperation::Streamed {
             request,
             chunk_size,
-        } => (request, chunk_size),
+        } => (&request.file_id, chunk_size),
         ContentOperation::Buffered { request } => {
-            let deployment = read_settings(bucket, account);
-            let read = ContentRead {
-                request,
-                deployment: &deployment,
-                trusted: &storage.trusted,
-                credentials: None,
-                disabled,
-            };
-            return buffered(&base, &read, &mut context).await.map_err(failure);
+            return buffered(&base, request, &storage, disabled, &mut context).await;
         }
     };
-    let id = &request.file_id;
+    let fallback = base.path_service_account.as_ref();
+    let account = storage.account.as_ref().or(fallback);
     let url =
         read_url(id, &storage.buckets, &storage.trusted, ReadTarget::Content).map_err(failure)?;
     let fields = construct_request_headers(&base, &bucket, account, None)
         .await
         .map_err(failure)?;
     let timeout = sdk_timeout(&content.mode.timeout);
-    let source = open(client, &url, header_map(&fields).map_err(failure)?, timeout).await?;
+    let headers = header_map(&fields).map_err(failure)?;
+    let mock = base.is_mock_mode.then_some(&base.client);
+    let source = open(client, &url, headers, timeout, mock).await?;
     streamed(source, &url, disabled, context, chunk_size)
         .await
         .map_err(failure)
@@ -104,7 +93,21 @@ async fn open(
     url: &str,
     headers: HeaderMap,
     timeout: Timeout,
+    mock: Option<&GcsMockClient<PooledGcsClient>>,
 ) -> Result<Source, FilesError> {
+    if let Some(mocked) = mock {
+        let read = GcsReadRequest {
+            url: url.to_owned(),
+            headers,
+            params: BTreeMap::new(),
+            follow_redirects: None,
+        };
+        let reply = mocked.send(GcsRequest::Get(read)).await.map_err(failure)?;
+        return Ok(Source {
+            headers: reply.headers,
+            stream: Box::pin(once(ready(Ok(reply.body)))),
+        });
+    }
     let outbound = OutboundRequest {
         method: Method::GET,
         url: url.parse().map_err(failure)?,
@@ -114,24 +117,16 @@ async fn open(
         deadline: timeout.duration().map_err(failure)?,
     };
     let answer = client.send(outbound).await.map_err(failure)?;
-    let status = answer.response.status().as_u16();
-    if !answer.response.status().is_success() {
+    let status = answer.response.status();
+    if !status.is_success() {
         let body = read_error_body(answer.body_stream()).await;
-        let error = StatusError::from_response(status, &body);
+        let error = StatusError::from_response(status.as_u16(), &body);
         return Err(FilesError::Status(Box::new(error)));
     }
     Ok(Source {
         headers: answer.response.headers().clone(),
         stream: answer.body_stream(),
     })
-}
-
-fn read_settings(bucket: String, account: Option<&SecretString>) -> ReadDeployment {
-    ReadDeployment {
-        gcs_bucket_name: Some(Json::Text(bucket)),
-        bucket_name: None,
-        vertex_credentials: account.map(|key| Json::Text(key.expose_secret().to_owned())),
-    }
 }
 
 pub async fn streamed(
@@ -150,10 +145,25 @@ pub async fn streamed(
 
 pub async fn buffered<Auth: VertexAuth + Clone, Http: GcsHttpClient>(
     base: &GcsBucketBase<Auth, Http>,
-    read: &ContentRead<'_>,
+    request: &FileContentRequest,
+    storage: &Storage,
+    disabled: bool,
     state: &mut ConversionContext,
-) -> Result<ContentReply, FileContentError<Auth, Http>> {
-    let result = file_content(base, read, state).await?;
+) -> Result<ContentReply, FilesError> {
+    let account = storage.account.as_ref();
+    let deployment = ReadDeployment {
+        gcs_bucket_name: storage.buckets.deployment.clone().map(Json::Text),
+        bucket_name: storage.buckets.deployment_alias.clone().map(Json::Text),
+        vertex_credentials: account.map(|key| Json::Text(key.expose_secret().to_owned())),
+    };
+    let read = ContentRead {
+        request,
+        deployment: &deployment,
+        trusted: &storage.trusted,
+        credentials: None,
+        disabled,
+    };
+    let result = file_content(base, &read, state).await.map_err(failure)?;
     Ok(ContentReply::Buffered(Box::new(result)))
 }
 

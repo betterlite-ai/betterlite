@@ -6,7 +6,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use betterlite_bedrock::s3_access::TrustedModelCredentials;
 use betterlite_core::api::file_content_stream::target::ContentReply;
 use betterlite_logging::gcs_client::gcs_storage_auth::initialization_behaviors::initialize;
 use betterlite_logging::gcs_mock::auth::{
@@ -14,17 +13,14 @@ use betterlite_logging::gcs_mock::auth::{
 };
 use betterlite_logging::gcs_mock::client::{GcsHttpClient, GcsHttpResponse};
 use betterlite_logging::gcs_mock::request::GcsRequest;
-use betterlite_models::decisions::Json;
 use betterlite_openai::files::records::FileContentRequest;
 use betterlite_vertex::vertex_batch_download::records::ConversionContext;
-use betterlite_vertex::vertex_file_content::execution::ContentRead;
-use betterlite_vertex::vertex_file_content::settings::ReadDeployment;
 use http::HeaderMap;
 use indexmap::IndexMap;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use uuid::Uuid;
 
-use crate::vertex_service_dispatch::download::buffered;
+use crate::vertex_service_dispatch::{download::buffered, files::Storage};
 
 #[derive(Clone, Debug)]
 struct Bucket;
@@ -34,8 +30,9 @@ impl VertexAuth for Bucket {
     type Error = Infallible;
     async fn ensure_access_token_async(
         &self,
-        _request: EnsureAccessToken,
+        request: EnsureAccessToken,
     ) -> Result<AccessToken, Self::Error> {
+        assert_eq!(request.credentials.unwrap().expose_secret(), "chosen.json");
         Ok(AccessToken {
             token: SecretString::from("read"),
             project_id: "p".to_owned(),
@@ -84,23 +81,16 @@ async fn buffered_read_uses_the_deployment_and_returns_binary_content() {
         extra_body: IndexMap::new(),
         timeout: None,
     };
-    let deployment = ReadDeployment {
-        gcs_bucket_name: Some(Json::Text("docs".to_owned())),
-        bucket_name: None,
-        vertex_credentials: None,
-    };
-    let read = ContentRead {
-        request: &request,
-        deployment: &deployment,
-        credentials: None,
-        trusted: &TrustedModelCredentials::default(),
-        disabled: false,
-    };
+    let mut storage = Storage::default();
+    storage.buckets.deployment = Some("docs".to_owned());
+    storage.account = Some(SecretString::from("chosen.json"));
     let mut conversion = ConversionContext {
         now: 100,
         ids: Box::new(Uuid::nil),
     };
-    let reply = buffered(&base, &read, &mut conversion).await.unwrap();
+    let reply = buffered(&base, &request, &storage, false, &mut conversion)
+        .await
+        .unwrap();
     let ContentReply::Buffered(content) = reply else {
         panic!("expected a buffered file");
     };

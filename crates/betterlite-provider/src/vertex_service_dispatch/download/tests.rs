@@ -1,29 +1,126 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
-use betterlite_core::api::file_content_stream::target::ContentReply;
+use betterlite_core::api::file_content_stream::target::{
+    ContentLogger, ContentMode, ContentOperation, ContentReply, GenericContent, NewLogger,
+};
+use betterlite_core::api::file_http_content::config::ContentParams;
+use betterlite_core::api::resource_sdk_settings::timeout::FineTuningTimeout;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
-use betterlite_models::decisions::Json;
+use betterlite_logging::gcs_mock::payload::MOCK_LOGGING_PAYLOAD;
+use betterlite_models::controls::call_params::TrustedCredentials;
 use betterlite_openai::batches::sdk::Timeout;
 use betterlite_openai::files::error::FilesError;
+use betterlite_openai::files::records::FileContentRequest;
 use betterlite_vertex::vertex_batch_download::records::ConversionContext;
+use chrono::Utc;
 use futures_util::StreamExt as _;
 use http::HeaderMap;
+use indexmap::IndexMap;
+use rstest::rstest;
 use secrecy::SecretString;
 use uuid::Uuid;
 
-use super::{failure, open, read_settings, streamed};
+use super::{download, failure, open, streamed};
 
 fn client() -> ProxiedClient {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     ProxiedClient::outbound(&Arc::new(policy)).unwrap()
+}
+
+#[rstest]
+#[case::buffered("docs", false)]
+#[case::streamed("docs", true)]
+#[case::other_buffered("other", false)]
+#[case::other_streamed("other", true)]
+#[tokio::test]
+async fn downloads_use_the_selected_bucket_and_mock_transport(
+    #[case] bucket: &str,
+    #[case] streaming: bool,
+) {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("")
+    .unwrap();
+    let env = BTreeMap::from([
+        ("GCS_MOCK".to_owned(), "true".to_owned()),
+        ("GCS_MOCK_LATENCY_MS".to_owned(), "0".to_owned()),
+        ("GCS_BUCKET_NAME".to_owned(), "other".to_owned()),
+    ]);
+    let trusted = TrustedCredentials {
+        values: BTreeMap::from([("gcs_bucket_name".to_owned(), SecretString::from("docs"))]),
+    };
+    let content = GenericContent {
+        config: (),
+        params: ContentParams::default(),
+        trusted: Some(&trusted),
+        headers: BTreeMap::new(),
+        logger: ContentLogger::Created(Box::new(NewLogger {
+            call_type: "afile_content",
+            start_time: Utc::now().fixed_offset(),
+            litellm_call_id: "download".to_owned(),
+            function_id: "read".to_owned(),
+        })),
+        client: None,
+        mode: ContentMode {
+            is_async: true,
+            timeout: FineTuningTimeout::Seconds(10.0),
+        },
+    };
+    let http = client();
+    let expected = serde_json::to_vec(&MOCK_LOGGING_PAYLOAD).unwrap();
+    let request = FileContentRequest {
+        file_id: format!("gs://{bucket}/litellm-vertex-files/f"),
+        extra_headers: IndexMap::new(),
+        extra_body: IndexMap::from([("gcs_bucket_name".to_owned(), "other".to_owned())]),
+        timeout: None,
+    };
+    let operation = if streaming {
+        ContentOperation::Streamed {
+            request: &request,
+            chunk_size: NonZeroUsize::new(37),
+        }
+    } else {
+        ContentOperation::Buffered { request: &request }
+    };
+    let result = download(&config, &env, &http, &content, operation).await;
+    if bucket == "other" {
+        let Err(FilesError::Status(details)) = result else {
+            panic!("expected a bucket mismatch")
+        };
+        assert_eq!(
+            details.message,
+            "file_id bucket does not match the configured storage bucket"
+        );
+        return;
+    }
+    match result.unwrap() {
+        ContentReply::Buffered(file) => {
+            assert!(!streaming);
+            assert_eq!(file.body, expected);
+            assert_eq!(file.headers["content-length"], expected.len().to_string());
+        }
+        ContentReply::Streamed(mut file) => {
+            assert!(streaming);
+            let mut bytes = Vec::new();
+            while let Some(chunk) = file.stream.next().await {
+                let part = chunk.unwrap();
+                assert!(part.len() <= 37);
+                bytes.extend(part);
+            }
+            assert_eq!(bytes, expected);
+        }
+    }
 }
 
 #[tokio::test]
@@ -36,9 +133,15 @@ async fn transformed_get_preserves_generation_and_removes_source_length() {
     .unwrap();
     let path = "/storage/v1/b/docs/o/litellm-vertex-files%2Fpublishers%2Fgoogle%2Fmodels%2Fgemini-2.5-flash%2Fpredictions.jsonl?alt=media";
     let url = format!("http://{}{path}", server.address);
-    let source = open(&client(), &url, HeaderMap::new(), Timeout::Seconds(10.0))
-        .await
-        .unwrap();
+    let source = open(
+        &client(),
+        &url,
+        HeaderMap::new(),
+        Timeout::Seconds(10.0),
+        None,
+    )
+    .await
+    .unwrap();
     let state = ConversionContext {
         now: 10,
         ids: Box::new(Uuid::nil),
@@ -65,7 +168,14 @@ async fn upstream_rejection_is_not_a_prediction_row() {
     let body = r#"{"error":{"message":"slow down","type":"rate_limit_error","param":"file","code":"quota"}}"#;
     let server = serve(reply("429 Too Many Requests", &[], body), Duration::ZERO).unwrap();
     let url = format!("http://{}/file", server.address);
-    let result = open(&client(), &url, HeaderMap::new(), Timeout::Seconds(10.0)).await;
+    let result = open(
+        &client(),
+        &url,
+        HeaderMap::new(),
+        Timeout::Seconds(10.0),
+        None,
+    )
+    .await;
     let Err(FilesError::Status(details)) = result else {
         panic!("expected upstream status")
     };
@@ -78,18 +188,7 @@ async fn upstream_rejection_is_not_a_prediction_row() {
 }
 
 #[test]
-fn buffered_settings_and_internal_failures_keep_their_own_fields() {
-    let secret = SecretString::from("chosen.json");
-    let settings = read_settings("docs".to_owned(), Some(&secret));
-    assert_eq!(
-        settings.gcs_bucket_name,
-        Some(Json::Text("docs".to_owned()))
-    );
-    assert_eq!(
-        settings.vertex_credentials,
-        Some(Json::Text("chosen.json".to_owned()))
-    );
-    assert!(settings.bucket_name.is_none());
+fn missing_bucket_surfaces_the_configuration_error() {
     let FilesError::Status(details) = failure("bucket is required") else {
         panic!("expected status")
     };

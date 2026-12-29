@@ -13,7 +13,7 @@ use betterlite_vertex::vertex_batch_lifecycle::error::VertexBatchLifecycleError;
 use betterlite_vertex::vertex_batch_records::response::BatchList;
 use betterlite_vertex::vertex_batch_records::types::VertexAIBatchPredictionJob;
 use http::Method;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use uuid::Uuid;
 
 use super::VertexServiceRequest;
@@ -327,7 +327,13 @@ fn gateway_storage_uses_only_the_selected_snapshot_and_environment() {
     use std::collections::BTreeMap;
     let mut defaults = VertexSettings::default();
     defaults.project = Some("common".to_owned());
-    let env = BTreeMap::from([("GCS_BUCKET_NAME".to_owned(), "global".to_owned())]);
+    let env = BTreeMap::from([
+        ("GCS_BUCKET_NAME".to_owned(), "global".to_owned()),
+        (
+            "VERTEXAI_CREDENTIALS".to_owned(),
+            "fallback.json".to_owned(),
+        ),
+    ]);
     let fields = TrustedCredentials {
         values: [
             ("vertex_project", "project"),
@@ -355,6 +361,10 @@ fn gateway_storage_uses_only_the_selected_snapshot_and_environment() {
         selected.storage.buckets.deployment_alias.as_deref(),
         Some("alias")
     );
+    assert_eq!(
+        selected.storage.account.unwrap().expose_secret(),
+        "account.json"
+    );
     assert!(selected.custom_endpoint);
     assert!(selected.storage.trusted.allows_legacy());
     let other = VertexServicePrepared::files(&defaults, &env, None, None).unwrap();
@@ -362,6 +372,10 @@ fn gateway_storage_uses_only_the_selected_snapshot_and_environment() {
     assert!(other.credentials.is_none());
     assert_eq!(other.storage.buckets.environment.as_deref(), Some("global"));
     assert!(other.storage.buckets.deployment.is_none());
+    assert_eq!(
+        other.storage.account.unwrap().expose_secret(),
+        "fallback.json"
+    );
     assert!(!other.custom_endpoint);
     assert!(!other.storage.trusted.allows_legacy());
 }

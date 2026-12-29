@@ -9,10 +9,8 @@ use betterlite_vertex::gemini_thinking::settings::{
 use betterlite_vertex::vertex_gcs_access::bucket::{
     BucketCandidates, GCS_BATCH_BUCKET_ENV, GCS_BUCKET_ENV,
 };
-use secrecy::ExposeSecret as _;
-use std::collections::BTreeMap;
-use std::pin::pin;
-use std::time::Duration;
+use secrecy::{ExposeSecret as _, SecretString};
+use std::{collections::BTreeMap, pin::pin, time::Duration};
 
 use betterlite_core::api::vertex_service_bindings::{
     BatchProjection, ProjectionError, normalize_roles,
@@ -47,6 +45,7 @@ use crate::operation::success;
 pub struct Storage {
     pub buckets: BucketCandidates,
     pub trusted: TrustedModelCredentials,
+    pub account: Option<SecretString>,
 }
 
 pub struct BatchRows<'call> {
@@ -98,12 +97,10 @@ pub async fn prepare_upload<'file, Fetch: RemoteMediaFetcher + Sync>(
     id: Uuid,
     context: &RowContext<'_, BatchRows<'_>, Fetch>,
 ) -> Result<FileOperation<'file>, PreparationError> {
-    let selection = select_upload(&request, &BatchJsonlFiles)?;
-    let mime = selection
-        .content_type()
-        .unwrap_or("application/octet-stream");
+    let chosen = select_upload(&request, &BatchJsonlFiles)?;
+    let mime = chosen.content_type().unwrap_or("application/octet-stream");
     let content_type = HeaderValue::from_static(mime);
-    let data = match selection {
+    let data = match chosen {
         SelectedUpload::Bytes(data) => data,
         SelectedUpload::Converted(file) | SelectedUpload::Passthrough(file) => {
             let limits = context.mappers.projection.limits;
@@ -201,7 +198,10 @@ impl VertexServicePrepared {
         let field = |key: &str| Some(credentials?.values.get(key)?.expose_secret().to_owned());
         let mut deployment = Self::configured(settings, base, field)?;
         let legacy = "allow_legacy_cloud_file_ids";
+        let account = field("vertex_credentials")
+            .or_else(|| environment.get("VERTEXAI_CREDENTIALS").cloned());
         deployment.storage = Storage {
+            account: account.map(SecretString::from),
             buckets: BucketCandidates {
                 deployment: field("gcs_bucket_name"),
                 deployment_alias: field("bucket_name"),
