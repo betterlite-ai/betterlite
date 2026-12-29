@@ -203,17 +203,17 @@ impl Monitor {
             let class = ErrorClass::ApiConnection(Box::new(context(message, None, None)));
             attempt.failure(&class, None).await;
         } else {
-            self.finish(&attempt, chunks);
+            self.finish(&attempt, &chunks);
         }
     }
-    fn finish<F: FnOnce() -> Option<Vec<Json>>>(&mut self, attempt: &Attempt, chunks: F) {
+    fn finish(&mut self, attempt: &Attempt, read_chunks: &dyn Fn() -> Option<Vec<Json>>) {
         if attempt.call_type == "atext_completion" {
-            if let Some(assembled) = chunks().and_then(|rows| rows.into_iter().next()) {
+            if let Some(assembled) = read_chunks().and_then(|rows| rows.into_iter().next()) {
                 attempt.success(total_tokens(&assembled));
             }
             return;
         }
-        let chunks = self.usage.is_empty().then(chunks).flatten();
+        let chunks = self.usage.is_empty().then(read_chunks).flatten();
         for chunk in chunks.into_iter().flatten() {
             self.record(&chunk, attempt);
         }
