@@ -271,6 +271,72 @@ async fn assert_chat_exchange(app: Router, streaming: bool) {
 }
 
 #[tokio::test]
+async fn mcp_round_isolates_bridge_reply() {
+    let provider = continuation_for("127.0.0.1:8000".parse().unwrap()).provider;
+    let nested = provider.mcp_round();
+    assert!(!Arc::ptr_eq(&nested.bridged, &provider.bridged));
+    assert!(Arc::ptr_eq(&nested.tool_calls, &provider.tool_calls));
+    assert!(Arc::ptr_eq(&nested.sdk, &provider.sdk));
+}
+
+#[rstest]
+#[case::credentials(r#"{"secret_fields":{"raw_headers":42}}"#, "null", "raw_headers")]
+#[case::guardrails(r#"{"guardrails":false}"#, "null", "sequence")]
+#[case::metadata("{}", r#"{"guardrails":false}"#, "metadata.guardrails")]
+#[tokio::test]
+async fn invalid_discovery_input(
+    #[case] fields: &str,
+    #[case] metadata: &str,
+    #[case] reason: &str,
+) {
+    use betterlite_core::api::responses_create::interception::{
+        CreateInterception as _, DispatchArgs,
+    };
+    use std::error::Error as _;
+    let provider = continuation_for("127.0.0.1:8000".parse().unwrap()).provider;
+    let gateway = mcp_calls::interception(&provider).await;
+    let tools: Vec<_> = serde_json::from_str(
+        r#"[{"type":"mcp","server_label":"alpha","server_url":"litellm_proxy/mcp/alpha"}]"#,
+    )
+    .unwrap();
+    let metadata = serde_json::from_str(metadata).unwrap();
+    let args = DispatchArgs {
+        model: "gpt-4o",
+        input: &serde_json::from_str(r#""go""#).unwrap(),
+        metadata: Some(&metadata),
+        kwargs: &serde_json::from_str(fields).unwrap(),
+        is_async: true,
+        tools: Some(&tools),
+        include: None,
+        instructions: None,
+        max_output_tokens: None,
+        prompt: None,
+        parallel_tool_calls: None,
+        previous_response_id: None,
+        reasoning: None,
+        store: None,
+        background: None,
+        stream: None,
+        temperature: None,
+        text: None,
+        tool_choice: None,
+        top_p: None,
+        truncation: None,
+        user: None,
+        extra_headers: None,
+        extra_query: None,
+        extra_body: None,
+        timeout: None,
+        custom_llm_provider: None,
+    };
+    let Err(failure) = gateway.mcp(&args, ()).await else {
+        panic!("malformed MCP context reached dispatch")
+    };
+    let cause = failure.source().unwrap().to_string();
+    assert!(cause.contains(reason), "{cause}");
+}
+
+#[tokio::test]
 async fn mcp_execution_identity() {
     use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
     use betterlite_auth::resolved_key::credential::safe_hash_api_key;

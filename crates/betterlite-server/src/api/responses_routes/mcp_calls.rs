@@ -1,4 +1,4 @@
-use super::{chat::BridgedReply, dispatch::Dispatched, handler::placed, provider::Provider};
+use super::{dispatch::Dispatched, handler::placed, provider::Provider};
 use crate::app::mcp::llm_tools::{McpLlmTools, logging::state};
 use crate::app::mcp::state::McpState;
 use async_trait::async_trait;
@@ -48,10 +48,7 @@ impl GatewayCreate for Provider {
     async fn create(&self, call: &DispatchCall) -> Result<Created<()>, RoundError> {
         let create = call.create_call().map_err(FollowUpError::CreateCall)?;
         let request = placed(create, &self.deployment);
-        let nested = Self {
-            bridged: BridgedReply::default(),
-            ..self.clone()
-        };
+        let nested = self.mcp_round();
         let area = McpState::shared(&self.server);
         let data = serde_json::from_value(serde_json::json!({
             "model":call.model,"call_type":"aresponses","litellm_call_id":(area.id)().to_string(),"stream":request.stream

@@ -120,6 +120,13 @@ type RouteDeps<'call> =
     ResponsesCreateDeps<'call, Provider, RouteConfigs<'call>, Provider, Continuation, ()>;
 
 impl Provider {
+    pub(super) fn mcp_round(&self) -> Self {
+        Self {
+            bridged: BridgedReply::default(),
+            ..self.clone()
+        }
+    }
+
     pub(super) async fn invoke(
         &self,
         call: &ResponsesCreateCall,
