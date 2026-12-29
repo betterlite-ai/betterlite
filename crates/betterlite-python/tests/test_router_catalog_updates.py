@@ -1,5 +1,4 @@
 import asyncio
-from collections.abc import Mapping
 from copy import deepcopy
 from typing import Final
 
@@ -14,7 +13,7 @@ from test_router_catalog import AuthBucket, Peer
 import betterlite
 from betterlite import Router
 from betterlite._completion.arguments import JSON_OBJECT
-from betterlite.types.router import RetryPolicy, RouterRateLimitError
+from betterlite.types.router import RetryPolicy, RouterRateLimitError, RoutingStrategy
 
 routers = cases.routers
 red_pair = cases.red_pair
@@ -91,9 +90,7 @@ class TestCatalog:
     def test_select_parent_span(self, package: str, location: str, *, asynchronous: bool) -> None:
         span = NonRecordingSpan(INVALID_SPAN_CONTEXT)
         bucket: dict[str, NonRecordingSpan] = {SPAN: span}
-        options: dict[str, JsonValue | AuthBucket | Mapping[str, AuthBucket] | NonRecordingSpan] = {
-            **cases.EXCLUDED,
-        }
+        options: dict[str, cases.RequestValue] = {**cases.EXCLUDED}
         if location == "root":
             options[SPAN] = span
         elif location == "litellm_params":
@@ -116,15 +113,19 @@ class TestCatalog:
             assert options == original
             assert bucket[SPAN] is span
 
-    def test_select_literal_prefix(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @pytest.mark.parametrize("prefix", ["route:", "os.environ/BLUE:"])
+    def test_select_literal_prefix(self, monkeypatch: pytest.MonkeyPatch, prefix: str) -> None:
         monkeypatch.delenv("BLUE", raising=False)
+        if prefix == "route:":
+            self.router.update_settings(enable_tag_filtering=True)
+            self.router.tag_routing_prefix = prefix
+            self.router.reset()
+        else:
+            self.router.update_settings(enable_tag_filtering=True, tag_routing_prefix=prefix)
         self.router.set_model_list(deepcopy(cases.RANKED_ROWS))
-        self.router.update_settings(
-            enable_tag_filtering=True, tag_routing_prefix="os.environ/BLUE:",
-        )
-        assert self.router.tag_routing_prefix == "os.environ/BLUE:"
-        assert self.router.get_settings()["tag_routing_prefix"] == "os.environ/BLUE:"
-        options: dict[str, JsonValue] = {"metadata": {"tags": ["os.environ/BLUE:deep"]}}
+        assert self.router.tag_routing_prefix == prefix
+        assert self.router.get_settings()["tag_routing_prefix"] == prefix
+        options: dict[str, JsonValue] = {"metadata": {"tags": [f"{prefix}deep"]}}
         result = asyncio.run(self.router.async_get_available_deployment("pool", options))
         assert result["model_info"]["id"] == "deep"
 
@@ -132,24 +133,7 @@ class TestCatalog:
     @pytest.mark.parametrize("model", ["lost", "nick"])
     def test_select_fallback_weights(self, model: str, monkeypatch: pytest.MonkeyPatch) -> None:
         router = self.router
-        fallbacks: list[JsonValue] = [{"*": ["red"]}]
-        router.update_settings(fallbacks=fallbacks, model_group_alias={"nick": "lost"})
-        weights: dict[str, JsonValue] = {
-            "nick": {"red-1": 1}, "lost": {"two": 1}, "red": {"red-1": 1},
-        }
-        options: dict[str, JsonValue] = {"_router_weights": weights}
-        direct = router.get_available_deployment(model, request_kwargs=deepcopy(options))
-        awaited = asyncio.run(router.async_get_available_deployment(model, deepcopy(options)))
-        assert (direct["model_info"]["id"], awaited["model_info"]["id"]) == ("red-1", "two")
-        weights["purple"] = {"two": 1}
-        router.update_settings(model_group_alias={"nick": "lost", "red": "purple"})
-        aliased = router.get_available_deployment(model, request_kwargs=deepcopy(options))
-        assert aliased["model_info"]["id"] == "two"
-        router.update_settings(fallbacks=[], model_group_alias={"nick": "red", "red": "purple"})
-        chained = router.get_available_deployment("nick", request_kwargs=deepcopy(options))
-        single = asyncio.run(router.async_get_available_deployment("nick", deepcopy(options)))
-        assert (chained["model_info"]["id"], single["model_info"]["id"]) == ("two", "red-1")
-
+        cases.check_fallback_weights(router, model)
         router.update_settings(model_group_alias={"nick": "red"})
         monkeypatch.setitem(betterlite.model_alias_map, "red", "green")
         monkeypatch.setitem(litellm.model_alias_map, "red", "green")
@@ -165,13 +149,29 @@ class TestCatalog:
             router.get_available_deployment("nick", request_kwargs=mapped)
         assert caught.value.model == "green"
 
-    def test_settings_latency_args(self) -> None:
+    def test_settings_restore_args(self) -> None:
+        self.router.update_settings(routing_strategy_args={"ttl": 10})
+        self.router.update_settings(routing_strategy=cases.LATENCY)
+        self.router.routing_strategy_args = {"ttl": 42}
+        assert_latency(self.router, 3600)
+        self.router.update_settings(routing_strategy_args={"ttl": 10})
+        assert_latency(self.router, 10)
+
+    def test_settings_latency_args(self, routers: tuple[Router, Peer]) -> None:
         router = self.router
         router.update_settings(routing_strategy=cases.LATENCY, routing_strategy_args={"ttl": 10})
         router.routing_strategy_args = {"ttl": 42}
         assert router.routing_strategy_args == {"ttl": 42}
         assert_latency(router, 10)
         router.update_settings(routing_strategy_args={"ttl": 42})
+        assert_latency(router, 10)
+        args: dict[str, JsonValue] = {"ttl": 42}
+        if router is routers[0]:
+            routers[0].update_settings(routing_strategy=RoutingStrategy.LATENCY_BASED,
+                                       routing_strategy_args=args)
+        else:
+            routers[1].update_settings(routing_strategy=cases.ReferenceStrategy.LATENCY_BASED,
+                                       routing_strategy_args=args)
         assert_latency(router, 10)
         router.update_settings(routing_strategy_args={"ttl": 60})
         assert router.routing_strategy_args == {"ttl": 60}
@@ -185,6 +185,13 @@ def assert_latency(router: Router | Peer, ttl: int) -> None:
             assert JSON_OBJECT.validate_json(args)["ttl"] == ttl
         case object():
             assert JSON_OBJECT.validate_python(args)["ttl"] == ttl
+
+
+def test_settings_direct_policy(routers: tuple[Router, Peer]) -> None:
+    router, reference = routers
+    router.model_group_retry_policy = {"red": RetryPolicy(DefaultRetries=1)}
+    reference.model_group_retry_policy = {"red": cases.MODELS.RetryPolicy(DefaultRetries=1)}
+    cases.compare_settings(router, reference)
 
 
 def test_settings_alias_order(routers: tuple[Router, Peer]) -> None:

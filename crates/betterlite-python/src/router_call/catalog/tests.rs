@@ -283,6 +283,19 @@ fn catalog_aliases_and_groups() {
             .available_deployment(py, r#"{"model":"pool"}"#)
             .unwrap_err();
         assert!(error.is_instance_of::<NativeError>(py));
+        let ordered = r#"[["model_group_alias",[["zeta","red"],["alpha",{"model":"red","hidden":false}]]],["tag_routing_prefix","os.environ/BLUE:"]]"#;
+        catalog.update_settings(ordered).unwrap();
+        let names = catalog.model_names("null").unwrap();
+        assert_eq!(names, r#"["zeta","alpha","red"]"#);
+        let applied = catalog.target.data.live.router.applied_settings();
+        let prefix = applied.tag_routing_prefix.as_deref();
+        assert_eq!(prefix, Some("os.environ/BLUE:"));
+        let clear = r#"[["tag_routing_prefix",null],["model_group_alias",[["alpha","red"],["zeta","red"]]]]"#;
+        catalog.update_settings(clear).unwrap();
+        let reset = catalog.target.data.live.router.applied_settings();
+        assert_eq!(reset.tag_routing_prefix.as_deref(), Some(""));
+        let reordered = catalog.model_names("null").unwrap();
+        assert_eq!(reordered, r#"["alpha","zeta","red"]"#);
     });
 }
 
@@ -291,7 +304,13 @@ fn catalog_selectors() {
     Python::initialize();
     Python::attach(|py| {
         let mut catalog = fixture(py);
-        catalog.update_settings(r#"[["routing_strategy","latency-based-routing"],["routing_strategy_args",{"ttl":42}]]"#).unwrap();
+        let initial = r#"[["routing_strategy_args",{"ttl":42}]]"#;
+        catalog.update_settings(initial).unwrap();
+        let enable = r#"[["routing_strategy","latency-based-routing"]]"#;
+        catalog.update_settings(enable).unwrap();
+        catalog.update_settings(initial).unwrap();
+        let bad = r#"[["timeout","bad"],["routing_strategy_args",{"ttl":92}]]"#;
+        catalog.update_settings(bad).unwrap_err();
         let settings = values(&catalog.get_settings().unwrap());
         let Some(Json::Text(args)) = settings.get("routing_strategy_args") else {
             panic!("expected latency args");
@@ -448,11 +467,15 @@ fn catalog_request_fields() {
 
 #[test]
 fn catalog_selection_controls() {
-    let json = r#"{"model":"red","request_kwargs":{"_excluded_deployment_ids":["a"],"_retry_skipped_deployment_ids":["b"],"routing_strategy":"simple-shuffle","metadata":{"user_api_key_team_id":"one","user_api_key_auth":{"user_role":"proxy_admin"}},"litellm_metadata":{"user_api_key_team_id":"two"}}}"#;
+    let json = r#"{"model":"red","request_kwargs":{"_excluded_deployment_ids":["a"],"_retry_skipped_deployment_ids":["b"],"routing_strategy":"simple-shuffle","metadata":{"user_api_key_team_id":"one","user_api_key_auth":{"user_role":"proxy_admin","models":["staff",7,"free"],"team_models":[true,"other"]}},"litellm_metadata":{"user_api_key_team_id":"two"}}}"#;
     let request: Selection = decode(json).unwrap();
     let options = request.request_kwargs.unwrap();
     assert_eq!(options.authority().team_id, Some("one"));
     assert!(options.authority().proxy_admin);
+    let grants = options.grants("metadata").unwrap();
+    assert_eq!(grants.models, ["staff", "free"]);
+    assert_eq!(grants.team_models, ["other"]);
+    assert!(options.grants("litellm_metadata").is_none());
     let ordinary: Selection = decode(&json.replace("proxy_admin", "user")).unwrap();
     assert!(!ordinary.request_kwargs.unwrap().authority().proxy_admin);
     assert_eq!(options.excluded.unwrap(), ["a"]);
@@ -598,6 +621,14 @@ fn catalog_access_filter() {
         assert_eq!(catalog.available_deployment(py, &team).unwrap(), first);
         let direct = weighted.replace("staff", "red");
         assert_eq!(select_async(&catalog, &direct).unwrap(), added);
+        let private = r#"{"model_name":"blue","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"id":"c","team_id":"team","team_public_model_name":"public"}}"#;
+        let row = catalog.add_deployment(private).unwrap();
+        let missing = r#"{"model":"public","request_kwargs":{"metadata":{"user_api_key_auth":{"user_role":"proxy_admin"}}}}"#;
+        assert_eq!(catalog.available_deployment(py, missing).unwrap(), row);
+        let error = select_async(&catalog, missing).unwrap_err();
+        assert!(error.to_string().contains("RouterRateLimitError"));
+        let named = missing.replace(r#""metadata""#, r#""model":"public","metadata""#);
+        assert_eq!(select_async(&catalog, &named).unwrap(), row);
     });
 }
 
@@ -655,37 +686,6 @@ fn catalog_usage_limit() {
         let limit = catalog.available_deployment(py, &unknown).unwrap_err();
         assert!(limit.to_string().contains("RouterRateLimitError"));
         assert_eq!(select_async(&catalog, &unknown).unwrap(), exact);
-    });
-}
-
-#[test]
-fn catalog_fallback_weights() {
-    Python::initialize();
-    Python::attach(|py| {
-        let mut catalog = fixture(py);
-        catalog.add_deployment(&ROW.replace("blue", "red")).unwrap();
-        let settings =
-            r#"[["fallbacks",[{"*":["red"]}]],["model_group_alias",{"nick":"missing"}]]"#;
-        catalog.update_settings(settings).unwrap();
-        let body = r#"{"model":"nick","request_kwargs":{"_router_weights":{"nick":{"a":1},"missing":{"b":1},"red":{"a":1}}}}"#;
-        let direct = catalog.available_deployment(py, body).unwrap();
-        assert_eq!(direct, catalog.deployment(r#""a""#).unwrap());
-        let fallback = select_async(&catalog, body).unwrap();
-        assert_eq!(fallback, catalog.deployment(r#""b""#).unwrap());
-        let groups = r#"[["routing_groups",[{"group_name":"pool","models":["red"],"routing_strategy":"usage-based-routing"}]]]"#;
-        catalog.update_settings(groups).unwrap();
-        assert_eq!(select_async(&catalog, body).unwrap(), fallback);
-        let excluded =
-            r#"{"model":"nick","request_kwargs":{"_excluded_deployment_ids":["a","b"]}}"#;
-        let error = select_async(&catalog, excluded).unwrap_err();
-        let details: LimitDetails = decode(&rate_limit_message(py, &error)).unwrap();
-        assert_eq!(details.0, "red");
-        assert_eq!(details.4, ["a", "b"]);
-        let chain = r#"[["fallbacks",[]],["routing_groups",[]],["model_group_alias",{"nick":"red","red":"missing"}]]"#;
-        catalog.update_settings(chain).unwrap();
-        assert_eq!(catalog.available_deployment(py, body).unwrap(), fallback);
-        assert_eq!(select_async(&catalog, body).unwrap(), direct);
-        catalog_weights::assert_global(py, &mut catalog);
     });
 }
 

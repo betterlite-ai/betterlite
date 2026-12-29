@@ -17,6 +17,7 @@ from batch_server import parameter_rows
 from completion_server import GOOD_KEY, GOOD_MODEL, CompletionRequest, CompletionServer
 from fastapi.encoders import jsonable_encoder
 from litellm.types.router import RouterRateLimitError as ReferenceLimitError
+from litellm.types.router import RoutingStrategy as ReferenceStrategy
 from opentelemetry.trace import INVALID_SPAN_CONTEXT, NonRecordingSpan
 from pydantic import BaseModel, JsonValue
 from test_model_info import REFERENCE_COST
@@ -32,9 +33,8 @@ from betterlite.types import router as catalog
 from betterlite.types.router import Deployment, RetryPolicy, RouterRateLimitError, RoutingGroup
 
 AuthBucket: TypeAlias = Mapping[str, BaseModel | JsonValue | NonRecordingSpan]
-Request: TypeAlias = Mapping[
-    str, JsonValue | AuthBucket | Mapping[str, AuthBucket] | NonRecordingSpan
-]
+RequestValue: TypeAlias = JsonValue | AuthBucket | Mapping[str, AuthBucket] | NonRecordingSpan
+Request: TypeAlias = Mapping[str, RequestValue]
 T_co = TypeVar("T_co", covariant=True)
 PREFIXED: Final = {"enable_tag_filtering": True, "tag_routing_prefix": "route:"}
 DEEP: Final[dict[str, JsonValue]] = {"metadata": {"tags": ["deep"]}, "enable_tag_filtering": True}
@@ -94,10 +94,8 @@ class Peer(Protocol):
     enable_weighted_failover: bool
     tag_routing_prefix: str
 
-    def __init__(
-        self, model_list: list[dict[str, JsonValue]], *, timeout: float | None = None,
-        retry_policy: Dumpable | None = None,
-    ) -> None: ...
+    def __init__(self, model_list: list[dict[str, JsonValue]], *, timeout: float | None = None,
+                 retry_policy: Dumpable | None = None) -> None: ...
     def reset(self) -> None: ...
     def discard(self) -> None: ...
     def get_model_names(self, team_id: str | None = None) -> list[str]: ...
@@ -116,11 +114,11 @@ class Peer(Protocol):
     def delete_deployment(self, key: str) -> dict[str, JsonValue] | None: ...
     def get_settings(self) -> dict[str, JsonValue | Dumpable]: ...
     def update_settings(
-        self, **settings: JsonValue | list[Dumpable] | Mapping[str, JsonValue | Dumpable],
+        self, **settings: JsonValue | list[Dumpable] | Mapping[str, JsonValue | Dumpable]
+        | ReferenceStrategy,
     ) -> None: ...
-    def get_available_deployment(
-        self, model: str, **kwargs: JsonValue | Request,
-    ) -> catalog.CatalogRow: ...
+    def get_available_deployment(self, model: str,
+                                 **kwargs: JsonValue | Request) -> catalog.CatalogRow: ...
     async def async_get_available_deployment(
         self, model: str, request_kwargs: Request, **options: JsonValue,
     ) -> catalog.CatalogRow: ...
@@ -365,6 +363,12 @@ def test_settings_early_reader(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_settings_order(routers: tuple[Router, Peer]) -> None:
     router, _ = routers
+    assigned = 13.5
+    router.update_settings(timeout=5)
+    router.timeout = assigned
+    with pytest.raises(ValueError, match="routing_strategy"):
+        router.update_settings(routing_strategy="bogus", timeout=20)
+    assert router.timeout == router.get_settings()["timeout"] == assigned
     with pytest.raises(ValueError, match="timeout"):
         router.update_settings(num_retries=0, timeout="bad", retry_after=1)
     assert router.num_retries == 0
@@ -630,6 +634,24 @@ def test_select_override(red_pair: Router) -> None:
     args["routing_strategy"] = catalog.RoutingStrategy.USAGE_BASED_ROUTING
     result = asyncio.run(red_pair.async_get_available_deployment("red", args))
     assert result["model_info"]["id"] == "red-1"
+
+
+def check_fallback_weights(red_pair: Router | Peer, model: str) -> None:
+    fallbacks: list[JsonValue] = [{"*": ["red"]}]
+    red_pair.update_settings(fallbacks=fallbacks, model_group_alias={"nick": "lost"})
+    weights: dict[str, JsonValue] = {"nick": {"red-1": 1}, "lost": {"two": 1}, "red": {"red-1": 1}}
+    options: dict[str, JsonValue] = {"_router_weights": weights}
+    direct = red_pair.get_available_deployment(model, request_kwargs=options)
+    awaited = asyncio.run(red_pair.async_get_available_deployment(model, options))
+    assert (direct["model_info"]["id"], awaited["model_info"]["id"]) == ("red-1", "two")
+    weights["purple"] = {"two": 1}
+    red_pair.update_settings(model_group_alias={"nick": "lost", "red": "purple"})
+    aliased = red_pair.get_available_deployment(model, request_kwargs=options)
+    assert aliased["model_info"]["id"] == "two"
+    red_pair.update_settings(fallbacks=[], model_group_alias={"nick": "red", "red": "purple"})
+    chained = red_pair.get_available_deployment("nick", request_kwargs=options)
+    single = asyncio.run(red_pair.async_get_available_deployment("nick", options))
+    assert (chained["model_info"]["id"], single["model_info"]["id"]) == ("two", "red-1")
 
 
 def test_write_provider_warning(router_log: pytest.LogCaptureFixture) -> None:
