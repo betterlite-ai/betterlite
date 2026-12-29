@@ -31,6 +31,8 @@ use crate::proxy::limits::{HTTP1_PARSER_CEILING, TransportLimits};
 use crate::proxy::outbound::{OutboundRequest, RequestBody};
 use crate::proxy::{JsonPost, ProxiedClient, UpstreamResponse, base_builder};
 
+mod endpoints;
+
 // nothing listens on port 1, so a request that skips its proxy fails at once
 const CLOSED: &str = "http://127.0.0.1:1/v1/models";
 
