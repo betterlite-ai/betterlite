@@ -5,17 +5,19 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::{
-    Router,
+    Extension, Router,
     body::Body,
     http::{HeaderMap, Method, Request, StatusCode},
 };
 use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
 use betterlite_config::sections::settings::{DbRow, JsonValue, Section};
+use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use betterlite_server_mcp::proxy_config_state::database::{ConfigStateDatabase, SectionWrite};
 use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
 use betterlite_server_ops::config_fields::ports::ConfigFieldRows;
 use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
 use betterlite_server_ops::coordination_redis_routes::read::settings_response;
+use betterlite_server_ops::coordination_redis_routes::route::router as coordination_router;
 use betterlite_server_ops::plugin_routes::headers::KeyHeaderName as _;
 use futures_util::future::{Either, select};
 use rstest::rstest;
@@ -242,14 +244,16 @@ async fn oneshot_ptu_and_redis_observe_environment_exports_after_mount() {
     let mut live = environment.lock().await;
     live.insert(PTU_COST_ATTRIBUTION_ENV_VAR.to_owned(), "True".to_owned());
     live.insert("REDIS_HOST".to_owned(), "cache".to_owned());
+    live.insert("COORD_SSL".to_owned(), "true".to_owned());
     drop(live);
     assert!(ptu.enabled().await);
     assert!(ptu.configured());
     let saved = redis
-        .decode(br#"{"settings":{"host":"os.environ/REDIS_HOST"}}"#)
+        .decode(br#"{"settings":{"host":"os.environ/REDIS_HOST","ssl":"os.environ/COORD_SSL"}}"#)
         .unwrap();
     let params = redis.validated_params(&saved).await.unwrap();
     assert_eq!(params.host.as_deref(), Some("cache"));
+    assert!(params.ssl.is_none());
     let reply = settings_response(&ports.coordination).await.unwrap();
     assert_eq!(reply.source, Some("environment"));
     environment
@@ -258,6 +262,77 @@ async fn oneshot_ptu_and_redis_observe_environment_exports_after_mount() {
         .insert(PTU_COST_ATTRIBUTION_ENV_VAR.to_owned(), "False".to_owned());
     assert!(!ptu.enabled().await);
     assert!(ptu.configured());
+    let removed = environment
+        .lock()
+        .await
+        .remove(PTU_COST_ATTRIBUTION_ENV_VAR);
+    assert!(removed.is_some());
+    assert!(!ptu.enabled().await);
+    assert!(!ptu.configured());
+}
+
+#[tokio::test]
+async fn oneshot_coordination_source_observes_a_manager_installed_after_mount() {
+    let state = routes::tests::state_for(&config(MASTER));
+    let ports = settings::build(&state);
+    let route = &ports.coordination;
+    let before = settings_response(route).await.unwrap();
+    assert_eq!(before.source, None);
+    let reader = Arc::new(RecordingReader::default());
+    *reader.answers.lock().unwrap() =
+        BTreeMap::from([("REDIS_HOST".to_owned(), "cache.internal".to_owned())]);
+    let installed = live_with_reader(
+        Arc::clone(&reader),
+        Some(vec!["REDIS_HOST".to_owned()]),
+        Arc::default(),
+    );
+    let cell = &state.shared.live_secrets.lookup.manager;
+    *cell.write().unwrap() = installed.lookup.manager.read().unwrap().clone();
+    let after = settings_response(route).await.unwrap();
+    assert_eq!(after.source, Some("environment"));
+    assert_eq!(reader.reads.lock().unwrap().as_slice(), ["REDIS_HOST"]);
+    *cell.write().unwrap() = None;
+    let removed = settings_response(route).await.unwrap();
+    assert_eq!(removed.source, None);
+}
+
+#[tokio::test]
+async fn oneshot_coordination_probe_hides_manager_node_values() {
+    let state = routes::tests::state_for(&config(MASTER));
+    let app =
+        coordination_router(settings::build(&state).coordination).layer(Extension(master_caller()));
+    let reader = Arc::new(RecordingReader::default());
+    *reader.answers.lock().unwrap() = BTreeMap::from([(
+        "REDIS_SENTINEL_NODES".to_owned(),
+        r#""private-sentinel-value""#.to_owned(),
+    )]);
+    let installed = live_with_reader(
+        Arc::clone(&reader),
+        Some(vec!["REDIS_SENTINEL_NODES".to_owned()]),
+        Arc::default(),
+    );
+    *state.shared.live_secrets.lookup.manager.write().unwrap() =
+        installed.lookup.manager.read().unwrap().clone();
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/coordination_redis/settings/test",
+        None,
+        r#"{"settings":{"host":"cache"}}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let reply: JsonValue = serde_json::from_slice(&body).unwrap();
+    assert_eq!(reply["status"], "unhealthy");
+    assert_eq!(
+        reply["error"],
+        "REDIS_SENTINEL_NODES must be a JSON array of Sentinel nodes"
+    );
+    assert!(!reply.to_string().contains("private-sentinel-value"));
+    assert_eq!(
+        reader.reads.lock().unwrap().as_slice(),
+        ["REDIS_SENTINEL_NODES"]
+    );
 }
 
 #[tokio::test]
