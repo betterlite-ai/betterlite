@@ -86,13 +86,18 @@ pub(super) async fn finalize(
         let pricing = stream.pricing.as_mut();
         stream.output.assemble(&history, now, pricing).await?
     };
-    let usage = answer.as_ref().and_then(|body| object_field(body, "usage"));
+    let field = |key| answer.as_ref().and_then(|body| object_field(body, key));
+    let usage = field("usage");
     let result = if stream.output.complete {
         answer.as_ref().map(serde_json::to_vec)
     } else if let Some(mut chunk) = report {
         chunk.usage = usage.map(convert).transpose()?;
+        let tier = "service_tier";
+        if let Some(value @ Json::Text(_)) = field(tier) {
+            chunk.extra.insert(tier.to_owned(), convert(value)?);
+        }
         Some(serde_json::to_vec(&encode(stream, chunk)?))
-    } else if stream.late_usage {
+    } else if stream.output.late_usage {
         usage.map(|value| serde_json::to_vec(&BTreeMap::from([(FINISH_USAGE, value)])))
     } else {
         None

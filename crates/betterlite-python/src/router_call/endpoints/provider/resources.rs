@@ -124,6 +124,7 @@ impl Resources {
                     .as_ref()
                     .and_then(|data| convert(data).ok());
                 let output = text_stream::Output {
+                    late_usage: false,
                     complete: complete_response,
                     prompt,
                     tokens: Arc::clone(&self.tokens),

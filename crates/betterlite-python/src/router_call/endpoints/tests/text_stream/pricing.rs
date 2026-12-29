@@ -438,7 +438,10 @@ async fn endpoint_text_stream_chat_cost(
     assert!(!request.contains_key("extra_body"));
     assert!(!request.contains_key("_router_text_pricing"));
     let chunks = text_chunks(&fields);
-    let report = chunks.last().unwrap();
+    assert_chat_charge(chunks.last().unwrap(), tier, expected);
+}
+
+fn assert_chat_charge(report: &StreamChunk, tier: &str, expected: &str) {
     if !tier.is_empty() {
         let expected_tier = arguments(&format!(r#"{{"model":"gpt-4o"{tier}}}"#));
         let received = report
@@ -613,6 +616,11 @@ async fn endpoint_text_stream_off_peak() {
     r#""max_tokens":22,"reasoning_effort":"high""#,
     r#""max_completion_tokens":22,"reasoning_effort":"high""#
 )]
+#[case::gpt_reasoning(
+    "gpt-5",
+    r#""max_tokens":22,"reasoning_effort":"low""#,
+    r#""max_completion_tokens":22,"reasoning_effort":"low""#
+)]
 #[case::both(
     "o3-mini",
     r#""max_tokens":22,"max_completion_tokens":33"#,
@@ -696,7 +704,6 @@ async fn endpoint_text_stream_org(#[case] caller: &str, #[case] expected: &str) 
 #[case::disabled(HIDE_USAGE, false)]
 #[tokio::test]
 async fn endpoint_text_stream_backed(#[case] options: &str, #[case] expected: bool) {
-    use crate::moderation::text::TextAnswer;
     let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
     let args = arguments(&format!(
         r#"{{"model":"gpt-4o","prompt":"cat","stream":true,"api_base":"https://api.openai.com/v1","api_key":"sk-test"{options}}}"#

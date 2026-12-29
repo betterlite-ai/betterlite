@@ -32,12 +32,13 @@ use betterlite_tokenizer::count::request::Message;
 use std::{cell::Cell, mem, sync::Arc, time::Instant};
 
 mod assembly;
-mod chat;
+pub(super) mod chat;
 mod duration;
 pub(super) mod pricing;
 
 pub(super) struct Output {
     pub(super) complete: bool,
+    pub(super) late_usage: bool,
     pub(super) prompt: Option<Vec<Message>>,
     pub(super) tokens: Arc<ResponseTokens>,
 }
@@ -181,7 +182,6 @@ pub(super) async fn open(
         budget: StreamBudget::default(),
         decoded: (!lazy).then(Vec::new),
         opened: false,
-        late_usage: false,
         exhaustion_pending: false,
         terminal: Cell::default(),
     });
@@ -260,7 +260,6 @@ pub(in crate::router_call::endpoints) struct TextStream {
     budget: StreamBudget,
     decoded: Option<Vec<Chunk>>,
     opened: bool,
-    late_usage: bool,
     exhaustion_pending: bool,
     pub(super) terminal: Cell<Option<Json>>,
 }
@@ -277,7 +276,8 @@ impl TextStream {
             if self.decoded.is_none() && chunk.usage.is_some() {
                 return assembly::finalize(self, pump, Some(chunk)).await;
             }
-            self.late_usage |= self.decoded.is_none() && chunk.hidden_params.contains_key("usage");
+            self.output.late_usage |=
+                self.decoded.is_none() && chunk.hidden_params.contains_key("usage");
             let text = assembly::encode(self, chunk)?;
             if !self.output.complete {
                 self.pump = Some(pump);

@@ -18,7 +18,7 @@ pub(super) const FINISH_USAGE: &str = "_router_text_finish_usage";
 pub(crate) enum ChatSource {
     Async(Box<dyn RouterStream>),
     Sync(Box<dyn SyncChunkStream>),
-    Finished { route: JsonObject, usage: Json },
+    Finished(Box<(JsonObject, Json)>),
 }
 
 impl ChatSource {
@@ -27,7 +27,7 @@ impl ChatSource {
         match self {
             Self::Async(stream) => stream.hidden_params(),
             Self::Sync(stream) => stream.hidden_params(),
-            Self::Finished { route, .. } => route.clone(),
+            Self::Finished(saved) => saved.0.clone(),
         }
     }
 }
@@ -37,7 +37,7 @@ async fn next_of(source: &mut ChatSource) -> Result<Option<Json>, RouterError> {
     match source {
         ChatSource::Async(stream) => stream.next_chunk().await,
         ChatSource::Sync(stream) => stream.next_chunk().transpose(),
-        ChatSource::Finished { .. } => Ok(None),
+        ChatSource::Finished(_) => Ok(None),
     }
 }
 
@@ -46,7 +46,7 @@ async fn close_source(source: &mut ChatSource) {
     match source {
         ChatSource::Async(stream) => stream.close().await,
         ChatSource::Sync(stream) => stream.close(),
-        ChatSource::Finished { .. } => {}
+        ChatSource::Finished(_) => {}
     }
 }
 
@@ -74,9 +74,9 @@ impl From<ChatSource> for NativeRouterChatStream {
 impl NativeRouterChatStream {
     fn finish_usage(&self) -> PyResult<Option<String>> {
         if let Ok(guard) = self.source.try_lock()
-            && let Some(ChatSource::Finished { usage, .. }) = guard.as_ref()
+            && let Some(ChatSource::Finished(saved)) = guard.as_ref()
         {
-            return chunk_text(Ok(Some(usage.clone())));
+            return chunk_text(Ok(Some(saved.1.clone())));
         }
         Ok(None)
     }
@@ -178,10 +178,7 @@ async fn next_json(
             return Ok(None);
         };
         let terminal = end?;
-        *stream = ChatSource::Finished {
-            route,
-            usage: usage.clone(),
-        };
+        *stream = ChatSource::Finished(Box::new((route, usage.clone())));
         return Ok(terminal);
     }
     store_hidden(hidden, route);

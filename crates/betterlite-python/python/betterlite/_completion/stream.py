@@ -100,7 +100,7 @@ def streaming_choice(choice: WireStreamChoice, *, first: bool) -> StreamingChoic
 def chunk_from_wire(wire: WireChunk, *, first: bool) -> ModelResponseStream:
     extras: dict[str, InitValue] = {
         "model": wire["model"], "system_fingerprint": wire.get("system_fingerprint"),
-        "moderation": None, "service_tier": None,
+        "moderation": None, "service_tier": wire.get("service_tier"),
     }
     usage = wire.get("usage")
     if usage is not None:
