@@ -114,7 +114,8 @@ impl GenericDeployments for DeploymentTls {
 }
 
 fn verification(wiring: &Wiring) -> RequestMap {
-    let env = wiring.router.lookup.resolution().environment;
+    let snapshot = wiring.router.lookup.model_cost.load();
+    let env = wiring.router.lookup.resolution(&snapshot).environment;
     let setting = |ca: &str| text_to_bool(ca).map_or_else(|| Json::Text(ca.to_owned()), Json::Bool);
     let mut resolved = RequestMap::new();
     for model in &wiring.router.catalog_snapshot().models {
@@ -178,7 +179,8 @@ pub(crate) fn build(
         .filter_map(|params| as_text(params.get("ssl_verify")?));
     let extra = bundles.chain(resolved.values().filter_map(as_text));
     let paths: Vec<_> = configured_paths.chain(extra).collect();
-    let environment = wiring.router.lookup.resolution().environment;
+    let snapshot = wiring.router.lookup.model_cost.load();
+    let environment = wiring.router.lookup.resolution(&snapshot).environment;
     let mut executors = generic_executors(&wiring.client, &paths, environment)
         .map_err(|source| BuildError::Messages(Box::new(source)))?;
     let parts = parts_of(wiring, completion, executors.messages, resolved);
