@@ -1,8 +1,7 @@
 use super::{Arc, BTreeMap, DeploymentSpec, Display, Edit, JsonValue, Live, NativeRouter};
 use super::{PyResult, SelectorArgs, Serialize, Strategy, checked};
 use betterlite_config::sections::deployment_catalog::GroupAlias;
-use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
+use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::lar1_routing::{strategy::Lar1Strategy, thresholds::ThresholdArgs};
 use betterlite_router::model_catalog_lookup::alias;
@@ -17,28 +16,11 @@ use betterlite_router::strategy_dispatch::args::{LatencyArgs, UsageArgs};
 use betterlite_router::strategy_dispatch::service::StrategyDispatch;
 use betterlite_router::strategy_dispatch::{groups::GroupStrategy, types::ArgsUpdate};
 use betterlite_router_ports::proxy_router::indexes::RouterIndexes;
-use indexmap::IndexMap;
+use indexmap::{IndexMap, map::serde_seq};
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use std::{iter, sync::PoisonError};
 type Values = BTreeMap<String, JsonValue>;
-pub(super) fn startup(router: &NativeRouter, allowed: Option<u32>) -> PyResult<Values> {
-    let retries = &router.endpoints.fallbacks;
-    let config = &router.endpoints.parts.completion.settings;
-    let cooldown = router.caches.cooldowns.applied.cooldown_time();
-    let context = fallback_list(&config.context_window_fallbacks)?;
-    let policy = checked(serde_json::to_value(&retries.policies.global))?;
-    let mut values = routing_defaults();
-    let mut put = |name: &str, value| values.insert(name.to_owned(), value);
-    put("num_retries", JsonValue::from(retries.num_retries));
-    put("retry_policy", policy);
-    put("allowed_fails", JsonValue::from(allowed));
-    put("timeout", JsonValue::from(retries.timeouts.timeout.0));
-    put("cooldown_time", JsonValue::from(cooldown.0));
-    put("fallbacks", fallback_list(&config.fallbacks)?);
-    put("context_window_fallbacks", context);
-    Ok(values)
-}
 fn failure(name: &str, error: &dyn Display) -> RouterSettingsError {
     RouterSettingsError::Target {
         name: name.to_owned(),
@@ -179,10 +161,16 @@ impl RouterSettingsTarget for Target {
         Ok(())
     }
     fn publish(&mut self, values: &Values) -> Update {
-        // A runtime target such as "os.environ/BLUE" is a literal model name.
+        // Runtime aliases and prefixes are literal even when they start with os.environ/.
         let mut settings = values.clone();
         let raw = settings.remove("model_group_alias");
+        let prefix = settings.remove("tag_routing_prefix");
         let mut applied = AppliedSettings::from_values(&settings)?;
+        if let Some(value) = prefix {
+            let parsed = Option::<String>::deserialize(value)
+                .map_err(|error| failure("tag_routing_prefix", &error))?;
+            applied.tag_routing_prefix = Some(parsed.unwrap_or_default());
+        }
         if let Some(value) = raw {
             let targets = aliases(&value)?;
             let updated = alias::from_config(&targets);
@@ -246,20 +234,20 @@ enum RuntimeAlias {
     Item { model: String, hidden: bool },
 }
 fn aliases(value: &JsonValue) -> Update<IndexMap<String, GroupAlias>> {
-    let raw = Option::<IndexMap<String, RuntimeAlias>>::deserialize(value)
-        .map_err(|error| failure("model_group_alias", &error))?;
-    let mut result = IndexMap::new();
-    for (name, target) in raw.unwrap_or_default() {
-        let alias = match target {
-            RuntimeAlias::Name(model) => GroupAlias {
-                model,
-                hidden: false,
-            },
-            RuntimeAlias::Item { model, hidden } => GroupAlias { model, hidden },
-        };
-        result.insert(name, alias);
+    let raw = if value.is_array() {
+        serde_seq::deserialize(value)
+    } else {
+        Option::<IndexMap<String, RuntimeAlias>>::deserialize(value).map(Option::unwrap_or_default)
     }
-    Ok(result)
+    .map_err(|error| failure("model_group_alias", &error))?;
+    let targets = raw.into_iter().map(|(name, target)| {
+        let (model, hidden) = match target {
+            RuntimeAlias::Name(model) => (model, false),
+            RuntimeAlias::Item { model, hidden } => (model, hidden),
+        };
+        (name, GroupAlias { model, hidden })
+    });
+    Ok(targets.collect())
 }
 type GroupArgs = BTreeMap<String, SelectorArgs>;
 fn dump(group: &RoutingGroup, mut row: JsonObject, args: &mut GroupArgs) -> Update<JsonValue> {
@@ -277,10 +265,22 @@ fn dump(group: &RoutingGroup, mut row: JsonObject, args: &mut GroupArgs) -> Upda
     }
     serde_json::to_value(row).map_err(|error| failure("routing_groups", &error))
 }
-fn routing_defaults() -> Values {
+pub(super) fn startup(router: &NativeRouter, allowed: Option<u32>) -> PyResult<Values> {
+    let retries = &router.endpoints.fallbacks;
+    let config = &router.endpoints.parts.completion.settings;
+    let cooldown = router.caches.cooldowns.applied.cooldown_time();
+    let context = fallback_list(&config.context_window_fallbacks)?;
+    let policy = checked(serde_json::to_value(&retries.policies.global))?;
     let empty = JsonValue::Object(iter::empty().collect());
     let strategy = Strategy::SimpleShuffle.wire_name();
-    let defaults = [
+    let rows = [
+        ("num_retries", JsonValue::from(retries.num_retries)),
+        ("retry_policy", policy),
+        ("allowed_fails", JsonValue::from(allowed)),
+        ("timeout", JsonValue::from(retries.timeouts.timeout.0)),
+        ("cooldown_time", JsonValue::from(cooldown.0)),
+        ("fallbacks", fallback_list(&config.fallbacks)?),
+        ("context_window_fallbacks", context),
         ("routing_strategy", JsonValue::from(strategy)),
         (ARGS, empty.clone()),
         ("model_group_alias", empty.clone()),
@@ -290,7 +290,7 @@ fn routing_defaults() -> Values {
         ("enable_weighted_failover", JsonValue::Bool(false)),
         ("enable_tag_filtering", JsonValue::Bool(false)),
     ];
-    Values::from(defaults.map(|(key, value)| (key.to_owned(), value)))
+    Ok(Values::from(rows.map(|(key, val)| (key.to_owned(), val))))
 }
 fn fallback_list(rows: &Json) -> PyResult<JsonValue> {
     if rows == &Json::Null {

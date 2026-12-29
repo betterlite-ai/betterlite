@@ -88,7 +88,7 @@ class TestCatalog:
     @pytest.mark.usefixtures("weighted")
     @pytest.mark.parametrize("location", ["root", "metadata", "litellm_metadata", "litellm_params"])
     @pytest.mark.parametrize("asynchronous", [False, True])
-    def test_select_parent_span(self, location: str, *, asynchronous: bool) -> None:
+    def test_select_parent_span(self, package: str, location: str, *, asynchronous: bool) -> None:
         span = NonRecordingSpan(INVALID_SPAN_CONTEXT)
         bucket: dict[str, NonRecordingSpan] = {SPAN: span}
         options: dict[str, JsonValue | AuthBucket | Mapping[str, AuthBucket] | NonRecordingSpan] = {
@@ -100,7 +100,8 @@ class TestCatalog:
             options[location] = {"metadata": bucket}
         else:
             options[location] = bucket
-        original = options.copy()
+        memo: dict[int, NonRecordingSpan] = {id(span): span}
+        original = deepcopy(options, memo)
         if asynchronous:
             select = self.router.async_get_available_deployment
             expected = asyncio.run(select("red", cases.EXCLUDED.copy()))
@@ -111,7 +112,7 @@ class TestCatalog:
             selected = pick("red", request_kwargs=options)
         assert selected == expected
         assert selected["model_info"]["id"] == "two"
-        if self.error is RouterRateLimitError:
+        if package == "betterlite":
             assert options == original
             assert bucket[SPAN] is span
 
@@ -181,17 +182,15 @@ def assert_latency(router: Router | Peer, ttl: int) -> None:
     match args:
         case str():
             parsed = JSON_OBJECT.validate_json(args)
-        case dict():
-            parsed = args
         case object():
-            pytest.fail("expected selector arguments")
+            parsed = JSON_OBJECT.validate_python(args)
     assert parsed["ttl"] == ttl
 
 
 def test_settings_alias_order(routers: tuple[Router, Peer]) -> None:
     router, reference = routers
-    for target in routers:
-        target.update_settings(model_group_alias={"zeta": "red", "alpha": "red"})
+    router.update_settings(model_group_alias={"zeta": "red", "alpha": "red"})
+    reference.update_settings(model_group_alias={"zeta": "red", "alpha": "red"})
     names = router.get_model_names()
     assert names == reference.get_model_names() == ["zeta", "alpha", "red", "blue"]
     rows = router.get_model_list()
@@ -201,13 +200,13 @@ def test_settings_alias_order(routers: tuple[Router, Peer]) -> None:
 
 def test_settings_reset() -> None:
     ours = Router(timeout=5, retry_policy=RetryPolicy(DefaultRetries=1))
-    reference = cases.REFERENCE.Router([], timeout=5, retry_policy=cases.MODELS.RetryPolicy(
-        DefaultRetries=1,
-    ))
+    policy = cases.MODELS.RetryPolicy(DefaultRetries=1)
+    reference = cases.REFERENCE.Router([], timeout=5, retry_policy=policy)
+    targets: tuple[Router | Peer, ...] = (ours, reference)
     assigned = 13.5
     try:
-        for router in (ours, reference):
-            assert router.retry_policy is not None
+        for router in targets:
+            assert router.get_settings()["retry_policy"] is not None
             router.routing_strategy_args = {"ttl": 42}
             router.timeout = assigned
             router.reset()

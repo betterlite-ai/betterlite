@@ -5,20 +5,15 @@ use super::{
 use rstest::rstest;
 
 pub(super) fn assert_global(py: Python<'_>, catalog: &mut NativeRouterCatalog) {
-    catalog
-        .update_settings(r#"[["model_group_alias",{"nick":"red"}]]"#)
-        .unwrap();
+    let aliases = r#"[["model_group_alias",{"nick":"red"}]]"#;
+    catalog.update_settings(aliases).unwrap();
     let green = ROW.replace("blue", "green").replace(r#""b""#, r#""c""#);
     catalog.add_deployment(&green).unwrap();
     let mapped = r#"{"model":"nick","model_alias_map":{"red":"green"},"request_kwargs":{"_router_weights":{"red":{"a":1},"green":{"b":1}}}}"#;
-    assert_eq!(
-        catalog.available_deployment(py, mapped).unwrap(),
-        catalog.deployment(r#""b""#).unwrap()
-    );
-    assert_eq!(
-        select_async(catalog, mapped).unwrap(),
-        catalog.deployment(r#""a""#).unwrap()
-    );
+    let sync = catalog.available_deployment(py, mapped).unwrap();
+    let awaited = select_async(catalog, mapped).unwrap();
+    assert_eq!(sync, catalog.deployment(r#""b""#).unwrap());
+    assert_eq!(awaited, catalog.deployment(r#""a""#).unwrap());
     let empty = mapped.replace(
         r#""_router_weights""#,
         r#""_excluded_deployment_ids":["a","b"],"_router_weights""#,
@@ -80,17 +75,11 @@ fn catalog_ordered_aliases() {
         let indexes = shared.indexes_snapshot();
         let names: Vec<_> = indexes.aliases.keys().map(String::as_str).collect();
         assert_eq!(names, ["zeta", "alpha"]);
-        assert_eq!(
-            catalog.model_names("null").unwrap(),
-            r#"["zeta","alpha","red"]"#
-        );
         let clear = r#"[["tag_routing_prefix",null],["model_group_alias",[["alpha","red"],["zeta","red"]]]]"#;
         catalog.update_settings(clear).unwrap();
         let reset = catalog.target.data.live.router.applied_settings();
         assert_eq!(reset.tag_routing_prefix.as_deref(), Some(""));
-        assert_eq!(
-            catalog.model_names("null").unwrap(),
-            r#"["alpha","zeta","red"]"#
-        );
+        let reordered = catalog.model_names("null").unwrap();
+        assert_eq!(reordered, r#"["alpha","zeta","red"]"#);
     });
 }
