@@ -16,7 +16,7 @@ use betterlite_bedrock::nova_chat::direct::{
 use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::{ExposeSecret as _, SecretString};
-use serde::{Deserialize as _, de::DeserializeOwned};
+use serde::Deserialize;
 
 pub(super) async fn stage(
     provider: BedrockChat,
@@ -35,16 +35,11 @@ pub(super) async fn stage(
         let Some(aws) = runtime.settings.deployments.get(index) else {
             return Ok(());
         };
-        let region = setting(chat, "aws_region_name", None)?;
-        let overridden = region.map(|name| AwsSettings {
-            region_name: Some(name),
-            ..aws.clone()
-        });
-        let effective = overridden.as_ref().unwrap_or(aws);
+        let region = setting(chat, "aws_region_name", aws.region_name.as_deref())?;
         let reads = if provider == BedrockChat::Mantle {
-            mantle_reads(effective, deployment)
+            mantle_reads(region, deployment)
         } else {
-            runtime_reads(effective, deployment)
+            runtime_reads(region, deployment)
         };
         (shared.secrets.clone(), reads)
     };
@@ -55,13 +50,13 @@ pub(super) async fn stage(
     Ok(())
 }
 
-pub(super) fn setting<T>(
-    chat: Option<&ChatOperation>,
+pub(super) fn setting<'params, T>(
+    chat: Option<&'params ChatOperation>,
     field: &'static str,
     configured: Option<T>,
 ) -> Result<Option<T>, OperationError>
 where
-    T: DeserializeOwned,
+    T: Deserialize<'params>,
 {
     let value = chat.and_then(|call| call.request.passthrough.get(field));
     let supplied = value
@@ -74,10 +69,7 @@ where
 pub(super) fn settings(input: &Inputs<'_>) -> Result<AwsSettings, OperationError> {
     let rows = &input.runtime.settings.deployments;
     let mut aws = rows.get(input.index).cloned().ok_or_else(unavailable)?;
-    if input.call.stream.0 {
-        return Ok(aws);
-    }
-    let chat = Some(input.chat);
+    let chat = (!input.call.stream.0).then_some(input.chat);
     aws.access_key_id = setting(chat, "aws_access_key_id", aws.access_key_id)?;
     aws.secret_access_key = setting(chat, "aws_secret_access_key", aws.secret_access_key)?;
     aws.session_token = setting(chat, "aws_session_token", aws.session_token)?;
@@ -92,11 +84,11 @@ pub(super) fn settings(input: &Inputs<'_>) -> Result<AwsSettings, OperationError
 }
 
 // converse_handler's order: the region the deployment does not name, the bearer when the call has no api_key, then the endpoint
-fn runtime_reads(aws: &AwsSettings, deployment: &Deployment) -> Vec<AwsRead> {
+fn runtime_reads(region: Option<&str>, deployment: &Deployment) -> Vec<AwsRead> {
     // the bedrock/mantle/ URL reads BEDROCK_MANTLE_API_BASE and never calls get_runtime_endpoint
     let mantle_route = named_route(&deployment.model) == Some(BedrockRoute::Mantle);
     let mut reads = Vec::new();
-    if aws.region_name.is_none() {
+    if region.is_none() {
         reads.push(AwsRead::RegionNames);
     }
     if mantle_route && deployment.api_base.is_empty() {
@@ -112,11 +104,8 @@ fn runtime_reads(aws: &AwsSettings, deployment: &Deployment) -> Vec<AwsRead> {
 }
 
 // _get_openai_compatible_provider_info's order: the region nothing names, the base, then the bearer the call lacks
-fn mantle_reads(aws: &AwsSettings, deployment: &Deployment) -> Vec<AwsRead> {
-    let named = aws
-        .region_name
-        .as_deref()
-        .is_some_and(|region| !region.is_empty());
+fn mantle_reads(region: Option<&str>, deployment: &Deployment) -> Vec<AwsRead> {
+    let named = region.is_some_and(|name| !name.is_empty());
     let (prefixed, _) = split_region_prefix(&deployment.model);
     let passed = Passed::from(deployment);
     [

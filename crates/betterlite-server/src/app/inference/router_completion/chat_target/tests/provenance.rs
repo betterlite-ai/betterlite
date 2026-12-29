@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 
-use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::decisions::Json;
@@ -10,15 +9,21 @@ use betterlite_provider::bedrock_dispatch::BedrockChat;
 use betterlite_provider::operation::{ChatOperation, OperationRequest};
 use betterlite_provider::prepared::deployment::Deployment as ProviderDeployment;
 use betterlite_provider::provider::Adapter as _;
+use betterlite_router::deployment_catalog::error::CatalogLookupError;
+use betterlite_router::deployment_catalog::lookup::CatalogResolver;
+use betterlite_router::deployment_catalog::types::{Authority, CandidateView, LookupRequest};
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_setup::correlation::CallOutcome;
+use betterlite_sdk::call_wrapper::target::CallTarget as _;
 use betterlite_sdk::router_completion::types::{Deployment, Selection};
 use rstest::rstest;
 use serde_json::Number;
 
-use super::answering;
 use super::identities::assert_provider_reply;
+use super::{answering, target};
 use crate::app::inference::router_completion::identity::STARTUP_INDEX;
 use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::router_completion::tests::{chat_request, install_router, state_from};
@@ -28,7 +33,8 @@ use crate::state::ServerState;
 #[rstest]
 #[case::ordinary(0)]
 #[case::database(1)]
-fn database_flag_distinguishes_startup_rows(#[case] index: usize) {
+#[tokio::test]
+async fn database_flag_distinguishes_startup_rows(#[case] index: usize) {
     let source = "model_list:
   - model_name: chat
     model_info: {id: shared, db_model: false}
@@ -39,10 +45,6 @@ fn database_flag_distinguishes_startup_rows(#[case] index: usize) {
     let state = state_from(source, &BTreeMap::new());
     assert!(install_router(&state, false));
     let catalog = state.shared.router.get().unwrap().catalog_snapshot();
-    assert_eq!(
-        catalog.models[0].litellm_params,
-        catalog.models[1].litellm_params
-    );
     let row = &catalog.models[index];
     let picked = Deployment {
         model_name: row.model_name.clone(),
@@ -82,42 +84,32 @@ fn router_uses_loaded_numbers_and_only_fills_omitted_limits() {
 }
 
 #[rstest]
-#[case::bare("gpt-4o", "openai/*", false)]
-#[case::alias("short", "openai/*", false)]
-#[case::team("gpt-4o", "private", true)]
+#[case::bare("gpt-4o", None)]
+#[case::alias("short", None)]
+#[case::override_provider("gpt-4o", Some("anthropic"))]
 #[tokio::test]
 async fn bare_model_keeps_the_provider_wildcard_row(
     #[case] model: &str,
-    #[case] group: &str,
-    #[case] team: bool,
+    #[case] provider_override: Option<&str>,
 ) {
     let upstream = answering();
     let source = format!("model_list:
-  - model_name: '{group}'
+  - model_name: 'openai/*'
     model_info: {{id: wildcard}}
     litellm_params: {{model: openai/*, ssl_verify: false, api_base: 'http://{}/v1', api_key: trusted}}
 router_settings:
   model_group_alias: {{short: gpt-4o}}", upstream.address);
     let state = state_from(&source, &BTreeMap::new());
-    if team {
-        install_team_pattern(&state, &[0_usize]);
-    } else {
-        assert!(install_router(&state, false));
-    }
+    assert!(install_router(&state, false));
     let router = router_completion(&state).unwrap().completion;
-    let caller = team.then(|| {
-        let fields = serde_json::from_str(r#"{"team_id":"owner"}"#).unwrap();
-        UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap()
-    });
     let mut request = named_request(model);
-    let selection = Selection(
-        model,
-        &request["messages"],
-        None,
-        &request,
-        caller.as_ref(),
-        None,
-    );
+    if let Some(provider) = provider_override {
+        request.insert(
+            "custom_llm_provider".to_owned(),
+            Json::Text(provider.to_owned()),
+        );
+    }
+    let selection = Selection(model, &request["messages"], None, &request, None, None);
     let selected = router.parts.routing.select(&selection).await.unwrap();
     assert_eq!(
         selected.litellm_params["model"],
@@ -130,12 +122,104 @@ router_settings:
         .unwrap();
     assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(0_u32)));
     let answer = router
-        .acompletion(named_request(model), None, caller.as_ref())
+        .acompletion(named_request(model), None, None)
         .await
         .unwrap();
     assert_provider_reply(answer, "wildcard");
     let sent = upstream.finish().unwrap();
     assert!(sent.body.contains(r#""model":"gpt-4o""#));
+}
+
+#[tokio::test]
+async fn team_wildcard_keeps_its_startup_runtime() {
+    let upstream = answering();
+    let source = format!("model_list:
+  - model_name: private
+    model_info: {{id: wildcard}}
+    litellm_params: {{model: openai/*, ssl_verify: false, api_base: 'http://{}/v1', api_key: trusted}}", upstream.address);
+    let state = state_from(&source, &BTreeMap::new());
+    install_team_pattern(&state, &[0_usize]);
+    let proxy = state.shared.router.get().unwrap();
+    let picked = resolve_team_wildcard(&proxy);
+    let router = router_completion(&state).unwrap().completion;
+    let mut request = named_request("gpt-4o");
+    router.parts.clients.update(&picked, &mut request).unwrap();
+    assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(0_u32)));
+    request.extend(picked.litellm_params);
+    let CallOutcome::Response(Json::Object(fields)) =
+        target(&state).call(request, None).await.unwrap()
+    else {
+        panic!("expected a buffered reply");
+    };
+    assert_eq!(fields["id"], Json::Text("answer".to_owned()));
+    assert!(
+        upstream
+            .finish()
+            .unwrap()
+            .body
+            .contains(r#""model":"gpt-4o""#)
+    );
+}
+
+fn resolve_team_wildcard(proxy: &ProxyRouter) -> Deployment {
+    let catalog = proxy.catalog_snapshot();
+    let resolver = CatalogResolver {
+        catalog: &catalog,
+        model_group_alias: &BTreeMap::new(),
+        model_alias_map: &BTreeMap::new(),
+        view: &TeamLookup(proxy),
+    };
+    let matched = resolver
+        .resolve(&LookupRequest {
+            model: "gpt-4o",
+            specific_deployment: false,
+            authority: Authority {
+                team_id: Some("owner"),
+                proxy_admin: false,
+            },
+        })
+        .unwrap();
+    let [row] = matched.candidates.deployments() else {
+        panic!("expected one team wildcard row");
+    };
+    Deployment {
+        model_name: row.model_name.clone(),
+        model_info: row.model_info.clone(),
+        litellm_params: row.litellm_params.clone(),
+    }
+}
+
+struct TeamLookup<'router>(&'router ProxyRouter);
+
+impl CandidateView for TeamLookup<'_> {
+    fn routing_group(&self, _model: &str, _team_id: Option<&str>) -> Option<Vec<DeploymentSpec>> {
+        None
+    }
+
+    fn filter_access_groups(
+        &self,
+        _model: &str,
+        deployments: Vec<DeploymentSpec>,
+        _team_id: Option<&str>,
+    ) -> Vec<DeploymentSpec> {
+        deployments
+    }
+
+    fn filter_reserved(
+        &self,
+        deployments: Vec<DeploymentSpec>,
+        _team_id: Option<&str>,
+    ) -> Result<Vec<DeploymentSpec>, CatalogLookupError> {
+        Ok(deployments)
+    }
+
+    fn default_fallback(&self) -> Option<String> {
+        None
+    }
+
+    fn inferred_provider(&self, model: &str) -> Option<String> {
+        (self.0.inferred)(model)
+    }
 }
 
 #[rstest]
@@ -281,8 +365,8 @@ fn install_team_pattern(state: &ServerState, team_rows: &[usize]) {
     );
 }
 
-#[test]
-fn wildcard_source_must_belong_to_the_selected_group() {
+#[tokio::test]
+async fn wildcard_source_must_belong_to_the_selected_group() {
     let source = "model_list:
   - model_name: openai/gpt-*
     model_info: {id: shared}

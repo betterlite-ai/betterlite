@@ -70,28 +70,29 @@ pub(in crate::app::inference::router_completion) fn selection(
         .unwrap_or(requested);
     let catalog = router.catalog_snapshot();
     if let Some(priority) = indexes.routing_groups.callable_group(model) {
-        let source = catalog.models.iter().find(|row| {
-            row.model_name == *group
-                && row.model_info == *info
-                && prioritized(priority, row).litellm_params == *params
+        let db_model = matches!(info.get("db_model"), Some(Json::Bool(true)));
+        let identity = (text(info, "id")?, db_model);
+        let selected = Some(row_key(identity, group, params)?);
+        let mut candidates = catalog.models.iter().filter(|row| row.model_info == *info);
+        let source = candidates.find(|row| {
+            let candidate = prioritized(priority, row);
+            row_key(identity, &row.model_name, &candidate.litellm_params) == selected
         })?;
         return startup_row(startup, info, group, &source.litellm_params).map(|(_, row)| row.index);
     }
     let inferred = (router.inferred)(model);
-    let provider = text(request, "custom_llm_provider").or(inferred.as_deref());
+    let provider = inferred.as_deref();
     let global = catalog.pattern_router.get_pattern_rows(model, provider);
     let team = text(info, "team_id")
         .and_then(|id| catalog.team_pattern_routers.get(id))
         .and_then(|patterns| patterns.router.get_pattern_rows(model, provider));
+    let concrete = text(params, "model")?;
     let mut rows = global.into_iter().chain(team).flatten();
     rows.find_map(|(candidate, spec)| {
-        if candidate.model != text(params, "model")? {
-            return None;
-        }
-        let mut source = spec.filter(|row| row.model_name == *group && row.model_info == *info)?;
-        let wildcard = source.litellm_params.shift_remove("model")?;
+        let found = spec.filter(|_| candidate.model == concrete);
+        let mut source = found.filter(|row| (&row.model_name, &row.model_info) == (group, info))?;
         let mut original = params.clone();
-        original.insert("model".to_owned(), wildcard);
+        *original.get_mut("model")? = source.litellm_params.shift_remove("model")?;
         startup_row(startup, info, group, &original).map(|(_, row)| row.index)
     })
 }

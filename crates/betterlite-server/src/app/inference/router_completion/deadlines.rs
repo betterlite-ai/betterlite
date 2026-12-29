@@ -108,8 +108,7 @@ impl DeploymentClients for TimedClients {
     fn update(&self, deployment: &Deployment, request: &mut RequestMap) -> Result<(), RouterError> {
         self.inner.update(deployment, request)?;
         // B303 keeps credentials on the selected upstream even when a caller supplies another URL.
-        request.shift_remove("api_base");
-        request.shift_remove("base_url");
+        request.retain(|name, _| !matches!(name.as_str(), "api_base" | "base_url"));
         let stream = matches!(request.get("stream"), Some(Json::Bool(true)));
         let current = self.inner.source.current()?;
         let index = selection(&self.startup, &current, deployment, request);
@@ -128,11 +127,11 @@ impl DeploymentClients for TimedClients {
     }
 
     fn sync_client(&self, deployment: &Deployment, request: &RequestMap) -> Json {
-        destination(self.inner.sync_client(deployment, request), deployment)
+        selected_destination(self.inner.sync_client(deployment, request), deployment)
     }
 
     fn async_client(&self, deployment: &Deployment, request: &RequestMap) -> Json {
-        destination(self.inner.async_client(deployment, request), deployment)
+        selected_destination(self.inner.async_client(deployment, request), deployment)
     }
 
     fn slot(
@@ -144,8 +143,7 @@ impl DeploymentClients for TimedClients {
     }
 }
 
-// The cached client description can come from an earlier attempt with the same public ID.
-fn destination(mut client: Json, deployment: &Deployment) -> Json {
+fn selected_destination(mut client: Json, deployment: &Deployment) -> Json {
     if let Json::Object(fields) = &mut client {
         let base = text(&deployment.litellm_params, "api_base").unwrap_or_default();
         let group = Json::Text(deployment.model_name.clone());

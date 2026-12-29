@@ -104,16 +104,13 @@ pub(crate) fn restore_chat_params(parts: &mut RouterParts, config: &Config) {
     }
 }
 
-// router_boot generates the public ID before converting references and applying deployment limits.
 pub(crate) fn chat_params(config: &Config, index: usize) -> Option<JsonObject> {
     let identity = &config.sections.deployment_identity;
     let mut params = identity.loaded_params(&config.document, index)?;
     for (name, value) in &mut params {
         let Json::Text(text) = value else { continue };
         let numeric = match name.as_str() {
-            "timeout" | "stream_timeout" => {
-                number::<f64>(name, text).ok()?.and_then(Number::from_f64)
-            }
+            "timeout" | "stream_timeout" => number(name, text).ok()?.and_then(Number::from_f64),
             "rpm" | "tpm" | "weight" | "max_retries" => {
                 number::<u32>(name, text).ok()?.map(Number::from)
             }
