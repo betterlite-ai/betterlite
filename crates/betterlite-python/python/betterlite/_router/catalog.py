@@ -16,11 +16,10 @@ from betterlite.types import router as models
 from betterlite.types.router import CatalogRow, Deployment, RetryPolicy, RoutingStrategy
 from betterlite.types.utils.base import Dumpable, InitValue
 
-
 class _Span(Protocol):
     def is_recording(self) -> bool: ...
 
-_ARGS, _GROUPS, _ALIAS = "routing_strategy_args", "routing_groups", "model_group_alias"
+_STRATEGY, _ARGS, _GROUPS = "routing_strategy", "routing_strategy_args", "routing_groups"
 _Value: TypeAlias = InitValue | RoutingStrategy
 _View: TypeAlias = dict[str, JsonValue | RoutingStrategy | RetryPolicy | dict[str, RetryPolicy]]
 _Field: TypeAlias = BaseModel | JsonValue | _Span
@@ -84,14 +83,15 @@ def _selection(model: str, messages: Messages | None, inputs: str | list[JsonVal
     return to_json(payload, exclude=exclude).decode()
 
 class RouterCatalog:
-    _native_router: NativeRouter
+    _selector: RoutingStrategy | None = None
+    _latency_json: str | None = None
     routing_strategy: RoutingStrategy | str | None
     routing_strategy_args: dict[str, JsonValue] | None
 
-    def _init_catalog(self) -> None:
+    def _init_catalog(self, native: NativeRouter) -> None:
         cfg = settings.Attributes.model_validate(self, from_attributes=True)
         data = cfg.model_dump_json(include=cfg.model_fields_set)
-        self._catalog = NativeRouterCatalog(self._native_router, data)
+        self._catalog = NativeRouterCatalog(native, data)
         self._publish = self._catalog.update_settings
 
     @contextmanager
@@ -118,7 +118,7 @@ class RouterCatalog:
             self._routing_option(name, cfg)
 
     def _routing_option(self, name: str, cfg: settings.Attributes) -> None:
-        if name == _ALIAS:
+        if name == "model_group_alias":
             self.model_group_alias = cfg.model_group_alias
         elif name == "model_group_retry_policy":
             self.model_group_retry_policy = cfg.model_group_retry_policy
@@ -193,9 +193,10 @@ class RouterCatalog:
             order = self._sync_aliases()
             data = self._catalog.model_list(json.dumps(model_name), json.dumps(team_id))
             rows = _ROWS.validate_json(data)
-            if model_name is None:
-                end = len(rows) - len(self.model_list)
-                rows[:end] = sorted(rows[:end], key=order.rank)
+            if model_name is None and order:
+                for row in rows[:(end := len(rows) - len(self.model_list))]:
+                    order.setdefault(str(row["model_name"]), _Rows()).append(row)
+                rows[:end] = [row for group in order.values() for row in group]
             return rows
 
     def get_model_access_groups(
@@ -211,41 +212,40 @@ class RouterCatalog:
         cfg = settings.Attributes.model_validate(self, from_attributes=True)
         values: _View = dict(cfg)
         answer = {name: values[name] for name in cfg.model_fields_set}
-        match raw[_ARGS]:
-            case str() as encoded if cfg.routing_strategy == "latency-based-routing":
-                answer[_ARGS] = JSON_OBJECT.validate_json(encoded)
-            case object():
-                pass
+        if self._latency_json is not None and cfg.routing_strategy == "latency-based-routing":
+            answer[_ARGS] = JSON_OBJECT.validate_json(self._latency_json)
         return {**answer, _GROUPS: raw[_GROUPS]}
 
-    def _sync_aliases(self) -> settings.AliasOrder:
+    def _sync_aliases(self) -> dict[str, _Rows]:
         aliases = settings.Attributes.model_validate(self, from_attributes=True).model_group_alias
-        if JSON_OBJECT.validate_json(self._catalog.get_settings())[_ALIAS] != aliases:
-            self._publish(to_json(((_ALIAS, aliases),)).decode())
-        return settings.AliasOrder(aliases)
+        if JSON_OBJECT.validate_json(self._catalog.get_settings())["model_group_alias"] != aliases:
+            self._publish(to_json((("model_group_alias", aliases),)).decode())
+        return dict[str, _Rows]() if aliases is None else {name: _Rows() for name in aliases}
 
     def _strategy(self, name: str | None, saved: dict[str, JsonValue] | None,
                   update: Mapping[str, _Value] | None = None) -> None:
-        active = JSON_OBJECT.validate_json(self._catalog.get_settings())["routing_strategy"]
-        installed = name == active and name in settings.SELECTORS
-        if update is None and name != "lar1" and (not installed or saved is None):
+        active = JSON_OBJECT.validate_json(self._catalog.get_settings())[_STRATEGY]
+        selector, args = self._selector, saved if update is None else update.get(_ARGS)
+        if name != "lar1" and update is not None:
+            kind = None if name in (None, "simple-shuffle") else RoutingStrategy(name)
+            self._selector = self._latency_json = None
+            selector = settings.selector(kind, args if _ARGS in update else dict[str, JsonValue]())
+        elif name != "lar1" and (selector is None or name != selector.value or saved is None):
             return
-        args = saved if update is None else update.get(_ARGS)
-        if update is not None and _ARGS in update:
-            if args is None and name in settings.ARG_SELECTORS:
-                raise TypeError("routing_strategy_args must be a mapping")
-            if name == "latency-based-routing":
-                settings.LatencyArgs.model_validate(args)
         # The first argument initializes the selector. The last two control reactivation.
         baseline = saved if active != name else (dict[str, JsonValue]() if saved is None else None)
-        pairs = (("routing_strategy", name), (_ARGS, args), (_ARGS, baseline), (_ARGS, saved))
+        pairs = ((_STRATEGY, name), (_ARGS, args), (_ARGS, baseline), (_ARGS, saved))
         try:
             self._publish(to_json(pairs).decode())
         except NativeError:
-            # Successful initialization can still fail validation of the old groups.
+            if update is None and name != "lar1":
+                return
             current = JSON_OBJECT.validate_json(self._catalog.get_settings())
-            if active == name or current["routing_strategy"] != name:
+            if active == name or current[_STRATEGY] != name:
                 raise
+        self._selector = selector
+        if name == RoutingStrategy.LATENCY_BASED.value:
+            self._latency_json = str(JSON_OBJECT.validate_json(self._catalog.get_settings())[_ARGS])
 
     def update_settings(self, **kwargs: _Value) -> None:
         cfg = settings.Attributes.model_validate(self, from_attributes=True)
@@ -256,7 +256,7 @@ class RouterCatalog:
                     args = _INFO.validate_python(value)
                     self._publish(to_json(((name, args),) * 2).decode())
                     self.routing_strategy_args = args
-                elif name == "routing_strategy":
+                elif name == _STRATEGY:
                     requested = settings.STRATEGY.validate_json(to_json(value))
                     if strategy != requested:
                         self._strategy(requested, args, kwargs)

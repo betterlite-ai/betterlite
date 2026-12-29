@@ -25,7 +25,7 @@ from betterlite.types import utils as u
 from betterlite.types.containers import main as ct
 from betterlite.types.llms.openai import OpenAIFileObject, OpenAIModerationResponse
 from betterlite.types.rerank import RerankResponse
-from betterlite.types.responses.api_response import ResponsesAPIResponse as Response
+from betterlite.types.responses.api_response import ResponsesAPIResponse
 from betterlite.types.utils.text_completion import HiddenParams
 from betterlite.types.videos.main import CharacterObject, VideoObject
 
@@ -38,24 +38,29 @@ METADATA: Final[TypeAdapter[Metadata]] = TypeAdapter(InstanceOf[Metadata])
 TextValue: TypeAlias = CallValue | dict[int, int]
 Reply_co = TypeVar("Reply_co", covariant=True)
 Mode = TypeVar("Mode", Literal[True], Literal[False])
-_PAIRED: Final[dict[str, type[BaseModel]]] = {
-    "embedding": u.EmbeddingResponse, "image_generation": u.ImageResponse,
-    "text_completion": u.TextCompletionResponse, "responses": Response,
-    "create_container": ct.ContainerObject, "retrieve_container": ct.ContainerObject,
-    "list_containers": ct.ContainerListResponse, "delete_container": ct.DeleteContainerResult,
-    "video_generation": VideoObject, "video_status": VideoObject, "video_remix": VideoObject,
-    "video_edit": VideoObject, "video_extension": VideoObject,
-    "video_create_character": CharacterObject, "video_get_character": CharacterObject,
-}
 MODELS: Final[dict[str, type[BaseModel]]] = {
-    **_PAIRED, **{"a" + name: model for name, model in _PAIRED.items()},
+    "embedding": u.EmbeddingResponse, "aembedding": u.EmbeddingResponse,
+    "image_generation": u.ImageResponse, "aimage_generation": u.ImageResponse,
     "aimage_edit": u.ImageResponse, "moderation": OpenAIModerationResponse,
     "acreate_batch": LiteLLMBatch, "aretrieve_batch": LiteLLMBatch, "acancel_batch": LiteLLMBatch,
     "acreate_file": OpenAIFileObject, "atranscription": u.TranscriptionResponse,
-    "arerank": RerankResponse, "aget_responses": Response,
-    "acancel_responses": Response, "alist_container_files": ct.ContainerFileListResponse,
-    **dict.fromkeys(("aretrieve_container_file", "aupload_container_file"), ct.ContainerFileObject),
+    "arerank": RerankResponse, "text_completion": u.TextCompletionResponse,
+    "atext_completion": u.TextCompletionResponse, "responses": ResponsesAPIResponse,
+    "aresponses": ResponsesAPIResponse, "aget_responses": ResponsesAPIResponse,
+    "acancel_responses": ResponsesAPIResponse, "create_container": ct.ContainerObject,
+    "acreate_container": ct.ContainerObject, "retrieve_container": ct.ContainerObject,
+    "aretrieve_container": ct.ContainerObject, "list_containers": ct.ContainerListResponse,
+    "alist_containers": ct.ContainerListResponse, "delete_container": ct.DeleteContainerResult,
+    "adelete_container": ct.DeleteContainerResult,
+    "alist_container_files": ct.ContainerFileListResponse,
+    "aretrieve_container_file": ct.ContainerFileObject,
     "adelete_container_file": ct.DeleteContainerFileResponse,
+    "aupload_container_file": ct.ContainerFileObject, "avideo_generation": VideoObject,
+    "video_generation": VideoObject, "avideo_status": VideoObject, "video_status": VideoObject,
+    "avideo_remix": VideoObject, "video_remix": VideoObject, "avideo_edit": VideoObject,
+    "video_edit": VideoObject, "avideo_extension": VideoObject, "video_extension": VideoObject,
+    "avideo_create_character": CharacterObject, "video_create_character": CharacterObject,
+    "avideo_get_character": CharacterObject, "video_get_character": CharacterObject,
 }
 
 class ResponseEvents(responses.BaseResponsesAPIStreamingIterator):
@@ -112,8 +117,8 @@ def call_defaults(supplied: Mapping[str, CallValue] | None, timeout: float | Non
     options: dict[str, CallValue] = {} if supplied is None else dict(supplied)
     raw = options.pop("metadata", None)
     memo: dict[int, CallValue] = {}  # SDK exceptions cannot be reconstructed by deepcopy.
-    match options.get("mock_response"):
-        case u.ModelResponseStream() | Exception() as mock:
+    match options:
+        case {"mock_response": u.ModelResponseStream() | Exception() as mock}:
             memo[id(mock)] = mock
         case object():
             pass
@@ -139,24 +144,20 @@ def chat_arguments(model: str | None, stream: CallValue, kwargs: dict[str, CallV
     return model
 
 def text_arguments(kwargs: dict[str, TextValue]) -> dict[str, CallValue]:
-    arguments: dict[str, CallValue] = {}
-    for key, value in kwargs.items():
-        match value:
-            case dict() if key == "logit_bias":
-                arguments[key] = logit_bias_value(value)
-            case dict():
-                arguments[key] = JSON_OBJECT.validate_python(value, strict=True)
-            case object():
-                arguments[key] = value
+    arguments: dict[str, CallValue] = dict(kwargs)
+    if (bias := kwargs.get("logit_bias")) is not None:
+        arguments["logit_bias"] = logit_bias_value(bias)
     arguments["_litellm_drop_params"] = betterlite.drop_params
     return arguments
 
 def endpoint_request(kwargs: dict[str, CallValue]) -> str:
-    match kwargs.get("request_timeout"):
-        case TimeoutValues() as timeout if not params.is_response_format_class(timeout):
-            kwargs["request_timeout"] = params.timeout_value(timeout)
-        case object():
-            pass
+    request_timeout = kwargs.get("request_timeout")
+    if not params.is_response_format_class(request_timeout):
+        match request_timeout:
+            case TimeoutValues():
+                kwargs["request_timeout"] = params.timeout_value(request_timeout)
+            case object():
+                pass
     for key in ("file", "image", "mask", "input_reference", "video"):
         if (file := kwargs.get(key)) is None:
             continue
@@ -194,8 +195,9 @@ def answer_from(kind: str, value: str | bytes | _native.NativeRouterChatStream
         case str():
             return json_answer(kind, value, arguments)
 
-def json_answer(kind: str, value: str, arguments: dict[str, CallValue] | None
-                ) -> BaseModel | JsonValue | TextCompletionStreamWrapper:
+def json_answer(
+    kind: str, value: str, arguments: dict[str, CallValue] | None,
+) -> BaseModel | JsonValue | TextCompletionStreamWrapper:
     model = MODELS.get(kind)
     if model is None:
         match JSON.validate_json(value):
@@ -252,15 +254,14 @@ class BoundCall:
                 if (kind := data["type"]) == "AuthenticationError":
                     raise OpenAIError("Missing credentials for moderation") from exc
                 match data.get("body"):
-                    case {"type": "TypeError"}:
+                    case {"type": "TypeError"} if "message" in data:
                         raise TypeError(data["message"]) from exc
                     case list() | dict() | bool() | float() | str() | int() | None:
-                        if kind in {"Timeout", "APIConnectionError"}:
+                        if kind in {"Timeout", "APIConnectionError"} and "message" in data:
                             exception = APITimeoutError if kind == "Timeout" else APIConnectionError
                             raise exception(request=Request("POST", data["message"])) from exc
             raise calls.router_error(exc) from exc
         return answer_from(self.call_type, raw, kwargs)
-
 
 class Caller(Protocol[Reply_co]):
     def __call__(

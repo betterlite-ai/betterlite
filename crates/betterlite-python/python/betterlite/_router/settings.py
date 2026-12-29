@@ -25,8 +25,6 @@ from betterlite._settings.env import env_bool, env_str
 from betterlite.types.utils import ModelResponse, ModelResponseStream
 from betterlite.types.utils.base import InitValue
 
-ARG_SELECTORS: Final = ("latency-based-routing", "usage-based-routing", "usage-based-routing-v2")
-SELECTORS: Final = (*ARG_SELECTORS, "least-busy", "cost-based-routing")
 STRATEGY: Final[TypeAdapter[str | None]] = TypeAdapter(str | None)
 DEFAULT_GENERAL: Final[RouterGeneralSettings] = RouterGeneralSettings()
 DEFAULT_TIMEOUT: Final = 6000.0
@@ -60,9 +58,7 @@ _Setting: TypeAlias = (
 class Omitted(list[JsonValue]):
     @staticmethod
     def resolve(value: list[JsonValue] | None) -> list[JsonValue] | None:
-        if value is not None and value.__class__ is Omitted and not value:
-            return None
-        return value
+        return None if value.__class__ is Omitted and not value else value
 
 Fallbacks: TypeAlias = Annotated[list[JsonValue] | None, pydantic.BeforeValidator(Omitted.resolve)]
 
@@ -73,8 +69,21 @@ class CallbackLists(BaseModel):
 class LatencyArgs(BaseModel):
     ttft_percentile: float | None = pydantic.Field(default=None, gt=0, le=1)
 
+def selector(kind: RoutingStrategy | None, args: _Setting) -> RoutingStrategy | None:
+    match kind:
+        case None | RoutingStrategy.PROVIDER_BUDGET_LIMITING:
+            return None
+        case RoutingStrategy.LEAST_BUSY | RoutingStrategy.COST_BASED:
+            return kind
+        case (RoutingStrategy.LATENCY_BASED | RoutingStrategy.USAGE_BASED_ROUTING
+              | RoutingStrategy.USAGE_BASED_ROUTING_V2):
+            if args is None:
+                raise TypeError("routing_strategy_args must be a mapping")
+            if kind is RoutingStrategy.LATENCY_BASED:
+                LatencyArgs.model_validate(args)
+            return kind
+
 class Attributes(BaseModel):
-    # Only model_fields_set participates in reads and writes, including explicit nulls.
     num_retries: int | None = None
     max_retries: int | None = None
     timeout: int | float | None = None
@@ -96,11 +105,10 @@ class Attributes(BaseModel):
     def publish(cls, catalog: NativeRouterCatalog, send: Callable[[str], str],
                 name: str, value: InitValue | RoutingStrategy) -> "Attributes":
         candidate = {name: value}
-        if name == "timeout":
-            timeout = cls.model_validate(candidate).timeout
-            if timeout is not None and timeout <= -1:
-                message = f"timeout is a negative number of seconds: {int(timeout)}"
-                raise ValueError(f"timeout failed: {message}")
+        timeout = cls.model_validate(candidate).timeout if name == "timeout" else None
+        if timeout is not None and timeout <= -1:
+            message = f"timeout is a negative number of seconds: {int(timeout)}"
+            raise ValueError(f"timeout failed: {message}")
         before = JSON_OBJECT.validate_json(catalog.get_settings())
         try:
             send(to_json(((name, value),)).decode())
@@ -112,14 +120,6 @@ class Attributes(BaseModel):
             if name in before and JSON_OBJECT.validate_json(catalog.get_settings()) != before:
                 send(to_json(((name, before[name]),)).decode())
             raise
-
-class AliasOrder(Counter[str]):
-    def __init__(self, aliases: dict[str, str | models.RouterModelGroupAliasItem] | None) -> None:
-        names = () if aliases is None else aliases
-        super().__init__({key: pos for pos, key in enumerate(names, -len(names))})
-
-    def rank(self, row: dict[str, JsonValue]) -> int:
-        return self[str(row["model_name"])]
 
 def fallback_list(
     default: list[JsonValue], supplied: list[JsonValue], configured: list[JsonValue] | None
@@ -157,8 +157,8 @@ def deployment_id(group: str, params: Mapping[str, CallValue]) -> str:
     digest = hashlib.sha256(group.encode())
     for key, value in params.items():
         digest.update(key.encode())
-        match value:
-            case dict():
+        match key, value:
+            case str(), dict():
                 digest.update(json.dumps(value, default=_stable_name).encode())
             case object():
                 digest.update(str(value).encode())
@@ -183,9 +183,9 @@ def _deployment_param(key: str, value: CallValue) -> JsonValue:
 
 def _prepare_deployment(row: _InputRow, latencies: dict[str, int] | None) -> str | None:
     params = row["litellm_params"]
-    for key, value in params.items():
-        match value:
-            case str():
+    for item in params.items():
+        match item:
+            case str() as key, str() as value:
                 if key == "model" and latencies is not None:
                     latencies[value] = 0
                 if value.startswith("os.environ/"):
@@ -198,8 +198,8 @@ def _prepare_deployment(row: _InputRow, latencies: dict[str, int] | None) -> str
     info = row.get("model_info")
     # Classes and metadata can have distinct identities but identical JSON.
     hashed = deployment_id(row["model_name"], params) if info is None or "id" not in info else None
-    for key, value in params.items():
-        params[key] = _deployment_param(key, value)
+    for key, param in params.items():
+        params[key] = _deployment_param(key, param)
     return hashed
 
 def _row_ids(row: _InputRow, ids: Counter[str], times: dict[str, int] | None) -> list[str | None]:
@@ -238,7 +238,7 @@ def call_values(params: Mapping[str, CallValue]) -> dict[str, JsonValue]:
                     continue
                 case "mock_response", ModelResponse() as mock:
                     fields[key] = _model_value(mock)
-                case str(), object():
+                case object():
                     convert = None if value is None else converters.get(key)
                     fields[key] = JSON.validate_python(value) if convert is None else convert(value)
     except (TypeError, ValueError, UnsupportedCallArgumentError) as error:
@@ -252,7 +252,7 @@ def normalize_strategy(strategy: RoutingStrategy | str | None) -> str | None:
         case str() | None:
             return strategy
 
-def _model_value(value: CallValue) -> JsonValue:
+def _model_value(value: _Setting | ModelResponse) -> JsonValue:
     match value:
         case RoutingStrategy():
             return normalize_strategy(value)

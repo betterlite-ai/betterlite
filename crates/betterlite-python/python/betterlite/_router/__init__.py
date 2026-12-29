@@ -32,6 +32,7 @@ _KEY: Final[TypeAdapter[str]] = TypeAdapter(str)
 class Router(RouterCalls, RouterEndpoints, RouterCatalog):
     _normalize_strategy = staticmethod(settings.normalize_strategy)
     timeout: float | None
+    routing_strategy: models.RoutingStrategy | str | None
 
     def __init__(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L772
         self,
@@ -233,7 +234,7 @@ class Router(RouterCalls, RouterEndpoints, RouterCatalog):
         self.success_calls: defaultdict[str, int] = defaultdict(int)
         self.deployment_stats: dict[str, dict[str, JsonValue]] = {}
         self.chat = router_chat(self.default_litellm_params, self)
-        self._init_catalog()
+        self._init_catalog(native)
 
     @override
     def completion(
