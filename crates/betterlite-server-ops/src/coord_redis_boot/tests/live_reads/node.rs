@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use betterlite_redis::redis_client_reuse::transport::RedisTransport;
 use futures_util::{SinkExt as _, StreamExt as _};
 use redis::{ValueCodec, from_redis_value};
 use tokio::net::{TcpListener, TcpStream};
@@ -53,12 +54,50 @@ pub(super) async fn redis_node(
 ) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
+    let slots = format!("*1\r\n*3\r\n:0\r\n:16383\r\n*2\r\n$9\r\n127.0.0.1\r\n:{port}\r\n");
+    serve_node(tasks, listener, slots, info_delay, discovery);
+    port
+}
+
+pub(super) async fn single_use_seed(tasks: &mut JoinSet<()>) -> u16 {
+    let owner = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = owner.local_addr().unwrap().port();
+    serve_node(
+        tasks,
+        owner,
+        "-ERR discovery forbidden\r\n".to_owned(),
+        Duration::ZERO,
+        Duration::ZERO,
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let seed = listener.local_addr().unwrap().port();
+    tasks.spawn(async move {
+        let (stream, _peer) = listener.accept().await.unwrap();
+        drop(listener);
+        let session = Session {
+            frames: Framed::new(stream, ValueCodec::default()),
+            slots: format!("*1\r\n*3\r\n:0\r\n:16383\r\n*2\r\n$9\r\n127.0.0.1\r\n:{port}\r\n"),
+            info_delay: Duration::ZERO,
+            discovery: Duration::ZERO,
+        };
+        session.serve().await;
+    });
+    seed
+}
+
+fn serve_node(
+    tasks: &mut JoinSet<()>,
+    listener: TcpListener,
+    slots: String,
+    info_delay: Duration,
+    discovery: Duration,
+) {
     tasks.spawn(async move {
         let mut sessions = JoinSet::new();
         while let Ok((stream, _peer)) = listener.accept().await {
             let session = Session {
                 frames: Framed::new(stream, ValueCodec::default()),
-                slots: format!("*1\r\n*3\r\n:0\r\n:16383\r\n*2\r\n$9\r\n127.0.0.1\r\n:{port}\r\n"),
+                slots: slots.clone(),
                 info_delay,
                 discovery,
             };
@@ -66,7 +105,6 @@ pub(super) async fn redis_node(
         }
         sessions.shutdown().await;
     });
-    port
 }
 
 impl Session {
@@ -94,5 +132,21 @@ impl Session {
                 break;
             }
         }
+    }
+}
+
+pub(super) async fn fill_store(transport: &RedisTransport) {
+    // The coordination client owns the first of the store's 200 slots.
+    for index in 1_u16..200 {
+        transport
+            .store
+            .get_or_open(
+                &format!("other-{index}"),
+                &transport.factory,
+                &transport.async_record,
+                None,
+            )
+            .await
+            .unwrap();
     }
 }

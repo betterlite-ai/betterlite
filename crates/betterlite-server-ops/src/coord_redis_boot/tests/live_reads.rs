@@ -570,7 +570,7 @@ async fn live_cluster_info_timeout_keeps_the_default_version() {
     let wire = wiring();
     let cache = build_usage_redis(&config, &wire, &secrets).await.unwrap();
     assert_eq!(cache.redis_major_version, wire.default_major_version);
-    assert!(!cache.transport.cluster_client.initialized());
+    assert!(cache.transport.cluster_client.initialized());
     assert!(cache.admin.ping(None).await.unwrap());
     assert!(cache.transport.cluster_client.initialized());
     tasks.shutdown().await;
@@ -735,14 +735,14 @@ async fn live_fallback_resolves_inferred_kwargs_through_the_manager() {
     );
 }
 
-async fn password_only_redis() -> RedisFixture {
+async fn password_only_redis(password: &str) -> RedisFixture {
     let fixture = RedisFixture::start().await.unwrap();
     let client = redis::Client::open(fixture.as_ref()).unwrap();
     let mut connection = client.get_multiplexed_async_connection().await.unwrap();
     redis::cmd("CONFIG")
         .arg("SET")
         .arg("requirepass")
-        .arg("test-only")
+        .arg(password)
         .query_async::<()>(&mut connection)
         .await
         .unwrap();
@@ -751,7 +751,7 @@ async fn password_only_redis() -> RedisFixture {
 
 #[tokio::test]
 async fn live_fallback_missing_username_uses_password_only_auth() {
-    let fixture = password_only_redis().await;
+    let fixture = password_only_redis("test-only").await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let env = environment(&[
         ("REDIS_HOST", "127.0.0.1"),

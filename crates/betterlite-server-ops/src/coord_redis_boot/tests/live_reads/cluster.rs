@@ -25,15 +25,14 @@ use redis::{Value, ValueCodec, cmd, from_redis_value};
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use secrecy::SecretString;
-use tokio::io::copy_bidirectional;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_util::codec::Framed;
 use tracing::Level;
 
-use super::node::{await_command, redis_node};
-use super::{forward_connections, manager, working_cluster};
+use super::node::{await_command, fill_store, redis_node, single_use_seed};
+use super::{forward_connections, manager, password_only_redis, working_cluster};
 use crate::coord_redis_boot::attach::UsageAttach;
 use crate::coord_redis_boot::build::seeds::recheck_cluster;
 use crate::coord_redis_boot::build::{
@@ -184,7 +183,16 @@ async fn live_empty_async_seeds() {
     let empty = Some("[]");
     let (secrets, reader) = rotation(
         REDIS_CLUSTER_NODES,
-        &[None, Some(&first), Some(&first), empty, empty, empty],
+        &[
+            None,
+            Some(&first),
+            Some(&first),
+            empty,
+            empty,
+            empty,
+            empty,
+            empty,
+        ],
     );
     let direct = RedisFixture::start().await.unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -202,7 +210,7 @@ async fn live_empty_async_seeds() {
     assert!(bridge.is_empty());
     assert_eq!(
         reader.reads.lock().unwrap().as_slice(),
-        [REDIS_CLUSTER_NODES; 6]
+        [REDIS_CLUSTER_NODES; 8]
     );
     tasks.shutdown().await;
 }
@@ -485,15 +493,7 @@ async fn live_cluster_pool_validation_precedes_async_client_reads() {
 #[tokio::test]
 async fn live_single_use_seed_keeps_the_discovered_sync_owner() {
     let (mut tasks, port) = working_cluster().await;
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let seed = seeds(listener.local_addr().unwrap().port());
-    // Let discovery learn the real slot owner, then reject new connections to the seed.
-    tasks.spawn(async move {
-        let (mut client, _peer) = listener.accept().await.unwrap();
-        let mut server = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-        drop(listener);
-        let _copied = copy_bidirectional(&mut client, &mut server).await;
-    });
+    let seed = seeds(single_use_seed(&mut tasks).await);
     let active = seeds(port);
     let last = Some(active.as_str());
     let (secrets, reader) = rotation(
@@ -645,13 +645,20 @@ async fn live_cluster_url_query_overrides_path_and_socket_options() {
     assert_eq!(connection.max_connections, Some(44));
 }
 
+#[rstest]
+#[case::scheme("invalid-url")]
+#[case::read_size("redis://127.0.0.1?socket_read_size=invalid")]
+#[case::timeout("redis://127.0.0.1?timeout=invalid")]
+#[case::tls("redis://127.0.0.1?ssl_min_version=invalid")]
+#[case::protocol("redis://127.0.0.1?protocol=invalid")]
+#[case::flags("redis://127.0.0.1?ssl_include_verify_flags=invalid")]
 #[tokio::test]
-async fn live_invalid_constructor_pool_url_stops_further_reads() {
+async fn live_invalid_constructor_pool_url_stops_further_reads(#[case] invalid: &str) {
     let (mut tasks, port) = working_cluster().await;
     let address = format!("redis://127.0.0.1:{port}");
     let good = Some(address.as_str());
     let name = "POOL_URL";
-    let (secrets, reader) = rotation(name, &[good, Some("invalid-url"), good, good]);
+    let (secrets, reader) = rotation(name, &[good, Some(invalid), good, good]);
     secrets
         .environment
         .lock()
@@ -662,7 +669,7 @@ async fn live_invalid_constructor_pool_url_stops_further_reads() {
         .err()
         .expect("the constructor must parse its own pool URL");
     assert_eq!(reader.reads.lock().unwrap().as_slice(), [name; 2]);
-    assert!(!error.to_string().contains("invalid-url"));
+    assert!(!error.to_string().contains(invalid));
     tasks.shutdown().await;
 }
 
@@ -731,10 +738,14 @@ fn live_ordinary_resolver_still_requires_a_target_for_empty_seeds() {
 }
 
 #[rstest]
-#[case::pool(false)]
-#[case::client(true)]
+#[case::pool(false, "private-invalid-json")]
+#[case::client(true, "private-invalid-json")]
+#[case::empty_client(true, "[]")]
 #[tokio::test]
-async fn live_buffer_survives_bad_async_nodes_and_retries_initialization(#[case] client: bool) {
+async fn live_buffer_survives_bad_async_nodes_and_retries_initialization(
+    #[case] client: bool,
+    #[case] invalid: &str,
+) {
     let (mut tasks, port) = working_cluster().await;
     let active = seeds(port);
     let node = Some(active.as_str());
@@ -742,7 +753,7 @@ async fn live_buffer_survives_bad_async_nodes_and_retries_initialization(#[case]
     if client {
         replies.push(node);
     }
-    replies.push(Some("private-invalid-json"));
+    replies.push(Some(invalid));
     let reads = replies.len();
     replies.extend([node, node]);
     let (secrets, reader) = rotation(REDIS_CLUSTER_NODES, &replies);
@@ -883,11 +894,10 @@ async fn live_warm_cache_pings_the_held_socket_after_the_listener_closes() {
         assert!(next.admin.ping(None).await.unwrap());
     };
     let serve = async move {
-        let mut health = await_command(&listener, "PING").await;
-        health.send(b"+PONG\r\n".to_vec()).await.unwrap();
         let mut held = await_command(&listener, "PING").await;
         drop(listener);
         held.send(b"+PONG\r\n".to_vec()).await.unwrap();
+        answer_held_ping(&mut held).await;
         // The second constructor's health probe and the caller's PING must share this socket.
         answer_held_ping(&mut held).await;
         answer_held_ping(&mut held).await;
@@ -896,5 +906,84 @@ async fn live_warm_cache_pings_the_held_socket_after_the_listener_closes() {
         .await
         .unwrap();
     assert_eq!(reader.reads.lock().unwrap().as_slice(), ["REDIS_PORT"; 6]);
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn live_empty_nodes_with_a_host_keep_cluster_options() {
+    let (mut tasks, port) = working_cluster().await;
+    let active = seeds(port);
+    let node = Some(active.as_str());
+    let empty = Some("[]");
+    let (secrets, reader) = rotation(
+        REDIS_CLUSTER_NODES,
+        &[None, empty, node, empty, empty, node],
+    );
+    let config = params(r#"{"host":"127.0.0.1","reinitialize_steps":7}"#);
+    let cache = build_usage_redis(&config, &wiring(), &secrets)
+        .await
+        .unwrap();
+    assert_eq!(cache.redis_major_version, 8);
+    assert!(
+        cache
+            .transport
+            .settings
+            .passthrough
+            .contains_key("reinitialize_steps")
+    );
+    assert!(cache.admin.ping(None).await.unwrap());
+    assert_eq!(reader.reads.lock().unwrap().len(), 6);
+    tasks.shutdown().await;
+}
+
+#[rstest]
+#[case::query("redis://", "?password=test%2520only")]
+#[case::userinfo("redis://:test%2520only@", "?password=other")]
+#[tokio::test]
+async fn live_url_password_authenticates_once_decoded(#[case] prefix: &str, #[case] query: &str) {
+    let fixture = password_only_redis("test%20only").await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let config = params(&format!(r#"{{"url":"{prefix}127.0.0.1:{port}{query}"}}"#));
+    let secrets = live_with_reader(manager(&[]), None, Arc::default());
+    let check = async {
+        let cache = build_usage_redis(&config, &wiring(), &secrets)
+            .await
+            .unwrap();
+        assert!(cache.admin.ping(None).await.unwrap());
+        let mut workers = JoinSet::new();
+        workers.spawn_blocking(move || cache.admin.sync_ping(None));
+        workers.join_next().await.unwrap().unwrap().unwrap()
+    };
+    let mut bridge = JoinSet::new();
+    let forwarding = forward_connections(&listener, &fixture, &mut bridge);
+    let Either::Left((authenticated, _pending)) = select(pin!(check), pin!(forwarding)).await
+    else {
+        panic!("authentication listener stopped");
+    };
+    assert!(authenticated);
+}
+
+#[tokio::test]
+async fn live_failed_initialization_preserves_the_oldest_client() {
+    let (mut tasks, port) = working_cluster().await;
+    let config = params(&format!(r#"{{"host":"127.0.0.1","port":{port}}}"#));
+    let wire = wiring();
+    let secrets = live_with_reader(manager(&[]), None, Arc::default());
+    let first = build_usage_redis(&config, &wire, &secrets).await.unwrap();
+    assert!(first.admin.ping(None).await.unwrap());
+    fill_store(&first.transport).await;
+    let other = params(&format!(
+        r#"{{"host":"127.0.0.1","port":{port},"socket_timeout":2}}"#
+    ));
+    let replies = [None, None, None, Some("bad-json")];
+    let (bad, failed) = rotation(REDIS_CLUSTER_NODES, &replies);
+    let broken = build_usage_redis(&other, &wire, &bad).await.unwrap();
+    assert_ne!(broken.transport.cache_key, first.transport.cache_key);
+    assert_eq!(failed.reads.lock().unwrap().len(), 4);
+    let (again, reader) = rotation(REDIS_CLUSTER_NODES, &replies);
+    let hit = build_usage_redis(&config, &wire, &again).await.unwrap();
+    assert_eq!(reader.reads.lock().unwrap().len(), 3);
+    assert!(hit.admin.ping(None).await.unwrap());
     tasks.shutdown().await;
 }
