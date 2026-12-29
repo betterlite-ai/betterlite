@@ -24,6 +24,7 @@ use crate::api::mcp_rest_tools::{self, ScanSettings, ToolListState};
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::mcp::{
     identity::access::{LiveAccessibleSources, Snapshot},
+    llm_tools::listing::ListingError,
     upstream::McpUpstream,
 };
 use crate::mcp_proxy_hooks::ProxyLoggingHooks;
@@ -111,7 +112,7 @@ impl Ports {
         &self,
         request: &Request<'_>,
         log: L,
-    ) -> Result<Vec<MCPTool>, OperationsError<RestAccessError>>
+    ) -> Result<Vec<MCPTool>, ListingError>
     where
         L: ListingLog,
     {
@@ -124,10 +125,7 @@ impl Ports {
             .map(|(name, value)| (name.clone(), value.expose_secret().to_owned()))
             .collect();
         let scan = self.scan().await;
-        let facts = key
-            .map(CallerFacts::read)
-            .transpose()
-            .map_err(|error| OperationsError::Service(RestAccessError::Port(error.to_string())))?;
+        let facts = key.map(CallerFacts::read).transpose()?;
         let caller = facts.map(|identity| CallerContext {
             user_id: identity.user_id,
             team_id: identity.team_id,

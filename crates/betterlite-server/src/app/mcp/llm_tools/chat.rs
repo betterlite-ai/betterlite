@@ -47,7 +47,7 @@ pub(crate) struct ChatMcpCall {
     request: ChatRequest,
     start: Instant,
 }
-fn failure<E>(error: E) -> ChatFailure
+pub(crate) fn failure<E>(error: E) -> ChatFailure
 where
     E: Display,
 {
@@ -127,7 +127,7 @@ impl ChatMcpCall {
         chat: &PreparedChat,
         deployment: &ChatDeployment,
         ordinary: &Arc<dyn ChatCall>,
-    ) -> Result<Arc<dyn ChatCall>, DispatchError> {
+    ) -> Result<Arc<dyn ChatCall>, CompletionCallError> {
         let Some(step) = &chat.stepped else {
             return Ok(Arc::clone(ordinary));
         };
@@ -138,16 +138,11 @@ impl ChatMcpCall {
         ports.key = Some(Arc::new(step.hooked.hooks.key.clone()));
         let start = Instant::now();
         let (runner, caller) = ports.runner(deployment.timeout).await?;
-        let plan = runner.plan(&input).await.map_err(|error| {
-            if let CompletionCallError::Dispatch(source) = error {
-                return source;
-            }
-            DispatchError::from(failure(error))
-        })?;
+        let plan = runner.plan(&input).await?;
         if plan.mode == CallMode::Direct {
             return Ok(Arc::clone(ordinary));
         }
-        let context = gateway_context(&plan, caller).map_err(failure)?;
+        let context = gateway_context(&plan, caller)?;
         Ok(Arc::new(Self {
             server: Arc::clone(&step.server),
             deployment: deployment.clone(),

@@ -1,8 +1,12 @@
-use super::{McpLlmTools, Ports};
+use super::{McpLlmTools, Ports, execution::transport};
+use crate::api::mcp_rest_tools::error::ToolListError;
 use betterlite_auth::{
-    resolved_key::auth::UserAPIKeyAuth as Auth, source_auth::with_explicit_grants_only,
-    toolset_scope::scope_to_toolset,
+    resolved_key::auth::UserAPIKeyAuth as Auth,
+    source_auth::with_explicit_grants_only,
+    toolset_scope::{scope_to_toolset, toolset_view},
 };
+use betterlite_core::api::chat_mcp_loop::error::ChatMcpError;
+use betterlite_core::api::responses_mcp_dispatch::interception::tag_texts;
 use betterlite_core::api::{
     responses_mcp_discovery::ToolListingRequest,
     responses_mcp_selection::records::{McpPermissionContext, TOOLSET_SCOPE_ID},
@@ -15,7 +19,6 @@ use betterlite_mcp::{
     rest_access::{allowed::AccessContexts as _, error::RestAccessError},
     tools::schemas::McpTool,
 };
-use betterlite_models::decisions::Json;
 use betterlite_sdk::completion_call::error::CompletionCallError;
 use betterlite_server_mcp::mcp::{
     catalog_guard::headers::HeaderSanitizeContext,
@@ -45,7 +48,9 @@ pub(crate) enum ListingError {
     Read(#[from] RestAccessError),
     #[error(transparent)]
     Decode(#[from] AuthDecodeError),
-    #[error(transparent)]
+    #[error("MCP caller facts unavailable")]
+    Caller(#[from] ToolListError),
+    #[error("MCP listing failed")]
     Operations(#[from] OperationsError<RestAccessError>),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
@@ -63,6 +68,10 @@ pub(super) async fn effective(
         return Ok(key.cloned());
     };
     let Some(auth) = key else { return Ok(None) };
+    if toolset_view(auth).opts_out_of_mcp.0 {
+        return Ok(key.cloned());
+    }
+    // A directly named server still requires access independent of the selected toolset.
     let allowed = ports.allowed_servers(auth).await?;
     let own = McpAuth::from_auth(auth)?
         .object_permission
@@ -74,7 +83,6 @@ pub(super) async fn effective(
     for (id, tools) in registry.expand_tool_permissions(row.mcp_tool_permissions.as_ref()) {
         grants.entry(id).or_default().extend(tools);
     }
-    grants.retain(|id, _| selected.contains(id) && allowed.contains(id));
     for id in selected.into_iter().filter(|id| allowed.contains(id)) {
         grants
             .entry(id)
@@ -120,14 +128,7 @@ where
     let headers = raw(input.raw_headers);
     request.headers.raw = &headers;
     let result = if input.log_list_tools_to_spendlogs {
-        let tags: Vec<_> = input
-            .request_tags
-            .iter()
-            .filter_map(|tag| {
-                let Json::Text(text) = tag else { return None };
-                Some(text.clone())
-            })
-            .collect();
+        let tags = tag_texts(input.request_tags);
         let log = SpendLog {
             sink: &services,
             source: Some(input.list_tools_log_source),
@@ -146,9 +147,7 @@ impl From<ListingError> for CompletionCallError {
     fn from(error: ListingError) -> Self {
         let ListingError::Operations(OperationsError::Scope(Denial::Forbidden { detail })) = error
         else {
-            return Self::Conversion {
-                message: error.to_string(),
-            };
+            return Self::McpLoop(Box::new(ChatMcpError::Execute(transport(error))));
         };
         Self::Dispatch(DispatchError::Rejected {
             status: 403,

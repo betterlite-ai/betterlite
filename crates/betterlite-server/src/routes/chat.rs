@@ -25,6 +25,7 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::chat::{ChatRequest, RequestError};
 use betterlite_redact::secret::Redactor;
+use betterlite_sdk::completion_call::error::CompletionCallError;
 use betterlite_tokenizer::count::Counter;
 use std::sync::Arc;
 use std::time::Instant;
@@ -36,7 +37,7 @@ use crate::app::inference::failure_logging::{FailureExit, FailureSlot};
 use crate::app::inference::response_cache::CacheStepSlot;
 use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::app::inference::success_logging::SuccessExit;
-use crate::app::mcp::llm_tools::chat::ChatMcpCall;
+use crate::app::mcp::llm_tools::chat::{ChatMcpCall, failure as mcp_failure};
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::server::failure;
 use crate::state::ServerState;
@@ -222,6 +223,13 @@ pub(crate) struct Stepped {
     pub(crate) cache: Option<Box<CacheAttempt>>,
 }
 
+fn plan_failure(error: CompletionCallError) -> CallFailure<DispatchError> {
+    if let CompletionCallError::Dispatch(source) = error {
+        return CallFailure::Call(source);
+    }
+    CallFailure::Call(DispatchError::from(mcp_failure(error)))
+}
+
 async fn execute_chat(
     state: &ChatRouteState,
     mut prepared: PreparedChat,
@@ -240,7 +248,7 @@ async fn execute_chat(
         calls: match ChatMcpCall::select(&prepared, deployment, &state.calls).await {
             Ok(calls) => calls,
             Err(error) => {
-                let failed = CallFailure::Call(error);
+                let failed = plan_failure(error);
                 return Box::pin(call_failed(failed, &prepared, call, deployment)).await;
             }
         },

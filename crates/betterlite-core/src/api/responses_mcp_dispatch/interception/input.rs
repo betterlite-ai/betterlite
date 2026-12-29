@@ -217,7 +217,8 @@ pub(super) fn guardrail_context(
     Ok(guardrail_fields(&resolved.guardrail_context))
 }
 
-pub(super) fn tag_texts(tags: &[Json]) -> Vec<String> {
+#[must_use]
+pub fn tag_texts(tags: &[Json]) -> Vec<String> {
     tags.iter()
         .filter_map(|tag| match tag {
             Json::Text(text) => Some(text.clone()),

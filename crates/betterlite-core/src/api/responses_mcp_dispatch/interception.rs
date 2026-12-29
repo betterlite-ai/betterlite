@@ -46,6 +46,7 @@ use crate::api::responses_mcp_stream_round::provider::InitialProvider;
 use crate::api::responses_routes::interception::FILE_SEARCH_ENTRY;
 
 use self::answer::file_search_answer;
+pub use self::input::tag_texts;
 
 use super::{GatewayCreate, RefetchTools};
 
@@ -87,19 +88,27 @@ where
 
     async fn mcp(&self, args: &DispatchArgs<'_>, _context: ()) -> InterceptionResult<()> {
         let prepared = Box::pin(self.prepare(args)).await?;
-        let service = self.service((&NoFileSearch, &NoFileSearch));
-        let answer = match service.run(&prepared).await? {
-            ResponsesMcpDispatchResult::Direct => return Ok(Interception::Continue(())),
+        let follow_up = NoFileSearch;
+        let searches = NoFileSearch;
+        let service = self.service((&follow_up, &searches));
+        let result = service.run(&prepared).await?;
+        match result {
+            ResponsesMcpDispatchResult::Direct => Ok(Interception::Continue(())),
             ResponsesMcpDispatchResult::Handled(handled) => match handled.answer {
-                ResponsesMcpAnswer::Created(created) => created,
+                ResponsesMcpAnswer::Created(created) => {
+                    Ok(Interception::Handled(Box::new(created)))
+                }
                 ResponsesMcpAnswer::Streaming(streaming) => {
                     let live = self.live(args, *streaming, &prepared)?;
-                    Created::Live(Box::new(live))
+                    Ok(Interception::Handled(Box::new(Created::Live(Box::new(
+                        live,
+                    )))))
                 }
             },
-            ResponsesMcpDispatchResult::FileSearch(found) => file_search_answer(*found),
-        };
-        Ok(Interception::Handled(Box::new(answer)))
+            ResponsesMcpDispatchResult::FileSearch(found) => {
+                Ok(Interception::Handled(Box::new(file_search_answer(*found))))
+            }
+        }
     }
 
     async fn file_search(&self, args: &FileSearchArgs<'_>, _context: ()) -> InterceptionResult<()> {
@@ -181,7 +190,10 @@ impl From<NoFileSearch> for InterceptionError {
 impl ResponsesFollowUp for NoFileSearch {
     type Error = InterceptionError;
 
-    async fn call(&self, _: FollowUpRequest<'_>) -> Result<ResponsesApiResponse, Self::Error> {
+    async fn call(
+        &self,
+        _request: FollowUpRequest<'_>,
+    ) -> Result<ResponsesApiResponse, InterceptionError> {
         Err(InterceptionError::from(Self))
     }
 }
