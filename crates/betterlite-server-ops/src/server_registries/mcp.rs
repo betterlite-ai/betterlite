@@ -7,6 +7,7 @@ mod tests;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
+use std::vec::IntoIter;
 
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::mcp_env_values::StdioPolicy as ConfigStdioPolicy;
@@ -17,6 +18,7 @@ use betterlite_db::stored_cipher::DbCipher;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::user_url::validate::SystemResolver;
 use betterlite_mcp::config_loader::config::McpServerConfig;
+use betterlite_mcp::config_loader::error::ConfigError;
 use betterlite_mcp::config_loader::loader::ConfigLoader;
 use betterlite_mcp::credential_contracts::byok_cache::{
     BYOK_CREDENTIAL_CACHE_MAX_SIZE, BYOK_CREDENTIAL_CACHE_TTL_SECS, ByokCredentialCache,
@@ -26,13 +28,15 @@ use betterlite_mcp::dcr_hydration::DcrHydration;
 use betterlite_mcp::discovery_slots::clock::TokioClock;
 use betterlite_mcp::discovery_slots::settings::DiscoverySettings;
 use betterlite_mcp::oauth_metadata_cache::OAuthMetadataCache;
-use betterlite_mcp::registry::servers::SharedRegistry;
+use betterlite_mcp::registry::servers::{ServerRegistry, SharedRegistry};
 use betterlite_mcp::registry_reload::RegistryMutator;
 use betterlite_mcp::registry_reload::cleanup::{
     ConfigOrigin, ToolRoutingCleanup as _, server_names,
 };
 use betterlite_mcp::registry_reload::owners::ToolOwnerInitialization as _;
-use betterlite_mcp::registry_reload::ports::{SharedToolOwners, ToolChange, ToolRegistrySink as _};
+use betterlite_mcp::registry_reload::ports::{
+    ServerTools, SharedToolOwners, ToolChange, ToolRegistrySink as _,
+};
 use betterlite_mcp::server_build::ServerBuilder;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
@@ -44,8 +48,8 @@ use tokio_util::task::TaskTracker;
 use self::error::McpRegistryError;
 use self::parts::{Collaborators, collaborators, prefix_policy, readers};
 use self::ports::{
-    ConfigLoad, DbClientStore, DbServerRows, DiscoveryInvalidator, HttpMetadataFetcher,
-    InstructionsCacheCell, McpSlots, RegistryToolSink, ToolListerCell,
+    DbClientStore, DbServerRows, DiscoveryInvalidator, HttpMetadataFetcher, InstructionsCacheCell,
+    McpSlots, RegistryToolSink, ToolListerCell,
 };
 
 type McpBuilder<'registry> =
@@ -89,6 +93,16 @@ pub struct McpRegistry {
     pub slots: Arc<McpSlots>,
     pub prefixes: PrefixPolicy,
     pub parts: Collaborators,
+}
+
+struct ConfigLoad<'load> {
+    live: &'load McpRegistry,
+    batch: Mutex<ConfigBatch>,
+}
+
+struct ConfigBatch {
+    origins: IntoIter<Arc<ConfigOrigin>>,
+    staged: Vec<(String, ServerTools, Arc<ConfigOrigin>)>,
 }
 
 impl McpRegistry {
@@ -152,13 +166,12 @@ impl McpRegistry {
                 .map_err(|source| McpRegistryError::AliasesShape { source })?;
         let builder = self.builder();
         let parts = &self.parts;
-        let load = ConfigLoad {
-            sink: &parts.sink,
-            invalidator: &parts.invalidator,
-            owners: &self.owners,
-            staged: Mutex::default(),
-            origins: ConfigOrigin::from_config(&config, mcp_aliases.as_ref()),
-        };
+        let origins = ConfigOrigin::from_config(&config, mcp_aliases.as_ref()).into_iter();
+        let batch = Mutex::new(ConfigBatch {
+            origins,
+            staged: Vec::new(),
+        });
+        let load = ConfigLoad { live: self, batch };
         let loader = ConfigLoader {
             builder: &builder,
             slots: &self.slots,
@@ -172,7 +185,7 @@ impl McpRegistry {
             id_jag_gap: parts.id_jag_gap.as_deref(),
         };
         let result = loader.load(&config, mcp_aliases.as_ref()).await;
-        self.publish_config_tools(load).await;
+        load.publish(&*self.servers.read().await, result.as_ref().err());
         result?;
         self.snapshot_config_servers().await;
         // load_servers_from_config ends with initialize_tool_name_to_mcp_server_name_mapping
@@ -180,31 +193,6 @@ impl McpRegistry {
             self.mutator(&builder).initialize_tool_owners();
         }
         Ok(())
-    }
-
-    // The loader installs each definition even if a later entry fails.
-    async fn publish_config_tools(&self, load: ConfigLoad<'_>) {
-        let batch = load.staged.into_inner();
-        let staged = batch.unwrap_or_else(PoisonError::into_inner);
-        let held = self.servers.read().await;
-        let revisions = &load.sink.latest;
-        let mut latest = revisions.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut specs = IndexMap::new();
-        for ((id, tools), origin) in staged.into_iter().zip(load.origins) {
-            // Invalidation precedes the registry write. Only identical definitions need a tie-breaker.
-            if origin.installed(&held, &id)
-                && let Some(current) = latest.get_mut(&id)
-                && (Arc::ptr_eq(current, &origin) || current.as_ref() != origin.as_ref())
-            {
-                *current = origin;
-                specs.insert(id, tools);
-            }
-        }
-        if !specs.is_empty() {
-            let change = ToolChange::Configure(specs, server_names(&held, &self.prefixes));
-            load.sink.publish_tools(change, &self.owners);
-        }
-        drop(latest);
     }
 
     async fn snapshot_config_servers(&self) {
@@ -257,5 +245,34 @@ impl McpRegistry {
             warned_shadowed: &parts.warned_shadowed,
             warned_capturing: &parts.warned_capturing,
         }
+    }
+}
+
+impl ConfigLoad<'_> {
+    fn publish(&self, held: &ServerRegistry, error: Option<&ConfigError>) {
+        let mut batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
+        // Only a spec error occurs after the loader has staged the failing server.
+        if matches!(error, Some(ConfigError::OpenApi { .. })) {
+            batch.staged.pop();
+        }
+        let sink = &self.live.parts.sink;
+        let mut latest = sink.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut specs = IndexMap::new();
+        for (id, tools, origin) in batch.staged.drain(..) {
+            // Invalidation precedes the registry write. Only identical definitions need a tie-breaker.
+            if origin.installed(held, &id)
+                && let Some(current) = latest.get_mut(&id)
+                && (Arc::ptr_eq(current, &origin) || current.as_ref() != origin.as_ref())
+            {
+                *current = origin;
+                specs.insert(id, tools);
+            }
+        }
+        drop(batch);
+        if !specs.is_empty() {
+            let change = ToolChange::Configure(specs, server_names(held, &self.live.prefixes));
+            sink.publish_tools(change, &self.live.owners);
+        }
+        drop(latest);
     }
 }

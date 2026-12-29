@@ -27,8 +27,8 @@ use betterlite_mcp::openapi_tools::tool::{OpenApiTool, OpenApiToolConfig};
 use betterlite_mcp::openapi_tools::transport::{OpenApiTransport, ProxiedTransport};
 use betterlite_mcp::registry_reload::cleanup::ConfigOrigin;
 use betterlite_mcp::registry_reload::ports::{
-    CacheInvalidator, ServerRows, ServerTools, SharedRegistrations, SharedToolOwners, StagedTools,
-    ToolChange, ToolListError, ToolLister, ToolRegistrySink,
+    CacheInvalidator, ServerRows, ServerTools, SharedRegistrations, SharedToolOwners, ToolChange,
+    ToolListError, ToolLister, ToolRegistrySink,
 };
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::tool_registry::handler::LocalTool;
@@ -42,6 +42,8 @@ use betterlite_server_mcp::mcp::upstream_discovery::Lists;
 use http::StatusCode;
 use tokio::sync::OnceCell;
 use tokio::time;
+
+use super::ConfigLoad;
 
 pub type McpSlots = DiscoverySlots<HttpMetadataFetcher, TokioClock>;
 // startup opens the database after the registry exists, so the database readers share this slot and the lifespan fills it once
@@ -89,22 +91,27 @@ impl CacheInvalidator for DiscoveryInvalidator {
 
 impl ServerDefinitionCaches for ConfigLoad<'_> {
     fn invalidate(&self, server_id: &str) {
-        self.invalidator.invalidate_server(server_id);
-        let mut staged = self.staged.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(origin) = self.origins.get(staged.len()) else {
+        let live = self.live;
+        // Publish completed specs before the next fetch, leaving them staged if a writer holds the registry.
+        if let Ok(held) = live.servers.try_read() {
+            self.publish(&held, None);
+        }
+        live.parts.invalidator.invalidate_server(server_id);
+        let mut batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(origin) = batch.origins.next() else {
             tracing::error!("Missing MCP configuration for {server_id}");
             return;
         };
-        staged.insert(server_id.to_owned(), ServerTools::default());
-        drop(staged);
-        let latest = &self.sink.latest;
+        let latest = &live.parts.sink.latest;
         let mut revisions = latest.lock().unwrap_or_else(PoisonError::into_inner);
-        let previous = revisions.insert(server_id.to_owned(), Arc::clone(origin));
-        if previous.as_ref().is_some_and(|prior| prior != origin) {
-            let change = ToolChange::RetireConfig(server_id.to_owned());
-            self.sink.publish_tools(change, self.owners);
+        let id = server_id.to_owned();
+        let previous = revisions.insert(id.clone(), Arc::clone(&origin));
+        if previous.is_some_and(|prior| prior != origin) {
+            let change = ToolChange::RetireConfig(id.clone());
+            live.parts.sink.publish_tools(change, &live.owners);
         }
         drop(revisions);
+        batch.staged.push((id, ServerTools::new(), origin));
     }
 }
 
@@ -158,14 +165,6 @@ pub struct RegistryToolSink {
     pub transport: Arc<ProxiedTransport>,
 }
 
-pub(super) struct ConfigLoad<'load> {
-    pub(super) sink: &'load RegistryToolSink,
-    pub(super) invalidator: &'load DiscoveryInvalidator,
-    pub(super) owners: &'load SharedToolOwners,
-    pub(super) staged: Mutex<StagedTools>,
-    pub(super) origins: Vec<Arc<ConfigOrigin>>,
-}
-
 impl OpenApiToolSink for ConfigLoad<'_> {
     fn register_tool(
         &self,
@@ -174,9 +173,10 @@ impl OpenApiToolSink for ConfigLoad<'_> {
         input_schema: Object,
         config: OpenApiToolConfig,
     ) {
-        let tool = self.sink.prepare(name, description, input_schema, config);
-        let mut staged = self.staged.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((_, entry)) = staged.last_mut() {
+        let sink = &self.live.parts.sink;
+        let tool = sink.prepare(name, description, input_schema, config);
+        let mut batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, entry, _)) = batch.staged.last_mut() {
             entry.insert(name.to_owned(), tool);
         } else {
             tracing::error!("MCP configuration supplied an operation without a server definition");

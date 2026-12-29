@@ -276,19 +276,13 @@ impl ConfigOrigin {
             return false;
         };
         let fields = &server.fields;
-        (Some(&self.name), &self.alias, Some(&self.url), &self.spec)
-            == (
-                fields.server_name.as_ref(),
-                &fields.alias,
-                fields.url.as_ref(),
-                &fields.spec_path,
-            )
-            && (self.auth, &self.token, &self.token_header, &self.headers)
-                == (
-                    fields.auth_type,
-                    &fields.authentication_token,
-                    &fields.upstream_token_header,
-                    &fields.static_headers,
-                )
+        fields.server_name.as_ref() == Some(&self.name)
+            && fields.alias == self.alias
+            && fields.url.as_ref() == Some(&self.url)
+            && fields.spec_path == self.spec
+            && fields.auth_type == self.auth
+            && fields.authentication_token == self.token
+            && fields.upstream_token_header == self.token_header
+            && fields.static_headers == self.headers
     }
 }

@@ -352,6 +352,46 @@ async fn exact_operation_precedes_bare() {
 }
 
 #[tokio::test]
+async fn failed_refresh_keeps_handler() {
+    let live = registry(&config());
+    let dir = TempDir::new().unwrap();
+    let read = operation_spec(&dir, "read").await;
+    let write = operation_spec(&dir, "write").await;
+    let mut tasks = JoinSet::new();
+    let (url, _) = upstream(&mut tasks, "original").await;
+    let initial = docs_config("docs", &url, &read);
+    live.load_servers_from_config(&initial, None).await.unwrap();
+    let original = live.tools.get_tool("docs-read").unwrap();
+    assert_routes(&live, "id", "docs", "read").await;
+
+    fs::remove_file(&read).await.unwrap();
+    let refresh = json!({
+        "archive": {
+            "server_id": "writer",
+            "transport": "http",
+            "url": "https://archive.test",
+            "spec_path": write
+        },
+        "docs": initial.get("docs").unwrap()
+    });
+    let error = live
+        .load_servers_from_config(&refresh, None)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        McpRegistryError::Config(ConfigError::OpenApi { server, .. }) if server == "docs"
+    ));
+    assert!(live.tools.get_tool("archive-write").is_some());
+    assert_routes(&live, "writer", "archive", "write").await;
+    let kept = live.tools.get_tool("docs-read").unwrap();
+    assert!(Arc::ptr_eq(&original.handler, &kept.handler));
+    assert_routes(&live, "id", "docs", "read").await;
+    assert_eq!(invoke(&live, "docs-read").await, "original");
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
 async fn later_error_keeps_owned_tools() {
     let live = registry(&config());
     let mut existing = server_row("https://database.test/mcp");
