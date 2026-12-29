@@ -75,17 +75,23 @@ pub(super) async fn scan(
         }
     }
     served.response = convert(&body)?;
-    served.add_guardrail_headers(&data, request)?;
+    served.add_guardrail_headers(data, request)?;
     Ok(served)
 }
 
 impl ServedTranscription {
     fn add_guardrail_headers(
         &mut self,
-        data: &Object,
+        mut data: Object,
         request: &JsonObject,
     ) -> Result<(), ScanError> {
-        let headers = match logging_caching_headers(data) {
+        // Translation can create private metadata that the proxy never sees.
+        for location in ["metadata", "litellm_metadata"] {
+            if !matches!(request.get(location), Some(Json::Object(_))) {
+                data.remove(location);
+            }
+        }
+        let headers = match logging_caching_headers(&data) {
             Ok(headers) => headers,
             Err(error) => {
                 tracing::warn!(%error, "the transcription guardrail headers cannot be built");
@@ -93,7 +99,7 @@ impl ServedTranscription {
             }
         };
 
-        // Only metadata shared with the proxy can supply applied guardrail names.
+        // Keep individual names until the route combines them with pre-call metadata.
         let key = metadata_name_from_data(request).as_str();
         for (name, value) in headers {
             if name != APPLIED_HEADER {

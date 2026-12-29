@@ -235,7 +235,7 @@ fn merges_only_scanned_names(
         "panw_prisma_airs",
         GuardrailEventHooks::PostCall,
     );
-    served.add_guardrail_headers(&scanned, &data).unwrap();
+    served.add_guardrail_headers(scanned, &data).unwrap();
     served.merge_applied_guardrails(&mut data);
     assert_eq!(data, serde_json::from_str::<JsonObject>(after).unwrap());
     let headers = served.additional_headers;
