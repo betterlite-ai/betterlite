@@ -185,7 +185,9 @@ impl McpRegistry {
             id_jag_gap: parts.id_jag_gap.as_deref(),
         };
         let result = loader.load(&config, mcp_aliases.as_ref()).await;
-        load.publish(&*self.servers.read().await, result.as_ref().err());
+        let held = self.servers.read().await;
+        load.publish(&held, result.as_ref().err());
+        drop(held);
         result?;
         self.snapshot_config_servers().await;
         // load_servers_from_config ends with initialize_tool_name_to_mcp_server_name_mapping
@@ -251,8 +253,8 @@ impl McpRegistry {
 impl ConfigLoad<'_> {
     fn publish(&self, held: &ServerRegistry, error: Option<&ConfigError>) {
         let mut batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
-        // Only a spec error occurs after the loader has staged the failing server.
-        if matches!(error, Some(ConfigError::OpenApi { .. })) {
+        let failed_spec = matches!(error, Some(ConfigError::OpenApi { .. }));
+        if failed_spec {
             batch.staged.pop();
         }
         let sink = &self.live.parts.sink;
@@ -269,7 +271,8 @@ impl ConfigLoad<'_> {
             }
         }
         drop(batch);
-        if !specs.is_empty() {
+        // Even a failed spec leaves its server installed, which can change how a shared alias resolves.
+        if failed_spec || !specs.is_empty() {
             let change = ToolChange::Configure(specs, server_names(held, &self.live.prefixes));
             sink.publish_tools(change, &self.live.owners);
         }

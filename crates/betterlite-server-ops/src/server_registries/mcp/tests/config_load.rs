@@ -392,6 +392,100 @@ async fn failed_refresh_keeps_handler() {
 }
 
 #[tokio::test]
+async fn failed_spec_relabels_live_row() {
+    let live = registry(&config());
+    let dir = TempDir::new().unwrap();
+    let read = operation_spec(&dir, "read").await;
+    let mut tasks = JoinSet::new();
+    let (url, _) = upstream(&mut tasks, "database").await;
+    let mut row = server_row(&url);
+    row.alias = Some("docs".to_owned());
+    row.spec_path = Some(read.clone());
+    live.add(&row).await.unwrap();
+    assert_routes(&live, &row.server_id, "docs", "read").await;
+
+    fs::remove_file(&read).await.unwrap();
+    let config_file = docs_config("docs", "https://config.test", &read);
+    let error = live
+        .load_servers_from_config(&config_file, None)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        McpRegistryError::Config(ConfigError::OpenApi { .. })
+    ));
+    assert_server_name(&live, "id", "docs").await;
+    assert_routes(&live, &row.server_id, "docs", "read").await;
+    assert_eq!(invoke(&live, "docs-read").await, "database");
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn failed_replacement_retries() {
+    let live = registry(&config());
+    let dir = TempDir::new().unwrap();
+    let path = operation_spec(&dir, "read").await;
+    let mut tasks = JoinSet::new();
+    let (old, calls) = upstream(&mut tasks, "old").await;
+    let (new, _) = upstream(&mut tasks, "new").await;
+    let first = docs_config("docs", &old, &path);
+    live.load_servers_from_config(&first, None).await.unwrap();
+    assert_eq!(invoke(&live, "docs-read").await, "old");
+    let next = docs_config("docs", &new, &path);
+    fs::write(&path, "invalid").await.unwrap();
+    let error = live
+        .load_servers_from_config(&next, None)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        McpRegistryError::Config(ConfigError::OpenApi { .. })
+    ));
+    assert_retired(&live, "docs", "read");
+    operation_spec(&dir, "read").await;
+    live.load_servers_from_config(&next, None).await.unwrap();
+    assert_routes(&live, "id", "docs", "read").await;
+    assert_eq!(invoke(&live, "docs-read").await, "new");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn ready_spec_precedes_next_fetch() {
+    let mut live = registry(&config());
+    live.parts.spec_fetcher.validation = false;
+    let mut tasks = JoinSet::new();
+    let dir = TempDir::new().unwrap();
+    let pending = delayed_document(&mut tasks, Document::OpenApi).await;
+    let (writer, _) = upstream(&mut tasks, "writer").await;
+    let write = operation_spec(&dir, "write").await;
+    let servers = json!({
+        "archive": {
+            "server_id": "writer",
+            "transport": "http",
+            "url": writer,
+            "spec_path": write
+        },
+        "docs": {
+            "server_id": "reader",
+            "transport": "http",
+            "url": "https://docs.test",
+            "spec_path": pending.url
+        }
+    });
+    let dispatch = async {
+        pending.started.notified().await;
+        assert_routes(&live, "writer", "archive", "write").await;
+        assert_eq!(invoke(&live, "archive-write").await, "writer");
+        assert_retired(&live, "docs", "read");
+        pending.resume.notify_one();
+    };
+    run_overlapping(&live, &servers, dispatch).await;
+    assert_routes(&live, "reader", "docs", "read").await;
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
 async fn later_error_keeps_owned_tools() {
     let live = registry(&config());
     let mut existing = server_row("https://database.test/mcp");
