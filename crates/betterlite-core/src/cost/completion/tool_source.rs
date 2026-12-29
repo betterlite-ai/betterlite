@@ -240,9 +240,9 @@ impl<Client: ModelInfoClient> ToolPriceSource for CatalogLookup<Client> {
     fn model_info(
         &self,
         model: &str,
-        provider: Option<&str>,
+        custom_llm_provider: Option<&str>,
     ) -> Result<ToolModelInfo, LookupFailed> {
-        self.load().model_info(model, provider)
+        self.load().model_info(model, custom_llm_provider)
     }
     fn container_session_rate(&self, provider: &str) -> Result<Rate, LookupFailed> {
         self.load().container_session_rate(provider)

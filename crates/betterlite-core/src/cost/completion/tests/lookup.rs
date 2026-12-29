@@ -23,7 +23,7 @@ use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::provider_model_sets::ProviderModelSets;
 use betterlite_models::resolution::ProviderIdentity;
-use betterlite_models::source::{CatalogSnapshot, CatalogStore};
+use betterlite_models::source::CatalogSnapshot;
 use betterlite_models::tiered_pricing::{Scalar, coerce_cost_per_token};
 use betterlite_models::tool_fees::model_info::Rate;
 use betterlite_models::tool_fees::ports::ToolPriceSource as _;
