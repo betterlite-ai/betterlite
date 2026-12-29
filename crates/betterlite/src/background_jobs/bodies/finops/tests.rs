@@ -197,6 +197,7 @@ fn async_names_stay_unexpanded() {
 #[case::retries("max_retries: 1", false)]
 #[case::timeout("timeout: 3", false)]
 #[case::fractional_timeout("timeout: 2.5", true)]
+#[case::float_timeout("timeout: 3.0", true)]
 #[case::endpoint("endpoint: http://127.0.0.1:2", false)]
 fn aliases_share_event_slots(#[case] field: &str, #[case] same: bool) {
     let mut extra = BTreeMap::from([("headers", "{}"), ("endpoint", "http://127.0.0.1:1")]);
