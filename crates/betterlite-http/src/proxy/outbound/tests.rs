@@ -248,24 +248,23 @@ fn expired_before_port_check() {
     assert_eq!(jar.cookies(&next), None);
 }
 
-#[test]
-fn invalid_max_age() {
+#[rstest]
+#[case::wrong_port_past_expiry(
+    "route=gone; Path=/; Port=9000; Max-Age=bad; Expires=Thu, 01 Jan 1970 00:00:00 GMT"
+)]
+#[case::invalid_last("route=gone; Path=/; Max-Age=0; Max-Age=bad")]
+#[case::invalid_first("route=gone; Path=/; Max-Age=bad; Max-Age=0")]
+#[case::empty("route=bad; Path=/; Max-Age=")]
+#[case::bare("route=bad; Path=/; Max-Age")]
+#[case::quoted_zero("route=bad; Path=/; Max-Age=\"0\"")]
+#[case::mixed_case("route=bad; Path=/; mAx-AgE=abc")]
+fn invalid_max_age(#[case] field: &'static str) {
     let url = Url::parse("http://host:8000/start").unwrap();
     let jar = redirects(&url, &["route=ok; Path=/"]);
     let next = url.join("/next").unwrap();
-    for field in [
-        "route=gone; Path=/; Port=9000; Max-Age=bad; Expires=Thu, 01 Jan 1970 00:00:00 GMT",
-        "route=gone; Path=/; Max-Age=0; Max-Age=bad",
-        "route=gone; Path=/; Max-Age=bad; Max-Age=0",
-        "route=bad; Path=/; Max-Age=",
-        "route=bad; Path=/; Max-Age",
-        "route=bad; Path=/; Max-Age=\"0\"",
-        "route=bad; Path=/; mAx-AgE=abc",
-    ] {
-        let invalid = HeaderValue::from_static(field);
-        jar.set_cookies(&mut once(&invalid), &url);
-        assert_eq!(jar.cookies(&next).unwrap(), "route=ok", "{field}");
-    }
+    let invalid = HeaderValue::from_static(field);
+    jar.set_cookies(&mut once(&invalid), &url);
+    assert_eq!(jar.cookies(&next).unwrap(), "route=ok");
 }
 
 #[test]
