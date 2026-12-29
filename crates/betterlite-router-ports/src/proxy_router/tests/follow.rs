@@ -238,12 +238,18 @@ fn follow_preserves_provider_wildcards_without_old_prices() {
         "learned":{"litellm_provider":"openai","mode":"chat","input_cost_per_token":7},
         "legacy":{"litellm_provider":"text-completion-openai","mode":"completion","input_cost_per_token":1}
     }"#;
-    for raw in [learned, "{}"] {
-        swap(&router, raw);
-        assert!(candidates(&router, "learned").contains("chat"));
-        let legacy = candidates(&router, "legacy");
-        assert_eq!(legacy, BTreeSet::from(["text".to_owned()]));
-    }
+    swap(&router, learned);
+    let chat = candidates(&router, "learned");
+    let legacy = candidates(&router, "legacy");
+    assert_eq!(chat, BTreeSet::from(["chat".to_owned()]));
+    assert_eq!(legacy, BTreeSet::from(["text".to_owned()]));
+    let priced = router.cost_map_snapshot();
+    assert!(priced.entries.contains_key("legacy"));
+    assert!(priced.entries.contains_key("learned"));
+
+    swap(&router, "{}");
+    assert_eq!(candidates(&router, "learned"), chat);
+    assert_eq!(candidates(&router, "legacy"), legacy);
     let costs = router.cost_map_snapshot();
     assert!(!costs.entries.contains_key("legacy"));
     assert!(!costs.entries.contains_key("learned"));
