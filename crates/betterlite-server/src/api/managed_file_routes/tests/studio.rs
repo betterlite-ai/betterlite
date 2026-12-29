@@ -121,7 +121,7 @@ async fn studio_resumable(
     assert_eq!(body, r#"{"file":{"display_name":"note.txt"}}"#);
     if expected != 200 {
         assert_eq!(result.unwrap_err().status(), expected);
-        assert!(received.try_recv().is_err());
+        received.try_recv().unwrap_err();
         return;
     }
     assert_eq!(result.unwrap().id, "files/f");
@@ -151,7 +151,7 @@ async fn studio_resumable(
         .read(ReadOperation::List { purpose: None }, &args, &local)
         .await
         .unwrap_err();
-    assert!(received.try_recv().is_err());
+    received.try_recv().unwrap_err();
 }
 
 #[rstest]
@@ -178,7 +178,7 @@ async fn studio_file_routes(
     );
     assert_eq!(created, expected, "{record}");
     if expected != StatusCode::OK {
-        assert!(requests.try_recv().is_err());
+        requests.try_recv().unwrap_err();
         return;
     }
     assert_eq!(record.get("id").unwrap(), "files/f");
@@ -204,7 +204,7 @@ async fn studio_file_routes(
     let (resource, _, _, method) = requests.try_recv().unwrap();
     assert_eq!(method, Method::DELETE);
     assert_eq!(resource, "/v1beta/files/f");
-    assert!(requests.try_recv().is_err());
+    requests.try_recv().unwrap_err();
 }
 
 #[rstest]

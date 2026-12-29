@@ -52,12 +52,7 @@ pub(super) async fn delete(
             grants: &grants,
             key: (identity, call.api_base.clone(), call.api_version.clone()),
         };
-        open(&server, call, auth, &sources).map_err(|error| match error {
-            AzureFilesError::Endpoint { source } => {
-                refused(source.status().unwrap_or(500), &source)
-            }
-            other => refused(500, &other),
-        })
+        open(&server, call, auth, &sources).map_err(open_error)
     });
     let joined = tasks.join_next().await;
     let opened = joined.ok_or_else(|| refused(500, &"Azure client missing"))?;
@@ -254,10 +249,30 @@ impl CredentialSources for Sources<'_> {
     }
 }
 
-fn invalid<Cause: Error>(error: Cause) -> SourceFailure {
+fn invalid<Cause>(error: Cause) -> SourceFailure
+where
+    Cause: Error,
+{
     SourceFailure {
         class: "ValueError".to_owned(),
         status: None,
         message: error.to_string(),
+    }
+}
+
+fn open_error(error: AzureFilesError) -> Failure {
+    match error {
+        AzureFilesError::Endpoint { source } => refused(source.status().unwrap_or(500), &source),
+        other @ (AzureFilesError::ClientMissing
+        | AzureFilesError::NotAsyncClient
+        | AzureFilesError::MissingCredentials
+        | AzureFilesError::UnableToHandleAuth
+        | AzureFilesError::TokenNotString { .. }
+        | AzureFilesError::TokenProvider { .. }
+        | AzureFilesError::MissingBaseUrl
+        | AzureFilesError::BaseUrl { .. }
+        | AzureFilesError::Header { .. }
+        | AzureFilesError::Timeout { .. }
+        | AzureFilesError::Files { .. }) => refused(500, &other),
     }
 }

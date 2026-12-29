@@ -127,7 +127,7 @@ impl Call<'_> {
                 model: checked.params.model.as_deref(),
                 target_storage: Some(&checked.params.target_storage),
             };
-            self.route(request).await
+            Box::pin(self.route(request)).await
         })
     }
     async fn route<'request>(
@@ -167,7 +167,7 @@ impl Call<'_> {
             storage: storage(shared, self.azure.cloned()),
             files: &sections.file_upload_routing,
         };
-        let routed = route_create_file(deps, request).await;
+        let routed = Box::pin(route_create_file(deps, request)).await;
         Ok(Some(match routed.map_err(route_error)? {
             RoutedFile::Stored(stored) => stored.file,
             RoutedFile::Provider(file) => file,

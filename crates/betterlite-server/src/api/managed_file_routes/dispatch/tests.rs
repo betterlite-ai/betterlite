@@ -7,6 +7,7 @@ use tokio::sync::OnceCell;
 use crate::api::batch_create_route::tests::{seen_lines, upstream};
 use axum::http::StatusCode;
 use betterlite_core::api::file_provider_write::DeleteParams;
+use betterlite_core::api::resource_sdk_settings::ResourceSdkRequestOptions;
 use betterlite_models::controls::call_params::TrustedCredentials;
 use betterlite_provider::api::file_contracts::config::{BaseFilesConfig as _, FileParams};
 use betterlite_vertex::studio_files::RequestParams;
@@ -57,6 +58,15 @@ async fn vertex_uses_deployment_credentials() {
         url,
         "https://storage.googleapis.com/storage/v1/b/bucket/o/litellm-vertex-files%2Ff"
     );
+    assert_vertex_options(&options, unsupported);
+    let failure = cloud::vertex_headers(&server, Some(&key), &options)
+        .await
+        .unwrap_err();
+    assert_eq!(failure.code, "500");
+    assert!(failure.message.contains("gdch_service_account"));
+}
+
+fn assert_vertex_options(options: &ResourceSdkRequestOptions, unsupported: &str) {
     assert!(options.api_base.is_none());
     assert!(options.api_version.is_none());
     assert!(options.api_key.is_none());
@@ -67,11 +77,6 @@ async fn vertex_uses_deployment_credentials() {
         options.vertex_credentials.as_ref().unwrap().expose_secret(),
         unsupported
     );
-    let failure = cloud::vertex_headers(&server, Some(&key), &options)
-        .await
-        .unwrap_err();
-    assert_eq!(failure.code, "500");
-    assert!(failure.message.contains("gdch_service_account"));
 }
 
 #[tokio::test]

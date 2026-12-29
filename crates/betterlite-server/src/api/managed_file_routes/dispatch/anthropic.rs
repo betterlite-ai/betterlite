@@ -34,6 +34,13 @@ pub(super) async fn delete(
     let result = service.delete_file(&client, &call).await;
     result.map_err(|error| match error {
         FilesError::Provider(provider) => refused(provider.status_code, &provider.message),
-        other => refused(500, &other),
+        other @ (FilesError::FileDataRequired
+        | FilesError::MissingApiKey
+        | FilesError::InvalidHeader { .. }
+        | FilesError::InvalidBase { .. }
+        | FilesError::Segment(_)
+        | FilesError::Media(_)
+        | FilesError::Decode { .. }
+        | FilesError::Transport { .. }) => refused(500, &other),
     })
 }

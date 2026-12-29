@@ -50,20 +50,7 @@ impl Authority {
         } else if url.contains("/common/userrealm/") {
             "{}".to_owned()
         } else {
-            assert!(url.ends_with("/oauth2/v2.0/token"), "{url}");
-            let fields = form.iter().cloned().collect::<BTreeMap<_, _>>();
-            assert_eq!(fields.get("client_id").unwrap(), "client");
-            let identity = if tenant == "organizations" {
-                assert_eq!(fields.get("grant_type").unwrap(), "password");
-                assert_eq!(fields.get("username").unwrap(), "user@example.com");
-                assert!(fields.get("password").unwrap().starts_with("password-"));
-                // The shared provider's transport contract supplies MSAL account claims.
-                r#","id_token_claims":{"aud":"client","iss":"https://login.microsoftonline.com/tenant/v2.0","sub":"subject","preferred_username":"user@example.com"}"#
-            } else {
-                assert_eq!(fields.get("grant_type").unwrap(), "client_credentials");
-                assert!(fields.get("client_secret").unwrap().starts_with("client-"));
-                ""
-            };
+            let identity = token_identity(url, form, tenant);
             let sequence = self.grants.fetch_add(1, Ordering::Relaxed);
             if self.offline.load(Ordering::Relaxed) {
                 return Err(io::Error::from(io::ErrorKind::ConnectionRefused));
@@ -74,6 +61,23 @@ impl Authority {
             status: 200,
             body: SecretString::from(body),
         })
+    }
+}
+
+fn token_identity(url: &str, form: &[(String, String)], tenant: &str) -> &'static str {
+    assert!(url.ends_with("/oauth2/v2.0/token"), "{url}");
+    let fields = form.iter().cloned().collect::<BTreeMap<_, _>>();
+    assert_eq!(fields["client_id"], "client");
+    if tenant == "organizations" {
+        assert_eq!(fields["grant_type"], "password");
+        assert_eq!(fields["username"], "user@example.com");
+        assert!(fields["password"].starts_with("password-"));
+        // The shared provider's transport contract supplies MSAL account claims.
+        r#","id_token_claims":{"aud":"client","iss":"https://login.microsoftonline.com/tenant/v2.0","sub":"subject","preferred_username":"user@example.com"}"#
+    } else {
+        assert_eq!(fields["grant_type"], "client_credentials");
+        assert!(fields["client_secret"].starts_with("client-"));
+        ""
     }
 }
 
@@ -95,7 +99,7 @@ impl oidc::Transport for Authority {
         _url: &str,
         _form: &[(String, SecretString)],
     ) -> io::Result<oidc::HttpReply> {
-        panic!("no OIDC assertion configured")
+        Err(io::Error::other("no OIDC assertion configured"))
     }
 }
 

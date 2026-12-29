@@ -4,7 +4,9 @@ use super::super::super::tests::{OK, gateway};
 use super::ServerState;
 use super::Sources;
 use super::{AzureHttp, Grants, ProductionClock};
-use super::{DeleteParams, Operation, ProviderCall, Reply, authentication, azure_files, open};
+use super::{
+    DeleteParams, Operation, ProviderCall, Reply, authentication, azure_files, invalid, open,
+};
 use crate::api::batch_create_route::tests::{seen_lines, upstream};
 use crate::routes::tests::state_in;
 use axum::http::StatusCode;
@@ -24,6 +26,7 @@ use betterlite_models::controls::call_params::TrustedCredentials;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
+use std::io;
 use std::sync::Arc;
 use tokio::runtime::Handle;
 use tokio::task::JoinSet;
@@ -43,23 +46,28 @@ impl CredentialSources for TestSources {
         &'source self,
         record: &ClientSecretRecord,
     ) -> Result<Arc<dyn CallableTokenProvider + 'source>, SourceFailure> {
-        assert_eq!(record.tenant_id, "tenant");
-        assert_eq!(record.client_id, "client");
-        assert_eq!(record.client_secret.expose_secret(), "confidential");
-        assert_eq!(record.scope, DEFAULT_SCOPE);
+        if record.tenant_id != "tenant"
+            || record.client_id != "client"
+            || record.client_secret.expose_secret() != "confidential"
+            || record.scope != DEFAULT_SCOPE
+        {
+            return Err(invalid(io::Error::other("unexpected client-secret record")));
+        }
         Ok(Arc::new(Token("granted")))
     }
     fn username_password<'source>(
         &'source self,
         _record: &UsernamePasswordRecord,
     ) -> Result<Arc<dyn CallableTokenProvider + 'source>, SourceFailure> {
-        panic!("no username is configured")
+        Err(invalid(io::Error::other("no username is configured")))
     }
     fn sdk_refresh<'source>(
         &'source self,
         scope: &str,
     ) -> Result<Arc<dyn CallableTokenProvider + 'source>, SourceFailure> {
-        assert_eq!(scope, DEFAULT_SCOPE);
+        if scope != DEFAULT_SCOPE {
+            return Err(invalid(io::Error::other("unexpected refresh scope")));
+        }
         Ok(Arc::new(Token("refreshed")))
     }
     fn default_credential<'source>(
@@ -69,10 +77,13 @@ impl CredentialSources for TestSources {
         panic!("no fallback is needed")
     }
     fn oidc(&self, input: &OidcExchangeInput) -> Result<SecretString, SourceFailure> {
-        assert_eq!(input.azure_client_id.as_deref(), Some("client"));
-        assert_eq!(input.azure_tenant_id.as_deref(), Some("tenant"));
-        assert_eq!(input.azure_ad_token.expose_secret(), "oidc/fixture");
-        assert_eq!(input.scope.as_deref(), Some(DEFAULT_SCOPE));
+        if input.azure_client_id.as_deref() != Some("client")
+            || input.azure_tenant_id.as_deref() != Some("tenant")
+            || input.azure_ad_token.expose_secret() != "oidc/fixture"
+            || input.scope.as_deref() != Some(DEFAULT_SCOPE)
+        {
+            return Err(invalid(io::Error::other("unexpected OIDC exchange input")));
+        }
         Ok(SecretString::from("exchanged"))
     }
 }
@@ -188,7 +199,10 @@ fn grants_for(server: &ServerState) -> Arc<Grants> {
     Grants::new(server, http, Arc::new(ProductionClock)).unwrap()
 }
 
-fn test_sources<'a>(server: &'a ServerState, grants: &'a Grants) -> Sources<'a> {
+fn test_sources<'fixture>(
+    server: &'fixture ServerState,
+    grants: &'fixture Grants,
+) -> Sources<'fixture> {
     let identity = client_identity(None, true, &LiteLlmParams::default(), None);
     Sources {
         server,

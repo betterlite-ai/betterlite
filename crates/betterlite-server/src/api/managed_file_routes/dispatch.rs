@@ -16,7 +16,7 @@ use betterlite_openai::files::records::{FileDeleted, FileObject};
 use betterlite_openai::files::{self, ClientArgs, FilesApi, error::FilesError};
 use betterlite_provider::api::file_provider_selection::{self, FileProviderConfig};
 use betterlite_vertex::studio_files::RequestParams;
-use std::{sync::Arc, time::Duration};
+use std::{future::ready, sync::Arc, time::Duration};
 
 mod anthropic;
 pub(crate) mod azure;
@@ -49,8 +49,21 @@ pub(super) async fn execute(
     let result = service.delete_file(mode, &request).await;
     result.map_err(|error| match error {
         FileWriteError::Provider(failure) => failure,
-        other if other.bad_request().is_some() => refused(400, &other),
-        other => refused(500, &other),
+        other @ (FileWriteError::LoggingObjectRequired
+        | FileWriteError::Passthrough { .. }
+        | FileWriteError::TimeoutText { .. }
+        | FileWriteError::Timeout(_)
+        | FileWriteError::UnknownProvider { .. }
+        | FileWriteError::UnsupportedUpload { .. }
+        | FileWriteError::UnsupportedDelete { .. }
+        | FileWriteError::Secret(_)) => {
+            let status = if other.bad_request().is_some() {
+                400
+            } else {
+                500
+            };
+            refused(status, &other)
+        }
     })
 }
 
@@ -92,8 +105,11 @@ impl FileWriteProviders for Providers<'_> {
     fn files_config(&self, provider: ProviderId) -> Option<FileProviderConfig> {
         file_provider_selection::file_config_selection("", provider)
     }
-    async fn upload(&self, _target: UploadTarget<'_, Self>) -> Result<FileObject, Failure> {
-        Err(refused(500, &"the delete route cannot upload files"))
+    fn upload(
+        &self,
+        _target: UploadTarget<'_, Self>,
+    ) -> impl Future<Output = Result<FileObject, Failure>> + Send {
+        ready(Err(refused(500, &"the delete route cannot upload files")))
     }
     async fn delete(&self, target: DeleteTarget<'_, Self>) -> Result<FileDeleted, Failure> {
         use DeleteTarget::{Azure, Config, OpenAi};
@@ -164,6 +180,14 @@ impl Providers<'_> {
 fn files_error(error: FilesError) -> Failure {
     match error {
         FilesError::Status(status) => envelope(status_error_envelope(&status)),
-        other => refused(500, &other),
+        other @ (FilesError::NotInitialized
+        | FilesError::NotAsync
+        | FilesError::EmptyValue { .. }
+        | FilesError::DotSegment { .. }
+        | FilesError::BaseUrl { .. }
+        | FilesError::Header { .. }
+        | FilesError::Decode { .. }
+        | FilesError::Transport { .. }
+        | FilesError::Body { .. }) => refused(500, &other),
     }
 }

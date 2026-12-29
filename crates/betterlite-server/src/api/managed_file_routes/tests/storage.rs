@@ -11,7 +11,8 @@ use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
 use super::{
-    BTreeMap, OK, answer_of, delete, deployment, gateway, gateway_in, router, seen_lines, upstream,
+    BTreeMap, OK, answer_of, delete, deployment, gateway, gateway_in, install_router, router,
+    seen_lines, upstream,
 };
 
 #[rstest]
@@ -206,13 +207,15 @@ async fn inactive_first_deployment() {
         );
     let active = deployment("m", "active", &base);
     let second = active.trim_start_matches("model_list:\n");
-    let settings = format!(
-        "{first}{second}credential_list:\n  - credential_name: production\n    credential_info: {{}}\n    credential_values: {{api_base: 'http://127.0.0.1:2/v1', api_key: sk-production}}\n"
-    );
     let state = gateway_in(
-        &settings,
+        "credential_list:
+  - credential_name: production
+    credential_info: {}
+    credential_values: {api_base: 'http://127.0.0.1:2/v1', api_key: sk-production}
+",
         BTreeMap::from([("LITELLM_ENVIRONMENT".to_owned(), "development".to_owned())]),
     );
+    install_router(&state, &format!("{first}{second}"));
     let live = state.shared.router.get().unwrap().catalog_snapshot();
     assert_eq!(live.models.len(), 1);
     assert_eq!(live.models.first().unwrap().id(), Some("active"));

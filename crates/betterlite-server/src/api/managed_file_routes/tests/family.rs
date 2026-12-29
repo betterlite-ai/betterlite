@@ -134,6 +134,11 @@ async fn check_file_actions(app: Router, name: &str, purpose: &str, projected: &
     let (retrieved, item) = answer_of(app.clone().oneshot(metadata).await.unwrap()).await;
     assert_eq!(retrieved, StatusCode::OK, "{item}");
     assert_eq!(item.get("filename").unwrap(), "note.txt");
+    check_download(&app, name).await;
+    check_list_and_delete(app, name, projected).await;
+}
+
+async fn check_download(app: &Router, name: &str) {
     let download = app
         .clone()
         .oneshot(get(&format!("/{name}/v1/files/f/content")))
@@ -143,6 +148,9 @@ async fn check_file_actions(app: Router, name: &str, purpose: &str, projected: &
     let content = to_bytes(download.into_body(), 1024).await.unwrap();
     assert_eq!(status, StatusCode::OK, "{content:?}");
     assert_eq!(content, "hello");
+}
+
+async fn check_list_and_delete(app: Router, name: &str, projected: &str) {
     let collection = get(&format!("/files?custom_llm_provider={name}"));
     let (listed, files) = answer_of(app.clone().oneshot(collection).await.unwrap()).await;
     assert_eq!(listed, StatusCode::OK, "{files}");

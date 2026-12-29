@@ -9,10 +9,7 @@ use secrecy::ExposeSecret as _;
 use super::super::tests::gateway;
 use super::{ConfigCatalog, DeleteCatalog};
 
-#[tokio::test]
-async fn catalog_grants_and_secrets() {
-    let (server, _) = gateway(
-        "model_list:
+const AZURE_DEPLOYMENTS: &str = "model_list:
   - model_name: chat
     model_info: {id: first}
     litellm_params: {model: azure/gpt-4o, api_base: https://first.example, azure_ad_token: first-token}
@@ -28,8 +25,11 @@ async fn catalog_grants_and_secrets() {
       azure_password: password
       gcs_bucket_name: allowed
       allow_legacy_cloud_file_ids: true
-",
-    );
+";
+
+#[tokio::test]
+async fn catalog_grants_and_secrets() {
+    let (server, _) = gateway(AZURE_DEPLOYMENTS);
     let catalog = DeleteCatalog {
         view: ConfigCatalog {
             router: server.shared.router.get().unwrap(),
@@ -54,21 +54,10 @@ async fn catalog_grants_and_secrets() {
     assert!(!fields.contains_key("client_secret"));
     let trusted = catalog.trusted.into_inner().unwrap();
     assert_eq!(
-        trusted
-            .values
-            .get("azure_ad_token")
-            .unwrap()
-            .expose_secret(),
+        trusted.values["azure_ad_token"].expose_secret(),
         "second-token"
     );
-    assert_eq!(
-        trusted
-            .values
-            .get("gcs_bucket_name")
-            .unwrap()
-            .expose_secret(),
-        "allowed"
-    );
+    assert_eq!(trusted.values["gcs_bucket_name"].expose_secret(), "allowed");
     assert!(!trusted.values.contains_key("allow_legacy_cloud_file_ids"));
 }
 
@@ -108,7 +97,7 @@ async fn selected_secrets_only() {
     let trusted = catalog.trusted.into_inner().unwrap();
     let values = &trusted.values;
     assert!(!values.contains_key("azure_ad_token"));
-    let value = |name: &str| values.get(name).unwrap().expose_secret();
+    let value = |name: &str| values[name].expose_secret();
     assert_eq!(value("api_key"), "selected-key");
     assert_eq!(value("allow_legacy_cloud_file_ids"), "true");
     assert_eq!(value("aws_session_duration"), "900");

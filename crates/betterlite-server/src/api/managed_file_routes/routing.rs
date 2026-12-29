@@ -87,8 +87,8 @@ struct DeleteCatalog {
 }
 
 impl CredentialCatalog for DeleteCatalog {
-    fn model_names(&self, team: Option<&str>) -> Result<Vec<String>, ProxyException> {
-        self.view.model_names(team)
+    fn model_names(&self, team_id: Option<&str>) -> Result<Vec<String>, ProxyException> {
+        self.view.model_names(team_id)
     }
     fn model_access_groups(&self) -> Result<IndexMap<String, Vec<String>>, ProxyException> {
         self.view.model_access_groups()
@@ -96,8 +96,8 @@ impl CredentialCatalog for DeleteCatalog {
     fn deployments(&self) -> Result<Vec<DeploymentRow>, ProxyException> {
         self.view.deployments()
     }
-    fn resolved_model_info(&self, model: &str) -> Result<Option<Fields>, ProxyException> {
-        self.view.resolved_model_info(model)
+    fn resolved_model_info(&self, model_id: &str) -> Result<Option<Fields>, ProxyException> {
+        self.view.resolved_model_info(model_id)
     }
 }
 
@@ -106,12 +106,12 @@ impl CredentialSource for DeleteCatalog {
 
     fn credentials_with_provider(
         &self,
-        model: &str,
-        team: Option<&str>,
+        model_id: &str,
+        team_id: Option<&str>,
     ) -> Result<Option<Fields>, ProxyException> {
         let catalog = self.view.router.catalog_snapshot();
         let Some(selected) =
-            credential_deployment(&catalog, model, team).map_err(|error| failed(&error))?
+            credential_deployment(&catalog, model_id, team_id).map_err(|error| failed(&error))?
         else {
             return Ok(None);
         };
@@ -119,7 +119,7 @@ impl CredentialSource for DeleteCatalog {
         let name = selected.model;
         let (prefix, _) = name.split_once('/').unwrap_or(("openai", ""));
         let provider = text_of(params, "custom_llm_provider").unwrap_or_else(|| prefix.to_owned());
-        let mut trusted = project(params)?;
+        let mut trusted = project(params).map_err(|error| *error)?;
         if let Some(key) = text_of(params, "litellm_credential_name") {
             self.overlay(&key, &mut trusted)
                 .map_err(|error| failed(&error))?;
@@ -148,12 +148,12 @@ impl CredentialSource for DeleteCatalog {
     }
 }
 
-fn project(params: &Fields) -> Result<TrustedCredentials, ProxyException> {
-    let entry = CredentialParams::project(params).map_err(|error| failed(&error))?;
+fn project(params: &Fields) -> Result<TrustedCredentials, Failure> {
+    let entry = CredentialParams::project(params).map_err(|error| Box::new(failed(&error)))?;
     let mut trusted = trusted_snapshot(&entry.fields);
     for (key, value) in entry.fields {
         if matches!(value, Json::Object(_) | Json::List(_)) {
-            let text = serde_json::to_string(&value).map_err(|error| failed(&error))?;
+            let text = serde_json::to_string(&value).map_err(|error| Box::new(failed(&error)))?;
             trusted.values.insert(key, SecretString::from(text));
         }
     }

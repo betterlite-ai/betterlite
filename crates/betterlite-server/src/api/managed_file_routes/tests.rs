@@ -70,22 +70,25 @@ fn gateway_in(settings: &str, environment: BTreeMap<String, String>) -> Arc<Serv
     .unwrap();
     let state = state_in(&config, environment);
     if !config.model_list.is_empty() {
-        let shared = &state.shared;
-        let construction =
-            RouterConstruction::read(&shared.live_secrets.lookup, &shared.environment);
-        let mut parts = RouterParts::from_config(&config, false, construction);
-        // Startup supplies resolved model entries, including the provider-specific credential fields.
-        let resolved = shared
-            .environment
-            .iter()
-            .fold(source, |yaml, (key, value)| {
-                yaml.replace(&format!("os.environ/{key}"), value)
-            });
-        let deployments: Deployments = serde_saphyr::from_str(&resolved).unwrap();
-        parts.entries = deployments.model_list;
-        assert!(shared.router.install(ProxyRouter::build(parts).unwrap()));
+        install_router(&state, &source);
     }
     state
+}
+
+fn install_router(state: &ServerState, source: &str) {
+    let shared = &state.shared;
+    let construction = RouterConstruction::read(&shared.live_secrets.lookup, &shared.environment);
+    let mut parts = RouterParts::from_config(&state.config, false, construction);
+    // Startup supplies resolved model entries, including the provider-specific credential fields.
+    let resolved = shared
+        .environment
+        .iter()
+        .fold(source.to_owned(), |yaml, (key, value)| {
+            yaml.replace(&format!("os.environ/{key}"), value)
+        });
+    let deployments: Deployments = serde_saphyr::from_str(&resolved).unwrap();
+    parts.entries = deployments.model_list;
+    assert!(shared.router.install(ProxyRouter::build(parts).unwrap()));
 }
 
 pub(super) fn gateway(settings: &str) -> (Arc<ServerState>, Arc<RecordingProxyHooks>) {
@@ -604,8 +607,11 @@ async fn signed_storage_delete() {
 struct Log(Arc<Mutex<Vec<u8>>>);
 
 impl Write for Log {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().write(bytes)
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0
+            .lock()
+            .map_err(|_poisoned| io::Error::other("log buffer poisoned"))?
+            .write(buf)
     }
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
