@@ -250,7 +250,10 @@ impl NativeRouterCatalog {
     }
     fn update_settings(&mut self, pairs: &str) -> Reply {
         let changes: Vec<(String, JsonValue)> = decode(pairs)?;
-        self.target.pending = changes.iter().cloned().collect();
+        self.target.pending_args = changes
+            .iter()
+            .find(|(name, _)| name == "routing_strategy_args")
+            .map(|(_, value)| value.clone());
         checked(self.settings.update_settings(&mut self.target, &changes))?;
         encode(&())
     }

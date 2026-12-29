@@ -9,7 +9,7 @@ deviations:
   - what: delete_deployment returns the removed row as a Deployment when the ID exists.
     why: The Python API follows the declared Deployment return type. LiteLLM returns the underlying dictionary here.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10216
-  - what: Updated strategies, aliases and groups reach direct deployment selection. Completion adapters keep their startup selectors, indexes and callbacks.
-    why: The native router shares the catalog and applied retry, timeout, failure, fallback and optional check settings. Rebuilding the completion services and their indexes requires B10446, B10447 and B10464.
+  - what: Updated strategies reach direct deployment selection. Completion adapters keep their startup selectors and callbacks.
+    why: The native router shares the deployment catalog, routing indexes and applied settings. Rebuilding completion selectors and callbacks requires B10446 and B10464.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12243-L12290
 kept_bugs: []

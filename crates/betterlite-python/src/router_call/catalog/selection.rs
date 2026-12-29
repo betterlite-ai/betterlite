@@ -1,5 +1,5 @@
 use super::request::{Options, Selection, choose, count, limit, routing_error, select_healthy};
-use super::settings_target::{Sources, resolved as resolve_aliases};
+use super::settings_target::Sources;
 use super::{Arc, BTreeMap, DeploymentSpec, JsonValue, NativeRouterCatalog};
 use super::{PyResult, Reply, Strategy, checked, encode};
 use Strategy::{ProviderBudgetRouting, UsageBasedRouting};
@@ -53,7 +53,7 @@ pub(super) struct View {
 }
 impl CandidateView for View {
     fn routing_group(&self, model: &str, team_id: Option<&str>) -> Option<Rows> {
-        let group = self.data.groups.callable_group(model)?;
+        let group = self.data.indexes.routing_groups.callable_group(model)?;
         let mut rows = Vec::new();
         for name in &group.models {
             for mut row in get_all_deployments(&self.snapshot, name, None, team_id) {
@@ -142,7 +142,7 @@ impl Picker {
         let active = target.dispatch.state().selector.map(|current| current.args);
         let mut dispatch = checked(StrategyDispatch::new(target.strategy, active))?;
         let data = &target.data;
-        let (index, args) = (&data.groups, &target.group_args);
+        let (index, args) = (&data.indexes.routing_groups, &target.group_args);
         let built = index.dispatch_groups(&mut dispatch, &|row| args.get(&row.group_name).copied());
         Ok(Self {
             dispatch,
@@ -160,7 +160,7 @@ impl Picker {
                 options,
                 specific: request.specific_deployment.unwrap_or_default(),
                 snapshot: data.live.router.catalog_snapshot(),
-                aliases: resolve_aliases(&data.aliases),
+                aliases: data.indexes.alias_targets(),
                 model: request.model,
                 fallbacks: fallbacks.unwrap_or_default(),
             },
@@ -261,7 +261,7 @@ impl View {
     }
     fn group(&self, sync: bool) -> &str {
         let name = if sync { self.common() } else { &self.model };
-        let alias = self.data.aliases.get(name);
+        let alias = self.data.indexes.aliases.get(name);
         alias.and_then(AliasTarget::resolved).unwrap_or(name)
     }
     fn context<'ctx>(&'ctx self, request: &'ctx RouteRequest<'ctx>, sync: bool) -> Context<'ctx> {
