@@ -127,13 +127,16 @@ impl GatewayRuntime {
             clock: self.clock,
             plan_timeout: timeout,
             loop_timeout: timeout,
-            error: |failure| match failure {
-                ChatMcpPlanError::Discovery(
+            error: |failure| {
+                if let ChatMcpPlanError::Discovery(
                     DiscoveryError::Listing(source) | DiscoveryError::AllowedServers(source),
-                ) => CompletionCallError::from(source),
-                other => CompletionCallError::Conversion {
-                    message: other.to_string(),
-                },
+                ) = failure
+                {
+                    return CompletionCallError::from(source);
+                }
+                CompletionCallError::Conversion {
+                    message: failure.to_string(),
+                }
             },
         }
     }

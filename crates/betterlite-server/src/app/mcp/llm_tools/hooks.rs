@@ -105,7 +105,12 @@ pub(super) fn failure_hook(error: &Failure) -> Hook {
                 blocked_content: true,
             };
         }
-        other => return Hook::Other(other.to_string()),
+        Failure::Metadata { .. }
+        | Failure::Principal(_)
+        | Failure::Limit(_)
+        | Failure::Selection(_)
+        | Failure::Transport { .. }
+        | Failure::Logging => return Hook::Other(error.to_string()),
     };
     let detail = error.to_string();
     Hook::Http { status, detail }
