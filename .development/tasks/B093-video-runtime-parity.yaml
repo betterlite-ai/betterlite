@@ -215,5 +215,5 @@ pitfalls:
   - The four route files already receive B8804's production pre-call step; constructing a new standalone step here bypasses hooks after otherwise successful wiring.
 review_level: standard
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1800
   max_new_expects: 0
