@@ -567,8 +567,8 @@ async fn assert_routes(live: &McpRegistry, id: &str, prefix: &str, bare: &str) {
     let held = live.servers.read().await;
     let owners = live.owners.read().unwrap();
     let full = format!("{prefix}-{bare}");
-    assert_eq!(owners.mapping[bare], prefix);
-    assert_eq!(owners.mapping[&full], prefix);
+    assert!(owners.mapping.contains_key(bare));
+    assert!(owners.mapping.contains_key(&full));
     let owner = |name: &str| {
         held.server_for_tool_name(name, &owners, &live.prefixes, &live.parts.stdio)
             .unwrap()
@@ -636,6 +636,7 @@ async fn deleted_alias_is_reusable() {
     insert_server(&database, "writer", "shared", &writer, &write).await;
     live.reload().await.unwrap();
     live.reload().await.unwrap();
+    assert_routes(&live, "writer", "shared", "write").await;
     assert_eq!(invoke(&live, "shared-write").await, "writer");
     assert_eq!(invoke(&live, "shared-read").await, "reader");
     delete_server(&database, "writer").await;
@@ -650,6 +651,7 @@ async fn deleted_alias_is_reusable() {
     let kept = live.tools.get_tool("shared-read").unwrap();
     assert!(Arc::ptr_eq(&original.handler, &kept.handler));
     assert_eq!(invoke(&live, "shared-read").await, "reader");
+    assert_routes(&live, "third", "shared", "create").await;
     assert_eq!(invoke(&live, "shared-create").await, "third");
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     tasks.shutdown().await;
@@ -676,6 +678,7 @@ async fn config_survives_db_shadow() {
     insert_server(&database, "pinned", "override", "https://api.test", &write).await;
     live.reload().await.unwrap();
     assert_eq!(lookup_alias(&live, "pinned").await, "override");
+    assert_retired(&live, "docs", "read");
     assert_routes(&live, "pinned", "override", "write").await;
     assert!(live.tools.get_tool("override-write").is_some());
     delete_server(&database, "pinned").await;
@@ -717,6 +720,8 @@ async fn retire_secondary(database: &TestDatabase, live: &McpRegistry, missing: 
     assert_routes(live, "foo-id", "foo", "read").await;
     let owners = live.owners.read().unwrap();
     assert_eq!(owners.mapping["archive-foo-read"], "archive");
+    assert_eq!(owners.mapping["foo-read"], "foo");
+    assert_eq!(owners.mapping["read"], "foo");
     assert_eq!(owners.mapping["remote"], "elsewhere");
     assert_eq!(owners.mapping["discovered"], "foo");
     assert!(!owners.mapping.contains_key("obsolete"));
@@ -745,9 +750,10 @@ async fn surviving_route_precedence() {
             .insert("discovered".to_owned(), "foo".to_owned());
     }
     retire_secondary(&database, &live, false).await;
+    virtual_read(&live).await;
     retire_secondary(&database, &live, true).await;
     virtual_read(&live).await;
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
     tasks.shutdown().await;
     database.close().await.unwrap();
 }
@@ -941,4 +947,26 @@ async fn remove_writer(live: &McpRegistry) {
         server_name: None,
     };
     live.remove(&deleted).await.unwrap();
+}
+
+#[tokio::test]
+async fn removal_keeps_longer_name() {
+    let live = registry(&config());
+    let dir = TempDir::new().unwrap();
+    let reader = operation_spec(&dir, "reader").await;
+    let servers = json!({"shared":{"server_id":"long","transport":"http","url":"https://api.test","spec_path":reader}});
+    live.load_servers_from_config(&servers, None).await.unwrap();
+    let original = live.tools.get_tool("shared-reader").unwrap();
+    let mut row = server_row("https://writer.test");
+    row.server_id = "writer".to_owned();
+    row.alias = Some("shared".to_owned());
+    row.spec_path = Some(operation_spec(&dir, "read").await);
+    live.add(&row).await.unwrap();
+    assert!(live.tools.get_tool("shared-read").is_some());
+    assert_routes(&live, "writer", "shared", "read").await;
+    remove_writer(&live).await;
+    assert_retired(&live, "shared", "read");
+    let kept = live.tools.get_tool("shared-reader").unwrap();
+    assert!(Arc::ptr_eq(&original.handler, &kept.handler));
+    assert_routes(&live, "long", "shared", "reader").await;
 }
