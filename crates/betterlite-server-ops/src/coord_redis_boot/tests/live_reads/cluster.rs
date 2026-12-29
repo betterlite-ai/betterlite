@@ -604,7 +604,7 @@ async fn live_cluster_url_query_overrides_path_and_socket_options() {
         (REDIS_CLUSTER_NODES, "[]"),
         (
             "REDIS_URL",
-            "redis://alternate:6390/1?db=0&socket_timeout=0.25&socket_timeout=7&socket_connect_timeout=1.5",
+            "redis://alternate:6390/1?db=0&socket_timeout=0.25&socket_timeout=7&socket_connect_timeout=1.5&socket_keepalive=N&health_check_interval=27&max_connections=44",
         ),
         ("REDIS_SOCKET_TIMEOUT", "3"),
         ("REDIS_SOCKET_CONNECT_TIMEOUT", "4"),
@@ -615,6 +615,9 @@ async fn live_cluster_url_query_overrides_path_and_socket_options() {
     assert_eq!(connection.startup_nodes.unwrap()[0].port, 6390);
     assert_eq!(connection.socket_timeout, Some(0.25_f64));
     assert_eq!(connection.socket_connect_timeout, Some(1.5_f64));
+    assert_eq!(connection.socket_keepalive, Some(false));
+    assert_eq!(connection.health_check_interval, Some(27));
+    assert_eq!(connection.max_connections, Some(44));
 }
 
 #[tokio::test]
