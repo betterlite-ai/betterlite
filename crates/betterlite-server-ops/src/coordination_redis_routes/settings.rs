@@ -1,7 +1,14 @@
+#[cfg(any(test, feature = "testing"))]
 use std::collections::BTreeMap;
 
+#[cfg(any(test, feature = "testing"))]
+use crate::coordination_redis_settings::source::coordination_redis_source;
+use crate::coordination_redis_settings::source::{
+    CacheBackendKind, CoordinationRedisSource, live_source,
+};
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::CoordinationRedisParams;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use thiserror::Error;
@@ -45,11 +52,13 @@ pub enum SettingsFailure {
     NotAnObject,
     #[error("{0}")]
     Database(String),
+    #[error("{0}")]
+    Secret(String),
 }
 
 pub struct LiveSettings<'view> {
     pub config: &'view Mutex<ProxyConfigState>,
-    pub environment: &'view Mutex<BTreeMap<String, String>>,
+    pub backend: CacheBackendKind,
 }
 
 // Every settings helper the route reads from B1652, so this crate never reimplements its semantics.
@@ -78,10 +87,37 @@ pub trait CoordinationSettings: Send + Sync {
 
     fn scrub(&self, message: &str, settings: &JsonValue) -> String;
 
+    async fn live_source(
+        &self,
+        settings: Option<&JsonValue>,
+        cache_is_redis: bool,
+        secrets: &LiveSecrets,
+    ) -> Result<Option<&'static str>, SettingsFailure> {
+        let backend = match self.live() {
+            Some(current) => current.backend,
+            None if cache_is_redis => CacheBackendKind::Redis,
+            None => CacheBackendKind::Other,
+        };
+        let source = live_source(settings, backend, secrets)
+            .await
+            .map_err(|error| SettingsFailure::Secret(error.to_string()))?;
+        Ok(source.map(CoordinationRedisSource::as_str))
+    }
+
+    // The B1653 oracle fixture still implements the map-based port.
+    #[cfg(any(test, feature = "testing"))]
     fn source(
         &self,
         settings: Option<&JsonValue>,
         cache_is_redis: bool,
         environment: &BTreeMap<String, String>,
-    ) -> Option<&'static str>;
+    ) -> Option<&'static str> {
+        let backend = if cache_is_redis {
+            CacheBackendKind::Redis
+        } else {
+            CacheBackendKind::Other
+        };
+        coordination_redis_source(settings, backend, environment)
+            .map(CoordinationRedisSource::as_str)
+    }
 }
