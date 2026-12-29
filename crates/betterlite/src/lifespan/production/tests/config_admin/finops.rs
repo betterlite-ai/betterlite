@@ -435,16 +435,25 @@ async fn plain_name_remains_until_sync() {
     let mut targets = Destinations::listen().await;
     let settings = r#"{"success_callback":["vantage","GenericAPILogger"]}"#;
     let app = targets.events(CONFIG, settings).await;
-    let generic = |row: &CallbackRow| row.name == "GenericAPILogger";
+    let name = String::from("GenericAPILogger");
+    let generic = |row: &CallbackRow| row.name == name;
+    let initial = admin_callbacks(&app).await;
+    let configured = initial.callbacks.into_iter().find(generic).unwrap();
+    assert_eq!(configured.callback_type, "success");
+    assert!(!configured.read_only);
+
+    // The admin route reloads settings while the live registry still holds the plain name.
     set_callbacks(&app.started.database.as_ref().unwrap().store, SUCCESS).await;
     let before = admin_callbacks(&app).await;
     let plain = before.callbacks.into_iter().find(generic).unwrap();
     assert_eq!(plain.callback_type, "success");
     assert!(plain.read_only);
+    assert!(listed_callbacks(&app).await.success.contains(&name));
 
     app.started.model_sync.sync_port.add_deployment().await;
     let after = admin_callbacks(&app).await;
     assert!(!after.callbacks.iter().any(generic));
+    assert!(!listed_callbacks(&app).await.success.contains(&name));
     app.stop().await;
     targets.server.shutdown().await;
 }
