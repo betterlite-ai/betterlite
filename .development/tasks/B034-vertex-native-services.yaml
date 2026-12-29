@@ -43,6 +43,7 @@ description: >-
   and prepared.rs as they are.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes/embeddings.rs"
     - "crates/betterlite-server/src/api/mcp_rest_tools/tests.rs"
     - "crates/betterlite-server/src/app/mcp/rest/tools/listing/tests.rs"
     - "crates/betterlite-server/src/app/mcp/rest/tools/logs/tests.rs"
