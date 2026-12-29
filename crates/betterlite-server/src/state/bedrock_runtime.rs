@@ -80,7 +80,6 @@ fn assign_runtime_rows(mut runtime: BedrockRuntime) -> BedrockRuntime {
             *id = next_id().to_string();
         }
     }
-    // The last slot has no file credentials or workspace for a live or user deployment.
     runtime.ids.push(next_id().to_string());
     runtime.settings.deployments.push(AwsSettings::default());
     runtime.platform.deployments.push(PlatformInputs::default());

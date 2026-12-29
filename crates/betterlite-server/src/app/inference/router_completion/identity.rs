@@ -1,6 +1,7 @@
 pub(super) mod catalog;
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_bedrock::aws_settings::AUTHENTICATION_PARAMS;
@@ -146,7 +147,7 @@ impl ChatTarget {
         let response = answer.map(|mock| (id.to_owned(), mock.clone()));
         MockSettings {
             responses: response.into_iter().collect(),
-            mock_timeouts: Default::default(),
+            mock_timeouts: BTreeSet::new(),
             usage: self.rows.mocks.usage,
             permission: self.client.calls.executor.mock.permission,
         }
