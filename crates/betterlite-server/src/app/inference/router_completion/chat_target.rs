@@ -69,10 +69,11 @@ impl LoggedTarget {
             let end = clock.now();
             let mut exception = exception_facts(error);
             // The blocking SDK can leave the provider empty, even on a timeout before headers.
-            let provider = &mut exception.llm_provider;
-            if matches!(provider.as_deref(), None | Some("")) {
+            if matches!(exception.llm_provider.as_deref(), None | Some("")) {
                 let state = handle.state.lock().unwrap_or_else(PoisonError::into_inner);
-                provider.clone_from(&state.custom_llm_provider);
+                exception
+                    .llm_provider
+                    .clone_from(&state.custom_llm_provider);
             }
             let report = FailureReport {
                 exception: Arc::new(exception),
