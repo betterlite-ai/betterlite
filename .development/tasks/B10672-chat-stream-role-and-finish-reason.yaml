@@ -1,0 +1,166 @@
+id: B10672
+title: "Chat streams send the first assistant role and the last finish reason like LiteLLM"
+description: |-
+  Three reviews of B10656 exposed gaps in Accumulator::visible and finish in
+  betterlite-provider/src/stream_frames/reported_usage.rs. In 7584b897ad2 a
+  bare stop sets only sent_last_chunk. The loop strips later roles from every
+  choice and can mark the first chunk sent without supplying assistant.
+
+  Port the pinned OpenAI chat path literally. Keep one ChunkProgress and one
+  received finish reason per stream. Read a supplied reason from choices[0]
+  before deciding visibility. Missing or null leaves the previous reason
+  intact. Only the first array element's role can make a frame visible, and
+  only before sent_first_chunk. Once a delta qualifies, set choices[0]'s
+  role to assistant on the first frame and remove it on later frames. Keep
+  other choices in order with their original roles. Strip finish_reason
+  from every choice on a visible delta.
+
+  A real empty delta with a pending reason sends one terminal choice and
+  sets both flags, even on the first push. Keep reading for text and usage.
+  At finish, send a terminal choice only if sent_last_chunk is false. Use
+  the latest received reason, defaulting to stop when none arrived.
+
+  Drive each row through push from a fresh accumulator, then call finish as
+  the relay does on [DONE] or clean EOF. The starting states below include
+  the setup pushes. Check their output too. In order, the flags are
+  sent_first_chunk and sent_last_chunk.
+
+  * New (false, false) has no reason.
+  * Open (true, false) follows text "a", sent with role assistant.
+  * Pending (true, false) follows text "a" with finish_reason stop, sent
+    with role assistant and no reason. The stream remembers stop unless
+    the row names a different reason.
+  * Stopped (true, true) follows Open and a bare stop, sent immediately.
+
+  A means role assistant. Quoted text has no role unless marked. A reason
+  alone means an empty delta with that finish_reason. Each terminal output
+  is one choice at index 0 with an empty delta and no role. Brackets group
+  choices in one frame at indices 0 and 1 unless stated. Arrows separate
+  successive frames. A dash means no client frame. Use unpriced frames with
+  include_usage false unless the row says usage. For those rows enable it
+  and send a choices=[] report with cost 0.25. Usage in the last column is
+  the separate closing usage frame carrying that cost.
+
+  | Test case | Before | Provider input | LiteLLM sends on push | After pushes | LiteLLM sends on finish |
+  | --- | --- | --- | --- | --- | --- |
+  | first_text | New | "b" | A "b" | Open | stop |
+  | replace_role | New | user "b" | A "b" | Open | stop |
+  | first_role | New | A → A → A "b" | A → - → "b" | Open | stop |
+  | hidden_prefix | New | empty delta → usage → "b" | - → - → A "b" | Open | stop → usage |
+  | first_stop | New | stop → A | stop → - | Stopped | - |
+  | other_roles | New | ["b", A "c"] → [A "d", A "e"] | [A "b", A "c"] → ["d", A "e"] | Open | stop |
+  | first_position | Open | A "b" at index 1 alone | "b" at index 1 | Open | stop |
+  | secondary_role | Open | [empty delta, A] | - | Open | stop |
+  | two_finishes | New | ["b" + stop, "c" + length] | [A "b", "c"] | Pending | stop |
+  | reversed_indices | New | ["b" + length, "c" + stop] at indices 1, 0 | [A "b", "c"] at indices 1, 0 | Pending with length | length |
+  | bare_finishes | Open | [length, stop] | length | Stopped | - |
+  | secondary_finish | New | ["b", "c" + length] | [A "b", "c"] | Open | stop |
+  | latest_reason | Pending | "b" + length → "c" + null | "b" → "c" | Pending with length | length |
+  | pending_usage | Pending with length | usage | - | Pending with length | length → usage |
+  | pending_role | Pending | A | stop | Stopped | - |
+  | bare_override | Pending | length | length | Stopped | - |
+  | role_after_stop | Stopped | A | - | Stopped | - |
+  | second_stop | Stopped | length at index 1 alone | - | Stopped | - |
+  | late_text | Stopped | A "b" → stop | "b" → - | Stopped | - |
+  | late_usage | Stopped | usage | - | Stopped | usage |
+
+  Keep LiteLLM's loss of the second reason when two choices finish together.
+  Clients can rely on a single terminal choice even when both content deltas
+  travel together. Record this in kept_bugs in
+  docs/deviations/B10672.yaml with the pinned lines 624-628 and 970-977.
+  B10656 already records the distinct second_stop behavior.
+scope:
+  paths:
+    - crates/betterlite-provider/src/stream_frames/reported_usage.rs
+    - crates/betterlite-provider/src/stream_frames/reported_usage/tests.rs
+    - crates/betterlite-provider/src/openai_dispatch/tests.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L624-L628
+    why: The OpenAI handler reads only the first choice's finish reason.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L857-L880
+    why: Only the initial role counts as content and only choices[0] gets its role set or removed.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L955-L1028
+    why: Visible deltas take precedence over a pending stop, lose every finish reason and can arrive after the stop.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L1050-L1059
+    why: An empty delta emits the mapped reason once and marks the last chunk sent.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L1368
+    why: Each new finish reason replaces the one previously received.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L1438-L1439
+    why: Before the visible branch copies the original choices, the wrapper examines only the first delta.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L1496-L1501
+    why: An empty choices array takes the usage path before role and stop processing.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L1715-L1721
+    why: At exhaustion the received reason wins over an intermittent one and the default is stop.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2013-L2015
+    why: A first processed chunk with choices consumes the first slot even when it is a bare stop.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2194-L2196
+    why: Only a stream still missing its last chunk synthesizes a terminal frame.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L2127-L2128
+    why: A fresh response starts with one default choice.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L2006-L2011
+    why: The default terminal choice has index zero even if a different index supplied the reason.
+dod:
+  - text: >-
+      In reported_usage/tests.rs write one named rstest case per table row
+      using the exact case names above. Compare each push result and the
+      entire ordered finish output, including choice counts, indices, roles,
+      content and finish reasons. A second finish returns no frames.
+    proof: [chunk-states]
+  - text: >-
+      first_text, replace_role, first_role and hidden_prefix send assistant exactly once.
+      other_roles and first_position distinguish array position from index.
+      secondary_role cannot make an empty first choice visible. Update the
+      opening role expectation in only_usage_leaves_a_meaningful_delta in
+      openai_dispatch/tests.rs while retaining its full payload comparison.
+      See [streaming_handler.py:857-880](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L857-L880).
+    proof: [chunk-states, provider-usage]
+  - text: >-
+      first_stop and role_after_stop suppress an unpriced role-only delta
+      whether or not content preceded the stop. second_stop suppresses a
+      different choice's stop. late_text still delivers text without a role
+      and late_usage still delivers the requested usage once.
+      See [streaming_handler.py:2013-2015](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2013-L2015)
+      and [streaming_handler.py:1018-1028](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L1018-L1028).
+    proof: [chunk-states, provider-usage, chat-relay]
+  - text: >-
+      two_finishes, reversed_indices and secondary_finish preserve both
+      deltas and strip all reasons. Only position zero supplies the stream's
+      reason, including in bare_finishes. latest_reason closes with length
+      despite the following null. pending_usage waits until finish to emit
+      length before usage. pending_role and bare_override emit the pending
+      or replacement reason immediately.
+      See [streaming_handler.py:970-977](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L970-L977)
+      and [streaming_handler.py:1715-1721](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L1715-L1721).
+    proof: [chunk-states, provider-usage, chat-relay]
+  - text: B10656's HTTP case still delivers content without usage, a bare stop, separate usage with the original cost and [DONE] in order.
+    proof: [chat-relay, oracle]
+checks:
+  optional: []
+  commands:
+    - id: chunk-states
+      why: A missing state transition changes the role, reason or number of frames the client sees.
+      run: >-
+        cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^stream_frames::reported_usage::tests::/)'
+    - id: provider-usage
+      why: Role normalization drops a provider field or changes the usage assembled from late deltas.
+      run: >-
+        cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^(azure_dispatch|openai_dispatch)::tests::/) | test(/^bedrock_dispatch::tests::usage::/) | test(/^regional_host_dispatch::gateway::tests::regional_calls::(typed_projection_|grafted_projection_|provider_origin_)/)'
+    - id: chat-relay
+      why: A relay sends a duplicate stop or loses a pending reason at [DONE] or clean EOF.
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::chat::streaming::(items::)?tests::/) | test(/^routes::completions::streaming::tests::/) | test(/^app::inference::chat_stream::(end_of_stream::)?tests::/)'
+oracle_cases:
+  - tools/oracle/cases/ui/playground/chat-stream-reported-cost.yaml
+deviations: []
+out_of_scope:
+  - B10656 owns usage assembly, billing, provider projection, the HTTP case and both server relays. Exercise those paths unchanged.
+  - B5652 and B5653 own general chunk shaping and provider decoding, including special tokens, tool tracking and provider-specific errors.
+pitfalls:
+  - Chunk::parse gives a usage-only report a synthetic choice that must neither consume the first role nor flush a pending reason.
+  - B10656 fills all 300 lines of reported_usage.rs, so simplify visible before declaring the tests module.
+  - Accumulator::finish owns the old state after mem::take and can move the pending reason into the terminal choice without cloning it.
+review_level: standard
+budget:
+  max_changed_lines: 400
+  max_new_expects: 0
