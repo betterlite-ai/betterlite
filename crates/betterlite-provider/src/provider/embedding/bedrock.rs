@@ -58,8 +58,7 @@ impl EmbeddingTransport for Client<'_> {
             body: RequestBody::Json(request.body),
             deadline: elapsed,
         };
-        let sent = self.send(outbound).await;
-        let reply = sent.map_err(|error| {
+        let reply = self.send(outbound).await.map_err(|error| {
             if let TransportError::Deadline(_) | TransportError::ConnectTimeout(_) = error {
                 TransferError::Timeout { elapsed }
             } else {

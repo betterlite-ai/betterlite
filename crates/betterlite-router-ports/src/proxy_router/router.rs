@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -76,7 +76,7 @@ impl ProxyRouter {
     // Router.__init__ over the proxy's values: the catalog and its indexes, the aliases, the routing groups and the shared services behind them.
     pub fn build(parts: RouterParts) -> Result<Self, ProxyRouterError> {
         log_initialized_models(&parts.entries);
-        Self::build_with(parts, RouterMetadata::CostMapOnly, BTreeSet::new())
+        Self::build_with(parts, RouterMetadata::CostMapOnly)
     }
 
     // The live router asks the self-hosted servers for metadata through the proxy's outbound client.
@@ -85,25 +85,11 @@ impl ProxyRouter {
         lookups: SelfHostedLookups,
     ) -> Result<Self, ProxyRouterError> {
         log_initialized_models(&parts.entries);
-        let metadata = RouterMetadata::SelfHosted(Box::new(lookups));
-        Self::build_with(parts, metadata, BTreeSet::new())
+        Self::build_with(parts, RouterMetadata::SelfHosted(Box::new(lookups)))
     }
 
-    pub fn build_with_providers(
-        parts: RouterParts,
-        metadata: RouterMetadata,
-        custom_providers: BTreeSet<String>,
-    ) -> Result<Self, ProxyRouterError> {
-        log_initialized_models(&parts.entries);
-        Self::build_with(parts, metadata, custom_providers)
-    }
-
-    fn build_with(
-        parts: RouterParts,
-        metadata: RouterMetadata,
-        custom_providers: BTreeSet<String>,
-    ) -> Result<Self, ProxyRouterError> {
-        let mut bundled = BundledTables::load(&parts, custom_providers)?;
+    fn build_with(parts: RouterParts, metadata: RouterMetadata) -> Result<Self, ProxyRouterError> {
+        let mut bundled = BundledTables::load(&parts)?;
         let hf = hf_client();
         let snapshot = LiveCostSnapshot::new(None, MODEL_INFO_CAPACITY);
         let model_info = RouterModelInfo {

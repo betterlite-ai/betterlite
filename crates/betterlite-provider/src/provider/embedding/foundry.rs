@@ -106,19 +106,17 @@ async fn send(mut call: Call<'_>, globals: &Globals<'_>, out: &mut HeaderMap) ->
     })
 }
 fn failure(error: ErrKind) -> Error {
-    if let ErrKind::Embedding(Fault::Transport { source, .. }) = &error
-        && matches!(source, Deadline(_) | ConnectTimeout(_))
-    {
-        return refused(408, HeaderMap::new());
+    match error {
+        ErrKind::Embedding(Fault::Transport {
+            source: Deadline(_) | ConnectTimeout(_),
+            ..
+        }) => refused(408, HeaderMap::new()),
+        ErrKind::Embedding(Fault::Provider { status } | Fault::ReplyError { status }) => {
+            refused(status, HeaderMap::new())
+        }
+        ErrKind::Embedding(Fault::Text(inner)) => inner,
+        ErrKind::Embedding(Fault::ApiKeyMissing) => Error::MissingApiKey,
+        ErrKind::Embedding(other) => internal(other),
+        ErrKind::Credentials(error) => internal(error),
     }
-    if let ErrKind::Embedding(Fault::Provider { status } | Fault::ReplyError { status }) = error {
-        return refused(status, HeaderMap::new());
-    }
-    if let ErrKind::Embedding(Fault::Text(inner)) = error {
-        return inner;
-    }
-    if matches!(error, ErrKind::Embedding(Fault::ApiKeyMissing)) {
-        return Error::MissingApiKey;
-    }
-    internal(error)
 }

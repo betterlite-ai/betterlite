@@ -13,8 +13,6 @@ use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_provider::provider::Provider;
 use betterlite_redact::secret::Redactor;
-use betterlite_router::deployment_catalog::scope::litellm_model;
-use serde::Deserialize as _;
 
 use crate::api::request_intake::IntakeCaller;
 use crate::app::inference::pre_call::pre_call_step;
@@ -44,7 +42,7 @@ pub(super) struct StepRequest<'req> {
 
 pub(super) async fn stepped_embedding(
     state: &EmbeddingState,
-    mut request: StepRequest<'_>,
+    request: StepRequest<'_>,
     caller: &IntakeCaller,
 ) -> Response {
     let server = &request.server;
@@ -61,9 +59,6 @@ pub(super) async fn stepped_embedding(
         .step
         .get_or_init(|| async { pre_call_step(server) })
         .await;
-    if let Some(texts) = decoded_input(server, &request.data) {
-        request.data.insert("input".to_owned(), texts);
-    }
     let input = PreCallInput {
         data: request.data.clone(),
         request: request.parts,
@@ -78,38 +73,6 @@ pub(super) async fn stepped_embedding(
         Ok(output) => Box::pin(routed_embedding(state, request, hooks, output, caller)).await,
         Err(error) => Box::pin(pre_call_failed(state, error, &hooks.key, server)).await,
     }
-}
-
-fn decoded_input(server: &ServerState, data: &JsonMap) -> Option<JsonValue> {
-    let tokens = Vec::<Vec<u32>>::deserialize(data.get("input")?).ok()?;
-    let model = data.get("model")?.as_str()?;
-    let supports = |name: &str| {
-        name == "text-embedding-ada-002"
-            || ["openai", "azure", "hosted_vllm", "nebius"]
-                .iter()
-                .any(|prefix| name.starts_with(prefix))
-    };
-    let accepts_tokens = if let Some(router) = server.shared.router.get() {
-        let (view, indexes) = (router.catalog_snapshot(), router.indexes_snapshot());
-        let query = router.catalog_queries(&view, &indexes);
-        let row = query.lookup.deployment_by_group_name(model).ok()??;
-        supports(litellm_model(row))
-    } else {
-        let row = server
-            .config
-            .model_list
-            .iter()
-            .find(|row| row.model_name == model)?;
-        supports(row.litellm_params.model.as_deref()?)
-    };
-    if accepts_tokens {
-        return None;
-    }
-    let runtime = server.anthropic_runtime.runtime.as_deref().ok()?;
-    let texts = tokens
-        .iter()
-        .map(|ids| runtime.engine.decode(ids).map(JsonValue::String));
-    Some(JsonValue::Array(texts.collect::<Result<_, _>>().ok()?))
 }
 
 // the typed request read from the step's data, so hook edits reach the provider, routed on the model the step hands back

@@ -20,7 +20,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::self_hosted_metadata::SelfHostedCredentials;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_router_ports::proxy_router::error::ProxyRouterError;
-use betterlite_router_ports::proxy_router::model_info::{RouterMetadata, SelfHostedLookups};
+use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
@@ -169,10 +169,7 @@ pub fn boot_router(inputs: RouterBootInputs<'_>) -> Result<(), RouterBootError> 
         client: client.clone(),
         credentials: SelfHostedCredentials::from_config(config),
     };
-    let providers = &config.sections.proxy_custom_dispatch.custom_provider_map;
-    let names = providers.iter().map(|item| item.provider.clone()).collect();
-    let metadata = RouterMetadata::SelfHosted(Box::new(lookups));
-    let mut router = ProxyRouter::build_with_providers(parts, metadata, names)?;
+    let mut router = ProxyRouter::build_live(parts, lookups)?;
     attach_plugins(config, resolved, &mut router);
     if !handle.install(router) {
         warn!("RouterHandle already holds a router; startup router was not installed");

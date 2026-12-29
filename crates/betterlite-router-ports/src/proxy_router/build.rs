@@ -17,18 +17,27 @@ use betterlite_models::provider_model_sets::ProviderModelSets;
 use betterlite_models::resolution::inferred::inferred_provider;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::catalog_updates::entries::ModelEntry;
+use betterlite_router::deployment_catalog::error::CatalogLookupError as LookupError;
+use betterlite_router::deployment_catalog::lookup::CatalogResolver;
+use betterlite_router::deployment_catalog::scope::all_deployments;
+use betterlite_router::deployment_catalog::types::{CandidateView, CatalogMatch, LookupRequest};
+use betterlite_router::deployment_identity::spec::DeploymentSpec as Spec;
 use betterlite_router::deployment_model_info::cache::DiscoveryCache;
+use betterlite_router::fallback_attempts::targets::target_model_group;
+use betterlite_router::retry_policy::fallback::first_default_fallback;
 use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::routing_groups::error::RoutingGroupError;
 use betterlite_router::routing_groups::group::parse_routing_groups;
 use betterlite_router::routing_groups::index::RoutingGroupIndex;
+use betterlite_router::routing_groups::priority::prioritized;
 use serde_json::Number;
 
 use betterlite_bedrock::model_name_normalizers::name_normalizers;
 
 use super::error::ProxyRouterError;
+use super::indexes::RouterIndexes;
 use super::parts::RouterParts;
-use super::router::InferredProvider;
+use super::router::{InferredProvider, ProxyRouter};
 
 // load_config's green block: the header once, then every model name it read, invalid entries included.
 pub(super) fn log_initialized_models(entries: &[ModelEntry]) {
@@ -120,7 +129,6 @@ fn seeded_registry(bytes: &[u8]) -> Result<ModelRegistry, ProxyRouterError> {
 fn model_cost_lookup(
     bytes: &[u8],
     parts: &RouterParts,
-    custom_providers: BTreeSet<String>,
 ) -> Result<ModelCostLookup, ProxyRouterError> {
     let model_catalog = BundledCatalog::default().get();
     let settings = LookupSettings {
@@ -129,7 +137,7 @@ fn model_cost_lookup(
             .iter()
             .map(|entry| entry.model_name.clone())
             .collect(),
-        custom_providers,
+        custom_providers: BTreeSet::new(),
         environment: parts.environment.clone(),
         policies: ProviderPolicies::default(),
         globals: GlobalCredentials::default(),
@@ -162,14 +170,11 @@ pub(super) struct BundledTables {
 }
 
 impl BundledTables {
-    pub(super) fn load(
-        parts: &RouterParts,
-        custom_providers: BTreeSet<String>,
-    ) -> Result<Self, ProxyRouterError> {
+    pub(super) fn load(parts: &RouterParts) -> Result<Self, ProxyRouterError> {
         let bytes = (BundledCatalog::default().asset)()?;
         let cost_map = ModelCostMap::parse(&bytes)?;
         // the lookup resolves against every config entry's name, before the update names any deployment
-        let lookup = Arc::new(model_cost_lookup(&bytes, parts, custom_providers)?);
+        let lookup = Arc::new(model_cost_lookup(&bytes, parts)?);
         let registry = seeded_registry(&bytes)?;
         Ok(Self {
             bytes,
@@ -197,5 +202,47 @@ impl CatalogIndexes {
             routing_groups: routing_group_index(parts, &known)?,
             discovery: DiscoveryCache::for_deployments(catalog.models.len()),
         })
+    }
+}
+
+// the chat route's RoutingView without its tag-policy cell, for callers that only need the resolved candidates
+struct EmbeddingView<'a>(&'a RouterIndexes, &'a ProxyRouter, &'a DeploymentCatalog);
+impl CandidateView for EmbeddingView<'_> {
+    fn routing_group(&self, model: &str, team_id: Option<&str>) -> Option<Vec<Spec>> {
+        let group = self.0.routing_groups.callable_group(model)?;
+        let rows = group
+            .models
+            .iter()
+            .flat_map(|name| all_deployments(self.2, name, team_id));
+        Some(rows.map(|row| prioritized(group, &row)).collect())
+    }
+    fn filter_access_groups(&self, _: &str, rows: Vec<Spec>, _: Option<&str>) -> Vec<Spec> {
+        rows
+    }
+    fn filter_reserved(&self, rows: Vec<Spec>, _: Option<&str>) -> Result<Vec<Spec>, LookupError> {
+        Ok(rows)
+    }
+    fn default_fallback(&self) -> Option<String> {
+        let first = first_default_fallback(&self.1.settings.fallbacks)?;
+        Some(target_model_group(first).to_owned())
+    }
+    fn inferred_provider(&self, model: &str) -> Option<String> {
+        (self.1.inferred)(model)
+    }
+}
+impl ProxyRouter {
+    pub fn resolve_candidates(
+        &self,
+        snapshot: &DeploymentCatalog,
+        indexes: &RouterIndexes,
+        request: &LookupRequest<'_>,
+    ) -> Result<CatalogMatch, LookupError> {
+        CatalogResolver {
+            catalog: snapshot,
+            model_group_alias: &indexes.alias_targets(),
+            model_alias_map: &BTreeMap::new(),
+            view: &EmbeddingView(indexes, self, snapshot),
+        }
+        .resolve(request)
     }
 }

@@ -1,8 +1,18 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::{ptr, time::Duration};
+
 use crate::state::ServerState;
 use axum::http::HeaderMap;
-use betterlite_config::sections::deployment_request_params::EmbeddingDefaults;
-use betterlite_config::sections::{bedrock_settings::AwsSettings, mock_response::MockResponse};
+use betterlite_config::sections::deployment_request_params::{
+    EmbeddingDefaults, Raw as RawDefaults,
+};
+use betterlite_config::sections::{
+    Section as _, azure_credentials, bedrock_settings, bedrock_settings::AwsSettings,
+    mock_response::MockResponse,
+};
 use betterlite_config::tls::TlsPolicy;
+use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::source::CatalogStore;
 use betterlite_provider::provider::embedding::{Adapter, Context, internal};
@@ -10,8 +20,6 @@ use betterlite_router::deployment_catalog::scope::litellm_model;
 use betterlite_router::deployment_identity::spec::DeploymentSpec as Spec;
 use betterlite_router::model_catalog_lookup::fields::text as parameter;
 use secrecy::SecretString;
-use std::sync::Arc;
-use std::{ptr, time::Duration};
 use tokio::sync::OnceCell;
 
 use async_trait::async_trait;
@@ -31,6 +39,7 @@ use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
 use super::EmbeddingState;
 use super::embedding_port_failure;
 use super::provider_route::embed as provider_embed;
+use crate::server::chat_setup::entry::{RowError, RowInputs};
 use crate::server::chat_setup::legacy_providers::LegacyProviders;
 use crate::server::chat_setup::policy_key;
 use crate::server::chat_setup::provider_call::Runtimes;
@@ -72,7 +81,6 @@ impl EmbeddingCall for EmbeddingCalls {
                 &self.executor,
                 &call.deployment,
                 call.request,
-                None,
                 Runtimes {
                     anthropic: None,
                     regional: self.regional.as_ref(),
@@ -148,10 +156,8 @@ pub(crate) fn calls(
 }
 pub(super) type Policies = [OnceCell<ProxiedClient>; 2];
 pub(super) fn policies(chat: &ChatExecutor) -> Policies {
-    [false, true].map(|verify| {
-        let key = policy_key(&chat.deployments, verify);
-        OnceCell::new_with(chat.client.deployments.get(&key).cloned())
-    })
+    let [off, on] = [false, true].map(|verify| policy_key(&chat.deployments, verify));
+    [&off, &on].map(|key| OnceCell::new_with(chat.client.deployments.get(key).cloned()))
 }
 async fn pooled(server: &ServerState, verify: bool) -> Result<ProxiedClient, EmbeddingError> {
     let base = &server.executor.client;
@@ -161,8 +167,9 @@ async fn pooled(server: &ServerState, verify: bool) -> Result<ProxiedClient, Emb
         return Ok(base.clone());
     }
     let policy = Arc::clone(&base.policy);
-    let build = move || ProxiedClient::outbound_with_tls(&policy, &tls);
-    let task = base.tracker.spawn_blocking(build);
+    let task = base
+        .tracker
+        .spawn_blocking(move || ProxiedClient::outbound_with_tls(&policy, &tls));
     let mut client = task.await.map_err(internal)?.map_err(internal)?;
     client.tracker = base.tracker.clone();
     Ok(client)
@@ -180,16 +187,13 @@ pub(super) fn startup_settings(server: &ServerState, row: &ChatDeployment) -> Op
     let index = rows.position(|candidate| ptr::addr_eq(candidate, row))?;
     let (config, sections) = (&server.config, &server.config.sections);
     let azure = sections.azure_credentials.deployments.get(index)?;
+    let defaults = sections.deployment_request_params.embeddings.get(index)?;
     Some(Settings {
         verify: config.model_list.get(index)?.litellm_params.ssl_verify,
         mock: sections.mock_response.deployments.get(index)?.clone(),
         aws: sections.bedrock_settings.deployments.get(index)?.clone(),
         token: azure.azure_ad_token.clone(),
-        defaults: sections
-            .deployment_request_params
-            .embeddings
-            .get(index)?
-            .clone(),
+        defaults: defaults.clone(),
     })
 }
 pub(super) struct Selected(pub EmbeddingState, pub Arc<ServerState>, pub Settings);
@@ -209,12 +213,9 @@ impl EmbeddingCall for Selected {
                 upstream_time: Duration::ZERO,
             });
         }
-        if let DeploymentProvider::Unsupported { model } = &call.deployment.provider
-            && model.starts_with("vertex_ai/")
-            && let Some(vertex) = &state.vertex
-        {
-            return vertex.embed(call).await;
-        }
+        let Some((adapter, model)) = Adapter::select(&call.deployment, &chat.model_cost) else {
+            return state.calls.embed(call).await;
+        };
         let client = match settings.verify {
             Some(verify) if !chat.client.network_mock => {
                 let [disabled, enabled] = state.policies.as_ref();
@@ -223,35 +224,17 @@ impl EmbeddingCall for Selected {
             }
             Some(_) | None => &chat.client,
         };
-        self.send(call, client).await
-    }
-}
-impl Selected {
-    async fn send(&self, call: EmbeddingCallInput<'_>, client: &ProxiedClient) -> Outcome {
-        let Self(state, server, settings) = self;
-        let (chat, runtimes) = (&server.executor, server.embedding_runtimes());
-        if let Some((adapter, model)) = Adapter::select(&call.deployment, &chat.model_cost) {
-            let context = Context {
-                client,
-                shared: server.anthropic_runtime.runtime.as_deref().ok(),
-                azure: runtimes.azure,
-                workers: &state.workers,
-                settings: &settings.aws,
-                token: settings.token.as_ref(),
-                hub: &server.config.sections.model_hub_credentials.inner,
-                defaults: &settings.defaults,
-            };
-            return Ok(Box::pin(adapter.embed(model, &call, context)).await?);
-        }
-        let row = &call.deployment;
-        let sent = provider_embedding_with(chat, row, call.request, Some(client), runtimes);
-        let (response, upstream_headers, upstream_time) =
-            sent.await.map_err(embedding_port_failure)?;
-        Ok(EmbeddingResult {
-            response,
-            upstream_headers,
-            upstream_time,
-        })
+        let context = Context {
+            client,
+            shared: server.anthropic_runtime.runtime.as_deref().ok(),
+            azure: &server.azure_runtime.composition,
+            workers: &state.workers,
+            settings: &settings.aws,
+            token: settings.token.as_ref(),
+            hub: &server.config.sections.model_hub_credentials.inner,
+            defaults: &settings.defaults,
+        };
+        Ok(Box::pin(adapter.embed(model, &call, context)).await?)
     }
 }
 pub(super) fn spec_adapter(row: &Spec, costs: &Arc<CatalogStore>) -> Option<Adapter> {
@@ -261,4 +244,54 @@ pub(super) fn spec_adapter(row: &Spec, costs: &Arc<CatalogStore>) -> Option<Adap
         .filter(|provider| !provider.is_empty() && name.split('/').next() != Some(*provider));
     let full = explicit.map(|provider| format!("{provider}/{name}"));
     Adapter::named(full.as_deref().unwrap_or(name), costs).map(|(adapter, _)| adapter)
+}
+type Resolved = Result<(ChatDeployment, Settings), RowError>;
+pub(super) fn resolve(server: &ServerState, spec: &Spec) -> Resolved {
+    let params = &spec.litellm_params;
+    let encoded = serde_json::to_vec(params)?;
+    let entry = ModelDeployment {
+        model_name: spec.model_name.clone(),
+        model_info: ModelInfo {
+            id: spec.id().map(str::to_owned),
+            access_groups: Vec::new(),
+        },
+        litellm_params: Params::deserialize(&mut serde_json::Deserializer::from_slice(&encoded))?,
+    };
+    let azure_api = Arc::clone(&server.azure_runtime.composition);
+    let costs = Arc::clone(&server.executor.model_cost);
+    let mut env = server.shared.environment.clone();
+    // RowInputs inherits ConfigLoader's normalized policy through OpenAiDefaults.
+    env.remove("LITELLM_DROP_PARAMS");
+    let inputs = RowInputs::new(&server.config, env, costs, azure_api);
+    let deployment = inputs.resolve(&entry, params)?;
+    let document = serde_json::to_string(&BTreeMap::from([("model_list", [spec.to_json()])]))?;
+    let lookup = &inputs.environment;
+    let mut aws = serde_json::from_str::<bedrock_settings::Raw>(&document)?.convert(lookup)?;
+    let mut azure = serde_json::from_str::<azure_credentials::Raw>(&document)?.convert(lookup)?;
+    let (raw, _) = RawDefaults::parse(&document)?;
+    let mut defaults = raw.convert(lookup)?.embeddings;
+    let settings = Settings {
+        verify: entry.litellm_params.ssl_verify,
+        mock: serde_json::from_slice(&serde_json::to_vec(&params.get("mock_response"))?)?,
+        aws: aws.deployments.pop().unwrap_or_default(),
+        token: azure.deployments.pop().and_then(|auth| auth.azure_ad_token),
+        defaults: defaults.pop().unwrap_or_default(),
+    };
+    Ok((deployment, settings))
+}
+// Direct deserialization keeps fractional timeouts numeric under serde_json's arbitrary_precision.
+#[derive(serde::Deserialize)]
+#[serde(remote = "LiteLlmParams")]
+struct Params {
+    ssl_verify: Option<bool>,
+    model: Option<String>,
+    api_base: Option<String>,
+    api_key: Option<SecretString>,
+    api_version: Option<String>,
+    timeout: Option<f64>,
+    stream_timeout: Option<f64>,
+    max_retries: Option<u32>,
+    rpm: Option<u32>,
+    tpm: Option<u32>,
+    weight: Option<u32>,
 }

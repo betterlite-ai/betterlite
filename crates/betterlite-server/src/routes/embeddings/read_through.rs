@@ -2,14 +2,10 @@ use crate::api::llm_api_exception::{self as api, convert::Raised};
 use crate::api::request_intake::IntakeCaller;
 use crate::app::inference::failure_logging::route_exit;
 use crate::routing::{router_weights::Scope, routing_budgets::period_inputs};
-use crate::server::chat_setup::entry::{RowError, RowInputs};
 use crate::state::ServerState;
 use betterlite_auth::model_grant_intersection::token::GrantToken;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
-use betterlite_config::sections::deployment_request_params::Raw as RawDefaults;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_config::sections::{Section as _, azure_credentials, bedrock_settings};
-use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_core::dispatch::llm_passthrough::error::ModelBlockedError as Blocked;
 use betterlite_models::deployment_filters::get_order_filtered_deployments;
 use betterlite_provider::provider::embedding::Adapter;
@@ -17,15 +13,15 @@ use betterlite_router::access_windows::reservation::reserved_deployments;
 use betterlite_router::catalog_queries::CatalogQueries as Queries;
 use betterlite_router::cooldown_state::filter::all_blocked;
 use betterlite_router::deployment_catalog::error::CatalogLookupError;
-use betterlite_router::deployment_catalog::types::{Authority, Candidates};
+use betterlite_router::deployment_catalog::types::{
+    Authority, Candidates, CatalogMatch, LookupRequest,
+};
 use betterlite_router::deployment_identity::spec::DeploymentSpec as Spec;
 use betterlite_router::model_catalog_lookup::listing::should_include_deployment as visible;
 use betterlite_router::model_group_usage::access_filter as access;
 use betterlite_router::router_core::candidates::{weights, without_blocked};
 use betterlite_router::simple_shuffle::scoped::select;
-use secrecy::SecretString;
-use std::sync::Arc;
-use std::{collections::BTreeMap, sync::PoisonError};
+use std::sync::{Arc, PoisonError};
 
 use axum::response::Response;
 use betterlite_core::operation::embedding::EmbeddingRoute;
@@ -36,7 +32,7 @@ use betterlite_openai::chat::provider_error::ProviderFailure;
 use crate::route_read_through::route_with_read_through;
 use crate::routing::router_weights;
 
-use super::vertex::{Selected, Settings, spec_adapter, startup_settings};
+use super::vertex::{Selected, Settings, resolve, spec_adapter, startup_settings};
 use super::{Dispatch, Hooked, NoRules, TracingCallLog, internal_message};
 use super::{EmbeddingState, render};
 
@@ -114,20 +110,19 @@ pub(super) async fn selected(
     let principal = (key.team_id, auth_is_proxy_admin(auth), grants);
     let target = (Arc::clone(server), principal, saved);
     match route(state, model, caller, Some(target)).await {
-        Ok(Ok((row, options))) => {
-            if let Some(mut settings) = options {
-                let value = hook.data.get("mock_response").cloned().unwrap_or_default();
-                let Ok(client) = serde_json::from_value::<Option<_>>(value) else {
-                    let (status, message) = (Some(400), "Invalid mock_response".to_owned());
-                    return Err(refusal(state, step, Raised { status, message }, id).await);
-                };
-                settings.mock = client.or(settings.mock);
-                let log = Arc::new(TracingCallLog);
-                state.dispatch = Arc::new(Dispatch::new(vec![row.clone()], Arc::new(NoRules), log));
-                state.calls = Arc::new(Selected(state.clone(), Arc::clone(server), settings));
-            }
+        Ok(Ok((row, Some(mut settings)))) => {
+            let value = hook.data.get("mock_response").cloned().unwrap_or_default();
+            let Ok(client) = serde_json::from_value::<Option<_>>(value) else {
+                let (status, message) = (Some(400), "Invalid mock_response".to_owned());
+                return Err(refusal(state, step, Raised { status, message }, id).await);
+            };
+            settings.mock = client.or(settings.mock);
+            let log = Arc::new(TracingCallLog);
+            state.dispatch = Arc::new(Dispatch::new(vec![row.clone()], Arc::new(NoRules), log));
+            state.calls = Arc::new(Selected(state.clone(), Arc::clone(server), settings));
             Ok(row)
         }
+        Ok(Ok((row, None))) => Ok(row),
         Ok(Err(raised)) => Err(refusal(state, step, raised, id).await),
         Err(missing) => Err(not_found_response(missing, id)),
     }
@@ -171,21 +166,22 @@ fn admitted(target: Selection, requested: &str, scope: &Scope) -> Option<Pick> {
         team_id,
         proxy_admin,
     };
-    let refused = |status, message| Some(Err(Raised { status, message }));
-    let (group, mut rows) = match router.resolve_candidates(&view, &indexes, requested, authority) {
-        Ok(found) => match found.candidates {
-            Candidates::Single(row) => (requested.to_owned(), vec![*row]),
-            Candidates::Pool(rows) => (found.group, rows),
-        },
-        Err(CatalogLookupError::NoHealthyDeployments { model }) => (model, Vec::new()),
-        Err(error) => return refused(Some(400), error.to_string()),
+    let lookup = LookupRequest {
+        model: requested,
+        specific_deployment: false,
+        authority,
     };
-    if all_blocked(&rows) {
-        let (model, status) = (requested.to_owned(), Some(Blocked::STATUS.as_u16()));
-        return refused(status, Blocked { model }.to_string());
-    }
-    if !has_adapter(&server, &group, team_id, &rows) {
-        return Some(Ok((legacy()?.clone(), None)));
+    let candidates = router.resolve_candidates(&view, &indexes, &lookup);
+    let (group, mut rows) = match candidate_pool(candidates, requested) {
+        Ok(pool) => pool,
+        Err(error) => return Some(Err(error)),
+    };
+    let costs = &server.executor.model_cost;
+    if !rows.iter().any(|row| spec_adapter(row, costs).is_some()) {
+        let row = legacy()?;
+        if Adapter::select(row, costs).is_none() {
+            return Some(Ok((row.clone(), None)));
+        }
     }
     rows.retain(|row| visible(&row.model_name, row, team_id));
     let request = access::AccessFilterRequest {
@@ -199,23 +195,33 @@ fn admitted(target: Selection, requested: &str, scope: &Scope) -> Option<Pick> {
     let query = router.catalog_queries(&view, &indexes);
     installed(&server, scoped, (&request, &query))
 }
-fn has_adapter(server: &ServerState, group: &str, team: Option<&str>, rows: &[Spec]) -> bool {
-    let (chat, info) = (&server.executor, &server.config.sections.model_info_v1);
-    let mut rows_with_info = chat.deployments.iter().zip(&info.deployments);
-    let startup = rows_with_info.any(|(row, meta)| {
-        let alias = meta.team_public_model_name.as_deref();
-        let public = team.is_some() && team == meta.team_id.as_deref() && alias == Some(group);
-        (public || row.model_group == group) && Adapter::select(row, &chat.model_cost).is_some()
-    });
-    startup
-        || rows
-            .iter()
-            .any(|row| spec_adapter(row, &chat.model_cost).is_some())
+fn candidate_pool(
+    matched: Result<CatalogMatch, CatalogLookupError>,
+    requested: &str,
+) -> Result<(String, Vec<Spec>), Raised> {
+    match matched {
+        Ok(found) => Ok(match found.candidates {
+            Candidates::Single(row) => (requested.to_owned(), vec![*row]),
+            Candidates::Pool(rows) => (found.group, rows),
+        }),
+        Err(CatalogLookupError::NoHealthyDeployments { model }) => Ok((model, Vec::new())),
+        Err(error) => Err(Raised {
+            status: Some(400),
+            message: error.to_string(),
+        }),
+    }
 }
 type Pool<'row> = (&'row access::AccessFilterRequest<'row>, &'row Queries<'row>);
 fn installed(server: &ServerState, saved: Option<&JsonValue>, pool: Pool<'_>) -> Option<Pick> {
     let ((request, query), chat) = (pool, &server.executor);
     let refused = |status, message| Some(Err(Raised { status, message }));
+    if all_blocked(request.deployments) {
+        let model = request.model.to_owned();
+        return refused(
+            Some(Blocked::STATUS.as_u16()),
+            Blocked { model }.to_string(),
+        );
+    }
     let allowed = access::filter_by_access_groups(request, query.access_groups, &query.lookup)
         .inspect_err(|error| tracing::warn!(%error, "invalid embedding access groups"))
         .ok()?;
@@ -244,54 +250,4 @@ fn installed(server: &ServerState, saved: Option<&JsonValue>, pool: Pool<'_>) ->
             refused(Some(500), message)
         }
     }
-}
-type Resolved = Result<(ChatDeployment, Settings), RowError>;
-pub(super) fn resolve(server: &ServerState, spec: &Spec) -> Resolved {
-    let params = &spec.litellm_params;
-    let encoded = serde_json::to_vec(params)?;
-    let entry = ModelDeployment {
-        model_name: spec.model_name.clone(),
-        model_info: ModelInfo {
-            id: spec.id().map(str::to_owned),
-            access_groups: Vec::new(),
-        },
-        litellm_params: Params::deserialize(&mut serde_json::Deserializer::from_slice(&encoded))?,
-    };
-    let azure_api = Arc::clone(&server.azure_runtime.composition);
-    let costs = Arc::clone(&server.executor.model_cost);
-    let mut env = server.shared.environment.clone();
-    // RowInputs inherits ConfigLoader's normalized policy through OpenAiDefaults.
-    env.remove("LITELLM_DROP_PARAMS");
-    let inputs = RowInputs::new(&server.config, env, costs, azure_api);
-    let deployment = inputs.resolve(&entry, params)?;
-    let document = serde_json::to_string(&BTreeMap::from([("model_list", [spec.to_json()])]))?;
-    let lookup = &inputs.environment;
-    let mut aws = serde_json::from_str::<bedrock_settings::Raw>(&document)?.convert(lookup)?;
-    let mut azure = serde_json::from_str::<azure_credentials::Raw>(&document)?.convert(lookup)?;
-    let (raw, _) = RawDefaults::parse(&document)?;
-    let mut defaults = raw.convert(lookup)?.embeddings;
-    let settings = Settings {
-        verify: entry.litellm_params.ssl_verify,
-        mock: serde_json::from_slice(&serde_json::to_vec(&params.get("mock_response"))?)?,
-        aws: aws.deployments.pop().unwrap_or_default(),
-        token: azure.deployments.pop().and_then(|auth| auth.azure_ad_token),
-        defaults: defaults.pop().unwrap_or_default(),
-    };
-    Ok((deployment, settings))
-}
-// Direct deserialization keeps fractional timeouts numeric under serde_json's arbitrary_precision.
-#[derive(serde::Deserialize)]
-#[serde(remote = "LiteLlmParams")]
-struct Params {
-    ssl_verify: Option<bool>,
-    model: Option<String>,
-    api_base: Option<String>,
-    api_key: Option<SecretString>,
-    api_version: Option<String>,
-    timeout: Option<f64>,
-    stream_timeout: Option<f64>,
-    max_retries: Option<u32>,
-    rpm: Option<u32>,
-    tpm: Option<u32>,
-    weight: Option<u32>,
 }

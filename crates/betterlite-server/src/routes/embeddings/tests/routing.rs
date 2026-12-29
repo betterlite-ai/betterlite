@@ -117,6 +117,17 @@ async fn team_public_names_are_scoped(#[case] auth: &str) {
     let _answer = post(app, SERVED, StatusCode::BAD_REQUEST).await;
 }
 
+#[rstest]
+#[case::active("")]
+#[case::blocked(", blocked: true")]
+#[tokio::test]
+async fn another_team_cannot_select_an_embedding_id(#[case] info: &str) {
+    let rows = PRIVATE.replace("id: private", &format!("id: private{info}"));
+    let app = catalog_app(&rows, "", RED);
+    let request = SERVED.replace("served", "private");
+    let _answer = post(app, &request, StatusCode::BAD_REQUEST).await;
+}
+
 #[tokio::test]
 async fn proxy_admin_resolves_only_unambiguous_team_public_names() {
     let unique = catalog_app(PRIVATE, "", ADMIN);

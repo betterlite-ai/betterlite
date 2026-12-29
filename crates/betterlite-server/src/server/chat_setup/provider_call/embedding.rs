@@ -4,7 +4,6 @@ use std::time::{Duration, Instant};
 use axum::http::HeaderMap;
 use betterlite_config::vertex::VertexDispatchSettings;
 use betterlite_http::error::HttpError;
-use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest, EmbeddingResponse};
@@ -63,7 +62,6 @@ pub(crate) async fn provider_embedding(
         executor,
         deployment,
         request,
-        None,
         Runtimes {
             anthropic: None,
             regional,
@@ -82,7 +80,6 @@ pub(crate) async fn provider_embedding_with(
     executor: &ChatExecutor,
     deployment: &ChatDeployment,
     request: &EmbeddingRequest,
-    selected_client: Option<&ProxiedClient>,
     runtimes: Runtimes<'_>,
 ) -> Result<(EmbeddingResponse, HeaderMap, Duration), CallError<EmbeddingError>> {
     let provider = match Provider::from_deployment(deployment, runtimes.azure) {
@@ -108,7 +105,7 @@ pub(crate) async fn provider_embedding_with(
         .get(&deployment.model_id)
         .unwrap_or(&executor.client);
     let upstream = provider
-        .execute(selected_client.unwrap_or(client), &prepared, &inputs)
+        .execute(client, &prepared, &inputs)
         .await
         .map_err(embedding_error)?;
     let upstream_time = started.elapsed();

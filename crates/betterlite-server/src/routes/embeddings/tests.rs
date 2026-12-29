@@ -25,8 +25,8 @@ use tempfile::{NamedTempFile, tempdir};
 use tower::ServiceExt as _;
 
 use super::provider_route::embed;
-use super::read_through::resolve;
 use super::vertex::policies;
+use super::vertex::resolve;
 use super::{EmbeddingError, embedding_port_failure, embedding_routes, failed_route, render};
 use crate::alerting::bindings::install;
 use crate::alerting::bindings::tests::support::{configure, queued};

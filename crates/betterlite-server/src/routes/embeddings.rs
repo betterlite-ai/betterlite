@@ -61,7 +61,7 @@ pub(crate) fn embedding_routes(
     read_through: Option<Arc<dyn ModelReadThrough>>,
     runtimes: Runtimes<'_>,
 ) -> Router {
-    let calls = vertex::calls(Arc::clone(&executor), vertex.clone(), runtimes);
+    let calls = vertex::calls(Arc::clone(&executor), vertex, runtimes);
     let policies = vertex::policies(&executor);
     let log = Arc::new(TracingCallLog);
     let dispatch = Arc::new(Dispatch::new(
@@ -78,7 +78,6 @@ pub(crate) fn embedding_routes(
         executor,
         calls,
         dispatch,
-        vertex,
         workers: Arc::default(),
         policies: Arc::new(policies),
         read_through,
@@ -93,7 +92,6 @@ struct EmbeddingState {
     executor: Arc<ChatExecutor>,
     calls: Arc<dyn EmbeddingCall>,
     dispatch: Arc<Dispatch>,
-    vertex: Option<Arc<dyn EmbeddingCall>>,
     workers: Arc<Workers>,
     policies: Arc<vertex::Policies>,
     read_through: Option<Arc<dyn ModelReadThrough>>,

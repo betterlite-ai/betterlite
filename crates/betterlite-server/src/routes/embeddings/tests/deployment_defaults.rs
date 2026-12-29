@@ -6,7 +6,6 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_openai::chat::deployment::Provider;
 use betterlite_provider::provider::embedding::Adapter;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use rstest::rstest;
@@ -32,30 +31,6 @@ async fn embedding_reads_a_reloaded_model_alias() {
     *router.indexes.write().unwrap() = replacement.indexes_snapshot();
     let request = r#"{"model":"public","input":"hello"}"#;
     assert_mock(adapters::routes(state), request, "second", &[2.0]).await;
-}
-
-#[rstest]
-#[case::prefix("{model: my-llm/my-model}")]
-#[case::declared("{model: my-model, custom_llm_provider: my-llm}")]
-fn admitted_embedding_resolves_a_registered_provider(#[case] params: &str) {
-    let source = "litellm_settings:\n  custom_provider_map:\n  - {provider: my-llm, custom_handler: local.handler}";
-    let state = state_for(&config_for(source));
-    let spec = DeploymentSpec::new(
-        "emb".to_owned(),
-        serde_saphyr::from_str(params).unwrap(),
-        serde_saphyr::from_str("{id: registered}").unwrap(),
-        JsonObject::new(),
-        String::new,
-    )
-    .unwrap();
-    let (row, _) = resolve(&state, &spec).unwrap();
-    assert_eq!(row.model_id, "registered");
-    assert_eq!(
-        row.provider,
-        Provider::Unsupported {
-            model: "my-llm/my-model".to_owned()
-        }
-    );
 }
 
 #[rstest]
@@ -229,11 +204,17 @@ async fn hub_resolves_environment_defaults(#[case] catalog: bool) {
 }
 
 #[rstest]
-#[case::hub("huggingface/org/embed", "      input_type: feature-extraction\n", json!(["hello"]))]
-#[case::openai("openai/text-embedding-3-small", "", json!([[15339]]))]
-#[case::foundry("embed", "      custom_llm_provider: azure_ai\n", json!(["hello"]))]
+#[case::hub("routed", "huggingface/org/embed", "      input_type: feature-extraction\n", json!(["hello"]))]
+#[case::hub_alias(
+    "public",
+    "huggingface/org/embed",
+    "      input_type: feature-extraction\nrouter_settings: {model_group_alias: {public: routed}}\n",
+    json!(["hello"])
+)]
+#[case::openai("routed", "openai/text-embedding-3-small", "", json!([[15339]]))]
 #[tokio::test]
-async fn pre_call_hook_sees_the_provider_input(
+async fn token_lists_are_decoded_for_the_selected_adapter(
+    #[case] requested: &str,
     #[case] model: &str,
     #[case] defaults: &str,
     #[case] input: JsonValue,
@@ -245,14 +226,18 @@ async fn pre_call_hook_sees_the_provider_input(
     };
     let upstream = serve(reply("200 OK", &[], reply_body), Duration::ZERO).unwrap();
     let (app, _state, test) = hooked_app(model, upstream.address, defaults).await;
-    let request = posted("/v1/embeddings", r#"{"model":"routed","input":[[15339]]}"#);
+    let body = format!(r#"{{"model":"{requested}","input":[[15339]]}}"#);
+    let request = posted("/v1/embeddings", &body);
     let result = exchanged(app, request, upstream).await;
     assert_eq!(result.status, StatusCode::OK, "{}", result.body);
     let calls = test.hooks.pre_call_data();
     let data = calls.first().unwrap().as_ref().unwrap();
-    assert_eq!(data.get("input"), Some(&input));
-    if model == "embed" {
-        let sent: JsonValue = serde_json::from_str(&result.sent).unwrap();
-        assert_eq!(sent["input"], input);
-    }
+    assert_eq!(data.get("input"), Some(&json!([[15339]])));
+    let sent: JsonValue = serde_json::from_slice(&result.sent).unwrap();
+    let key = if model.starts_with("huggingface/") {
+        "inputs"
+    } else {
+        "input"
+    };
+    assert_eq!(sent[key], input);
 }
