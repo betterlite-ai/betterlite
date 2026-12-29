@@ -15,7 +15,10 @@ use betterlite_sdk::router_completion::types::{Deployment, DeploymentSlot, Route
 
 use super::error_classes::parallel_limit_error;
 use super::errors::{EXCLUDED_IDS, RETRY_SKIPPED, integer, list, object, text};
+use crate::call_ports::deployments::GenericDeploymentsAdapter;
 use crate::router_source::RouterSource;
+
+pub const ASYNC_TEXT_ATTEMPT: &str = "_routed_async_text";
 
 // B303's cached clients and deployment slot plus the kwargs update with the chosen deployment.
 pub struct ClientsConfig {
@@ -209,7 +212,18 @@ impl DeploymentClients for ClientsAdapter {
     fn update(&self, deployment: &Deployment, request: &mut RequestMap) -> Result<(), RouterError> {
         let _router = self.source.current()?;
         let key = router_metadata_key(text(request, "original_function"));
-        update_request(deployment, request, key, RequestUpdateMode::Completion);
+        let text_attempt = request.shift_remove(ASYNC_TEXT_ATTEMPT);
+        let stream = request
+            .get("stream")
+            .or_else(|| deployment.litellm_params.get("stream"));
+        let adjusted =
+            if text_attempt == Some(Json::Bool(true)) && stream == Some(&Json::Bool(true)) {
+                GenericDeploymentsAdapter::credential_deployment(deployment, request, key)?
+            } else {
+                None
+            };
+        let active = adjusted.as_ref().unwrap_or(deployment);
+        update_request(active, request, key, RequestUpdateMode::Completion);
         Ok(())
     }
 

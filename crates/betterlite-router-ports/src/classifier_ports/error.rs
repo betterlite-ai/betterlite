@@ -1,6 +1,6 @@
 use betterlite_error::error::ErrorClass;
 use betterlite_router::llm_classifier::call::ClassifierCallError;
-use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
+use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_completion::types::RouterError;
 use thiserror::Error;
 
@@ -28,16 +28,10 @@ impl From<ClassifierPortError> for ClassifierCallError {
     fn from(error: ClassifierPortError) -> Self {
         let timed_out = match &error {
             ClassifierPortError::Router(router) => matches!(router.class, ErrorClass::Timeout(_)),
-            ClassifierPortError::Generic(GenericError::Failed(failure)) => match &failure.cause {
-                FailureCause::Class(class)
-                | FailureCause::Messages { class, .. }
-                | FailureCause::Hop { class, .. }
-                | FailureCause::Context { class, .. } => matches!(class, ErrorClass::Timeout(_)),
-                FailureCause::Passthrough(_) | FailureCause::Argument { .. } => false,
-            },
-            ClassifierPortError::Generic(GenericError::UnknownCallType(_))
-            | ClassifierPortError::Json(_)
-            | ClassifierPortError::Shape(_) => false,
+            ClassifierPortError::Generic(generic) => {
+                matches!(generic.class(), ErrorClass::Timeout(_))
+            }
+            ClassifierPortError::Json(_) | ClassifierPortError::Shape(_) => false,
         };
         if timed_out {
             Self::Timeout

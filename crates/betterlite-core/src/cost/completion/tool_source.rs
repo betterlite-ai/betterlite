@@ -18,7 +18,7 @@ use serde::Deserialize;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::args::CompletionArgs;
-use super::lookup::CatalogLookup;
+use super::lookup::{CatalogLookup, LoadedLookup};
 use crate::cost::prepare::ResponseView;
 use crate::cost::usage::ResponseKind;
 // Maps and web search share the same provider-prefix retry.
@@ -194,7 +194,7 @@ impl<Source: ToolPriceSource + Sync + ?Sized> ToolPriceSource for RecordedSource
         self.source.container_session_rate(provider)
     }
 }
-impl<Client: ModelInfoClient> ToolPriceSource for CatalogLookup<Client> {
+impl<Client: ModelInfoClient> ToolPriceSource for LoadedLookup<'_, Client> {
     fn model_info(
         &self,
         model: &str,
@@ -233,5 +233,18 @@ impl<Client: ModelInfoClient> ToolPriceSource for CatalogLookup<Client> {
         Ok(entry
             .get(CODE_SESSION_KEY)
             .map_or(Rate::Absent, scalar_rate))
+    }
+}
+
+impl<Client: ModelInfoClient> ToolPriceSource for CatalogLookup<Client> {
+    fn model_info(
+        &self,
+        model: &str,
+        custom_llm_provider: Option<&str>,
+    ) -> Result<ToolModelInfo, LookupFailed> {
+        self.load().model_info(model, custom_llm_provider)
+    }
+    fn container_session_rate(&self, provider: &str) -> Result<Rate, LookupFailed> {
+        self.load().container_session_rate(provider)
     }
 }

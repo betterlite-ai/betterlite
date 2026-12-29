@@ -1,61 +1,34 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::fs;
-use std::future::{Future, ready};
-use std::io;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::time::Duration;
 
-use arc_swap::ArcSwap;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
-use betterlite_router::bandit_math::sampler::{QualitySampler, ScriptedSampler};
-use betterlite_router::semantic_router::service::{CallerContext, RouteEmbedder};
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_router::capability_classifier::service::CapabilityRequest;
+use betterlite_router::complexity_scoring::decision::RoutingDecisionCause;
+use betterlite_router::llm_classifier::outcome::ClassifierOutcome;
+use betterlite_router::llm_classifier::service::ClassifierRequest;
 use betterlite_router::strategy_registration::complexity::ComplexityDeclaration;
+use betterlite_router::strategy_registration::complexity::classifier::Classifier;
 use betterlite_router::strategy_registration::declarations::{Marker, declarations};
-use betterlite_router::strategy_registration::registry::Registries;
-use betterlite_router::strategy_registration::{Ports, StrategyRegistration};
 use betterlite_router::tier_definitions::checks::ClassifierKind;
 use rstest::rstest;
-use tempfile::NamedTempFile;
 use tracing::Level;
-use tracing::subscriber::with_default;
+use tracing::instrument::WithSubscriber as _;
 
 use super::pending_classifier::pending_classifier;
-use super::register_configured;
+use super::start;
+use crate::app::inference::evals::tests::capture;
+use crate::app::inference::router_completion::tests::{install_router, state_from};
+use crate::health_readiness::tests::support::LogBuffer;
+use crate::routes::tests::state_for;
+use crate::state::ServerState;
 
 mod live_strategies;
-
-struct Embedder;
-
-impl RouteEmbedder for Embedder {
-    type Error = io::Error;
-
-    fn embed_documents(
-        &self,
-        _model: &str,
-        _texts: Vec<String>,
-    ) -> impl Future<Output = Result<Vec<Vec<f64>>, Self::Error>> + Send {
-        ready(Ok(Vec::new()))
-    }
-
-    fn embed_query(
-        &self,
-        _model: &str,
-        _text: String,
-        _raw_text: &str,
-        _caller: &CallerContext,
-    ) -> impl Future<Output = Result<Vec<Vec<f64>>, Self::Error>> + Send {
-        ready(Ok(Vec::new()))
-    }
-}
-
-fn sampler() -> QualitySampler {
-    QualitySampler::Scripted(Box::new(ScriptedSampler {
-        samples: Vec::new(),
-        position: 0,
-    }))
-}
 
 fn config(yaml: &str) -> Config {
     ConfigLoader {
@@ -69,7 +42,7 @@ fn classified_router(kind: &str) -> String {
     let settings = if kind == "jev" {
         "jev_classifier_config: {}"
     } else {
-        "classifier_llm_config: {model: judge}"
+        "classifier_llm_config: {model: judge, timeout_ms: 10000}"
     };
     format!(
         "model_list:
@@ -96,16 +69,16 @@ fn declaration(kind: &str) -> ComplexityDeclaration {
 #[case::heuristic("heuristic", false, None)]
 #[case::heuristic_with_a_model("heuristic", true, None)]
 #[case::heuristic_v2("heuristic_v2", true, None)]
-#[case::llm("llm", true, Some(ClassifierKind::Llm))]
-#[case::llm_without_a_model("llm", false, Some(ClassifierKind::Llm))]
+#[case::llm("llm", true, None)]
+#[case::llm_without_a_model("llm", false, None)]
 #[case::llm_v2("llm_v2", false, Some(ClassifierKind::LlmV2))]
-#[case::capability("capability", true, Some(ClassifierKind::Capability))]
+#[case::capability("capability", true, None)]
 #[case::jev("jev", false, Some(ClassifierKind::Jev))]
-#[case::heuristic_first_with_a_model("heuristic_first", true, Some(ClassifierKind::HeuristicFirst))]
+#[case::heuristic_first_with_a_model("heuristic_first", true, None)]
 #[case::heuristic_first_without_a_model("heuristic_first", false, None)]
-#[case::hybrid_with_a_model("hybrid", true, Some(ClassifierKind::Hybrid))]
+#[case::hybrid_with_a_model("hybrid", true, None)]
 #[case::hybrid_without_a_model("hybrid", false, None)]
-fn pending_kinds(
+fn classifier_pending_kinds(
     #[case] kind: &str,
     #[case] judged: bool,
     #[case] expected: Option<ClassifierKind>,
@@ -133,40 +106,133 @@ const OTHER_DEPLOYMENTS: &str = "
       model: openai/gpt-4o-mini
 ";
 
-#[rstest]
-#[case::llm("llm")]
-#[case::jev("jev")]
-fn startup_skips_a_pending_classifier_with_one_warning(#[case] kind: &str) {
-    let registration = StrategyRegistration {
-        ports: Ports {
-            embedder: Arc::new(Embedder),
-            classifier: None,
-            capability: None,
-            clock: Arc::new(|| 0.0_f64),
-            sampler,
-            plugins: BTreeMap::new(),
-        },
-        published: ArcSwap::from_pointee(Registries::default()),
-        writes: Mutex::new(()),
-    };
-    let mut yaml = classified_router(kind);
-    yaml.push_str(OTHER_DEPLOYMENTS);
-    let loaded = config(&yaml);
-    let log = NamedTempFile::new().unwrap();
+async fn startup_log(state: &Arc<ServerState>) -> String {
+    let log = LogBuffer::default();
     let subscriber = tracing_subscriber::fmt()
         .with_max_level(Level::WARN)
         .with_ansi(false)
-        .with_writer(Arc::new(log.reopen().unwrap()))
+        .with_writer(log.clone())
         .finish();
-    with_default(subscriber, || register_configured(&registration, &loaded)).unwrap();
-    let published = registration.published.load_full();
+    start(state).with_subscriber(subscriber).await.unwrap();
+    log.contents()
+}
+
+#[rstest]
+#[case::llm_v2("llm_v2")]
+#[case::jev("jev")]
+#[tokio::test]
+async fn classifier_pending_warning(#[case] kind: &str) {
+    let mut yaml = classified_router(kind);
+    yaml.push_str(OTHER_DEPLOYMENTS);
+    let state = state_for(&config(&yaml));
+    let output = startup_log(&state).await;
+    let live = state.shared.strategies.get().unwrap();
+    let published = live.registration.published.load_full();
     let complexity: Vec<&String> = published.complexity.entries.keys().collect();
     assert_eq!(complexity, ["tiered"]);
     let adaptive: Vec<&String> = published.adaptive.entries.keys().collect();
     assert_eq!(adaptive, ["bandit"]);
-    let output = fs::read_to_string(log.path()).unwrap();
     let warnings: Vec<&str> = output.lines().collect();
     assert_eq!(warnings.len(), 1);
     assert!(warnings[0].contains("model_name=judged"));
     assert!(warnings[0].contains(&format!("classifier_type={kind}")));
+}
+
+async fn registered(kind: &str, extra: &str, content: &str) -> (Arc<ServerState>, Serving) {
+    let message = serde_json::to_string(content).unwrap();
+    let body = format!(
+        r#"{{"id":"verdict","model":"gpt-4o","object":"chat.completion","created":1,"choices":[{{"index":0,"message":{{"role":"assistant","content":{message}}},"finish_reason":"stop"}}]}}"#
+    );
+    let answer = reply("200 OK", &[("content-type", "application/json")], &body);
+    let provider = serve(answer, Duration::ZERO).unwrap();
+    let declared = classified_router(kind);
+    let address = provider.address;
+    let yaml = format!(
+        "{declared}{extra}
+  - model_name: judge
+    model_info: {{id: judge-id}}
+    litellm_params:
+      model: openai/gpt-4o
+      api_base: http://{address}/v1
+      api_key: judge-key
+router_settings:
+  routing_strategy: simple-shuffle
+"
+    );
+    let state = state_from(&yaml, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let log = startup_log(&state).await;
+    assert!(!log.contains("complexity router not registered"), "{log}");
+    (state, provider)
+}
+
+async fn assert_judge_called(state: &ServerState, provider: Serving) {
+    let sent = capture(provider).await.unwrap();
+    assert_eq!(sent.line, "POST /v1/chat/completions HTTP/1.1");
+    assert!(
+        sent.head
+            .to_lowercase()
+            .contains("authorization: bearer judge-key")
+    );
+    let calls = state.shared.router_calls.get().unwrap();
+    let counts = calls.completion.counters.lock().unwrap();
+    assert_eq!(counts.len(), 1);
+    assert_eq!(counts.values().next().unwrap().total, 1);
+}
+
+#[rstest]
+#[case::llm("llm", "")]
+#[case::heuristic_first("heuristic_first", "        heuristic_first_max_tier: SIMPLE\n")]
+#[case::hybrid("hybrid", "        hybrid_boundary_margin: 0.1\n")]
+#[tokio::test]
+async fn classifier_registered_llm(#[case] kind: &str, #[case] extra: &str) {
+    let (state, provider) = registered(kind, extra, r#"{"tier":"MEDIUM"}"#).await;
+    let live = state.shared.strategies.get().unwrap();
+    let published = live.registration.published.load_full();
+    let strategy = &published.complexity.entries["judged"][0].strategy;
+    let Classifier::Llm(service) = &strategy.classifier else {
+        panic!("expected a tier classifier");
+    };
+    // No local signal, so heuristic_first and hybrid also consult the judge.
+    let request = ClassifierRequest {
+        prompt: "Describe the winter plumage of birds that nest near the northern lake.",
+        system_prompt: None,
+        request_kwargs: None,
+        messages: &[],
+        markers: &[],
+        encrypted_task: None,
+    };
+    let outcome = service.classify(&request).await;
+    assert_judge_called(&state, provider).await;
+    let ClassifierOutcome::Classified(verdict) = outcome.unwrap() else {
+        panic!("the classifier used the default model");
+    };
+    assert_eq!(verdict.cause, RoutingDecisionCause::LlmClassifier);
+    assert_eq!(verdict.tier.name(), "MEDIUM");
+}
+
+#[tokio::test]
+async fn classifier_capability_model() {
+    let extra =
+        "        capability_classifier_config: {capable_tier: MEDIUM, base_threshold: 0.5}\n";
+    let content = r#"{"crux":"quote the text","primary_rule":"SUP-1","capability_boundary":"supported","p_solve":0.9}"#;
+    let (state, provider) = registered("capability", extra, content).await;
+    let live = state.shared.strategies.get().unwrap();
+    let published = live.registration.published.load_full();
+    let strategy = &published.complexity.entries["judged"][0].strategy;
+    let Classifier::Capability(service) = &strategy.classifier else {
+        panic!("expected a capability classifier");
+    };
+    let request = CapabilityRequest {
+        prompt: "Quote the opening sentence.",
+        request_kwargs: None,
+        messages: &[],
+        markers: &[],
+        encrypted_task: None,
+    };
+    let outcome = service.classify(&request).await;
+    assert_judge_called(&state, provider).await;
+    let verdict = outcome.unwrap();
+    assert_eq!(verdict.cause, RoutingDecisionCause::CapabilityClassifier);
+    assert_eq!(verdict.tier.name(), "SIMPLE");
 }

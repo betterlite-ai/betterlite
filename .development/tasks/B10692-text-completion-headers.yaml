@@ -7,6 +7,14 @@ description: |-
   protects text headers from serialization. Removing the conversion alone
   would lose caller headers on the chat path of POST /v1/completions.
 
+  B10649 leaves header order in the gateway's stepped intake to this
+  task. In stepped.rs the sorted map serialized before parse_input puts
+  X-Scope before x-scope even when the caller sent x-scope first in
+  extra_headers. LiteLLM keeps both in caller order. Carry that order
+  from the body in completions.rs through StepRequest and keep the
+  pre-call hook's edits. Authentication skips RequestBodyInput on
+  configured public routes, so order recovery cannot depend on it.
+
   Give every family one typed, request-local handoff at the provider
   boundary. Reuse B10649's protected headers and the ordered header
   helpers in prepared/body/headers. Keep credentials secret until wire
@@ -48,7 +56,10 @@ description: |-
   reaching logs or callbacks through chat JSON and record any further fixes.
 scope:
   paths:
+    - crates/betterlite-server/src/routes/completions.rs
     - crates/betterlite-server/src/routes/completions/options.rs
+    - crates/betterlite-server/src/routes/completions/stepped.rs
+    - crates/betterlite-server/src/routes/completions/stepped/tests.rs
     - crates/betterlite-server/src/routes/completions/tests.rs
     - crates/betterlite-server/src/routes/completions/tests/**
     - crates/betterlite-provider/src/prepared.rs
@@ -90,10 +101,16 @@ references:
     why: A matching model group can enable forwarding.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/litellm_pre_call_utils.py#L1495-L1498
     why: The global forwarding switch places selected headers in the call's headers argument.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2211-L2216
+    why: The proxy continues with the data returned by the pre-call hook.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L7662-L7669
     why: Text completion passes the caller's keyword arguments to completion with the converted messages.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5338-L5349
-    why: Extra headers overwrite matching names in a copy of the supplied headers.
+    why: The dict update overwrites exact matches and keeps names that differ only in case in caller order.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L1818-L1822
+    why: The OpenAI text completion call passes the merged headers to the provider adapter.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/completion/handler.py#L52-L56
+    why: The adapter passes the same mapping as extra_headers without sorting or folding names.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5506-L5512
     why: The resolved provider selects the final scoped overrides.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_provider_specific_headers.py#L25-L39
@@ -118,6 +135,15 @@ dod:
       credential sentinel. Verify the winning headers at the mock and no
       credential name or value in the chat JSON or upstream body.
     proof: [gateway-headers, intake-fields]
+  - text: >-
+      In public_text_header_order use hooked_app with /v1/completions in
+      general_settings.public_routes and a native text deployment. POST
+      a literal JSON body with "extra_headers":{"x-scope":"first","X-Scope":"second"}.
+      Have the pre-call hook change the prompt and update x-scope to
+      edited. At the mock provider check the edited prompt and read all
+      x-scope values case-insensitively in wire order. Expect exactly
+      "edited" then "second".
+    proof: [public-header-order]
   - text: >-
       Add a text_headers test or test module in each family named by the
       checks. Share fixtures and assertions. Each test must pass a harmless
@@ -147,6 +173,9 @@ checks:
     - id: gateway-headers
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::completions::tests::call_hooks::private_text_headers($|::)/)'
       why: A test starting at provider preparation misses the gateway serializer.
+    - id: public-header-order
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::completions::stepped::tests::public_text_header_order$/)'
+      why: An authenticated request can recover the original order from RequestBodyInput and hide the public route failure.
     - id: intake-fields
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::completions::tests::call_hooks::(bridge_keeps_intake_fields|azure_text_uses_query_version)($|::)/)'
       why: The old bridge test requires the unsafe copy and Azure also needs the query version.
@@ -226,5 +255,5 @@ pitfalls:
   - A clean provider body alone says nothing about credentials retained on the serialized chat request.
   - A header added after preparation misses adapters that authenticate or assemble the request during execution.
   - Several gateway test files are near 1000 lines. Register a child module for new cases.
-budget: {max_changed_lines: 600, max_new_expects: 0}
+budget: {max_changed_lines: 700, max_new_expects: 0}
 review_level: security
