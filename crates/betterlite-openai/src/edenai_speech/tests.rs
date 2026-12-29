@@ -8,8 +8,8 @@ use secrecy::SecretString;
 use serde_json::Value;
 
 use super::{
-    EdenAiSpeechError, PlanInput, SUPPORTED_PARAMS, map_openai_params, plan, request_body,
-    transform_request, transform_response,
+    PlanInput, SUPPORTED_PARAMS, map_openai_params, plan, request_body, transform_request,
+    transform_response,
 };
 use crate::api::speech_provider_contract::SpeechVoice;
 use crate::edenai_common::{EDENAI_API_BASE, EDENAI_COST_HEADER, EdenAiEnv};
@@ -154,7 +154,7 @@ fn plan_without_a_key_is_the_missing_key_error() {
     }) else {
         panic!("a missing key must fail");
     };
-    assert!(matches!(&error, EdenAiSpeechError::MissingKey(_)));
+    assert_eq!(error.status_code, 401);
 }
 
 #[test]

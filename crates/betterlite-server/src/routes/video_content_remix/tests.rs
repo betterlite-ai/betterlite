@@ -782,21 +782,28 @@ fn eden_video_router(base: &str) -> Router {
     "pruna/p-video",
     "input_reference",
     r#"{"file_id":"file_lake"}"#,
-    false
+    StatusCode::OK
 )]
 #[case::image(
     "/images/generations",
     "openai/gpt-image-1-mini",
     "size",
     r#""1024x1024""#,
-    false
+    StatusCode::OK
 )]
 #[case::image_error(
     "/images/generations",
     "openai/gpt-image-1-mini",
     "size",
     r#""1024x1024""#,
-    true
+    StatusCode::NOT_FOUND
+)]
+#[case::image_embedded_error(
+    "/images/generations",
+    "openai/gpt-image-1-mini",
+    "size",
+    r#""1024x1024""#,
+    StatusCode::TOO_MANY_REQUESTS
 )]
 #[tokio::test]
 async fn eden_media_generation(
@@ -804,15 +811,21 @@ async fn eden_media_generation(
     #[case] model: &str,
     #[case] option: &str,
     #[case] value: &str,
-    #[case] missing: bool,
+    #[case] expected: StatusCode,
 ) {
     let video = endpoint == "/videos";
     let provider_body = if video {
         r#"{"id":"video_lake","object":"video","status":"queued","cost":0}"#
+    } else if expected == StatusCode::TOO_MANY_REQUESTS {
+        r#"{"error":{"code":429,"message":"slow down"}}"#
     } else {
         r#"{"created":1,"data":[{"b64_json":"bGFrZQ=="}],"cost":0.125}"#
     };
-    let status = if missing { "404 Not Found" } else { "200 OK" };
+    let status = if expected == StatusCode::NOT_FOUND {
+        "404 Not Found"
+    } else {
+        "200 OK"
+    };
     let response_bytes = reply(
         status,
         &[("content-type", "application/json")],
@@ -835,9 +848,8 @@ async fn eden_media_generation(
     tasks.spawn_blocking(move || server.finish());
     let wire = tasks.join_next().await.unwrap().unwrap().unwrap();
     assert_eden_generation_wire(&wire, endpoint, model, option, value);
-    if missing {
-        assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    } else {
+    assert_eq!(response.status(), expected);
+    if expected == StatusCode::OK {
         assert_eden_generation(response, video).await;
     }
 }

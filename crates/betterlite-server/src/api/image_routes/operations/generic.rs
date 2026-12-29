@@ -16,6 +16,7 @@ use betterlite_openai::compatible_wire::header_map;
 use betterlite_openai::edenai_common::EdenAiEnv;
 use betterlite_openai::edenai_image::media::{MediaPlan, PlanInput};
 use betterlite_openai::edenai_image::{plan, request_body, transform_response};
+use betterlite_openai::image_generation::reply::ImageReplyError;
 use betterlite_openai::image_generation::transport::ImageGenerationTransport as _;
 use betterlite_openai::openai_base_config::Headers;
 use betterlite_provider::api::image_contracts::generation::BaseImageGenerationConfig;
@@ -152,8 +153,14 @@ async fn eden_image(
             &decode_replacing_invalid(&raw.body),
         ));
     }
-    let image_reply = transform_response(&raw.body, now_seconds())
-        .map_err(|error| eden_failure(request, 502, &error))?;
+    let image_reply = transform_response(&raw.body, now_seconds()).map_err(|error| {
+        let status = if let ImageReplyError::ResponseObject { status, .. } = &error {
+            *status
+        } else {
+            502
+        };
+        eden_failure(request, status, &error)
+    })?;
     *operations
         .kept
         .lock()

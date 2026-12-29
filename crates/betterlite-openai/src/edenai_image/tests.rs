@@ -4,8 +4,7 @@ use secrecy::SecretString;
 use serde_json::Value;
 
 use super::{
-    EdenAiImageError, PlanInput, SUPPORTED_PARAMS, map_openai_params, plan, request_body,
-    transform_response,
+    PlanInput, SUPPORTED_PARAMS, map_openai_params, plan, request_body, transform_response,
 };
 use crate::edenai_common::{EDENAI_API_BASE, EdenAiEnv, RESPONSE_COST_HEADER};
 use crate::image_generation::reply::ImageReplyError;
@@ -154,7 +153,7 @@ fn plan_without_a_key_is_the_missing_key_error() {
     }) else {
         panic!("a missing key must fail");
     };
-    assert!(matches!(&error, EdenAiImageError::MissingKey(_)));
+    assert_eq!(error.status_code, 401);
 }
 
 #[test]
@@ -230,7 +229,7 @@ fn transform_response_reads_the_cost_through_the_header_alias() {
 fn transform_response_maps_an_error_object_to_the_reply_error() {
     let body = br#"{"error": {"message": "slow down", "code": 429}}"#;
     let error = transform_response(body, NOW).unwrap_err();
-    let EdenAiImageError::Reply(ImageReplyError::ResponseObject { status, message }) = error else {
+    let ImageReplyError::ResponseObject { status, message } = error else {
         panic!("the error is not a response object error");
     };
     assert_eq!(status, 429);
@@ -240,8 +239,5 @@ fn transform_response_maps_an_error_object_to_the_reply_error() {
 #[test]
 fn transform_response_maps_invalid_json_to_the_reply_error() {
     let error = transform_response(b"not json", NOW).unwrap_err();
-    assert!(matches!(
-        &error,
-        EdenAiImageError::Reply(ImageReplyError::Json(_))
-    ));
+    assert!(matches!(&error, ImageReplyError::Json(_)));
 }

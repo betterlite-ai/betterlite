@@ -1,7 +1,6 @@
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use serde_json::Value;
-use thiserror::Error;
 
 use crate::api::speech_provider_contract::{SpeechVoice, TextToSpeechRequestData};
 use crate::edenai_common::{
@@ -15,12 +14,6 @@ use crate::openai_base_config::{Headers, Object};
 mod tests;
 
 pub const SUPPORTED_PARAMS: [&str; 4] = ["voice", "response_format", "speed", "instructions"];
-
-#[derive(Debug, Error)]
-pub enum EdenAiSpeechError {
-    #[error(transparent)]
-    MissingKey(#[from] MissingApiKey),
-}
 
 #[must_use]
 pub fn map_openai_params(
@@ -39,7 +32,7 @@ pub struct SpeechPlan {
     pub headers: Headers,
 }
 
-pub fn plan(input: &PlanInput<'_>) -> Result<SpeechPlan, EdenAiSpeechError> {
+pub fn plan(input: &PlanInput<'_>) -> Result<SpeechPlan, MissingApiKey> {
     let authorized = authorized_headers(input.headers, input.api_key, input.model, input.env)?;
     let headers = with_header(&authorized, CONTENT_TYPE, JSON_CONTENT_TYPE);
     let url = endpoint_url(input.api_base, "audio/speech", input.env);

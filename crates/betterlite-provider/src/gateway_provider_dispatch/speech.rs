@@ -2,11 +2,11 @@ use betterlite_core::api::vector_store_http_write::service::{ClientSource, Write
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_openai::api::speech_provider_contract::{SpeechVoice, TextToSpeechRequestData};
-use betterlite_openai::edenai_common::EdenAiEnv;
+use betterlite_openai::edenai_common::{EdenAiEnv, MissingApiKey};
 use betterlite_openai::edenai_image::media::PlanInput;
-use betterlite_openai::edenai_speech::{self, EdenAiSpeechError, SpeechPlan, SpeechReply};
+use betterlite_openai::edenai_speech::{self, SpeechPlan, SpeechReply};
 use betterlite_openai::files::records::BinaryContent;
-use betterlite_openai::openai_base_config::Object;
+use betterlite_openai::openai_base_config::{Headers, Object};
 use indexmap::IndexMap;
 use secrecy::SecretString;
 
@@ -32,7 +32,7 @@ pub fn prepare<'call>(
     voice: Option<&'call SpeechVoice>,
     selected: Option<&'call dyn TextToSpeechConfig>,
     env: &EdenAiEnv,
-) -> Result<Prepared<'call>, EdenAiSpeechError> {
+) -> Result<Prepared<'call>, MissingApiKey> {
     call.voice = match voice {
         Some(SpeechVoice::Name(name)) => Some(name),
         Some(SpeechVoice::Options(_)) | None => None,
@@ -41,12 +41,9 @@ pub fn prepare<'call>(
         Some(config) => Config::Selected(config),
         None => Config::Eden(edenai_speech::plan(&PlanInput {
             model: call.model,
-            headers: &call
-                .extra_headers
-                .into_iter()
-                .flatten()
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect(),
+            headers: &call.extra_headers.map_or_else(Headers::new, |headers| {
+                headers.clone().into_iter().collect()
+            }),
             api_key: call.params.api_key.as_ref(),
             api_base: call.params.api_base.as_deref(),
             env,

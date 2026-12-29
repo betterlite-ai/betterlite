@@ -13,7 +13,7 @@ env:
 setup: {}
 steps:
   - name: seller-model-and-json-cost
-    request:
+    request: &generate
       method: POST
       path: /v1/images/generations
       headers: {authorization: Bearer sk-test, content-type: application/json}
@@ -31,4 +31,16 @@ steps:
       headers_present: []
       upstream_headers: [authorization, content-type]
       ignore: []
+      body: whole
+  - name: embedded-rate-limit
+    request: *generate
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {error: {code: 429, message: slow down}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: [{pointer: /error/message, why: Each gateway writes its own provider error message.}]
       body: whole

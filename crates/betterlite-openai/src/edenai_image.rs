@@ -1,6 +1,5 @@
 use betterlite_models::decisions::HiddenParams;
 use serde_json::Value;
-use thiserror::Error;
 
 use crate::edenai_common::{
     CONTENT_TYPE, JSON_CONTENT_TYPE, MissingApiKey, authorized_headers, endpoint_url, pick,
@@ -28,14 +27,6 @@ pub const SUPPORTED_PARAMS: [&str; 10] = [
     "user",
 ];
 
-#[derive(Debug, Error)]
-pub enum EdenAiImageError {
-    #[error(transparent)]
-    MissingKey(#[from] MissingApiKey),
-    #[error(transparent)]
-    Reply(#[from] ImageReplyError),
-}
-
 #[must_use]
 pub fn map_openai_params(non_default_params: &Object, optional_params: &Object) -> Object {
     let mut mapped = optional_params.clone();
@@ -43,7 +34,7 @@ pub fn map_openai_params(non_default_params: &Object, optional_params: &Object) 
     mapped
 }
 
-pub fn plan(input: &PlanInput<'_>) -> Result<MediaPlan, EdenAiImageError> {
+pub fn plan(input: &PlanInput<'_>) -> Result<MediaPlan, MissingApiKey> {
     let authorized = authorized_headers(input.headers, input.api_key, input.model, input.env)?;
     let headers = with_header(&authorized, CONTENT_TYPE, JSON_CONTENT_TYPE);
     let url = endpoint_url(input.api_base, "images/generations", input.env);
@@ -68,7 +59,7 @@ pub struct ImageReply {
 pub fn transform_response(
     body: &[u8],
     created_seconds: i64,
-) -> Result<ImageReply, EdenAiImageError> {
+) -> Result<ImageReply, ImageReplyError> {
     let reply = decode_image_reply(body, created_seconds)?;
     let mut hidden_params = HiddenParams::new();
     set_response_cost(&mut hidden_params, reported_cost_from_bytes(body));

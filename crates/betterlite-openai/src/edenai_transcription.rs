@@ -10,10 +10,11 @@ use crate::api::transcription_contract::{
     AudioTranscriptionRequestData, TranscriptionResponse,
 };
 use crate::edenai_common::{
-    JSON_CONTENT_TYPE, MissingApiKey, authorized_headers, endpoint_url, reported_cost_from_bytes,
+    JSON_CONTENT_TYPE, MissingApiKey, authorized_headers, endpoint_url, reported_cost,
     set_response_cost,
 };
 use crate::edenai_image::media::{MediaPlan, PlanInput};
+use crate::embedding::reply_error::reply_error;
 use crate::transcription::config::{self, TranscriptionFamily};
 use crate::transcription::decode::{ReplyFormat, decode_transcription_reply};
 use crate::transcription::error::TranscriptionError;
@@ -34,6 +35,8 @@ pub enum EdenAiTranscriptionError {
     MissingKey(#[from] MissingApiKey),
     #[error("invalid Eden AI audio/transcriptions response: {0}")]
     Decode(#[from] TranscriptionError),
+    #[error("{message}")]
+    Reply { status: u16, message: String },
 }
 
 impl EdenAiTranscriptionError {
@@ -43,6 +46,7 @@ impl EdenAiTranscriptionError {
             Self::Audio(_) => 400,
             Self::MissingKey(error) => error.status_code,
             Self::Decode(_) => 502,
+            Self::Reply { status, .. } => *status,
         }
     }
 }
@@ -105,16 +109,24 @@ pub fn transform_response(
     body: &[u8],
     content_type: Option<&str>,
 ) -> Result<TranscriptionReply, EdenAiTranscriptionError> {
+    let mut hidden_params = HiddenParams::new();
     let (kind, format) = if content_type.is_some_and(|kind| kind.contains(JSON_CONTENT_TYPE)) {
+        let payload =
+            serde_json::from_slice(body).map_err(|source| TranscriptionError::Json { source })?;
+        if let Some(error) = reply_error(&payload) {
+            return Err(EdenAiTranscriptionError::Reply {
+                status: error.status,
+                message: error
+                    .message
+                    .unwrap_or_else(|| "Error in response object".to_owned()),
+            });
+        }
+        set_response_cost(&mut hidden_params, reported_cost(&payload));
         (Some(JSON_CONTENT_TYPE), ReplyFormat::Transcription)
     } else {
         (None, ReplyFormat::Text)
     };
     let decoded = decode_transcription_reply(body, kind, format)?;
-    let mut hidden_params = HiddenParams::new();
-    if !decoded.textual {
-        set_response_cost(&mut hidden_params, reported_cost_from_bytes(body));
-    }
     Ok(TranscriptionReply {
         response: decoded.response,
         hidden_params,

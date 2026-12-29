@@ -394,6 +394,22 @@ fn transform_response_refuses_invalid_utf8_in_the_text_path() {
     assert_eq!(error.status_code(), 502);
 }
 
+#[rstest]
+#[case::status(br#"{"error":{"code":429,"message":"slow down"}}"#, 429)]
+#[case::default_status(br#"{"error":{"message":"slow down"}}"#, 422)]
+fn json_transcription_raises_error(#[case] body: &[u8], #[case] status: u16) {
+    let error = transform_response(body, Some("application/json")).unwrap_err();
+    assert_eq!(error.status_code(), status);
+    assert_eq!(error.to_string(), "slow down");
+}
+
+#[test]
+fn json_transcription_ignores_empty_error() {
+    let reply =
+        transform_response(br#"{"text":"hello","error":{}}"#, Some("application/json")).unwrap();
+    assert_eq!(reply.response.text.as_deref(), Some("hello"));
+}
+
 #[test]
 fn transform_response_reads_the_json_body_with_the_cost() {
     let body =
