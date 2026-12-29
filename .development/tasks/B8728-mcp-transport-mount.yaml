@@ -60,6 +60,8 @@ description: >-
   ui/chat-app/responses-chat-with-mcp-app comes from B9695: one POST /responses turn with stream true and one tool of type mcp whose server_url is the proxy base plus /mcp/<encoded server_name> and whose server_label is the server name, against a mock MCP server and a mock model upstream (the request shape is in B9695's Chat paragraph). Compare the status, content type and stream frames.
 scope:
   paths:
+    - "crates/betterlite-server/src/api/responses_routes/tests/create_route_aliases.rs"
+    - "crates/betterlite-server/src/api/responses_routes/provider.rs"
     - "crates/betterlite-server/src/app/mcp/rest/tools.rs"
     - "crates/betterlite-server/src/app/mcp/rest/tools/backend.rs"
     - crates/betterlite-server/src/app/mcp.rs
