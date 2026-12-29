@@ -267,8 +267,7 @@ def settings_text(
     signature: inspect.Signature, *, model_list: Sequence[Mapping[str, CallValue]] | None = None,
     latencies: dict[str, int] | None = None,
     default_litellm_params: Mapping[str, CallValue] | None = None,
-    attempt_timeout: float | None = None,
-    **values: _Setting,
+    attempt_timeout: float | None = None, **values: _Setting,
 ) -> str:
     fields: dict[str, _Setting] = {}
     if model_list is not None:
@@ -293,8 +292,9 @@ def settings_text(
     except TypeError as error:
         key = "settings"
         try:
-            for key, item in fields.items():
-                json.dumps({key: item}, default=_model_value)
+            for name, item in fields.items():
+                key = name
+                json.dumps(item, default=_model_value)
         except TypeError as cause:
             raise ValueError(f"Unsupported router setting {key}") from cause
         raise ValueError("Invalid router settings") from error
