@@ -12,6 +12,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::embedding::{EmbeddingRequest, EmbeddingResponse};
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_provider::provider::Provider;
 use chrono::{DateTime, FixedOffset, Utc};
 
 use crate::app::inference::response_cache::attempt::CacheAttempt;
@@ -89,6 +90,15 @@ pub(super) async fn embedding_attempt(
     deployment: &ChatDeployment,
     data: &JsonMap,
 ) -> Option<Box<CacheAttempt>> {
+    // A Hub task can be selected at dispatch, after a per-input hit would have removed the source or a comparison.
+    if Provider::slug(deployment) == "huggingface" {
+        let task = data.get("input_type").and_then(JsonValue::as_str);
+        if deployment.litellm_model.contains("sentence-transformers")
+            || !matches!(task, Some("embed" | "feature-extraction"))
+        {
+            return None;
+        }
+    }
     let step = cache_step(&state.cache, server).await?;
     step.begin(AttemptInput {
         call_type: CachingSupportedCallType::Aembedding,
