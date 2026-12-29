@@ -2,10 +2,26 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use betterlite_redis::breaker_metrics::BreakerMetrics;
+use betterlite_redis::cache_primitives::{
+    protocol::AsyncRedisCommands as _,
+    version::{RedisVersionValue, parse_major_version},
+};
+use betterlite_redis::list_operations::{RedisListOperations, RedisListOperationsSettings};
 use betterlite_redis::redis_cache::RedisCache;
-use betterlite_redis::redis_cache_admin::RedisAdminError;
+use betterlite_redis::redis_cache_admin::{RedisAdminError, RedisCacheAdmin};
+use betterlite_redis::redis_cache_values::{RedisCacheValues, RedisCacheValuesSettings};
+use betterlite_redis::redis_client_factories::RedisClient;
+use betterlite_redis::redis_client_reuse::cache_key::async_client_cache_key;
+use betterlite_redis::redis_client_reuse::{
+    breaker_gate::BreakerGate, service_event::ServiceEvent, transport::RedisTransport,
+};
+use betterlite_redis::redis_counters::RedisCounters;
+use betterlite_redis::redis_live_client::LiveAsyncClient;
+use betterlite_router::redis_failure_policy::{RedisFailurePolicy, gate::PolicyGate};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::text_to_bool;
+use redis::{InfoDict, Value, cmd, from_redis_value};
 use tokio::time::timeout;
 
 use super::attach::{UsageAttach, attach_usage_redis};
@@ -16,7 +32,7 @@ use super::settings::{
     CoordinationGeneralSettings, CoordinationLitellmSettings, CoordinationRedisBlock,
     CoordinationRedisSettings,
 };
-use crate::redis_cache_wiring::build::RedisCacheWiring;
+use crate::redis_cache_wiring::build::{RedisCacheRequest, RedisCacheWiring};
 use betterlite_server_management::proxy_request_contracts::coordination_redis::{
     BoolOrText, CoordinationRedisParams,
 };
@@ -165,4 +181,113 @@ fn buffer_wanted(flag: Option<&BoolOrText>) -> bool {
         Some(BoolOrText::Text(text)) => text_to_bool(text).unwrap_or(false),
         None => false,
     }
+}
+
+pub(super) async fn server_version(
+    wiring: &RedisCacheWiring,
+    record: &RedisClient,
+    discovery: Option<LiveAsyncClient>,
+) -> RedisVersionValue {
+    let client = match discovery {
+        Some(connected) => Some(connected),
+        None => wiring.factory.open_async(record, None).await.ok(),
+    };
+    let reply = match client {
+        Some(opened) => opened.query::<Value>(&cmd("INFO")).await.ok(),
+        None => None,
+    };
+    let info = match reply {
+        Some(Value::Map(nodes)) => nodes
+            .into_iter()
+            .find_map(|(_node, value)| from_redis_value::<InfoDict>(value).ok()),
+        Some(value) => from_redis_value::<InfoDict>(value).ok(),
+        None => None,
+    };
+    let version = info.and_then(|fields| fields.get("redis_version"));
+    RedisVersionValue::Text(version.unwrap_or_else(|| "Unknown".to_owned()))
+}
+
+async fn sync_health(wiring: &RedisCacheWiring, record: &RedisClient) {
+    let result = match wiring.factory.open_async(record, None).await {
+        Ok(client) => client.ping().await,
+        Err(error) => Err(error),
+    };
+    if result.is_err() {
+        let event = ServiceEvent {
+            call_type: "redis_sync_ping",
+            duration: Duration::ZERO,
+            key: None,
+        };
+        let error = RedisAdminError::StartupConnection;
+        tracing::error!(error = %error, "Error connecting to Sync Redis client");
+        wiring.hooks.failure(&event, &error);
+    }
+}
+
+fn assemble(
+    clients: RedisTransport,
+    request: RedisCacheRequest,
+    wiring: &RedisCacheWiring,
+    redis_version: RedisVersionValue,
+) -> RedisCache {
+    let transport = Arc::new(clients);
+    let policy = RedisFailurePolicy::new(wiring.policy, BreakerMetrics::new(None));
+    let gate: Arc<dyn BreakerGate> = Arc::new(PolicyGate::new(policy, Arc::clone(&wiring.clock)));
+    let hooks = Arc::clone(&wiring.hooks);
+    let namespace = request.namespace;
+    let default_ttl = wiring.default_ttl;
+    let default_major_version = wiring.default_major_version;
+    let redis_major_version = parse_major_version(&redis_version, default_major_version);
+    let client = || Arc::clone(&transport);
+    let events = || Arc::clone(&hooks);
+    let breaker = || Arc::clone(&gate);
+    let name = || namespace.clone();
+    let admin = RedisCacheAdmin::new(client(), name(), events(), breaker());
+    let counters = RedisCounters::new(client(), name(), default_ttl, events(), breaker());
+    let value_options = RedisCacheValuesSettings {
+        namespace: name(),
+        default_ttl: Some(default_ttl),
+        redis_flush_size: request.redis_flush_size,
+    };
+    let values = RedisCacheValues::new(value_options, client(), events(), breaker());
+    let list_options = RedisListOperationsSettings {
+        namespace: name(),
+        redis_version,
+        default_major_version,
+    };
+    let lists = RedisListOperations::new(list_options, client(), events(), breaker());
+    RedisCache {
+        transport,
+        values,
+        counters,
+        admin: Arc::new(admin),
+        lists,
+        namespace,
+        default_ttl,
+        redis_major_version,
+        hooks,
+        gate,
+    }
+}
+
+pub(super) async fn finish(
+    mut transport: RedisTransport,
+    request: RedisCacheRequest,
+    wiring: &RedisCacheWiring,
+    record: &RedisClient,
+    version: RedisVersionValue,
+) -> RedisCache {
+    let key = async_client_cache_key(&transport.settings);
+    let same = key == transport.cache_key;
+    transport.cache_key = key;
+    let cache = assemble(transport, request, wiring, version);
+    // The shared startup probes open both connections from the async record.
+    // After rotation the sync probe needs its own record.
+    if same {
+        Box::pin(cache.admin.setup_health_pings()).await;
+    } else {
+        sync_health(wiring, record).await;
+        let _health = cache.admin.ping(None).await;
+    }
+    cache
 }

@@ -1,28 +1,36 @@
 use std::borrow::Cow;
 #[cfg(any(test, feature = "testing"))]
-use std::collections::BTreeMap;
-#[cfg(any(test, feature = "testing"))]
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_redis::redis_cache::error::RedisCacheError;
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
+use betterlite_redis::redis_connection_settings::coercion::coerce_number;
 use betterlite_redis::redis_connection_settings::environment::EnvironmentLookup as _;
-use betterlite_redis::redis_connection_settings::model::nodes::StartupNodesInput;
+use betterlite_redis::redis_connection_settings::error::RedisSettingsError;
+use betterlite_redis::redis_connection_settings::model::nodes::{
+    ClusterNodeConfig, ClusterNodeInput, StartupNodesInput,
+};
 use betterlite_redis::redis_connection_settings::model::scalars::FloatOrText;
-use betterlite_redis::redis_connection_settings::model::settings::RedisOverrides;
+use betterlite_redis::redis_connection_settings::model::settings::{
+    RedisConnectionSettings, RedisOverrides,
+};
 use betterlite_redis::redis_connection_settings::secret_reads::{ENVIRONMENT_KWARGS, ReadProbe};
+use betterlite_redis::redis_live_client::LiveClientError;
 #[cfg(any(test, feature = "testing"))]
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::SecretValue;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use redis::{ConnectionAddr, IntoConnectionInfo as _};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::de::Error as _;
 #[cfg(any(test, feature = "testing"))]
 use tokio::sync::Mutex;
 
-use super::build::{CACHE_TIMEOUT, REDIS_CLUSTER_NODES};
+use super::build::{CACHE_TIMEOUT, REDIS_CLUSTER_NODES, env_family};
 use super::error::CoordRedisError;
 use super::settings::CoordinationRedisBlock;
+use crate::redis_cache_wiring::build::RedisCacheRequest;
 use betterlite_server_management::proxy_request_contracts::ContractError;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::CoordinationRedisParams;
 
@@ -43,6 +51,33 @@ impl ReferenceRead {
         match self {
             Self::Secret => Ok(secrets.secret(name).await?),
             Self::SecretStr => Ok(secrets.secret_str(name).await?.map(SecretValue::Text)),
+        }
+    }
+
+    async fn credential(
+        self,
+        value: Option<JsonValue>,
+        field: &str,
+        secrets: &LiveSecrets,
+    ) -> Result<Option<SecretString>, CoordRedisError> {
+        let Some(raw) = value else {
+            return Ok(None);
+        };
+        let invalid = |message: &str| {
+            CoordRedisError::Params(ContractError::from(serde_json::Error::custom(format!(
+                "{field}: {message}"
+            ))))
+        };
+        let Some(name) = raw
+            .as_str()
+            .filter(|text| text.starts_with(OS_ENVIRON_PREFIX))
+        else {
+            return serde_json::from_value(raw).map_err(|source| invalid(&source.to_string()));
+        };
+        match self.read(secrets, name).await? {
+            None => Ok(None),
+            Some(SecretValue::Text(secret)) => Ok(Some(secret)),
+            Some(SecretValue::Bool(_)) => Err(invalid("expected a string")),
         }
     }
 }
@@ -94,95 +129,32 @@ impl CoordinationRedisBlock {
         secrets: &LiveSecrets,
         reads: ReferenceRead,
     ) -> Result<CoordinationRedisParams, CoordRedisError> {
-        if !self.value.is_object() {
+        let JsonValue::Object(mut fields) = self.value.clone() else {
             return Err(CoordRedisError::NotMapping);
+        };
+        let mut credential =
+            |field: &'static str| reads.credential(fields.remove(field), field, secrets);
+        let password = credential("password").await?;
+        let url = credential("url").await?;
+        let sentinel_password = credential("sentinel_password").await?;
+        for (field, value) in &mut fields {
+            let Some(name) = value
+                .as_str()
+                .filter(|text| text.starts_with(OS_ENVIRON_PREFIX))
+            else {
+                continue;
+            };
+            *value = match reads.read(secrets, name).await? {
+                None => JsonValue::Null,
+                Some(SecretValue::Bool(flag)) => JsonValue::Bool(flag),
+                Some(SecretValue::Text(text)) => typed_text(field, name, text.expose_secret())?,
+            };
         }
-        let mut resolved = self.value.clone();
-        let password = take_secret(&mut resolved, "password", secrets, reads).await?;
-        let url = take_secret(&mut resolved, "url", secrets, reads).await?;
-        let sentinel_password =
-            take_secret(&mut resolved, "sentinel_password", secrets, reads).await?;
-        resolve_refs(&mut resolved, secrets, reads).await?;
-        let mut params = CoordinationRedisParams::from_value(&resolved)?;
+        let mut params = CoordinationRedisParams::from_value(&JsonValue::Object(fields))?;
         params.password = password;
         params.url = url;
         params.sentinel_password = sentinel_password;
         Ok(params)
-    }
-}
-
-// The three fields litellm declares as a secret: their resolved text never becomes an ordinary JSON string.
-async fn take_secret(
-    block: &mut JsonValue,
-    name: &str,
-    secrets: &LiveSecrets,
-    reads: ReferenceRead,
-) -> Result<Option<SecretString>, CoordRedisError> {
-    let JsonValue::Object(fields) = block else {
-        return Ok(None);
-    };
-    let Some(value) = fields.remove(name) else {
-        return Ok(None);
-    };
-    let JsonValue::String(text) = &value else {
-        return secret_value(name, &value);
-    };
-    if !text.starts_with(OS_ENVIRON_PREFIX) {
-        return secret_value(name, &value);
-    }
-    match reads.read(secrets, text).await? {
-        None => Ok(None),
-        Some(SecretValue::Text(secret)) => Ok(Some(secret)),
-        Some(SecretValue::Bool(_)) => Err(not_text_source(name, "expected a string")),
-    }
-}
-
-fn secret_value(name: &str, value: &JsonValue) -> Result<Option<SecretString>, CoordRedisError> {
-    serde_json::from_value(value.clone())
-        .map_err(|source| not_text_source(name, &source.to_string()))
-}
-
-fn not_text_source(name: &str, message: &str) -> CoordRedisError {
-    CoordRedisError::Params(ContractError::from(serde_json::Error::custom(format!(
-        "{name}: {message}"
-    ))))
-}
-
-// A value without an "os.environ/" prefix is left alone, even when it looks like a reference.
-async fn resolve_refs(
-    block: &mut JsonValue,
-    secrets: &LiveSecrets,
-    reads: ReferenceRead,
-) -> Result<(), CoordRedisError> {
-    let JsonValue::Object(fields) = block else {
-        return Ok(());
-    };
-    let mut changes = Vec::new();
-    for (field, value) in fields.iter() {
-        let JsonValue::String(reference) = value else {
-            continue;
-        };
-        if !reference.starts_with(OS_ENVIRON_PREFIX) {
-            continue;
-        }
-        let secret = reads.read(secrets, reference).await?;
-        changes.push((field.clone(), reference_value(field, reference, secret)?));
-    }
-    for (field, value) in changes {
-        fields.insert(field, value);
-    }
-    Ok(())
-}
-
-fn reference_value(
-    field: &str,
-    reference: &str,
-    secret: Option<SecretValue>,
-) -> Result<JsonValue, CoordRedisError> {
-    match secret {
-        None => Ok(JsonValue::Null),
-        Some(SecretValue::Bool(flag)) => Ok(JsonValue::Bool(flag)),
-        Some(SecretValue::Text(text)) => typed_text(field, reference, text.expose_secret()),
     }
 }
 
@@ -194,9 +166,7 @@ fn typed_text(field: &str, reference: &str, text: &str) -> Result<JsonValue, Coo
     match field {
         "port" => {
             let port = betterlite_env::number::<i64>(name, text)?;
-            Ok(port.map_or(JsonValue::Null, |value| {
-                JsonValue::Number(serde_json::Number::from(value))
-            }))
+            Ok(JsonValue::from(port))
         }
         "ssl" | "aws_iam_auth" | "aws_iam_serverless" => {
             let flag = betterlite_env::flag(name, text)?;
@@ -219,10 +189,10 @@ pub(super) async fn redis_text(
 }
 
 // RedisCache adds its named arguments before **kwargs, preserving that order for reference lookups.
-pub(super) fn inferred_overrides(
+pub(super) fn inferred_request(
     probe: &ReadProbe<'_>,
-    family: RedisCacheFamily,
-) -> Result<(RedisOverrides, References), CoordRedisError> {
+) -> Result<(RedisCacheRequest, References), CoordRedisError> {
+    let family = env_family(probe)?;
     let named = ["host", "port", "password", "socket_timeout"];
     let rest = ENVIRONMENT_KWARGS
         .into_iter()
@@ -254,5 +224,76 @@ pub(super) fn inferred_overrides(
             .lookup(REDIS_CLUSTER_NODES)
             .map(StartupNodesInput::Text);
     }
-    Ok((overrides, references))
+    let request = RedisCacheRequest {
+        overrides,
+        family,
+        namespace: None,
+        redis_flush_size: None,
+    };
+    Ok((request, references))
+}
+
+pub(super) async fn recheck_cluster(
+    settings: &mut RedisConnectionSettings,
+    secrets: &LiveSecrets,
+) -> Result<(), CoordRedisError> {
+    let Some(nodes) = &mut settings.startup_nodes else {
+        return Ok(());
+    };
+    if let Some(text) = redis_text(secrets, REDIS_CLUSTER_NODES).await? {
+        let replacement = serde_json::from_str::<Vec<ClusterNodeInput>>(&text)
+            .map_err(|source| RedisSettingsError::InvalidClusterNodesJson { source })?;
+        nodes.clear();
+        for input in replacement {
+            let port = coerce_number("REDIS_PORT", Some(input.port))?
+                .ok_or(CoordRedisError::MissingTarget)?;
+            nodes.push(ClusterNodeConfig {
+                host: input.host,
+                port,
+            });
+        }
+    }
+    if let Some(url) = settings.url.take() {
+        return append_url(settings, &url);
+    }
+    if nodes.is_empty() {
+        return Err(CoordRedisError::MissingTarget);
+    }
+    Ok(())
+}
+
+fn append_url(
+    settings: &mut RedisConnectionSettings,
+    url: &SecretString,
+) -> Result<(), CoordRedisError> {
+    let info = url
+        .expose_secret()
+        .into_connection_info()
+        .map_err(LiveClientError::from)
+        .map_err(RedisCacheError::from)?;
+    let auth = info.redis_settings();
+    if auth.db() != 0 {
+        return Err(CoordRedisError::MissingTarget);
+    }
+    let (ConnectionAddr::Tcp(host, port) | ConnectionAddr::TcpTls { host, port, .. }) = info.addr()
+    else {
+        return Err(CoordRedisError::MissingTarget);
+    };
+    if matches!(info.addr(), ConnectionAddr::TcpTls { .. }) {
+        settings.ssl = Some(true);
+    }
+    settings
+        .startup_nodes
+        .get_or_insert_default()
+        .push(ClusterNodeConfig {
+            host: host.clone(),
+            port: i64::from(*port),
+        });
+    if let Some(name) = auth.username() {
+        settings.username = Some(name.to_owned());
+    }
+    if let Some(password) = auth.password() {
+        settings.password = Some(SecretString::from(password));
+    }
+    Ok(())
 }
