@@ -37,7 +37,7 @@ fn project(key: &str, mut entry: JsonObject) -> Result<ModelCatalog, PortFailure
         normalize_rates(schedule)?;
         if let Some(Json::List(windows)) = schedule.get_mut("windows") {
             windows.retain(
-                |window| matches!(window, Json::Object(rule) if rule.contains_key("hours_utc")),
+                |window| matches!(window, Json::Object(rule) if !matches!(rule.get("hours_utc"), None | Some(Json::Null))),
             );
         }
     }
@@ -62,7 +62,9 @@ pub(super) fn registered_store(
         entries: public.entries.clone(),
         lookup: public.lookup.clone(),
         generalizations: CatalogGeneralizations::install(public.generalizations.rules.clone()).0,
-        ..ModelCatalog::default()
+        warnings: registered.warnings,
+        revision: None,
+        adopted_size: entries.len(),
     };
     catalog.entries.append(&mut registered.entries);
     catalog.lookup.append(&mut registered.lookup);
