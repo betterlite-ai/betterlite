@@ -135,16 +135,6 @@ pub(super) async fn dispatch(
             .map(|call| call.request_data.clone())
             .unwrap_or_default(),
     };
-    let guardrails = tool.map(|call| call.guardrail_context);
-    dispatch_scoped(ports, ops, action, guardrails).await
-}
-
-async fn dispatch_scoped(
-    ports: &Ports,
-    ops: Gateway<'_>,
-    action: Action<'_>,
-    guardrails: Option<&GuardrailContext>,
-) -> DispatchReply {
     let Some(key) = &ops.context.user_api_key_auth else {
         return Err(failure("missing caller"));
     };
@@ -165,7 +155,7 @@ async fn dispatch_scoped(
             settings: &subjects.settings,
             operations: &ops,
         },
-        guardrails,
+        guardrails: tool.map(|call| call.guardrail_context),
     };
     invoke(&tools, &ops, action).await
 }

@@ -1,7 +1,7 @@
 mod tests;
 
 use std::collections::BTreeSet;
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -32,7 +32,7 @@ use betterlite_server_ops::app_setup::cors::cors_config;
 use futures_util::FutureExt as _;
 use http::request::Parts;
 
-use super::{BackendLookup, BackendSlot, Ports, admission, mounted_backend};
+use super::{BackendSlot, Ports, admission, mounted_backend};
 use crate::shared_ports::settings::ProxySettingsStore;
 use crate::state::{ServerState, auth_request_policy::RunningSettings};
 
@@ -173,19 +173,14 @@ impl TransportPorts for ProdPorts {
 
     fn operations(&self) -> Operations {
         Operations {
-            backend: self
-                .backend
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .as_ref()
-                .map(Arc::clone),
+            backend: Arc::clone(&self.backend),
             versions: self.configured_versions(),
         }
     }
 }
 
 pub struct Operations {
-    backend: Option<Arc<BackendLookup>>,
+    backend: BackendSlot,
     versions: Vec<SpecVersion>,
 }
 
@@ -197,14 +192,10 @@ impl OperationsPort for Operations {
         context: &OperationContext,
         host_progress: Option<Arc<dyn ProgressSink>>,
     ) -> Result<GatewayResult, GatewayError> {
-        let tools = self
-            .backend
-            .as_ref()
-            .and_then(|lookup| lookup())
-            .ok_or_else(|| GatewayError::Other {
-                error_type: "MCPError".to_owned(),
-                message: "MCP services unavailable".to_owned(),
-            })?;
+        let tools = mounted_backend(&self.backend).ok_or_else(|| GatewayError::Other {
+            error_type: "MCPError".to_owned(),
+            message: "MCP services unavailable".to_owned(),
+        })?;
         let mut operations = GatewayOperations::new(
             tools.as_ref(),
             self.versions.clone(),

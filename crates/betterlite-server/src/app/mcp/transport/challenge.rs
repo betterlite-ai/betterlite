@@ -7,7 +7,6 @@ use betterlite_mcp::outbound_credentials::adapter::challenge::raise_token_exchan
 use betterlite_mcp::registry::lookup::ServerLookups as _;
 use betterlite_mcp::server_health::instructions::ServerInstructions as _;
 use betterlite_mcp::server_record::MCPServer;
-use betterlite_mcp::wire_compat::errors::HttpException;
 use betterlite_server_mcp::mcp::auth_challenge::{
     ChallengePorts, RequestScope,
     preemptive::PreemptiveInput,
@@ -24,14 +23,6 @@ use secrecy::SecretString;
 use url::Url;
 
 use super::{Ports, ports::ProdPorts};
-
-fn exception(response: HttpException) -> McpHttpError {
-    McpHttpError {
-        status: response.status_code,
-        detail: JsonValue::String(response.detail),
-        headers: response.headers.into_iter().collect(),
-    }
-}
 
 pub(super) fn probe_post(
     url: &str,
@@ -72,7 +63,7 @@ impl ChallengePorts for ProdPorts {
             .slots
             .ensure_discovered(&server)
             .await
-            .map_err(|error| exception(ClientError::Discovery(error).response()))
+            .map_err(|error| McpHttpError::from(ClientError::Discovery(error).response()))
     }
 
     async fn has_user_oauth_token(
@@ -92,7 +83,7 @@ impl ChallengePorts for ProdPorts {
             .clients
             .has_user_oauth_token(server, &caller)
             .await
-            .map_err(|error| exception(error.response()))
+            .map_err(|error| McpHttpError::from(error.response()))
     }
 
     async fn preflight_token_exchange(
@@ -122,11 +113,11 @@ impl ChallengePorts for ProdPorts {
             .preflight_token_exchange(server, input.oauth2_headers, &caller)
             .boxed()
             .await
-            .map_err(|error| exception(error.response()))
+            .map_err(|error| McpHttpError::from(error.response()))
     }
 
     async fn token_exchange_challenge(&self, server: &MCPServer, root_path: &str) -> McpHttpError {
-        exception(raise_token_exchange_challenge(
+        McpHttpError::from(raise_token_exchange_challenge(
             server, root_path, &self.root, None,
         ))
     }

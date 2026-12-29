@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod moderation;
+
 use super::responses::{Caller, discover};
 use super::{mounted_backend, ports::ProdPorts};
 use axum::Router;
@@ -379,12 +381,12 @@ impl ServerHandler for Reader {
     }
 }
 
-#[tokio::test]
-async fn forwards_tool_progress() {
-    let (address, mut tasks) = serve_instructions(INITIAL_INSTRUCTIONS).await;
-    let state = state_for(&master_key_config());
-    register_reader(&state, address).await;
-    let app = mount_public(Router::new(), &state);
+const READER_CALL: &str = r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"test_srv-hidden","arguments":{},"_meta":{"progressToken":"host-42"}}}"#;
+
+async fn mount_reader(state: &Arc<ServerState>) -> (Router, JoinSet<()>) {
+    let (address, tasks) = serve_instructions(INITIAL_INSTRUCTIONS).await;
+    register_reader(state, address).await;
+    let app = mount_public(Router::new(), state);
     state
         .shared
         .mcp_registry
@@ -393,8 +395,14 @@ async fn forwards_tool_progress() {
         .unwrap()
         .mapping
         .insert("test_srv-hidden".to_owned(), "test_srv".to_owned());
-    let request = r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"test_srv-hidden","arguments":{},"_meta":{"progressToken":"host-42"}}}"#;
-    let response = send(&app, "/mcp/", request).await;
+    (app, tasks)
+}
+
+#[tokio::test]
+async fn forwards_tool_progress() {
+    let state = state_for(&master_key_config());
+    let (app, mut tasks) = mount_reader(&state).await;
+    let response = send(&app, "/mcp/", READER_CALL).await;
     assert_eq!(response.status(), StatusCode::OK);
     let payload = text(response).await;
     let update = payload
