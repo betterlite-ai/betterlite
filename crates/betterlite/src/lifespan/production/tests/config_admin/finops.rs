@@ -353,6 +353,29 @@ async fn listed_callbacks(app: &Gateway) -> ListedCallbacks {
 }
 
 #[tokio::test]
+async fn webhook_listing_uses_class() {
+    let mut targets = Destinations::listen().await;
+    let hook = GENERIC_VANTAGE.replace("http://127.0.0.1:1", &targets.environment);
+    let yaml = format!("{CONFIG}{hook}");
+    let app = targets
+        .events(&yaml, r#"{"failure_callback":["vantage"]}"#)
+        .await;
+    // The resolved settings also request Vantage success, independently of the startup webhook.
+    assert_events(&app.started.vantage_loggers, true);
+    let listed = listed_callbacks(&app).await;
+    let webhook = String::from("GenericAPILogger");
+    let vantage = String::from("vantage");
+    assert!(listed.success.contains(&webhook));
+    assert!(!listed.success.contains(&vantage));
+    assert!(!listed.failure.contains(&webhook));
+    assert!(!listed.failure.contains(&vantage));
+    assert!(listed.success_and_failure.contains(&vantage));
+    assert!(!listed.success_and_failure.contains(&webhook));
+    app.stop().await;
+    targets.server.shutdown().await;
+}
+
+#[tokio::test]
 async fn sync_lists_accepted_vantage() {
     let mut targets = Destinations::listen().await;
     let app = targets.events(CONFIG, SUCCESS).await;
