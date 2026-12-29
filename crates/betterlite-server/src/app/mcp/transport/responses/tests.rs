@@ -37,16 +37,27 @@ async fn discovery_and_upstream_share_sequence() {
         .into_iter(),
         source: Box::new(source),
     };
-    for expected in [0, 0, 1, 2, 3, 4, 5, 8] {
-        let payload = stream.next_payload().await.unwrap().unwrap();
-        let sequence: Sequence = serde_json::from_slice(&payload).unwrap();
-        assert_eq!(sequence.sequence_number, expected);
-    }
+    let sequences = [
+        next_sequence(&mut stream).await,
+        next_sequence(&mut stream).await,
+        next_sequence(&mut stream).await,
+        next_sequence(&mut stream).await,
+        next_sequence(&mut stream).await,
+        next_sequence(&mut stream).await,
+        next_sequence(&mut stream).await,
+    ];
+    assert_eq!(sequences, [0, 0, 1, 2, 3, 4, 5, 8]);
     assert_eq!(
         stream.next_payload().await.unwrap().unwrap().as_slice(),
         b"[DONE]"
     );
     assert!(stream.next_payload().await.is_none());
+}
+
+async fn next_sequence(stream: &mut AppStream) -> i64 {
+    let payload = stream.next_payload().await.unwrap().unwrap();
+    let sequence: Sequence = serde_json::from_slice(&payload).unwrap();
+    sequence.sequence_number
 }
 
 #[tokio::test]
