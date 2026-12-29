@@ -65,17 +65,9 @@ impl McpState {
         let upstream = McpUpstream::build(&core, &tokens, state)
             .map(Arc::new)
             .map_err(Arc::new);
-        let chat = CollectedCounter::bundled()
-            .map(|counter| GatewayRuntime {
-                counter,
-                clock: || Utc::now().timestamp(),
-                id: Uuid::new_v4,
-            })
-            .ok_or(McpLoopSetupError::Counter)
-            .inspect_err(|error| tracing::error!(%error));
         Self {
             server: Arc::downgrade(state),
-            chat,
+            chat: gateway_runtime(),
             limits: Arc::default(),
             alerts: Arc::default(),
             discovery: OnceLock::new(),
@@ -86,4 +78,15 @@ impl McpState {
             upstream,
         }
     }
+}
+
+fn gateway_runtime() -> Result<GatewayRuntime, McpLoopSetupError> {
+    CollectedCounter::bundled()
+        .map(|counter| GatewayRuntime {
+            counter,
+            clock: || Utc::now().timestamp(),
+            id: Uuid::new_v4,
+        })
+        .ok_or(McpLoopSetupError::Counter)
+        .inspect_err(|error| tracing::error!(%error))
 }

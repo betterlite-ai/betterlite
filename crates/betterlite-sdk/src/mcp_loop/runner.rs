@@ -36,14 +36,14 @@ use crate::completion_call::error::CompletionCallError;
 use crate::completion_call::ports::McpLoopRunner;
 use crate::completion_request::call::PreparedCall;
 
-use super::convert::{McpServerSettings, plan_input, resolve_servers};
+use super::convert::{McpServerSettings, resolve_servers};
 use super::error::McpLoopSetupError;
 use super::outcome::{attach_metadata, convert_outcome, execute_context, outcome_of_loop};
 use super::runner_support::plan_error;
 use super::service::{McpService, McpTransports};
 use super::transport::{TargetProxy, TargetTransport, drive_target_task};
 use super::{CallContext as Context, Catalog, Execute, Grants, Listing, Log, PortRunner, Registry};
-use super::{GatewayCaller, gateway_context};
+use super::{GatewayCaller, gateway_context, input_for};
 // LiteLLM's MCP client defaults to 60s per request; the whole gateway loop gets a wider bound.
 const PLAN_TIMEOUT: Duration = Duration::from_secs(60);
 const LOOP_TIMEOUT: Duration = Duration::from_secs(300);
@@ -167,13 +167,7 @@ where
         target: &dyn CallTarget,
         caller: Option<GatewayCaller>,
     ) -> Result<CallOutcome, CompletionCallError> {
-        let mut input = plan_input(call)?;
-        if let Some(gateway) = &caller {
-            input.request.user_api_key_auth = gateway
-                .key
-                .as_ref()
-                .map(|_| Json::Object(RequestMap::new()));
-        }
+        let input = input_for(call, caller.as_ref())?;
         let plan = self.plan(&input).await?;
         let request: RequestMap = serde_json::from_value(serde_json::to_value(&plan.initial)?)?;
         let mut outcome = target

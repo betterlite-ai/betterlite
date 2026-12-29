@@ -4,7 +4,10 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::responses_mcp_execute::Settings;
 use betterlite_core::api::{
     api_boundaries::ApiLimits,
-    chat_mcp_plans::{ChatMcpPlanError, records::ChatMcpPlansResult},
+    chat_mcp_plans::{
+        ChatMcpPlanError,
+        records::{ChatMcpPlansInput, ChatMcpPlansResult},
+    },
     responses_mcp_discovery::{McpToolListing as Listing, records::DiscoverySettings},
     responses_mcp_execute::{
         McpToolExecution as Execute, logging::ExecutionLog as Log, records::CallContext,
@@ -125,6 +128,20 @@ impl ChatMcpRunner {
             },
         }
     }
+}
+
+fn input_for(
+    call: &PreparedCall,
+    caller: Option<&GatewayCaller>,
+) -> Result<ChatMcpPlansInput<Json>, CompletionCallError> {
+    let mut input = convert::plan_input(call)?;
+    if let Some(gateway) = caller {
+        input.request.user_api_key_auth = gateway
+            .key
+            .as_ref()
+            .map(|_| Json::Object(RequestMap::new()));
+    }
+    Ok(input)
 }
 
 pub fn gateway_context(

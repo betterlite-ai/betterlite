@@ -99,23 +99,25 @@ impl McpLlmTools<Json> {
             None => DispatchError::from(failure(error)),
         }
     }
-    fn caller(&self) -> GatewayCaller {
-        GatewayCaller {
+    async fn runner(
+        &mut self,
+        timeout: Duration,
+    ) -> Result<(PortRunner<Self>, GatewayCaller), ChatFailure> {
+        let area = self.area().map_err(failure)?;
+        self.snapshot(&area).await;
+        let caller = GatewayCaller {
             key: self.key.as_deref().cloned(),
             key_header: self.key_header.clone(),
             credentials: self.credential_names(),
-        }
-    }
-    async fn runner(&mut self, timeout: Duration) -> Result<PortRunner<Self>, ChatFailure> {
-        let area = self.area().map_err(failure)?;
-        self.snapshot(&area).await;
-        Ok(ChatMcpRunner::with_ports(
+        };
+        let runner = ChatMcpRunner::with_ports(
             self.clone(),
             self.settings.clone(),
             self.execution,
             timeout,
             area.chat.as_ref().map_err(failure)?,
-        ))
+        );
+        Ok((runner, caller))
     }
 }
 type Outcome = Result<CallOutcome, CompletionCallError>;
@@ -125,8 +127,8 @@ impl McpLoopRunner for McpLlmTools<Json> {
         let mut ports = self.clone();
         ports.denied = Arc::default();
         let pending = ports.runner(self.timeout);
-        let runner = pending.await.map_err(DispatchError::from)?;
-        let answer = runner.execute(call, target, Some(ports.caller())).await;
+        let (runner, caller) = pending.await.map_err(DispatchError::from)?;
+        let answer = runner.execute(call, target, Some(caller)).await;
         answer.map_err(|error| {
             if ports.denied.get().is_some() {
                 CompletionCallError::from(ports.plan_failure(error))
@@ -151,7 +153,7 @@ impl ChatMcpCall {
         let mut ports = McpLlmTools::from_state(&step.server);
         ports.key = Some(Arc::new(step.hooked.hooks.key.clone()));
         let start = Instant::now();
-        let runner = ports.runner(deployment.timeout).await?;
+        let (runner, caller) = ports.runner(deployment.timeout).await?;
         let plan = runner
             .plan(&input)
             .await
@@ -159,7 +161,7 @@ impl ChatMcpCall {
         if plan.mode == CallMode::Direct {
             return Ok(Arc::clone(ordinary));
         }
-        let context = gateway_context(&plan, ports.caller()).map_err(failure)?;
+        let context = gateway_context(&plan, caller).map_err(failure)?;
         Ok(Arc::new(Self {
             server: Arc::clone(&step.server),
             deployment: deployment.clone(),
