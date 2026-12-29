@@ -139,11 +139,12 @@ async fn exhausted(state: &Arc<ServerState>, group: &str, delay: &str, kind: &st
     let body = adapters::TEXT.replace("emb", group);
     let (headers, answer) = exchange(app, &body, StatusCode::TOO_MANY_REQUESTS).await;
     assert_eq!(headers["retry-after"], delay);
-    let ErrorEnvelope { error } = serde_json::from_slice(&answer).unwrap();
-    assert_eq!(error.error_type, kind);
-    assert_eq!(error.param, None);
-    assert_eq!(error.code, "429");
-    error.message
+    let envelope: JsonValue = serde_json::from_slice(&answer).unwrap();
+    let error = &envelope["error"];
+    assert_eq!(error["type"], kind);
+    assert_eq!(error.get("param"), Some(&JsonValue::Null));
+    assert_eq!(error["code"], "429");
+    error["message"].as_str().unwrap().to_owned()
 }
 
 #[tokio::test]
@@ -158,14 +159,20 @@ async fn virtual_group_delay() {
 
 #[tokio::test]
 async fn named_group_minimum() {
-    let named = [private("emb", "one"), private("emb", "two")].join("\n");
+    let named = [
+        private("emb", "one"),
+        private("emb", "two"),
+        private("emb", "three"),
+    ]
+    .join("\n");
     let state = catalog_state(PRIVATE, &format!("{named}\n{PRIVATE}"), "");
     let runtime = state.token_limits.as_ref().unwrap();
     cool(runtime, "one", 37.0_f64).await;
     cool(runtime, "two", 29.0_f64).await;
+    cool(runtime, "three", 41.0_f64).await;
     cool(runtime, "private", 11.0_f64).await;
     let message = exhausted(&state, "emb", "29", COOLING).await;
-    assert!(message.contains(r#"cooldown_list=["one", "two", "private"]"#));
+    assert!(message.contains(r#"cooldown_list=["one", "two", "three", "private"]"#));
 }
 
 async fn replicas(rows: &str, interval: Option<f64>) -> (FakeRedis, Arc<ServerState>, Runtime) {
