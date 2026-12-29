@@ -16,9 +16,9 @@ use betterlite_secret_managers::secret_lookup::live::fake::live_with_reader;
 use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
 use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReader;
 use betterlite_test_ports::refused_port::RefusedPort;
-use futures_util::SinkExt as _;
 use futures_util::future::{Either, join, select};
-use redis::{Value, cmd};
+use futures_util::{SinkExt as _, StreamExt as _};
+use redis::{Value, cmd, from_redis_value};
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use secrecy::SecretString;
@@ -451,7 +451,7 @@ async fn live_cluster_pool_validation_precedes_async_client_reads() {
 }
 
 #[tokio::test]
-async fn live_sync_health_failure_after_discovery_keeps_async_client() {
+async fn live_single_use_seed_keeps_the_discovered_sync_owner() {
     let (mut tasks, port) = working_cluster().await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let seed = seeds(listener.local_addr().unwrap().port());
@@ -459,13 +459,8 @@ async fn live_sync_health_failure_after_discovery_keeps_async_client() {
     tasks.spawn(async move {
         let (mut client, _peer) = listener.accept().await.unwrap();
         let mut server = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-        let mut bridge = JoinSet::new();
-        bridge.spawn(async move {
-            let _copied = copy_bidirectional(&mut client, &mut server).await;
-        });
-        while let Ok((socket, _address)) = listener.accept().await {
-            drop(socket);
-        }
+        drop(listener);
+        let _copied = copy_bidirectional(&mut client, &mut server).await;
     });
     let active = seeds(port);
     let last = Some(active.as_str());
@@ -479,15 +474,11 @@ async fn live_sync_health_failure_after_discovery_keeps_async_client() {
     let config = params(r#"{"host":"127.0.0.1"}"#);
     let cache = build_usage_redis(&config, &wire, &secrets).await.unwrap();
     assert_eq!(cache.redis_major_version, 8);
-    assert_eq!(
-        failures.0.lock().unwrap().as_slice(),
-        [(
-            "redis_sync_ping",
-            "Redis startup connection failed".to_owned()
-        )]
-    );
+    assert!(failures.0.lock().unwrap().is_empty());
     assert!(cache.admin.ping(None).await.unwrap());
-    assert!(cache.admin.ping(None).await.unwrap());
+    let mut workers = JoinSet::new();
+    workers.spawn_blocking(move || cache.admin.sync_ping(None));
+    assert!(workers.join_next().await.unwrap().unwrap().unwrap());
     assert_eq!(
         reader.reads.lock().unwrap().as_slice(),
         [REDIS_CLUSTER_NODES; 6]
@@ -639,4 +630,33 @@ async fn live_invalid_constructor_pool_url_stops_further_reads() {
     assert_eq!(reader.reads.lock().unwrap().as_slice(), [name; 2]);
     assert!(!error.to_string().contains("invalid-url"));
     tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn live_buffer_rejects_empty_cluster_slots() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let nodes = seeds(listener.local_addr().unwrap().port());
+    let reader = manager(&[(REDIS_CLUSTER_NODES, &nodes)]);
+    let secrets = live_with_reader(reader, None, Arc::default());
+    let config = settings(r#"{"general_settings":{"use_redis_transaction_buffer":true}}"#);
+    let wire = wiring();
+    let answer = async move {
+        let mut session = await_command(&listener, "PING").await;
+        loop {
+            session.send(b"+PONG\r\n".to_vec()).await.unwrap();
+            let frame = session.next().await.unwrap().unwrap();
+            let args = from_redis_value::<Vec<String>>(frame).unwrap();
+            if args == ["PING"] {
+                continue;
+            }
+            assert_eq!(args, ["CLUSTER", "SLOTS"]);
+            session.send(b"*0\r\n".to_vec()).await.unwrap();
+            break;
+        }
+    };
+    let build = buffer_redis(&config.general_settings, None, &wire, &secrets);
+    let (result, ()) = timeout(Duration::from_secs(3), join(build, answer))
+        .await
+        .unwrap();
+    assert!(matches!(result, Err(CoordRedisError::Build(_))));
 }
