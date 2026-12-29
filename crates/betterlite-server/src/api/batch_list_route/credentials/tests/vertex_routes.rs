@@ -305,14 +305,19 @@ async fn rejects_another_bucket_before_opening_gcs(
 
 #[rstest]
 #[case::inline(FILES.to_owned(), Some("north"), "gemini-2.5-flash", true)]
-#[case::named(named_upload(), Some("north"), "gemini-2.5-flash", false)]
+#[case::named(
+    named_upload(NAMED_UPLOAD_KEY),
+    Some("north"),
+    "gemini-2.5-flash",
+    false
+)]
 #[case::wildcard(
     wildcard_upload(),
     Some("north/gemini-2.5-flash-lite"),
     "gemini-2.5-flash-lite",
     false
 )]
-#[case::provider(named_upload(), None, "gemini-2.5-pro", false)]
+#[case::provider(named_upload(NAMED_UPLOAD_KEY), None, "gemini-2.5-pro", false)]
 #[tokio::test]
 async fn gateway_posts_converted_jsonl_to_the_selected_bucket(
     #[case] scenario: String,
@@ -361,39 +366,38 @@ fn upload_request(model: Option<&str>) -> Request<Body> {
 }
 
 fn wildcard_upload() -> String {
-    named_upload()
+    named_upload(NAMED_UPLOAD_KEY)
         .replace("model_name: north", "model_name: 'north/*'")
         .replace("model: vertex_ai/gemini-2.5-flash", "model: 'vertex_ai/*'")
 }
 
-fn named_upload() -> String {
+const NAMED_UPLOAD_KEY: &str = "api_key: named-key, vertex_credentials: absent.json";
+const CLEARED_UPLOAD_FIELDS: &str =
+    "api_key: null, gcs_bucket_name: null, bucket_name: selected-docs";
+
+fn named_upload(fields: &str) -> String {
+    let account = format!(
+        "  credential_list:
+    - credential_name: account
+      credential_info: {{}}
+      credential_values: {{api_base: \"{upstream}\", {fields}}}
+  model_list:",
+        upstream = "{{upstream}}",
+    );
     FILES
         .replace(
             r#"api_base: "{{upstream}}""#,
-            "api_base: http://127.0.0.1:1\n        litellm_credential_name: account",
+            "api_base: http://127.0.0.1:1\n        litellm_credential_name: account\n        api_key: inline-key",
         )
-        .replace(
-            "  model_list:",
-            "  credential_list:\n    - credential_name: account\n      credential_info: {}\n      credential_values: {api_base: \"{{upstream}}\", api_key: named-key, vertex_credentials: absent.json}\n  model_list:",
-        )
-}
-
-fn cleared_upload() -> String {
-    named_upload()
-        .replace(
-            "gcs_bucket_name: docs",
-            "gcs_bucket_name: docs\n        api_key: inline-key",
-        )
-        .replace(
-            "api_key: named-key, vertex_credentials: absent.json",
-            "api_key: null, gcs_bucket_name: null, bucket_name: selected-docs",
-        )
+        .replace("  model_list:", &account)
 }
 
 #[rstest]
-#[case::cleared(cleared_upload(), "selected-docs", "Bearer ")]
+#[case::cleared(named_upload(CLEARED_UPLOAD_FIELDS), "selected-docs", "Bearer ")]
 #[case::headers(
-    named_upload().replace("api_key: named-key", "api_key: named-key, extra_headers: {Authorization: 'Bearer configured-header'}"),
+    named_upload(&format!(
+        "{NAMED_UPLOAD_KEY}, extra_headers: {{Authorization: 'Bearer configured-header'}}"
+    )),
     "docs",
     "Bearer configured-header"
 )]
@@ -421,7 +425,7 @@ async fn upload_uses_named_storage_and_authorization(
 #[case::streamed(true)]
 #[tokio::test]
 async fn content_uses_the_named_bucket_after_clearing_inline_storage(#[case] stream: bool) {
-    let source = cleared_upload().replace(
+    let source = named_upload(CLEARED_UPLOAD_FIELDS).replace(
         "env: {}",
         "env: {GCS_MOCK: 'true', GCS_MOCK_LATENCY_MS: '0'}",
     );
@@ -439,10 +443,7 @@ async fn content_uses_the_named_bucket_after_clearing_inline_storage(#[case] str
 
 #[tokio::test]
 async fn named_custom_endpoint_rejects_batch_upload() {
-    let source = named_upload().replace(
-        "api_key: named-key",
-        "api_key: named-key, custom_endpoint: true",
-    );
+    let source = named_upload(&format!("{NAMED_UPLOAD_KEY}, custom_endpoint: true"));
     let body = call(
         app(&source, "http://127.0.0.1:1"),
         upload_request(Some("north")),
@@ -464,7 +465,10 @@ async fn vertex_upload_preserves_upstream_rejection() {
         Duration::ZERO,
     )
     .unwrap();
-    let gateway = app(&named_upload(), &format!("http://{}", server.address));
+    let gateway = app(
+        &named_upload(NAMED_UPLOAD_KEY),
+        &format!("http://{}", server.address),
+    );
     let body = call(
         gateway,
         upload_request(Some("north")),
