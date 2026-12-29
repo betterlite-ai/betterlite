@@ -34,7 +34,7 @@ use std::{cell::Cell, mem, sync::Arc, time::Instant};
 mod assembly;
 mod chat;
 mod duration;
-mod pricing;
+pub(super) mod pricing;
 
 pub(super) struct Output {
     pub(super) complete: bool,
@@ -153,8 +153,9 @@ pub(in crate::router_call) fn caller_error(err: GenericError, redactor: &Redacto
 pub(super) async fn open(
     session: &TextSession,
     deployment: &ChatDeployment,
-    mut request: TextCompletionRequest,
+    request: TextCompletionRequest,
     output: Output,
+    plan: Option<pricing::Plan>,
 ) -> Answer {
     let errors = Errors {
         model: request.model.clone().unwrap_or_default(),
@@ -162,7 +163,7 @@ pub(super) async fn open(
     };
     let lazy = request.acompletion;
     let clock = duration::billing_clock();
-    let (pricing, chat) = pricing::Pricing::take(&session.model_cost, &mut request, clock)?;
+    let (pricing, chat) = pricing::Pricing::prepare(&session.model_cost, &request, plan, clock)?;
     let call = CompletionSend {
         deployment,
         request,

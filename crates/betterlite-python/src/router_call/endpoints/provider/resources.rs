@@ -1,4 +1,5 @@
 use super::error::provider_status;
+use super::text_stream::pricing::Plan;
 use super::{
     Answer, Executor, GenericCallExecutor, GenericError, GenericOutcome, GenericRequest, Json,
     RequestMap, SessionState, async_trait,
@@ -17,10 +18,7 @@ use crate::embeddings::{
     session::EmbeddingSession,
 };
 use crate::images::session::ImageSession;
-use crate::moderation::{
-    session::TextSession,
-    text::{self, TextAnswer},
-};
+use crate::moderation::{session::TextSession, text::TextAnswer};
 use crate::responses::{convert::CallPayload, dispatch, error::Failure};
 use betterlite_config::sections::{Section as _, openai_credentials};
 use betterlite_core::api::container_file_endpoints::call::DEFAULT_TIMEOUT_SECONDS;
@@ -28,9 +26,9 @@ use betterlite_core::api::response_synthetic_events::builder::build_unstamped_ev
 use betterlite_core::api::responses_create::bridge::Created;
 use betterlite_core::api::responses_stream_driver::synthetic::CHUNK_SIZE;
 use betterlite_models::call_helpers::headers::{HeaderSource, process_response_headers};
-use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_openai::files::error::StatusError;
+use betterlite_router_ports::completion_ports::clients::TEXT_PRICING;
 use betterlite_sdk::router_container::{
     client::ContainerClient,
     container_executors,
@@ -110,12 +108,10 @@ impl Resources {
     }
     async fn text(&self, mut args: RequestMap, asynchronous: bool) -> Answer {
         let complete_response = text_reply::take_complete_response(&mut args)?;
-        let original_messages = text_options::project_prompt(&mut args)?;
-        let wire = text_options::prepare(args, &self.text).await?;
-        let globals = GlobalCredentials::default();
-        let answer = text::prepare(&self.text, wire.arguments, &globals, None, true)
-            .await
-            .map_err(|error| GenericError::from(*error.0))?;
+        let value = args.shift_remove(TEXT_PRICING).filter(|_| asynchronous);
+        let plan: Option<Plan> = value.as_ref().map(convert).transpose()?;
+        let chat = plan.as_ref().is_some_and(|route| route.chat);
+        let (answer, original_messages) = text_options::routed(args, &self.text, chat).await?;
         match answer {
             TextAnswer::Text { response } => Ok(GenericOutcome::Json(convert(&response)?)),
             buffered @ TextAnswer::Chunks { .. } => Ok(GenericOutcome::Json(convert(&buffered)?)),
@@ -132,7 +128,7 @@ impl Resources {
                     prompt,
                     tokens: Arc::clone(&self.tokens),
                 };
-                text_stream::open(&self.text, &deployment, request, output).await
+                text_stream::open(&self.text, &deployment, request, output, plan).await
             }
             TextAnswer::Chat { messages: fallback } => {
                 let messages = original_messages.unwrap_or(fallback);

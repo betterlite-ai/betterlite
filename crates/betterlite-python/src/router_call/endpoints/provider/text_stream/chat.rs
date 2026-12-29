@@ -80,6 +80,7 @@ pub(super) struct Chat {
     parser: SseParser,
     events: VecDeque<Vec<u8>>,
     wrapper: StreamWrapper,
+    served_tier: Option<JsonValue>,
     budget: StreamBudget,
 }
 
@@ -121,6 +122,7 @@ impl Chat {
             parser: SseParser::default(),
             events: VecDeque::new(),
             wrapper: StreamWrapper::new("openai", setup),
+            served_tier: None,
             budget: StreamBudget::default(),
         })));
         Ok(GenericOutcome::Stream(stream))
@@ -139,7 +141,8 @@ impl Chat {
                 }
                 self.budget.charge(payload.len()).map_err(internal)?;
                 let data: JsonValue = serde_json::from_slice(&payload).map_err(internal)?;
-                if let Some(raw) = as_object(&data).and_then(|row| row.get("error"))
+                let fields = as_object(&data);
+                if let Some(raw) = fields.and_then(|row| row.get("error"))
                     && let Some((message, code)) = extract_error_from_chunk(&convert(raw)?)
                 {
                     let class = errors.classify(message, Some(code), None);
@@ -147,6 +150,12 @@ impl Chat {
                     let caught =
                         mid_stream_failure(class, partial, first, &errors.model, Some("openai"));
                     return Err(GenericError::from(caught.class));
+                }
+                // A usage-only update can carry the served tier without producing a delta.
+                if let Some(tier @ JsonValue::String(_)) =
+                    fields.and_then(|row| row.get("service_tier"))
+                {
+                    self.served_tier = Some(tier.clone());
                 }
                 let chunk = ProviderChunk::Json(Box::new(data));
                 if let Some(item) = self.wrapper.push(&chunk).map_err(internal)? {
@@ -167,6 +176,9 @@ impl Chat {
 
     pub(super) fn history(self) -> (Vec<StreamChunk>, i64) {
         let mut shaper = self.wrapper.shaper;
+        if let (Some(row), Some(tier)) = (shaper.chunks.last_mut(), self.served_tier) {
+            row.extra.insert("service_tier".to_owned(), tier);
+        }
         let mut rows = shaper.chunks.iter_mut().rev();
         let last = rows.find_map(|row| row.choices.first_mut());
         if let (Some(choice), Some(reason)) = (last, self.wrapper.decode.received_finish_reason) {

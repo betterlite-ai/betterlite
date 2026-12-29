@@ -3,8 +3,9 @@ mod mapping;
 use super::fields::{argument, header_values, opt_text, take_map};
 use super::{EndpointError, GenericError, Json, RequestMap, convert};
 use crate::completion::ports::SessionTimeouts;
-use crate::moderation::convert::{SettingsWire, TextArguments, TextCallWire};
-use crate::moderation::session::TextSession;
+use crate::moderation::convert::{SettingsWire, TextArguments, TextCallWire, chat_messages};
+use crate::moderation::session::{DeploymentFacts, TextSession, declared, secret_text};
+use crate::moderation::text::{self, TextAnswer};
 use betterlite_context::non_default_params::{
     Params,
     filters::{Endpoint, get_non_default_params, get_standard_openai_params, non_default_kwargs},
@@ -16,10 +17,14 @@ use betterlite_models::headers::{
     affinity::{AffinityParams, add_provider_affinity_header},
     provider_specific::{ProviderSpecificHeader, provider_specific_headers},
 };
+use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_openai::agent_and_diffusion_hosts::inception_fim::SUPPORTED_PARAMS as FIM;
 use betterlite_openai::fireworks_ai_text_completion::extra_body::map_extra_body_params;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::text_completion_policy::SUPPORTED_PARAMS;
+use betterlite_openai::text_completion_transport::call::TextCompletionRequest;
+use betterlite_prompts::message_content::Message;
+use betterlite_prompts::message_fields::system_prompt::add_system_prompt_to_messages;
 use betterlite_sdk::completion_request::{
     call::PreparedTimeout,
     ports::{CompletionTimeout as _, TimeoutRequest},
@@ -28,8 +33,73 @@ use serde_json::Number;
 
 const MOCK_OPTIONS: [&str; 3] = ["mock_response", "mock_tool_calls", "mock_timeout"];
 
+pub(super) async fn routed(
+    mut args: RequestMap,
+    session: &TextSession,
+    chat: bool,
+) -> Result<(TextAnswer, Option<Vec<Json>>), GenericError> {
+    let system = if chat && args.get("supports_system_message") != Some(&Json::Bool(false)) {
+        opt_text(&mut args, "litellm_system_prompt")?.unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let original = project_prompt(&mut args)?;
+    let arguments = prepare(args, session).await?.arguments;
+    let globals = GlobalCredentials::default();
+    let answer = if chat && arguments.extra.is_empty() {
+        chat_pending(session, arguments, &system, &globals)?
+    } else {
+        text::prepare(session, arguments, &globals, None, true)
+            .await
+            .map_err(|error| GenericError::from(*error.0))?
+    };
+    Ok((answer, original))
+}
+
+fn chat_pending(
+    session: &TextSession,
+    arguments: TextArguments,
+    system: &str,
+    globals: &GlobalCredentials,
+) -> Result<TextAnswer, GenericError> {
+    let model = arguments.model.as_deref().unwrap_or_default();
+    let api_key = secret_text(arguments.api_key.as_ref());
+    let resolved = session
+        .resolve(model, &arguments, api_key.as_ref(), globals)
+        .map_err(|error| GenericError::from(*error.0))?;
+    let facts = DeploymentFacts {
+        resolved: &resolved,
+        arguments: &arguments,
+        model,
+        provider: "openai",
+        api_key,
+        globals,
+    };
+    let deployment = session
+        .resolved(&declared(&facts), model, "openai", globals)
+        .map_err(|error| GenericError::from(*error.0))?;
+    let messages = chat_messages(&arguments, false, "openai")
+        .map_err(|_error| argument("prompt", "a text prompt"))?;
+    let original: Vec<Message> = convert(&messages)?;
+    let projected = add_system_prompt_to_messages(&original, system, true);
+    let mut optional_params = arguments.provider_options;
+    optional_params.insert("stream".to_owned(), convert(&true)?);
+    let request = TextCompletionRequest {
+        model: arguments.model,
+        messages: Some(convert(&projected)?),
+        api_key: deployment.api_key.clone(),
+        api_base: Some(deployment.api_base.clone()),
+        timeout: deployment.timeout_seconds,
+        organization: deployment.organization.clone(),
+        optional_params,
+        headers: None,
+        acompletion: true,
+    };
+    Ok(TextAnswer::Pending(Box::new((deployment, request))))
+}
+
 // The chat fallback needs the original user message to apply the system prompt once.
-pub(super) fn project_prompt(args: &mut RequestMap) -> Result<Option<Vec<Json>>, GenericError> {
+fn project_prompt(args: &mut RequestMap) -> Result<Option<Vec<Json>>, GenericError> {
     let instruction = opt_text(args, "litellm_system_prompt")?.filter(|prompt| !prompt.is_empty());
     let supports_system = match args.shift_remove("supports_system_message") {
         None | Some(Json::Null) => true,
@@ -149,7 +219,9 @@ async fn filter(
     stream: &mut Option<bool>,
 ) -> Result<(RequestMap, Object), GenericError> {
     fields.shift_remove("engine");
-    fields.shift_remove("prompt_cache_retention");
+    if provider != "openai" {
+        fields.shift_remove("prompt_cache_retention");
+    }
     let paths = names(fields, "additional_drop_params")?;
     if paths.iter().any(|name| name == "stream") {
         *stream = None;
@@ -186,7 +258,8 @@ async fn split_options(
     model: &str,
     session: &TextSession,
 ) -> Result<(RequestMap, Object), GenericError> {
-    let typed = match provider {
+    let typed: &[&str] = match provider {
+        "openai" => &[],
         "text-completion-inception" => FIM,
         _ => &SUPPORTED_PARAMS,
     };

@@ -17,7 +17,6 @@ use betterlite_models::{
 };
 use betterlite_openai::text_completion_transport::call::TextCompletionRequest;
 use betterlite_router::routing_baselines::pricing::priced_model;
-use betterlite_router_ports::completion_ports::clients::TEXT_PRICING;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_streaming::stream_usage_assembly::wire::Usage;
 use betterlite_streaming::streamed_response_assembly::cost::{CostError, CostInput, StreamLogging};
@@ -29,10 +28,10 @@ use std::{convert::Infallible, sync::Arc, time::Duration};
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-struct Plan {
+pub(in super::super) struct Plan {
     router_model_id: Option<String>,
     custom_pricing: bool,
-    chat: bool,
+    pub(in super::super) chat: bool,
     base_model: Option<String>,
     prices: RequestMap,
     service_tier: Option<String>,
@@ -53,23 +52,16 @@ pub(super) struct Pricing {
 }
 
 impl Pricing {
-    pub(super) fn take(
+    pub(super) fn prepare(
         store: &CatalogStore,
-        request: &mut TextCompletionRequest,
+        request: &TextCompletionRequest,
+        plan: Option<Plan>,
         clock: Clock,
     ) -> Result<(Option<Self>, bool), GenericError> {
-        if !request.acompletion {
-            return Ok((None, false));
-        }
-        let options = &mut request.optional_params;
-        let body = options.get_mut("extra_body");
-        let entry = body
-            .and_then(|item| item.as_object_mut()?.remove(TEXT_PRICING))
-            .or_else(|| options.remove(TEXT_PRICING));
-        let Some(value) = entry else {
+        let Some(mut plan) = plan else {
             return Ok((None, false));
         };
-        let mut plan: Plan = convert(&value)?;
+        let options = &request.optional_params;
         plan.service_tier = options.get("service_tier").map(convert).transpose()?;
         let chat = plan.chat;
         let provider = plan.prices.get("litellm_provider").and_then(as_text);

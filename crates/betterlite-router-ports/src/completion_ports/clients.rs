@@ -1,6 +1,5 @@
 use std::sync::{Arc, PoisonError};
 
-use betterlite_context::non_default_params::names::DEFAULT_CHAT_COMPLETION_PARAMS;
 use betterlite_core::cost::recording::identity::metadata::{base_model, uses_custom_pricing};
 use betterlite_logging::datadog_llm_obs::values::as_text;
 use betterlite_models::decisions::Json;
@@ -53,20 +52,14 @@ fn text_pricing(
     ]);
     let bare = model.strip_prefix("openai/").unwrap_or(model);
     let backend = object(registered, bare);
-    let key = "custom_llm_provider";
-    if matches!(text(effective, key), None | Some("openai"))
-        && text(&backend, "mode") == Some("chat")
+    if matches!(
+        text(effective, "custom_llm_provider"),
+        None | Some("openai")
+    ) && text(&backend, "mode") == Some("chat")
         && text(&backend, "litellm_provider") == Some("openai")
     {
-        // Defer validation of chat parameters to the selected chat executor.
-        let names = DEFAULT_CHAT_COMPLETION_PARAMS.split_whitespace();
-        let mut allowed = list(effective, "allowed_openai_params");
-        allowed.extend(names.map(|name| Json::Text(name.to_owned())));
-        request.insert("allowed_openai_params".to_owned(), Json::List(allowed));
         plan.insert("chat".to_owned(), Json::Bool(true));
         request.insert("model".to_owned(), Json::Text(bare.to_owned()));
-        let transport = Json::Text("text-completion-openai".to_owned());
-        request.insert(key.to_owned(), transport);
     }
     request.insert(TEXT_PRICING.to_owned(), Json::Object(plan));
     Ok(())
