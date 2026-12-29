@@ -643,8 +643,14 @@ model_list:
     assert!(error.to_string().contains("TLS client"));
 }
 
+#[rstest]
+#[case::us_east(0, "us-east-1")]
+#[case::eu_west(1, "eu-west-1")]
 #[tokio::test]
-async fn bedrock_regions_distinguish_rows_with_the_same_public_identity() {
+async fn bedrock_regions_distinguish_rows_with_the_same_public_identity(
+    #[case] index: usize,
+    #[case] region: &str,
+) {
     let source = "model_list:
   - model_name: chat
     model_info: {id: shared}
@@ -656,32 +662,30 @@ async fn bedrock_regions_distinguish_rows_with_the_same_public_identity() {
     assert!(install_router(&state, false));
     let router = router_completion(&state).unwrap().completion;
     let catalog = state.shared.router.get().unwrap().catalog_snapshot();
-    for (index, region) in ["us-east-1", "eu-west-1"].into_iter().enumerate() {
-        let row = &catalog.models[index];
-        assert_eq!(
-            row.litellm_params["aws_region_name"],
-            Json::Text(region.to_owned())
-        );
-        let mut request = chat_request();
-        router
-            .parts
-            .clients
-            .update(&attempt_row(row), &mut request)
-            .unwrap();
-        assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(index)));
-        let selected = &state.executor.deployments[index];
-        assert_eq!(selected.model_id, "shared");
-        let calls = target(&state)
-            .picker
-            .attempt_calls(selected, &request)
-            .await
-            .unwrap();
-        let runtime = calls.anthropic.bedrock.as_ref().unwrap();
-        assert_eq!(
-            identity(&runtime.ids, calls.bedrock_key.as_deref()),
-            Some(index)
-        );
-    }
+    let row = &catalog.models[index];
+    assert_eq!(
+        row.litellm_params["aws_region_name"],
+        Json::Text(region.to_owned())
+    );
+    let mut request = chat_request();
+    router
+        .parts
+        .clients
+        .update(&attempt_row(row), &mut request)
+        .unwrap();
+    assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(index)));
+    let selected = &state.executor.deployments[index];
+    assert_eq!(selected.model_id, "shared");
+    let calls = target(&state)
+        .picker
+        .attempt_calls(selected, &request)
+        .await
+        .unwrap();
+    let runtime = calls.anthropic.bedrock.as_ref().unwrap();
+    let position = identity(&runtime.ids, calls.bedrock_key.as_deref()).unwrap();
+    assert_eq!(position, index);
+    let settings = &runtime.settings.deployments[position];
+    assert_eq!(settings.region_name.as_deref(), Some(region));
 }
 
 #[tokio::test]
