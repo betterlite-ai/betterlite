@@ -25,9 +25,9 @@ use betterlite_context::local_ttl_cache::dual::Ttl;
 use betterlite_db::managed_resource_rows::tag::TagTable;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::ResolutionError;
+use betterlite_models::source::CatalogStore;
 use betterlite_rate_limit::dynamic_limits::ports::DynamicLimitRouter as _;
 use betterlite_rate_limit::limiter_records::TagRateLimitResolver as _;
 use betterlite_rate_limit::request_scopes::deployment_health::DeploymentRef;
@@ -270,11 +270,17 @@ async fn hook_ports_rejection_attribution_reads_configured_deployments_only() {
 #[tokio::test]
 async fn hook_ports_translation_reads_the_installed_router() {
     let handle = Arc::new(RouterHandle::default());
-    let translation = OwnedTranslation::new(Arc::clone(&handle), BundledCatalog::default().get());
-    let before = translation.select_resolution(|resolution| resolution.known_model_names.clone());
+    let store = Arc::new(CatalogStore::bundled());
+    let translation = OwnedTranslation::new(
+        Arc::clone(&handle),
+        Arc::clone(&store),
+        &store.load().catalog,
+    );
+    let before =
+        translation.select_resolution(|resolution, _| resolution.known_model_names.clone());
     let router = router_from_config(&router_config(), bool::default());
     assert!(handle.install(router));
-    let after = translation.select_resolution(|resolution| resolution.known_model_names.clone());
+    let after = translation.select_resolution(|resolution, _| resolution.known_model_names.clone());
     assert!(before.is_empty());
     assert_eq!(
         after,
@@ -638,13 +644,15 @@ async fn hook_ports_recording_cache_delegates_cache_reads() {
 #[test]
 fn hook_ports_agents_answer_registered_policy() {
     let agents = Arc::new(AgentRegistry::default());
+    let model_cost = Arc::new(CatalogStore::bundled());
     let ports = hook_ports(HookPortInputs {
         router: Arc::new(RouterHandle::default()),
         store: None,
         tag_cache: Arc::new(RecordingTagCache::new()),
         agents: Arc::clone(&agents),
         tokenizer: tokenizer(),
-        catalog: BundledCatalog::default().get(),
+        catalog: Arc::clone(&model_cost.load().catalog),
+        model_cost,
         failure_counters: failure_counters(&empty_config()),
         responses_cache: responses_cache(),
         master_key: false,

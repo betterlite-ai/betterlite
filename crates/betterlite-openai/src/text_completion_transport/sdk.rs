@@ -1,14 +1,19 @@
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
+use std::time::Duration;
 
 use betterlite_http::client_kind::ClientKind;
-use futures_util::Stream;
+use betterlite_http::error::HttpError;
+use betterlite_http::proxy::stream::BodyStream;
+use futures_util::{Stream, StreamExt as _, TryStreamExt as _, stream::try_unfold};
 use http::HeaderMap;
 use secrecy::SecretString;
 use serde_json::{Map, Value};
 use thiserror::Error;
+use tokio::time::timeout;
 
+use crate::speech::result::read_error_body;
 use crate::stream::SseError;
 
 // Which httpx client the handler hands the SDK constructor
@@ -115,6 +120,41 @@ pub fn status_error(status: u16, headers: HeaderMap, body: &[u8]) -> SdkError {
 }
 
 impl RawCompletion {
+    pub(crate) async fn streamed(
+        status: u16,
+        headers: HeaderMap,
+        stream: BodyStream,
+        read_timeout: Duration,
+        routed_async: bool,
+    ) -> Result<Self, SdkError> {
+        if !routed_async && status >= 400 {
+            let error = read_error_body(stream).await;
+            return Err(status_error(status, headers, &error));
+        }
+        let reads = try_unfold(stream, move |mut input| async move {
+            let next = timeout(read_timeout, input.next()).await;
+            let chunk = next.map_err(SseError::Timeout)?.transpose();
+            Ok(chunk.map_err(SseError::Body)?.map(|bytes| (bytes, input)))
+        });
+        let mut body: ByteStream = reads.boxed();
+        if !routed_async || (200..300).contains(&status) {
+            return Ok(Self::Stream {
+                status,
+                headers,
+                body,
+            });
+        }
+        let limit = 0x0010_0000;
+        let mut error = Vec::new();
+        while let Some(bytes) = body.try_next().await? {
+            if error.len().saturating_add(bytes.len()) > limit {
+                return Err(SdkError::Sse(SseError::Body(HttpError::TooLarge { limit })));
+            }
+            error.extend(bytes);
+        }
+        Err(status_error(status, headers, &error))
+    }
+
     pub fn parse(self) -> Result<ParsedCompletion, SdkError> {
         match self {
             Self::Buffered {

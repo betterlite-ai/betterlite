@@ -24,10 +24,10 @@ use serde::Deserialize;
 use crate::auth::auth_identity::AuthContext;
 use crate::management_effects::wrapper::default_management_auth;
 use crate::state::ServerState;
+use crate::state::auth_model_lists::deployments::RouterListing;
 use crate::state::end_user_identity::wall_clock;
 use crate::state::shared::routed_stores;
 
-use super::live::Live;
 use super::{Options, Scope};
 
 #[derive(Deserialize)]
@@ -103,7 +103,7 @@ impl Caller {
 
     pub(super) fn client<'view>(
         &'view self,
-        live: Option<&'view Live>,
+        live: Option<&'view RouterListing>,
         global_aliases: &'view BTreeMap<String, String>,
     ) -> Option<Client<'view>> {
         let headers = self.headers.as_ref()?;
