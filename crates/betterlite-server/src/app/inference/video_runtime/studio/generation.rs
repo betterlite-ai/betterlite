@@ -48,8 +48,9 @@ use secrecy::SecretString;
 use serde::Deserialize;
 use thiserror::Error;
 
-use super::{Prepared, Providers};
+use super::{Prepared, Providers, client};
 use crate::state::ServerState;
+use betterlite_http::proxy::pool::ClientPool;
 
 #[derive(Deserialize)]
 pub(crate) struct Creation {
@@ -85,6 +86,7 @@ enum Failure {
 
 struct Studio<'call> {
     state: &'call ServerState,
+    pool: Arc<ClientPool>,
     image: Option<Field>,
     headers: Headers,
     overrides: Params,
@@ -124,6 +126,7 @@ impl Providers {
         };
         let providers = Studio {
             state: &self.state,
+            pool: Arc::clone(&self.pool),
             headers: text_headers(&headers),
             image,
             overrides,
@@ -175,8 +178,8 @@ impl VideoGenerationProviders for Studio<'_> {
 
 impl ClientSource for Studio<'_> {
     type Client = ProxiedClient;
-    fn client(&self, _request: ClientRequest<'_>) -> Result<Self::Client, ClientError> {
-        Ok(self.state.shared.http.clone())
+    fn client(&self, request: ClientRequest<'_>) -> Result<Self::Client, ClientError> {
+        client(self.state, &self.pool, request.ssl_verify)
     }
 }
 

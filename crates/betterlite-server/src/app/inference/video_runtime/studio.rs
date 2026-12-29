@@ -1,18 +1,22 @@
 mod errors;
 mod generation;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_config::tls::TlsPolicy;
 use betterlite_core::api::video_router_calls::calls::VideoRouterError;
 use betterlite_core::api::video_router_calls::types::VideoCallArgs;
 use betterlite_core::api::video_selection::{VideoConfigTag, get_provider_video_config};
+use betterlite_core::api::videos_http_transport::client::ClientError;
 use betterlite_core::operation::video_content::Direct;
 use betterlite_core::operation::video_generation::Job;
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::limits::check_headers;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
+use betterlite_http::proxy::pool::ClientPool;
 use betterlite_http::url_policy::origin::assert_same_origin;
 use betterlite_logging::logging_pre_post::env::PrePostEnv;
 use betterlite_models::identity::provider_id::ProviderId;
@@ -49,6 +53,7 @@ pub(crate) struct Prepared<'call> {
 pub(crate) struct Providers {
     pub(crate) state: Arc<ServerState>,
     pub(crate) other: Arc<dyn Session>,
+    pub(crate) pool: Arc<ClientPool>,
 }
 
 #[derive(Deserialize)]
@@ -56,6 +61,7 @@ struct Lookup {
     api_key: Option<SecretString>,
     api_base: Option<String>,
     video_id: String,
+    ssl_verify: Option<bool>,
     extra_headers: Option<BTreeMap<String, String>>,
 }
 
@@ -77,6 +83,43 @@ fn studio(fields: &VideoOptions) -> bool {
         get_provider_video_config(model, id),
         Ok(Some(VideoConfigTag::Gemini))
     )
+}
+
+pub(super) fn client(
+    state: &ServerState,
+    pool: &ClientPool,
+    verify: Option<bool>,
+) -> Result<ProxiedClient, ClientError> {
+    let base = &state.shared.http;
+    let Some(verification) = verify else {
+        return Ok(base.clone());
+    };
+    // Startup pools by TLS policy. For duplicate deployment IDs only the last policy survives.
+    let mut seen = BTreeSet::new();
+    let configured = state
+        .executor
+        .deployments
+        .iter()
+        .zip(&state.config.model_list)
+        .rev();
+    for (row, entry) in configured {
+        if !seen.insert(&row.model_id) {
+            continue;
+        }
+        if entry.litellm_params.ssl_verify == verify
+            && let Some(pooled) = base.deployments.get(&row.model_id)
+        {
+            let mut selected = base.clone();
+            selected.client.clone_from(&pooled.client);
+            return Ok(selected);
+        }
+    }
+    // A reloaded catalog can request a policy that was absent at startup.
+    let tls = TlsPolicy::resolve(&state.config, &state.shared.environment, Some(verification))?;
+    let mut selected = pool.client(&tls, &base.policy)?;
+    selected.tracker.clone_from(&base.tracker);
+    selected.network_mock = base.network_mock;
+    Ok(selected)
 }
 
 impl Providers {
@@ -129,7 +172,7 @@ impl Providers {
     fn lookup(
         &self,
         fields: VideoOptions,
-    ) -> Result<(String, String, HeaderMap), VideoRouterError> {
+    ) -> Result<(String, String, HeaderMap, ProxiedClient), VideoRouterError> {
         let input: Lookup = serde_json::from_value(JsonValue::Object(fields))
             .map_err(|error| self.failure(error, "ValueError", Some(400)))?;
         let base = complete_url(
@@ -142,24 +185,25 @@ impl Providers {
             &input.extra_headers.unwrap_or_default(),
             None,
         )?;
-        Ok((input.video_id, base, headers))
+        let selected = client(&self.state, &self.pool, input.ssl_verify)
+            .map_err(|error| self.failure(error, "RequestError", None))?;
+        Ok((input.video_id, base, headers, selected))
     }
 
     async fn poll(&self, fields: VideoOptions) -> Result<JsonValue, VideoRouterError> {
-        let (id, base, headers) = self.lookup(fields)?;
+        let (id, base, headers, selected) = self.lookup(fields)?;
         let status = status_request(&id, &base);
         let url =
             Url::parse(&status.url).map_err(|error| self.failure(error, "ValueError", None))?;
-        let client = &self.state.shared.http;
         let request = OutboundRequest {
             url,
             method: Method::GET,
             headers,
-            deadline: client.limits.read_timeout,
+            deadline: selected.limits.read_timeout,
             body: RequestBody::Empty,
             query: Vec::new(),
         };
-        let response = DownloadTransport::send(client, request)
+        let response = DownloadTransport::send(&selected, request)
             .await
             .map_err(|error| self.failure(error, "RequestError", None))?;
         if !(200..300).contains(&response.status) {
@@ -181,22 +225,21 @@ impl Direct for Providers {
         if !studio(&fields) {
             return self.other.content(fields).await;
         }
-        let (id, base, headers) = self.lookup(fields)?;
-        let client = &self.state.shared.http;
+        let (id, base, headers, selected) = self.lookup(fields)?;
         let lookup = ContentLookup {
             video_id: &id,
             api_base: &base,
             headers: &headers,
-            deadline: client.limits.read_timeout,
+            deadline: selected.limits.read_timeout,
         };
-        let mut request = content_request(&lookup, client)
+        let mut request = content_request(&lookup, &selected)
             .await
             .map_err(|error| self.operation_error(&error))?;
         // The operation may point to a signed CDN URL outside the Studio credential scope.
         if assert_same_origin(request.url.as_str(), &base).is_err() {
             request.headers.clear();
         }
-        download_content(request, client)
+        download_content(request, &selected)
             .await
             .map_err(|error| self.operation_error(&error))
     }

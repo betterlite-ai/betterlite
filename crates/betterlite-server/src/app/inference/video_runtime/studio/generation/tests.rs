@@ -19,7 +19,7 @@ use betterlite_vertex::genai::session::logging_env;
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::{Failure, Studio};
+use super::{ClientPool, Failure, Studio};
 use crate::routes::tests::{empty_config, state_for};
 
 #[tokio::test]
@@ -27,6 +27,7 @@ async fn content_requires_lookup() {
     let state = state_for(&empty_config());
     let config = Studio {
         state: &state,
+        pool: Arc::new(ClientPool::new(2, state.shared.http.limits)),
         image: None,
         headers: Headers::new(),
         overrides: Params::new(),
@@ -59,6 +60,7 @@ fn studio_call(
     let caller = VideoGenerationCaller {
         providers: Studio {
             state,
+            pool: Arc::new(ClientPool::new(2, state.shared.http.limits)),
             image: Some(serde_json::from_str(r#"{"bytesBase64Encoded":"Y2xvdWR5"}"#).unwrap()),
             headers: Headers::new(),
             overrides: serde_json::from_str(r#"{"image":{"bytesBase64Encoded":"c3Vubnk="}}"#)

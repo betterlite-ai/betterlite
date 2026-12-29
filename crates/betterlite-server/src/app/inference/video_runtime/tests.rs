@@ -24,7 +24,7 @@ use betterlite_openai::openai_video_identifiers::ids::{
 };
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use rstest::rstest;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use std::time::Duration;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
@@ -81,6 +81,16 @@ pub(crate) fn video_router(config: &Config) -> ProxyRouter {
         if let Some(body) = &params.extra_body {
             row.litellm_params
                 .insert("extra_body".to_owned(), body.clone());
+        }
+    }
+    let azure = &config.sections.azure_credentials;
+    for index in &azure.explicit_token_rows {
+        let row = parts.entries.get_mut(*index).unwrap();
+        if let Some(token) = &azure.deployments.get(*index).unwrap().azure_ad_token {
+            row.litellm_params.insert(
+                "azure_ad_token".to_owned(),
+                Json::Text(token.expose_secret().to_owned()),
+            );
         }
     }
     ProxyRouter::build(parts).unwrap()
@@ -340,7 +350,12 @@ mod runtime_assembly {
 #[path = "tests/router_failure/tests.rs"]
 mod router_failure;
 
+#[path = "tests/studio_tls/tests.rs"]
+mod studio_tls;
+
 mod all_video_entries {
+    use super::studio_tls::tls_request;
+
     use axum::body::{Body, to_bytes};
     use axum::http::{Request, StatusCode};
     use axum::response::Response;
@@ -550,6 +565,7 @@ mod all_video_entries {
         source.router_settings.num_retries = Some(1);
         let (app, _state) = boot(&source).await;
         let response = app.oneshot(request(kind)).await.unwrap();
+        assert_eq!(response.headers()["x-litellm-attempted-retries"], "1");
         let status = response.status();
         let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
         assert_eq!(status, StatusCode::OK, "{bytes:?}");
@@ -569,6 +585,17 @@ mod all_video_entries {
                 .contains("authorization: bearer cinema-key")
         );
         assert!(retried.body.contains(&format!("filename=\"{filename}\"")));
+    }
+
+    #[rstest]
+    #[case::private(false, Some(false))]
+    #[case::verified(true, Some(true))]
+    #[case::reloaded(false, Some(true))]
+    #[case::tightened(true, Some(false))]
+    #[tokio::test]
+    async fn studio_tls_policy(#[case] verify: bool, #[case] initial: Option<bool>) {
+        let response = tls_request(verify, initial).await;
+        assert_eq!(response.status().is_success(), !verify);
     }
 
     const STUDIO: &str = "veo-3.1-generate-preview";

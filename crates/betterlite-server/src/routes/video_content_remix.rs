@@ -17,6 +17,7 @@ use betterlite_core::api::video_content_call::{
     VideoContentCaller, handler::ContentTransportHandler,
 };
 use betterlite_core::operation::video_content::VideoContentRequest;
+use betterlite_http::proxy::pool::ClientPool;
 use betterlite_redact::secret::Redactor;
 use secrecy::SecretString;
 use tokio::sync::OnceCell;
@@ -45,6 +46,8 @@ fn services(
     let sdk = runtime.is_ok().then(|| caller(state)).flatten();
     let handle = runtime.as_ref().ok().and_then(Option::as_ref).cloned();
     let resolver = handle.clone();
+    // The global client already exists. The two explicit verification policies share this pool.
+    let pool = Arc::new(ClientPool::new(2, state.shared.http.limits));
     Routes {
         server: Arc::clone(state),
         step: pre_call_step(state),
@@ -57,7 +60,7 @@ fn services(
             let Some(caller) = sdk.as_ref() else {
                 return Err(Box::new(internal_error()));
             };
-            let mut request = bind(&server, caller, output, key);
+            let mut request = bind(&server, caller, output, key, Arc::clone(&pool));
             if let Some(active) = &handle {
                 active.bind_jobs(&mut request, key);
             }
@@ -124,6 +127,7 @@ fn bind(
     caller: &Arc<Caller>,
     output: PreCallOutput,
     key: &UserAPIKeyAuth,
+    pool: Arc<ClientPool>,
 ) -> VideoContentRequest {
     let url_policy = &state.config.sections.user_url_policy;
     let direct = Arc::new(Calls {
@@ -148,6 +152,7 @@ fn bind(
         direct: Arc::new(Providers {
             state: Arc::clone(state),
             other: direct,
+            pool,
         }),
         view: None,
         router: None,
