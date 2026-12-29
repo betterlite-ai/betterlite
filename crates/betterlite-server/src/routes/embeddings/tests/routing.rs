@@ -579,12 +579,47 @@ async fn expires_during_shared_read() {
     assert!(message.contains(r#"cooldown_list=["a"]"#));
 }
 
+async fn concurrent_writes(
+    runtime: &Runtime,
+    delayed: &DelayedRead,
+    ids: &[String],
+    duration: f64,
+    overwrite: bool,
+) {
+    delayed.pending.notified().await;
+    cool(runtime, "a", duration).await;
+    let cache = &runtime.cooldowns.cooldowns;
+    let expiry = cache.local_expiries(ids).unwrap();
+    let deadline = duration.mul_add(1.0_f64, 3.0_f64);
+    assert_eq!(
+        expiry.last().unwrap().unwrap().to_bits(),
+        deadline.to_bits()
+    );
+    if overwrite {
+        assert_eq!(expiry[0], None);
+        cool(runtime, "z1", 41.0_f64).await;
+        let updated = cache.local_expiries(ids).unwrap();
+        assert_eq!(updated.last(), Some(&None));
+        assert_eq!(updated[1].unwrap().to_bits(), 37.0_f64.to_bits());
+        let records = cache.local_records(&ids[1..2]).unwrap();
+        let seconds = records[0].as_ref().unwrap().cooldown_time;
+        assert_eq!(seconds.to_bits(), 41.0_f64.to_bits());
+    }
+    delayed.resume.notify_one();
+}
+
 #[rstest]
-#[case::shared_hit(199, 20.0_f64, 37.0_f64)]
-#[case::shared_miss(200, 20.0_f64, 20.0_f64)]
-#[case::short_write(200, 4.0_f64, 4.0_f64)]
+#[case::shared_hit(199, 20.0_f64, false, Some(37.0_f64))]
+#[case::shared_miss(200, 20.0_f64, false, Some(20.0_f64))]
+#[case::short_write(200, 4.0_f64, false, Some(4.0_f64))]
+#[case::overwrite(200, 4.0_f64, true, None)]
 #[tokio::test]
-async fn write_during_promotion(#[case] count: u16, #[case] duration: f64, #[case] expected: f64) {
+async fn write_during_promotion(
+    #[case] count: u16,
+    #[case] duration: f64,
+    #[case] overwrite: bool,
+    #[case] expected: Option<f64>,
+) {
     let ids = large_ids(count);
     let (promoted, pending) = ids.split_at(usize::from(count));
     let (_redis, mut reader, writer) = large_pool(&ids, Some("z0")).await;
@@ -597,25 +632,39 @@ async fn write_during_promotion(#[case] count: u16, #[case] duration: f64, #[cas
         service: Arc::clone(&runtime.cooldowns),
     };
     assert_eq!(reads.cooling(promoted).await, promoted);
-    let write = async {
-        delayed.pending.notified().await;
-        cool(runtime, "a", duration).await;
-        delayed.resume.notify_one();
-    };
+    let write = concurrent_writes(runtime, &delayed, &ids, duration, overwrite);
     let response = exhausted(&reader, "emb", "5", LIMITED);
     let (message, ()) = timeout(Duration::from_secs(10), join(response, write))
         .await
         .unwrap();
     assert!(!message.contains(r#""z0""#));
-    assert!(message.contains(r#""a""#));
-    assert_eq!(runtime.cooldowns.local_cooling_ids(&ids).unwrap(), ids[1..]);
+    assert_eq!(message.contains(r#""a""#), expected.is_some());
+    let survivors = if overwrite { promoted } else { ids.as_slice() };
+    let active = runtime.cooldowns.local_cooling_ids(&ids).unwrap();
+    assert_eq!(active, survivors[1..]);
     let cache = &runtime.cooldowns.cooldowns;
     let expiry = cache.local_expiries(pending).unwrap();
-    let deadline = duration.mul_add(1.0_f64, 3.0_f64);
-    assert_eq!(expiry[0].unwrap().to_bits(), deadline.to_bits());
+    let deadline = duration.mul_add(1.0_f64, 3.0_f64).to_bits();
+    assert_eq!(expiry[0].map(f64::to_bits), expected.map(|_| deadline));
     let records = cache.local_records(pending).unwrap();
-    let seconds = records[0].as_ref().unwrap().cooldown_time;
-    assert_eq!(seconds.to_bits(), expected.to_bits());
+    let seconds = records[0]
+        .as_ref()
+        .map(|record| record.cooldown_time.to_bits());
+    assert_eq!(seconds, expected.map(f64::to_bits));
+}
+
+#[tokio::test]
+async fn overwrite_evicted_key() {
+    let ids = large_ids(199);
+    let (_redis, reader, _writer) = large_pool(&ids, Some("z0")).await;
+    let runtime = reader.token_limits.as_ref().unwrap();
+    fill(runtime, &ids, Some("z0")).await;
+    cool(runtime, "z0", 41.0_f64).await;
+    let cache = &runtime.cooldowns.cooldowns;
+    let expiry = cache.local_expiries(&ids[..2]).unwrap();
+    assert_eq!(expiry[0].unwrap().to_bits(), 44.0_f64.to_bits());
+    assert_eq!(expiry[1].unwrap().to_bits(), 40.0_f64.to_bits());
+    assert_eq!(runtime.cooldowns.local_cooling_ids(&ids).unwrap(), ids);
 }
 
 #[rstest]
