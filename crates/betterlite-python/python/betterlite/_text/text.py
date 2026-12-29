@@ -2,11 +2,10 @@ from collections.abc import Awaitable, Mapping
 from typing import Annotated, Final, Literal, TypeAlias
 
 from pydantic import BaseModel, Field, JsonValue, TypeAdapter
-from typing_extensions import NotRequired, TypedDict, override
+from typing_extensions import NotRequired, TypedDict
 
 from betterlite._completion import CustomStreamWrapper
 from betterlite._completion.completion import completion_from_arguments, settle_outcome
-from betterlite._completion.errors import ERROR_PAYLOAD, ErrorPayload, raise_native_error
 from betterlite._completion.stream import CompletionOutcome, usage_from_wire
 from betterlite._completion.wire import WireUsage
 from betterlite._cost.objects import hidden_params
@@ -77,32 +76,8 @@ class ChunksWire(BaseModel):
     chunks: list[str]
 
 
-class FailedWire(BaseModel):
-    kind: Literal["failed"]
-    error: ErrorPayload
-
-    def stream(self, values: Mapping[str, CallValue], *, sync: bool) -> TextCompletionStreamWrapper:
-        source = CustomStreamWrapper(FailedChunks(self.error))
-        options = OPTIONS.validate_python(values.get("stream_options"))
-        provider = self.error.get("llm_provider") if sync else None
-        return TextCompletionStreamWrapper(source, self.error.get("model"), options, provider)
-
-
-Wire: TypeAlias = TextWire | ChatWire | ChunksWire | FailedWire
-AnswerKind: TypeAlias = Annotated[Wire, Field(discriminator="kind")]
+AnswerKind: TypeAlias = Annotated[TextWire | ChatWire | ChunksWire, Field(discriminator="kind")]
 ANSWER: Final[TypeAdapter[AnswerKind]] = TypeAdapter(AnswerKind)
-
-
-class FailedChunks(ChunkList):
-    def __init__(self, error: ErrorPayload) -> None:
-        super().__init__([])
-        self.pending: ErrorPayload | None = error
-
-    @override
-    def next_chunk(self) -> None:
-        if self.pending is not None:
-            failure, self.pending = self.pending, None
-            raise_native_error(NativeTextError(ERROR_PAYLOAD.dump_json(failure).decode()))
 
 
 def text_completion(
@@ -164,16 +139,14 @@ async def atext_completion(
     engine = TEXT.validate_python(values.pop("engine", None))
     if engine is not None and values.get("model") is None:
         values["model"] = engine
-    payload = text_payload(values, asynchronous=True)
     answer = await acall_native(
-        NativeTextSession("{}").atext_completion, payload, NativeTextError
+        NativeTextSession("{}").atext_completion, text_payload(values), NativeTextError
     )
     return await async_answer(answer, values)
 
 
-def text_payload(values: Mapping[str, CallValue], *, asynchronous: bool = False) -> CallPayload:
+def text_payload(values: Mapping[str, CallValue]) -> CallPayload:
     arguments = passing_arguments(values)
-    arguments["acompletion"] = asynchronous
     # a missing prompt travels as null, the value main.py's dispatch refuses
     arguments["prompt"] = values.get("prompt")
     payload: dict[str, CallValue] = {"arguments": arguments, "settings": read_settings(SETTINGS)}
@@ -209,8 +182,6 @@ def sync_answer(
             return sync_outcome(outcome, values)
         case TextWire(response=response):
             return buffered_text(response)
-        case FailedWire() as failure:
-            return failure.stream(values, sync=True)
         case ChunksWire(chunks=chunks):
             return text_stream(CustomStreamWrapper(ChunkList(chunks)), values)
 
@@ -226,8 +197,6 @@ async def async_answer(
             return sync_outcome(settled, values)
         case TextWire(response=response):
             return buffered_text(response)
-        case FailedWire() as failure:
-            return failure.stream(values, sync=False)
         case ChunksWire(chunks=chunks):
             return text_stream(CustomStreamWrapper(ChunkList(chunks)), values)
 

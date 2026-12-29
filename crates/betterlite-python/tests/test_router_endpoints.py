@@ -336,24 +336,14 @@ class TestText:
         assert not self.calls
 
     @pytest.mark.parametrize("model", [TOGETHER, text.TEXT_MODEL])
-    def test_calls_text_keyword_stream(self, model: str) -> None:
+    def test_calls_text_keyword(self, model: str) -> None:
         router = router_for(self.url, model, group=model)
         opts: text.TextOptions = {"max_completion_tokens": 2, "stream": True}
         if model == text.TEXT_MODEL:
             opts["allowed_openai_params"] = ["max_completion_tokens"]
-        stream = STREAM.validate_python(router.text_completion(model, "hi", **opts))
         with pytest.raises(errors.InternalServerError, match="max_completion_tokens") as raised:
-            next(stream)
-        assert (raised.value.status_code, list(stream)) == (HTTPStatus.INTERNAL_SERVER_ERROR, [])
-        with pytest.raises(errors.InternalServerError, match="max_completion_tokens"):
             router.text_completion(model, "hi", complete_response=True, **opts)
-        with asyncio.Runner() as runner:
-            routed = router_for(self.url, model)
-            reply = runner.run(routed.atext_completion("public", "hi", **opts))
-            with pytest.raises(errors.APIConnectionError, match="max_completion_tokens") as exc:
-                runner.run(text.async_texts_of(STREAM.validate_python(reply)))
-            assert (exc.value.llm_provider, exc.value.model) == ("openai", model)
-        assert (exc.value.status_code, self.calls) == (HTTPStatus.INTERNAL_SERVER_ERROR, [])
+        assert (raised.value.status_code, self.calls) == (HTTPStatus.INTERNAL_SERVER_ERROR, [])
 
     def test_calls_text_timeout(self) -> None:
         router = router_for(self.url, text.TEXT_MODEL, group=text.TEXT_MODEL)

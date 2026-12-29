@@ -6,7 +6,7 @@ import threading
 from collections.abc import Iterator
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import ClassVar, Final, Protocol, TypeVar
+from typing import ClassVar, Final, Protocol
 
 import pytest
 from pydantic import JsonValue, TypeAdapter
@@ -17,7 +17,6 @@ from betterlite._completion.errors import UnsupportedCallArgument
 from betterlite._settings.env import env_settings
 from betterlite._text import TextCompletionStreamWrapper
 from betterlite.exceptions import (
-    APIConnectionError,
     AuthenticationError,
     BadRequestError,
     InternalServerError,
@@ -311,9 +310,6 @@ class TextHandler(BaseHTTPRequestHandler):
 
     def text_stream(self, prompts: list[str]) -> None:
         self.start_stream()
-        if prompts == ["provider failure"]:
-            self.frame({"error": {"message": "stream failed"}})
-            return
         for index, prompt in enumerate(prompts):
             for part in STREAM_PARTS:
                 self.frame(text_frame(index, f"{prompt} {part}", None))
@@ -846,68 +842,13 @@ def test_text_parameter_limits(field: str, count: int, length: int) -> None:
         assert [call["path"] for call in server.calls] == [TEXT_PATH]
 
 
-StreamFailure = TypeVar("StreamFailure", APIConnectionError, InternalServerError)
-
-
-async def check_first_read(
-    server: TextServer,
-    model: str,
-    expected: type[StreamFailure],
-    message: str,
-    **options: JsonValue,
-) -> None:
-    result = await atext_completion(
-        model=model, stream=True, api_base=server.url, api_key=GOOD_KEY, **options,
-    )
-    match result:
-        case TextCompletionResponse():
-            raise AssertionError("a streaming call answered a complete response")
-        case TextCompletionStreamWrapper():
-            assert (result.model, result.custom_llm_provider) == (model, None)
-            with pytest.raises(expected, match=message) as raised:
-                await anext(result)
-            assert raised.value.status_code == CONNECTION_STATUS
-            assert (raised.value.model, raised.value.llm_provider) == (model, "openai")
-            with pytest.raises(StopAsyncIteration):
-                await anext(result)
-
-
 @pytest.mark.parametrize(("model", "allowed"), [
     ("together_ai/model", []),
     (f"openai/{TEXT_MODEL}", ["max_completion_tokens"]),
 ])
-def test_async_keyword_failure(
+def test_keyword_after_stream_drop(
     policy_server: TextServer, model: str, allowed: list[str],
 ) -> None:
-    asyncio.run(check_first_read(
-        policy_server, model, APIConnectionError, "max_completion_tokens",
-        prompt="hi", max_completion_tokens=2, allowed_openai_params=[*allowed],
-    ))
-    assert not policy_server.calls
-
-
-@pytest.mark.parametrize(("model", "provider", "expected", "allowed"), [
-    ("together_ai/model", "together_ai", "together_ai/model", []),
-    (f"openai/{TEXT_MODEL}", "openai", f"{TEXT_PROVIDER}/{TEXT_MODEL}", ["max_completion_tokens"]),
-])
-def test_sync_keyword_failure(
-    policy_server: TextServer, model: str, provider: str, expected: str, allowed: list[str],
-) -> None:
-    result = text_completion(
-        model=model, prompt="hi", stream=True, max_completion_tokens=2,
-        allowed_openai_params=[*allowed], api_base=policy_server.url, api_key=GOOD_KEY,
-    )
-    match result:
-        case TextCompletionResponse():
-            raise AssertionError("a streaming call answered a complete response")
-        case TextCompletionStreamWrapper():
-            assert (result.model, result.custom_llm_provider) == (expected, provider)
-            with pytest.raises(InternalServerError, match="max_completion_tokens") as raised:
-                next(result)
-            assert raised.value.status_code == CONNECTION_STATUS
-            assert (raised.value.model, raised.value.llm_provider) == (expected, provider)
-            with pytest.raises(StopIteration):
-                next(result)
     with pytest.raises(InternalServerError, match="max_completion_tokens") as buffered:
         text_completion(
             model=model, prompt="hi", stream=True, max_completion_tokens=2,
@@ -946,14 +887,6 @@ def test_text_scope_limits(policy_server: TextServer, provider: str, *, by_count
         assert header_of(sent, name) == "end"
     else:
         assert name not in sent["headers"]
-
-
-def test_text_provider_error(policy_server: TextServer) -> None:
-    asyncio.run(check_first_read(
-        policy_server, "together_ai/model", InternalServerError, "stream failed",
-        prompt="provider failure",
-    ))
-    assert [call["path"] for call in policy_server.calls] == [TEXT_PATH]
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])

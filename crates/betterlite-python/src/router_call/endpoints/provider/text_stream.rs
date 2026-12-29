@@ -61,6 +61,7 @@ impl Errors {
         }));
         dispatch(&input, &self.redactor)
     }
+
     fn send(&self, error: TextCompletionFailure) -> GenericError {
         let (message, status, body, headers) = match error {
             TextCompletionFailure::Wrapped(wrapped) => {
@@ -91,13 +92,8 @@ impl Errors {
             _ => failure,
         }
     }
-    fn iteration(&self, error: TextCompletionError, first: bool, deployment: &str) -> GenericError {
-        if error.status == ErrorStatus::Null {
-            let message = self.redactor.redact_string(&error.message);
-            let provider = Some("openai".to_owned());
-            let details = context(message, Some(deployment.to_owned()), provider);
-            return GenericError::from(ErrorClass::ApiConnection(Box::new(details)));
-        }
+
+    fn iteration(&self, error: TextCompletionError, first: bool) -> GenericError {
         let details = || {
             let message = self.redactor.redact_string(&error.message);
             let provider = Some(TEXT_COMPLETION_PROVIDER.to_owned());
@@ -121,6 +117,7 @@ impl Errors {
         }
         self.mapped(self.classify(error.message, None, None), first)
     }
+
     fn mapped(&self, class: ErrorClass, first: bool) -> GenericError {
         let provider = Some(TEXT_COMPLETION_PROVIDER);
         let caught = mid_stream_failure(class, String::new(), first, &self.model, provider);
@@ -175,7 +172,6 @@ pub(super) async fn open(
         pending: None,
         pump: None,
         duration: None,
-        deployment_model: deployment.litellm_model.clone(),
         output,
         errors,
         budget: StreamBudget::default(),
@@ -243,11 +239,11 @@ impl GenericStream for TextStream {
         None
     }
 }
+
 pub(in crate::router_call::endpoints) struct TextStream {
     pending: Option<(http::PendingStream, Option<f64>)>,
     pump: Option<StreamState<TextCompletionError>>,
     duration: Option<(Instant, f64)>,
-    deployment_model: String,
     output: Output,
     errors: Errors,
     budget: StreamBudget,
@@ -256,6 +252,7 @@ pub(in crate::router_call::endpoints) struct TextStream {
     exhaustion_pending: bool,
     pub(super) terminal: Cell<Option<Json>>,
 }
+
 impl TextStream {
     async fn read_chunk(
         &mut self,
@@ -266,7 +263,7 @@ impl TextStream {
         next_chunk(pump)
             .await
             .transpose()
-            .map_err(|error| self.errors.iteration(error, first, &self.deployment_model))
+            .map_err(|error| self.errors.iteration(error, first))
     }
 
     async fn relay_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
@@ -289,6 +286,7 @@ impl TextStream {
         assembly::finalize(self, pump, None).await
     }
 }
+
 pub(in crate::router_call::endpoints) fn chat_handoff(body: &Json) -> Option<(Json, bool)> {
     let messages = object_field(body, "router_chat_messages")?.clone();
     let complete = object_field(body, "complete_response") == Some(&Json::Bool(true));

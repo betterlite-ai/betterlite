@@ -21,10 +21,8 @@ use crate::router_call_contract::GenericCallExecutor;
 use crate::router_call_contract::GenericRequest;
 use crate::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
 use crate::router_completion::ports::Routing;
-use crate::router_completion::support::initial_hidden_params;
 use crate::router_completion::types::{
     AsyncAnswer, AttemptScope, Deployment, RouterError, Selection, SyncAnswer, SyncAttempt,
-    SyncChunkStream,
 };
 
 // Router.text_completion: one pick, the router's defaults filled in, and one call, no retries.
@@ -45,12 +43,12 @@ pub(super) async fn text_completion(
     let group = JsonObject::from([(String::from(MODEL_GROUP), Json::Text(model.to_owned()))]);
     merge_metadata_into(&mut request, &group).map_err(|error| generic_from_router(error, None))?;
     let deployment = choose_text(calls, model, prompt, &mut request).await?;
+    let params = deployment.litellm_params.clone();
     let defaults = &calls.completion.settings.default_litellm_params;
     merge_router_defaults(&mut request, defaults)
         .map_err(|error| generic_from_router(error, None))?;
     let caching = calls.completion.settings.cache_responses;
-    let arguments = text_arguments(&deployment.litellm_params, prompt, caching, request);
-    let complete = matches!(arguments.get("complete_response"), Some(Json::Bool(true)));
+    let arguments = text_arguments(&params, prompt, caching, request);
     let call = GenericRequest {
         call_type: String::from(TEXT_COMPLETION),
         args: arguments,
@@ -59,44 +57,9 @@ pub(super) async fn text_completion(
     };
     let outcome = executor.call(call).await?;
     let answer = carry_json(TEXT_COMPLETION, outcome)?;
-    match JsonStream::collect(answer).await {
-        Err((error, true)) if !complete => Ok(SyncAnswer::Stream(Box::new(FailedText {
-            model: model.to_owned(),
-            hidden: initial_hidden_params(&deployment, calls.completion.parts.api_base.as_ref()),
-            error: Some(error),
-        }))),
-        Err((error, _)) => Err(generic_from_router(error, None)),
-        Ok(body) => Ok(SyncAnswer::Response(body)),
-    }
-}
-
-// A Python generator raises a failure opening the text stream on its first read.
-struct FailedText {
-    model: String,
-    hidden: JsonObject,
-    error: Option<RouterError>,
-}
-
-impl SyncChunkStream for FailedText {
-    fn next_chunk(&mut self) -> Option<Result<Json, RouterError>> {
-        self.error.take().map(Err)
-    }
-
-    fn close(&mut self) {
-        self.error = None;
-    }
-
-    fn hidden_params(&self) -> JsonObject {
-        self.hidden.clone()
-    }
-
-    fn model(&self) -> &str {
-        &self.model
-    }
-
-    fn provider(&self) -> Option<&str> {
-        self.model.split_once('/').map(|(provider, _)| provider)
-    }
+    JsonStream::collect_text(answer)
+        .await
+        .map(SyncAnswer::Response)
 }
 
 fn text_retries(calls: &RouterSingleCalls, request: &RequestMap) -> Result<i64, GenericError> {
@@ -202,12 +165,6 @@ impl SyncAttempt for SyncExecutorAttempt {
 // Python receives the provider's bounded text chunks or one assembled response.
 impl JsonStream {
     pub async fn collect_text(answer: AsyncAnswer) -> Result<Box<Json>, GenericError> {
-        Self::collect(answer)
-            .await
-            .map_err(|(error, _)| generic_from_router(error, None))
-    }
-
-    async fn collect(answer: AsyncAnswer) -> Result<Box<Json>, (RouterError, bool)> {
         let mut stream = match answer {
             AsyncAnswer::Response(body) => return Ok(body),
             AsyncAnswer::Stream(source) => source,
@@ -217,7 +174,7 @@ impl JsonStream {
         while let Some(item) = stream
             .next_chunk()
             .await
-            .map_err(|error| (error, chunks.is_empty()))?
+            .map_err(|error| generic_from_router(error, None))?
         {
             if matches!(item, Json::Text(_)) {
                 chunks.push(item);

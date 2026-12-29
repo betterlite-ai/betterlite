@@ -4,7 +4,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::{CompletionExecutor, CompletionSend, failure, log::TracingCompletionLog};
+use super::{CompletionExecutor, CompletionSend, log::TracingCompletionLog};
 use crate::text_completion_transport::{
     error::{TextCompletionError, TextCompletionFailure},
     stream::{StreamState, tracked_stream},
@@ -198,10 +198,8 @@ impl TextCompletionSdk for HttpCompletionSdk {
         let streamed = matches!(data.get("stream"), Some(Value::Bool(true)));
         let client = self.client.clone();
         let facts = Arc::clone(&self.facts);
+        let deadline = self.timeout;
         async move {
-            if streamed && let Err(SdkError::Other { message }) = prepared {
-                return Ok(failure::failed_stream(self.kind, message));
-            }
             let Prepared { url, headers, body } = prepared?;
             let request = OutboundRequest {
                 method: Method::POST,
@@ -209,7 +207,7 @@ impl TextCompletionSdk for HttpCompletionSdk {
                 query: Vec::new(),
                 headers,
                 body: RequestBody::Json(body),
-                deadline: self.timeout,
+                deadline,
             };
             if streamed {
                 streamed_completion(&client, request, &facts).await

@@ -752,16 +752,15 @@ fn prepared_wire(options: &str) -> TextCallWire {
 }
 
 mod text {
-    use super::super::{ASYNC_TEXT_ATTEMPT, AttemptScope, Live, Sync, SyncAnswer, TextCompletion};
+    use super::super::{ASYNC_TEXT_ATTEMPT, AttemptScope, TextCompletion};
     use super::{
-        AsyncAnswer, Duration, FixtureError, Json, LOCAL_MOCK, NativeRouterEndpoints, Python,
-        SocketAddr, TEXT_REPLY, TextSession, arguments, assemble_endpoints, call_server, failure,
+        Duration, FixtureError, Json, LOCAL_MOCK, NativeRouterEndpoints, Python, SocketAddr,
+        TEXT_REPLY, TextSession, arguments, assemble_endpoints, call_server, failure,
         from_assembled, get_runtime, prepared_wire, reply, rstest, serve,
     };
     use crate::moderation::convert::{NativeTextErrorPayload, TextCallWire, body as text_body};
     use crate::moderation::text::{TextAnswer, call};
     use crate::router_call::convert::NativeErrorPayload;
-    use betterlite_sdk::router_completion::types::RouterStream as _;
 
     #[rstest]
     #[case::openai("openai/gpt-3.5-turbo-instruct")]
@@ -803,41 +802,18 @@ mod text {
         assert!(payload.message.contains("max_completion_tokens"));
     }
 
-    #[rstest]
-    #[case::buffered("together_ai/model", r#"{"stream":false}"#)]
-    #[case::together("together_ai/model", r#"{"stream":true}"#)]
-    #[case::unprefixed(
-        "gpt-3.5-turbo-instruct",
-        r#"{"stream":true,"allowed_openai_params":["max_completion_tokens"]}"#
-    )]
-    fn async_keyword_timing(#[case] model: &str, #[case] options: &str) {
+    #[test]
+    fn async_buffered_keyword() {
         let server = serve(reply("200 OK", &[], TEXT_REPLY), Duration::ZERO).unwrap();
-        let endpoints = text_endpoints("public", model, server.address).0;
-        let mut args = arguments(options);
-        let streamed = args.get("stream") == Some(&Json::Bool(true));
-        args.extend(arguments(r#"{"max_completion_tokens":2}"#));
+        let endpoints = text_endpoints("public", "together_ai/model", server.address).0;
+        let mut args = arguments(r#"{"stream":false,"max_completion_tokens":2}"#);
         args.insert(ASYNC_TEXT_ATTEMPT.to_owned(), Json::Bool(true));
         let scope = AttemptScope::default();
         let operation = TextCompletion("cat");
         let router = &endpoints.single;
         let result = get_runtime().block_on(router.async_call("public", operation, args, &scope));
-        if !streamed {
-            let error = result.err().unwrap();
-            assert!(error.to_string().contains("max_completion_tokens"));
-            assert!(matches!(server.finish(), Err(FixtureError::NoRequest)));
-            return;
-        }
-        let AsyncAnswer::Stream(source) = result.unwrap() else {
-            panic!("expected an unopened text stream")
-        };
-        let mut live = Live(source, endpoints.redactor);
-        let error = get_runtime().block_on(live.next_chunk()).unwrap_err();
-        let payload = NativeErrorPayload::from_router_error(&error);
-        assert_eq!(payload.kind, "APIConnectionError");
-        assert_eq!(payload.llm_provider.as_deref(), Some("openai"));
-        assert_eq!(payload.model.as_deref(), Some(model));
-        assert_eq!(payload.status_code, Some(500));
-        assert!(payload.message.contains("max_completion_tokens"));
+        let error = result.err().unwrap();
+        assert!(error.to_string().contains("max_completion_tokens"));
         assert!(matches!(server.finish(), Err(FixtureError::NoRequest)));
     }
 
@@ -851,99 +827,17 @@ mod text {
         NativeRouterEndpoints::new(&router).unwrap()
     }
 
-    #[rstest]
-    fn blocking_router_keyword(#[values("read", "close", "assemble")] action: &str) {
-        let server = serve(reply("200 OK", &[], TEXT_REPLY), Duration::ZERO).unwrap();
-        let model = "together_ai/model";
-        let endpoints = text_endpoints(model, model, server.address);
-        let mut args = arguments(r#"{"stream":true,"max_completion_tokens":2}"#);
-        if action == "assemble" {
-            args.extend(arguments(r#"{"complete_response":true}"#));
-        }
-        let router = &endpoints.0.blocking;
-        let pending = router.blocking_call(model, Sync::TextCompletion("cat"), args);
-        let result = get_runtime().block_on(pending);
-        assert!(matches!(server.finish(), Err(FixtureError::NoRequest)));
-        if action == "assemble" {
-            let Err(error) = result else {
-                panic!("expected a failure while assembling the response")
-            };
-            assert!(error.to_string().contains("max_completion_tokens"));
-            return;
-        }
-        let SyncAnswer::Stream(mut stream) = result.unwrap() else {
-            panic!("expected a blocking stream")
-        };
-        assert_eq!(stream.model(), model);
-        assert_eq!(stream.provider(), Some("together_ai"));
-        let first = arguments(r#"{"model_id":"first"}"#);
-        let hidden = stream.hidden_params();
-        assert_eq!(hidden.get("model_id"), first.get("model_id"));
-        if action == "close" {
-            stream.close();
-        } else {
-            let error = stream.next_chunk().unwrap().unwrap_err();
-            let payload = NativeErrorPayload::from_router_error(&error);
-            assert_eq!(payload.kind, "InternalServerError");
-            assert_eq!(payload.status_code, Some(500));
-            assert!(payload.message.contains("max_completion_tokens"));
-        }
-        assert!(stream.next_chunk().is_none());
-    }
-
-    const INSTRUCT: &str = "text-completion-openai/gpt-3.5-turbo-instruct";
-    const GPT: &str = "openai/gpt-3.5-turbo-instruct";
-    const TOGETHER: &str = "together_ai/model";
-    #[rstest]
-    #[case::sync(TOGETHER, false, TOGETHER, "together_ai", "InternalServerError")]
-    #[case::asynchronous(TOGETHER, true, TOGETHER, "openai", "APIConnectionError")]
-    #[case::gpt(GPT, false, INSTRUCT, "openai", "InternalServerError")]
-    #[case::async_gpt(GPT, true, GPT, "openai", "APIConnectionError")]
-    fn standalone_stream_kind(
-        #[case] model: &str,
-        #[case] asynchronous: bool,
-        #[case] expected: &str,
-        #[case] provider: &str,
-        #[case] kind: &str,
-    ) {
+    #[test]
+    fn standalone_drops_stream() {
         let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
-        let wire: TextCallWire = serde_json::from_str(&format!(
-            r#"{{"settings":{{"drop_params":true}},"arguments":{{"model":"{model}","acompletion":{asynchronous},"prompt":"cat","api_base":"http://127.0.0.1:1/v1","api_key":"sk-test","reasoning_effort":"low","max_completion_tokens":2,"stream":true,"allowed_openai_params":["max_completion_tokens"]}}}}"#
+        let server = serve(reply("200 OK", &[], TEXT_REPLY), Duration::ZERO).unwrap();
+        let wire = serde_json::from_str(&format!(
+            r#"{{"arguments":{{"model":"together_ai/model","prompt":"cat","api_base":"http://{}/v1","api_key":"sk-test","stream":true,"additional_drop_params":["stream"]}}}}"#, server.address
         )).unwrap();
         let answer = get_runtime().block_on(call(&session, wire)).unwrap();
-        let TextAnswer::Failed { error } = answer else {
-            panic!("expected a deferred stream failure")
-        };
-        assert_eq!(error.model.as_deref(), Some(expected));
-        assert_eq!(error.llm_provider.as_deref(), Some(provider));
-        assert_eq!(error.kind, kind);
-        assert!(error.message.contains("max_completion_tokens"));
-    }
-
-    #[rstest]
-    #[case::buffered(TEXT_REPLY)]
-    #[case::provider_error("data: {\"error\":{\"message\":\"stream failed\"}}\n\n")]
-    fn standalone_stream_reply(#[case] body: &str, #[values(true, false)] asynchronous: bool) {
-        let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
-        let server = serve(reply("200 OK", &[], body), Duration::ZERO).unwrap();
-        let stream = body != TEXT_REPLY;
-        let drops = if stream { "[]" } else { r#"["stream"]"# };
-        let wire = serde_json::from_str(&format!(
-            r#"{{"arguments":{{"model":"{TOGETHER}","prompt":"cat","api_base":"http://{}/v1","api_key":"sk-test","stream":true,"acompletion":{asynchronous},"additional_drop_params":{drops}}}}}"#, server.address
-        )).unwrap();
-        let result = get_runtime().block_on(call(&session, wire));
         let sent = arguments(&server.finish().unwrap().body);
-        assert_eq!(sent.get("stream"), stream.then_some(&Json::Bool(true)));
-        let answer = result.unwrap();
-        if stream {
-            let TextAnswer::Failed { error } = answer else {
-                panic!("missing stream error")
-            };
-            assert_eq!(error.kind, "InternalServerError");
-            assert!(error.message.contains("stream failed"));
-        } else {
-            assert!(matches!(answer, TextAnswer::Text { response } if response.id == "cmpl-1"));
-        }
+        assert!(!sent.contains_key("stream"));
+        assert!(matches!(answer, TextAnswer::Text { response } if response.id == "cmpl-1"));
     }
 
     #[tokio::test]
