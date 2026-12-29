@@ -179,21 +179,21 @@ impl OpenApiToolSink for FakeSink {
 }
 
 impl ToolRegistrySink for FakeSink {
-    fn unregister_prefix(&self, prefix: &str) -> usize {
+    fn stage(&self) -> Self {
+        Self::default()
+    }
+    fn apply(&self, staged: Self) {
+        let changes = staged.state.into_inner().unwrap();
+        let mut state = self.state.lock().unwrap();
+        state.tools.extend(changes.tools);
+        state.owners.extend(changes.owners);
+    }
+    fn unregister_prefix(&self, prefix: &str, keep: &ToolOwners) {
         let mut state = self.state.lock().unwrap();
         state.unregistered.push(prefix.to_owned());
-        let doomed: Vec<String> = state
+        state
             .tools
-            .iter()
-            .filter(|name| name.starts_with(prefix))
-            .cloned()
-            .collect();
-        for name in &doomed {
-            state.tools.remove(name);
-        }
-        // significant_drop_tightening cannot see that the loop needs the guard
-        drop(state);
-        doomed.len()
+            .retain(|name| !name.starts_with(prefix) || keep.mapping.contains_key(name));
     }
 }
 

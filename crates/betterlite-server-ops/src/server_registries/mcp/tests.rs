@@ -442,3 +442,52 @@ async fn config_refresh_uses_installed_lister() {
     registry.parts.tasks.wait().await;
     assert_eq!(count.0.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn staged_handlers_replace_only_their_owners() {
+    use betterlite_mcp::config_loader::ports::OpenApiToolSink as _;
+    use betterlite_mcp::registry_reload::ports::ToolRegistrySink as _;
+    let registry = registry(&config());
+    let sink = &registry.parts.sink;
+    let path = format!(
+        "{}/../betterlite-mcp/fuzz/corpus/openapi_spec/petstore.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let servers =
+        json!({"foo-bar":{"transport":"http","url":"https://pets.test","spec_path":path}});
+    registry
+        .load_servers_from_config(&servers, None)
+        .await
+        .unwrap();
+    let config_tool = registry.tools.get_tool("foo-bar-listpets").unwrap();
+    let staged = sink.stage();
+    staged.tools.register_tool(
+        "foo-bar",
+        "old",
+        config_tool.input_schema.clone(),
+        Arc::clone(&config_tool.handler),
+    );
+    staged.set_tool_owner("foo-bar", "foo");
+    assert!(registry.tools.get_tool("foo-bar").is_none());
+    assert!(
+        !registry
+            .owners
+            .read()
+            .unwrap()
+            .mapping
+            .contains_key("foo-bar")
+    );
+    sink.apply(staged);
+    assert_eq!(
+        registry.tools.get_tool("foo-bar").unwrap().description,
+        "old"
+    );
+    assert_eq!(registry.owners.read().unwrap().mapping["foo-bar"], "foo");
+
+    let mut owners = registry.owners.read().unwrap().clone();
+    owners.mapping.remove("foo-bar");
+    sink.unregister_prefix("foo-", &owners);
+    assert!(registry.tools.get_tool("foo-bar").is_none());
+    let surviving = registry.tools.get_tool("foo-bar-listpets").unwrap();
+    assert!(Arc::ptr_eq(&surviving.handler, &config_tool.handler));
+}

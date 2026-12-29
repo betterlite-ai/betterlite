@@ -22,7 +22,9 @@ pub trait ServerRows: Send + Sync {
 }
 
 pub trait ToolRegistrySink: OpenApiToolSink {
-    fn unregister_prefix(&self, prefix: &str) -> usize;
+    fn stage(&self) -> Self;
+    fn apply(&self, staged: Self);
+    fn unregister_prefix(&self, prefix: &str, keep: &ToolOwners);
 }
 
 pub trait CacheInvalidator: Send + Sync {

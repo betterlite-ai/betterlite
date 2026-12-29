@@ -24,11 +24,13 @@ use betterlite_mcp::oauth_discovery::fetch::{FetchError, FetchedDocument, Metada
 use betterlite_mcp::oauth_metadata_cache::OAuthMetadataCache;
 use betterlite_mcp::openapi_tools::tool::{OpenApiTool, OpenApiToolConfig};
 use betterlite_mcp::openapi_tools::transport::{OpenApiTransport, ProxiedTransport};
+use betterlite_mcp::registry::tool_owner::ToolOwners;
 use betterlite_mcp::registry_reload::ports::{
     CacheInvalidator, ServerRows, SharedToolOwners, ToolListError, ToolLister,
     ToolRegistrySink as ToolPrefixSink,
 };
 use betterlite_mcp::server_record::MCPServer;
+use betterlite_mcp::tool_registry::handler::LocalTool;
 use betterlite_mcp::tool_registry::openapi_handler::OpenApiToolHandler;
 use betterlite_mcp::tool_registry::registry::ToolRegistry;
 use betterlite_mcp::tools::schemas::McpTool;
@@ -168,9 +170,46 @@ impl OpenApiToolSink for RegistryToolSink {
 }
 
 impl ToolPrefixSink for RegistryToolSink {
-    fn unregister_prefix(&self, prefix: &str) -> usize {
-        self.tools.unregister_tools_with_prefix(prefix)
+    fn stage(&self) -> Self {
+        Self {
+            tools: Arc::default(),
+            owners: Arc::default(),
+            transport: Arc::clone(&self.transport),
+        }
     }
+
+    fn apply(&self, staged: Self) {
+        for tool in staged.tools.list_tools(None) {
+            install(&self.tools, tool);
+        }
+        let mut owners = self.owners.write().unwrap_or_else(PoisonError::into_inner);
+        let batch = staged.owners.read().unwrap_or_else(PoisonError::into_inner);
+        owners.mapping.extend(batch.mapping.clone());
+    }
+
+    fn unregister_prefix(&self, prefix: &str, keep: &ToolOwners) {
+        let tools = self.tools.list_tools(Some(prefix));
+        for tool in &tools {
+            if !keep.mapping.contains_key(&tool.name) {
+                let _removed = self.tools.unregister_tools_with_prefix(&tool.name);
+            }
+        }
+        // A retired tool's entire name may itself prefix a live handler.
+        for tool in tools {
+            if keep.mapping.contains_key(&tool.name) && self.tools.get_tool(&tool.name).is_none() {
+                install(&self.tools, tool);
+            }
+        }
+    }
+}
+
+fn install(registry: &ToolRegistry, tool: LocalTool) {
+    registry.register_tool(
+        &tool.name,
+        &tool.description,
+        tool.input_schema,
+        tool.handler,
+    );
 }
 
 pub struct DbClientStore {

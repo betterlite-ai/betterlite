@@ -613,3 +613,32 @@ async fn alias_visible_during_spec_fetch() {
     drop(stream);
     drop(pending);
 }
+
+#[tokio::test]
+async fn stable_rows_refresh_only_spec_tools() {
+    let fixture = test_fixture();
+    let spec = corpus("petstore.json");
+    fixture.rows.set(vec![
+        row(&format!(
+            r#"{{"server_id":"db","transport":"http","alias":"pets","url":"https://api.test","spec_path":"{spec}"}}"#
+        )),
+        row(r#"{"server_id":"remote","alias":"remote","transport":"http","url":"https://remote.test"}"#),
+    ]);
+    let builder = fixture.builder();
+    let mutator = fixture.mutator(&builder);
+    mutator.reload_and_cleanup().await.unwrap();
+    fixture.settle().await;
+    fixture.tools.seed_tools(&["pets-obsolete"]);
+    fixture.owners.write().unwrap().mapping.extend([
+        ("pets-obsolete".to_owned(), "pets".to_owned()),
+        ("remote-read".to_owned(), "remote".to_owned()),
+    ]);
+    mutator.reload_and_cleanup().await.unwrap();
+    fixture.settle().await;
+    let handlers = fixture.tools.tools();
+    assert!(!handlers.contains("pets-obsolete"));
+    assert!(handlers.contains("pets-listpets"));
+    let owners = fixture.owners.read().unwrap();
+    assert!(!owners.mapping.contains_key("pets-obsolete"));
+    assert_eq!(owners.mapping["remote-read"], "remote");
+}
