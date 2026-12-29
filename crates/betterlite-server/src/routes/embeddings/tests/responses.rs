@@ -8,6 +8,7 @@ use axum::http::StatusCode;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::request::Request;
 use betterlite_http_fixture::server::{Serving, serve, serve_each};
 use rstest::rstest;
 use tokio::task::JoinSet;
@@ -287,9 +288,19 @@ async fn cached_vectors_cannot_remove_a_comparison_sentence(
     ])
     .unwrap();
     let (app, state) = cached_gateway(HUB, upstream.address, defaults).await;
+    compare_with_cached_target(app, &state, tag, upstream).await;
+}
+
+async fn compare_with_cached_target(
+    app: Router,
+    state: &ServerState,
+    tag: &str,
+    upstream: Serving<Vec<Request>>,
+) {
     let independent =
         r#"{"model":"routed","input":["target"],"input_type":"feature-extraction","caching":true}"#;
     let vector = answer(app.clone(), independent).await;
+    assert_eq!(vector["data"][0]["embedding"], json!([0.5]));
     state.shared.cache_writes.wait_idle().await;
     assert_eq!(
         answer(app.clone(), independent).await["data"],
@@ -297,7 +308,7 @@ async fn cached_vectors_cannot_remove_a_comparison_sentence(
     );
     let query = format!(r#"{{"model":"routed","input":["source","target"],"caching":true{tag}}}"#);
     let response = answer(app, &query).await;
-    drain_tasks(&state).await;
+    drain_tasks(state).await;
     assert_eq!(
         response["data"],
         json!([{"object":"embedding","index":0,"embedding":0.25}])
@@ -308,6 +319,35 @@ async fn cached_vectors_cannot_remove_a_comparison_sentence(
         compared["inputs"],
         json!({"source_sentence":"source","sentences":["target"]})
     );
+}
+
+#[rstest]
+#[case::startup(false)]
+#[case::catalog(true)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn duplicate_ids_keep_the_selected_task(#[case] catalog: bool) {
+    let upstream = serve_each(vec![
+        reply("200 OK", &[], "[[0.5]]"),
+        reply("200 OK", &[], "[0.25]"),
+    ])
+    .unwrap();
+    let row = |name: &str, task: &str| {
+        format!(
+            "- model_name: {name}\n  model_info: {{id: shared}}\n  litellm_params: {{model: {HUB}, input_type: {task}, api_key: own, api_base: http://{}}}",
+            upstream.address
+        )
+    };
+    let vectors = row("other", "feature-extraction");
+    let comparisons = row("routed", "similarity");
+    let config = config_for(&format!("model_list:\n{vectors}\n{comparisons}"));
+    let state = state_for(&config);
+    if catalog {
+        let entries = serde_saphyr::from_str(&format!("{comparisons}\n{vectors}")).unwrap();
+        assert!(state.shared.router.install(router_over(&config, entries)));
+    }
+    open_cache(&state);
+    let app = adapters::routes(Arc::clone(&state));
+    compare_with_cached_target(app, &state, "", upstream).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
