@@ -133,7 +133,7 @@ macro_rules! discover {
 }
 // Both gateway entry points forward the same credentials, but only a logged call can omit arguments.
 macro_rules! invoke {
-    ($ports:ident, $variant:ident, $kind:ident, $call:ident, $server:expr, $guardrails:expr) => {{
+    ($ports:ident, $variant:ident, $kind:ident, $call:ident, $server:expr, $guardrails:expr, $progress:ident) => {{
         let input = Invocation::$variant($kind {
             name: $call.name,
             arguments: $call.arguments,
@@ -152,7 +152,9 @@ macro_rules! invoke {
             wire_compat: $call.wire_compat,
             start_time: $call.start_time,
         });
-        execute($ports, input).await.map_err(tool_failure)
+        execute($ports, input, $progress)
+            .await
+            .map_err(tool_failure)
     }};
 }
 type CatalogReply = Result<AggregateToolListing<MCPTool>, Error>;
@@ -211,17 +213,18 @@ impl GatewayBackend for Ports {
     async fn call_tool(
         &self,
         call: ToolCall<'_>,
-        _progress: Option<&dyn ProgressSink>,
+        progress: Option<&dyn ProgressSink>,
     ) -> Result<ToolCallResult, Error> {
-        invoke!(self, Logged, CallToolRequest, call, None, None)
+        invoke!(self, Logged, CallToolRequest, call, None, None, progress)
     }
     async fn execute_tool(
         &self,
         call: ExecuteCall<'_>,
-        _progress: Option<&dyn ProgressSink>,
+        progress: Option<&dyn ProgressSink>,
     ) -> Result<ToolCallResult, Error> {
         let server = call.requested_server_id.as_deref();
-        invoke!(self, Direct, Call, call, server, call.guardrail_context)
+        let guard = call.guardrail_context;
+        invoke!(self, Direct, Call, call, server, guard, progress)
     }
     async fn dispatch_virtual(&self, call: VirtualCall<'_>) -> VirtualReply {
         let context = OperationContext {

@@ -1,7 +1,7 @@
 mod tests;
 use super::{
     Ports, call,
-    execution::{Local, byok},
+    execution::{Local, Managed, byok},
     logs::callback_data,
     tokens::{Database, rows},
 };
@@ -22,6 +22,7 @@ use betterlite_server_mcp::mcp::ops_execution::route::RegistryRouting;
 use betterlite_server_mcp::mcp::ops_execution::types::{
     Call, RequestData, StandardLoggingMcpToolCall,
 };
+use betterlite_server_mcp::mcp::ops_gateway::operation::ProgressSink;
 use std::{
     mem::take,
     sync::{Mutex, PoisonError},
@@ -92,7 +93,11 @@ pub(super) enum Invocation<'call> {
     Direct(Call<'call>),
     Logged(CallToolRequest<'call>),
 }
-pub(super) async fn execute(ports: &Ports, input: Invocation<'_>) -> Reply {
+pub(super) async fn execute(
+    ports: &Ports,
+    input: Invocation<'_>,
+    progress: Option<&dyn ProgressSink>,
+) -> Reply {
     let (request_data, root_path) = match &input {
         Invocation::Direct(call) => (call.request_data, call.root_path),
         Invocation::Logged(call) => (call.request_data, call.root_path),
@@ -111,7 +116,7 @@ pub(super) async fn execute(ports: &Ports, input: Invocation<'_>) -> Reply {
             prefixes: &registry.prefixes,
             stdio: &core.payload.stdio,
         },
-        managed: ports,
+        managed: Managed { ports, progress },
         local: Local {
             ports,
             failure: OnceCell::new(),

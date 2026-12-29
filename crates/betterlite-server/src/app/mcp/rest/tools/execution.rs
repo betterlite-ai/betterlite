@@ -22,6 +22,7 @@ use betterlite_server_mcp::mcp::managed_openapi::ManagedOpenApiError;
 use betterlite_server_mcp::mcp::ops_auth::byok::ByokChecks;
 use betterlite_server_mcp::mcp::ops_execution::local::{LocalCall, LocalToolError, LocalTools};
 use betterlite_server_mcp::mcp::ops_execution::managed::{ManagedCall, ManagedError, ManagedTools};
+use betterlite_server_mcp::mcp::ops_gateway::operation::ProgressSink;
 use betterlite_server_mcp::mcp::tool_call::credentials::{
     OAuthRead, OpenApiAuthInput, resolve_openapi_upstream_auth,
 };
@@ -34,12 +35,7 @@ use betterlite_server_mcp::mcp::upstream_auth::{
 };
 use betterlite_server_mcp::mcp::upstream_client::Caller;
 use secrecy::ExposeSecret as _;
-use std::{
-    collections::BTreeMap,
-    convert::Infallible,
-    future::{Future, ready},
-    sync::Arc,
-};
+use std::{collections::BTreeMap, convert::Infallible, sync::Arc};
 use tokio::sync::OnceCell;
 async fn local_auth(ports: &Ports, call: &LocalCall<'_>) -> Result<OpenApiCallContext, CallError> {
     let source = &call.context;
@@ -145,15 +141,19 @@ impl LocalTools for Local<'_> {
         }
     }
 }
-impl ProgressHost for Ports {
+pub(super) struct Managed<'call> {
+    pub(super) ports: &'call Ports,
+    pub(super) progress: Option<&'call dyn ProgressSink>,
+}
+
+pub(super) struct Progress<'call>(pub(super) &'call dyn ProgressSink);
+
+impl ProgressHost for Progress<'_> {
     type Error = Infallible;
-    fn report(
-        &self,
-        progress: f64,
-        total: Option<f64>,
-    ) -> impl Future<Output = Result<(), Self::Error>> + Send {
+    async fn report(&self, progress: f64, total: Option<f64>) -> Result<(), Self::Error> {
         tracing::debug!(progress, ?total, "MCP tool progress");
-        ready(Ok(()))
+        self.0.report(progress, total).await;
+        Ok(())
     }
 }
 
@@ -173,7 +173,8 @@ fn tool_request<'call>(
     ports: &Ports,
     call: ManagedCall<'call>,
     headers: &'call HeaderSanitizeContext<'call>,
-) -> ToolCall<'call, Ports> {
+    progress: Option<&'call Progress<'call>>,
+) -> ToolCall<'call, Progress<'call>> {
     let core = &ports.mcp.core;
     let hooks = Arc::clone(&ports.hooks);
     ToolCall {
@@ -191,15 +192,15 @@ fn tool_request<'call>(
         header_context: headers,
         client_ip: call.context.client_ip,
         root_path: call.context.root_path,
-        progress: None,
+        progress,
         cancelled: core.health_sources.cancel.child_token(),
         wire_compat: WireCompat::Legacy,
     }
 }
 #[async_trait]
-impl ManagedTools for &Ports {
+impl ManagedTools for Managed<'_> {
     async fn call(&self, request: ManagedCall<'_>) -> Result<ToolCallResult, ManagedError> {
-        let ports = *self;
+        let ports = self.ports;
         let core = &ports.mcp.core;
         let registry = &core.registry;
         let (servers, owners) = routing(ports).await;
@@ -225,7 +226,8 @@ impl ManagedTools for &Ports {
         };
         let scan = ports.scan().await;
         let headers = HeaderSanitizeContext::from(&scan);
-        let call = tool_request(ports, request, &headers);
+        let progress = self.progress.map(Progress);
+        let call = tool_request(ports, request, &headers, progress.as_ref());
         Box::pin(manager.call_tool(call, ports, &mut McpContext::default()))
             .await
             .map_err(managed_error)

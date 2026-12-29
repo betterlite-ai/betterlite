@@ -71,7 +71,7 @@ impl ToolCallPorts for Ports {
     }
     async fn execute_mcp_tool(&self, call: ExecuteToolCall<'_>) -> Result<ToolCallResult, Failure> {
         let root = &self.upstream.clients.settings.scalar_root_path;
-        execute(self, Invocation::Direct(direct(&call, root))).await
+        execute(self, Invocation::Direct(direct(&call, root)), None).await
     }
     async fn virtual_search(&self, call: VirtualSearchCall<'_>) -> VirtualReply {
         let context = gateway_context(call.auth, call.mcp, call.oauth2_headers, call.client_ip);

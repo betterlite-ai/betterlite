@@ -168,7 +168,10 @@ async fn virtual_catalog() {
 
 use betterlite_http::proxy::limits::TransportLimits;
 
-use super::{execution::Local, tool_reply};
+use super::{
+    execution::{Local, Managed, Progress},
+    tool_reply,
+};
 
 #[rstest]
 #[case::absent(
@@ -343,7 +346,10 @@ async fn registered_local_tool() {
 
 #[tokio::test]
 async fn missing_managed_tool() {
-    let executor = &ports();
+    let executor = Managed {
+        ports: &ports(),
+        progress: None,
+    };
     let call = ManagedCall {
         context: context(),
         server_name: "unknown",
@@ -562,13 +568,26 @@ pub(super) fn operation(caller: UserAPIKeyAuth) -> OperationContext {
 
 use std::fs;
 
+use async_trait::async_trait;
 use betterlite_mcp::client::tools::progress::ProgressHost as _;
+use betterlite_server_mcp::mcp::ops_gateway::operation::ProgressSink;
 use betterlite_server_mcp::mcp::tool_listing::alerts::AlertType;
 use tracing::{Level, subscriber::set_default};
 
+struct Capture(OnceCell<(u64, Option<u64>)>);
+
+#[async_trait]
+impl ProgressSink for Capture {
+    async fn report(&self, progress: f64, total: Option<f64>) {
+        self.0
+            .set((progress.to_bits(), total.map(f64::to_bits)))
+            .unwrap();
+    }
+}
+
 #[tokio::test]
 async fn reports_progress() {
-    let ports = ports();
+    let capture = Capture(OnceCell::new());
     let file = tempfile::NamedTempFile::new().unwrap();
     let subscriber = tracing_subscriber::fmt()
         .with_writer(Arc::new(file.reopen().unwrap()))
@@ -576,7 +595,14 @@ async fn reports_progress() {
         .with_ansi(false)
         .finish();
     let guard = set_default(subscriber);
-    ports.report(3.0_f64, Some(4.0_f64)).await.unwrap();
+    Progress(&capture)
+        .report(3.0_f64, Some(4.0_f64))
+        .await
+        .unwrap();
+    assert_eq!(
+        capture.0.get(),
+        Some(&(3.0_f64.to_bits(), Some(4.0_f64.to_bits())))
+    );
     drop(guard);
     let logs = fs::read_to_string(file.path()).unwrap();
     assert!(logs.contains("MCP tool progress"));

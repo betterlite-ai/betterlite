@@ -31,8 +31,9 @@ use futures_util::future::BoxFuture;
 use rmcp::{
     RoleServer, ServerHandler,
     model::{
-        ErrorData, JsonObject, ListToolsResult, PaginatedRequestParams, ProtocolVersion,
-        ServerCapabilities, ServerConfig, Tool,
+        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorData,
+        JsonObject, ListToolsResult, PaginatedRequestParams, ProgressNotificationParam,
+        ProtocolVersion, ServerCapabilities, ServerConfig, Tool,
     },
     service::RequestContext,
     transport::streamable_http_server::{
@@ -81,6 +82,7 @@ async fn register(state: &ServerState, server: MCPServer) {
 
 async fn send(app: &Router, path: &str, body: &'static str) -> Response {
     let request = Request::post(path)
+        .extension(ConnectInfo("127.0.0.1:8080".parse::<SocketAddr>().unwrap()))
         .header(header::AUTHORIZATION, "Bearer sk-master")
         .header(header::HOST, "gateway.example")
         .header(header::ACCEPT, "application/json, text/event-stream")
@@ -283,6 +285,19 @@ impl ServerHandler for Reader {
             .with_instructions("Read upstream")
     }
 
+    async fn call_tool(
+        &self,
+        _request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let token = context.meta.get_progress_token().unwrap();
+        let update = ProgressNotificationParam::new(token, 3.0_f64).with_total(7.0_f64);
+        context.peer.notify_progress(update).await.unwrap();
+        Ok(CallToolResponse::from(CallToolResult::success(vec![
+            ContentBlock::text("done reading"),
+        ])))
+    }
+
     fn list_tools(
         &self,
         _request: Option<PaginatedRequestParams>,
@@ -295,6 +310,35 @@ impl ServerHandler for Reader {
         ];
         ready(Ok(ListToolsResult::with_all_items(Vec::from(tools))))
     }
+}
+
+#[tokio::test]
+async fn forwards_tool_progress() {
+    let (address, mut tasks) = serve_instructions().await;
+    let state = state_for(&master_key_config());
+    register_reader(&state, address).await;
+    let app = mount_public(Router::new(), &state);
+    state
+        .shared
+        .mcp_registry
+        .owners
+        .write()
+        .unwrap()
+        .mapping
+        .insert("test_srv-hidden".to_owned(), "test_srv".to_owned());
+    let request = r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"test_srv-hidden","arguments":{},"_meta":{"progressToken":"host-42"}}}"#;
+    let response = send(&app, "/mcp/", request).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let payload = text(response).await;
+    let update = payload
+        .lines()
+        .find(|line| line.contains("notifications/progress"))
+        .unwrap();
+    assert!(update.contains(r#""progressToken":"host-42""#), "{update}");
+    assert!(update.contains(r#""progress":3"#), "{update}");
+    assert!(update.contains(r#""total":7"#), "{update}");
+    assert!(payload.contains("done reading"), "{payload}");
+    tasks.shutdown().await;
 }
 
 const DISCOVER: &str = r#"{"model":"chat","input":"Name a prime","stream":true,"tools":[{"type":"mcp","server_label":"Reader","server_url":"https://gateway.example/mcp/test%5Fsrv","allowed_tools":["lookup"]}]}"#;
