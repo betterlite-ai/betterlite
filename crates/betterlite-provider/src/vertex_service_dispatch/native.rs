@@ -1,7 +1,11 @@
 use std::time::Duration;
 
+use super::files::Storage;
 use betterlite_config::sections::studio_identity::Settings as StudioSettings;
 use betterlite_config::sections::vertex_credential_sources::VertexSettings;
+use betterlite_config::sections::vertex_credential_sources::credential_source::{
+    ConfiguredCredentials, CredentialDecodeError,
+};
 use betterlite_config::sections::vertex_schema_shaping::Settings;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody, text_headers};
 use betterlite_http::proxy::transport_error::TransportError;
@@ -28,6 +32,7 @@ use betterlite_vertex::vertex_files::error::VertexFilesError;
 use betterlite_vertex::vertex_rag_ingest::error::RagIngestError;
 use betterlite_vertex::vertex_rag_ingest::execution::{RagIngest, StoreRequest};
 use http::Method;
+use std::sync::Arc;
 use thiserror::Error;
 
 use super::batches::run_batch;
@@ -71,6 +76,8 @@ pub struct Generation<'call> {
 pub enum NativeError {
     #[error("a native Vertex service needs a Vertex service request and deployment")]
     Unsupported,
+    #[error(transparent)]
+    Credentials(#[from] CredentialDecodeError),
     #[error(transparent)]
     Batch(#[from] VertexBatchLifecycleError),
     #[error(transparent)]
@@ -185,5 +192,48 @@ impl<Transport: CacheTransport, Fetch: ProtectedGet> Services<'_, Transport, Fet
             body: &response.body,
         })?;
         Ok(VertexServiceResult::Generated(Box::new(generated)))
+    }
+}
+
+impl NativeError {
+    #[must_use]
+    pub fn status(&self) -> u16 {
+        match self {
+            Self::Batch(error) => error.status_code(),
+            Self::File(error) => error.status_code().unwrap_or(500),
+            Self::Operation(OperationError::Provider { response }) => response.status,
+            Self::Credentials(_)
+            | Self::Agent(_)
+            | Self::Ingestion(_)
+            | Self::Content(_)
+            | Self::Headers(_)
+            | Self::Operation(_)
+            | Self::Url(_)
+            | Self::Encode(_)
+            | Self::Transport(_)
+            | Self::Unsupported => 500,
+        }
+    }
+}
+
+impl VertexServicePrepared {
+    pub fn resolved(
+        api_base: Option<String>,
+        project: Option<String>,
+        location: Option<String>,
+        account: Option<String>,
+    ) -> Result<Self, NativeError> {
+        let credentials = account
+            .map(ConfiguredCredentials::from_text)
+            .transpose()?
+            .map(Arc::new);
+        Ok(Self {
+            api_base,
+            project,
+            location,
+            credentials,
+            custom_endpoint: false,
+            storage: Storage::default(),
+        })
     }
 }

@@ -1,11 +1,13 @@
 use super::BatchListRouteState;
 use super::{credentials, response, transport};
+use crate::api::batch_create_route::provider::batch_transport;
 use crate::auth::auth_model_patterns::ModelPatternRule;
 use axum::Json;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_auth::auth_model_lists::wildcard::ExpansionContext;
+use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::batch_list_route::BatchListRouteInput;
 use betterlite_core::api::batch_list_route::page::BatchListRouteResult;
 use betterlite_core::api::file_credentials::routing::authorized_credentials;
@@ -156,13 +158,16 @@ async fn list_credential_page(
     data: JsonObject,
     model: Option<&str>,
 ) -> Response {
-    let provider_input = transport::provider_input(
+    let mut provider_input = transport::provider_input(
         provider,
         input,
         credentials::text_field(&data, "api_base"),
         credentials::text_field(&data, "api_key").map(secrecy::SecretString::from),
         credentials::text_field(&data, "organization"),
     );
+    if provider == "vertex_ai" {
+        provider_input.vertex = Some((batch_transport(&state.server, ApiLimits::default()), data));
+    }
     match run_provider_page(state, provider_input).await {
         Ok(page) => match model {
             Some(model_name) => Json(page.encode_for_model(model_name)).into_response(),

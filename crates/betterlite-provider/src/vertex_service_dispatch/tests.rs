@@ -287,3 +287,37 @@ mod buffered;
 mod capabilities;
 mod files;
 mod retrieval;
+
+#[test]
+fn gateway_preserves_upstream_status_and_loads_one_account() {
+    use super::native::NativeError;
+    use crate::operation::OperationError;
+    use betterlite_http::proxy::UpstreamResponse;
+    use http::HeaderMap;
+
+    let response = UpstreamResponse {
+        status: 429,
+        headers: HeaderMap::new(),
+        body: Vec::new(),
+    };
+    let failed = NativeError::Operation(OperationError::Provider {
+        response: Box::new(response),
+    });
+    assert_eq!(failed.status(), 429);
+    assert_eq!(NativeError::Unsupported.status(), 500);
+    let entry = VertexServicePrepared::resolved(
+        Some("base".to_owned()),
+        Some("a".to_owned()),
+        Some("west".to_owned()),
+        Some("account.json".to_owned()),
+    )
+    .unwrap();
+    assert_eq!(entry.project.as_deref(), Some("a"));
+    assert_eq!(
+        entry.credentials.as_deref().unwrap().as_text(),
+        Some("account.json")
+    );
+    assert_eq!(entry.api_base.as_deref(), Some("base"));
+    assert_eq!(entry.location.as_deref(), Some("west"));
+    assert!(!entry.custom_endpoint);
+}

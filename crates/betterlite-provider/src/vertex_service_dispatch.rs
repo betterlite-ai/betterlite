@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 pub mod batches;
 pub mod files;
+pub mod gateway;
 pub mod native;
 pub mod retrieval;
 mod tests;

@@ -1,3 +1,4 @@
+use super::credentials::text_field;
 use axum::http::StatusCode;
 use axum::response::Response;
 use betterlite_config::sections::xai_identity::Settings as XaiSettings;
@@ -16,7 +17,9 @@ use betterlite_core::api::batch_provider_list::{
     BatchListProvider, BatchProviderList, BatchProviderListInput,
 };
 use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings;
+use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::batch_records::WireDecodeLimits;
 use betterlite_openai::batches::BatchesApi;
 use betterlite_openai::batches::error::{BatchesError, SdkError};
@@ -25,10 +28,12 @@ use betterlite_openai::batches::records::BatchPage;
 use betterlite_openai::batches::sdk::{ClientSettings, Connection, TimeoutError};
 use betterlite_openai::xai_batches::error::XaiBatchesError;
 use betterlite_openai::xai_batches::execution::{CallContext, XaiBatches};
+use betterlite_provider::vertex_service_dispatch::{gateway::Gateway, native::NativeError};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::SecretString;
 
 pub(crate) struct ProviderInput {
+    pub(super) vertex: Option<(Gateway, JsonObject)>,
     provider: BatchListProvider,
     after: Option<String>,
     limit: Option<i64>,
@@ -44,6 +49,7 @@ pub(crate) fn provider_input(
     organization: Option<String>,
 ) -> ProviderInput {
     ProviderInput {
+        vertex: None,
         provider: BatchListProvider::from(provider.to_owned()),
         after: route.query.after.clone(),
         limit: route.query.limit,
@@ -57,15 +63,22 @@ pub(crate) async fn list(
     settings: &ResourceSdkSettings,
     secrets: &LiveSecrets,
     xai_settings: &XaiSettings,
-    input: ProviderInput,
+    mut input: ProviderInput,
 ) -> Result<BatchListRouteResult, ProviderError> {
     validate_batch_list_limit(input.limit).map_err(ProviderError::Limit)?;
     let resolved = BatchProviderList {
         settings: settings.clone(),
         secrets: secrets.clone(),
     };
+    let vertex = input.vertex.take();
+    let mut request = provider_request(input);
+    if let Some((_gateway, data)) = &vertex {
+        request.vertex_project = text_field(data, "vertex_project");
+        request.vertex_location = text_field(data, "vertex_location");
+        request.vertex_credentials = data.get("vertex_credentials").map(transcode).transpose()?;
+    }
     let result = resolved
-        .run(&provider_request(input))
+        .run(&request)
         .await
         .map_err(ProviderError::Prepare)?;
     let call = result.call;
@@ -75,12 +88,13 @@ pub(crate) async fn list(
         max_event_bytes: limits.max_event_bytes,
         max_items: limits.max_items,
     };
-    execute_call(client, xai_settings, call, decode_limits).await
+    execute_call(client, xai_settings, call, vertex, decode_limits).await
 }
 async fn execute_call(
     client: &ProxiedClient,
     xai_settings: &XaiSettings,
     call: BatchProviderListCall,
+    vertex: Option<(Gateway, JsonObject)>,
     decode_limits: WireDecodeLimits,
 ) -> Result<BatchListRouteResult, ProviderError> {
     let BatchProviderListCall {
@@ -97,9 +111,12 @@ async fn execute_call(
         BatchListProviderCall::Azure(_) => Err(ProviderError::Unsupported {
             provider: BatchListProvider::Azure.name().to_owned(),
         }),
-        BatchListProviderCall::VertexAi(_) => Err(ProviderError::Unsupported {
-            provider: BatchListProvider::VertexAi.name().to_owned(),
-        }),
+        BatchListProviderCall::VertexAi(provider) => {
+            let (gateway, _fields) = vertex.ok_or_else(|| ProviderError::Unsupported {
+                provider: BatchListProvider::VertexAi.name().to_owned(),
+            })?;
+            Ok(gateway.list(window, *provider).await?)
+        }
     }
 }
 async fn run_openai_list(
@@ -200,6 +217,10 @@ fn batches_api(client: &ProxiedClient) -> BatchesApi<HttpConstructor> {
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ProviderError {
     #[error(transparent)]
+    Vertex(#[from] NativeError),
+    #[error(transparent)]
+    Fields(#[from] ResponseRewriteError),
+    #[error(transparent)]
     Limit(#[from] BatchListLimitError),
     #[error(transparent)]
     Prepare(#[from] BatchProviderListError),
@@ -216,6 +237,10 @@ pub(crate) enum ProviderError {
 }
 pub(crate) fn failure_response(error: &ProviderError) -> Response {
     let status = match error {
+        ProviderError::Vertex(failure) => {
+            StatusCode::from_u16(failure.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
+        }
+        ProviderError::Fields(_) => StatusCode::INTERNAL_SERVER_ERROR,
         ProviderError::Prepare(BatchProviderListError::Secret(_)) => {
             StatusCode::INTERNAL_SERVER_ERROR
         }
