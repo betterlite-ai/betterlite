@@ -778,6 +778,20 @@ def test_text_unsupported(policy_server: TextServer) -> None:
     assert not policy_server.calls
 
 
+class ToolMock(TypedDict):
+    tool_choice: str
+    mock_response: str
+
+
+class TextOptions(TypedDict, total=False):
+    mock_response: str
+    mock_tool_calls: JsonValue
+    max_completion_tokens: int
+    drop_params: bool
+    stream: bool
+    allowed_openai_params: list[str]
+
+
 class InceptionCall(TypedDict):
     prompt: str
     model: str

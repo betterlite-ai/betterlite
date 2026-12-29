@@ -27,7 +27,6 @@ from test_containers_files import CONTAINER_ID, FILE_ID, FileServer
 from test_file_calls import FILES_PATH, FileCallServer
 from test_native_router_call import RouterServer
 from test_videos_calls import VideoServer
-from typing_extensions import TypedDict
 
 import betterlite
 from betterlite import exceptions as errors
@@ -59,6 +58,7 @@ class Reference(Protocol):
 
 LITELLM: Reference = importlib.import_module("litellm")
 policy_server = text.policy_server
+FIREWORKS = "fireworks_ai/llama-v3p1-8b-instruct"
 TOGETHER = "together_ai/model"
 RESPONSE_STREAM: TypeAdapter[ResponseStream] = TypeAdapter(InstanceOf[ResponseStream])
 STREAM: TypeAdapter[TextStream] = TypeAdapter(InstanceOf[TextStream])
@@ -293,21 +293,13 @@ def test_calls_async_unknown() -> None:
     with pytest.raises(ValueError, match="atranscription"):
         asyncio.run(router.atranscription(b"audio", "public"))
 
-class TextOptions(TypedDict, total=False):
-    mock_response: str
-    mock_tool_calls: JsonValue
-    max_completion_tokens: int
-    drop_params: bool
-    stream: bool
-    allowed_openai_params: list[str]
-
 class TestText:
     @pytest.fixture(autouse=True)
     def _setup(self, policy_server: text.TextServer) -> None:
         self.url = policy_server.url
         self.calls = policy_server.calls
 
-    @pytest.mark.parametrize(("model", "options", "want", "drop"), [
+    @pytest.mark.parametrize(("model", "opts", "want", "drop"), [
         ("text-completion-openai/bar", {}, "done hello", False),
         (text.TEXT_MODEL, {"mock_response": text.MOCK_TEXT}, text.MOCK_TEXT, False),
         ("text-completion-inception/mercury-coder", {"mock_tool_calls": text.MOCK_TOOL_CALLS},
@@ -316,29 +308,37 @@ class TestText:
         (text.TEXT_MODEL, {"drop_params": False, "max_completion_tokens": 2,
                            "mock_response": "local"}, "local", True),
     ])
-    def test_calls_text(self, model: str, options: TextOptions, want: str, *, drop: bool) -> None:
+    def test_calls_text(self, model: str, opts: text.TextOptions, want: str, *, drop: bool) -> None:
         betterlite.drop_params = drop
-        target = model if options else "text-completion-openai/foo"
+        target = model if opts else "text-completion-openai/foo"
         router = router_for(self.url, target, group=model)
-        sync = router.text_completion(model, "hello", **options)
-        replies = sync, asyncio.run(router.atext_completion(model, "hello", **options))
+        sync = router.text_completion(model, "hello", **opts)
+        replies = sync, asyncio.run(router.atext_completion(model, "hello", **opts))
         assert [TEXT_REPLY.validate_python(r).choices[0].text for r in replies] == [want, want]
         calls = [(call["path"], call["body"]["model"]) for call in self.calls]
-        assert calls == ([] if options else [(text.TEXT_PATH, "bar"), (text.TEXT_PATH, "foo")])
+        assert calls == ([] if opts else [(text.TEXT_PATH, "bar"), (text.TEXT_PATH, "foo")])
 
     @pytest.mark.parametrize("drop", [False, True])
     def test_calls_text_bias(self, *, drop: bool) -> None:
-        model = "fireworks_ai/llama-v3p1-8b-instruct"
-        router = router_for(self.url, model, group=model)
-        router.text_completion(model, "hello", logit_bias={12: -3}, drop_params=drop)
+        router = router_for(self.url, FIREWORKS, group=FIREWORKS)
+        router.text_completion(FIREWORKS, "hello", logit_bias={12: -3}, drop_params=drop)
         (sent,) = self.calls
         assert sent["body"]["model"] == "accounts/fireworks/models/llama-v3p1-8b-instruct"
         assert sent["body"]["logit_bias"] == {"12": -3}
 
+    def test_text_fireworks_alias(self) -> None:
+        router = router_for(self.url, FIREWORKS, group=FIREWORKS)
+        opts: text.ToolMock = {"tool_choice": "required", "mock_response": "mocked"}
+        with pytest.raises(errors.UnsupportedParamsError, match="tool_choice"):
+            router.text_completion(FIREWORKS, "hi", **opts)
+        sent = router.text_completion(FIREWORKS, "hi", base_model="firerouter/long-context", **opts)
+        assert TEXT_REPLY.validate_python(sent).choices[0].text == "mocked"
+        assert not self.calls
+
     @pytest.mark.parametrize("model", [TOGETHER, text.TEXT_MODEL])
     def test_calls_text_keyword_stream(self, model: str) -> None:
         router = router_for(self.url, model, group=model)
-        opts: TextOptions = {"max_completion_tokens": 2, "stream": True}
+        opts: text.TextOptions = {"max_completion_tokens": 2, "stream": True}
         if model == text.TEXT_MODEL:
             opts["allowed_openai_params"] = ["max_completion_tokens"]
         stream = STREAM.validate_python(router.text_completion(model, "hi", **opts))
