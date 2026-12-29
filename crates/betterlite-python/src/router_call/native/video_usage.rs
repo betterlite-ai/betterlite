@@ -144,12 +144,15 @@ impl GenericCallExecutor for Observed<Executor> {
             return Ok(reply);
         };
         let facts = request_facts(&args);
-        let mut hidden = inner.hidden_params();
-        if let Some(id) = facts.deployment_id {
-            hidden.insert("model_id".to_owned(), Json::Text(id.to_owned()));
+        let response = Response::Attributed(inner.hidden_params());
+        let mut route = self.stamp(response, facts.model_group, &args).await?;
+        if facts.deployment_id.is_some()
+            && let Some(Json::Object(headers)) = route.get_mut("additional_headers")
+            && let Some(Json::Number(rpm)) = headers.get_mut("x-ratelimit-remaining-requests")
+            && let Some(left) = rpm.as_i64()
+        {
+            *rpm = Number::from(left.saturating_sub(1));
         }
-        let response = Response::Attributed(hidden);
-        let route = self.stamp(response, facts.model_group, &args).await?;
         Ok(GenericOutcome::Stream(Box::new(Stamped(inner, route))))
     }
 }

@@ -165,9 +165,9 @@ impl Endpoints {
     ) -> PyResult<Py<PyAny>> {
         let failed = |error| Error::Call(caller_error(error, &self.redactor));
         let (messages, complete_response) = if asynchronous {
+            let scope = AttemptScope::default();
             let call = TextCompletion(prompt);
-            let scope = &AttemptScope::default();
-            let send = self.single.async_call(&model, call, args.clone(), scope);
+            let send = self.single.async_call(&model, call, args.clone(), &scope);
             let answer = send.await.map_err(Error::Call)?;
             if let AsyncAnswer::Response(body) = &answer
                 && let Some(handoff) = chat_handoff(body)

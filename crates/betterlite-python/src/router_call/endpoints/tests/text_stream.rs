@@ -248,7 +248,7 @@ async fn read_limited_text(address: SocketAddr, count: &AtomicUsize) {
     assert_no_text_attempt(&router).await;
 }
 
-fn assert_text_route(stream: &Py<PyAny>) {
+fn assert_text_route(stream: &Py<PyAny>, remaining: i64) {
     let raw = Python::attach(|py| {
         let value = stream.bind(py).call_method0("hidden_params")?;
         value.extract::<String>()
@@ -270,36 +270,40 @@ fn assert_text_route(stream: &Py<PyAny>) {
     rate("x-ratelimit-remaining-output-tokens", 2989);
     rate("x-ratelimit-reset-output-tokens", 50);
     rate("x-ratelimit-limit-requests", 10);
-    rate("x-ratelimit-remaining-requests", 9);
+    rate("x-ratelimit-remaining-requests", remaining);
     rate("x-ratelimit-limit-tokens", 100);
     rate("x-ratelimit-remaining-tokens", 85);
 }
 
-#[test]
-fn endpoint_text_stream_headers() {
+#[rstest]
+#[case::fresh(None, 9)]
+#[case::used(Some(1), 8)]
+fn endpoint_text_stream_headers(#[case] used: Option<i64>, #[case] remaining: i64) {
     Python::initialize();
-    let operation = async {
+    let operation = async move {
         let upstream = complete_sse(&text_stream_body(TEXT_USAGE, false));
         let (router, native) = routed_text_native(upstream.address);
         let keys = endpoint_keys(TEXT_MODEL);
         let counters = &router.caches.counters;
-        counters.write(&keys.rpm, 1, None);
+        if let Some(count) = used {
+            counters.write(&keys.rpm, count, None);
+        }
         counters.write(&keys.tpm, 15, None);
         counters.write(&keys.tpm.replace(":tpm:", ":itpm:"), 7, None);
         counters.write(&keys.tpm.replace(":tpm:", ":otpm:"), 11, None);
         let stream = open_routed_text(&native).await?;
-        assert_text_route(&stream);
+        assert_text_route(&stream, remaining);
         let read = Python::attach(|py| into_future(stream.bind(py).call_method0("anext_chunk")?))?;
         let first = read.await?;
         let raw = Python::attach(|py| first.extract::<String>(py))?;
         let chunk: StreamChunk = serde_json::from_str(&raw).unwrap();
         let delta = &chunk.choices.first().unwrap().delta;
         assert_eq!(delta.content.as_deref(), Some("h"));
-        assert_text_route(&stream);
+        assert_text_route(&stream, remaining);
         let close = Python::attach(|py| into_future(stream.bind(py).call_method0("aclose")?))?;
         drop(close.await?);
         upstream.finish().unwrap();
-        assert_eq!(counters.read(&keys.rpm), Some(1));
+        assert_eq!(counters.read(&keys.rpm), used);
         assert_eq!(counters.read(&keys.tpm), Some(15));
         assert_eq!(counters.successes_for_minute("first"), 0);
         assert_eq!(counters.failures_for_minute("first"), 0);
