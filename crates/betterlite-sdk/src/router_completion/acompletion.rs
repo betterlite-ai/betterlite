@@ -204,11 +204,11 @@ async fn attempt_arguments(
     start_async_mirrors(router, &mut params, context)?;
     let model_name = text_field(&deployment.litellm_params, "model")?;
     let mut arguments = finish_arguments(router, &mut params, context, ClientKind::Async)?;
+    context.model_name = Some(text_field(&arguments, "model")?.to_owned());
     router.record_count(model_name, CountKind::Total);
     arguments.shift_remove(SILENT_MODEL);
     arguments.shift_remove(INCLUDE_FALLBACK_ERRORS);
     let compacted = compaction.compact(&deployment, arguments).await?;
-    context.model_name = Some(text_field(&compacted, "model")?.to_owned());
     let slot = parts.clients.slot(&deployment, &context.request)?;
     Ok((compacted, slot))
 }
