@@ -21,7 +21,7 @@ mod text_chat_projection;
 mod text_defaults;
 mod unsupported_operation;
 
-use std::{fs, io};
+use std::{fs, io, iter};
 
 use super::completion;
 use crate::bedrock_dispatch::frames::projection::UsageMode;
@@ -814,7 +814,7 @@ async fn wrapper_relays_usage_before_ending(#[case] fails: bool) {
     );
     let chunk = ProviderChunk::Json(Box::new(serde_json::from_str(&report).unwrap()));
     let failure = fails.then(|| Err(io::Error::other("read failed")));
-    let upstream = stream::iter(std::iter::once(Ok(chunk)).chain(failure));
+    let upstream = stream::iter(iter::once(Ok(chunk)).chain(failure));
     let mut encoded = provider_frames(upstream, "chatgpt", &request, "up");
     let bytes = encoded.next().await.unwrap().unwrap();
     let data = bytes.strip_prefix(b"data: ").unwrap();

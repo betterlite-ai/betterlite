@@ -37,7 +37,7 @@ pub enum ClosingError {
 
 pub struct Accumulator {
     assembly_model: String,
-    chunks: Vec<StreamRecord>,
+    chunks: Option<Vec<StreamRecord>>,
     cost: Option<Decimal>,
     closing: Option<Chunk>,
     remaining: usize,
@@ -45,7 +45,6 @@ pub struct Accumulator {
     sent_first_chunk: bool,
     sent_last_chunk: bool,
     finish_reason: Option<String>,
-    omit_usage: bool,
 }
 
 impl Default for Accumulator {
@@ -70,9 +69,8 @@ impl Accumulator {
         let decoded = serde_json::to_value(messages).and_then(serde_json::from_value);
         Self {
             assembly_model: model.to_owned(),
-            omit_usage: !include_usage,
             messages: decoded.ok(),
-            chunks: Vec::new(),
+            chunks: include_usage.then(Vec::new),
             cost: header.filter(|cost| *cost > Decimal::ZERO),
             closing: None,
             remaining: limit,
@@ -117,9 +115,11 @@ impl Accumulator {
         } else {
             show.then(|| body.clone())
         };
-        // Projection supplies the empty arguments string for a name-only function delta.
-        let record = serde_json::to_vec(&Report { body: &body, usage })?;
-        self.chunks.push(serde_json::from_slice(&record)?);
+        if let Some(chunks) = &mut self.chunks {
+            // Projection supplies the empty arguments string for a name-only function delta.
+            let record = serde_json::to_vec(&Report { body: &body, usage })?;
+            chunks.push(serde_json::from_slice(&record)?);
+        }
         let _discarded = projected.chunk.service_tier.take_if(|_| !show);
         let fingerprint = self.keep_identity(projected.chunk, alias, &mut body, given);
         if let Some(record) = &mut private
@@ -211,16 +211,16 @@ impl Accumulator {
             body.choices = vec![empty(Some(pending.unwrap_or_else(|| String::from("stop"))))];
             frames.push(serde_json::from_slice(&serde_json::to_vec(&body)?)?);
         }
-        if finished.omit_usage {
+        let Some(chunks) = finished.chunks.as_deref() else {
             return Ok(frames);
-        }
+        };
         body.choices = vec![empty(None)];
         let mut assembled = match finished.assemble(counter, body.created).await {
             Ok(usage) => usage,
             Err(error @ ClosingError::Assembly(AssemblyError::Usage(_))) => return Err(error),
             Err(error) => {
                 tracing::warn!(%error, "using reported totals after stream assembly failed");
-                reported_totals(&finished.chunks)?
+                reported_totals(chunks)?
             }
         };
         assembled.cost = finished.cost;
@@ -236,7 +236,7 @@ impl Accumulator {
         created: u64,
     ) -> Result<Usage, ClosingError> {
         let request = Request {
-            chunks: Some(&self.chunks),
+            chunks: self.chunks.as_deref(),
             messages: self.messages.as_deref(),
             logging: None,
             costs: &NoCosts,
