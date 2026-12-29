@@ -585,13 +585,10 @@ const FRESH: &str = r#"{"openrouter/fresh":{"litellm_provider":"openrouter","mod
 const NIGHT: &str = r#"[{"model_name":"night","litellm_params":{"model":"openrouter/fresh"},
     "model_info":{"id":"night-id","off_peak_pricing":{"input_cost_per_token":1}}}]"#;
 
-#[test]
-fn follow_replay_order() {
-    check_replay_order("fresh", "fresh");
-    check_replay_order("gpt-4.1", "azure/gpt-41");
-}
-
-fn check_replay_order(name: &str, base: &str) {
+#[rstest]
+#[case::bare("fresh", "fresh")]
+#[case::aliased("gpt-4.1", "azure/gpt-41")]
+fn follow_replay_order(#[case] name: &str, #[case] base: &str) {
     let source = r#"{"model_name":"night","litellm_params":{"model":"openrouter/fresh"},
         "model_info":{"id":"night-id","off_peak_pricing":{"input_cost_per_token":1}}}"#;
     let priced = r#"{"model_name":"priced","litellm_params":{"model":"azure/other"},
@@ -836,22 +833,26 @@ fn follow_full_registry() {
     );
 }
 
-#[test]
-fn follow_hosted_capabilities() {
+#[rstest]
+#[case::reasoning("reasoning_effort")]
+#[case::web_search("web_search_options")]
+fn follow_hosted_capabilities(#[case] name: &str) {
     let router = build("[]", "{}");
     let capable = r#"{"perplexity/capable-model":{"litellm_provider":"perplexity","mode":"chat",
         "supports_reasoning":true,"supports_web_search":true}}"#;
     let plain = r#"{"perplexity/capable-model":{"litellm_provider":"perplexity","mode":"chat"}}"#;
-    for (catalog, expected) in [(capable, true), (plain, false)] {
-        swap(&router, catalog);
+    let parameter = Json::Text(name.to_owned());
+    let supported = || {
         let info = router.model_info("perplexity/capable-model", None).unwrap();
         let Json::List(params) = &info["supported_openai_params"] else {
             panic!("expected the hosted provider's supported parameters");
         };
-        for name in ["reasoning_effort", "web_search_options"] {
-            assert_eq!(params.contains(&Json::Text(name.to_owned())), expected);
-        }
-    }
+        params.contains(&parameter)
+    };
+    swap(&router, capable);
+    assert!(supported());
+    swap(&router, plain);
+    assert!(!supported());
 }
 
 #[test]
