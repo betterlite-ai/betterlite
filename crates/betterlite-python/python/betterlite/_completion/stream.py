@@ -1,6 +1,9 @@
 from collections.abc import AsyncIterator, Awaitable, Iterator
 from typing import Protocol, TypeAlias
 
+from pydantic import JsonValue
+
+from betterlite._completion.arguments import JSON_OBJECT
 from betterlite._completion.wire import (
     CHUNK,
     WireChoice,
@@ -11,6 +14,7 @@ from betterlite._completion.wire import (
     WireStreamChoice,
     WireUsage,
 )
+from betterlite._native import NativeRouterChatStream
 from betterlite.types.utils import (
     Choices,
     Delta,
@@ -115,11 +119,13 @@ class CustomStreamWrapper:
     source: ChunkSource
     closed: bool
     sent_first: bool
+    _finish_hidden: dict[str, JsonValue] | None
 
     def __init__(self, source: ChunkSource) -> None:
         self.source = source
         self.closed = False
         self.sent_first = False
+        self._finish_hidden = None
 
     def __iter__(self) -> Iterator[ModelResponseStream]:
         return self
@@ -128,13 +134,36 @@ class CustomStreamWrapper:
         # only the first chunk carries the assistant role LiteLLM writes
         first = not self.sent_first
         self.sent_first = True
-        return chunk_from_wire(CHUNK.validate_json(text), first=first)
+        wire = CHUNK.validate_json(text)
+        chunk = chunk_from_wire(wire, first=first)
+        params = wire.get("hidden_params")
+        if params is not None and "usage" in params:
+            match self.source, chunk:
+                case NativeRouterChatStream() as source, ModelResponseStream(_hidden_params=hidden):
+                    route = JSON_OBJECT.validate_json(source.hidden_params())
+                    if "_router_text_stream_options" in route:
+                        hidden["usage"] = params["usage"]
+                        self._finish_hidden = hidden
+                case object(), object():
+                    pass
+        return chunk
+
+    def _finish_usage(self) -> None:
+        match self.source:
+            case NativeRouterChatStream() as source if self._finish_hidden is not None:
+                update = source.finish_usage()
+                if update is not None:
+                    self._finish_hidden["usage"] = JSON_OBJECT.validate_json(update)
+                self._finish_hidden = None
+            case object():
+                pass
 
     def __next__(self) -> ModelResponseStream:
         if self.closed:
             raise StopIteration
         text = self.source.next_chunk()
         if text is None:
+            self._finish_usage()
             raise StopIteration
         return self._chunk(text)
 
@@ -146,6 +175,7 @@ class CustomStreamWrapper:
             raise StopAsyncIteration
         text = await self.source.anext_chunk()
         if text is None:
+            self._finish_usage()
             raise StopAsyncIteration
         return self._chunk(text)
 
