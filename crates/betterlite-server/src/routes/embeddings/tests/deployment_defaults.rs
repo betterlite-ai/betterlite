@@ -142,6 +142,249 @@ async fn hub_merges_selected_defaults_and_headers(
     assert!(options.get("input_type").is_none());
 }
 
+async fn outbound_body(
+    params: &str,
+    selected: &str,
+    stale: Option<&str>,
+    overrides: &str,
+    response: &str,
+) -> JsonValue {
+    let upstream = serve(reply("200 OK", &[], response), Duration::ZERO).unwrap();
+    let rows = |options: &str| {
+        format!(
+            "- model_name: emb\n  litellm_params: {{{params}, api_base: http://{}, api_key: own, {options}}}",
+            upstream.address
+        )
+    };
+    let active = rows(selected);
+    let state = match stale {
+        Some(startup) => installed(&rows(startup), &active),
+        None => state_for(&config_for(&format!("model_list:\n{active}"))),
+    };
+    let request = format!(r#"{{"model":"emb","input":"hello"{overrides}}}"#);
+    let _answer = post(adapters::routes(state), &request, StatusCode::OK).await;
+    let sent = upstream.finish().unwrap();
+    serde_json::from_str(&sent.body).unwrap()
+}
+
+#[rstest]
+#[case::startup(None, "", 128)]
+#[case::catalog(Some("truncate: 64"), "", 128)]
+#[case::null(Some("truncate: 64"), r#","truncate":null"#, 128)]
+#[case::override_zero(Some("truncate: 64"), r#","truncate":0"#, 0)]
+#[tokio::test]
+async fn hub_integer_truncate(
+    #[case] stale: Option<&str>,
+    #[case] overrides: &str,
+    #[case] expected: i64,
+) {
+    let params = "model: huggingface/org/embed, input_type: feature-extraction";
+    let body = outbound_body(params, "truncate: 128", stale, overrides, "[[0.25,0.5]]").await;
+    assert_eq!(body, json!({"inputs":"hello", "truncate":expected}));
+}
+
+struct NativeOptions {
+    params: &'static str,
+    selected: &'static str,
+    stale: &'static str,
+    response: &'static str,
+    path: &'static str,
+}
+
+const TITAN: NativeOptions = NativeOptions {
+    params: "model: 'bedrock/amazon.titan-embed-text-v2:0', aws_region_name: eu-west-1",
+    selected: "embeddingTypes: [binary]",
+    stale: "embeddingTypes: [float, binary]",
+    response: r#"{"embedding":[0.25,0.5],"inputTextTokenCount":1}"#,
+    path: "/embeddingTypes",
+};
+const TITAN_BOTH: NativeOptions = NativeOptions {
+    selected: "encoding_format: float, embeddingTypes: [binary]",
+    ..TITAN
+};
+const ASYNC_TITAN: NativeOptions = NativeOptions {
+    params: "model: 'bedrock/async_invoke/amazon.titan-embed-text-v2:0', aws_region_name: eu-west-1",
+    ..TITAN_BOTH
+};
+const TITAN_FORMAT: NativeOptions = NativeOptions {
+    selected: "encoding_format: float",
+    ..TITAN
+};
+const NOVA: NativeOptions = NativeOptions {
+    params: "model: bedrock/amazon.nova-2-multimodal-embed-v1, aws_region_name: eu-west-1",
+    selected: "embeddingPurpose: TEXT_RETRIEVAL, embeddingDimension: 384",
+    stale: "embeddingPurpose: CLUSTERING, embeddingDimension: 256",
+    response: r#"{"embeddings":[{"embedding":[0.25,0.5]}]}"#,
+    path: "/singleEmbeddingParams/embeddingPurpose",
+};
+const FLOAT: &str = r#","embeddingTypes":["float"]"#;
+const CLASSIFY: &str = r#","embeddingPurpose":"CLASSIFICATION""#;
+
+#[rstest]
+#[case::titan_startup(&TITAN, false, "", json!(["binary"]))]
+#[case::titan_catalog(&TITAN, true, "", json!(["binary"]))]
+#[case::titan_startup_override(&TITAN, false, FLOAT, json!(["float"]))]
+#[case::titan_catalog_override(&TITAN, true, FLOAT, json!(["float"]))]
+#[case::titan_null(&TITAN, true, r#","embeddingTypes":null"#, json!(["binary"]))]
+#[case::titan_both_startup(&TITAN_BOTH, false, "", json!(["binary"]))]
+#[case::titan_both_catalog(&TITAN_BOTH, true, "", json!(["binary"]))]
+#[case::titan_both_override(&TITAN_BOTH, true, r#","embeddingTypes":["binary","float"]"#, json!(["binary","float"]))]
+#[case::nova_startup(&NOVA, false, "", json!("TEXT_RETRIEVAL"))]
+#[case::nova_catalog(&NOVA, true, "", json!("TEXT_RETRIEVAL"))]
+#[case::nova_startup_override(&NOVA, false, CLASSIFY, json!("CLASSIFICATION"))]
+#[case::nova_catalog_override(&NOVA, true, CLASSIFY, json!("CLASSIFICATION"))]
+#[case::nova_null(&NOVA, true, r#","embeddingPurpose":null"#, json!("TEXT_RETRIEVAL"))]
+#[case::titan_request_format(&TITAN, false, r#","encoding_format":"float""#, json!(["binary"]))]
+#[case::catalog_request_format(&TITAN, true, r#","encoding_format":"float","embeddingTypes":null"#, json!(["binary"]))]
+#[case::titan_request_both(&TITAN, true, r#","encoding_format":"base64","embeddingTypes":["float"]"#, json!(["float"]))]
+#[case::titan_request_types(&TITAN_FORMAT, true, r#","embeddingTypes":["binary"]"#, json!(["binary"]))]
+#[case::titan_null_native(&TITAN_FORMAT, false, r#","embeddingTypes":null,"encoding_format":"base64""#, json!(["binary"]))]
+#[case::titan_empty_list(&TITAN_FORMAT, true, r#","embeddingTypes":[],"encoding_format":"float""#, json!([]))]
+#[case::async_titan(&ASYNC_TITAN, true, r#","encoding_format":"float""#, json!(["binary"]))]
+#[tokio::test]
+async fn bedrock_native_options(
+    #[case] options: &NativeOptions,
+    #[case] catalog: bool,
+    #[case] overrides: &str,
+    #[case] expected: JsonValue,
+) {
+    let stale = catalog.then_some(options.stale);
+    let body = outbound_body(
+        options.params,
+        options.selected,
+        stale,
+        overrides,
+        options.response,
+    )
+    .await;
+    assert_eq!(body.pointer(options.path), Some(&expected));
+    if options.path == TITAN.path {
+        assert_eq!(body["inputText"], "hello");
+        assert!(body.get("encoding_format").is_none());
+        assert!(body.get("embedding_types").is_none());
+    } else {
+        let params = &body["singleEmbeddingParams"];
+        assert_eq!(params["text"]["value"], "hello");
+        assert_eq!(params["embeddingDimension"], 384_i32);
+        assert!(body.get("embeddingPurpose").is_none());
+    }
+}
+
+#[rstest]
+#[case::request(
+    "input_type: search_query",
+    r#","encoding_format":"float","embeddingTypes":["binary"],"dimensions":1024,"embedding_dimension":256"#, "float", 1024
+)]
+#[case::deployment(
+    "encoding_format: float, dimensions: 1024, embeddingTypes: [binary], embedding_dimension: 256",
+    "",
+    "float",
+    1024
+)]
+#[case::mixed(
+    "embeddingTypes: [binary], embedding_dimension: 256",
+    r#","encoding_format":"float","dimensions":1024"#,
+    "float",
+    1024
+)]
+#[case::all_request(
+    "input_type: search_query",
+    r#","encoding_format":"float","embeddingTypes":["binary"],"dimensions":1024,"embedding_dimension":256,"embedding_types":["int8"],"output_dimension":512"#,
+    "int8", 512
+)]
+#[case::all_defaults(
+    "encoding_format: float, dimensions: 1024, embeddingTypes: [binary], embedding_dimension: 256, embedding_types: [int8], output_dimension: 512",
+    "",
+    "int8",
+    512
+)]
+#[case::native_defaults(
+    "embeddingTypes: [binary], embedding_dimension: 256, embedding_types: [int8], output_dimension: 512",
+    r#","encoding_format":"float","dimensions":1024,"embedding_types":null,"output_dimension":null"#,
+    "int8", 512
+)]
+#[case::native_request(
+    "encoding_format: float, dimensions: 1024, embeddingTypes: [binary], embedding_dimension: 256, embedding_types: [binary], output_dimension: 256",
+    r#","embedding_types":["int8"],"output_dimension":512"#,
+    "int8",
+    512
+)]
+#[tokio::test]
+async fn cohere_keeps_mapped_options_with_amazon_keys(
+    #[case] options: &str,
+    #[case] overrides: &str,
+    #[case] kind: &str,
+    #[case] size: i32,
+) {
+    let body = outbound_body(
+        "model: 'bedrock/cohere.embed-v4:0', aws_region_name: eu-west-1",
+        options,
+        Some("dimensions: 256"),
+        overrides,
+        r#"{"embeddings":[[0.25,0.5]],"meta":{"billed_units":{"input_tokens":5}}}"#,
+    )
+    .await;
+    assert_eq!(body["embedding_types"], json!([kind]));
+    assert_eq!(body["output_dimension"], size);
+    assert!(body.get("embeddingTypes").is_none());
+    assert!(body.get("embedding_dimension").is_none());
+}
+
+#[rstest]
+#[case::defaults("embeddingPurpose: null", "", 3072)]
+#[case::output(
+    "embeddingPurpose: null",
+    r#","output_s3_uri":"s3://bucket/out""#,
+    3072
+)]
+#[case::alias("embedding_dimension: 256", "", 256)]
+#[case::both("dimensions: 1024, embedding_dimension: 256", "", 256)]
+#[case::both_override(
+    "dimensions: 1024, embedding_dimension: 256",
+    r#","embedding_dimension":384"#,
+    384
+)]
+#[case::dimensions("embeddingDimension: 384", r#","dimensions":1024"#, 1024)]
+#[case::native("embeddingDimension: 384", r#","embeddingDimension":256"#, 256)]
+#[case::request_dimensions("embedding_dimension: 256", r#","dimensions":1024"#, 256)]
+#[case::request_alias("dimensions: 1024", r#","embedding_dimension":256"#, 256)]
+#[case::request_both(
+    "dimensions: 1024",
+    r#","dimensions":384,"embedding_dimension":256"#,
+    256
+)]
+#[case::null_request_alias(
+    "dimensions: 1024",
+    r#","dimensions":384,"embedding_dimension":null"#,
+    384
+)]
+#[case::null_alias_with_default(
+    "embedding_dimension: 256",
+    r#","dimensions":1024,"embedding_dimension":null"#,
+    256
+)]
+#[tokio::test]
+async fn nova_plain_text_defaults(
+    #[case] options: &str,
+    #[case] overrides: &str,
+    #[case] dimension: i64,
+) {
+    let body = outbound_body(
+        NOVA.params,
+        options,
+        Some(NOVA.stale),
+        overrides,
+        NOVA.response,
+    )
+    .await;
+    let params = &body["singleEmbeddingParams"];
+    assert_eq!(params["embeddingPurpose"], "GENERIC_INDEX");
+    assert_eq!(params["embeddingDimension"], dimension);
+    assert!(params.get("dimensions").is_none());
+    assert!(params.get("embedding_dimension").is_none());
+    assert!(params.get("output_s3_uri").is_none());
+}
+
 #[rstest]
 #[case::startup(false, "", 256)]
 #[case::catalog(true, "", 256)]

@@ -11,11 +11,12 @@ use std::path::PathBuf;
 
 use betterlite_models::decisions::Json;
 use rstest::rstest;
-use serde_json::Number;
+use serde_json::{Number, json};
 
 use crate::loader::{ConfigError, ConfigLoader, parse_view};
 use crate::sections::Section as _;
 use crate::sections::deployment_request_params::{DeploymentRequestParams, Settings};
+use crate::sections::settings::JsonValue;
 
 fn settings(source: &str, variables: &[(&str, &str)]) -> Result<Settings, ConfigError> {
     let lookup: BTreeMap<String, String> = variables
@@ -206,6 +207,95 @@ fn full_params() -> DeploymentRequestParams {
 fn an_openai_deployment_with_every_request_param_loads() {
     let loaded = settings(EVERY_PARAM, &[]).expect("every request param is a known key");
     assert_eq!(loaded.deployments, [full_params()]);
+}
+
+#[rstest]
+#[case::tokens("truncate: 0", json!({"truncate":0_i64}))]
+#[case::quoted("truncate: '128'", json!({"truncate":"128"}))]
+#[case::mode("truncate: os.environ/MODE", json!({"truncate":"START"}))]
+#[case::empty("truncate: ''", json!({"truncate":""}))]
+#[case::types("embedding_types: [float], embeddingTypes: [binary]", json!({"embedding_types":["float"],"embeddingTypes":["binary"]}))]
+#[case::empty_types("embeddingTypes: []", json!({"embeddingTypes":[]}))]
+#[case::titan_both("encoding_format: float, embeddingTypes: [binary, float]", json!({"encoding_format":"float","embeddingTypes":["binary","float"]}))]
+#[case::encoding_only("encoding_format: base64", json!({"encoding_format":"base64"}))]
+#[case::nova_both("dimensions: 1024, embedding_dimension: 256", json!({"dimensions":1024,"embedding_dimension":256}))]
+#[case::nova_camel("embeddingDimension: 384", json!({"embeddingDimension":384}))]
+#[case::nova_large("embeddingDimension: 3072", json!({"embeddingDimension":3072}))]
+#[case::nova_environment("embedding_dimension: os.environ/DIM", json!({"embedding_dimension":1024}))]
+#[case::empty_environment("embeddingPurpose: os.environ/EMPTY, embeddingDimension: os.environ/EMPTY", json!({}))]
+#[case::dimensions_only("dimensions: 512", json!({"dimensions":512}))]
+#[case::purpose("embeddingPurpose: os.environ/PURPOSE", json!({"embeddingPurpose":"TEXT_RETRIEVAL"}))]
+#[case::index("embeddingPurpose: GENERIC_INDEX", json!({"embeddingPurpose":"GENERIC_INDEX"}))]
+#[case::retrieval("embeddingPurpose: GENERIC_RETRIEVAL", json!({"embeddingPurpose":"GENERIC_RETRIEVAL"}))]
+#[case::image("embeddingPurpose: IMAGE_RETRIEVAL", json!({"embeddingPurpose":"IMAGE_RETRIEVAL"}))]
+#[case::video("embeddingPurpose: VIDEO_RETRIEVAL", json!({"embeddingPurpose":"VIDEO_RETRIEVAL"}))]
+#[case::document("embeddingPurpose: DOCUMENT_RETRIEVAL", json!({"embeddingPurpose":"DOCUMENT_RETRIEVAL"}))]
+#[case::audio("embeddingPurpose: AUDIO_RETRIEVAL", json!({"embeddingPurpose":"AUDIO_RETRIEVAL"}))]
+#[case::classification("embeddingPurpose: CLASSIFICATION", json!({"embeddingPurpose":"CLASSIFICATION"}))]
+#[case::clustering("embeddingPurpose: CLUSTERING", json!({"embeddingPurpose":"CLUSTERING"}))]
+#[case::unset("truncate: null, embeddingTypes: null, embeddingPurpose: null, embeddingDimension: null", json!({}))]
+fn embedding_default_wire_types(#[case] options: &str, #[case] expected: JsonValue) {
+    let source = format!(
+        "model_list:\n- model_name: emb\n  litellm_params: {{model: huggingface/org/embed, {options}}}"
+    );
+    let loaded = settings(
+        &source,
+        &[
+            ("MODE", "START"),
+            ("PURPOSE", "TEXT_RETRIEVAL"),
+            ("DIM", "1024"),
+            ("EMPTY", ""),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(&loaded.embeddings[0]).unwrap(),
+        expected
+    );
+}
+
+const TITAN: &str = "amazon.titan-embed-text-v2:0";
+const NOVA: &str = "amazon.nova-2-multimodal-embed-v1";
+
+#[rstest]
+#[case::titan_native_wins(TITAN, "encoding_format: float, embeddingTypes: [binary, float]", &[], (false, false), json!({"embeddingTypes":["binary","float"]}))]
+#[case::nova_native_wins(NOVA, "dimensions: 1024, embedding_dimension: 256", &[], (false, false), json!({"embedding_dimension":256}))]
+#[case::titan_request(TITAN, "encoding_format: float, dimensions: 512", &["embeddingTypes", "encoding_format", "dimensions"], (true, false), json!({"dimensions":512}))]
+#[case::nova_request(NOVA, "encoding_format: float, dimensions: 1024", &["embedding_dimension", "encoding_format", "dimensions"], (false, true), json!({"encoding_format":"float"}))]
+#[case::alias_only(NOVA, "dimensions: 1024", &["encoding_format", "dimensions"], (false, false), json!({"dimensions":1024}))]
+#[case::cohere("cohere.embed-v4:0", "encoding_format: float, dimensions: 1024", &["encoding_format", "dimensions", "embeddingTypes", "embedding_dimension"], (false, false), json!({"encoding_format":"float","dimensions":1024}))]
+#[case::titan_other_key(TITAN, "dimensions: 1024, embedding_dimension: 256", &["dimensions"], (false, false), json!({"dimensions":1024,"embedding_dimension":256}))]
+#[case::nova_other_key(NOVA, "encoding_format: float, embeddingTypes: [binary]", &["encoding_format"], (false, false), json!({"encoding_format":"float","embeddingTypes":["binary"]}))]
+#[case::async_titan("async_invoke/amazon.titan-embed-text-v2:0", "encoding_format: float, embeddingTypes: [binary]", &["encoding_format"], (true, false), json!({"embeddingTypes":["binary"]}))]
+#[case::cohere_types("cohere.embed-v4:0", "encoding_format: float, dimensions: 1024, embedding_types: [int8]", &["encoding_format", "dimensions"], (true, false), json!({"dimensions":1024, "embedding_types":["int8"]}))]
+#[case::cohere_size("cohere.embed-v4:0", "encoding_format: float, dimensions: 1024, output_dimension: 512", &["encoding_format", "dimensions"], (false, true), json!({"encoding_format":"float", "output_dimension":512}))]
+#[case::cohere_request("cohere.embed-v4:0", "encoding_format: float, dimensions: 1024", &["embedding_types", "output_dimension"], (false, false), json!({}))]
+fn bedrock_overrides_follow_the_selected_defaults_and_request(
+    #[case] model: &str,
+    #[case] options: &str,
+    #[case] request: &[&str],
+    #[case] suppressed: (bool, bool),
+    #[case] expected: JsonValue,
+) {
+    let source = format!(
+        "model_list:\n- model_name: emb\n  litellm_params: {{model: 'bedrock/{model}', {options}}}"
+    );
+    let mut defaults = settings(&source, &[]).unwrap().embeddings.pop().unwrap();
+    assert_eq!(
+        defaults.bedrock_overrides(model, &|key| request.contains(&key)),
+        suppressed
+    );
+    assert_eq!(serde_json::to_value(defaults).unwrap(), expected);
+}
+
+#[test]
+fn unsupported_native_environment_value_names_the_field() {
+    let source = "model_list:\n- model_name: emb\n  litellm_params: {model: bedrock/amazon.nova-2-multimodal-embed-v1, embeddingPurpose: os.environ/PURPOSE}";
+    let error = settings(source, &[("PURPOSE", "OTHER")]).unwrap_err();
+    assert_eq!(
+        error_path(&error),
+        "model_list.0.litellm_params.embeddingPurpose"
+    );
 }
 
 #[test]
@@ -536,6 +626,20 @@ fn error_path(error: &ConfigError) -> &str {
 #[case::extra_body("extra_body", "5")]
 #[case::max_tokens_negative("max_tokens", "-1")]
 #[case::seed_fractional("seed", "1.5")]
+#[case::truncate_flag("truncate", "true")]
+#[case::truncate_fraction("truncate", "1.5")]
+#[case::truncate_list("truncate", "[128]")]
+#[case::titan_types("embeddingTypes", "binary")]
+#[case::titan_unknown("embeddingTypes", "[float, int8]")]
+#[case::titan_case("embeddingTypes", "[BINARY]")]
+#[case::nova_purpose("embeddingPurpose", "4")]
+#[case::nova_unknown("embeddingPurpose", "SEMANTIC_SEARCH")]
+#[case::nova_case("embeddingPurpose", "text_retrieval")]
+#[case::nova_empty("embeddingPurpose", "''")]
+#[case::nova_dimension("embeddingDimension", "true")]
+#[case::nova_decimal("embeddingDimension", "256.0")]
+#[case::nova_unsupported("embeddingDimension", "512")]
+#[case::nova_alias("embedding_dimension", "255")]
 fn a_wrong_type_names_its_path(#[case] key: &str, #[case] value: &str) {
     let source = format!(
         "model_list:\n  - model_name: probe\n    litellm_params:\n      model: openai/probe\n      {key}: {value}\n"

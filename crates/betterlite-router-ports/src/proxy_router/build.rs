@@ -1,21 +1,20 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::sync::Arc;
 
 use betterlite_config::sections::routing_groups::RoutingGroupSettings;
 use betterlite_core::cost::completion::lookup::{
     CatalogLookup as ModelCostLookup, LookupSettings, NoHfConfig,
 };
-use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
-use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::model_registration::{JsonObject, ModelCostEntries, ModelRegistry};
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::provider_model_sets::ProviderModelSets;
 use betterlite_models::resolution::inferred::inferred_provider;
-use betterlite_models::source::CatalogSnapshot;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::deployment_catalog::error::CatalogLookupError as LookupError;
@@ -25,6 +24,7 @@ use betterlite_router::deployment_catalog::types::{CandidateView, CatalogMatch, 
 use betterlite_router::deployment_identity::spec::DeploymentSpec as Spec;
 use betterlite_router::deployment_model_info::cache::DiscoveryCache;
 use betterlite_router::fallback_attempts::targets::target_model_group;
+use betterlite_router::model_catalog_lookup::alias;
 use betterlite_router::retry_policy::fallback::first_default_fallback;
 use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::routing_groups::error::RoutingGroupError;
@@ -34,10 +34,29 @@ use serde_json::Number;
 
 use betterlite_bedrock::model_name_normalizers::name_normalizers;
 
+use super::construction::build_catalog;
 use super::error::ProxyRouterError;
 use super::indexes::RouterIndexes;
+use super::model_info::{RouterMetadata, RouterModelInfo, live_snapshot::LiveCostSnapshot};
 use super::parts::RouterParts;
-use super::router::{InferredProvider, ProxyRouter};
+use super::router::{InferredProvider, ProxyRouter, RouterSources};
+
+impl fmt::Debug for ProxyRouter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProxyRouter")
+            .field("settings", &self.settings)
+            .finish_non_exhaustive()
+    }
+}
+
+impl From<Arc<CatalogStore>> for RouterSources {
+    fn from(model_cost: Arc<CatalogStore>) -> Self {
+        Self {
+            model_cost,
+            custom_providers: Vec::new(),
+        }
+    }
+}
 
 // LiteLLM's DEFAULT_MAX_LRU_CACHE_SIZE bounds the model group info cache.
 pub(super) const GROUP_INFO_CAPACITY: i64 = 64;
@@ -119,38 +138,42 @@ fn raw_group(group: &RoutingGroupSettings) -> JsonMap {
     raw
 }
 
-// litellm.model_cost as the bundled map leaves it; the deployments' own entries arrive with B9710's registration.
-fn seeded_registry(bytes: &[u8]) -> Result<ModelRegistry, ProxyRouterError> {
-    let model_cost: JsonObject = serde_json::from_slice(bytes)?;
+pub(super) fn seeded_registry(
+    snapshot: &CatalogSnapshot,
+    runtime_registered: ModelCostEntries,
+) -> Result<ModelRegistry, ProxyRouterError> {
+    let model_cost = snapshot
+        .cost_map
+        .entries
+        .iter()
+        .map(|(key, entry)| Ok((key.clone(), serde_json::from_str(entry.get())?)))
+        .collect::<Result<JsonObject, serde_json::Error>>()?;
+    let mut provider_sets = ProviderModelSets::default();
+    provider_sets.add_known_models(&snapshot.catalog);
     Ok(ModelRegistry {
         model_cost,
-        runtime_registered: ModelCostEntries::new(),
-        provider_sets: ProviderModelSets::default(),
+        runtime_registered,
+        provider_sets,
         keys: ModelCostKeys::default(),
         live_replay: None,
     })
 }
 
-// B205 over the bundled cost map and the builder's environment, so litellm.get_model_info resolves a backend model the way a request would.
-fn model_cost_lookup(
-    bytes: &[u8],
-    parts: &RouterParts,
-    custom_providers: Vec<String>,
-) -> Result<ModelCostLookup, ProxyRouterError> {
-    let model_catalog = BundledCatalog::default().get();
+fn model_cost_lookup(sources: RouterSources, parts: &RouterParts) -> ModelCostLookup {
+    log_initialized_models(&parts.entries);
     let settings = LookupSettings {
         known_model_names: parts
             .entries
             .iter()
             .map(|entry| entry.model_name.clone())
             .collect(),
-        custom_providers: custom_providers.into_iter().collect(),
+        custom_providers: sources.custom_providers.into_iter().collect(),
         environment: parts.environment.clone(),
         policies: ProviderPolicies::default(),
         globals: GlobalCredentials::default(),
         normalizers: name_normalizers(),
     };
-    Ok(ModelCostLookup::new(bytes, model_catalog, settings)?)
+    ModelCostLookup::live(sources.model_cost, settings)
 }
 
 // litellm's inferred_provider behind the wildcard lookup's closure.
@@ -169,52 +192,50 @@ pub(super) fn hf_client() -> HfConfigClient<NoHfConfig> {
     }
 }
 
-// The bundled asset tables every build seeds from: the raw catalog, its cost map, lookup and seeded registry.
-pub(super) struct BundledTables {
-    pub(super) bytes: Vec<u8>,
-    pub(super) cost_map: ModelCostMap,
+// One snapshot supplies both provider admission and every deployment price at construction.
+pub(super) struct Tables {
+    pub(super) snapshot: Arc<CatalogSnapshot>,
+    pub(super) catalog: Arc<DeploymentCatalog>,
     pub(super) lookup: Arc<ModelCostLookup>,
-    pub(super) lookup_snapshot: Arc<CatalogSnapshot>,
+    pub(super) hf: HfConfigClient<NoHfConfig>,
+    pub(super) live: LiveCostSnapshot,
+    pub(super) indexes: RouterIndexes,
+    pub(super) discovery: DiscoveryCache,
     pub(super) registry: ModelRegistry,
 }
 
-impl BundledTables {
+impl Tables {
     pub(super) fn load(
         parts: &RouterParts,
-        custom_providers: Vec<String>,
+        sources: RouterSources,
+        metadata: &RouterMetadata,
     ) -> Result<Self, ProxyRouterError> {
-        let bytes = (BundledCatalog::default().asset)()?;
-        let cost_map = ModelCostMap::parse(&bytes)?;
-        // the lookup resolves against every config entry's name, before the update names any deployment
-        let lookup = Arc::new(model_cost_lookup(&bytes, parts, custom_providers)?);
-        let lookup_snapshot = lookup.model_cost.load();
-        let registry = seeded_registry(&bytes)?;
+        let lookup = Arc::new(model_cost_lookup(sources, parts));
+        let snapshot = lookup.model_cost.load();
+        let hf = hf_client();
+        let live = LiveCostSnapshot::new(None, MODEL_INFO_CAPACITY);
+        let mut registry = seeded_registry(&snapshot, ModelCostEntries::new())?;
+        let model_info = RouterModelInfo {
+            cost_map: &snapshot.cost_map,
+            resolution: &lookup.resolution(&snapshot),
+            hf: &hf,
+            snapshot: &live,
+            metadata,
+        };
+        let catalog = build_catalog(parts, &model_info, &mut registry)?;
+        let known = catalog.name_index.keys().cloned().collect();
         Ok(Self {
-            bytes,
-            cost_map,
-            lookup,
-            lookup_snapshot,
-            registry,
-        })
-    }
-}
-
-// The catalog's routing groups and discovery slots, computed from its named deployments.
-pub(super) struct CatalogIndexes {
-    pub(super) routing_groups: RoutingGroupIndex,
-    pub(super) discovery: DiscoveryCache,
-}
-
-impl CatalogIndexes {
-    pub(super) fn new(
-        parts: &RouterParts,
-        catalog: &DeploymentCatalog,
-    ) -> Result<Self, ProxyRouterError> {
-        // LiteLLM's known_model_names holds the deployments it created, not every config entry
-        let known: BTreeSet<String> = catalog.name_index.keys().cloned().collect();
-        Ok(Self {
-            routing_groups: routing_group_index(parts, &known)?,
+            indexes: RouterIndexes {
+                aliases: alias::from_config(&parts.model_group_alias),
+                routing_groups: routing_group_index(parts, &known)?,
+            },
             discovery: DiscoveryCache::for_deployments(catalog.models.len()),
+            snapshot,
+            catalog,
+            lookup,
+            registry,
+            hf,
+            live,
         })
     }
 }
