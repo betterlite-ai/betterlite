@@ -1,15 +1,18 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Utc};
 
-use crate::catalog::{CatalogError, ModelCatalog, UnknownFields};
+use crate::catalog::{BundledCatalog, CatalogError, ModelCatalog, UnknownFields};
 use crate::fetch_policy::client::{CatalogClient, CatalogRequest};
 use crate::fetch_policy::encoding::{DecodeError, decode_json_bytes};
 use crate::fetch_policy::integrity::{IntegrityError, IntegrityPolicy, validate_model_cost_map};
 use crate::fetch_policy::outcome::{FetchResult, FetchedCatalog, Unavailable};
 use crate::fetch_policy::retry::{CatalogSleeper, JitterSource, fetch_with_retry};
 use crate::model_metadata_resolution::names::{ModelCostMap, ModelCostMapError};
-use crate::reload::{CatalogService, FetchLimits, ReloadOutcome};
+use crate::reload::{
+    AdoptionFailure, BackgroundRetry, CatalogService, FetchLimits, NoRuntimeRegistrations,
+    ReloadOutcome, RetryOutcome,
+};
 use crate::source::{CatalogProvenance, CatalogSnapshot, SourceKind};
 
 #[derive(Debug, thiserror::Error)]
@@ -30,7 +33,7 @@ pub(crate) enum AdoptionError {
     Load {
         url: String,
         #[source]
-        source: CatalogError,
+        source: AdoptionFailure,
     },
     #[error("model cost map from {url} failed to load its raw entries: {source}")]
     CostMap {
@@ -45,6 +48,41 @@ pub(crate) struct ReloadFetch<'fetch, C, S, J> {
     pub(crate) client: &'fetch C,
     pub(crate) sleeper: &'fetch S,
     pub(crate) jitter: &'fetch mut J,
+}
+
+impl<C, S, J> BackgroundRetry<C, S, J>
+where
+    C: CatalogClient,
+    S: CatalogSleeper,
+    J: JitterSource,
+{
+    pub async fn run<F>(self, service: Arc<CatalogService<F>>) -> RetryOutcome
+    where
+        F: Fn() -> Result<Vec<u8>, CatalogError> + Send + Sync + 'static,
+    {
+        // Stage the retry privately so only publication waits for deployment sync.
+        let staging = CatalogService {
+            source: service.source.clone(),
+            current: Arc::default(),
+            clock: Arc::clone(&service.clock),
+            bundled: Mutex::new(BundledCatalog {
+                asset: BundledCatalog::default().asset,
+                cached: Some(service.bundled_catalog()),
+            }),
+            registrations: Arc::new(NoRuntimeRegistrations),
+        };
+        let RetryOutcome::Adopted(snapshot) = self.0.run(Arc::new(staging)).await else {
+            return RetryOutcome::Kept;
+        };
+
+        match service.reload_snapshot(snapshot).await {
+            ReloadOutcome::Reloaded(published) => RetryOutcome::Adopted(published),
+            ReloadOutcome::Unavailable(failure) => {
+                tracing::warn!(reason = %failure.reason, "could not publish the retried catalog");
+                RetryOutcome::Kept
+            }
+        }
+    }
 }
 
 pub(crate) async fn reload_remote<F, C, S, J>(
@@ -79,11 +117,11 @@ where
             );
             ReloadOutcome::Unavailable(unavailable)
         }
-        FetchResult::Reloaded(fetched) => adopt_or_keep(service, &request.url, &fetched),
+        FetchResult::Reloaded(fetched) => adopt_or_keep(service, &request.url, &fetched).await,
     }
 }
 
-fn adopt_or_keep<F>(
+async fn adopt_or_keep<F>(
     service: &CatalogService<F>,
     url: &str,
     fetched: &FetchedCatalog,
@@ -91,8 +129,8 @@ fn adopt_or_keep<F>(
 where
     F: Fn() -> Result<Vec<u8>, CatalogError> + Send + Sync,
 {
-    match adopt(service, url, fetched, (service.clock)()) {
-        Ok(snapshot) => ReloadOutcome::Reloaded(snapshot),
+    match prepare(service, url, fetched, (service.clock)()) {
+        Ok(snapshot) => service.reload_snapshot(snapshot).await,
         Err(error) => {
             tracing::warn!(
                 url = %url,
@@ -115,6 +153,24 @@ pub(crate) fn adopt<F>(
 where
     F: Fn() -> Result<Vec<u8>, CatalogError> + Send + Sync,
 {
+    let snapshot = prepare(service, url, fetched, loaded_at)?;
+    service
+        .try_publish(snapshot)
+        .map_err(|source| AdoptionError::Load {
+            url: url.to_owned(),
+            source,
+        })
+}
+
+fn prepare<F>(
+    service: &CatalogService<F>,
+    url: &str,
+    fetched: &FetchedCatalog,
+    loaded_at: DateTime<Utc>,
+) -> Result<Arc<CatalogSnapshot>, AdoptionError>
+where
+    F: Fn() -> Result<Vec<u8>, CatalogError> + Send + Sync,
+{
     let backup = service.bundled_catalog().entries.len();
     validate_model_cost_map(&fetched.models, backup, IntegrityPolicy::default()).map_err(
         |source| AdoptionError::Integrity {
@@ -129,7 +185,7 @@ where
     let parsed = ModelCatalog::parse(text.as_bytes(), UnknownFields::Warn).map_err(|source| {
         AdoptionError::Load {
             url: url.to_owned(),
-            source,
+            source: AdoptionFailure::from(source),
         }
     })?;
     let cost_map =
@@ -138,15 +194,11 @@ where
             source,
         })?;
     log_unknown_fields(url, &parsed);
-    let catalog = Arc::new(parsed);
-    let snapshot = Arc::new(CatalogSnapshot {
-        catalog: Arc::clone(&catalog),
+    Ok(Arc::new(CatalogSnapshot {
+        catalog: Arc::new(parsed),
         cost_map: Arc::new(cost_map),
         provenance: remote_provenance(url, fetched, loaded_at),
-    });
-    service.current.store(Arc::clone(&snapshot));
-    service.registrations.reapply(&catalog);
-    Ok(snapshot)
+    }))
 }
 
 fn remote_provenance(

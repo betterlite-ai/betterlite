@@ -1659,6 +1659,7 @@ dependencies = [
  "serde_ignored",
  "serde_json",
  "serde_path_to_error",
+ "serde_repr",
  "serde_with",
  "shellexpand",
  "soft-canonicalize",

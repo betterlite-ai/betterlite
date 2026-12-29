@@ -1,16 +1,20 @@
 use std::sync::Arc;
 
 use betterlite_core::message_utilities::prompt_cache_checks::PromptCacheSettings;
+use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::decisions::Json;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use indexmap::IndexMap;
 use serde_json::Number;
 
 use super::support::{
-    FakePins, MARKED_MESSAGES, ToolBlocks, cache_key, catalog, deployment, ids,
-    image_message_source, json_messages, lookback, messages, pin, position_numbers, positions,
-    request, service, success, text_blocks_source, token_counter, tool_blocks_source,
+    ClaudeFacts, FakeGate, FakePins, MARKED_MESSAGES, ToolBlocks, cache_key, catalog, deployment,
+    ids, image_message_source, json_messages, lookback, messages, pin, position_numbers, positions,
+    request, service, success, text_blocks_source, token_counter, tool_blocks_source, truncator,
 };
-use crate::prompt_affinity::service::{CountingGate, TokenGate as _};
+use crate::prompt_affinity::service::{
+    CountingGate, InjectionDefaults, PromptAffinity, PromptAffinityDependencies, TokenGate as _,
+};
 
 const THREE_BLOCKS: &str = r#"[{"role":"user","content":[{"type":"text","text":"a"},{"type":"text","text":"b"},{"type":"text","text":"c","cache_control":{"type":"ephemeral"}}]}]"#;
 
@@ -239,4 +243,52 @@ fn long_base64_payloads_hash_by_size_only() {
     let short_one = json_messages(&image_message_source(&"D".repeat(64)));
     let short_two = json_messages(&image_message_source(&"E".repeat(64)));
     assert_ne!(cache_key(&short_one, None), cache_key(&short_two, None));
+}
+
+#[tokio::test]
+async fn minimum_for_the_pool_follows_a_swapped_cost_map() {
+    let store = Arc::new(CatalogStore::default());
+    let pins = Arc::new(FakePins::default());
+    let raw = json_messages(MARKED_MESSAGES);
+    pins.seed(&cache_key(&raw, None).unwrap(), pin("dep-a"));
+    let affinity = PromptAffinity::from(PromptAffinityDependencies {
+        pins,
+        gate: Arc::new(FakeGate {
+            counted: 400,
+            settings: PromptCacheSettings::default(),
+            catalog: catalog(),
+        }),
+        facts: Arc::new(ClaudeFacts),
+        catalog: Arc::clone(&store),
+        settings: PromptCacheSettings::default(),
+        truncator: truncator(),
+        defaults: InjectionDefaults::default(),
+    });
+    let pool = [
+        deployment("dep-a", "claude-min"),
+        deployment("dep-b", "claude-plain"),
+    ];
+    let typed = messages(MARKED_MESSAGES);
+    let query = request(&pool, Some(&typed));
+    let before = affinity.filter_deployments(&query).await.unwrap();
+    assert_eq!(ids(&before), ["dep-a", "dep-b"]);
+    store.store(Arc::new(CatalogSnapshot::from(catalog())));
+    let after = affinity.filter_deployments(&query).await.unwrap();
+    assert_eq!(ids(&after), ["dep-a"]);
+}
+
+#[tokio::test]
+async fn counting_gate_follows_a_swapped_cost_map() {
+    let store = Arc::new(CatalogStore::default());
+    let gate = CountingGate {
+        counter: Arc::new(token_counter()),
+        settings: PromptCacheSettings::default(),
+        catalog: Arc::clone(&store),
+    };
+    let raw = json_messages(MARKED_MESSAGES);
+    assert!(!gate.meets_minimum("gpt-4o", &raw, None).await);
+    let bytes = br#"{"gpt-4o":{"litellm_provider":"openai","prompt_cache_min_tokens":1}}"#;
+    let updated = ModelCatalog::parse(bytes, UnknownFields::Warn).unwrap();
+    store.store(Arc::new(CatalogSnapshot::from(Arc::new(updated))));
+    assert!(gate.meets_minimum("gpt-4o", &raw, None).await);
 }
