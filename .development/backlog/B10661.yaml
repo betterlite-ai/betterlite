@@ -1,13 +1,13 @@
 id: B10661
 milestone: R2 bug fixes
 title: "Router completions apply the selected deployment's default_litellm_params like LiteLLM"
-status: todo
+status: done
 depends_on: [B8356]
 file: tasks/B10661-router-completion-default-params.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4811
