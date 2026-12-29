@@ -32,7 +32,7 @@ struct RawDeployment {
 // Keep each option visible to serde_ignored without flattening discovery of unknown keys.
 macro_rules! options {
     (struct RawParams { $($chat:tt)* }
-     $($parse:ident : $ty:ty => [$($field:ident),+]);+;
+     groups { $($parse:ident : $ty:ty => [$($field:ident),+];)+ }
      $($direct:ident : $shape:ty),+ $(,)?) => {
         #[derive(Default, Deserialize)]
         struct RawParams {
@@ -109,11 +109,13 @@ struct RawParams {
     output_config: Option<Json>,
     extra_body: Option<Json>,
 }
+groups {
 text: String => [input_type, encoding_format, truncate, model_id];
 flag: bool => [use_cache, wait_for_model, normalize];
 parse_seed: i64 => [dimensions];
 parse_integer: u32 => [top_k, min_length, max_length, output_dimension];
 number: Number => [max_time, repetition_penalty];
+}
 headers: HeaderDefaults, extra_headers: HeaderDefaults, embedding_types: Vec<String>,
 }
 // the request params a deployment carries into every call, under the caller's own
