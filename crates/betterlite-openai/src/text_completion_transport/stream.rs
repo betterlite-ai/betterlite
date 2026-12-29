@@ -1,5 +1,7 @@
 use std::collections::VecDeque;
 use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
@@ -42,6 +44,7 @@ pub enum PumpError {
 
 pub struct StreamState<E> {
     reports: Option<Reports>,
+    disconnected: Option<Arc<AtomicBool>>,
     bytes: ByteStream,
     parser: SseParser,
     pending: VecDeque<Vec<u8>>,
@@ -103,14 +106,12 @@ fn provider_chunk(
     }
     Ok(ProviderChunk::Json(Box::new(value)))
 }
-
 fn wrapper_error<E>(wrap: fn(PumpError) -> E, error: WrapperError) -> E {
     match error {
         WrapperError::Chunk(chunk) => wrap(PumpError::Chunk(chunk)),
         WrapperError::Usage(usage) => wrap(PumpError::Usage(usage)),
     }
 }
-
 // None means the payload shaped no chunk and the next one is read; Some carries the item to yield.
 fn process_payload<E>(state: &mut StreamState<E>, payload: &[u8]) -> Option<Item<E>> {
     let wrap = state.wrap;
@@ -118,13 +119,24 @@ fn process_payload<E>(state: &mut StreamState<E>, payload: &[u8]) -> Option<Item
         Ok(chunk) => chunk,
         Err(error) => return Some(Err(wrap(error))),
     };
-    state
+    let index = state.wrapper.shaper.chunks.len();
+    let item = state
         .wrapper
         .push(&chunk)
         .map_err(|error| wrapper_error(wrap, error))
-        .transpose()
+        .transpose();
+    // The text decoder keeps only totals, but assembly also reads token details and cost.
+    if state.disconnected.is_some()
+        && let Some(record) = state.wrapper.shaper.chunks.get_mut(index)
+        && record.usage.is_some()
+    {
+        match chunk.openai_chunk() {
+            Ok(raw) => record.usage = raw.usage,
+            Err(error) => return Some(Err(wrap(PumpError::Chunk(error)))),
+        }
+    }
+    item
 }
-
 // A read without complete events still advances the byte stream.
 fn absorb<E>(state: &mut StreamState<E>, read: Result<Vec<u8>, SdkError>) -> Result<(), E> {
     let wrap = state.wrap;
@@ -136,13 +148,11 @@ fn absorb<E>(state: &mut StreamState<E>, read: Result<Vec<u8>, SdkError>) -> Res
     state.pending.extend(events);
     Ok(())
 }
-
 enum Advance<E> {
     Next,
     Item(Box<Item<E>>),
     Closing,
 }
-
 async fn advance<E>(state: &mut StreamState<E>) -> Advance<E> {
     if state.phase == Phase::Done {
         return Advance::Closing;
@@ -155,7 +165,11 @@ async fn advance<E>(state: &mut StreamState<E>) -> Advance<E> {
         return process_payload(state, &payload)
             .map_or(Advance::Next, |item| Advance::Item(Box::new(item)));
     }
-    let Some(read) = state.bytes.next().await else {
+    let input = state.bytes.next().await;
+    let disconnect = state.disconnected.as_deref();
+    let stopped = state.wrapper.decode.received_finish_reason.is_some();
+    let lost = disconnect.is_some_and(|flag| flag.load(Ordering::Relaxed));
+    let Some(read) = input.filter(|_| !(stopped && lost)) else {
         // The SDK only delivers blank-line-delimited events. Discard any partial frame.
         state.phase = Phase::Done;
         return Advance::Closing;
@@ -165,7 +179,6 @@ async fn advance<E>(state: &mut StreamState<E>) -> Advance<E> {
         Err(error) => Advance::Item(Box::new(Err(error))),
     }
 }
-
 pub async fn next_chunk<E>(state: &mut StreamState<E>) -> Option<Item<E>> {
     let wrap = state.wrap;
     loop {
@@ -186,7 +199,6 @@ pub async fn next_chunk<E>(state: &mut StreamState<E>) -> Option<Item<E>> {
         return Some(item);
     }
 }
-
 // The one SSE loop both the text completion and the Azure chat streams run; wrap builds each path's error.
 #[must_use]
 pub fn provider_stream<E>(
@@ -204,22 +216,17 @@ where
         Some((item, source))
     }))
 }
-
 impl<E> StreamState<E> {
     #[must_use]
     pub fn into_history(self) -> Vec<StreamChunk> {
         // A text delta can carry the finish reason that only the later closing chunk displays.
         let mut chunks = self.wrapper.shaper.chunks;
-        let last = chunks
-            .iter_mut()
-            .rev()
-            .find_map(|chunk| chunk.choices.first_mut());
+        let last = chunks.iter_mut().rev().find_map(|c| c.choices.first_mut());
         if let (Some(choice), Some(reason)) = (last, self.wrapper.decode.received_finish_reason) {
             choice.finish_reason = Some(reason);
         }
         chunks
     }
-
     #[must_use]
     pub fn usage(&self) -> Option<TextUsage> {
         let counts = self.reports.as_ref()?.counts;
@@ -232,7 +239,6 @@ impl<E> StreamState<E> {
         })
     }
 }
-
 fn pump<E>(
     provider: &str,
     bytes: ByteStream,
@@ -241,6 +247,7 @@ fn pump<E>(
 ) -> StreamState<E> {
     StreamState {
         reports: None,
+        disconnected: None,
         bytes,
         parser: SseParser::default(),
         pending: VecDeque::new(),
@@ -249,11 +256,11 @@ fn pump<E>(
         wrap,
     }
 }
-
 pub(crate) fn tracked_stream(
     call: &TextCompletionCall,
     sent: SentCompletion,
     logger: &dyn CompletionLogger,
+    disconnected: Option<Arc<AtomicBool>>,
 ) -> Result<StreamState<TextCompletionError>, TextCompletionFailure> {
     let SentCompletion::Stream(bytes) = sent else {
         return Err(TextCompletionFailure::invalid(
@@ -263,6 +270,7 @@ pub(crate) fn tracked_stream(
     let setup = stream_setup(&call.context, logger, system_instant, Uuid::new_v4);
     let provider = TEXT_COMPLETION_PROVIDER;
     let mut state = pump(provider, bytes, setup, text_completion_error);
+    state.disconnected = disconnected;
     state.reports = Some(Reports {
         counts: UsageCounts::default(),
         remaining: 4096,
@@ -270,7 +278,6 @@ pub(crate) fn tracked_stream(
     });
     Ok(state)
 }
-
 #[must_use]
 pub fn completion_stream(bytes: ByteStream, setup: StreamSetup) -> CompletionStream {
     provider_stream(
@@ -280,7 +287,6 @@ pub fn completion_stream(bytes: ByteStream, setup: StreamSetup) -> CompletionStr
         text_completion_error,
     )
 }
-
 // handler.py wraps every iteration failure in OpenAIError, so the text path maps each pump error to ErrorSource.
 #[must_use]
 pub fn text_completion_error(error: PumpError) -> TextCompletionError {

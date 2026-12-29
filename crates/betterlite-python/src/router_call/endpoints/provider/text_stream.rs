@@ -1,5 +1,7 @@
-use super::{Answer, GenericError, GenericOutcome, Json, convert, error::internal, relay::Relay};
-use super::{response_usage::ResponseTokens, text_reply};
+use super::{
+    Answer, GenericError, GenericOutcome, Json, convert, error::internal, relay::Relay,
+    response_usage::ResponseTokens, text_reply,
+};
 use crate::images::error::context;
 use crate::moderation::{session::TextSession, text::StreamBudget};
 use async_trait::async_trait;
@@ -11,9 +13,7 @@ use betterlite_logging::payload::response::object_field;
 use betterlite_models::decisions::HiddenParams;
 use betterlite_openai::{
     chat::deployment::ChatDeployment,
-    text_completion_execution::{
-        CompletionExecutor, CompletionSend, http::open_stream, log::TracingCompletionLog,
-    },
+    text_completion_execution::http::{PendingStream, prepare_stream},
     text_completion_stream::shaped_chunk,
     text_completion_transport::{
         call::TextCompletionRequest,
@@ -26,11 +26,11 @@ use betterlite_redact::secret::Redactor;
 use betterlite_router::chat_stream_fallback::ports::mid_stream_failure;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::router_call_contract::{GenericStream, error::FailureCause};
+use betterlite_sdk::router_completion::types::{RouterError, RouterStream};
 use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError::{InvalidChunk, Shape};
 use betterlite_streaming::stream_chunk_shaping::{StreamShapeError, records::StreamChunk};
 use betterlite_streaming::streamed_response_assembly::records::Chunk;
 use betterlite_tokenizer::count::request::Message;
-use futures_util::future::BoxFuture;
 use std::{cell::Cell, sync::Arc};
 
 pub(super) struct Output {
@@ -158,69 +158,67 @@ pub(super) async fn open(
         redactor: session.redactor.clone(),
     };
     let lazy = request.acompletion;
-    let selected = deployment.clone();
-    let executor = CompletionExecutor::new(session.client.clone(), Arc::clone(&session.model_cost));
-    let opening = async move {
-        let call = CompletionSend {
-            deployment: &selected,
-            request,
-            streamed: true,
-            redactor: &errors.redactor,
-            logger: &mut TracingCompletionLog,
-        };
-        let pump = open_stream(&executor, call)
-            .await
-            .map_err(|error| errors.send(error))?;
-        Ok(Box::new(TextStream {
-            pump: Some(pump),
-            output,
-            errors,
-            budget: StreamBudget::default(),
-            decoded: (!lazy).then(Vec::new),
-            first: true,
-            hidden: HiddenParams::new(),
-            terminal: Cell::default(),
-        }))
-    };
+    let send = prepare_stream(&session.executor, deployment, request)
+        .map_err(|error| errors.send(error))?;
+    let mut stream = Box::new(TextStream {
+        pending: None,
+        pump: None,
+        output,
+        errors,
+        budget: StreamBudget::default(),
+        decoded: (!lazy).then(Vec::new),
+        first: true,
+        hidden: None,
+        terminal: Cell::default(),
+    });
     if lazy {
-        return Ok(GenericOutcome::Stream(Box::new(Deferred {
-            pending: Some(Box::pin(opening)),
-            active: None,
-        })));
+        stream.pending = Some(send);
+        return Ok(GenericOutcome::Stream(stream));
     }
-    let stream = opening.await?;
+    stream.pump = Some(send.await.map_err(|error| stream.errors.send(error))?);
     Ok(GenericOutcome::Stream(Box::new(Relay::Text(stream))))
 }
 
-struct Deferred {
-    pending: Option<BoxFuture<'static, Result<Box<TextStream>, GenericError>>>,
-    active: Option<Box<TextStream>>,
-}
-
+pub(crate) struct Live(pub(crate) Box<dyn RouterStream>, pub(crate) Redactor);
 #[async_trait]
-impl GenericStream for Deferred {
-    async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
-        if let Some(opening) = self.pending.take() {
-            self.active = Some(opening.await?);
-        }
-        match &mut self.active {
-            Some(wrapper) => wrapper.next_chunk().await,
-            None => Ok(None),
+impl RouterStream for Live {
+    async fn next_chunk(&mut self) -> Result<Option<Json>, RouterError> {
+        match self.0.next_chunk().await {
+            Ok(Some(Json::Text(text))) => Ok(Some(serde_json::from_str(&text)?)),
+            Err(mut error) => {
+                error.class = caller_error(GenericError::from(error.class), &self.1).class();
+                Err(error)
+            }
+            item => item,
         }
     }
     async fn close(&mut self) {
-        self.pending = None;
-        self.active = None;
-    }
-    fn chunks(&self) -> Option<Vec<Json>> {
-        // Even a failure on the first frame has wrapper history. An opening error has none.
-        let stream = self.active.as_ref()?;
-        Some(stream.terminal.take().into_iter().collect())
+        self.0.close().await;
     }
     fn hidden_params(&self) -> HiddenParams {
-        self.active
-            .as_ref()
-            .map_or_else(HiddenParams::new, |stream| stream.hidden.clone())
+        self.0.hidden_params()
+    }
+}
+#[async_trait]
+impl GenericStream for TextStream {
+    async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
+        if let Some(send) = self.pending.take() {
+            self.pump = Some(send.await.map_err(|error| self.errors.send(error))?);
+            self.hidden = Some(HiddenParams::new());
+        }
+        Self::next_chunk(self).await
+    }
+    async fn close(&mut self) {
+        self.pending = None;
+        self.pump = None;
+    }
+    fn chunks(&self) -> Option<Vec<Json>> {
+        // Only a created wrapper has hidden params, even on a first-frame error.
+        self.hidden.as_ref()?;
+        Some(self.terminal.take().into_iter().collect())
+    }
+    fn hidden_params(&self) -> HiddenParams {
+        self.hidden.clone().unwrap_or_default()
     }
     fn has_buffered_provider_output(&self) -> bool {
         false
@@ -234,20 +232,21 @@ impl GenericStream for Deferred {
 }
 
 pub(in crate::router_call::endpoints) struct TextStream {
+    pending: Option<PendingStream>,
     pump: Option<StreamState<TextCompletionError>>,
     output: Output,
     errors: Errors,
     budget: StreamBudget,
     decoded: Option<Vec<Chunk>>,
     first: bool,
-    hidden: HiddenParams,
+    hidden: Option<HiddenParams>,
     pub(super) terminal: Cell<Option<Json>>,
 }
 
 impl TextStream {
     fn encode(&mut self, chunk: StreamChunk) -> Result<String, GenericError> {
         if !chunk.hidden_params.is_empty() {
-            self.hidden = convert(&chunk.hidden_params)?;
+            self.hidden = Some(convert(&chunk.hidden_params)?);
         }
         let shaped = shaped_chunk(chunk, "").map_err(internal)?;
         let text = serde_json::to_string(&shaped).map_err(internal)?;
