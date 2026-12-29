@@ -1,11 +1,17 @@
 use rstest::rstest;
 
 use super::*;
-use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, posted};
+use crate::app::inference::evals::tests::capture;
+use crate::routes::chat::call_hooks::tests::{hooked_app, posted};
 use crate::server::chat_setup::entry::RowInputs;
 use crate::state::azure_runtime;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_http_fixture::{reply::reply, server::serve as serve_http};
+use betterlite_http_fixture::{
+    error::FixtureError,
+    reply::reply,
+    request::Request as Captured,
+    server::{Serving, serve as serve_http},
+};
 use betterlite_models::{decisions::Json, model_registration::JsonObject, source::CatalogStore};
 
 const HOSTED_CHAT_STREAM: &str = concat!(
@@ -120,6 +126,27 @@ async fn caller_base_model_supports_reasoning_on_a_hosted_model(#[case] hint: &s
     assert!(!body.contains("base_model"));
 }
 
+async fn forwarded(app: Router, request: Request<Body>, upstream: Serving) -> Captured {
+    let response = app.oneshot(request).await.unwrap();
+    let status = response.status();
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let sent = capture(upstream).await;
+    assert_eq!(status, StatusCode::OK, "{body:?}");
+    sent.unwrap()
+}
+
+async fn refused(app: Router, request: Request<Body>, upstream: Serving) -> String {
+    let response = app.oneshot(request).await.unwrap();
+    let status = response.status();
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert!(matches!(
+        capture(upstream).await,
+        Err(FixtureError::NoRequest)
+    ));
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body:?}");
+    String::from_utf8(body.to_vec()).unwrap()
+}
+
 #[tokio::test]
 async fn chat_bridge_keeps_text_credentials_in_headers() {
     let response = reply(
@@ -138,9 +165,7 @@ async fn chat_bridge_keeps_text_credentials_in_headers() {
         "/v1/chat/completions",
         r#"{"model":"routed","messages":[{"role":"user","content":"hello"}],"extra_headers":{"Authorization":"Bearer bridge-credential"}}"#,
     );
-    let answer = app.oneshot(request).await.unwrap();
-    assert_eq!(answer.status(), StatusCode::OK);
-    let sent = upstream.finish().unwrap();
+    let sent = forwarded(app, request, upstream).await;
     assert!(sent.line.starts_with("POST /v1/completions "));
     assert!(
         sent.head
@@ -161,10 +186,8 @@ async fn hooked_gateway_rejects_forbidden_text_affinity() {
         "/v1/completions",
         r#"{"model":"routed","prompt":"hello","provider_affinity_header":"Authorization","session_id":"stable"}"#,
     );
-    let answer = exchanged(app, request, upstream).await;
-    assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{}", answer.body);
-    assert!(answer.body.contains("provider_affinity_header cannot be"));
-    assert!(answer.sent.is_empty());
+    let body = refused(app, request, upstream).await;
+    assert!(body.contains("provider_affinity_header cannot be"));
 }
 
 #[rstest]
@@ -184,8 +207,7 @@ async fn hooked_gateway_forwards_scoped_headers_and_text_affinity(#[case] settin
         "/v1/completions",
         r#"{"model":"routed","prompt":"hello","provider_affinity_header":"x-session","session_id":"stable","extra_headers":{"x-scope":"extra"},"provider_specific_header":[{"custom_llm_provider":"text-completion-openai","extra_headers":{"x-scope":"scoped"}},{"custom_llm_provider":"fireworks_ai","extra_headers":{"x-scope":"wrong"}}]}"#,
     );
-    assert_eq!(app.oneshot(request).await.unwrap().status(), StatusCode::OK);
-    let sent = upstream.finish().unwrap();
+    let sent = forwarded(app, request, upstream).await;
     let headers = sent.head.to_ascii_lowercase();
     assert!(headers.contains("x-session: stable"));
     assert!(headers.contains("x-scope: scoped"));
@@ -206,9 +228,8 @@ async fn routed_text_ignores_model_info(#[case] settings: &str) {
         "/v1/completions",
         r#"{"model":"routed","prompt":"hello","model_info":{"base_model":"openai/gpt-oss-20b"},"reasoning_effort":"low"}"#,
     );
-    let answer = exchanged(app, request, upstream).await;
-    assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{}", answer.body);
-    let body: JsonValue = serde_json::from_str(&answer.body).unwrap();
+    let answer = refused(app, request, upstream).await;
+    let body: JsonValue = serde_json::from_str(&answer).unwrap();
     assert_eq!(body["error"]["type"], "None");
     assert_eq!(body["error"]["code"], "400");
     assert!(
@@ -217,7 +238,6 @@ async fn routed_text_ignores_model_info(#[case] settings: &str) {
             .unwrap()
             .contains("reasoning_effort")
     );
-    assert!(answer.sent.is_empty());
 }
 
 #[rstest]
@@ -235,9 +255,8 @@ async fn hooked_gateway_base_model_precedence(#[case] configured: &str, #[case] 
     let (app, _state, _test) = hooked_app("together_ai/other", upstream.address, &extra).await;
     let body =
         format!(r#"{{"model":"routed","prompt":"hello","reasoning_effort":"low",{supplied}}}"#);
-    let answer = exchanged(app, posted("/v1/completions", &body), upstream).await;
-    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
-    let sent: JsonValue = serde_json::from_str(&answer.sent).unwrap();
+    let answer = forwarded(app, posted("/v1/completions", &body), upstream).await;
+    let sent: JsonValue = serde_json::from_str(&answer.body).unwrap();
     assert_eq!(sent["model"], "other");
     assert!(sent.get("model_info").is_none());
     assert!(sent.get("base_model").is_none());
@@ -257,9 +276,8 @@ async fn hooked_gateway_accepts_fireworks_text_options() {
         "/v1/completions",
         r#"{"model":"routed","prompt":"hello","drop_params":false,"chat_template_kwargs":{"enable_thinking":false},"reasoning_history":"preserve"}"#,
     );
-    let answer = exchanged(app, request, upstream).await;
-    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
-    let payload: JsonValue = serde_json::from_str(&answer.sent).unwrap();
+    let answer = forwarded(app, request, upstream).await;
+    let payload: JsonValue = serde_json::from_str(&answer.body).unwrap();
     assert_eq!(payload["reasoning_effort"], "none");
     assert_eq!(payload["reasoning_history"], "preserve");
     assert!(payload.get("chat_template_kwargs").is_none());
