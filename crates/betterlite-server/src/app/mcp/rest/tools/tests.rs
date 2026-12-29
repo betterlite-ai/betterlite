@@ -849,7 +849,7 @@ async fn virtual_openapi_challenge() {
     ));
 }
 
-pub(super) async fn filtered_ports(mode: &str) -> Ports {
+pub(super) async fn filtered_ports(mode: &str, raw: bool) -> Ports {
     use crate::app::{callbacks::start, tests::started_state};
     use betterlite_guardrails::guardrail_startup::from_config::start_from_config;
     let config = ConfigLoader {
@@ -861,6 +861,7 @@ pub(super) async fn filtered_ports(mode: &str) -> Ports {
     litellm_params:
       guardrail: litellm_content_filter
       mode: {mode}
+      scan_raw_request: {raw}
       default_on: true
       blocked_words: [{{keyword: forbidden, action: BLOCK}}]"
     ))

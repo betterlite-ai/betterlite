@@ -922,7 +922,7 @@ async fn missing_user_environment(#[case] nested: bool) {
 #[tokio::test]
 async fn deep_arguments_keep_object(#[case] virtual_call: bool) {
     use super::super::tests::filtered_ports;
-    let services = filtered_ports("pre_mcp_call").await;
+    let services = filtered_ports("pre_mcp_call", false).await;
     let server = tool_server();
     install_managed(&services, &server).await;
     let nested = (0..101_usize).fold(Json::Text("safe".to_owned()), |child, _level| {

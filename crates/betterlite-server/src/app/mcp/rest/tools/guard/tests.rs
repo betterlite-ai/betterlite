@@ -104,7 +104,7 @@ async fn unguarded_result_is_unchanged() {
 async fn post_call_uses_live_filter() {
     use crate::api::mcp_rest_tool_execution::ports::ToolCallLogs as _;
     use crate::app::inference::attempt_metadata::tests::logging;
-    let services = filtered_ports("post_mcp_call").await;
+    let services = filtered_ports("post_mcp_call", false).await;
     let state = Arc::into_inner(logging(0.0).state)
         .unwrap()
         .into_inner()

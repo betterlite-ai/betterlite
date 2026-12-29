@@ -125,7 +125,7 @@ async fn callback_state_keeps_tool_and_block(#[case] nested: bool) {
     use super::super::tests::{
         ManagedProbe, authorized_user, filtered_ports, install_managed, tool_server,
     };
-    let services = filtered_ports("pre_mcp_call").await;
+    let services = filtered_ports("pre_mcp_call", false).await;
     let mut server = tool_server();
     server.fields.mcp_info = Some(
         serde_json::from_str(
@@ -179,5 +179,111 @@ fn check_callback_state(log: &Log) {
     assert_eq!(
         &params["metadata"]["standard_logging_guardrail_information"],
         records
+    );
+}
+
+use async_trait::async_trait;
+use betterlite_logging::{
+    callback_logger::{CallbackLogger, error::LoggerError, event::LoggerEvent},
+    registry::{
+        Registration, identity::CallbackIdentity, phases::CallbackList, sink::CallbackSink,
+    },
+};
+use indexmap::IndexMap;
+
+#[derive(Default)]
+struct BlockEvents(Mutex<Vec<Arc<LoggerEvent>>>);
+
+#[async_trait]
+impl CallbackLogger for BlockEvents {
+    fn callback_name(&self) -> &'static str {
+        "mcp_blocks"
+    }
+
+    async fn async_log_failure_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
+        self.0.lock().unwrap().push(event);
+        Ok(())
+    }
+}
+
+#[rstest]
+#[case::direct(false, false)]
+#[case::raw_direct(false, true)]
+#[case::virtual_call(true, false)]
+#[case::raw_virtual(true, true)]
+#[tokio::test]
+async fn rest_block_logs_once(#[case] nested: bool, #[case] raw: bool) {
+    use super::super::{
+        pre_call::RestPreCall,
+        tests::{authorized_user, filtered_ports, install_managed, tool_server},
+    };
+    use crate::api::mcp_rest_tool_execution::{
+        ToolCallState,
+        flow::{CallToolRequest, call_tool_rest_api},
+    };
+    use crate::app::inference::pre_call::pre_call_step;
+    use http::Request;
+
+    let services = Arc::new(filtered_ports("pre_mcp_call", raw).await);
+    // A virtual call must block on the outer request, before any server can be resolved.
+    let body: &[u8] = if nested {
+        br#"{"name":"mcp_tool_call","arguments":{"tool_name":"toolsrv-serialize","arguments":{"query":"forbidden"}}}"#
+    } else {
+        install_managed(&services, &tool_server()).await;
+        br#"{"server_id":"toolsrv","name":"toolsrv-serialize","arguments":{"query":"forbidden"}}"#
+    };
+    let events = Arc::new(BlockEvents::default());
+    let shared = &services.state.shared;
+    let registered = shared.callbacks.write().unwrap().register(
+        CallbackIdentity {
+            class_name: "BlockEvents".to_owned(),
+            attributes: IndexMap::new(),
+        },
+        CallbackSink::Logger(Arc::<BlockEvents>::clone(&events)),
+        CallbackList::Failure,
+    );
+    assert_eq!(registered, Registration::Registered);
+    let hooks = Arc::new(RecordingProxyHooks::default());
+    install_hooks_service(
+        &shared.proxy_logging,
+        Arc::<RecordingProxyHooks>::clone(&hooks),
+    );
+    let state = ToolCallState {
+        ports: Arc::clone(&services),
+        logs: Arc::clone(&services),
+        pre_call: Arc::new(RestPreCall {
+            ports: Arc::clone(&services),
+            step: pre_call_step(&services.state),
+        }),
+        registry: Arc::clone(&services.mcp.core.registry.servers),
+        network: services.state.trusted_network.settings.as_ref().clone(),
+    };
+    let path = "/mcp-rest/tools/call";
+    let parts = Request::post(path).body(()).unwrap().into_parts().0;
+    let request = CallToolRequest {
+        body,
+        header_pairs: &[],
+        parts: &parts,
+        peer: None,
+        base_url: None,
+        request_path: path,
+        original_path: None,
+    };
+    let reply = Box::pin(call_tool_rest_api(&state, &authorized_user(), request)).await;
+    assert_eq!(reply.status, 400, "{}", reply.body);
+    assert!(reply.body.contains("forbidden"));
+    assert_eq!(hooks.calls().failures, 1);
+    assert_eq!(hooks.failure_logging().len(), 1);
+    let failures = events.0.lock().unwrap();
+    let [event] = failures.as_slice() else {
+        panic!("expected one MCP failure event")
+    };
+    let Some([decision]) = event.payload.guardrail_information.as_deref() else {
+        panic!("expected one guardrail decision")
+    };
+    assert_eq!(decision.guardrail_name, Some(Some("filter".to_owned())));
+    assert_eq!(
+        decision.guardrail_status,
+        Some(Some("guardrail_intervened".to_owned()))
     );
 }
