@@ -39,6 +39,7 @@ pub(super) struct Output {
     pub(super) complete: bool,
     pub(super) prompt: Option<Vec<Message>>,
     pub(super) tokens: Arc<ResponseTokens>,
+    base_model: Option<String>,
     prices: PricingValues,
     started: Instant,
 }

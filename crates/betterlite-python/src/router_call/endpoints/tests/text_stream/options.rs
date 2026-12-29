@@ -103,6 +103,31 @@ async fn endpoint_text_stream_hidden_usage() {
     upstream.finish().unwrap();
 }
 
+#[rstest]
+#[case::catalog("", "0.000024")]
+#[case::custom(r#","input_cost_per_token":0.1"#, "0.3")]
+#[tokio::test]
+async fn endpoint_text_stream_base_price(#[case] prices: &str, #[case] expected: &str) {
+    use betterlite_streaming::stream_chunk_shaping::usage_totals::resolve_provider_reported_cost;
+    use rust_decimal::Decimal;
+
+    Python::initialize();
+    let upstream = complete_sse(&text_stream_body(TEXT_USAGE, false));
+    let settings = format!(
+        r#"{{"model_list":[{{"model_name":"g","litellm_params":{{"model":"{TEXT_MODEL}","api_base":"http://{}/v1","api_key":"sk-test"{prices}}},"model_info":{{"id":"first","base_model":"davinci-002"}}}}]}}"#,
+        upstream.address
+    );
+    let args =
+        r#"{"model":"g","prompt":"cat","stream":true,"stream_options":{"include_usage":true}}"#;
+    let (_router, result) = run_async_text(assemble_endpoints(&settings), args).await;
+    let chunks = text_chunks(&result.unwrap());
+    let usage = chunks.last().unwrap().usage.as_ref().unwrap();
+    let cost = usage.cost.as_ref().and_then(resolve_provider_reported_cost);
+    assert_eq!(cost, Some(expected.parse::<Decimal>().unwrap()));
+    assert_eq!(usage.total_tokens, 12);
+    upstream.finish().unwrap();
+}
+
 #[tokio::test]
 async fn endpoint_text_stream_clientside_credential() {
     Python::initialize();

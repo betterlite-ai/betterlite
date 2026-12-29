@@ -1,9 +1,8 @@
 use super::super::{GenericError, Json, RequestMap, convert, error::internal, text_reply};
 use super::ResponseTokens;
 use super::{Output, TEXT_COMPLETION_PROVIDER, TextStream, duration};
-use betterlite_logging::payload::response::object_field;
+use betterlite_logging::{datadog_llm_obs::values::as_text, payload::response::object_field};
 use betterlite_models::billed_tokens::custom::{CustomTokenUsage, custom_cost};
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::price_fields::values::PricingValues;
 use betterlite_openai::text_completion_transport::{
     error::TextCompletionError, stream::StreamState,
@@ -15,10 +14,7 @@ use betterlite_streaming::streamed_response_assembly::{
     Request, records::Chunk, stream_chunk_builder,
 };
 use rust_decimal::Decimal;
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{sync::Arc, time::Instant};
 
 fn read_prices(args: &RequestMap) -> Result<PricingValues, GenericError> {
     let keys = [
@@ -44,17 +40,24 @@ fn read_prices(args: &RequestMap) -> Result<PricingValues, GenericError> {
     convert(&fields)
 }
 
-struct Logging<'a> {
-    catalog: &'a ModelCatalog,
-    prices: &'a PricingValues,
-    elapsed: Duration,
-}
+struct Logging<'a>(&'a Output);
 
 fn token_rates(
-    prices: &PricingValues,
-    catalog: Option<&PricingValues>,
+    output: &Output,
+    model: &str,
+    provider: Option<&str>,
 ) -> Option<(Decimal, Decimal, Option<Decimal>, Option<Decimal>)> {
-    let ordinary = if prices.input.input_token.is_some() || prices.output.output_token.is_some() {
+    let prices = &output.prices;
+    let custom = prices.input.input_token.is_some() || prices.output.output_token.is_some();
+    let base = output.base_model.as_deref().unwrap_or(model);
+    let name = if custom { model } else { base };
+    let models = &output.tokens.catalog;
+    let catalog = models
+        .metadata(name)
+        .filter(|item| Some(item.provider) == provider)
+        .and_then(|entry| models.entries.get(entry.model))
+        .map(|entry| &entry.prices.values);
+    let ordinary = if custom {
         prices
     } else {
         catalog.unwrap_or(prices)
@@ -85,17 +88,10 @@ impl StreamLogging for Logging<'_> {
     }
 
     fn response_cost(&self, input: &CostInput<'_>) -> Result<Option<Decimal>, CostError> {
-        let catalog = self
-            .catalog
-            .metadata(input.model)
-            .filter(|item| Some(item.provider) == self.provider())
-            .and_then(|entry| self.catalog.entries.get(entry.model))
-            .map(|entry| &entry.prices.values);
-        let prices = self.prices;
-        if let Some(price) = duration::price(prices) {
-            return duration::cost(price, self.elapsed);
+        if let Some(price) = duration::price(&self.0.prices) {
+            return duration::cost(price, self.0.started.elapsed());
         }
-        let rates = token_rates(prices, catalog);
+        let rates = token_rates(self.0, input.model, self.provider());
         let details = input.usage.prompt_tokens_details.as_ref();
         let usage = CustomTokenUsage {
             prompt_tokens: input.usage.prompt_tokens,
@@ -127,6 +123,11 @@ impl Output {
             PricingValues::default()
         };
         Ok(Self {
+            base_model: args
+                .get("model_info")
+                .and_then(|info| object_field(info, "base_model"))
+                .and_then(as_text)
+                .map(str::to_owned),
             prices,
             started: Instant::now(),
             complete,
@@ -136,11 +137,7 @@ impl Output {
     }
 
     async fn assemble(&self, rows: &[Chunk], now: i64) -> Result<Option<Json>, GenericError> {
-        let logging = Logging {
-            catalog: &self.tokens.catalog,
-            prices: &self.prices,
-            elapsed: self.started.elapsed(),
-        };
+        let logging = Logging(self);
         let request = Request {
             chunks: Some(rows),
             messages: self.prompt.as_deref(),
