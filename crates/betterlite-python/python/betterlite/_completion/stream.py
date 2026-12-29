@@ -52,6 +52,8 @@ def message_from_wire(message: WireMessage) -> Message:
 
 
 def choice_from_wire(choice: WireChoice) -> Choices:
+    if "delta" in choice:
+        return Choices.model_validate(choice)
     provider_fields = choice.get("provider_specific_fields")
     return Choices(
         finish_reason=choice.get("finish_reason"), index=choice["index"],
@@ -94,6 +96,13 @@ def streaming_choice(choice: WireStreamChoice, *, first: bool) -> StreamingChoic
 
 
 def chunk_from_wire(wire: WireChunk, *, first: bool) -> ModelResponseStream:
+    # Native StreamChunk records already carry the wrapper's per-choice roles.
+    if "hidden_params" in wire:
+        shaped = wire.copy()
+        hidden = shaped.pop("hidden_params")
+        response = ModelResponseStream.model_validate(shaped)
+        response["_hidden_params"] = hidden
+        return response
     extras: dict[str, InitValue] = {
         "model": wire["model"], "system_fingerprint": wire.get("system_fingerprint"),
         "moderation": None, "service_tier": None,

@@ -1,6 +1,6 @@
 from typing import Final
 
-from pydantic import JsonValue, TypeAdapter
+from pydantic import ConfigDict, JsonValue, TypeAdapter, with_config
 from typing_extensions import NotRequired, TypedDict
 
 from betterlite.types.utils import ServerToolUse
@@ -23,6 +23,7 @@ class WireMessage(TypedDict):
 class WireChoice(TypedDict):
     index: int
     message: WireMessage
+    delta: NotRequired[JsonValue]
     finish_reason: NotRequired[str | None]
     logprobs: NotRequired[JsonValue]
     provider_specific_fields: NotRequired[dict[str, JsonValue] | None]
@@ -54,6 +55,7 @@ class WireResponse(TypedDict):
     moderation: NotRequired[JsonValue]
 
 
+@with_config(ConfigDict(extra="allow"))
 class WireDelta(TypedDict):
     content: NotRequired[JsonValue]
     role: NotRequired[str | None]
@@ -63,10 +65,12 @@ class WireDelta(TypedDict):
     images: NotRequired[list[JsonValue] | None]
     annotations: NotRequired[list[JsonValue] | None]
     reasoning_content: NotRequired[JsonValue]
+    reasoning_items: NotRequired[list[JsonValue] | None]
     thinking_blocks: NotRequired[list[JsonValue] | None]
     provider_specific_fields: NotRequired[dict[str, JsonValue] | None]
 
 
+@with_config(ConfigDict(extra="allow"))
 class WireStreamChoice(TypedDict):
     index: int
     delta: WireDelta
@@ -74,12 +78,15 @@ class WireStreamChoice(TypedDict):
     logprobs: NotRequired[JsonValue]
 
 
+@with_config(ConfigDict(extra="allow"))
 class WireChunk(TypedDict):
     id: str
     created: int
     model: str
     object: str
     choices: NotRequired[list[WireStreamChoice]]
+    hidden_params: NotRequired[dict[str, JsonValue]]
+    service_tier: NotRequired[str | None]
     usage: NotRequired[WireUsage]
     system_fingerprint: NotRequired[str | None]
     provider_specific_fields: NotRequired[dict[str, JsonValue] | None]

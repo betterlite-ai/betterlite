@@ -23,10 +23,10 @@ from test_completion import (
 from test_native_router_call import RouterServer, deployment, prepare_env, router_for
 from typing_extensions import override
 
+from betterlite import Router
 from betterlite._completion.arguments import JSON_OBJECT, CallValue
 from betterlite._completion.errors import UnsupportedCallArgument
-from betterlite._completion.mock import mock_response_value
-from betterlite._native import NativeError, NativeRouter
+from betterlite._native import NativeError
 from betterlite._router.calls import (
     ChatSource,
     MessagesSource,
@@ -35,7 +35,6 @@ from betterlite._router.calls import (
     RouterStream,
     request_text,
 )
-from betterlite._tool_calls import TOOL_CALLS
 from betterlite.exceptions import (
     AuthenticationError,
     BadRequestError,
@@ -225,11 +224,9 @@ def test_streams_mock(live: Live, options: dict[str, JsonValue] | None) -> None:
     supplied = types.ModelResponseStream(**mock.model_dump(exclude_none=True))
     entry = deployment(CHAT, STREAM_MODEL, live.chat_url, GOOD_KEY)
     entry["model_info"] = {"id": "east"}
-    settings: dict[str, JsonValue] = {
-        "model_list": [entry], "num_retries": 0,
-        "default_litellm_params": {"mock_response": mock_response_value(mock, CHAT, "openai")},
-    }
-    ours = RouterCalls(NativeRouter(json.dumps(settings), TOOL_CALLS))
+    ours = Router(
+        model_list=[entry], default_litellm_params={"mock_response": mock}, num_retries=0,
+    )
     router = litellm.Router(
         model_list=[entry], default_litellm_params={"mock_response": supplied}, num_retries=0,
     )
@@ -251,6 +248,18 @@ def test_streams_hidden_usage() -> None:
         assert counts["total_tokens"] == 0
     for chunks in mock_sequences(stream_mock(), {"include_usage": False}):
         assert "usage" not in JSON_OBJECT.validate_python(hidden(chunks[-1], None))
+
+
+def test_streams_reported_usage() -> None:
+    choices: list[JsonValue] = [{"delta": {"content": "part"}}]
+    reported: dict[str, JsonValue] = {
+        "prompt_tokens": 21, "completion_tokens": 13, "total_tokens": 34,
+    }
+    mock = ModelResponseStream(choices=choices, usage=reported)
+    sync, asynchronous = mock_sequences(mock, {"include_usage": True})
+    counts = JSON_OBJECT.validate_python(hidden(sync[0], "usage"))
+    assert {key: counts[key] for key in reported} == reported
+    assert "usage" not in JSON_OBJECT.validate_python(hidden(asynchronous[0], None))
 
 
 class SwitchingSource(ChatSource):
