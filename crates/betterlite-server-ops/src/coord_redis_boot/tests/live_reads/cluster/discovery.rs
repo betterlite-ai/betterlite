@@ -355,12 +355,21 @@ async fn live_warm_health_ping_does_not_block_an_explicit_ping() {
     tasks.shutdown().await;
 }
 
+#[rstest]
+#[case::resp3("03", true)]
+#[case::first_nonempty("&protocol=%203%20&protocol=2", true)]
+#[case::resp2("02&protocol=3", false)]
 #[tokio::test]
-async fn live_cluster_url_negotiates_resp3_before_discovery() {
+async fn live_cluster_url_negotiates_resp3_before_discovery(
+    #[case] protocol: &str,
+    #[case] hello: bool,
+) {
     let (mut tasks, port) = working_cluster().await;
     let seed = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = seed.local_addr().unwrap();
-    let config = params(&format!(r#"{{"url":"redis://{endpoint}?protocol=03"}}"#));
+    let config = params(&format!(
+        r#"{{"url":"redis://{endpoint}?protocol={protocol}"}}"#
+    ));
     let active = seeds(port);
     let next = Some(active.as_str());
     let (secrets, _reader) = rotation(
@@ -371,15 +380,17 @@ async fn live_cluster_url_negotiates_resp3_before_discovery() {
     let serve = async {
         let (socket, _peer) = seed.accept().await.unwrap();
         let mut frames = Framed::new(socket, ValueCodec::default());
-        let hello = frames.next().await.unwrap().unwrap();
-        assert_eq!(
-            from_redis_value::<Vec<String>>(hello).unwrap(),
-            ["HELLO", "3"]
-        );
-        frames
-            .send(b"%1\r\n+proto\r\n:3\r\n".to_vec())
-            .await
-            .unwrap();
+        if hello {
+            let frame = frames.next().await.unwrap().unwrap();
+            assert_eq!(
+                from_redis_value::<Vec<String>>(frame).unwrap(),
+                ["HELLO", "3"]
+            );
+            frames
+                .send(b"%1\r\n+proto\r\n:3\r\n".to_vec())
+                .await
+                .unwrap();
+        }
         let slots = format!("*1\r\n*3\r\n:0\r\n:16383\r\n*2\r\n$9\r\n127.0.0.1\r\n:{port}\r\n");
         respond_to_discovery(&mut frames, &slots, "CLUSTER").await;
     };
