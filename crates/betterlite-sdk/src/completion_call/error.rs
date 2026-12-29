@@ -38,6 +38,12 @@ pub enum CompletionCallError {
     Mock(#[from] MockError),
     #[error("invalid mock_response stream: {0}")]
     MockStream(#[source] ProviderChunkError),
+    #[error("the {field} value is not valid here")]
+    MockArgument {
+        field: &'static str,
+        #[source]
+        source: serde_json::Error,
+    },
     #[error("the mock_response chunk exceeds the {limit} byte limit: {source}")]
     MockChunkBytes {
         limit: usize,
@@ -175,6 +181,7 @@ fn status_of(error: &CompletionCallError) -> Option<u16> {
         CompletionCallError::Request(_)
         | CompletionCallError::ChatRequest(_)
         | CompletionCallError::Field { .. }
+        | CompletionCallError::MockArgument { .. }
         | CompletionCallError::MockStream(_)
         | CompletionCallError::MockChunkBytes { .. }
         | CompletionCallError::MissingMock

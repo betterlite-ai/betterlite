@@ -102,9 +102,8 @@ impl CompletionTarget<'_> {
         asynchronous: bool,
     ) -> Result<CallOutcome, CompletionCallError> {
         let request = &call.call;
-        if request.stream
-            && let Some(Json::Object(fields)) = request.kwargs.get("mock_response")
-        {
+        let raw = request.kwargs.get("mock_response");
+        if let (true, Some(Json::Object(fields))) = (request.stream, raw) {
             if let Some(chunk) = fields.get("model_response_stream") {
                 return self.chunk_mock(call, chunk, asynchronous).await;
             }
@@ -112,8 +111,12 @@ impl CompletionTarget<'_> {
                 return bounded_chunk(response, self.stream_bytes).map(CallOutcome::Response);
             }
         }
-        let mock_response: Option<MockResponse> = optional_kwarg(request, "mock_response")?;
-        let tool_calls: Option<Vec<MockToolCall>> = optional_kwarg(request, "mock_tool_calls")?;
+        let invalid = |field, source| CompletionCallError::MockArgument { field, source };
+        let mock_response: Option<MockResponse> =
+            from_value(to_value(raw)?).map_err(|error| invalid("mock_response", error))?;
+        let tools = request.kwargs.get("mock_tool_calls");
+        let tool_calls: Option<Vec<MockToolCall>> =
+            from_value(to_value(tools)?).map_err(|error| invalid("mock_tool_calls", error))?;
         let choice_count = request.choice_count.map(u32::try_from).and_then(Result::ok);
         let reply = mock_response.as_ref();
         let mut plan = resolve_mock(None, reply, tool_calls.as_deref(), choice_count)
@@ -282,14 +285,4 @@ where
         converted_from_mock: true,
         additional_headers: AdditionalHeaders::new(),
     }))
-}
-fn optional_kwarg<T>(
-    call: &PreparedCall,
-    name: &'static str,
-) -> Result<Option<T>, CompletionCallError>
-where
-    T: DeserializeOwned,
-{
-    let encoded = to_value(call.kwargs.get(name))?;
-    from_value(encoded).map_err(|_error| CompletionCallError::Field { field: name })
 }

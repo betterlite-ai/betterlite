@@ -8,6 +8,7 @@ use betterlite_models::decisions::Json;
 use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError;
 use betterlite_streaming::stream_chunk_shaping::records::{StreamChoice, StreamChunk, StreamDelta};
 use betterlite_streaming::stream_chunk_shaping::usage_totals::resolve_provider_reported_cost;
+use rstest::rstest;
 use rust_decimal::Decimal;
 
 use super::support::{FakeMetadata, Harness, args_from, dig, json, prepared_call, request};
@@ -217,6 +218,36 @@ async fn target_mock_answers_from_the_mock_response() {
     ));
 }
 
+async fn mock_error(kwargs: RequestMap) -> (CompletionCallError, String) {
+    let harness = Harness::new();
+    let target = harness.target();
+    let mut prepared = streaming_call();
+    prepared.kwargs = kwargs;
+    let call = MockCall {
+        call: prepared,
+        acompletion: false,
+        mock_delay: None,
+        prompt_tokens: None,
+    };
+    let error = Box::pin(target.run(PreparedCompletion::Mock(call), &target, false, None))
+        .await
+        .unwrap_err();
+    let mapped = into_call_error(&error, "gpt-4o", "openai", &target.redactor);
+    assert_eq!(class_status(&mapped.class), Some(400));
+    (error, class_message(&mapped.class))
+}
+
+#[rstest]
+#[case::response("mock_response")]
+#[case::tool_calls("mock_tool_calls")]
+#[tokio::test]
+async fn malformed_mock_names_the_argument(#[case] field: &str) {
+    let kwargs = RequestMap::from([(field.to_owned(), Json::Bool(true))]);
+    let (error, message) = mock_error(kwargs).await;
+    assert!(error.source().unwrap().is::<serde_json::Error>());
+    assert!(message.contains(field));
+}
+
 #[tokio::test]
 async fn target_mock_stream_is_a_chat_stream() {
     let harness = Harness::new();
@@ -385,31 +416,18 @@ async fn supplied_usage_moves_to_the_last_chunk() {
 
 #[tokio::test]
 async fn supplied_finish_error_names_the_cause() {
-    let harness = Harness::new();
-    let target = harness.target();
-    let mut prepared = streaming_call();
-    prepared.kwargs = supplied_request(json(
+    let kwargs = supplied_request(json(
         r#"{
         "object":"chat.completion.chunk","id":"sample",
         "choices":[{"index":0,"delta":{},"finish_reason":"error"}]
     }"#,
     ));
-    let call = MockCall {
-        call: prepared,
-        acompletion: false,
-        mock_delay: None,
-        prompt_tokens: None,
-    };
-    let error = Box::pin(target.run(PreparedCompletion::Mock(call), &target, false, None))
-        .await
-        .unwrap_err();
+    let (error, message) = mock_error(kwargs).await;
     assert!(matches!(
         error.source().unwrap().downcast_ref::<ProviderChunkError>(),
         Some(ProviderChunkError::FinishReasonError { provider }) if provider == "openai"
     ));
-    let mapped = into_call_error(&error, "gpt-4o", "openai", &target.redactor);
-    assert_eq!(class_status(&mapped.class), Some(400));
-    assert!(class_message(&mapped.class).contains("finish_reason: error"));
+    assert!(message.contains("finish_reason: error"));
 }
 
 #[tokio::test]
