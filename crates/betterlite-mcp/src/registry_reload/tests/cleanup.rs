@@ -14,16 +14,13 @@ async fn cleanup_removes_openapi_tools_by_prefix_and_owned_mapping_rows() {
     fixture
         .tools
         .seed_tools(&["Prefix_One-extra", "Prefix_One", "Other-echo"]);
-    {
-        let mut owners = fixture.owners.write().unwrap();
-        owners.mapping.extend([
-            (String::from("echo"), String::from("Prefix One")),
-            (String::from("Prefix_One-echo"), String::from("Prefix One")),
-            (String::from("bare"), String::from("Prefix_One")),
-            (String::from("named"), String::from("Server One")),
-            (String::from("other"), String::from("Other")),
-        ])
-    };
+    fixture.owners.write().unwrap().mapping.extend([
+        (String::from("echo"), String::from("Prefix One")),
+        (String::from("Prefix_One-echo"), String::from("Prefix One")),
+        (String::from("bare"), String::from("Prefix_One")),
+        (String::from("named"), String::from("Server One")),
+        (String::from("other"), String::from("Other")),
+    ]);
     mutator.cleanup_tool_routing_artifacts(&subject);
     assert_eq!(
         fixture.tools.tools(),

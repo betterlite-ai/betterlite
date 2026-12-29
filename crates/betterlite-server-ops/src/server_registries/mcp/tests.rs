@@ -577,11 +577,8 @@ async fn admin_reload_records_owner() {
     assert!(!live.prefixes.short_prefix_enabled);
     let installed = live.tools.get_tool("docs-write").unwrap();
     let records = &live.parts.sink.registrations;
-    {
-        let entries = records.lock().unwrap();
-        let owned = &entries.database["writer"].tools["docs-write"];
-        assert!(Arc::ptr_eq(&installed.handler, &owned.handler))
-    };
+    let owned = Arc::clone(&records.lock().unwrap().database["writer"].tools["docs-write"]);
+    assert!(Arc::ptr_eq(&installed.handler, &owned.handler));
     assert_routes(&live, "writer", "docs", "write").await;
     delete_server(&database, "writer").await;
     live.reload().await.unwrap();
