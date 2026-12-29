@@ -1,7 +1,6 @@
-use std::{collections::BTreeMap, mem};
+use std::mem;
 
 use betterlite_http::{error::HttpError, proxy::limits::TransportLimits};
-use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_openai::{
     chat::deployment::{ChatDeployment, Provider},
     stream::chunk::{Choice, Chunk, ChunkError, Delta},
@@ -9,20 +8,20 @@ use betterlite_openai::{
 };
 use betterlite_redact::error::RedactionError;
 use betterlite_streaming::collected_assembly::silent::{NoCosts, silent_hooks};
+use betterlite_streaming::stream_chunk_shaping::ChunkProgress;
 use betterlite_streaming::stream_usage_assembly::{
     UsageTokenCounter,
     wire::{Usage, UsageRecord as StreamTokens},
 };
 use betterlite_streaming::streamed_response_assembly::{
-    AssemblyError, Request, records::Chunk as StreamRecord, response::Response,
-    stream_chunk_builder,
+    AssemblyError, Request, response::Response, stream_chunk_builder,
 };
 use betterlite_tokenizer::count::request::Message;
 use rust_decimal::Decimal;
 use serde::{Serialize, de::Error as _};
 use thiserror::Error;
 
-use super::{Incoming, Report};
+use super::{Incoming, Json, JsonObject, Report, StreamRecord};
 use crate::bedrock_dispatch::frames::projection::{UsageMode, delta_fields, parse_body};
 use crate::openai_dispatch::ReportedCost;
 
@@ -45,8 +44,8 @@ pub struct Accumulator {
     closing: Option<Chunk>,
     remaining: usize,
     messages: Option<Vec<Message>>,
-    // A finish reason travels separately from content. None marks a stop already sent for this index.
-    stops: BTreeMap<u32, Option<String>>,
+    progress: ChunkProgress,
+    finish_reason: Option<String>,
     omit_usage: bool,
 }
 
@@ -71,7 +70,11 @@ impl Accumulator {
             cost: header.filter(|cost| *cost > Decimal::ZERO),
             closing: None,
             remaining: limit,
-            stops: BTreeMap::new(),
+            progress: ChunkProgress {
+                sent_first_chunk: false,
+                sent_last_chunk: false,
+            },
+            finish_reason: None,
         }
     }
 
@@ -104,7 +107,7 @@ impl Accumulator {
             return Ok((None, None));
         };
         let show = self.visible(&mut projected)?;
-        if !show && incoming.usage.is_none() && !self.stops.is_empty() {
+        if !show && incoming.usage.is_none() && self.progress.sent_last_chunk {
             return Ok((None, None));
         }
         let mut body = projected.render(mode)?;
@@ -131,19 +134,31 @@ impl Accumulator {
 
     fn visible(&mut self, projected: &mut Projected) -> Result<bool, ChunkError> {
         let mut show = false;
-        let mut extensions = projected.extensions.iter();
-        for choice in &mut projected.chunk.choices {
-            let fields: JsonObject = serde_json::from_slice(&serde_json::to_vec(&choice.delta)?)?;
-            let extra = extensions.next().into_iter().flat_map(JsonObject::values);
-            let content = choice.logprobs.is_some() || fields.values().chain(extra).any(nonempty);
-            if let Some(reason) = choice.finish_reason.take() {
-                if content {
-                    self.stops.entry(choice.index).or_insert(Some(reason));
-                } else if !matches!(self.stops.insert(choice.index, None), Some(None)) {
-                    choice.finish_reason = Some(reason);
-                }
+        let choices = &mut projected.chunk.choices;
+        let deltas = choices.iter_mut().zip(&projected.extensions);
+        for (position, (choice, extra)) in deltas.enumerate() {
+            let reason = choice.finish_reason.take();
+            if position == 0 && reason.is_some() {
+                self.finish_reason = reason;
             }
-            show |= content || choice.finish_reason.is_some();
+            if self.progress.sent_first_chunk {
+                choice.delta.role = None;
+            }
+            let delta: JsonObject = serde_json::from_slice(&serde_json::to_vec(&choice.delta)?)?;
+            show |= choice.logprobs.is_some() || delta.values().chain(extra.values()).any(nonempty);
+        }
+        if show {
+            self.progress.sent_first_chunk = true;
+        } else if !self.progress.sent_last_chunk
+            && self.finish_reason.is_some()
+            // Usage-only reports have a synthetic choice but no corresponding extension map.
+            && !projected.extensions.is_empty()
+            && let Some(first) = choices.first_mut()
+        {
+            first.delta = Delta::default();
+            first.finish_reason.clone_from(&self.finish_reason);
+            self.progress.sent_last_chunk = true;
+            return Ok(true);
         }
         Ok(show)
     }
@@ -151,7 +166,7 @@ impl Accumulator {
     #[must_use]
     pub fn is_terminal_reset(&self, provider: &str, error: &HttpError) -> bool {
         matches!(provider, "openai" | "azure")
-            && !self.stops.is_empty()
+            && self.finish_reason.is_some()
             && matches!(error, HttpError::Request(_))
     }
 
@@ -167,42 +182,30 @@ impl Accumulator {
         self.closing = Some(chunk);
     }
 
-    fn closing_frames(&mut self, body: &mut Chunk) -> Result<Vec<JsonObject>, ClosingError> {
-        let mut frames = Vec::new();
-        body.choices.clear();
-        let empty = |index, finish_reason| Choice {
-            index,
-            delta: Delta::default(),
-            finish_reason,
-            logprobs: None,
-        };
-        if self.stops.is_empty() {
-            body.choices.push(empty(0, Some(String::from("stop"))));
-        }
-        for (index, reason) in mem::take(&mut self.stops) {
-            if reason.is_some() {
-                body.choices.push(empty(index, reason));
-            }
-        }
-        if !body.choices.is_empty() {
-            frames.push(serde_json::from_slice(&serde_json::to_vec(body)?)?);
-        }
-        body.choices = vec![empty(0, None)];
-        Ok(frames)
-    }
-
     pub async fn finish(
         &mut self,
         counter: &dyn UsageTokenCounter,
     ) -> Result<Vec<JsonObject>, ClosingError> {
         let mut finished = mem::take(self);
+        let mut frames = Vec::new();
         let Some(mut body) = finished.closing.take() else {
-            return Ok(Vec::new());
+            return Ok(frames);
         };
-        let mut frames = finished.closing_frames(&mut body)?;
+        let empty = |finish_reason| Choice {
+            index: 0,
+            delta: Delta::default(),
+            finish_reason,
+            logprobs: None,
+        };
+        if !finished.progress.sent_last_chunk {
+            let reason = finished.finish_reason.as_deref().unwrap_or("stop");
+            body.choices = vec![empty(Some(reason.to_owned()))];
+            frames.push(serde_json::from_slice(&serde_json::to_vec(&body)?)?);
+        }
         if finished.omit_usage {
             return Ok(frames);
         }
+        body.choices = vec![empty(None)];
         let mut counted = match finished.assemble(counter, body.created).await {
             Ok(usage) => usage,
             Err(error) => {

@@ -464,30 +464,64 @@ fn unpriced_content_still_has_estimated_usage() {
     assert!(finished(&mut usage).is_empty());
 }
 
+const STOP_CHOICE: &str = r#"[{"index":0,"delta":{},"finish_reason":"stop"}]"#;
+
+fn push_unpriced(usage: &mut Accumulator, choices: &str) -> Option<JsonObject> {
+    let data = event(choices, "null");
+    let (client, private) = usage.push(data.as_bytes(), "up", UsageMode::Typed).unwrap();
+    assert_eq!(client, private);
+    client
+}
+
+#[test]
+fn latest_finish_reason_wins() {
+    let mut usage = Accumulator::default();
+    let first = r#"[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]"#;
+    let next = r#"[{"index":0,"delta":{"content":"!"},"finish_reason":"length"}]"#;
+    let opening = push_unpriced(&mut usage, first).unwrap();
+    let continued = push_unpriced(&mut usage, next).unwrap();
+    let content = serde_json::to_string(&[opening, continued]).unwrap();
+    assert!(!content.contains("finish_reason"));
+    let frames = finished(&mut usage);
+    assert_eq!(frames.len(), 2);
+    let stop = serde_json::to_value(&frames[0]).unwrap();
+    assert_eq!(stop["choices"][0]["finish_reason"], "length");
+}
+
+#[test]
+fn hides_repeated_role_after_stop() {
+    let mut usage = Accumulator::default();
+    let role = r#"[{"index":0,"delta":{"role":"assistant"}}]"#;
+    push_unpriced(&mut usage, role).unwrap();
+    push_unpriced(&mut usage, STOP_CHOICE).unwrap();
+    assert_eq!(push_unpriced(&mut usage, role), None);
+    assert_eq!(finished(&mut usage).len(), 1);
+}
+
+#[test]
+fn one_stop_across_choices() {
+    let mut usage = Accumulator::default();
+    let second = r#"[{"index":1,"delta":{},"finish_reason":"length"}]"#;
+    push_unpriced(&mut usage, STOP_CHOICE).unwrap();
+    assert_eq!(push_unpriced(&mut usage, second), None);
+    let closing = finished(&mut usage);
+    assert_eq!(closing.len(), 1);
+    assert!(closing[0].contains_key("usage"));
+}
+
 #[test]
 fn late_text_reaches_the_client_and_usage_after_another_choice_stops() {
     let mut usage = Accumulator::default();
-    let first = event(r#"[{"index":0,"delta":{},"finish_reason":"stop"}]"#, "null");
-    let second = event(r#"[{"index":1,"delta":{"content":"late text"}}]"#, "null");
-    let last = event(
-        r#"[{"index":1,"delta":{},"finish_reason":"length"}]"#,
-        "null",
-    );
-    let mut push = |data: &str| usage.push(data.as_bytes(), "up", UsageMode::Typed).unwrap();
-    let stop = serde_json::to_value(push(&first).0.unwrap()).unwrap();
+    let second = r#"[{"index":1,"delta":{"content":"late text"}}]"#;
+    let stop = serde_json::to_value(push_unpriced(&mut usage, STOP_CHOICE).unwrap()).unwrap();
     assert_eq!(stop["choices"][0]["finish_reason"], "stop");
-    let (client, private) = push(&second);
-    assert_eq!(client, private);
-    let visible = serde_json::to_value(client.unwrap()).unwrap();
+    let visible = serde_json::to_value(push_unpriced(&mut usage, second).unwrap()).unwrap();
     assert_eq!(visible["choices"][0]["index"], 1_i64);
     assert_eq!(visible["choices"][0]["delta"]["content"], "late text");
-    let tail = event(r#"[{"index":0,"delta":{"content":"!"}}]"#, "null");
-    let continued = serde_json::to_value(push(&tail).0.unwrap()).unwrap();
+    let tail = r#"[{"index":0,"delta":{"content":"!"}}]"#;
+    let continued = serde_json::to_value(push_unpriced(&mut usage, tail).unwrap()).unwrap();
     assert_eq!(continued["choices"][0]["delta"]["content"], "!");
-    assert_eq!(push(&first), (None, None));
-    let end = serde_json::to_value(push(&last).0.unwrap()).unwrap();
-    assert_eq!(end["choices"][0]["index"], 1_i64);
-    assert_eq!(end["choices"][0]["finish_reason"], "length");
+    assert_eq!(push_unpriced(&mut usage, STOP_CHOICE), None);
     let frames = finished(&mut usage);
     assert_eq!(frames.len(), 1);
     let closing = serde_json::to_value(&frames[0]).unwrap();
@@ -505,39 +539,20 @@ fn latest_metadata_and_report_survive_a_repeated_stop() {
         r#""created":7"#,
         r#""created":7,"service_tier":"default","system_fingerprint":"old""#,
     );
-    let choices = r#"[{"index":0,"delta":{},"finish_reason":"stop"}]"#;
-    let stop = event(choices, "null").replace(
+    let stop = event(STOP_CHOICE, "null").replace(
         r#""created":7"#,
         r#""created":7,"service_tier":"priority","system_fingerprint":"new""#,
     );
-    let late = event(choices, r#"{"cost":0.25}"#);
-    usage
-        .push(first.as_bytes(), "up", UsageMode::Typed)
-        .unwrap()
-        .0
-        .unwrap();
-    usage
-        .push(stop.as_bytes(), "up", UsageMode::Typed)
-        .unwrap()
-        .0
-        .unwrap();
+    let late = event(STOP_CHOICE, r#"{"cost":0.25}"#);
+    let mut push = |data: &str| usage.push(data.as_bytes(), "up", UsageMode::Typed).unwrap();
+    push(&first).0.unwrap();
+    push(&stop).0.unwrap();
     let empty = event("[]", "null").replace(
         r#""created":7"#,
         r#""created":7,"service_tier":"default","system_fingerprint":"ignored""#,
     );
-    assert_eq!(
-        usage
-            .push(empty.as_bytes(), "up", UsageMode::Typed)
-            .unwrap(),
-        (None, None)
-    );
-    assert!(
-        usage
-            .push(late.as_bytes(), "up", UsageMode::Typed)
-            .unwrap()
-            .0
-            .is_none()
-    );
+    assert_eq!(push(&empty), (None, None));
+    assert!(push(&late).0.is_none());
     let closing = serde_json::to_value(finished(&mut usage).pop().unwrap()).unwrap();
     assert_eq!(closing.pointer("/usage/cost").unwrap().to_string(), "0.25");
     assert_eq!(closing.get("service_tier").unwrap(), "priority");
