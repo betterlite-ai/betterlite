@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::slice;
 
 use betterlite_config::sections::fallback_plans::chains::{FallbackChainEntry, FallbackTarget};
 use betterlite_models::catalog::ModelCatalog;
@@ -70,7 +71,7 @@ pub fn get_fallback_model_group<'plan>(
     let prefixed = prefixed_model_group(model_group, &chain_keys(chain), names);
     let mut generic: Option<&'plan [FallbackTarget]> = None;
     let mut stripped: Option<&'plan [FallbackTarget]> = None;
-    let mut resolved: Option<ChainMatch<'plan>> = None;
+    let mut resolved = None;
     for entry in chain {
         match entry {
             FallbackChainEntry::Group(group) => {
@@ -78,10 +79,7 @@ pub fn get_fallback_model_group<'plan>(
                     continue;
                 };
                 if name == model_group {
-                    resolved = Some(ChainMatch {
-                        targets: targets.iter().collect(),
-                        generic: false,
-                    });
+                    resolved = Some(targets.as_slice());
                     break;
                 }
                 let matched = prefixed.as_deref() == Some(name.as_str())
@@ -93,15 +91,14 @@ pub fn get_fallback_model_group<'plan>(
                     generic = Some(targets.as_slice());
                 }
             }
-            FallbackChainEntry::Target(target) => {
-                resolved = Some(ChainMatch {
-                    targets: vec![target],
-                    generic: false,
-                });
+            FallbackChainEntry::Target(target @ FallbackTarget::Model(_)) => {
+                resolved = Some(slice::from_ref(target));
             }
+            // Only a bare string is unconditional during group lookup. Client lists run separately.
+            FallbackChainEntry::Target(FallbackTarget::Parameters(_)) => {}
         }
     }
-    select(resolved, stripped, generic)
+    select(resolved.or(stripped), generic)
 }
 
 fn chain_keys(chain: &[FallbackChainEntry]) -> Vec<&str> {
@@ -115,14 +112,10 @@ fn chain_keys(chain: &[FallbackChainEntry]) -> Vec<&str> {
 }
 
 fn select<'plan>(
-    resolved: Option<ChainMatch<'plan>>,
-    stripped: Option<&'plan [FallbackTarget]>,
+    resolved: Option<&'plan [FallbackTarget]>,
     generic: Option<&'plan [FallbackTarget]>,
 ) -> Option<ChainMatch<'plan>> {
-    if resolved.is_some() {
-        return resolved;
-    }
-    if let Some(targets) = stripped {
+    if let Some(targets) = resolved {
         return Some(ChainMatch {
             targets: targets.iter().collect(),
             generic: false,

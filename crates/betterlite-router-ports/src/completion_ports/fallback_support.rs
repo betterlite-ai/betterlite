@@ -13,6 +13,7 @@ use betterlite_router::fallback_attempts::error::FallbackError;
 use betterlite_router::fallback_plans::chains::ProviderNames;
 use betterlite_router::router_core::headers::Response;
 use betterlite_router::routing_retries::attempt::ProviderFailure;
+use betterlite_router::routing_timeouts::error::TimeoutError;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::types::{
     AsyncAnswer, RouterError, RouterStream, SyncAnswer,
@@ -65,6 +66,12 @@ pub(super) fn provider_failure(error: RouterError) -> ProviderFailure {
     }
 }
 
+pub(super) fn routing_timeout(source: TimeoutError) -> RouterError {
+    let mut error = timeout_error(source.to_string(), source.status_code(), None, "");
+    error.routing_timeout = Some(Box::new(source));
+    error
+}
+
 pub(crate) fn fallback_error(error: FallbackError) -> RouterError {
     match error {
         FallbackError::Provider(failure) => {
@@ -73,9 +80,7 @@ pub(crate) fn fallback_error(error: FallbackError) -> RouterError {
             router
         }
         FallbackError::Routing(routing) => routing_error(*routing),
-        FallbackError::Timeout(timeout) => {
-            timeout_error(timeout.to_string(), timeout.status_code(), None, "")
-        }
+        FallbackError::Timeout(timeout) => routing_timeout(timeout),
         FallbackError::Backoff { seconds, source } => RouterError::from(format!(
             "the retry backoff of {seconds} seconds failed: {source}"
         )),
