@@ -2,17 +2,14 @@ use betterlite_context::non_default_params::{Params, filters::apply_openai_param
 use betterlite_models::fireworks_catalog_metadata::{Catalog, MODEL_COST_KEY_PREFIX};
 use betterlite_models::params::{CallType, ParameterPolicy, map_listed_parameters};
 
-use super::{CompletionFailure, DropParams, Error, INVALID_TYPE, Object, Parameters};
-use super::{ProviderId, Value, convert, refusal};
-use crate::agent_and_diffusion_hosts::inception_fim::{
-    InceptionTextCompletionConfig, SUPPORTED_PARAMS as FIM,
-};
+use super::super::Value;
+use super::{CompletionFailure, DropParams, Error, INVALID_TYPE, JsonValue, Object, Parameters};
+use super::{FIM_PARAMS, ProviderId, TEXT_PARAMS, check_size, convert, refusal};
+use crate::agent_and_diffusion_hosts::inception_fim::InceptionTextCompletionConfig;
 use crate::fireworks_ai_chat_params::mapping::map_openai_params;
 use crate::fireworks_ai_chat_params::supported::supported_openai_params;
 use crate::openai_base_config::{ConfigFamily, Headers, OpenAiConfig, OpenAiSettings};
-use crate::text_completion_policy::{
-    SUPPORTED_PARAMS, TextCompletionProviderTag as Tag, select_completion_provider,
-};
+use crate::text_completion_policy::{TextCompletionProviderTag as Tag, select_completion_provider};
 use crate::together_ai_chat::{OptionMapping, TogetherAiChatConfig};
 
 mod tests;
@@ -51,11 +48,11 @@ impl Parameters<'_> {
             }
             Tag::TogetherAi => mapped = self.together(&mut input, drop_params, &policy)?,
             Tag::TextCompletionInception => {
-                check(FIM)?;
+                check(FIM_PARAMS)?;
                 InceptionTextCompletionConfig::map_params(&convert(&input)?, &mut mapped);
             }
             Tag::OpenAi => {
-                check(&SUPPORTED_PARAMS)?;
+                check(&TEXT_PARAMS)?;
                 return Ok(input);
             }
         }
@@ -134,4 +131,17 @@ impl Parameters<'_> {
         }
         Ok(())
     }
+}
+
+pub(super) fn names(fields: &Params, key: &str) -> Result<Option<Vec<String>>, CompletionFailure> {
+    if let Some(JsonValue::Array(items)) = fields.get(key) {
+        let lengths = items.iter().map(|item| {
+            let JsonValue::Text(text) = item else {
+                return usize::MAX;
+            };
+            text.len()
+        });
+        check_size(key, lengths)?;
+    }
+    convert(&fields.get(key))
 }

@@ -105,10 +105,7 @@ pub(super) fn header_value(name: &str, value: &str) -> Result<HeaderValue, SdkEr
     Ok(field)
 }
 
-pub(in crate::text_completion_execution) struct ProtectedConstructor {
-    pub(in crate::text_completion_execution) base: HttpCompletionConstructor,
-    pub(in crate::text_completion_execution) headers: Headers,
-}
+pub(crate) struct ProtectedConstructor(pub(crate) HttpCompletionConstructor, pub(crate) Headers);
 
 impl ClientConstructor for ProtectedConstructor {
     type Client = HttpCompletionSdk;
@@ -118,8 +115,8 @@ impl ClientConstructor for ProtectedConstructor {
         arguments: &SdkArguments,
         kind: ClientKind,
     ) -> Result<Option<Self::Client>, SdkError> {
-        Ok(self.base.construct(arguments, kind)?.map(|mut sdk| {
-            sdk.extra.clone_from(&self.headers);
+        Ok(self.0.construct(arguments, kind)?.map(|mut sdk| {
+            sdk.extra.clone_from(&self.1);
             sdk
         }))
     }

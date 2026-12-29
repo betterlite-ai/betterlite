@@ -11,15 +11,19 @@ use betterlite_models::source::CatalogStore;
 use betterlite_models::source::derived::CatalogDerived;
 use betterlite_redact::secret::Redactor;
 use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
+use serde_json::Value;
 use uuid::Uuid;
 
 use crate::chat::deployment::ChatDeployment;
 use crate::completion_chat_bridge::CompletionEndpoint;
+use crate::fireworks_ai_text_completion::extra_body::map_extra_body_params;
 use crate::fireworks_ai_text_completion::request::project_completion_request;
 use crate::text_completion_policy::transform_completion_request;
 use crate::text_completion_request::CompletionRequest;
 use crate::text_completion_response::CompletionResponse;
-use crate::text_completion_transport::call::{TextCompletionOutcome, TextCompletionReply};
+use crate::text_completion_transport::call::{
+    TextCompletionOutcome, TextCompletionReply, TextCompletionRequest as TransportRequest,
+};
 use crate::text_completion_transport::error::TextCompletionFailure;
 use crate::text_completion_transport::logging::CompletionLogger;
 use crate::text_completion_transport::logging::SecretHeaders;
@@ -34,7 +38,7 @@ use self::failure::{CompletionFailure, INTERNAL_ERROR, exception_text, transport
 use self::http::headers::ProtectedConstructor;
 use self::http::{HttpCompletionConstructor, UpstreamFacts};
 use self::request::prepared::{PreparedOptions, PreparedText};
-use self::request::{fim_request, provider_options, transport_request};
+use self::request::{fim_request, transport_request};
 
 pub mod catalog;
 pub mod failure;
@@ -147,7 +151,8 @@ impl CompletionExecutor {
             options.clone()
         } else {
             let catalog = (snapshot.catalog.as_ref(), sets.as_ref());
-            provider_options(deployment, input, streamed, (model, *provider), catalog).await?
+            request::provider_options(deployment, input, streamed, (model, *provider), catalog)
+                .await?
         };
         request.optional_params = params;
         Ok(PreparedText { request, headers })
@@ -204,15 +209,13 @@ impl CompletionExecutor {
         keyed.api_key.clone_from(&call.request.request.api_key);
         // The pooled client owns the live headers. The legacy transport must only receive logging metadata.
         call.request.request.headers = Some(SecretHeaders::default());
+        let base = HttpCompletionConstructor {
+            client: self.client.clone(),
+            authorization: keyed.credential(),
+            facts: Arc::clone(facts),
+        };
         TextCompletionTransport {
-            constructor: ProtectedConstructor {
-                base: HttpCompletionConstructor {
-                    client: self.client.clone(),
-                    authorization: keyed.credential(),
-                    facts: Arc::clone(facts),
-                },
-                headers: take(&mut call.request.headers),
-            },
+            constructor: ProtectedConstructor(base, take(&mut call.request.headers)),
             configs: TRANSFORMS,
             now: system_instant,
             next_id: Uuid::new_v4,

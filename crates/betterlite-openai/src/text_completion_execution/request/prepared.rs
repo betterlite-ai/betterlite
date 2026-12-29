@@ -1,5 +1,5 @@
-use super::super::http::headers::Headers;
-use super::{CompletionFailure, INVALID_TYPE, Object, TransportRequest};
+use super::super::{TransportRequest, http::headers::Headers};
+use super::{CompletionFailure, INVALID_TYPE, Object};
 
 pub struct PreparedText {
     pub request: TransportRequest,

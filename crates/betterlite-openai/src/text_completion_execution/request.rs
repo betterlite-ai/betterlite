@@ -1,8 +1,8 @@
 use super::catalog::CompletionCatalog;
 use super::http::headers::{ExtraHeaders, ScopedHeaders};
+use super::map_extra_body_params;
 use crate::chat::deployment::request_params::merged_request;
 use crate::fireworks_ai_chat_params::supported::accepts_text_param;
-use crate::fireworks_ai_text_completion::extra_body::map_extra_body_params;
 use crate::openai_base_config::{CatalogCapabilities, Object};
 use crate::reasoning_models::DropParams;
 use betterlite_config::sections::agent_host_settings::Settings;
@@ -31,9 +31,10 @@ pub mod prepared;
 
 use super::failure::PreparationError as Error;
 use super::failure::{CompletionFailure, INTERNAL_ERROR};
-use crate::agent_and_diffusion_hosts::inception_fim::resolve;
+use crate::agent_and_diffusion_hosts::inception_fim::{SUPPORTED_PARAMS as FIM_PARAMS, resolve};
 use crate::chat::StreamOptions;
 use crate::chat::deployment::ChatDeployment;
+use crate::text_completion_policy::SUPPORTED_PARAMS as TEXT_PARAMS;
 use crate::text_completion_request::{CONTROL_PARAMS, CUSTOM_PROMPT_PARAMS};
 use crate::text_completion_request::{CompletionPrompt, CompletionRequest, PromptRefusal};
 use crate::text_completion_transport::call::TextCompletionRequest as TransportRequest;
@@ -203,13 +204,11 @@ pub async fn prepare(
     (scoped, extra): (&ScopedHeaders, Option<&ExtraHeaders>),
 ) -> Result<PreparedOptions, Error> {
     let provider = <&str>::from(config.provider);
-    let requested: Option<Vec<String>> = convert(&fields.get("additional_drop_params"))?;
+    let requested = mapping::names(&fields, "additional_drop_params")?;
     let defaults = &config.defaults.additional_drop_params;
     let paths = requested.as_ref().unwrap_or(defaults);
     check_size("additional_drop_params", paths.iter().map(String::len))?;
-    let names: Option<Vec<String>> = convert(&fields.get("allowed_openai_params"))?;
-    let allowed = names.unwrap_or_default();
-    check_size("allowed_openai_params", allowed.iter().map(String::len))?;
+    let allowed = mapping::names(&fields, "allowed_openai_params")?.unwrap_or_default();
     let flag: Option<Json> = convert(&fields.get("drop_params"))?;
     let drop_params = DropParams {
         global: config.global_drop_params,

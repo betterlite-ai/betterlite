@@ -82,11 +82,8 @@ fn charge_raw(raw: &RawValue) -> Option<()> {
 
 // A deployment or fallback can add options after the native request was decoded.
 pub(super) fn check_text_options(args: &RequestMap) -> Result<(), GenericError> {
-    for field in [
-        "provider_specific_header",
-        "additional_drop_params",
-        "allowed_openai_params",
-    ] {
+    const FIELDS: &str = "provider_specific_header additional_drop_params allowed_openai_params";
+    for field in FIELDS.split_whitespace() {
         let Some(value) = args.get(field) else {
             continue;
         };

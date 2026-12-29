@@ -21,7 +21,8 @@ use betterlite_sdk::router_batch_calls::{BatchCall, RouterBatchCalls};
 use betterlite_sdk::router_batch_retrieve::BatchRetrieveError as Retrieve;
 use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_call_contract::error::GenericError;
-use betterlite_sdk::router_call_types::{RouterCallType, RouterCallTypes, ports::Executor};
+use betterlite_sdk::router_call_types::ports::Executor;
+use betterlite_sdk::router_call_types::{RouterCallType, RouterCallTypes};
 use betterlite_sdk::router_completion::{
     RouterCompletion,
     types::{AsyncAnswer, AttemptScope, SyncAnswer},

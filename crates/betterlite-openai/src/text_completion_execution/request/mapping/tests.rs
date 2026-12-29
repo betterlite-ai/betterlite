@@ -8,7 +8,7 @@ use rstest::rstest;
 use serde_json::Value;
 
 use super::super::prepare;
-use super::{Parameters, ProviderId};
+use super::{Parameters, ProviderId, names};
 use crate::openai_base_config::CatalogCapabilities;
 use crate::text_completion_execution::http::headers::ScopedHeaders;
 
@@ -66,4 +66,17 @@ async fn model_specific_support() {
         result.get("max_completion_tokens"),
         Some(&Value::from(2_i64))
     );
+}
+
+#[rstest]
+#[case::count("0,".repeat(256))]
+#[case::bytes(format!(r#""{}","#, "a".repeat(65_537)))]
+fn bounds_before_conversion(
+    #[values("additional_drop_params", "allowed_openai_params")] key: &str,
+    #[case] items: String,
+) {
+    let fields = serde_json::from_str(&format!(r#"{{"{key}":[{items}false]}}"#)).unwrap();
+    let error = names(&fields, key).unwrap_err();
+    assert_eq!(error.status, 400);
+    assert!(error.message.contains(key));
 }

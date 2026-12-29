@@ -10,11 +10,12 @@ use thiserror::Error;
 use crate::chat::{
     FunctionDefinition, FunctionName, ResponseFormat, Stop, StreamOptions, Tool, ToolChoice,
 };
+use crate::codestral_records::options::SUPPORTED_PARAMS as FIM_PARAMS;
 use crate::text_completion_execution::http::headers::{ExtraHeaders, ScopedHeaders};
 use crate::text_completion_execution::request::{accepts, usage};
 use crate::text_completion_policy::SUPPORTED_PARAMS;
 
-use self::extra_body::attach_extra_body;
+use self::extra_body::{EXTRA_BODY_PARAMS, attach_extra_body};
 
 pub mod extra_body;
 
@@ -267,8 +268,11 @@ impl CompletionRequest {
     fn check_params(&self) -> Result<(), CompletionRequestError> {
         for name in self.passthrough.keys() {
             if CONTROL_PARAMS.contains(&name.as_str())
-                || accepts(name)
+                || SUPPORTED_PARAMS.contains(&name.as_str())
+                || FIM_PARAMS.contains(&name.as_str())
                 || CUSTOM_PROMPT_PARAMS.contains(&name.as_str())
+                || EXTRA_BODY_PARAMS.contains(&name.as_str())
+                || accepts(name)
             {
                 continue;
             }

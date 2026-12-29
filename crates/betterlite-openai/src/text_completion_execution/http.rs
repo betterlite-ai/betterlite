@@ -4,7 +4,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::{CompletionExecutor, CompletionSend, log::TracingCompletionLog};
+use super::{CompletionExecutor, CompletionSend, failure, log::TracingCompletionLog};
 use crate::text_completion_transport::{
     error::{TextCompletionError, TextCompletionFailure},
     stream::{StreamState, tracked_stream},
@@ -12,7 +12,7 @@ use crate::text_completion_transport::{
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError;
-use futures_util::{StreamExt as _, future::BoxFuture, stream};
+use futures_util::future::BoxFuture;
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use secrecy::{ExposeSecret as _, SecretString};
@@ -26,7 +26,7 @@ use crate::text_completion_transport::sdk::{
 use betterlite_http::client_kind::ClientKind;
 use betterlite_models::controls::multipart::{self, DEFAULT_MAX_RECURSE_DEPTH};
 pub mod headers;
-use headers::{HeaderSecret, Headers, header_value};
+use headers::{Headers, header_value};
 
 const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 const KEYWORDS: &str = "model prompt best_of echo frequency_penalty logit_bias logprobs max_tokens n presence_penalty seed stop stream stream_options suffix temperature top_p user extra_headers extra_query extra_body timeout";
@@ -155,17 +155,21 @@ impl HttpCompletionSdk {
                 header_value("openai-organization", organization)?,
             );
         }
-        let fields: Vec<(String, HeaderSecret)> = match extra.unwrap_or_default() {
-            fields @ Value::Object(_) => serde_json::from_value::<Headers>(fields)
-                .map_err(sdk_other)?
-                .into_iter()
-                .collect(),
-            pairs @ Value::Array(_) => serde_json::from_value(pairs).map_err(sdk_other)?,
-            Value::Bool(_) | Value::Null | Value::Number(_) | Value::String(_) => Vec::new(),
+        let fields = match extra {
+            Some(Value::Object(fields)) => fields.into_iter().collect::<Vec<_>>(),
+            Some(pairs @ Value::Array(_)) => serde_json::from_value(pairs).map_err(sdk_other)?,
+            None | Some(Value::Bool(_) | Value::Null | Value::Number(_) | Value::String(_)) => {
+                Vec::new()
+            }
         };
         let mut overridden = HashSet::new();
-        let legacy = fields.iter().map(|(name, value)| (name, value));
-        for (name, value) in legacy.chain(self.extra.iter()) {
+        let legacy = fields.iter().map(|(name, value)| (name, value.as_str()));
+        let live = self.extra.iter();
+        let secrets = live.map(|(name, value)| (name, Some(value.0.expose_secret())));
+        for (name, value) in legacy.chain(secrets) {
+            let text = value.ok_or_else(|| SdkError::Other {
+                message: format!("the extra header {name} is not a string"),
+            })?;
             let header_name =
                 HeaderName::try_from(name.as_str()).map_err(|source| SdkError::Other {
                     message: format!("the extra header name {name} is not valid: {source}"),
@@ -174,7 +178,7 @@ impl HttpCompletionSdk {
                 headers.remove(&header_name);
             }
             headers
-                .try_append(header_name, header_value(name, value.0.expose_secret())?)
+                .try_append(header_name, header_value(name, text)?)
                 .map_err(sdk_other)?;
         }
         Ok(headers)
@@ -191,18 +195,14 @@ impl TextCompletionSdk for HttpCompletionSdk {
         data: &Map<String, Value>,
     ) -> impl Future<Output = Result<RawCompletion, SdkError>> + Send {
         let prepared = self.prepare(data);
+        // the SDK's create(stream=True) hands back its chunk iterator instead of a buffered model
         let streamed = matches!(data.get("stream"), Some(Value::Bool(true)));
+        let client = self.client.clone();
+        let facts = Arc::clone(&self.facts);
+        let deadline = self.timeout;
         async move {
             if streamed && let Err(SdkError::Other { message }) = prepared {
-                let error = match self.kind {
-                    ClientKind::Sync => status_error(500, HeaderMap::new(), message.as_bytes()),
-                    ClientKind::Asynchronous => SdkError::Other { message },
-                };
-                return Ok(RawCompletion::Stream {
-                    status: 200,
-                    headers: HeaderMap::new(),
-                    body: stream::iter([Err(error)]).boxed(),
-                });
+                return Ok(failure::failed_stream(self.kind, message));
             }
             let Prepared { url, headers, body } = prepared?;
             let request = OutboundRequest {
@@ -211,12 +211,12 @@ impl TextCompletionSdk for HttpCompletionSdk {
                 query: Vec::new(),
                 headers,
                 body: RequestBody::Json(body),
-                deadline: self.timeout,
+                deadline,
             };
             if streamed {
-                streamed_completion(&self.client, request, &self.facts).await
+                streamed_completion(&client, request, &facts).await
             } else {
-                buffered_completion(&self.client, request, &self.facts).await
+                buffered_completion(&client, request, &facts).await
             }
         }
     }
