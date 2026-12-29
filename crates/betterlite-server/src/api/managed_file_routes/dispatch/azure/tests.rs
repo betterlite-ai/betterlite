@@ -49,10 +49,10 @@ impl CredentialSources for TestSources {
         if record.tenant_id != "tenant"
             || record.client_id != "client"
             || record.client_secret.expose_secret() != "confidential"
-            || record.scope != DEFAULT_SCOPE
         {
             return Err(invalid(io::Error::other("unexpected client-secret record")));
         }
+        check_scope(&record.scope)?;
         Ok(Arc::new(Token("granted")))
     }
     fn username_password<'source>(
@@ -65,9 +65,7 @@ impl CredentialSources for TestSources {
         &'source self,
         scope: &str,
     ) -> Result<Arc<dyn CallableTokenProvider + 'source>, SourceFailure> {
-        if scope != DEFAULT_SCOPE {
-            return Err(invalid(io::Error::other("unexpected refresh scope")));
-        }
+        check_scope(scope)?;
         Ok(Arc::new(Token("refreshed")))
     }
     fn default_credential<'source>(
@@ -86,6 +84,13 @@ impl CredentialSources for TestSources {
         }
         Ok(SecretString::from("exchanged"))
     }
+}
+
+fn check_scope(scope: &str) -> Result<(), SourceFailure> {
+    if scope != DEFAULT_SCOPE {
+        return Err(invalid(io::Error::other("unexpected Azure grant scope")));
+    }
+    Ok(())
 }
 
 #[rstest]
