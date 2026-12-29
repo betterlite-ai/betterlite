@@ -1,4 +1,5 @@
 use super::provider::{text_options, text_reply};
+use crate::moderation::convert::TextCallWire;
 use crate::moderation::session::TextSession;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http_fixture::error::FixtureError;
@@ -747,10 +748,7 @@ fn endpoint_text_body(#[case] options: &str, #[case] expected: &str) {
 )]
 #[case::litellm_metadata(r#"{"litellm_metadata":{"model_group":"public"},"max_retries":3}"#, 0)]
 fn endpoint_text_retries(#[case] options: &str, #[case] retries: u8) {
-    let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
-    let wire = get_runtime()
-        .block_on(text_options::prepare(arguments(options), &session))
-        .unwrap();
+    let wire = prepared_wire(options);
     let expected = Json::Number(Number::from(retries));
     let sent = arguments(&serde_json::to_string(&wire.arguments.provider_options.params).unwrap());
     assert_eq!(sent.get("max_retries"), Some(&expected));
@@ -773,10 +771,7 @@ fn endpoint_text_retries(#[case] options: &str, #[case] retries: u8) {
 )]
 #[case::force_timeout(r#"{"force_timeout":1}"#, 600)]
 fn endpoint_text_timeout(#[case] options: &str, #[case] seconds: u64) {
-    let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
-    let wire = get_runtime()
-        .block_on(text_options::prepare(arguments(options), &session))
-        .unwrap();
+    let wire = prepared_wire(options);
     let provider = wire.arguments.custom_llm_provider.as_deref();
     assert_eq!(provider, Some("openai"));
     let duration = Duration::try_from_secs_f64(wire.arguments.timeout.unwrap()).unwrap();
@@ -785,15 +780,22 @@ fn endpoint_text_timeout(#[case] options: &str, #[case] seconds: u64) {
     assert!(wire.arguments.provider_options.params.is_empty());
 }
 
+fn prepared_wire(options: &str) -> TextCallWire {
+    let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
+    get_runtime()
+        .block_on(text_options::prepare(arguments(options), &session))
+        .unwrap()
+}
+
 mod text {
     use super::super::{ASYNC_TEXT_ATTEMPT, AttemptScope, Live, Sync, SyncAnswer, TextCompletion};
     use super::{
         AsyncAnswer, Duration, FixtureError, Json, LOCAL_MOCK, NativeRouterEndpoints, Python,
         SocketAddr, TEXT_REPLY, TextSession, arguments, assemble_endpoints, call_server, failure,
-        from_assembled, get_runtime, reply, rstest, serve, text_options,
+        from_assembled, get_runtime, prepared_wire, reply, rstest, serve,
     };
     use crate::moderation::convert::{NativeTextErrorPayload, TextCallWire, body as text_body};
-    use crate::moderation::text::call;
+    use crate::moderation::text::{TextAnswer, call};
     use crate::router_call::convert::NativeErrorPayload;
     use betterlite_sdk::router_completion::types::RouterStream as _;
 
@@ -935,10 +937,13 @@ mod text {
             r#"{"settings":{"drop_params":true},"arguments":{"model":"together_ai/model","prompt":"cat","api_base":"http://127.0.0.1:1/v1","api_key":"sk-test","reasoning_effort":"low","max_completion_tokens":2,"stream":true}}"#
         ).unwrap();
         wire.arguments.acompletion = asynchronous;
-        let error = call(&session, wire).await.err().unwrap();
-        let payload = NativeTextErrorPayload::from_class(&error.0);
-        assert_eq!(payload.kind, kind);
-        assert!(payload.message.contains("max_completion_tokens"));
+        let answer = call(&session, wire).await.unwrap();
+        let TextAnswer::Failed { model, error, .. } = answer else {
+            panic!("expected a deferred stream failure")
+        };
+        assert_eq!(model, "together_ai/model");
+        assert_eq!(error.kind, kind);
+        assert!(error.message.contains("max_completion_tokens"));
     }
 
     #[tokio::test]
@@ -961,22 +966,15 @@ mod text {
     #[case::mock(r#"{"mock_response":"local","seed":2}"#, LOCAL_MOCK)]
     #[case::disabled(r#"{"mock_timeout":false}"#, "{}")]
     fn only_active_mocks_remain(#[case] options: &str, #[case] want: &str) {
-        let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
-        let wire = get_runtime()
-            .block_on(text_options::prepare(arguments(options), &session))
-            .unwrap();
+        let wire = prepared_wire(options);
         assert_eq!(wire.arguments.extra, arguments(want));
     }
 
     #[test]
     fn drops_stream_flag() {
-        let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
-        let args = arguments(
+        let wire = prepared_wire(
             r#"{"model":"together_ai/model","stream":true,"additional_drop_params":["stream"]}"#,
         );
-        let wire = get_runtime()
-            .block_on(text_options::prepare(args, &session))
-            .unwrap();
         assert_eq!(wire.arguments.stream, None);
         assert!(wire.arguments.provider_options.params.is_empty());
     }

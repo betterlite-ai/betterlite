@@ -118,7 +118,9 @@ impl Resources {
             .map_err(|error| GenericError::from(*error.0))?;
         match answer {
             TextAnswer::Text { response } => Ok(GenericOutcome::Json(convert(&response)?)),
-            buffered @ TextAnswer::Chunks { .. } => Ok(GenericOutcome::Json(convert(&buffered)?)),
+            TextAnswer::Chunks { .. } | TextAnswer::Failed { .. } => {
+                Ok(GenericOutcome::Json(convert(&answer)?))
+            }
             TextAnswer::Pending(pending) => {
                 let (deployment, mut request) = *pending;
                 request.request.acompletion = asynchronous;

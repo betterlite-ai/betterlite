@@ -864,20 +864,34 @@ def test_async_keyword_failure(policy_server: TextServer) -> None:
     assert not policy_server.calls
 
 
-def test_sync_keyword_failure(policy_server: TextServer) -> None:
+@pytest.mark.parametrize(("model", "provider", "expected", "allowed"), [
+    ("together_ai/model", "together_ai", "together_ai/model", []),
+    (f"openai/{TEXT_MODEL}", "openai", f"{TEXT_PROVIDER}/{TEXT_MODEL}", ["max_completion_tokens"]),
+])
+def test_sync_keyword_failure(
+    policy_server: TextServer, model: str, provider: str, expected: str, allowed: list[str],
+) -> None:
     result = text_completion(
-        model="together_ai/model", prompt="hi", stream=True, max_completion_tokens=2,
-        api_base=policy_server.url, api_key=GOOD_KEY,
+        model=model, prompt="hi", stream=True, max_completion_tokens=2,
+        allowed_openai_params=[*allowed], api_base=policy_server.url, api_key=GOOD_KEY,
     )
     match result:
         case TextCompletionResponse():
             raise AssertionError("a streaming call answered a complete response")
         case TextCompletionStreamWrapper():
+            assert (result.model, result.custom_llm_provider) == (expected, provider)
             with pytest.raises(InternalServerError, match="max_completion_tokens") as raised:
                 next(result)
             assert raised.value.status_code == CONNECTION_STATUS
             with pytest.raises(StopIteration):
                 next(result)
+    with pytest.raises(InternalServerError, match="max_completion_tokens") as buffered:
+        text_completion(
+            model=model, prompt="hi", stream=True, max_completion_tokens=2,
+            additional_drop_params=["stream"], allowed_openai_params=[*allowed],
+            api_base=policy_server.url, api_key=GOOD_KEY,
+        )
+    assert buffered.value.status_code == CONNECTION_STATUS
     assert not policy_server.calls
 
 

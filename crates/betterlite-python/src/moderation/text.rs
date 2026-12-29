@@ -1,3 +1,4 @@
+use super::convert::NativeTextErrorPayload;
 use super::convert::{
     ConvertError, TextArguments, TextCallWire, chat_messages, completion_request,
 };
@@ -38,6 +39,11 @@ pub(crate) enum TextAnswer {
     },
     Chat {
         messages: Vec<Json>,
+    },
+    Failed {
+        model: String,
+        provider: String,
+        error: Box<NativeTextErrorPayload>,
     },
     #[serde(skip)]
     Pending(Box<(ChatDeployment, PreparedText)>),
@@ -122,10 +128,17 @@ pub(crate) async fn prepare(
         api_key,
         globals,
     };
-    let listed = declared(&declared_facts);
-    let mut deployment = session.resolved(&listed, &model, &provider, declared_facts.globals)?;
+    let mut deployment = session.resolved(
+        &declared(&declared_facts),
+        declared_facts.model,
+        declared_facts.provider,
+        declared_facts.globals,
+    )?;
     deployment.litellm_model = requested;
     if !routed {
+        if provider == "openai" {
+            deployment.litellm_model = format!("text-completion-openai/{model}");
+        }
         deployment.global_drop_params = global_drop(session, arguments.global_drop_params.as_ref());
     }
     answer_for(session, &deployment, &arguments, &facts, routed).await
@@ -179,12 +192,13 @@ async fn sent_text(
         return Ok(TextAnswer::Pending(pending));
     }
     transport.request.acompletion = routed || arguments.acompletion;
+    let flag = transport.request.optional_params.get("stream");
     let mut logger = TracingCompletionLog;
     let answer = executor
         .send(CompletionSend {
             deployment,
+            streamed: flag.is_some_and(|value| value.as_bool() == Some(true)),
             request: transport,
-            streamed,
             redactor,
             logger: &mut logger,
         })
@@ -194,9 +208,9 @@ async fn sent_text(
         CompletionCallAnswer::Buffered(buffered) => Ok(TextAnswer::Text {
             response: buffered.response,
         }),
-        CompletionCallAnswer::Streamed(chunked) => Ok(TextAnswer::Chunks {
-            chunks: collect_stream(chunked.stream, facts, redactor).await?,
-        }),
+        CompletionCallAnswer::Streamed(chunked) => {
+            collect_stream(chunked.stream, facts, redactor, &deployment.litellm_model).await
+        }
     }
 }
 
@@ -205,10 +219,21 @@ async fn collect_stream(
     mut stream: CompletionStream,
     facts: &CallFacts<'_>,
     redactor: &Redactor,
-) -> Result<Vec<String>, CallFailure> {
+    requested: &str,
+) -> Result<TextAnswer, CallFailure> {
     let mut kept: Vec<StreamChunk> = Vec::new();
     let mut budget = StreamBudget::default();
     while let Some(item) = stream.next().await {
+        if let Err(error) = &item
+            && error.message.contains("Completions.create()")
+        {
+            let failure = provider_failure(&RawSource::Stream(error), facts, redactor);
+            return Ok(TextAnswer::Failed {
+                model: requested.to_owned(),
+                provider: facts.provider.to_owned(),
+                error: Box::new(NativeTextErrorPayload::from_class(&failure.0)),
+            });
+        }
         let chunk =
             item.map_err(|error| provider_failure(&RawSource::Stream(&error), facts, redactor))?;
         let bytes =
@@ -234,7 +259,7 @@ async fn collect_stream(
             serde_json::to_string(&shaped).map_err(|source| internal_failure(&source, facts))?;
         chunks.push(text);
     }
-    Ok(chunks)
+    Ok(TextAnswer::Chunks { chunks })
 }
 
 fn internal_failure<Source>(source: &Source, facts: &CallFacts<'_>) -> CallFailure

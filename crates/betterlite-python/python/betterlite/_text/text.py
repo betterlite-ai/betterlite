@@ -6,6 +6,7 @@ from typing_extensions import NotRequired, TypedDict, override
 
 from betterlite._completion import CustomStreamWrapper
 from betterlite._completion.completion import completion_from_arguments, settle_outcome
+from betterlite._completion.errors import ERROR_PAYLOAD, ErrorPayload, raise_native_error
 from betterlite._completion.stream import CompletionOutcome, usage_from_wire
 from betterlite._completion.wire import WireUsage
 from betterlite._cost.objects import hidden_params
@@ -20,7 +21,6 @@ from betterlite._endpoints import (
 )
 from betterlite._native import NativeTextError, NativeTextSession
 from betterlite._text.stream import ChunkList, TextCompletionStreamWrapper
-from betterlite.exceptions import APIConnectionError, InternalServerError
 from betterlite.types.utils import ModelResponse, TextChoices, TextCompletionResponse
 from betterlite.types.utils.text_completion import HiddenParams
 
@@ -77,20 +77,33 @@ class ChunksWire(BaseModel):
     chunks: list[str]
 
 
-AnswerKind: TypeAlias = Annotated[TextWire | ChatWire | ChunksWire, Field(discriminator="kind")]
+class FailedWire(BaseModel):
+    kind: Literal["failed"]
+    model: str
+    provider: str
+    error: ErrorPayload
+
+    def stream(self, values: Mapping[str, CallValue]) -> TextCompletionStreamWrapper:
+        source = CustomStreamWrapper(FailedChunks(self.error))
+        options = OPTIONS.validate_python(values.get("stream_options"))
+        return TextCompletionStreamWrapper(source, self.model, options, self.provider)
+
+
+Wire: TypeAlias = TextWire | ChatWire | ChunksWire | FailedWire
+AnswerKind: TypeAlias = Annotated[Wire, Field(discriminator="kind")]
 ANSWER: Final[TypeAdapter[AnswerKind]] = TypeAdapter(AnswerKind)
 
 
 class FailedChunks(ChunkList):
-    def __init__(self, error: APIConnectionError | InternalServerError) -> None:
+    def __init__(self, error: ErrorPayload) -> None:
         super().__init__([])
-        self.pending: APIConnectionError | InternalServerError | None = error
+        self.pending: ErrorPayload | None = error
 
     @override
     def next_chunk(self) -> None:
         if self.pending is not None:
             failure, self.pending = self.pending, None
-            raise failure
+            raise_native_error(NativeTextError(ERROR_PAYLOAD.dump_json(failure).decode()))
 
 
 def text_completion(
@@ -135,13 +148,9 @@ def text_completion(
     # main.py hands its own *args to completion; betterlite has none left for them
     _ = args
     values: dict[str, CallValue] = {**kwargs, **named}
-    native = NativeTextSession("{}").text_completion
-    try:
-        answer = call_native(native, text_payload(values), NativeTextError)
-    except InternalServerError as error:
-        if not stream or "Completions.create()" not in str(error):
-            raise
-        return text_stream(CustomStreamWrapper(FailedChunks(error)), values)
+    answer = call_native(
+        NativeTextSession("{}").text_completion, text_payload(values), NativeTextError
+    )
     return sync_answer(answer, values)
 
 
@@ -157,13 +166,9 @@ async def atext_completion(
     if engine is not None and values.get("model") is None:
         values["model"] = engine
     payload = text_payload(values, asynchronous=True)
-    call = acall_native(NativeTextSession("{}").atext_completion, payload, NativeTextError)
-    try:
-        answer = await call
-    except APIConnectionError as error:
-        if values.get("stream") is not True:
-            raise
-        return text_stream(CustomStreamWrapper(FailedChunks(error)), values)
+    answer = await acall_native(
+        NativeTextSession("{}").atext_completion, payload, NativeTextError
+    )
     return await async_answer(answer, values)
 
 
@@ -205,6 +210,8 @@ def sync_answer(
             return sync_outcome(outcome, values)
         case TextWire(response=response):
             return buffered_text(response)
+        case FailedWire() as failure:
+            return failure.stream(values)
         case ChunksWire(chunks=chunks):
             return text_stream(CustomStreamWrapper(ChunkList(chunks)), values)
 
@@ -220,6 +227,8 @@ async def async_answer(
             return sync_outcome(settled, values)
         case TextWire(response=response):
             return buffered_text(response)
+        case FailedWire() as failure:
+            return failure.stream(values)
         case ChunksWire(chunks=chunks):
             return text_stream(CustomStreamWrapper(ChunkList(chunks)), values)
 
