@@ -1,7 +1,7 @@
 #![cfg(test)]
 
-use super::ports::ProdPorts;
 use super::responses::{Caller, discover};
+use super::{mounted_backend, ports::ProdPorts};
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::ConnectInfo;
@@ -25,6 +25,8 @@ use betterlite_mcp::toolset_cache::{CachedToolset, ToolsetCache as _};
 use betterlite_prompts::arguments::json::Object;
 use betterlite_server_base::middleware::request_root_paths::RootPaths;
 use betterlite_server_mcp::mcp::auth_challenge::ChallengePorts as _;
+use betterlite_server_mcp::mcp::ops_auth::HeaderInput;
+use betterlite_server_mcp::mcp::ops_gateway::backend::{GatewayBackend as _, ListingCall};
 use betterlite_server_mcp::mcp::session_registry::tracking::Tracking as _;
 use betterlite_server_mcp::mcp::transport_handler::TransportPorts as _;
 use futures_util::future::BoxFuture;
@@ -64,6 +66,7 @@ use crate::state::ServerState;
 
 const INIT: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"tester","version":"1"}}}"#;
 const PROMPTS: &str = r#"{"jsonrpc":"2.0","id":2,"method":"prompts/list","params":{}}"#;
+const INITIAL_INSTRUCTIONS: &str = "Read upstream";
 
 pub(super) async fn install(state: &ServerState) {
     let server = serde_json::from_str(r#"{"server_id":"inventory","name":"test_srv","server_name":"test_srv","transport":"http","url":"https://test.invalid","instructions":"Only read","available_on_public_internet":true,"allow_all_keys":true,"access_groups":["team"]}"#).unwrap();
@@ -305,13 +308,15 @@ async fn cleanup_starts_and_stops() {
     assert_eq!(Arc::strong_count(&registry), count);
 }
 
-struct Reader;
+struct Reader {
+    instructions: &'static str,
+}
 
 impl ServerHandler for Reader {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_protocol_version(ProtocolVersion::LATEST_WITH_INITIALIZE)
-            .with_instructions("Read upstream")
+            .with_instructions(self.instructions)
     }
 
     async fn call_tool(
@@ -343,7 +348,7 @@ impl ServerHandler for Reader {
 
 #[tokio::test]
 async fn forwards_tool_progress() {
-    let (address, mut tasks) = serve_instructions().await;
+    let (address, mut tasks) = serve_instructions(INITIAL_INSTRUCTIONS).await;
     let state = state_for(&master_key_config());
     register_reader(&state, address).await;
     let app = mount_public(Router::new(), &state);
@@ -374,7 +379,7 @@ const DISCOVER: &str = r#"{"model":"chat","input":"Name a prime","stream":true,"
 
 #[tokio::test]
 async fn discovery_uses_explicit_caller() {
-    let (address, mut tasks) = serve_instructions().await;
+    let (address, mut tasks) = serve_instructions(INITIAL_INSTRUCTIONS).await;
     let state = state_for(&master_key_config());
     let _app = mount_public(Router::new(), &state);
     register_reader(&state, address).await;
@@ -400,7 +405,7 @@ async fn discovery_uses_explicit_caller() {
 
 #[tokio::test]
 async fn responses_discovery() {
-    let (address, mut tasks) = serve_instructions().await;
+    let (address, mut tasks) = serve_instructions(INITIAL_INSTRUCTIONS).await;
     let stream = concat!(
         "data: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_a\",\"object\":\"response\",\"created_at\":1741476542,\"model\":\"gpt-4o\",\"status\":\"in_progress\",\"output\":[],\"tools\":[],\"parallel_tool_calls\":true,\"tool_choice\":\"auto\"}}\n\n",
         "data: {\"type\":\"response.output_item.added\",\"sequence_number\":1,\"output_index\":0,\"item\":{\"id\":\"msg_a\",\"type\":\"message\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}\n\n",
@@ -477,46 +482,65 @@ async fn register_reader(state: &ServerState, upstream: SocketAddr) {
 
 #[tokio::test]
 async fn upstream_instructions_survive_until_reload() {
-    let (address, mut tasks) = serve_instructions().await;
+    let (probe_address, mut probe_tasks) = serve_instructions(INITIAL_INSTRUCTIONS).await;
+    let listing_instructions = "Read these instructions from the listing session";
+    let (listing_address, mut listing_tasks) = serve_instructions(listing_instructions).await;
     let state = state_for(&master_key_config());
     let mcp = McpState::shared(&state);
     let mut server: MCPServer = serde_json::from_str(
         r#"{"server_id":"inventory","name":"read","server_name":"read","transport":"http","available_on_public_internet":true,"allow_all_keys":true}"#,
     )
     .unwrap();
-    server.fields.url = Some(format!("http://{address}/read"));
+    server.fields.url = Some(format!("http://{probe_address}/read"));
     register(&state, server.clone()).await;
     let app = mount_public(Router::new(), &state);
     let ports = ProdPorts::new(&state, Arc::clone(&mcp.backend));
     ports.cache_instructions(&server).await.unwrap();
-    assert_eq!(
-        ports
-            .merge_instructions(slice::from_ref(&server))
-            .await
-            .unwrap()
-            .as_deref(),
-        Some("Read upstream")
-    );
+    let primed = ports
+        .merge_instructions(slice::from_ref(&server))
+        .await
+        .unwrap();
+    assert_eq!(primed.as_deref(), Some(INITIAL_INSTRUCTIONS));
     mcp.core.registry.instructions.clear();
-    let listing = r#"{"jsonrpc":"2.0","id":9,"method":"tools/list"}"#;
-    let listed = send(&app, "/mcp/read", listing).await;
-    assert_eq!(listed.status(), StatusCode::OK);
-    assert!(text(listed).await.contains("read-lookup"));
+    assert!(!mcp.core.health.instructions_are_ready(&server));
+    server.fields.url = Some(format!("http://{listing_address}/read"));
+    register(&state, server.clone()).await;
+    list_reader_tools(&mcp).await;
     assert!(mcp.core.health.instructions_are_ready(&server));
-    tasks.shutdown().await;
+    probe_tasks.shutdown().await;
+    listing_tasks.shutdown().await;
     let initialized = send(&app, "/mcp/read", INIT).await;
     assert_eq!(initialized.status(), StatusCode::OK);
-    assert!(text(initialized).await.contains("Read upstream"));
+    assert!(text(initialized).await.contains(listing_instructions));
     assert!(!mcp.core.health.last_probe_within_cooldown("inventory"));
     mcp.core.registry.instructions.clear();
-    assert_eq!(
-        ports
-            .merge_instructions(slice::from_ref(&server))
-            .await
-            .unwrap(),
-        None
-    );
+    let cleared = ports
+        .merge_instructions(slice::from_ref(&server))
+        .await
+        .unwrap();
+    assert_eq!(cleared, None);
     assert!(!mcp.core.health.instructions_are_ready(&server));
+}
+
+async fn list_reader_tools(mcp: &McpState) {
+    let backend = mounted_backend(&mcp.backend).unwrap();
+    let caller = master_caller();
+    let names = ["read".to_owned()];
+    let request = ListingCall {
+        headers: HeaderInput {
+            auth: caller.principal.source_key.0.as_ref(),
+            raw: &[],
+            per_server: None,
+            fallback: None,
+            oauth: None,
+            scope: None,
+        },
+        names: Some(&names),
+        client_ip: Some("127.0.0.1"),
+        proxy_mode: false,
+    };
+    let listing = backend.list_tools(request, false).await.unwrap();
+    assert!(listing.tools.iter().any(|tool| tool.name == "read-lookup"));
 }
 
 #[rstest]
@@ -663,11 +687,11 @@ async fn orphan_tool_failure() {
     assert!(payload.contains(r#""isError":true"#), "{payload}");
 }
 
-async fn serve_instructions() -> (SocketAddr, JoinSet<()>) {
+async fn serve_instructions(instructions: &'static str) -> (SocketAddr, JoinSet<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let service: StreamableHttpService<Reader, LocalSessionManager> = StreamableHttpService::new(
-        || Ok(Reader),
+        move || Ok(Reader { instructions }),
         Arc::default(),
         StreamableHttpServerConfig::default(),
     );
