@@ -9,6 +9,7 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::completion_chat_bridge::ChatEndpoint;
 use betterlite_provider::bedrock_dispatch::runtime::identity;
+use betterlite_router::deployment_identity::stable_id::generate_model_id;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::target::CallTarget as _;
 use futures_util::TryStreamExt as _;
@@ -92,8 +93,13 @@ async fn file_mapping_and_dispatch_use_the_same_generated_id() {
     assert!(!sent.body.contains("file-1"));
 }
 
+#[rstest]
+#[case::absent("")]
+#[case::null(r#","model_info":null"#)]
+#[case::no_id(r#","model_info":{"base_model":"gpt-4o"}"#)]
+#[case::null_id(r#","model_info":{"id":null}"#)]
 #[tokio::test]
-async fn direct_call_keeps_the_file_id_without_model_info() {
+async fn direct_call_keeps_the_file_id_without_model_info(#[case] extra: &str) {
     let upstream = answering();
     let mut state = state_from("model_list: []\n", &BTreeMap::new());
     let server = Arc::get_mut(&mut state).unwrap();
@@ -101,7 +107,7 @@ async fn direct_call_keeps_the_file_id_without_model_info() {
     let chat = target(&state);
     let mut request: RequestMap = serde_json::from_str(&format!(
         r#"{{"model":"openai/gpt-4o","api_base":"http://{}/v1","api_key":"direct-key",
-        "messages":[{{"role":"user","content":[{{"type":"file","file":{{"file_id":"file-1"}}}}]}}]}}"#,
+        "messages":[{{"role":"user","content":[{{"type":"file","file":{{"file_id":"file-1"}}}}]}}]{extra}}}"#,
         upstream.address
     ))
     .unwrap();
@@ -115,11 +121,44 @@ async fn direct_call_keeps_the_file_id_without_model_info() {
     ]);
     let files = RequestMap::from([("file-1".to_owned(), Json::Object(deployments))]);
     request.insert("model_file_id_mapping".to_owned(), Json::Object(files));
-    chat.call(request, None).await.unwrap();
+    let handle = logging(0.0);
+    let earlier = serde_json::from_str(r#"{"id":"previous"}"#).unwrap();
+    handle
+        .state
+        .lock()
+        .unwrap()
+        .litellm_params
+        .insert("model_info".to_owned(), earlier);
+    let expected = request.get("model_info").cloned().unwrap_or(Json::Null);
+    chat.call(request, Some(&handle)).await.unwrap();
     let sent = upstream.finish().unwrap();
     assert!(sent.body.contains(r#""file_id":"file-1""#));
     assert!(!sent.body.contains("provider-file"));
     assert!(!sent.body.contains("dispatch-file"));
+    let logged = handle.state.lock().unwrap();
+    assert_eq!(logged.litellm_params.get("model_info"), Some(&expected));
+}
+
+#[tokio::test]
+async fn direct_dispatch_bypasses_a_mock_with_the_generated_id() {
+    let upstream = answering();
+    let mut request: RequestMap = serde_json::from_str(&format!(
+        r#"{{"model":"openai/gpt-4o","api_base":"http://{}/v1","api_key":"direct-key"}}"#,
+        upstream.address
+    ))
+    .unwrap();
+    let id = generate_model_id("openai/gpt-4o", &request);
+    let yaml = format!(
+        "model_list:\n  - model_name: private\n    model_info: {{id: '{id}'}}\n    litellm_params: {{model: openai/other, mock_response: private}}"
+    );
+    let state = state_from(&yaml, &BTreeMap::new());
+    assert!(state.executor.mock.responses.contains_key(&id));
+    let chat = target(&state);
+    let messages = serde_json::from_str(r#"[{"role":"user","content":"hi"}]"#).unwrap();
+    request.insert("messages".to_owned(), messages);
+    assert_eq!(chat.picker.pick(&request).unwrap().model_id, id);
+    chat.call(request, None).await.unwrap();
+    assert_bearer(upstream, "direct-key");
 }
 
 #[rstest]

@@ -58,10 +58,11 @@ pub(super) fn attempt_environment(model: String, request: &RequestMap) -> SetupE
         "proxy_server_request".to_owned(),
         logged_proxy_request(request),
     );
-    for key in ["model_info", "acompletion"] {
-        if let Some(value) = request.get(key) {
-            params.insert(key.to_owned(), value.clone());
-        }
+    // A direct call on a reused handle must clear the previous router pick.
+    let info = request.get("model_info").cloned().unwrap_or(Json::Null);
+    params.insert("model_info".to_owned(), info);
+    if let Some(value) = request.get("acompletion") {
+        params.insert("acompletion".to_owned(), value.clone());
     }
     if let Some(Json::Text(base)) = request.get("api_base") {
         params.insert("api_base".to_owned(), Json::Text(mask_api_base(base)));
