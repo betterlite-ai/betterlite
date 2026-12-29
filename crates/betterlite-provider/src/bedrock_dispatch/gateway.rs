@@ -30,7 +30,6 @@ use std::{error::Error as Cause, io::Error, sync::Arc};
 use std::{fmt, ptr};
 
 tokio::task_local! {
-    // The router removes caller destinations before the selected row's parameters enter this scope.
     pub static ROUTED_BEDROCK: JsonObject;
 }
 

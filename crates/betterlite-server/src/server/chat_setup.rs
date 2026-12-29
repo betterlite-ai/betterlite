@@ -260,7 +260,6 @@ fn outbound_client(
         rows.insert(index.to_string(), pooled.clone());
         by_deployment.insert(resolved.model_id.clone(), pooled);
     }
-    // Leave the public ID lookup intact and retain the original pooled handles behind ambiguous IDs.
     for (id, rows) in variants.into_iter().filter(|(_, rows)| rows.len() > 1) {
         if let Some(last) = by_deployment.get_mut(id) {
             last.deployments = Arc::new(rows);

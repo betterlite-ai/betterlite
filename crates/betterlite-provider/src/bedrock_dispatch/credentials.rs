@@ -45,7 +45,9 @@ pub(super) async fn stage(
         (shared.secrets.clone(), reads)
     };
     let endpoint: Option<String> = setting(None, "aws_bedrock_runtime_endpoint", None)?;
-    if let Some(url) = endpoint.as_ref().filter(|url| !url.is_empty()) {
+    if provider == BedrockChat::Runtime
+        && let Some(url) = endpoint.as_ref().filter(|url| !url.is_empty())
+    {
         if reads.contains(&AwsRead::MantleApiBase) {
             deployment.api_base.clone_from(url);
         }

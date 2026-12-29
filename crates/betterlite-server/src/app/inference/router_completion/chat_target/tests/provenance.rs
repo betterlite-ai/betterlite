@@ -626,6 +626,27 @@ async fn live_mantle_uses_the_selected_endpoint(#[case] api_base: bool) {
     assert!(matches!(ignored.finish(), Err(FixtureError::NoRequest)));
 }
 
+#[tokio::test]
+async fn openai_mantle_uses_its_own_environment_base() {
+    let upstream = answering();
+    let unused = answering();
+    let variables = BTreeMap::from([(
+        "BEDROCK_MANTLE_API_BASE".to_owned(),
+        format!("http://{}/v1", upstream.address),
+    )]);
+    let spec = live_bedrock_bearer_row("bedrock_mantle/test", unused.address);
+    let state = bedrock_live_state(&variables, spec);
+    let router = router_completion(&state).unwrap().completion;
+    let answer = router
+        .acompletion(named_request("live"), None, None)
+        .await
+        .unwrap();
+    assert_provider_reply(answer, "shared");
+    let sent = upstream.finish().unwrap();
+    assert_eq!(sent.line, "POST /v1/chat/completions HTTP/1.1");
+    assert!(matches!(unused.finish(), Err(FixtureError::NoRequest)));
+}
+
 #[rstest]
 #[case::deployment_drops(true, false)]
 #[case::caller_clears_drops(true, true)]
