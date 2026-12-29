@@ -27,8 +27,7 @@ impl SseError {
         let Self::Body(HttpError::Request(source)) = self else {
             return false;
         };
-        // A content decoder can fail on a complete transport. Only the HTTP
-        // connection's own read and protocol failures can finish a stopped stream.
+        // A decoder can fail even when the HTTP connection delivered the whole body.
         let mut causes = successors(source.source(), |&cause| cause.source());
         !source.is_timeout() && causes.any(<dyn StdError>::is::<hyper::Error>)
     }
