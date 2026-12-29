@@ -34,7 +34,9 @@ use crate::routing::router_weights;
 
 use super::vertex::{Selected, Settings, resolve, startup_settings};
 use super::{Dispatch, EmbeddingState, Hooked, NoRules, TracingCallLog, internal_message, render};
+
 pub(super) struct NotFound(String);
+
 pub(super) async fn route(
     state: &EmbeddingState,
     model: Option<&str>,
@@ -45,24 +47,25 @@ pub(super) async fn route(
     let endpoint = route_endpoint("aembedding").unwrap_or("aembedding");
     let name = model.unwrap_or("None");
     let executor = &state.executor;
-    let attempt = || {
+    let redactor = &executor.redactor;
+    route_with_read_through(model, state.read_through.as_deref(), || {
         let picked = match target.clone() {
             Some(input) => admitted(input, model.unwrap_or_default(), &scope),
             None => scope.pick(executor).ok().map(|row| Ok((row.clone(), None))),
         };
         ready(picked.ok_or_else(|| ProxyModelNotFoundError::new(endpoint, name, true)))
-    };
-    let redactor = &executor.redactor;
-    route_with_read_through(model, state.read_through.as_deref(), attempt)
-        .await
-        .map_err(|error| NotFound(redactor.redact_internal_details(&error.detail.error)))
+    })
+    .await
+    .map_err(|error| NotFound(redactor.redact_internal_details(&error.detail.error)))
 }
+
 pub(super) fn not_found_response(not_found: NotFound, call_id: &str) -> Response {
     let mut route = embedding::EmbeddingRoute::internal(not_found.0.clone());
     route.failure.status = ProxyModelNotFoundError::STATUS.as_u16();
     "invalid_request_error".clone_into(&mut route.failure.error_type);
     render(route, call_id, None, Some(not_found.0))
 }
+
 pub(super) async fn selected(
     state: &mut EmbeddingState,
     model: Option<&str>,
@@ -89,10 +92,13 @@ pub(super) async fn selected(
             settings.mock = client.or(settings.mock);
             let log = Arc::new(TracingCallLog);
             state.dispatch = Arc::new(Dispatch::new(vec![row.clone()], Arc::new(NoRules), log));
-            let has = |name: &str| hook.data.get(name).is_some_and(|item| !item.is_null());
             let conflicts = Adapter::select(&row, &state.executor.model_cost)
                 .filter(|(adapter, _)| matches!(adapter, Adapter::Bedrock))
-                .map(|(_, backend)| settings.defaults.bedrock_overrides(backend, &has));
+                .map(|(_, backend)| {
+                    settings.defaults.bedrock_overrides(backend, &|name| {
+                        hook.data.get(name).is_some_and(|item| !item.is_null())
+                    })
+                });
             let selected = Selected(state.clone(), Arc::clone(server), settings);
             state.calls = match conflicts {
                 None | Some((false, false)) => Arc::new(selected),
@@ -105,8 +111,10 @@ pub(super) async fn selected(
         Err(missing) => Err(Box::new(not_found_response(missing, id))),
     }
 }
+
 type Outcome = Result<embedding::EmbeddingResult, embedding::EmbeddingFailure>;
 struct Bedrock(Selected, (bool, bool));
+
 #[async_trait::async_trait]
 impl EmbeddingCall for Bedrock {
     async fn embed(&self, call: Input<'_>) -> Outcome {
@@ -117,14 +125,18 @@ impl EmbeddingCall for Bedrock {
         selected.embed(Input { request, ..call }).await
     }
 }
+
 type Rejection = Box<api::PlainFailure>;
+
 fn rejected(code: u16, message: String) -> Rejection {
     Box::new(api::PlainFailure::from(Raised {
         status: Some(code),
         message,
     }))
 }
+
 type Step<'call> = (&'call Arc<ServerState>, &'call Hooked);
+
 async fn refusal(state: &EmbeddingState, step: Step<'_>, cause: Rejection, id: &str) -> Response {
     let (server, hook) = step;
     let (redactor, sections) = (&state.executor.redactor, &server.config.sections);
@@ -148,9 +160,11 @@ async fn refusal(state: &EmbeddingState, step: Step<'_>, cause: Rejection, id: &
     let reply = Box::pin(handler).await;
     reply.response(sections.error_body_call_id.include_call_id_in_error_body)
 }
+
 type Pick = Result<(ChatDeployment, Option<Settings>), Rejection>;
 type Principal = (Option<String>, bool, access::KeyGrants);
 type Selection = (Arc<ServerState>, Principal, Option<JsonValue>);
+
 fn admitted(target: Selection, requested: &str, scope: &Scope) -> Option<Pick> {
     let (server, (owner, proxy_admin, grants), saved) = target;
     let Some(router) = server.shared.router.get() else {
@@ -186,7 +200,9 @@ fn admitted(target: Selection, requested: &str, scope: &Scope) -> Option<Pick> {
     };
     installed(&server, saved.as_ref(), (&found, &allowed, lookup))
 }
+
 type Grants<'key> = (LookupRequest<'key>, access::KeyGrants);
+
 fn grant(found: &mut CatalogMatch, (req, key): Grants<'_>, db: &Queries<'_>) -> Option<Vec<Spec>> {
     let model = match &mut found.candidates {
         Candidates::Single(row) => (req.authority.proxy_admin
@@ -213,6 +229,7 @@ fn grant(found: &mut CatalogMatch, (req, key): Grants<'_>, db: &Queries<'_>) -> 
     };
     access::filter_by_access_groups(&request, db.access_groups, &db.lookup).ok()
 }
+
 fn exhausted(server: &ServerState, group: &str) -> Rejection {
     let sections = &server.config.sections;
     let error = NoDeployment::new(
@@ -227,7 +244,9 @@ fn exhausted(server: &ServerState, group: &str) -> Rejection {
     plain.error_type = Some(error.error_type.wire_name().to_owned());
     plain
 }
+
 type Pool<'a> = (&'a CatalogMatch, &'a [Spec], LookupRequest<'a>);
+
 fn installed(server: &ServerState, raw: Option<&JsonValue>, pool: Pool<'_>) -> Option<Pick> {
     let ((found, allowed, lookup), chat) = (pool, &server.executor);
     allowed.first()?;
@@ -266,6 +285,7 @@ fn installed(server: &ServerState, raw: Option<&JsonValue>, pool: Pool<'_>) -> O
         }
     }
 }
+
 fn pick_pool(chat: &ChatExecutor, saved: Option<&JsonValue>, open: &[Spec]) -> Option<usize> {
     let ids = open.iter().map(|row| row.id().unwrap_or_default());
     let weighted: Vec<_> = ids.zip(candidates::weights(open).ok()?).collect();
