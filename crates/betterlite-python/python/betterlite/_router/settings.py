@@ -134,8 +134,8 @@ def timeouts(timeout: float | None) -> tuple[float, float | None, float | None, 
 def ptu_pricing(info: dict[str, JsonValue], group: str | None = None) -> bool:
     enabled = env_str("LITELLM_ENABLE_PTU_COST_ATTRIBUTION", "").lower() == "true"
     terms = ("ptu_count", "cost_per_ptu_per_hour", "ptu_effective_from", "team_id")
-    missing = next((key for key in terms if info.get(key) in (None, "")), None)
-    if enabled and group is not None and missing and any(key in info for key in terms[:2]):
+    missing = next((key for key in terms if info.get(key) in (None, "")), None) if enabled else None
+    if group is not None and missing and ("ptu_count" in info or "cost_per_ptu_per_hour" in info):
         raise ValueError(f"PTU model {group!r} requires {missing}")
     return enabled and missing is None
 
