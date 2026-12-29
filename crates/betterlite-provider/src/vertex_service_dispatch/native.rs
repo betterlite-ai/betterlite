@@ -196,7 +196,7 @@ impl Deployment {
     ) -> Result<Self, NativeError> {
         let pick = |key, alias| field(key).or_else(|| field(alias));
         let mut deployment = Self::resolved(
-            base,
+            field("api_base").or(base),
             pick("vertex_project", "vertex_ai_project").or_else(|| settings.project.clone()),
             pick("vertex_location", "vertex_ai_location").or_else(|| settings.location.clone()),
             pick("vertex_credentials", "vertex_ai_credentials"),

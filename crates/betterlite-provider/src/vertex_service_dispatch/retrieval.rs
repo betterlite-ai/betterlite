@@ -1,4 +1,4 @@
-use super::VertexServicePrepared;
+use super::{VertexServicePrepared, native::NativeError};
 use betterlite_config::sections::vertex_credential_sources::VertexSettings;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::vector_search_execution::config::{
@@ -12,7 +12,8 @@ use betterlite_core::api::vector_store_http_write::config::{WriteConfig, WritePa
 use betterlite_core::api::vector_store_http_write::error::{
     BaseLlmException, HeaderMap, UrlFailure, header_map,
 };
-use betterlite_models::decisions::Json;
+use betterlite_logging::python_json::dumps_object;
+use betterlite_models::decisions::Json::{self, Bool, List, Null, Number, Object, Text};
 use betterlite_openai::api::vector_store_records::records::vector::VectorStoreSearchResponse;
 use betterlite_openai::vector_stores::Headers;
 use betterlite_vertex::endpoint_target::headers::set_headers;
@@ -45,6 +46,20 @@ pub struct Retrieval {
     headers: Headers,
 }
 impl Retrieval {
+    pub fn deployment(
+        settings: &VertexSettings,
+        params: &Params,
+        search: bool,
+    ) -> Result<VertexServicePrepared, NativeError> {
+        VertexServicePrepared::configured(settings, None, &|key| {
+            let value = params.get(key).filter(|_| search || key == "api_base")?;
+            match value {
+                Text(text) => Some(text.clone()),
+                Object(fields) if key != "api_base" => Some(dumps_object(fields)),
+                Null | Bool(_) | Number(_) | List(_) | Object(_) => None,
+            }
+        })
+    }
     pub async fn authorize(
         backend: Backend,
         deployment: VertexServicePrepared,
@@ -145,7 +160,7 @@ impl SearchConfig for Retrieval {
                 (call.url, call.body)
             }
         };
-        let Json::Object(body) = raw else {
+        let Object(body) = raw else {
             return Err(SearchError::Field {
                 field: "body",
                 expected: "an object",

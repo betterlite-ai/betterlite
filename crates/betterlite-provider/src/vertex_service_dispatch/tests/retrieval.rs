@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use betterlite_config::sections::vertex_credential_sources::VertexSettings;
 use betterlite_core::api::vector_search_execution::config::{
     Params, ResponseHeaders, SearchConfig as _, SearchQuery, SearchRequest, VectorStoreLogging,
     VectorStoreResponse,
@@ -14,6 +15,27 @@ use secrecy::{ExposeSecret as _, SecretString};
 
 use super::{deployment, support::Fixture};
 use crate::vertex_service_dispatch::retrieval::{Backend, Retrieval};
+
+#[rstest]
+#[case::create(false, r#""https://rag.example""#, Some("https://rag.example"))]
+#[case::search(true, r#""https://rag.example""#, Some("https://rag.example"))]
+#[case::object_base(true, r#"{"host":"rag.example"}"#, None)]
+fn retrieval_loads_only_applicable_deployment_fields(
+    #[case] search: bool,
+    #[case] base: &str,
+    #[case] expected_base: Option<&str>,
+) {
+    let fields = format!(
+        r#"{{"api_base":{base},"vertex_ai_project":"registered","vertex_ai_location":"us-east4",
+        "vertex_ai_credentials":{{"type":"impersonated_service_account"}}}}"#
+    );
+    let params: Params = serde_json::from_str(&fields).unwrap();
+    let prepared = Retrieval::deployment(&VertexSettings::default(), &params, search).unwrap();
+    assert_eq!(prepared.api_base.as_deref(), expected_base);
+    assert_eq!(prepared.project.as_deref(), search.then_some("registered"));
+    assert_eq!(prepared.location.as_deref(), search.then_some("us-east4"));
+    assert_eq!(prepared.credentials.is_some(), search);
+}
 
 #[rstest]
 #[case::rag(

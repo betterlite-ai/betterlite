@@ -34,12 +34,10 @@ use betterlite_core::api::vector_store_search::service::{
 };
 use betterlite_http::tls::TlsError;
 use betterlite_logging::logging_pre_post::context::LogContext;
-use betterlite_logging::python_json::dumps_object;
 use betterlite_models::decisions::Json;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_openai::embedding::EmbeddingResponse;
 use betterlite_provider::studio_dispatch::file_search::FileSearch;
-use betterlite_provider::vertex_service_dispatch::VertexServicePrepared as Deployment;
 use betterlite_provider::vertex_service_dispatch::retrieval::{Backend, Retrieval};
 use betterlite_transcribe::vector_store_contracts::filters::requested_create_params;
 use betterlite_vertex::studio_file_search::create::create_request;
@@ -237,33 +235,21 @@ impl Arguments {
         backend: Backend,
         route: RouteType,
     ) -> Result<Option<Retrieval>, SdkError> {
-        let settings = &server.config.sections.vertex_credential_sources;
+        let defaults = &server.config.sections.vertex_credential_sources;
         let search = route == RouteType::VectorStoreSearch;
+        let params = &mut self.params;
         if let Some(id) = self.vector_store_id.as_ref().filter(|_| search) {
-            self.params
-                .insert("vector_store_id".to_owned(), Json::Text(id.clone()));
+            params.insert("vector_store_id".to_owned(), Json::Text(id.clone()));
         }
-        match (search, self.params.get("mock_response")) {
+        match (search, params.get("mock_response")) {
             (true, Some(Json::List(items))) if !items.is_empty() => return Ok(None),
             (true, Some(Json::Text(text))) if !text.is_empty() => return Ok(None),
             (false, Some(Json::Object(fields))) if !fields.is_empty() => return Ok(None),
             _ => {}
         }
-        let base = self.params.get("api_base").and_then(|param| match param {
-            Json::Text(text) => Some(text.clone()),
-            Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
-        });
-        let deployment = Deployment::configured(settings, base, &|key| {
-            let value = self.params.get(key).filter(|_| search)?;
-            match value {
-                Json::Text(text) => Some(text.clone()),
-                Json::Object(fields) => Some(dumps_object(fields)),
-                Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) => None,
-            }
-        })
-        .map_err(vertex_failure)?;
+        let entry = Retrieval::deployment(defaults, params, search).map_err(vertex_failure)?;
         let cache = vertex_credential_cache(server);
-        let auth = Retrieval::authorize(backend, deployment, &cache, &stores.studio.local);
+        let auth = Retrieval::authorize(backend, entry, &cache, &stores.studio.local);
         auth.await.map(Some).map_err(vertex_failure)
     }
 
