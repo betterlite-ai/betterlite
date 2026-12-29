@@ -98,10 +98,8 @@ impl CatalogLookup<NoHfConfig> {
         catalog: Arc<ModelCatalog>,
         settings: LookupSettings,
     ) -> Result<Self, LookupError> {
-        Ok(Self::live(
-            private_store(ModelCostMap::parse(model_cost)?, catalog),
-            settings,
-        ))
+        let map = ModelCostMap::parse(model_cost)?;
+        Ok(Self::live(private_store(map, catalog), settings))
     }
 
     #[must_use]
