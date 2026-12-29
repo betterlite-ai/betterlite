@@ -118,8 +118,11 @@ async fn get_with_token(app: Router, reader: &RecordingReader, token: &str) {
     assert_eq!(response.status(), StatusCode::OK);
 }
 
+#[rstest]
+#[case::omitted("")]
+#[case::empty_reference(", azure_ad_token: os.environ/DEPLOYMENT_TOKEN")]
 #[tokio::test]
-async fn routed_token_observes_rotation() {
+async fn routed_token_observes_rotation(#[case] token_field: &str) {
     let hero = r#"{"id":"char_9","object":"character","created_at":12,"name":"hero"}"#;
     let answer = reply("200 OK", &[("content-type", "application/json")], hero);
     let upstream = serve_each(vec![answer.clone(), answer]).unwrap();
@@ -127,11 +130,14 @@ async fn routed_token_observes_rotation() {
         "general_settings: {{master_key: sk-test, completion_model: clip}}
 model_list:
   - model_name: clip
-    litellm_params: {{model: azure/sora-2, api_base: 'http://{}'}}
+    litellm_params: {{model: azure/sora-2, api_base: 'http://{}'{token_field}}}
     model_info: {{id: dep1}}",
         upstream.address
     );
-    let lookup = BTreeMap::from([("AZURE_AD_TOKEN".to_owned(), "stale-token".to_owned())]);
+    let lookup = BTreeMap::from([
+        ("AZURE_AD_TOKEN".to_owned(), "stale-token".to_owned()),
+        ("DEPLOYMENT_TOKEN".to_owned(), String::new()),
+    ]);
     let config = ConfigLoader { lookup }.load(&source).unwrap();
     let (server, reader) = with_manager(&config);
     let app = router(Arc::new(server), Router::new(), Router::new());
@@ -150,12 +156,22 @@ model_list:
 }
 
 #[rstest]
-#[case::configured("stale-token", Some("Bearer stale-token"))]
-#[case::reference("os.environ/DEPLOYMENT_TOKEN", Some("Bearer deployment"))]
-#[case::empty("''", None)]
-#[case::absent("null", None)]
+#[case::configured("stale-token", "", Some("Bearer stale-token"))]
+#[case::reference("os.environ/DEPLOYMENT_TOKEN", "deployment", Some("Bearer deployment"))]
+#[case::same_as_fallback(
+    "os.environ/DEPLOYMENT_TOKEN",
+    "stale-token",
+    Some("Bearer stale-token")
+)]
+#[case::empty_reference("os.environ/DEPLOYMENT_TOKEN", "", None)]
+#[case::empty("''", "", None)]
+#[case::absent("null", "", None)]
 #[tokio::test]
-async fn routed_token_precedence(#[case] token: &str, #[case] configured: Option<&str>) {
+async fn routed_token_precedence(
+    #[case] token: &str,
+    #[case] reference: &str,
+    #[case] configured: Option<&str>,
+) {
     let source = format!(
         "model_list:
   - model_name: clip
@@ -163,7 +179,7 @@ async fn routed_token_precedence(#[case] token: &str, #[case] configured: Option
     );
     let lookup = BTreeMap::from([
         ("AZURE_AD_TOKEN".to_owned(), "stale-token".to_owned()),
-        ("DEPLOYMENT_TOKEN".to_owned(), "deployment".to_owned()),
+        ("DEPLOYMENT_TOKEN".to_owned(), reference.to_owned()),
     ]);
     let config = ConfigLoader { lookup }.load(&source).unwrap();
     let (server, reader) = with_manager(&config);
