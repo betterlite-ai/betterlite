@@ -327,7 +327,7 @@ class TestText:
         self.server.close()
 
     @pytest.mark.parametrize(("model", "options", "want", "drop"), [
-        (text.TEXT_MODEL, {}, "done hello", False),
+        ("text-completion-openai/bar", {}, "done hello", False),
         (text.TEXT_MODEL, {"mock_response": text.MOCK_TEXT}, text.MOCK_TEXT, False),
         ("text-completion-inception/mercury-coder", {"mock_tool_calls": text.MOCK_TOOL_CALLS},
          text.MOCK_DEFAULT, False),
@@ -337,13 +337,13 @@ class TestText:
     ])
     def test_calls_text(self, model: str, options: TextMocks, want: str, *, drop: bool) -> None:
         betterlite.drop_params = drop
-        router = router_for(self.server.url, model, group=model)
+        target = model if options else "text-completion-openai/foo"
+        router = router_for(self.server.url, target, group=model)
         sync = router.text_completion(model, "hello", **options)
-        asynchronous = asyncio.run(router.atext_completion(model, "hello", **options))
-        for answer in (sync, asynchronous):
-            assert TEXT_REPLY.validate_python(answer).choices[0].text == want
-        paths = [call["path"] for call in self.server.calls]
-        assert paths == ([] if options else [text.TEXT_PATH] * 2)
+        replies = sync, asyncio.run(router.atext_completion(model, "hello", **options))
+        assert [TEXT_REPLY.validate_python(r).choices[0].text for r in replies] == [want, want]
+        calls = [(call["path"], call["body"]["model"]) for call in self.server.calls]
+        assert calls == ([] if options else [(text.TEXT_PATH, "bar"), (text.TEXT_PATH, "foo")])
 
     @pytest.mark.parametrize("drop", [False, True])
     def test_calls_text_bias(self, *, drop: bool) -> None:
