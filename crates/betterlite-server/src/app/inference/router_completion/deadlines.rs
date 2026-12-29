@@ -2,7 +2,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_config::types::Config;
+use betterlite_core::dispatch::error::DispatchError;
+use betterlite_error::error::details::{TimeoutDetails, TimeoutStatus};
+use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_models::decisions::Json;
+use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_provider::provider::Provider;
 use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_router::routing_timeouts::plan::{
     DeploymentTimeouts, RequestTimeouts, RouterTimeouts, select_timeouts,
@@ -11,14 +16,18 @@ use betterlite_router::routing_timeouts::seconds::Seconds;
 use betterlite_router_ports::completion_ports::clients::ClientsAdapter;
 use betterlite_router_ports::router_source::RouterSource;
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::call_wrapper::error::{CallError, field_error};
+use betterlite_sdk::call_wrapper::error::{CallError, field_error, plain_error};
+use betterlite_sdk::completion_request::error::CompletionRequestError;
 use betterlite_sdk::router_completion::ports::DeploymentClients;
 use betterlite_sdk::router_completion::types::{Deployment, DeploymentSlot, RouterError};
 use serde_json::Number;
+use tokio::time::{sleep, timeout};
 
+use super::chat_target::ChatTarget;
 use super::identity::catalog::{installed_rows, selection};
 use super::identity::{STARTUP_INDEX, StartupRow, position, startup_ids};
 use super::inputs::Inputs;
+use crate::routes::chat::streaming::ChatCalls;
 use crate::routing::routing_timeouts::TimeoutSettings;
 
 pub(super) struct TimedClients {
@@ -151,4 +160,40 @@ fn selected_destination(mut client: Json, deployment: &Deployment) -> Json {
         fields.insert("api_base".to_owned(), Json::Text(base.to_owned()));
     }
     client
+}
+
+impl ChatTarget {
+    pub(super) async fn bounded_calls(
+        &self,
+        deployment: &ChatDeployment,
+        request: &RequestMap,
+    ) -> Result<Arc<ChatCalls>, CallError> {
+        let (message, provider) = if matches!(request.get("mock_timeout"), Some(Json::Bool(true))) {
+            sleep(deployment.timeout).await;
+            (CompletionRequestError::MockTimeout.to_string(), "openai")
+        } else {
+            let building = self.attempt_calls(deployment, request);
+            if let Ok(result) = timeout(deployment.timeout, building).await {
+                return result.map_err(|error| CallError::from(plain_error(&error.to_string())));
+            }
+            let call_id = deployment.model_id.clone();
+            let expired = DispatchError::DeadlineExpired { call_id };
+            (expired.to_string(), Provider::slug(deployment))
+        };
+        let context = ErrorContext {
+            message: self.client.calls.executor.redactor.redact_string(&message),
+            model: Some(deployment.litellm_model.clone()),
+            provider: Some(provider.to_owned()),
+            max_retries: None,
+            num_retries: None,
+            body_type: None,
+            body_param: None,
+            body_code: None,
+        };
+        let details = TimeoutDetails {
+            context,
+            original_status: TimeoutStatus::default(),
+        };
+        Err(CallError::from(ErrorClass::Timeout(Box::new(details))))
+    }
 }

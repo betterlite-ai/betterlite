@@ -1,33 +1,27 @@
-use std::sync::{Arc, PoisonError};
+use std::sync::PoisonError;
 use std::time::Instant;
 
 use betterlite_config::types::LiteLlmParams;
-use betterlite_core::dispatch::error::DispatchError;
-use betterlite_error::error::details::{TimeoutDetails, TimeoutStatus};
-use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_logging::logging_pre_post::masking::mask_api_base;
 use betterlite_logging::logging_state::updates::{CallUpdate, update_environment_variables};
 use betterlite_models::decisions::Json;
 use betterlite_models::params::{ParameterError, ParameterMapping};
 use betterlite_models::resolution::{ResolutionError, ResolutionRequest, ResolvedModel, resolve};
 use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_provider::provider::Provider;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_setup::function_setup::environment::{
     SetupEnvironment, setup_environment,
 };
-use betterlite_sdk::call_wrapper::error::{CallError, field_error, plain_error};
+use betterlite_sdk::call_wrapper::error::{CallError, field_error};
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::completion_call::target_async::AsyncCompletionTarget;
-use betterlite_sdk::completion_request::error::CompletionRequestError;
 use betterlite_sdk::completion_request::ports::{
     ChatPolicy, CompletionLogging, EnvironmentUpdate, ModelMetadata, ParameterMappingRequest,
     ProviderLookup,
 };
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::{Deadline, Runtime};
-use tokio::time::{sleep, timeout};
 
 use super::{ChatTarget, Leg, model_info_id, record_attempt, text};
 use crate::app::inference::completion_target::CompletionError;
@@ -36,7 +30,6 @@ use crate::app::inference::completion_target::targets::{
 };
 use crate::app::inference::router_completion::deadlines::{ordinary_timeout, seconds};
 use crate::app::inference::router_completion::identity::STARTUP_INDEX;
-use crate::routes::chat::streaming::ChatCalls;
 
 // Only the end-user fallback and user-agent tags are needed. Never copy credentials or the rest of the body.
 fn logged_proxy_request(request: &RequestMap) -> Json {
@@ -190,40 +183,6 @@ pub(super) fn apply_timeout(
 }
 
 impl ChatTarget {
-    async fn bounded_calls(
-        &self,
-        deployment: &ChatDeployment,
-        request: &RequestMap,
-    ) -> Result<Arc<ChatCalls>, CallError> {
-        let (message, provider) = if matches!(request.get("mock_timeout"), Some(Json::Bool(true))) {
-            sleep(deployment.timeout).await;
-            (CompletionRequestError::MockTimeout.to_string(), "openai")
-        } else {
-            let building = self.attempt_calls(deployment, request);
-            if let Ok(result) = timeout(deployment.timeout, building).await {
-                return result.map_err(|error| CallError::from(plain_error(&error.to_string())));
-            }
-            let call_id = deployment.model_id.clone();
-            let expired = DispatchError::DeadlineExpired { call_id };
-            (expired.to_string(), Provider::slug(deployment))
-        };
-        let context = ErrorContext {
-            message: self.client.calls.executor.redactor.redact_string(&message),
-            model: Some(deployment.litellm_model.clone()),
-            provider: Some(provider.to_owned()),
-            max_retries: None,
-            num_retries: None,
-            body_type: None,
-            body_param: None,
-            body_code: None,
-        };
-        let details = TimeoutDetails {
-            context,
-            original_status: TimeoutStatus::default(),
-        };
-        Err(CallError::from(ErrorClass::Timeout(Box::new(details))))
-    }
-
     pub(super) async fn dispatch(
         &self,
         mut request: RequestMap,

@@ -24,12 +24,9 @@ pub(in crate::app::inference::router_completion) fn installed_rows(
         let Some(Json::Text(model)) = spec.litellm_params.get("model") else {
             continue;
         };
-        let Some((id, loaded)) = startup_row(
-            startup,
-            &spec.model_info,
-            &spec.model_name,
-            &spec.litellm_params,
-        ) else {
+        let info = &spec.model_info;
+        let Some((id, loaded)) = startup_row(startup, info, &spec.model_name, &spec.litellm_params)
+        else {
             continue;
         };
         let Some(row) = config.model_list.get(loaded.index) else {
@@ -58,25 +55,22 @@ pub(in crate::app::inference::router_completion) fn selection(
     let info = &deployment.model_info;
     let group = &deployment.model_name;
     let params = &deployment.litellm_params;
-    if let Some((_, row)) = startup_row(startup, info, group, params) {
+    let db_model = matches!(info.get("db_model"), Some(Json::Bool(true)));
+    let identity = (text(info, "id")?, db_model);
+    let selected = row_key(identity, group, params)?;
+    if let Some(row) = startup.get(&selected) {
         return Some(row.index);
     }
     let indexes = router.indexes_snapshot();
     let requested = text(request, "model")?;
-    let model = indexes
-        .aliases
-        .get(requested)
-        .and_then(AliasTarget::resolved)
-        .unwrap_or(requested);
+    let alias = indexes.aliases.get(requested);
+    let model = alias.and_then(AliasTarget::resolved).unwrap_or(requested);
     let catalog = router.catalog_snapshot();
     if let Some(priority) = indexes.routing_groups.callable_group(model) {
-        let db_model = matches!(info.get("db_model"), Some(Json::Bool(true)));
-        let identity = (text(info, "id")?, db_model);
-        let selected = Some(row_key(identity, group, params)?);
         let mut candidates = catalog.models.iter().filter(|row| row.model_info == *info);
         let source = candidates.find(|row| {
-            let candidate = prioritized(priority, row);
-            row_key(identity, &row.model_name, &candidate.litellm_params) == selected
+            let spec = prioritized(priority, row);
+            row_key(identity, &spec.model_name, &spec.litellm_params).as_ref() == Some(&selected)
         })?;
         return startup_row(startup, info, group, &source.litellm_params).map(|(_, row)| row.index);
     }

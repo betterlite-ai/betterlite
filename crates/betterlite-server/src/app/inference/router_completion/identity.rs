@@ -79,18 +79,6 @@ pub(super) fn position(request: &JsonObject) -> Option<usize> {
     usize::try_from(index.as_u64()?).ok()
 }
 
-pub(super) fn selected_startup<'rows>(
-    rows: &'rows [ChatDeployment],
-    id: &str,
-    request: &JsonObject,
-) -> Option<&'rows ChatDeployment> {
-    if !request.contains_key(STARTUP_INDEX) {
-        return rows.iter().find(|row| row.model_id == id);
-    }
-    let selected = rows.get(position(request)?)?;
-    (selected.model_id == id).then_some(selected)
-}
-
 #[derive(Debug, Error)]
 pub(super) enum TlsOverride {
     #[error("invalid TLS policy: {0}")]
@@ -123,19 +111,12 @@ impl ChatTarget {
         };
         let (legacy, key) = provider_settings(shared, deployment, request, index);
         let variant = index.and_then(|row| configured?.deployments.get(&row.to_string()));
-        if index.is_some()
-            && variant.is_none()
-            && changed.is_none()
-            && legacy.is_none()
-            && key.is_none()
-            && !request.contains_key("mock_timeout")
-            && !root.network_mock
-        {
+        let unique = index.is_some() && variant.is_none() && !root.network_mock;
+        let overrides = changed.is_some() || legacy.is_some() || key.is_some();
+        if unique && !overrides && !request.contains_key("mock_timeout") {
             return Ok(Arc::clone(shared));
         }
-        let client = self
-            .attempt_client(root, variant.or(configured), changed)
-            .await?;
+        let client = self.attempt_client(variant.or(configured), changed).await?;
         let mock = self.selected_mock(key.as_ref().unwrap_or(id), index);
         let mut calls = isolated(shared, client, mock, legacy, key);
         if calls.bedrock_key.is_some() {
@@ -160,15 +141,14 @@ impl ChatTarget {
 
     async fn attempt_client(
         &self,
-        root: &ProxiedClient,
         configured: Option<&ProxiedClient>,
         changed: Option<bool>,
     ) -> Result<ProxiedClient, TlsOverride> {
+        let root = &self.client.calls.executor.client;
         let Some(flag) = changed else {
-            return Ok(configured.cloned().unwrap_or_else(|| {
-                let mut client = root.clone();
-                client.deployments = Arc::default();
-                client
+            return Ok(configured.cloned().unwrap_or_else(|| ProxiedClient {
+                deployments: Arc::default(),
+                ..root.clone()
             }));
         };
         if root.network_mock {
