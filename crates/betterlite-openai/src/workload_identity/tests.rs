@@ -48,6 +48,7 @@ mod secrets;
 #[case::unsupported("HTTPS_PROXY", "ftp://proxy.example", "ftp")]
 #[case::control("HTTPS_PROXY", "https://127.0.\t0.1:PORT", "https")]
 #[case::exclusion("NO_PROXY", "example.org:bad", "no")]
+#[case::ipv6_cidr("NO_PROXY", "fd00::/8", "no")]
 #[case::control_exclusion("NO_PROXY", "example.\torg", "no")]
 #[tokio::test]
 async fn invalid_exchange_proxy(#[case] key: &str, #[case] proxy: &str, #[case] expected: &str) {
@@ -98,11 +99,15 @@ async fn capture_post<S: AsyncRead + AsyncWrite + Unpin>(mut socket: S) -> Strin
     head
 }
 
+#[rstest]
+#[case::empty("")]
+#[case::oversized("example.org:99999")]
 #[tokio::test]
-async fn exchange_post_headers() {
+async fn exchange_post_headers(#[case] exclusion: &str) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/oauth/token", listener.local_addr().unwrap());
-    let client = ProxiedClient::outbound(&Arc::new(resolve_httpx(&BTreeMap::new()))).unwrap();
+    let env = BTreeMap::from([("NO_PROXY".to_owned(), exclusion.to_owned())]);
+    let client = ProxiedClient::outbound(&Arc::new(resolve_httpx(&env))).unwrap();
     let request = exchange_request(&url, &secret("subject"), "idp", "sa").unwrap();
     let (result, head) = timeout(Duration::from_secs(5), async {
         tokio::join!(

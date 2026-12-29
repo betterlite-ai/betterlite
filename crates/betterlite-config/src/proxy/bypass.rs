@@ -68,16 +68,15 @@ fn httpx_route(mount: &mut Mount, value: &str) -> ProxyRoute {
     mount.scheme = match url.scheme() {
         "http" => Scheme::Http,
         "https" => Scheme::Https,
-        scheme => {
-            return ProxyRoute::Unsupported {
-                scheme: scheme.to_owned(),
-            };
+        other => {
+            let scheme = other.to_owned();
+            return ProxyRoute::Unsupported { scheme };
         }
     };
     let (Some(host), Some(port)) = (url.host_str(), url.port_or_known_default()) else {
         return invalid();
     };
-    let decode = |value: &str| percent_decode_str(value).decode_utf8_lossy().into_owned();
+    let decode = |text: &str| percent_decode_str(text).decode_utf8_lossy().into_owned();
     let credentials =
         (!url.username().is_empty() || url.password().is_some()).then(|| ProxyCredentials {
             username: decode(url.username()),
@@ -90,19 +89,24 @@ fn httpx_route(mount: &mut Mount, value: &str) -> ProxyRoute {
     }))
 }
 
-pub struct HttpxSettings<'policy> {
-    pub ca_file: Option<&'policy str>,
-    pub exclusions: &'policy str,
-}
-
 // NUL cannot occur in an environment variable. Keep the HTTPX policy tag and trust path separate from the exclusions.
 #[must_use]
-pub fn httpx_settings(policy: &ProxyPolicy) -> Option<HttpxSettings<'_>> {
+pub fn httpx_settings(policy: &ProxyPolicy) -> Option<(Option<&str>, &str)> {
     let (path, exclusions) = policy.no_proxy.strip_prefix('\0')?.split_once('\0')?;
-    Some(HttpxSettings {
-        ca_file: (!path.is_empty()).then_some(path),
-        exclusions,
-    })
+    let ca_file = (!path.is_empty()).then_some(path);
+    Some((ca_file, exclusions))
+}
+
+fn valid_exclusion(entry: &str) -> bool {
+    // HTTPX allows ports outside the socket range. Substitute a valid port only for syntax validation.
+    let normalized = entry.rsplit_once(':').and_then(|(host, tail)| {
+        let port = tail.split(['/', '?', '#']).next()?;
+        let digits = port.strip_prefix(['+', '-']).unwrap_or(port);
+        let integer = !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit());
+        (integer && port.parse::<u16>().is_err()).then(|| format!("{host}:{}", u16::MAX))
+    });
+    !entry.bytes().any(|byte| byte.is_ascii_control())
+        && pattern(normalized.as_deref().unwrap_or(entry)).is_some()
 }
 
 #[must_use]
@@ -119,7 +123,7 @@ pub fn resolve_httpx(environment: &BTreeMap<String, String>) -> ProxyPolicy {
         if let Some(scheme) = entry.strip_suffix("://") {
             proxies.remove(scheme);
         }
-        if !entry.is_empty() && pattern(entry).is_none() {
+        if !entry.is_empty() && !valid_exclusion(entry) {
             let name = "no".to_owned();
             invalid = Some((Mount::from(name.clone()), ProxyRoute::Invalid { name }));
         }
@@ -163,7 +167,7 @@ fn bypasses_url(exclusions: &str, target: &Url, scheme_proxy: bool) -> bool {
 }
 
 fn pattern(entry: &str) -> Option<Url> {
-    if entry.is_empty() || entry.bytes().any(|byte| byte.is_ascii_control()) {
+    if entry.is_empty() {
         return None;
     }
     if let Some((scheme, suffix)) = entry.split_once("://") {
@@ -175,7 +179,7 @@ fn pattern(entry: &str) -> Option<Url> {
     }
     let address = entry.split('/').next()?;
     if address.parse::<Ipv6Addr>().is_ok() {
-        return Url::parse(&format!("all://[{address}]")).ok();
+        return Url::parse(&format!("all://[{entry}]")).ok();
     }
     if entry.eq_ignore_ascii_case("localhost") || address.parse::<Ipv4Addr>().is_ok() {
         return Url::parse(&format!("all://{entry}")).ok();
@@ -208,7 +212,7 @@ fn matches_url(pattern: &Url, target: &Url) -> bool {
 
 pub(super) fn bypasses_http(policy: &ProxyPolicy, url: &Url) -> bool {
     httpx_settings(policy)
-        .map(|settings| settings.exclusions)
+        .map(|(_, exclusions)| exclusions)
         .map_or_else(
             || {
                 let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']);

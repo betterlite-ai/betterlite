@@ -248,13 +248,15 @@ fn exchange_trust_bundle(#[case] path: Option<&str>, #[case] expected: Option<&s
         env.insert("SSL_CERT_FILE".to_owned(), value.to_owned());
     }
     let policy = resolve_httpx(&env);
-    assert_eq!(httpx_settings(&policy).unwrap().ca_file, expected);
+    let (ca_file, _) = httpx_settings(&policy).unwrap();
+    assert_eq!(ca_file, expected);
 }
 
 #[rstest]
 #[case::wildcard("api.openai.com, *")]
 #[case::mount("https://")]
 #[case::discarded("invalid:bad, *")]
+#[case::discarded_ipv6_cidr("fd00::/8, *")]
 fn httpx_removed_proxy(#[case] no_proxy: &str) {
     let policy = resolve_httpx(&BTreeMap::from([
         (
@@ -264,6 +266,50 @@ fn httpx_removed_proxy(#[case] no_proxy: &str) {
         ("NO_PROXY".to_owned(), no_proxy.to_owned()),
     ]));
     assert!(policy.primary.is_empty());
+}
+
+#[rstest]
+#[case::ipv6_cidr("fd00::/8")]
+#[case::ipv6_single_host("2001:db8::1/128")]
+#[case::bad_port("example.org:bad")]
+#[case::mixed_port("example.org:99999bad")]
+#[case::bad_host("https://[bad]:99999")]
+#[case::missing_digits("example.org:-")]
+#[case::duplicate_port("example.org:1:99999")]
+#[case::extra_colon("example.org::99999")]
+fn invalid_httpx_exclusion(#[case] exclusion: &str) {
+    let policy = resolve_httpx(&BTreeMap::from([(
+        "NO_PROXY".to_owned(),
+        exclusion.to_owned(),
+    )]));
+    assert!(matches!(policy.primary.get("no"), Some(ProxyRoute::Invalid { name }) if name == "no"));
+}
+
+#[rstest]
+#[case::ipv6("fd00::1", "https://[fd00::1]", "direct")]
+#[case::ipv4_cidr("127.0.0.1/8", "https://127.0.0.1", "direct")]
+#[case::maximum("example.org:65535", "https://example.org:65535", "direct")]
+#[case::above_maximum("example.org:65536", "https://example.org:65535", "proxy.local:3128")]
+#[case::wide("example.org:99999", "https://example.org", "proxy.local:3128")]
+#[case::negative("example.org:-1", "https://example.org", "proxy.local:3128")]
+#[case::any_host(":99999", "https://example.org", "proxy.local:3128")]
+#[case::long_integer(
+    "example.org:1234567890123456789012345678901234567890",
+    "https://example.org",
+    "proxy.local:3128"
+)]
+#[case::url(
+    "https://example.org:99999/path",
+    "https://example.org",
+    "proxy.local:3128"
+)]
+fn httpx_exclusion_route(#[case] exclusion: &str, #[case] target: &str, #[case] expected: &str) {
+    let policy = resolve_httpx(&BTreeMap::from([
+        ("HTTPS_PROXY".to_owned(), PROXY.to_owned()),
+        ("NO_PROXY".to_owned(), exclusion.to_owned()),
+    ]));
+    assert!(!policy.primary.contains_key("no"));
+    assert_eq!(render(&policy, target), expected);
 }
 
 #[test]

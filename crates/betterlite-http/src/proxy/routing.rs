@@ -8,7 +8,7 @@ use betterlite_config::proxy::{ProxyPolicy, ProxyRoute, ProxyServer};
 use betterlite_config::sections::provider_url_destination::pattern::Scheme;
 use betterlite_config::tls::Verification;
 use bytes::Bytes;
-use futures_util::stream;
+use futures_util::{TryFutureExt as _, stream};
 use http::header::{ACCEPT, HOST, PROXY_AUTHORIZATION};
 use http::uri::Authority;
 use http::{HeaderMap, HeaderValue, Method, Request, StatusCode, Uri};
@@ -109,21 +109,19 @@ impl ProxiedClient {
         let mut tunnel = None;
         // HTTPX validates every configured mount, including those bypassed for this URL.
         for (mount, route) in &self.policy.primary {
-            match route {
+            let error = match route {
                 ProxyRoute::Forward(server) => {
                     if selected.is_some_and(|target| ptr::addr_eq(target, route)) {
                         tunnel = Some((mount, server.as_ref()));
                     }
+                    continue;
                 }
-                ProxyRoute::Invalid { name } => {
-                    return Err(HttpError::InvalidProxyUrl { name: name.clone() });
-                }
-                ProxyRoute::Unsupported { scheme } => {
-                    return Err(HttpError::UnsupportedProxyScheme {
-                        scheme: scheme.clone(),
-                    });
-                }
-            }
+                ProxyRoute::Invalid { name } => HttpError::InvalidProxyUrl { name: name.clone() },
+                ProxyRoute::Unsupported { scheme } => HttpError::UnsupportedProxyScheme {
+                    scheme: scheme.clone(),
+                },
+            };
+            return Err(error);
         }
         Ok(tunnel)
     }
@@ -132,7 +130,7 @@ impl ProxiedClient {
         &self,
         request: OutboundRequest,
     ) -> Result<UpstreamResponse, TransportError> {
-        let Some(settings) = httpx_settings(&self.policy) else {
+        let Some((ca_file, _)) = httpx_settings(&self.policy) else {
             return self.send_buffered(request).await;
         };
         let route = self
@@ -142,7 +140,7 @@ impl ProxiedClient {
             return self.send_buffered(request).await;
         }
         let deadline = request.deadline;
-        let exchange = self.https_exchange(request, route, settings.ca_file);
+        let exchange = self.https_exchange(request, route, ca_file);
         let result = timeout(deadline, Box::pin(exchange)).await;
         let source = match result {
             Ok(Ok(response)) => return Ok(response),
@@ -202,14 +200,13 @@ impl ProxiedClient {
             let reply = Decompression::new(service).oneshot(post).await?;
             check_headers(reply.headers(), limit).map_err(TransportError::from)?;
             let response = Response::from(reply.map(Body::wrap));
-            let result = StreamResponse { response, lease }
+            StreamResponse { response, lease }
                 .buffered(self.limits.body_bytes)
-                .await?;
-            Ok::<_, TunnelError>(result)
+                .await
+                .map_err(TunnelError::from)
         };
-        let (result, _) = tokio::try_join!(receive, async {
-            driver.without_shutdown().await.map_err(TunnelError::from)
-        })?;
+        let connection = driver.without_shutdown().map_err(TunnelError::from);
+        let (result, _) = tokio::try_join!(receive, connection)?;
         Ok(result)
     }
 }
@@ -251,9 +248,8 @@ async fn open_tunnel(
         check_headers(reply.headers(), limit).map_err(TransportError::from)?;
         Ok::<_, TunnelError>(reply.status())
     };
-    let (status, parts) = tokio::try_join!(response, async {
-        driver.without_shutdown().await.map_err(TunnelError::from)
-    })?;
+    let connection = driver.without_shutdown().map_err(TunnelError::from);
+    let (status, parts) = tokio::try_join!(response, connection)?;
     if !status.is_success() {
         return Err(TunnelError::Rejected(status));
     }
