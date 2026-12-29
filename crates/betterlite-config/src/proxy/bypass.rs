@@ -1,9 +1,10 @@
 use std::borrow::Borrow;
+use std::cell::LazyCell;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-use unicode_general_category::{GeneralCategory, get_general_category};
+use regex::Regex;
 use url::Url;
 use url::quirks::{domain_to_ascii, domain_to_unicode};
 
@@ -72,11 +73,10 @@ const HTTPX_NO_PROXY_PREFIX: &str = "\0";
 pub fn resolve_httpx(environment: &BTreeMap<String, String>) -> ProxyPolicy {
     let mut proxies = environment_proxies(environment);
     let mut exclusions = proxies.remove("no").unwrap_or_default();
-    let mut entries = exclusions.split(',').map(str::trim);
-    let primary = if entries.clone().any(|entry| entry == "*") {
+    let primary = if entries(&exclusions).any(|entry| entry == "*") {
         exclusions.clear();
         Routes::new()
-    } else if entries.any(|entry| !entry.is_empty() && pattern(entry).is_none()) {
+    } else if patterns(&exclusions).any(|(_, parsed)| parsed.is_none()) {
         // The exchange looks up "all" even when no proxy was configured.
         exclusions.clear();
         Routes::from(["no", "all"].map(|key| {
@@ -96,17 +96,43 @@ pub fn resolve_httpx(environment: &BTreeMap<String, String>) -> ProxyPolicy {
     }
 }
 
+fn entries(exclusions: &str) -> impl Iterator<Item = &str> {
+    exclusions.split(',').filter_map(|raw| {
+        let entry =
+            raw.trim_matches(|ch: char| ch.is_whitespace() || matches!(ch, '\u{1c}'..='\u{1f}'));
+        (!entry.is_empty()).then_some(entry)
+    })
+}
+
+const MOUNT: &str = concat!(
+    r"^(?:(?<scheme>[a-zA-Z][a-zA-Z0-9+.-]*)?:)?",
+    r"(?://(?:(?<user>[^/?#]*)@)?(?:\[(?<ip>[^/?#]*)\]|(?<name>[^:/?#@]*))",
+    r":?(?<port>[^/?#]*))?(?<path>[^?#]*)",
+);
+
+fn patterns(exclusions: &str) -> impl Iterator<Item = (&str, Option<Pattern>)> {
+    let grammar = LazyCell::new(|| Regex::new(MOUNT).ok());
+    entries(exclusions).map(move |entry| {
+        let parsed = grammar.as_ref().and_then(|rule| pattern(entry, rule));
+        (entry, parsed)
+    })
+}
+
 fn bypasses_url(exclusions: &str, target: &Url, scheme_proxy: bool) -> bool {
     let proxy_scheme = if scheme_proxy { target.scheme() } else { "all" };
-    exclusions.split(',').map(str::trim).any(|entry| {
+    let port = target.port().map(i64::from);
+    patterns(exclusions).any(|(entry, parsed)| {
         if entry.strip_suffix("://") == Some(proxy_scheme) {
             return true;
         }
-        pattern(entry).is_some_and(|pattern| {
+        parsed.is_some_and(|pattern| {
             // HTTPX orders mounts by port, host, then scheme. A tie keeps the proxy first.
             let specific = pattern.port.is_some() || pattern.host != "*";
-            let preferred = specific || proxy_scheme == "all" && pattern.scheme == target.scheme();
-            preferred && matches_url(&pattern, target)
+            let same = pattern.scheme == target.scheme();
+            (specific || proxy_scheme == "all" && same)
+                && (same || matches!(pattern.scheme.as_str(), "" | "all"))
+                && pattern.port.is_none_or(|value| Some(value) == port)
+                && matches_host(&pattern.host, target)
         })
     })
 }
@@ -117,40 +143,37 @@ struct Pattern {
     port: Option<i64>,
 }
 
-fn ipv6(host: &str) -> Option<Ipv6Addr> {
+fn ipv6(host: &str) -> bool {
     let (address, zone) = host.split_once('%').unwrap_or((host, ""));
-    if zone.contains('%') || host.ends_with('%') {
-        return None;
-    }
-    address.parse().ok()
+    let valid_zone = !zone.contains('%') && !host.ends_with('%');
+    valid_zone && address.parse::<Ipv6Addr>().is_ok()
 }
 
-fn pattern(entry: &str) -> Option<Pattern> {
+fn pattern(entry: &str, grammar: &Regex) -> Option<Pattern> {
     let address = entry.split('/').next()?;
     let key = if entry.contains("://") {
         entry.to_owned()
-    } else if ipv6(address).is_some() {
+    } else if ipv6(address) {
         format!("all://[{entry}]")
     } else if entry.eq_ignore_ascii_case("localhost") || address.parse::<Ipv4Addr>().is_ok() {
         format!("all://{entry}")
     } else {
         format!("all://*{entry}")
     };
-    if key.chars().count() > 65_536 || key.bytes().any(|byte| byte.is_ascii_control()) {
-        return None;
-    }
-    let (original, suffix) = key.split_once("://")?;
-    let authority = suffix.split(['/', '?', '#']).next()?;
-    let (_, server) = authority.rsplit_once('@').unwrap_or(("", authority));
-    let bracketed = server
-        .strip_prefix('[')
-        .and_then(|tail| tail.rsplit_once(']'));
-    let (host, raw) = if let Some((literal, rest)) = bracketed {
-        ipv6(literal)?;
-        (literal.to_owned(), rest.strip_prefix(':').unwrap_or(rest))
+    (key.chars().count() <= 0x0001_0000 && key.bytes().all(|byte| !byte.is_ascii_control()))
+        .then_some(())?;
+    let captures = grammar.captures(&key)?;
+    let part = |name| captures.name(name).map_or("", |field| field.as_str());
+    let (original, raw, path) = (part("scheme"), part("port"), part("path"));
+    let host = if let Some(ip) = captures.name("ip") {
+        ipv6(ip.as_str()).then_some(())?;
+        ip.as_str().to_owned()
     } else {
-        let (name, port) = server.split_once(':').unwrap_or((server, ""));
-        (hostname(name)?, port)
+        let relative = (original, part("user"), part("name"), raw) == ("", "", "", "");
+        if relative && (path.starts_with("//") || path.starts_with(':')) {
+            return None;
+        }
+        hostname(part("name"))?
     };
     let port = if raw.is_empty() {
         None
@@ -177,9 +200,7 @@ const DECIMAL_ZEROS: &str = concat!(
 
 fn decimal_port(text: &str) -> Option<i64> {
     let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
-    if digits.split('_').any(str::is_empty) {
-        return None;
-    }
+    (!digits.split('_').any(str::is_empty)).then_some(())?;
     let mut number = 0_i64;
     let mut symbols = digits.chars().filter(|ch| *ch != '_');
     for symbol in symbols.by_ref().take(4_300) {
@@ -207,10 +228,22 @@ fn hostname(name: &str) -> Option<String> {
     }
     let domain = lower.replace(['\u{3002}', '\u{ff0e}', '\u{ff61}'], ".");
     (domain.chars().count() <= 254).then_some(())?;
-    let mut labels = Vec::new();
-    for label in domain.split_terminator('.') {
-        labels.push(idna_label(label)?);
-    }
+    // IDNA 2008 restricts the URL repertoire further, and Python 3.13 knows bidi classes through Unicode 15.1.
+    let invalid = Regex::new(concat!(
+        r"^$|^-|-$|^..--|\P{Age=15.1}",
+        r"|[^\p{Ll}\p{Lo}\p{Lm}\p{Mn}\p{Mc}\d\u{6fd}\u{6fe}\u{f0b}\u{3007}\u{200c}\u{200d}",
+        r"\u{b7}\u{375}\u{5f3}\u{5f4}\u{30fb}-]",
+        r"|[\u{640}\u{7fa}\u{302e}\u{302f}\u{3031}-\u{3035}\u{303b}\u{20d0}-\u{20ff}\u{1d100}-\u{1d24f}]",
+        r"|[\u{1100}-\u{11ff}\u{a960}-\u{a97f}\u{d7b0}-\u{d7ff}]",
+        r"|(?:^|[^l])\u{b7}|\u{b7}(?:$|[^l])",
+        r"|\u{375}(?:$|\P{Greek})|(?:^|\P{Hebrew})[\u{5f3}\u{5f4}]",
+        r"|^[^\p{Han}\p{Hiragana}\p{Katakana}]*\u{30fb}[^\p{Han}\p{Hiragana}\p{Katakana}]*$",
+        r"|[\u{660}-\u{669}].*[\u{6f0}-\u{6f9}]|[\u{6f0}-\u{6f9}].*[\u{660}-\u{669}]",
+    )).ok()?;
+    let labels = domain
+        .split_terminator('.')
+        .map(|label| idna_label(label, &invalid))
+        .collect::<Option<Vec<_>>>()?;
     let mut encoded = labels.join(".");
     if !name.is_ascii() && (encoded.len() > 253 || labels.iter().any(|label| label.len() > 63)) {
         return None;
@@ -229,31 +262,9 @@ fn display(host: &str) -> String {
     }
 }
 
-fn idna_label(label: &str) -> Option<String> {
+fn idna_label(label: &str, invalid: &Regex) -> Option<String> {
     let decoded = display(label);
-    let malformed = decoded.is_empty() || decoded.starts_with('-') || decoded.ends_with('-');
-    let reserved = decoded.chars().skip(2).take(2).eq(['-', '-']);
-    let disallowed =
-        "\u{640}\u{7fa}\u{302e}\u{302f}\u{3031}\u{3032}\u{3033}\u{3034}\u{3035}\u{303b}";
-    let invalid = decoded.char_indices().any(|(index, ch)| match ch {
-        '-' | '\u{6fd}' | '\u{6fe}' | '\u{f0b}' | '\u{3007}' | '\u{200c}' | '\u{200d}' => false,
-        '\u{b7}' => !decoded
-            .get(index.saturating_sub(1)..)
-            .is_some_and(|tail| tail.starts_with("l\u{b7}l")),
-        _ if disallowed.contains(ch) => true,
-        _ => !matches!(
-            get_general_category(ch),
-            GeneralCategory::LowercaseLetter
-                | GeneralCategory::OtherLetter
-                | GeneralCategory::ModifierLetter
-                | GeneralCategory::NonspacingMark
-                | GeneralCategory::SpacingMark
-                | GeneralCategory::DecimalNumber
-        ),
-    });
-    if malformed || reserved || invalid {
-        return None;
-    }
+    (!invalid.is_match(&decoded)).then_some(())?;
     if decoded.is_ascii() {
         return Some(decoded);
     }
@@ -263,14 +274,8 @@ fn idna_label(label: &str) -> Option<String> {
     (canonical && domain_to_unicode(&ascii) == decoded).then_some(ascii)
 }
 
-fn matches_url(pattern: &Pattern, target: &Url) -> bool {
-    let port = target.port().map(i64::from);
-    if (!matches!(pattern.scheme.as_str(), "" | "all") && pattern.scheme != target.scheme())
-        || pattern.port.is_some_and(|value| Some(value) != port)
-    {
-        return false;
-    }
-    let expected = display(&pattern.host);
+fn matches_host(pattern: &str, target: &Url) -> bool {
+    let expected = display(pattern);
     let host = target.host_str().unwrap_or_default();
     let actual = display(host.trim_matches(['[', ']']));
     match expected.strip_prefix('*') {
@@ -287,14 +292,9 @@ fn matches_url(pattern: &Pattern, target: &Url) -> bool {
 }
 
 pub(super) fn bypasses_http(policy: &ProxyPolicy, url: &Url) -> bool {
-    policy
-        .no_proxy
-        .strip_prefix(HTTPX_NO_PROXY_PREFIX)
-        .map_or_else(
-            || {
-                let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']);
-                bypasses(&policy.no_proxy, host)
-            },
-            |exclusions| bypasses_url(exclusions, url, policy.primary.contains_key(url.scheme())),
-        )
+    let Some(exclusions) = policy.no_proxy.strip_prefix(HTTPX_NO_PROXY_PREFIX) else {
+        let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']);
+        return bypasses(&policy.no_proxy, host);
+    };
+    bypasses_url(exclusions, url, policy.primary.contains_key(url.scheme()))
 }
