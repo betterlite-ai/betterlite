@@ -260,9 +260,9 @@ class DeploymentCatalog:
         raw_info, generated = entry.pop("model_info", None), next(ids, None)
         info: dict[str, JsonValue] = {} if raw_info is None else _FIELDS.validate_python(raw_info)
         shared = info["id"] if "id" in info else generated or deployment_id(group, params)
-        for i, expanded in enumerate(_organizations(params)):
-            uid = shared if shared is not None else (next(ids, None) if i else generated)
-            info["id"] = _router_types.ModelInfo().id if uid is None else uid
+        for organization_index, expanded in enumerate(_organizations(params)):
+            uid = next(ids, None) if shared is None and organization_index else generated
+            info["id"] = shared if shared is not None else uid or _router_types.ModelInfo().id
             row_info, info = info, _price_model(info, expanded)
             if not _active(row_info):
                 continue
