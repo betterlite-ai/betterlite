@@ -96,12 +96,11 @@ pub(super) async fn selected(
             let has = |name: &str| hook.data.get(name).is_some_and(|item| !item.is_null());
             let conflicts = Adapter::select(&row, &state.executor.model_cost)
                 .filter(|(adapter, _)| matches!(adapter, Adapter::Bedrock))
-                .map(|_| settings.defaults.bedrock_overrides(&has))
-                .unwrap_or_default();
+                .map(|_| settings.defaults.bedrock_overrides(&has));
             let selected = Selected(state.clone(), Arc::clone(server), settings);
             state.calls = match conflicts {
-                (false, false) => Arc::new(selected),
-                other => Arc::new(Bedrock(selected, other)),
+                None | Some((false, false)) => Arc::new(selected),
+                Some(other) => Arc::new(Bedrock(selected, other)),
             };
             Ok(row)
         }
@@ -124,8 +123,10 @@ impl EmbeddingCall for Bedrock {
 }
 type Rejection = Box<api::PlainFailure>;
 fn rejected(code: u16, message: String) -> Rejection {
-    let status = Some(code);
-    Box::new(api::PlainFailure::from(Raised { status, message }))
+    Box::new(api::PlainFailure::from(Raised {
+        status: Some(code),
+        message,
+    }))
 }
 type Step<'call> = (&'call Arc<ServerState>, &'call Hooked);
 async fn refusal(state: &EmbeddingState, step: Step<'_>, cause: Rejection, id: &str) -> Response {
@@ -192,17 +193,16 @@ async fn admitted(target: Selection, name: &str, scope: &Scope) -> Option<Pick> 
     installed(&server, saved.as_ref(), (&found, &allowed, lookup, &query)).await
 }
 type Grants<'key> = (LookupRequest<'key>, access::KeyGrants);
-fn accessible(found: &Found, key: Grants<'_>, query: &Queries<'_>) -> Option<Vec<Spec>> {
-    let (lookup, grants) = key;
+fn accessible(found: &Found, (req, grants): Grants<'_>, query: &Queries<'_>) -> Option<Vec<Spec>> {
     let request = access::AccessFilterRequest {
         model: match &found.candidates {
-            Candidates::Single(_) => lookup.model,
+            Candidates::Single(_) => req.model,
             Candidates::Pool(_) => &found.group,
         },
         deployments: found.candidates.deployments(),
         metadata: Some(&grants),
         litellm_metadata: None,
-        team_id: lookup.authority.team_id,
+        team_id: req.authority.team_id,
     };
     access::filter_by_access_groups(&request, query.access_groups, &query.lookup).ok()
 }
