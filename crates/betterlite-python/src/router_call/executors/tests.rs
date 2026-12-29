@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::io::ErrorKind;
 use std::iter::once;
 use std::sync::Arc;
 
@@ -251,7 +252,11 @@ fn configured_video(
     let settings = format!(
         r#"{{"num_retries":0,"model_list":[{{"model_name":"public","litellm_params":{{"model":"openai/sora-2","api_key":"test","api_base":"{base}","ssl_verify":{verify}}}}}]{options}}}"#
     );
-    let config = parse_with_environment(&settings, environment).unwrap();
+    configured_router(&settings, environment)
+}
+
+fn configured_router(settings: &str, environment: BTreeMap<String, String>) -> Assembled {
+    let config = parse_with_environment(settings, environment).unwrap();
     let input = AssemblyInput {
         caches: RouterCaches::new(&config.config, None, Arc::new(|| 0.0_f64)).unwrap(),
         scheduler: request_scheduler(&config.config, None, Arc::new(|| 0.0_f64)).unwrap(),
@@ -262,6 +267,50 @@ fn configured_video(
         tool_calls: Arc::new(NativeToolCalls::new().unwrap()),
     };
     assemble(input).unwrap()
+}
+
+#[tokio::test]
+async fn api_key_router_bad_proxy() {
+    let environment = BTreeMap::from([("HTTP_PROXY".to_owned(), "http://proxy:bad".to_owned())]);
+    let router = configured_video("https://api.openai.com/v1", None, "", environment);
+    let request = generic_request(
+        r#"{"call_type":"avideo_list","args":{"model":"public","custom_llm_provider":"openai","mock_response":[]}}"#,
+    )
+    .unwrap();
+    let answer = router.generic.generic_call(request).await.unwrap();
+    assert!(matches!(answer, GenericOutcome::Json(Json::List(items)) if items.is_empty()));
+}
+
+#[tokio::test]
+async fn exchange_rejects_bad_proxy() {
+    let token = NamedTempFile::new().unwrap();
+    fs::write(token.path(), "mounted").unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy = format!("http://{}", listener.local_addr().unwrap());
+    let environment = BTreeMap::from([
+        ("HTTP_PROXY".to_owned(), "http://proxy:bad".to_owned()),
+        ("HTTPS_PROXY".to_owned(), proxy),
+        (
+            "OPENAI_IDENTITY_PROVIDER_ID".to_owned(),
+            "provider".to_owned(),
+        ),
+        ("OPENAI_SERVICE_ACCOUNT_ID".to_owned(), "account".to_owned()),
+        (
+            "OPENAI_IDENTITY_TOKEN_FILE".to_owned(),
+            token.path().to_str().unwrap().to_owned(),
+        ),
+    ]);
+    let router = configured_router(r#"{"num_retries":0}"#, environment);
+    let entries = GenericExecutors::new(router.endpoints.entries).unwrap();
+    let request = generic_request(r#"{"call_type":"moderation","args":{"input":"hi"}}"#).unwrap();
+    let executor = entries.executor(&request.call_type).unwrap();
+    let result = timeout(Duration::from_secs(5), executor.call(request)).await;
+    let pending = listener.into_std().unwrap().accept().unwrap_err();
+    assert_eq!(pending.kind(), ErrorKind::WouldBlock);
+    let Err(error) = result.unwrap() else {
+        panic!("moderation accepted an invalid exchange proxy")
+    };
+    assert!(error.to_string().contains("proxy"), "{error}");
 }
 
 #[rstest]
