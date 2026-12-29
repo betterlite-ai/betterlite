@@ -4,8 +4,10 @@ use crate::call_setup::correlation::{CallOutcome, ChatStream};
 use crate::call_wrapper::ports::IdSource;
 use crate::completion_request::args::CompletionArgs;
 use crate::completion_request::call::{PreparedCall, PreparedTimeout};
+use betterlite_config::sections::mock_response::failure::MockError;
 use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_core::dispatch::Dispatch;
+use betterlite_core::mock::chat::MAX_MOCK_CHOICES;
 use betterlite_core::model_catalog_fetch::header_pairs;
 use betterlite_core::operation::chat::first_message::first_message_has_content;
 use betterlite_core::operation::chat::{
@@ -21,6 +23,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::stream::SseParser;
+use bytes::BufMut as _;
 use futures_util::StreamExt as _;
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
@@ -28,6 +31,29 @@ use serde_json::Number;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use uuid::Uuid;
+impl CompletionArgs {
+    pub(super) fn bounded(request: &RequestMap, limit: usize) -> Result<Self, CompletionCallError> {
+        if matches!(request.get("stream"), Some(Json::Bool(true)))
+            && let Some(body @ Json::Object(fields)) = request.get("mock_response")
+        {
+            let chunk = fields.get("model_response_stream").unwrap_or(body);
+            if let Json::Object(data) = chunk
+                && let Some(Json::List(choices)) = data.get("choices")
+            {
+                let count = u32::try_from(choices.len()).unwrap_or(u32::MAX);
+                if count > MAX_MOCK_CHOICES {
+                    return Err(CompletionCallError::Mock(MockError::TooManyChoices {
+                        count,
+                        limit: MAX_MOCK_CHOICES,
+                    }));
+                }
+            }
+            serde_json::to_writer(Vec::new().limit(limit).writer(), chunk)
+                .map_err(|source| CompletionCallError::MockChunkBytes(limit, source))?;
+        }
+        Ok(serde_json::from_value(serde_json::to_value(request)?)?)
+    }
+}
 pub fn args_to_map(args: &CompletionArgs) -> Result<RequestMap, CompletionCallError> {
     let encoded = serde_json::to_value(args)?;
     let mut map: RequestMap = serde_json::from_value(encoded)?;

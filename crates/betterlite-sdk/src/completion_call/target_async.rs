@@ -1,8 +1,8 @@
 use super::error::{CompletionCallError, into_call_error};
 use super::retry;
-use super::target::CompletionTarget;
+use super::target::{CompletionTarget, mock_stream};
 use crate::call_setup::RequestMap;
-use crate::call_setup::correlation::{CallOutcome, ChatStream};
+use crate::call_setup::correlation::CallOutcome;
 use crate::call_wrapper::error::CallError;
 use crate::call_wrapper::state::LoggingHandle;
 use crate::call_wrapper::target::CallTarget;
@@ -14,7 +14,6 @@ use async_trait::async_trait;
 use betterlite_context::agentic_callback::AgenticCallback;
 use betterlite_core::api::chat_agentic_loop::fake_stream::FakeStreamPort;
 use betterlite_core::mock::chat::{assembled_usage, stream_cost};
-use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_models::source::CatalogStore;
 use betterlite_openai::completion_chat_bridge::answer::chat_completion_body;
@@ -207,22 +206,15 @@ pub(crate) fn provider_of(prepared: &PreparedCompletion) -> Option<&str> {
         PreparedCompletion::Fallbacks(_) | PreparedCompletion::ModelList(_) => None,
     }
 }
-pub(super) fn mock_stream(model_response: Json) -> CallOutcome {
-    CallOutcome::ChatStream(ChatStream {
-        model_response,
-        json_mode: false,
-        converted_from_mock: true,
-        additional_headers: AdditionalHeaders::new(),
-    })
-}
 pub(super) async fn chunk_mock(
     mut wrapper: StreamWrapper,
     call: &MockCall,
     supplied: &Json,
+    acompletion: bool,
 ) -> Result<CallOutcome, CompletionCallError> {
     let provider = call.call.custom_llm_provider.as_deref().unwrap_or("openai");
     let raw = decode(serde_json::to_value(supplied)?)?;
-    let delta = supplied_chunk(&mut wrapper, raw, provider, call.acompletion)?;
+    let delta = supplied_chunk(&mut wrapper, raw, provider, acompletion)?;
     let hidden = wrapper.shaper.progress.sent_last_chunk && !wrapper.has_stream_options;
     let closing_chunks = from_fn(|| wrapper.finish());
     let stream = delta.map(Ok).into_iter().chain(closing_chunks);
