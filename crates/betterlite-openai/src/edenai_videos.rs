@@ -1,3 +1,4 @@
+use betterlite_http::proxy::UpstreamResponse;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::{Number, Value};
 use std::str::{FromStr as _, from_utf8};
@@ -7,6 +8,7 @@ use crate::edenai_common::{
     EdenAiEnv, EdenAiError, MissingApiKey, authorized_headers, endpoint_url, get_error_class,
     reported_cost_from_bytes,
 };
+use crate::files::stream::flatten_headers;
 use crate::openai_base_config::{Headers, Object};
 use crate::openai_video_identifiers::multipart::MediaBody;
 use crate::videos::create::{
@@ -132,13 +134,10 @@ pub fn status_response(
     Ok(video)
 }
 
-pub fn content_response(
-    status: u16,
-    body: &[u8],
-    headers: &Headers,
-) -> Result<Vec<u8>, EdenAiVideoError> {
-    check_status(status, body, headers)?;
-    Ok(body.to_vec())
+pub fn content_response(raw: &UpstreamResponse) -> Result<Vec<u8>, EdenAiVideoError> {
+    let headers = flatten_headers(&raw.headers).into_iter().collect();
+    check_status(raw.status, &raw.body, &headers)?;
+    Ok(raw.body.clone())
 }
 
 pub fn list_response(

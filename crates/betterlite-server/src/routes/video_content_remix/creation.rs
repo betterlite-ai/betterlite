@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 
 use super::queue::{Eden, Queue};
 use betterlite_core::api::bfl::edit::media::SuppliedMedia;
-use betterlite_core::api::fal::video_results::content::joined_headers;
 use betterlite_core::api::fal::video_results::error::VideoResultsError;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::runway::video_lifecycle::error::VideoLifecycleError;
@@ -24,7 +23,6 @@ use betterlite_core::api::videos_http_transport::video_config::{
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_openai::hosted_vllm_media::videos::{self, VideoFormRequest};
 use betterlite_openai::openai_video_identifiers::multipart::MediaBody;
-use betterlite_openai::videos::create::VideoCreate;
 
 use super::openai::{Failure, OpenAi, form_parts, params_api_key};
 
@@ -80,11 +78,7 @@ impl Creator {
             Self::OpenAi(openai) | Self::Hosted(HostedVllm { openai, .. }) => {
                 openai.transform_video_content_response(response, logging)
             }
-            Self::Eden(_) => Ok(edenai_videos::content_response(
-                response.status,
-                &response.body,
-                &joined_headers(&response.headers),
-            )?),
+            Self::Eden(_) => edenai_videos::content_response(response).map_err(Failure::from),
             Self::Queued(_) => Err(Failure::Operation),
         }
     }
@@ -207,7 +201,7 @@ impl VideoHttpConfig for Creator {
             }
             Self::Queued(queue) => queue.create(model, prompt, optional_params, context.api_base),
             Self::Eden(eden) => {
-                let options: VideoCreate = transcode(optional_params)?;
+                let options = transcode(optional_params)?;
                 let upload = eden.openai.upload.as_ref();
                 let media = upload.map(|file| MediaBody::Bytes(&file.bytes));
                 let form =

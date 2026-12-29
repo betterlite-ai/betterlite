@@ -12,6 +12,7 @@ use betterlite_openai::{
 };
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
+use http::HeaderMap;
 use indexmap::IndexMap;
 use serde::Deserialize;
 use serde_json::{Number, json};
@@ -114,9 +115,14 @@ fn speech_cost(input: &Headers) -> HelperResult {
 
 fn error_statuses(status: u16) -> [Option<u16>; 3] {
     let headers = Headers::new();
+    let raw = UpstreamResponse {
+        status,
+        headers: HeaderMap::new(),
+        body: b"bad".to_vec(),
+    };
     let failures = [
         videos::status_response(status, b"bad", None, &headers).err(),
-        videos::content_response(status, b"bad", &headers).err(),
+        videos::content_response(&raw).err(),
         videos::list_response(status, b"bad", None, &headers).err(),
     ];
     failures.map(|failure| {

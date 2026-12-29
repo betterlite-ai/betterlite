@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use betterlite_http::proxy::UpstreamResponse;
+use http::HeaderMap;
 use secrecy::SecretString;
 use serde_json::{Map, Value};
 
@@ -355,13 +357,23 @@ fn status_response_fails_before_reading_a_5xx_body() {
 
 #[test]
 fn content_response_returns_the_body_on_success() {
-    let bytes = content_response(200, b"video-bytes", &Headers::new()).unwrap();
+    let bytes = content_response(&UpstreamResponse {
+        status: 200,
+        headers: HeaderMap::new(),
+        body: b"video-bytes".to_vec(),
+    })
+    .unwrap();
     assert_eq!(bytes, b"video-bytes");
 }
 
 #[test]
 fn content_response_fails_before_reading_an_error_body() {
-    let error = content_response(401, b"denied", &Headers::new()).unwrap_err();
+    let error = content_response(&UpstreamResponse {
+        status: 401,
+        headers: HeaderMap::new(),
+        body: b"denied".to_vec(),
+    })
+    .unwrap_err();
     let EdenAiVideoError::EdenAi(failure) = error else {
         panic!("the error is not an EdenAiError");
     };
