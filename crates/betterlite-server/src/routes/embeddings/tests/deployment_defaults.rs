@@ -202,6 +202,10 @@ const TITAN_BOTH: NativeOptions = NativeOptions {
     selected: "encoding_format: float, embeddingTypes: [binary]",
     ..TITAN
 };
+const ASYNC_TITAN: NativeOptions = NativeOptions {
+    params: "model: 'bedrock/async_invoke/amazon.titan-embed-text-v2:0', aws_region_name: eu-west-1",
+    ..TITAN_BOTH
+};
 const TITAN_FORMAT: NativeOptions = NativeOptions {
     selected: "encoding_format: float",
     ..TITAN
@@ -236,6 +240,7 @@ const CLASSIFY: &str = r#","embeddingPurpose":"CLASSIFICATION""#;
 #[case::titan_request_types(&TITAN_FORMAT, true, r#","embeddingTypes":["binary"]"#, json!(["binary"]))]
 #[case::titan_null_native(&TITAN_FORMAT, false, r#","embeddingTypes":null,"encoding_format":"base64""#, json!(["binary"]))]
 #[case::titan_empty_list(&TITAN_FORMAT, true, r#","embeddingTypes":[],"encoding_format":"float""#, json!([]))]
+#[case::async_titan(&ASYNC_TITAN, true, r#","encoding_format":"float""#, json!(["binary"]))]
 #[tokio::test]
 async fn bedrock_native_options(
     #[case] options: &NativeOptions,
@@ -268,31 +273,59 @@ async fn bedrock_native_options(
 #[rstest]
 #[case::request(
     "input_type: search_query",
-    r#","encoding_format":"float","embeddingTypes":["binary"],"dimensions":1024,"embedding_dimension":256"#
+    r#","encoding_format":"float","embeddingTypes":["binary"],"dimensions":1024,"embedding_dimension":256"#, "float", 1024
 )]
 #[case::deployment(
     "encoding_format: float, dimensions: 1024, embeddingTypes: [binary], embedding_dimension: 256",
-    ""
+    "",
+    "float",
+    1024
 )]
 #[case::mixed(
     "embeddingTypes: [binary], embedding_dimension: 256",
-    r#","encoding_format":"float","dimensions":1024"#
+    r#","encoding_format":"float","dimensions":1024"#,
+    "float",
+    1024
+)]
+#[case::all_request(
+    "input_type: search_query",
+    r#","encoding_format":"float","embeddingTypes":["binary"],"dimensions":1024,"embedding_dimension":256,"embedding_types":["int8"],"output_dimension":512"#,
+    "int8", 512
+)]
+#[case::all_defaults(
+    "encoding_format: float, dimensions: 1024, embeddingTypes: [binary], embedding_dimension: 256, embedding_types: [int8], output_dimension: 512",
+    "",
+    "int8",
+    512
+)]
+#[case::native_defaults(
+    "embeddingTypes: [binary], embedding_dimension: 256, embedding_types: [int8], output_dimension: 512",
+    r#","encoding_format":"float","dimensions":1024,"embedding_types":null,"output_dimension":null"#,
+    "int8", 512
+)]
+#[case::native_request(
+    "encoding_format: float, dimensions: 1024, embeddingTypes: [binary], embedding_dimension: 256, embedding_types: [binary], output_dimension: 256",
+    r#","embedding_types":["int8"],"output_dimension":512"#,
+    "int8",
+    512
 )]
 #[tokio::test]
 async fn cohere_keeps_mapped_options_with_amazon_keys(
     #[case] options: &str,
     #[case] overrides: &str,
+    #[case] kind: &str,
+    #[case] size: i32,
 ) {
     let body = outbound_body(
         "model: 'bedrock/cohere.embed-v4:0', aws_region_name: eu-west-1",
         options,
-        Some("dimensions: 512"),
+        Some("dimensions: 256"),
         overrides,
         r#"{"embeddings":[[0.25,0.5]],"meta":{"billed_units":{"input_tokens":5}}}"#,
     )
     .await;
-    assert_eq!(body["embedding_types"], json!(["float"]));
-    assert_eq!(body["output_dimension"], 1024_i32);
+    assert_eq!(body["embedding_types"], json!([kind]));
+    assert_eq!(body["output_dimension"], size);
     assert!(body.get("embeddingTypes").is_none());
     assert!(body.get("embedding_dimension").is_none());
 }

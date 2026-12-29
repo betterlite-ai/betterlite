@@ -179,6 +179,10 @@ async fn shared_cooldown_app(rows: &str, ids: &[String]) -> (Router, FakeRedis) 
 async fn exhaustion_reads_the_cooldown_written_by_another_replica() {
     let rows = PRIVATE.replace("model_name: internal", "model_name: emb");
     let (app, _redis) = shared_cooldown_app(&rows, &[String::from("private")]).await;
+    assert_shared_cooldown(app).await;
+}
+
+async fn assert_shared_cooldown(app: Router) {
     let (headers, answer) = exchange(app, adapters::TEXT, StatusCode::TOO_MANY_REQUESTS).await;
     assert_eq!(headers["retry-after"], "37");
     let envelope: JsonValue = serde_json::from_slice(&answer).unwrap();
@@ -201,10 +205,8 @@ async fn shared_cooldowns_outlive_local_cache_capacity() {
             .replace("id: private", "id: a"),
     );
     let (app, _redis) = shared_cooldown_app(&rows.join("\n"), &ids).await;
-    let (headers, answer) = exchange(app, adapters::TEXT, StatusCode::TOO_MANY_REQUESTS).await;
-    assert_eq!(headers["retry-after"], "37");
-    let envelope: JsonValue = serde_json::from_slice(&answer).unwrap();
-    assert_eq!(envelope["error"]["type"], "all_deployments_in_cooldown");
+    assert_shared_cooldown(app.clone()).await;
+    assert_shared_cooldown(app).await;
 }
 
 #[tokio::test]

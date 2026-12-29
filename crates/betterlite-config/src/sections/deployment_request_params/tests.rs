@@ -264,6 +264,10 @@ const NOVA: &str = "amazon.nova-2-multimodal-embed-v1";
 #[case::cohere("cohere.embed-v4:0", "encoding_format: float, dimensions: 1024", &["encoding_format", "dimensions", "embeddingTypes", "embedding_dimension"], (false, false), json!({"encoding_format":"float","dimensions":1024}))]
 #[case::titan_other_key(TITAN, "dimensions: 1024, embedding_dimension: 256", &["dimensions"], (false, false), json!({"dimensions":1024,"embedding_dimension":256}))]
 #[case::nova_other_key(NOVA, "encoding_format: float, embeddingTypes: [binary]", &["encoding_format"], (false, false), json!({"encoding_format":"float","embeddingTypes":["binary"]}))]
+#[case::async_titan("async_invoke/amazon.titan-embed-text-v2:0", "encoding_format: float, embeddingTypes: [binary]", &["encoding_format"], (true, false), json!({"embeddingTypes":["binary"]}))]
+#[case::cohere_types("cohere.embed-v4:0", "encoding_format: float, dimensions: 1024, embedding_types: [int8]", &["encoding_format", "dimensions"], (true, false), json!({"dimensions":1024, "embedding_types":["int8"]}))]
+#[case::cohere_size("cohere.embed-v4:0", "encoding_format: float, dimensions: 1024, output_dimension: 512", &["encoding_format", "dimensions"], (false, true), json!({"encoding_format":"float", "output_dimension":512}))]
+#[case::cohere_request("cohere.embed-v4:0", "encoding_format: float, dimensions: 1024", &["embedding_types", "output_dimension"], (false, false), json!({}))]
 fn bedrock_overrides_follow_the_selected_defaults_and_request(
     #[case] model: &str,
     #[case] options: &str,
