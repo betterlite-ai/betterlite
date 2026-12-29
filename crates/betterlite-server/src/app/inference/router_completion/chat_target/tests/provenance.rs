@@ -196,7 +196,7 @@ async fn bedrock_provider_reads_only_the_region_the_call_needs(
         "model_list:
   - model_name: chat
     model_info: {{id: configured}}
-    litellm_params: {{model: bedrock/chat_completions/test, api_base: 'http://{}', aws_access_key_id: file-access, aws_secret_access_key: file-secret}}",
+    litellm_params: {{model: bedrock/chat_completions/test, api_base: 'http://{}/openai/v1/chat/completions', aws_access_key_id: file-access, aws_secret_access_key: file-secret}}",
         upstream.address
     );
     let variables = BTreeMap::from([
