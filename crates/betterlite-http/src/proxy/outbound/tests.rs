@@ -352,8 +352,14 @@ fn expired_before_port_check() {
     "route=other; Path=/; Expires=Wed, 31 Dec 1969 23:59:59 GMT",
     Some("route=other")
 )]
-#[case::rfc850("route=gone; Path=/; Expires=Friday, 01-Jan-99 00:00:00 GMT", None)]
-#[case::asctime("route=gone; Path=/; Expires=Thu Jan  1 00:00:00 1970", None)]
+#[case::rfc850(
+    "route=gone; Path=/; Expires=Friday, 01-Jan-99 00:00:00 GMT; Port=9000",
+    None
+)]
+#[case::asctime(
+    "route=gone; Path=/; Expires=Thu Jan  1 00:00:00 1970; Port=9000",
+    None
+)]
 #[case::future_first(
     "route=other; Path=/; Expires=Wed, 09 Jun 2038 10:18:14 GMT; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Port=9000",
     Some("route=ok")
@@ -381,6 +387,22 @@ fn first_valid_expiry(#[case] field: &'static str, #[case] expected: Option<&'st
     jar.set_cookies(&cookie_fields(&[update]), &url);
     let next = url.join("/next").unwrap();
     assert_eq!(jar.cookies(&next), expected.map(HeaderValue::from_static));
+}
+
+#[rstest]
+#[case::rfc1123("Sun, 06 Nov 1994 08:49:37 GMT")]
+#[case::rfc850("Sunday, 06-Nov-94 08:49:37 GMT")]
+#[case::asctime("Sun Nov  6 08:49:37 1994")]
+fn redirect_http_date_expiry(#[case] date: &str) {
+    let url = Url::parse("http://host:8000/start").unwrap();
+    let mut jar = redirects(&url, &[]);
+    jar.now = || OffsetDateTime::from_unix_timestamp(784_111_776).unwrap();
+    let field = HeaderValue::try_from(format!("route=ok; Path=/; Expires={date}")).unwrap();
+    jar.set_cookies(&cookie_fields(&[field]), &url);
+    let next = url.join("/next").unwrap();
+    assert_eq!(jar.cookies(&next).unwrap(), "route=ok");
+    jar.now = || OffsetDateTime::from_unix_timestamp(784_111_777).unwrap();
+    assert_eq!(jar.cookies(&next), None);
 }
 
 #[test]
