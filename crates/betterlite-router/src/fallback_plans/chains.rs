@@ -82,8 +82,7 @@ pub fn get_fallback_model_group<'plan>(
         match entry {
             FallbackChainEntry::Group(group) => {
                 let Some((name, targets)) = group.iter().next() else {
-                    resolved = Some((index, [].as_slice()));
-                    break;
+                    return select(Some((index, &[])), None);
                 };
                 if name == model_group {
                     resolved = Some((index, targets.as_slice()));
@@ -142,8 +141,7 @@ pub fn resolve_for_lookup_groups<'plan>(
     lookup_groups: &[&str],
     names: &ProviderNames<'_>,
 ) -> Option<ChainMatch<'plan>> {
-    let mut specific = None;
-    let mut generic: Option<ChainMatch<'plan>> = None;
+    let mut selected = None;
     for group in lookup_groups {
         let Some(found) = get_fallback_model_group(chain, group, names) else {
             continue;
@@ -151,13 +149,11 @@ pub fn resolve_for_lookup_groups<'plan>(
         if matches!(chain.get(found.index)?, FallbackChainEntry::Group(map) if map.is_empty()) {
             return None;
         }
-        if !found.generic {
-            specific.get_or_insert(found);
-            continue;
+        if matches!(selected, None | Some(ChainMatch { generic: true, .. })) {
+            selected = Some(found);
         }
-        generic.get_or_insert(found);
     }
-    specific.or(generic)
+    selected
 }
 
 // LiteLLM strips every occurrence with str.replace, so a group naming its provider twice loses both
@@ -196,10 +192,8 @@ fn prefixed_model_group(
     Some(format!("{provider}/{model_group}"))
 }
 
-pub type RequestTarget = (FallbackTarget, Json);
-
 #[must_use]
-pub fn bind_target((decoded, _): &RequestTarget, current: &str) -> FallbackTarget {
+pub fn bind_target(decoded: &FallbackTarget, current: &str) -> FallbackTarget {
     let mut target = decoded.clone();
     if let FallbackTarget::Parameters(params) = &mut target
         && params.parameters.contains_key("model")
@@ -213,7 +207,7 @@ pub fn bind_target((decoded, _): &RequestTarget, current: &str) -> FallbackTarge
 #[error("invalid target in {0}")]
 pub struct InvalidList(pub &'static str);
 
-pub type Candidate = Result<RequestTarget, InvalidList>;
+pub type Candidate = Result<(FallbackTarget, Json), InvalidList>;
 
 pub fn decode_target(item: &Json, field: &'static str) -> Candidate {
     let mut value = item.clone();

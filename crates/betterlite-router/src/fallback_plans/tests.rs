@@ -176,6 +176,7 @@ fn the_prefixed_name_uses_the_inferred_provider(#[case] key: &str, #[case] match
     false
 )]
 #[case::wildcard(r#"[{"*":["first"]},{"*":["last"]}]"#, "tier", "last", true)]
+#[case::early_specific(r#"[{"tier":["a"]},{"*":["wild"]}]"#, "tier", "a", false)]
 fn first_specific_group_wins(
     #[case] wire: &str,
     #[case] first: &str,
@@ -268,7 +269,7 @@ fn nested_lookup_keeps_first_key(#[case] input: &str) {
     let item: Json = serde_json::from_str(input).unwrap();
     let target = decode_target(&item, "fallbacks").unwrap();
     let mut hop: JsonObject = serde_json::from_str(r#"{"_target_order":7}"#).unwrap();
-    apply_target(&mut hop, &bind_target(&target, "primary")).unwrap();
+    apply_target(&mut hop, &bind_target(&target.0, "primary")).unwrap();
     let Json::Object(mut original) = target.1 else {
         panic!("expected parameters");
     };
@@ -615,7 +616,7 @@ fn nested_parameters_keep_distinct_attempt_keys() {
         let wire = format!(r#"{{"model":"a","fallbacks":[{{"a":[],"other":["{other}"]}}]}}"#);
         let item = serde_json::from_str(&wire).unwrap();
         let decoded = decode_target(&item, "fallbacks").unwrap();
-        let bound = bind_target(&decoded, "primary");
+        let bound = bind_target(&decoded.0, "primary");
         assert_eq!(
             bound,
             serde_json::from_str::<FallbackTarget>(&wire).unwrap()
@@ -641,8 +642,8 @@ fn decoded_overrides_do_not_expand_inherited_names() {
         .sum();
     assert!(stored < 0x0001_0000);
     let last = targets.last().unwrap();
-    let first = bind_target(last, &long);
-    let second = bind_target(last, "backup");
+    let first = bind_target(&last.0, &long);
+    let second = bind_target(&last.0, "backup");
     let mut hop = JsonObject::new();
     apply_target(&mut hop, &first).unwrap();
     assert_eq!(hop.get("model"), Some(&named));
@@ -663,7 +664,7 @@ fn explicit_empty_model_is_not_inherited() {
     let item = serde_json::from_str(r#"{"model":"","timeout":2}"#).unwrap();
     let target = decode_target(&item, "fallbacks").unwrap();
     assert_eq!(
-        bind_target(&target, "primary"),
+        bind_target(&target.0, "primary"),
         parameterized("", &[("timeout", json!(2_i64))])
     );
 }

@@ -173,7 +173,7 @@ fn walk_targets<'hop>(
     let external = shared.iter().flatten().map(move |item| {
         let mut cursor = active.lock().unwrap_or_else(PoisonError::into_inner);
         cursor.1 = Some(item.1.clone());
-        bind_target(item, &cursor.0)
+        bind_target(&item.0, &cursor.0)
     });
     let chain = ordered.targets().chain(external);
     Ok(chain.take_while(move |_| !invalid.load(Ordering::Relaxed)))

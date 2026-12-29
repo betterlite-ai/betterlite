@@ -800,7 +800,7 @@ fn bound<'list, I: Iterator<Item = &'list Candidate>>(targets: I, model: &str) -
     let mut current = model.to_owned();
     let items = targets.map(|item| {
         let candidate = item.as_ref().unwrap();
-        let target = bind_target(candidate, &current);
+        let target = bind_target(&candidate.0, &current);
         target_model_group(&target).clone_into(&mut current);
         if matches!(candidate.1, Json::Text(_)) {
             return text(&current);
@@ -988,7 +988,7 @@ fn assert_cursor_storage(targets: &[Candidate], model: &str) {
     let mut held = vec![Arc::<Mutex<Cursor>>::default()];
     for item in targets {
         let parent = held.last().unwrap();
-        let target = bind_target(item.as_ref().unwrap(), &lock(parent).0);
+        let target = bind_target(&item.as_ref().unwrap().0, &lock(parent).0);
         let mut request = RequestMap::new();
         apply_target(&mut request, &target).unwrap();
         let next = Cursor::advance(parent, &mut request);
