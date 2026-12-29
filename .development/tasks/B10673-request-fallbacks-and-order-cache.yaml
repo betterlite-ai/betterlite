@@ -71,6 +71,13 @@ description: |-
   order cache. Include the keys as well as their values in that bound.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes/embeddings/tests/deployment_defaults.rs"
+    - "crates/betterlite-server/src/routes/embeddings/read_through.rs"
+    - "crates/betterlite-server/src/proxy_router/tests.rs"
+    - "crates/betterlite-server/src/app/inference/search_routes/dispatch/user.rs"
+    - "crates/betterlite-server/src/app/inference/search_routes/tests/user_config.rs"
+    - "crates/betterlite-server/src/app/inference/search_routes/pipeline.rs"
+    - "crates/betterlite-router-ports/src/completion_ports/successors/walk.rs"
     - crates/betterlite-router-ports/src/completion_ports/chains.rs
     - crates/betterlite-router-ports/src/completion_ports/tests/walks.rs
     - crates/betterlite-router/src/fallback_plans/chains.rs
@@ -159,5 +166,5 @@ pitfalls:
   - A count of cache entries alone misses every retained array behind those entries and every slice held by an earlier hop.
 review_level: standard
 budget:
-  max_changed_lines: 400
+  max_changed_lines: 500
   max_new_expects: 0
