@@ -20,7 +20,7 @@ impl RouterCatalog for LiveRouter {
         };
         let snapshot = router.catalog_snapshot();
         let names = router
-            .catalog_queries(&snapshot)
+            .catalog_queries(&snapshot, &router.indexes_snapshot())
             .lookup
             .get_model_names(None);
         names.unwrap_or_else(|error| {
@@ -35,7 +35,7 @@ impl RouterCatalog for LiveRouter {
         };
         let snapshot = router.catalog_snapshot();
         let rows = router
-            .catalog_queries(&snapshot)
+            .catalog_queries(&snapshot, &router.indexes_snapshot())
             .lookup
             .get_model_list(Some(model_group), None);
         match rows {

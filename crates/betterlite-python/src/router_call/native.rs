@@ -1,3 +1,4 @@
+pub(super) mod video_usage;
 use std::sync::Arc;
 
 use crate::responses::session::SessionState;
@@ -40,7 +41,6 @@ use super::settings;
 use super::streams::{ChatSource, NativeRouterChatStream};
 const UNSUPPORTED_PASSTHROUGH: &str =
     "the call type answered an HTTP passthrough reply the router bridge cannot carry";
-
 #[pyclass(module = "betterlite._native")]
 pub(crate) struct NativeRouter {
     _router: Arc<ProxyRouter>,
@@ -281,9 +281,10 @@ pub(super) fn from_assembled(mut built: Assembled, caches: RouterCaches) -> PyRe
     let inner = Arc::clone(&parts.messages);
     let messages = MessagesCallbacks::new(inner, source, &caches, clock, AttemptLeg::Async);
     parts.messages = Arc::new(messages);
-    let entries = ExecutorCallbacks::wrap(&built.endpoints.entries, |_, executor| {
+    let mut entries = ExecutorCallbacks::wrap(&built.endpoints.entries, |_, executor| {
         ExecutorCallbacks::new(executor, source, &caches, clock, AttemptLeg::Async)
     });
+    video_usage::install(parts, &mut entries, &built.router, &caches);
     let generic = RouterGeneric::new(parts.clone(), entries)
         .map_err(|error| native(NativeErrorPayload::plain(VALUE_ERROR, error.to_string())))?;
     Ok(NativeRouter {

@@ -30,7 +30,7 @@ use crate::proxy_router::{parts::RouterParts, router::ProxyRouter};
 use crate::router_source::RouterSource;
 use async_trait::async_trait;
 use betterlite_config::sections::router_weights::Group;
-use betterlite_config::sections::routing_groups::{RoutingGroupSettings, RoutingGroupsSettings};
+use betterlite_config::sections::routing_groups::RoutingGroupsSettings;
 use betterlite_config::sections::{deployment_catalog::GroupAlias, local_ttl_cache};
 use betterlite_core::api::passthrough_call::PassthroughCallError;
 use betterlite_core::message_utilities::prompt_cache_checks::PromptCacheSettings;
@@ -189,15 +189,12 @@ fn json_number(value: u8) -> Json {
     Json::Number(Number::from(value))
 }
 fn stamped_deployment(retries: Option<Json>) -> Deployment {
-    let mut params = JsonObject::from([(String::from("model"), text("openai/gpt-4o"))]);
+    let mut deployment = first_deployment(&two_deployments());
     if let Some(value) = retries {
+        let params = &mut deployment.litellm_params;
         params.insert(String::from("num_retries"), value);
     }
-    Deployment {
-        model_name: String::from("chat"),
-        litellm_params: params,
-        model_info: JsonObject::from([(String::from("id"), text("dep-a"))]),
-    }
+    deployment
 }
 #[rstest]
 #[case::number(Some(json_number(3_u8)), None, None, Some(3), Some("dep-a"))]
@@ -244,8 +241,7 @@ struct FirstPickFails(RoutingAdapter, Mutex<Vec<String>>);
 #[async_trait]
 impl AsyncAttempt for FirstPickFails {
     async fn call(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
-        let messages = request.get("messages").cloned().unwrap();
-        let selection = Selection("chat", &messages, None, &request, None, None);
+        let selection = Selection("chat", &request["messages"], None, &request, None, None);
         let picked = self.0.select(&selection).await?;
         let id = request_text(&picked.model_info, "id").unwrap();
         let mut picks = lock(&self.1);
@@ -320,15 +316,13 @@ fn aliased_router() -> Arc<ProxyRouter> {
     ]);
     with_alias(router_parts, "smart", "chat")
 }
-fn with_alias(mut router_parts: RouterParts, alias: &str, target: &str) -> Arc<ProxyRouter> {
+fn with_alias(mut config: RouterParts, alias: &str, target: &str) -> Arc<ProxyRouter> {
     let group = GroupAlias {
         model: target.to_owned(),
         hidden: false,
     };
-    router_parts
-        .model_group_alias
-        .insert(alias.to_owned(), group);
-    Arc::new(ProxyRouter::build(router_parts).unwrap())
+    config.model_group_alias.insert(alias.to_owned(), group);
+    Arc::new(ProxyRouter::build(config).unwrap())
 }
 pub(crate) fn weights_json(groups: &[(&str, &str)]) -> Json {
     let mut stored = JsonObject::new();
@@ -348,7 +342,7 @@ pub(crate) fn weighted_request(model: &str, stored: Option<Json>) -> RequestMap 
 fn scoped_for(model: &str, stored: Option<Json>) -> Option<Group> {
     let request = weighted_request(model, stored);
     let selection = Selection(model, request.get("messages")?, None, &request, None, None);
-    scoped_weights(&aliased_router(), &selection)
+    scoped_weights(&aliased_router().indexes_snapshot(), &selection)
 }
 #[rstest]
 #[case::group_name("chat", Some(weights_json(&[("chat", "dep-b"), ("smart", "dep-a")])), Some("dep-b"))]
@@ -489,14 +483,10 @@ fn tiered_router() -> Arc<ProxyRouter> {
         entry("high", "dep-high", "openai/gpt-4o"),
         entry("low", "dep-low", "openai/gpt-4o-mini"),
     ]);
+    let mut group = routes::group("tiered", &["high", "low"], "priority");
+    group.model_priorities = Some(priorities);
     router_parts.routing_groups = Some(Box::new(RoutingGroupsSettings {
-        groups: vec![RoutingGroupSettings {
-            group_name: String::from("tiered"),
-            models: vec![String::from("high"), String::from("low")],
-            routing_strategy: String::from("priority"),
-            routing_strategy_args: None,
-            model_priorities: Some(priorities),
-        }],
+        groups: vec![group],
     }));
     with_alias(router_parts, "tiered-alias", "tiered")
 }
@@ -918,19 +908,18 @@ const SIBLING_MOCK_TAGS: &str = "chat:0,chat:0,chat:2,chat:2,backup:0,backup:0";
 #[tokio::test]
 async fn routing_plugins_filter_and_refuse_blocking_selection() {
     let base = weighted_request("chat", Some(weights_json(&[("chat", "dep-a")])));
-    let messages = base.get("messages").cloned().unwrap();
     let mut filtering = base.clone();
     let metadata: Json = serde_json::from_str(FILTER_METADATA).unwrap();
     filtering.insert(String::from("metadata"), metadata);
     let with_plugins = routed(two_deployments(), Candidates);
-    let chosen = picked_id(&with_plugins, &messages, &filtering).await;
+    let chosen = picked_id(&with_plugins, &base["messages"], &filtering).await;
     assert_eq!(chosen, text("dep-b"));
     let mut router = two_deployments();
     let plugin = Arc::new(CountingPlugin(AtomicUsize::new(0)));
     let held = &mut Arc::get_mut(&mut router).unwrap().routing_plugins;
     held.push(Arc::<CountingPlugin>::clone(&plugin));
     let mut routing = routed(router, Services);
-    let selection = Selection("chat", &messages, None, &base, None, None);
+    let selection = Selection("chat", &base["messages"], None, &base, None, None);
     let error = routing.select_sync(&selection).await.unwrap_err();
     assert!(error.to_string().contains("routing-plugin pipeline"));
     Arc::get_mut(&mut routing.config).unwrap().strategy = RoutingStrategy::UsageBasedRouting;

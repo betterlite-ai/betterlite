@@ -1,4 +1,3 @@
-use super::support::RETRY_SKIPPED;
 use super::timeouts::{apply_defaults, blocking_timeout, passthrough_timeout};
 use crate::completion_ports::clients::{RequestUpdateMode, update_request};
 use crate::completion_ports::errors::{deployment_spec, object, sdk_deployment, text};
@@ -63,7 +62,6 @@ impl GenericDeployments for GenericDeploymentsAdapter {
         };
         request.insert(String::from("timeout"), timeout);
         apply_defaults(request, metadata_key, &self.config.default_litellm_params)?;
-        request.shift_remove(RETRY_SKIPPED);
         Ok(())
     }
 }

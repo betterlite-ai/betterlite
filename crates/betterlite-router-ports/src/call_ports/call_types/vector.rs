@@ -82,7 +82,7 @@ impl VectorStoreRouter for Embeddings {
             return Vec::new();
         };
         router
-            .catalog_queries(&router.catalog_snapshot())
+            .catalog_queries(&router.catalog_snapshot(), &router.indexes_snapshot())
             .resolved_litellm_models(model, team_id)
             .unwrap_or_default()
     }

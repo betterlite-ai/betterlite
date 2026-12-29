@@ -160,7 +160,8 @@ impl PromptManagement for PromptsAdapter {
 // Router.get_model_list(model_name=model); a catalog row it cannot read leaves the model without deployments
 fn model_list(router: &ProxyRouter, model: &str) -> Vec<DeploymentSpec> {
     let snapshot = router.catalog_snapshot();
-    let queries = router.catalog_queries(&snapshot);
+    let indexes = router.indexes_snapshot();
+    let queries = router.catalog_queries(&snapshot, &indexes);
     match queries.lookup.get_model_list(Some(model), None) {
         Ok(deployments) => deployments,
         Err(error) => {
