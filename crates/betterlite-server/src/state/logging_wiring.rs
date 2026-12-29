@@ -4,7 +4,7 @@ use betterlite_config::types::Config;
 use betterlite_logging::logging_service_events::wiring::LoggingWiring;
 
 use crate::server::ServerError;
-use crate::server::logging_start::{start_pipeline, success_inputs};
+use crate::server::logging_start::{priced_success_inputs, start_pipeline};
 use crate::state::ServerState;
 use crate::state::shared::Shared;
 
@@ -47,7 +47,7 @@ impl Slot {
         }
         drop(current);
         // Resolving the tokenizer can enter other server slots, so only serialize pipeline startup.
-        let success = success_inputs(state)?;
+        let success = priced_success_inputs(state)?;
         let mut installed = slot.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(installed_wiring) = installed.as_ref() {
             return Ok(Arc::clone(installed_wiring));

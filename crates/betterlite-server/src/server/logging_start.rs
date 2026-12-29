@@ -74,8 +74,17 @@ pub(crate) fn start_logging(
         &state.config.sections.service_callback,
         registry,
         stream_assembler,
-        success_inputs(state)?,
+        priced_success_inputs(state)?,
     )
+}
+
+// Failure callbacks share the payload inputs, but only the success handler needs a PTU secret lookup.
+pub(crate) fn priced_success_inputs(
+    state: &ServerState,
+) -> Result<SuccessInputs, SuccessInputsError> {
+    let mut inputs = success_inputs(state)?;
+    inputs.cost = ProxySuccessCost::from_state(state);
+    Ok(inputs)
 }
 
 pub(crate) fn start_pipeline(
@@ -167,7 +176,7 @@ pub(crate) fn success_inputs(state: &ServerState) -> Result<SuccessInputs, Succe
         },
         excluded_fields: config.sections.payload_exclusions.excluded_fields.clone(),
         known_callback: Arc::new(|name: &str| KNOWN_CALLBACKS.contains(&name)),
-        cost: ProxySuccessCost::from_state(state),
+        cost: None,
     })
 }
 
