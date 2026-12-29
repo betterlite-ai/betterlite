@@ -152,7 +152,7 @@ where
         &self,
         guardrail: Option<&GuardrailToRun<G>>,
         request: HookRequest<'_>,
-        response: T,
+        output: T,
     ) -> Result<Option<GuardrailValue>, GuardrailFailure>
     where
         G: GuardrailContract + Send + Sync,
@@ -161,7 +161,7 @@ where
         let Some(applied) = guardrail else {
             return Ok(None);
         };
-        let PostCall(response, event) = PostCall::from(response);
+        let PostCall(response, event) = PostCall::from(output);
         let Some(to_apply) = self.admitted(applied, &request, event)? else {
             return Ok(None);
         };
