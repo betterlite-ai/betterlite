@@ -1,11 +1,19 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::future::ready;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axum::routing::get;
 use axum::{Router, serve};
+use betterlite_auth::auth_model_lists::access_groups::AccessGroupScope;
+use betterlite_auth::auth_model_lists::complete_list::{
+    ListingFlags, ListingRequest, get_complete_model_list,
+};
+use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
+use betterlite_auth::auth_model_lists::providers::ProviderModels as _;
+use betterlite_auth::auth_model_lists::wildcard::{ExpansionContext, WildcardError};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
@@ -14,13 +22,106 @@ use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_server_management::model_listing::access::ListingRouter as _;
 use betterlite_server_management::model_listing::available::AvailableModelsRequest;
+use indexmap::IndexMap;
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 
+use super::replay::{MAX_OCCURRENCES, MAX_REPLAY_BYTES};
+use super::{Batch, Execution, Listing};
 use crate::model_list::Grants;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 use crate::state::auth_model_lists::deployments::RouterListing;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn inferred_wildcards_share_list() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let state = inference_state(&format!("http://{}", listener.local_addr().unwrap()));
+    let app = Router::new().route(
+        "/models",
+        get(|| async {
+            r#"{"data":[{"id":"two"},{"id":"one"},{"id":"lemonade/one*"},{"id":"lemonade/two*"}]}"#
+        }),
+    );
+    let mut server = JoinSet::new();
+    server.spawn(async move { serve(listener, app).await.unwrap() });
+    let listing = Listing::from(&state.auth_model_lists.providers);
+    let names = inferred_names(&listing).await;
+    server.shutdown().await;
+    assert_eq!(
+        names,
+        [
+            "lemonade/two",
+            "lemonade/one",
+            "lemonade/one",
+            "lemonade/two"
+        ]
+    );
+    let batch = listing.batch.lock().unwrap();
+    let answers = batch.answers.values().next().unwrap();
+    assert_eq!(answers.len(), 3);
+    assert!(
+        answers
+            .iter()
+            .all(|answer| Arc::ptr_eq(answer, answers.front().unwrap()))
+    );
+}
+
+async fn inferred_names(listing: &Listing<'_>) -> Vec<String> {
+    let context = ExpansionContext {
+        providers: listing,
+        credentials: &CredentialSnapshot::default(),
+        deployments: None,
+    };
+    let request = ListingRequest {
+        key_models: &[],
+        team_models: &[],
+        user_model: None,
+        team_id: None,
+        model_access_groups: &IndexMap::new(),
+        flags: ListingFlags {
+            infer_model_from_keys: true,
+            return_wildcard_routes: false,
+            groups: AccessGroupScope::default(),
+        },
+    };
+    listing
+        .expand(Execution::Worker, || {
+            ready(get_complete_model_list(&[], &request, &context))
+        })
+        .await
+        .unwrap()
+}
+
+#[test]
+fn replay_charges_distinct_lists() {
+    let mut batch = Batch::default();
+    let models = vec!["one".to_owned(), "two".to_owned()];
+    let bytes = size_of_val(models.as_slice()).saturating_add(6);
+    batch.bytes = MAX_REPLAY_BYTES.saturating_sub(bytes);
+    let first = batch.share(models.clone()).unwrap();
+    assert_eq!(batch.bytes, MAX_REPLAY_BYTES);
+    assert!(Arc::ptr_eq(&first, &batch.share(models).unwrap()));
+    assert!(matches!(
+        batch.share(vec!["two".to_owned(), "one".to_owned()]),
+        Err(WildcardError::Lookup)
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replay_limits_pending_rows() {
+    let state = inference_state("http://127.0.0.1");
+    let listing = Listing::from(&state.auth_model_lists.providers);
+    listing.batch.lock().unwrap().occurrences = MAX_OCCURRENCES.saturating_sub(1);
+    assert_eq!(listing.valid_models(Some("openai"), None), Some(Vec::new()));
+    assert_eq!(listing.batch.lock().unwrap().pending.len(), 1);
+    assert_eq!(listing.valid_models(Some("openai"), None), Some(Vec::new()));
+    assert_eq!(listing.batch.lock().unwrap().pending.len(), 1);
+    assert!(matches!(
+        listing.resolve(Execution::Worker).await,
+        Err(WildcardError::Lookup)
+    ));
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn inferred_wildcard_discovers_row() {
