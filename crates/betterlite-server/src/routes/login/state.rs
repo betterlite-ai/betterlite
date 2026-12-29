@@ -8,7 +8,6 @@ use betterlite_config::sections::Sections;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_redis::redis_cache::RedisCache;
 use betterlite_server_base::custom_url::CustomUrls;
 use betterlite_server_management::login_throttle::error::LoginThrottleError;
 use betterlite_server_management::login_throttle::local::{
@@ -21,7 +20,6 @@ use betterlite_server_management::password_policy::breach::{
 use betterlite_server_management::password_policy::hashing::{OsSalts, PasswordHasher};
 use jiff::tz::TimeZoneDatabase;
 use std::sync::Arc;
-use tokio::sync::OnceCell;
 
 pub(super) struct LoginState {
     pub(super) server: Arc<ServerState>,
@@ -34,7 +32,6 @@ pub(super) struct LoginState {
     pub(super) breach: Arc<BreachChecker>,
     pub(super) zones: TimeZoneDatabase,
     pub(super) urls: CustomUrls,
-    pub(super) redis: OnceCell<Option<Arc<RedisCache>>>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -57,7 +54,6 @@ impl LoginState {
         let client = ProxiedClient::outbound(&server.executor.client.policy)?;
         Ok(Self {
             server: Arc::clone(server),
-            redis: OnceCell::new(),
             database,
             cache: production_cache(&sections.auth_cache).ok_or(BuildError::Cache)?,
             throttle: ThrottleRuntime {
