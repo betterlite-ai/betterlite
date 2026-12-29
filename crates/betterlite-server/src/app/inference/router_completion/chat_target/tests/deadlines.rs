@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
@@ -20,8 +21,9 @@ use betterlite_sdk::call_wrapper::target::CallTarget as _;
 use betterlite_sdk::router_completion::types::{AsyncAnswer, Deployment};
 use rstest::rstest;
 use serde_json::Number;
+use tokio::time::Instant;
 
-use super::{ANSWER, assert_bearer, installed, target, upsert};
+use super::{ANSWER, answering, assert_bearer, attempt, installed, target, upsert};
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::router_completion::identity::STARTUP_INDEX;
 use crate::app::inference::router_completion::identity::catalog::installed_rows;
@@ -474,4 +476,53 @@ async fn direct_stream_uses_the_completion_timeout() {
             .contains("delayed")
     );
     assert_bearer(upstream, "direct-key");
+}
+
+#[tokio::test(start_paused = true)]
+async fn tls_override_wait_is_bounded_by_the_selected_deadline() {
+    let upstream = answering();
+    let state = installed(upstream.address);
+    let chat = target(&state);
+    let mut request = attempt(r#","model_info":{"id":"dep-one"},"ssl_verify":false,"timeout":0.1"#);
+    request.insert(STARTUP_INDEX.to_owned(), Json::Number(Number::from(0_u32)));
+    let guard = Arc::clone(&chat.picker.rows.tls_lock).lock_owned().await;
+    let start = Instant::now();
+    let error = chat.call(request, None).await.unwrap_err();
+    drop(guard);
+    assert_eq!(error.class.metadata().status_code, 408);
+    assert_eq!(start.elapsed(), Duration::from_millis(100));
+    assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
+async fn tls_override_reports_a_client_build_failure() {
+    let variables = BTreeMap::from([("SSL_CERT_FILE".to_owned(), "absent-ca.pem".to_owned())]);
+    let source = "litellm_settings: {ssl_verify: false}
+model_list:
+  - model_name: chat
+    model_info: {id: shared}
+    litellm_params: {model: openai/gpt-4o, ssl_verify: false}";
+    let state = state_from(source, &variables);
+    let chat = target(&state);
+    let mut request = attempt(r#","model_info":{"id":"shared"},"ssl_verify":true"#);
+    request.insert(STARTUP_INDEX.to_owned(), Json::Number(Number::from(0_u32)));
+    let error = chat.call(request, None).await.unwrap_err();
+    assert!(error.to_string().contains("TLS client"));
+}
+
+#[tokio::test]
+async fn tls_override_cannot_start_after_transport_shutdown() {
+    let state = installed("127.0.0.1:1".parse().unwrap());
+    let chat = target(&state);
+    let mut request = attempt(r#","model_info":{"id":"dep-one"},"ssl_verify":false"#);
+    request.insert(STARTUP_INDEX.to_owned(), Json::Number(Number::from(0_u32)));
+    state
+        .shared
+        .http
+        .drain(Duration::from_secs(1))
+        .await
+        .unwrap();
+    let error = chat.call(request, None).await.unwrap_err();
+    assert!(error.to_string().contains("closed"));
+    assert_eq!(chat.picker.rows.pool.client_count(), 0);
 }

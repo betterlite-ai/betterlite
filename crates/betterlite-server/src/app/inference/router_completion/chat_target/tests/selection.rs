@@ -1,11 +1,14 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
+use betterlite_bedrock::aws_settings::sources::Credentials;
+use betterlite_bedrock::signing::json_post::{JsonPost, sign_aws_json_post};
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::mock_response::MockResponse;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::request::Request;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
 use betterlite_provider::bedrock_dispatch::runtime::identity;
@@ -14,16 +17,16 @@ use betterlite_router::deployment_identity::stable_id::generate_model_id;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::call_wrapper::target::CallTarget as _;
 use betterlite_sdk::router_completion::types::Deployment;
 use betterlite_server_management::python_hooks::PythonHooks;
+use chrono::NaiveDateTime;
 use rstest::rstest;
+use secrecy::SecretString;
 use serde_json::Number;
-use tokio::time::Instant;
 
 use super::identities::assert_provider_reply;
 use super::{
-    AsyncAnswer, DeploymentSpec, LoggedTarget, RouterCompletion, answering, assert_bearer, attempt,
+    AsyncAnswer, DeploymentSpec, LoggedTarget, RouterCompletion, answering, assert_bearer,
     installed, target,
 };
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
@@ -32,6 +35,7 @@ use crate::app::inference::router_completion::identity::catalog::installed_rows;
 use crate::app::inference::router_completion::identity::startup_ids;
 use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::router_completion::tests::{chat_request, install_router, state_from};
+use crate::app::inference::user_router::UserRouterSource;
 use crate::proxy_router::handle::restore_chat_params;
 use crate::server::chat_setup::legacy_providers::LegacyProviders;
 use crate::server::shared_state::shared as shared_state;
@@ -617,38 +621,6 @@ async fn legacy_state(source: &str, environment: &BTreeMap<String, String>) -> A
     ))
 }
 
-#[tokio::test(start_paused = true)]
-async fn tls_override_wait_is_bounded_by_the_selected_deadline() {
-    let upstream = answering();
-    let state = installed(upstream.address);
-    let chat = target(&state);
-    let mut request = attempt(r#","model_info":{"id":"dep-one"},"ssl_verify":false,"timeout":0.1"#);
-    request.insert(STARTUP_INDEX.to_owned(), Json::Number(Number::from(0_u32)));
-    let guard = Arc::clone(&chat.picker.rows.tls_lock).lock_owned().await;
-    let start = Instant::now();
-    let error = chat.call(request, None).await.unwrap_err();
-    drop(guard);
-    assert_eq!(error.class.metadata().status_code, 408);
-    assert_eq!(start.elapsed(), Duration::from_millis(100));
-    assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
-}
-
-#[tokio::test]
-async fn tls_override_reports_a_client_build_failure() {
-    let variables = BTreeMap::from([("SSL_CERT_FILE".to_owned(), "absent-ca.pem".to_owned())]);
-    let source = "litellm_settings: {ssl_verify: false}
-model_list:
-  - model_name: chat
-    model_info: {id: shared}
-    litellm_params: {model: openai/gpt-4o, ssl_verify: false}";
-    let state = state_from(source, &variables);
-    let chat = target(&state);
-    let mut request = attempt(r#","model_info":{"id":"shared"},"ssl_verify":true"#);
-    request.insert(STARTUP_INDEX.to_owned(), Json::Number(Number::from(0_u32)));
-    let error = chat.call(request, None).await.unwrap_err();
-    assert!(error.to_string().contains("TLS client"));
-}
-
 #[rstest]
 #[case::us_east(0, "us-east-1")]
 #[case::eu_west(1, "eu-west-1")]
@@ -897,7 +869,37 @@ router_settings: {{num_retries: 0}}", upstream.address);
     }
     let answer = router.acompletion(request, None, None).await.unwrap();
     assert_provider_reply(answer, "shared");
-    let sent = upstream.finish().unwrap();
+    assert_selected_signature(&upstream.finish().unwrap());
+}
+
+fn assert_selected_signature(sent: &Request) {
+    let fields = sent
+        .head
+        .lines()
+        .filter_map(|line| line.split_once(": "))
+        .map(|(key, value)| (key.to_ascii_lowercase(), value))
+        .collect::<BTreeMap<_, _>>();
+    let time = NaiveDateTime::parse_from_str(fields["x-amz-date"], "%Y%m%dT%H%M%SZ").unwrap();
+    let expected = sign_aws_json_post(JsonPost {
+        service_name: "bedrock",
+        region: Some("eu-west-1"),
+        url: &format!("http://{}/openai/v1/chat/completions", fields["host"]),
+        body: &sent.body,
+        headers: &[("content-type".to_owned(), fields["content-type"].to_owned())],
+        credentials: &Credentials {
+            access_key_id: SecretString::from("chosen-access"),
+            secret_access_key: SecretString::from("chosen-secret"),
+            session_token: Some(SecretString::from("chosen-token")),
+        },
+        now: SystemTime::from(time.and_utc()),
+    })
+    .unwrap();
+    let signature = expected
+        .headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+        .unwrap();
+    assert_eq!(fields["authorization"], signature.1);
     let headers = sent.head.to_lowercase();
     assert!(headers.contains("authorization: aws4-hmac-sha256 credential=chosen-access/"));
     assert!(headers.contains("/eu-west-1/bedrock/aws4_request"));
@@ -907,18 +909,49 @@ router_settings: {{num_retries: 0}}", upstream.address);
 }
 
 #[tokio::test]
-async fn tls_override_cannot_start_after_transport_shutdown() {
-    let state = installed("127.0.0.1:1".parse().unwrap());
-    let chat = target(&state);
-    let mut request = attempt(r#","model_info":{"id":"dep-one"},"ssl_verify":false"#);
-    request.insert(STARTUP_INDEX.to_owned(), Json::Number(Number::from(0_u32)));
-    state
-        .shared
-        .http
-        .drain(Duration::from_secs(1))
+async fn user_bedrock_stream_signs_without_borrowing_the_proxy_row() {
+    let events =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"user-stream\"}}]}\n\ndata: [DONE]\n\n";
+    let upstream = serve(
+        reply("200 OK", &[("content-type", "text/event-stream")], events),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let users = UserRouterSource {
+        state: state_from("model_list:
+  - model_name: chat
+    model_info: {id: shared}
+    litellm_params: {model: bedrock/chat_completions/test, aws_access_key_id: file-access, aws_secret_access_key: file-secret, aws_region_name: us-east-1}", &BTreeMap::new()),
+    };
+    let config = format!(
+        r#"{{"model_list":[{{"model_name":"chat","model_info":{{"id":"shared"}},"litellm_params":{{"model":"bedrock/chat_completions/test","api_base":"http://{}","aws_access_key_id":"chosen-access","aws_secret_access_key":"chosen-secret","aws_session_token":"chosen-token","aws_region_name":"eu-west-1"}}}}],"num_retries":0}}"#,
+        upstream.address
+    );
+    let user = users
+        .build(serde_json::from_str(&config).unwrap())
         .await
         .unwrap();
-    let error = chat.call(request, None).await.unwrap_err();
-    assert!(error.to_string().contains("closed"));
-    assert_eq!(chat.picker.rows.pool.client_count(), 0);
+    let mut request = chat_request();
+    request.insert("stream".to_owned(), Json::Bool(true));
+    let AsyncAnswer::Stream(mut stream) = user
+        .calls
+        .completion
+        .acompletion(request, None, None)
+        .await
+        .unwrap()
+    else {
+        panic!("expected a signed Bedrock stream");
+    };
+    assert_eq!(
+        stream.hidden_params()["model_id"],
+        Json::Text("shared".to_owned())
+    );
+    let chunk = stream.next_chunk().await.unwrap().unwrap();
+    assert!(
+        serde_json::to_string(&chunk)
+            .unwrap()
+            .contains("user-stream")
+    );
+    stream.close().await;
+    assert_selected_signature(&upstream.finish().unwrap());
 }
