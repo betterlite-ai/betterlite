@@ -27,7 +27,7 @@ use serde_json::Number;
 
 use super::identities::assert_provider_reply;
 use super::{
-    AsyncAnswer, DeploymentSpec, LoggedTarget, RouterCompletion, answering, assert_bearer,
+    AsyncAnswer, DeploymentSpec, LoggedTarget, RouterCompletion, answering, assert_bearer, attempt,
     installed, target,
 };
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
@@ -138,6 +138,20 @@ async fn matching_id_cannot_substitute_a_siblings_mock(#[case] index: usize, #[c
         calls.executor.mock.responses["shared"],
         MockResponse::Text(reply.to_owned())
     );
+}
+
+#[tokio::test]
+async fn startup_position_requires_the_selected_id() {
+    let state = installed("127.0.0.1:1".parse().unwrap());
+    let chat = target(&state);
+    let mut request = attempt(r#","model_info":{"id":"dep-two"}"#);
+    request.insert(STARTUP_INDEX.to_owned(), Json::Number(Number::from(1_u32)));
+    let matching = chat.picker.pick(&request).unwrap();
+    assert_eq!(matching.litellm_model, "openai/gpt-4o-mini");
+    request.insert(STARTUP_INDEX.to_owned(), Json::Number(Number::from(0_u32)));
+    let stale = chat.picker.pick(&request).unwrap();
+    assert_eq!(stale.model_id, "dep-two");
+    assert_eq!(stale.litellm_model, "openai/gpt-4o");
 }
 
 #[tokio::test]
@@ -673,6 +687,7 @@ async fn bedrock_regions_distinguish_rows_with_the_same_public_identity(
         .await
         .unwrap();
     let runtime = calls.anthropic.bedrock.as_ref().unwrap();
+    assert_eq!(identity(&runtime.ids, Some("shared")), Some(0_usize));
     let position = identity(&runtime.ids, calls.bedrock_key.as_deref()).unwrap();
     assert_eq!(position, index);
     let settings = &runtime.settings.deployments[position];
