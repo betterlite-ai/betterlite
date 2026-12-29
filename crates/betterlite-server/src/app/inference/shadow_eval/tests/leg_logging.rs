@@ -348,13 +348,56 @@ async fn sdk_judge_bills_usage_once_without_an_installed_router() {
     drop(guard);
     let events = seen.drained(&state).await;
     let details = assert_billed(&events, "shadow_eval_judge", &body, &dispatch.contents());
-    assert_eq!(details.api_base, Some(Json::Text(provider.base.clone())));
+    assert_eq!(
+        details.api_base,
+        Some(Json::Text(format!("{}/", provider.base)))
+    );
     assert_eq!(details.drop_params, Some(Json::Bool(true)));
     let requests = provider.requests().await;
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].authorization, "Bearer fixture-key");
     assert_eq!(requests[0].body["model"], Json::Text("gpt-4o".to_owned()));
     assert!(!requests[0].body.contains_key("litellm_call_id"));
+}
+
+#[rstest]
+#[case::region("?region=us", "?region=us/", "?region=us")]
+#[case::path_slash("/", "/", "")]
+#[case::query_slash("?region=us/", "?region=us/", "?region=us")]
+#[case::repeated("/?tag=a%2Fb&tag=c", "/?tag=a%2Fb&tag=c/", "/?tag=a%2Fb&tag=c")]
+#[case::credential_last(
+    "?region=us&api_key=fixture",
+    "?region=us&api_key=*****",
+    "?region=us&api_key=*****"
+)]
+#[case::fragment("?region=us#part", "?region=us/#part", "?region=us/#part")]
+#[tokio::test]
+async fn sdk_judge_logs_the_openai_client_base(
+    #[case] configured: &str,
+    #[case] callback: &str,
+    #[case] payload: &str,
+) {
+    let provider = upstream(json_reply(StatusCode::OK, ANSWER)).await;
+    let state = bare_state(&SDK_BASES, &format!("{}{configured}", provider.base));
+    let seen = record(&state);
+    let judge = judge_sdk(&state).unwrap();
+    judge
+        .acompletion(judge_leg(PUBLIC_MODEL, None))
+        .await
+        .unwrap();
+    let events = seen.drained(&state).await;
+    let [Delivery::Success(logged, details)] = events.as_slice() else {
+        panic!("expected one SDK success, got {events:?}");
+    };
+    assert_eq!(
+        details.api_base,
+        Some(Json::Text(format!("{}{callback}", provider.base)))
+    );
+    assert_eq!(
+        logged.payload.api_base,
+        format!("{}{payload}", provider.base)
+    );
+    assert_eq!(provider.requests().await.len(), 1);
 }
 
 #[tokio::test]
@@ -368,14 +411,18 @@ async fn sdk_judge_logs_the_sanitized_override_and_explicit_false() {
     let base = provider
         .base
         .replacen("http://", "http://user:fixture-password@", 1);
-    call.params.insert("api_base".to_owned(), Json::Text(base));
+    call.params.insert(
+        "api_base".to_owned(),
+        Json::Text(format!("{base}?token=fixture&region=eu")),
+    );
     judge.acompletion(call).await.unwrap();
     let events = seen.drained(&state).await;
     let [Delivery::Success(logged, details)] = events.as_slice() else {
         panic!("expected one SDK success, got {events:?}");
     };
-    assert_eq!(logged.payload.api_base, provider.base);
-    assert_eq!(details.api_base, Some(Json::Text(provider.base.clone())));
+    let masked = format!("{}?token=*****&region=eu", provider.base);
+    assert_eq!(logged.payload.api_base, masked);
+    assert_eq!(details.api_base, Some(Json::Text(format!("{masked}/"))));
     assert_eq!(details.drop_params, Some(Json::Bool(false)));
     assert_eq!(provider.requests().await.len(), 1);
 }
