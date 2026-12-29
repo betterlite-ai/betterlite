@@ -1,4 +1,4 @@
-use betterlite_config::types::Config;
+use betterlite_config::{sections::deployment_identity::GeneratedIds, types::Config};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use sha2::{Digest as _, Sha256};
@@ -24,9 +24,9 @@ pub fn generate_model_id(model_group: &str, litellm_params: &JsonObject) -> Stri
 
 // Keep generated IDs separate from declared IDs so validation still detects duplicate declarations.
 #[must_use]
-pub fn generated_ids(config: &Config) -> &[Option<String>] {
+pub fn generated_ids(config: &Config) -> GeneratedIds {
     let identity = &config.sections.deployment_identity;
-    identity.generated_ids.get_or_init(|| {
+    identity.cached_ids(|| {
         config
             .model_list
             .iter()

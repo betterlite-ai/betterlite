@@ -19,7 +19,7 @@ pub(super) fn startup_ids(config: &Config) -> BTreeMap<String, StartupRow> {
     config
         .model_list
         .iter()
-        .zip(generated_ids(config))
+        .zip(generated_ids(config).iter())
         .enumerate()
         .filter_map(|(index, (row, generated))| {
             let id = row.model_info.id.as_ref().or(generated.as_ref())?;

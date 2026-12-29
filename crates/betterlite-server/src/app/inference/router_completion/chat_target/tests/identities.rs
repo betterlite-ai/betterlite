@@ -441,6 +441,23 @@ fn capturing_identity_does_not_accept_unknown_parameters() {
 }
 
 #[test]
+fn generated_ids_are_shared_only_within_one_loaded_configuration() {
+    let source = "model_list:\n  - model_name: chat\n    litellm_params: {model: openai/gpt-4o, api_key: os.environ/KEY}";
+    let load = |key: &str| {
+        ConfigLoader {
+            lookup: BTreeMap::from([("KEY".to_owned(), key.to_owned())]),
+        }
+        .load(source)
+        .unwrap()
+    };
+    let first = load("first");
+    let snapshot = first.clone();
+    let ids = generated_ids(&first);
+    assert!(Arc::ptr_eq(&ids, &generated_ids(&snapshot)));
+    assert_ne!(ids, generated_ids(&load("second")));
+}
+
+#[test]
 fn identity_retains_secret_references_without_printing_them() {
     let config = ConfigLoader {
         lookup: BTreeMap::from([("KEY".to_owned(), "sensitive-value".to_owned())]),
@@ -471,7 +488,7 @@ fn mock_setup_keeps_the_complete_router_identity(#[case] setting: &str) {
     };
     assert_ne!(first.model_id, second.model_id);
     assert_eq!(
-        generated_ids(&state.config),
+        generated_ids(&state.config).as_ref(),
         [Some(first.model_id.clone()), Some(second.model_id.clone())]
     );
     assert!(chat.mock.responses.contains_key(&first.model_id));

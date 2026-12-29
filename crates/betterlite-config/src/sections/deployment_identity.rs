@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -46,11 +46,11 @@ enum RawFlag {
 
 #[derive(Debug, Clone, Default)]
 pub struct Settings {
-    // skip a deployment that fails to build instead of failing the whole model list
     pub ignore_invalid_deployments: bool,
-    references: BTreeMap<String, SecretString>,
-    pub generated_ids: OnceLock<Vec<Option<String>>>,
+    pub inputs: Arc<Inputs>,
 }
+
+pub type GeneratedIds = Arc<[Option<String>]>;
 
 impl Section for Raw {
     type Settings = Settings;
@@ -78,16 +78,16 @@ impl Section for Raw {
                 betterlite_env::flag(&name, &resolved)?.unwrap_or(false)
             }
         };
-        let mut references = BTreeMap::new();
+        let mut inputs = Inputs::default();
         for row in &self.model_list {
             for field in row.litellm_params.values() {
-                capture(field, lookup, &mut references);
+                capture(field, lookup, &mut inputs.env);
             }
         }
+
         Ok(Settings {
             ignore_invalid_deployments,
-            references,
-            generated_ids: OnceLock::new(),
+            inputs: Arc::new(inputs),
         })
     }
 }
@@ -149,7 +149,7 @@ impl Settings {
                 let Some(name) = text.strip_prefix("os.environ/").filter(|_| mapping) else {
                     return Json::Text(text.clone());
                 };
-                let Some(raw) = self.references.get(name).map(ExposeSecret::expose_secret) else {
+                let Some(raw) = self.inputs.env.get(name).map(ExposeSecret::expose_secret) else {
                     return Json::Null;
                 };
                 text_to_bool(raw).map_or_else(|| Json::Text(raw.to_owned()), Json::Bool)
@@ -171,4 +171,24 @@ impl Settings {
             ),
         }
     }
+
+    #[must_use]
+    pub fn cached_ids<Build>(&self, build: Build) -> GeneratedIds
+    where
+        Build: FnOnce() -> GeneratedIds,
+    {
+        let mut ids = self
+            .inputs
+            .generated_ids
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(ids.get_or_insert_with(build))
+    }
+}
+
+// Startup and router assembly can read different clones of the same loaded configuration.
+#[derive(Debug, Default)]
+pub struct Inputs {
+    env: BTreeMap<String, SecretString>,
+    generated_ids: Mutex<Option<GeneratedIds>>,
 }
