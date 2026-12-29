@@ -1,12 +1,12 @@
 use super::{Arc, BTreeMap, DeploymentSpec, Display, Edit, JsonValue, Live, NativeRouter};
-use super::{PyResult, Python, SelectorArgs, Serialize, Strategy, invalid};
+use super::{PyResult, SelectorArgs, Serialize, Strategy, invalid};
+use betterlite_config::sections::{Section as _, deployment_catalog::Raw};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::lar1_routing::{strategy::Lar1Strategy, thresholds::ThresholdArgs};
-use betterlite_router::model_catalog_lookup::alias::{AliasMap, AliasTarget};
-use betterlite_router::model_catalog_lookup::cache::CacheClear as _;
-use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
+use betterlite_router::model_catalog_lookup::alias::{AliasMap, from_config};
+use betterlite_router::model_catalog_lookup::{cache::CacheClear as _, lookup::CatalogLookup};
 use betterlite_router::router_runtime_settings::error::RouterSettingsError;
 use betterlite_router::router_runtime_settings::target::RouterSettingsTarget;
 use betterlite_router::router_runtime_settings::{SettingsView, applied::AppliedSettings};
@@ -14,10 +14,8 @@ use betterlite_router::routing_groups::group::{RoutingGroup, parse_routing_group
 use betterlite_router::routing_groups::index::RoutingGroupIndex;
 use betterlite_router::static_eligibility::optional::{EnabledChecks, OptionalPreCallCheck};
 use betterlite_router::strategy_dispatch::args::{LatencyArgs, UsageArgs};
-use betterlite_router::strategy_dispatch::groups::GroupStrategy;
 use betterlite_router::strategy_dispatch::service::StrategyDispatch;
-use betterlite_router::strategy_dispatch::types::ArgsUpdate;
-use pyo3::types::PyAnyMethods as _;
+use betterlite_router::strategy_dispatch::{groups::GroupStrategy, types::ArgsUpdate};
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use std::{mem::take, sync::PoisonError};
@@ -25,15 +23,6 @@ type Values = BTreeMap<String, JsonValue>;
 pub(super) fn startup(router: &NativeRouter, allowed: Option<u32>) -> PyResult<Values> {
     let retries = &router.endpoints.fallbacks;
     let config = &router.endpoints.parts.completion.settings;
-    let fails = Python::attach(|py| -> PyResult<u32> {
-        let modules = py.import("sys")?.getattr("modules")?;
-        let sdk = modules.call_method1("get", ("betterlite",))?;
-        match allowed {
-            Some(value) => Ok(value),
-            None if sdk.is_none() => Ok(3),
-            None => sdk.getattr("allowed_fails")?.extract(),
-        }
-    })?;
     let empty = Json::List(Vec::new());
     let chains = |rows| if rows == &Json::Null { &empty } else { rows };
     serde_json::from_value(serde_json::json!({
@@ -41,7 +30,7 @@ pub(super) fn startup(router: &NativeRouter, allowed: Option<u32>) -> PyResult<V
         "model_group_alias":{}, "model_group_retry_policy":{}, "tag_routing_prefix":"",
         "enable_weighted_failover":false, "enable_tag_filtering":false,
         "num_retries":retries.num_retries, "timeout":retries.timeouts.timeout.0,
-        "allowed_fails":fails, "cooldown_time":router.caches.cooldowns.applied.cooldown_time().0,
+        "allowed_fails":allowed.unwrap_or(3), "cooldown_time":router.caches.cooldowns.applied.cooldown_time().0,
         "retry_policy":retries.policies.global, "fallbacks": chains(&config.fallbacks),
         "context_window_fallbacks": chains(&config.context_window_fallbacks)
     }))
@@ -54,13 +43,27 @@ fn failure(name: &str, error: &dyn Display) -> RouterSettingsError {
     }
 }
 type Update<T = ()> = Result<T, RouterSettingsError>;
-pub(super) struct Target {
+#[derive(Clone)]
+pub(super) struct Sources {
     pub(super) live: Arc<Live>,
+    pub(super) groups: RoutingGroupIndex,
+    pub(super) aliases: AliasMap,
+}
+impl Sources {
+    pub(super) fn lookup<'db>(&'db self, db: &'db DeploymentCatalog) -> CatalogLookup<'db> {
+        CatalogLookup {
+            catalog: db,
+            inferred_provider: &*self.live.router.inferred,
+            routing_groups: &self.groups,
+            model_group_alias: &self.aliases,
+        }
+    }
+}
+pub(super) struct Target {
+    pub(super) data: Sources,
     pub(super) strategy: Strategy,
     pub(super) dispatch: StrategyDispatch,
     pub(super) lar1: Lar1Strategy,
-    pub(super) groups: RoutingGroupIndex,
-    pub(super) aliases: AliasMap,
     pub(super) group_args: GroupArgs,
     checks: EnabledChecks,
     pub(super) pending: Values,
@@ -73,9 +76,11 @@ impl Target {
         Ok(Self {
             strategy,
             dispatch,
-            groups: live.router.routing_groups.clone(),
-            aliases: live.router.aliases.clone(),
-            live: Arc::new(live),
+            data: Sources {
+                live: Arc::new(live),
+                groups: RoutingGroupIndex::default(),
+                aliases: AliasMap::new(),
+            },
             lar1: Lar1Strategy::default(),
             checks: EnabledChecks::default(),
             pending: BTreeMap::new(),
@@ -84,18 +89,12 @@ impl Target {
         })
     }
     pub(super) fn edit(&mut self, edit: Edit) -> PyResult<Option<DeploymentSpec>> {
-        let result = self.live.apply(edit)?;
+        let result = self.data.live.apply(edit)?;
         if !self.view.routing_groups.is_empty() {
             let groups = JsonValue::Array(self.view.routing_groups.clone());
             self.init_routing_groups(Some(&groups)).map_err(invalid)?;
         }
         Ok(result)
-    }
-    pub(super) fn lookup<'db>(&'db self, db: &'db DeploymentCatalog) -> CatalogLookup<'db> {
-        let mut lookup = self.live.router.catalog_queries(db).lookup;
-        lookup.model_group_alias = &self.aliases;
-        lookup.routing_groups = &self.groups;
-        lookup
     }
 }
 impl RouterSettingsTarget for Target {
@@ -120,7 +119,7 @@ impl RouterSettingsTarget for Target {
         let args = self.pending.remove(ARGS).unwrap_or_default();
         let supplied = selector_args(self.strategy, &args)?;
         match self.dispatch.apply_updated_args(supplied) {
-            ArgsUpdate::Lar1Delegated => self.apply_lar1(Some(&args)),
+            ArgsUpdate::Lar1Delegated => self.apply_lar1((!args.is_null()).then_some(&args)),
             ArgsUpdate::KeptPrevious { error } => {
                 tracing::warn!("{error}");
                 Ok(())
@@ -129,8 +128,7 @@ impl RouterSettingsTarget for Target {
         }
     }
     fn apply_lar1(&mut self, args: Option<&JsonValue>) -> Update {
-        let raw = args.filter(|value| !value.is_null());
-        let decoded = raw.map(Confidence::deserialize).transpose();
+        let decoded = args.map(Confidence::deserialize).transpose();
         let thresholds = decoded.map_err(|error| failure(ARGS, &error))?;
         let lar1 = Lar1Strategy::new(thresholds.as_ref()).map_err(|err| failure("lar1", &err))?;
         let init = self.dispatch.init(Strategy::Lar1, None);
@@ -143,13 +141,13 @@ impl RouterSettingsTarget for Target {
         let failed = |error| failure("routing_groups", &error);
         let raw = Option::<Vec<_>>::deserialize(input.unwrap_or(&JsonValue::Null))
             .map_err(|error| failure("routing_groups", &error))?;
-        let snapshot = self.live.router.catalog_snapshot();
+        let snapshot = self.data.live.router.catalog_snapshot();
         let names = &snapshot.name_index.keys().cloned().collect();
         let parsed = parse_routing_groups(raw.as_deref(), names).map_err(failed)?;
         if let Some(value) = self.pending.get("model_group_alias") {
-            self.aliases = aliases(value)?;
+            self.data.aliases = aliases(value)?;
         }
-        let targets = resolved(&self.aliases);
+        let targets = resolved(&self.data.aliases);
         let mut rows = Vec::new();
         let mut args = GroupArgs::new();
         for (group, row) in parsed.groups.iter().zip(raw.unwrap_or_default()) {
@@ -173,17 +171,17 @@ impl RouterSettingsTarget for Target {
         let routes = index.dispatch_groups(&mut check, &|row| args.get(&row.group_name).copied());
         routes.map_err(failed)?;
         self.view.routing_groups = rows;
-        self.groups = index;
+        self.data.groups = index;
         self.group_args = args;
-        self.live.router.access_groups.clear();
-        self.live.router.group_info.clear();
+        self.data.live.router.access_groups.clear();
+        self.data.live.router.group_info.clear();
         Ok(())
     }
     fn publish(&mut self, values: &Values) -> Update {
         let changes = take(&mut self.pending);
         let key = "model_group_alias";
         if let Some(raw) = values.get(key).filter(|_| changes.contains_key(key)) {
-            self.aliases = aliases(raw)?;
+            self.data.aliases = aliases(raw)?;
             let groups = JsonValue::Array(self.view.routing_groups.clone());
             self.init_routing_groups(Some(&groups))?;
         }
@@ -191,7 +189,7 @@ impl RouterSettingsTarget for Target {
         if let Some(list) = &mut applied.optional_pre_call_checks {
             *list = self.checks.checks.iter().copied().collect();
         }
-        let current = self.live.router.applied.write();
+        let current = self.data.live.router.applied.write();
         *current.unwrap_or_else(PoisonError::into_inner) = Arc::new(applied);
         Ok(())
     }
@@ -236,23 +234,12 @@ struct Confidence {
     high: Option<Decimal>,
 }
 fn aliases(value: &JsonValue) -> Update<AliasMap> {
-    let rows = Option::<JsonObject>::deserialize(value)
-        .map_err(|error| failure("model_group_alias", &error))?;
-    let mut result = AliasMap::new();
-    for (name, entry) in rows.unwrap_or_default() {
-        let target = match entry {
-            Json::Text(model) => AliasTarget::Name(model),
-            Json::Object(mut item) => AliasTarget::Item {
-                model: item.shift_remove("model"),
-                hidden: item.shift_remove("hidden"),
-            },
-            Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) => {
-                AliasTarget::Unsupported(entry)
-            }
-        };
-        result.insert(name, target);
-    }
-    Ok(result)
+    let key = "model_group_alias";
+    let document = serde_json::json!({"router_settings":{(key):value}});
+    let raw = Raw::deserialize(document).map_err(|error| failure(key, &error))?;
+    let config = raw.convert(&BTreeMap::new());
+    let parsed = config.map_err(|error| failure(key, &error))?;
+    Ok(from_config(&parsed.model_group_alias))
 }
 pub(super) fn resolved(aliases: &AliasMap) -> BTreeMap<String, String> {
     let items = aliases.iter();

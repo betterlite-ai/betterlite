@@ -1,5 +1,5 @@
 use super::{Arc, Live, Payload, PyErr, PyResult, Python, Reply, Strategy, selection::View};
-use super::{encode, get_runtime, invalid, native};
+use super::{Duration, Semaphore, encode, get_runtime, invalid, native};
 use betterlite_config::sections::router_weights::Weights;
 use betterlite_models::decisions::Json;
 use betterlite_prompts::arguments::json::{Json as Field, Object};
@@ -13,7 +13,8 @@ use betterlite_router::static_eligibility::request::RequestFacts as Facts;
 use betterlite_router::strategy::{self, Strategy as Selector, StrategyContext as Context};
 use betterlite_router::strategy_dispatch::override_resolution::resolve;
 use betterlite_router::strategy_dispatch::types::{Resolution, RoutingRequest};
-use betterlite_tokenizer::count::request::{Message, TextInput, TokenRequest};
+use betterlite_tokenizer::count::wire::TokenRequestWire;
+use pyo3::exceptions::{PyRuntimeError, PyTimeoutError};
 use pyo3::types::PyAnyMethods as _;
 use serde::Deserialize;
 use tokio::{task::JoinSet, time::timeout};
@@ -51,8 +52,8 @@ pub(super) struct Options {
 }
 impl Options {
     pub(super) fn grants(&self, bucket: &str) -> Option<KeyGrants> {
-        let metadata = self.prompt.get(bucket)?.as_object()?;
-        let key = metadata.get("user_api_key_auth")?.as_object()?;
+        let fields = self.prompt.get(bucket)?.as_object()?;
+        let key = fields.get("user_api_key_auth")?.as_object()?;
         let names = |field: &str| {
             let Some(Field::List(rows)) = key.get(field) else {
                 return Vec::new();
@@ -100,51 +101,61 @@ pub(super) fn choose(route: &mut Route<'_>, model: &str) -> PyResult<Resolution>
         strategy: route.override_strategy,
         bindings: None,
     };
-    let mut result = resolve(route.dispatch, &mut query, &route.scope);
-    let Some(ignored) = result.ignored_override.take() else {
-        return Ok(result);
-    };
-    let choices = ignored.supported.into_iter();
-    let allowed: Vec<_> = choices.map(Strategy::wire_name).collect();
+    let result = resolve(route.dispatch, &mut query, &route.scope);
+    if let Some(ignored) = &result.ignored_override {
+        let raw = ignored.raw.as_deref().unwrap_or_default();
+        let choices = ignored.supported.iter().copied();
+        let allowed: Vec<_> = choices.map(Strategy::wire_name).collect();
+        warn(&format!(
+            "Ignoring per-request routing_strategy override '{raw}'; supported overrides: {allowed:?}."
+        ))?;
+    }
+    Ok(result)
+}
+pub(super) fn warn(message: &str) -> PyResult<()> {
     Python::attach(|py| {
         let logging = py.import("logging")?;
         let logger = logging.call_method1("getLogger", ("LiteLLM Router",))?;
-        let message =
-            "Ignoring per-request routing_strategy override '%s'; supported overrides: %s.";
-        logger.call_method1("warning", (message, ignored.raw, allowed))?;
-        Ok(result)
+        logger.call_method1("warning", (message,))?;
+        Ok(())
     })
 }
-pub(super) async fn count(live: &Live, facts: &Facts, mode: Strategy) -> Option<usize> {
-    if !mode.has_selector() || mode == Strategy::LeastBusy {
-        return None;
-    }
-    let waiting = live.waiters.try_acquire().ok()?;
+type Count = PyResult<Option<usize>>;
+type Slots = Arc<Semaphore>;
+pub(super) async fn run_count<F>(slots: &Slots, queue: &Semaphore, ttl: Duration, job: F) -> Count
+where
+    F: FnOnce() -> Option<usize> + Send + 'static,
+{
+    let Ok(waiting) = queue.try_acquire() else {
+        return Err(PyRuntimeError::new_err("token counter overloaded"));
+    };
     let task = async move {
-        let permit = Arc::clone(&live.admission).acquire_owned().await.ok()?;
+        let permit = Arc::clone(slots).acquire_owned().await.map_err(invalid)?;
         drop(waiting);
-        let counter = Arc::clone(&live.counter);
-        let payload = serde_json::to_vec(&(&facts.input, &facts.messages)).ok()?;
         let mut jobs = JoinSet::new();
         jobs.spawn_blocking(move || {
-            let (text, messages): (Option<TextInput>, Option<Vec<Message>>) =
-                serde_json::from_slice(&payload).ok()?;
-            let request = TokenRequest {
-                model: "",
-                custom_tokenizer: None,
-                text: text.as_ref(),
-                messages: messages.as_deref(),
-                count_response_tokens: Some(false),
-                tools: None,
-                tool_choice: None,
-            };
-            let result = get_runtime().block_on(counter.count(&request));
-            drop(permit);
-            result.ok()
+            let _slot = permit;
+            job()
         });
-        jobs.join_next().await?.ok()?
+        let joined = jobs.join_next().await.transpose().map_err(invalid)?;
+        joined.ok_or_else(|| invalid("token counter stopped"))
     };
-    timeout(live.timeout, task).await.ok()?
+    timeout(ttl, task)
+        .await
+        .map_err(|_| PyTimeoutError::new_err("token counter timed out"))?
+}
+pub(super) async fn count(live: &Live, facts: &Facts, mode: Strategy) -> Count {
+    if !mode.has_selector() || mode == Strategy::LeastBusy {
+        return Ok(None);
+    }
+    let counter = Arc::clone(&live.counter);
+    let payload = serde_json::json!({"text": facts.input, "messages": facts.messages});
+    run_count(&live.admission, &live.waiters, live.timeout, move || {
+        let wire: TokenRequestWire = serde_json::from_value(payload).ok()?;
+        let request = wire.request(None);
+        get_runtime().block_on(counter.count(&request)).ok()
+    })
+    .await
 }
 pub(super) async fn select_healthy(view: &View, ctx: Context<'_>, sync: bool) -> Reply {
     let (model, rows) = (ctx.model_group, ctx.deployments);
@@ -158,27 +169,25 @@ pub(super) async fn select_healthy(view: &View, ctx: Context<'_>, sync: bool) ->
     }
     // Sync cost routing and groups configured with LAR-1 have no pool selector.
     let mode = ctx.resolution.strategy;
-    if mode != Strategy::Lar1
-        && (!sync || mode != Strategy::CostBasedRouting)
-        && let Some(selector) = Selector::of(mode)
-    {
-        let mut random = (view.live.random)()?;
+    let supported = mode != Strategy::Lar1 && (!sync || mode != Strategy::CostBasedRouting);
+    if supported && let Some(selector) = Selector::of(mode) {
+        let mut random = (view.data.live.random)()?;
         let result = strategy::select(selector, ctx, &mut random).await;
         let index = result.map_err(|error| routing_error(model, &error))?;
         if let Some(row) = rows.get(index) {
             return encode(&row.to_json());
         }
     }
-    limit(view, model)
+    limit(view, model, sync)
 }
-pub(super) fn limit(view: &View, model: &str) -> Reply {
-    let live = &view.live;
-    let lookup = live.router.catalog_queries(&view.snapshot).lookup;
-    let keys = lookup.get_model_ids(Some(model), false);
-    let ids = text_list(&Json::List(keys), "model_ids").map_err(invalid)?;
-    let delay = live.services.min_cooldown(&ids);
-    let details = (model, delay, false, live.services.cooldown_list(), ids);
-    let body = encode(&details)?;
+pub(super) fn limit(view: &View, model: &str, sync: bool) -> Reply {
+    let services = &view.data.live.services;
+    let key = if sync { view.common() } else { model };
+    let lookup = view.data.lookup(&view.snapshot);
+    let items = lookup.get_model_ids(Some(key), false);
+    let ids = text_list(&Json::List(items), "model_ids").map_err(invalid)?;
+    let delay = services.min_cooldown(&ids);
+    let body = encode(&(model, delay, false, services.cooldown_list(), ids))?;
     Err(native(Payload::plain("RouterRateLimitError", body)))
 }
 pub(super) fn routing_error(model: &str, error: &RoutingError) -> PyErr {

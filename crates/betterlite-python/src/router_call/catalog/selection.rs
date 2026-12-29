@@ -1,16 +1,17 @@
 use super::request::{Options, Selection, choose, count, limit, routing_error, select_healthy};
-use super::{Arc, BTreeMap, DeploymentSpec, JsonValue, Live, NativeRouterCatalog};
-use super::{PyResult, Reply, Strategy, encode, invalid, settings_target};
+use super::settings_target::{Sources, resolved as resolve_aliases};
+use super::{Arc, BTreeMap, DeploymentSpec, JsonValue, NativeRouterCatalog};
+use super::{PyResult, Reply, Strategy, encode, invalid};
 use Strategy::{ProviderBudgetRouting, UsageBasedRouting};
 use betterlite_config::types::RouterFallback;
 use betterlite_router::access_windows::reservation::reserved_deployments;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_catalog::error::CatalogLookupError as LookupError;
-use betterlite_router::deployment_catalog::lookup::CatalogResolver;
 use betterlite_router::deployment_catalog::types::{Authority, CandidateView};
+use betterlite_router::deployment_catalog::{lookup::CatalogResolver, scope::litellm_model};
 use betterlite_router::fallback_attempts::targets::target_model_group;
 use betterlite_router::lar1_routing::strategy::{Lar1Strategy, pick, sync_deployment};
-use betterlite_router::model_catalog_lookup::{alias::AliasMap, listing::get_all_deployments};
+use betterlite_router::model_catalog_lookup::{alias::AliasTarget, listing::get_all_deployments};
 use betterlite_router::model_group_usage::access_filter as access;
 use betterlite_router::retry_policy::fallback::first_default_fallback;
 use betterlite_router::router_core::error::RoutingError;
@@ -18,7 +19,7 @@ use betterlite_router::router_core::pipeline::{self, Resolved, StrategyRoute, he
 use betterlite_router::router_core::route::{RouteContext as Context, RoutePolicy, RouteRequest};
 use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::router_core::services::{Cancelled, CoolingDeploymentsFuture as Cooling};
-use betterlite_router::routing_groups::{index::RoutingGroupIndex, priority::prioritized};
+use betterlite_router::routing_groups::priority::prioritized;
 use betterlite_router::static_eligibility::request::RequestFacts;
 use betterlite_router::strategy::StrategyContext;
 use betterlite_router::strategy_dispatch::groups::{RoutingGroups, RoutingScope};
@@ -34,12 +35,10 @@ use tokio::sync::OnceCell;
 type Rows = Vec<DeploymentSpec>;
 type Pool = Result<Rows, LookupError>;
 pub(super) struct View {
-    pub(super) live: Arc<Live>,
+    pub(super) data: Sources,
     pub(super) snapshot: Arc<DeploymentCatalog>,
     aliases: BTreeMap<String, String>,
-    alias_map: AliasMap,
     disabled: bool,
-    groups: RoutingGroupIndex,
     fallbacks: Vec<RouterFallback>,
     model: String,
     lar1: Lar1Strategy,
@@ -53,7 +52,7 @@ pub(super) struct View {
 }
 impl CandidateView for View {
     fn routing_group(&self, model: &str, team_id: Option<&str>) -> Option<Rows> {
-        let group = self.groups.callable_group(model)?;
+        let group = self.data.groups.callable_group(model)?;
         let mut rows = Vec::new();
         for name in &group.models {
             for mut row in get_all_deployments(&self.snapshot, name, None, team_id) {
@@ -74,16 +73,14 @@ impl CandidateView for View {
             metadata: auth.as_ref(),
             litellm_metadata: sdk.as_ref(),
         };
-        let router = &self.live.router;
-        let mut lookup = router.catalog_queries(&self.snapshot).lookup;
-        lookup.routing_groups = &self.groups;
-        lookup.model_group_alias = &self.alias_map;
-        access::filter_by_access_groups(&grants, &router.access_groups, &lookup).unwrap_or_default()
+        let groups = &self.data.live.router.access_groups;
+        let lookup = self.data.lookup(&self.snapshot);
+        access::filter_by_access_groups(&grants, groups, &lookup).unwrap_or_default()
     }
     fn filter_reserved(&self, deployments: Rows, team_id: Option<&str>) -> Pool {
-        let now = self.live.clock.now().to_utc();
-        let zones = &self.live.timezones;
-        reserved_deployments(&self.model, &deployments, team_id, now, zones)
+        let now = self.data.live.clock.now().to_utc();
+        let zones = &self.data.live.timezones;
+        reserved_deployments(self.common(), &deployments, team_id, now, zones)
     }
     fn default_fallback(&self) -> Option<String> {
         let target = first_default_fallback(&self.fallbacks)?;
@@ -92,17 +89,15 @@ impl CandidateView for View {
         Some(name)
     }
     fn inferred_provider(&self, model: &str) -> Option<String> {
-        (self.live.router.inferred)(model)
+        (self.data.live.router.inferred)(model)
     }
 }
 impl RouteServices for View {
     fn cooling_deployments<'read>(&'read self, ids: &'read [String]) -> Cooling<'read> {
-        self.live.services.cooling_deployments(ids)
+        self.data.live.services.cooling_deployments(ids)
     }
     fn filter_deployments(&self, deployments: Rows) -> Result<Rows, Cancelled> {
-        let fallback = self.fallback.get().map(String::as_str);
-        let resolved = fallback.unwrap_or_else(|| self.group(false));
-        let model = if self.specific { &self.model } else { resolved };
+        let model = self.common();
         let kwargs = RequestKwargs::from_object(&self.options.prompt, model);
         let configured = get_all_deployments(&self.snapshot, model, None, None);
         let group: Vec<_> = configured.iter().map(TagDeployment::from_spec).collect();
@@ -144,8 +139,8 @@ impl Picker {
         let fallbacks = Option::<Vec<_>>::deserialize(raw).map_err(invalid)?;
         let active = target.dispatch.state().selector.map(|current| current.args);
         let mut dispatch = StrategyDispatch::new(target.strategy, active).map_err(invalid)?;
-        let args = &target.group_args;
-        let index = &target.groups;
+        let data = &target.data;
+        let (index, args) = (&data.groups, &target.group_args);
         let built = index.dispatch_groups(&mut dispatch, &|row| args.get(&row.group_name).copied());
         Ok(Self {
             dispatch,
@@ -153,7 +148,7 @@ impl Picker {
             view: View {
                 strategy: target.strategy,
                 disabled: request.disable_token_counter,
-                alias_map: target.aliases.clone(),
+                data: data.clone(),
                 tags: TagRouter { policy },
                 fallback: OnceCell::new(),
                 mismatch: OnceCell::new(),
@@ -161,10 +156,8 @@ impl Picker {
                 facts: options.inputs(request.messages, request.input),
                 options,
                 specific: request.specific_deployment.unwrap_or_default(),
-                live: Arc::clone(&target.live),
-                snapshot: target.live.router.catalog_snapshot(),
-                aliases: settings_target::resolved(&target.aliases),
-                groups: index.clone(),
+                snapshot: data.live.router.catalog_snapshot(),
+                aliases: resolve_aliases(&data.aliases),
                 model: request.model,
                 fallbacks: fallbacks.unwrap_or_default(),
             },
@@ -183,8 +176,8 @@ impl Picker {
             override_strategy,
             scope,
         };
-        let legacy = matches!(view.strategy, UsageBasedRouting | ProviderBudgetRouting);
-        let sync = synchronous || legacy;
+        let delegated = matches!(view.strategy, UsageBasedRouting | ProviderBudgetRouting);
+        let sync = synchronous || delegated;
         if sync && view.strategy == Strategy::Lar1 {
             return sync_deployment()
                 .map(|never| match never {})
@@ -202,7 +195,7 @@ impl Picker {
         let request = view.request(sync);
         let context = view.context(&request, sync);
         let resolved = pipeline::prepare(&lookup, &context, &mut routing)
-            .map_err(|error| routing_error(&view.model, &error))?;
+            .map_err(|error| routing_error(view.common(), &error))?;
         if sync {
             choice = Some(choose(&mut routing, view.group(true))?);
         }
@@ -212,7 +205,7 @@ impl Picker {
         let view = &mut self.view;
         let mode = choice.as_ref().map_or(view.strategy, |plan| plan.strategy);
         if !view.disabled {
-            view.facts.input_token_count = count(&view.live, &view.facts, mode).await;
+            view.facts.input_token_count = count(&view.data.live, &view.facts, mode).await?;
         }
         if sync {
             view.facts.tools.clear();
@@ -223,10 +216,10 @@ impl Picker {
         let context = view.context(&request, sync);
         let rows = match healthy::pool(&context, resolved).await {
             Ok(rows) => rows,
-            Err(RoutingError::NoDeployment(reason)) => return limit(view, &reason.model),
+            Err(RoutingError::NoDeployment(error)) => return limit(view, &error.model, false),
             Err(error) => {
                 let tags = view.mismatch.get();
-                return Err(tags.map_or_else(|| routing_error(&view.model, &error), invalid));
+                return Err(tags.map_or_else(|| routing_error(view.common(), &error), invalid));
             }
         };
         let Some(resolution) = choice.as_ref() else {
@@ -243,18 +236,29 @@ impl Picker {
     }
 }
 impl View {
+    pub(super) fn common(&self) -> &str {
+        let name = &self.model;
+        let db = &self.snapshot;
+        let id = db.id_index.get(name);
+        let common = self.fallback.get().or_else(|| self.aliases.get(name));
+        match (self.specific, id.and_then(|index| db.models.get(*index))) {
+            (true, _) => name,
+            (false, Some(row)) if !db.model_names.contains(name) => litellm_model(row),
+            (false, _) => common.unwrap_or(name),
+        }
+    }
     fn group(&self, sync: bool) -> &str {
-        let fallback = self.fallback.get().filter(|_| sync);
-        let name = fallback.unwrap_or(&self.model);
-        self.aliases.get(name).unwrap_or(name)
+        let name = if sync { self.common() } else { &self.model };
+        let alias = self.data.aliases.get(name);
+        alias.and_then(AliasTarget::resolved).unwrap_or(name)
     }
     fn context<'ctx>(&'ctx self, request: &'ctx RouteRequest<'ctx>, sync: bool) -> Context<'ctx> {
-        let services: &dyn RouteServices = if sync { &*self.live.services } else { self };
+        let live = &self.data.live;
         Context {
             request,
-            services,
-            limits: &self.live.limits,
-            params: &self.live.params,
+            services: if sync { &*live.services } else { self },
+            limits: &live.limits,
+            params: &live.params,
             policy: RoutePolicy::default(),
             clients: None,
             catalog: Some(&self.snapshot),
@@ -276,7 +280,7 @@ impl View {
                 team_id: options.team(),
                 proxy_admin: false,
             },
-            environment: self.live.config.environment.as_deref(),
+            environment: self.data.live.config.environment.as_deref(),
             specific_deployment: self.specific,
             affinity: None,
             excluded_deployment_ids: options.excluded.as_deref().unwrap_or_default(),

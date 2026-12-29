@@ -16,7 +16,6 @@ import test_native_router_cooldown as cooldown
 from batch_server import parameter_rows
 from completion_server import GOOD_KEY, GOOD_MODEL, CompletionRequest, CompletionServer
 from fastapi.encoders import jsonable_encoder
-from litellm.proxy._types import UserAPIKeyAuth
 from opentelemetry.trace import INVALID_SPAN_CONTEXT, NonRecordingSpan
 from pydantic import BaseModel, JsonValue
 from test_model_info import REFERENCE_COST
@@ -110,8 +109,13 @@ class Models(Protocol):
     def __getattr__(self, name: str) -> type[Dumpable]: ...
 
 
+class ProxyTypes(Protocol):
+    def __getattr__(self, name: str) -> type[BaseModel]: ...
+
+
 REFERENCE: Final[Reference] = importlib.import_module("litellm")
 MODELS: Final[Models] = importlib.import_module("litellm.types.router")
+PROXY_TYPES: Final[ProxyTypes] = importlib.import_module("litellm.proxy._types")
 
 
 @pytest.fixture(autouse=False)
@@ -129,9 +133,7 @@ def routers() -> Iterator[tuple[Router, Peer]]:
         {
             "model_name": "blue",
             "litellm_params": {"model": "openai/gpt-4o", "api_key": GOOD_KEY},
-            "model_info": {
-                "id": "blue-2", "team_id": "team", "team_public_model_name": "public",
-            },
+            "model_info": {"id": "blue-2", "team_id": "team", "team_public_model_name": "public"},
         },
     ]
     prices = deepcopy(REFERENCE_COST.model_cost)
@@ -239,7 +241,6 @@ def compare_catalog(router: Router, reference: Peer) -> None:
 
 def test_write_deployments(routers: tuple[Router, Peer], provider: CompletionServer) -> None:
     router, reference = routers
-    compare_catalog(router, reference)
     params = {"model": f"openai/{GOOD_MODEL}", "api_base": provider.url, "api_key": GOOD_KEY}
     new = Deployment(
         model_name="green", litellm_params=params,
@@ -266,8 +267,7 @@ def test_write_deployments(routers: tuple[Router, Peer], provider: CompletionSer
     removed = router.delete_deployment(id="live")
     assert removed is not None
     assert removed.model_dump(exclude_none=True) == reference.delete_deployment("live")
-    assert router.delete_deployment("live") is None
-    assert reference.delete_deployment("live") is None
+    assert router.delete_deployment("live") is reference.delete_deployment("live") is None
     compare_catalog(router, reference)
 
 
@@ -609,9 +609,9 @@ def red_pair(routers: tuple[Router, Peer]) -> Router:
 def test_select_grants(
     red_pair: Router, bucket: str, models: list[str], team: list[str], expected: str,
 ) -> None:
-    grants = UserAPIKeyAuth.model_validate({
-        "models": models, "team_models": team, "parent_otel_span": NonRecordingSpan(INVALID_SPAN_CONTEXT),
-    })
+    grants = PROXY_TYPES.UserAPIKeyAuth(
+        models=models, team_models=team, parent_otel_span=NonRecordingSpan(INVALID_SPAN_CONTEXT),
+    )
     options: dict[str, Mapping[str, BaseModel | JsonValue]] = {
         bucket: {"user_api_key_auth": grants}, "_router_weights": {"red": {"two": 1}},
     }

@@ -1,4 +1,5 @@
 use super::{Arc, DeploymentSpec, Duration, PyResult, RouterConstruction, RouterParams};
+use super::{ContextProviderResolver, Python, request::warn};
 use super::{RouterTokenLimits, Semaphore, StdRng, TimeZoneDatabase, decode, invalid};
 use betterlite_context::bedrock_model::get_bedrock_base_model;
 use betterlite_models::model_catalog_keys::ModelCostKeys as Keys;
@@ -16,12 +17,12 @@ use betterlite_router::deployment_identity::error::InvalidDeployment::{self, Rej
 use betterlite_router::deployment_identity::params::require_model;
 use betterlite_router::deployment_pricing::PricingInputs;
 use betterlite_router::model_catalog_lookup::{cache::CacheClear as _, fields::text};
+use betterlite_router::model_group_info::sources::{ProviderRequest, ProviderResolver as _};
 use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::static_eligibility::environment::active_in_environment;
 use betterlite_router::strategy_router_kind::classify_strategy_router_model;
-use betterlite_router_ports::proxy_router::construction::NoFetchError;
 use betterlite_router_ports::proxy_router::model_info::tables::live_registration_info;
-use betterlite_router_ports::proxy_router::router::ProxyRouter;
+use betterlite_router_ports::proxy_router::{construction::NoFetchError, router::ProxyRouter};
 use betterlite_sdk::call_wrapper::ports::WrapperClock;
 use betterlite_tokenizer::count::Counter;
 use futures_util::FutureExt as _;
@@ -76,11 +77,18 @@ impl ConstructionPolicy for Live {
     }
     #[cfg_attr(test, mutants::skip)]
     fn warn_credential_mismatch(&self, model_name: &str, litellm_params: &Row) {
-        let custom = text(litellm_params, "custom_llm_provider");
-        let inferred = text(litellm_params, "model").and_then(|name| (self.router.inferred)(name));
-        let provider = custom.or(inferred.as_deref());
-        if let Some(message) = credential_mismatch_warning(model_name, litellm_params, provider) {
-            tracing::warn!("{message}");
+        let request = ProviderRequest {
+            model: text(litellm_params, "model").unwrap_or_default(),
+            custom_llm_provider: text(litellm_params, "custom_llm_provider"),
+        };
+        let resolution = &self.router.lookup.resolution();
+        let resolver = ContextProviderResolver { resolution };
+        if let Ok(found) = resolver.resolve_provider(&request)
+            && let Some(message) =
+                credential_mismatch_warning(model_name, litellm_params, Some(&found.provider))
+            && let Err(error) = warn(&message)
+        {
+            Python::attach(|py| error.write_unraisable(py, None));
         }
     }
 }

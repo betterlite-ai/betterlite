@@ -15,9 +15,8 @@ use betterlite_provider::api::chat_params::ChatParams;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::deployment_model_info::deployment_info::get_model_info;
 use betterlite_router::deployment_model_info::discovery::CatalogSnapshot;
-use betterlite_router::model_group_info::aggregate::get_model_group_info;
 use betterlite_router::model_group_info::provider::ContextProviderResolver;
-use betterlite_router::model_group_info::sources::GroupSources;
+use betterlite_router::model_group_info::{aggregate::get_model_group_info, sources::GroupSources};
 use betterlite_router::router_runtime_settings::RouterRuntimeSettings;
 use betterlite_router::strategy_dispatch::args::SelectorArgs;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy as Strategy;
@@ -61,10 +60,8 @@ fn invalid<E>(error: E) -> PyErr
 where
     E: Display,
 {
-    native(Payload::plain(
-        VALUE_ERROR,
-        format!("invalid router catalog input: {error}"),
-    ))
+    let message = format!("invalid router catalog input: {error}");
+    native(Payload::plain(VALUE_ERROR, message))
 }
 fn decode<T>(text: &str) -> Result<T, ConvertError>
 where
@@ -142,45 +139,45 @@ impl NativeRouterCatalog {
     }
     fn model_list(&self, model_name: &str, team_id: &str) -> Reply {
         let [name, team] = [model_name, team_id].map(decode::<Option<String>>);
-        let snapshot = self.target.live.router.catalog_snapshot();
-        let db = self.target.lookup(&snapshot);
+        let snapshot = self.target.data.live.router.catalog_snapshot();
+        let db = self.target.data.lookup(&snapshot);
         let found = db.get_model_list(name?.as_deref(), team?.as_deref());
         let rows = found.map_err(invalid)?;
         encode(&rows.iter().map(DeploymentSpec::to_json).collect::<Vec<_>>())
     }
     fn model_names(&self, team_id: &str) -> Reply {
         let team: Option<String> = decode(team_id)?;
-        let snapshot = self.target.live.router.catalog_snapshot();
-        let db = self.target.lookup(&snapshot);
+        let snapshot = self.target.data.live.router.catalog_snapshot();
+        let db = self.target.data.lookup(&snapshot);
         encode(&db.get_model_names(team.as_deref()).map_err(invalid)?)
     }
     fn model_ids(&self, model_name: &str, exclude_team_models: &str) -> Reply {
         let name: Option<String> = decode(model_name)?;
-        let snapshot = self.target.live.router.catalog_snapshot();
-        let lookup = self.target.lookup(&snapshot);
+        let snapshot = self.target.data.live.router.catalog_snapshot();
+        let lookup = self.target.data.lookup(&snapshot);
         encode(&lookup.get_model_ids(name.as_deref(), decode(exclude_team_models)?))
     }
     fn has_model_id(&self, id: &str) -> Reply {
         let candidate: String = decode(id)?;
-        let snapshot = self.target.live.router.catalog_snapshot();
+        let snapshot = self.target.data.live.router.catalog_snapshot();
         encode(&snapshot.id_index.contains_key(&candidate))
     }
     fn deployment(&self, model_id: &str) -> Reply {
         let key: String = decode(model_id)?;
-        let snapshot = self.target.live.router.catalog_snapshot();
-        let db = self.target.lookup(&snapshot);
+        let snapshot = self.target.data.live.router.catalog_snapshot();
+        let db = self.target.data.lookup(&snapshot);
         let row = db.get_deployment(&key).map_err(invalid)?;
         encode(&row.map(DeploymentSpec::to_json))
     }
     fn model_info(&self, id: &str) -> Reply {
         let key: String = decode(id)?;
-        let snapshot = self.target.live.router.catalog_snapshot();
+        let snapshot = self.target.data.live.router.catalog_snapshot();
         let row = get_model_info(&CatalogSnapshot { catalog: &snapshot }, &key).map_err(invalid)?;
         encode(&row.map(DeploymentSpec::to_json))
     }
     fn model_group_info(&self, model_group: &str) -> Reply {
         let name: String = decode(model_group)?;
-        let router = &self.target.live.router;
+        let router = &self.target.data.live.router;
         let installed = InstalledRouter::new(router);
         let snapshot = &installed.snapshot;
         let catalog = CatalogSnapshot { catalog: snapshot };
@@ -196,7 +193,7 @@ impl NativeRouterCatalog {
             cost_map,
             fast_mode_catalog: &router.fast_mode,
         };
-        let lookup = self.target.lookup(snapshot);
+        let lookup = self.target.data.lookup(snapshot);
         let mut keys = ModelCostKeys::default();
         let group = get_model_group_info(&lookup, &sources, &name, &mut keys)
             .now_or_never()
@@ -210,20 +207,19 @@ impl NativeRouterCatalog {
         model_access_group: &str,
         team_id: &str,
     ) -> Reply {
-        let name: Option<String> = decode(model_name)?;
-        let key: Option<String> = decode(model_access_group)?;
-        let id: Option<String> = decode(team_id)?;
-        let router = &self.target.live.router;
+        let [name, key, id] =
+            [model_name, model_access_group, team_id].map(decode::<Option<String>>);
+        let router = &self.target.data.live.router;
         let snapshot = router.catalog_snapshot();
-        let db = self.target.lookup(&snapshot);
+        let db = self.target.data.lookup(&snapshot);
         let groups = &router.access_groups;
-        let answer =
-            groups.get_model_access_groups(&db, name.as_deref(), key.as_deref(), id.as_deref());
-        encode(&answer.map_err(invalid)?)
+        let rows =
+            groups.get_model_access_groups(&db, name?.as_deref(), key?.as_deref(), id?.as_deref());
+        encode(&rows.map_err(invalid)?)
     }
     fn attributes(&self) -> Reply {
         // The public listings expand aliases and hide team names, unlike Router.model_list and model_names.
-        let catalog = self.target.live.router.catalog_snapshot();
+        let catalog = self.target.data.live.router.catalog_snapshot();
         let rows: Vec<_> = catalog.models.iter().map(DeploymentSpec::to_json).collect();
         encode(&(rows, &catalog.model_names, &self.settings.values))
     }
@@ -232,12 +228,12 @@ impl NativeRouterCatalog {
         encode(&())
     }
     fn add_deployment(&mut self, deployment: &str) -> Reply {
-        let spec = self.target.live.deployment(deployment)?;
+        let spec = self.target.data.live.deployment(deployment)?;
         let result = self.target.edit(Edit::Add(spec))?;
         encode(&result.as_ref().map(DeploymentSpec::to_json))
     }
     fn upsert_deployment(&mut self, deployment: &str) -> Reply {
-        let spec = self.target.live.deployment(deployment)?;
+        let spec = self.target.data.live.deployment(deployment)?;
         let result = self.target.edit(Edit::Upsert(spec))?;
         encode(&result.as_ref().map(DeploymentSpec::to_json))
     }

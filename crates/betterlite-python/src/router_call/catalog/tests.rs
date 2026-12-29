@@ -1,8 +1,6 @@
 #![cfg(test)]
 
-use std::pin::pin;
-use std::sync::Arc;
-use std::time::Duration;
+use std::{pin::pin, sync::Arc, time::Duration};
 
 use betterlite_models::decisions::Json;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
@@ -21,13 +19,8 @@ use pyo3::types::PyAnyMethods as _;
 use pyo3::{Bound, Python};
 use pyo3_async_runtimes::tokio::get_runtime;
 use rstest::rstest;
-use tokio::{
-    sync::{Semaphore, oneshot},
-    task::yield_now,
-    time::advance,
-};
 
-use super::request::{Selection, count, run_count};
+use super::request::{Selection, count};
 use super::selection::Picker;
 use super::{NativeRouterCatalog, build, decode, invalid};
 use crate::completion::error::NativeError;
@@ -345,7 +338,7 @@ fn catalog_registration() {
     Python::initialize();
     Python::attach(|py| {
         let mut catalog = fixture(py);
-        let shared = Arc::clone(&catalog.target.live.router);
+        let shared = Arc::clone(&catalog.target.data.live.router);
         let before = shared.live_snapshot();
         let groups = catalog.model_access_groups("null", "null", "null").unwrap();
         assert_eq!(groups, r#"{"staff":["red"]}"#);
@@ -482,7 +475,7 @@ fn catalog_registration_metadata() {
         let handle = router(py);
         let shared = handle.borrow().endpoints.source.current().unwrap();
         let catalog = build(&handle.borrow(), "{}").unwrap();
-        let live = &catalog.target.live;
+        let live = &catalog.target.data.live;
         let snapshot = shared.live_snapshot();
         let record = shared.model_info("gpt-4o", None).unwrap();
         assert!(record.contains_key("max_input_tokens"));
@@ -547,7 +540,7 @@ fn catalog_priority_settings() {
         let remove = r#"["model_group_alias",null]"#;
         let next = format!(r#"[{remove},["routing_groups",{conflict}]]"#);
         catalog.update_settings(&next).unwrap();
-        assert!(catalog.target.groups.is_priority_group("nick"));
+        assert!(catalog.target.data.groups.is_priority_group("nick"));
         catalog.update_settings(&update).unwrap();
         let shadow = ROW.replace("blue", "pool");
         catalog.add_deployment(&shadow).unwrap();
@@ -666,6 +659,10 @@ fn catalog_fallback_weights() {
         let details: LimitDetails = decode(&rate_limit_message(py, &error)).unwrap();
         assert_eq!(details.0, "red");
         assert_eq!(details.4, ["a", "b"]);
+        let chain = r#"[["fallbacks",[]],["routing_groups",[]],["model_group_alias",{"nick":"red","red":"missing"}]]"#;
+        catalog.update_settings(chain).unwrap();
+        assert_eq!(catalog.available_deployment(py, body).unwrap(), fallback);
+        assert_eq!(select_async(&catalog, body).unwrap(), direct);
     });
 }
 
@@ -723,7 +720,7 @@ fn catalog_token_bypass(#[case] mode: Strategy) {
     Python::initialize();
     Python::attach(|py| {
         let catalog = fixture(py);
-        let live = &catalog.target.live;
+        let live = &catalog.target.data.live;
         let held = live.admission.try_acquire_many(4).unwrap();
         let request: Selection = decode(r#"{"model":"red","input":"hello"}"#).unwrap();
         let facts = request
@@ -740,27 +737,9 @@ fn catalog_token_bypass(#[case] mode: Strategy) {
 
 #[tokio::test(start_paused = true)]
 async fn catalog_count_deadline() {
-    let slots = Arc::new(Semaphore::new(1));
-    let queue = Semaphore::new(1);
-    let deadline = Duration::from_secs(10);
-    let (started, running) = oneshot::channel();
-    let (release, finish) = oneshot::channel();
-    let mut job = pin!(run_count(&slots, &queue, deadline, move || {
-        started.send(()).unwrap();
-        finish.blocking_recv().unwrap();
-        Some(17)
-    }));
-    assert!(job.as_mut().now_or_never().is_none());
-    running.await.unwrap();
-    yield_now().await;
-    advance(deadline).await;
-    let error = job.as_mut().now_or_never().unwrap().unwrap_err();
+    Python::initialize();
+    let error = support::expire_running_job().await;
     assert!(error.to_string().contains("token counter timed out"));
-    assert_eq!(queue.available_permits(), 1);
-    assert_eq!(slots.available_permits(), 0);
-    release.send(()).unwrap();
-    drop(slots.acquire().await.unwrap());
-    assert_eq!(slots.available_permits(), 1);
 }
 
 #[test]
@@ -772,7 +751,7 @@ fn catalog_token_admission() {
             .update_settings(r#"[["routing_strategy","usage-based-routing"]]"#)
             .unwrap();
         catalog.set_model_list(USAGE_ROWS).unwrap();
-        let live = &catalog.target.live;
+        let live = &catalog.target.data.live;
         assert_eq!(live.waiters.available_permits(), 2);
         assert_eq!(live.timeout, Duration::from_secs(10));
         let admission = &live.admission;
@@ -894,7 +873,8 @@ fn catalog_alias_cooldown() {
     Python::initialize();
     Python::attach(|py| {
         let mut catalog = fixture(py);
-        Arc::get_mut(&mut catalog.target.live).unwrap().services = Arc::new(Cooling);
+        let live = Arc::get_mut(&mut catalog.target.data.live).unwrap();
+        live.services = Arc::new(Cooling);
         catalog
             .add_deployment(&ROW.replace("blue", "purple"))
             .unwrap();
@@ -914,7 +894,8 @@ fn catalog_async_cooldown() {
     Python::initialize();
     Python::attach(|py| {
         let mut catalog = fixture(py);
-        Arc::get_mut(&mut catalog.target.live).unwrap().services = Arc::new(Cooling);
+        let live = Arc::get_mut(&mut catalog.target.data.live).unwrap();
+        live.services = Arc::new(Cooling);
         catalog.add_deployment(ROW).unwrap();
         let error = select_async(&catalog, r#"{"model":"blue"}"#).unwrap_err();
         let message = rate_limit_message(py, &error);
@@ -986,7 +967,7 @@ fn catalog_dependencies() {
     Python::initialize();
     Python::attach(|py| {
         let mut catalog = fixture(py);
-        let live = Arc::get_mut(&mut catalog.target.live).unwrap();
+        let live = Arc::get_mut(&mut catalog.target.data.live).unwrap();
         live.new_id = || "generated".to_owned();
         live.random = || Err(invalid("random source unavailable"));
         let row = r#"{"model_name":"red","litellm_params":{"model":"openai/gpt-4o-mini"}}"#;
@@ -996,5 +977,21 @@ fn catalog_dependencies() {
             .available_deployment(py, r#"{"model":"red"}"#)
             .unwrap_err();
         assert!(failure.to_string().contains("random source unavailable"));
+    });
+}
+
+#[rstest]
+#[case::group("red", "red")]
+#[case::id("a", "openai/gpt-4o")]
+fn catalog_reservation(#[case] id: &str, #[case] expected: &str) {
+    Python::initialize();
+    Python::attach(|py| {
+        let mut catalog = fixture(py);
+        let rows = r#"[{"model_name":"red","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"id":"key","access_windows":[{"start":"00:00","end":"12:00","timezone":"UTC","team_ids":["team"]},{"start":"12:00","end":"00:00","timezone":"UTC","team_ids":["team"]}]}}]"#;
+        catalog.set_model_list(&rows.replace("key", id)).unwrap();
+        let body = format!(r#"{{"model":"{id}"}}"#);
+        let failure = select_async(&catalog, &body).unwrap_err();
+        let payload = values(&failure.value(py).str().unwrap().to_string());
+        assert_eq!(payload.get("model"), Some(&Json::Text(expected.to_owned())));
     });
 }

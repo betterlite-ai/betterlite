@@ -5,10 +5,14 @@ use betterlite_router::strategy_dispatch::strategy::RoutingStrategy as Strategy;
 use pyo3::types::{PyAnyMethods as _, PyModule};
 use pyo3::{Bound, PyAny, PyErr, PyResult, Python};
 use pyo3_async_runtimes::tokio::get_runtime;
+use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::super::request::Options;
+use tokio::sync::{Semaphore, oneshot};
+use tokio::{task::yield_now, time::advance};
+
+use super::super::request::{Options, run_count};
 use super::{INITIAL, NativeRouterCatalog, Picker, build, count, decode};
 use crate::responses::tool_calls::NativeToolCalls;
 use crate::router_call::{native::NativeRouter, register};
@@ -92,7 +96,7 @@ pub(super) fn initial_settings(handle: &Bound<'_, PyAny>) -> JsonObject {
     initial
 }
 pub(super) fn admission_timeout(catalog: &mut NativeRouterCatalog) {
-    let owner = Arc::get_mut(&mut catalog.target.live).unwrap();
+    let owner = Arc::get_mut(&mut catalog.target.data.live).unwrap();
     owner.timeout = Duration::ZERO;
     get_runtime().block_on(async {
         let held = owner.admission.acquire_many(4).await.unwrap();
@@ -145,4 +149,28 @@ pub(super) fn rate_limit_message(py: Python<'_>, error: &PyErr) -> String {
         panic!("missing cooldown details");
     };
     message
+}
+
+pub(super) async fn expire_running_job() -> PyErr {
+    let slots = Arc::new(Semaphore::new(1));
+    let queue = Semaphore::new(1);
+    let deadline = Duration::from_secs(10);
+    let (started, running) = oneshot::channel();
+    let (release, finish) = oneshot::channel();
+    let mut job = pin!(run_count(&slots, &queue, deadline, move || {
+        started.send(()).unwrap();
+        finish.blocking_recv().unwrap();
+        Some(17)
+    }));
+    assert!(job.as_mut().now_or_never().is_none());
+    running.await.unwrap();
+    advance(Duration::from_secs(11)).await;
+    yield_now().await;
+    let error = job.as_mut().now_or_never().unwrap().unwrap_err();
+    assert_eq!(queue.available_permits(), 1);
+    assert_eq!(slots.available_permits(), 0);
+    release.send(()).unwrap();
+    drop(slots.acquire().await.unwrap());
+    assert_eq!(slots.available_permits(), 1);
+    error
 }
