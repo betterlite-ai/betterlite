@@ -147,7 +147,7 @@ pub fn resolve_for_lookup_groups<'plan>(
             continue;
         };
         if matches!(chain.get(found.index)?, FallbackChainEntry::Group(map) if map.is_empty()) {
-            return None;
+            return Some(found);
         }
         if matches!(selected, None | Some(ChainMatch { generic: true, .. })) {
             selected = Some(found);
@@ -204,8 +204,12 @@ pub fn bind_target(decoded: &FallbackTarget, current: &str) -> FallbackTarget {
 }
 
 #[derive(Clone, Debug, thiserror::Error)]
-#[error("invalid target in {0}")]
-pub struct InvalidList(pub &'static str);
+pub enum InvalidList {
+    #[error("empty fallback lookup object")]
+    Empty,
+    #[error("invalid target in {0}")]
+    Targets(&'static str),
+}
 
 pub type Candidate = Result<(FallbackTarget, Json), InvalidList>;
 
@@ -216,7 +220,7 @@ pub fn decode_target(item: &Json, field: &'static str) -> Candidate {
         fields.insert("model".to_owned(), Json::Text(String::new()));
     }
     let decoded = serde_json::to_string(&value).and_then(|wire| serde_json::from_str(&wire));
-    let mut target = decoded.map_err(|_error| InvalidList(field))?;
+    let mut target = decoded.map_err(|_error| InvalidList::Targets(field))?;
     if let (true, FallbackTarget::Parameters(params)) = (omitted, &mut target) {
         // attempt_key sees an absent model as null. apply_target writes the execution model last.
         params.parameters.entry("model".to_owned()).or_default();

@@ -16,10 +16,7 @@ use betterlite_router::fallback_categories::contracts::{
     FallbackChain, FallbackTarget as PolicyTarget,
 };
 use betterlite_router::fallback_plans::attempts::{AttemptedTargets, has_unattempted_targets};
-use betterlite_router::fallback_plans::chains::{
-    self, Candidate, InvalidList, ProviderNames, SearchChains, View, decode_target,
-    resolve_for_lookup_groups,
-};
+use betterlite_router::fallback_plans::chains::{self, Candidate, ProviderNames, View};
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::types::{FallbackRun, RouterError};
 use opentelemetry::Context;
@@ -91,6 +88,7 @@ impl ParsedChains {
         })
     }
 
+    // the client-side fallbacks, run in order as their own targets
     pub(super) fn client_targets(list: View<'_>) -> Targets {
         let View::Present(_, entries, ..) = list else {
             return Arc::default();
@@ -179,12 +177,12 @@ impl NestedChains {
     }
 }
 
-fn decode_chain(field: &'static str, value: &Json) -> Result<Entries, InvalidList> {
+fn decode_chain(field: &'static str, value: &Json) -> Result<Entries, chains::InvalidList> {
     if matches!(value, Json::Null) {
         return Ok(Entries::Absent);
     }
     let Json::List(items) = value else {
-        return Err(InvalidList(field));
+        return Err(chains::InvalidList::Targets(field));
     };
     let direct = field == "fallbacks" && has_client_fallback_format(Some(items));
     let (mut keys, mut rows) = (Vec::new(), Vec::new());
@@ -195,7 +193,7 @@ fn decode_chain(field: &'static str, value: &Json) -> Result<Entries, InvalidLis
             keys.push(FallbackChainEntry::Group(group.collect()));
             rows.push((raw.cloned(), OnceCell::new()));
         } else {
-            let decoded = decode_target(item, field)?;
+            let decoded = chains::decode_target(item, field)?;
             keys.push(FallbackChainEntry::Target(decoded.0.clone()));
             rows.push((None, OnceCell::from(vec![Ok(decoded)])));
         }
@@ -208,7 +206,7 @@ fn decode_chain(field: &'static str, value: &Json) -> Result<Entries, InvalidLis
 pub(super) fn parse_chain(field: &'static str, value: &Json) -> Result<Entries, RouterError> {
     let parse = |raw| decode_chain(field, raw);
     Context::current()
-        .get::<SearchChains>()
+        .get::<chains::SearchChains>()
         .map_or_else(|| parse(value), |ctx| parse(ctx.ordered(field, value)))
         .map_err(|error| {
             let message = format!("{field} is not a valid fallback list: {error}");
@@ -277,7 +275,7 @@ pub(super) fn resolve<'chain>(
     let View::Present(keys, values, field, _) = entries else {
         return ChainState::Absent;
     };
-    let found = resolve_for_lookup_groups(keys, lookup_groups, names);
+    let found = chains::resolve_for_lookup_groups(keys, lookup_groups, names);
     let Some(selected) = found.and_then(|entry| values.get(entry.index)) else {
         return ChainState::Unresolved;
     };

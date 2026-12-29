@@ -131,10 +131,11 @@ impl Ordered {
 impl<'list> Found<'list> {
     pub(crate) fn selected((raw, cell): &'list Pending, field: &'static str) -> &'list [Candidate] {
         if cell.get().is_none() {
-            let items = if let Some(Json::List(list)) = raw {
-                list.iter().map(|item| decode_target(item, field)).collect()
-            } else {
-                vec![Err(InvalidList(field))]
+            let decode = |row| decode_target(row, field);
+            let items = match raw {
+                Some(Json::List(list)) => list.iter().map(decode).collect(),
+                Some(_) => vec![Err(InvalidList::Targets(field))],
+                None => vec![Err(InvalidList::Empty)],
             };
             drop(cell.set(items));
         }
@@ -163,10 +164,11 @@ fn walk_targets<'hop>(
     active: Arc<Mutex<Cursor>>,
     invalid: Arc<AtomicBool>,
 ) -> Result<impl Iterator<Item = FallbackTarget> + 'hop, FallbackError> {
-    if let Some(field) = shared.iter().find_map(|item| item.as_ref().err()) {
+    let error = shared.iter().find_map(|item| item.as_ref().err());
+    if let Some(InvalidList::Targets(field)) = error {
         invalid.store(true, Ordering::Relaxed);
         return Err(FallbackError::InvalidField {
-            field: field.0.to_owned(),
+            field: (*field).to_owned(),
             expected: "a fallback target list",
         });
     }
@@ -176,7 +178,7 @@ fn walk_targets<'hop>(
         bind_target(&item.0, &cursor.0)
     });
     let chain = ordered.targets().chain(external);
-    Ok(chain.take_while(move |_| !invalid.load(Ordering::Relaxed)))
+    Ok(chain.take_while(move |_| error.is_none() && !invalid.load(Ordering::Relaxed)))
 }
 
 #[async_trait]
