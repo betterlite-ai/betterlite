@@ -55,13 +55,11 @@ pub(super) fn setting<T: Clone + DeserializeOwned>(
     field: &'static str,
     configured: Option<&T>,
 ) -> Result<Option<T>, OperationError> {
-    let value = chat.request.passthrough.get(field);
+    let value = chat.request.passthrough.get(field).map(Option::deserialize);
     let supplied = value
-        .map(Option::deserialize)
         .transpose()
-        .map_err(|source| rejected(AuthError::Field { field, source }))?
-        .flatten();
-    Ok(supplied.or_else(|| configured.cloned()))
+        .map_err(|source| rejected(AuthError::Field { field, source }))?;
+    Ok(supplied.flatten().or_else(|| configured.cloned()))
 }
 
 pub(super) fn settings(
@@ -91,7 +89,10 @@ pub(super) fn settings(
         external_id: setting(chat, "aws_external_id", base.external_id.as_ref())?,
         session_tags: setting(chat, "aws_session_tags", base.session_tags.as_ref())?,
         // The STS destination comes from trusted configuration.
-        ..base.clone()
+        sts_endpoint: base.sts_endpoint.clone(),
+        role_arn: base.role_arn.clone(),
+        web_identity_token_file: base.web_identity_token_file.clone(),
+        bearer_token: base.bearer_token.clone(),
     })
 }
 

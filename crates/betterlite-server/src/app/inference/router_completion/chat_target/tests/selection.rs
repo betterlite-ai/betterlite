@@ -36,7 +36,7 @@ use crate::app::inference::router_completion::identity::startup_ids;
 use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::router_completion::tests::{chat_request, install_router, state_from};
 use crate::app::inference::user_router::UserRouterSource;
-use crate::proxy_router::handle::restore_chat_params;
+use crate::proxy_router::handle::{chat_params, restore_chat_params};
 use crate::server::chat_setup::legacy_providers::LegacyProviders;
 use crate::server::shared_state::shared as shared_state;
 use crate::state::ServerState;
@@ -751,13 +751,19 @@ async fn bedrock_numeric_references_keep_the_original_id_and_runtime() {
   - model_name: chat
     rpm: 20
     tpm: 700
-    litellm_params: {model: bedrock/chat_completions/test, timeout: os.environ/WAIT, rpm: 17, aws_region_name: us-east-1}";
+    litellm_params: {model: bedrock/chat_completions/test, timeout: os.environ/WAIT, rpm: 17, itpm: os.environ/WAIT, weight: os.environ/WAIT, aws_region_name: us-east-1}";
     let state = state_from(
         source,
         &BTreeMap::from([("WAIT".to_owned(), "30".to_owned())]),
     );
     let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
     let row = &mut parts.entries[0];
+    let loaded = chat_params(&state.config, 0).unwrap();
+    let count = Json::Number(Number::from(30_u32));
+    assert_eq!(loaded["itpm"], count);
+    assert_eq!(loaded["weight"], count);
+    row.litellm_params.insert("itpm".to_owned(), count.clone());
+    row.litellm_params.insert("weight".to_owned(), count);
     row.extra = serde_json::from_str(r#"{"rpm":20,"tpm":700}"#).unwrap();
     row.litellm_params.insert(
         "aws_region_name".to_owned(),
