@@ -1,12 +1,12 @@
 task: B10685
 deviations:
   - what: >-
-      A selected proxy that cannot be represented as an HTTP URI, including a host
-      with a space or braces, fails locally. A TLS proxy also fails locally if
-      reqwest cannot retain its verification identity, including an IPv6 scope.
+      Both transports reject hosts with spaces or braces and TLS proxies whose
+      identity would change, including scoped IPv6. Only a dedicated exchange
+      can resolve raw HTTP names that reqwest cannot represent on a shared client.
     why: >-
-      HTTPX passes the raw address to httpcore. Reqwest can silently skip a proxy
-      when parsing fails. Rejecting that route before TCP prevents direct delivery
-      to the origin and avoids verifying a different name.
+      HTTPX passes the raw address to httpcore. A shared resolver override would
+      also change unrelated requests. Failing locally keeps the provider from
+      contacting the origin directly or verifying a different name.
     link: https://github.com/encode/httpx/blob/0.28.1/httpx/_transports/default.py#L312-L320
 kept_bugs: []

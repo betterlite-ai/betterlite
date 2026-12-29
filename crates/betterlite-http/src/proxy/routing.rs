@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::hash::{BuildHasher as _, BuildHasherDefault, DefaultHasher};
 use std::sync::Arc;
 
 use betterlite_config::proxy::{ProxyPolicy, ProxyRoute, ProxyServer};
@@ -9,7 +9,6 @@ use reqwest::header::{ACCEPT, HeaderMap, HeaderValue};
 use reqwest::{ClientBuilder, Proxy, Url};
 use secrecy::ExposeSecret as _;
 use url::Host;
-use uuid::Uuid;
 
 use super::outbound::OutboundRequest;
 use super::transport_error::TransportError;
@@ -26,63 +25,68 @@ pub(super) enum Follow {
     Never,
 }
 
-type Aliases = BTreeMap<String, (String, u16)>;
+struct ExchangeDns(Arc<ProxyServer>, Arc<dyn Resolve>);
 
-struct ProxyDns<Resolver> {
-    aliases: Aliases,
-    resolver: Arc<Resolver>,
-}
-
-impl<Resolver: Resolve + 'static> dns::Resolve for ProxyDns<Resolver> {
-    fn resolve(&self, name: Name) -> Resolving {
-        let resolver = Arc::clone(&self.resolver);
-        let (host, port) = self
-            .aliases
-            .get(name.as_str())
-            .cloned()
-            .unwrap_or_else(|| (name.as_str().to_owned(), 0));
+impl dns::Resolve for ExchangeDns {
+    fn resolve(&self, _: Name) -> Resolving {
+        let proxy = Arc::clone(&self.0);
+        let resolver = Arc::clone(&self.1);
         Box::pin(async move {
-            let addresses = resolver.resolve(&host, port).await?;
+            let host = proxy.host.trim_matches(['[', ']']);
+            let addresses = resolver.resolve(host, proxy.port).await?;
             let result: Addrs = Box::new(addresses.into_iter());
             Ok(result)
         })
     }
 }
 
-fn proxy_url(server: &ProxyServer, scheme: Scheme, aliases: &mut Aliases) -> Option<String> {
+fn proxy_url(
+    server: &Arc<ProxyServer>,
+    scheme: Scheme,
+    exchange: Option<&mut Option<Arc<ProxyServer>>>,
+) -> Option<String> {
     let protocol = match scheme {
         Scheme::Http => "http",
         Scheme::Https => "https",
     };
-    // Both reqwest's URL parser and hyper's authority parser must accept the proxy.
     let host = server.host.as_str();
     let target = format!("{protocol}://{host}:{}/", server.port);
     target.parse::<Uri>().ok()?;
-    if let Ok(url) = Url::parse(&target)
-        && (url.host_str() == Some(host) || matches!(url.host(), Some(Host::Ipv6(_))))
-    {
-        return Some(target);
+    if let Ok(parsed) = Url::parse(&target) {
+        if parsed.host_str() == Some(host) || matches!(parsed.host(), Some(Host::Ipv6(_))) {
+            return Some(target);
+        }
+        let numeric = matches!(parsed.host(), Some(Host::Ipv4(_)));
+        if exchange.is_none() && scheme == Scheme::Http && numeric {
+            return Some(target);
+        }
     }
-    // A DNS alias can preserve raw TCP routing, but would change the TLS verification identity.
-    if scheme == Scheme::Https {
-        return None;
-    }
-    let alias = format!("{}.invalid", Uuid::new_v4());
-    let raw = host.trim_matches(['[', ']']).to_owned();
-    aliases.insert(alias.clone(), (raw, server.port));
-    Some(format!("http://{alias}:{}", server.port))
+    let alias = exchange.filter(|_| scheme == Scheme::Http)?;
+    *alias = Some(Arc::clone(server));
+    Some(format!("http://exchange.invalid:{}", server.port))
 }
 
-fn forward_proxy(policy: &Arc<ProxyPolicy>, server: &Arc<ProxyServer>, target: String) -> Proxy {
+fn forward_proxy(
+    policy: &Arc<ProxyPolicy>,
+    server: &Arc<ProxyServer>,
+    target: String,
+    tunnel: bool,
+) -> Proxy {
     let routing = Arc::clone(policy);
     let chosen = Arc::clone(server);
-    let proxy = Proxy::custom(move |url| match routing.route(url) {
-        Some(ProxyRoute::Forward(found)) if Arc::ptr_eq(found, &chosen) => Some(target.clone()),
+    let mut proxy = Proxy::custom(move |url| match routing.route(url) {
+        Some(ProxyRoute::Forward(found)) if Arc::ptr_eq(found, &chosen) => {
+            (tunnel == (url.scheme() == "https")).then(|| target.clone())
+        }
         Some(
             ProxyRoute::Forward(_) | ProxyRoute::Unsupported { .. } | ProxyRoute::Invalid { .. },
         )
         | None => None,
     });
+    if tunnel {
+        let accept = HeaderValue::from_static("*/*");
+        proxy = proxy.headers(HeaderMap::from_iter([(ACCEPT, accept)]));
+    }
     // Only custom proxies let basic_auth encode the decoded credentials without a URL round trip.
     match &server.credentials {
         Some(credentials) => {
@@ -95,7 +99,7 @@ fn forward_proxy(policy: &Arc<ProxyPolicy>, server: &Arc<ProxyServer>, target: S
 fn exchange_proxy(
     client: &ProxiedClient,
     url: &Url,
-    aliases: &mut Aliases,
+    alias: &mut Option<Arc<ProxyServer>>,
 ) -> Result<Option<Proxy>, TransportError> {
     if client.policy.route(url).is_none() {
         return Ok(None);
@@ -111,19 +115,13 @@ fn exchange_proxy(
             .rejected(url)
             .map_or(Ok(None), |error| Err(TransportError::Rejected(error)));
     };
-    let target = proxy_url(server, mount.scheme, aliases).ok_or_else(|| {
+    let target = proxy_url(server, mount.scheme, Some(alias)).ok_or_else(|| {
         TransportError::Rejected(HttpError::InvalidProxyUrl {
             name: mount.target.clone(),
         })
     })?;
-    let mut proxy = forward_proxy(&client.policy, server, target);
-    if url.scheme() == "https" {
-        proxy = proxy.headers(HeaderMap::from_iter([(
-            ACCEPT,
-            HeaderValue::from_static("*/*"),
-        )]));
-    }
-    Ok(Some(proxy))
+    let tunnel = url.scheme() == "https";
+    Ok(Some(forward_proxy(&client.policy, server, target, tunnel)))
 }
 
 impl UpstreamResponse {
@@ -133,35 +131,33 @@ impl UpstreamResponse {
         request: OutboundRequest,
     ) -> Result<Self, TransportError> {
         // Replace the provider's custom matchers and pool for each token grant.
-        let configured = policy_builder(builder, &client.policy, client.limits)
+        let http = policy_builder(builder, &client.policy, client.limits)
             .no_proxy()
             .http1_only()
             .http1_max_headers(EXCHANGE_HEADER_COUNT)
             .gzip(true)
             .deflate(true);
-        exchange_with_dns(client, configured, request, SystemResolver).await
+        Self::exchange_with_dns(client, http, request, Arc::new(SystemResolver)).await
     }
-}
 
-pub(super) async fn exchange_with_dns<Resolver: Resolve + 'static>(
-    client: &ProxiedClient,
-    mut builder: ClientBuilder,
-    request: OutboundRequest,
-    resolver: Resolver,
-) -> Result<UpstreamResponse, TransportError> {
-    let mut aliases = Aliases::new();
-    if let Some(selected) = exchange_proxy(client, &request.url, &mut aliases)? {
-        builder = builder.proxy(selected);
+    pub(super) async fn exchange_with_dns(
+        client: &ProxiedClient,
+        mut configured: ClientBuilder,
+        request: OutboundRequest,
+        resolver: Arc<dyn Resolve>,
+    ) -> Result<Self, TransportError> {
+        let mut alias = None;
+        let proxy = exchange_proxy(client, &request.url, &mut alias)?;
+        if let Some(selected) = proxy {
+            configured = configured.proxy(selected);
+        }
+        if let Some(server) = alias {
+            configured = configured.dns_resolver(ExchangeDns(server, resolver));
+        }
+        let mut scoped = client.clone();
+        scoped.client = configured.build().map_err(TransportError::Build)?;
+        scoped.send_buffered(request).await
     }
-    if !aliases.is_empty() {
-        builder = builder.dns_resolver(ProxyDns {
-            aliases,
-            resolver: Arc::new(resolver),
-        });
-    }
-    let mut scoped = client.clone();
-    scoped.client = builder.build().map_err(TransportError::Build)?;
-    scoped.send_buffered(request).await
 }
 
 // the policy's forward routes become reqwest proxies, and its warnings are logged once per client
@@ -172,28 +168,26 @@ pub(crate) fn with_forward_routes(
     for warning in &policy.warnings {
         tracing::warn!(?warning, "proxy setting ignored");
     }
-    if policy.primary.is_empty() && policy.fallback.is_empty() {
-        return builder;
-    }
     let mut configured = builder;
-    let mut aliases = Aliases::new();
+    let mut invalid = false;
     for (mount, route) in policy.primary.iter().chain(&policy.fallback) {
         if let ProxyRoute::Forward(server) = route
-            && let Some(target) = proxy_url(server, mount.scheme, &mut aliases)
+            && let Some(target) = proxy_url(server, mount.scheme, None)
         {
-            configured = configured.proxy(forward_proxy(policy, server, target));
+            configured = configured
+                .proxy(forward_proxy(policy, server, target.clone(), true))
+                .proxy(forward_proxy(policy, server, target, false));
+        } else {
+            invalid = true;
         }
     }
-    if !aliases.is_empty() {
-        configured = configured.dns_resolver(ProxyDns {
-            aliases,
-            resolver: Arc::new(SystemResolver),
-        });
+    if invalid {
+        let routing = Arc::new(policy.as_ref().clone());
+        let key = BuildHasherDefault::<DefaultHasher>::default().hash_one(Arc::as_ptr(&routing));
+        let name = format!("rejected-{key:x}.invalid");
+        let target = format!("http://{name}");
+        let reject = Proxy::custom(move |url| routing.route(url).map(|_| target.clone()));
+        configured = configured.resolve_to_addrs(&name, &[]).proxy(reject);
     }
-    // A custom matcher cannot return an error. Refuse unmatched proxy routes locally before TCP.
-    let routing = Arc::clone(policy);
-    let reject = Proxy::custom(move |url| routing.route(url).map(|_| "http://rejected.invalid"));
     configured
-        .resolve_to_addrs("rejected.invalid", &[])
-        .proxy(reject)
 }
