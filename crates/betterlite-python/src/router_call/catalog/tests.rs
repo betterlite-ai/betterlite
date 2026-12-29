@@ -118,19 +118,25 @@ fn catalog_replace() {
     });
 }
 
-#[test]
-fn catalog_startup_global() {
+#[rstest]
+#[case::global(r#""litellm_allowed_fails":11"#, "11")]
+#[case::explicit(r#""litellm_allowed_fails":11,"allowed_fails":2"#, "2")]
+#[case::zero(r#""allowed_fails":0"#, "0")]
+fn catalog_startup_global(#[case] limits: &str, #[case] expected: &str) {
     Python::initialize();
     Python::attach(|py| {
-        let config = INITIAL.replace(
-            r#""timeout":45"#,
-            r#""timeout":45,"litellm_allowed_fails":11"#,
-        );
+        let config = INITIAL.replace(r#""timeout":45"#, &format!(r#""timeout":45,{limits}"#));
         let owner = configured(py, &config);
-        let opened = build(&owner.borrow(), "{}").unwrap();
+        let mut opened = build(&owner.borrow(), "{}").unwrap();
         let settings = values(&opened.get_settings().unwrap());
-        assert_eq!(settings.get("allowed_fails"), Some(&parse("11")));
+        assert_eq!(settings.get("allowed_fails"), Some(&parse(expected)));
         assert_eq!(settings.get("context_window_fallbacks"), Some(&parse("[]")));
+        opened.update_settings(r#"[["timeout",17]]"#).unwrap();
+        let router = owner.borrow().endpoints.source.current().unwrap();
+        assert_eq!(
+            router.applied_settings().allowed_fails,
+            Some(expected.parse().unwrap())
+        );
     });
 }
 
