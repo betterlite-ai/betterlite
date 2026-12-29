@@ -122,18 +122,16 @@ fn bypasses_url(exclusions: &str, target: &Url, scheme_proxy: bool) -> bool {
     let proxy_scheme = if scheme_proxy { target.scheme() } else { "all" };
     let port = target.port().map(i64::from);
     patterns(exclusions).any(|(entry, parsed)| {
-        if entry.strip_suffix("://") == Some(proxy_scheme) {
-            return true;
-        }
-        parsed.is_some_and(|pattern| {
-            // HTTPX orders mounts by port, host, then scheme. A tie keeps the proxy first.
-            let specific = pattern.port.is_some() || pattern.host != "*";
-            let same = pattern.scheme == target.scheme();
-            (specific || proxy_scheme == "all" && same)
-                && (same || matches!(pattern.scheme.as_str(), "" | "all"))
-                && pattern.port.is_none_or(|value| Some(value) == port)
-                && matches_host(&pattern.host, target)
-        })
+        entry.strip_suffix("://") == Some(proxy_scheme)
+            || parsed.is_some_and(|pattern| {
+                // HTTPX orders mounts by port, host, then scheme. A tie keeps the proxy first.
+                let specific = pattern.port.is_some() || pattern.host != "*";
+                let unrestricted = matches!(pattern.scheme.as_str(), "" | "all");
+                (specific || proxy_scheme == "all" && !unrestricted)
+                    && (unrestricted || pattern.scheme == target.scheme())
+                    && pattern.port.is_none_or(|value| Some(value) == port)
+                    && matches_host(&pattern.host, target)
+            })
     })
 }
 
@@ -255,11 +253,13 @@ fn hostname(name: &str) -> Option<String> {
 }
 
 fn display(host: &str) -> String {
-    if host.starts_with("xn--") {
-        domain_to_unicode(host)
-    } else {
-        host.to_owned()
+    if !host.starts_with("xn--") {
+        return host.to_owned();
     }
+    if host.contains('.') {
+        return host.split('.').map(display).collect::<Vec<_>>().join(".");
+    }
+    domain_to_unicode(host)
 }
 
 fn idna_label(label: &str, invalid: &Regex) -> Option<String> {
@@ -277,7 +277,7 @@ fn idna_label(label: &str, invalid: &Regex) -> Option<String> {
 fn matches_host(pattern: &str, target: &Url) -> bool {
     let expected = display(pattern);
     let host = target.host_str().unwrap_or_default();
-    let actual = display(host.trim_matches(['[', ']']));
+    let actual = display(&host.trim_matches(['[', ']']).to_ascii_lowercase());
     match expected.strip_prefix('*') {
         Some("") => true,
         Some(suffix) if suffix.starts_with('.') => actual != suffix && actual.ends_with(suffix),

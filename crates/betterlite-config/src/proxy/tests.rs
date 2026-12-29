@@ -377,7 +377,7 @@ const SEPARATOR_STAR: &str = "\u{1c}*\u{1d}\u{1e}\u{1f}";
 #[case::hebrew_double_alabel("https://xn--4db6e.il", "xn--4db6e.il", "direct")]
 #[case::hebrew_first("https://\u{5f3}\u{5d0}.il", "host", "invalid no")]
 #[case::hebrew_bad_single("https://xn--4db3e.il", "host", "invalid no")]
-#[case::hebrew_wrong_script("https://a\u{5f4}.il", "host", "invalid no")]
+#[case::hebrew_wrong_script("https://\u{627}\u{5f4}.il", "host", "invalid no")]
 #[case::hebrew_bad_double("https://xn--4db5e.il", "host", "invalid no")]
 #[case::old_jamo("https://\u{1100}.example", "host", "invalid no")]
 #[case::old_jamo_alabel("https://xn--ypd.example", "host", "invalid no")]
@@ -405,6 +405,33 @@ const SEPARATOR_STAR: &str = "\u{1c}*\u{1d}\u{1e}\u{1f}";
 #[case::cherokee_last_unicode("https://\u{13f5}.example", "host", "invalid no")]
 #[case::cherokee_lowercase("https://\u{ab70}.example", "host", "invalid no")]
 #[case::cherokee_lowercase_alabel("https://xn--kz9a.example", "host", "invalid no")]
+#[case::query_boundary("//auth.openai.com?url=https://other", AUTH, "direct")]
+#[case::fragment_boundary("//auth.openai.com#https://other", AUTH, "direct")]
+#[case::hebrew_wrong_script_alabel("https://xn--5eb5h.il", "host", "invalid no")]
+#[case::geresh_after_arabic("https://\u{627}\u{5f3}.il", "host", "invalid no")]
+#[case::geresh_after_arabic_alabel("https://xn--4eb7h.il", "host", "invalid no")]
+#[case::numeric_match(
+    "custom://\u{30ab}\u{30fb}\u{30ca}.1",
+    "custom://xn--lck2c6g.1",
+    "direct"
+)]
+#[case::numeric_distinct(
+    "custom://\u{30ab}\u{30fb}\u{30ca}.1",
+    "custom://xn--bcher-kva.1",
+    VIA_PROXY
+)]
+#[case::numeric_suffix("custom://xn--bcher-kva.1", "custom://xn--bcher-kva.2", VIA_PROXY)]
+#[case::numeric_wildcard(".1", "custom://xn--bcher-kva.1", "direct")]
+#[case::numeric_bare_alabel("xn--bcher-kva.1", "custom://xn--bcher-kva.1", VIA_PROXY)]
+#[case::numeric_decode_later(".xn--bcher-kva.1", "custom://xn--lck2c6g.xn--bcher-kva.1", VIA_PROXY)]
+#[case::numeric_skip_later(".xn--bcher-kva.1", "custom://www.xn--bcher-kva.1", "direct")]
+#[case::all_relative_tie("all:path?url=https://other", "all://host", VIA_PROXY)]
+#[case::all_upper_tie("ALL://*", "all://host", VIA_PROXY)]
+#[case::all_replaced("all://", "all://host", "direct")]
+#[case::all_specific("all://host", "all://host", "direct")]
+#[case::specific_relative("custom:path?url=https://other", "custom://host", "direct")]
+#[case::numeric_uppercase("custom://xn--bcher-kva.1", "custom://XN--BCHER-KVA.1", "direct")]
+#[case::custom_uppercase("custom://host", "custom://HOST", "direct")]
 fn httpx_exclusion_route(#[case] exclusions: &str, #[case] url: &str, #[case] expected: &str) {
     let policy = resolve_httpx(&BTreeMap::from([
         ("ALL_PROXY".to_owned(), PROXY.to_owned()),
