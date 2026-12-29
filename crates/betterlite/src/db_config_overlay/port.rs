@@ -1,12 +1,13 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use async_trait::async_trait;
 use betterlite_config::collector::TracebackPolicy;
+use betterlite_config::loader::ConfigError;
 use betterlite_config::sections::includes::ConfigMap;
-use betterlite_config::sections::settings::settings_store::Resolution;
 use betterlite_config::sections::{includes::IncludeError, settings::JsonValue};
+use betterlite_env::EnvError;
 use betterlite_server_management::bucket_config::error::BucketConfigError;
 use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
@@ -103,7 +104,8 @@ async fn run_reload(parts: &OverlayParts) -> Result<ConfigWithBaseline, OverlayE
         let revision = policy.field_revision.load(Ordering::Acquire);
         let before = live.settings_snapshot().await;
         let mut staged = before.settings_snapshot().await;
-        let finished = stage_reload(parts, &mut staged, !policy.seed.is_completed()).await?;
+        let startup = (!policy.seed.is_completed()).then_some(&before);
+        let finished = stage_reload(parts, &mut staged, startup).await?;
         let mut config = live.lock().await;
         if policy.field_revision.load(Ordering::Acquire) != revision
             || settings_changed(&config, &before)
@@ -129,13 +131,10 @@ pub(super) fn settings_changed(current: &ProxyConfigState, before: &ProxyConfigS
 async fn stage_reload(
     parts: &OverlayParts,
     staged: &mut ProxyConfigState,
-    startup: bool,
+    startup: Option<&ProxyConfigState>,
 ) -> Result<ConfigWithBaseline, OverlayError> {
     let initial = parts.environment.lock().await.clone();
-    let mut file_config = read_config(&parts.source, &initial, &parts.workers).await?;
-    if startup {
-        keep_startup_references(staged, &mut file_config);
-    }
+    let file_config = read_config(&parts.source, &initial, &parts.workers).await?;
     let stored = match parts.database.as_ref().filter(|_| staged.store_model_in_db) {
         Some(backed) => Some((backed, fetch_db_rows(backed).await?)),
         None => None,
@@ -146,33 +145,84 @@ async fn stage_reload(
     let written = apply_db_rows(&mut state, staged, stored, &mut shared);
     let pending = prepare_reload(&mut state, staged, &file_config, &parts.source, &shared);
     drop(state);
+    let preserved = startup.map(|before| (before, yaml_exports(staged, &written)));
     let merged = {
         let mut current = parts.environment.lock().await;
         current.extend(written);
         current.clone()
     };
     follow_tracebacks(&parts.tracebacks, &merged);
-    let (resolved_config, oidc_cache) = resolve_reload(pending?, merged, &parts.workers).await?;
+    let (mut resolved_config, oidc_cache) =
+        resolve_reload(pending?, merged, &parts.workers).await?;
     let settled = parts.state.lock().await;
     restore_oidc_tokens(&settled.secrets.lookup, oidc_cache);
     drop(settled);
+    if let Some((before, exports)) = preserved {
+        keep_startup_references(before, &exports, &file_config, &mut resolved_config);
+    }
+    normalize_storage(staged, &mut resolved_config).map_err(|error| {
+        OverlayError::SecretProjection {
+            source: ConfigError::from(error),
+        }
+    })?;
     Ok(finish_reload(staged, resolved_config))
 }
 
-// Until the server mounts its policy, deployment sync must keep the file values resolved before YAML exports.
-fn keep_startup_references(config: &ProxyConfigState, file: &mut ConfigMap) {
+// Only a declared reference accepts environment flag spellings. Literal settings stay typed.
+pub(crate) fn normalize_storage(
+    staged: &ProxyConfigState,
+    resolved: &mut ConfigMap,
+) -> Result<(), EnvError> {
+    let key = "store_model_in_db";
+    if let Some(JsonValue::String(reference)) = staged.general_settings.get(key)
+        && let Some(variable) = reference.strip_prefix(ENVIRONMENT_PREFIX)
+        && let Some(value) = resolved
+            .get_mut("general_settings")
+            .and_then(|fields| fields.get_mut(key))
+        && let JsonValue::String(text) = value
+    {
+        *value = JsonValue::Bool(betterlite_env::flag(variable, text)?.unwrap_or(false));
+    }
+    Ok(())
+}
+
+// The environment store contains the YAML exports and the names just written by the database.
+fn yaml_exports<'config>(
+    staged: &'config ProxyConfigState,
+    written: &BTreeMap<String, String>,
+) -> BTreeSet<&'config str> {
+    staged
+        .environment_variables
+        .iter()
+        .map(|(key, _)| key)
+        .filter(|key| !written.contains_key(*key))
+        .collect()
+}
+
+// Until the server mounts its policy, only the runtime values keep their pre-export resolutions.
+fn keep_startup_references(
+    before: &ProxyConfigState,
+    exports: &BTreeSet<&str>,
+    file: &ConfigMap,
+    resolved: &mut ConfigMap,
+) {
     for section in STORE_SECTIONS {
-        let Some(store) = config.settings_store(section) else {
+        let Some(store) = before.settings_store(section) else {
             continue;
         };
-        let Some(JsonValue::Object(fields)) = file.get_mut(section.name()) else {
+        let Some(JsonValue::Object(fields)) = file.get(section.name()) else {
             continue;
         };
-        for (key, value) in fields {
-            if value
+        let Some(JsonValue::Object(runtime)) = resolved.get_mut(section.name()) else {
+            continue;
+        };
+        for (key, declaration) in fields {
+            if let Some(name) = declaration
                 .as_str()
-                .is_some_and(|text| text.starts_with(ENVIRONMENT_PREFIX))
-                && let Resolution::Config(original) = store.resolution(key)
+                .and_then(|text| text.strip_prefix(ENVIRONMENT_PREFIX))
+                && exports.contains(name)
+                && let Some(original) = store.get(key)
+                && let Some(value) = runtime.get_mut(key)
             {
                 value.clone_from(original);
             }

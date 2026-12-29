@@ -5,7 +5,6 @@ use betterlite_config::sections::includes::ConfigMap;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_pyhost::json_values::JsonObject;
-use betterlite_reporting::safe_proxy_config::ConfigValue;
 use betterlite_server::alerting::bindings::failure_alerts::{
     FailureAlertInputs, fill_failure_alerts,
 };
@@ -20,8 +19,11 @@ use super::first::First;
 use super::guardrails::{self, Guardrails, StartupConfig};
 use super::redis::redis_wiring;
 use super::shared::{Resolved, Shared};
-use crate::db_config_overlay::environ::{ENVIRONMENT_PREFIX, Workers, restore_oidc_tokens};
-use crate::db_config_overlay::reload::{PendingReload, resolve_reload};
+use crate::db_config_overlay::environ::{Workers, restore_oidc_tokens};
+use crate::db_config_overlay::port::normalize_storage;
+use crate::db_config_overlay::reload::{
+    PendingReload, finish_reload, reload_stores, resolve_reload,
+};
 use crate::db_config_overlay::source::{ConfigSource, read_config};
 use crate::db_object_sync::prompts::Prompts;
 use crate::lifespan::config_load::alerting::apply_alerting;
@@ -33,7 +35,6 @@ use crate::lifespan::router_boot::plugins::resolve_plugins;
 use crate::lifespan::router_boot::{
     CacheBoot, CacheBootInputs, RouterBootError, RouterBootInputs, boot_cache, boot_router,
 };
-use crate::lifespan::sync_wiring::overlay::proxy_config;
 use crate::lifespan::sync_wiring::values::{SyncValues, sync_values};
 
 pub(super) struct Loaded {
@@ -184,6 +185,14 @@ async fn file_state(
     let raw = read_config(&source, reference_environment, &values.workers)
         .await
         .map_err(|error| StepError::new("proxy_config", error))?;
+    let store = runner
+        .inputs
+        .config
+        .sections
+        .model_public_settings
+        .store_model_in_db;
+    let mut state = ProxyConfigState::new(path.unwrap_or_default(), store);
+    reload_stores(&mut state, &raw).map_err(|error| StepError::new("proxy_config", error))?;
     // start has no database-owned values yet, so the reload scrub gets an empty set
     let pending = PendingReload {
         config: raw,
@@ -195,23 +204,11 @@ async fn file_state(
             .await
             .map_err(|error| StepError::new("proxy_config", error))?;
     restore_oidc_tokens(runner.secrets.as_ref(), oidc_cache);
-    let config = &runner.inputs.config;
-    let store = config.sections.model_public_settings.store_model_in_db;
-    // Both the startup state and the live overlay build their settings stores from this file.
-    let key = "store_model_in_db";
-    if let Some(ConfigValue::Text(reference)) = config.document.general_settings.get(key)
-        && let Some(variable) = reference.strip_prefix(ENVIRONMENT_PREFIX)
-        && let Some(value) = file
-            .get_mut("general_settings")
-            .and_then(|fields| fields.get_mut(key))
-        && let JsonValue::String(text) = value
-    {
-        *value = JsonValue::Bool(betterlite_env::flag(variable, text)?.unwrap_or(false));
-    }
-    let mut state = proxy_config(&file, path.unwrap_or_default(), store)?;
+    normalize_storage(&state, &mut file)?;
+    let resolved = finish_reload(&mut state, file);
     state.store_model_in_db = state.store_model_in_db_enabled();
     let read = ConfigRead {
-        file,
+        file: resolved.values,
         source,
         config_file_path: config_path.map(str::to_owned),
     };
