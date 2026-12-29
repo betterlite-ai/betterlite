@@ -10,6 +10,7 @@ use crate::sections::Section;
 mod tests;
 
 pub type Headers = BTreeMap<String, String>;
+const HEADERS_PATH: &str = "litellm_settings.headers";
 
 // main.py's OpenRouter and Vercel AI Gateway arms: the SDK globals through litellm, the rest through get_secret
 #[derive(Debug, Default, Deserialize)]
@@ -64,8 +65,7 @@ impl Section for Raw {
         let read = |name: &str| lookup.lookup(name).filter(|value| !value.is_empty());
         let mut headers = Headers::new();
         for (name, value) in self.litellm_settings.headers {
-            let resolved = resolve_string(value, "litellm_settings.headers", lookup)?;
-            headers.insert(name, resolved);
+            headers.insert(name, resolve_string(value, HEADERS_PATH, lookup)?);
         }
         Ok(Settings {
             api_base: match self.litellm_settings.api_base {
