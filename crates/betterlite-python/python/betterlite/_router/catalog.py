@@ -1,6 +1,6 @@
 import inspect
 import json
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from typing import Final, Protocol, TypeAlias
 
@@ -40,8 +40,10 @@ class _Span(Protocol):
     def is_recording(self) -> bool: ...
 
 
-_Bucket: TypeAlias = Mapping[str, BaseModel | JsonValue | _Span]
-_Request: TypeAlias = Mapping[str, JsonValue | _Bucket | models.RoutingStrategy | set[str]]
+_Field: TypeAlias = BaseModel | JsonValue | _Span
+_Bucket: TypeAlias = Mapping[str, _Field | Mapping[str, _Field]]
+_Request: TypeAlias = Mapping[str, JsonValue | _Bucket | models.RoutingStrategy | set[str] | _Span]
+_PARENT: Final = "litellm_parent_otel_span"
 _Limit: TypeAlias = tuple[str, float, bool, list[str], list[str]]
 _Rows: TypeAlias = list[dict[str, JsonValue]]
 _Catalog: TypeAlias = tuple[list[CatalogRow], set[str], _Attributes]
@@ -58,7 +60,7 @@ _LIMIT: Final[TypeAdapter[_Limit]] = TypeAdapter(_Limit)
 
 
 @contextmanager
-def _selection_errors() -> Iterator[None]:
+def _selection_errors() -> Generator[None, None, None]:
     try:
         yield
     except NativeError as error:
@@ -74,12 +76,12 @@ def _selection_errors() -> Iterator[None]:
 
 def _selection(model: str, messages: Messages | None, inputs: str | list[JsonValue] | None,
                request: _Request, *, specific: bool | None) -> str:
-    options = dict(request)
+    options = {name: value for name, value in request.items() if name != _PARENT}
     for name in ("metadata", "litellm_metadata"):
         match request.get(name):
             case Mapping() as bucket:
-                row: dict[str, BaseModel | JsonValue | _Span] = dict(bucket)
-                row.pop("litellm_parent_otel_span", None)
+                row: dict[str, _Field | Mapping[str, _Field]] = dict(bucket)
+                row.pop(_PARENT, None)
                 if (key := row.get("user_api_key_auth")) is not None:
                     keep = {"models", "team_models"}
                     match key:
@@ -97,12 +99,27 @@ def _selection(model: str, messages: Messages | None, inputs: str | list[JsonVal
         "messages": None if messages is None else messages_value(list(messages)),
         "model": model, "input": inputs, "specific_deployment": specific, "request_kwargs": options,
     }
-    return to_json(payload).decode()
+    exclude = {"request_kwargs": {"litellm_params": {"metadata": {_PARENT}}}}
+    return to_json(payload, exclude=exclude).decode()
 
 
 class RouterCatalog:
     _native_router: NativeRouter
+    _prefix: str | None = None
     _ready = False
+
+    @property
+    def tag_routing_prefix(self) -> str | None:
+        return self._prefix
+
+    @tag_routing_prefix.setter
+    def tag_routing_prefix(self, value: str | None) -> None:
+        # A catalog refresh writes the already published prefix back through this setter.
+        if (self._ready and self._prefix != value
+                and self.get_settings()["tag_routing_prefix"] != value):
+            self.update_settings(tag_routing_prefix=value)
+        else:
+            self._prefix = value
 
     @property
     def retry_policy(self) -> RetryPolicy | None:
@@ -132,7 +149,7 @@ class RouterCatalog:
         self._ready = True
 
     @contextmanager
-    def _change(self) -> Iterator[NativeRouterCatalog]:
+    def _change(self) -> Generator[NativeRouterCatalog, None, None]:
         with native_errors():
             live = self._catalog
             try:
