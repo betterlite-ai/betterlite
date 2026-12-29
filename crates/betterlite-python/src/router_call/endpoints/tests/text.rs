@@ -165,43 +165,34 @@ const TOOL_MOCK: &str = r#"{"tool_choice":"required","mock_response":"mocked"}"#
 const LLAMA: &str = "fireworks_ai/llama-v3p1-8b-instruct";
 const LOCAL_MOCK: &str = r#"{"mock_response":"local"}"#;
 
+const HIGH_MOCK: &str = r#"{"reasoning_effort":"high","mock_response":"local"}"#;
+const UNSUPPORTED_TEXT: Option<&str> = Some("UnsupportedParamsError");
+
 #[rstest]
-#[case::mock(TEXT_MODEL, LOCAL_MOCK, Some("UnsupportedParamsError"))]
-#[case::affinity(TEXT_MODEL, INVALID_AFFINITY, Some("UnsupportedParamsError"))]
-#[case::explicit_text(
-    "text-completion-openai/gpt-4o",
-    INVALID_AFFINITY,
-    Some("UnsupportedParamsError")
-)]
+#[case::mock(TEXT_MODEL, LOCAL_MOCK, UNSUPPORTED_TEXT)]
+#[case::affinity(TEXT_MODEL, INVALID_AFFINITY, UNSUPPORTED_TEXT)]
+#[case::explicit_text("text-completion-openai/gpt-4o", INVALID_AFFINITY, UNSUPPORTED_TEXT)]
 #[case::chat("openai/gpt-4o", INVALID_AFFINITY, Some("BadRequestError"))]
 #[case::together_mock("together_ai/model", LOCAL_MOCK, None)]
 #[case::firerouter("fireworks_ai/firerouter/long-context", TOOL_MOCK, None)]
-#[case::no_alias(LLAMA, TOOL_MOCK, Some("UnsupportedParamsError"))]
+#[case::no_alias(LLAMA, TOOL_MOCK, UNSUPPORTED_TEXT)]
 #[case::alias(
     LLAMA,
     r#"{"base_model":"firerouter/long-context","tool_choice":"required","mock_response":"mocked"}"#,
     None
 )]
-#[case::prefixed(
-    "together_ai/Qwen/Qwen3.6-Plus",
-    r#"{"reasoning_effort":"high","mock_response":"local"}"#,
-    None
-)]
+#[case::prefixed("together_ai/Qwen/Qwen3.6-Plus", HIGH_MOCK, None)]
 #[case::namespaced(
     "Qwen/Qwen3.6-Plus",
     r#"{"custom_llm_provider":"together_ai","reasoning_effort":"high","mock_response":"local"}"#,
     None
 )]
 #[case::together_affinity("together_ai/model", INVALID_AFFINITY, Some("BadRequestError"))]
-#[case::together_unsupported(
-    "together_ai/model",
-    r#"{"reasoning_effort":"high","mock_response":"local"}"#,
-    Some("UnsupportedParamsError")
-)]
+#[case::together_unsupported("together_ai/model", HIGH_MOCK, UNSUPPORTED_TEXT)]
 #[case::inception_count(
     "text-completion-inception/mercury-coder",
     r#"{"n":2,"mock_response":"local"}"#,
-    Some("UnsupportedParamsError")
+    UNSUPPORTED_TEXT
 )]
 fn endpoint_text_rejects_before_mock_or_affinity(
     #[case] model: &str,
@@ -680,6 +671,9 @@ fn endpoint_text_stream_limit(#[case] count: usize, #[case] bytes: usize) {
     assert!(sent.line.starts_with("POST /v1/completions "));
 }
 
+const LEGACY: &str = r#"{"best_of":2,"echo":true,"suffix":"end"}"#;
+const WINDOWS: &str = r#"{"context_window_fallbacks":[]}"#;
+const POLICIES: &str = r#"{"content_policy_fallbacks":[]}"#;
 #[rstest]
 #[case::nested_headers(
     r#"{"extra_body":{"headers":{"x-inner":"body"},"extra_headers":{"x-extra":"body"}}}"#,
@@ -724,21 +718,12 @@ fn endpoint_text_stream_limit(#[case] count: usize, #[case] bytes: usize) {
 )]
 #[case::provider_credentials(r#"{"aws_region_name":"region","vertex_project":"project"}"#, "{}")]
 #[case::allowed_fails(r#"{"allowed_fails":3}"#, r#"{"allowed_fails":3}"#)]
-#[case::content_policy(
-    r#"{"content_policy_fallbacks":[]}"#,
-    r#"{"content_policy_fallbacks":[]}"#
-)]
-#[case::context_window(
-    r#"{"context_window_fallbacks":[]}"#,
-    r#"{"context_window_fallbacks":[]}"#
-)]
+#[case::content_policy(POLICIES, POLICIES)]
+#[case::context_window(WINDOWS, WINDOWS)]
 #[case::mock_delay(r#"{"mock_delay":0}"#, r#"{"mock_delay":0}"#)]
 #[case::nested_controls(r#"{"extra_body":{"mock_response":"body","litellm_trace_id":"nested"},"litellm_trace_id":"request"}"#,r#"{"mock_response":"body","litellm_trace_id":"nested"}"#)]
 #[case::generated_session(r#"{"provider_affinity_header":"x-session","litellm_session_id":"session","metadata":{"litellm_session_id_generated":true}}"#, "{}")]
-#[case::legacy_options(
-    r#"{"best_of":2,"echo":true,"suffix":"end"}"#,
-    r#"{"best_of":2,"echo":true,"suffix":"end"}"#
-)]
+#[case::legacy_options(LEGACY, LEGACY)]
 fn endpoint_text_body(#[case] options: &str, #[case] expected: &str) {
     let mut args = arguments(r#"{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat"}"#);
     args.extend(arguments(options));
@@ -938,6 +923,22 @@ mod text {
             assert!(payload.message.contains("max_completion_tokens"));
         }
         assert!(stream.next_chunk().is_none());
+    }
+
+    #[rstest]
+    #[case::sync(false, "InternalServerError")]
+    #[case::asynchronous(true, "APIConnectionError")]
+    #[tokio::test]
+    async fn standalone_stream_kind(#[case] asynchronous: bool, #[case] kind: &str) {
+        let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
+        let mut wire: TextCallWire = serde_json::from_str(
+            r#"{"arguments":{"model":"together_ai/model","prompt":"cat","api_base":"http://127.0.0.1:1/v1","api_key":"sk-test","max_completion_tokens":2,"stream":true}}"#
+        ).unwrap();
+        wire.arguments.acompletion = asynchronous;
+        let error = call(&session, wire).await.err().unwrap();
+        let payload = NativeTextErrorPayload::from_class(&error.0);
+        assert_eq!(payload.kind, kind);
+        assert!(payload.message.contains("max_completion_tokens"));
     }
 
     #[tokio::test]

@@ -27,6 +27,7 @@ use betterlite_http::client_kind::ClientKind;
 use betterlite_models::controls::multipart::{self, DEFAULT_MAX_RECURSE_DEPTH};
 pub mod headers;
 use headers::{HeaderSecret, Headers, header_value};
+
 const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 const KEYWORDS: &str = "model prompt best_of echo frequency_penalty logit_bias logprobs max_tokens n presence_penalty seed stop stream stream_options suffix temperature top_p user extra_headers extra_query extra_body timeout";
 

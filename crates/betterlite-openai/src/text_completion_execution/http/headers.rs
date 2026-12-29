@@ -9,7 +9,8 @@ use betterlite_models::headers::affinity::add_provider_affinity_header;
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 use serde::{Deserialize, Serialize};
-use serde_with::{OneOrMany, serde_as};
+use serde_with::{DefaultOnNull, OneOrMany, serde_as};
+use std::sync::Arc;
 use subtle::ConstantTimeEq as _;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -41,8 +42,9 @@ pub type ExtraHeaders = IndexMap<String, ExtraHeader>;
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct ScopedHeaders {
     headers: Option<Headers>,
-    #[serde_as(as = "Option<OneOrMany<_>>")]
-    provider_specific_header: Option<Vec<ProviderHeader>>,
+    #[serde(default)]
+    #[serde_as(as = "DefaultOnNull<Arc<OneOrMany<_>>>")]
+    provider_specific_header: Arc<Vec<ProviderHeader>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -59,10 +61,18 @@ impl ScopedHeaders {
         params: &Params,
         provider: &str,
     ) -> Result<Headers, CompletionFailure> {
+        let size = |(key, value): (&String, &HeaderSecret)| {
+            key.len().saturating_add(value.0.expose_secret().len())
+        };
+        let lengths = self.provider_specific_header.iter().map(|entry| {
+            let pairs = entry.extra_headers.iter().map(size);
+            pairs.fold(entry.custom_llm_provider.len(), usize::saturating_add)
+        });
+        check_size("provider_specific_header", lengths)?;
         let mut headers = self.headers.clone().unwrap_or_default();
         let extras = extra.into_iter().flatten();
         headers.extend(extras.map(|(key, value)| (key.clone(), value.0.clone())));
-        for entry in self.provider_specific_header.iter().flatten() {
+        for entry in self.provider_specific_header.iter() {
             let mut scopes = entry.custom_llm_provider.split(',');
             if scopes.any(|scope| scope.trim() == provider) {
                 headers.extend(entry.extra_headers.clone());
@@ -79,10 +89,7 @@ impl ScopedHeaders {
                 headers.insert(name, HeaderSecret(SecretString::from(value)));
             }
         }
-        let lengths = headers.iter().map(|(name, HeaderSecret(secret))| {
-            name.len().saturating_add(secret.expose_secret().len())
-        });
-        check_size("extra_headers", lengths)?;
+        check_size("extra_headers", headers.iter().map(size))?;
         if provider == "text-completion-inception" {
             headers.clear();
         }

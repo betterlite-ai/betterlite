@@ -129,7 +129,7 @@ impl CompletionExecutor {
     pub async fn prepare_text(
         &self,
         deployment: &ChatDeployment,
-        request: &CompletionRequest,
+        input: &CompletionRequest,
         agent_hosts: &Settings,
         (streamed, prepared): (bool, Option<&PreparedOptions>),
     ) -> Result<PreparedText, PreparationError> {
@@ -139,21 +139,18 @@ impl CompletionExecutor {
         let CompletionRoute::Text { model, provider } = &route else {
             return Err(PreparationError::Request(CompletionFailure::route(&route)));
         };
-        let mut built = transport_request(deployment, request, model)?;
+        let mut request = transport_request(deployment, input, model)?;
         if *provider == ProviderId::TextCompletionInception {
-            fim_request(&mut built, request, agent_hosts)?;
+            fim_request(&mut request, input, agent_hosts)?;
         }
         let PreparedOptions { params, headers } = if let Some(options) = prepared {
             options.clone()
         } else {
             let catalog = (snapshot.catalog.as_ref(), sets.as_ref());
-            provider_options(deployment, request, streamed, (model, *provider), catalog).await?
+            provider_options(deployment, input, streamed, (model, *provider), catalog).await?
         };
-        built.optional_params = params;
-        Ok(PreparedText {
-            request: built,
-            headers,
-        })
+        request.optional_params = params;
+        Ok(PreparedText { request, headers })
     }
 
     pub async fn send(

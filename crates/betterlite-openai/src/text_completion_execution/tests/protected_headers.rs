@@ -63,3 +63,21 @@ fn request_debug_redacts_headers() {
     assert!(wire.get("headers").is_none());
     assert!(wire.get("extra_headers").is_none());
 }
+
+#[test]
+fn scope_bytes_before_overrides() {
+    let repeated = "a".repeat(65_511);
+    for (provider, valid) in [("together_ai", true), ("together_ai ", false)] {
+        let body = format!(
+            r#"{{"prompt":"hello","provider_specific_header":[{{"custom_llm_provider":"{provider}","extra_headers":{{"x":"{repeated}"}}}},{{"custom_llm_provider":"together_ai","extra_headers":{{"x":"b"}}}}]}}"#
+        );
+        let request = CompletionRequest::parse(body.as_bytes()).unwrap();
+        let scoped = &request.scoped_headers;
+        let result = scoped.prepare(None, &Params::new(), "together_ai");
+        if valid {
+            assert_eq!(result.unwrap().len(), 1);
+        } else {
+            assert_eq!(result.unwrap_err().status, 400);
+        }
+    }
+}

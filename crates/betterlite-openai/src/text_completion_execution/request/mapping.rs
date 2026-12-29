@@ -1,8 +1,6 @@
 use betterlite_context::non_default_params::{Params, filters::apply_openai_param_overrides};
-use betterlite_models::{
-    fireworks_catalog_metadata::{Catalog, MODEL_COST_KEY_PREFIX},
-    params::{CallType, ParameterPolicy, map_listed_parameters},
-};
+use betterlite_models::fireworks_catalog_metadata::{Catalog, MODEL_COST_KEY_PREFIX};
+use betterlite_models::params::{CallType, ParameterPolicy, map_listed_parameters};
 
 use super::{CompletionFailure, DropParams, Error, INVALID_TYPE, Object, Parameters};
 use super::{ProviderId, Value, convert, refusal};

@@ -879,3 +879,33 @@ def test_sync_keyword_failure(policy_server: TextServer) -> None:
             with pytest.raises(StopIteration):
                 next(result)
     assert not policy_server.calls
+
+
+@pytest.mark.parametrize("provider", ["fireworks_ai", "text-completion-openai"])
+@pytest.mark.parametrize("by_count", [True, False])
+def test_text_scope_limits(policy_server: TextServer, provider: str, *, by_count: bool) -> None:
+    name = "x-scope"
+    capacity = 65_536 - 2 * (len(provider) + len(name)) - len("end")
+    count, width = (255, 1) if by_count else (1, capacity)
+    scopes: list[JsonValue] = [
+        {"custom_llm_provider": provider, "extra_headers": {name: "x" * width}}
+    ] * count
+    scopes.append({"custom_llm_provider": provider, "extra_headers": {name: "end"}})
+    text_completion(
+        prompt="hi", model=TEXT_MODEL, api_base=policy_server.url, api_key=GOOD_KEY,
+        provider_specific_header=scopes,
+    )
+    if by_count:
+        scopes.append(scopes[-1])
+    else:
+        scopes[-1] = {"custom_llm_provider": provider, "extra_headers": {name: "ends"}}
+    with pytest.raises(BadRequestError, match="provider_specific_header"):
+        text_completion(
+            prompt="hi", model=TEXT_MODEL, api_base=policy_server.url, api_key=GOOD_KEY,
+            provider_specific_header=scopes,
+        )
+    (sent,) = policy_server.calls
+    if provider == TEXT_PROVIDER:
+        assert header_of(sent, name) == "end"
+    else:
+        assert name not in sent["headers"]

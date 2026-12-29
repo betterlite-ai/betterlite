@@ -550,3 +550,50 @@ async fn inception_fim_reaches_the_fim_endpoint(#[case] path: &str, #[case] body
         answered.sent
     );
 }
+
+#[rstest]
+#[case::unmatched("fireworks_ai", 255, 1, true)]
+#[case::too_many_unmatched("fireworks_ai", 256, 1, false)]
+#[case::unmatched_bytes("fireworks_ai", 1, 65495, true)]
+#[case::too_large_unmatched("fireworks_ai", 1, 65496, false)]
+#[case::overrides("text-completion-openai", 255, 1, true)]
+#[case::too_many_overrides("text-completion-openai", 256, 1, false)]
+#[case::override_bytes("text-completion-openai", 1, 65475, true)]
+#[case::too_large_overrides("text-completion-openai", 1, 65476, false)]
+#[tokio::test]
+async fn gateway_text_scope_limits(
+    #[case] provider: &str,
+    #[case] repeats: usize,
+    #[case] size: usize,
+    #[case] accepted: bool,
+) {
+    let response = reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        HOSTED_TEXT_REPLY,
+    );
+    let upstream = serve_http(response, Duration::ZERO).unwrap();
+    let (app, _state, _test) =
+        hooked_app("openai/gpt-3.5-turbo-instruct", upstream.address, "").await;
+    let scope = |value: &str| {
+        format!(r#"{{"custom_llm_provider":"{provider}","extra_headers":{{"x-scope":"{value}"}}}}"#)
+    };
+    let mut scopes = vec![scope(&"x".repeat(size)); repeats];
+    scopes.push(scope("end"));
+    let entries = scopes.join(",");
+    let body =
+        format!(r#"{{"model":"routed","prompt":"hello","provider_specific_header":[{entries}]}}"#);
+    let result = exchange(app, posted("/v1/completions", &body), upstream).await;
+    if accepted {
+        let headers = result.unwrap().head.to_ascii_lowercase();
+        assert_eq!(
+            headers.contains("x-scope: end"),
+            provider == "text-completion-openai"
+        );
+    } else {
+        let Err(message) = result else {
+            panic!("oversized scoped headers reached the provider")
+        };
+        assert!(message.contains("provider_specific_header"));
+    }
+}
