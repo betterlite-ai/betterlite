@@ -1,3 +1,5 @@
+mod tests;
+
 use super::response;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_model_patterns::{
@@ -39,21 +41,23 @@ impl CredentialSource for RouteCatalog<'_> {
         model_id: &str,
         _team_id: Option<&str>,
     ) -> Result<Option<JsonObject>, Infallible> {
-        let rows = &self.server.executor.deployments;
-        Ok(self.deployment(model_id).map(|row| {
-            let mut fields = credentials_for_deployment(row);
-            if provider_name(&row.provider) == "vertex_ai"
-                && let Some(index) = rows.iter().position(|item| ptr::addr_eq(item, row))
-                && let Some(vertex) = deployment_fields(&self.server.config, index)
-            {
-                fields.extend(vertex);
-            }
-            fields
-        }))
+        Ok(self.deployment(model_id).map(|row| self.fields(row)))
     }
 }
 
 impl RouteCatalog<'_> {
+    pub(super) fn fields(&self, row: &ChatDeployment) -> JsonObject {
+        let rows = &self.server.executor.deployments;
+        let mut fields = credentials_for_deployment(row);
+        if provider_name(&row.provider) == "vertex_ai"
+            && let Some(index) = rows.iter().position(|item| ptr::addr_eq(item, row))
+            && let Some(vertex) = deployment_fields(&self.server.config, index)
+        {
+            fields.extend(vertex);
+        }
+        fields
+    }
+
     fn deployment(&self, model_id: &str) -> Option<&ChatDeployment> {
         self.server
             .executor
@@ -207,7 +211,7 @@ pub(super) fn text_field(credentials: &JsonObject, name: &str) -> Option<String>
         Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
     }
 }
-fn provider_name(provider: &Provider) -> String {
+pub(super) fn provider_name(provider: &Provider) -> String {
     match provider {
         Provider::OpenAi { .. } => String::from("openai"),
         Provider::Unsupported { model } => model
@@ -215,5 +219,3 @@ fn provider_name(provider: &Provider) -> String {
             .map_or_else(|| model.clone(), |(name, _rest)| name.to_owned()),
     }
 }
-#[path = "../../../../betterlite-provider/src/vertex_service_dispatch/tests/vertex_routes.rs"]
-mod vertex_routes;

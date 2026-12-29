@@ -17,26 +17,27 @@ use betterlite_router_ports::proxy_router::{parts::RouterParts, router::ProxyRou
 use rstest::rstest;
 use serde::Deserialize;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
-use super::RouteCatalog;
+use super::super::RouteCatalog;
 use crate::api::file_content_route::catalog::{ConfigCatalog, vertex_fields};
 use crate::routes::tests::{router, state_in};
 use crate::state::ServerState;
-use std::sync::Arc;
 
 const FILES: &str = include_str!(
-    "../../../../../tools/oracle/cases/api/vertex-services/native-file-lifecycle.yaml"
+    "../../../../../../../tools/oracle/cases/api/vertex-services/native-file-lifecycle.yaml"
 );
 const BATCHES: &str = include_str!(
-    "../../../../../tools/oracle/cases/api/vertex-services/native-batch-lifecycle.yaml"
+    "../../../../../../../tools/oracle/cases/api/vertex-services/native-batch-lifecycle.yaml"
 );
-const DISCOVERY: &str =
-    include_str!("../../../../../tools/oracle/cases/api/vertex-services/discovery-search.yaml");
+const DISCOVERY: &str = include_str!(
+    "../../../../../../../tools/oracle/cases/api/vertex-services/discovery-search.yaml"
+);
 const RAG: &str =
-    include_str!("../../../../../tools/oracle/cases/api/vertex-services/rag-vector.yaml");
+    include_str!("../../../../../../../tools/oracle/cases/api/vertex-services/rag-vector.yaml");
 
 #[derive(Deserialize)]
 struct Scenario {
@@ -93,9 +94,7 @@ async fn upstream(server: Serving) -> Captured {
     tasks.join_next().await.unwrap().unwrap().unwrap()
 }
 
-#[tokio::test]
-async fn catalogs_resolve_the_same_deployment_without_exporting_its_account() {
-    let config = r#"
+const DEPLOYMENTS: &str = r#"
 general_settings: {master_key: sk-test}
 model_list:
   - model_name: north
@@ -105,11 +104,18 @@ model_list:
     litellm_params: {model: vertex_ai/gemini-2.5-flash, api_base: "https://same.example", vertex_credentials: s.json, gcs_bucket_name: beta}
     model_info: {id: second}
 "#;
+
+fn filtered_deployments() -> Arc<ServerState> {
     let case = Scenario {
-        config: config.to_owned(),
+        config: DEPLOYMENTS.to_owned(),
         env: BTreeMap::from([("LITELLM_ENVIRONMENT".to_owned(), "production".to_owned())]),
     };
-    let server = boot(&case);
+    boot(&case)
+}
+
+#[tokio::test]
+async fn batch_catalog_resolves_the_selected_account_and_bucket() {
+    let server = filtered_deployments();
     let list = RouteCatalog { server: &server };
     let fields = list
         .credentials_with_provider("south", None)
@@ -120,6 +126,11 @@ model_list:
         Json::Text("s.json".to_owned())
     );
     assert_eq!(fields["gcs_bucket_name"], Json::Text("beta".to_owned()));
+}
+
+#[tokio::test]
+async fn file_catalog_pins_the_active_deployment_privately() {
+    let server = filtered_deployments();
     let files = ConfigCatalog {
         router: server.shared.router.get().unwrap(),
     };
@@ -147,7 +158,7 @@ model_list:
 }
 
 #[tokio::test]
-async fn named_account_overrides_the_inline_bucket_on_the_selected_deployment() {
+async fn named_account_overrides_inline() {
     let config = "
 general_settings: {master_key: sk-test}
 credential_list:
@@ -248,17 +259,23 @@ async fn gateway_posts_converted_jsonl_to_the_selected_bucket() {
     assert!(captured.head.contains("Bearer "));
 }
 
+#[rstest]
+#[case::model("model", r#""next_page_token":"continue""#)]
+#[case::target("target_model_names", r#""has_more":true"#)]
 #[tokio::test]
-async fn gateway_lists_vertex_jobs_with_model_credentials() {
+async fn gateway_lists_vertex_jobs_with_model_credentials(
+    #[case] selector: &str,
+    #[case] expected: &str,
+) {
     let output = r#"{"batchPredictionJobs":[],"nextPageToken":"continue"}"#;
     let server = serve(reply("200 OK", &[], output), Duration::ZERO).unwrap();
     let gateway = app(BATCHES, &format!("http://{}", server.address));
-    let request = Request::get("/v1/batches?model=north&limit=2")
+    let request = Request::get(format!("/v1/batches?{selector}=north&limit=2"))
         .header("authorization", "Bearer oracle-master")
         .body(Body::empty())
         .unwrap();
     let body = call(gateway, request, StatusCode::OK).await;
-    assert!(body.contains("continue"), "{body}");
+    assert!(body.contains(expected), "{body}");
     let captured = upstream(server).await;
     assert!(
         captured.line.contains("batchPredictionJobs?pageSize=2"),
@@ -285,6 +302,10 @@ async fn registry_selects_the_vertex_search_backend(
     #[case] suffix: &str,
     #[case] result: &str,
 ) {
+    check_search_backend(source, suffix, result).await;
+}
+
+async fn check_search_backend(source: &str, suffix: &str, result: &str) {
     let server = serve(
         reply("200 OK", &[("content-type", "application/json")], result),
         Duration::ZERO,
@@ -304,6 +325,26 @@ async fn registry_selects_the_vertex_search_backend(
     assert!(captured.body.contains("show notes"));
 }
 
+#[rstest]
+#[case::list("[]")]
+#[case::text("''")]
+#[tokio::test]
+async fn empty_search_mock_reaches_vertex(#[case] mock: &str) {
+    let source = DISCOVERY
+        .replace(
+            "  model_list: []",
+            &format!(
+                "  model_list: []\n  credential_list:\n    - credential_name: sample\n      credential_info: {{}}\n      credential_values: {{mock_response: {mock}}}"
+            ),
+        )
+        .replace(
+            "        vector_store_id: docs",
+            "        vector_store_id: docs\n        litellm_credential_name: sample",
+        );
+    let result = r#"{"results":[{"chunk":{"id":"a","content":"answer"}}]}"#;
+    check_search_backend(&source, ":search", result).await;
+}
+
 #[tokio::test]
 async fn gateway_posts_the_rag_corpus_body() {
     let output = r#"{"name":"projects/oracle-project/locations/us-central1/ragCorpora/9","display_name":"notes"}"#;
@@ -312,10 +353,15 @@ async fn gateway_posts_the_rag_corpus_body() {
         Duration::ZERO,
     )
     .unwrap();
-    let guarded = RAG.replace(
-        "vector_store_id: docs",
-        "vector_store_id: docs\n        vertex_credentials: {type: gdch_service_account}",
-    );
+    let guarded = RAG
+        .replace(
+            "vector_store_id: docs",
+            "vector_store_id: docs\n        vertex_credentials: {type: gdch_service_account}",
+        )
+        .replace(
+            "credential_values: {api_base:",
+            "credential_values: {mock_response: {}, api_base:",
+        );
     let gateway = app(&guarded, &format!("http://{}", server.address));
     let input = r#"{"name":"notes","vector_store_id":"docs","custom_llm_provider":"vertex_ai","litellm_credential_name":"corpus","metadata":{"team":"readers"}}"#;
     let request = Request::post("/vector_stores")
@@ -331,28 +377,94 @@ async fn gateway_posts_the_rag_corpus_body() {
     assert!(captured.body.contains("readers"));
 }
 
+#[rstest]
+#[case::text("sample", "sample query")]
+#[case::list("[{text: custom mock}]", "custom mock")]
 #[tokio::test]
-async fn registered_mock_returns_without_vertex_authentication() {
-    let source = "
+async fn registered_mock_returns_without_vertex_authentication(
+    #[case] mock: &str,
+    #[case] expected: &str,
+) {
+    let source = format!(
+        "
 config: |
-  general_settings: {master_key: oracle-master}
+  general_settings: {{master_key: oracle-master}}
   model_list: []
   vector_store_registry:
     - vector_store_name: notes
-      litellm_params: {vector_store_id: docs, custom_llm_provider: vertex_ai/search_api, litellm_credential_name: sample}
+      litellm_params: {{vector_store_id: docs, custom_llm_provider: vertex_ai/search_api, litellm_credential_name: sample}}
   credential_list:
     - credential_name: sample
-      credential_info: {}
-      credential_values: {mock_response: sample}
-env: {}
-";
+      credential_info: {{}}
+      credential_values: {{mock_response: {mock}}}
+env: {{}}
+"
+    );
     let request = Request::post("/vector_stores/docs/search")
         .header("authorization", "Bearer oracle-master")
         .header("content-type", "application/json")
         .body(Body::from(r#"{"query":"notes"}"#))
         .unwrap();
+    let body = call(app(&source, ""), request, StatusCode::OK).await;
+    assert!(body.contains(expected), "{body}");
+}
+
+#[tokio::test]
+async fn create_mock_returns_without_vertex_authentication() {
+    let source = "
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list: []
+  credential_list:
+    - credential_name: sample
+      credential_info: {}
+      credential_values: {mock_response: {id: test-corpus}}
+env: {}
+";
+    let request = Request::post("/vector_stores")
+        .header("authorization", "Bearer oracle-master")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            r#"{"name":"notes","custom_llm_provider":"vertex_ai","litellm_credential_name":"sample"}"#,
+        ))
+        .unwrap();
     let body = call(app(source, ""), request, StatusCode::OK).await;
-    assert!(body.contains("sample query"), "{body}");
+    assert!(body.contains("test-corpus"), "{body}");
+}
+
+#[rstest]
+#[case::create("/v1/vector_stores")]
+#[case::search("/vector_stores/docs/search")]
+#[case::update("/v1/vector_stores/docs")]
+#[tokio::test]
+async fn vector_store_rejects_vertex_fields(
+    #[case] path: &str,
+    #[values(
+        "vertex_credentials",
+        "vertex_ai_credentials",
+        "vertex_project",
+        "vertex_ai_project",
+        "vertex_location",
+        "vertex_ai_location"
+    )]
+    field: &str,
+) {
+    let input = format!(r#"{{"name":"notes","query":"notes","{field}":"caller-value"}}"#);
+    let request = Request::post(path)
+        .header("authorization", "Bearer oracle-master")
+        .header("content-type", "application/json")
+        .body(Body::from(input))
+        .unwrap();
+    let body = call(
+        app(DISCOVERY, "http://127.0.0.1:1"),
+        request,
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    assert_eq!(
+        body,
+        format!(r#"{{"detail":"{field} is reserved for server configuration"}}"#)
+    );
 }
 
 #[rstest]
