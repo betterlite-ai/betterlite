@@ -2,9 +2,13 @@
 
 use std::time::Duration;
 
+use betterlite_redis::redis_client_factories::dispatch::build_client;
+use betterlite_redis::redis_connection_settings::model::settings::{ClientKind, RedisOverrides};
+use betterlite_redis::redis_connection_settings::resolve::resolve_redis_kwargs;
+use betterlite_redis::redis_live_client::LiveClientError;
 use futures_util::future::join;
 use futures_util::{SinkExt as _, StreamExt as _};
-use redis::{ValueCodec, from_redis_value};
+use redis::{ValueCodec, cmd, from_redis_value};
 use rstest::rstest;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
@@ -247,6 +251,57 @@ async fn live_cluster_url_negotiates_resp3_before_discovery(
         .unwrap();
     assert_eq!(cache.unwrap().redis_major_version, 8);
     tasks.shutdown().await;
+}
+
+#[rstest]
+#[case::resp2(2, None)]
+#[case::resp3(3, Some(3))]
+#[tokio::test]
+async fn live_cluster_driver_uses_protocol_and_retry_limit(
+    #[case] protocol: u16,
+    #[case] proto: Option<u16>,
+) {
+    let seed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = seed.local_addr().unwrap().port();
+    let nodes = seeds(port);
+    let overrides = serde_json::from_str::<RedisOverrides>(&format!(
+        r#"{{"startup_nodes":{nodes},"protocol":{protocol},"cluster_error_retry_attempts":2}}"#
+    ))
+    .unwrap();
+    let settings = resolve_redis_kwargs(overrides, ClientKind::Async, &environment(&[])).unwrap();
+    let record = build_client(&settings, ClientKind::Async).unwrap();
+    let wire = wiring();
+    let query = async {
+        let client = wire.factory.open_async(&record, None).await.unwrap();
+        let error = client
+            .query::<String>(cmd("GET").arg("entry"))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, LiveClientError::Redis(source) if source.code() == Some("TRYAGAIN"))
+        );
+    };
+    let serve = async {
+        let slots = format!("*1\r\n*3\r\n:0\r\n:16383\r\n*2\r\n$9\r\n127.0.0.1\r\n:{port}\r\n");
+        let mut connection = negotiated(&seed, proto).await;
+        await_discovery(&mut connection).await;
+        connection.send(slots.into_bytes()).await.unwrap();
+        answer_held_ping(&mut connection).await;
+        for _attempt in 0..3 {
+            let frame = connection.next().await.unwrap().unwrap();
+            assert_eq!(
+                from_redis_value::<Vec<String>>(frame).unwrap(),
+                ["GET", "entry"]
+            );
+            connection
+                .send(b"-TRYAGAIN later\r\n".to_vec())
+                .await
+                .unwrap();
+        }
+    };
+    timeout(Duration::from_secs(8), join(query, serve))
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
