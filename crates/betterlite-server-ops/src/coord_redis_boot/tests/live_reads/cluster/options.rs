@@ -127,7 +127,8 @@ async fn live_concurrent_misses_are_bounded_independently_of_working_clients() {
     assert!(cache.admin.ping(None).await.unwrap());
     assert_eq!(reader.reads.lock().unwrap().len(), 5);
     drop(waiting);
-    assert!(start(200).is_ok());
+    let retried = start(200).unwrap();
+    assert!(Arc::ptr_eq(&retried, &start(200).unwrap()));
     tasks.shutdown().await;
 }
 

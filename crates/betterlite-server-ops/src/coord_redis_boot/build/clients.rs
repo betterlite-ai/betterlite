@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_redis::cache_primitives::version::RedisVersionValue;
@@ -11,9 +10,8 @@ use betterlite_redis::redis_client_reuse::store::{AsyncTarget, ClientInitializer
 use betterlite_redis::redis_client_reuse::transport::{RedisCacheFamily, RedisTransport};
 use betterlite_redis::redis_connection_settings::model::scalars::PassthroughValue;
 use betterlite_redis::redis_connection_settings::model::settings::{
-    ClientKind, RedisConnectionSettings as Settings,
+    ClientKind, RedisConnectionSettings,
 };
-use betterlite_redis::redis_connection_settings::secret_reads::ENVIRONMENT_KWARGS;
 use betterlite_redis::redis_connection_settings::target::resolve_target;
 use futures_util::future::BoxFuture;
 use redis::{InfoDict, cmd};
@@ -27,7 +25,9 @@ use crate::coord_redis_boot::error::CoordRedisError;
 use crate::coord_redis_boot::init::{assemble, setup_health_pings};
 use crate::redis_cache_wiring::build::RedisCacheWiring;
 
-async fn pool(live: &LiveRequest) -> Result<Option<(Settings, PoolConfig)>, CoordRedisError> {
+async fn pool(
+    live: &LiveRequest,
+) -> Result<Option<(RedisConnectionSettings, PoolConfig)>, CoordRedisError> {
     let kind = ClientKind::Async;
     let (mut settings, copy) =
         client_environment(&live.request, &live.secrets, &live.references, kind).await?;
@@ -44,7 +44,7 @@ async fn pool(live: &LiveRequest) -> Result<Option<(Settings, PoolConfig)>, Coor
 
 struct SavedArguments {
     live: Arc<LiveRequest>,
-    constructor_pool: Option<(Settings, PoolConfig)>,
+    constructor_pool: Option<(RedisConnectionSettings, PoolConfig)>,
 }
 
 impl ClientInitializer for SavedArguments {
@@ -81,9 +81,9 @@ impl SavedArguments {
                 && let Some(steps) = number.as_i64()
             {
                 // A negative divisor has the same multiples. Larger periods exceed the isolation counter.
-                *number = u32::try_from(steps.unsigned_abs())
-                    .unwrap_or_default()
-                    .into();
+                *number = serde_json::Number::from(
+                    u32::try_from(steps.unsigned_abs()).unwrap_or_default(),
+                );
             }
         } else if let Some((pooled, config)) = resolved
             && (settings.url.is_some()
@@ -152,9 +152,4 @@ where
     let bytes = serde_json::to_vec(args).map_err(|source| CoordRedisError::Overrides { source })?;
     let hash = hex::encode(Sha256::digest(&bytes));
     Ok(format!("async-redis-client-{hash}"))
-}
-
-pub(super) fn environment_key(copy: &BTreeMap<String, String>) -> Result<String, CoordRedisError> {
-    let args = ENVIRONMENT_KWARGS.map(|key| copy.get(&format!("REDIS_{}", key.to_uppercase())));
-    constructor_cache_key(args.as_slice())
 }
