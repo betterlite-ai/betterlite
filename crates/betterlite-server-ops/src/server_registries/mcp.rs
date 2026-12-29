@@ -26,14 +26,11 @@ use betterlite_mcp::dcr_hydration::DcrHydration;
 use betterlite_mcp::discovery_slots::clock::TokioClock;
 use betterlite_mcp::discovery_slots::settings::DiscoverySettings;
 use betterlite_mcp::oauth_metadata_cache::OAuthMetadataCache;
-use betterlite_mcp::openapi_tools::transport::ProxiedTransport;
 use betterlite_mcp::registry::servers::SharedRegistry;
 use betterlite_mcp::registry_reload::RegistryMutator;
 use betterlite_mcp::registry_reload::cleanup::ToolRoutingCleanup as _;
 use betterlite_mcp::registry_reload::owners::ToolOwnerInitialization as _;
-use betterlite_mcp::registry_reload::ports::{
-    CacheInvalidator, SharedToolOwners, ToolRegistrySink as _,
-};
+use betterlite_mcp::registry_reload::ports::SharedToolOwners;
 use betterlite_mcp::server_build::ServerBuilder;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
@@ -46,35 +43,8 @@ use self::error::McpRegistryError;
 use self::parts::{Collaborators, collaborators, prefix_policy, readers};
 use self::ports::{
     DbClientStore, DbServerRows, DiscoveryInvalidator, HttpMetadataFetcher, InstructionsCacheCell,
-    McpSlots, ToolListerCell,
+    McpSlots, RegistryToolSink, ToolListerCell,
 };
-
-type Routes = BTreeMap<String, String>;
-type Handlers = BTreeMap<String, (String, Routes)>;
-
-#[derive(Default)]
-struct Registration {
-    server_id: String,
-    tool: String,
-}
-
-#[derive(Clone)]
-pub struct Registrations {
-    tools: Arc<ToolRegistry>,
-    owners: SharedToolOwners,
-    transport: Arc<ProxiedTransport>,
-    handlers: Arc<Mutex<Handlers>>,
-    current: Arc<Mutex<Registration>>,
-    caches: DiscoveryInvalidator,
-}
-
-// Config loads and admin writes invalidate each server immediately before installing its spec.
-impl CacheInvalidator for Registrations {
-    fn invalidate_server(&self, server_id: &str) {
-        self.begin_server(server_id);
-        self.caches.invalidate_server(server_id);
-    }
-}
 
 type McpBuilder<'registry> =
     ServerBuilder<'registry, DbCipher, HttpMetadataFetcher, ConfigStdioPolicy, McpSlots>;
@@ -88,9 +58,9 @@ type McpMutator<'registry> = RegistryMutator<
     DbServerRows,
     DcrHydration<DbClientStore>,
     ToolListerCell,
-    Registrations,
+    RegistryToolSink,
     InstructionsCacheCell,
-    Registrations,
+    DiscoveryInvalidator,
     SystemResolver,
 >;
 
@@ -117,7 +87,6 @@ pub struct McpRegistry {
     pub slots: Arc<McpSlots>,
     pub prefixes: PrefixPolicy,
     pub parts: Collaborators,
-    pub registrations: Registrations,
 }
 
 impl McpRegistry {
@@ -137,14 +106,6 @@ impl McpRegistry {
             config_servers: RwLock::default(),
             tools: held.tools,
             owners: held.owners,
-            registrations: Registrations {
-                tools: Arc::clone(&parts.sink.tools),
-                owners: Arc::clone(&parts.sink.owners),
-                transport: Arc::clone(&parts.sink.transport),
-                handlers: Arc::default(),
-                current: Arc::default(),
-                caches: parts.invalidator.clone(),
-            },
             oauth_metadata: held.oauth_metadata,
             byok_credentials: Arc::new(ByokCredentialCache {
                 max_size: BYOK_CREDENTIAL_CACHE_MAX_SIZE,
@@ -172,7 +133,7 @@ impl McpRegistry {
     // reload_servers_from_database, the startup sync and the periodic job's one entry point
     pub async fn reload_servers_from_database(&self) -> Result<(), McpRegistryError> {
         let builder = self.builder();
-        self.mutator(&builder).reload_and_cleanup().await?;
+        self.mutator(&builder).reload_and_prune_owners().await?;
         Ok(())
     }
 
@@ -190,13 +151,13 @@ impl McpRegistry {
         let builder = self.builder();
         let parts = &self.parts;
         let loader = ConfigLoader {
-            builder: &builder.0,
+            builder: &builder,
             slots: &self.slots,
             registry: Arc::clone(&self.servers),
             dcr: &parts.dcr,
-            tools: &builder.1,
+            tools: &parts.sink,
             instructions: self.instructions.as_ref(),
-            caches: &builder.1,
+            caches: &parts.invalidator,
             spec_fetcher: &parts.spec_fetcher,
             client: parts.client.as_ref(),
             id_jag_gap: parts.id_jag_gap.as_deref(),
@@ -225,9 +186,9 @@ impl McpRegistry {
             .unwrap_or_else(PoisonError::into_inner) = configured;
     }
 
-    fn builder(&self) -> (McpBuilder<'_>, Registrations) {
+    fn builder(&self) -> McpBuilder<'_> {
         let parts = &self.parts;
-        let builder = ServerBuilder {
+        ServerBuilder {
             decryptor: parts.cipher.as_ref(),
             env_cipher: parts.cipher.as_ref(),
             fetcher: &parts.fetcher,
@@ -235,28 +196,23 @@ impl McpRegistry {
             stdio: &parts.stdio,
             slots: self.slots.as_ref(),
             prefixes: self.prefixes.clone(),
-        };
-        let registrations = Registrations {
-            current: Arc::default(),
-            ..self.registrations.clone()
-        };
-        (builder, registrations)
+        }
     }
 
     fn mutator<'registry>(
         &'registry self,
-        builder: &'registry (McpBuilder<'registry>, Registrations),
+        builder: &'registry McpBuilder<'registry>,
     ) -> McpMutator<'registry> {
         let parts = &self.parts;
         RegistryMutator {
-            builder: &builder.0,
+            builder,
             registry: Arc::clone(&self.servers),
             slots: Arc::clone(&self.slots),
             rows: &parts.rows,
-            tools: &builder.1,
+            tools: &parts.sink,
             owners: Arc::clone(&self.owners),
             instructions: self.instructions.as_ref(),
-            caches: &builder.1,
+            caches: &parts.invalidator,
             dcr: &parts.dcr,
             lister: Arc::clone(&self.lister),
             tasks: parts.tasks.clone(),

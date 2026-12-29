@@ -76,7 +76,7 @@ pub(super) fn start_discovery(registry: &McpRegistry) {
         instructions: registry.instructions.as_ref(),
         tasks: parts.tasks.clone(),
         lister: Arc::clone(&registry.lister),
-        tools: &registry.registrations,
+        tools: &parts.sink,
         rows: &parts.rows,
         dcr: &parts.dcr,
         caches: &parts.invalidator,

@@ -179,30 +179,21 @@ impl OpenApiToolSink for FakeSink {
 }
 
 impl ToolRegistrySink for FakeSink {
-    fn begin_server(&self, _server_id: &str) {}
-
-    fn stage(&self) -> Self {
-        Self::default()
-    }
-    fn apply(&self, staged: Self) {
-        let changes = staged.state.into_inner().unwrap();
+    fn unregister_prefix(&self, prefix: &str) -> usize {
         let mut state = self.state.lock().unwrap();
-        state.tools.extend(changes.tools);
-        state.owners.extend(changes.owners);
-    }
-    fn retire(&self, server: &MCPServer, keep: &mut ToolOwners) {
-        use crate::server_utils::prefixes::get_server_prefix;
-        let policy = PrefixPolicy::default();
-        let root = get_server_prefix(server, &policy).replace(' ', "_");
-        if server.fields.spec_path.as_deref().is_none_or(str::is_empty) || root.is_empty() {
-            return;
-        }
-        let prefix = format!("{root}{}", policy.separator);
-        let mut state = self.state.lock().unwrap();
-        state.unregistered.push(prefix.clone());
-        state
+        state.unregistered.push(prefix.to_owned());
+        let doomed: Vec<String> = state
             .tools
-            .retain(|name| !name.starts_with(&prefix) || keep.mapping.contains_key(name));
+            .iter()
+            .filter(|name| name.starts_with(prefix))
+            .cloned()
+            .collect();
+        for name in &doomed {
+            state.tools.remove(name);
+        }
+        // significant_drop_tightening cannot see that the loop needs the guard
+        drop(state);
+        doomed.len()
     }
 }
 

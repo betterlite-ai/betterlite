@@ -24,13 +24,11 @@ use betterlite_mcp::oauth_discovery::fetch::{FetchError, FetchedDocument, Metada
 use betterlite_mcp::oauth_metadata_cache::OAuthMetadataCache;
 use betterlite_mcp::openapi_tools::tool::{OpenApiTool, OpenApiToolConfig};
 use betterlite_mcp::openapi_tools::transport::{OpenApiTransport, ProxiedTransport};
-use betterlite_mcp::registry::tool_owner::ToolOwners;
 use betterlite_mcp::registry_reload::ports::{
     CacheInvalidator, ServerRows, SharedToolOwners, ToolListError, ToolLister,
     ToolRegistrySink as ToolPrefixSink,
 };
 use betterlite_mcp::server_record::MCPServer;
-use betterlite_mcp::tool_registry::handler::LocalTool;
 use betterlite_mcp::tool_registry::openapi_handler::OpenApiToolHandler;
 use betterlite_mcp::tool_registry::registry::ToolRegistry;
 use betterlite_mcp::tools::schemas::McpTool;
@@ -42,7 +40,6 @@ use http::StatusCode;
 use tokio::sync::OnceCell;
 use tokio::time;
 
-use super::{Registrations, Routes};
 pub type McpSlots = DiscoverySlots<HttpMetadataFetcher, TokioClock>;
 // startup opens the database after the registry exists, so the database readers share this slot and the lifespan fills it once
 pub type DatabaseSlot = Arc<OnceCell<RoutedStores>>;
@@ -75,7 +72,6 @@ impl ServerRows for DbServerRows {
 }
 
 // _invalidate_server_definition_caches: the three discovery lists and the OAuth metadata cache
-#[derive(Clone)]
 pub struct DiscoveryInvalidator {
     pub lists: Arc<Lists>,
     pub oauth_metadata: OAuthMetadataCache,
@@ -88,7 +84,7 @@ impl CacheInvalidator for DiscoveryInvalidator {
     }
 }
 
-impl ServerDefinitionCaches for Registrations {
+impl ServerDefinitionCaches for DiscoveryInvalidator {
     fn invalidate(&self, server_id: &str) {
         self.invalidate_server(server_id);
     }
@@ -136,13 +132,14 @@ impl MetadataFetcher for HttpMetadataFetcher {
     }
 }
 
+// the registry's OpenAPI tools call out through the shared proxied client, and their owners land in the one tool name map
 pub struct RegistryToolSink {
     pub tools: Arc<ToolRegistry>,
     pub owners: SharedToolOwners,
     pub transport: Arc<ProxiedTransport>,
 }
 
-impl OpenApiToolSink for Registrations {
+impl OpenApiToolSink for RegistryToolSink {
     fn register_tool(
         &self,
         name: &str,
@@ -150,12 +147,6 @@ impl OpenApiToolSink for Registrations {
         input_schema: Object,
         config: OpenApiToolConfig,
     ) {
-        let mut current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
-        name.clone_into(&mut current.tool);
-        let mut handlers = self.handlers.lock().unwrap_or_else(PoisonError::into_inner);
-        if !current.server_id.is_empty() {
-            handlers.insert(name.to_owned(), (current.server_id.clone(), Routes::new()));
-        }
         let transport: Arc<dyn OpenApiTransport> = Arc::<ProxiedTransport>::clone(&self.transport);
         let handler = OpenApiToolHandler {
             tool: OpenApiTool::new(config),
@@ -167,13 +158,6 @@ impl OpenApiToolSink for Registrations {
 
     fn set_tool_owner(&self, tool_name: &str, server_prefix: &str) {
         let mut owners = self.owners.write().unwrap_or_else(PoisonError::into_inner);
-        let current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut handlers = self.handlers.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((id, routes)) = handlers.get_mut(&current.tool)
-            && *id == current.server_id
-        {
-            routes.insert(tool_name.to_owned(), server_prefix.to_owned());
-        }
         owners
             .mapping
             .insert(tool_name.to_owned(), server_prefix.to_owned());
@@ -183,63 +167,10 @@ impl OpenApiToolSink for Registrations {
     fn rebuild_tool_name_mapping(&self) {}
 }
 
-impl ToolPrefixSink for Registrations {
-    fn begin_server(&self, server_id: &str) {
-        let mut current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
-        server_id.clone_into(&mut current.server_id);
+impl ToolPrefixSink for RegistryToolSink {
+    fn unregister_prefix(&self, prefix: &str) -> usize {
+        self.tools.unregister_tools_with_prefix(prefix)
     }
-
-    fn stage(&self) -> Self {
-        Self {
-            tools: Arc::default(),
-            owners: Arc::default(),
-            handlers: Arc::default(),
-            current: Arc::default(),
-            ..self.clone()
-        }
-    }
-
-    fn apply(&self, staged: Self) {
-        let mut owners = self.owners.write().unwrap_or_else(PoisonError::into_inner);
-        let mut handlers = self.handlers.lock().unwrap_or_else(PoisonError::into_inner);
-        for tool in staged.tools.list_tools(None) {
-            install(&self.tools, tool);
-        }
-        let origins = staged.handlers;
-        handlers.append(&mut origins.lock().unwrap_or_else(PoisonError::into_inner));
-        let batch = staged.owners.read().unwrap_or_else(PoisonError::into_inner);
-        owners.mapping.extend(batch.mapping.clone());
-    }
-
-    fn retire(&self, server: &MCPServer, keep: &mut ToolOwners) {
-        let mut handlers = self.handlers.lock().unwrap_or_else(PoisonError::into_inner);
-        handlers.retain(|name, (id, routes)| {
-            if *id != server.fields.server_id {
-                for (route, prefix) in routes {
-                    let entry = keep.mapping.entry(route.clone());
-                    entry.or_insert_with(|| prefix.clone());
-                }
-                return true;
-            }
-            let overlapping = self.tools.list_tools(Some(name));
-            let _removed = self.tools.unregister_tools_with_prefix(name);
-            for other in overlapping {
-                if other.name != *name {
-                    install(&self.tools, other);
-                }
-            }
-            false
-        });
-    }
-}
-
-fn install(registry: &ToolRegistry, tool: LocalTool) {
-    registry.register_tool(
-        &tool.name,
-        &tool.description,
-        tool.input_schema,
-        tool.handler,
-    );
 }
 
 pub struct DbClientStore {
