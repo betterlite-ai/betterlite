@@ -768,14 +768,14 @@ fn wildcard_groups_share_the_same_target_storage() {
 
 const LEVELS: i64 = 64;
 
-fn assert_suffix(hop: &Ordered, model: &str, current: i64) {
-    let orders = hop.targets().map(|target| {
+fn matches_suffix(hop: &Ordered, model: &str, current: i64) -> bool {
+    let actual = hop.targets().map(|target| {
         let wire = serde_json::to_string(&target).unwrap();
-        let fields: RequestMap = serde_json::from_str(&wire).unwrap();
-        assert_eq!(fields.get("model"), Some(&text(model)));
-        fields.get("_target_order").and_then(integer).unwrap()
+        let mut fields: RequestMap = serde_json::from_str(&wire).unwrap();
+        let order = fields.get("_target_order").and_then(integer).unwrap();
+        (fields.shift_remove("model").unwrap(), order)
     });
-    assert!(orders.eq(current.saturating_add(1)..=LEVELS));
+    actual.eq((current.saturating_add(1)..=LEVELS).map(|level| (text(model), level)))
 }
 
 fn assert_storage(cache: &OrderCache, held: &[Ordered]) {
@@ -817,20 +817,21 @@ fn order_cache_bound() {
     assert_eq!(held.iter().flat_map(Ordered::targets).count(), 0);
     assert_storage(&cache, &held);
     let previous = LEVELS.saturating_sub(1);
-    for alias in &aliases {
-        let hop = cache.remaining(alias, &deployments, Some(previous));
-        assert_suffix(&hop, alias, previous);
-        held.push(hop);
-    }
     let alias = aliases.first().unwrap();
+    let retries = aliases
+        .iter()
+        .map(|name| (name, previous))
+        .chain((1..=LEVELS).rev().map(|current| (alias, current)));
     let start = held.len();
-    for current in (1..=LEVELS).rev() {
-        held.push(cache.remaining(alias, &deployments, Some(current)));
-    }
-    for (hop, current) in held.iter().skip(start).zip((1..=LEVELS).rev()) {
-        assert_suffix(hop, alias, current);
-    }
+    held.extend(
+        retries
+            .clone()
+            .map(|(name, current)| cache.remaining(name, &deployments, Some(current))),
+    );
+    assert_eq!(held.len(), aliases.len().saturating_mul(3));
     assert_storage(&cache, &held);
+    let mut results = held.iter().skip(start).zip(retries);
+    assert!(results.all(|(hop, (name, current))| matches_suffix(hop, name, current)));
 }
 
 #[rstest]
