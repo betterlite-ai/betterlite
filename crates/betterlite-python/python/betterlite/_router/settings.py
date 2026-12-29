@@ -132,13 +132,12 @@ def timeouts(timeout: float | None) -> tuple[float, float | None, float | None, 
 
 
 def ptu_pricing(info: dict[str, JsonValue], group: str | None = None) -> bool:
-    if env_str("LITELLM_ENABLE_PTU_COST_ATTRIBUTION", "").lower() != "true":
-        return False
+    enabled = env_str("LITELLM_ENABLE_PTU_COST_ATTRIBUTION", "").lower() == "true"
     terms = ("ptu_count", "cost_per_ptu_per_hour", "ptu_effective_from", "team_id")
     missing = next((key for key in terms if info.get(key) in (None, "")), None)
-    if group is not None and missing and info.keys() & {"ptu_count", "cost_per_ptu_per_hour"}:
+    if enabled and group is not None and missing and any(key in info for key in terms[:2]):
         raise ValueError(f"PTU model {group!r} requires {missing}")
-    return missing is None
+    return enabled and missing is None
 
 
 def _stable_name(value: CallValue) -> str:
@@ -267,7 +266,8 @@ def settings_text(
     signature: inspect.Signature, *, model_list: Sequence[Mapping[str, CallValue]] | None = None,
     latencies: dict[str, int] | None = None,
     default_litellm_params: Mapping[str, CallValue] | None = None,
-    attempt_timeout: float | None = None, **values: _Setting,
+    attempt_timeout: float | None = None,
+    **values: _Setting,
 ) -> str:
     fields: dict[str, _Setting] = {}
     if model_list is not None:

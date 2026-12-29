@@ -131,6 +131,8 @@ def test_ptu_invalid_config(monkeypatch: pytest.MonkeyPatch) -> None:
     for field in PTU_TERMS:
         terms = {key: value for key, value in PTU_TERMS.items() if key != field}
         check_rejected([reservation(**terms)], field)
+    window = reservation(team_id="tenant", ptu_effective_from=PTU_TERMS["ptu_effective_from"])
+    assert deployment_ids(Router([window]))[0] == [reference_id(window)]
 
 
 def test_catalog_plain_settings() -> None:

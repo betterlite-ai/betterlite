@@ -249,15 +249,15 @@ class DeploymentCatalog:
     def _expand(self, entry: dict[str, JsonValue], ids: Iterator[str | None]) -> int:
         self.names.add(group := _TEXT.validate_python(entry.pop("model_name")))
         params = _FIELDS.validate_python(entry.pop("litellm_params"))
-        raw_info = entry.pop("model_info", None)
+        raw_info, generated = entry.pop("model_info", None), next(ids, None)
         info: dict[str, JsonValue] = {} if raw_info is None else _FIELDS.validate_python(raw_info)
-        generated = next(ids, None)
         shared = info["id"] if "id" in info else generated or deployment_id(group, params)
+        organizations: list[JsonValue] = [params.get("organization")]
         match params.get("organization"):
             case list() as names:
-                organizations: list[JsonValue] = names
+                organizations = names
             case str() | int() | float() | dict() | None:
-                organizations = [params.get("organization")]
+                pass
         for organization_index, name in enumerate(organizations):
             uid = next(ids, None) if shared is None and organization_index else generated
             info["id"] = shared if shared is not None else uid or _router_types.ModelInfo().id
