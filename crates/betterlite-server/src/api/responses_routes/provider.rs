@@ -14,7 +14,7 @@ use betterlite_core::api::responses_create::call::ResponsesCreateCall;
 use betterlite_core::api::responses_create::deps::ResponsesCreateDeps;
 use betterlite_core::api::responses_create_call::aresponses;
 use betterlite_core::api::responses_create_call::deps::{AsyncCreateDeps, CreateExecution};
-use betterlite_core::api::responses_create_call::error::AsyncCreateError;
+use betterlite_core::api::responses_create_call::error::{AsyncCreateCause, AsyncCreateError};
 use betterlite_core::api::responses_create_http::service::CreateHooks;
 use betterlite_core::api::responses_hook_policy::callbacks::{
     CallbackLists, CallbackValue, DeploymentHookDispatcher, NamedCallbackResolver, PolicyCallback,
@@ -36,10 +36,12 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_provider::api::responses_provider_contract::records::normalize_responses_request;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use indexmap::IndexMap;
+use uuid::Uuid;
 
 use self::configs::RouteConfigs;
 use crate::app::inference::sdk_hooks::SdkHooks;
 use crate::app::inference::sdk_hooks::responses::policy_callbacks;
+use crate::app::mcp::transport::responses;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::server::error::ChatCallsError;
 use crate::state::ServerState;
@@ -116,6 +118,25 @@ type RouteDeps<'call> =
 
 impl Provider {
     pub(super) async fn invoke(
+        &self,
+        call: &ResponsesCreateCall,
+        log: &mut LogContext<'_, '_>,
+    ) -> Result<Created<()>, AsyncCreateError> {
+        let discovery = Box::pin(responses::discover(&self.server, call, Uuid::new_v4))
+            .await
+            .map_err(|error| AsyncCreateError {
+                cause: Box::new(AsyncCreateCause::Create(error)),
+                provider: call.custom_llm_provider.clone().unwrap_or_default(),
+                model: call.model.clone(),
+            })?;
+        let Some(app) = discovery else {
+            return Box::pin(self.create(call, log)).await;
+        };
+        let answer = Box::pin(self.create(&app.call, log)).await?;
+        Ok(app.interleave(answer))
+    }
+
+    async fn create(
         &self,
         call: &ResponsesCreateCall,
         log: &mut LogContext<'_, '_>,

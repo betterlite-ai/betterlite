@@ -56,11 +56,12 @@ upstream:
   - status: 200
     headers: {content-type: text/event-stream}
     events:
-      - "{\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_turn_one\",\"object\":\"response\",\"created_at\":1741476542,\"status\":\"in_progress\",\"model\":\"gpt-4o\",\"output\":[],\"parallel_tool_calls\":true,\"tools\":[],\"tool_choice\":\"auto\"}}"
-      - "{\"type\":\"response.output_text.delta\",\"sequence_number\":1,\"item_id\":\"msg_turn_one\",\"output_index\":0,\"content_index\":0,\"delta\":\"Sev\"}"
-      - "{\"type\":\"response.output_text.delta\",\"sequence_number\":2,\"item_id\":\"msg_turn_one\",\"output_index\":0,\"content_index\":0,\"delta\":\"en.\"}"
-      - "{\"type\":\"response.completed\",\"sequence_number\":3,\"response\":{\"id\":\"resp_turn_one\",\"object\":\"response\",\"created_at\":1741476542,\"status\":\"completed\",\"model\":\"gpt-4o\",\"output\":[{\"type\":\"message\",\"id\":\"msg_turn_one\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Seven.\",\"annotations\":[]}]}],\"parallel_tool_calls\":true,\"tools\":[],\"tool_choice\":\"auto\",\"usage\":{\"input_tokens\":6,\"output_tokens\":2,\"total_tokens\":8}}}"
-      - "[DONE]"
+      - '{"type":"response.created","sequence_number":0,"response":{"id":"resp_turn_one","object":"response","created_at":1741476542,"status":"in_progress","model":"gpt-4o","output":[],"parallel_tool_calls":true,"tools":[],"tool_choice":"auto"}}'
+      - '{"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"message","id":"msg_turn_one","status":"in_progress","role":"assistant","content":[]}}'
+      - '{"type":"response.output_text.delta","sequence_number":2,"item_id":"msg_turn_one","output_index":0,"content_index":0,"delta":"Sev"}'
+      - '{"type":"response.output_text.delta","sequence_number":3,"item_id":"msg_turn_one","output_index":0,"content_index":0,"delta":"en."}'
+      - '{"type":"response.completed","sequence_number":4,"response":{"id":"resp_turn_one","object":"response","created_at":1741476542,"status":"completed","model":"gpt-4o","output":[{"type":"message","id":"msg_turn_one","status":"completed","role":"assistant","content":[{"type":"output_text","text":"Seven.","annotations":[]}]}],"parallel_tool_calls":true,"tools":[],"tool_choice":"auto","usage":{"input_tokens":6,"output_tokens":2,"total_tokens":8}}}'
+      - '[DONE]'
 compare:
   headers: [content-type]
   headers_present: []
@@ -70,10 +71,10 @@ compare:
     - {pointer: /upstream/2/body/params, why: rmcp adds progress metadata on the first tools/list page.}
     - {pointer: /upstream/3/body, why: The MCP SDKs send different initialize clientInfo.}
     - {pointer: /upstream/5/body/params, why: rmcp adds progress metadata on the first tools/list page.}
-    - {pointer: /0/item_id, why: Discovery uses a random item ID.}
-    - {pointer: /1/item_id, why: Discovery uses a random item ID.}
-    - {pointer: /2/item/id, why: Discovery uses a random item ID.}
-    - {pointer: /3/response/id, why: Response ID encryption uses a fresh nonce.}
-    - {pointer: /4/item_id, why: Item ID encryption uses a fresh nonce.}
+    - {pointer: /0/response/id, why: Response ID encryption uses a fresh nonce.}
+    - {pointer: /2/item_id, why: Discovery uses a random item ID.}
+    - {pointer: /3/item_id, why: Discovery uses a random item ID.}
+    - {pointer: /4/item/id, why: Discovery uses a random item ID.}
     - {pointer: /5/item_id, why: Item ID encryption uses a fresh nonce.}
-    - {pointer: /6/response/id, why: Response ID encryption uses a fresh nonce.}
+    - {pointer: /6/item_id, why: Item ID encryption uses a fresh nonce.}
+    - {pointer: /7/response/id, why: Response ID encryption uses a fresh nonce.}

@@ -141,6 +141,10 @@ async fn bridge_shares_the_tool_calls_cache() {
     r#""tools":[{"type":"mcp","server_label":"gateway","server_url":"litellm_proxy/tool"}]"#,
     "responses_mcp_gateway"
 )]
+#[case::unregistered(
+    r#""stream":true,"tools":[{"type":"mcp","server_label":"external","server_url":"https://external.example/mcp/unknown"}]"#,
+    "responses_mcp_gateway"
+)]
 #[case::emulated(r#""tools":[{"type":"file_search","vector_store_ids":["vs_a"]}],"use_chat_completions_api":true"#, "responses_emulated_file_search")]
 #[tokio::test]
 async fn interceptions_refuse_before_http(#[case] fields: &str, #[case] entry: &str) {

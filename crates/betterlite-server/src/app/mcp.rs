@@ -18,7 +18,7 @@ pub mod user_routes;
 
 use std::sync::Arc;
 
-use axum::Router;
+use axum::{Router, middleware::from_fn_with_state};
 use betterlite_mcp::server_record::MCPServer;
 
 use self::state::McpState;
@@ -29,6 +29,10 @@ pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
     // the keyed MCP mounts merge here, over the one state this builds first
     let mcp = McpState::shared(state);
     router
+        .layer(from_fn_with_state(
+            Arc::clone(&state.trusted_network.settings),
+            transport::responses::with_caller,
+        ))
         .merge(server_admin::routes(&state.shared, &mcp))
         .merge(rest::router(&mcp, state))
         .merge(toolsets::routes(state))

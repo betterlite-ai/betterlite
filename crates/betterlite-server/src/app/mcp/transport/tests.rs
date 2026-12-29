@@ -7,7 +7,9 @@ use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
 use betterlite_auth::auth_cache::WriteOptions;
 use betterlite_auth::source_auth::source_identity;
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_http_fixture::{reply::reply, server::serve};
 use betterlite_mcp::allowed_union::CacheValue;
 use betterlite_mcp::config_loader::ports::InstructionsCache as _;
 use betterlite_mcp::openapi_tools::{
@@ -24,17 +26,23 @@ use betterlite_server_mcp::mcp::session_registry::tracking::Tracking as _;
 use betterlite_server_mcp::mcp::transport_handler::TransportPorts as _;
 use futures_util::future::BoxFuture;
 use rmcp::{
-    ServerHandler,
-    model::{ProtocolVersion, ServerCapabilities, ServerConfig},
+    RoleServer, ServerHandler,
+    model::{
+        ErrorData, JsonObject, ListToolsResult, PaginatedRequestParams, ProtocolVersion,
+        ServerCapabilities, ServerConfig, Tool,
+    },
+    service::RequestContext,
     transport::streamable_http_server::{
         StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
     },
 };
 use rstest::rstest;
 use std::collections::BTreeMap;
+use std::future::{Future, ready};
 use std::net::SocketAddr;
 use std::slice;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::{
     net::TcpListener,
     task::{JoinSet, yield_now},
@@ -52,7 +60,7 @@ const INIT: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"p
 const PROMPTS: &str = r#"{"jsonrpc":"2.0","id":2,"method":"prompts/list","params":{}}"#;
 
 pub(super) async fn install(state: &ServerState) {
-    let server = serde_json::from_str(r#"{"server_id":"inventory","name":"test_srv","transport":"http","url":"https://test.invalid","instructions":"Only read","available_on_public_internet":true,"allow_all_keys":true,"access_groups":["team"]}"#).unwrap();
+    let server = serde_json::from_str(r#"{"server_id":"inventory","name":"test_srv","server_name":"test_srv","transport":"http","url":"https://test.invalid","instructions":"Only read","available_on_public_internet":true,"allow_all_keys":true,"access_groups":["team"]}"#).unwrap();
     let settings = RegistrySettings {
         public_mcp_servers: Vec::new(),
         public_hub_strict: false,
@@ -213,6 +221,84 @@ impl ServerHandler for Reader {
             .with_protocol_version(ProtocolVersion::LATEST_WITH_INITIALIZE)
             .with_instructions("Read upstream")
     }
+
+    fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<ListToolsResult, ErrorData>> {
+        let tools = ["lookup", "hidden"].map(|name| Tool::new(name, "Read", JsonObject::new()));
+        ready(Ok(ListToolsResult::with_all_items(Vec::from(tools))))
+    }
+}
+
+#[tokio::test]
+async fn responses_discovery() {
+    let (address, mut tasks) = serve_instructions().await;
+    let stream = concat!(
+        "data: {\"type\":\"response.output_item.added\",\"sequence_number\":0,\"output_index\":0,\"item\":{\"id\":\"msg_a\",\"type\":\"message\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}\n\n",
+        "data: {\"type\":\"response.output_text.delta\",\"sequence_number\":1,\"item_id\":\"msg_a\",\"output_index\":0,\"content_index\":0,\"delta\":\"Seven.\"}\n\n",
+        "data: {\"type\":\"response.completed\",\"sequence_number\":2,\"response\":{\"id\":\"resp_a\",\"object\":\"response\",\"created_at\":1741476542,\"model\":\"gpt-4o\",\"status\":\"completed\",\"output\":[],\"tools\":[],\"parallel_tool_calls\":true,\"tool_choice\":\"auto\"}}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let model = serve(
+        reply("200 OK", &[("content-type", "text/event-stream")], stream),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let app = responses_app(address, model.address).await;
+    let request = r#"{"model":"chat","input":"Name a prime","stream":true,"tools":[{"type":"mcp","server_label":"Reader","server_url":"https://gateway.example/mcp/test%5Fsrv","allowed_tools":["lookup"]}]}"#;
+    let response = send(&app, "/responses", request).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        response.headers()[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .starts_with("text/event-stream")
+    );
+    let frames = text(response).await;
+    verify_discovery(&frames);
+    let capture = model.finish().unwrap();
+    assert_eq!(capture.line, "POST /v1/responses HTTP/1.1");
+    assert!(capture.body.contains("test_srv-lookup"));
+    assert!(capture.body.contains("function"));
+    assert!(!capture.body.contains("hidden"));
+    assert!(!capture.body.contains("server_url"));
+    tasks.shutdown().await;
+}
+
+fn verify_discovery(frames: &str) {
+    let added = frames.find("response.output_item.added").unwrap();
+    let begin = frames.find("response.mcp_list_tools.in_progress").unwrap();
+    let end = frames.find("response.mcp_list_tools.completed").unwrap();
+    let listed = frames.find("response.output_item.done").unwrap();
+    assert!(
+        added < begin && begin < end && end < listed && listed < frames.find("Seven.").unwrap()
+    );
+    assert!(frames.contains("response.completed"));
+    assert!(frames.contains("Reader"));
+    assert!(frames.contains("test_srv-lookup"));
+    assert!(!frames.contains("hidden"));
+}
+
+async fn responses_app(upstream: SocketAddr, model: SocketAddr) -> Router {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }.load(&format!(
+        "model_list:\n  - model_name: chat\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{model}/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-master\n"
+    )).unwrap();
+    let state = state_for(&config);
+    let app = router(Arc::clone(&state), Router::new(), Router::new());
+    let mut server: MCPServer = serde_json::from_str(r#"{"server_id":"test_srv","name":"test_srv","transport":"http","available_on_public_internet":true,"allow_all_keys":true}"#).unwrap();
+    server.fields.url = Some(format!("http://{upstream}/read"));
+    let settings = RegistrySettings {
+        public_mcp_servers: Vec::new(),
+        public_hub_strict: false,
+        internal_ip_ranges: None,
+    };
+    *state.shared.mcp_registry.servers.write().await =
+        ServerRegistry::new(settings, vec![server], Vec::new());
+    app
 }
 
 #[tokio::test]
@@ -256,45 +342,47 @@ async fn upstream_instructions_survive_until_reload() {
     assert!(!mcp.core.health.instructions_are_ready(&server));
 }
 
+#[rstest]
+#[case::spec(r#"{"server_id":"spec","name":"spec","transport":"http","spec_path":"openapi.json"}"#)]
+#[case::configured(
+    r#"{"server_id":"text","name":"text","transport":"http","instructions":"Read"}"#
+)]
+#[case::oauth(r#"{"server_id":"oauth","name":"oauth","transport":"http","auth_type":"oauth2","oauth2_flow":"authorization_code"}"#)]
 #[tokio::test]
-async fn instruction_probe_skips() {
+async fn instruction_probe_skips(#[case] input: &str) {
     let state = state_for(&master_key_config());
     let mcp = McpState::shared(&state);
-    for input in [
-        r#"{"server_id":"spec","name":"spec","transport":"http","spec_path":"openapi.json"}"#,
-        r#"{"server_id":"text","name":"text","transport":"http","instructions":"Read"}"#,
-        r#"{"server_id":"oauth","name":"oauth","transport":"http","auth_type":"oauth2","oauth2_flow":"authorization_code"}"#,
-    ] {
-        let server: MCPServer = serde_json::from_str(input).unwrap();
-        mcp.instructions.warm(&server).await;
-        assert!(
-            !mcp.core
-                .health
-                .last_probe_within_cooldown(&server.fields.server_id)
-        );
-    }
+    let server: MCPServer = serde_json::from_str(input).unwrap();
+    mcp.instructions.warm(&server).await;
+    assert!(
+        !mcp.core
+            .health
+            .last_probe_within_cooldown(&server.fields.server_id)
+    );
 }
 
+#[rstest]
+#[case::bare("/mcp/sse")]
+#[case::slash("/mcp/sse/")]
 #[tokio::test]
-async fn legacy_sse_endpoints() {
+async fn legacy_sse_endpoints(#[case] path: &str) {
     let state = state_for(&master_key_config());
     install(&state).await;
     let app = mount_public(Router::new(), &state);
-    for path in ["/mcp/sse", "/mcp/sse/"] {
-        let request = Request::get(path)
-            .header(header::AUTHORIZATION, "Bearer sk-master")
-            .header(header::ACCEPT, "text/event-stream")
-            .body(Body::empty())
-            .unwrap();
-        let response = app.clone().oneshot(request).await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        assert!(
-            response.headers()[header::CONTENT_TYPE]
-                .to_str()
-                .unwrap()
-                .starts_with("text/event-stream")
-        );
-    }
+    let request = Request::get(path)
+        .header(header::AUTHORIZATION, "Bearer sk-master")
+        .header(header::ACCEPT, "text/event-stream")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    drop(app);
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        response.headers()[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .starts_with("text/event-stream")
+    );
 }
 
 #[tokio::test]
@@ -307,6 +395,7 @@ async fn duplicate_authorization() {
         .body(Body::from(INIT))
         .unwrap();
     let response = app.clone().oneshot(request).await.unwrap();
+    drop(app);
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert!(
         text(response)
