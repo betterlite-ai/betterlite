@@ -326,8 +326,10 @@ async fn unsafe_alias_cannot_hide() {
     let (server, settings) = store(DISCOVERY, "", "");
     let app = gateway(&format!("{ALLOW}{settings}"), defaults());
     let account = vertex_account("valid");
+    let mut alias = serde_json::from_str::<JsonValue>(&account).unwrap();
+    alias["universe_domain"] = JsonValue::from("secret.example");
     let payload = format!(
-        r#"{{"query":"notes","vertex_credentials":{account},"vertex_ai_credentials":"secret.json"}}"#
+        r#"{{"query":"notes","vertex_credentials":{account},"vertex_ai_credentials":{alias}}}"#
     );
     let (_, error) = send(&app, post(SEARCH, &payload), StatusCode::BAD_REQUEST).await;
     assert_eq!(
