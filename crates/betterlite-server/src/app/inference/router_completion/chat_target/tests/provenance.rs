@@ -386,8 +386,13 @@ fn install_team_pattern(state: &ServerState, team_rows: &[usize]) {
     );
 }
 
+#[rstest]
+#[case::api_base("api_base")]
+#[case::base_url("base_url")]
+#[case::runtime_endpoint("aws_bedrock_runtime_endpoint")]
+#[case::sts_endpoint("aws_sts_endpoint")]
 #[tokio::test]
-async fn selected_bedrock_row_keeps_the_trusted_runtime_endpoint() {
+async fn selected_bedrock_row_keeps_the_trusted_runtime_endpoint(#[case] field: &str) {
     let upstream = answering();
     let other = answering();
     let source = "model_list:
@@ -406,17 +411,15 @@ router_settings: {num_retries: 0}";
     assert!(install_router(&state, false));
     let router = router_completion(&state).unwrap().completion;
     let mut request = chat_request();
-    for field in [
-        "api_base",
-        "base_url",
-        "aws_bedrock_runtime_endpoint",
-        "aws_sts_endpoint",
-    ] {
-        request.insert(
-            field.to_owned(),
-            Json::Text(format!("http://{}", other.address)),
-        );
-    }
+    request.insert(
+        field.to_owned(),
+        Json::Text(format!("http://{}", other.address)),
+    );
+    let selection = Selection("chat", &request["messages"], None, &request, None, None);
+    let picked = router.parts.routing.select(&selection).await.unwrap();
+    let mut updated = request.clone();
+    router.parts.clients.update(&picked, &mut updated).unwrap();
+    assert!(!updated.contains_key(field));
     let answer = router.acompletion(request, None, None).await.unwrap();
     assert_provider_reply(answer, "shared");
     let sent = upstream.finish().unwrap();

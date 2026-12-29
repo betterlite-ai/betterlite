@@ -24,18 +24,8 @@ pub(super) fn install(config: &Config, shared: &Shared, executor: &ChatExecutor)
     if let Ok(runtime) = &mut slot.runtime
         && let Some(chat) = Arc::get_mut(runtime)
     {
-        let mut bedrock = bedrock_runtime(config, shared, executor);
-        let mut assigned = BTreeSet::new();
-        for id in &mut bedrock.ids {
-            if !assigned.insert(id.clone()) {
-                *id = (executor.next_id)().to_string();
-            }
-        }
-        // The last slot has no file credentials or workspace for a live or user deployment.
-        bedrock.ids.push((executor.next_id)().to_string());
-        bedrock.settings.deployments.push(AwsSettings::default());
-        bedrock.platform.deployments.push(PlatformInputs::default());
-        chat.bedrock = Some(bedrock);
+        let bedrock = bedrock_runtime(config, shared, executor);
+        chat.bedrock = Some(assign_runtime_rows(bedrock));
     }
     slot
 }
@@ -80,6 +70,21 @@ fn bedrock_runtime(config: &Config, shared: &Shared, executor: &ChatExecutor) ->
             prompts: ParamMap::new(),
         },
     }
+}
+
+fn assign_runtime_rows(mut runtime: BedrockRuntime) -> BedrockRuntime {
+    let next_id = runtime.sources.clock.next_id;
+    let mut assigned = BTreeSet::new();
+    for id in &mut runtime.ids {
+        if !assigned.insert(id.clone()) {
+            *id = next_id().to_string();
+        }
+    }
+    // The last slot has no file credentials or workspace for a live or user deployment.
+    runtime.ids.push(next_id().to_string());
+    runtime.settings.deployments.push(AwsSettings::default());
+    runtime.platform.deployments.push(PlatformInputs::default());
+    runtime
 }
 
 fn sources(executor: &ChatExecutor) -> Sources {
