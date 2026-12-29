@@ -132,6 +132,27 @@ async fn live_probe_follows_rotation() {
 }
 
 #[tokio::test]
+async fn live_rotation_does_not_reuse_the_old_clusters_connection() {
+    let (mut tasks, port) = working_cluster().await;
+    let refused = RefusedPort::bind().unwrap();
+    let working = seeds(port);
+    let dead = seeds(refused.address.port());
+    let first = Some(working.as_str());
+    let last = Some(dead.as_str());
+    let config = params(r#"{"host":"127.0.0.1"}"#);
+    let wire = wiring();
+    let (before, _initial) = rotation(&[None, first, first, first, first, first]);
+    let previous = build_usage_redis(&config, &wire, &before).await.unwrap();
+    assert!(previous.admin.ping(None).await.unwrap());
+    let (after, _rotated) = rotation(&[None, first, first, first, last, last]);
+    let current = build_usage_redis(&config, &wire, &after).await.unwrap();
+    assert_ne!(previous.transport.cache_key, current.transport.cache_key);
+    current.admin.ping(None).await.unwrap_err();
+    assert!(previous.admin.ping(None).await.unwrap());
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
 async fn live_empty_async_seeds() {
     let (mut tasks, port) = working_cluster().await;
     let first = seeds(port);
