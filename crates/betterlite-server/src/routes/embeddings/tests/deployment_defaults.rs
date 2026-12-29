@@ -202,6 +202,10 @@ const TITAN_BOTH: NativeOptions = NativeOptions {
     selected: "encoding_format: float, embeddingTypes: [binary]",
     ..TITAN
 };
+const TITAN_FORMAT: NativeOptions = NativeOptions {
+    selected: "encoding_format: float",
+    ..TITAN
+};
 const NOVA: NativeOptions = NativeOptions {
     params: "model: bedrock/amazon.nova-2-multimodal-embed-v1, aws_region_name: eu-west-1",
     selected: "embeddingPurpose: TEXT_RETRIEVAL, embeddingDimension: 384",
@@ -226,6 +230,10 @@ const CLASSIFY: &str = r#","embeddingPurpose":"CLASSIFICATION""#;
 #[case::nova_startup_override(&NOVA, false, CLASSIFY, json!("CLASSIFICATION"))]
 #[case::nova_catalog_override(&NOVA, true, CLASSIFY, json!("CLASSIFICATION"))]
 #[case::nova_null(&NOVA, true, r#","embeddingPurpose":null"#, json!("TEXT_RETRIEVAL"))]
+#[case::titan_request_format(&TITAN, false, r#","encoding_format":"float""#, json!(["binary"]))]
+#[case::catalog_request_format(&TITAN, true, r#","encoding_format":"float","embeddingTypes":null"#, json!(["binary"]))]
+#[case::titan_request_both(&TITAN, true, r#","encoding_format":"base64","embeddingTypes":["float"]"#, json!(["float"]))]
+#[case::titan_request_types(&TITAN_FORMAT, true, r#","embeddingTypes":["binary"]"#, json!(["binary"]))]
 #[tokio::test]
 async fn bedrock_native_options(
     #[case] options: &NativeOptions,
@@ -271,6 +279,13 @@ async fn bedrock_native_options(
 )]
 #[case::dimensions("embeddingDimension: 384", r#","dimensions":1024"#, 1024)]
 #[case::native("embeddingDimension: 384", r#","embeddingDimension":256"#, 256)]
+#[case::request_dimensions("embedding_dimension: 256", r#","dimensions":1024"#, 256)]
+#[case::request_alias("dimensions: 1024", r#","embedding_dimension":256"#, 256)]
+#[case::request_both(
+    "dimensions: 1024",
+    r#","dimensions":384,"embedding_dimension":256"#,
+    256
+)]
 #[tokio::test]
 async fn nova_plain_text_defaults(
     #[case] options: &str,

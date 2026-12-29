@@ -3,6 +3,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use axum::{Extension, Router, http::StatusCode};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::{error::FixtureError, reply::reply, server::serve};
+use betterlite_router::routing_state_store::test_support::FakeRedis;
 use rstest::rstest;
 use std::time::Duration;
 
@@ -13,6 +14,7 @@ use super::{
 };
 use crate::proxy_router::tests::router_over;
 use crate::routes::tests::executor_and_shared;
+use crate::routing::io_token_limits::Runtime;
 use crate::state::ServerState;
 
 const GLOBAL: &str = "- {model_name: 'emb-*', model_info: {id: global}, litellm_params: {model: 'huggingface/org/*', weight: 0, mock_response: [1]}}";
@@ -126,6 +128,55 @@ async fn exhausted_pool_reports_the_cached_cooldown_and_type() {
         .add("private", "busy", 429, Some(37.0_f64))
         .await
         .unwrap();
+    let app = adapters::routes(state).layer(Extension(caller_through_key_stage("{}")));
+    let (headers, answer) = exchange(app, adapters::TEXT, StatusCode::TOO_MANY_REQUESTS).await;
+    assert_eq!(headers["retry-after"], "37");
+    let envelope: JsonValue = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(envelope["error"]["type"], "all_deployments_in_cooldown");
+}
+
+#[tokio::test]
+async fn virtual_group_exhaustion_uses_the_group_name_for_cooldowns() {
+    let settings = "router_settings:\n  routing_groups:\n  - {group_name: emb, models: [internal], routing_strategy: simple-shuffle}";
+    let state = catalog_state(PRIVATE, PRIVATE, settings);
+    let runtime = state.token_limits.as_ref().unwrap();
+    runtime
+        .cooldowns
+        .cooldowns
+        .add("private", "busy", 429, Some(37.0_f64))
+        .await
+        .unwrap();
+    let app = adapters::routes(state).layer(Extension(caller_through_key_stage("{}")));
+    let (headers, answer) = exchange(app, adapters::TEXT, StatusCode::TOO_MANY_REQUESTS).await;
+    assert_eq!(headers["retry-after"], "5");
+    let envelope: JsonValue = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(envelope["error"]["type"], "rate_limit_error");
+}
+
+#[tokio::test]
+async fn exhaustion_reads_the_cooldown_written_by_another_replica() {
+    let redis = FakeRedis::try_start().await.unwrap();
+    let settings = format!(
+        "router_settings: {{redis_host: 127.0.0.1, redis_port: {}}}",
+        redis.port()
+    );
+    let rows = PRIVATE.replace("model_name: internal", "model_name: emb");
+    let state = catalog_state(&rows, &rows, &settings);
+    let writer = Runtime::new(&state.config, Arc::clone(&state.shared.router)).unwrap();
+    writer
+        .cooldowns
+        .cooldowns
+        .add("private", "busy", 429, Some(37.0_f64))
+        .await
+        .unwrap();
+    let reader = state.token_limits.as_ref().unwrap();
+    assert!(
+        reader
+            .cooldowns
+            .local_cooling_ids(&[String::from("private")])
+            .unwrap()
+            .is_empty()
+    );
     let app = adapters::routes(state).layer(Extension(caller_through_key_stage("{}")));
     let (headers, answer) = exchange(app, adapters::TEXT, StatusCode::TOO_MANY_REQUESTS).await;
     assert_eq!(headers["retry-after"], "37");
