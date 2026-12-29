@@ -3,6 +3,8 @@ use betterlite_router::classifier_verdict::call::RequestKwargs;
 use betterlite_router::complexity_scoring::decision::RoutingDecision;
 use serde::{Deserialize, Serialize};
 
+use crate::router_probes::llm_classifier::router::RouterFacts;
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Function {
@@ -47,6 +49,16 @@ impl Default for Payload {
 #[serde(default)]
 pub(super) struct Fields {
     pub(super) outcome: Option<Json>,
-    pub(super) calls: Vec<Json>,
+    pub(super) calls: Vec<CallOut>,
     pub(super) decision: Option<Json>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct CallOut {
+    pub(super) model: String,
+    pub(super) metadata: RequestKwargs,
+    pub(super) session_id: Option<String>,
+    pub(super) logging_off: Option<bool>,
+    pub(super) request: Json,
+    pub(super) router: RouterFacts,
 }

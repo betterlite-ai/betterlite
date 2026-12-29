@@ -1,5 +1,4 @@
-# /config/yaml carries user_api_key_auth as a route dependency, so a caller without a key gets the 401 even though the
-# handler itself is a mock.
+# LiteLLMRoutes.public_routes grants a read-only identity for the mock even with a master key configured.
 name: config-admin-config-yaml-no-key
 config: |
   general_settings:
@@ -16,6 +15,4 @@ compare:
   headers: [content-type]
   headers_present: []
   upstream_headers: []
-  ignore:
-    - pointer: /error/message
-      why: the authentication diagnostic text is not part of the error contract
+  ignore: []

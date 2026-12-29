@@ -28,8 +28,6 @@ use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::retry_policy::backoff::BackoffSettings;
 use betterlite_router::retry_policy::policy::RetryPolicies;
 use betterlite_router::router_core::services::RouteServices;
-use betterlite_router::routing_timeouts::plan::RouterTimeouts;
-use betterlite_router::routing_timeouts::seconds::Seconds as TimeoutSeconds;
 use betterlite_router::static_eligibility::optional::{DeploymentPreCallCheck, PreCallError};
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::error::GenericError;
@@ -48,6 +46,7 @@ use crate::call_ports::fallbacks::GenericFallbacksAdapter;
 use crate::call_ports::messages_attempt::{MessagesAttemptAdapter, MessagesConfig};
 use crate::call_ports::{MessagesDispatchResult, MessagesDispatcher};
 use crate::completion_ports::fallbacks::FallbacksConfig;
+use crate::completion_ports::tests::support::{router_timeouts, seeded_calls};
 use crate::proxy_router::parts::RouterParts;
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::{NoRouter, RouterSource};
@@ -223,6 +222,7 @@ pub(super) fn fallbacks_config() -> Arc<FallbacksConfig> {
 
 pub(super) fn fallbacks_with_retries(num_retries: i64) -> Arc<FallbacksConfig> {
     Arc::new(FallbacksConfig {
+        calls: seeded_calls(),
         policies: RetryPolicies::default(),
         num_retries,
         backoff: BackoffSettings {
@@ -231,12 +231,7 @@ pub(super) fn fallbacks_with_retries(num_retries: i64) -> Arc<FallbacksConfig> {
             jitter: 0.0_f64,
             min_timeout: 0.0_f64,
         },
-        timeouts: RouterTimeouts {
-            timeout: TimeoutSeconds(600.0_f64),
-            stream_timeout: None,
-            request_timeout: None,
-            default_stream_timeout: None,
-        },
+        timeouts: router_timeouts(),
         max_fallbacks: 5,
         access: None,
         budget: None,

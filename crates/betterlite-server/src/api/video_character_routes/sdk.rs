@@ -95,7 +95,8 @@ impl Calls {
             &mut fields,
             (&name, deployment, index),
             filename.as_deref(),
-        )?;
+        )
+        .await?;
         let character = self.send(&provider, &name, fields, bytes).await?;
         response(&character, deployment, provider.base.as_deref())
     }

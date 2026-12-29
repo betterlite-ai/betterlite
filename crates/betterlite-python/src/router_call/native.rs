@@ -1,3 +1,4 @@
+pub(super) mod video_usage;
 use std::sync::Arc;
 
 use crate::responses::session::SessionState;
@@ -7,8 +8,10 @@ use betterlite_router::routing_value_store::Clock;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_router_ports::router_caches::RouterCaches;
 use betterlite_router_ports::router_caches::attempts::{AttemptLeg, DeploymentCallbacks};
+use betterlite_router_ports::router_caches::generic_attempts::{
+    ExecutorCallbacks, MessagesCallbacks,
+};
 use betterlite_router_ports::router_caches::scheduler::request_scheduler;
-use betterlite_router_ports::router_source::RouterSource;
 use betterlite_sdk::call_wrapper::ports::WrapperClock;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::router_call_contract::GenericOutcome;
@@ -16,6 +19,7 @@ use betterlite_sdk::router_completion::types::{AsyncAnswer, SyncAnswer};
 use betterlite_sdk::router_completion::{RouterCompletion, RouterCompletionParts};
 use betterlite_sdk::router_generic::RouterGeneric;
 use betterlite_sdk::router_generic::messages_stream::MessagesStream;
+use betterlite_sdk::router_single_calls::support::JsonStream;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyString};
 use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
@@ -29,23 +33,24 @@ use super::convert::{
     ConvertError, NativeErrorPayload, OBJECT, REQUEST, VALUE_ERROR, batch_answer, generic_request,
     object_text,
 };
-use super::endpoints::Services;
+use super::endpoints::provider::{relay::install, text_stream::caller_error};
+use super::endpoints::{Services, request::check_size};
 use super::error::native;
 use super::messages_stream::NativeRouterMessagesStream;
 use super::settings;
 use super::streams::{ChatSource, NativeRouterChatStream};
-
 const UNSUPPORTED_PASSTHROUGH: &str =
     "the call type answered an HTTP passthrough reply the router bridge cannot carry";
-
 #[pyclass(module = "betterlite._native")]
 pub(crate) struct NativeRouter {
     _router: Arc<ProxyRouter>,
+    // Compaction keeps weak links to the original generic router and its completion parts.
+    _summary: Arc<RouterGeneric>,
+    pub(super) caches: RouterCaches,
     completion: Arc<RouterCompletion>,
     pub(super) generic: Arc<RouterGeneric>,
     pub(super) endpoints: Services,
     pub(super) session: Arc<SessionState>,
-    _clock: Arc<dyn WrapperClock>,
     _sleeper: TokioSleeper,
 }
 
@@ -66,27 +71,17 @@ impl NativeRouter {
             .map_err(|error| native(NativeErrorPayload::plain("Exception", error.to_string())))?;
         let runtime = get_runtime().handle().clone();
         let clock: Arc<dyn WrapperClock> = Arc::new(SystemClock::new());
-        let mut assembled = assemble(AssemblyInput {
+        let assembled = assemble(AssemblyInput {
             config: parsed,
             client,
             caches: caches.clone(),
             tool_calls: views,
             scheduler,
-            clock: Arc::clone(&clock),
+            clock,
             runtime,
         })
         .map_err(|error| native(NativeErrorPayload::plain("Exception", error.to_string())))?;
-        let completion = with_callbacks(&assembled, &caches);
-        assembled.endpoints.parts.completion = completion.clone();
-        Ok(Self {
-            completion: Arc::new(completion),
-            endpoints: assembled.endpoints,
-            _router: assembled.router,
-            generic: assembled.generic,
-            session: assembled.session,
-            _clock: clock,
-            _sleeper: TokioSleeper,
-        })
+        from_assembled(assembled, caches)
     }
 
     #[cfg_attr(test, mutants::skip)]
@@ -119,6 +114,7 @@ impl NativeRouter {
         py: Python<'py>,
         request: &str,
     ) -> PyResult<Bound<'py, PyAny>> {
+        check_size(request)?;
         let arguments = object_text(request, REQUEST, OBJECT)?;
         let generic = Arc::clone(&self.generic);
         future_into_py(py, async move {
@@ -132,16 +128,26 @@ impl NativeRouter {
 
     #[cfg_attr(test, mutants::skip)]
     fn generic_call<'py>(&self, py: Python<'py>, request: &str) -> PyResult<Bound<'py, PyAny>> {
+        check_size(request)?;
         let call = generic_request(request)?;
+        let name = call.call_type.as_str();
+        let text = matches!(name, "text_completion" | "atext_completion");
         let direct_sdk = matches!(
-            call.call_type.as_str(),
+            name,
             "acreate_batch" | "aretrieve_batch" | "acancel_batch" | "acreate_file" | "moderation"
         );
         let generic = Arc::clone(&self.generic);
+        let session = Arc::clone(&self.session);
         future_into_py(py, async move {
-            let outcome = generic.generic_call(call).await.map_err(|error| {
-                native(NativeErrorPayload::from_endpoint_error(&error, direct_sdk))
-            })?;
+            let failed =
+                |error| native(NativeErrorPayload::from_endpoint_error(&error, direct_sdk));
+            let outcome = generic.generic_call(call).await.map_err(failed)?;
+            if text && let GenericOutcome::Stream(stream) = outcome {
+                let answer = AsyncAnswer::Stream(Box::new(JsonStream(stream)));
+                let result = JsonStream::collect_text(answer).await;
+                let body = result.map_err(|err| failed(caller_error(err, &session.redactor)))?;
+                return Python::attach(|ctx| generic_answer(ctx, GenericOutcome::Json(*body)));
+            }
             Python::attach(|attached| generic_answer(attached, outcome))
         })
     }
@@ -229,20 +235,13 @@ pub(super) fn generic_answer(py: Python<'_>, outcome: GenericOutcome) -> PyResul
     }
 }
 
-// Assembly already shares its parts with the generic router. Only SDK completions own these callbacks.
 pub(super) fn with_callbacks(assembled: &Assembled, caches: &RouterCaches) -> RouterCompletion {
     let base = &assembled.completion;
     let parts = &base.parts;
-    let source: Arc<dyn RouterSource> = Arc::new(Arc::clone(&assembled.router));
+    let source = &assembled.endpoints.source;
     let wrap = |inner: &Arc<dyn CallTarget>, leg| {
-        Arc::new(DeploymentCallbacks {
-            inner: Arc::clone(inner),
-            source: Arc::clone(&source),
-            cooldowns: Arc::clone(&caches.cooldowns),
-            counters: Arc::clone(&caches.counters),
-            clock: Arc::clone(&parts.clock),
-            leg,
-        })
+        let target = DeploymentCallbacks::new(Arc::clone(inner), source, caches, &parts.clock, leg);
+        Arc::new(target)
     };
     let observed = RouterCompletionParts {
         api_base: Arc::clone(&parts.api_base),
@@ -269,4 +268,33 @@ pub(super) fn with_callbacks(assembled: &Assembled, caches: &RouterCaches) -> Ro
         settings: Arc::clone(&base.settings),
         counters: Arc::clone(&base.counters),
     }
+}
+
+pub(super) fn from_assembled(mut built: Assembled, caches: RouterCaches) -> PyResult<NativeRouter> {
+    install(&mut built, &caches)
+        .map_err(|error| native(NativeErrorPayload::from_generic_error(&error)))?;
+    let completion = with_callbacks(&built, &caches);
+    let parts = &mut built.endpoints.parts;
+    parts.completion = completion.clone();
+    let clock = &completion.parts.clock;
+    let source = &built.endpoints.source;
+    let inner = Arc::clone(&parts.messages);
+    let messages = MessagesCallbacks::new(inner, source, &caches, clock, AttemptLeg::Async);
+    parts.messages = Arc::new(messages);
+    let mut entries = ExecutorCallbacks::wrap(&built.endpoints.entries, |_, executor| {
+        ExecutorCallbacks::new(executor, source, &caches, clock, AttemptLeg::Async)
+    });
+    video_usage::install(parts, &mut entries, &built.router, &caches);
+    let generic = RouterGeneric::new(parts.clone(), entries)
+        .map_err(|error| native(NativeErrorPayload::plain(VALUE_ERROR, error.to_string())))?;
+    Ok(NativeRouter {
+        completion: Arc::new(completion),
+        endpoints: built.endpoints,
+        _router: built.router,
+        generic: Arc::new(generic),
+        _summary: built.generic,
+        caches,
+        session: built.session,
+        _sleeper: TokioSleeper,
+    })
 }

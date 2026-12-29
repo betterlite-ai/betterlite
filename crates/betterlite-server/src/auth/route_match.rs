@@ -5,6 +5,7 @@ use crate::api::vector_search_routes::{INDEX_PATH, search_id};
 use crate::api::vector_store_routes::{Operation, search_method_error};
 use crate::api::video_content_remix_routes as video;
 use crate::app::admin::debugging;
+use crate::app::mcp::server_admin;
 use crate::auth::auth_errors::raised_exception;
 use crate::auth::failures::{StageFailure, stage_failure_response};
 use crate::error_body::json_error;
@@ -23,6 +24,7 @@ use std::sync::Arc;
 mod agents;
 #[path = "../routes/credentials/admission.rs"]
 mod credential_routes;
+pub(crate) mod file_paths;
 mod inference;
 mod management;
 mod models;
@@ -104,9 +106,22 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     if admit(&route, &method).is_err() && !debugging::is_mounted(&request) {
         return RouteMatchError::Unrecognized.into_response();
     }
+    let mcp_write =
+        matched.is_some_and(|path| server_admin::is_admin_write(path.as_str(), &method));
+    dispatch_admitted(request, next, &route, &method, mcp_write).await
+}
+
+async fn dispatch_admitted(
+    request: Request,
+    next: Next,
+    route: &str,
+    method: &str,
+    mcp_write: bool,
+) -> Response {
     let mut admitted = mark_admitted(request);
-    retain_headers(&mut admitted, &route);
-    match (route.as_str(), method.as_str()) {
+    retain_headers(&mut admitted, route);
+    match (route, method) {
+        _ if mcp_write => server_admin::with_auth_deadline(admitted, next).await,
         (CHAT_PATH, "POST") => cursor_auth(admitted, next).await,
         (path, verb) if vector_route(path, verb) => vector_auth(admitted, next, path, verb).await,
         _ => next.run(admitted).await,

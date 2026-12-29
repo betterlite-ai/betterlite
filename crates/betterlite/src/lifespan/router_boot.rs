@@ -14,12 +14,13 @@ use betterlite_cache::disk::Clock;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
+use betterlite_core::operation::embedding::EmbeddingCall;
 use betterlite_env::EnvError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::self_hosted_metadata::SelfHostedCredentials;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_router_ports::proxy_router::error::ProxyRouterError;
-use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
+use betterlite_router_ports::proxy_router::model_info::{RouterMetadata, SelfHostedLookups};
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
@@ -41,6 +42,8 @@ use self::plugins::BootPlugins;
 use crate::db_object_sync::search_tools::error::SearchToolsError;
 
 pub struct CacheBootInputs<'inputs> {
+    pub vertex: Option<Arc<dyn EmbeddingCall>>,
+    pub client: &'inputs ProxiedClient,
     pub config: &'inputs Config,
     pub secrets: &'inputs SecretLookup,
     pub references: &'inputs BTreeMap<String, String>,
@@ -102,18 +105,17 @@ pub enum RouterBootError {
 pub fn boot_cache(inputs: CacheBootInputs<'_>) -> Result<CacheBoot, RouterBootError> {
     let settings = raw::litellm_settings(inputs.config)?;
     let enabled = cache::flag(settings, cache::CACHE_KEY);
-    let runtime = CacheRuntime::new(
-        inputs.usage_redis,
-        inputs.attach,
-        CacheRuntimeEnv {
-            environment: inputs.environment.clone(),
-            secrets: inputs.live_secrets.clone(),
-            wiring: inputs.wiring,
-            router: inputs.router,
-            enable_redis_auth_cache: cache::flag(settings, cache::AUTH_CACHE_KEY),
-            clock: inputs.clock,
-        },
-    );
+    let env = CacheRuntimeEnv {
+        environment: inputs.environment.clone(),
+        secrets: inputs.live_secrets.clone(),
+        wiring: inputs.wiring,
+        router: inputs.router,
+        enable_redis_auth_cache: cache::flag(settings, cache::AUTH_CACHE_KEY),
+        clock: inputs.clock,
+    };
+    let mut deps = env.semantic_deps(inputs.client.clone(), Some(inputs.config));
+    deps.vertex = inputs.vertex;
+    let runtime = CacheRuntime::new(inputs.usage_redis, inputs.attach, env, deps);
     if enabled {
         let params = cache::params(
             settings,
@@ -167,7 +169,10 @@ pub fn boot_router(inputs: RouterBootInputs<'_>) -> Result<(), RouterBootError> 
         client: client.clone(),
         credentials: SelfHostedCredentials::from_config(config),
     };
-    let mut router = ProxyRouter::build_live(parts, lookups)?;
+    let custom = &config.sections.proxy_custom_dispatch.custom_provider_map;
+    let providers = custom.iter().map(|item| item.provider.clone()).collect();
+    let metadata = RouterMetadata::SelfHosted(Box::new(lookups));
+    let mut router = ProxyRouter::build_registered(parts, metadata, providers)?;
     attach_plugins(config, resolved, &mut router);
     if !handle.install(router) {
         warn!("RouterHandle already holds a router; startup router was not installed");

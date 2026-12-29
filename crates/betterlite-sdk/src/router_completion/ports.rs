@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::env_integer::timeout::RequestTimeout;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use chrono::{DateTime, FixedOffset};
@@ -42,6 +43,24 @@ pub trait ErrorStamps: Send + Sync {
     fn stamp(&self, error: &mut RouterError, deployment: &Deployment, request: &RequestMap);
 }
 
+// The router's effective settings before default_litellm_params, in seconds.
+#[derive(Clone, Copy)]
+pub struct CompletionTimeouts {
+    pub timeout: f64,
+    pub explicit_timeout: bool,
+    pub stream_timeout: Option<f64>,
+    pub request_timeout: Option<f64>,
+}
+
+impl CompletionTimeouts {
+    pub const PACKAGE_DEFAULT: Self = Self {
+        timeout: RequestTimeout::DEFAULT_SECONDS,
+        explicit_timeout: false,
+        stream_timeout: None,
+        request_timeout: None,
+    };
+}
+
 // B310's fallback walk, which runs each hop through B017's retry loop before moving on.
 #[async_trait]
 pub trait FallbackRuns: Send + Sync {
@@ -59,6 +78,10 @@ pub trait FallbackRuns: Send + Sync {
     // a walk with no live router behind it has no runtime chains, so the settings chains stand
     fn router_chains(&self) -> RouterChains {
         RouterChains::default()
+    }
+
+    fn router_timeouts(&self) -> CompletionTimeouts {
+        CompletionTimeouts::PACKAGE_DEFAULT
     }
 }
 

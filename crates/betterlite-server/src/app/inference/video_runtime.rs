@@ -8,7 +8,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_core::api::video_router_calls::calls::VideoRouterCalls;
 use betterlite_core::api::video_router_calls::route::VideoRouteView as _;
-use betterlite_core::api::video_router_calls::types::VideoCallKind;
+use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoCallKind, VideoReply};
 use betterlite_core::dispatch::llm_passthrough::ports::BlockedModels as _;
 use betterlite_core::dispatch::video_content::has_api_key_or_base;
 use betterlite_core::operation::video_content::{Direct, VideoContentRequest};
@@ -20,8 +20,9 @@ use betterlite_router::model_catalog_lookup::error::LookupError;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_sdk::router_completion::types::AttemptScope;
 use betterlite_sdk::router_generic::RouterGeneric;
-use betterlite_sdk::router_video::executor::{VideoEntries, video_executors};
+use betterlite_sdk::router_video::executor::{VideoEntries, VideoEntry, video_executors};
 use betterlite_sdk::router_video::{GenericDispatch, RouterVideo};
 use opentelemetry::Context;
 use opentelemetry::context::FutureExt as _;
@@ -70,7 +71,7 @@ impl VideoRuntime {
         };
         let snapshot = router.catalog_snapshot();
         router
-            .catalog_queries(&snapshot)
+            .catalog_queries(&snapshot, &router.indexes_snapshot())
             .lookup
             .resolve_model_name(Some(id))
     }
@@ -87,9 +88,7 @@ impl VideoRuntime {
             credentials: has_api_key_or_base(fields),
             sdk,
         };
-        Arc::new(RouterVideo {
-            generic: Arc::new(bound),
-        })
+        Arc::new(RouterVideo::new(Arc::new(bound)))
     }
 
     pub(crate) fn bind_jobs(&self, request: &mut VideoContentRequest) {
@@ -128,7 +127,8 @@ impl Bound {
                 return Ok(());
             };
             let snapshot = router.catalog_snapshot();
-            let queries = router.catalog_queries(&snapshot);
+            let indexes = router.indexes_snapshot();
+            let queries = router.catalog_queries(&snapshot, &indexes);
             let Ok(Some(row)) = queries.lookup.get_deployment(model) else {
                 return Ok(());
             };
@@ -160,6 +160,7 @@ impl GenericDispatch for Bound {
         &self,
         call_type: &str,
         request: RequestMap,
+        scope: &AttemptScope,
     ) -> Result<GenericOutcome, GenericError> {
         if let Some(Json::Text(model)) = request.get("model") {
             self.admission(model)?;
@@ -167,23 +168,40 @@ impl GenericDispatch for Bound {
         let context = Context::current_with_value(self.sdk.clone());
         self.runtime
             .generic
-            .dispatch(call_type, request)
+            .dispatch(call_type, request, scope)
             .with_context(context)
             .await
     }
 }
 
-pub(super) fn executors() -> CallExecutors {
-    let entry = |kind| Arc::new(Entry(kind));
+struct SessionEntry {
+    kind: VideoCallKind,
+    sdk: Arc<dyn VideoEntry>,
+}
+
+#[async_trait]
+impl VideoEntry for SessionEntry {
+    async fn call(&self, args: VideoCallArgs) -> Result<VideoReply, ErrorClass> {
+        // Only HTTP handlers bind a request session. Standalone router calls use the shared SDK.
+        if Context::current().get::<VideoSession>().is_some() {
+            Entry(self.kind).call(args).await
+        } else {
+            self.sdk.call(args).await
+        }
+    }
+}
+
+pub(super) fn executors(entries: VideoEntries) -> CallExecutors {
+    let entry = |kind, sdk| Arc::new(SessionEntry { kind, sdk });
     video_executors(VideoEntries {
-        generation: entry(VideoCallKind::Generation),
-        list: entry(VideoCallKind::List),
-        status: entry(VideoCallKind::Status),
-        content: entry(VideoCallKind::Content),
-        remix: entry(VideoCallKind::Remix),
-        create_character: entry(VideoCallKind::CreateCharacter),
-        get_character: entry(VideoCallKind::GetCharacter),
-        edit: entry(VideoCallKind::Edit),
-        extension: entry(VideoCallKind::Extension),
+        generation: entry(VideoCallKind::Generation, entries.generation),
+        list: entry(VideoCallKind::List, entries.list),
+        status: entry(VideoCallKind::Status, entries.status),
+        content: entry(VideoCallKind::Content, entries.content),
+        remix: entry(VideoCallKind::Remix, entries.remix),
+        create_character: entry(VideoCallKind::CreateCharacter, entries.create_character),
+        get_character: entry(VideoCallKind::GetCharacter, entries.get_character),
+        edit: entry(VideoCallKind::Edit, entries.edit),
+        extension: entry(VideoCallKind::Extension, entries.extension),
     })
 }

@@ -9,6 +9,7 @@ use betterlite_core::model_catalog_fetch::{HttpFetch, TokioSleep};
 use betterlite_models::reload::CatalogService;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::app::admin::roi::RoiSlot;
 use betterlite_server::app::agents::auth_ports::jwt_agents::RegistryJwtAgents;
 use betterlite_server::spend::runtime::SpendRuntimeSlot;
@@ -48,31 +49,6 @@ use crate::startup_checks::database_steps::{
 };
 use crate::startup_checks::jwt::init_jwt_auth;
 use crate::verbose_levels::LevelPlan;
-
-fn register_job_inputs(inputs: BackgroundJobInputs) -> StepFuture<'static, RegisteredJobs> {
-    Box::pin(async move {
-        let mut rng = StdRng::try_from_rng(&mut SysRng)
-            .map_err(|source| StepError::new("register_jobs", RngSeedFailure { source }))?;
-        let jobs = register_background_jobs(inputs, &mut rng).await;
-        jobs.map_err(|error| StepError::new("register_jobs", error))
-    })
-}
-
-fn take_background_job_inputs(
-    startup: &ProductionStartup,
-) -> StepFuture<'_, Option<RegisteredJobs>> {
-    Box::pin(async move {
-        let pending = {
-            let slot = &startup.resources;
-            let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
-            held.background_jobs.take()
-        };
-        match pending {
-            Some(inputs) => register_job_inputs(inputs).await.map(Some),
-            None => Ok(None),
-        }
-    })
-}
 
 impl StartupSteps for ProductionStartup {
     fn apply_verbose_levels(&self, plan: LevelPlan) {
@@ -158,13 +134,13 @@ impl StartupSteps for ProductionStartup {
         &'run self,
         usage_redis: Option<&'run Arc<RedisCache>>,
         cfg: &'run Config,
-        env: &'run Env,
+        secrets: &'run LiveSecrets,
         factory: &'run Arc<LiveClientFactory>,
     ) -> StepFuture<'run, Option<Arc<RedisCache>>> {
         Box::pin(super::redis::build_buffer(
             usage_redis,
             cfg,
-            env,
+            secrets,
             Arc::clone(factory),
         ))
     }
@@ -210,10 +186,12 @@ impl StartupSteps for ProductionStartup {
         }))
     }
     fn register_jobs(&self, inputs: BackgroundJobInputs) -> StepFuture<'_, RegisteredJobs> {
-        register_job_inputs(inputs)
-    }
-    fn background_jobs(&self) -> StepFuture<'_, Option<RegisteredJobs>> {
-        take_background_job_inputs(self)
+        Box::pin(async move {
+            let mut rng = StdRng::try_from_rng(&mut SysRng)
+                .map_err(|source| StepError::new("register_jobs", RngSeedFailure { source }))?;
+            let jobs = register_background_jobs(inputs, &mut rng).await;
+            jobs.map_err(|error| StepError::new("register_jobs", error))
+        })
     }
     fn default_team_budgets<'run>(&'run self, db: Db<'run>, cfg: &'run Config) -> StepUnit<'run> {
         super::budget::update_team_budgets(self, db, cfg)

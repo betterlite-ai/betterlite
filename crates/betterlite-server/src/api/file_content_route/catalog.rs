@@ -82,7 +82,7 @@ impl CredentialCatalog for ConfigCatalog {
     fn model_names(&self, team_id: Option<&str>) -> Result<Vec<String>, ProxyException> {
         let snapshot = self.router.catalog_snapshot();
         self.router
-            .catalog_queries(&snapshot)
+            .catalog_queries(&snapshot, &self.router.indexes_snapshot())
             .lookup
             .get_model_names(team_id)
             .map_err(|error| failed(&error))
@@ -90,7 +90,8 @@ impl CredentialCatalog for ConfigCatalog {
 
     fn model_access_groups(&self) -> Result<IndexMap<String, Vec<String>>, ProxyException> {
         let snapshot = self.router.catalog_snapshot();
-        let queries = self.router.catalog_queries(&snapshot);
+        let indexes = self.router.indexes_snapshot();
+        let queries = self.router.catalog_queries(&snapshot, &indexes);
         queries
             .access_groups
             .get_model_access_groups(&queries.lookup, None, None, None)

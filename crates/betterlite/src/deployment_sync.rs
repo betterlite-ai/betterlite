@@ -62,7 +62,7 @@ pub struct DeploymentSync {
     reconcile_lock: ModelReconcileLock,
     pub(crate) catalog: Mutex<Option<Vec<AutoRouterCatalogEntry>>>,
     callbacks: Mutex<CallbackState>,
-    router_settings: Mutex<RouterRuntimeSettings>,
+    pub(crate) router_settings: Mutex<RouterRuntimeSettings>,
     config_sync: SubscriberSlot,
     auth_invalidation: SubscriberSlot,
 }

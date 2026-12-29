@@ -2,17 +2,22 @@ mod batches;
 pub(super) mod error;
 pub(super) mod fields;
 mod files;
-mod media;
-pub(super) mod relay;
+pub(super) mod media;
+pub(in crate::router_call) mod relay;
 mod resources;
+mod response_usage;
 pub(super) mod text_options;
 pub(super) mod text_reply;
+pub(in crate::router_call) mod text_stream;
 mod vector;
 mod video;
 use self::error::{EndpointError, internal};
 use self::resources::Resources;
 use crate::responses::session::SessionState;
+use crate::router_call::native::video_usage::List;
 use async_trait::async_trait;
+use betterlite_config::proxy::bypass::resolve_httpx;
+use betterlite_config::sections::openai_credentials;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
@@ -22,6 +27,12 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::datadog_llm_obs::values::as_text;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::workload_identity::{
+    auth::WorkloadIdentityAuth as Auth,
+    config::{self as identity, SdkCapability, SdkWorkloadIdentity as Identity, resolve_config},
+    error::WorkloadIdentityError as IdentityError,
+    transport::WorkloadIdentityTransport as Exchange,
+};
 use betterlite_router_ports::completion_ports::api_base::RuntimeApiBase;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::ports::WrapperClock;
@@ -32,13 +43,44 @@ use betterlite_sdk::router_call_types::ports::{Answer, Executor};
 use betterlite_sdk::router_completion::ports::ApiBaseLookup as _;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::sync::{Mutex, PoisonError};
 use std::{collections::BTreeMap, sync::Arc, time::SystemTime};
 struct Provider {
     calls: Arc<Calls>,
     resources: Resources,
     api_base: Arc<RuntimeApiBase>,
 }
-struct Calls(Arc<SessionState>, Arc<dyn WrapperClock>);
+pub(super) struct Calls<T = ProxiedClient>(
+    pub(super) Arc<SessionState>,
+    pub(super) Arc<dyn WrapperClock>,
+    pub(super) Arc<T>,
+    pub(super) Mutex<Option<Arc<Auth<T>>>>,
+);
+type Resolved = Result<Option<Identity>, IdentityError>;
+impl<T: Exchange> Calls<T> {
+    pub(super) fn identity(&self, route: &ChatDeployment) -> Resolved {
+        let environment = identity::WorkloadIdentityEnvironment {
+            env_api_key: self.0.defaults.api_keys.first(),
+            litellm_api_base: None,
+            credentials: &openai_credentials::Settings::default(),
+            identity: &self.0.openai_identity,
+        };
+        let base = Some(route.api_base.as_str());
+        resolve_config(route.api_key.as_ref(), base, environment)?
+            .map(|config| config.to_sdk_workload_identity(SdkCapability::AVAILABLE))
+            .transpose()
+    }
+    pub(super) fn auth(&self, config: &Identity, rejected: Option<&Arc<Auth<T>>>) -> Arc<Auth<T>> {
+        // Each session resolves a single identity. A late 401 must not evict another task's refresh.
+        let mut slot = self.3.lock().unwrap_or_else(PoisonError::into_inner);
+        slot.take_if(|auth| rejected.is_some_and(|old| Arc::ptr_eq(auth, old)));
+        Arc::clone(slot.get_or_insert_with(|| {
+            let clock = Arc::clone(&self.1);
+            let timer = Arc::new(move || clock.monotonic());
+            Arc::new(Auth::new(config.clone(), Arc::clone(&self.2), timer))
+        }))
+    }
+}
 pub(in crate::router_call) struct Registry {
     pub(in crate::router_call) entries: Vec<(String, Executor)>,
     pub(in crate::router_call) state: Arc<SessionState>,
@@ -63,19 +105,26 @@ pub(in crate::router_call) fn entries(
     session.client = client.clone();
     session.executor.client = client.clone();
     let state = Arc::new(session);
-    let calls = Calls(Arc::clone(&state), Arc::clone(&clock));
     let resources = Resources::build(&settings, &state)?;
     let api_base = Arc::new(RuntimeApiBase::bundled());
+    let exchange = ProxiedClient::outbound(&Arc::new(resolve_httpx(&env))).map_err(internal)?;
+    let timer = Arc::clone(&clock);
+    let credentials = Mutex::default();
+    let calls = Calls(Arc::clone(&state), timer, Arc::new(exchange), credentials);
     let executor: Executor = Arc::new(Provider {
         calls: Arc::new(calls),
         resources,
         api_base: Arc::clone(&api_base),
     });
-    let mut entries = relay::routes(client, clock, env)?;
+    let mut entries = relay::routes(client, clock, env, None)?;
     let mut videos = video::routes(&state);
     videos.extend(resources::containers(&state, &api_base)?);
     for (name, adapter) in &videos {
         if let Some(blocking) = name.strip_prefix('a') {
+            if blocking == "video_list" {
+                entries.push((blocking.to_owned(), Arc::new(List(Arc::clone(adapter)))));
+                continue;
+            }
             entries.push((blocking.to_owned(), Arc::clone(adapter)));
         }
     }
@@ -145,7 +194,7 @@ impl GenericCallExecutor for Provider {
                     .embedding(&request.call_type, args, &self.calls.0)
                     .await?
             }
-            "moderation" => media::moderate(&self.calls.0, convert(&args)?, args).await?,
+            "moderation" => media::moderate(&self.calls, convert(&args)?, args).await?,
             name => self.resources.invoke(name, args, &self.calls.0).await?,
         };
         metadata.stamp(&mut outcome);

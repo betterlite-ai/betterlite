@@ -1,0 +1,33 @@
+name: mcp-server-admin-delete-empty-202
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-mcp-master
+env: {ORACLE_CASE_GROUP: mcp-server-admin-delete-empty-202}
+upstream: []
+database: {}
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: {authorization: Bearer sk-mcp-master, content-type: application/json}
+      body:
+        server_id: docs
+        server_name: docs_search
+        transport: http
+        url: https://mcp.example.test/mcp
+    captures:
+      - {name: created, source: {body: {pointer: /server_id}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: independent database insert times}
+        - {pointer: /updated_at, why: independent database update times}
+  - request:
+      method: DELETE
+      path: /v1/mcp/server/docs
+      headers: {authorization: Bearer sk-mcp-master}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

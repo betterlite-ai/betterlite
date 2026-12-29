@@ -1,5 +1,6 @@
 use super::{Endpoints, NativeRouter, NativeRouterEndpoints, Services};
 use crate::responses::session::SessionState;
+use crate::router_call::native::video_usage::install_text;
 use async_trait::async_trait;
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_core::api::api_boundaries::ApiLimits;
@@ -12,11 +13,15 @@ use betterlite_router_ports::call_ports::batch_retrieve::{HealthyListAdapter, Mo
 use betterlite_router_ports::call_ports::call_types::{Owners, call_types, vector::VectorAdapter};
 use betterlite_router_ports::call_ports::fallbacks::BlockingFallbacksAdapter;
 use betterlite_router_ports::call_ports::pre_call::{PreCallChecksAdapter, PreCallConfig};
+use betterlite_router_ports::router_caches::RouterCaches;
+use betterlite_router_ports::router_caches::attempts::AttemptLeg;
+use betterlite_router_ports::router_caches::generic_attempts::ExecutorCallbacks;
 use betterlite_sdk::router_batch_calls::{BatchCallPorts, RouterBatchCalls};
 use betterlite_sdk::router_call_contract::GenericRequest;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::executors::DuplicateCallType;
-use betterlite_sdk::router_call_types::ports::{Answer, Assistants};
+use betterlite_sdk::router_call_types::ports::{Answer, Assistants, Executor};
+use betterlite_sdk::router_call_types::{CallRoute, RouterCallType, route_for};
 use betterlite_sdk::router_single_calls::RouterSingleCalls;
 use betterlite_transcribe::vector_store_contracts::executor::DirectEmbeddingExecutor;
 use rand::SeedableRng as _;
@@ -48,7 +53,10 @@ impl Services {
             },
         }
     }
-    fn single(&self) -> Result<RouterSingleCalls, DuplicateCallType> {
+    fn single(
+        &self,
+        entries: Vec<(String, Executor)>,
+    ) -> Result<RouterSingleCalls, DuplicateCallType> {
         RouterSingleCalls::new(
             self.parts.completion.clone(),
             Arc::new(BlockingFallbacksAdapter {
@@ -59,18 +67,33 @@ impl Services {
                 source: Arc::clone(&self.source),
                 config: Arc::new(PreCallConfig::default()),
             }),
-            self.entries.clone(),
+            entries,
         )
+    }
+    fn observed(
+        &self,
+        caches: &RouterCaches,
+        leg: fn(&str) -> AttemptLeg,
+    ) -> Vec<(String, Executor)> {
+        let source = &self.source;
+        let clock = &self.parts.completion.parts.clock;
+        ExecutorCallbacks::wrap(&self.entries, |name, inner| {
+            ExecutorCallbacks::new(inner, source, caches, clock, leg(name))
+        })
     }
     pub(super) fn build(
         &self,
         router: &NativeRouter,
     ) -> Result<NativeRouterEndpoints, DuplicateCallType> {
-        let single = Arc::new(self.single()?);
+        let caches = &router.caches;
+        let mut entries = self.observed(caches, |_| AttemptLeg::Async);
+        install_text(&mut entries, router);
+        let single = Arc::new(self.single(entries.clone())?);
+        let blocking = self.single(self.observed(caches, |_| AttemptLeg::Sync))?;
         let batch = Arc::new(RouterBatchCalls::new(
             self.parts.clone(),
             self.batch_ports(),
-            self.entries.clone(),
+            entries,
         )?);
         let session = Arc::clone(&router.session);
         let owners = Owners {
@@ -86,15 +109,30 @@ impl Services {
             Arc::clone(&self.source),
             Arc::clone(&router.generic),
             &self.parts,
-            self.entries.clone(),
+            self.observed(caches, factory_leg),
             owners,
         )?;
         Ok(NativeRouterEndpoints(Endpoints {
+            redactor: router.session.redactor.clone(),
             completion: self.parts.completion.clone(),
             single,
+            blocking,
             batch,
             factory,
         }))
+    }
+}
+// RouterCallTypes::by_model takes generic_call_blocking for these two routes.
+pub(super) fn factory_leg(name: &str) -> AttemptLeg {
+    if let Ok(kind) = RouterCallType::from_name(name)
+        && matches!(
+            route_for(kind),
+            CallRoute::SyncGeneric | CallRoute::SyncVectorStore
+        )
+    {
+        AttemptLeg::Sync
+    } else {
+        AttemptLeg::Async
     }
 }
 pub(super) fn direct(session: &SessionState) -> DirectEmbeddingExecutor {

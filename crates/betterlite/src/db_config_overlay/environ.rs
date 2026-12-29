@@ -85,7 +85,7 @@ where
     Output: Send + 'static,
 {
     let acquired = Arc::clone(&workers.slots).acquire_owned().await;
-    let slot = acquired.map_err(|_closed| OverlayError::WorkerUnavailable)?;
+    let slot = acquired.map_err(|source| OverlayError::WorkersClosed { source })?;
     let (sender, answer) = oneshot::channel();
     let thread = thread::Builder::new()
         .name("config-overlay-worker".to_owned())

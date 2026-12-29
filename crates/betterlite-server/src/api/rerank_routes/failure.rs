@@ -2,10 +2,13 @@ use std::collections::BTreeMap;
 use std::fmt::Display;
 
 use betterlite_core::api::rerank_provider_plan::plan::RerankException;
+use betterlite_core::api::user_router_ports::UserConfigRefusal;
 use betterlite_error::envelope::WireField;
 use betterlite_error::proxy_exception::{
     ExceptionCode, ProxyException, ProxyExceptionInit, openai_error_type_for,
 };
+use betterlite_logging::analytics::python::repr;
+use serde::Serialize;
 
 use crate::api::request_intake::IntakeFailure;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
@@ -24,6 +27,24 @@ pub(crate) struct RerankFailure {
     pub(crate) is_http_exception: bool,
 }
 
+impl From<UserConfigRefusal> for RerankFailure {
+    fn from(refusal: UserConfigRefusal) -> Self {
+        let status = refusal.status();
+        let (message, param) = match refusal {
+            UserConfigRefusal::Invalid { message, param } => (message, param),
+            UserConfigRefusal::Build(message) => (message, None),
+        };
+        Self {
+            status_code: Some(status),
+            code: None,
+            error_type: Some(openai_error_type_for(status).to_owned()),
+            param,
+            message,
+            is_http_exception: false,
+        }
+    }
+}
+
 impl RerankFailure {
     pub(crate) fn internal<T>(error: &T) -> Self
     where
@@ -37,6 +58,17 @@ impl RerankFailure {
             message: error.to_string(),
             is_http_exception: false,
         }
+    }
+
+    // an HTTPException the route answers as str(e): its status, then the repr of its detail dict
+    pub(crate) fn http_detail<Detail>(status: u16, detail: &Detail) -> Self
+    where
+        Detail: Serialize,
+    {
+        repr(detail).map_or_else(
+            |failure| Self::internal(&failure),
+            |text| Self::http_exception(status, &text),
+        )
     }
 
     // FastAPI's HTTPException prints as "status: detail"

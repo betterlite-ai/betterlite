@@ -1,16 +1,13 @@
 use std::collections::BTreeSet;
 use std::convert::Infallible;
-use std::sync::{Arc, PoisonError};
+use std::sync::PoisonError;
 
 use async_trait::async_trait;
 use betterlite_auth::auth_context_sources::claude::RouterNames;
 use betterlite_auth::auth_model_lists::fallbacks::{FallbackError, FallbackGroups};
-use betterlite_auth::auth_model_lists::parameters::ModelParameters;
-use betterlite_auth::auth_model_lists::wildcard::{DeploymentLookup, WildcardError};
 use betterlite_config::sections::fallback_plans::chains::{FallbackChainEntry, FallbackTarget};
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::model_registration::builtin::is_generalized_model_info;
-use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::cooldown_state::filter::fully_unhealthy_model_names;
 use betterlite_router::deployment_model_info::configured::get_configured_strings;
 use betterlite_router::deployment_model_info::discovery::CatalogSnapshot;
@@ -20,7 +17,6 @@ use betterlite_router::model_catalog_lookup::alias::AliasTarget;
 use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
 use betterlite_router::model_group_lookups::access_groups::AccessGroupMap;
 use betterlite_router_ports::proxy_router::model_info::RouterModelInfoLookup as _;
-use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_server_management::model_listing::access::{DeploymentListingInfo, ListingRouter};
 use betterlite_server_management::model_listing::info::{
     ModelInfoLookupError, ModelInfoSource, ModelInfoSources,
@@ -28,65 +24,14 @@ use betterlite_server_management::model_listing::info::{
 use betterlite_server_management::model_visibility::healthy::RouterHealth;
 
 use crate::state::ServerState;
+use crate::state::auth_model_lists::deployments::{CatalogView, RouterListing};
 
-// Group info needs internal names and deployment parameters, while /models expands wildcards by provider.
-enum CatalogView {
-    Models,
-    Groups,
-}
-
-pub(crate) struct Live {
-    view: CatalogView,
-    pub(super) router: Arc<ProxyRouter>,
-    pub(super) snapshot: Arc<DeploymentCatalog>,
-}
-
-impl Live {
-    pub(super) fn current(state: &ServerState) -> Option<Self> {
-        let router = state.shared.router.get()?;
-        let snapshot = router.catalog_snapshot();
-        Some(Self {
-            router,
-            snapshot,
-            view: CatalogView::Models,
-        })
-    }
-
-    pub(crate) fn groups(router: &Arc<ProxyRouter>) -> Self {
-        let snapshot = router.catalog_snapshot();
-        Self {
-            router: Arc::clone(router),
-            snapshot,
-            view: CatalogView::Groups,
-        }
-    }
-}
-
-impl DeploymentLookup for Live {
-    fn model_rows(
-        &self,
-        model: &str,
-        team_id: Option<&str>,
-    ) -> Result<Vec<ModelParameters>, WildcardError> {
-        if matches!(self.view, CatalogView::Models) {
-            return Ok(Vec::new());
-        }
-        let queries = self.router.catalog_queries(&self.snapshot);
-        let specs = queries
-            .lookup
-            .get_model_list(Some(model), team_id)
-            .map_err(|_error| WildcardError::Lookup)?;
-        let mut rows = Vec::with_capacity(specs.len());
-        for spec in &specs {
-            rows.push(ModelParameters::parse(&spec.litellm_params)?);
-        }
-        Ok(rows)
-    }
-}
-
-impl ListingRouter for Live {
+impl ListingRouter for RouterListing {
     fn model_names(&self) -> Vec<String> {
-        let lookup = self.router.catalog_queries(&self.snapshot).lookup;
+        let lookup = self
+            .router
+            .catalog_queries(&self.snapshot, &self.indexes)
+            .lookup;
         let names = match self.view {
             CatalogView::Models => lookup.get_model_names(None),
             CatalogView::Groups => lookup
@@ -103,7 +48,10 @@ impl ListingRouter for Live {
         self.router
             .access_groups
             .get_model_access_groups(
-                &self.router.catalog_queries(&self.snapshot).lookup,
+                &self
+                    .router
+                    .catalog_queries(&self.snapshot, &self.indexes)
+                    .lookup,
                 None,
                 None,
                 None,
@@ -115,7 +63,7 @@ impl ListingRouter for Live {
     }
 
     fn model_group_alias(&self, model: &str) -> Option<String> {
-        self.router
+        self.indexes
             .aliases
             .get(model)
             .and_then(AliasTarget::resolved)
@@ -137,16 +85,22 @@ impl ListingRouter for Live {
     }
 
     fn configured_mode(&self, model: &str) -> Option<String> {
-        get_configured_strings(&self.router.catalog_queries(&self.snapshot).lookup, model)
-            .inspect_err(|error| tracing::debug!(%error, "model mode unavailable"))
-            .ok()?
-            .mode
+        get_configured_strings(
+            &self
+                .router
+                .catalog_queries(&self.snapshot, &self.indexes)
+                .lookup,
+            model,
+        )
+        .inspect_err(|error| tracing::debug!(%error, "model mode unavailable"))
+        .ok()?
+        .mode
     }
 }
 
-impl RouterNames for Live {
+impl RouterNames for RouterListing {
     fn model_group_alias_contains(&self, name: &str) -> bool {
-        self.router.aliases.contains_key(name)
+        self.indexes.aliases.contains_key(name)
     }
 
     fn has_model_id(&self, name: &str) -> bool {
@@ -155,7 +109,7 @@ impl RouterNames for Live {
 
     fn candidate_model_ids_for_route(&self, name: &str, team_id: Option<&str>) -> Vec<String> {
         self.router
-            .catalog_queries(&self.snapshot)
+            .catalog_queries(&self.snapshot, &self.indexes)
             .lookup
             .candidate_model_ids(name, team_id)
             .inspect_err(|error| tracing::debug!(%error, "model candidates unavailable"))
@@ -167,13 +121,16 @@ impl RouterNames for Live {
 
 pub(super) struct Sources<'request> {
     pub(super) state: &'request ServerState,
-    pub(super) live: Option<&'request Live>,
+    pub(super) live: Option<&'request RouterListing>,
 }
 
 impl Sources<'_> {
     pub(super) fn lookup(&self) -> Option<CatalogLookup<'_>> {
-        self.live
-            .map(|live| live.router.catalog_queries(&live.snapshot).lookup)
+        self.live.map(|live| {
+            live.router
+                .catalog_queries(&live.snapshot, &live.indexes)
+                .lookup
+        })
     }
 
     pub(super) fn info(&self) -> ModelInfoSources<'_> {
@@ -199,7 +156,8 @@ impl ModelInfoSource for Sources<'_> {
         let Some(live) = self.live else {
             return false;
         };
-        let resolution = live.router.lookup.resolution();
+        let cost_snapshot = live.router.lookup.model_cost.load();
+        let resolution = live.router.lookup.resolution(&cost_snapshot);
         let registry = live
             .router
             .registry
@@ -220,7 +178,8 @@ impl FallbackGroups for Sources<'_> {
         model: &str,
     ) -> Result<Option<Vec<String>>, FallbackError> {
         let live = self.live.ok_or(FallbackError::Unresolvable)?;
-        let context = live.router.lookup.resolution();
+        let cost_snapshot = live.router.lookup.model_cost.load();
+        let context = live.router.lookup.resolution(&cost_snapshot);
         let providers = ProviderNames {
             catalog: context.catalog,
             known_model_names: context.known_model_names,

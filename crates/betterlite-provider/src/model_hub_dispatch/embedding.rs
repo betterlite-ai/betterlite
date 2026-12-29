@@ -1,5 +1,7 @@
 use std::str::from_utf8;
+use std::time::Duration;
 
+use betterlite_config::loader::EnvironmentLookup;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_logging::logging_pre_post::args::RawBody;
 use betterlite_logging::logging_pre_post::context::LogContext;
@@ -20,10 +22,12 @@ use http::Method;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret, SecretString};
 
+use super::credentials::Globals;
 use super::credentials::{HUGGINGFACE_EMBEDDING_KEY, Sources, huggingface_env, resolve};
 use super::hub::{PrefetchedTag, headers_from, model_info};
 use super::json::{self, additional_args, header_values};
 use super::transport::WireRequest;
+use super::transport::{HubGetAsync, PostTransport};
 use super::{DispatchDeps, HubDispatchError};
 
 type BodyObject = IndexMap<String, Json>;
@@ -37,6 +41,30 @@ pub struct EmbeddingCall<'call> {
     pub headers: &'call Headers,
 }
 
+// An embedding needs no Replicate polling, chat prompt factory or Predibase counters.
+#[derive(Clone, Copy)]
+pub struct EmbeddingDeps<'deps> {
+    pub globals: &'deps Globals<'deps>,
+    pub environment: &'deps (dyn EnvironmentLookup + Sync),
+    pub hub: &'deps dyn HubGetAsync,
+    pub post: &'deps dyn PostTransport,
+    pub encoder: &'deps (dyn OrdinaryEncoder + Sync),
+    pub timeout: Duration,
+    pub scalar: bool,
+}
+impl<'deps> From<&'deps DispatchDeps<'_>> for EmbeddingDeps<'deps> {
+    fn from(deps: &'deps DispatchDeps<'_>) -> Self {
+        Self {
+            globals: deps.globals,
+            environment: deps.environment,
+            hub: deps.hub,
+            post: deps.post,
+            encoder: deps.encoder,
+            timeout: deps.timeout,
+            scalar: false,
+        }
+    }
+}
 struct PreparedCall {
     request: PreparedRequest,
     data: BodyObject,
@@ -57,7 +85,7 @@ fn body_object(body: &str) -> Result<BodyObject, HubDispatchError> {
 // handler.py reads the model's pipeline_tag only when input_type is absent
 async fn pipeline_tag(
     call: &EmbeddingCall<'_>,
-    deps: &DispatchDeps<'_>,
+    deps: &EmbeddingDeps<'_>,
 ) -> Result<Box<dyn PipelineTagSource>, HubDispatchError> {
     if !matches!(
         call.optional_params.get("input_type"),
@@ -65,13 +93,13 @@ async fn pipeline_tag(
     ) {
         return Ok(Box::new(NoTag));
     }
-    let info = model_info(deps, call.model, &Headers::new(), &[]).await?;
+    let info = model_info(*deps, call.model, &Headers::new(), &[]).await?;
     Ok(Box::new(PrefetchedTag(info)))
 }
 
 async fn prepare_call(
     call: &EmbeddingCall<'_>,
-    deps: &DispatchDeps<'_>,
+    deps: &EmbeddingDeps<'_>,
 ) -> Result<PreparedCall, HubDispatchError> {
     let sources = Sources {
         call: call.api_key.map(ExposeSecret::expose_secret),
@@ -85,7 +113,7 @@ async fn prepare_call(
     )?;
     let params: Params = json::convert(call.optional_params)?;
     let tag = pipeline_tag(call, deps).await?;
-    let request = prepare(
+    let mut request = prepare(
         &PrepareRequest {
             model: call.model,
             input: call.input,
@@ -97,7 +125,14 @@ async fn prepare_call(
         },
         &*tag,
     )?;
-    let data = body_object(&request.body)?;
+    let mut data = body_object(&request.body)?;
+    if let (true, Some(Json::List(values))) = (deps.scalar, data.get("inputs"))
+        && let [single] = values.as_slice()
+    {
+        data.insert("inputs".to_owned(), single.clone());
+        request.body =
+            serde_json::to_string(&data).map_err(|source| HubDispatchError::Encode { source })?;
+    }
     let input = Json::List(call.input.iter().cloned().map(Json::Text).collect());
     Ok(PreparedCall {
         request,
@@ -142,11 +177,15 @@ fn received(
     Ok(embedding)
 }
 
-pub async fn embed<'call>(
+pub async fn embed<'call, D>(
     call: &'call EmbeddingCall<'_>,
-    deps: &'call DispatchDeps<'_>,
+    services: D,
     log: &'call mut LogContext<'_, '_>,
-) -> Result<EmbeddingResponse, HubDispatchError> {
+) -> Result<EmbeddingResponse, HubDispatchError>
+where
+    EmbeddingDeps<'call>: From<D>,
+{
+    let deps = &EmbeddingDeps::<'call>::from(services);
     let prepared = prepare_call(call, deps).await?;
     let sent = PreCall {
         input: prepared.input.clone(),

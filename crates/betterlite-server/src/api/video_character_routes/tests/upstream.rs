@@ -62,8 +62,11 @@ model_list:
     if credential == "api_key: null" {
         lookup.insert("AZURE_AD_TOKEN".to_owned(), "ambient".to_owned());
     }
-    let config = ConfigLoader { lookup }.load(&source).unwrap();
-    (application(state_for(&config)), upstream)
+    let loader = ConfigLoader { lookup };
+    let config = loader.load(&source).unwrap();
+    let server = state_for(&config);
+    *server.shared.live_secrets.environment.try_lock().unwrap() = loader.lookup;
+    (application(server), upstream)
 }
 
 pub(super) fn unresolved_gateway(model: &str) -> (Router, Serving) {

@@ -1,11 +1,12 @@
 use betterlite_models::decisions::Json;
+use betterlite_redact::structured::SensitiveDataMasker;
 use indexmap::IndexMap;
+use percent_encoding::percent_decode_str;
 
-const KEY_MARKER: &str = "key=";
 const API_BASE_MASK: &str = "*****";
+const URL_IGNORED: [char; 3] = ['\t', '\r', '\n'];
 const SHORT_VALUE_MASK: &str = "*****";
 const MIDDLE_MASK: &str = "****";
-const API_BASE_TAIL_CHARS: usize = 4;
 const UNMASKED_CHARS: usize = 4;
 const EDGE_CHARS: usize = 2;
 const NESTING_LIMIT: usize = 20;
@@ -29,13 +30,131 @@ fn last_chars(text: &str, count: usize) -> String {
 
 #[must_use]
 pub fn mask_api_base(api_base: &str) -> String {
-    let Some((before_marker, _)) = api_base.split_once(KEY_MARKER) else {
+    // Re-serializing a parsed URL would normalize the host, port and escapes and miss malformed bases.
+    let (base, fragment) = api_base.split_at(api_base.find('#').unwrap_or(api_base.len()));
+    if !base.contains(['=', '@']) {
         return api_base.to_owned();
+    }
+    let mut masked = String::with_capacity(api_base.len());
+    let starts_with_fields = base
+        .split_once('=')
+        .is_some_and(|(name, _)| !name.contains([':', '/', '?']));
+    if starts_with_fields {
+        append_query(&mut masked, base, false);
+    } else if let Some((location, query)) = base.split_once('?') {
+        append_location(&mut masked, location);
+        masked.push('?');
+        append_query(&mut masked, query, true);
+    } else {
+        append_location(&mut masked, base);
+    }
+    masked.push_str(fragment);
+    masked
+}
+
+fn append_location(masked: &mut String, location: &str) {
+    let trimmed = location.trim_start_matches(|character| character <= ' ');
+    let (scheme, tail) = trimmed
+        .split_once(':')
+        .filter(|(candidate, _)| !candidate.contains('/'))
+        .unwrap_or(("", trimmed));
+    let clean_scheme = scheme.replace(URL_IGNORED, "");
+    // URL parsers accept any number of slashes and backslashes before these schemes' hosts.
+    let special = ["http", "https", "ws", "wss", "ftp"]
+        .iter()
+        .any(|name| clean_scheme.eq_ignore_ascii_case(name));
+    let rest = if special {
+        tail.trim_start_matches(['/', '\\', '\t', '\r', '\n'])
+    } else if let Some(after_slashes) = tail
+        .trim_start_matches(URL_IGNORED)
+        .strip_prefix('/')
+        .and_then(|next| next.trim_start_matches(URL_IGNORED).strip_prefix('/'))
+    {
+        after_slashes
+    } else {
+        masked.push_str(location);
+        return;
     };
-    format!(
-        "{before_marker}{KEY_MARKER}{API_BASE_MASK}{}",
-        last_chars(api_base, API_BASE_TAIL_CHARS)
-    )
+    let end = if special || clean_scheme.eq_ignore_ascii_case("file") {
+        rest.find(['/', '\\'])
+    } else {
+        rest.find('/')
+    };
+    let (authority, path) = rest.split_at(end.unwrap_or(rest.len()));
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    masked.push_str(location.strip_suffix(rest).unwrap_or_default());
+    masked.push_str(host);
+    masked.push_str(path);
+}
+
+fn sensitive_name(name: &str, classifier: &SensitiveDataMasker) -> bool {
+    let clean = name.replace(URL_IGNORED, "");
+    let decoded = percent_decode_str(&clean).decode_utf8_lossy();
+    classifier.is_sensitive_key(&decoded, &[])
+}
+
+fn credential_value<'field>(
+    field: &'field str,
+    classifier: &SensitiveDataMasker,
+) -> Option<&'field str> {
+    let mut pending = vec![field];
+    while let Some(assignment) = pending.pop() {
+        let (name, value) = assignment.split_once('=')?;
+        if sensitive_name(name, classifier) {
+            return Some(value);
+        }
+        if let Some((_, query)) = value.split_once('?') {
+            pending.push(query);
+        }
+    }
+    None
+}
+
+fn append_credential(masked: &mut String, field: &str, value: &str) {
+    masked.push_str(field.strip_suffix(value).unwrap_or_default());
+    masked.push_str(API_BASE_MASK);
+}
+
+fn append_bare_credential(masked: &mut String, suffix: &str, classifier: &SensitiveDataMasker) {
+    // A bare credential can precede a query, but its own suffix must stay hidden.
+    let Some((name, value)) = suffix.split_once('=') else {
+        return;
+    };
+    if sensitive_name(name, classifier) {
+        masked.push('?');
+        append_credential(masked, suffix, value);
+    }
+}
+
+fn append_query(masked: &mut String, query: &str, mut in_query: bool) {
+    let classifier =
+        SensitiveDataMasker::with_patterns(["apikey", "sig", "signature"], Vec::<String>::new());
+    for (index, field) in query.split('&').enumerate() {
+        if index != 0 {
+            masked.push('&');
+        }
+        let assignment = if let Some((prefix, suffix)) = field.split_once('?').filter(|_| !in_query)
+        {
+            in_query = true;
+            if let Some(value) = credential_value(prefix, &classifier) {
+                append_credential(masked, prefix, value);
+                append_bare_credential(masked, suffix, &classifier);
+                continue;
+            }
+            masked.push_str(prefix);
+            masked.push('?');
+            suffix
+        } else {
+            field
+        };
+        if let Some(value) = credential_value(assignment, &classifier) {
+            append_credential(masked, assignment, value);
+        } else {
+            masked.push_str(assignment);
+        }
+    }
 }
 
 fn mask_value(value: &Json, depth: usize) -> Json {

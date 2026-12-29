@@ -8,8 +8,9 @@ use super::{
     fields::take_text_map,
     files,
     relay::Relay,
+    response_usage::ResponseTokens,
 };
-use super::{RouteMetadata, RuntimeApiBase, media, text_options, text_reply};
+use super::{RouteMetadata, RuntimeApiBase, media, text_options, text_reply, text_stream};
 use crate::embeddings::{
     convert::{EmbeddingArguments, EmbeddingCallWire, EmbeddingSettingsWire},
     response::routed_answer,
@@ -25,9 +26,9 @@ use betterlite_config::sections::{Section as _, openai_credentials};
 use betterlite_core::api::container_file_endpoints::call::DEFAULT_TIMEOUT_SECONDS;
 use betterlite_core::api::response_synthetic_events::builder::build_unstamped_events;
 use betterlite_core::api::responses_create::bridge::Created;
-use betterlite_core::api::responses_stream_driver::source::PrefetchedSource;
 use betterlite_core::api::responses_stream_driver::synthetic::CHUNK_SIZE;
 use betterlite_models::call_helpers::headers::{HeaderSource, process_response_headers};
+use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_openai::files::error::StatusError;
 use betterlite_sdk::router_container::{
@@ -43,6 +44,7 @@ pub(super) struct Resources {
     embeddings: EmbeddingSession,
     images: ImageSession,
     batches: Batches,
+    tokens: Arc<ResponseTokens>,
 }
 impl Resources {
     pub(super) fn build(settings: &str, state: &SessionState) -> Result<Self, GenericError> {
@@ -62,6 +64,7 @@ impl Resources {
             embeddings,
             images,
             batches,
+            tokens: Arc::new(ResponseTokens::build(state).map_err(internal)?),
         })
     }
     pub(super) async fn invoke(
@@ -71,8 +74,9 @@ impl Resources {
         state: &Arc<SessionState>,
     ) -> Answer {
         match name {
-            "text_completion" | "atext_completion" => self.text(args).await,
-            "responses" | "aresponses" => responses(state, args).await,
+            "text_completion" => self.text(args, false).await,
+            "atext_completion" => self.text(args, true).await,
+            "responses" | "aresponses" => responses(state, args, &self.tokens).await,
             "aimage_edit" => files::edit(state, &self.images, args).await,
             "acreate_file" => files::upload(state, args).await,
             "acreate_batch" | "aretrieve_batch" | "acancel_batch" | "alist_batches" => {
@@ -104,19 +108,32 @@ impl Resources {
         ]);
         Ok(GenericOutcome::Json(Json::Object(response)))
     }
-    async fn text(&self, mut args: RequestMap) -> Answer {
+    async fn text(&self, mut args: RequestMap, asynchronous: bool) -> Answer {
         let complete_response = text_reply::take_complete_response(&mut args)?;
         let original_messages = text_options::project_prompt(&mut args)?;
         let wire = text_options::prepare(args, &self.text).await?;
-        let answer = text::call(&self.text, wire)
+        let globals = GlobalCredentials::default();
+        let answer = text::prepare(&self.text, wire.arguments, &globals, None, true)
             .await
             .map_err(|error| GenericError::from(*error.0))?;
         match answer {
             TextAnswer::Text { response } => Ok(GenericOutcome::Json(convert(&response)?)),
-            TextAnswer::Chunks { chunks } if complete_response => {
-                Ok(GenericOutcome::Json(text_reply::from_buffer(&chunks)?))
-            }
             buffered @ TextAnswer::Chunks { .. } => Ok(GenericOutcome::Json(convert(&buffered)?)),
+            TextAnswer::Pending(pending) => {
+                let (deployment, mut request) = *pending;
+                request.acompletion = asynchronous;
+                // Token ID prompts have no text messages for the estimator.
+                let prompt = request
+                    .messages
+                    .as_ref()
+                    .and_then(|data| convert(data).ok());
+                let output = text_stream::Output {
+                    complete: complete_response,
+                    prompt,
+                    tokens: Arc::clone(&self.tokens),
+                };
+                text_stream::open(&self.text, &deployment, request, output).await
+            }
             TextAnswer::Chat { messages: fallback } => {
                 let messages = original_messages.unwrap_or(fallback);
                 let fields = RequestMap::from([
@@ -152,7 +169,11 @@ fn embedding_wire(
         },
     })
 }
-async fn responses(state: &Arc<SessionState>, args: RequestMap) -> Answer {
+async fn responses(
+    state: &Arc<SessionState>,
+    args: RequestMap,
+    tokens: &Arc<ResponseTokens>,
+) -> Answer {
     let request = RequestMap::from([("request".to_owned(), Json::Object(args))]);
     let text = serde_json::to_string(&request).map_err(EndpointError::Invalid)?;
     let call = CallPayload::read(&text).map_err(|error| status(Some(400), error.to_string()))?;
@@ -166,20 +187,15 @@ async fn responses(state: &Arc<SessionState>, args: RequestMap) -> Answer {
             Ok(GenericOutcome::Json(Json::Object(fields)))
         }
         Created::Raw(raw) => Ok(GenericOutcome::Json(convert(&raw)?)),
-        Created::Live(live) => Ok(GenericOutcome::Stream(Box::new(Relay::Events(live.source)))),
+        Created::Live(live) => Ok(tokens.stream(live.setup, live.source)),
         Created::Synthetic(mut answer) => {
             let events =
                 build_unstamped_events(&mut answer.response, CHUNK_SIZE).map_err(internal)?;
             let mut items = Vec::with_capacity(events.len());
             for event in events {
-                items.push(Ok(
-                    serde_json::to_vec(&event).map_err(EndpointError::Invalid)?
-                ));
+                items.push(serde_json::to_vec(&event).map_err(EndpointError::Invalid)?);
             }
-            let source = PrefetchedSource::new(items);
-            Ok(GenericOutcome::Stream(Box::new(Relay::Events(Box::new(
-                source,
-            )))))
+            Ok(GenericOutcome::Stream(Box::new(Relay::synthetic(items)?)))
         }
         Created::Chat(_) => Err(status(
             Some(500),

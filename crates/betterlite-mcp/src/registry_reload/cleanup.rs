@@ -1,10 +1,13 @@
 use std::collections::BTreeSet;
+use std::future::Future;
 use std::sync::PoisonError;
 
 use betterlite_http::user_url::validate::Resolve;
 
 use super::RegistryMutator;
-use super::ports::{CacheInvalidator, ServerRows, ToolLister, ToolRegistrySink};
+use super::error::MutationError;
+use super::ports::{CacheInvalidator, ServerRows, SharedToolOwners, ToolLister, ToolRegistrySink};
+use super::reload::RegistryReload as _;
 use crate::config_loader::ports::{DcrHydrator, InstructionsCache};
 use crate::discovery_slots::clock::Clock;
 use crate::oauth_discovery::fetch::MetadataFetcher;
@@ -14,6 +17,8 @@ use crate::server_utils::prefixes::{get_server_prefix, iter_known_server_prefixe
 
 // LiteLLM's _cleanup_server_tool_routing_artifacts and _owned_mapping_values, on a trait because the workspace denies multiple_inherent_impl
 pub trait ToolRoutingCleanup {
+    fn reload_and_prune_owners(&self) -> impl Future<Output = Result<(), MutationError>> + Send;
+
     fn cleanup_tool_routing_artifacts(&self, server: &MCPServer);
 
     fn owned_mapping_values(&self, server: &MCPServer) -> BTreeSet<String>;
@@ -35,6 +40,33 @@ where
     X: CacheInvalidator,
     U: Resolve,
 {
+    async fn reload_and_prune_owners(&self) -> Result<(), MutationError> {
+        let mut stale: BTreeSet<_> = self
+            .registry
+            .read()
+            .await
+            .db_servers
+            .values()
+            .flat_map(|server| self.owned_mapping_values(server))
+            .collect();
+        self.reload().await?;
+        if stale.is_empty() {
+            return Ok(());
+        }
+        // A live server can still use a name from the previous database snapshot.
+        let live = self.registry.read().await;
+        for server in live.get_registry() {
+            for name in self.owned_mapping_values(server) {
+                stale.remove(&name);
+            }
+        }
+        if !stale.is_empty() {
+            remove_tool_owners(&self.owners, &stale);
+        }
+        drop(live);
+        Ok(())
+    }
+
     // LiteLLM's _cleanup_server_tool_routing_artifacts
     fn cleanup_tool_routing_artifacts(&self, server: &MCPServer) {
         self.caches.invalidate_server(&server.fields.server_id);
@@ -49,11 +81,7 @@ where
             self.tools
                 .unregister_prefix(&format!("{prefix_root}{separator}"));
         }
-        let owned = self.owned_mapping_values(server);
-        let mut owners = self.owners.write().unwrap_or_else(PoisonError::into_inner);
-        owners
-            .mapping
-            .retain(|_tool_name, mapped| !owned.contains(&mapped.replace(' ', "_")));
+        remove_tool_owners(&self.owners, &self.owned_mapping_values(server));
     }
 
     // LiteLLM's _owned_mapping_values: every mapping value a tool of this server may carry
@@ -70,4 +98,11 @@ where
         }
         owned
     }
+}
+
+fn remove_tool_owners(store: &SharedToolOwners, owned: &BTreeSet<String>) {
+    let mut owners = store.write().unwrap_or_else(PoisonError::into_inner);
+    owners
+        .mapping
+        .retain(|_tool_name, mapped| !owned.contains(&mapped.replace(' ', "_")));
 }

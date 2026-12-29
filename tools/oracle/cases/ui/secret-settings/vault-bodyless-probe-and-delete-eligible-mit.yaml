@@ -1,0 +1,100 @@
+name: vault-bodyless-probe-and-delete-eligible-mit
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: oracle-vault-probe
+env:
+  HCP_VAULT_ADDR: "{{upstream}}/base"
+database:
+  seed:
+    users: []
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {}
+steps:
+  - request: &read
+      method: GET
+      path: /config_overrides/hashicorp_vault
+      headers: &admin {authorization: Bearer oracle-vault-probe}
+      body: null
+    captures:
+      - name: address
+        source: {body: {pointer: /values/vault_addr}}
+    compare: &exact
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /config_overrides/hashicorp_vault
+      headers: &save {authorization: Bearer oracle-vault-probe, content-type: application/json}
+      body:
+        vault_addr: "{{capture:address:raw}}"
+        vault_namespace: root
+        vault_login_namespace: original-login
+        vault_secret_namespace: original-secrets
+        vault_mount_name: kv
+        vault_path_prefix: ""
+        # The mock records this header verbatim, so use a public test marker.
+        vault_token: vault-probe-marker
+        approle_role_id: ""
+        approle_mount_path: ""
+        client_cert: ""
+        vault_cert_role: ""
+    compare: *exact
+  - request: *read
+    captures:
+      - name: saved-address
+        source: {body: {pointer: /values/vault_addr}}
+    compare: *exact
+  - request:
+      method: POST
+      path: /config_overrides/hashicorp_vault
+      headers: *save
+      body:
+        vault_addr: "{{capture:saved-address:raw}}/edited"
+        vault_namespace: root
+        vault_login_namespace: payments-login
+        vault_secret_namespace: payments-secrets
+        vault_mount_name: kv
+        vault_path_prefix: payments
+        approle_role_id: ""
+        approle_mount_path: ""
+        client_cert: ""
+        vault_cert_role: ""
+    compare: *exact
+  - request: *read
+    compare: *exact
+  - request:
+      method: POST
+      path: /config_overrides/hashicorp_vault/test_connection
+      headers: *admin
+      body: null
+    captures:
+      - name: toast
+        source: {body: {pointer: /message}}
+    compare:
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: [x-vault-token, x-vault-namespace, authorization]
+      ignore: []
+  - request:
+      method: DELETE
+      path: /config_overrides/hashicorp_vault
+      headers: *admin
+      body: null
+    compare: *exact
+  - request: *read
+    compare:
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /values/vault_addr
+          reference: null
+          rust: null
+          why: Vault clears its environment mapping, including the original address.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/config_override_endpoints.py#L571

@@ -4,6 +4,7 @@ mod batch;
 mod call_types_vector;
 mod compaction;
 mod containers;
+mod video;
 
 use std::collections::BTreeMap;
 use std::future::ready;
@@ -38,6 +39,7 @@ use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
 use betterlite_sdk::router_call_contract::executors::DuplicateCallType;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
+use betterlite_sdk::router_completion::types::AttemptScope;
 use betterlite_sdk::router_generic::ANTHROPIC_MESSAGES;
 use betterlite_sdk::router_generic::ports::MessagesStreamSource as _;
 use betterlite_sdk::router_passthrough::ALLM_PASSTHROUGH_ROUTE;
@@ -355,13 +357,21 @@ async fn router_calls_builds_from_the_startup_router() {
 #[tokio::test]
 async fn slot_two_router_calls_share_one_router_and_one_chat_calls() {
     let state = installed(EMBED_CONFIG);
+    assert!(state.chat_calls.cell.get().is_none());
     let first = router_calls(&state).unwrap();
+    let chat = state.chat_calls.cell.get().unwrap().as_ref().unwrap();
     let second = router_calls(&state).unwrap();
     assert!(Arc::ptr_eq(&first.completion, &second.completion));
+    let assembled = completion_parts(&state).unwrap();
+    assert!(Arc::ptr_eq(
+        &first.completion.parts,
+        &assembled.completion.parts
+    ));
     assert!(Arc::ptr_eq(&first.generic, &second.generic));
     assert!(Arc::ptr_eq(&first.single, &second.single));
     let calls = chat_calls(&state).unwrap();
-    assert!(Arc::ptr_eq(&calls, &chat_calls(&state).unwrap()));
+    assert!(Arc::ptr_eq(&calls, chat));
+    assert!(Arc::ptr_eq(&calls, &state.chat_calls().unwrap()));
 }
 
 #[rstest]
@@ -369,25 +379,17 @@ async fn slot_two_router_calls_share_one_router_and_one_chat_calls() {
 #[case::video_status("avideo_status")]
 #[tokio::test]
 async fn video_calls_require_a_model(#[case] call_type: &str) {
-    let state = installed(EMBED_CONFIG);
-    let calls = router_calls(&state).unwrap();
+    let calls = router_calls(&installed(EMBED_CONFIG)).unwrap();
     let answer = calls
         .generic
-        .generic_call(GenericRequest {
-            call_type: String::from(call_type),
-            args: RequestMap::new(),
-            logging: None,
-            caller: None,
-        })
+        .dispatch_generic_call_type(call_type, RequestMap::new(), &AttemptScope::default())
         .await;
     let Err(GenericError::Failed(error)) = answer else {
         panic!("{call_type} did not reach generic argument validation");
     };
-    let FailureCause::Argument { key, expected } = error.cause else {
-        panic!("{call_type} did not reject the missing model");
-    };
-    assert_eq!(key, "model");
-    assert_eq!(expected, "a string");
+    assert!(
+        matches!(error.cause, FailureCause::Argument { key, expected: "a string" } if key == "model")
+    );
 }
 
 #[rstest]

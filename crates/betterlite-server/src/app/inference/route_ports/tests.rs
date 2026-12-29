@@ -85,29 +85,35 @@ fn installed(source: &str, lookup: BTreeMap<String, String>) -> Arc<ServerState>
     state
 }
 
-// These are config loader gaps, separate from the live catalog behavior below (B8636 deviations).
 #[rstest]
 #[case::blocked(
     "openai/text-embedding-3-small",
     "    model_info: {blocked: true}",
-    "model_info.blocked"
+    None
 )]
 #[case::project(
     "watsonx/cross-encoder/ms-marco-minilm-l-12-v2",
     "      project_id: project-fixture",
-    "litellm_params.project_id"
+    Some("model_list.0.litellm_params.project_id")
 )]
-fn unsupported_deployment_keys(#[case] model: &str, #[case] field: &str, #[case] key: &str) {
+fn unsupported_deployment_keys(
+    #[case] model: &str,
+    #[case] field: &str,
+    #[case] unsupported_path: Option<&str>,
+) {
     let source = format!(
         "model_list:\n  - model_name: group\n    litellm_params:\n      model: {model}\n{field}\n"
     );
-    let loader = ConfigLoader {
+    let loaded = ConfigLoader {
         lookup: BTreeMap::new(),
-    };
-    let path = format!("model_list.0.{key}");
-    assert!(
-        matches!(loader.load(&source), Err(ConfigError::Unsupported { paths }) if paths == [path])
-    );
+    }
+    .load(&source);
+    if let Some(path) = unsupported_path {
+        assert!(matches!(loaded, Err(ConfigError::Unsupported { paths }) if paths == [path]));
+    } else {
+        let deployments = loaded.unwrap().sections.model_info_v1.deployments;
+        assert!(matches!(deployments.as_slice(), [deployment] if deployment.blocked));
+    }
 }
 
 // A complete live catalog row, independent of the file-backed deployment used by the server.
@@ -177,6 +183,44 @@ async fn rerank_retries_the_next_deployment() {
     let mut ordered = models;
     ordered.sort_unstable();
     assert_eq!(ordered, ["first-rerank", "second-rerank"]);
+}
+
+#[tokio::test]
+async fn rerank_follows_the_users_fallbacks() {
+    let upstream = serve_each(vec![
+        reply("500 fixture", &JSON_HEADERS, r#"{"error":"unavailable"}"#),
+        reply("200 fixture", &JSON_HEADERS, RERANKED),
+    ])
+    .unwrap();
+    let proxy = serve(
+        reply("200 fixture", &JSON_HEADERS, RERANKED),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let state = single_server("", &format!("http://{}", proxy.address));
+    state.shared.live_secrets.environment.lock().await.insert(
+        "HOSTED_VLLM_API_BASE".to_owned(),
+        format!("http://{}", upstream.address),
+    );
+    let body = r#"{
+        "model":"primary", "query":"q", "documents":["a","b"],
+        "user_config":{
+            "num_retries":0, "fallbacks":[{"primary":["secondary"]}],
+            "model_list":[
+                {"model_name":"primary","litellm_params":{"model":"hosted_vllm/first"}},
+                {"model_name":"secondary","litellm_params":{"model":"hosted_vllm/second"}}
+            ]
+        }
+    }"#;
+    let (status, bytes) = reranked(rerank::routes(&state), body).await;
+    assert_eq!(status, 200, "{bytes:?}");
+    let calls = upstream.finish().unwrap();
+    let [first, second] = calls.as_slice() else {
+        panic!("expected both user deployments");
+    };
+    assert!(first.body.contains("first"));
+    assert!(second.body.contains("second"));
+    assert!(matches!(proxy.finish(), Err(FixtureError::NoRequest)));
 }
 
 #[tokio::test]

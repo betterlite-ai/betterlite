@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::env::temp_dir;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -5,7 +6,7 @@ use std::sync::Arc;
 use secrecy::SecretString;
 
 use self::redis::RedisServer;
-use self::tls_front::TlsFront;
+use self::tls_front::{Mode, TlsFront};
 use super::adapters::PostgresRepository;
 use super::adapters::SystemClock;
 use super::gateway::GatewayPeerFactory;
@@ -50,7 +51,16 @@ impl ScenarioEnvironment {
             .collect::<Vec<UpstreamAnswer>>();
         let script = MockScript::try_from(answers.as_slice())?;
         let provider = Arc::new(MockProvider::start(script)?);
-        let tls = TlsFront::start(provider.address)?;
+        let mode = if scenario
+            .env
+            .get("HTTPS_PROXY")
+            .is_some_and(|url| url == "{{runway_proxy}}")
+        {
+            Mode::Runway
+        } else {
+            Mode::Direct
+        };
+        let tls = TlsFront::start(provider.address, mode)?;
         let redis = RedisServer::start()?;
         let scratch = tempfile::Builder::new()
             .prefix("oracle-scenario-")
@@ -77,6 +87,7 @@ pub(crate) fn run_fixture_case(
     scenario: &HttpScenario,
 ) -> Result<bool, OracleError> {
     let mut environment = ScenarioEnvironment::start(scenario)?;
+    let active = child_scenario(scenario, &environment.tls);
     let mut factory = GatewayPeerFactory {
         options,
         provider: Arc::clone(&environment.provider),
@@ -87,7 +98,7 @@ pub(crate) fn run_fixture_case(
     let mut first_polling = environment.redis.polling();
     let mut second_polling = environment.redis.polling();
     let outcome = run(ScenarioDependencies {
-        scenario,
+        scenario: &active,
         clock: &SystemClock,
         factory: &mut factory,
         first: PeerFixture {
@@ -113,6 +124,32 @@ pub(crate) fn run_fixture_case(
         ensure_supported(&environment.redis)?;
     }
     Ok(outcome)
+}
+
+fn child_scenario<'input>(
+    scenario: &'input HttpScenario,
+    tls: &TlsFront,
+) -> Cow<'input, HttpScenario> {
+    if tls.mode == Mode::Direct {
+        return Cow::Borrowed(scenario);
+    }
+    let mut active = scenario.clone();
+    // Both children may inherit lower-case proxy settings from their parent.
+    for key in ["HTTPS_PROXY", "https_proxy"] {
+        active.env.insert(key.to_owned(), tls.base_url.clone());
+    }
+    let bypass = scenario
+        .env
+        .get("no_proxy")
+        .or_else(|| scenario.env.get("NO_PROXY"))
+        .map_or_else(
+            || String::from("localhost,127.0.0.1"),
+            |configured| format!("localhost,127.0.0.1,{configured}"),
+        );
+    for key in ["NO_PROXY", "no_proxy"] {
+        active.env.insert(key.to_owned(), bypass.clone());
+    }
+    Cow::Owned(active)
 }
 
 // the peers' cache machinery sends these, and both peers handle the fixture's refusal

@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::iter::once;
 use std::sync::Arc;
 
 use betterlite_config::sections::deployment_affinity::CheckNames;
@@ -6,6 +7,8 @@ use betterlite_config::sections::fallback_plans::chains::FallbackChainEntry;
 use betterlite_config::sections::fallback_plans::one_group_entries;
 use betterlite_config::sections::retry_policy::{RawPolicy, group_policies};
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_config::sections::{Section, deployment_catalog, tag_routing, weighted_failover};
+use indexmap::IndexMap;
 
 use crate::cooldown_decisions::failure::Seconds;
 use crate::retry_policy::backoff::BackoffSettings;
@@ -18,6 +21,10 @@ use crate::static_eligibility::optional::OptionalPreCallCheck;
 // The Router attributes update_settings replaces with setattr and the router reads again on its next call; None keeps the startup value
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AppliedSettings {
+    pub model_group_alias: Option<IndexMap<String, deployment_catalog::GroupAlias>>,
+    pub enable_weighted_failover: Option<bool>,
+    pub enable_tag_filtering: Option<bool>,
+    pub tag_routing_prefix: Option<String>,
     pub allowed_fails: Option<u32>,
     pub cooldown_time: Option<Seconds>,
     pub num_retries: Option<i64>,
@@ -52,27 +59,16 @@ impl AppliedSettings {
     }
 
     fn apply(&mut self, key: &str, value: &JsonValue) -> Result<(), AppliedValueError> {
-        let not_integer = || AppliedValueError::NotAnInteger {
-            value: value.clone(),
-        };
-        let not_number = || AppliedValueError::NotANumber {
-            value: value.clone(),
-        };
         match key {
             "allowed_fails" => {
-                let fails = value.as_i64().ok_or_else(not_integer)?;
+                let fails = integer_value(value)?;
                 // the decision cools once fails > allowed_fails, so a negative count acts as 0 and no counter gets past u32
                 self.allowed_fails = Some(u32::try_from(fails.max(0_i64)).unwrap_or(u32::MAX));
             }
-            "cooldown_time" => {
-                self.cooldown_time = Some(Seconds(value.as_f64().ok_or_else(not_number)?));
-            }
-            "num_retries" => self.num_retries = Some(value.as_i64().ok_or_else(not_integer)?),
-            "timeout" => {
-                let seconds = value.as_f64().ok_or_else(not_number)?;
-                self.timeout = Some(TimeoutSeconds::new(key, seconds)?);
-            }
-            "retry_after" => self.retry_after = Some(value.as_f64().ok_or_else(not_number)?),
+            "cooldown_time" => self.cooldown_time = Some(Seconds(number_value(value)?)),
+            "num_retries" => self.num_retries = Some(integer_value(value)?),
+            "timeout" => self.timeout = Some(TimeoutSeconds::new(key, number_value(value)?)?),
+            "retry_after" => self.retry_after = Some(number_value(value)?),
             "retry_policy" => self.retry_policy = Some(retry_policy(value)?),
             "model_group_retry_policy" => {
                 self.model_group_retry_policy = Some(group_retry_policies(value)?);
@@ -85,7 +81,22 @@ impl AppliedSettings {
                 self.context_window_fallbacks = Some(chain_entries(value)?);
             }
             "optional_pre_call_checks" => self.optional_pre_call_checks = pre_call_checks(value)?,
-            // the other keys rebuild router structures their own tasks own, and nothing reads max_retries
+            "model_group_alias" => {
+                let aliases = section::<deployment_catalog::Raw>(key, value)?;
+                self.model_group_alias = Some(aliases.model_group_alias);
+            }
+            "enable_weighted_failover" => {
+                let failover = section::<weighted_failover::Raw>(key, value)?;
+                self.enable_weighted_failover = Some(failover.enabled);
+            }
+            "enable_tag_filtering" => {
+                let parsed = section::<tag_routing::Raw>(key, value)?.enable_tag_filtering;
+                self.enable_tag_filtering = Some(parsed.unwrap_or(false));
+            }
+            "tag_routing_prefix" => {
+                let parsed = section::<tag_routing::Raw>(key, value)?.tag_routing_prefix;
+                self.tag_routing_prefix = Some(parsed.unwrap_or_default());
+            }
             _ => {}
         }
         Ok(())
@@ -96,6 +107,7 @@ impl AppliedSettings {
     pub fn router_timeouts(&self, startup: RouterTimeouts) -> RouterTimeouts {
         RouterTimeouts {
             timeout: self.timeout.unwrap_or(startup.timeout),
+            explicitly_set: self.timeout.is_some() || startup.explicitly_set,
             stream_timeout: startup.stream_timeout,
             request_timeout: startup.request_timeout,
             default_stream_timeout: startup.default_stream_timeout,
@@ -129,6 +141,22 @@ impl AppliedSettings {
                 .clone(),
         }
     }
+}
+
+// Live integer settings take int_setting's 64-bit value and report what arrived instead.
+fn integer_value(value: &JsonValue) -> Result<i64, AppliedValueError> {
+    value
+        .as_i64()
+        .ok_or_else(|| AppliedValueError::NotAnInteger {
+            value: value.clone(),
+        })
+}
+
+// Timeouts and retry delays accept any JSON number, including an integer written as a float.
+fn number_value(value: &JsonValue) -> Result<f64, AppliedValueError> {
+    value.as_f64().ok_or_else(|| AppliedValueError::NotANumber {
+        value: value.clone(),
+    })
 }
 
 // RetryPolicy(**value) over the stored fields; setattr(None) leaves no policy, and a policy without counts selects none
@@ -169,4 +197,15 @@ fn pre_call_checks(
     Ok(serde_json::from_value::<CheckNames>(value.clone())?
         .as_deref()
         .map(OptionalPreCallCheck::listed))
+}
+
+// A single saved value takes the same typed path as its entry under router_settings at startup.
+fn section<S>(key: &str, value: &JsonValue) -> Result<S::Settings, AppliedValueError>
+where
+    S: Section,
+{
+    let entry = JsonValue::from_iter(once((key, value.clone())));
+    let root = JsonValue::from_iter(once(("router_settings", entry)));
+    let raw = serde_json::from_value::<S>(root)?;
+    Ok(raw.convert(&BTreeMap::<String, String>::new())?)
 }

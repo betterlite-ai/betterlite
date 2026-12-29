@@ -57,6 +57,7 @@ use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::background_jobs::ModelInfoRefresh;
+use crate::background_jobs::ports::WorkerHeartbeat;
 use crate::db_config_overlay::environ::Workers;
 use crate::deployment_sync::DeploymentSync;
 use crate::deployment_sync::ports::{CleanupSchedulerSlot, DatabaseHandle};
@@ -141,6 +142,7 @@ pub struct StopParts {
     pub(crate) lifecycle: Option<DatabaseLifecycle>,
     // the one proxy scheduler, shared with the deployment sync through its cleanup slot
     pub(crate) scheduler: Option<Arc<AsyncMutex<ProxyScheduler>>>,
+    pub(crate) heartbeat: Option<Arc<dyn WorkerHeartbeat>>,
     pub(crate) model_info: Option<ModelInfoRefresh>,
     pub(crate) tracing: Option<Box<dyn TracingSession>>,
     pub(crate) jwt_handler: JwtHandler,

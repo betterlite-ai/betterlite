@@ -1,14 +1,13 @@
 use crate::app::mcp::core::{McpCore, health::McpHealth};
 use crate::state::ServerState;
 use betterlite_mcp::client::sdk_runtime::runtime::SdkRuntime;
-use betterlite_mcp::registry::tool_owner::ToolOwners;
 use betterlite_mcp::server_health::instructions::ServerInstructions;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use betterlite_server_mcp::mcp::outbound_credentials::SystemWallClock;
-use betterlite_server_mcp::mcp::tool_listing::{ToolListing, fetch::NativeFetcher};
+use betterlite_server_mcp::mcp::tool_listing::{OwnerStore, ToolListing, fetch::NativeFetcher};
 use betterlite_server_mcp::mcp::upstream_client::UpstreamClients;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::runtime::Handle;
 use tokio::time::timeout;
@@ -77,7 +76,7 @@ pub(super) fn build(
         instructions: Instructions(Arc::clone(&core.health)),
         registry: Arc::clone(&core.registry.servers),
         local_tools: Arc::clone(&core.registry.tools),
-        owners: Mutex::new(ToolOwners::default()),
+        owners: OwnerStore(Arc::clone(&core.registry.owners)),
         prefix_policy: PrefixPolicy {
             separator: core.settings.prefix_separator.clone(),
             short_prefix_enabled: core.settings.short_tool_prefix,

@@ -23,6 +23,7 @@ use betterlite_core::api::file_upload_route::batch::first_model;
 use betterlite_core::api::file_upload_route::validation::{
     self, Failure as Validation, validate_batch,
 };
+use betterlite_core::api::managed_file_routes::provider::Provider;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_openai::files::records::{ExpiresAfter, FileObject, FileUpload};
 use betterlite_openai::openai_base_config::Object;
@@ -80,7 +81,7 @@ struct Call<'call> {
 type Dispatch<'call> = for<'request> fn(
     &'request Call<'call>,
     validation::Checked<'request>,
-    &'request str,
+    Provider<'request>,
     Option<&'request str>,
     Option<ExpiresAfter>,
 )
@@ -123,7 +124,8 @@ async fn run<'call>(
         .and_then(|bag| bag.get("enforced_file_expires_after"));
     let expires = expiry::enforce(enforced, client)?;
     tracing::debug!("create_file expires_after: {expires:?}");
-    let created = dispatch(call, checked, &provider, model.as_deref(), expires).await?;
+    let hint = path.map_or(Provider::Hint(&provider), Provider::Path);
+    let created = dispatch(call, checked, hint, model.as_deref(), expires).await?;
     hooks::success(call, created, scan.report.as_ref()).await
 }
 
@@ -147,7 +149,8 @@ async fn balance(
         return Ok((source, None));
     };
     let snapshot = router.catalog_snapshot();
-    let queries = router.catalog_queries(&snapshot);
+    let indexes = router.indexes_snapshot();
+    let queries = router.catalog_queries(&snapshot, &indexes);
     let known = is_known_model(model.as_deref(), Some(&queries.lookup)).map_err(internal)?;
     Ok((source, model.filter(|_name| known)))
 }

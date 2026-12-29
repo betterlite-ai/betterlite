@@ -1,0 +1,78 @@
+use super::wire::{
+    RequestFiles, VideoEnvironment, VideoHttpConfig, VideoLogging, VideoReply, VideoRequestContext,
+};
+use super::{Headers, MediaBody, Params, Provider, SuppliedMedia, TransformError, transcode};
+use betterlite_core::api::video_generation_call::providers as generation;
+use betterlite_core::api::video_records::VideoObject;
+use std::io;
+// ast-grep-ignore: no-long-names
+use betterlite_core::api::video_records::VideoCreateOptionalRequestParams as CreateParams;
+use betterlite_http::proxy::UpstreamResponse;
+use betterlite_models::decisions::Json;
+use betterlite_openai::videos::config::complete_url;
+use betterlite_openai::videos::content::content_request;
+use betterlite_openai::videos::create::{create_request, create_response};
+
+impl generation::VideoGenerationConfig for Provider<'_> {
+    fn map_openai_params(&self, options: &CreateParams, _: &str, _: bool) -> Params {
+        let mut params = generation::openai_video_params(options);
+        // Binary references already travel with the upload, but text has to cross the parameter map.
+        if let Some(SuppliedMedia::Text(text)) = &options.input_reference {
+            params.insert("input_reference".to_owned(), Json::Text(text.clone()));
+        }
+        params
+    }
+}
+impl VideoHttpConfig for Provider<'_> {
+    type Error = TransformError;
+    environment!(TransformError);
+    fn use_multipart_form_data(&self) -> bool {
+        true
+    }
+    fn transform_video_create_request(
+        &self,
+        model: &str,
+        prompt: &str,
+        optional_params: &Params,
+        context: VideoRequestContext<'_>,
+    ) -> Result<(Params, RequestFiles, String), TransformError> {
+        let reference = match (optional_params.get("input_reference"), &self.upload) {
+            (Some(Json::Text(text)), _) => Some(MediaBody::Text(text)),
+            (_, Some(file)) => Some(MediaBody::Bytes(&file.bytes)),
+            _ => None,
+        };
+        let fields = transcode(optional_params)?;
+        let form = create_request(model, prompt, context.api_base, &fields, reference);
+        let parts = form.files.into_iter().map(|part| self.file(part));
+        let files = parts.collect::<io::Result<_>>()?;
+        Ok((transcode(&form.fields)?, files, form.api_base))
+    }
+    // ast-grep-ignore: no-long-names
+    fn transform_video_create_response(
+        &self,
+        model: &str,
+        reply: VideoReply<'_>,
+        _data: Option<&Params>,
+    ) -> Result<VideoObject, TransformError> {
+        let object = create_response(model, &reply.raw_response.body, reply.custom_llm_provider)?;
+        Ok(transcode(&object)?)
+    }
+    // ast-grep-ignore: no-long-names
+    fn transform_video_content_request(
+        &self,
+        video_id: &str,
+        variant: Option<&str>,
+        context: VideoRequestContext<'_>,
+    ) -> Result<(String, Params), TransformError> {
+        let (url, query) = content_request(video_id, context.api_base, variant)?;
+        Ok((url, transcode(&query)?))
+    }
+    // ast-grep-ignore: no-long-names
+    fn transform_video_content_response(
+        &self,
+        raw_response: &UpstreamResponse,
+        _log: &mut VideoLogging,
+    ) -> Result<Vec<u8>, TransformError> {
+        Ok(raw_response.body.clone())
+    }
+}

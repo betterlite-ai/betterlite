@@ -1,16 +1,25 @@
+import asyncio
 import inspect
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Annotated, Final
 
 import httpx
 import litellm.exceptions as their_errors
+import openai
 import pytest
-from pydantic import BaseModel, BeforeValidator, ConfigDict, JsonValue
+from pydantic import BaseModel, BeforeValidator, ConfigDict, JsonValue, TypeAdapter
 
 import betterlite.exceptions as our_errors
+from betterlite._native import NativeRouter, NativeRouterEndpoints
+from betterlite._router.endpoints import RouterEndpoints
+from betterlite._tool_calls import TOOL_CALLS
 from betterlite.exceptions._http import Request as OurRequest
 from betterlite.exceptions._http import Response as OurResponse
+from betterlite.exceptions._openai_base import APIConnectionError, AuthenticationError, OAuthError
 
 _MESSAGE: Final[str] = "invalid api key"
+_ADDRESS: Final[TypeAdapter[tuple[str, int]]] = TypeAdapter(tuple[str, int])
 _CONTEXT: Final[str] = "context window of 4096 tokens exceeded"
 _REJECTED: Final[str] = "rejected by the request guardrail"
 _POLICY: Final[str] = "the prompt violates the content policy"
@@ -441,6 +450,108 @@ def test_bare_request_raises() -> None:
         RuntimeError, match="The request instance has not been set on this response"
     ):
         _ = _OUR_BARE.request
+
+
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [
+        pytest.param(400, {**_BODY, "error": "invalid_grant", "error_description": "expired"}),
+        pytest.param(
+            401,
+            {
+                "error": "invalid_client",
+                "error_description": "unknown",
+                "type": "client_error",
+                "param": "service_account_id",
+                "code": "unknown_account",
+            },
+        ),
+        pytest.param(
+            403,
+            {
+                "error": "invalid_scope",
+                "error_description": "denied",
+                "type": "grant_error",
+                "param": "subject_token",
+                "code": "revoked",
+            },
+        ),
+        pytest.param(401, {"error": "invalid_subject_token"}, id="missing-fields"),
+        pytest.param(400, {"error_description": "denied"}, id="description-only"),
+        pytest.param(403, {"error_description": ""}, id="empty-description"),
+        pytest.param(401, {"error_description": 42}, id="numeric-description"),
+        pytest.param(400, {"error": "", "type": "", "param": "", "code": ""}, id="empty-fields"),
+        pytest.param(400, {"error": None, "error_description": None}, id="null-fields"),
+        pytest.param(401, None, id="empty-body"),
+        pytest.param(403, "denied", id="text-body"),
+        pytest.param(401, ["invalid_client", "denied", "oauth", "subject", "expired"], id="array"),
+        pytest.param(400, b"denied", id="bytes"),
+        (403, False),
+        pytest.param(401, 21, id="integer"),
+        pytest.param(403, 2.5, id="float"),
+    ],
+)
+def test_oauth_status(status: int, body: JsonValue | bytes | None) -> None:
+    url = "https://auth.openai.com/oauth/token"
+    response = OurResponse(status, OurRequest("POST", url), _MIXED_HEADERS)
+    reference = httpx.Response(status, request=httpx.Request("POST", url), headers=_MIXED_HEADERS)
+    ours = OAuthError(response=response, body=body)
+    theirs = openai.OAuthError(response=reference, body=body)
+    assert AuthenticationError in type(ours).__mro__
+    assert ours.status_code == status
+    assert ours.error == theirs.error
+    assert str(ours) == str(theirs)
+    assert _StatusView.model_validate(ours) == _StatusView.model_validate(theirs)
+    assert _signature_views(ours) == _signature_views(theirs)
+
+
+@dataclass
+class _ExchangeProxy:
+    tunnels: list[bytes]
+
+    async def reject(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=5)
+            self.tunnels.append(head.partition(b"\r\n")[0])
+            writer.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+            await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    async def moderate(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        async with await asyncio.start_server(self.reject, "127.0.0.1", 0) as server:
+            host, port = _ADDRESS.validate_python(next(iter(server.sockets)).getsockname())
+            monkeypatch.setenv("HTTPS_PROXY", f"http://{host}:{port}")
+            router = RouterEndpoints(NativeRouterEndpoints(NativeRouter("{}", TOOL_CALLS)))
+            await router.amoderation(input="hi")
+
+
+@pytest.mark.parametrize(("retries", "attempts"), [("0", 1), ("1", 2)])
+def test_exchange_proxy_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    retries: str,
+    attempts: int,
+) -> None:
+    token = tmp_path / "subject"
+    token.write_text("mounted", encoding="utf-8")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
+    monkeypatch.setenv("OPENAI_API_KEY", "   ")
+    monkeypatch.setenv("OPENAI_IDENTITY_PROVIDER_ID", "provider")
+    monkeypatch.setenv("OPENAI_SERVICE_ACCOUNT_ID", "account")
+    monkeypatch.setenv("OPENAI_IDENTITY_TOKEN_FILE", str(token))
+    monkeypatch.setenv("DEFAULT_MAX_RETRIES", retries)
+    monkeypatch.delenv("https_proxy", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.setenv("NO_PROXY", "api.openai.com")
+    proxy = _ExchangeProxy([])
+    with pytest.raises(APIConnectionError) as raised:
+        asyncio.run(proxy.moderate(monkeypatch))
+    assert proxy.tunnels == [b"CONNECT auth.openai.com:443 HTTP/1.1"] * attempts
+    assert raised.value.__class__ is APIConnectionError
+    assert raised.value.request is not None
+    assert raised.value.request.url == "https://api.openai.com/v1/moderations"
 
 
 def test_bad_request_non_dict_body() -> None:
