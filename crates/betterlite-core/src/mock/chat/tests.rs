@@ -8,6 +8,7 @@ use betterlite_config::sections::mock_response::{
 };
 use betterlite_models::billed_tokens::BilledTokenError;
 use betterlite_models::source::CatalogStore;
+use betterlite_models::token_cost::error::TokenCostError;
 use betterlite_openai::chat::response::ChatUsage;
 use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
 use betterlite_streaming::provider_chunk_decode::wrapper::{StreamSetup, StreamWrapper};
@@ -29,13 +30,13 @@ fn supplied_usage_counts_the_delta_with_reserved_input() {
     .unwrap();
     let messages: Vec<Message> =
         serde_json::from_str(r#"[{"role":"user","content":"hi"}]"#).unwrap();
-    let catalog = CatalogStore::bundled().load();
-    let usage = assembled_usage(&chunks, &messages, Some(42), &catalog).unwrap();
+    let catalog = CatalogStore::bundled();
+    let usage = assembled_usage(&chunks, &messages, Some(42), &catalog.load()).unwrap();
     assert_eq!(usage.prompt_tokens, 42);
     assert_eq!(usage.completion_tokens, 7);
     assert_eq!(usage.total_tokens, 49);
     assert_eq!(
-        stream_cost(&chunks[0], &usage, &catalog, None).unwrap(),
+        stream_cost(&chunks[0], &usage, catalog, None).unwrap(),
         Some(Decimal::new(175, 6))
     );
 }
@@ -55,7 +56,7 @@ fn supplied_mock_uses_catalog_pricing(
     #[case] cached: i64,
     #[case] expected: Decimal,
 ) {
-    let catalog = CatalogStore::bundled().load();
+    let catalog = CatalogStore::bundled();
     let first: StreamChunk = serde_json::from_str(&format!(
         r#"{{"model":"{model}","service_tier":"{service}"}}"#
     ))
@@ -68,7 +69,7 @@ fn supplied_mock_uses_catalog_pricing(
     ))
     .unwrap();
     assert_eq!(
-        stream_cost(&first, &usage, &catalog, None).unwrap(),
+        stream_cost(&first, &usage, catalog, None).unwrap(),
         Some(expected)
     );
 }
@@ -113,39 +114,55 @@ fn supplied_mock_uses_catalog_pricing(
     None,
     Decimal::new(312, 7)
 )]
+#[case::regional(
+    r#"{"model":"us-east-1/openai.gpt-oss-120b","hidden_params":{"custom_llm_provider":"bedrock_mantle"}}"#,
+    None,
+    Decimal::new(156, 7)
+)]
 fn requested_provider_and_tier(
     #[case] chunk: &str,
     #[case] tier: Option<&str>,
     #[case] expected: Decimal,
 ) {
-    let catalog = CatalogStore::bundled().load();
+    let catalog = CatalogStore::bundled();
     let first = serde_json::from_str(chunk).unwrap();
     let usage = serde_json::from_str(r#"{"prompt_tokens":100,"completion_tokens":1}"#).unwrap();
     assert_eq!(
-        stream_cost(&first, &usage, &catalog, tier).unwrap(),
+        stream_cost(&first, &usage, catalog, tier).unwrap(),
         Some(expected)
     );
 }
 
+const QWEN_PLUS: &str = "dashscope/qwen-plus-2025-07-14";
+
 #[rstest]
-#[case::reported(2, Decimal::new(744, 7))]
-#[case::inferred(0, Decimal::new(744, 7))]
-#[case::nested(10, Decimal::new(744, 7))]
-#[case::partial(1, Decimal::new(732, 7))]
-fn assembled_usage_prices_reasoning_separately(#[case] text: i64, #[case] expected: Decimal) {
-    let catalog = CatalogStore::bundled().load();
-    let first = serde_json::from_str(r#"{"model":"dashscope/qwen-plus-2025-07-14"}"#).unwrap();
+#[case::reported(QWEN_PLUS, 2, r#""reasoning_tokens":8"#, Decimal::new(744, 7))]
+#[case::inferred(QWEN_PLUS, 0, r#""reasoning_tokens":8"#, Decimal::new(744, 7))]
+#[case::nested(QWEN_PLUS, 10, r#""reasoning_tokens":8"#, Decimal::new(744, 7))]
+#[case::partial(QWEN_PLUS, 1, r#""reasoning_tokens":8"#, Decimal::new(732, 7))]
+#[case::audio("gpt-4o", 2, r#""audio_tokens":8"#, Decimal::new(35, 5))]
+#[case::audio_rate("gpt-audio", 2, r#""audio_tokens":8"#, Decimal::new(782, 6))]
+#[case::visual(
+    "gpt-4o",
+    2,
+    r#""image_tokens":3,"video_tokens":5"#,
+    Decimal::new(35, 5)
+)]
+fn supplied_mixed_output_costs(
+    #[case] model: &str,
+    #[case] text: i64,
+    #[case] details: &str,
+    #[case] expected: Decimal,
+) {
+    let first = serde_json::from_str(&format!(r#"{{"model":"{model}"}}"#)).unwrap();
     let usage = serde_json::from_str(&format!(
-        r#"{{
-        "prompt_tokens":100,"completion_tokens":10,
-        "completion_tokens_details":{{"reasoning_tokens":8,"text_tokens":{text}}}
-    }}"#,
+        r#"{{"prompt_tokens":100,"completion_tokens":10,"total_tokens":110,
+            "completion_tokens_details":{{"text_tokens":{text},{details}}}}}"#,
     ))
     .unwrap();
-    assert_eq!(
-        stream_cost(&first, &usage, &catalog, None).unwrap(),
-        Some(expected)
-    );
+    let catalog = CatalogStore::bundled();
+    let price = stream_cost(&first, &usage, catalog, None).unwrap();
+    assert_eq!(price, Some(expected));
 }
 
 #[test]
@@ -155,18 +172,18 @@ fn zero_catalog_cost_is_omitted() {
             "choices":[{"index":0,"delta":{"content":"hi"}}]}]"#,
     )
     .unwrap();
-    let catalog = CatalogStore::bundled().load();
-    let usage = assembled_usage(&chunks, &[], Some(8), &catalog).unwrap();
+    let catalog = CatalogStore::bundled();
+    let usage = assembled_usage(&chunks, &[], Some(8), &catalog.load()).unwrap();
     assert_eq!(usage.prompt_tokens, 8);
     assert_eq!(
-        stream_cost(&chunks[0], &usage, &catalog, None).unwrap(),
+        stream_cost(&chunks[0], &usage, catalog, None).unwrap(),
         None
     );
 }
 
 #[test]
 fn supplied_cost_retains_token_overflow() {
-    let catalog = CatalogStore::bundled().load();
+    let catalog = CatalogStore::bundled();
     let first = serde_json::from_str(r#"{"model":"gpt-4o"}"#).unwrap();
     let usage = serde_json::from_str(
         r#"{
@@ -175,8 +192,8 @@ fn supplied_cost_retains_token_overflow() {
     )
     .unwrap();
     assert!(matches!(
-        stream_cost(&first, &usage, &catalog, None),
-        Err(BilledTokenError::Overflow)
+        stream_cost(&first, &usage, catalog, None),
+        Err(BilledTokenError::TokenCost(TokenCostError::Overflow))
     ));
 }
 

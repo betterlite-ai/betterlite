@@ -695,18 +695,26 @@ def test_mock_catalog_cost(model: str, reported: str | None, prompt: int, cost: 
     assert usage["cost"] == pytest.approx(cost)
 
 
-def test_mock_reasoning_cost() -> None:
+@pytest.mark.parametrize(
+    ("model", "kind", "cost"),
+    [
+        ("dashscope/qwen-plus-2025-07-14", "reasoning_tokens", 0.0000744),
+        (STREAM_MODEL, "audio_tokens", 0.00035),
+    ],
+)
+def test_mock_output_cost(model: str, kind: str, cost: float) -> None:
     mock = stream_mock(None)
     mock["usage"] = {
         "prompt_tokens": 100, "completion_tokens": 10, "total_tokens": 110,
-        "completion_tokens_details": {"reasoning_tokens": 8, "text_tokens": 2},
+        "completion_tokens_details": {kind: 8, "text_tokens": 2},
     }
-    model = "dashscope/qwen-plus-2025-07-14"
     chunks = asyncio.run(async_mock_chunks(mock, {"include_usage": True}, model=model))
     closing = chunks[-1].model_dump(exclude_none=True)
     counts = arguments.JSON_OBJECT.validate_python(closing["usage"])
-    assert counts["completion_tokens_details"] == {"reasoning_tokens": 8, "text_tokens": 2}
-    assert counts["cost"] == pytest.approx(0.0000744)
+    details = arguments.JSON_OBJECT.validate_python(counts["completion_tokens_details"])
+    assert details[kind] == 8
+    assert details["text_tokens"] == 2
+    assert counts["cost"] == pytest.approx(cost)
 
 
 def test_mock_metadata_and_cost() -> None:

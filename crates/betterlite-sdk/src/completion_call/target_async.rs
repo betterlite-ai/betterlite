@@ -278,12 +278,12 @@ async fn priced_usage(history: Vec<StreamChunk>, call: &MockCall, prompt: Option
     let requested: Option<String> = decode(serde_json::to_value(tier)?)?;
     let mut jobs = JoinSet::new();
     jobs.spawn_blocking(move || {
-        let catalog = CatalogStore::bundled().load();
-        let Some(mut usage) = assembled_usage(&history, &messages, prompt, &catalog) else {
+        let catalog = CatalogStore::bundled();
+        let Some(mut usage) = assembled_usage(&history, &messages, prompt, &catalog.load()) else {
             return Ok(history.first().map(|_| calculate_total_usage(&history)));
         };
         if let (None, Some(first)) = (usage.cost, history.first()) {
-            usage.cost = stream_cost(first, &usage, &catalog, requested.as_deref())?;
+            usage.cost = stream_cost(first, &usage, catalog, requested.as_deref())?;
         }
         Ok(Some(decode(serde_json::to_value(usage)?)?))
     });

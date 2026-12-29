@@ -1,3 +1,4 @@
+use crate::cost::completion::lookup::{CatalogLookup, LookupSettings};
 use crate::cost::usage::tiers::resolve_billable_service_tier;
 use betterlite_config::sections::mock_response::failure::MockError;
 use betterlite_config::sections::mock_response::selection::MockPlan;
@@ -5,12 +6,15 @@ use betterlite_config::sections::mock_response::{
     MockChatChoice, MockChatMessage, MockChatObject, MockResponse, MockToolCall, MockUsage,
     UsageDefaults,
 };
+use betterlite_context::bedrock_model::regions::AmazonBedrockGlobalConfig;
 use betterlite_models::billed_tokens::BilledTokenError;
-use betterlite_models::billed_tokens::custom::{CustomTokenUsage, custom_cost};
-use betterlite_models::lookup::{info::ModelQuery, resolve::find_info};
-use betterlite_models::source::CatalogSnapshot as Catalog;
-use betterlite_models::token_rates::{self, base_cost::get_token_base_cost};
-use betterlite_models::{off_peak::schema::OffPeakBlock, tiered_pricing::Tier};
+use betterlite_models::model_metadata_resolution::names::NameNormalizers;
+use betterlite_models::price_lookup::PriceLookup as _;
+use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
+use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
+use betterlite_models::savings_pricing::usage::{cost_usage, prompt_extras, request_usage};
+use betterlite_models::source::{CatalogSnapshot as Catalog, CatalogStore};
+use betterlite_models::token_cost::{GenericCostRequest, generic_cost_per_token};
 use betterlite_openai::chat::response::{
     AssistantMessage, ChatChoice, ChatResponse, ChatUsage, MessageProviderFields,
 };
@@ -28,8 +32,8 @@ use chrono::DateTime;
 use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
-use serde_json::{from_str, from_value, to_value};
-use std::collections::BTreeMap;
+use serde_json::{from_value, to_value};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -37,66 +41,58 @@ use uuid::Uuid;
 pub const DEFAULT_CONTENT: &str = "This is a mock request";
 // LiteLLM builds one choice per n before it answers, so a mock caps n instead of allocating billions
 pub const MAX_MOCK_CHOICES: u32 = 128;
-#[derive(serde::Deserialize)]
-struct Prices {
-    #[serde(flatten)]
-    model: token_rates::ModelInfo,
-    #[serde(default)]
-    tiered_pricing: Vec<Tier>,
-    off_peak_pricing: Option<OffPeakBlock>,
-}
-fn find_prices(catalog: &Catalog, model: &str, provider: Option<&str>) -> Option<Prices> {
-    let query = ModelQuery { model, provider };
-    let info = find_info(&catalog.catalog, &BEDROCK_NAMES, &query).ok()??;
-    let key = catalog.catalog.lookup.get(&info.key)?;
-    from_str(catalog.cost_map.entries.get(key.as_ref())?.get()).ok()
+fn mock_prices(store: CatalogStore) -> CatalogLookup {
+    let settings = LookupSettings {
+        known_model_names: BTreeSet::new(),
+        custom_providers: BTreeSet::new(),
+        environment: BTreeMap::new(),
+        policies: ProviderPolicies::default(),
+        globals: GlobalCredentials::default(),
+        normalizers: NameNormalizers {
+            bedrock_base_model: BEDROCK_NAMES.base_model,
+            bedrock_routing_prefix: BEDROCK_NAMES.strip_routing_prefix,
+            mantle_region_split: |model| {
+                model
+                    .split_once('/')
+                    .filter(|(head, _)| AmazonBedrockGlobalConfig.get_all_regions().contains(head))
+                    .map_or((None, model), |(head, tail)| (Some(head), tail))
+            },
+        },
+    };
+    CatalogLookup::live(Arc::new(store), settings)
 }
 type Cost = Result<Option<Decimal>, BilledTokenError>;
-pub fn stream_cost(first: &Chunk, usage: &Usage, catalog: &Catalog, tier: Option<&str>) -> Cost {
+pub fn stream_cost(first: &Chunk, usage: &Usage, store: CatalogStore, tier: Option<&str>) -> Cost {
     let field = |key: &str| first.hidden_params.get(key).and_then(JsonValue::as_str);
     let provider = field("custom_llm_provider");
     let reported = field("provider_response_model");
-    let lookup = |model: &str| find_prices(catalog, model, provider);
-    let Some(prices) = reported.and_then(lookup).or_else(|| lookup(&first.model)) else {
+    let prices = mock_prices(store);
+    let lookup = |model: &str| prices.effective_priced_model(model, provider);
+    let Some(pricing) = reported.and_then(lookup).or_else(|| lookup(&first.model)) else {
+        return Ok(None);
+    };
+    let raw = to_value(usage).and_then(from_value).ok();
+    let Some(counts) = request_usage(raw.as_ref()) else {
         return Ok(None);
     };
     let served = first.extra.get("service_tier").and_then(JsonValue::as_str);
     let billable = resolve_billable_service_tier(tier, served);
-    let context = token_rates::RequestContext {
-        provider,
+    let request = GenericCostRequest {
+        model: &first.model,
+        custom_llm_provider: provider,
+        usage: &cost_usage(&counts),
+        prompt_extras: &prompt_extras(&counts),
+        supplied_pricing: Some(&pricing),
         service_tier: billable.as_deref(),
+        data_residency: None,
+        vertex_location: None,
         moment: DateTime::from_timestamp_secs(first.created).unwrap_or_default(),
-        database: &TimeZoneDatabase::none(),
     };
-    let pricing = token_rates::ModelPricing {
-        model: &prices.model,
-        tiered_pricing: &prices.tiered_pricing,
-        off_peak_pricing: prices.off_peak_pricing.as_ref(),
-    };
-    let prompt_tokens = usage.prompt_tokens;
-    let counts = token_rates::Usage { prompt_tokens };
-    bill_usage(usage, get_token_base_cost(&pricing, counts, &context)?)
-}
-fn bill_usage(usage: &Usage, rates: token_rates::EffectiveRates) -> Cost {
-    let read = Some(rates.cache_read_rate);
-    let write = Some(rates.cache_creation_rate);
-    let fees = Some((rates.input_rate, rates.output_rate, read, write));
-    let input = usage.prompt_tokens_details.as_ref();
-    let output = usage.completion_tokens_details.as_ref();
-    let reasoning = output.and_then(|out| out.reasoning_tokens).unwrap_or(0);
-    let text_count = output.and_then(|out| out.text_tokens);
-    let remaining = usage.completion_tokens.saturating_sub(reasoning).max(0);
-    let reported = text_count.filter(|count| *count != 0).unwrap_or(remaining);
-    let tokens = CustomTokenUsage {
-        prompt_tokens: usage.prompt_tokens,
-        completion_tokens: reported.min(remaining),
-        cached_tokens: input.and_then(|details| details.cached_tokens).unwrap_or(0),
-        cache_creation_tokens: usage.cache_creation_input_tokens.unwrap_or_default(),
-    };
-    let billed = custom_cost(tokens, fees, None, None)?;
-    let extra = rates.reasoning_rate.checked_mul(Decimal::from(reasoning));
-    let cost = billed.and_then(|(prompt, text)| prompt.checked_add(text)?.checked_add(extra?));
-    let amount = cost.ok_or(BilledTokenError::Overflow)?;
+    let cost = generic_cost_per_token(&request, &prices, &TimeZoneDatabase::none())?;
+    let amount = cost
+        .prompt_cost
+        .checked_add(cost.completion_cost)
+        .ok_or(BilledTokenError::Overflow)?;
     Ok((amount > Decimal::ZERO).then_some(amount))
 }
 #[must_use]
