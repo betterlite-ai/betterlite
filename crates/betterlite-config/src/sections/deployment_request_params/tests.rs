@@ -269,7 +269,7 @@ fn bedrock_overrides_follow_the_selected_defaults_and_request(
     );
     let mut defaults = settings(&source, &[]).unwrap().embeddings.pop().unwrap();
     assert_eq!(
-        defaults.bedrock_overrides(|key| request.contains(&key)),
+        defaults.bedrock_overrides(&|key| request.contains(&key)),
         suppressed
     );
     assert_eq!(serde_json::to_value(defaults).unwrap(), expected);

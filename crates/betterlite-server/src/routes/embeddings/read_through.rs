@@ -1,23 +1,14 @@
-use super::vertex::{Selected, Settings, resolve, startup_settings};
-use super::{Dispatch, EmbeddingState, Hooked, NoRules, TracingCallLog, internal_message, render};
-use crate::api::llm_api_exception::{self as api, PlainFailure, convert::Raised};
+use crate::api::llm_api_exception::{self as api, convert::Raised};
 use crate::api::request_intake::IntakeCaller;
 use crate::app::inference::failure_logging::route_exit;
-use crate::route_read_through::route_with_read_through;
-use crate::routing::router_weights::{self, Scope};
-use crate::routing::routing_budgets::period_inputs;
+use crate::routing::{router_weights::Scope, routing_budgets::period_inputs};
 use crate::state::ServerState;
-use axum::response::Response;
 use betterlite_auth::model_grant_intersection::token::GrantToken;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::dispatch::llm_passthrough::error::ModelBlockedError as Blocked;
-use betterlite_core::operation::embedding::EmbeddingRoute;
-use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
 use betterlite_models::decisions::Json;
 use betterlite_models::deployment_filters::get_order_filtered_deployments;
-use betterlite_openai::chat::provider_error::ProviderFailure;
-use betterlite_openai::chat::{deployment::ChatDeployment, execution::ChatExecutor};
 use betterlite_router::access_windows::reservation::reserved_deployments;
 use betterlite_router::access_windows::team::filter_team_based_models;
 use betterlite_router::catalog_queries::CatalogQueries as Queries;
@@ -36,6 +27,15 @@ use betterlite_router::simple_shuffle::scoped::select;
 use betterlite_router_ports::router_caches::reads::CooldownReads;
 use std::sync::{Arc, PoisonError};
 
+use super::vertex::{Selected, Settings, resolve, startup_settings};
+use super::{Dispatch, EmbeddingState, Hooked, NoRules, TracingCallLog, internal_message, render};
+use crate::route_read_through::route_with_read_through;
+use crate::routing::router_weights;
+use axum::response::Response;
+use betterlite_core::operation::embedding::{self, EmbeddingCall, EmbeddingCallInput as Input};
+use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
+use betterlite_openai::chat::{deployment::ChatDeployment, execution::ChatExecutor};
+use betterlite_provider::provider::embedding::Adapter;
 pub(super) struct NotFound(String);
 pub(super) async fn route(
     state: &EmbeddingState,
@@ -47,36 +47,25 @@ pub(super) async fn route(
     let scope = router_weights::scope(caller, model).await;
     let executor = Arc::clone(&state.executor);
     // the AsyncFn bound cannot prove Send for a captured reference, so the attempt owns its reads
-    let attempt = move || {
-        let (chat, scoped) = (Arc::clone(&executor), Arc::clone(&scope));
-        let (requested, current) = (model_text.clone(), target.clone());
-        async move {
-            let name = requested.as_deref();
-            let endpoint = route_endpoint("aembedding").unwrap_or("aembedding");
-            let picked = match current {
-                Some(input) => admitted(input, name.unwrap_or_default(), &scoped).await,
-                None => scoped.pick(&chat).ok().map(|row| Ok((row.clone(), None))),
-            };
-            picked
-                .ok_or_else(|| ProxyModelNotFoundError::new(endpoint, name.unwrap_or("None"), true))
-        }
+    let attempt = async move || {
+        let name = model_text.as_deref();
+        let endpoint = route_endpoint("aembedding").unwrap_or("aembedding");
+        let picked = match target.clone() {
+            Some(input) => admitted(input, name.unwrap_or_default(), &scope).await,
+            None => scope.pick(&executor).ok().map(|it| Ok((it.clone(), None))),
+        };
+        picked.ok_or_else(|| ProxyModelNotFoundError::new(endpoint, name.unwrap_or("None"), true))
     };
     let redactor = &state.executor.redactor;
     route_with_read_through(model, state.read_through.as_deref(), attempt)
         .await
         .map_err(|error| NotFound(redactor.redact_internal_details(&error.detail.error)))
 }
-pub(super) fn not_found_response(NotFound(message): NotFound, call_id: &str) -> Response {
-    let route = EmbeddingRoute {
-        failure: ProviderFailure {
-            status: ProxyModelNotFoundError::STATUS.as_u16(),
-            error_type: String::from("invalid_request_error"),
-            param: None,
-        },
-        message: message.clone(),
-        upstream_headers: None,
-    };
-    render(route, call_id, None, Some(message))
+pub(super) fn not_found_response(not_found: NotFound, call_id: &str) -> Response {
+    let mut route = embedding::EmbeddingRoute::internal(not_found.0.clone());
+    route.failure.status = ProxyModelNotFoundError::STATUS.as_u16();
+    "invalid_request_error".clone_into(&mut route.failure.error_type);
+    render(route, call_id, None, Some(not_found.0))
 }
 pub(super) async fn selected(
     state: &mut EmbeddingState,
@@ -99,13 +88,21 @@ pub(super) async fn selected(
             let value = hook.data.get("mock_response").cloned().unwrap_or_default();
             let Ok(client) = serde_json::from_value::<Option<_>>(value) else {
                 let error = rejected(400, "Invalid mock_response".to_owned());
-                let reply = refusal(state, step, error, id).await;
-                return Err(Box::new(reply));
+                return Err(Box::new(refusal(state, step, error, id).await));
             };
             settings.mock = client.or(settings.mock);
             let log = Arc::new(TracingCallLog);
             state.dispatch = Arc::new(Dispatch::new(vec![row.clone()], Arc::new(NoRules), log));
-            state.calls = Arc::new(Selected(state.clone(), Arc::clone(server), settings));
+            let has = |name: &str| hook.data.get(name).is_some_and(|item| !item.is_null());
+            let conflicts = Adapter::select(&row, &state.executor.model_cost)
+                .filter(|(adapter, _)| matches!(adapter, Adapter::Bedrock))
+                .map(|_| settings.defaults.bedrock_overrides(&has))
+                .unwrap_or_default();
+            let selected = Selected(state.clone(), Arc::clone(server), settings);
+            state.calls = match conflicts {
+                (false, false) => Arc::new(selected),
+                other => Arc::new(Bedrock(selected, other)),
+            };
             Ok(row)
         }
         Ok(Ok((row, None))) => Ok(row),
@@ -113,10 +110,22 @@ pub(super) async fn selected(
         Err(missing) => Err(Box::new(not_found_response(missing, id))),
     }
 }
-type Rejection = Box<PlainFailure>;
+type Outcome = Result<embedding::EmbeddingResult, embedding::EmbeddingFailure>;
+struct Bedrock(Selected, (bool, bool));
+#[async_trait::async_trait]
+impl EmbeddingCall for Bedrock {
+    async fn embed(&self, call: Input<'_>) -> Outcome {
+        let Self(selected, (format, dimensions)) = self;
+        let request = &mut call.request.clone();
+        request.encoding_format = request.encoding_format.filter(|_| !*format);
+        request.dimensions = request.dimensions.filter(|_| !*dimensions);
+        selected.embed(Input { request, ..call }).await
+    }
+}
+type Rejection = Box<api::PlainFailure>;
 fn rejected(code: u16, message: String) -> Rejection {
     let status = Some(code);
-    Box::new(PlainFailure::from(Raised { status, message }))
+    Box::new(api::PlainFailure::from(Raised { status, message }))
 }
 type Step<'call> = (&'call Arc<ServerState>, &'call Hooked);
 async fn refusal(state: &EmbeddingState, step: Step<'_>, cause: Rejection, id: &str) -> Response {
@@ -145,7 +154,7 @@ async fn refusal(state: &EmbeddingState, step: Step<'_>, cause: Rejection, id: &
 type Pick = Result<(ChatDeployment, Option<Settings>), Rejection>;
 type Principal = (Option<String>, bool, access::KeyGrants);
 type Selection = (Arc<ServerState>, Principal, Option<JsonValue>);
-async fn admitted(target: Selection, requested: &str, scope: &Scope) -> Option<Pick> {
+async fn admitted(target: Selection, name: &str, scope: &Scope) -> Option<Pick> {
     let (server, (owner, proxy_admin, grants), saved) = target;
     let Some(router) = server.shared.router.get() else {
         let row = scope.pick(&server.executor).ok()?;
@@ -157,7 +166,7 @@ async fn admitted(target: Selection, requested: &str, scope: &Scope) -> Option<P
     };
     let (view, indexes) = (router.catalog_snapshot(), router.indexes_snapshot());
     let lookup = LookupRequest {
-        model: requested,
+        model: name,
         specific_deployment: false,
         authority,
     };
@@ -168,23 +177,34 @@ async fn admitted(target: Selection, requested: &str, scope: &Scope) -> Option<P
     {
         return None;
     }
-    let found = match screened(&query(), lookup, resolved) {
-        Ok(eligible) => eligible?,
-        Err(error) => return Some(Err(error)),
+    let listed = query().lookup.get_model_list(Some(name), authority.team_id);
+    if listed.is_ok_and(|rows| all_blocked(&rows)) {
+        let model = name.to_owned();
+        let blocked = Blocked { model };
+        return Some(Err(rejected(Blocked::STATUS.as_u16(), blocked.to_string())));
+    }
+    let found = match resolved {
+        Ok(found) => found,
+        Err(LookupError::NoHealthyDeployments { .. }) => return None,
+        Err(error) => return Some(Err(rejected(400, error.to_string()))),
     };
+    let allowed = accessible(&found, (lookup, grants), &query())?;
+    installed(&server, saved.as_ref(), (&found, &allowed, lookup, &query)).await
+}
+type Grants<'key> = (LookupRequest<'key>, access::KeyGrants);
+fn accessible(found: &Found, key: Grants<'_>, query: &Queries<'_>) -> Option<Vec<Spec>> {
+    let (lookup, grants) = key;
     let request = access::AccessFilterRequest {
         model: match &found.candidates {
-            Candidates::Single(_) => requested,
+            Candidates::Single(_) => lookup.model,
             Candidates::Pool(_) => &found.group,
         },
         deployments: found.candidates.deployments(),
         metadata: Some(&grants),
         litellm_metadata: None,
-        team_id: authority.team_id,
+        team_id: lookup.authority.team_id,
     };
-    let allowed =
-        access::filter_by_access_groups(&request, query().access_groups, &query().lookup).ok()?;
-    installed(&server, saved.as_ref(), (&found, &allowed, lookup, &query)).await
+    access::filter_by_access_groups(&request, query.access_groups, &query.lookup).ok()
 }
 fn retain_eligible(found: &mut Found, authority: Authority<'_>) -> bool {
     match &mut found.candidates {
@@ -204,24 +224,6 @@ fn retain_eligible(found: &mut Found, authority: Authority<'_>) -> bool {
         }
     }
 }
-fn screened(
-    query: &Queries<'_>,
-    lookup: LookupRequest<'_>,
-    resolved: Result<Found, LookupError>,
-) -> Result<Option<Found>, Rejection> {
-    let (model, team) = (lookup.model, lookup.authority.team_id);
-    let listed = query.lookup.get_model_list(Some(model), team);
-    if listed.is_ok_and(|rows| all_blocked(&rows)) {
-        let name = model.to_owned();
-        let blocked = Blocked { model: name };
-        return Err(rejected(Blocked::STATUS.as_u16(), blocked.to_string()));
-    }
-    match resolved {
-        Ok(found) => Ok(Some(found)),
-        Err(LookupError::NoHealthyDeployments { .. }) => Ok(None),
-        Err(error) => Err(rejected(400, error.to_string())),
-    }
-}
 type Catalog<'row> = &'row (dyn Fn() -> Queries<'row> + Sync);
 async fn exhausted(server: &ServerState, group: &str, query: Catalog<'_>) -> Rejection {
     let sections = &server.config.sections;
@@ -236,9 +238,8 @@ async fn exhausted(server: &ServerState, group: &str, query: Catalog<'_>) -> Rej
     };
     let named = ids(Some(group));
     let (cooldown, cooling) = if let Some(runtime) = &server.token_limits {
-        let reads = CooldownReads {
-            service: Arc::clone(&runtime.cooldowns),
-        };
+        let service = Arc::clone(&runtime.cooldowns);
+        let reads = CooldownReads { service };
         let active = reads.cooling(&ids(None)).await;
         (reads.min_cooldown(&named), active)
     } else {
@@ -255,8 +256,7 @@ type Pool<'id> = (&'id Found, &'id [Spec], LookupRequest<'id>, Catalog<'id>);
 async fn installed(server: &ServerState, raw: Option<&JsonValue>, pool: Pool<'_>) -> Option<Pick> {
     let ((found, allowed, lookup, query), chat) = (pool, &server.executor);
     allowed.first()?;
-    let (now, zones) = period_inputs(server);
-    let (group, authority) = (&found.group, lookup.authority);
+    let ((now, zones), group, authority) = (period_inputs(server), &found.group, lookup.authority);
     let unreserved = reserved_deployments(group, allowed, authority.team_id, now, &zones);
     let available = match &found.candidates {
         Candidates::Single(_) => unreserved,

@@ -75,16 +75,16 @@ where
             value: false,
         })
 }
-
 // Keep each option visible to serde_ignored without flattening discovery of unknown keys.
 macro_rules! options {
     (chat { $($input:ty => $output:ty, [$($chat:ident $(= $key:literal)?),+];)+ }
-     groups { $($parse:ident : $raw:ty => $ty:ty, [$($field:ident $(= $name:literal)?),+];)+ }
+     groups { $($parse:ident : $ty:ty => [$($field:ident $(= $name:literal)?),+];)+ }
      $($direct:ident : $shape:ty),+ $(,)?) => {
         #[derive(Default, Deserialize)]
         struct RawParams {
             $($($(#[serde(rename = $key)])? $chat: Option<$input>,)+)+
-            $($($(#[serde(rename = $name)])? $field: Option<$raw>,)+)+
+            $($($(#[serde(rename = $name)])? $field: Option<RawParam>,)+)+
+            #[serde(rename = "embeddingTypes")] titan_types: Option<RawModalities>,
             $($direct: Option<$shape>,)+
         }
         #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -95,6 +95,7 @@ macro_rules! options {
         #[derive(Clone, Default, PartialEq, Eq, Serialize)]
         pub struct EmbeddingDefaults {
             $($($(#[serde(rename = $name)])? $field: Option<$ty>,)+)+
+            #[serde(rename = "embeddingTypes")] titan_types: Option<Vec<TitanType>>,
             $($direct: Option<$shape>,)+
         }
         fn embedding<L>(raw: &mut RawParams, root: &str, env: &L) -> Result<EmbeddingDefaults, ConfigError>
@@ -104,13 +105,13 @@ macro_rules! options {
             let path = |key| format!("{root}.{key}");
             Ok(EmbeddingDefaults {
                 $($($field: options!(@parse $parse, raw.$field.take(), &path(options!(@key $field $(= $name)?)), env)?,)+)+
+                titan_types: native(modalities(raw.titan_types.take(), &path("embeddingTypes"))?, &path("embeddingTypes"))?,
                 $($direct: raw.$direct.take(),)+
             })
         }
     };
     (@key $field:ident = $name:literal) => { $name };
     (@key $field:ident) => { stringify!($field) };
-    (@parse types, $value:expr, $path:expr, $env:expr) => { native(modalities($value, $path)?, $path) };
     (@parse purpose, $value:expr, $path:expr, $env:expr) => {{
         let purpose = $value;
         let variable = matches!(&purpose, Some(RawParam::Scalar(RawNumber::Text(key))) if key.starts_with("os.environ/"));
@@ -153,21 +154,20 @@ Json => Json, [stop, logit_bias, response_format, tools, tool_choice, prediction
                thinking, web_search_options, metadata, reasoning, output_config, extra_body];
 }
 groups {
-text: RawParam => String, [input_type, encoding_format, model_id];
-truncate: RawParam => Truncate, [truncate];
-types: RawModalities => Vec<TitanType>, [titan_types = "embeddingTypes"];
-purpose: RawParam => NovaPurpose, [nova_purpose = "embeddingPurpose"];
-dimension: RawParam => NovaDimension, [embedding_dimension, nova_dimension = "embeddingDimension"];
-flag: RawParam => bool, [use_cache, wait_for_model, normalize];
-parse_seed: RawParam => i64, [dimensions];
-parse_integer: RawParam => u32, [top_k, min_length, max_length, output_dimension];
-number: RawParam => Number, [max_time, repetition_penalty];
+text: String => [input_type, encoding_format, model_id];
+truncate: Truncate => [truncate];
+purpose: NovaPurpose => [nova_purpose = "embeddingPurpose"];
+dimension: NovaDimension => [embedding_dimension, nova_dimension = "embeddingDimension"];
+flag: bool => [use_cache, wait_for_model, normalize];
+parse_seed: i64 => [dimensions];
+parse_integer: u32 => [top_k, min_length, max_length, output_dimension];
+number: Number => [max_time, repetition_penalty];
 }
 headers: HeaderDefaults, extra_headers: HeaderDefaults, embedding_types: Vec<String>,
 }
 impl EmbeddingDefaults {
     // Resolve the native keys across both sources before the Bedrock mapper consumes the aliases.
-    pub fn bedrock_overrides(&mut self, has: impl Fn(&str) -> bool) -> (bool, bool) {
+    pub fn bedrock_overrides(&mut self, has: &dyn Fn(&str) -> bool) -> (bool, bool) {
         let titan = self.titan_types.is_some() || has("embeddingTypes");
         let nova = self.embedding_dimension.is_some() || has("embedding_dimension");
         self.encoding_format = self.encoding_format.take().filter(|_| !titan);
@@ -217,12 +217,14 @@ where
 {
     let mut params = DeploymentRequestParams::default();
     let path = |key: &str| format!("{prefix}.{key}");
-    let numeric = |value, key| resolved_scalar(value, &path(key), lookup, number);
+    params.temperature =
+        resolved_scalar(raw.temperature.take(), &path("temperature"), lookup, number)?;
+    params.top_p = resolved_scalar(raw.top_p.take(), &path("top_p"), lookup, number)?;
+    params.choice_count =
+        resolved_scalar(raw.choice_count.take(), &path("n"), lookup, parse_integer)?;
     let integer = |value, key| resolved_scalar(value, &path(key), lookup, parse_integer);
-    params.temperature = numeric(raw.temperature.take(), "temperature")?;
-    params.top_p = numeric(raw.top_p.take(), "top_p")?;
-    params.choice_count = integer(raw.choice_count.take(), "n")?;
     params.max_tokens = integer(raw.max_tokens.take(), "max_tokens")?;
+    let numeric = |value, key| resolved_scalar(value, &path(key), lookup, number);
     params.max_completion_tokens =
         integer(raw.max_completion_tokens.take(), "max_completion_tokens")?;
     params.presence_penalty = numeric(raw.presence_penalty.take(), "presence_penalty")?;
@@ -241,7 +243,6 @@ where
     fill_flags_and_shapes(&mut params, raw, prefix, lookup)?;
     Ok(params)
 }
-
 // the flag params read the same way across their fields, so one table names each field once
 fn fill_flags_and_shapes<L>(
     params: &mut DeploymentRequestParams,
