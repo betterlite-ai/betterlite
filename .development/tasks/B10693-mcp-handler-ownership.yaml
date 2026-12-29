@@ -38,6 +38,10 @@ description: |-
   separately and publish only those rows and their tools.
 scope:
   paths:
+    - "crates/betterlite-server-ops/src/server_registries/mcp/admin.rs"
+    - "crates/betterlite-server-ops/src/server_registries/mcp/parts.rs"
+    - "crates/betterlite-mcp/src/registry_reload/reload.rs"
+    - "crates/betterlite-mcp/src/registry_reload/registration.rs"
     - crates/betterlite-mcp/src/registry_reload/cleanup.rs
     - crates/betterlite-mcp/src/registry_reload/owners.rs
     - crates/betterlite-mcp/src/registry_reload/ports.rs
