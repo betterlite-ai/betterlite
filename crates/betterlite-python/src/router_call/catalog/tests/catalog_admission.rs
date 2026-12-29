@@ -1,10 +1,30 @@
-use super::{Python, ROW, fixture, select_async, support};
+use super::{LimitDetails, Python, ROW, decode, fixture, select_async, support};
 
 #[tokio::test(start_paused = true)]
 async fn catalog_count_deadline() {
     Python::initialize();
     let error = support::expire_running_job().await;
     assert!(error.to_string().contains("token counter timed out"));
+}
+
+#[test]
+fn catalog_cost_admission() {
+    Python::initialize();
+    Python::attach(|py| {
+        let mut catalog = fixture(py);
+        let cost = r#"[["routing_strategy","cost-based-routing"]]"#;
+        catalog.update_settings(cost).unwrap();
+        let queue = &catalog.target.data.live.waiters;
+        let held = queue.try_acquire_many(2).unwrap();
+        let body = r#"{"model":"red","input":"a request with many words"}"#;
+        let error = catalog.available_deployment(py, body).unwrap_err();
+        let message = support::rate_limit_message(py, &error);
+        let details: LimitDetails = decode(&message).unwrap();
+        assert_eq!(details.4, ["a"]);
+        let busy = select_async(&catalog, body).unwrap_err();
+        assert!(busy.to_string().contains("token counter overloaded"));
+        drop(held);
+    });
 }
 
 #[test]

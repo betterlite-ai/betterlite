@@ -24,7 +24,8 @@ use super::request::{Selection, count};
 use super::selection::Picker;
 use super::{NativeRouterCatalog, build, checked, decode};
 use crate::completion::error::NativeError;
-mod indexes;
+mod catalog_admission;
+mod catalog_indexes;
 mod support;
 use self::support::{
     Cooling, LimitDetails, admission_timeout, configured, fixture, initial_settings,
@@ -752,8 +753,6 @@ fn catalog_token_bypass(#[case] mode: Strategy) {
         drop(held);
     });
 }
-
-mod admission;
 
 #[test]
 fn catalog_token_admission() {
