@@ -3,7 +3,6 @@
 use crate::guardrails::unified_guardrail::hooks::{
     CallResponse, GuardrailSkipDefaults, HookRequest, InputCall,
 };
-use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
 use betterlite_core::routes::{CallType, hook_call_type::HookCallType};
 use betterlite_guardrails::unified_dispatch::registry::ResponseKind;
 use rstest::rstest;
@@ -93,7 +92,7 @@ async fn mcp_block_keeps_the_decision(#[case] mode: &str) {
         principal: &principal(),
         tool_calls: Arc::new(cache()),
         logging_obj: None,
-        logging_call_type: Some(CallType::Ocr),
+        logging_call_type: Some(CallType::CallMcpTool),
     };
     let failure = if mode == "pre_mcp_call" {
         let input = InputCall {
@@ -108,7 +107,7 @@ async fn mcp_block_keeps_the_decision(#[case] mode: &str) {
             body: value(r#"{"content":[{"type":"text","text":"secret"}]}"#),
         };
         service
-            .post_call_for(&run, request, response, GuardrailEventHooks::PostMcpCall)
+            .post_call_success(Some(&run), request, response)
             .await
             .unwrap_err()
     };

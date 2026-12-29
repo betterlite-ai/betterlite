@@ -199,7 +199,7 @@ async fn run_post_call(
         logging_call_type: if input.call_type == CallType::CallMcpTool {
             Some(CallType::CallMcpTool)
         } else {
-            input.logged
+            input.logged.filter(|hint| *hint != CallType::CallMcpTool)
         },
     };
     let checked = hooks

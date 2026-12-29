@@ -113,7 +113,7 @@ async fn post_call_uses_live_filter() {
     let logger = log.logging().request_logger().unwrap();
     let post = Post(&services, Some(logger.as_ref()));
     let request: RequestData =
-        serde_json::from_str(r#"{"model":"mcp-tool-call","guardrails":["filter"]}"#).unwrap();
+        serde_json::from_str(r#"{"model":"mcp-tool-call","guardrails":["filter"],"litellm_logging_obj":{"call_type":"ocr"}}"#).unwrap();
     let allowed: CallToolResult =
         serde_json::from_str(r#"{"content":[{"type":"text","text":"safe"}],"isError":false}"#)
             .unwrap();

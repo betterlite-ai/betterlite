@@ -384,13 +384,21 @@ async fn unified_hooks_pre_call_passes_clean_data_and_records_the_guardrail() {
     assert_record(&body, "success");
 }
 
+#[rstest]
+#[case::ordinary(false)]
+#[case::conflicting_mcp_hint(true)]
 #[tokio::test]
-async fn unified_hooks_post_call_blocks_a_forbidden_response() {
+async fn unified_hooks_post_call_blocks_a_forbidden_response(#[case] conflicting: bool) {
     let state = loaded_state().await;
     let production = unified_hooks(&state).expect("the production hooks build");
     let callback = filter_callback(&state).await;
     let key = caller_key();
     let mut body = data(CLEAN_REQUEST);
+    if conflicting {
+        body.extend(data(
+            r#"{"litellm_logging_obj":{"call_type":"call_mcp_tool"}}"#,
+        ));
+    }
     let outcome = run_call(
         &production,
         callback.as_ref(),
