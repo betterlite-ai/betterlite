@@ -212,9 +212,8 @@ fn screened(
     let (model, team) = (lookup.model, lookup.authority.team_id);
     let listed = query.lookup.get_model_list(Some(model), team);
     if listed.is_ok_and(|rows| all_blocked(&rows)) {
-        let blocked = Blocked {
-            model: model.to_owned(),
-        };
+        let name = model.to_owned();
+        let blocked = Blocked { model: name };
         return Err(rejected(Blocked::STATUS.as_u16(), blocked.to_string()));
     }
     match resolved {
@@ -258,14 +257,14 @@ async fn installed(server: &ServerState, raw: Option<&JsonValue>, pool: Pool<'_>
     allowed.first()?;
     let (now, zones) = period_inputs(server);
     let (group, authority) = (&found.group, lookup.authority);
-    let open = reserved_deployments(group, allowed, authority.team_id, now, &zones);
+    let unreserved = reserved_deployments(group, allowed, authority.team_id, now, &zones);
     let available = match &found.candidates {
-        Candidates::Single(_) => open,
-        Candidates::Pool(_) => open
+        Candidates::Single(_) => unreserved,
+        Candidates::Pool(_) => unreserved
             .and_then(|rows| filter_team_based_models(rows, authority, lookup.model))
             .map(without_blocked),
     };
-    let open_rows = match available {
+    let open = match available {
         Err(error) => {
             let message = chat.redactor.redact_internal_details(&error.to_string());
             return Some(Err(rejected(400, message)));
@@ -273,14 +272,15 @@ async fn installed(server: &ServerState, raw: Option<&JsonValue>, pool: Pool<'_>
         Ok(rows) if rows.is_empty() => return Some(Err(exhausted(server, group, query).await)),
         Ok(rows) => get_order_filtered_deployments(rows, None),
     };
-    let selected = match open_rows.as_slice() {
-        [row] if credentials::is_deployment_blocked(row) => {
+    let saved = raw.and_then(|all| all.get(group));
+    let selected = match &found.candidates {
+        Candidates::Single(row) if credentials::is_deployment_blocked(row) => {
             let message =
                 format!("Model '{group}' is currently paused and cannot accept requests.");
             return Some(Err(rejected(503, message)));
         }
-        [row] if matches!(found.candidates, Candidates::Single(_)) => row,
-        rows => rows.get(pick_pool(chat, raw.and_then(|all| all.get(group)), rows)?)?,
+        Candidates::Single(row) => row.as_ref(),
+        Candidates::Pool(_) => open.get(pick_pool(chat, saved, &open)?)?,
     };
     match resolve(server, selected) {
         Ok((row, settings)) => Some(Ok((row, Some(settings)))),
