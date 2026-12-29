@@ -223,28 +223,6 @@ def test_settings_direct_policy(routers: tuple[Router, Peer]) -> None:
     cases.compare_settings(router, reference)
 
 
-def test_settings_initial_catalog() -> None:
-    regular = cases.EarlyReader(fallbacks=[]).unseeded()
-    context = cases.EarlyReader(context_window_fallbacks=[]).unseeded()
-    assert regular["fallbacks"] == []
-    assert regular["context_window_fallbacks"] is None
-    assert context["fallbacks"] is None
-    assert context["context_window_fallbacks"] == []
-    saved = betterlite.fallbacks, betterlite.context_window_fallbacks
-    default = betterlite.default_fallbacks
-    try:
-        betterlite.fallbacks = []
-        betterlite.context_window_fallbacks = []
-        inherited = cases.EarlyReader().unseeded()
-        assert inherited["fallbacks"] == inherited["context_window_fallbacks"] == []
-        betterlite.fallbacks = None
-        betterlite.default_fallbacks = ["red"]
-        assert cases.EarlyReader().unseeded()["fallbacks"] == [{"*": ["red"]}]
-    finally:
-        betterlite.fallbacks, betterlite.context_window_fallbacks = saved
-        betterlite.default_fallbacks = default
-
-
 @pytest.mark.usefixtures("provider")
 def test_select_completion_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
