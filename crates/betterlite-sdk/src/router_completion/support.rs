@@ -50,14 +50,13 @@ pub(crate) fn finish_arguments(
         .entry(String::from("messages"))
         .or_insert_with(|| context.messages.clone());
     let clients = router.parts.clients.as_ref();
+    let settings = &router.settings;
     clients.update(&context.deployment, &mut context.request)?;
     let group = context.request.shift_remove_entry("model");
-    // Without defaults only the provider arguments need the stream deadline.
-    let mut timeout = resolve_timeout(router, context)?;
-    if !router.settings.default_litellm_params.is_empty() {
-        if let Some(value) = timeout.take() {
-            context.request.insert(String::from("timeout"), value);
-        }
+    if let Some(timeout) = resolve_timeout(router, context)? {
+        context.request.insert(String::from("timeout"), timeout);
+    }
+    if !settings.default_litellm_params.is_empty() {
         router.update_kwargs_with_default_litellm_params(&mut context.request, "metadata")?;
     }
     context.request.shift_remove(SILENT_MODEL);
@@ -66,14 +65,13 @@ pub(crate) fn finish_arguments(
         ClientKind::Async => clients.async_client(&context.deployment, &context.request),
     };
     let client = model_client(potential, &context.request);
-    let cache_responses = router.settings.cache_responses;
     params.insert(String::from("messages"), context.messages.clone());
-    params.insert(String::from("caching"), Json::Bool(cache_responses));
+    params.insert(
+        String::from("caching"),
+        Json::Bool(settings.cache_responses),
+    );
     params.insert(String::from("client"), client);
     params.extend(context.request.clone());
-    if let Some(deadline) = timeout {
-        params.insert(String::from("timeout"), deadline);
-    }
     params.shift_remove(ATTEMPTED_TARGETS);
     context.request.extend(group);
     Ok(take(params))
@@ -83,17 +81,15 @@ fn resolve_timeout(
     router: &RouterCompletion,
     context: &AttemptContext,
 ) -> Result<Option<Json>, RouterError> {
-    let request = &context.request;
-    let sources = [request, &context.deployment.litellm_params];
-    let streaming = matches!(request.get("stream"), Some(Json::Bool(true)));
+    let sources = [&context.request, &context.deployment.litellm_params];
+    let streaming = matches!(context.request.get("stream"), Some(Json::Bool(true)));
     let deadline = sources
         .into_iter()
         .filter(|_| streaming)
         .filter_map(|source| source.get("stream_timeout"))
         .find(|value| !matches!(value, Json::Null));
-    let defaults = &router.settings.default_litellm_params;
-    if deadline.is_some() || defaults.is_empty() {
-        return Ok(deadline.cloned());
+    if let Some(value) = deadline {
+        return Ok(Some(value.clone()));
     }
     let timeouts = router.parts.fallbacks.router_timeouts();
     let as_json = |seconds| {
@@ -108,12 +104,17 @@ fn resolve_timeout(
     let ordinary = sources
         .into_iter()
         .flat_map(|source| [source.get("timeout"), source.get("request_timeout")]);
+    let defaults = &router.settings.default_litellm_params;
     let stream_default = defaults.get("stream_timeout").filter(|_| streaming);
     let selected = stream_default
         .into_iter()
         .chain(ordinary.flatten())
         .find(|value| !matches!(value, Json::Null))
         .cloned();
+    // Keep an implicit router timeout out of plain calls with no defaults.
+    if defaults.is_empty() && sources.iter().all(|source| !source.contains_key("timeout")) {
+        return Ok(selected);
+    }
     let seconds = timeouts.request_timeout.unwrap_or(timeouts.timeout);
     selected.map_or_else(|| as_json(seconds), Ok).map(Some)
 }
