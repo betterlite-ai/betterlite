@@ -51,7 +51,8 @@ RANKED_ROWS: Final[list[dict[str, JsonValue]]] = [
     for order, tier in enumerate(("cloud-smart", "deep"), 1)
 ]
 MINI: Final = "openai/gpt-4o-mini"
-PARAMS: Final[dict[str, JsonValue]] = {"model": "openai/gpt-4o", "api_key": GOOD_KEY}
+GPT: Final = "openai/gpt-4o"
+PARAMS: Final[dict[str, JsonValue]] = {"model": GPT, "api_key": GOOD_KEY}
 POOL: Final = RoutingGroup(group_name="pool", models=["red"], routing_strategy="simple-shuffle")
 PRIORITY: Final = RoutingGroup(
     group_name="pool", models=["red"], routing_strategy="priority", model_priorities={"red": 1},
@@ -68,7 +69,7 @@ REFERENCE_LIMIT: Final[type[ReferenceLimitError]] = ReferenceLimitError
 def deployment(name: str, key: str, info: dict[str, JsonValue], **params: JsonValue) -> Deployment:
     return Deployment(
         model_name=name, model_info={"id": key, **info},
-        litellm_params={"model": "openai/gpt-4o", **params},
+        litellm_params={"model": GPT, **params},
     )
 
 
@@ -127,9 +128,7 @@ PROXY_TYPES: Final[Module[BaseModel]] = importlib.import_module("litellm.proxy._
 def routers() -> Iterator[tuple[Router, Peer]]:
     red: dict[str, JsonValue] = {"id": "red-1", "access_groups": ["staff", "free"]}
     blue: dict[str, JsonValue] = {"id": "blue-1", "access_groups": ["staff"]}
-    team: dict[str, JsonValue] = {
-        "id": "blue-2", "team_id": "team", "team_public_model_name": "public",
-    }
+    team: JsonValue = {"id": "blue-2", "team_id": "team", "team_public_model_name": "public"}
     entries: list[dict[str, JsonValue]] = [
         {"model_name": "red", "litellm_params": PARAMS.copy(), "model_info": red},
         {"model_name": "blue", "litellm_params": {**PARAMS, "model": MINI}, "model_info": blue},
@@ -158,7 +157,6 @@ def test_signature(name: str) -> None:
 def test_read_lists(routers: tuple[Router, Peer]) -> None:
     router, reference = routers
     compare_catalog(router, reference)
-    assert router.get_model_names() == reference.get_model_names()
     assert router.get_model_names(team_id="team") == reference.get_model_names("team")
     assert router.get_model_ids("blue") == reference.get_model_ids("blue")
     ids = router.get_model_ids(exclude_team_models=True)
@@ -230,6 +228,7 @@ def compare_catalog(router: Router, reference: Peer) -> None:
     assert router.model_list == reference.model_list
     assert router.model_names == reference.model_names
     assert router.get_model_list() == reference.get_model_list()
+    assert router.get_model_names() == reference.get_model_names()
     assert router.get_model_ids() == reference.get_model_ids()
     assert router.get_model_access_groups() == reference.get_model_access_groups()
 
@@ -378,9 +377,7 @@ def test_settings_groups(routers: tuple[Router, Peer]) -> None:
     router, reference = routers
     router.update_settings(routing_groups=SHUFFLE, model_group_alias={"alias": "red"})
     reference.update_settings(routing_groups=SHUFFLE, model_group_alias={"alias": "red"})
-    assert router.get_model_list() == reference.get_model_list()
-    assert router.get_model_names() == reference.get_model_names()
-    assert router.model_list == reference.model_list
+    compare_catalog(router, reference)
     assert router.get_available_deployment("pool")["model_info"]["id"] == "red-1"
     assert router.get_available_deployment("alias")["model_info"]["id"] == "red-1"
     router.update_settings(routing_strategy=catalog.RoutingStrategy.LATENCY_BASED)
@@ -555,8 +552,7 @@ def test_select_environment(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize(("name", "target"), [
-    ("private", "private"), ("nick", "private"), ("missing", "private"),
-    ("private-1", "openai/gpt-4o"),
+    ("private", "private"), ("nick", "private"), ("missing", "private"), ("private-1", GPT),
 ])
 def test_select_reservation(
     routers: tuple[Router, Peer], reserved: Deployment, name: str, target: str,
@@ -689,26 +685,29 @@ class TestSelection:
         assert caught.value.model == expected
         assert f"Passed model={expected}." in str(caught.value)
 
-    @pytest.mark.parametrize(("name", "expected"), [
-        ("missing", "red"), ("nick", "red"), ("pool", "pool"), ("openai/gpt-4o", "openai/gpt-4o"),
-    ])
-    def test_select_sync_empty(self, name: str, expected: str) -> None:
-        aliases: dict[str, JsonValue] = {"nick": "red", "openai/gpt-4o": "red"}
+    @pytest.mark.parametrize("name", ["missing", "nick", "pool", GPT])
+    def test_select_sync_empty(self, name: str) -> None:
+        aliases: dict[str, JsonValue] = {"nick": "red", GPT: "red"}
         self.router.update_settings(model_group_alias=aliases, routing_groups=SHUFFLE)
-        with self.rejects(expected) as router:
-            router.get_available_deployment(
-                name, specific_deployment=name == "openai/gpt-4o", request_kwargs=EXCLUDED.copy(),
-            )
+        if name == "nick":
+            self.router.update_settings(fallbacks=[])
+        pick = self.router.get_available_deployment
+        with self.rejects("red" if name in {"missing", "nick"} else name):
+            pick(name, specific_deployment=name == GPT, request_kwargs=EXCLUDED.copy())
 
-    @pytest.mark.parametrize("settings", [
-        {"routing_groups": LAR1}, {"routing_strategy": "cost-based-routing"},
-        {"routing_strategy": LATENCY},
-        {"routing_strategy": LATENCY, "model_group_alias": {"red": "purple"}},
-    ], ids=["lar1", "cost", "latency", "aliased-fallback"])
-    def test_select_sync_rejection(self, settings: dict[str, JsonValue]) -> None:
+    @pytest.mark.parametrize(("name", "settings"), [
+        ("missing", {"routing_groups": LAR1}), ("missing", {"routing_strategy": LATENCY}),
+        ("missing", {"routing_strategy": LATENCY, "model_group_alias": {"red": "purple"}}),
+        ("missing", {"routing_strategy": "cost-based-routing"}),
+        (GPT, {"routing_strategy": "cost-based-routing", "model_group_alias": {GPT: "red"}}),
+    ], ids=["lar1", "latency", "aliased-fallback", "cost", "specific-cost"])
+    def test_select_sync_rejection(self, name: str, settings: dict[str, JsonValue]) -> None:
         self.router.update_settings(**settings)
-        with self.rejects("red") as router:
-            router.get_available_deployment("missing", input="many words", request_kwargs={})
+        text = "hello" if name == GPT else "many words"
+        with self.rejects("red" if name == "missing" else name) as router:
+            router.get_available_deployment(
+                name, specific_deployment=name == GPT, input=text, request_kwargs={},
+            )
 
     @pytest.mark.parametrize("name", ["missing", "nick"])
     def test_select_empty_fallback(self, name: str) -> None:
@@ -732,7 +731,9 @@ class TestSelection:
 
     @pytest.mark.parametrize("strategy", LEGACY)
     def test_select_delegated_empty(self, strategy: str) -> None:
-        self.router.update_settings(routing_strategy=strategy)
+        self.router.update_settings(routing_strategy=strategy, routing_groups=SHUFFLE)
+        healthy = asyncio.run(self.router.async_get_available_deployment("missing", {}))
+        assert healthy["model_info"]["id"] == "red-1"
         with self.rejects("red") as router:
             asyncio.run(router.async_get_available_deployment("missing", EXCLUDED.copy()))
 
@@ -979,9 +980,8 @@ def test_select_group_tags(
     assert answer["model_info"]["id"] == expected
     expanded = asyncio.run(select("virtual", options))
     assert expanded["model_info"]["id"] == ("deep" if default_enabled else "cloud-smart")
-    provider = "openai/gpt-4o"
-    ranked_router.update_settings(model_group_alias={provider: "pool"})
-    specific = asyncio.run(select(provider, options, specific_deployment=True))
+    ranked_router.update_settings(model_group_alias={GPT: "pool"})
+    specific = asyncio.run(select(GPT, options, specific_deployment=True))
     assert specific["model_info"]["id"] == expanded["model_info"]["id"]
 
 
