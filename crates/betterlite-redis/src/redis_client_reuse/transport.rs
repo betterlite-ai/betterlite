@@ -69,13 +69,8 @@ impl RedisTransport {
     ) -> Result<Self, ClientReuseError> {
         let async_record = build_client(&settings, ClientKind::Async)?;
         let sync_record = build_client(&settings, ClientKind::Sync)?;
-        let mut transport = Self::from_records(
-            settings,
-            family,
-            factory,
-            store,
-            (sync_record, async_record),
-        );
+        let records = (sync_record, async_record);
+        let mut transport = Self::from_records(settings, family, factory, store, records);
         transport.pool = pool;
         Ok(transport)
     }
@@ -131,10 +126,8 @@ impl RedisTransport {
         self.sync_client.cluster = discovery.map(|client| (Handle::current(), client));
         self.cache_key = key;
         let entry = self.entry();
-        let resolved = self
-            .store
-            .resolve(&self.cache_key, &entry, initializer.as_ref())
-            .await;
+        let source = initializer.as_ref();
+        let resolved = self.store.resolve(&self.cache_key, &entry, source).await;
         self.initializer = Some(initializer);
         let target = resolved?;
         self.async_record.clone_from(&target.record);
@@ -145,15 +138,17 @@ impl RedisTransport {
 
     pub async fn health_ping(
         &self,
-        entry: &ClientEntry,
+        entry: &Arc<ClientEntry>,
         hooks: &dyn ServiceHooks,
     ) -> Result<(), RedisAdminError> {
         let cell = &entry.connection;
-        let opened = match cell.get() {
-            Some(client) => client.clone(),
-            None => startup_client(self).await?,
-        };
-        // A timed-out startup probe may still have a reply pending. Publish only a confirmed socket.
+        if let Some(client) = cell.get() {
+            if ping_commands(client, hooks, None).await.is_err() {
+                self.store.discard_socket(&self.cache_key, entry);
+            }
+            return Ok(());
+        }
+        let opened = startup_client(self).await?;
         if matches!(ping_commands(&opened, hooks, None).await, Ok(true)) {
             let _stored = cell.set(opened);
         }
@@ -161,20 +156,16 @@ impl RedisTransport {
     }
 
     pub async fn sync_health(&self, same_target: bool) -> Result<bool, RedisAdminError> {
-        let client = if let Some((_, discovered)) = &self.sync_client.cluster {
-            discovered.clone()
-        } else if same_target {
+        let failure = |_source| RedisAdminError::StartupConnection;
+        let client = if same_target && self.sync_client.cluster.is_none() {
             startup_client(self).await?
         } else {
             self.factory
                 .open_async(&self.sync_client.blocking.client, None)
                 .await
-                .map_err(|_source| RedisAdminError::StartupConnection)?
+                .map_err(failure)?
         };
-        client
-            .ping()
-            .await
-            .map_err(|_source| RedisAdminError::StartupConnection)
+        client.ping().await.map_err(failure)
     }
 
     async fn initialized_client<'entry>(

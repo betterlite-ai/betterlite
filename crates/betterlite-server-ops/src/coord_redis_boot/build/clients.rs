@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_redis::cache_primitives::version::RedisVersionValue;
@@ -16,7 +15,6 @@ use betterlite_redis::redis_connection_settings::model::settings::{
     ClientKind, RedisConnectionSettings,
 };
 use betterlite_redis::redis_connection_settings::target::resolve_target;
-use betterlite_redis::redis_live_client::LiveAsyncClient;
 use futures_util::future::BoxFuture;
 use redis::{InfoDict, cmd};
 use secrecy::ExposeSecret;
@@ -72,18 +70,16 @@ impl SavedArguments {
         let (mut settings, _) =
             client_environment(&live.request, &live.secrets, &live.references, kind).await?;
         let mut pool = None;
-        if let Some((pooled, config)) = resolved
-            && settings.startup_nodes.is_none()
+        if let Some(nodes) = &settings.startup_nodes {
+            nodes.first().ok_or(CoordRedisError::MissingTarget)?;
+        } else if let Some((pooled, config)) = resolved
             && (settings.url.is_some()
                 || settings.sentinel_nodes.as_ref().is_none_or(Vec::is_empty))
         {
             pool = Some(config);
             settings = pooled;
-        } else if settings.startup_nodes.is_none() {
+        } else {
             configure_url(&mut settings)?;
-        }
-        if settings.startup_nodes.as_ref().is_some_and(Vec::is_empty) {
-            return Err(CoordRedisError::MissingTarget);
         }
         let record = build_client(&settings, kind).map_err(RedisCacheError::from)?;
         Ok(AsyncTarget {
@@ -108,12 +104,12 @@ pub(super) async fn connect(
     recheck_cluster(&mut sync, secrets).await?;
     let record = build_client(&sync, ClientKind::Sync).map_err(RedisCacheError::from)?;
     let factory = Arc::clone(&wiring.factory);
-    let discovery = Box::pin(discover(&factory, &record)).await?;
+    let (probe, discovery) = Box::pin(discover(&factory, record)).await?;
     // RedisClusterCache keeps the constructor pool. RedisCache creates a fresh one on a miss.
     let constructor_pool = pool(&saved).await?;
-    let version = Box::pin(server_version(wiring, &record, discovery.as_ref())).await;
+    let version = Box::pin(server_version(wiring, &probe)).await;
     let store = Arc::clone(&wiring.store);
-    let records = (record.clone(), record);
+    let records = (probe.clone(), probe);
     let mut transport = RedisTransport::from_records(sync, request.family, factory, store, records);
     let sync_key = transport.cache_key.clone();
     let key = constructor_cache_key(&request.overrides, references)
@@ -129,20 +125,10 @@ pub(super) async fn connect(
     Ok(cache)
 }
 
-async fn server_version(
-    wiring: &RedisCacheWiring,
-    record: &RedisClient,
-    discovery: Option<&LiveAsyncClient>,
-) -> RedisVersionValue {
-    let info = if let Some(cluster) = discovery {
-        let nodes: BTreeMap<String, InfoDict> =
-            cluster.query(&cmd("INFO")).await.unwrap_or_default();
-        nodes.into_values().next()
-    } else {
-        match wiring.factory.open_async(record, None).await {
-            Ok(client) => client.query(&cmd("INFO")).await.ok(),
-            Err(_source) => None,
-        }
+async fn server_version(wiring: &RedisCacheWiring, probe: &RedisClient) -> RedisVersionValue {
+    let info: Option<InfoDict> = match wiring.factory.open_async(probe, None).await {
+        Ok(client) => client.query(&cmd("INFO")).await.ok(),
+        Err(_source) => None,
     };
     let version = info.and_then(|fields| fields.get("redis_version"));
     RedisVersionValue::Text(version.unwrap_or_else(|| "Unknown".to_owned()))

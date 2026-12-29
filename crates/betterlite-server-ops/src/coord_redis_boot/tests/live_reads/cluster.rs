@@ -652,7 +652,7 @@ async fn live_cluster_url_query_overrides_path_and_socket_options() {
 #[case::read_size("redis://127.0.0.1?socket_read_size=invalid")]
 #[case::timeout("redis://127.0.0.1?timeout=invalid")]
 #[case::tls("redis://127.0.0.1?ssl_min_version=invalid")]
-#[case::protocol("redis://127.0.0.1?protocol=invalid")]
+#[case::protocol("redis://127.0.0.1?protocol=resp2")]
 #[case::flags("redis://127.0.0.1?ssl_include_verify_flags=invalid")]
 #[case::exclude_flags("redis://127.0.0.1?ssl_exclude_verify_flags=invalid")]
 #[case::mixed_flags("rediss://127.0.0.1?ssl_include_verify_flags=[VERIFY_X509_STRICT,%20invalid]")]
@@ -867,15 +867,20 @@ async fn answer_held_ping(held: &mut Framed<TcpStream, ValueCodec>) {
     held.send(b"+PONG\r\n".to_vec()).await.unwrap();
 }
 
-#[tokio::test]
-async fn live_warm_cache_pings_the_held_socket_after_the_listener_closes() {
-    let (mut tasks, port) = working_cluster().await;
+async fn rotating_pool() -> (JoinSet<()>, TcpListener, LiveSecrets, Arc<Rotation>) {
+    let (tasks, port) = working_cluster().await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let live = port.to_string();
     let fresh = listener.local_addr().unwrap().port().to_string();
     let normal = Some(live.as_str());
     let replies = [normal, normal, Some(fresh.as_str()), normal, normal, normal];
     let (secrets, reader) = rotation("REDIS_PORT", &replies);
+    (tasks, listener, secrets, reader)
+}
+
+#[tokio::test]
+async fn live_warm_cache_pings_the_held_socket_after_the_listener_closes() {
+    let (mut tasks, listener, secrets, reader) = rotating_pool().await;
     let wire = wiring();
     let config = params(r#"{"host":"127.0.0.1"}"#);
     let build = async {

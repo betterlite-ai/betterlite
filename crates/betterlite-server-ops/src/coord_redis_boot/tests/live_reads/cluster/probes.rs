@@ -11,30 +11,22 @@ use futures_util::future::join;
 use futures_util::{SinkExt as _, StreamExt as _};
 use redis::from_redis_value;
 use rstest::rstest;
-use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tracing::Level;
 
-use super::{answer_held_ping, rotation};
+use super::{answer_held_ping, rotating_pool};
 use crate::coord_redis_boot::build::seeds::recheck_cluster;
 use crate::coord_redis_boot::build::{REDIS_CLUSTER_NODES, build_usage_redis};
+use crate::coord_redis_boot::tests::live_reads::manager;
 use crate::coord_redis_boot::tests::live_reads::node::await_command;
-use crate::coord_redis_boot::tests::live_reads::{manager, working_cluster};
 use crate::coord_redis_boot::tests::support::{
     PingFailures, capture_logs, environment, messages, params, wiring,
 };
 
 #[tokio::test]
 async fn live_warm_ping_timeout_reopens_only_the_socket() {
-    let (mut tasks, port) = working_cluster().await;
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let sync = port.to_string();
-    let pooled = listener.local_addr().unwrap().port().to_string();
-    let normal = Some(sync.as_str());
-    let target = Some(pooled.as_str());
-    let replies = [normal, normal, target, normal, normal, normal];
-    let (secrets, reader) = rotation("REDIS_PORT", &replies);
+    let (mut tasks, listener, secrets, reader) = rotating_pool().await;
     let mut wire = wiring();
     let failures = Arc::new(PingFailures::default());
     wire.hooks = Arc::<PingFailures>::clone(&failures);

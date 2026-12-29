@@ -38,8 +38,8 @@ use tracing::Level;
 
 use self::node::{await_command, redis_node};
 use super::support::{
-    PingOutcome, RecordingCaches, RecordingProbe, block, capture_async_logs, environment, messages,
-    params, settings, wiring,
+    PingFailures, PingOutcome, RecordingCaches, RecordingProbe, block, capture_async_logs,
+    environment, messages, params, settings, wiring,
 };
 use crate::coord_redis_boot::attach::UsageAttach;
 use crate::coord_redis_boot::build::{
@@ -567,7 +567,9 @@ async fn live_cluster_info_timeout_keeps_the_default_version() {
         r#"{{"startup_nodes":[{{"host":"127.0.0.1","port":{port}}}],"socket_timeout":0.3}}"#
     ));
     let secrets = live_with_reader(manager(&[]), None, Arc::default());
-    let wire = wiring();
+    let mut wire = wiring();
+    let failures = Arc::new(PingFailures::default());
+    wire.hooks = Arc::<PingFailures>::clone(&failures);
     let cache = timeout(
         Duration::from_secs(3),
         build_usage_redis(&config, &wire, &secrets),
@@ -576,6 +578,7 @@ async fn live_cluster_info_timeout_keeps_the_default_version() {
     .unwrap()
     .unwrap();
     assert_eq!(cache.redis_major_version, wire.default_major_version);
+    assert!(failures.0.lock().unwrap().is_empty());
     assert!(cache.transport.cluster_client.initialized());
     assert!(cache.admin.ping(None).await.unwrap());
     assert!(cache.transport.cluster_client.initialized());

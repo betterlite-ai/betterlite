@@ -26,7 +26,7 @@ pub trait ClientInitializer: Send + Sync {
 // An initialized redis-py client is cached before it connects, so a failed socket must not repeat manager reads.
 #[derive(Default)]
 pub struct ClientEntry {
-    pub(super) target: OnceCell<Box<AsyncTarget>>,
+    pub(super) target: Arc<OnceCell<Box<AsyncTarget>>>,
     pub(super) connection: Arc<OnceCell<LiveAsyncClient>>,
 }
 
@@ -97,11 +97,8 @@ impl RedisClientStore {
             .get_or_try_init(|| async {
                 let client = source.resolve().await?;
                 let mut entries = self.locked();
-                if entries
-                    .pending
-                    .get(key)
-                    .is_some_and(|pending| pending.ptr_eq(&Arc::downgrade(entry)))
-                {
+                let pending = entries.pending.get(key);
+                if pending.is_some_and(|weak| weak.ptr_eq(&Arc::downgrade(entry))) {
                     entries.pending.remove(key);
                     entries.insert_new(key.to_owned(), Arc::clone(entry));
                 }
@@ -135,6 +132,18 @@ impl RedisClientStore {
             .get_or_try_init(|| async { factory.open_async(client, pool).await })
             .await?;
         Ok(opened.clone())
+    }
+
+    pub(super) fn discard_socket(&self, key: &str, entry: &Arc<ClientEntry>) {
+        // A concurrent eviction may already have replaced this client.
+        if let Some(current) = self.locked().clients.get_mut(key)
+            && Arc::ptr_eq(current, entry)
+        {
+            *current = Arc::new(ClientEntry {
+                target: Arc::clone(&entry.target),
+                connection: Arc::default(),
+            });
+        }
     }
 
     pub fn remove(&self, key: &str) {
