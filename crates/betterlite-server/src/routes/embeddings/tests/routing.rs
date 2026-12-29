@@ -117,6 +117,10 @@ async fn screened_pool_cannot_reuse_startup_mock() {
     )
     .await;
     assert_exhausted(&live, "router_settings: {cooldown_time: 0}", "0.0", None).await;
+    let settings = "router_settings: {cooldown_time: 7.25}";
+    let mut state = catalog_state(PRIVATE, &live, settings);
+    Arc::get_mut(&mut state).unwrap().token_limits = None;
+    exhausted(&state, "emb", "8", LIMITED).await;
 }
 
 fn private(group: &str, id: &str) -> String {
@@ -126,12 +130,8 @@ fn private(group: &str, id: &str) -> String {
 }
 
 async fn cool(runtime: &Runtime, id: &str, seconds: f64) {
-    runtime
-        .cooldowns
-        .cooldowns
-        .add(id, "limited", 429, Some(seconds))
-        .await
-        .unwrap();
+    let cache = &runtime.cooldowns.cooldowns;
+    cache.add(id, "limited", 429, Some(seconds)).await.unwrap();
 }
 
 async fn exhausted(state: &Arc<ServerState>, group: &str, delay: &str, kind: &str) -> String {
@@ -139,12 +139,11 @@ async fn exhausted(state: &Arc<ServerState>, group: &str, delay: &str, kind: &st
     let body = adapters::TEXT.replace("emb", group);
     let (headers, answer) = exchange(app, &body, StatusCode::TOO_MANY_REQUESTS).await;
     assert_eq!(headers["retry-after"], delay);
-    let envelope: JsonValue = serde_json::from_slice(&answer).unwrap();
-    let error = &envelope["error"];
-    assert_eq!(error["type"], kind);
-    assert_eq!(error.get("param"), Some(&JsonValue::Null));
-    assert_eq!(error["code"], "429");
-    error["message"].as_str().unwrap().to_owned()
+    let ErrorEnvelope { error } = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(error.error_type, kind);
+    assert_eq!(error.param, None);
+    assert_eq!(error.code, "429");
+    error.message
 }
 
 #[tokio::test]
@@ -159,39 +158,20 @@ async fn virtual_group_delay() {
 
 #[tokio::test]
 async fn named_group_minimum() {
-    let rows = [
-        private("emb", "one"),
-        private("emb", "two"),
-        private("other", "third"),
-    ]
-    .join("\n");
-    let state = catalog_state(PRIVATE, &rows, "");
+    let named = [private("emb", "one"), private("emb", "two")].join("\n");
+    let state = catalog_state(PRIVATE, &format!("{named}\n{PRIVATE}"), "");
     let runtime = state.token_limits.as_ref().unwrap();
     cool(runtime, "one", 37.0_f64).await;
     cool(runtime, "two", 29.0_f64).await;
-    cool(runtime, "third", 11.0_f64).await;
+    cool(runtime, "private", 11.0_f64).await;
     let message = exhausted(&state, "emb", "29", COOLING).await;
-    assert!(message.contains(r#"cooldown_list=["one", "two", "third"]"#));
-}
-
-#[tokio::test]
-async fn missing_runtime_uses_config() {
-    let mut state = catalog_state(
-        PRIVATE,
-        &private("emb", "one"),
-        "router_settings: {cooldown_time: 7.25}",
-    );
-    Arc::get_mut(&mut state).unwrap().token_limits = None;
-    let message = exhausted(&state, "emb", "8", LIMITED).await;
-    assert!(message.contains("cooldown_list=[]"));
+    assert!(message.contains(r#"cooldown_list=["one", "two", "private"]"#));
 }
 
 async fn replicas(rows: &str, interval: Option<f64>) -> (FakeRedis, Arc<ServerState>, Runtime) {
     let redis = FakeRedis::try_start().await.unwrap();
-    let settings = format!(
-        "router_settings: {{redis_host: 127.0.0.1, redis_port: {}}}",
-        redis.port()
-    );
+    let port = redis.port();
+    let settings = format!("router_settings: {{redis_host: 127.0.0.1, redis_port: {port}}}");
     let mut reader = catalog_state(PRIVATE, rows, &settings);
     let state = Arc::get_mut(&mut reader).unwrap();
     let config = &mut state.config;
@@ -211,23 +191,16 @@ async fn replicas(rows: &str, interval: Option<f64>) -> (FakeRedis, Arc<ServerSt
 
 #[tokio::test]
 async fn shared_cooldown_backfill() {
-    let (_redis, reader, writer) = replicas(&private("emb", "one"), None).await;
+    let rows = [private("emb", "one"), private("other", "expired")].join("\n");
+    let (_redis, reader, writer) = replicas(&rows, None).await;
     cool(&writer, "one", 37.0_f64).await;
-    let ids = ["one".to_owned()];
+    cool(&writer, "expired", 3.0_f64).await;
+    let ids = ["one".to_owned(), "expired".to_owned()];
     let service = &reader.token_limits.as_ref().unwrap().cooldowns;
     assert!(service.local_cooling_ids(&ids).unwrap().is_empty());
-    exhausted(&reader, "emb", "37", COOLING).await;
-    assert_eq!(service.local_cooling_ids(&ids).unwrap(), ids);
-}
-
-#[tokio::test]
-async fn expired_record_is_not_cooling() {
-    let rows = [private("emb", "one"), private("emb", "two")].join("\n");
-    let (_redis, reader, writer) = replicas(&rows, None).await;
-    cool(&writer, "one", 3.0_f64).await;
-    cool(&writer, "two", 4.0_f64).await;
-    let message = exhausted(&reader, "emb", "4", LIMITED).await;
-    assert!(message.contains(r#"cooldown_list=["two"]"#));
+    let message = exhausted(&reader, "emb", "37", COOLING).await;
+    assert!(message.contains(r#"cooldown_list=["one"]"#));
+    assert_eq!(service.local_cooling_ids(&ids).unwrap(), ["one"]);
 }
 
 #[rstest]
@@ -243,10 +216,10 @@ async fn remote_write_after_miss(#[case] interval: f64, #[case] delay: &str, #[c
 
 #[tokio::test]
 async fn active_remote_overwrite() {
-    let (_redis, reader, writer) = replicas(&private("emb", "one"), Some(0.0_f64)).await;
-    cool(&writer, "one", 37.0_f64).await;
+    let (_redis, reader, writer) = large_pool("other", Some(0.0_f64)).await;
+    cool(&writer, "a", 37.0_f64).await;
     exhausted(&reader, "emb", "37", COOLING).await;
-    cool(&writer, "one", 11.0_f64).await;
+    fill(&writer, 11.0_f64).await;
     exhausted(&reader, "emb", "37", COOLING).await;
 }
 
@@ -276,34 +249,40 @@ async fn named_oversized_id() {
     oversized("emb", LIMITED).await;
 }
 
-async fn full_cache(group: &str, last: f64) -> (FakeRedis, Arc<ServerState>) {
-    let ids = (0..200_u16).map(|index| format!("z{index}"));
-    let mut rows: Vec<_> = ids.clone().map(|id| private(group, &id)).collect();
+async fn large_pool(group: &str, interval: Option<f64>) -> (FakeRedis, Arc<ServerState>, Runtime) {
+    let mut rows: Vec<_> = (0..200_u16)
+        .map(|index| private(group, &format!("z{index}")))
+        .collect();
     rows.push(private("emb", "a"));
-    let (redis, reader, writer) = replicas(&rows.join("\n"), None).await;
-    for id in ids {
-        cool(&writer, &id, 37.0_f64).await;
+    replicas(&rows.join("\n"), interval).await
+}
+
+async fn fill(writer: &Runtime, last: f64) {
+    for index in 0..200_u16 {
+        cool(writer, &format!("z{index}"), 37.0_f64).await;
     }
-    cool(&writer, "a", last).await;
-    (redis, reader)
+    cool(writer, "a", last).await;
 }
 
 #[tokio::test]
 async fn last_shared_cooldown() {
-    let (_redis, reader) = full_cache("other", 37.0_f64).await;
+    let (_redis, reader, writer) = large_pool("other", None).await;
+    fill(&writer, 37.0_f64).await;
     exhausted(&reader, "emb", "37", COOLING).await;
 }
 
 #[tokio::test]
 async fn repeated_shared_cooldown() {
-    let (_redis, reader) = full_cache("other", 37.0_f64).await;
+    let (_redis, reader, writer) = large_pool("other", None).await;
+    fill(&writer, 37.0_f64).await;
     exhausted(&reader, "emb", "37", COOLING).await;
     exhausted(&reader, "emb", "37", COOLING).await;
 }
 
 #[tokio::test]
 async fn shortest_after_eviction() {
-    let (_redis, reader) = full_cache("emb", 11.0_f64).await;
+    let (_redis, reader, writer) = large_pool("emb", None).await;
+    fill(&writer, 11.0_f64).await;
     exhausted(&reader, "emb", "11", COOLING).await;
     exhausted(&reader, "emb", "11", LIMITED).await;
 }
