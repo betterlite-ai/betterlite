@@ -223,9 +223,11 @@ async fn sync_with_environment_reader() {
 #[derive(Deserialize)]
 struct ListedCallbacks {
     success: Vec<String>,
+    failure: Vec<String>,
+    success_and_failure: Vec<String>,
 }
 
-async fn listed_success(app: &Gateway) -> Vec<String> {
+async fn listed_callbacks(app: &Gateway) -> ListedCallbacks {
     let request = Request::get("/callbacks/list")
         .extension(ConnectInfo(SocketAddr::from(([10, 0, 0, 3], 5000))))
         .header(header::AUTHORIZATION, "Bearer sk-config-master")
@@ -238,8 +240,7 @@ async fn listed_success(app: &Gateway) -> Vec<String> {
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
-    let lists: ListedCallbacks = serde_json::from_slice(&bytes).unwrap();
-    lists.success
+    serde_json::from_slice(&bytes).unwrap()
 }
 
 #[tokio::test]
@@ -250,8 +251,8 @@ async fn sync_lists_accepted_vantage() {
     let first = app.started.vantage_loggers.snapshot();
     assert_eq!(first.len(), 1);
     sync.add_deployment().await;
-    let listed = listed_success(&app).await;
-    assert!(listed.iter().any(|name| name == "vantage"));
+    let listed = listed_callbacks(&app).await;
+    assert!(listed.success.iter().any(|name| name == "vantage"));
     assert!(Arc::ptr_eq(
         &first[0],
         &app.started.vantage_loggers.snapshot()[0]
@@ -260,8 +261,9 @@ async fn sync_lists_accepted_vantage() {
     set_callbacks(&app.started.database.as_ref().unwrap().store, EMPTY).await;
     sync.add_deployment().await;
     assert!(
-        !listed_success(&app)
+        !listed_callbacks(&app)
             .await
+            .success
             .iter()
             .any(|name| name == "vantage")
     );
@@ -283,14 +285,29 @@ async fn sync_retries_invalid_offset() {
     set_callbacks(store, SUCCESS).await;
     execute_sql(store, offset, &[&"soon"]).await;
     sync.add_deployment().await;
-    assert!(!listed_success(&app).await.contains(&vantage));
+    assert_eq!(
+        app.started.environment.lock().await["FOCUS_CRON_OFFSET"],
+        "soon"
+    );
+    let rejected = listed_callbacks(&app).await;
+    assert!(!rejected.success.contains(&vantage));
+    assert!(!rejected.failure.contains(&vantage));
+    assert!(!rejected.success_and_failure.contains(&vantage));
+    let loggers = &app.started.vantage_loggers;
+    assert!(loggers.snapshot().is_empty());
     app.request(FIRST, EXPORT_PATH, "{}", StatusCode::NOT_FOUND)
         .await;
     assert!(targets.uploads.is_empty());
 
     execute_sql(store, offset, &[&"5"]).await;
     sync.add_deployment().await;
-    assert!(listed_success(&app).await.contains(&vantage));
+    assert_eq!(
+        app.started.environment.lock().await["FOCUS_CRON_OFFSET"],
+        "5"
+    );
+    assert!(listed_callbacks(&app).await.success.contains(&vantage));
+    assert!(loggers.has_registered_in(VantageCallbackList::Success));
+    assert!(loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
     targets.export(&app, "stored").await;
     app.stop().await;
     targets.server.shutdown().await;

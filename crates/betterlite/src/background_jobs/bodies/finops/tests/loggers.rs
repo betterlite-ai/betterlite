@@ -32,7 +32,9 @@ use super::support::{
 };
 use crate::background_jobs::ports::{SpendExportKind, SpendExports as _, VantageSetup};
 use crate::deployment_sync::callback_lists::RegistryCallbackLists;
-use crate::deployment_sync::callbacks::{CallbackEntry, CallbackLists, CallbackState};
+use crate::deployment_sync::callbacks::{
+    CallbackEntry, CallbackList, CallbackLists, CallbackState,
+};
 use crate::deployment_sync::error::DeploymentSyncError;
 
 fn focus_deps(factory: FakeFocusFactory) -> FocusLoggerDeps<FakeFocusFactory> {
@@ -162,6 +164,30 @@ fn shared_registration_preserves_yaml_events() {
     assert!(loggers.has_registered_in(VantageCallbackList::Success));
     assert!(loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
     assert!(Arc::ptr_eq(&yaml[0], &loggers.snapshot()[0]));
+}
+
+#[test]
+fn failed_vantage_keeps_handler() {
+    let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
+    let (mut state, original) = shared_state(&exports, &Settings::default());
+    let config = serde_json::from_str(
+        r#"{"success_callback":["my_handler","vantage"],"failure_callback":["vantage"],"callbacks":["vantage"]}"#,
+    )
+    .unwrap();
+    let invalid = environment_from(&[("FOCUS_CRON_OFFSET", "soon")]);
+    state
+        .sync_with_environment(Some(&config), &invalid)
+        .unwrap();
+    assert!(exports.vantage_loggers.snapshot().is_empty());
+    assert_eq!(
+        original.entries(),
+        [(
+            CallbackList::SuccessCallback,
+            CallbackEntry::Name("my_handler".to_owned())
+        )]
+    );
+    state.sync_with_environment(None, &invalid).unwrap();
+    assert!(original.entries().is_empty());
 }
 
 #[test]
