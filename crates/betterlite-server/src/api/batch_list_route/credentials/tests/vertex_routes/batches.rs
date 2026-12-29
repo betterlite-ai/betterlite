@@ -2,10 +2,12 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use rstest::rstest;
 use std::time::Duration;
+use tokio::task::spawn_blocking;
 
 use super::support::{app, call, upstream};
 
@@ -37,6 +39,33 @@ async fn gateway_lists_vertex_jobs_with_model_credentials(
         captured.line
     );
     assert!(captured.head.contains("Bearer "));
+}
+
+#[tokio::test]
+async fn target_batch_listing_skips_non_vertex_deployments() {
+    let account = BATCHES
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("vertex_credentials: '"))
+        .unwrap()
+        .strip_suffix('\'')
+        .unwrap();
+    let scenario = BATCHES
+        .replace("model: vertex_ai/gemini-2.5-flash", "model: anthropic/claude-3")
+        .replace(
+            "env: {}",
+            &format!("env: {{VERTEXAI_PROJECT: oracle-project, VERTEXAI_LOCATION: us-central1, VERTEXAI_CREDENTIALS: '{account}'}}"),
+        );
+    let output = r#"{"batchPredictionJobs":[],"nextPageToken":"unexpected"}"#;
+    let server = serve(reply("200 OK", &[], output), Duration::ZERO).unwrap();
+    let gateway = app(&scenario, &format!("http://{}", server.address));
+    let request = Request::get("/v1/batches?target_model_names=north")
+        .header("authorization", "Bearer oracle-master")
+        .body(Body::empty())
+        .unwrap();
+    let body = call(gateway, request, StatusCode::OK).await;
+    assert!(body.contains(r#""data":[]"#), "{body}");
+    let served = spawn_blocking(move || server.finish()).await.unwrap();
+    assert!(matches!(served, Err(FixtureError::NoRequest)));
 }
 
 #[tokio::test]
