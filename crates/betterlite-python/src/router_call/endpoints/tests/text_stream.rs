@@ -1,9 +1,17 @@
 use crate::router_call::native::video_usage::Stamped;
+use betterlite_http::error::HttpError;
 use betterlite_logging::datadog_llm_obs::values::as_text;
+use betterlite_openai::stream::SseError;
+use betterlite_openai::text_completion_execution::http::HttpCompletionConstructor;
+use betterlite_openai::text_completion_transport::sdk::{
+    ClientConstructor as _, HttpClientSource, RawCompletion, SdkArguments, SdkError,
+    TextCompletionSdk as _,
+};
 use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
 use pyo3_async_runtimes::tokio::{into_future, run};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener as AsyncListener, TcpStream as AsyncSocket};
+use tokio::task::JoinSet;
 use tokio::time::sleep;
 
 const TEXT_MODEL: &str = "openai/gpt-3.5-turbo-instruct";
@@ -47,7 +55,7 @@ async fn run_async_text(
     let request = endpoints.0.parse("atext_completion", args).unwrap();
     let answer = endpoints.0.run(request).await;
     let complete = arguments(args).get("complete_response") == Some(&Json::Bool(true));
-    let mut reads = tokio::task::JoinSet::new();
+    let mut reads = JoinSet::new();
     reads.spawn_blocking(move || {
         let stream = answer?;
         Python::attach(|py| {
@@ -952,15 +960,7 @@ fn text_usage_history_limit(#[case] count: usize, #[case] size: usize, #[case] e
 
 #[tokio::test]
 async fn endpoint_text_stream_http_facts() {
-    use betterlite_http::{client_kind::ClientKind, error::HttpError};
-    use betterlite_openai::stream::SseError;
-    use betterlite_openai::text_completion_execution::http::HttpCompletionConstructor;
-    use betterlite_openai::text_completion_transport::sdk::{
-        ClientConstructor as _, HttpClientSource, RawCompletion, SdkArguments, SdkError,
-        TextCompletionSdk as _,
-    };
     use futures_util::StreamExt as _;
-    use secrecy::SecretString;
     let server = disconnected("");
     let constructor = HttpCompletionConstructor {
         client: outbound_client(&BTreeMap::new()).unwrap(),
