@@ -60,10 +60,9 @@ impl SearchPipeline for SearchSteps {
         };
         match self.step.pre_call(input).await {
             Ok(prepared) => {
-                let mut prepared_data: JsonObject =
-                    converted(prepared.data).map_err(|class| self.failure(&class))?;
-                restore_chains(call.data, &mut prepared_data);
-                *call.data = prepared_data;
+                let mut next = converted(prepared.data).map_err(|class| self.failure(&class))?;
+                restore_chains(call.data, &mut next);
+                *call.data = next;
                 Ok(())
             }
             Err(error) => {
@@ -92,7 +91,7 @@ impl SearchPipeline for SearchSteps {
                     detail: error.to_string(),
                 }
             })?;
-        let mut routed: JsonObject = converted(checked).map_err(|class| self.failure(&class))?;
+        let mut routed = converted(checked).map_err(|class| self.failure(&class))?;
         restore_chains(call.data, &mut routed);
         *call.data = routed;
         Ok(())
@@ -103,11 +102,10 @@ impl SearchPipeline for SearchSteps {
         let logging = &self.client.server.shared.proxy_logging;
         let kind = HookCallType::Known(call.route_type);
         let context = Context::current_with_value(SearchChains(call.data.clone()));
-        let routed = self
-            .route(call.data.clone(), call.key)
-            .with_context(context);
+        let routed = self.route(call.data.clone(), call.key);
+        let scoped = routed.with_context(context);
         let during = during_call_hook(logging, &mut data, call.key, kind);
-        let ((), body) = try_join(Box::pin(during), Box::pin(routed)).await?;
+        let ((), body) = try_join(Box::pin(during), Box::pin(scoped)).await?;
         let sent = converted(body).map_err(|class| self.failure(&class))?;
         let response = post_call_success_hook(logging, &mut data, call.key, sent).await?;
         converted(response).map_err(|class| self.failure(&class))

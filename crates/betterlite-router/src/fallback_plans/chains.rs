@@ -194,11 +194,10 @@ fn prefixed_model_group(
 pub type RequestTarget = (FallbackTarget, Json);
 
 #[must_use]
-pub fn bind_target((decoded, original): &RequestTarget, current: &str) -> FallbackTarget {
+pub fn bind_target((decoded, _): &RequestTarget, current: &str) -> FallbackTarget {
     let mut target = decoded.clone();
     if let FallbackTarget::Parameters(params) = &mut target
-        && let Json::Object(fields) = original
-        && !fields.contains_key("model")
+        && params.parameters.contains_key("model")
     {
         current.clone_into(&mut params.model);
     }
@@ -217,8 +216,16 @@ pub fn decode_target(item: &Json, field: &'static str) -> Candidate {
         let model = fields.entry(String::from("model"));
         model.or_insert_with(|| Json::Text(String::new()));
     }
-    let target = serde_json::to_string(&value).and_then(|wire| serde_json::from_str(&wire));
-    Ok((target.map_err(|_error| InvalidList(field))?, item.clone()))
+    let decoded = serde_json::to_string(&value).and_then(|wire| serde_json::from_str(&wire));
+    let mut target = decoded.map_err(|_error| InvalidList(field))?;
+    if let FallbackTarget::Parameters(params) = &mut target
+        && let Json::Object(fields) = item
+        && !fields.contains_key("model")
+    {
+        // attempt_key sees an absent model as null. apply_target writes the execution model last.
+        params.parameters.entry("model".to_owned()).or_default();
+    }
+    Ok((target, item.clone()))
 }
 
 pub type Pending = (Json, OnceCell<Vec<Candidate>>);
@@ -226,7 +233,7 @@ pub type Pending = (Json, OnceCell<Vec<Candidate>>);
 #[derive(Clone)]
 pub enum RequestList<Keys, Values> {
     Absent,
-    Present(Keys, Values, &'static str),
+    Present(Keys, Values, &'static str, bool),
 }
 
 pub type Entries = RequestList<Arc<[FallbackChainEntry]>, Arc<[Pending]>>;
@@ -237,16 +244,13 @@ impl Entries {
     pub fn as_deref(&self) -> View<'_> {
         match self {
             Self::Absent => View::Absent,
-            Self::Present(keys, values, field) => View::Present(keys, values, field),
+            Self::Present(keys, raw, field, flag) => View::Present(keys, raw, field, *flag),
         }
     }
 }
 
 impl<'list> View<'list> {
-    pub fn map<T, F>(self, read: F) -> Option<T>
-    where
-        F: FnOnce(&'list [FallbackChainEntry]) -> T,
-    {
+    pub fn map<T>(self, read: fn(&'list [FallbackChainEntry]) -> T) -> Option<T> {
         match self {
             Self::Absent => None,
             Self::Present(keys, ..) => Some(read(keys)),
@@ -267,33 +271,28 @@ pub struct SearchChains(pub JsonObject);
 
 impl SearchChains {
     #[must_use]
-    pub fn ordered<'a>(&'a self, field: &str, merged: &'a Json) -> &'a Json {
-        let mut value = self.0.get(field);
-        if value.is_none()
-            && let Some(Json::Object(settings)) = self.0.get("router_settings_override")
-        {
-            value = settings.get(field);
-        }
-        value.filter(|list| *list == merged).unwrap_or(merged)
+    pub fn ordered<'input>(&'input self, field: &str, merged: &'input Json) -> &'input Json {
+        let original = match self.0.get("router_settings_override") {
+            Some(Json::Object(settings)) => self.0.get(field).or_else(|| settings.get(field)),
+            None | Some(_) => self.0.get(field),
+        };
+        original.filter(|list| *list == merged).unwrap_or(merged)
     }
 }
 
 // Hooks use sorted JSON maps. Keep their changes and restore the order of untouched chains.
 pub fn restore_chains(original: &mut JsonObject, updated: &mut JsonObject) {
-    for (name, before) in original {
-        let Some(after) = updated.get_mut(name) else {
-            continue;
-        };
-        if name == "router_settings_override" {
-            if let (Json::Object(left), Json::Object(right)) = (before, after) {
-                restore_chains(left, right);
-            }
-        } else if matches!(
-            name.as_str(),
-            "fallbacks" | "context_window_fallbacks" | "content_policy_fallbacks"
-        ) && before == after
+    for key in "fallbacks context_window_fallbacks content_policy_fallbacks".split(' ') {
+        if let (Some(left), Some(right)) = (original.get_mut(key), updated.get_mut(key))
+            && left == right
         {
-            swap(before, after);
+            swap(left, right);
         }
+    }
+    let key = "router_settings_override";
+    if let (Some(Json::Object(left)), Some(Json::Object(right))) =
+        (original.get_mut(key), updated.get_mut(key))
+    {
+        restore_chains(left, right);
     }
 }

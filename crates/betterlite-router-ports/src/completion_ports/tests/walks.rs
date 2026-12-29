@@ -12,10 +12,10 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::fallback_attempts::hops::HopSource as _;
-use betterlite_router::fallback_attempts::targets::target_model_group;
+use betterlite_router::fallback_attempts::targets::{apply_target, target_model_group};
 use betterlite_router::fallback_plans::attempts::AttemptedTargets;
 use betterlite_router::fallback_plans::chains::{
-    Candidate, bind_target, resolve_for_lookup_groups,
+    Candidate, SearchChains, bind_target, resolve_for_lookup_groups,
 };
 use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::router_runtime_settings::applied::AppliedSettings;
@@ -27,6 +27,8 @@ use betterlite_sdk::router_completion::ports::FallbackRuns as _;
 use betterlite_sdk::router_completion::types::{
     AsyncAnswer, AsyncAttempt, FallbackRun, RouterError,
 };
+use opentelemetry::Context;
+use opentelemetry::context::FutureExt as _;
 use rstest::rstest;
 use serde_json::Number;
 use tokio::time::{Instant, advance};
@@ -447,11 +449,16 @@ fn overflow_on_chat(request: &RequestMap) -> Option<ErrorClass> {
 #[case::siblings([SIBLINGS, "null", "null"], fail_until_timeout)]
 #[case::window_wildcard([CHAT_TO_BACKUP, RETRY, "null"], overflow_on_backup)]
 #[case::ordinary_wildcard([RETRY, CHAT_TO_BACKUP, "null"], overflow_on_chat)]
+#[case::distinct_identity([r#"[{"model":"backup","timeout":2},{"timeout":2}]"#, "null", "null"], |request: &RequestMap| (request.get("fallback_depth") != Some(&json("2"))).then(server_error))]
+#[case::nested_search([r#"[{"a":[],"backup":[{"timeout":2}]}]"#, r#"[{"chat":[{"model":"backup","fallbacks":[{"backup":[{"timeout":2}],"a":[]}]}]}]"#, "null"], overflow_on_chat)]
 #[tokio::test]
 async fn inherits_attempted_model(#[case] lists: [&str; 3], #[case] failure: Failure) {
     let mut request = chat_request("chat");
     request.insert(String::from("num_retries"), json("0"));
-    let walked = ordinary(run_of(request, lists), failure).await;
+    let run = run_of(request, lists);
+    let fields = JsonObject::from([(REGULAR.to_owned(), run.fallbacks.clone())]);
+    let scope = Context::current_with_value(SearchChains(fields));
+    let walked = ordinary(run, failure).with_context(scope).await;
     walked.answer.unwrap();
     assert_eq!(walked.models, models(&["chat", "backup", "backup"]));
     assert_eq!(walked.seen.last().unwrap().get("timeout"), Some(&json("2")));
@@ -462,6 +469,7 @@ async fn inherits_attempted_model(#[case] lists: [&str; 3], #[case] failure: Fai
 #[case::bad_list(r#"[{"chat":"backup"}]"#, &["chat"])]
 #[case::empty_before_match(r#"[{},{"chat":["backup"]}]"#, &["chat"])]
 #[case::bad_nested(r#"[{"model":"backup","fallbacks":[{"backup":[42]}]}]"#, &["chat","backup"])]
+#[case::successful_sibling(r#"[{"model":"backup","fallbacks":[{"backup":[42]}]},{"model":"b","timeout":2}]"#, &["chat","backup"])]
 #[tokio::test]
 async fn selected_invalid_list(#[case] list: &str, #[case] expected: &[&str]) {
     let mut request = chat_request("chat");
@@ -610,10 +618,11 @@ async fn order_levels_run_before_the_chain(#[values(false, true)] in_model_info:
 #[case::fallbacks([r#"{"chat":"backup"}"#, "null", "null"], "fallbacks")]
 #[case::window(["null", r#""backup""#, "null"], "context_window_fallbacks")]
 #[case::policy(["null", "null", "3"], "content_policy_fallbacks")]
+#[case::direct_model([r#"[{"model":42}]"#, "null", "null"], "fallbacks")]
 #[tokio::test]
 async fn malformed_chains_are_bad_requests(#[case] chains: [&str; 3], #[case] field: &str) {
     let run = run_of(chat_request("chat"), chains);
-    let walked = ordinary(run, chat_fails_down).await;
+    let walked = ordinary(run, backup_fails_down).await;
     assert!(walked.models.is_empty());
     let Err(error) = walked.answer else {
         panic!("a malformed chain never starts the walk");
@@ -661,21 +670,12 @@ fn fallback_deadline_preserves_the_typed_timeout_cause() {
 fn descending_overrides_reuse_all_orders() {
     let mut cache = OrderCache::default();
     let deployments = [Some(3), Some(1), Some(2), Some(2), None];
-    let overrides: [RequestMap; 3] = serde_json::from_str(
-        r#"[
-        {"model":"chat","_target_order":3},
-        {"model":"chat","_target_order":2},
-        {"model":"chat","_target_order":1}
-    ]"#,
-    )
-    .unwrap();
-    let [last, middle, first] = overrides.map(|fields| {
-        cache.remaining(
-            "chat",
-            &deployments,
-            fields.get("_target_order").and_then(integer),
-        )
+    let orders = ["3", "2", "1"].map(|value| {
+        let wire = format!(r#"{{"model":"chat","_target_order":{value}}}"#);
+        let fields: RequestMap = serde_json::from_str(&wire).unwrap();
+        fields.get("_target_order").and_then(integer)
     });
+    let [last, middle, first] = orders.map(|order| cache.remaining("chat", &deployments, order));
     assert!(Arc::ptr_eq(&last.levels, &middle.levels));
     assert!(Arc::ptr_eq(&middle.levels, &first.levels));
     assert_eq!(last.levels.len(), 3);
@@ -724,21 +724,16 @@ fn changed_order_levels_keep_the_previous_hops_intact() {
 
 #[test]
 fn wildcard_groups_share_the_same_target_storage() {
-    let run = run_of(
-        chat_request("chat"),
-        [r#"[{"*":["a","b","c"]}]"#, "null", "null"],
-    );
+    let list = r#"[{"*":["a","b","c"]}]"#;
+    let run = run_of(chat_request("chat"), [list, "null", "null"]);
     let source = Arc::new(walk_source(&run));
     let tables = NameTables::new(&source.snapshot);
     let chains = Arc::clone(&source.chains);
     let mut successors = Successors::new(source, Arc::default(), false);
+    let attempts = AttemptedTargets::default();
     let mut targets = |group: &str| {
-        let state = resolve(
-            chains.fallbacks.as_deref(),
-            &[group],
-            &tables.names(),
-            &AttemptedTargets::default(),
-        );
+        let entries = chains.fallbacks.as_deref();
+        let state = resolve(entries, &[group], &tables.names(), &attempts);
         successors.shared(&state)
     };
     let initial = targets("chat");
@@ -842,16 +837,22 @@ where
     T: Borrow<Candidate>,
 {
     let mut current = model.to_owned();
-    let items: Vec<_> = targets
+    let items = targets
         .iter()
         .map(|entry| {
             let item: &Candidate = entry.borrow();
-            let target = bind_target(item.as_ref().unwrap(), &current);
+            let candidate = item.as_ref().unwrap();
+            let target = bind_target(candidate, &current);
             target_model_group(&target).clone_into(&mut current);
-            target
+            if matches!(candidate.1, Json::Text(_)) {
+                return candidate.1.clone();
+            }
+            let mut fields = RequestMap::new();
+            apply_target(&mut fields, &target).unwrap();
+            Json::Object(fields)
         })
         .collect();
-    json(&serde_json::to_string(&items).unwrap())
+    Json::List(items)
 }
 
 fn selected(
@@ -880,12 +881,12 @@ fn selected(
     };
     let keys = list.as_deref().unwrap_or_default();
     let matched = resolve_for_lookup_groups(keys, groups, &names).unwrap();
-    let mode = if matched.generic {
-        Mode::Generic
+    let targets = bound(&found.targets, model);
+    if matched.generic {
+        (Mode::Generic, targets)
     } else {
-        Mode::Specific
-    };
-    (mode, bound(&found.targets, model))
+        (Mode::Specific, targets)
+    }
 }
 
 const TIMEOUT: &str = r#"[{"timeout":2}]"#;

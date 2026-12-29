@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use betterlite_config::sections::fallback_plans::chains::{FallbackChainEntry, FallbackTarget};
@@ -16,11 +17,11 @@ use betterlite_router::fallback_categories::contracts::{
 };
 use betterlite_router::fallback_plans::attempts::{AttemptedTargets, has_unattempted_targets};
 use betterlite_router::fallback_plans::chains::{
-    self, Candidate, ProviderNames, SearchChains, View, resolve_for_lookup_groups,
+    self, Candidate, InvalidList, ProviderNames, SearchChains, View, decode_target,
+    resolve_for_lookup_groups,
 };
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::types::{FallbackRun, RouterError};
-use indexmap::IndexMap;
 use opentelemetry::Context;
 use tokio::sync::OnceCell;
 
@@ -84,14 +85,12 @@ pub(super) struct ParsedChains {
 
 impl ParsedChains {
     pub(super) fn new(run: &FallbackRun) -> Result<Self, RouterError> {
+        let fallbacks = parse_chain("fallbacks", &run.fallbacks)?;
         Ok(Self {
-            fallbacks: parse_chain("fallbacks", &run.fallbacks)?,
+            client_format: matches!(fallbacks, Entries::Present(.., true)),
+            fallbacks,
             context_window: parse_chain("context_window_fallbacks", &run.context_window_fallbacks)?,
             content_policy: parse_chain("content_policy_fallbacks", &run.content_policy_fallbacks)?,
-            client_format: matches!(
-                &run.fallbacks,
-                Json::List(entries) if has_client_fallback_format(Some(entries))
-            ),
             disabled: matches!(run.request.get("disable_fallbacks"), Some(Json::Bool(true))),
         })
     }
@@ -99,6 +98,7 @@ impl ParsedChains {
 
 #[derive(Default)]
 pub(super) struct NestedChains {
+    pub(super) invalid: Arc<AtomicBool>,
     pub(super) active: Arc<Mutex<(String, Option<Json>)>>,
     by_value: BTreeMap<String, (Entries, Option<Targets>)>,
 }
@@ -163,51 +163,56 @@ impl NestedChains {
         match self.by_value.entry(wire) {
             Entry::Occupied(held) => Ok(held.into_mut()),
             Entry::Vacant(slot) => {
-                let parsed = parse_chain(field, value).map_err(|_error| invalid())?;
-                let direct =
-                    matches!(value, Json::List(items) if field == "fallbacks" && has_client_fallback_format(Some(items)))
-                        .then(|| ParsedChains::client_targets(parsed.as_deref()));
+                let parsed = decode_chain(field, value).map_err(|_error| invalid())?;
+                let direct = matches!(parsed, Entries::Present(.., true))
+                    .then(|| ParsedChains::client_targets(parsed.as_deref()));
                 Ok(slot.insert((parsed, direct)))
             }
         }
     }
 }
 
-pub(super) fn parse_chain(field: &'static str, input: &Json) -> Result<Entries, RouterError> {
-    let scope = Context::current();
-    let value = scope
-        .get::<SearchChains>()
-        .map_or(input, |chains| chains.ordered(field, input));
-    let bad = || {
-        let message = format!("{field} is not a valid fallback list");
-        RouterError::from(ErrorClass::BadRequest(Box::new(
-            ResponseDetails::<400>::from(context(message, None, Some(""))),
-        )))
-    };
+fn decode_chain(field: &'static str, value: &Json) -> Result<Entries, InvalidList> {
     if matches!(value, Json::Null) {
         return Ok(Entries::Absent);
     }
     let Json::List(items) = value else {
-        return Err(bad());
+        return Err(InvalidList(field));
     };
-    let mut keys = Vec::new();
-    let mut values = Vec::new();
+    let direct = field == "fallbacks" && has_client_fallback_format(Some(items));
+    let (mut keys, mut values) = (Vec::new(), Vec::new());
     for item in items {
-        if let Json::Text(name) = item {
-            let target = FallbackTarget::Model(name.clone());
-            keys.push(FallbackChainEntry::Target(target));
+        let cell = OnceCell::new();
+        if direct || matches!(item, Json::Text(_)) {
+            let decoded = decode_target(item, field)?;
+            keys.push(FallbackChainEntry::Target(decoded.0.clone()));
+            drop(cell.set(vec![Ok(decoded)]));
         } else if let Json::Object(fields) = item {
-            let mut group = IndexMap::new();
-            if let Some((key, _)) = fields.first() {
-                group.insert(key.clone(), Vec::new());
-            }
-            keys.push(FallbackChainEntry::Group(group));
+            let group = fields.keys().take(1).map(|key| (key.clone(), Vec::new()));
+            keys.push(FallbackChainEntry::Group(group.collect()));
         } else {
-            return Err(bad());
+            return Err(InvalidList(field));
         }
-        values.push((item.clone(), OnceCell::new()));
+        values.push((item.clone(), cell));
     }
-    Ok(Entries::Present(Arc::from(keys), Arc::from(values), field))
+    let pending = Arc::from(values);
+    Ok(Entries::Present(Arc::from(keys), pending, field, direct))
+}
+
+// a fallback list is typed list | None, so any other value is the caller's error, named by its field
+pub(super) fn parse_chain(field: &'static str, value: &Json) -> Result<Entries, RouterError> {
+    Context::current()
+        .get::<SearchChains>()
+        .map_or_else(
+            || decode_chain(field, value),
+            |chains| decode_chain(field, chains.ordered(field, value)),
+        )
+        .map_err(|error| {
+            let message = format!("{field} is not a valid fallback list: {error}");
+            RouterError::from(ErrorClass::BadRequest(Box::new(
+                ResponseDetails::<400>::from(context(message, None, Some(""))),
+            )))
+        })
 }
 
 pub(super) struct Found<'chain> {
@@ -266,16 +271,14 @@ pub(super) fn resolve<'chain>(
     names: &ProviderNames<'_>,
     attempted: &AttemptedTargets,
 ) -> ChainState<'chain> {
-    let View::Present(keys, values, field) = entries else {
+    let View::Present(keys, values, field, _) = entries else {
         return ChainState::Absent;
     };
-    let Some(found) = resolve_for_lookup_groups(keys, lookup_groups, names) else {
+    let found = resolve_for_lookup_groups(keys, lookup_groups, names);
+    let Some(selected) = found.and_then(|entry| values.get(entry.index)) else {
         return ChainState::Unresolved;
     };
-    let Some((raw, cell)) = values.get(found.index) else {
-        return ChainState::Unresolved;
-    };
-    let targets = ParsedChains::selected(raw, cell, field);
+    let targets = ParsedChains::selected(selected, field);
     let decoded: Vec<_> = targets
         .iter()
         .filter_map(|&item| item.as_ref().ok().map(|(target, _)| target))

@@ -1,4 +1,5 @@
 use std::mem;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -12,14 +13,13 @@ use betterlite_router::fallback_attempts::error::FallbackError;
 use betterlite_router::fallback_attempts::hops::HopSource;
 use betterlite_router::fallback_plans::attempts::AttemptedTargets;
 use betterlite_router::fallback_plans::chains::{
-    Candidate, InvalidList, View, bind_target, decode_target, restore_chains,
+    Candidate, InvalidList, Pending, View, bind_target, decode_target, restore_chains,
 };
 use betterlite_router::router_core::headers::Response;
 use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
 use betterlite_sdk::router_completion::types::RouterError;
 use indexmap::IndexMap;
 use rand::Rng;
-use tokio::sync::OnceCell;
 
 use super::{Next, Ordered, Successors, weighted};
 use crate::call_ports::fallbacks::WalkErrors;
@@ -121,10 +121,9 @@ impl Ordered {
     pub(crate) fn targets(&self) -> impl Iterator<Item = FallbackTarget> {
         self.levels.iter().skip(self.offset).map(|level| {
             let order = (String::from("_target_order"), JsonValue::from(*level));
-            FallbackTarget::Parameters(ParameterizedTarget {
-                model: self.model.clone(),
-                parameters: IndexMap::from([order]),
-            })
+            let parameters = IndexMap::from([order]);
+            let model = self.model.clone();
+            FallbackTarget::Parameters(ParameterizedTarget { model, parameters })
         })
     }
 }
@@ -134,27 +133,24 @@ impl ParsedChains {
     pub(crate) fn client_targets(list: View<'_>) -> Targets {
         match list {
             View::Absent => Arc::default(),
-            View::Present(_, raw, field) => raw
-                .iter()
-                .map(|(item, _)| decode_target(item, field))
-                .collect(),
+            View::Present(_, raw, ..) => {
+                let ready = raw.iter().filter_map(|(_, cell)| cell.get());
+                ready.flatten().cloned().collect()
+            }
         }
     }
 
-    pub(crate) fn selected<'a>(
-        raw: &Json,
-        cell: &'a OnceCell<Vec<Candidate>>,
+    pub(crate) fn selected<'list>(
+        (raw, cell): &'list Pending,
         field: &'static str,
-    ) -> Vec<&'a Candidate> {
+    ) -> Vec<&'list Candidate> {
         if cell.get().is_none() {
-            let items = if let Json::Object(fields) = raw {
-                if let Some((_, Json::List(list))) = fields.first() {
-                    list.iter().map(|item| decode_target(item, field)).collect()
-                } else {
-                    vec![Err(InvalidList(field))]
-                }
+            let items = if let Json::Object(fields) = raw
+                && let Some((_, Json::List(list))) = fields.first()
+            {
+                list.iter().map(|item| decode_target(item, field)).collect()
             } else {
-                vec![decode_target(raw, field)]
+                vec![Err(InvalidList(field))]
             };
             drop(cell.set(items));
         }
@@ -162,22 +158,26 @@ impl ParsedChains {
     }
 }
 
+type Cursor = Mutex<(String, Option<Json>)>;
+
 // A skipped target never calls back into the walk, so only attempted siblings update the model.
-fn record_hop(active: &Mutex<(String, Option<Json>)>, failed: &mut FailedHop<'_>) -> String {
+fn record_hop(active: &Cursor, failed: &mut FailedHop<'_>) -> Arc<Cursor> {
     let mut cursor = active.lock().unwrap_or_else(PoisonError::into_inner);
     cursor.0 = failed.group.clone().unwrap_or_default();
     if let Some(Json::Object(mut original)) = cursor.1.take() {
         restore_chains(&mut original, failed.request);
     }
-    cursor.0.clone()
+    Arc::new(Mutex::new((cursor.0.clone(), None)))
 }
 
 fn walk_targets<'hop>(
     ordered: &'hop Ordered,
     shared: &'hop [Candidate],
-    active: Arc<Mutex<(String, Option<Json>)>>,
-) -> Result<Box<dyn Iterator<Item = FallbackTarget> + Send + 'hop>, FallbackError> {
+    active: Arc<Cursor>,
+    invalid: Arc<AtomicBool>,
+) -> Result<impl Iterator<Item = FallbackTarget> + 'hop, FallbackError> {
     if let Some(field) = shared.iter().find_map(|item| item.as_ref().err()) {
+        invalid.store(true, Ordering::Relaxed);
         return Err(FallbackError::InvalidField {
             field: field.0.to_owned(),
             expected: "a fallback target list",
@@ -188,7 +188,8 @@ fn walk_targets<'hop>(
         cursor.1 = Some(item.1.clone());
         bind_target(item, &cursor.0)
     });
-    Ok(Box::new(ordered.targets().chain(external)))
+    let chain = ordered.targets().chain(external);
+    Ok(chain.take_while(move |_| !invalid.load(Ordering::Relaxed)))
 }
 
 #[async_trait]
@@ -204,12 +205,14 @@ impl FallbackSuccessors for Successors {
         S: HopSource + Send,
         R: Rng + Send,
     {
-        let model = record_hop(&self.nested.active, &mut failed);
+        let active = record_hop(&self.nested.active, &mut failed);
         let decision = if failed.depth >= failed.max_fallbacks {
             Ok(Next::Stop)
         } else {
             self.next(&mut failed, walk).await
         };
+        let invalid = matches!(decision, Err(FallbackError::InvalidField { .. }));
+        self.nested.invalid.store(invalid, Ordering::Relaxed);
         let retain = matches!(&decision, Ok(Next::Run(_) | Next::Weighted(..)));
         let was_retaining = select_failure(self, &failed.error, retain);
         let (ordered, shared) = match decision? {
@@ -232,8 +235,8 @@ impl FallbackSuccessors for Successors {
             }
         };
         let original = retain.then(|| retain_failure(&mut failed.error));
-        let active = Arc::new(Mutex::new((model, None)));
-        let chain = walk_targets(&ordered, &shared, Arc::clone(&active))?;
+        let stop = Arc::clone(&self.nested.invalid);
+        let chain = walk_targets(&ordered, &shared, Arc::clone(&active), stop)?;
         let outer = mem::replace(&mut self.nested.active, active);
         let hop = ChainHop { failed, chain };
         let result = run_async_fallback(source, self, hop, walk, random).await;

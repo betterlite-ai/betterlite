@@ -657,16 +657,23 @@ fn decoded_overrides_do_not_expand_inherited_names() {
         .iter()
         .map(|item| serde_json::to_string(&item.0).unwrap().len())
         .sum();
-    assert!(stored < 65_536);
+    assert!(stored < 0x0001_0000);
     let last = targets.last().unwrap();
+    let first = bind_target(last, &long);
+    let second = bind_target(last, "backup");
+    let mut hop = JsonObject::new();
+    apply_target(&mut hop, &first).unwrap();
+    assert_eq!(hop.get("model"), Some(&named));
+    apply_target(&mut hop, &second).unwrap();
+    assert_eq!(hop.get("model"), Some(&Json::Text("backup".to_owned())));
     assert_eq!(
-        bind_target(last, &long),
-        parameterized(&long, &[("timeout", json!(2_i64))])
+        hop.get("timeout"),
+        Some(&serde_json::from_str("2").unwrap())
     );
-    assert_eq!(
-        bind_target(last, "backup"),
-        parameterized("backup", &[("timeout", json!(2_i64))])
-    );
+    assert_eq!(attempt_key(&last.0), attempt_key(&first));
+    assert_eq!(attempt_key(&first), attempt_key(&second));
+    let explicit = parameterized("backup", &[("timeout", json!(2_i64))]);
+    assert_ne!(attempt_key(&explicit), attempt_key(&second));
 }
 
 #[test]
@@ -682,7 +689,7 @@ fn explicit_empty_model_is_not_inherited() {
 #[test]
 fn availability_distinguishes_empty_and_absent_lists() {
     let absent = Entries::Absent;
-    let empty = Entries::Present(Arc::default(), Arc::default(), "fallbacks");
+    let empty = Entries::Present(Arc::default(), Arc::default(), "fallbacks", false);
     assert_eq!(absent.as_deref().map(<[_]>::len), None);
     assert_eq!(empty.as_deref().map(<[_]>::len), Some(0));
     assert!(absent.as_deref().unwrap_or_default().is_empty());
