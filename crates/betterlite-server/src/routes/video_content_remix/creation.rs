@@ -48,7 +48,7 @@ pub(super) struct Creators {
     pub(super) runway: Creator,
     pub(super) openai: Creator,
     pub(super) hosted: Creator,
-    pub(super) eden: Creator,
+    pub(super) eden: Option<Creator>,
 }
 
 impl VideoGenerationProviders for Creators {
@@ -61,7 +61,7 @@ impl VideoGenerationProviders for Creators {
             VideoConfigTag::HostedVllm(_) => Some((&self.hosted, &self.hosted)),
             VideoConfigTag::RunwayMl => Some((&self.runway, &self.runway)),
             VideoConfigTag::FalAi => Some((&self.fal, &self.fal)),
-            VideoConfigTag::EdenAi => Some((&self.eden, &self.eden)),
+            VideoConfigTag::EdenAi => self.eden.as_ref().map(|config| (config, config)),
             VideoConfigTag::Azure | VideoConfigTag::Gemini | VideoConfigTag::VertexAi => None,
         }
     }

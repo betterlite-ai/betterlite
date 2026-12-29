@@ -6,10 +6,12 @@ use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_openai::chat_content::{Mode, RefuseDownloads};
 use betterlite_openai::compatible_wire::header_map;
 use betterlite_openai::edenai_chat;
-use betterlite_openai::edenai_common::{EdenAiEnv, PROVIDER, resolve_api_base};
+use betterlite_openai::edenai_common::{
+    EdenAiEnv, PROVIDER, RESPONSE_COST_HEADER, reported_cost_from_bytes, resolve_api_base,
+};
 use betterlite_openai::edenai_embedding;
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers, Object};
-use http::{HeaderMap, Method};
+use http::{HeaderMap, HeaderValue, Method};
 use secrecy::ExposeSecret as _;
 use serde::Serialize;
 use serde_json::Error as JsonError;
@@ -98,7 +100,14 @@ impl Adapter for EdenAi {
         prepared: &PreparedRequest,
         _deployment: &Deployment,
     ) -> Result<Upstream, OperationError> {
-        prepared.send(client).await
+        let mut reply = prepared.send(client).await?;
+        if let Upstream::Buffered(raw) = &mut reply
+            && let Some(cost) = reported_cost_from_bytes(&raw.body)
+            && let Ok(value) = HeaderValue::try_from(cost.normalize().to_string())
+        {
+            raw.headers.insert(RESPONSE_COST_HEADER, value);
+        }
+        Ok(reply)
     }
 
     fn decode(

@@ -69,24 +69,19 @@ pub fn create_request<'media>(
     options: &'media VideoCreate,
     input_reference: Option<MediaBody<'media>>,
 ) -> CreateVideoForm<'media> {
-    match options.extra.get(INPUT_REFERENCE) {
+    let media = match options.extra.get(INPUT_REFERENCE) {
         Some(reference @ Value::Object(_)) => {
             let mut form = openai_create_request(model, prompt, api_base, options, None);
             form.fields
                 .insert(INPUT_REFERENCE.to_owned(), reference.clone());
-            form
+            return form;
         }
-        Some(Value::String(text)) => openai_create_request(
-            model,
-            prompt,
-            api_base,
-            options,
-            input_reference.or(Some(MediaBody::Text(text))),
-        ),
+        Some(Value::String(text)) => input_reference.or(Some(MediaBody::Text(text))),
         None | Some(Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Null) => {
-            openai_create_request(model, prompt, api_base, options, input_reference)
+            input_reference
         }
-    }
+    };
+    openai_create_request(model, prompt, api_base, options, media)
 }
 
 #[must_use]

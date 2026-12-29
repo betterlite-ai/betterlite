@@ -22,7 +22,7 @@ use betterlite_core::api::videos_http_transport::video_config::{
 use betterlite_http::client_kind::ClientKind;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::identity::provider_id::ProviderId;
-use betterlite_openai::edenai_common::EdenAiEnv;
+use betterlite_openai::edenai_common::{EdenAiEnv, endpoint_url, require_api_key};
 use betterlite_openai::edenai_videos::{self, EdenAiVideoError, PlanInput};
 use betterlite_openai::openai_video_identifiers::multipart::MediaBody;
 use betterlite_openai::videos::create::VideoCreate;
@@ -73,7 +73,7 @@ impl Creators {
                     .map_err(|error| AuthorizationError::Runway(Arc::new(error))),
             ),
             openai: Creator::OpenAi(hosted.openai.clone()),
-            eden: Creator::Eden(Eden::from(&hosted)),
+            eden: None,
             hosted: Creator::Hosted(hosted),
         }
     }
@@ -208,20 +208,6 @@ pub(super) struct Eden {
     pub(super) env: EdenAiEnv,
 }
 
-impl From<&HostedVllm> for Eden {
-    fn from(host: &HostedVllm) -> Self {
-        let vars = &host.environment;
-        Self {
-            openai: host.openai.clone(),
-            env: EdenAiEnv {
-                api_base: vars.get("EDENAI_API_BASE").cloned(),
-                api_key: vars.get("EDENAI_API_KEY").cloned().map(SecretString::from),
-                global_api_key: None,
-            },
-        }
-    }
-}
-
 impl Eden {
     pub(super) fn created(model: &str, reply: &VideoReply<'_>) -> Result<VideoObject, Failure> {
         let video = edenai_videos::create_response(
@@ -255,15 +241,8 @@ impl Eden {
         params: &Params,
     ) -> Result<String, Failure> {
         let key = params_api_key(Some(params));
-        let input = PlanInput {
-            model,
-            headers: &BTreeMap::new(),
-            api_key: None,
-            litellm_params_api_key: key.as_ref(),
-            api_base: base,
-            env: &self.env,
-        };
-        Ok(edenai_videos::plan(&input)?.url)
+        require_api_key(key.as_ref(), model, &self.env).map_err(EdenAiVideoError::from)?;
+        Ok(endpoint_url(base, "videos", &self.env))
     }
 
     pub(super) fn create(

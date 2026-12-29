@@ -214,7 +214,7 @@ fn status_call<'call>(
     };
     let factories = &calls.caller.providers;
     let caller = VideoStatusCaller {
-        providers: Creators::for_call(calls.hosted.clone(), calls.now.timestamp(), &request.kwargs),
+        providers: calls.creators(calls.hosted.clone(), &request.kwargs),
         handler: VideoStatusHandler {
             factories,
             logging: env,

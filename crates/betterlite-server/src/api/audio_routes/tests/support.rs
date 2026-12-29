@@ -347,6 +347,7 @@ impl AudioCalls for FakeCalls {
             |streamed| streamed,
         );
         Ok(ServedSpeech {
+            response_cost: None,
             content_type: plan.content_type.clone(),
             body,
             model_id: String::from("model-id-speech"),

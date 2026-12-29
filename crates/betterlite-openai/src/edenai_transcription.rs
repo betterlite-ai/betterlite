@@ -85,11 +85,10 @@ pub fn transform_request(
         content: audio.file_content,
         content_type: audio.content_type,
     };
-    let mut attachments = AudioTranscriptionFiles::new();
-    attachments.insert(
+    let attachments = AudioTranscriptionFiles::from([(
         "file".to_owned(),
         AudioTranscriptionFileValue::File(uploaded),
-    );
+    )]);
     Ok(AudioTranscriptionRequestData {
         data: form_fields(input.model, input.optional_params),
         files: Some(attachments),

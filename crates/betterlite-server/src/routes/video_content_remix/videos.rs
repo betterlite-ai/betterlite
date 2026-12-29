@@ -22,7 +22,6 @@ use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::Deserialize;
 
-use super::creation::Creators;
 use super::queue::Eden;
 use super::sdk::{Calls, rejected};
 use betterlite_core::api::fal::video_results::content::joined_headers;
@@ -128,7 +127,7 @@ pub(super) async fn generation(
     let mut hosted = calls.hosted.clone();
     hosted.openai.upload = upload;
     let caller = VideoGenerationCaller {
-        providers: Creators::for_call(hosted, calls.now.timestamp(), &request.kwargs),
+        providers: calls.creators(hosted, &request.kwargs),
         handler: TransportGenerationHandler,
         redactor: calls.caller.redactor.clone(),
         request_timeout: calls.caller.request_timeout,
@@ -163,10 +162,9 @@ pub(super) async fn list(
     let tables = CatalogTables::new(Arc::clone(&calls.model_cost));
     let snapshot = tables.model_cost.load();
     let resolution = tables.context(&snapshot);
-    let configs = Eden::from(&calls.hosted);
     let request = ListRequest {
         transport: &transport,
-        deps: calls.deps(&configs, &mut logging, &env),
+        deps: calls.deps(&calls.eden, &mut logging, &env),
         call: &VideoListCall::from(input),
         client: None,
     };

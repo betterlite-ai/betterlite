@@ -18,13 +18,16 @@ use betterlite_core::api::video_content_call::{
     VideoContentCaller, handler::ContentTransportHandler,
 };
 use betterlite_core::operation::video_content::VideoContentRequest;
+use betterlite_openai::edenai_common::EdenAiEnv;
+use betterlite_provider::gateway_provider_dispatch::context::DispatchSettings;
 use betterlite_redact::secret::Redactor;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use tokio::sync::OnceCell;
 
 use self::creation::HostedVllm;
 use self::deployments::DeploymentCalls;
 use self::openai::OpenAi;
+use self::queue::Eden;
 use self::sdk::Calls;
 use super::with_request_timeout;
 use crate::api::vector_file_routes::failure::internal_error;
@@ -112,12 +115,25 @@ fn bind(
     key: &UserAPIKeyAuth,
 ) -> VideoContentRequest {
     let url_policy = &state.config.sections.user_url_policy;
+    let settings = &state.config.sections.gateway_provider_keys;
+    let mut eden = EdenAiEnv::from(DispatchSettings::from(settings));
+    let configured = &state.config.environment_variables;
+    if let Some(key) = configured.get("EDENAI_API_KEY") {
+        eden.api_key.clone_from(key);
+    }
+    if let Some(base) = configured.get("EDENAI_API_BASE") {
+        eden.api_base = base.as_ref().map(|value| value.expose_secret().to_owned());
+    }
     let direct = Arc::new(Calls {
         caller: Arc::clone(caller),
         logging: Mutex::new(Some(Box::new(output.logging))),
         now: state.virtual_key_auth.clock.now().fixed_offset(),
         model_cost: Arc::clone(&state.shared.model_cost),
         drop_params: state.config.sections.drop_params.policy.global_drop_params,
+        eden: Eden {
+            openai: caller.providers.clone(),
+            env: eden,
+        },
         hosted: HostedVllm {
             openai: caller.providers.clone(),
             environment: state.shared.environment.clone(),

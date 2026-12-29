@@ -14,16 +14,15 @@ use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_openai::api::image_contracts::records::ImageResponse;
 use betterlite_openai::compatible_wire::header_map;
 use betterlite_openai::edenai_common::EdenAiEnv;
-use betterlite_openai::edenai_image::{PlanInput, transform_response};
+use betterlite_openai::edenai_image::{PlanInput, plan, request_body, transform_response};
 use betterlite_openai::image_generation::transport::ImageGenerationTransport as _;
-use betterlite_openai::openai_base_config::{Headers, Object};
+use betterlite_openai::openai_base_config::Headers;
 use betterlite_provider::api::image_contracts::generation::BaseImageGenerationConfig;
 use betterlite_provider::api::image_generation_http::error::ImageGenerationError;
 use betterlite_provider::api::image_generation_http::log::{ImageGenerationLogger, PreCallRecord};
 use betterlite_provider::api::image_generation_http::{
     ClientSource, ImageGenerationCall, ImageGenerationDeps, prepare, send as send_generation,
 };
-use betterlite_provider::gateway_provider_dispatch::media::image_request;
 use betterlite_provider::regional_host_dispatch::configs::{RegionalImageKind, image_kind};
 use http::Method;
 use secrecy::ExposeSecret as _;
@@ -122,18 +121,14 @@ async fn eden_post(
     };
     let options =
         transcode(request.optional_params).map_err(|error| eden_failure(request, 500, &error))?;
-    let given = Object::new();
-    let image = image_request(&request.config, &input, request.prompt, &given, &options)
-        .ok_or_else(|| not_supported(request.provider, request.model))?
-        .map_err(|error| eden_failure(request, 401, &error))?;
-    let body =
-        serde_json::to_vec(&image.body).map_err(|error| eden_failure(request, 500, &error))?;
+    let image = plan(&input).map_err(|error| eden_failure(request, 401, &error))?;
+    let fields = request_body(input.model, request.prompt, &options);
+    let body = serde_json::to_vec(&fields).map_err(|error| eden_failure(request, 500, &error))?;
     Ok(OutboundRequest {
         method: Method::POST,
-        url: Url::parse(&image.plan.url).map_err(|error| eden_failure(request, 500, &error))?,
+        url: Url::parse(&image.url).map_err(|error| eden_failure(request, 500, &error))?,
         query: Vec::new(),
-        headers: header_map(&image.plan.headers)
-            .map_err(|error| eden_failure(request, 500, &error))?,
+        headers: header_map(&image.headers).map_err(|error| eden_failure(request, 500, &error))?,
         body: RequestBody::Json(body),
         deadline: request.timeout,
     })

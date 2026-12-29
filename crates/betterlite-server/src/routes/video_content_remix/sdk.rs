@@ -40,7 +40,7 @@ use indexmap::IndexMap;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use super::creation::{Creators, HostedVllm};
+use super::creation::{Creator, Creators, HostedVllm};
 use super::openai::{Failure as TransformError, OpenAi};
 use super::provider_headers::ProviderHeadersHandler;
 use super::queue::Eden;
@@ -88,6 +88,7 @@ pub(super) struct Calls {
     pub(super) drop_params: bool,
     // the hosted vLLM create config, which keeps the OpenAI parts it inherits from the content caller
     pub(super) hosted: HostedVllm,
+    pub(super) eden: Eden,
 }
 
 #[derive(Deserialize)]
@@ -150,6 +151,16 @@ pub(super) fn rejected(message: String) -> VideoRouterError {
 }
 
 impl Calls {
+    pub(super) fn creators(&self, hosted: HostedVllm, params: &Params) -> Creators {
+        let eden = Eden {
+            openai: hosted.openai.clone(),
+            env: self.eden.env.clone(),
+        };
+        let mut providers = Creators::for_call(hosted, self.now.timestamp(), params);
+        providers.eden = Some(Creator::Eden(eden));
+        providers
+    }
+
     // Both ports share a single logging state. Only take it once the input has decoded.
     pub(super) fn prepare<Input>(
         &self,
@@ -194,7 +205,7 @@ impl Calls {
         VideoContentRequest,
     ) {
         let caller = VideoContentCaller {
-            providers: Creators::for_call(self.hosted.clone(), self.now.timestamp(), &input.kwargs),
+            providers: self.creators(self.hosted.clone(), &input.kwargs),
             handler: ProviderHeadersHandler,
             redactor: self.caller.redactor.clone(),
             request_timeout: self.caller.request_timeout,
@@ -257,10 +268,9 @@ impl Direct for Calls {
             source: self.caller.providers.clone(),
         };
         let env = self.env();
-        let configs = Eden::from(&self.hosted);
         let answer = Box::pin(avideo_remix(RemixRequest {
             transport: &transport,
-            deps: self.deps(&configs, &mut logging, &env),
+            deps: self.deps(&self.eden, &mut logging, &env),
             call: &VideoRemixCall::from(input),
             client: None,
         }))

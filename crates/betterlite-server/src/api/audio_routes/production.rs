@@ -48,6 +48,7 @@ const SPEECH_PROVIDERS: &[&str] = &["elevenlabs", "aws_polly", "mistral"];
 const TRANSCRIPTION_PROVIDERS: &[&str] = &[
     "elevenlabs",
     "deepgram",
+    "edenai",
     "groq",
     "hosted_vllm",
     "nvidia_riva",
@@ -93,6 +94,7 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
                 run_speech(self.executor.as_ref(), request, deployment, index, &call).await?
             };
             return Ok(ServedSpeech {
+                response_cost: None,
                 content_type: response.content_type,
                 body: response.body,
                 model_id: deployment.model_id.clone(),
@@ -174,7 +176,8 @@ impl<Context> ProductionCalls<Context> {
             return serve_transcription(self.executor.as_ref(), deployment, model, call, key).await;
         }
         let server = state.ok_or_else(|| unsupported(deployment))?;
-        transcription::transcription(server, call, deployment).await
+        let explicit = key.filter(|_| has_slug(&deployment.litellm_model, &["edenai"]));
+        transcription::transcription(server, call, deployment, explicit).await
     }
 }
 async fn build_client(
