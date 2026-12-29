@@ -9,7 +9,7 @@ use super::cache_key::async_client_cache_key;
 use super::error::{ClientReuseError, needs_reconnect};
 use super::pubsub::{LivePubSubClient, cluster_node_connection};
 use super::service_hooks::ServiceHooks;
-use super::store::{ClientEntry, ClientInitializer, RedisClientStore, open_target};
+use super::store::{ClientEntry, ClientInitializer, RedisClientStore};
 use super::sync_client::LiveSyncClient;
 use crate::cache_primitives::protocol::AsyncRedisCommands as _;
 use crate::redis_cache::connect::startup_client;
@@ -19,6 +19,7 @@ use crate::redis_client_factories::RedisClient;
 use crate::redis_client_factories::dispatch::build_client;
 use crate::redis_client_factories::pool::PoolConfig;
 use crate::redis_connection_settings::model::settings::{ClientKind, RedisConnectionSettings};
+use crate::redis_live_client::open::initialize_commands;
 use crate::redis_live_client::{LiveAsyncClient, LiveClientError::Redis, LiveClientFactory};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,8 +113,11 @@ impl RedisTransport {
     ) -> Result<Self, ClientReuseError> {
         let record = &self.sync_client.blocking.client;
         if let RedisClient::Cluster(group) = record {
-            let (opened, owner) = open_target(&self.factory, record, None).await?;
-            let node = owner.ok_or(ClientReuseError::NoPubSubNode)?;
+            let mut opened = self.factory.open_async(record, None).await?;
+            let LiveAsyncClient::Cluster(conn) = &mut opened else {
+                return Err(ClientReuseError::NoPubSubNode);
+            };
+            let node = initialize_commands(conn).await?;
             let mut probe = cluster_node_connection(group)?;
             probe.host = Some(node.host().to_owned());
             probe.port = Some(i64::from(node.port()));
@@ -173,7 +177,11 @@ impl RedisTransport {
         let client = entry
             .connection
             .get_or_try_init(|| async {
-                let (opened, _) = open_target(&self.factory, record, target.pool.as_ref()).await?;
+                let pool = target.pool.as_ref();
+                let mut opened = self.factory.open_async(record, pool).await?;
+                if let LiveAsyncClient::Cluster(conn) = &mut opened {
+                    initialize_commands(conn).await?;
+                }
                 Ok::<_, ClientReuseError>(opened)
             })
             .await?;

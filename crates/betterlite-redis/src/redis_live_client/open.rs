@@ -1,5 +1,11 @@
 use std::sync::Arc;
 
+use redis::Value::{Array, BulkString, Int};
+use redis::cluster_async::ClusterConnection;
+use redis::cluster_routing::{
+    MultiSlotArgPattern, MultipleNodeRoutingInfo, Route, RoutingInfo, SlotAddr,
+};
+use redis::{ErrorKind, Value, cluster::NodeAddress, cmd};
 use tokio::runtime::Handle;
 
 use super::connection_info;
@@ -116,4 +122,32 @@ where
         .get_connection_manager_with_config(planned.manager_config())
         .await?;
     Ok(LiveAsyncClient::Standalone(manager))
+}
+
+pub(crate) async fn initialize_commands(
+    conn: &mut ClusterConnection,
+) -> Result<NodeAddress, LiveClientError> {
+    let invalid = LiveClientError::InvalidSetting { field: "COMMAND" };
+    let first = vec![(Route::new(0, SlotAddr::Master), Vec::new())];
+    let route = MultipleNodeRoutingInfo::MultiSlot((first, MultiSlotArgPattern::KeysOnly));
+    let query = |nodes| RoutingInfo::MultiNode((nodes, None));
+    let primary = conn.route_command(cmd("COMMAND"), query(route));
+    let replies = match primary.await.and_then(Value::extract_error) {
+        Err(error) if error.kind() == ErrorKind::ClusterConnectionNotFound => conn
+            .route_command(cmd("COMMAND"), query(MultipleNodeRoutingInfo::AllMasters))
+            .await
+            .and_then(Value::extract_error),
+        result => result,
+    }?;
+    let Some((BulkString(address), Array(commands))) =
+        replies.as_map_iter().and_then(|mut owners| owners.next())
+    else {
+        return Err(invalid);
+    };
+    for row in commands {
+        if !matches!(row.as_sequence(), Some([_, Int(_), Array(_), _, _, _, ..])) {
+            return Err(invalid);
+        }
+    }
+    Ok(String::from_utf8_lossy(address).parse()?)
 }
