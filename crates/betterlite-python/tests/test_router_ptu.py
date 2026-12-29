@@ -76,6 +76,10 @@ def test_ptu_empty_organizations(monkeypatch: pytest.MonkeyPatch) -> None:
         with discarding(REFERENCE.Router([deepcopy(entry)])) as reference:
             assert deployment_ids(Router([entry])) == deployment_ids(reference) == ([], {})
     check_rejected([reservation(["east"], **INVERTED)], "ptu_effective_to")
+    entry = reservation(["east", "west"], id="42", **PTU_TERMS)
+    with discarding(REFERENCE.Router([deepcopy(entry)])) as ref:
+        assert deployment_ids(Router([entry])) == deployment_ids(ref) == (["42", "42"], {"42": 1})
+    check_rejected([entry, reservation([], id=42, **INVERTED)], r"model_info\.id.*42")
 
 
 @pytest.mark.parametrize("orgs", [["east", "west"], [None, "west"], ["east", None]])
@@ -118,14 +122,6 @@ def test_ptu_missing_id(monkeypatch: pytest.MonkeyPatch, org: JsonValue, rate: J
         assert deployment_ids(Router([entry])) == ([generated], {generated: 0})
 
 
-def test_ptu_duplicate_id(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv(FLAG, "True")
-    entry = reservation(["east", "west"], id="42", **PTU_TERMS)
-    with discarding(REFERENCE.Router([deepcopy(entry)])) as ref:
-        assert deployment_ids(Router([entry])) == deployment_ids(ref) == (["42", "42"], {"42": 1})
-    check_rejected([entry, reservation([], id=42, **INVERTED)], r"model_info\.id.*42")
-
-
 def test_ptu_invalid_config(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(FLAG, " true ")
     monkeypatch.setenv("LITELLM_ENVIRONMENT", "production")
@@ -133,8 +129,7 @@ def test_ptu_invalid_config(monkeypatch: pytest.MonkeyPatch) -> None:
         entry = reservation(id=identifier, supported_environments=["staging"], **PTU_TERMS)
         check_rejected([entry], r"model_info\.id")
     for field in PTU_TERMS:
-        terms = PTU_TERMS.copy()
-        del terms[field]
+        terms = {key: value for key, value in PTU_TERMS.items() if key != field}
         check_rejected([reservation(**terms)], field)
 
 

@@ -38,20 +38,21 @@ Strategies: TypeAlias = dict[str, list[models.TaggedPreRoutingStrategy[models.Pr
 _Param: TypeAlias = JsonValue | InstanceOf[ModelResponse] | InstanceOf[table.Metadata]
 native_router: Callable[[str, NativeToolCalls], NativeRouter] = NativeRouter
 _DEFAULT_ALLOWED_FAILS: Final = 3
-_ROW_CONFIG: Final[ConfigDict] = ConfigDict(extra="allow", hide_input_in_errors=True)
 _CALLBACKS: Final = frozenset({
     "auto_router_capability_limit", "fallback_access_check", "fallback_budget_check", "plugins",
 })
 
 
-@pydantic.with_config(_ROW_CONFIG)
+@pydantic.with_config(ConfigDict(extra="allow", hide_input_in_errors=True))
 class _InputRow(TypedDict):
     model_name: str
     litellm_params: dict[str, _Param | type[BaseModel] | InstanceOf[Exception]]
     model_info: NotRequired[InstanceOf[Mapping[str, CallValue]] | InstanceOf[ModelInfo] | None]
 
 
-_ROWS: Final[TypeAdapter[list[_InputRow]]] = TypeAdapter(list[_InputRow], config=_ROW_CONFIG)
+_ROWS: Final[TypeAdapter[list[_InputRow]]] = TypeAdapter(
+    list[_InputRow], config=ConfigDict(hide_input_in_errors=True)
+)
 _Setting: TypeAlias = (
     InitValue | RoutingStrategy | models.AssistantsTypedDict | Sequence[_InputRow]
     | Sequence[models.GuardrailTypedDict] | Sequence[models.SearchToolTypedDict]
@@ -130,14 +131,13 @@ def timeouts(timeout: float | None) -> tuple[float, float | None, float | None, 
     return timeout, configured, native, configured
 
 
-def ptu_pricing(info: dict[str, JsonValue], config_group: str | None = None) -> bool:
-    priced = "ptu_count" in info or "cost_per_ptu_per_hour" in info
-    if not priced or env_str("LITELLM_ENABLE_PTU_COST_ATTRIBUTION", "").lower() != "true":
+def ptu_pricing(info: dict[str, JsonValue], group: str | None = None) -> bool:
+    if env_str("LITELLM_ENABLE_PTU_COST_ATTRIBUTION", "").lower() != "true":
         return False
     terms = ("ptu_count", "cost_per_ptu_per_hour", "ptu_effective_from", "team_id")
     missing = next((key for key in terms if info.get(key) in (None, "")), None)
-    if missing is not None and config_group is not None:
-        raise ValueError(f"PTU model {config_group!r} requires {missing}")
+    if group is not None and missing and info.keys() & {"ptu_count", "cost_per_ptu_per_hour"}:
+        raise ValueError(f"PTU model {group!r} requires {missing}")
     return missing is None
 
 

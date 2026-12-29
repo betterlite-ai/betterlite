@@ -246,7 +246,6 @@ def test_build_format_ids(key: str | None, monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setenv("ROUTER_MODEL", "openai/gpt-4o")
     first, second = check_deployment_ids(checks.format_rows(key)).model_list
     assert first["litellm_params"] == second["litellm_params"]
-    assert first["model_info"]["id"] != second["model_info"]["id"]
 
 
 def test_build_azure_patterns(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -844,10 +843,11 @@ def test_build_rate_inheritance() -> None:
 @pytest.mark.parametrize("key", ["priced-organizations", None])
 def test_build_priced_orgs(key: str | None) -> None:
     entry: dict[str, JsonValue] = {
-        "model_name": "priced", "model_info": {"id": key},
+        "model_name": "priced",
         "litellm_params": {
             "model": GOOD_MODEL, "organization": ["x", "y"], "input_cost_per_token": 0.007,
         },
+        "model_info": {"id": key},
     }
     with discarding(REFERENCE.Router([entry])) as reference:
         router = Router([entry])

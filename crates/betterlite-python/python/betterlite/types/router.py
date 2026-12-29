@@ -185,15 +185,6 @@ def _price_model(info: dict[str, JsonValue], params: dict[str, JsonValue]) -> di
     return payload
 
 
-def _organizations(params: dict[str, JsonValue]) -> Iterator[dict[str, JsonValue]]:
-    match params.get("organization"):
-        case list() as organizations:
-            for name in organizations:
-                yield {**params, "organization": name}
-        case str() | int() | float() | dict() | None:
-            yield params
-
-
 def _resolve_source(source: JsonValue) -> None:
     match source:
         case {"parameters": dict() as fields}:
@@ -246,23 +237,31 @@ class DeploymentCatalog:
         self.pattern_ids: list[str] = []
         self.patterns = PatternIndex()
         self.team_patterns: dict[str, PatternIndex] = {}
-        if "model_list" in (source := _INPUT.validate_json(settings)):
-            ids = iter(keys if (keys := source.get("generated_ids")) is not None else ())
-            for entry in source["model_list"]:
-                self._expand(entry, ids)
+        entries = (source := _INPUT.validate_json(settings)).get("model_list")
+        ids = iter(keys if (keys := source.get("generated_ids")) is not None else ())
+        used = 0 if entries is None else sum(self._expand(row, ids) for row in entries)
+        if keys is not None and used != len(keys):
+            raise ValueError("Expected one generated_ids item per native deployment entry")
         for index in (self.patterns, *self.team_patterns.values()):
             ordered = sorted(index.patterns, key=_specificity, reverse=True)
             index.patterns = {key: index.patterns[key] for key in ordered}
 
-    def _expand(self, entry: dict[str, JsonValue], ids: Iterator[str | None]) -> None:
+    def _expand(self, entry: dict[str, JsonValue], ids: Iterator[str | None]) -> int:
         self.names.add(group := _TEXT.validate_python(entry.pop("model_name")))
         params = _FIELDS.validate_python(entry.pop("litellm_params"))
-        raw_info, generated = entry.pop("model_info", None), next(ids, None)
+        raw_info = entry.pop("model_info", None)
         info: dict[str, JsonValue] = {} if raw_info is None else _FIELDS.validate_python(raw_info)
+        generated = next(ids, None)
         shared = info["id"] if "id" in info else generated or deployment_id(group, params)
-        for organization_index, expanded in enumerate(_organizations(params)):
+        match params.get("organization"):
+            case list() as names:
+                organizations: list[JsonValue] = names
+            case str() | int() | float() | dict() | None:
+                organizations = [params.get("organization")]
+        for organization_index, name in enumerate(organizations):
             uid = next(ids, None) if shared is None and organization_index else generated
             info["id"] = shared if shared is not None else uid or _router_types.ModelInfo().id
+            expanded: dict[str, JsonValue] = {**params, "organization": name}
             row_info, info = info, _price_model(info, expanded)
             if not _active(row_info):
                 continue
@@ -273,6 +272,7 @@ class DeploymentCatalog:
                 model_name=group, model_info=row_info,
                 litellm_params=_router_types.LiteLLM_Params.model_validate(expanded), **entry,
             ))
+        return max(1, len(organizations)) if shared is None else 1
 
     def _append(self, deployment: _router_types.Deployment) -> None:
         index = len(self.rows)
