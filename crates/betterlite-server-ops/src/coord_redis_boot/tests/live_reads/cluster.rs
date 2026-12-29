@@ -22,7 +22,7 @@ use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
 use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReader;
 use betterlite_test_ports::refused_port::RefusedPort;
 use futures_util::future::{Either, join, select};
-use futures_util::{SinkExt as _, StreamExt as _};
+use futures_util::{FutureExt as _, SinkExt as _, StreamExt as _};
 use redis::{Value, ValueCodec, cmd, from_redis_value};
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
@@ -495,7 +495,8 @@ async fn live_cluster_pool_validation_precedes_async_client_reads() {
 #[tokio::test]
 async fn live_single_use_seed_keeps_the_discovered_sync_owner() {
     let (mut tasks, port) = working_cluster().await;
-    let seed = seeds(single_use_seed(&mut tasks).await);
+    let bootstrap = single_use_seed(&mut tasks).await;
+    let seed = seeds(bootstrap.local_addr().unwrap().port());
     let active = seeds(port);
     let last = Some(active.as_str());
     let (secrets, reader) = rotation(
@@ -513,6 +514,7 @@ async fn live_single_use_seed_keeps_the_discovered_sync_owner() {
     let mut workers = JoinSet::new();
     workers.spawn_blocking(move || cache.admin.sync_ping(None));
     assert!(workers.join_next().await.unwrap().unwrap().unwrap());
+    assert!(bootstrap.accept().now_or_never().is_none());
     assert_eq!(
         reader.reads.lock().unwrap().as_slice(),
         [REDIS_CLUSTER_NODES; 6]
@@ -881,7 +883,7 @@ async fn rotating_pool() -> (JoinSet<()>, TcpListener, LiveSecrets, Arc<Rotation
 }
 
 #[tokio::test]
-async fn live_warm_cache_pings_the_held_socket_after_the_listener_closes() {
+async fn live_warm_cache_pings_the_held_socket_without_reconnecting() {
     let (mut tasks, listener, secrets, reader) = rotating_pool().await;
     let wire = wiring();
     let config = params(r#"{"host":"127.0.0.1"}"#);
@@ -891,9 +893,8 @@ async fn live_warm_cache_pings_the_held_socket_after_the_listener_closes() {
         let next = build_usage_redis(&config, &wire, &secrets).await.unwrap();
         assert!(next.admin.ping(None).await.unwrap());
     };
-    let serve = async move {
+    let serve = async {
         let mut held = await_command(&listener, "PING").await;
-        drop(listener);
         held.send(b"+PONG\r\n".to_vec()).await.unwrap();
         answer_held_ping(&mut held).await;
         // The second constructor's health probe and the caller's PING must share this socket.
@@ -903,6 +904,7 @@ async fn live_warm_cache_pings_the_held_socket_after_the_listener_closes() {
     timeout(Duration::from_secs(3), join(build, serve))
         .await
         .unwrap();
+    assert!(listener.accept().now_or_never().is_none());
     assert_eq!(reader.reads.lock().unwrap().as_slice(), ["REDIS_PORT"; 6]);
     tasks.shutdown().await;
 }

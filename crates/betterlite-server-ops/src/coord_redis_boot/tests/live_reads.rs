@@ -24,8 +24,8 @@ use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
 use betterlite_secret_managers::secret_types::KeyManagementSystem;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::BoolOrText;
 use betterlite_test_ports::refused_port::RefusedPort;
-use futures_util::StreamExt as _;
 use futures_util::future::{Either, join, select};
+use futures_util::{FutureExt as _, StreamExt as _};
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use tokio::io::copy_bidirectional;
@@ -705,8 +705,8 @@ async fn live_fallback_pings_and_attaches_a_manager_held_host() {
     };
     // The fallback PING reuses the async probe socket. INFO and the sync probe each open one.
     assert_eq!(bridge.len(), 3);
-    drop(listener);
     assert!(redis.admin.ping(None).await.unwrap());
+    assert!(listener.accept().now_or_never().is_none());
     assert_eq!(redis.transport.settings.port, Some(i64::from(port)));
     assert!(Arc::ptr_eq(&redis, &caches.spend.caches()[0]));
     bridge.shutdown().await;

@@ -8,7 +8,7 @@ use betterlite_redis::redis_connection_settings::model::settings::{ClientKind, R
 use betterlite_redis::redis_connection_settings::resolve::{ClientMode, resolve_redis_kwargs};
 use betterlite_secret_managers::secret_lookup::live::fake::live_with_reader;
 use futures_util::future::join;
-use futures_util::{SinkExt as _, StreamExt as _};
+use futures_util::{FutureExt as _, SinkExt as _, StreamExt as _};
 use redis::from_redis_value;
 use rstest::rstest;
 use tokio::task::JoinSet;
@@ -37,9 +37,8 @@ async fn live_denied_health_ping_keeps_the_socket_for_del(
     let failures = Arc::new(PingFailures::default());
     wire.hooks = Arc::<PingFailures>::clone(&failures);
     let config = params(r#"{"host":"127.0.0.1"}"#);
-    let serve = async move {
+    let serve = async {
         let mut socket = await_command(&listener, "PING").await;
-        drop(listener);
         if warm {
             socket.send(b"+PONG\r\n".to_vec()).await.unwrap();
             let frame = socket.next().await.unwrap().unwrap();
@@ -62,6 +61,7 @@ async fn live_denied_health_ping_keeps_the_socket_for_del(
     let ((), count) = timeout(Duration::from_secs(3), join(serve, delete))
         .await
         .unwrap();
+    assert!(listener.accept().now_or_never().is_none());
     tasks.shutdown().await;
     assert_eq!(count, 1);
     assert_eq!(reader.reads.lock().unwrap().len(), reads);

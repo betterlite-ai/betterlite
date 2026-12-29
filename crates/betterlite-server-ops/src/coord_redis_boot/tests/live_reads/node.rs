@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_redis::redis_client_reuse::transport::RedisTransport;
@@ -59,7 +60,7 @@ pub(super) async fn redis_node(
     port
 }
 
-pub(super) async fn single_use_seed(tasks: &mut JoinSet<()>) -> u16 {
+pub(super) async fn single_use_seed(tasks: &mut JoinSet<()>) -> Arc<TcpListener> {
     let owner = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = owner.local_addr().unwrap().port();
     serve_node(
@@ -69,11 +70,10 @@ pub(super) async fn single_use_seed(tasks: &mut JoinSet<()>) -> u16 {
         Duration::ZERO,
         Duration::ZERO,
     );
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let seed = listener.local_addr().unwrap().port();
+    let seed = Arc::new(TcpListener::bind("127.0.0.1:0").await.unwrap());
+    let listener = Arc::clone(&seed);
     tasks.spawn(async move {
         let (stream, _peer) = listener.accept().await.unwrap();
-        drop(listener);
         let session = Session {
             frames: Framed::new(stream, ValueCodec::default()),
             slots: format!("*1\r\n*3\r\n:0\r\n:16383\r\n*2\r\n$9\r\n127.0.0.1\r\n:{port}\r\n"),
