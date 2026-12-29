@@ -12,6 +12,7 @@ use secrecy::ExposeSecret as _;
 use url::Url;
 
 use crate::loader::ConfigLoader;
+use crate::proxy::bypass::endpoint::httpx_settings;
 use crate::proxy::bypass::resolve_httpx;
 use crate::proxy::{ProxyPolicy, ProxyRoute, ProxyWarning};
 use crate::sections::provider_url_destination::pattern::Scheme;
@@ -499,4 +500,417 @@ fn httpx_mount_priority() {
     assert_eq!(primary, secure);
     assert_eq!(primary.cmp(secure), Ordering::Equal);
     assert_eq!(primary.partial_cmp(fallback), Some(Ordering::Greater));
+}
+
+enum Outcome {
+    Use(&'static str, u16, Scheme),
+    Reject,
+    Ignore,
+    Deferred,
+}
+
+#[rstest]
+#[case::bare(
+    "ALL_PROXY",
+    "https",
+    "proxy.example",
+    Outcome::Use("proxy.example", 80, Scheme::Http)
+)]
+#[case::short_ipv4(
+    "HTTPS_PROXY",
+    "https",
+    "http://127.1:8080",
+    Outcome::Use("127.1", 8080, Scheme::Http)
+)]
+#[case::ipv4(
+    "HTTP_PROXY",
+    "http",
+    "http://127.0.0.1:8080",
+    Outcome::Use("127.0.0.1", 8080, Scheme::Http)
+)]
+#[case::leading_zero("HTTPS_PROXY", "https", "https://127.0.0.01", Outcome::Reject)]
+#[case::over_octet("HTTP_PROXY", "https", "http://256.0.0.1", Outcome::Reject)]
+#[case::mapped_ipv4(
+    "HTTP_PROXY",
+    "http",
+    "http://127\u{3002}0\u{3002}0\u{3002}01:3128",
+    Outcome::Use("127.0.0.01", 3128, Scheme::Http)
+)]
+#[case::copy_ipv4(
+    "HTTP_PROXY",
+    "https",
+    "http://u@127\u{3002}0\u{3002}0\u{3002}01:3128",
+    Outcome::Reject
+)]
+#[case::unused_ipv4(
+    "HTTP_PROXY",
+    "https",
+    "http://127\u{3002}0\u{3002}0\u{3002}01:3128",
+    Outcome::Ignore
+)]
+#[case::space(
+    "HTTP_PROXY",
+    "http",
+    "http://proxy host:8080",
+    Outcome::Use("proxy%20host", 8080, Scheme::Http)
+)]
+#[case::braces(
+    "HTTP_PROXY",
+    "http",
+    "http://proxy{test}.example:8080",
+    Outcome::Use("proxy{test}.example", 8080, Scheme::Http)
+)]
+#[case::rtl_sibling(
+    "HTTP_PROXY",
+    "http",
+    "http://3proxy.\u{645}\u{62b}\u{627}\u{644}:8080",
+    Outcome::Use("3proxy.xn--mgbh0fb", 8080, Scheme::Http)
+)]
+#[case::unknown_bidi("HTTP_PROXY", "https", "http://\u{088f}.example", Outcome::Reject)]
+#[case::root_dot(
+    "ALL_PROXY",
+    "https",
+    "https://B\u{dc}CHER.example.",
+    Outcome::Use("xn--bcher-kva.example.", 443, Scheme::Https)
+)]
+#[case::mixed_labels(
+    "ALL_PROXY",
+    "http",
+    "https://xn--bcher-kva.\u{4f8b}\u{5b50}",
+    Outcome::Use("xn--bcher-kva.xn--fsqu00a", 443, Scheme::Https)
+)]
+#[case::han_zero(
+    "HTTPS_PROXY",
+    "https",
+    "https://\u{3007}.example",
+    Outcome::Use("xn--w6j.example", 443, Scheme::Https)
+)]
+#[case::tatweel(
+    "HTTPS_PROXY",
+    "https",
+    "https://\u{645}\u{62b}\u{640}\u{627}\u{644}.example",
+    Outcome::Reject
+)]
+#[case::middle_dot(
+    "HTTPS_PROXY",
+    "https",
+    "https://l\u{b7}l.example",
+    Outcome::Use("xn--ll-0ea.example", 443, Scheme::Https)
+)]
+#[case::wrong_context("HTTP_PROXY", "https", "http://a\u{b7}b.example", Outcome::Reject)]
+#[case::fullwidth("ALL_PROXY", "https", "https://\u{ff50}roxy.example", Outcome::Reject)]
+#[case::nfc("ALL_PROXY", "https", "https://e\u{301}.example", Outcome::Reject)]
+#[case::domain_user(
+    "HTTPS_PROXY",
+    "https",
+    "https://DOMAIN\\alice:pw@proxy.example:8443",
+    Outcome::Use("proxy.example", 8443, Scheme::Https)
+)]
+#[case::last_at(
+    "ALL_PROXY",
+    "https",
+    "https://us@er:pw:1@proxy.example/a@host:bad",
+    Outcome::Use("proxy.example", 443, Scheme::Https)
+)]
+#[case::lossy(
+    "ALL_PROXY",
+    "http",
+    "https://user:%FF@proxy.example",
+    Outcome::Use("proxy.example", 443, Scheme::Https)
+)]
+#[case::signed_port(
+    "HTTPS_PROXY",
+    "https",
+    "https://proxy.example:+8443",
+    Outcome::Use("proxy.example", 8443, Scheme::Https)
+)]
+#[case::wide_port("HTTP_PROXY", "https", "http://proxy.example:99999", Outcome::Deferred)]
+#[case::empty_host("HTTP_PROXY", "https", "http://:8080", Outcome::Deferred)]
+#[case::unused_bad_port("HTTP_PROXY", "https", "http://proxy.example:bad", Outcome::Reject)]
+#[case::selected_bad_port("HTTPS_PROXY", "https", "https://proxy.example:bad", Outcome::Reject)]
+#[case::control("HTTP_PROXY", "https", "http://pro\txy.example", Outcome::Reject)]
+#[case::url_limit(
+    "HTTPS_PROXY",
+    "https",
+    "https://proxy.example/{N}",
+    Outcome::Use("proxy.example", 443, Scheme::Https)
+)]
+#[case::url_long("HTTPS_PROXY", "https", "https://proxy.example/{N}a", Outcome::Reject)]
+#[case::path_no_copy(
+    "HTTPS_PROXY",
+    "https",
+    "https://proxy.example/{P}",
+    Outcome::Use("proxy.example", 443, Scheme::Https)
+)]
+#[case::path_long(
+    "HTTPS_PROXY",
+    "https",
+    "https://u:p@proxy.example/{P}",
+    Outcome::Reject
+)]
+#[case::encoded_dots(
+    "HTTPS_PROXY",
+    "https",
+    "https://u:p@proxy.example/{P}/%2e%2e",
+    Outcome::Reject
+)]
+#[case::literal_dots(
+    "HTTPS_PROXY",
+    "https",
+    "https://u:p@proxy.example/{P}/..",
+    Outcome::Use("proxy.example", 443, Scheme::Https)
+)]
+#[case::user_long("HTTPS_PROXY", "https", "https://{P}@proxy.example", Outcome::Reject)]
+#[case::authority_limit(
+    "HTTPS_PROXY",
+    "https",
+    "https://{L}ab@proxy.example",
+    Outcome::Use("proxy.example", 443, Scheme::Https)
+)]
+#[case::authority_long(
+    "HTTPS_PROXY",
+    "https",
+    "https://{L}abc@proxy.example",
+    Outcome::Reject
+)]
+#[case::default_port(
+    "HTTPS_PROXY",
+    "https",
+    "https://{L}ab@proxy.example:443",
+    Outcome::Use("proxy.example", 443, Scheme::Https)
+)]
+#[case::uppercase_port(
+    "HTTPS_PROXY",
+    "https",
+    "HTTPS://{L}ab@proxy.example:443",
+    Outcome::Reject
+)]
+#[case::uppercase_scheme(
+    "HTTPS_PROXY",
+    "https",
+    "HTTPS://{L}ab@proxy.example",
+    Outcome::Use("proxy.example", 443, Scheme::Https)
+)]
+#[case::ipv6_spelling(
+    "HTTP_PROXY",
+    "http",
+    "http://[0:0:0:0:0:0:0:1]:3128",
+    Outcome::Use("[0:0:0:0:0:0:0:1]", 3128, Scheme::Http)
+)]
+#[case::scope(
+    "HTTPS_PROXY",
+    "https",
+    "http://[fe80::1%eth0]:3128",
+    Outcome::Use("[fe80::1%eth0]", 3128, Scheme::Http)
+)]
+#[case::tls_scope(
+    "HTTPS_PROXY",
+    "https",
+    "https://[fe80::1%eth0]:3128",
+    Outcome::Use("[fe80::1%eth0]", 3128, Scheme::Https)
+)]
+#[case::unicode_scope(
+    "HTTP_PROXY",
+    "https",
+    "http://[fe80::1%\u{3bb}]:3128",
+    Outcome::Reject
+)]
+#[case::empty_scope("HTTP_PROXY", "https", "http://[fe80::1%]:3128", Outcome::Reject)]
+#[case::double_scope(
+    "HTTP_PROXY",
+    "https",
+    "http://[fe80::1%eth0%zone]:3128",
+    Outcome::Reject
+)]
+#[case::scope_limit(
+    "HTTP_PROXY",
+    "http",
+    "http://{L}abcdefg@[::1%a^]",
+    Outcome::Use("[::1%a^]", 80, Scheme::Http)
+)]
+#[case::scope_long("HTTP_PROXY", "http", "http://{L}abcdefgh@[::1%a^]", Outcome::Reject)]
+#[case::port_max(
+    "HTTP_PROXY",
+    "http",
+    "proxy:65535",
+    Outcome::Use("proxy", 65535, Scheme::Http)
+)]
+#[case::port_zero(
+    "HTTP_PROXY",
+    "http",
+    "proxy:0",
+    Outcome::Use("proxy", 0, Scheme::Http)
+)]
+#[case::empty_port(
+    "ALL_PROXY",
+    "http",
+    "https://proxy:",
+    Outcome::Use("proxy", 443, Scheme::Https)
+)]
+#[case::negative("HTTP_PROXY", "https", "http://proxy:-1", Outcome::Deferred)]
+#[case::unicode_port(
+    "ALL_PROXY",
+    "http",
+    "proxy: +\u{668}_0 ",
+    Outcome::Use("proxy", 80, Scheme::Http)
+)]
+#[case::control_tail("ALL_PROXY", "http", "proxy/p#\u{7f}", Outcome::Reject)]
+#[case::raw_ascii(
+    "ALL_PROXY",
+    "http",
+    "XN--BAD.%61",
+    Outcome::Use("xn--bad.%61", 80, Scheme::Http)
+)]
+#[case::no_credentials(
+    "ALL_PROXY",
+    "http",
+    "http://:@proxy/{P}",
+    Outcome::Use("proxy", 80, Scheme::Http)
+)]
+#[case::empty_user("ALL_PROXY", "http", "http://:pw@proxy/{P}", Outcome::Reject)]
+#[case::query_limit(
+    "HTTP_PROXY",
+    "http",
+    "u@proxy?{L}abcdefghijklmnop",
+    Outcome::Use("proxy", 80, Scheme::Http)
+)]
+#[case::query_long("HTTP_PROXY", "http", "u@proxy?{L}abcdefghijklmno<", Outcome::Reject)]
+#[case::fragment_limit(
+    "HTTP_PROXY",
+    "http",
+    "u@proxy#{L}abcdefghijklmnop",
+    Outcome::Use("proxy", 80, Scheme::Http)
+)]
+#[case::fragment_long("HTTP_PROXY", "http", "u@proxy#{L}abcdefghijklmno`", Outcome::Reject)]
+#[case::path_limit(
+    "HTTP_PROXY",
+    "http",
+    "u@proxy/{L}abcdefghijklmno",
+    Outcome::Use("proxy", 80, Scheme::Http)
+)]
+#[case::path_long_one("HTTP_PROXY", "http", "u@proxy/{L}abcdefghijklmnop", Outcome::Reject)]
+#[case::empty_root(
+    "HTTP_PROXY",
+    "http",
+    "u@proxy/../../{P}/./..",
+    Outcome::Use("proxy", 80, Scheme::Http)
+)]
+#[case::http_default(
+    "HTTP_PROXY",
+    "http",
+    "http://{L}ab@proxy.example:80",
+    Outcome::Use("proxy.example", 80, Scheme::Http)
+)]
+#[case::port_counts("HTTP_PROXY", "http", "http://{L}ab@proxy.example:81", Outcome::Reject)]
+#[case::encoded_user("HTTP_PROXY", "http", "http://{L}@ab@proxy.example", Outcome::Reject)]
+#[case::large_port(
+    "HTTP_PROXY",
+    "http",
+    "http://{L}@p:100000000000000000000000",
+    Outcome::Reject
+)]
+#[case::encoded_host("HTTP_PROXY", "http", "http://{L}ab@prox .example", Outcome::Reject)]
+#[case::query_at(
+    "ALL_PROXY",
+    "http",
+    "u@HOST?url=@other:bad",
+    Outcome::Use("host", 80, Scheme::Http)
+)]
+#[case::fragment_at(
+    "ALL_PROXY",
+    "http",
+    "host#@other:bad",
+    Outcome::Use("host", 80, Scheme::Http)
+)]
+#[case::unknown_scheme("HTTP_PROXY", "https", "ftp://proxy", Outcome::Reject)]
+fn httpx_proxy_url(
+    #[case] variable: &str,
+    #[case] target: &str,
+    #[case] value: &str,
+    #[case] expected: Outcome,
+) {
+    let proxy = value
+        .replace("{L}", &"\u{3bb}".repeat(10_920))
+        .replace("{P}", &"\u{3bb}".repeat(12_000))
+        .replace("{N}", &"\u{3bb}".repeat(65_514));
+    let name = variable
+        .strip_suffix("_PROXY")
+        .unwrap()
+        .to_ascii_lowercase();
+    let setup = httpx_settings(&name, &proxy);
+    let policy = resolve_httpx(&BTreeMap::from([(variable.to_owned(), proxy)]));
+    let route = policy.route(&Url::parse(&format!("{target}://{AUTH}")).unwrap());
+    match expected {
+        Outcome::Use(host, port, scheme) => {
+            let Some(ProxyRoute::Forward(server)) = route else {
+                panic!("expected a forward route");
+            };
+            assert_eq!((server.host.as_str(), server.port), (host, port));
+            let (mount, _) = policy.primary.get_key_value(name.as_str()).unwrap();
+            assert_eq!(mount.scheme, scheme);
+        }
+        Outcome::Reject => {
+            assert!(matches!(route, Some(ProxyRoute::Invalid { name: bad }) if *bad == name));
+            assert!(setup.is_none());
+        }
+        Outcome::Ignore | Outcome::Deferred => {
+            assert!(route.is_none());
+            let (_, parsed) = setup.unwrap();
+            assert_eq!(
+                matches!(parsed, ProxyRoute::Invalid { .. }),
+                matches!(expected, Outcome::Deferred)
+            );
+        }
+    }
+}
+
+#[rstest]
+#[case::domain("DOMAIN\\alice:pw", "DOMAIN\\alice", "pw")]
+#[case::split("us@er:pw:1", "us@er", "pw:1")]
+#[case::invalid_utf8("user:%FF", "user", "\u{fffd}")]
+#[case::decode_once("%3A%40%25:p%252Fss", ":@%", "p%2Fss")]
+#[case::password_only(":pw", "", "pw")]
+#[case::user_only("user", "user", "")]
+fn httpx_credentials(#[case] raw: &str, #[case] user: &str, #[case] password: &str) {
+    let value = format!("https://{raw}@proxy.example/a@host:bad");
+    let policy = resolve_httpx(&BTreeMap::from([("ALL_PROXY".to_owned(), value)]));
+    let Some(ProxyRoute::Forward(server)) = policy.primary.get("all") else {
+        panic!("missing proxy");
+    };
+    let credentials = server.credentials.as_ref().unwrap();
+    assert_eq!(credentials.username, user);
+    assert_eq!(credentials.password.expose_secret(), password);
+}
+
+#[rstest]
+#[case::http("HTTP_PROXY", "http", "proxy:80")]
+#[case::https("HTTPS_PROXY", "https", "proxy:80")]
+#[case::all_http("ALL_PROXY", "http", "proxy:80")]
+#[case::all_https("ALL_PROXY", "https", "proxy:80")]
+#[case::unused("HTTPS_PROXY", "http", "direct")]
+fn httpx_all_proxy(#[case] variable: &str, #[case] target: &str, #[case] expected: &str) {
+    let environment = |value: &str| BTreeMap::from([(variable.to_owned(), value.to_owned())]);
+    let url = format!("{target}://{AUTH}");
+    assert_eq!(
+        render(&resolve_httpx(&environment("proxy")), &url),
+        expected
+    );
+    assert_eq!(render(&resolve_httpx(&environment("")), &url), "direct");
+}
+
+#[rstest]
+#[case::all_invalid("ALL_PROXY", "https://auth.openai.com", "invalid all")]
+#[case::http_invalid("HTTP_PROXY", "https://auth.openai.com", "invalid http")]
+#[case::https_invalid("HTTPS_PROXY", "http://auth.openai.com", "invalid https")]
+#[case::replaced("HTTP_PROXY", "http://", "other:80")]
+fn httpx_mount_construction(#[case] name: &str, #[case] exclude: &str, #[case] expected: &str) {
+    let mut env = BTreeMap::from([
+        ("HTTPS_PROXY".to_owned(), "other".to_owned()),
+        ("NO_PROXY".to_owned(), exclude.to_owned()),
+    ]);
+    env.insert(name.to_owned(), "proxy:bad".to_owned());
+    assert_eq!(
+        render(&resolve_httpx(&env), "https://auth.openai.com"),
+        expected
+    );
 }
