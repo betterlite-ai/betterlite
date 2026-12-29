@@ -414,10 +414,9 @@ async fn finops_vantage_name_reuses_a_registered_logger() {
     let names = NameList::holding(&["vantage"]);
     let exports = base_exports(handle_without_database(), names.reader());
     let counts = Arc::clone(&exports.focus_factory.counts);
-    let existing = vantage_logger(exports.focus_factory.clone());
-    exports
-        .vantage_loggers
-        .register(Arc::clone(&existing), VantageCallbackList::Callbacks);
+    let _callbacks = bind_yaml(&exports).await;
+    let existing = exports.vantage_loggers.snapshot();
+    assert_eq!(existing.len(), 1);
     exports.ensure_vantage_logger(
         VantageLoggerParams::default(),
         &[VantageCallbackList::Callbacks],
@@ -426,7 +425,7 @@ async fn finops_vantage_name_reuses_a_registered_logger() {
     assert_eq!(job.id, VANTAGE_USAGE_DATA_JOB_NAME);
     let registered = exports.vantage_loggers.snapshot();
     assert_eq!(registered.len(), 1);
-    assert!(Arc::ptr_eq(&registered[0], &existing));
+    assert!(Arc::ptr_eq(&registered[0], &existing[0]));
     assert_eq!(counts.creates.load(Ordering::SeqCst), 0);
     (job.run)().await;
     assert_eq!(counts.creates.load(Ordering::SeqCst), 1);

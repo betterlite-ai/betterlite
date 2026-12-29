@@ -1,3 +1,4 @@
+use std::future::poll_fn;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -214,6 +215,32 @@ async fn yaml_general_precedes_limits() {
     assert!(loggers.has_registered_in(VantageCallbackList::Callbacks));
     assert_events(loggers, false);
     targets.export(&app, "environment").await;
+    app.stop().await;
+    targets.server.shutdown().await;
+}
+
+#[tokio::test]
+async fn sync_with_environment_reader() {
+    let mut targets = Destinations::listen().await;
+    let app = targets.events(CONFIG, EMPTY, "100").await;
+    let store = &app.started.database.as_ref().unwrap().store;
+    set_callbacks(store, SUCCESS).await;
+    let mut sync = app.started.model_sync.sync_port.add_deployment();
+    // A competing reader holds the mutex during synchronous work. Queued async reads get their turn.
+    let contended = poll_fn(|context| {
+        let reader = app.started.environment.try_lock();
+        let outcome = sync.as_mut().poll(context);
+        drop(reader);
+        outcome
+    });
+    timeout(LIMIT, contended).await.unwrap();
+    drop(sync);
+    assert!(
+        app.started
+            .vantage_loggers
+            .has_registered_in(VantageCallbackList::Success)
+    );
+    targets.export(&app, "stored").await;
     app.stop().await;
     targets.server.shutdown().await;
 }
