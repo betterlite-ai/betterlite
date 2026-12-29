@@ -1,0 +1,205 @@
+id: B10685
+title: "Parse and forward HTTP_PROXY, HTTPS_PROXY and ALL_PROXY URLs as HTTPX 0.28.1 does"
+description: |-
+  LiteLLM passes workload identity to OpenAI Python 2.54.0. HTTPX builds
+  every configured proxy before choosing a route. B10668's resolve_httpx
+  can accept a proxy that prevents client construction, and forward_url
+  can lose an accepted proxy when reqwest parses the host again. For
+  HTTPS_PROXY=http://127.1:8080 that can send a provider request directly
+  to the origin. Fix both the exchange and the shared provider path.
+
+  Port this table literally into one rstest named httpx_proxy_url in
+  betterlite-config/src/proxy/tests.rs. Extend B10668's httpx_all_proxy
+  for all three mounts, reusing its cases and keeping existing coverage.
+  Set only the variable shown. Target is the scheme of a request to
+  auth.openai.com. A bare value gains http://. The proxy scheme selects
+  TLS and the default port (80 for http, 443 for https).
+
+  "use" gives the proxy endpoint passed to the transport, with brackets
+  for IPv6. It makes no promise that DNS, TCP or TLS will succeed.
+  "reject" means client construction fails before any request, even
+  when the target would have skipped that mount. "ignore" means the
+  client builds and this target goes direct because the mount is unused.
+  Expand {L} to 10,920 copies of λ and {P} to 12,000 copies of λ.
+  {N} is 65,514 copies of λ in both URL length cases. Use Rust escapes
+  for the tab, combining accent and U+088F. The backslash is literal.
+
+  Variable    | Target | Proxy value                                  | HTTPX 0.28.1 result
+  ------------|--------|----------------------------------------------|-----------------------------------------
+  ALL_PROXY   | https  | proxy.example                                | use proxy.example:80
+  HTTPS_PROXY | https  | http://127.1:8080                            | use 127.1:8080
+  HTTP_PROXY  | http   | http://127.0.0.1:8080                        | use 127.0.0.1:8080
+  HTTPS_PROXY | https  | https://127.0.0.01                           | reject invalid IPv4
+  HTTP_PROXY  | https  | http://256.0.0.1                             | reject invalid IPv4
+  HTTP_PROXY  | http   | http://127。0。0。01:3128                    | use 127.0.0.01:3128
+  HTTP_PROXY  | https  | http://u@127。0。0。01:3128                  | reject invalid IPv4 on reparse
+  HTTP_PROXY  | https  | http://127。0。0。01:3128                    | ignore
+  HTTP_PROXY  | http   | http://proxy host:8080                       | use proxy%20host:8080
+  HTTP_PROXY  | http   | http://proxy{test}.example:8080              | use proxy{test}.example:8080
+  HTTP_PROXY  | http   | http://3proxy.مثال:8080                      | use 3proxy.xn--mgbh0fb:8080
+  HTTP_PROXY  | https  | http://\u{088f}.example                      | reject unknown directionality
+  ALL_PROXY   | https  | https://BÜCHER.example.                      | use xn--bcher-kva.example.:443
+  ALL_PROXY   | http   | https://xn--bcher-kva.例子                   | use xn--bcher-kva.xn--fsqu00a:443
+  HTTPS_PROXY | https  | https://〇.example                           | use xn--w6j.example:443
+  HTTPS_PROXY | https  | https://مثـال.example                        | reject U+0640
+  HTTPS_PROXY | https  | https://l·l.example                          | use xn--ll-0ea.example:443
+  HTTP_PROXY  | https  | http://a·b.example                           | reject misplaced middle dot
+  ALL_PROXY   | https  | https://ｐroxy.example                       | reject fullwidth p
+  ALL_PROXY   | https  | https://e\u{301}.example                     | reject non-NFC label
+  HTTPS_PROXY | https  | https://DOMAIN\alice:pw@proxy.example:8443   | use proxy.example:8443
+  ALL_PROXY   | https  | https://us@er:pw:1@proxy.example/a@host:bad  | use proxy.example:443
+  ALL_PROXY   | http   | https://user:%FF@proxy.example               | use proxy.example:443
+  HTTPS_PROXY | https  | https://proxy.example:+8443                  | use proxy.example:8443
+  HTTP_PROXY  | https  | http://proxy.example:99999                   | ignore
+  HTTP_PROXY  | https  | http://:8080                                 | ignore
+  HTTP_PROXY  | https  | http://proxy.example:bad                     | reject invalid port
+  HTTPS_PROXY | https  | https://proxy.example:bad                    | reject invalid port
+  HTTP_PROXY  | https  | http://pro\txy.example                       | reject ASCII control
+  HTTPS_PROXY | https  | https://proxy.example/{N}                    | use proxy.example:443
+  HTTPS_PROXY | https  | https://proxy.example/{N}a                   | reject URL length 65,537
+  HTTPS_PROXY | https  | https://proxy.example/{P}                    | use proxy.example:443
+  HTTPS_PROXY | https  | https://u:p@proxy.example/{P}                | reject encoded path
+  HTTPS_PROXY | https  | https://u:p@proxy.example/{P}/%2e%2e         | reject encoded path
+  HTTPS_PROXY | https  | https://u:p@proxy.example/{P}/..             | use proxy.example:443
+  HTTPS_PROXY | https  | https://{P}@proxy.example                    | reject encoded authority
+  HTTPS_PROXY | https  | https://{L}ab@proxy.example                  | use proxy.example:443
+  HTTPS_PROXY | https  | https://{L}abc@proxy.example                 | reject authority length 65,537
+  HTTPS_PROXY | https  | https://{L}ab@proxy.example:443              | use proxy.example:443
+  HTTPS_PROXY | https  | HTTPS://{L}ab@proxy.example:443              | reject authority length 65,540
+  HTTPS_PROXY | https  | HTTPS://{L}ab@proxy.example                  | use proxy.example:443
+  HTTP_PROXY  | http   | http://[0:0:0:0:0:0:0:1]:3128                | use [0:0:0:0:0:0:0:1]:3128
+  HTTPS_PROXY | https  | http://[fe80::1%eth0]:3128                   | use [fe80::1%eth0]:3128
+  HTTPS_PROXY | https  | https://[fe80::1%eth0]:3128                  | use [fe80::1%eth0]:3128
+  HTTP_PROXY  | https  | http://[fe80::1%λ]:3128                      | reject non-ASCII raw host
+  HTTP_PROXY  | https  | http://[fe80::1%]:3128                       | reject empty scope
+  HTTP_PROXY  | https  | http://[fe80::1%eth0%zone]:3128              | reject second scope
+  HTTP_PROXY  | http   | http://{L}abcdefg@[::1%a^]                   | use [::1%a^]:80
+  HTTP_PROXY  | http   | http://{L}abcdefgh@[::1%a^]                  | reject authority length 65,537
+
+  Compare the locked crates in prior_art and reuse them where they agree.
+  url 2.5.9 handles ordinary DNS names and unscoped IP addresses, but
+  Host::parse percent-decodes, expands 127.1 to 127.0.0.1 and accepts
+  leading-zero octets. Its special URL parser treats backslash as a slash.
+  idna 1.1.0 can encode bücher, but even domain_to_ascii_strict uses
+  UTS #46, maps fullwidth letters and composes decomposed input. Applying
+  bidi checks across the domain can reject 3proxy next to an RTL label.
+  HTTPX lowercases non-ASCII hosts and calls idna 3.20 without UTS #46.
+  Keep B10668's compatible validation and guard differences before any
+  lossy conversion.
+scope:
+  paths:
+    - crates/betterlite-config/src/proxy/bypass.rs
+    - crates/betterlite-config/src/proxy/bypass/**
+    - crates/betterlite-config/src/proxy/tests.rs
+    - crates/betterlite-http/src/proxy/routing.rs
+    - crates/betterlite-http/src/proxy/routing/**
+    - crates/betterlite-http/src/proxy/tests.rs
+    - crates/betterlite-http/src/proxy/tests/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/openai.py#L405-L414
+    why: LiteLLM supplies workload identity and an HTTP client to AsyncOpenAI.
+  - url: https://github.com/openai/openai-python/blob/v2.54.0/src/openai/auth/_workload.py#L251-L263
+    why: The SDK creates an HTTPX client for the exchange POST.
+  - url: https://github.com/encode/httpx/blob/0.28.1/httpx/_utils.py#L30-L45
+    why: HTTPX selects three environment variables and supplies the implicit scheme.
+  - url: https://github.com/encode/httpx/blob/0.28.1/httpx/_client.py#L239-L247
+    why: Every retained proxy value goes through Proxy before route selection.
+  - url: https://github.com/encode/httpx/blob/0.28.1/httpx/_config.py#L210-L233
+    why: Nonempty credentials trigger a URL copy and become UTF-8 authentication bytes.
+  - url: https://github.com/encode/httpx/blob/0.28.1/httpx/_urls.py#L150-L166
+    why: Userinfo splits at the first colon before percent decoding.
+  - url: https://github.com/encode/httpx/blob/0.28.1/httpx/_urlparse.py#L106-L134
+    why: Authority ends at a slash, question mark or hash and userinfo ends at the last @.
+  - url: https://github.com/encode/httpx/blob/0.28.1/httpx/_urlparse.py#L168-L198
+    why: The copy reparses the serialized authority including the original quoted userinfo.
+  - url: https://github.com/encode/httpx/blob/0.28.1/httpx/_urlparse.py#L217-L269
+    why: The original URL and each supplied component have separate length checks.
+  - url: https://github.com/encode/httpx/blob/0.28.1/httpx/_urlparse.py#L318-L419
+    why: Host encoding precedes port normalization using the input scheme spelling.
+  - url: https://github.com/encode/httpx/blob/0.28.1/httpx/_urlparse.py#L447-L475
+    why: Only literal dot segments disappear before quoting.
+  - url: https://github.com/kjd/idna/blob/v3.20/idna/core.py#L190-L204
+    why: The interpreter supplies directionality and unknown values fail validation.
+  - url: https://github.com/kjd/idna/blob/v3.20/idna/core.py#L480-L521
+    why: Code point and contextual checks precede the label's bidi check.
+  - url: https://github.com/kjd/idna/blob/v3.20/idna/core.py#L771-L796
+    why: Encoding handles Unicode separators, individual labels and the trailing root dot.
+  - url: https://github.com/encode/httpx/blob/0.28.1/httpx/_urls.py#L195-L215
+    why: The raw host must encode as ASCII even for an unused scoped IPv6 proxy.
+  - url: https://github.com/encode/httpx/blob/0.28.1/httpx/_transports/default.py#L168-L185
+    why: The exchange passes the raw proxy address and authentication separately to httpcore.
+  - url: https://github.com/encode/httpx/blob/0.28.1/httpx/_transports/default.py#L312-L330
+    why: The asynchronous provider transport takes the same raw proxy fields.
+  - url: https://github.com/encode/httpcore/blob/1.0.9/httpcore/_async/http_proxy.py#L137-L166
+    why: Forwarding and CONNECT both use the configured proxy origin.
+  - url: https://docs.rs/url/2.5.9/src/url/host.rs.html#92-120
+    why: The WHATWG host parser applies IDNA and numeric host normalization.
+  - url: https://docs.rs/idna/1.1.0/src/idna/lib.rs.html#132-176
+    why: The strict and URL entry points share UTS 46 processing.
+dod:
+  - text: >-
+      Give every row a named case in httpx_proxy_url through resolve_httpx.
+      For use assert ProxyRoute::Forward, host, port and uses_tls. For
+      reject assert ProxyRoute::Invalid with the mount name and no deferral,
+      even on an unrelated target. For ignore assert a direct route and
+      check httpx_settings for deferral only on the empty host and wide
+      port. Match [proxy construction](https://github.com/encode/httpx/blob/0.28.1/httpx/_client.py#L239-L247).
+    proof: [config-tests]
+  - text: >-
+      Validate four decimal IPv4 components before normalization. Check
+      Unicode labels individually against IDNA2008 and CPython 3.13's
+      Unicode 15.1 database. Reject unassigned characters such as U+088F
+      even if newer tables accept them. Preserve ASCII IPv6 scopes verbatim
+      through [raw_host](https://github.com/encode/httpx/blob/0.28.1/httpx/_urls.py#L195-L215).
+    proof: [config-tests]
+  - text: >-
+      Assert decoded credentials including DOMAIN\alice, us@er with password
+      pw:1 and U+FFFD for %FF. When either field is nonempty, follow
+      [Proxy](https://github.com/encode/httpx/blob/0.28.1/httpx/_config.py#L216-L233)
+      and revalidate the encoded host and component lengths. Count each λ
+      as six quoted characters in userinfo, include @ and brackets, and
+      omit an explicit default port only for the matching lowercase scheme.
+    proof: [config-tests]
+  - text: >-
+      Exercise B10668's exchange path with an HTTPS target and only
+      HTTP_PROXY set. A malformed port, U+088F or a non-ASCII scope must
+      fail before a connection. An empty host or 99999 must allow the
+      direct exchange but fail on selection without contacting the origin.
+      Check [mount initialization](https://github.com/encode/httpx/blob/0.28.1/httpx/_client.py#L685-L710).
+    proof: [proxy-tests]
+  - text: >-
+      Use loopback to prove the shared provider client sends CONNECT to
+      the 127.1 proxy and an HTTP exchange forwards through the validated
+      3proxy.xn--mgbh0fb host with a local resolver override. Preserve
+      proxy credentials and scoped TLS identity. If the backend cannot
+      represent a selected endpoint, fail before dispatch and prove the
+      origin receives nothing, including for the space and brace cases.
+      Follow [httpcore](https://github.com/encode/httpcore/blob/1.0.9/httpcore/_async/http_proxy.py#L146-L166).
+    proof: [proxy-tests]
+checks:
+  optional: [mutants]
+  mutants_tests: 'test(/^proxy::tests::/)'
+  commands:
+    - id: config-tests
+      why: Parsing a proxy value rewrites its authority or rejects the wrong mount.
+      run: >-
+        cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^proxy::tests::/)'
+    - id: proxy-tests
+      why: A selected proxy disappears during dispatch or an invalid mount allows a connection.
+      run: >-
+        cargo nextest run --locked -p betterlite-http --no-tests=fail -E 'test(/^proxy::tests::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - B10679 owns NO_PROXY validation and matching. Leave exclusion patterns and their tests unchanged.
+  - Keep aiohttp, WebSockets, SOCKS support, workload identity logic and TLS trust settings unchanged.
+  - Add no dependencies.
+pitfalls:
+  - Returning None from reqwest's custom proxy callback lets a provider request bypass its selected proxy.
+  - An unused HTTP_PROXY can fail construction even when inspecting only the HTTPS route would show direct.
+  - Removing the scope from a TLS proxy changes the verification identity, so retain B10668's failure before CONNECT when rustls cannot verify it.
+review_level: standard
+budget:
+  max_changed_lines: 400
+  max_new_expects: 0

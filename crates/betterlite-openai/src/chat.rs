@@ -83,6 +83,9 @@ pub struct ChatRequest {
     #[serde(default)]
     pub stream: bool,
     pub stream_options: Option<StreamOptions>,
+    // The proxy assembles usage itself and needs every usage update before the stream ends.
+    #[serde(skip)]
+    pub retain_stream_usage: bool,
     pub temperature: Option<Number>,
     pub top_p: Option<Number>,
     pub presence_penalty: Option<Number>,

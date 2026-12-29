@@ -1,0 +1,114 @@
+id: B10667
+title: "Main's config admin startup and Python router callback tests pass again"
+description: >-
+  Main's scheduled run 52324112620 found two config admin failures from B8675
+  (db506085886) and six Python router callback failures after B10618 (4eeae7a5c92).
+  Fix startup in production code and leave config_admin.rs unchanged.
+
+
+  B10387 (f0572ab42f4) runs job registration at startup. The immediate deployment
+  sync in background_jobs/register/reloads.rs:46 reconciles credentials and calls
+  reload_config. db_config_overlay/port.rs resolves file references again with
+  YAML environment_variables already applied. The live request policy loses
+  TRUST_PROXY=True before the first request. Preserve the process values through
+  startup reconciliation and use the updated environment on the next reload.
+
+
+  lifespan/startup/loading.rs:202-206 parses the resolved store_model_in_db
+  into a separate flag but leaves "1" in general_settings. B8372 (a4fa3e1f488)
+  correctly rejects that string in register_jobs. Normalize the resolved setting
+  with betterlite_env::flag before registration and keep setting_flag strict.
+
+
+  In router_call/endpoints/tests/callbacks.rs:59-64, endpoint_assembly sets
+  num_retries to zero but orders two deployments. After a 429 the router tries
+  the second deployment and B10618 counts its failure. Give the single-attempt
+  cases one deployment or disable fallbacks for those calls. Keep the existing
+  assertions and all production router code unchanged.
+scope:
+  paths:
+    - "crates/betterlite/src/lifespan/startup/sync.rs"
+    - crates/betterlite/src/lifespan/production/tests/config_admin.rs
+    - crates/betterlite/src/lifespan/startup/loading.rs
+    - crates/betterlite/src/background_jobs/register.rs
+    - crates/betterlite/src/background_jobs/register/reloads.rs
+    - crates/betterlite/src/deployment_sync/credentials.rs
+    - crates/betterlite/src/db_config_overlay/port.rs
+    - crates/betterlite-server/src/state/auth_request_policy.rs
+    - crates/betterlite-python/src/router_call/endpoints/tests/callbacks.rs
+  lint_tables: false
+references:
+  - url: https://github.com/betterlite-ai/betterlite/actions/runs/52324112620/job/161845803565
+    why: The scheduled run shows the 403, the register_jobs error and six unexpected second-deployment failures.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6071-L6074
+    why: get_config resolves os.environ references and applies the values to the runtime settings.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6271-L6275
+    why: load_config applies YAML environment_variables after get_config returns.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L3112-L3115
+    why: store_model_in_db is a boolean and defaults to false.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6762-L6766
+    why: Startup writes the storage flag back into general_settings.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10745-L10760
+    why: Enabling storage schedules add_deployment and runs it immediately.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L7300-L7301
+    why: Disabling fallbacks propagates the original error.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L7332-L7340
+    why: Higher deployment orders provide fallback targets independently of the retry count.
+dod:
+  - text: >-
+      Keep the immediate deployment sync. With process TRUST_PROXY=True and DETAILS=False,
+      readiness details stay private and 10.0.0.1 gets 200 from /api/plugins at startup.
+      The next explicit reload sees the YAML overrides, enables details and returns 403
+      for the same request. See LiteLLM
+      [get_config](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6071-L6074) and
+      [load_config](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6271-L6275).
+    proof: [startup-references]
+  - text: >-
+      With general_settings.store_model_in_db set to os.environ/ENABLE_STORAGE and
+      ENABLE_STORAGE=1, job registration reads boolean true, the database opens
+      and /update/ui_settings returns 200. Follow docs/compatibility.md for
+      environment booleans and LiteLLM's
+      [storage setting](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6762-L6766) and
+      [job registration](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10745-L10760).
+    proof: [storage-reference]
+  - text: >-
+      The limited chat handoff and failed blocking, single, batch, dispatch and
+      factory calls each report one failure and cooldown for first. Both counters
+      for second stay zero. Keep the RPM and token checks and preserve LiteLLM's
+      [ordered fallbacks](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L7332-L7340).
+    proof: [callback-tests]
+checks:
+  optional: []
+  commands:
+    - id: startup-references
+      why: startup reconciliation publishes the YAML overrides before the first request
+      run: >-
+        cargo nextest run --locked -p betterlite --no-tests=fail -E
+        'test(/^lifespan::production::tests::config_admin::oneshot_file_flags_use_process_references_until_the_next_reload$/)'
+    - id: storage-reference
+      why: register_jobs rejects the resolved storage flag and prevents UI writes
+      run: >-
+        cargo nextest run --locked -p betterlite --no-tests=fail -E
+        'test(/^lifespan::production::tests::config_admin::oneshot_yaml_environment_enables_ui_writes_with_a_database::case_4_general_reference$/)'
+    - id: callback-tests
+      why: a fallback adds a second failure to a test of one deployment attempt
+      run: >-
+        cargo nextest run --locked -p betterlite-python --no-tests=fail -E
+        'test(/^router_call::endpoints::tests::endpoint_chat_handoff::case_2_limited$/) |
+        test(/^router_call::endpoints::tests::endpoint_wired_calls::case_1_blocking::failed_1_true$/) |
+        test(/^router_call::endpoints::tests::endpoint_wired_calls::case_2_single::failed_1_true$/) |
+        test(/^router_call::endpoints::tests::endpoint_wired_calls::case_3_batch::failed_1_true$/) |
+        test(/^router_call::endpoints::tests::endpoint_wired_calls::case_5_dispatch::failed_1_true$/) |
+        test(/^router_call::endpoints::tests::endpoint_wired_calls::case_6_factory::failed_1_true$/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - Leave fallback_categories/decide.rs and router_caches/generic_attempts.rs unchanged. B10618 correctly counts each failed attempt.
+  - B10434 owns attempt logging and B10514 owns coordination Redis. This task runs first.
+pitfalls:
+  - Keep later reloads live. Freezing the process environment would leave the second /api/plugins request authorized.
+  - Other tests share endpoint_assembly. Isolate the fixture change so their deployment choices stay intact.
+review_level: security
+budget:
+  max_changed_lines: 300
+  max_new_expects: 0

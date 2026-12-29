@@ -16,19 +16,20 @@ use self::hooks::DecisionLogging;
 use self::preparation::DecisionSetup;
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::router_calls::RouterCalls;
-use crate::state::ServerState;
+use crate::app::inference::user_router::UserRouterSource;
 
 // LiteLLM's proxy version, which the pre-call step, the success headers and the exception handler report
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 // B8276's systemone and decisions paths over the pre-call step, route_request through RouterCalls, ProxyLogging's hooks and _handle_llm_api_exception
-pub fn decisions_router(state: &Arc<ServerState>, calls: &RouterCalls) -> Router {
+pub fn decisions_router(users: &Arc<UserRouterSource>, calls: &RouterCalls) -> Router {
+    let state = &users.state;
     routes(DecisionsRouteState {
         preparation: Arc::new(DecisionSetup {
             step: pre_call_step(state),
         }),
         dispatch: Arc::new(RouterDecisions {
-            state: Arc::clone(state),
+            users: Arc::clone(users),
             generic: Arc::clone(&calls.generic),
             decisions: Arc::clone(&calls.decisions),
         }),

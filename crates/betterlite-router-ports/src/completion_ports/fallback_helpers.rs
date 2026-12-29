@@ -25,9 +25,8 @@ use betterlite_sdk::router_completion::types::{
 use rand::Rng;
 
 use super::chains::ParsedChains;
-use super::errors::RETRY_SKIPPED;
+use super::errors::{RETRY_SKIPPED, text};
 use super::fallback_support::{fallback_error, provider_failure};
-use crate::call_ports::fallbacks::{AttemptFacts, WalkErrors};
 use crate::proxy_router::router::ProxyRouter;
 
 // common_utils' arguments for a hop that already failed, read from the request before the walk takes it
@@ -83,7 +82,7 @@ pub(super) struct Source {
     pub(super) snapshot: Arc<DeploymentCatalog>,
     pub(super) stash: Mutex<Option<Answer>>,
     // Only the last retry can supply facts when the successor selects this hop.
-    pub(super) held: Mutex<Vec<AttemptFacts>>,
+    pub(super) pending: Arc<Mutex<Option<RouterError>>>,
     pub(super) router: Arc<ProxyRouter>,
     pub(super) services: Arc<dyn RouteServices>,
     pub(super) chains: Arc<ParsedChains>,
@@ -93,23 +92,6 @@ pub(super) struct Dispatch<'hop, Shared> {
     source: Shared,
     hop: &'hop HopRequest,
     retain_facts: bool,
-}
-
-impl Source {
-    pub(super) fn select(
-        &self,
-        errors: &Mutex<WalkErrors>,
-        error: &FallbackError,
-        retain: bool,
-    ) -> bool {
-        let latest = self
-            .held
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .pop();
-        let mut held = errors.lock().unwrap_or_else(PoisonError::into_inner);
-        held.select(error, retain, latest)
-    }
 }
 
 impl HopSource for Source {
@@ -176,11 +158,16 @@ where
                 }
                 Response::Opaque
             }
+            Answer::Async(AsyncAnswer::Stream(stream))
+                if text(&self.hop.request, "original_function") == Some("_atext_completion") =>
+            {
+                Response::Attributed(stream.hidden_params())
+            }
             Answer::Async(AsyncAnswer::Stream(_)) | Answer::Sync(SyncAnswer::Stream(_)) => {
                 Response::Stream
             }
         };
-        // The engine carries only a marker for streams and opaque answers, so keep the original for the caller.
+        // The engine can stamp the metadata while the walk retains the live iterator.
         let mut held = self
             .source
             .stash
@@ -224,13 +211,12 @@ where
         }
         .map_err(|error| {
             if self.retain_facts {
-                let mut held = self
+                let mut pending = self
                     .source
-                    .held
+                    .pending
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner);
-                held.clear();
-                held.push(AttemptFacts::from(&error));
+                *pending = Some(error.clone());
             }
             AttemptFailure::Provider(Box::new(provider_failure(error)))
         })?;
@@ -243,7 +229,7 @@ where
         let group = Some(self.hop.model_group.as_str());
         let all = source
             .router
-            .catalog_queries(&source.snapshot)
+            .catalog_queries(&source.snapshot, &source.router.indexes_snapshot())
             .lookup
             .get_model_list(group, None)
             .unwrap_or_default();
@@ -259,9 +245,9 @@ where
         Ok(Availability {
             healthy_deployments: healthy,
             all_deployments,
-            context_window_fallbacks: chains.context_window.as_ref().map(Vec::len),
-            content_policy_fallbacks: chains.content_policy.as_ref().map(Vec::len),
-            regular_fallbacks: chains.fallbacks.as_ref().map(Vec::len),
+            context_window_fallbacks: chains.context_window.as_deref().map(<[_]>::len),
+            content_policy_fallbacks: chains.content_policy.as_deref().map(<[_]>::len),
+            regular_fallbacks: chains.fallbacks.as_deref().map(<[_]>::len),
         })
     }
 

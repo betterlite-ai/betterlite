@@ -1,5 +1,5 @@
 mod permissions;
-mod registry;
+pub(in crate::app::mcp) mod registry;
 mod tests;
 use self::registry::union;
 use super::{Gateway, admission::Users};
@@ -88,16 +88,16 @@ pub struct LiveAccessibleSources {
     pub(super) users: Users,
 }
 pub struct LiveServerAccess(pub(super) LiveAccessibleSources);
-struct Snapshot<'sources> {
+pub(in crate::app::mcp) struct Snapshot<'sources> {
     sources: &'sources LiveAccessibleSources,
     ports: Arc<CentralPorts>,
     depth: i64,
     registry: ServerRegistry,
     rows: Option<McpTableStore<'sources>>,
-    tools: Option<MCPToolsetRepository<'sources>>,
+    pub(in crate::app::mcp) tools: Option<MCPToolsetRepository<'sources>>,
 }
 impl LiveAccessibleSources {
-    async fn snapshot(&self) -> Result<Snapshot<'_>, UnionError> {
+    pub(in crate::app::mcp) async fn snapshot(&self) -> Result<Snapshot<'_>, UnionError> {
         let access = &self.access;
         let unavailable = || UnionError::Failed("MCP access unavailable".to_owned());
         let state = access.gateway.server().ok_or_else(unavailable)?;
@@ -117,13 +117,13 @@ impl LiveAccessibleSources {
     }
 }
 // Budget checks borrow their model view. Keep these borrows local to one operation.
-struct View<'data> {
+pub(in crate::app::mcp) struct View<'data> {
     data: &'data Snapshot<'data>,
     team: TeamAdmission<'data>,
     org: TenantAdmission<'data>,
 }
 impl Snapshot<'_> {
-    fn models(&self) -> ModelAccessContext<'_> {
+    pub(in crate::app::mcp) fn models(&self) -> ModelAccessContext<'_> {
         let collab = &self.ports.collaborators;
         ModelAccessContext {
             view: Some(collab.view.as_ref()),
@@ -133,7 +133,10 @@ impl Snapshot<'_> {
             max_recurse_depth: self.depth,
         }
     }
-    fn view<'data>(&'data self, models: &'data ModelAccessContext<'data>) -> View<'data> {
+    pub(in crate::app::mcp) fn view<'data>(
+        &'data self,
+        models: &'data ModelAccessContext<'data>,
+    ) -> View<'data> {
         let collab = &self.ports.collaborators;
         View {
             data: self,
@@ -170,7 +173,7 @@ impl View<'_> {
             },
         }
     }
-    fn session(&self) -> Session<'_> {
+    pub(in crate::app::mcp) fn session(&self) -> Session<'_> {
         let sources = self.data.sources;
         let access = &sources.access;
         let groups = || AgentAccessGroups {

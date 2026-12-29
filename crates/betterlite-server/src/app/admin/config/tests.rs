@@ -31,7 +31,9 @@ use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
 use betterlite_server_mcp::proxy_config_state::{
     state::ProxyConfigState, supported_db_objects::should_load_db_object,
 };
+use betterlite_server_ops::cache_settings_read::route::stored_cipher;
 use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
+use betterlite_server_ops::coordination_redis_routes::read::settings_response;
 use betterlite_server_ops::deployment_sync_port::DeploymentSyncPort;
 use betterlite_server_ops::plugin_routes::claim::{SALT_VARIABLE, verify_plugin_session_claim};
 use betterlite_server_ops::settings_api::SettingsState;
@@ -67,7 +69,7 @@ use betterlite_server_management::allowed_ip_routes::audit::{
     AllowedIpAudit, submit_allowed_ip_audit,
 };
 use betterlite_server_management::{
-    config_override_support::environment::EnvironmentSnapshot,
+    config_override_support::environment::EnvironmentSnapshot, env_value_codec::decrypt_env,
     ui_theme_routes::ports::ReloadedConfig,
 };
 use betterlite_server_ops::coordination_redis_routes::audit::{
@@ -573,22 +575,19 @@ async fn with_overlay(
     overlay: Arc<dyn ConfigOverlayPort>,
 ) -> (Arc<ServerState>, Arc<DeploymentRefresh>) {
     let store = cli_writer_store(&state_for(loaded)).unwrap();
+    let sync = &mut startup.config_sync;
     let refresh = Arc::new(DeploymentRefresh {
         calls: AtomicUsize::new(0),
-        live: Arc::clone(&startup.config_sync.live_config),
+        live: Arc::clone(&sync.live_config),
         overlay: Arc::clone(&overlay),
         applied: Mutex::default(),
     });
     startup.db = Some(Arc::clone(&store));
     startup.routed_db = Some(RoutedStores::writer_only(store));
     startup.model_sync.deployment_sync = Arc::<DeploymentRefresh>::clone(&refresh);
-    startup.config_sync.config_overlay = overlay;
-    startup
-        .config_sync
-        .live_config
-        .lock()
-        .await
-        .store_model_in_db = true;
+    sync.config_overlay = overlay;
+    sync.cipher = stored_cipher(loaded.general_settings.cipher.clone());
+    sync.live_config.lock().await.store_model_in_db = true;
     Arc::get_mut(&mut startup.proxy_config)
         .unwrap()
         .store_model_in_db = true;
@@ -627,10 +626,13 @@ async fn oneshot_plugin_token_uses_the_live_registry_and_default_audience() {
 }
 
 #[rstest]
-#[case::theme("/get/ui_theme_settings")]
-#[case::flags("/get/ui_settings")]
+#[case::theme("/get/ui_theme_settings", StatusCode::OK)]
+#[case::flags("/get/ui_settings", StatusCode::INTERNAL_SERVER_ERROR)]
 #[tokio::test]
-async fn oneshot_settings_share_one_pair_and_keep_the_public_boundary(#[case] public: &str) {
+async fn oneshot_settings_share_one_pair_and_keep_the_public_boundary(
+    #[case] public: &str,
+    #[case] expected: StatusCode,
+) {
     let state = state_for(&config(MASTER));
     let pair = settings::routes(&state);
     let app = routes::tests::router(Arc::clone(&state), Router::new(), Router::new());
@@ -641,8 +643,15 @@ async fn oneshot_settings_share_one_pair_and_keep_the_public_boundary(#[case] pu
     let (admin, _) = send(&app, Method::GET, keyed, Some(MASTER_KEY), "").await;
     assert_ne!(admin, StatusCode::NOT_FOUND);
     assert_ne!(admin, StatusCode::UNAUTHORIZED);
-    let (status, _) = send(&app, Method::GET, public, None, "").await;
-    assert_eq!(status, StatusCode::OK);
+    let (status, body) = send(&app, Method::GET, public, None, "").await;
+    assert_eq!(status, expected);
+    if status == StatusCode::INTERNAL_SERVER_ERROR {
+        let reply: ErrorDetail = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            reply.detail.error,
+            "Database not connected. Please connect a database."
+        );
+    }
     let (wrong_side, _) = send(&pair.keyed, Method::GET, public, None, "").await;
     assert_eq!(wrong_side, StatusCode::NOT_FOUND);
     let (exposed, _) = send(&pair.public, Method::GET, keyed, None, "").await;
@@ -780,17 +789,17 @@ async fn oneshot_settings_select_the_shared_secret_manager() {
 #[tokio::test]
 async fn oneshot_coordination_projects_credentials_without_disclosing_them() {
     let env = BTreeMap::from([("REDIS_HOST".to_owned(), "cache".to_owned())]);
-    let state = state_in(&empty_config(), env);
+    let state = state_for(&empty_config());
     let ports = settings::build(&state);
+    *state.shared.live_secrets.environment.lock().await = env;
     assert!(!ports.sso.store_model_in_db.enabled());
     assert!(!ports.theme.storage.store_model_in_db());
     assert!(!ports.coordination.audit.enabled());
-    assert!(ports.coordination.environment.is_empty());
-    let redis = ports.coordination.settings;
-    let shared = state.shared.live_secrets.environment.as_ref();
-    assert!(ptr::eq(redis.live().unwrap().environment, shared));
+    let redis = &ports.coordination.settings;
+    let shared_config = state.shared.config_sync.live_config.as_ref();
+    assert!(ptr::eq(redis.live().unwrap().config, shared_config));
     let saved = redis
-        .decode(br#"{"settings":{"host":"cache","password":"sensitive"}}"#)
+        .decode(br#"{"settings":{"host":"os.environ/REDIS_HOST","password":"sensitive"}}"#)
         .unwrap();
     let params = redis.validated_params(&saved).await.unwrap();
     assert_eq!(params.host.as_deref(), Some("cache"));
@@ -805,11 +814,8 @@ async fn oneshot_coordination_projects_credentials_without_disclosing_them() {
         redis.scrub("password sensitive", &saved),
         "password ***REDACTED***"
     );
-    assert_eq!(
-        redis.source(settings, false, &BTreeMap::new()),
-        Some("coordination_redis")
-    );
-    assert_eq!(redis.source(None, true, &BTreeMap::new()), None);
+    let reply = settings_response(&ports.coordination).await.unwrap();
+    assert_eq!(reply.source, Some("environment"));
     assert_eq!(redis.current().await.unwrap(), None);
 }
 
@@ -840,13 +846,8 @@ async fn oneshot_settings_read_and_save_the_shared_overlay() {
     let general = serde_json::from_str(r#"{"coordination_redis":{"host":"cache"}}"#).unwrap();
     values.insert("general_settings".to_owned(), general);
     overlay.save_config(values).await.unwrap();
-    let current = ports
-        .coordination
-        .settings
-        .current()
-        .await
-        .unwrap()
-        .unwrap();
+    let redis = &ports.coordination.settings;
+    let current = redis.current().await.unwrap().unwrap();
     assert_eq!(current.get("host"), Some(&JsonValue::from("cache")));
     theme_changes(&state, &ports).await;
     sso_invalidation(&state, &ports).await;
@@ -887,14 +888,8 @@ async fn theme_changes(state: &ServerState, ports: &SettingsState) {
         baseline: None,
     };
     storage.save_config(config).await.unwrap();
-    let rows = &state
-        .shared
-        .general_settings
-        .state
-        .database
-        .as_ref()
-        .unwrap()
-        .rows;
+    let fields = &state.shared.general_settings.state;
+    let rows = &fields.database.as_ref().unwrap().rows;
     let general = rows
         .config_param("general_settings")
         .await
@@ -908,7 +903,12 @@ async fn theme_changes(state: &ServerState, ports: &SettingsState) {
         .await
         .unwrap()
         .unwrap();
-    assert!(variables.get("UI_LOGO_URL").is_some());
+    let encrypted = variables.as_object().unwrap();
+    let logo = JsonValue::from("logo");
+    assert_ne!(encrypted.get("UI_LOGO_URL").unwrap(), &logo);
+    let cipher = stored_cipher(state.config.general_settings.cipher.clone());
+    let opened = decrypt_env(encrypted, &cipher);
+    assert_eq!(opened.get("UI_LOGO_URL"), Some(&logo));
 }
 
 #[tokio::test]

@@ -25,7 +25,10 @@ use betterlite_router::router_compaction::port::SummaryDispatch;
 use betterlite_router::router_core::services::{CoolingDeploymentsFuture, RouteServices};
 use betterlite_router::router_observations::counter::{CounterError, CounterSink, Increment};
 use betterlite_router::router_predicates::params::{ParamSupport, ResolvedProvider};
-use betterlite_router::routing_timeouts::plan::RouterTimeouts;
+use betterlite_router::routing_timeouts::global::GlobalRequestTimeout;
+use betterlite_router::routing_timeouts::plan::{
+    RouterTimeoutSources, RouterTimeouts, resolve_router_timeouts,
+};
 use betterlite_router::routing_timeouts::seconds::Seconds as TimeoutSeconds;
 use betterlite_router::static_eligibility::optional::{DeploymentPreCallCheck, PreCallError};
 use betterlite_router::static_eligibility::tokens::{TokenCountError, TokenCounter, TokenLimits};
@@ -47,7 +50,10 @@ use betterlite_tokenizer::count::request::Message;
 use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
+use rand::SeedableRng as _;
+use rand::rngs::StdRng;
 use tokio::runtime::Handle;
+use tokio::time::Instant;
 
 use crate::completion_ports::api_base::RuntimeApiBase;
 use crate::completion_ports::clients::{ClientsAdapter, ClientsConfig};
@@ -65,7 +71,7 @@ use crate::completion_ports::streams::{StreamHelpersAdapter, StreamsAdapter};
 use crate::completion_ports::sync_bridge::ThreadBridge;
 use crate::proxy_router::parts::RouterParts;
 use crate::proxy_router::router::ProxyRouter;
-use crate::router_source::{NoRouter, RouterSource};
+use crate::router_source::{CallSource, NoRouter, RouterSource};
 
 pub(crate) const COOLDOWN: Seconds = Seconds(7.0_f64);
 
@@ -409,19 +415,25 @@ impl FallbackRuns for Walks {
     }
 }
 
-// the ten-minute router timeout every adapter case runs under
+// With no router override the global setting supplies the deadline for both kinds of walk.
 pub(crate) fn router_timeouts() -> RouterTimeouts {
-    RouterTimeouts {
-        timeout: TimeoutSeconds(600.0_f64),
-        stream_timeout: None,
-        request_timeout: None,
-        default_stream_timeout: None,
-    }
+    let global = GlobalRequestTimeout {
+        seconds: TimeoutSeconds(600.0_f64),
+        explicitly_set: true,
+    };
+    resolve_router_timeouts(&RouterTimeoutSources::default(), global)
 }
 
 // B310's walk with one retry and no backoff, so a failed pick moves straight to the next deployment.
 pub(crate) fn fallbacks_adapter(router: Arc<ProxyRouter>) -> FallbacksAdapter {
     cooled_walk(router, Arc::new(Services))
+}
+
+pub(crate) fn seeded_calls() -> CallSource {
+    CallSource {
+        clock: Box::new(Instant::now),
+        random: Box::new(|| StdRng::seed_from_u64(42)),
+    }
 }
 
 pub(crate) fn cooled_walk(
@@ -431,6 +443,7 @@ pub(crate) fn cooled_walk(
     FallbacksAdapter {
         source: Arc::new(router),
         config: Arc::new(FallbacksConfig {
+            calls: seeded_calls(),
             policies: RetryPolicies::default(),
             num_retries: 1,
             backoff: BackoffSettings {

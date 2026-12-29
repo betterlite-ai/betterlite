@@ -31,13 +31,8 @@ class ChunkSource(Protocol):
 
 
 def usage_from_wire(usage: WireUsage) -> Usage:
-    return Usage(
-        prompt_tokens=usage.get("prompt_tokens"),
-        completion_tokens=usage.get("completion_tokens"),
-        total_tokens=usage.get("total_tokens"),
-        prompt_tokens_details=usage.get("prompt_tokens_details"),
-        completion_tokens_details=usage.get("completion_tokens_details"),
-    )
+    fields = {name: value for name, value in usage.items() if value is not None}
+    return Usage.model_validate(fields)
 
 
 def message_from_wire(message: WireMessage) -> Message:

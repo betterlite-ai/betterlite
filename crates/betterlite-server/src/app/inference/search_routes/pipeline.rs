@@ -18,6 +18,7 @@ use http::Uri;
 
 use super::provider::SearchClient;
 use crate::app::inference::google_sdk_call::converted;
+use crate::app::inference::user_router::UserRouterSource;
 use crate::failure_hook::hook::FailureKey;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::messages_call::outcome::MessagesRouting;
@@ -33,6 +34,7 @@ use crate::proxy_logging::state::route_hooks::{
 use crate::sse_error_frames::exception_detail_parts;
 
 pub(super) struct SearchSteps {
+    pub(super) users: Arc<UserRouterSource>,
     pub(super) step: Arc<dyn PreCall<UserAPIKeyAuth>>,
     pub(super) client: Arc<SearchClient>,
     pub(super) completion: Arc<RouterCompletion>,
@@ -92,7 +94,7 @@ impl SearchPipeline for SearchSteps {
         let mut data: JsonMap = converted(call.data).map_err(|class| self.failure(&class))?;
         let logging = &self.client.server.shared.proxy_logging;
         let kind = HookCallType::Known(call.route_type);
-        let routed = self.route(data.clone(), call.key);
+        let routed = self.route(call.data.clone(), call.key);
         let during = during_call_hook(logging, &mut data, call.key, kind);
         let ((), body) = try_join(Box::pin(during), Box::pin(routed)).await?;
         let sent = converted(body).map_err(|class| self.failure(&class))?;

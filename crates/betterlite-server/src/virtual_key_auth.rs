@@ -20,6 +20,7 @@ use crate::auth::body_buffering::{max_body_bytes, read_body};
 use crate::auth::failures::unreadable_body_response;
 use crate::auth::request_body_safety::{CoreMetadata, request_model};
 use crate::auth::route_match::{PUBLIC_HEALTH_PATHS, decoded_route_path};
+use crate::auth::stage_request::oauth_data;
 use crate::state::ServerState;
 use axum::body::{Body, Bytes};
 use axum::http::request::Parts;
@@ -38,12 +39,22 @@ use betterlite_auth::request_body_safety::RequestBodySafety;
 use betterlite_models::model_registration::JsonObject;
 use secrecy::SecretString;
 use std::sync::Arc;
+use tokio::sync::OnceCell;
 #[derive(Clone, Default)]
 pub(crate) struct RouteScope {
     pub path: String,
     pub root_path: Option<String>,
     pub app_root_path: Option<String>,
 }
+// A route dependency can populate path and query fields without changing the bounded HTTP body.
+#[derive(Clone)]
+pub(crate) struct PopulatedRequest {
+    pub route: String,
+    pub parsed: DeferredBody,
+}
+// Preflight failures use the original key. The builder records any later header override once.
+#[derive(Clone)]
+pub(crate) struct BrowserKey(pub SecretString, pub OnceCell<SecretString>);
 pub(crate) struct Denied {
     pub(crate) response: Box<Response>,
     pub(crate) failure: Option<Box<StageFailure>>,
@@ -73,8 +84,7 @@ pub(crate) async fn authorize(
     if request.extensions().get::<AuthContext>().is_some() {
         return Ok(request);
     }
-    let (parts, bytes, received, mut parsed) = receive_request(&state, request).await?;
-    let route = request_route(&parts);
+    let (mut parts, bytes, received, mut parsed, route) = receive_request(&state, request).await?;
     let scope = state.virtual_key_auth.scopes.enter();
     let builder = Builder {
         state: &state,
@@ -89,6 +99,10 @@ pub(crate) async fn authorize(
         Ok(resolved) => resolved,
         Err(failure) => return Err(deny(parts, &bytes, parsed, failure, failure_response).await),
     };
+    // Browser OAuth needs the resolved credential before HTTP admission.
+    if parts.extensions.remove::<BrowserKey>().is_some() {
+        return Ok(browser_request(parts, bytes, resolved));
+    }
     Box::pin(finish(
         Finish {
             state: Arc::clone(&state),
@@ -107,18 +121,31 @@ pub(crate) async fn authorize(
     ))
     .await
 }
+fn browser_request(mut parts: Parts, bytes: Bytes, resolved: builder::Resolved) -> Request<Body> {
+    parts.extensions.insert(resolved.token);
+    Request::from_parts(parts, Body::from(bytes))
+}
 async fn receive_request(
     state: &Arc<ServerState>,
     request: Request<Body>,
-) -> Result<(Parts, Bytes, Received, DeferredBody), Denied> {
+) -> Result<(Parts, Bytes, Received, DeferredBody, String), Denied> {
     let limit = max_body_bytes(&request);
     let (parts, stream) = request.into_parts();
     let received = mark_received(&parts, state);
     let bytes = read_body(stream, limit)
         .await
         .map_err(|error| buffer_denied(&error, limit))?;
-    let parsed = parsed_body(state, &parts, &bytes).await?;
-    Ok((parts, bytes, received, parsed))
+    let mut parsed = match parts.extensions.get::<PopulatedRequest>() {
+        Some(populated) => populated.parsed.clone(),
+        None => parsed_body(state, &parts, &bytes).await?,
+    };
+    let route = request_route(&parts);
+    if parsed.parse_failure.is_none()
+        && let Some(fields) = oauth_data(&route, parts.uri.query(), &parsed.body)
+    {
+        parsed.body = fields;
+    }
+    Ok((parts, bytes, received, parsed, route))
 }
 fn mark_received(parts: &Parts, state: &ServerState) -> Received {
     let mut received = parts
@@ -162,7 +189,7 @@ async fn parsed_body(
             failure: None,
         })
 }
-fn request_route(parts: &Parts) -> String {
+pub(crate) fn request_route(parts: &Parts) -> String {
     let decoded = decoded_route_path(parts.uri.path());
     let url_path = decoded.as_deref().unwrap_or_else(|| parts.uri.path());
     let scope = parts

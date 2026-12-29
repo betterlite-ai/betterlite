@@ -200,6 +200,7 @@ async fn assert_attempt_counts(
 #[case::video("video_content", AttemptLeg::Sync)]
 #[case::dispatch("avideo_content", AttemptLeg::Async)]
 #[case::factory("avector_store_create", AttemptLeg::Async)]
+#[case::list("avideo_list", AttemptLeg::Async)]
 #[tokio::test]
 async fn endpoint_wired_calls(
     #[case] name: &str,
@@ -217,7 +218,7 @@ async fn endpoint_wired_calls(
     };
     let router = from_assembled(assembled, caches).unwrap();
     let endpoints = NativeRouterEndpoints::new(&router).unwrap();
-    let body = r#"{"model":"g","input":"hello","video_id":"id"}"#;
+    let body = r#"{"model":"g","input":"hello","video_id":"id","disable_fallbacks":true}"#;
     let answer = if name == "avector_store_create" {
         endpoints
             .0
@@ -256,7 +257,7 @@ async fn endpoint_chat_handoff(#[case] status: &str, #[case] body: &str, #[case]
         .0
         .parse(
             "atext_completion",
-            r#"{"model":"g","prompt":"cat","max_retries":0}"#,
+            r#"{"model":"g","prompt":"cat","max_retries":0,"disable_fallbacks":true}"#,
         )
         .unwrap();
     let result = endpoints.0.run(request).await;

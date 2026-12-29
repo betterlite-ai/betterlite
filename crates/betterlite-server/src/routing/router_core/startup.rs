@@ -72,11 +72,14 @@ pub fn startup_services(
     let Some(routing) = runtime else {
         return Ok(services);
     };
-    Ok(
-        services.with_rpm_counters(Arc::<RouterCounters<RoutingStateStore>>::clone(
+    Ok(services
+        .with_cooldowns(
+            Arc::clone(&routing.cooldowns),
+            Arc::clone(&state.shared.router),
+        )
+        .with_rpm_counters(Arc::<RouterCounters<RoutingStateStore>>::clone(
             &routing.counters,
-        )),
-    )
+        )))
 }
 
 fn prompt_affinity_inputs(

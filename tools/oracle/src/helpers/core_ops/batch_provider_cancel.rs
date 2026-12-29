@@ -62,7 +62,6 @@ impl SettingsScript {
                 .azure_key
                 .as_ref()
                 .map(|text| SecretString::from(text.clone())),
-            azure_ad_token: env.get("AZURE_AD_TOKEN").cloned().map(SecretString::from),
             organization: self.organization.clone(),
             vertex_project: self.vertex_project.clone(),
             vertex_location: self.vertex_location.clone(),
@@ -70,13 +69,6 @@ impl SettingsScript {
             openai_api_base: env.get("OPENAI_API_BASE").cloned(),
             openai_api_key: env.get("OPENAI_API_KEY").cloned().map(SecretString::from),
             openai_organization: env.get("OPENAI_ORGANIZATION").cloned(),
-            azure_api_base: env.get("AZURE_API_BASE").cloned(),
-            azure_api_version: env.get("AZURE_API_VERSION").cloned(),
-            azure_openai_api_key: env
-                .get("AZURE_OPENAI_API_KEY")
-                .cloned()
-                .map(SecretString::from),
-            azure_api_key: env.get("AZURE_API_KEY").cloned().map(SecretString::from),
             vertexai_project: env.get("VERTEXAI_PROJECT").cloned(),
             vertexai_location: env.get("VERTEXAI_LOCATION").cloned(),
             vertexai_credentials: env

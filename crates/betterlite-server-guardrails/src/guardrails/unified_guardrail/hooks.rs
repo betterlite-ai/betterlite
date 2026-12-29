@@ -1,6 +1,6 @@
 use super::apply_record::{InvocationClock, RecordedGuardrail};
 use super::failures::with_original_response;
-use super::other_adapters::mcp::MCP_CALL_TYPES;
+use super::other_adapters::mcp::{MCP_CALL_TYPES, PostCall};
 use super::recorder::AppliedGuardrailRecorder;
 use super::translation::UnifiedTranslation;
 use crate::guardrails::bedrock_passthrough::event_stream::hook::PostCallSuccessHook;
@@ -9,7 +9,7 @@ use crate::guardrails::unified_chat::GuardrailToApply;
 use crate::guardrails::unified_chat::stamps::StampSource;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
-use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
+use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks as Event;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::catalog::RouteCatalog;
@@ -37,14 +37,8 @@ const LOGGED_CALL_TYPES: [CallType; 4] = [
     CallType::Ocr,
     CallType::Aocr,
 ];
-const PRE_CALL_EVENTS: [GuardrailEventHooks; 2] = [
-    GuardrailEventHooks::PreCall,
-    GuardrailEventHooks::PreMcpCall,
-];
-const DURING_CALL_EVENTS: [GuardrailEventHooks; 2] = [
-    GuardrailEventHooks::DuringCall,
-    GuardrailEventHooks::DuringMcpCall,
-];
+const PRE_CALL_EVENTS: [Event; 2] = [Event::PreCall, Event::PreMcpCall];
+const DURING_CALL_EVENTS: [Event; 2] = [Event::DuringCall, Event::DuringMcpCall];
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct GuardrailSkipDefaults {
     pub system: bool,
@@ -73,10 +67,7 @@ pub struct CallResponse {
     pub kind: ResponseKind,
 }
 type Translation<S, A, H> = UnifiedTranslation<S, A, H>;
-pub struct UnifiedGuardrailHooks<S, A, H, R>
-where
-    H: PostCallSuccessHook + Sync,
-{
+pub struct UnifiedGuardrailHooks<S, A, H: PostCallSuccessHook + Sync, R> {
     pub registry: Arc<TranslationRegistry<Translation<S, A, H>>>,
     pub recorder: R,
     pub routes: Arc<RouteCatalog>,
@@ -116,7 +107,7 @@ where
     async fn rewrite_input<'call, G>(
         &self,
         call: InputCall<'call, G>,
-        [plain_event, mcp_event]: [GuardrailEventHooks; 2],
+        [plain_event, mcp_event]: [Event; 2],
     ) -> Result<Option<&'call mut BTreeMap<String, GuardrailValue>>, GuardrailFailure>
     where
         G: GuardrailContract + Send + Sync,
@@ -157,23 +148,25 @@ where
         outcome?;
         Ok(Some(data))
     }
-    pub async fn post_call_success<G>(
+    pub async fn post_call_success<G, T>(
         &self,
         guardrail: Option<&GuardrailToRun<G>>,
         request: HookRequest<'_>,
-        response: CallResponse,
+        output: T,
     ) -> Result<Option<GuardrailValue>, GuardrailFailure>
     where
         G: GuardrailContract + Send + Sync,
+        PostCall: From<T>,
     {
         let Some(applied) = guardrail else {
             return Ok(None);
         };
-        let Some(to_apply) = self.admitted(applied, &request, GuardrailEventHooks::PostCall)?
-        else {
+        let PostCall(response, event) = PostCall::from(output);
+        let Some(to_apply) = self.admitted(applied, &request, event)? else {
             return Ok(None);
         };
-        let Some(translation) = self.output_translation(&to_apply, &request, response.kind) else {
+        let Some(translation) = self.output_translation(&to_apply, &request, response.kind, event)
+        else {
             return Ok(Some(response.body));
         };
         let original = response.body.clone();
@@ -203,7 +196,11 @@ where
         to_apply: &GuardrailToApply<RecordedGuardrail<G>>,
         request: &HookRequest<'_>,
         kind: ResponseKind,
+        event: Event,
     ) -> Option<&Translation<S, A, H>> {
+        if event == Event::PostMcpCall {
+            return Some(&self.registry.get(CallType::CallMcpTool)?.translation);
+        }
         let route = match request.user_api_key_dict.get("request_route") {
             Some(GuardrailValue::Text(route)) => Some(route.as_str()),
             Some(_) | None => None,
@@ -242,7 +239,7 @@ where
         &self,
         applied: &GuardrailToRun<G>,
         request: &HookRequest<'_>,
-        event_type: GuardrailEventHooks,
+        event_type: Event,
     ) -> Result<Option<GuardrailToApply<RecordedGuardrail<G>>>, GuardrailFailure> {
         let should_run = applied
             .base

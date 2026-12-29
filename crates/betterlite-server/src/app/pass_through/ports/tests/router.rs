@@ -163,7 +163,7 @@ async fn lookup_reads_a_late_router_and_returns_the_selected_row() {
     let router = ProxyRouter::build(vertex_parts(DEPLOYMENTS)).unwrap();
     let catalog = router.catalog_snapshot();
     let expected = router
-        .catalog_queries(&catalog)
+        .catalog_queries(&catalog, &router.indexes_snapshot())
         .lookup
         .get_deployment("enabled")
         .unwrap()

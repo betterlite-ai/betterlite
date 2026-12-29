@@ -54,6 +54,8 @@ fn provider_and_retry_candidates() {
     let router = two_deployments();
     let snapshot = router.catalog_snapshot();
     let view = RoutingView {
+        tag_group: None,
+        indexes: &router.indexes_snapshot(),
         router: &router,
         snapshot: &snapshot,
     };
@@ -63,12 +65,12 @@ fn provider_and_retry_candidates() {
     );
     assert_eq!(view.inferred_provider(""), None);
     let mut request = chat_request("chat");
-    assert!(skipped_ids(&request).is_empty());
+    assert!(skipped_ids(&request, RETRY_SKIPPED).is_empty());
     request.insert(
         RETRY_SKIPPED.to_owned(),
         Json::List(vec![text("dep-a"), text("dep-b")]),
     );
-    assert_eq!(skipped_ids(&request), ["dep-a", "dep-b"]);
+    assert_eq!(skipped_ids(&request, RETRY_SKIPPED), ["dep-a", "dep-b"]);
 }
 
 // Router._common_checks_available_deployment: an unknown model is litellm.BadRequestError(model, llm_provider "")
@@ -104,7 +106,7 @@ async fn wildcard_default_fallback_routes_unknown_models(#[case] configured: &st
     assert_eq!(picked.model_name, "chat");
 }
 
-fn group(name: &str, models: &[&str], strategy: &str) -> RoutingGroupSettings {
+pub(super) fn group(name: &str, models: &[&str], strategy: &str) -> RoutingGroupSettings {
     RoutingGroupSettings {
         group_name: name.to_owned(),
         models: models.iter().map(|model| (*model).to_owned()).collect(),
@@ -155,7 +157,13 @@ fn group_scope_names_its_shadows(#[case] model: &str, #[case] routed: Option<&st
     let snapshot = router.catalog_snapshot();
     let aliases: BTreeMap<String, String> = router.model_group_aliases().into_iter().collect();
     let mut dispatch = StrategyDispatch::new(RoutingStrategy::SimpleShuffle, None).unwrap();
-    let (groups, shadowing) = routing_scope(&router, &snapshot, &mut dispatch, &aliases).unwrap();
+    let (groups, shadowing) = routing_scope(
+        &router.indexes_snapshot(),
+        &snapshot,
+        &mut dispatch,
+        &aliases,
+    )
+    .unwrap();
     let expected = BTreeSet::from([String::from("chat"), String::from("fast")]);
     assert_eq!(shadowing, expected);
     let route = groups.route(model, &shadowing);

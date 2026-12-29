@@ -45,7 +45,8 @@ impl CooldownReads {
     #[must_use]
     pub fn cooldown_list(&self, router: &ProxyRouter) -> Vec<String> {
         let snapshot = router.catalog_snapshot();
-        let queries = router.catalog_queries(&snapshot);
+        let indexes = router.indexes_snapshot();
+        let queries = router.catalog_queries(&snapshot, &indexes);
         let model_ids: Vec<String> = queries
             .lookup
             .get_model_ids(None, false)

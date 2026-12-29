@@ -34,8 +34,9 @@ use betterlite_server_mcp::mcp::upstream_discovery::key::DiscoveryKey;
 use secrecy::SecretString;
 use serde_json::json;
 use tokio::net::TcpListener;
-use tokio::sync::OnceCell;
+use tokio::sync::{Notify, OnceCell};
 use tokio::task::JoinSet;
+use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
 
 use super::ports::{BoxedToolLister, DbServerRows, HttpMetadataFetcher, ListedTools};
@@ -371,4 +372,85 @@ async fn mcp_display_names_exclude_database_only_servers() {
         Some("docs")
     );
     assert!(!names.contains_key("github-id"));
+}
+
+struct Pending(Notify, Notify);
+
+impl BoxedToolLister for Pending {
+    fn list_tools<'call>(&'call self, _server: &'call MCPServer) -> ListedTools<'call> {
+        Box::pin(async {
+            self.0.notify_one();
+            self.1.notified().await;
+            Ok(serde_json::from_str(r#"[{"name":"github-late"}]"#).unwrap())
+        })
+    }
+}
+
+#[tokio::test]
+async fn discovery_drains_after_removal() {
+    let registry = registry(&config());
+    registry
+        .add(&server_row("https://one.example.com/mcp"))
+        .await
+        .unwrap();
+    let pending = Arc::new(Pending(Notify::new(), Notify::new()));
+    start_discovery(&registry, Arc::<Pending>::clone(&pending));
+    timeout(Duration::from_secs(5), pending.0.notified())
+        .await
+        .unwrap();
+    start_discovery(&registry, Arc::new(EmptyLister));
+    let tracker = &registry.parts.tasks;
+    assert_eq!(tracker.len(), 1);
+    let mut owners = BTreeMap::from([
+        ("github-old".to_owned(), "github".to_owned()),
+        ("keep".to_owned(), "elsewhere".to_owned()),
+    ]);
+    registry.owners.write().unwrap().mapping.clone_from(&owners);
+    registry.reload_servers_from_database().await.unwrap();
+    owners.remove("github-old");
+    pending.1.notify_one();
+    tracker.close();
+    timeout(Duration::from_secs(5), tracker.wait())
+        .await
+        .unwrap();
+    assert_eq!(registry.owners.read().unwrap().mapping, owners);
+}
+
+struct Count(AtomicUsize);
+
+impl BoxedToolLister for Count {
+    fn list_tools<'call>(&'call self, _server: &'call MCPServer) -> ListedTools<'call> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(Vec::new()) })
+    }
+}
+
+#[tokio::test]
+async fn config_refresh_uses_installed_lister() {
+    let registry = registry(&config());
+    let count = Arc::new(Count(AtomicUsize::new(0)));
+    start_discovery(&registry, Arc::<Count>::clone(&count));
+    let tracker = &registry.parts.tasks;
+    tracker.close();
+    tracker.wait().await;
+    tracker.reopen();
+    let servers = serde_json::from_str(
+        r#"{"github":{"url":"https://mcp.example.com/mcp","transport":"http"}}"#,
+    )
+    .unwrap();
+    registry
+        .load_servers_from_config(&servers, None)
+        .await
+        .unwrap();
+    registry.parts.tasks.close();
+    registry.parts.tasks.wait().await;
+    assert_eq!(count.0.load(Ordering::SeqCst), 1);
+}
+
+fn start_discovery(registry: &McpRegistry, lister: Arc<dyn BoxedToolLister>) {
+    use betterlite_mcp::registry_reload::owners::ToolOwnerInitialization as _;
+    if registry.lister.lister.set(lister).is_ok() {
+        let builder = registry.builder();
+        registry.mutator(&builder).initialize_tool_owners();
+    }
 }

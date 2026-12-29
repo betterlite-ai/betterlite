@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-mod http;
+pub(super) mod http;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};

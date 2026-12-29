@@ -11,9 +11,12 @@ use betterlite_router::routing_groups::priority::prioritized;
 use betterlite_router::strategy_dispatch::groups::RoutingGroups;
 use betterlite_router::strategy_dispatch::service::StrategyDispatch;
 
+use betterlite_router_ports::proxy_router::indexes::RouterIndexes;
+
 use crate::proxy_router::router::ProxyRouter;
 
 pub(super) struct Catalog<'router> {
+    pub(super) indexes: &'router RouterIndexes,
     pub(super) router: &'router ProxyRouter,
     pub(super) snapshot: &'router DeploymentCatalog,
 }
@@ -24,7 +27,7 @@ impl Catalog<'_> {
         dispatch: &mut StrategyDispatch,
         model: &str,
     ) -> Result<RoutingGroups, PassthroughSelectionError> {
-        self.router
+        self.indexes
             .routing_groups
             .dispatch_groups(dispatch, &|_group| None)
             .map_err(|error| {
@@ -41,7 +44,7 @@ impl Catalog<'_> {
 
 impl CandidateView for Catalog<'_> {
     fn routing_group(&self, model: &str, team_id: Option<&str>) -> Option<Vec<DeploymentSpec>> {
-        let group = self.router.routing_groups.callable_group(model)?;
+        let group = self.indexes.routing_groups.callable_group(model)?;
         // Listing a group rewrites its rows and removes access_groups. Selection needs the original metadata.
         let mut candidates = Vec::new();
         for member in &group.models {

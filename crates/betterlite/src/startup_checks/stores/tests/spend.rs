@@ -32,6 +32,7 @@ use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_redis::request_batch::scope::request_redis_batch_scope;
 use betterlite_redis_fixture::server::RedisFixture;
 use betterlite_router::redis_failure_policy::Settings as RedisPolicy;
+use betterlite_secret_managers::secret_lookup::{SecretLookup, live::LiveSecrets};
 use betterlite_server_ops::coord_redis_boot::attach::{UsageAttach, UsageCaches};
 use betterlite_server_ops::coord_redis_boot::init::{AdminPing, init_env_fallback};
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationLitellmSettings;
@@ -40,7 +41,7 @@ use betterlite_server_spend::spend_cache_update::cache::SpendCache as _;
 use betterlite_server_spend::spend_cache_update::{cache_read_keys, read_cache_values};
 use rstest::rstest;
 use rust_decimal::Decimal;
-use tokio::sync::Semaphore;
+use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 use tokio::time::{sleep, timeout};
 use tokio_util::task::TaskTracker;
 
@@ -460,7 +461,11 @@ async fn enable_redis_auth_cache(
         },
         default_redis_ttl: None,
     };
-    init_env_fallback(&settings, &wiring, &env, &AdminPing, &attach)
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(env)),
+    };
+    init_env_fallback(&settings, &wiring, &secrets, &AdminPing, &attach)
         .await
         .unwrap()
 }

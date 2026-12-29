@@ -75,12 +75,10 @@ struct LiveAttribution {
 #[async_trait]
 impl PtuAttribution for LiveAttribution {
     async fn enabled(&self) -> bool {
-        let environment = self.shared.live_secrets.environment.lock().await.clone();
         let value = self
             .shared
-            .config_sync
-            .settings_secrets
-            .get_secret(&environment, PTU_COST_ATTRIBUTION_ENV_VAR)
+            .live_secrets
+            .secret(PTU_COST_ATTRIBUTION_ENV_VAR)
             .await
             .ok()
             .flatten();

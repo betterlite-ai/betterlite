@@ -26,7 +26,21 @@ description: >-
   A LiteLLM bug fixed on the way gets a docs/deviations/B10654.yaml entry with a pinned LiteLLM link.
 scope:
   paths:
-    - crates/betterlite-server/src/state.rs
+    - "crates/betterlite-server/src/server/chat_setup/legacy_providers.rs"
+    - "crates/betterlite-server/src/server/chat_setup/legacy_providers/handler.rs"
+    - "crates/betterlite-server/src/server/chat_setup/legacy_providers/handler/tests.rs"
+    - "crates/betterlite/src/lifespan/router_boot.rs"
+    - "crates/betterlite-router-ports/src/proxy_router/router.rs"
+    - "crates/betterlite-config/src/sections/deployment_request_params.rs"
+    - "crates/betterlite-config/src/loader.rs"
+    - "crates/betterlite-router-ports/src/proxy_router/build.rs"
+    - "crates/betterlite-server/src/routes/embeddings/tests/**"
+    - "crates/betterlite-server/src/server/chat_setup/entry.rs"
+    - "crates/betterlite-server/src/routes/embeddings/read_through.rs"
+    - "crates/betterlite-server/src/routes/embeddings.rs"
+    - "crates/betterlite-core/src/dispatch/embedding.rs"
+    - "crates/betterlite-server/src/server/chat_setup.rs"
+    - "crates/betterlite-server/src/routes/embeddings/stepped.rs"
     - crates/betterlite-server/src/routes/embeddings/vertex.rs
     - crates/betterlite-server/src/routes/embeddings/tests.rs
     - crates/betterlite-server/src/routes/embeddings/tests/adapters.rs
@@ -86,6 +100,9 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
+  - "Wildcard deployments on the gateway embeddings path (expansion as pattern_match_deployments, per-adapter model encoding such as SageMaker EndpointName and Hugging Face model URLs, and keeping the configured origin and path): B10690, then B10689 for the remaining wildcard cases. This task leaves wildcard rows unexpanded, as main does."
+  - "B10681 owns the remaining embedding selection and option parity: the router exhaustion error (429) when team filtering empties a known pool, explicit deployment ID selection for teamless proxy admins, reservation checks before the paused check for a requested ID, numeric Hugging Face truncate, and native Bedrock options such as Titan embeddingTypes and Nova embeddingPurpose."
+  - "B10658 owns Hugging Face scalar similarity scores and Bedrock image_count and query_count usage on the gateway embedding response; B10659 owns Azure AI Entra token acquisition, AWS region environment precedence and the deployment runtime endpoint override for Bedrock and SageMaker embeddings. B10654 lands plain text embeddings for the four providers with an explicit region, a supplied token or key and api_base."
   - B026, B029, B8331 and B8332 own the provider transforms. Keep chat, streaming and the other embedding providers unchanged.
   - B10655 covers OpenAI headers and encoding, optional parameter validation and Vertex deployment ids.
 pitfalls:
@@ -93,5 +110,5 @@ pitfalls:
   - BedrockOtherOperation::Embedding takes OperationRequest::BedrockOther. Its dispatch rejects a plain OperationRequest::Embedding.
 review_level: standard
 budget:
-  max_changed_lines: 880
+  max_changed_lines: 1900
   max_new_expects: 0
