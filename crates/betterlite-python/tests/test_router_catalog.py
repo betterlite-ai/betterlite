@@ -2,7 +2,7 @@ import asyncio
 import importlib
 import inspect
 import logging
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, nullcontext
 from copy import deepcopy
@@ -94,8 +94,7 @@ class Peer(Protocol):
     enable_weighted_failover: bool
     tag_routing_prefix: str
 
-    def __init__(self, model_list: list[dict[str, JsonValue]], *, timeout: float | None = None,
-                 retry_policy: Dumpable | None = None) -> None: ...
+    def __init__(self, model_list: list[dict[str, JsonValue]]) -> None: ...
     def reset(self) -> None: ...
     def discard(self) -> None: ...
     def get_model_names(self, team_id: str | None = None) -> list[str]: ...
@@ -334,7 +333,7 @@ class EarlyReader(Router):
 
 
 @contextmanager
-def router_defaults(limit: int) -> Iterator[None]:
+def router_defaults(limit: int) -> Generator[None, None, None]:
     saved = betterlite.allowed_fails, betterlite.request_timeout
     try:
         betterlite.allowed_fails, betterlite.request_timeout = limit, 23.5
@@ -678,7 +677,7 @@ class TestSelection:
         self.router.update_settings(fallbacks=fallbacks)
 
     @contextmanager
-    def rejects(self, expected: str) -> Iterator[Router | Peer]:
+    def rejects(self, expected: str) -> Generator[Router | Peer, None, None]:
         with pytest.RaisesExc[RouterRateLimitError | ReferenceLimitError](self.error) as caught:
             yield self.router
         assert caught.value.model == expected

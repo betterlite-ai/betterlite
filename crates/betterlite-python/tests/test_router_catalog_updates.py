@@ -173,6 +173,36 @@ class TestCatalog:
         assert self.router.get_settings()["routing_groups"] == []
         assert self.router.model_group_alias == {"pool": "red"}
 
+    def test_settings_reset(self) -> None:
+        router = self.router
+        router.update_settings(timeout=5, retry_policy={"DefaultRetries": 1})
+        assert router.get_settings()["retry_policy"] is not None
+        router.routing_strategy_args = {"ttl": 42}
+        assigned = 13.5
+        router.timeout = assigned
+        router.reset()
+        assert router.timeout == router.get_settings()["timeout"] == assigned
+        assert router.retry_policy is router.get_settings()["retry_policy"] is None
+        assert router.get_settings()["routing_strategy_args"] == {"ttl": 42}
+        router.set_model_list([])
+        assert router.timeout == router.get_settings()["timeout"] == assigned
+        assert router.retry_policy is router.get_settings()["retry_policy"] is None
+        assert router.routing_strategy_args == {"ttl": 42}
+
+    def test_settings_init_order(self) -> None:
+        router = self.router
+        router.update_settings(timeout=5)
+        args: dict[str, JsonValue] = {"confidence_threshold_low": 0.8}
+        with pytest.raises(ValueError, match="threshold"):
+            router.update_settings(routing_strategy="lar1", routing_strategy_args=args, timeout=20)
+        assert (router.routing_strategy_args, router.timeout) == ({}, 5)
+        with pytest.raises(ValueError, match="bad|timeout"):
+            router.update_settings(routing_strategy=cases.LATENCY, timeout="bad",
+                                   routing_strategy_args={"ttl": 17})
+        assert router.get_settings()["routing_strategy"] == cases.LATENCY
+        assert (router.routing_strategy_args, router.timeout) == ({}, 5)
+        assert_latency(router, 17)
+
     def test_settings_restore_args(self) -> None:
         self.router.update_settings(routing_strategy_args={"ttl": 10})
         self.router.update_settings(routing_strategy=cases.LATENCY)
@@ -191,7 +221,7 @@ class TestCatalog:
         router.routing_strategy_args = {"ttl": 42}
         assert router.routing_strategy_args == {"ttl": 42}
         assert_latency(router, 10)
-        router.update_settings(routing_strategy_args={"ttl": 42})
+        router.update_settings(routing_strategy_args={"ttl": 42.0})
         assert_latency(router, 10)
         args: dict[str, JsonValue] = {"ttl": 42}
         if router is routers[0]:
@@ -243,24 +273,10 @@ def test_settings_alias_order(routers: tuple[Router, Peer]) -> None:
     assert [row["model_name"] for row in rows] == ["zeta", "alpha", "red", "blue", "blue"]
 
 
-def test_settings_reset() -> None:
-    ours = Router(timeout=5, retry_policy=RetryPolicy(DefaultRetries=1))
-    policy = cases.MODELS.RetryPolicy(DefaultRetries=1)
-    reference = cases.REFERENCE.Router([], timeout=5, retry_policy=policy)
-    targets: tuple[Router | Peer, ...] = (ours, reference)
-    assigned = 13.5
-    try:
-        for router in targets:
-            assert router.get_settings()["retry_policy"] is not None
-            router.routing_strategy_args = {"ttl": 42}
-            router.timeout = assigned
-            router.reset()
-            assert router.timeout == router.get_settings()["timeout"] == assigned
-            assert router.retry_policy is router.get_settings()["retry_policy"] is None
-            assert router.get_settings()["routing_strategy_args"] == {"ttl": 42}
-            router.set_model_list([])
-            assert router.timeout == router.get_settings()["timeout"] == assigned
-            assert router.retry_policy is router.get_settings()["retry_policy"] is None
-            assert router.routing_strategy_args == {"ttl": 42}
-    finally:
-        reference.discard()
+def test_settings_invalid_alias() -> None:
+    router = Router()
+    with pytest.raises(ValueError, match="model_group_alias"):
+        router.update_settings(model_group_alias={"bad": 7})
+    router.update_settings(timeout=5)
+    router.set_model_list([])
+    assert (router.timeout, router.model_group_alias, router.model_list) == (5, {}, [])
