@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use betterlite_config::sections::settings::{JsonValue, Section, SettingsStore};
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::resolver::LoggerResolver;
 use betterlite_logging::registry::CallbackRegistry;
@@ -25,6 +25,7 @@ use tokio_util::task::TaskTracker;
 
 use super::super::Memberships;
 use super::super::setup::{VantageEvents, bind};
+use super::callbacks;
 use super::support::{
     FakeFocusFactory, FakeTransport, FixedClock, NameList, RecordingLease, TestExports,
     base_exports, environment_from, fixed_now, handle_without_database,
@@ -65,26 +66,25 @@ fn vantage_logger(factory: FakeFocusFactory) -> Arc<dyn VantageExportLogger> {
 }
 
 async fn bind_yaml(exports: &TestExports) -> CallbackState {
-    let names = (exports.names)().await.names;
-    let mut settings = SettingsStore::from(Section::LitellmSettings);
-    settings.load_yaml(BTreeMap::from([(
-        "callbacks".to_owned(),
-        JsonValue::from(names),
-    )]));
+    let mut settings = callbacks(100);
+    settings.callbacks = (exports.names)().await.names;
     let factory = exports.focus_factory.clone();
-    let environment = exports.environment.clone();
     let events = VantageEvents {
-        yaml: Memberships::from_yaml(100, &settings, true),
+        yaml: Memberships::from_yaml(&settings, true),
         loggers: Arc::clone(&exports.vantage_loggers),
-        build: Box::new(move || {
+        build: Box::new(move |environment| {
             let deps = focus_deps(factory.clone());
             let logger =
-                VantageLogger::new(&environment, VantageLoggerParams::default(), deps).ok()?;
+                VantageLogger::new(environment, VantageLoggerParams::default(), deps).ok()?;
             Some(Arc::new(logger))
         }),
     };
     let registry = Arc::new(RwLock::new(CallbackRegistry::new(100)));
-    let (state, _) = bind(Arc::new(RegistryCallbackLists::new(registry)), events);
+    let (state, _) = bind(
+        Arc::new(RegistryCallbackLists::new(registry)),
+        events,
+        &exports.environment,
+    );
     state
 }
 
@@ -114,19 +114,26 @@ fn rejected_event_caches_logger() {
     let calls = Arc::new(AtomicUsize::new(0));
     let builds = Arc::clone(&calls);
     let loggers = Arc::new(VantageLoggers::new());
-    let settings = SettingsStore::from(Section::LitellmSettings);
     let events = VantageEvents {
-        yaml: Memberships::from_yaml(1, &settings, true),
+        yaml: Memberships::from_yaml(&callbacks(1), true),
         loggers: Arc::clone(&loggers),
-        build: Box::new(move || {
+        build: Box::new(move |environment| {
+            assert_eq!(environment["VANTAGE_BASE_URL"], "first");
             builds.fetch_add(1, Ordering::SeqCst);
             Some(vantage_logger(exports.focus_factory.clone()))
         }),
     };
-    let (mut state, _) = bind(Arc::new(RegistryCallbackLists::new(registry)), events);
+    let (mut state, _) = bind(
+        Arc::new(RegistryCallbackLists::new(registry)),
+        events,
+        &BTreeMap::new(),
+    );
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     let config = serde_json::from_str(r#"{"success_callback":["vantage"]}"#).unwrap();
-    state.sync(Some(&config)).unwrap();
+    let snapshot = environment_from(&[("VANTAGE_BASE_URL", "first")]);
+    state
+        .sync_with_environment(Some(&config), snapshot)
+        .unwrap();
     state.sync(Some(&config)).unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert!(loggers.snapshot().is_empty());
@@ -148,9 +155,9 @@ fn sync_restores_displaced_name() {
             requested: false,
         },
         loggers: Arc::clone(&loggers),
-        build: Box::new(move || Some(vantage_logger(exports.focus_factory.clone()))),
+        build: Box::new(move |_| Some(vantage_logger(exports.focus_factory.clone()))),
     };
-    let (mut state, available) = bind(Arc::clone(&original), events);
+    let (mut state, available) = bind(Arc::clone(&original), events, &BTreeMap::new());
     let config: JsonValue = serde_json::from_str(
         r#"{"callbacks":["plain"],"success_callback":["vantage",null,"vantage"]}"#,
     )

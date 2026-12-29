@@ -298,12 +298,23 @@ async fn sync_toggles_database_logger() {
 }
 
 #[rstest]
-#[case::yaml_only("{}", false)]
-#[case::overlap(LIST, true)]
+#[case::yaml_only("{}", false, "")]
+#[case::overlap(LIST, true, "")]
+#[case::missing_endpoint("{}", false, "headers: {}")]
+#[case::missing_headers("{}", false, "endpoint: http://127.0.0.1:1/events")]
 #[tokio::test]
-async fn yaml_keeps_original_endpoint(#[case] database: &str, #[case] failure: bool) {
+async fn yaml_keeps_original_endpoint(
+    #[case] database: &str,
+    #[case] failure: bool,
+    #[case] field: &str,
+) {
     let mut targets = Destinations::listen().await;
-    let yaml = format!("{CONFIG}{YAML_SUCCESS}");
+    let mut yaml = format!("{CONFIG}{YAML_SUCCESS}");
+    if !field.is_empty() {
+        yaml.push_str(&format!(
+            "callback_settings:\n  vantage:\n    callback_type: generic_api\n    {field}\n"
+        ));
+    }
     let app = targets.events(&yaml, database, "").await;
     let changes = &app.started.environment;
     assert_eq!(changes.lock().await["VANTAGE_BASE_URL"], targets.stored);
