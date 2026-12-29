@@ -1,10 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::{Future, ready};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use betterlite_models::catalog::{CatalogError, ModelCatalog};
 use betterlite_models::fetch_policy::response::FetchResponse;
-use betterlite_models::full_model_metadata::cache::ModelInfoCache;
 use betterlite_models::full_model_metadata::{
     HelperQuery, HelperSources, get_model_info_helper_cached,
 };
@@ -31,6 +30,7 @@ use futures_util::FutureExt as _;
 use serde_json::value::RawValue;
 
 pub mod caches;
+
 use self::caches::{LookupCaches, cached, private_store};
 use crate::cost::call_price::model_names::{bounded_repo_path, inferred_hf, names_for};
 use crate::cost::completion::resolver::{MetadataCacheKind as Cache, priced_model};
