@@ -63,18 +63,7 @@ enum NovaDimension {
     D1024 = 1024,
     D3072 = 3072,
 }
-fn native<'de, V, T>(raw: Option<V>, path: &str) -> Result<Option<T>, ConfigError>
-where
-    V: IntoDeserializer<'de, value::Error>,
-    T: Deserialize<'de>,
-{
-    raw.map(|item| T::deserialize(item.into_deserializer()))
-        .transpose()
-        .map_err(|_error| ConfigError::InvalidScalar {
-            path: path.to_owned(),
-            value: false,
-        })
-}
+
 // Keep each option visible to serde_ignored without flattening discovery of unknown keys.
 macro_rules! options {
     (chat { $($input:ty => $output:ty, [$($chat:ident $(= $key:literal)?),+];)+ }
@@ -105,22 +94,26 @@ macro_rules! options {
             let path = |key| format!("{root}.{key}");
             Ok(EmbeddingDefaults {
                 $($($field: options!(@parse $parse, raw.$field.take(), &path(options!(@key $field $(= $name)?)), env)?,)+)+
-                titan_types: native(modalities(raw.titan_types.take(), &path("embeddingTypes"))?, &path("embeddingTypes"))?,
+                titan_types: options!(@native modalities(raw.titan_types.take(), &path("embeddingTypes"))?, &path("embeddingTypes"))?,
                 $($direct: raw.$direct.take(),)+
             })
         }
+    };
+    (@native $value:expr, $path:expr) => {
+        $value.map(|item| Deserialize::deserialize(IntoDeserializer::<value::Error>::into_deserializer(item)))
+            .transpose().map_err(|_error| ConfigError::InvalidScalar { path: String::from($path), value: false })
     };
     (@key $field:ident = $name:literal) => { $name };
     (@key $field:ident) => { stringify!($field) };
     (@parse purpose, $value:expr, $path:expr, $env:expr) => {{
         let purpose = $value;
         let variable = matches!(&purpose, Some(RawParam::Scalar(RawNumber::Text(key))) if key.starts_with("os.environ/"));
-        native(text_param(purpose, $path, $env)?.filter(|name| !variable || !name.is_empty()), $path)
+        options!(@native text_param(purpose, $path, $env)?.filter(|name| !variable || !name.is_empty()), $path)
     }};
     (@parse dimension, $value:expr, $path:expr, $env:expr) => {
         match $value {
             Some(RawParam::Scalar(RawNumber::Float(_))) => Err(ConfigError::InvalidScalar { path: String::from($path), value: false }),
-            other => native(resolved_scalar(other, $path, $env, parse_seed)?, $path),
+            other => options!(@native resolved_scalar(other, $path, $env, parse_seed)?, $path),
         }
     };
     (@parse truncate, $value:expr, $path:expr, $env:expr) => {
@@ -167,9 +160,11 @@ headers: HeaderDefaults, extra_headers: HeaderDefaults, embedding_types: Vec<Str
 }
 impl EmbeddingDefaults {
     // Resolve the native keys across both sources before the Bedrock mapper consumes the aliases.
-    pub fn bedrock_overrides(&mut self, has: &dyn Fn(&str) -> bool) -> (bool, bool) {
-        let titan = self.titan_types.is_some() || has("embeddingTypes");
-        let nova = self.embedding_dimension.is_some() || has("embedding_dimension");
+    pub fn bedrock_overrides(&mut self, model: &str, has: &dyn Fn(&str) -> bool) -> (bool, bool) {
+        let types = self.titan_types.is_some() || has("embeddingTypes");
+        let dimension = self.embedding_dimension.is_some() || has("embedding_dimension");
+        let titan = types && model == "amazon.titan-embed-text-v2:0";
+        let nova = dimension && model.to_lowercase().contains("nova");
         self.encoding_format = self.encoding_format.take().filter(|_| !titan);
         self.dimensions = self.dimensions.filter(|_| !nova);
         (titan && has("encoding_format"), nova && has("dimensions"))

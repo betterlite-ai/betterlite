@@ -7,24 +7,22 @@ use betterlite_auth::model_grant_intersection::token::GrantToken;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::dispatch::llm_passthrough::error::ModelBlockedError as Blocked;
-use betterlite_models::decisions::Json;
 use betterlite_models::deployment_filters::get_order_filtered_deployments;
 use betterlite_router::access_windows::reservation::reserved_deployments;
 use betterlite_router::access_windows::team::filter_team_based_models;
 use betterlite_router::catalog_queries::CatalogQueries as Queries;
 use betterlite_router::cooldown_state::filter::all_blocked;
 use betterlite_router::deployment_catalog::error::CatalogLookupError as LookupError;
-use betterlite_router::deployment_catalog::types::{
-    Authority, Candidates, CatalogMatch as Found, LookupRequest,
-};
+use betterlite_router::deployment_catalog::types::{self, Candidates, CatalogMatch, LookupRequest};
 use betterlite_router::deployment_credentials::selection as credentials;
 use betterlite_router::deployment_identity::spec::DeploymentSpec as Spec;
 use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_router::model_group_usage::access_filter as access;
 use betterlite_router::router_core::candidates::{weights, without_blocked};
 use betterlite_router::router_core::no_deployment::NoDeployment;
+use betterlite_router::router_predicates::source_text::source_text;
+use betterlite_router::routing_read_batch::{RequestReads, RoutingReadBatch};
 use betterlite_router::simple_shuffle::scoped::select;
-use betterlite_router_ports::router_caches::reads::CooldownReads;
 use std::sync::{Arc, PoisonError};
 
 use super::vertex::{Selected, Settings, resolve, startup_settings};
@@ -96,7 +94,7 @@ pub(super) async fn selected(
             let has = |name: &str| hook.data.get(name).is_some_and(|item| !item.is_null());
             let conflicts = Adapter::select(&row, &state.executor.model_cost)
                 .filter(|(adapter, _)| matches!(adapter, Adapter::Bedrock))
-                .map(|_| settings.defaults.bedrock_overrides(&has));
+                .map(|(_, backend)| settings.defaults.bedrock_overrides(backend, &has));
             let selected = Selected(state.clone(), Arc::clone(server), settings);
             state.calls = match conflicts {
                 None | Some((false, false)) => Arc::new(selected),
@@ -161,7 +159,7 @@ async fn admitted(target: Selection, name: &str, scope: &Scope) -> Option<Pick> 
         let row = scope.pick(&server.executor).ok()?;
         return Some(Ok((row.clone(), startup_settings(&server, row))));
     };
-    let authority = Authority {
+    let authority = types::Authority {
         team_id: owner.as_deref().filter(|team| !team.is_empty()),
         proxy_admin,
     };
@@ -189,24 +187,24 @@ async fn admitted(target: Selection, name: &str, scope: &Scope) -> Option<Pick> 
         Err(LookupError::NoHealthyDeployments { .. }) => return None,
         Err(error) => return Some(Err(rejected(400, error.to_string()))),
     };
-    let allowed = accessible(&found, (lookup, grants), &query())?;
+    let allowed = granted(&found, (lookup, grants), &query())?;
     installed(&server, saved.as_ref(), (&found, &allowed, lookup, &query)).await
 }
 type Grants<'key> = (LookupRequest<'key>, access::KeyGrants);
-fn accessible(found: &Found, (req, grants): Grants<'_>, query: &Queries<'_>) -> Option<Vec<Spec>> {
+fn granted(set: &CatalogMatch, (req, grants): Grants<'_>, view: &Queries<'_>) -> Option<Vec<Spec>> {
     let request = access::AccessFilterRequest {
-        model: match &found.candidates {
+        model: match &set.candidates {
             Candidates::Single(_) => req.model,
-            Candidates::Pool(_) => &found.group,
+            Candidates::Pool(_) => &set.group,
         },
-        deployments: found.candidates.deployments(),
+        deployments: set.candidates.deployments(),
         metadata: Some(&grants),
         litellm_metadata: None,
         team_id: req.authority.team_id,
     };
-    access::filter_by_access_groups(&request, query.access_groups, &query.lookup).ok()
+    access::filter_by_access_groups(&request, view.access_groups, &view.lookup).ok()
 }
-fn retain_eligible(found: &mut Found, authority: Authority<'_>) -> bool {
+fn retain_eligible(found: &mut CatalogMatch, authority: types::Authority<'_>) -> bool {
     match &mut found.candidates {
         Candidates::Single(row) => {
             authority.proxy_admin || credentials::deployment_usable_by_team(row, authority.team_id)
@@ -224,27 +222,29 @@ fn retain_eligible(found: &mut Found, authority: Authority<'_>) -> bool {
         }
     }
 }
-type Catalog<'row> = &'row (dyn Fn() -> Queries<'row> + Sync);
-async fn exhausted(server: &ServerState, group: &str, query: Catalog<'_>) -> Rejection {
+type Query<'row> = &'row (dyn Fn() -> Queries<'row> + Sync);
+async fn exhausted(server: &ServerState, group: &str, query: Query<'_>) -> Rejection {
     let sections = &server.config.sections;
     let ids = |name| {
-        let mut result = Vec::new();
-        for value in query().lookup.get_model_ids(name, false) {
-            if let Json::Text(id) = value {
-                result.push(id);
-            }
-        }
-        result
+        let values = query().lookup.get_model_ids(name, false);
+        values.iter().map(source_text).collect::<Vec<_>>()
     };
     let named = ids(Some(group));
-    let (cooldown, cooling) = if let Some(runtime) = &server.token_limits {
-        let service = Arc::clone(&runtime.cooldowns);
-        let reads = CooldownReads { service };
-        let active = reads.cooling(&ids(None)).await;
-        (reads.min_cooldown(&named), active)
-    } else {
-        (sections.cooldown_decisions.cooldown_time, Vec::new())
-    };
+    let mut active = Vec::new();
+    if let Some(runtime) = &server.token_limits {
+        let (mut batch, mut reads) = (RoutingReadBatch::default(), RequestReads::default());
+        active = runtime
+            .cooldowns
+            .cooldown_debug_info(&mut batch, &mut reads, &ids(None))
+            .await
+            .inspect_err(|error| tracing::warn!(%error))
+            .unwrap_or_default();
+    }
+    let members = active.iter().filter(|item| named.contains(&item.model_id));
+    let times = members.map(|item| item.record.cooldown_time);
+    let default = sections.cooldown_decisions.cooldown_time;
+    let cooldown = times.reduce(f64::min).unwrap_or(default);
+    let cooling = active.into_iter().map(|item| item.model_id).collect();
     let checks = sections.static_eligibility.enable_pre_call_checks;
     let error = NoDeployment::new(group.to_owned(), cooldown, checks, cooling, named);
     let mut plain = rejected(429, error.message);
@@ -252,7 +252,7 @@ async fn exhausted(server: &ServerState, group: &str, query: Catalog<'_>) -> Rej
     plain.error_type = Some(error.error_type.wire_name().to_owned());
     plain
 }
-type Pool<'id> = (&'id Found, &'id [Spec], LookupRequest<'id>, Catalog<'id>);
+type Pool<'a> = (&'a CatalogMatch, &'a [Spec], LookupRequest<'a>, Query<'a>);
 async fn installed(server: &ServerState, raw: Option<&JsonValue>, pool: Pool<'_>) -> Option<Pick> {
     let ((found, allowed, lookup, query), chat) = (pool, &server.executor);
     allowed.first()?;
