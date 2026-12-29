@@ -9,4 +9,7 @@ deviations:
       also change unrelated requests. Failing locally keeps the provider from
       contacting the origin directly or verifying a different name.
     link: https://github.com/encode/httpx/blob/0.28.1/httpx/_transports/default.py#L312-L320
+  - what: An unsupported proxy scheme such as ftp fails at dispatch before connecting.
+    why: Existing workload identity clients report unsupported transports as exchange errors.
+    link: https://github.com/encode/httpx/blob/0.28.1/httpx/_config.py#L210-L216
 kept_bugs: []

@@ -36,31 +36,25 @@ fn punycode(label: &str) -> Option<String> {
         let delta = distance.checked_add(position)?.checked_sub(cursor)?;
         let damped = delta.div_euclid(if index == 0 { 700 } else { 2 });
         let scaled = damped.checked_add(damped.div_euclid(length))?;
-        bias = encode_delta(&mut output, delta, bias, scaled)?;
+        bias = emit(&mut output, delta, bias, scaled)?;
         previous = step;
         cursor = position.checked_add(1)?;
     }
     Some(output)
 }
 
-fn encode_delta(
-    output: &mut String,
-    delta: usize,
-    bias: usize,
-    mut scaled: usize,
-) -> Option<usize> {
+fn emit(buf: &mut String, mut value: usize, bias: usize, mut scaled: usize) -> Option<usize> {
     let digits = b"abcdefghijklmnopqrstuvwxyz0123456789";
-    let mut value = delta;
     let mut weight = 36_usize;
     loop {
         let threshold = weight.saturating_sub(bias).clamp(1, 26);
         let Some(rest) = value.checked_sub(threshold) else {
-            output.push(char::from(*digits.get(value)?));
+            buf.push(char::from(*digits.get(value)?));
             break;
         };
         let radix = 36_usize.checked_sub(threshold)?;
         let digit = threshold.checked_add(rest.rem_euclid(radix))?;
-        output.push(char::from(*digits.get(digit)?));
+        buf.push(char::from(*digits.get(digit)?));
         value = rest.div_euclid(radix);
         weight = weight.checked_add(36)?;
     }

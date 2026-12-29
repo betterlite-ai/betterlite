@@ -7,8 +7,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use betterlite_config::proxy::ProxyRoute;
+use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::proxy::bypass::resolve_httpx;
+use betterlite_config::types::ProxyTrust;
 use futures_util::FutureExt as _;
 use rcgen::generate_simple_self_signed;
 use reqwest::dns::{self, Addrs, Name, Resolving};
@@ -60,7 +61,10 @@ async fn rejected(client: &ProxiedClient, scheme: &str) {
     ));
     assert!(origin.accept().now_or_never().is_none());
     let provider = client.send_buffered(grant(&target)).await;
-    assert!(matches!(provider, Err(TransportError::Connect(_))));
+    assert!(matches!(
+        provider,
+        Err(TransportError::Rejected(HttpError::InvalidProxyUrl { name })) if name == "http"
+    ));
     assert!(origin.accept().now_or_never().is_none());
 }
 
@@ -71,13 +75,51 @@ async fn rejected(client: &ProxiedClient, scheme: &str) {
 fn invalid_mount_is_distinct_from_deferred(#[case] variable: &str, #[case] mount: &str) {
     let policy =
         |value: &str| resolve_httpx(&BTreeMap::from([(variable.to_owned(), value.to_owned())]));
-    let invalid = policy("http://proxy:bad");
-    let rejects = |target: &str| matches!(invalid.primary.get(target), Some(ProxyRoute::Invalid { name }) if name == mount);
-    assert!(rejects("http"));
-    assert!(rejects("https"));
-    assert!(rejects("all"));
-    assert_eq!(policy("http://:8080").primary.len(), 1);
-    assert_eq!(policy("http://proxy:99999").primary.len(), 1);
+    let invalid = Arc::new(policy("http://user:secret@proxy:bad"));
+    let error =
+        ProxiedClient::build(base_builder(), &invalid, TransportLimits::DEFAULT).unwrap_err();
+    assert!(matches!(error, HttpError::InvalidProxyUrl { name } if name == mount));
+    ProxiedClient::outbound(&Arc::new(policy("http://:8080"))).unwrap();
+    ProxiedClient::outbound(&Arc::new(policy("http://proxy:99999"))).unwrap();
+}
+
+#[test]
+fn independently_deferred_mounts_can_coexist() {
+    let policy = resolve_httpx(&BTreeMap::from([
+        ("HTTP_PROXY".to_owned(), "http://:8080".to_owned()),
+        ("HTTPS_PROXY".to_owned(), "http://proxy:99999".to_owned()),
+        ("ALL_PROXY".to_owned(), "http://:90".to_owned()),
+    ]));
+    ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+}
+
+#[test]
+fn other_proxy_clients_keep_deferred_errors() {
+    let environment = BTreeMap::from([("HTTP_PROXY".to_owned(), "http://proxy:bad".to_owned())]);
+    let legacy = ProxyPolicy::resolve(&ProxyTrust::default(), &environment).unwrap();
+    let shared = ProxiedClient::outbound(&Arc::new(legacy)).unwrap();
+    let http = Url::parse("http://auth.test").unwrap();
+    assert!(
+        matches!(shared.rejected(&http), Some(HttpError::InvalidProxyUrl { name }) if name == "http")
+    );
+    assert!(
+        shared
+            .rejected(&Url::parse("https://auth.test").unwrap())
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn unsupported_exchange_scheme_is_rejected_before_connection() {
+    let shared = client("HTTPS_PROXY", "ftp://proxy.example:8080");
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let request = grant(&format!("https://{}", origin.local_addr().unwrap()));
+    let response = UpstreamResponse::from_exchange(&shared, base_builder(), request).await;
+    assert!(matches!(
+        response,
+        Err(TransportError::Rejected(HttpError::UnsupportedProxyScheme { scheme })) if scheme == "ftp"
+    ));
+    assert!(origin.accept().now_or_never().is_none());
 }
 
 #[rstest]
@@ -86,7 +128,15 @@ fn invalid_mount_is_distinct_from_deferred(#[case] variable: &str, #[case] mount
 #[case::scope("http://[fe80::1%\u{3bb}]:3128")]
 #[tokio::test]
 async fn unused_invalid_proxy(#[case] proxy: &str) {
-    let shared = client("HTTP_PROXY", proxy);
+    let policy = Arc::new(resolve_httpx(&BTreeMap::from([(
+        "HTTP_PROXY".to_owned(),
+        proxy.to_owned(),
+    )])));
+    let failure = ProxiedClient::outbound(&policy).unwrap_err();
+    assert!(matches!(failure, HttpError::InvalidProxyUrl { name } if name == "http"));
+    // An exchange can be handed a previously built provider client with a separate exchange policy.
+    let mut shared = ProxiedClient::outbound(&Arc::new(resolve_httpx(&BTreeMap::new()))).unwrap();
+    shared.policy = policy;
     let url = Url::parse("https://127.0.0.1:1").unwrap();
     let error = shared
         .execute(Request::new(Method::GET, url))
@@ -270,7 +320,15 @@ async fn shared_client_rejects_unrepresentable_proxy_locally() {
     let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let target = format!("http://{}", origin.local_addr().unwrap());
     let provider = shared.send_buffered(grant(&target)).await;
-    assert!(matches!(provider, Err(TransportError::Connect(_))));
+    assert!(
+        matches!(provider, Err(TransportError::Rejected(HttpError::InvalidProxyUrl { name })) if name == "http")
+    );
+    let request = Request::new(Method::GET, Url::parse(&target).unwrap());
+    let raw = timeout(DEADLINE, shared.client.execute(request))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(raw.is_connect());
     assert!(proxy.accept().now_or_never().is_none());
     assert!(origin.accept().now_or_never().is_none());
 }

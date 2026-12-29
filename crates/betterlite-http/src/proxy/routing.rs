@@ -83,7 +83,7 @@ fn forward_proxy(
         )
         | None => None,
     });
-    if tunnel {
+    if tunnel && policy.httpx_mount("https").is_some() {
         let accept = HeaderValue::from_static("*/*");
         proxy = proxy.headers(HeaderMap::from_iter([(ACCEPT, accept)]));
     }
@@ -93,6 +93,25 @@ fn forward_proxy(
             proxy.basic_auth(&credentials.username, credentials.password.expose_secret())
         }
         None => proxy,
+    }
+}
+
+impl ProxiedClient {
+    pub(crate) fn rejected(&self, url: &Url) -> Option<HttpError> {
+        match self.policy.route(url)? {
+            ProxyRoute::Unsupported { scheme } => Some(HttpError::UnsupportedProxyScheme {
+                scheme: scheme.clone(),
+            }),
+            ProxyRoute::Invalid { name } => Some(HttpError::InvalidProxyUrl { name: name.clone() }),
+            ProxyRoute::Forward(server) => {
+                let mount = self.policy.httpx_mount(url.scheme())?;
+                proxy_url(server, mount.scheme, None).is_none().then(|| {
+                    HttpError::InvalidProxyUrl {
+                        name: mount.target.clone(),
+                    }
+                })
+            }
+        }
     }
 }
 
@@ -156,7 +175,12 @@ impl UpstreamResponse {
         }
         let mut scoped = client.clone();
         scoped.client = configured.build().map_err(TransportError::Build)?;
-        scoped.send_buffered(request).await
+        let (built, lease) = scoped.lease(request)?;
+        scoped
+            .exchange(built, lease, Follow::Never, None)
+            .await?
+            .buffered(client.limits.body_bytes)
+            .await
     }
 }
 
@@ -177,7 +201,7 @@ pub(crate) fn with_forward_routes(
             configured = configured
                 .proxy(forward_proxy(policy, server, target.clone(), true))
                 .proxy(forward_proxy(policy, server, target, false));
-        } else {
+        } else if policy.httpx_mount(&mount.target).is_some() {
             invalid = true;
         }
     }

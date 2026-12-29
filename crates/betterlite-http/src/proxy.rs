@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 use std::{mem, sync::Arc};
 
-use betterlite_config::proxy::{ProxyPolicy, ProxyRoute};
+use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::tls::TlsPolicy;
 use betterlite_config::types::{Config, ModelDeployment};
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap};
@@ -115,6 +115,11 @@ impl ProxiedClient {
         proxy_policy: &Arc<ProxyPolicy>,
         transport_limits: TransportLimits,
     ) -> Result<Self, HttpError> {
+        if let Some(name) = proxy_policy.httpx_proxy_error() {
+            return Err(HttpError::InvalidProxyUrl {
+                name: name.to_owned(),
+            });
+        }
         let client = policy_builder(client_builder, proxy_policy, transport_limits)
             .build()
             .map_err(HttpError::Client)?;
@@ -126,18 +131,6 @@ impl ProxiedClient {
             deployments: Arc::default(),
             network_mock: false,
         })
-    }
-
-    pub(crate) fn rejected(&self, url: &Url) -> Option<HttpError> {
-        match self.policy.route(url) {
-            Some(ProxyRoute::Unsupported { scheme }) => Some(HttpError::UnsupportedProxyScheme {
-                scheme: scheme.clone(),
-            }),
-            Some(ProxyRoute::Invalid { name }) => {
-                Some(HttpError::InvalidProxyUrl { name: name.clone() })
-            }
-            Some(ProxyRoute::Forward(_)) | None => None,
-        }
     }
 
     pub async fn execute(&self, request: Request) -> Result<Response, HttpError> {
@@ -225,6 +218,11 @@ impl ProxiedClient {
 
     pub async fn send(&self, request: OutboundRequest) -> Result<StreamResponse, TransportError> {
         let (built, lease) = self.lease(request)?;
+        if self.policy.httpx_mount(built.url().scheme()).is_some()
+            && let Some(error) = self.rejected(built.url())
+        {
+            return Err(TransportError::Rejected(error));
+        }
         self.exchange(built, lease, Follow::Never, None).await
     }
 

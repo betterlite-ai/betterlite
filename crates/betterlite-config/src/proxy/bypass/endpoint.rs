@@ -6,8 +6,11 @@ use regex::{Captures, Regex};
 use secrecy::SecretString;
 
 use super::bidi::proxy_label;
-use super::{DECIMAL_ZEROS, MOUNT, Mount, Routes, decimal_port, entries, hostname, ipv6};
-use crate::proxy::{ProxyCredentials, ProxyRoute, ProxyServer};
+use super::{
+    DECIMAL_ZEROS, HTTPX_NO_PROXY_PREFIX, MOUNT, Mount, Routes, decimal_port, entries, hostname,
+    ipv6,
+};
+use crate::proxy::{ProxyCredentials, ProxyPolicy, ProxyRoute, ProxyServer};
 use crate::sections::provider_url_destination::pattern::Scheme;
 
 const LIMIT: usize = 0x0001_0000;
@@ -27,6 +30,30 @@ const fn quoted(mut delimiters: &[u8]) -> AsciiSet {
     set
 }
 
+impl ProxyPolicy {
+    #[must_use]
+    pub fn httpx_mount(&self, scheme: &str) -> Option<&Mount> {
+        self.no_proxy.strip_prefix(HTTPX_NO_PROXY_PREFIX)?;
+        let (mount, _) = self
+            .primary
+            .get_key_value(scheme)
+            .or_else(|| self.primary.get_key_value("all"))?;
+        Some(mount)
+    }
+
+    #[must_use]
+    pub fn httpx_proxy_error(&self) -> Option<&str> {
+        self.no_proxy.strip_prefix(HTTPX_NO_PROXY_PREFIX)?;
+        // A parse error also invalidates the other scheme, where the failing mount name differs.
+        ["http", "https"].into_iter().find_map(|scheme| {
+            let ProxyRoute::Invalid { name } = self.primary.get(scheme)? else {
+                return None;
+            };
+            (name != scheme).then_some(name.as_str())
+        })
+    }
+}
+
 pub(super) fn routes(proxies: &BTreeMap<String, String>, exclusions: &mut String) -> Routes {
     let mut mounts = Routes::new();
     for name in MOUNTS {
@@ -37,7 +64,6 @@ pub(super) fn routes(proxies: &BTreeMap<String, String>, exclusions: &mut String
             continue;
         }
         let Some((mount, route)) = httpx_settings(name, value) else {
-            // A construction failure names the same mount on every route, unlike a deferred error.
             exclusions.clear();
             return Routes::from(MOUNTS.map(|key| {
                 let target = key.to_owned();
@@ -48,15 +74,22 @@ pub(super) fn routes(proxies: &BTreeMap<String, String>, exclusions: &mut String
                 (Mount { target, scheme }, failure)
             }));
         };
+        if let ProxyRoute::Unsupported { scheme } = &route
+            && !matches!(scheme.as_str(), "socks5" | "socks5h")
+        {
+            // Existing exchange clients report unsupported transports at dispatch.
+            exclusions.clear();
+            let target = "all".to_owned();
+            return Routes::from([(Mount { target, ..mount }, route)]);
+        }
         mounts.insert(mount, route);
     }
     mounts
 }
 
 fn raw_host(name: &str) -> Option<String> {
-    if let Some(ip) = name
-        .strip_prefix('[')
-        .and_then(|rest| rest.strip_suffix(']'))
+    if let Some(inner) = name.strip_prefix('[')
+        && let Some(ip) = inner.strip_suffix(']')
     {
         return (ip.is_ascii() && ipv6(ip)).then(|| name.to_owned());
     }
@@ -170,8 +203,7 @@ pub(in crate::proxy) fn httpx_settings(name: &str, value: &str) -> Option<(Mount
     let (scheme, route) = match protocol.as_str() {
         "http" => (Scheme::Http, server(name, &fields, 80)?),
         "https" => (Scheme::Https, server(name, &fields, 443)?),
-        "socks5" | "socks5h" => (Scheme::Http, ProxyRoute::Unsupported { scheme: protocol }),
-        _ => return None,
+        _ => (Scheme::Http, ProxyRoute::Unsupported { scheme: protocol }),
     };
     Some((Mount { target, scheme }, route))
 }

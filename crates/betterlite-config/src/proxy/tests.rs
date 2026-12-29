@@ -506,6 +506,7 @@ fn httpx_mount_priority() {
 enum Outcome {
     Use(&'static str, u16, Scheme),
     Reject,
+    Unsupported,
     Ignore,
     Deferred,
 }
@@ -855,7 +856,7 @@ enum Outcome {
     "host#@other:bad",
     Outcome::Use("host", 80, Scheme::Http)
 )]
-#[case::unknown_scheme("HTTP_PROXY", "https", "ftp://proxy", Outcome::Reject)]
+#[case::unknown_scheme("HTTP_PROXY", "https", "ftp://proxy", Outcome::Unsupported)]
 #[case::bidi_mark(
     "HTTP_PROXY",
     "http",
@@ -898,10 +899,7 @@ fn httpx_proxy_url(
         .replace("{L}", &"\u{3bb}".repeat(10_920))
         .replace("{P}", &"\u{3bb}".repeat(12_000))
         .replace("{N}", &"\u{3bb}".repeat(65_514));
-    let name = variable
-        .strip_suffix("_PROXY")
-        .unwrap()
-        .to_ascii_lowercase();
+    let name = variable.trim_end_matches("_PROXY").to_ascii_lowercase();
     let setup = httpx_settings(&name, &proxy);
     let policy = resolve_httpx(&BTreeMap::from([(variable.to_owned(), proxy)]));
     let route = policy.route(&Url::parse(&format!("{target}://{AUTH}")).unwrap());
@@ -917,6 +915,9 @@ fn httpx_proxy_url(
         Outcome::Reject => {
             assert!(matches!(route, Some(ProxyRoute::Invalid { name: bad }) if *bad == name));
             assert!(setup.is_none());
+        }
+        Outcome::Unsupported => {
+            assert!(matches!(route, Some(ProxyRoute::Unsupported { scheme }) if scheme == "ftp"));
         }
         Outcome::Ignore | Outcome::Deferred => {
             assert!(route.is_none());
