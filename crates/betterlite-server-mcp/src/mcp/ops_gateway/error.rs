@@ -1,8 +1,12 @@
+use crate::mcp::ops_execution::error::ExecutionError;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_mcp::client::tools::result::{
     CallToolResult, ContentBlock, TextContent, ToolCallResult, error_text_result,
 };
+use betterlite_mcp::rest_access::error::RestAccessError;
+use betterlite_mcp::wire_compat::errors::UpstreamAuthError;
 use betterlite_prompts::arguments::json::Object;
+use std::sync::Arc;
 use thiserror::Error;
 
 use crate::mcp::ops_scoping::ancillary::HttpDetail;
@@ -17,12 +21,14 @@ const MISSING_USER_ENV_VARS: &str = "MCPMissingUserEnvVarsError";
 // The exception classes _execute_mcp_server_tool_call tells apart; everything else takes the generic branch
 #[derive(Clone, Debug, Error)]
 pub enum GatewayError {
+    #[error(transparent)]
+    Execution(#[from] Arc<ExecutionError<RestAccessError>>),
     #[error("{message}")]
     Mcp { code: i64, message: String },
     #[error("HTTP {status}")]
     Http { status: u16, detail: JsonValue },
-    #[error("upstream authentication required (HTTP {status})")]
-    UpstreamAuth { status: u16 },
+    #[error("upstream authentication required (HTTP {})", .0.status_code)]
+    UpstreamAuth(UpstreamAuthError),
     #[error(transparent)]
     Guardrail(ProxyHookError),
     #[error("{message}")]
@@ -42,6 +48,7 @@ pub fn http_detail_message(detail: &JsonValue) -> String {
 #[must_use]
 pub fn tool_call_failure(error: &GatewayError) -> ToolCallResult {
     match error {
+        GatewayError::Execution(cause) => error_text_result("Error", &cause.to_string()),
         GatewayError::Other {
             error_type,
             message,
@@ -61,10 +68,7 @@ pub fn tool_call_failure(error: &GatewayError) -> ToolCallResult {
         GatewayError::Http { detail, .. } => {
             error_text_result("Error", &http_detail_message(detail))
         }
-        GatewayError::UpstreamAuth { status } => error_text_result(
-            "Error",
-            &format!("upstream authentication required (HTTP {status})"),
-        ),
+        GatewayError::UpstreamAuth(_) => error_text_result("Error", &error.to_string()),
         GatewayError::Mcp { message, .. } | GatewayError::Other { message, .. } => {
             error_text_result("Error", message)
         }
@@ -82,4 +86,14 @@ fn bare_text_result(message: &str) -> ToolCallResult {
         structured_content: None,
         meta: None,
     })
+}
+
+impl From<ExecutionError<RestAccessError>> for GatewayError {
+    fn from(error: ExecutionError<RestAccessError>) -> Self {
+        if let ExecutionError::UpstreamAuth(challenge) = error {
+            Self::UpstreamAuth(challenge)
+        } else {
+            Self::Execution(Arc::new(error))
+        }
+    }
 }

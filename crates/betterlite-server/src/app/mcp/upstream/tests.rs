@@ -347,7 +347,8 @@ async fn real_clients_and_tool_owners() {
     tasks.shutdown().await;
     let second = McpState::shared(&state);
     let listing = &second.upstream.as_ref().unwrap().listing;
-    let owners = listing.owners.lock().unwrap();
+    assert!(Arc::ptr_eq(&listing.owners.0, &second.core.registry.owners));
+    let owners = second.core.registry.owners.read().unwrap();
     assert_eq!(owners.mapping["forecast"], "weather");
     assert_eq!(owners.mapping["history"], "weather");
     assert_eq!(owners.mapping["weather-forecast"], "weather");
