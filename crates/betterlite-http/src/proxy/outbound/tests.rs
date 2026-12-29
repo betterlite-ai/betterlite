@@ -207,10 +207,16 @@ fn redirect_reply(path: &str, route: &str) -> Vec<u8> {
     )
 }
 
+#[rstest]
+#[case::ascii(b"chosen", "region=west")]
+#[case::utf8(b"chosen\xc3\xa9", "region=west")]
+#[case::latin1(b"chosen\xe9", "route=ok; region=west")]
 #[tokio::test]
-async fn redirect_cookie_headers() {
-    let first = redirect_reply("/v1/second", "ok; Version=\u{ff10}");
-    let second = redirect_reply("/v1/next", "gone; Max-Age=\u{660}");
+async fn redirect_cookie_headers(#[case] note: &[u8], #[case] expected: &str) {
+    let first = redirect_reply("/v1/second", "ok; Path=/; Version=\u{ff10}");
+    let redirect = redirect_reply("/v1/next", "gone; Path=/; Max-Age=\u{660}");
+    let head = redirect.strip_suffix(b"\r\n").unwrap();
+    let second = [head, b"X-Note: ", note, b"\r\n\r\n"].concat();
     let last = reply(&["200 OK", "content-length: 2"], b"ok");
     let server = serve_each(vec![first, second, last]).unwrap();
     let request = OutboundRequest {
@@ -234,7 +240,7 @@ async fn redirect_cookie_headers() {
     let middle = &hops.next().unwrap().head;
     assert!(middle.contains("\r\ncookie: route=ok; region=west\r\n"));
     let end = &hops.next().unwrap().head;
-    assert!(end.contains("\r\ncookie: region=west\r\n"));
+    assert!(end.contains(&format!("\r\ncookie: {expected}\r\n")));
 }
 
 #[rstest]
