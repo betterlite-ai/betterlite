@@ -1,6 +1,6 @@
 import inspect
 import json
-from collections.abc import Generator, Iterator, Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from typing import Final, Protocol, TypeAlias
 
@@ -148,7 +148,7 @@ class RouterCatalog:
         self._ready = True
 
     @contextmanager
-    def _change(self) -> Iterator[NativeRouterCatalog]:
+    def _change(self) -> Generator[NativeRouterCatalog, None, None]:
         with native_errors():
             live = self._catalog
             try:

@@ -328,7 +328,7 @@ class EarlyReader(Router):
 
 
 @contextmanager
-def router_defaults(limit: int) -> Iterator[None]:
+def router_defaults(limit: int) -> Generator[None, None, None]:
     saved = betterlite.allowed_fails, betterlite.request_timeout
     try:
         betterlite.allowed_fails, betterlite.request_timeout = limit, 23.5
