@@ -680,6 +680,10 @@ fn follow_alias_provider() {
     }"#,
     );
     assert_eq!((router.inferred)("x").as_deref(), Some("cohere_chat"));
+    assert_eq!(
+        (router.inferred)("cohere/x").as_deref(),
+        Some("cohere_chat")
+    );
     assert_eq!((router.inferred)("cohere/y").as_deref(), Some("cohere"));
     assert_eq!(group(&router, "alias").unwrap().providers, ["azure"]);
     assert_eq!(
@@ -741,4 +745,29 @@ fn follow_overlap_token_limits() {
         router.model_info("azure/x", None).unwrap()["max_input_tokens"],
         Json::Number(Number::from(11_u64))
     );
+}
+
+#[test]
+fn follow_zero_overrides() {
+    let router = build(
+        r#"[{"model_name":"service","litellm_params":{"model":"azure/x"},
+        "model_info":{"id":"custom","input_cost_per_token":0,"cache_read_input_token_cost":0,
+            "input_cost_per_token_priority":0,"off_peak_pricing":{"input_cost_per_token":1}}}]"#,
+        MISTRAL,
+    );
+    swap(
+        &router,
+        r#"{"azure/x":{"litellm_provider":"openai","mode":"chat","input_cost_per_token":7,
+            "cache_read_input_token_cost":2,"cache_creation_input_token_cost":3,
+            "input_cost_per_token_priority":8}}"#,
+    );
+    let row = registered(&router, "custom");
+    assert_eq!(price(&row), Decimal::ZERO);
+    assert_eq!(row[CACHE], Json::Number(Number::from(0_u64)));
+    assert_eq!(row[TIER], Json::Number(Number::from(0_u64)));
+    assert_eq!(
+        row["cache_creation_input_token_cost"],
+        Json::Number(Number::from(3_u64))
+    );
+    assert!(!row.contains_key("litellm_provider"));
 }
