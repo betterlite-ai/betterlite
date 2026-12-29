@@ -1,10 +1,9 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use axum::{Extension, Router, http::StatusCode};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::{error::FixtureError, reply::reply, server::serve};
 use rstest::rstest;
-use std::time::Duration;
 
 use super::{
     EMBEDDING_ANSWER, ErrorEnvelope, HUB, MockEmbeddingReply, RESERVED, adapters, assert_mock,
@@ -75,7 +74,7 @@ async fn promoted_openai_standby_drops_its_startup_mock() {
     assert_eq!(result.data[0].embedding, [0.1_f64]);
 }
 
-async fn assert_exhausted(live: &str, settings: &str, retry_after: Option<&str>) {
+async fn assert_exhausted(live: &str, settings: &str, seconds: &str, retry_after: Option<&str>) {
     let startup =
         "- {model_name: emb, litellm_params: {model: openai/embedding, mock_response: [1]}}";
     let state = catalog_state(startup, live, settings);
@@ -90,17 +89,29 @@ async fn assert_exhausted(live: &str, settings: &str, retry_after: Option<&str>)
         retry_after
     );
     let envelope: JsonValue = serde_json::from_slice(&answer).unwrap();
-    assert_eq!(envelope["error"]["type"], "rate_limit_error");
-    assert_eq!(envelope["error"].get("param"), Some(&JsonValue::Null));
-    assert_eq!(envelope["error"]["code"], "429");
+    let error = &envelope["error"];
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains(&format!(
+        "Try again in {seconds} seconds. Passed model=emb."
+    )));
+    assert!(message.contains("cooldown_list=[]"));
+    assert_eq!(error["type"], "rate_limit_error");
+    assert_eq!(error.get("param"), Some(&JsonValue::Null));
+    assert_eq!(error["code"], "429");
 }
 
 #[tokio::test]
 async fn screened_pool_cannot_reuse_startup_mock() {
     let live = PRIVATE.replace("model_name: internal", "model_name: emb");
-    assert_exhausted(&live, "", Some("5")).await;
-    assert_exhausted(&live, "router_settings: {cooldown_time: 7.25}", Some("8")).await;
-    assert_exhausted(&live, "router_settings: {cooldown_time: 0}", None).await;
+    assert_exhausted(&live, "", "5.0", Some("5")).await;
+    assert_exhausted(
+        &live,
+        "router_settings: {cooldown_time: 7.25}",
+        "7.25",
+        Some("8"),
+    )
+    .await;
+    assert_exhausted(&live, "router_settings: {cooldown_time: 0}", "0.0", None).await;
 }
 
 #[rstest]
@@ -112,7 +123,7 @@ async fn unavailable_public_and_active_private_exhaust_the_pool(#[case] conditio
     let public = format!(
         "- {{model_name: emb, model_info: {{id: public, {condition}}}, litellm_params: {{{HUB}}}}}"
     );
-    assert_exhausted(&format!("{public}\n{private}"), "", Some("5")).await;
+    assert_exhausted(&format!("{public}\n{private}"), "", "5.0", Some("5")).await;
 }
 
 #[rstest]
