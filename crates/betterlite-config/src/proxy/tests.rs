@@ -216,64 +216,43 @@ fn httpx_exchange_route() {
     assert_eq!(mount.scheme, Scheme::Https);
 }
 
+const AUTH: &str = "auth.openai.com";
+const BOOKS: &str = "xn--bcher-kva.example";
+const WWW_BOOKS: &str = "www.xn--bcher-kva.example";
+const VIA_PROXY: &str = "proxy.local:3128";
+const GARAY: &str = "https://auth.openai.com:\u{10d44}\u{10d44}\u{10d43}";
+const ARABIC: &str = "https://auth.openai.com:\u{668}_\u{664}\u{664}\u{663}";
+
 #[rstest]
-#[case::uppercase("https://AUTH.OPENAI.COM", "auth.openai.com", "direct")]
-#[case::decode_upper("https://XN--BAD", "auth.openai.com", "invalid no")]
-#[case::decode_lower("https://xn--bad", "auth.openai.com", "invalid no")]
-#[case::empty_alabel("https://Xn--", "auth.openai.com", "invalid no")]
-#[case::decode_valid("https://XN--BCHER-KVA.example", "xn--bcher-kva.example", "direct")]
-#[case::decode_later("https://xn--bcher-kva.XN--BAD", "auth.openai.com", "invalid no")]
-#[case::encode_bad_alabel("https://XN--BAD.b\u{fc}cher.example", "auth.openai.com", "invalid no")]
-#[case::skip_later("https://www.XN--BAD", "auth.openai.com", "proxy.local:3128")]
-#[case::skip_bare("XN--BAD", "auth.openai.com", "proxy.local:3128")]
-#[case::unicode_first("https://b\u{fc}cher.example", "xn--bcher-kva.example", "direct")]
-#[case::unicode_later(
-    "https://www.B\u{dc}CHER.example",
-    "www.xn--bcher-kva.example",
-    "direct"
-)]
-#[case::encode_bare("b\u{fc}cher.example", "xn--bcher-kva.example", "invalid no")]
-#[case::encode_wildcard(
-    "https://*.b\u{fc}cher.example",
-    "www.xn--bcher-kva.example",
-    "invalid no"
-)]
-#[case::decomposed(
-    "https://bu\u{0308}cher.example",
-    "xn--bcher-kva.example",
-    "invalid no"
-)]
-#[case::invisible("https://a\u{200b}uth.openai.com", "auth.openai.com", "invalid no")]
-#[case::fullwidth_first("https://\u{ff41}uth.openai.com", "auth.openai.com", "invalid no")]
-#[case::fullwidth_later("https://auth.\u{ff4f}penai.com", "auth.openai.com", "invalid no")]
-#[case::fullwidth_dot("https://auth\u{ff0e}openai.com", "auth.openai.com", "direct")]
-#[case::percent_encoded("https://%61uth.openai.com", "auth.openai.com", "proxy.local:3128")]
-#[case::empty_https("://auth.openai.com", "auth.openai.com", "direct")]
+#[case::uppercase("https://AUTH.OPENAI.COM", AUTH, "direct")]
+#[case::decode_upper("https://XN--BAD", AUTH, "invalid no")]
+#[case::decode_lower("https://xn--bad", AUTH, "invalid no")]
+#[case::empty_alabel("https://Xn--", AUTH, "invalid no")]
+#[case::decode_valid("https://XN--BCHER-KVA.example", BOOKS, "direct")]
+#[case::decode_later("https://xn--bcher-kva.XN--BAD", AUTH, "invalid no")]
+#[case::encode_bad_alabel("https://XN--BAD.b\u{fc}cher.example", AUTH, "invalid no")]
+#[case::skip_later("https://www.XN--BAD", AUTH, VIA_PROXY)]
+#[case::skip_bare("XN--BAD", AUTH, VIA_PROXY)]
+#[case::unicode_first("https://b\u{fc}cher.example", BOOKS, "direct")]
+#[case::unicode_later("https://www.B\u{dc}CHER.example", WWW_BOOKS, "direct")]
+#[case::encode_bare("b\u{fc}cher.example", BOOKS, "invalid no")]
+#[case::encode_wildcard("https://*.b\u{fc}cher.example", WWW_BOOKS, "invalid no")]
+#[case::decomposed("https://bu\u{0308}cher.example", BOOKS, "invalid no")]
+#[case::invisible("https://a\u{200b}uth.openai.com", AUTH, "invalid no")]
+#[case::fullwidth_first("https://\u{ff41}uth.openai.com", AUTH, "invalid no")]
+#[case::fullwidth_later("https://auth.\u{ff4f}penai.com", AUTH, "invalid no")]
+#[case::fullwidth_dot("https://auth\u{ff0e}openai.com", AUTH, "direct")]
+#[case::percent_encoded("https://%61uth.openai.com", AUTH, VIA_PROXY)]
+#[case::empty_https("://auth.openai.com", AUTH, "direct")]
 #[case::empty_http("://auth.openai.com", "http://auth.openai.com", "direct")]
-#[case::wrong_scheme(
-    "https://auth.openai.com",
-    "http://auth.openai.com",
-    "proxy.local:3128"
-)]
-#[case::empty_exact("://auth.openai.com", "sub.auth.openai.com", "proxy.local:3128")]
-#[case::empty_port("://auth.openai.com:443", "auth.openai.com", "proxy.local:3128")]
-#[case::positive("https://auth.openai.com:+443", "auth.openai.com", "direct")]
-#[case::fullwidth_port(
-    "https://auth.openai.com:\u{ff14}\u{ff14}\u{ff13}",
-    "auth.openai.com",
-    "direct"
-)]
-#[case::garay(
-    "https://auth.openai.com:\u{10d44}\u{10d44}\u{10d43}",
-    "auth.openai.com",
-    "invalid no"
-)]
-#[case::arabic_port(
-    "https://auth.openai.com:\u{668}_\u{664}\u{664}\u{663}",
-    "auth.openai.com:8443",
-    "direct"
-)]
-#[case::wide("https://auth.openai.com:65536", "auth.openai.com", "proxy.local:3128")]
+#[case::https_only("https://auth.openai.com", "http://auth.openai.com", VIA_PROXY)]
+#[case::empty_exact("://auth.openai.com", "sub.auth.openai.com", VIA_PROXY)]
+#[case::empty_port("://auth.openai.com:443", AUTH, VIA_PROXY)]
+#[case::positive("https://auth.openai.com:+443", AUTH, "direct")]
+#[case::fullwidth_port("https://auth.openai.com:\u{ff14}\u{ff14}\u{ff13}", AUTH, "direct")]
+#[case::garay(GARAY, AUTH, "invalid no")]
+#[case::arabic_port(ARABIC, "auth.openai.com:8443", "direct")]
+#[case::wide("https://auth.openai.com:65536", AUTH, VIA_PROXY)]
 #[case::ipv6("::1", "[::1]", "direct")]
 #[case::ipv6_tail("::1:443", "[::1:443]", "direct")]
 #[case::ipv6_signed("::1:+443", "[::1:443]", "invalid no")]
@@ -282,30 +261,84 @@ fn httpx_exchange_route() {
 #[case::ipv6_bad_literal("https://[::1:+443]", "[::1:443]", "invalid no")]
 #[case::ipv6_port("https://[::1]:+443", "[::1]", "direct")]
 #[case::ipv4_invalid("https://999.0.0.1", "example.org", "invalid no")]
-#[case::error_after_match("auth.openai.com, https://XN--BAD", "auth.openai.com", "invalid no")]
-#[case::star_clears_error("https://XN--BAD, *", "auth.openai.com", "direct")]
+#[case::error_after_match("auth.openai.com, https://XN--BAD", AUTH, "invalid no")]
+#[case::star_clears_error("https://XN--BAD, *", AUTH, "direct")]
 #[case::last_at("https://a:b@c@host/path@other:bad", "host", "direct")]
-#[case::scheme_case("HTTPS://host:443", "host", "proxy.local:3128")]
+#[case::scheme_case("HTTPS://host:443", "host", VIA_PROXY)]
 #[case::signed_zero("http://host:-0", "http://host:0", "direct")]
-#[case::negative("http://host:-80", "http://host", "proxy.local:3128")]
+#[case::negative("http://host:-80", "http://host", VIA_PROXY)]
 #[case::separator("https://host:4__43", "host", "invalid no")]
-#[case::ipv6_case("https://[::A]", "[::a]", "proxy.local:3128")]
-#[case::ipv6_spelling("0:0:0:0:0:0:0:1", "[::1]", "proxy.local:3128")]
+#[case::ipv6_case("https://[::A]", "[::a]", VIA_PROXY)]
+#[case::ipv6_spelling("0:0:0:0:0:0:0:1", "[::1]", VIA_PROXY)]
 #[case::ipv4("127.0.0.1/8", "127.0.0.1", "direct")]
-#[case::no_short_ipv4("https://127.1", "127.0.0.1", "proxy.local:3128")]
-#[case::empty_entries(" , , ", "host", "proxy.local:3128")]
-#[case::localhost("LOCALHOST", "sub.localhost", "proxy.local:3128")]
+#[case::no_short_ipv4("https://127.1", "127.0.0.1", VIA_PROXY)]
+#[case::empty_entries(" , , ", "host", VIA_PROXY)]
+#[case::localhost("LOCALHOST", "sub.localhost", VIA_PROXY)]
 #[case::subdomain(".example.com", "sub.example.com", "direct")]
-#[case::root(".example.com", "example.com", "proxy.local:3128")]
+#[case::root(".example.com", "example.com", VIA_PROXY)]
 #[case::suffix("example.com", "sub.example.com", "direct")]
-#[case::boundary("example.com", "noexample.com", "proxy.local:3128")]
-#[case::bare_alabel("xn--bcher-kva.example", "xn--bcher-kva.example", "proxy.local:3128")]
+#[case::boundary("example.com", "noexample.com", VIA_PROXY)]
+#[case::bare_alabel(BOOKS, BOOKS, VIA_PROXY)]
 #[case::noncanonical("https://xn---bbk", "host", "invalid no")]
 #[case::bad_sibling("https://xn--bcher-kva._test", "host", "invalid no")]
 #[case::replace_mount("https://", "host", "direct")]
-#[case::tied_mount("https://*", "host", "proxy.local:3128")]
-fn httpx_exclusion_route(#[case] exclusions: &str, #[case] target: &str, #[case] expected: &str) {
+#[case::tied_mount("https://*", "host", VIA_PROXY)]
+#[case::specific_mount("ftp://*", "ftp://host", "direct")]
+#[case::bad_zone("https://[::1%]", "host", "invalid no")]
+#[case::two_zones("https://[::1%a%b]", "host", "invalid no")]
+#[case::control("https://ho\tst", "host", "invalid no")]
+#[case::url_limit(&format!("https://host/{}", "a".repeat(65_523)), "host", "direct")]
+#[case::url_long(&format!("https://host/{}", "a".repeat(65_524)), "host", "invalid no")]
+#[case::digit_limit(&format!("https://host:{}", "9".repeat(4_300)), "host", VIA_PROXY)]
+#[case::digits_long(&format!("https://host:{}", "9".repeat(4_301)), "host", "invalid no")]
+#[case::after_nine("https://host:\u{66a}", "host", "invalid no")]
+#[case::label_limit(&format!("https://{}.\u{fc}", "a".repeat(63)), "host", VIA_PROXY)]
+#[case::label_long(&format!("https://{}.\u{fc}", "a".repeat(64)), "host", "invalid no")]
+#[case::leading_dash("https://-a.\u{fc}", "host", "invalid no")]
+#[case::trailing_dash("https://a-.\u{fc}", "host", "invalid no")]
+#[case::reserved("https://ab--cd.\u{fc}", "host", "invalid no")]
+#[case::escaped_alabel("https://xn--bcher-kv%61", "host", "invalid no")]
+#[case::port_only("https://:8443", "host:8443", "direct")]
+#[case::root_dot("https://a\u{ff61}b\u{3002}", "a.b.", "direct")]
+#[case::decode_limit(&format!("https://{BOOKS}.{}", "a".repeat(232)), "host", VIA_PROXY)]
+#[case::decode_long(&format!("https://{BOOKS}.{}", "a".repeat(233)), "host", "invalid no")]
+#[case::encode_limit(&format!("https://{}\u{fc}", "a.".repeat(123)), "host", VIA_PROXY)]
+#[case::encode_long(&format!("https://{}\u{fc}", "a.".repeat(124)), "host", "invalid no")]
+#[case::star_first(" *, https://XN--BAD", AUTH, "direct")]
+#[case::empty_port_text("https://host:", "host:80", "direct")]
+#[case::spaced_port("https://host: +0080 /path", "host:80", "direct")]
+#[case::port_sign("https://host:+", "host", "invalid no")]
+#[case::leading_separator("https://host:_443", "host", "invalid no")]
+#[case::trailing_separator("https://host:443_", "host", "invalid no")]
+#[case::http_default("http://host:80", "http://host:81", "direct")]
+#[case::ws_default("ws://host:80", "ws://host:81", "direct")]
+#[case::wss_default("wss://host:443", "wss://host:81", "direct")]
+#[case::ftp_default("ftp://host:21", "ftp://host:81", "direct")]
+#[case::bare_port("host:443", "host", VIA_PROXY)]
+#[case::explicit_port("://host:443", "http://host:443", "direct")]
+#[case::ipv6_scope("fe80::1%eth0", "[fe80::1]", VIA_PROXY)]
+#[case::ipv4_leading_zero("https://01.2.3.4", "1.2.3.4", "invalid no")]
+#[case::ipv4_shaped_bare("999.0.0.1", "host", VIA_PROXY)]
+#[case::no_subdomain(".example.com", ".example.com", VIA_PROXY)]
+#[case::no_prefix("example.com", ".example.com", VIA_PROXY)]
+#[case::empty_inner_label("https://b\u{fc}cher..example", "host", "invalid no")]
+#[case::valid_dash("https://a-b.b\u{fc}cher", "a-b.xn--bcher-kva", "direct")]
+#[case::mixed_alabel(
+    "https://xn--bcher-kva.b\u{fc}cher",
+    "xn--bcher-kva.xn--bcher-kva",
+    "direct"
+)]
+#[case::emoji("https://\u{1f600}.example", "host", "invalid no")]
+#[case::emoji_alabel("https://xn--e28h.example", "host", "invalid no")]
+#[case::tatweel("https://a\u{640}b.example", "host", "invalid no")]
+#[case::middle_dot("https://l\u{b7}l.example", "xn--ll-0ea.example", "direct")]
+#[case::misplaced_dot("https://a\u{b7}b.example", "host", "invalid no")]
+#[case::valid_tsek("https://a\u{f0b}b.example", "host", VIA_PROXY)]
+#[case::iteration_mark("https://a\u{3031}b.example", "host", "invalid no")]
+#[case::connector("https://a\u{203f}b.example", "host", "invalid no")]
+fn httpx_exclusion_route(#[case] exclusions: &str, #[case] url: &str, #[case] expected: &str) {
     let policy = resolve_httpx(&BTreeMap::from([
+        ("ALL_PROXY".to_owned(), PROXY.to_owned()),
         ("HTTPS_PROXY".to_owned(), PROXY.to_owned()),
         ("HTTP_PROXY".to_owned(), PROXY.to_owned()),
         ("NO_PROXY".to_owned(), exclusions.to_owned()),
@@ -317,12 +350,21 @@ fn httpx_exclusion_route(#[case] exclusions: &str, #[case] target: &str, #[case]
     } else {
         assert!(!policy.primary.contains_key("no"));
     }
-    let prefix = if target.contains("://") {
-        ""
-    } else {
-        "https://"
-    };
-    assert_eq!(render(&policy, &format!("{prefix}{target}")), expected);
+    if exclusions.split(',').any(|entry| entry.trim() == "*") {
+        assert!(policy.primary.is_empty());
+    }
+    let prefix = if url.contains("://") { "" } else { "https://" };
+    assert_eq!(render(&policy, &format!("{prefix}{url}")), expected);
+}
+
+#[test]
+fn httpx_invalid_without_proxy() {
+    let policy = resolve_httpx(&BTreeMap::from([(
+        "NO_PROXY".to_owned(),
+        "host:bad".to_owned(),
+    )]));
+    assert!(matches!(policy.primary.get("no"), Some(ProxyRoute::Invalid { name }) if name == "no"));
+    assert_eq!(render(&policy, "https://other.example"), "invalid no");
 }
 
 #[test]
