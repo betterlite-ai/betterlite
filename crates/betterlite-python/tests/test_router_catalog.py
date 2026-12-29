@@ -361,7 +361,7 @@ def test_settings_early_reader(monkeypatch: pytest.MonkeyPatch) -> None:
     assert router.fallbacks == settings["fallbacks"]
 
 
-def test_settings_validation(routers: tuple[Router, Peer]) -> None:
+def test_settings_order(routers: tuple[Router, Peer]) -> None:
     router, _ = routers
     with pytest.raises(ValueError, match="timeout"):
         router.update_settings(num_retries=0, timeout="bad", retry_after=1)
@@ -369,6 +369,11 @@ def test_settings_validation(routers: tuple[Router, Peer]) -> None:
     assert router.get_settings()["retry_after"] == 0
     with pytest.raises(ValueError, match="retry_policy"):
         router.update_settings(retry_policy={"RateLimitErrorRetries": "bad"})
+    router.tag_routing_prefix = "route:"
+    with pytest.raises(ValueError, match="tag_routing_prefix"):
+        router.update_settings(tag_routing_prefix=7)
+    router.update_settings(timeout=5)
+    assert (router.timeout, router.get_settings()["tag_routing_prefix"]) == (5, "route:")
 
 
 def test_settings_groups(routers: tuple[Router, Peer]) -> None:

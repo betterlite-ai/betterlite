@@ -223,21 +223,13 @@ def test_settings_direct_policy(routers: tuple[Router, Peer]) -> None:
 
 
 @pytest.mark.usefixtures("provider")
-def test_select_completion_prefix() -> None:
-    router = Router(deepcopy(cases.RANKED_ROWS), enable_tag_filtering=True, num_retries=0)
+def test_select_completion_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    router = Router(deepcopy(cases.RANKED_ROWS), num_retries=0)
+    router.update_settings(enable_tag_filtering=True)
     router.tag_routing_prefix = "route:"
     call = router.acompletion("pool", PROMPT, metadata={"tags": ["route:deep"]})
     assert hidden(asyncio.run(call), "model_id") == "deep"
-
-
-def test_settings_invalid_prefix() -> None:
-    router = Router(tag_routing_prefix="route:")
-    with pytest.raises(ValueError, match="tag_routing_prefix"):
-        router.update_settings(tag_routing_prefix=7)
-    timeout = 5
-    router.update_settings(timeout=timeout)
-    assert router.get_settings()["tag_routing_prefix"] == "route:"
-    assert router.timeout == timeout
 
 
 def test_settings_alias_order(routers: tuple[Router, Peer]) -> None:

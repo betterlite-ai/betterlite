@@ -28,7 +28,7 @@ pub(super) fn startup(router: &NativeRouter, allowed: Option<u32>) -> PyResult<V
     let cooldown = router.caches.cooldowns.applied.cooldown_time();
     let context = fallback_list(&config.context_window_fallbacks)?;
     let policy = checked(serde_json::to_value(&retries.policies.global))?;
-    let mut values = Values::new();
+    let mut values = routing_defaults();
     let mut put = |name: &str, value| values.insert(name.to_owned(), value);
     put("num_retries", JsonValue::from(retries.num_retries));
     put("retry_policy", policy);
@@ -37,16 +37,6 @@ pub(super) fn startup(router: &NativeRouter, allowed: Option<u32>) -> PyResult<V
     put("cooldown_time", JsonValue::from(cooldown.0));
     put("fallbacks", fallback_list(&config.fallbacks)?);
     put("context_window_fallbacks", context);
-    let empty = JsonValue::Object(iter::empty().collect());
-    let strategy = Strategy::SimpleShuffle.wire_name();
-    put("routing_strategy", JsonValue::from(strategy));
-    put(ARGS, empty.clone());
-    put("model_group_alias", empty.clone());
-    put("model_group_retry_policy", empty);
-    put("retry_after", JsonValue::from(0_i64));
-    put("tag_routing_prefix", JsonValue::from(""));
-    put("enable_weighted_failover", JsonValue::Bool(false));
-    put("enable_tag_filtering", JsonValue::Bool(false));
     Ok(values)
 }
 fn failure(name: &str, error: &dyn Display) -> RouterSettingsError {
@@ -191,13 +181,11 @@ impl RouterSettingsTarget for Target {
     fn publish(&mut self, values: &Values) -> Update {
         let mut settings = values.clone();
         let raw = settings.remove("model_group_alias");
-        let prefix = settings.remove("tag_routing_prefix");
+        let prefix = settings.remove("tag_routing_prefix").unwrap_or_default();
         let mut applied = AppliedSettings::from_values(&settings)?;
-        if let Some(value) = prefix {
-            let parsed = Option::<String>::deserialize(value)
-                .map_err(|error| failure("tag_routing_prefix", &error))?;
-            applied.tag_routing_prefix = Some(parsed.unwrap_or_default());
-        }
+        let parsed = Option::<String>::deserialize(prefix)
+            .map_err(|error| failure("tag_routing_prefix", &error))?;
+        applied.tag_routing_prefix = Some(parsed.unwrap_or_default());
         if let Some(value) = raw {
             let targets = aliases(&value)?;
             let updated = alias::from_config(&targets);
@@ -261,13 +249,10 @@ enum RuntimeAlias {
     Item { model: String, hidden: bool },
 }
 fn aliases(value: &JsonValue) -> Update<IndexMap<String, GroupAlias>> {
-    let raw = if value.is_array() {
-        serde_seq::deserialize(value)
-    } else {
-        Option::<IndexMap<String, RuntimeAlias>>::deserialize(value).map(Option::unwrap_or_default)
-    }
-    .map_err(|error| failure("model_group_alias", &error))?;
-    let targets = raw.into_iter().map(|(name, target)| {
+    let raw = Option::<IndexMap<String, RuntimeAlias>>::deserialize(value)
+        .or_else(|_object| serde_seq::deserialize(value).map(Some))
+        .map_err(|error| failure("model_group_alias", &error))?;
+    let targets = raw.unwrap_or_default().into_iter().map(|(name, target)| {
         let (model, hidden) = match target {
             RuntimeAlias::Name(model) => (model, false),
             RuntimeAlias::Item { model, hidden } => (model, hidden),
@@ -291,6 +276,21 @@ fn dump(group: &RoutingGroup, mut row: JsonObject, args: &mut GroupArgs) -> Upda
         }
     }
     serde_json::to_value(row).map_err(|error| failure("routing_groups", &error))
+}
+fn routing_defaults() -> Values {
+    let empty = JsonValue::Object(iter::empty().collect());
+    let strategy = Strategy::SimpleShuffle.wire_name();
+    let defaults = [
+        ("routing_strategy", JsonValue::from(strategy)),
+        (ARGS, empty.clone()),
+        ("model_group_alias", empty.clone()),
+        ("model_group_retry_policy", empty),
+        ("retry_after", JsonValue::from(0_i64)),
+        ("tag_routing_prefix", JsonValue::from("")),
+        ("enable_weighted_failover", JsonValue::Bool(false)),
+        ("enable_tag_filtering", JsonValue::Bool(false)),
+    ];
+    Values::from(defaults.map(|(key, value)| (key.to_owned(), value)))
 }
 fn fallback_list(rows: &Json) -> PyResult<JsonValue> {
     if rows == &Json::Null {
