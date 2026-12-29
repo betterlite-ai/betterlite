@@ -480,7 +480,8 @@ fn latest_finish_reason_wins() {
     let next = r#"[{"index":0,"delta":{"content":"!"},"finish_reason":"length"}]"#;
     let opening = push_unpriced(&mut usage, first).unwrap();
     let continued = push_unpriced(&mut usage, next).unwrap();
-    let content = serde_json::to_string(&[opening, continued]).unwrap();
+    let tail = push_unpriced(&mut usage, r#"[{"index":0,"delta":{"content":"more"}}]"#).unwrap();
+    let content = serde_json::to_string(&[opening, continued, tail]).unwrap();
     assert!(!content.contains("finish_reason"));
     let frames = finished(&mut usage);
     assert_eq!(frames.len(), 2);
