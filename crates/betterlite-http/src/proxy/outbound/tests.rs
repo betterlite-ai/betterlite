@@ -173,12 +173,12 @@ fn replays_the_set_cookie_corpus(#[files("fuzz/corpus/set_cookie/*")] path: Path
     };
     let parsed = parse_redirect_cookie(text, &url);
     let name = path.file_name().unwrap().to_str().unwrap();
-    if name.starts_with("reject-") {
-        assert!(parsed.is_none());
-    } else if name.starts_with("accept-") {
-        let (cookie, _) = parsed.unwrap();
+    if let Some((cookie, _)) = parsed {
+        assert!(!name.starts_with("reject-"));
         assert!(cookie.path.starts_with('/'));
         assert_eq!(cookie_path(&cookie.path), cookie.path.as_ref());
+    } else {
+        assert!(!name.starts_with("accept-"));
     }
 }
 
