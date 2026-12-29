@@ -89,6 +89,7 @@ impl CacheInvalidator for DiscoveryInvalidator {
 
 impl ServerDefinitionCaches for ConfigLoad<'_> {
     fn invalidate(&self, server_id: &str) {
+        self.invalidator.invalidate_server(server_id);
         let latest = &self.sink.latest;
         let mut revisions = latest.lock().unwrap_or_else(PoisonError::into_inner);
         revisions.insert(server_id.to_owned(), Arc::clone(&self.revision));
@@ -150,8 +151,8 @@ pub struct RegistryToolSink {
 
 pub(super) struct ConfigLoad<'load> {
     pub(super) sink: &'load RegistryToolSink,
+    pub(super) invalidator: &'load DiscoveryInvalidator,
     pub(super) servers: SharedRegistry,
-    pub(super) slots: Arc<McpSlots>,
     pub(super) staged: Mutex<StagedTools>,
     pub(super) revision: Arc<()>,
 }
@@ -173,7 +174,7 @@ impl OpenApiToolSink for ConfigLoad<'_> {
         }
     }
 
-    // Both spellings follow the final prefix chosen at publication.
+    // Publication derives both spellings from the configured prefix.
     fn set_tool_owner(&self, _: &str, _: &str) {}
 
     // McpRegistry runs initialize_tool_owners once the config load returns, since that pass needs the mutator

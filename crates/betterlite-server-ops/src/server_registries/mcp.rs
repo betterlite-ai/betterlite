@@ -29,10 +29,10 @@ use betterlite_mcp::oauth_metadata_cache::OAuthMetadataCache;
 use betterlite_mcp::registry::servers::SharedRegistry;
 use betterlite_mcp::registry_reload::RegistryMutator;
 use betterlite_mcp::registry_reload::cleanup::{
-    ToolRoutingCleanup as _, config_snapshot, take_config,
+    ToolRoutingCleanup as _, config_snapshot, install_config, take_config,
 };
 use betterlite_mcp::registry_reload::owners::ToolOwnerInitialization as _;
-use betterlite_mcp::registry_reload::ports::SharedToolOwners;
+use betterlite_mcp::registry_reload::ports::{SharedToolOwners, ToolRegistrySink as _};
 use betterlite_mcp::server_build::ServerBuilder;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
@@ -150,26 +150,17 @@ impl McpRegistry {
             serde_json::from_value(aliases.cloned().unwrap_or(JsonValue::Null))
                 .map_err(|source| McpRegistryError::AliasesShape { source })?;
         let parts = &self.parts;
-        let snapshot = config_snapshot(&self.servers).await;
-        let slots = McpSlots::new(
-            Arc::clone(&snapshot),
-            parts.fetcher.clone(),
-            TokioClock,
-            parts.discovery.clone(),
-            parts.tasks.clone(),
-        );
         let load = ConfigLoad {
             sink: &parts.sink,
-            servers: snapshot,
-            slots: Arc::new(slots),
+            invalidator: &parts.invalidator,
+            servers: config_snapshot(&self.servers).await,
             staged: Mutex::default(),
             revision: Arc::default(),
         };
-        let mut builder = self.builder();
-        builder.slots = load.slots.as_ref();
+        let builder = self.builder();
         let loader = ConfigLoader {
             builder: &builder,
-            slots: &load.slots,
+            slots: &self.slots,
             registry: Arc::clone(&load.servers),
             dcr: &parts.dcr,
             tools: &load,
@@ -190,7 +181,7 @@ impl McpRegistry {
         aliases: Option<&JsonValue>,
     ) -> Result<(), McpRegistryError> {
         let load = self.stage_config(servers, aliases).await?;
-        self.publish_config(load).await?;
+        self.publish_config(load).await;
         // load_servers_from_config ends with initialize_tool_name_to_mcp_server_name_mapping
         if self.lister.lister.initialized() {
             self.mutator(&self.builder()).initialize_tool_owners();
@@ -198,12 +189,9 @@ impl McpRegistry {
         Ok(())
     }
 
-    async fn publish_config(&self, load: ConfigLoad<'_>) -> Result<(), McpRegistryError> {
+    async fn publish_config(&self, load: ConfigLoad<'_>) {
         let batch = load.staged.into_inner();
         let mut specs = batch.unwrap_or_else(PoisonError::into_inner);
-        for id in specs.keys() {
-            load.slots.invalidate_state(id);
-        }
         let staged = take_config(&load.servers, &specs).await;
         let mut held = self.servers.write().await;
         let revisions = &load.sink.latest;
@@ -213,9 +201,9 @@ impl McpRegistry {
                 .get(id)
                 .is_some_and(|token| Arc::ptr_eq(token, &load.revision))
         });
-        self.mutator(&self.builder())
-            .install_config(&mut held, staged, specs)?;
+        let change = install_config(&mut held, staged, specs, &self.prefixes);
         drop(latest);
+        load.sink.publish_tools(change, &self.owners);
         let configured = held
             .get_registry()
             .into_iter()
@@ -226,7 +214,6 @@ impl McpRegistry {
             .config_servers
             .write()
             .unwrap_or_else(PoisonError::into_inner) = configured;
-        Ok(())
     }
 
     fn builder(&self) -> McpBuilder<'_> {

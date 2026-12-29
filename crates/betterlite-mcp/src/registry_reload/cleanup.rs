@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
-use std::mem;
 use std::sync::{Arc, PoisonError};
 
 use betterlite_http::user_url::validate::Resolve;
@@ -13,7 +12,6 @@ use super::ports::{
     CacheInvalidator, Names, ServerNames, ServerRows, ServerTools, SharedRegistrations,
     SharedToolOwners, StagedTools, ToolChange, ToolLister, ToolRegistrySink,
 };
-use super::prefix_owners::prefix_owners;
 use super::registration::{Source, Visible};
 use super::reload::RegistryReload as _;
 use crate::config_loader::ports::{DcrHydrator, InstructionsCache};
@@ -22,7 +20,6 @@ use crate::oauth_discovery::fetch::MetadataFetcher;
 use crate::registry::servers::{ServerRegistry, SharedRegistry};
 use crate::registry::tool_owner::ToolOwners;
 use crate::server_build::{Decryptor, DeferredSlots, StdioPolicy};
-use crate::server_oauth::unresolved::requires_discovery;
 use crate::server_record::MCPServer;
 use crate::server_utils::names::add_server_prefix_to_name;
 use crate::server_utils::prefixes::{PrefixPolicy, get_server_prefix, iter_known_server_prefixes};
@@ -31,13 +28,6 @@ use crate::tool_registry::registry::ToolRegistry;
 // LiteLLM's _cleanup_server_tool_routing_artifacts and _owned_mapping_values, on a trait because the workspace denies multiple_inherent_impl
 pub trait ToolRoutingCleanup {
     fn reload_and_prune_owners(&self) -> impl Future<Output = Result<(), MutationError>> + Send;
-
-    fn install_config(
-        &self,
-        live: &mut ServerRegistry,
-        staged: IndexMap<String, MCPServer>,
-        specs: StagedTools,
-    ) -> Result<(), MutationError>;
 
     fn cleanup_tool_routing_artifacts(&self, server: &MCPServer);
 
@@ -87,50 +77,6 @@ where
         Ok(())
     }
 
-    fn install_config(
-        &self,
-        live: &mut ServerRegistry,
-        mut staged: IndexMap<String, MCPServer>,
-        mut specs: StagedTools,
-    ) -> Result<(), MutationError> {
-        staged.retain(|id, _| specs.contains_key(id));
-        let servers = live.config_servers.values().chain(live.db_servers.values());
-        let mut used = prefix_owners(servers, "");
-        for (id, server) in &mut staged {
-            let Some(old) = server.fields.short_prefix.take() else {
-                continue;
-            };
-            self.builder.assign_unique_short_prefix(server, &used)?;
-            let prefix = get_server_prefix(server, &self.builder.prefixes);
-            used.insert(prefix.clone(), id.clone());
-            if prefix == old {
-                continue;
-            }
-            let tools = specs.entry(id.clone()).or_default();
-            for (name, mut tool) in mem::take(tools) {
-                let updated = name.replacen(&old, &prefix, 1);
-                Arc::make_mut(&mut tool).name.clone_from(&updated);
-                tools.insert(updated, tool);
-            }
-        }
-        for (id, server) in &staged {
-            if live.db_servers.contains_key(id) {
-                continue;
-            }
-            self.caches.invalidate_server(id);
-            let fields = &server.fields;
-            let deferred =
-                requires_discovery(fields.url.as_deref(), fields.issuer_is_anchored, server);
-            self.slots.set_deferred(id, deferred);
-            drop(self.slots.prime_one(server));
-        }
-        live.config_servers.extend(staged);
-        let names = server_names(live, &self.builder.prefixes);
-        self.tools
-            .publish_tools(ToolChange::Configure(specs, names), &self.owners);
-        Ok(())
-    }
-
     // LiteLLM's _cleanup_server_tool_routing_artifacts
     fn cleanup_tool_routing_artifacts(&self, server: &MCPServer) {
         self.caches.invalidate_server(&server.fields.server_id);
@@ -174,6 +120,17 @@ pub async fn take_config(
         .keys()
         .filter_map(|id| held.config_servers.swap_remove_entry(id))
         .collect()
+}
+
+pub fn install_config(
+    live: &mut ServerRegistry,
+    mut staged: IndexMap<String, MCPServer>,
+    specs: StagedTools,
+    policy: &PrefixPolicy,
+) -> ToolChange {
+    staged.retain(|id, _| specs.contains_key(id));
+    live.config_servers.extend(staged);
+    ToolChange::Configure(specs, server_names(live, policy))
 }
 
 pub(super) fn server_names(servers: &ServerRegistry, policy: &PrefixPolicy) -> ServerNames {

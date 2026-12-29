@@ -1,6 +1,5 @@
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_mcp::config_loader::error::ConfigError;
-use betterlite_mcp::server_utils::prefixes::compute_short_server_prefix;
 use futures_util::FutureExt as _;
 
 use super::error::McpRegistryError;
@@ -101,7 +100,7 @@ async fn config_waits_for_publication() {
     drop(snapshot.try_write().unwrap());
     assert!(live.tools.get_tool("docs-read").is_none());
     drop(writer);
-    publishing.await.unwrap();
+    publishing.await;
     assert!(live.tools.get_tool("docs-read").is_some());
     assert_routes(&live, "reader", "docs", "read").await;
     live.reload_servers_from_database().await.unwrap();
@@ -201,8 +200,8 @@ async fn reversed_config_publications() {
         .await
         .unwrap();
     assert!(registered_urls(&live).await.is_empty());
-    live.publish_config(second).await.unwrap();
-    live.publish_config(first).await.unwrap();
+    live.publish_config(second).await;
+    live.publish_config(first).await;
     assert_eq!(registered_urls(&live).await, [Some(new)]);
     assert_routes(&live, "id", "docs", "read").await;
     assert_eq!(invoke(&live, "docs-read").await, "new");
@@ -230,85 +229,4 @@ async fn config_snapshot_keeps_db_ids() {
         [Some("https://database.test/mcp".to_owned())]
     );
     assert!(live.config_servers.read().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn overlapping_short_prefixes() {
-    let mut live = registry(&config());
-    live.prefixes.short_prefix_enabled = true;
-    live.parts.spec_fetcher.validation = false;
-    let mut tasks = JoinSet::new();
-    let dir = TempDir::new().unwrap();
-    let local = operation_spec(&dir, "read").await;
-    let started = Arc::new(Notify::new());
-    let resume = Arc::new(Notify::new());
-    let pending = delayed_config_spec(&mut tasks, Arc::clone(&started), Arc::clone(&resume)).await;
-    let (slow, _) = upstream(&mut tasks, "slow").await;
-    let (fast, _) = upstream(&mut tasks, "fast").await;
-    let natural = compute_short_server_prefix("config-2", 0).unwrap();
-    assert_eq!(
-        compute_short_server_prefix("config-129", 0).unwrap(),
-        natural
-    );
-    let next = compute_short_server_prefix("config-129", 1).unwrap();
-    let first = serde_json::from_str(&format!(
-        r#"{{"slow":{{"server_id":"config-129","transport":"http","url":"{slow}","spec_path":"{pending}"}}}}"#
-    )).unwrap();
-    let second = serde_json::from_str(&format!(
-        r#"{{"fast":{{"server_id":"config-2","transport":"http","url":"{fast}","spec_path":"{local}"}}}}"#
-    )).unwrap();
-    let concurrent = async {
-        started.notified().await;
-        live.load_servers_from_config(&second, None).await.unwrap();
-        assert_routes(&live, "config-2", &natural, "read").await;
-        resume.notify_one();
-    };
-    run_overlapping(&live, &first, concurrent).await;
-    assert_routes(&live, "config-129", &next, "read").await;
-    let fast_name = format!("{natural}-read");
-    assert_eq!(live.owners.read().unwrap().mapping[&fast_name], natural);
-    assert_eq!(invoke(&live, &fast_name).await, "fast");
-    assert_eq!(invoke(&live, &format!("{next}-read")).await, "slow");
-    tasks.shutdown().await;
-}
-
-#[tokio::test]
-async fn deferred_discovery_on_publish() {
-    let mut live = registry(&config());
-    live.parts.spec_fetcher.validation = false;
-    let mut tasks = JoinSet::new();
-    let started = Arc::new(Notify::new());
-    let resume = Arc::new(Notify::new());
-    let pending = delayed_config_spec(&mut tasks, Arc::clone(&started), Arc::clone(&resume)).await;
-    let (url, _) = upstream(&mut tasks, "replacement").await;
-    let initial = docs_config("old", "https://old.test", "");
-    live.load_servers_from_config(&initial, None).await.unwrap();
-    let replacement = serde_json::from_str(&format!(
-        r#"{{"docs":{{"server_id":"id","transport":"http","url":"{url}","spec_path":"{pending}","auth_type":"oauth2","oauth2_flow":"authorization_code"}}}}"#
-    )).unwrap();
-    let unrelated = async {
-        started.notified().await;
-        assert!(!live.slots.slot_exists("id"));
-        let other =
-            serde_json::from_str(r#"{"other":{"transport":"http","url":"https://other.test"}}"#)
-                .unwrap();
-        live.load_servers_from_config(&other, None).await.unwrap();
-        live.parts.tasks.close();
-        live.parts.tasks.wait().await;
-        live.parts.tasks.reopen();
-        assert!(!live.slots.slot_exists("id"));
-        resume.notify_one();
-    };
-    run_overlapping(&live, &replacement, unrelated).await;
-    assert!(live.slots.slot_exists("id"));
-    assert_routes(&live, "id", "docs", "read").await;
-    live.parts.tasks.close();
-    live.parts.tasks.wait().await;
-    assert!(live.slots.slot_exists("id"));
-    let held = live.servers.read().await;
-    let server = held.server_by_id("id", None).unwrap();
-    let attempt = live.slots.prime_one(server).unwrap();
-    assert!(attempt.borrow().is_some());
-    drop(held);
-    tasks.shutdown().await;
 }
