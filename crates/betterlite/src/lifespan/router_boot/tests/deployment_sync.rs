@@ -12,6 +12,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_models::provider_model_sets::ProviderModelSet;
 use betterlite_models::reload::{BundledSource, ReloadOutcome};
 use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_server::proxy_router::registrations::RouterRegistrations;
 use betterlite_server_ops::periodic_reloads::sources::{
     HttpCatalogSource, ModelCostMapSource as _, catalog_service, catalog_source,
@@ -106,13 +107,7 @@ fn upsert_at_the_history_limit_keeps_new_prices_and_fast_mode() {
     let env = BootEnv::new(environment(&[]));
     let (port, _source) = boot(&env);
     let router = env.router().unwrap();
-    let mut before = router.registry.lock().unwrap();
-    let sets = &mut before.provider_sets.sets;
-    let count = sets.values().map(BTreeSet::len).sum::<usize>();
-    sets.entry(ProviderModelSet::Anthropic)
-        .or_default()
-        .extend((count..20_000).map(|id| format!("inactive-{id}")));
-    drop(before);
+    fill_history(&router);
     let deployment = serde_json::from_str(
         r#"{"model_name":"fresh","litellm_params":{"model":"openai/gpt-4o"},
         "model_info":{"id":"fresh-id","litellm_provider":"openai",
@@ -133,4 +128,80 @@ fn upsert_at_the_history_limit_keeps_new_prices_and_fast_mode() {
     let retained = &after.provider_sets.sets;
     assert!(retained[&ProviderModelSet::OpenAiChatCompletion].contains("fresh-id"));
     assert!(!retained[&ProviderModelSet::Anthropic].contains("inactive-19999"));
+}
+
+fn fill_history(router: &ProxyRouter) {
+    let mut before = router.registry.lock().unwrap();
+    let sets = &mut before.provider_sets.sets;
+    let count = sets.values().map(BTreeSet::len).sum::<usize>();
+    sets.entry(ProviderModelSet::Anthropic)
+        .or_default()
+        .extend((count..20_000).map(|id| format!("inactive-{id}")));
+    drop(before);
+}
+
+fn openrouter_entry(id: &str, model: &str) -> JsonObject {
+    let raw = format!(
+        r#"{{"model_name":"route","litellm_params":{{"model":"openrouter/{model}"}},
+        "model_info":{{"id":"{id}","litellm_provider":"openrouter"}}}}"#
+    );
+    serde_json::from_str(&raw).unwrap()
+}
+
+#[test]
+fn upsert_at_capacity_routes_normalized_openrouter_names() {
+    let env = BootEnv::new(environment(&[]));
+    let (port, _source) = boot(&env);
+    let router = env.router().unwrap();
+    let wildcard = serde_json::from_str(
+        r#"{"model_name":"openrouter/*","litellm_params":{"model":"openrouter/*"},"model_info":{"id":"wild"}}"#,
+    ).unwrap();
+    assert!(port.upsert_deployment(wildcard));
+    let stable = serde_json::from_str(
+        r#"{"model_name":"fixed","litellm_params":{"model":"openai/stable-backend"},
+        "model_info":{"id":"fixed/id","litellm_provider":"openai"}}"#,
+    )
+    .unwrap();
+    assert!(port.upsert_deployment(stable));
+    fill_history(&router);
+    assert!(port.upsert_deployment(openrouter_entry("fresh-id", "fresh")));
+    let ids = router
+        .catalog_queries(&router.catalog_snapshot(), &router.indexes_snapshot())
+        .lookup
+        .candidate_model_ids("fresh", None)
+        .unwrap();
+    assert!(ids.contains("wild"));
+    let registry = router.registry.lock().unwrap();
+    let memberships = &registry.provider_sets.sets;
+    assert!(memberships[&ProviderModelSet::Openrouter].contains("fresh"));
+    assert!(memberships[&ProviderModelSet::OpenAiChatCompletion].contains("fixed/id"));
+}
+
+#[test]
+fn replacements_and_deletions_cannot_keep_unbounded_registration_history() {
+    let env = BootEnv::new(environment(&[]));
+    let (port, _source) = boot(&env);
+    let router = env.router().unwrap();
+    assert!(port.upsert_deployment(openrouter_entry("repointed", "first")));
+    assert!(port.upsert_deployment(openrouter_entry("repointed", "second")));
+    assert!(port.upsert_deployment(openrouter_entry("deleted", "third")));
+    port.delete_deployment("deleted");
+    fill_history(&router);
+    assert!(port.upsert_deployment(openrouter_entry("last", "fourth")));
+    let after = router.registry.lock().unwrap();
+    let sets = &after.provider_sets.sets;
+    assert!(sets.values().map(BTreeSet::len).sum::<usize>() <= 20_000);
+    let names = &sets[&ProviderModelSet::Openrouter];
+    assert!(names.contains("second"));
+    assert!(names.contains("fourth"));
+    assert!(!names.contains("first"));
+    assert!(!names.contains("third"));
+    assert!(!names.contains("deleted"));
+    drop(after);
+    assert!((router.inferred)("deleted").is_none());
+    port.delete_deployment("last");
+    fill_history(&router);
+    assert!(port.upsert_deployment(openrouter_entry("replacement", "fifth")));
+    assert!((router.inferred)("fourth").is_none());
+    assert_eq!((router.inferred)("second").as_deref(), Some("openrouter"));
 }

@@ -25,14 +25,15 @@ use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
 use serde_json::value::RawValue;
 
-use super::build::{GROUP_INFO_CAPACITY, Tables, inferred_names, resolve_embedding_candidates};
+use super::build::{GROUP_INFO_CAPACITY, Tables, resolve_embedding_candidates};
 use super::construction::{RouterCosts, registered_cost_map};
 use super::error::ProxyRouterError;
 use super::indexes::RouterIndexes;
 use super::model_info::live_snapshot::LiveCostSnapshot;
 use super::model_info::{MODEL_INFO_CAPACITY, RouterMetadata, SelfHostedLookups};
+use super::parameters::inferred_names;
 use super::parts::RouterParts;
-use super::{RouterRegistry, follow};
+use super::{RouterRegistry, active_memberships, follow};
 
 pub type InferredProvider = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
@@ -113,7 +114,7 @@ impl ProxyRouter {
         RouterSources: From<Sources>,
     {
         let tables = Tables::load(&parts, RouterSources::from(sources), &metadata)?;
-        let costs = registered_cost_map(&tables.registry, Arc::clone(&tables.snapshot))?;
+        let costs = registered_cost_map(&tables.registry, Arc::clone(&tables.snapshot), None)?;
         let cost_map = Arc::new(RwLock::new(Arc::clone(&costs)));
         Ok(Self {
             catalog: RwLock::new(tables.catalog),
@@ -253,7 +254,9 @@ impl ProxyRouter {
 
     // Swaps in the map rebuilt from the registry; the caller swaps the live snapshot after it, so its caches never hold a record of the old map.
     pub fn refresh_cost_map(&self, registry: &ModelRegistry) -> Result<(), ProxyRouterError> {
-        let rebuilt = registered_cost_map(registry, Arc::clone(&self.costs().snapshot))?;
+        let snapshot = Arc::clone(&self.costs().snapshot);
+        let retained = active_memberships(self, registry);
+        let rebuilt = registered_cost_map(registry, snapshot, retained.as_ref())?;
         *self
             .cost_map
             .write()
@@ -263,9 +266,7 @@ impl ProxyRouter {
 
     pub fn follow(&self, snapshot: &CatalogSnapshot) -> Result<(), ProxyRouterError> {
         let mut registry = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
-        follow::follow(self, &mut registry, snapshot)?;
-        drop(registry);
-        Ok(())
+        follow::follow(self, &mut registry, snapshot)
     }
 
     // The live cost entries and read caches of one consistent moment; store_live_cost swaps in the next snapshot.

@@ -12,7 +12,7 @@ use betterlite_models::model_registration::{
     CostMapFetcher, JsonObject, ModelCostEntries, ModelRegistry, RegistrationEnvironment,
 };
 use betterlite_models::price_fields::PriceFields;
-use betterlite_models::provider_model_sets::ProviderModelSet as Set;
+use betterlite_models::provider_model_sets::{ProviderModelSet as Set, ProviderModelSets};
 use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, resolve};
 use betterlite_models::source::CatalogSnapshot;
 use betterlite_router::access_windows::window::access_windows_config_error;
@@ -30,7 +30,6 @@ use futures_util::FutureExt as _;
 use jiff::tz::TimeZoneDatabase;
 use uuid::Uuid;
 
-use super::active_memberships;
 use super::error::ProxyRouterError;
 use super::model_info::RouterModelInfo;
 use super::parameters::PrefixMemberships;
@@ -213,7 +212,11 @@ pub(super) const INFERENCE: &[(Set, &str)] = &[
     (Set::GradientAi, "gradient_ai"),
 ];
 
-pub(super) fn add_provider_hint(catalog: &mut ModelCatalog, name: &str, slug: &str) {
+pub(super) fn add_provider_hint<'a>(
+    catalog: &'a mut ModelCatalog,
+    name: &str,
+    slug: &str,
+) -> &'a mut CatalogEntry {
     let entry = catalog
         .entries
         .entry(name.to_owned())
@@ -223,7 +226,11 @@ pub(super) fn add_provider_hint(catalog: &mut ModelCatalog, name: &str, slug: &s
             prices: PriceFields::default(),
         });
     slug.clone_into(&mut entry.fields.metadata.litellm_provider);
-    catalog.lookup.insert(name.to_owned(), Arc::from(name));
+    catalog
+        .lookup
+        .entry(name.to_owned())
+        .or_insert_with(|| Arc::from(name));
+    entry
 }
 
 pub struct RouterCosts {
@@ -238,9 +245,9 @@ pub struct RouterCosts {
 pub(super) fn registered_cost_map(
     registry: &ModelRegistry,
     snapshot: Arc<CatalogSnapshot>,
+    retained: Option<&ProviderModelSets>,
 ) -> Result<Arc<RouterCosts>, ProxyRouterError> {
-    let retained = active_memberships(registry);
-    let memberships = retained.as_ref().unwrap_or(&registry.provider_sets);
+    let memberships = retained.unwrap_or(&registry.provider_sets);
     let bytes = serde_json::to_vec(&registry.model_cost)?;
     let entries = serde_json::from_slice(&bytes)?;
     let vertex = VertexModelSets::build(&entries);

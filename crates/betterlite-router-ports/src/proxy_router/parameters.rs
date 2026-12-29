@@ -1,7 +1,10 @@
 use std::collections::BTreeSet;
+use std::sync::{Arc, PoisonError, RwLock};
 
+use betterlite_core::cost::completion::lookup::CatalogLookup as ModelCostLookup;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::provider_model_sets::{ProviderModelSet as Set, ProviderModelSets};
+use betterlite_models::resolution::inferred::inferred_provider;
 use betterlite_models::resolution::{ResolutionContext, ResolutionError};
 use betterlite_router::model_group_info::provider::ContextProviderResolver;
 use betterlite_router::model_group_info::sources::{
@@ -9,51 +12,46 @@ use betterlite_router::model_group_info::sources::{
 };
 
 use super::construction::{INFERENCE, RouterCosts, add_provider_hint};
+use super::router::InferredProvider;
 
-// Prefix classifiers use metadata through the alias index, independently of bare-name precedence.
+// Use the catalog classifier for aliases too, including mode-dependent and normalized keys.
 pub(super) fn remember_catalog(sets: &mut ProviderModelSets, catalog: &ModelCatalog) {
+    let mut aliases = ModelCatalog::default();
     for (alias, key) in &catalog.lookup {
-        if alias.as_str() == key.as_ref() {
-            continue;
+        if alias.as_str() != key.as_ref()
+            && let Some(metadata) = catalog.metadata(alias)
+        {
+            let entry = add_provider_hint(&mut aliases, alias, metadata.provider);
+            entry.fields.metadata.mode = metadata.mode;
         }
-        let set = match catalog.metadata(alias).map(|metadata| metadata.provider) {
-            Some("cohere_chat") => Set::CohereChat,
-            Some("mistral") => Set::MistralChat,
-            _ => continue,
-        };
-        sets.sets.entry(set).or_default().insert(alias.clone());
     }
+    sets.add_known_models(&aliases);
     sets.add_known_models(catalog);
 }
 
 pub(super) fn deployment_hint(catalog: &mut ModelCatalog, model: &str, sets: &ProviderModelSets) {
-    // Preserve current rows for bare inference. The group resolver handles overlapping prefix memberships.
-    let mut missing = |set, name: &str, provider: &str| {
-        if catalog.lookup.contains_key(name) {
-            return;
-        }
+    let mut prefix = |set, name: &str, provider: &str| {
         if sets
             .sets
             .get(&set)
             .is_some_and(|members| members.contains(name))
         {
-            add_provider_hint(catalog, name, provider);
+            // Bare inference reads entries directly. Prefix checks follow the metadata index.
+            let prefix_entry = add_provider_hint(catalog, model, provider);
+            name.clone_into(&mut prefix_entry.name);
+            catalog.lookup.insert(name.to_owned(), Arc::from(model));
         }
     };
     if let Some(name) = model.strip_prefix("cohere/") {
-        missing(Set::CohereChat, name, "cohere_chat");
-        return;
-    }
-    if let Some(name) = model.strip_prefix("azure/") {
-        missing(Set::CohereChat, name, "cohere_chat");
-        missing(Set::MistralChat, &format!("mistral/{name}"), "mistral");
-        return;
-    }
-    let provider = INFERENCE
+        prefix(Set::CohereChat, name, "cohere_chat");
+    } else if let Some(name) = model.strip_prefix("azure/") {
+        prefix(Set::CohereChat, name, "cohere_chat");
+        prefix(Set::MistralChat, &format!("mistral/{name}"), "mistral");
+    } else if let Some(provider) = INFERENCE
         .iter()
-        .find_map(|&(set, slug)| sets.sets.get(&set)?.contains(model).then_some(slug));
-    if let Some(slug) = provider {
-        add_provider_hint(catalog, model, slug);
+        .find_map(|&(set, slug)| sets.sets.get(&set)?.contains(model).then_some(slug))
+    {
+        add_provider_hint(catalog, model, provider);
     }
 }
 
@@ -103,6 +101,7 @@ impl PrefixMemberships {
 pub struct GroupProviders<'view> {
     pub resolution: &'view ResolutionContext<'view>,
     pub costs: &'view RouterCosts,
+    pub inferred: &'view (dyn Fn(&str) -> Option<String> + Sync),
 }
 
 impl ProviderResolver for GroupProviders<'_> {
@@ -119,9 +118,43 @@ impl ProviderResolver for GroupProviders<'_> {
         {
             return Ok(answer);
         }
+        if request.custom_llm_provider.is_none()
+            && !request.model.contains('/')
+            && self.costs.providers.contains_key(request.model)
+            && let Some(provider) = (self.inferred)(request.model)
+        {
+            return Ok(ProviderAnswer {
+                litellm_model: request.model.to_owned(),
+                provider,
+            });
+        }
         let resolver = ContextProviderResolver {
             resolution: self.resolution,
         };
         resolver.resolve_provider(request)
     }
+}
+
+// litellm's inferred_provider behind the wildcard lookup's closure.
+pub(super) fn inferred_names(
+    lookup: Arc<ModelCostLookup>,
+    cost_map: Arc<RwLock<Arc<RouterCosts>>>,
+) -> InferredProvider {
+    Box::new(move |model: &str| {
+        let costs = cost_map.read().unwrap_or_else(PoisonError::into_inner);
+        if let Some(answer) = costs.prefixes.resolve(model, None) {
+            return Some(answer.provider);
+        }
+        let mut resolution = lookup.resolution(&costs.snapshot);
+        let current = inferred_provider(model, &resolution);
+        if let Some(&slug) = costs.providers.get(model) {
+            let mut hints = ModelCatalog::default();
+            add_provider_hint(&mut hints, model, slug);
+            resolution.catalog = &hints;
+            if let Some(provider) = inferred_provider(model, &resolution) {
+                return Some(provider.slug().to_owned());
+            }
+        }
+        current.map(|provider| provider.slug().to_owned())
+    })
 }

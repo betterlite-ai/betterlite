@@ -1,12 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::Arc;
 
 use betterlite_config::sections::routing_groups::RoutingGroupSettings;
 use betterlite_core::cost::completion::lookup::{
     CatalogLookup as ModelCostLookup, LookupSettings, NoHfConfig,
 };
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
@@ -14,9 +13,9 @@ use betterlite_models::model_registration::{JsonObject, ModelCostEntries, ModelR
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::provider_model_sets::ProviderModelSets;
-use betterlite_models::resolution::inferred::inferred_provider;
 use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
+use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::deployment_catalog::error::CatalogLookupError as LookupError;
 use betterlite_router::deployment_catalog::lookup::CatalogResolver;
 use betterlite_router::deployment_catalog::scope::all_deployments;
@@ -34,7 +33,7 @@ use serde_json::Number;
 
 use betterlite_bedrock::model_name_normalizers::name_normalizers;
 
-use super::construction::{RouterCosts, add_provider_hint, build_catalog};
+use super::construction::build_catalog;
 use super::error::ProxyRouterError;
 use super::indexes::RouterIndexes;
 use super::model_info::{
@@ -42,7 +41,7 @@ use super::model_info::{
 };
 use super::parameters::remember_catalog;
 use super::parts::RouterParts;
-use super::router::{InferredProvider, ProxyRouter, RouterSources};
+use super::router::{ProxyRouter, RouterSources};
 
 impl fmt::Debug for ProxyRouter {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -63,6 +62,17 @@ impl From<Arc<CatalogStore>> for RouterSources {
 
 // LiteLLM's DEFAULT_MAX_LRU_CACHE_SIZE bounds the model group info cache.
 pub(super) const GROUP_INFO_CAPACITY: i64 = 64;
+
+// load_config's green block: the header once, then every model name it read, invalid entries included.
+pub(super) fn log_initialized_models(entries: &[ModelEntry]) {
+    if entries.is_empty() {
+        return;
+    }
+    tracing::info!("LiteLLM: Proxy initialized with Config, Set models:");
+    for entry in entries {
+        tracing::info!("    {}", entry.model_name);
+    }
+}
 
 // _init_routing_groups over the typed config groups, through the same parse and with the warnings it logs.
 fn routing_group_index(
@@ -97,8 +107,16 @@ fn raw_group(group: &RoutingGroupSettings) -> JsonMap {
         "group_name".to_owned(),
         Json::Text(group.group_name.clone()),
     );
-    let models = group.models.iter().cloned().map(Json::Text).collect();
-    raw.insert("models".to_owned(), Json::List(models));
+    raw.insert(
+        "models".to_owned(),
+        Json::List(
+            group
+                .models
+                .iter()
+                .map(|model| Json::Text(model.clone()))
+                .collect(),
+        ),
+    );
     raw.insert(
         "routing_strategy".to_owned(),
         Json::Text(group.routing_strategy.clone()),
@@ -141,12 +159,7 @@ pub(super) fn seeded_registry(
 }
 
 fn model_cost_lookup(sources: RouterSources, parts: &RouterParts) -> ModelCostLookup {
-    if !parts.entries.is_empty() {
-        tracing::info!("LiteLLM: Proxy initialized with Config, Set models:");
-        for entry in &parts.entries {
-            tracing::info!("    {}", entry.model_name);
-        }
-    }
+    log_initialized_models(&parts.entries);
     let settings = LookupSettings {
         known_model_names: parts
             .entries
@@ -162,28 +175,11 @@ fn model_cost_lookup(sources: RouterSources, parts: &RouterParts) -> ModelCostLo
     ModelCostLookup::live(sources.model_cost, settings)
 }
 
-// litellm's inferred_provider behind the wildcard lookup's closure.
-pub(super) fn inferred_names(
-    lookup: Arc<ModelCostLookup>,
-    cost_map: Arc<RwLock<Arc<RouterCosts>>>,
-) -> InferredProvider {
-    Box::new(move |model: &str| {
-        let costs = cost_map.read().unwrap_or_else(PoisonError::into_inner);
-        if let Some(answer) = costs.prefixes.resolve(model, None) {
-            return Some(answer.provider);
-        }
-        let mut resolution = lookup.resolution(&costs.snapshot);
-        let current = inferred_provider(model, &resolution);
-        if let Some(&slug) = costs.providers.get(model) {
-            let mut hints = ModelCatalog::default();
-            add_provider_hint(&mut hints, model, slug);
-            resolution.catalog = &hints;
-            if let Some(provider) = inferred_provider(model, &resolution) {
-                return Some(provider.slug().to_owned());
-            }
-        }
-        current.map(|provider| provider.slug().to_owned())
-    })
+pub(super) fn hf_client() -> HfConfigClient<NoHfConfig> {
+    HfConfigClient {
+        client: NoHfConfig,
+        base_url: HF_CONFIG_BASE_URL.to_owned(),
+    }
 }
 
 // One snapshot supplies both provider admission and every deployment price at construction.
@@ -206,10 +202,7 @@ impl Tables {
     ) -> Result<Self, ProxyRouterError> {
         let lookup = Arc::new(model_cost_lookup(sources, parts));
         let snapshot = lookup.model_cost.load();
-        let hf = HfConfigClient {
-            client: NoHfConfig,
-            base_url: HF_CONFIG_BASE_URL.to_owned(),
-        };
+        let hf = hf_client();
         let live = LiveCostSnapshot::new(None, MODEL_INFO_CAPACITY);
         let mut registry = seeded_registry(
             &snapshot,

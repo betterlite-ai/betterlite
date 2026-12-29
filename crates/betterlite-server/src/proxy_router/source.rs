@@ -61,6 +61,7 @@ pub(crate) fn model_group_info(
         &queries,
         &installed.metadata(&catalog),
         &installed.costs,
+        &router.inferred,
         model_group,
     )
 }
@@ -70,13 +71,18 @@ fn cached_group_info<Source>(
     queries: &CatalogQueries<'_>,
     metadata: &RouterMetadata<'_, '_, '_, Source>,
     costs: &RouterCosts,
+    inferred: &(dyn Fn(&str) -> Option<String> + Sync),
     model_group: &str,
 ) -> Result<Option<ModelGroupInfo>, GroupInfoError<ResolutionError>>
 where
     Source: ModelMetadataSource,
 {
     let resolution = metadata.resolution;
-    let providers = GroupProviders { resolution, costs };
+    let providers = GroupProviders {
+        resolution,
+        costs,
+        inferred,
+    };
     let parameters = ChatParams {
         resolution,
         cost_map: &costs.map,

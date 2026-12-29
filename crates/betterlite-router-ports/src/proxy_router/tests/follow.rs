@@ -9,6 +9,7 @@ use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::provider_model_sets::{ProviderModelSet, ProviderModelSets};
+use betterlite_models::resolution::inferred::inferred_provider;
 use betterlite_models::source::{CatalogProvenance, CatalogSnapshot, CatalogStore};
 use betterlite_provider::api::chat_params::ChatParams;
 use betterlite_router::deployment_model_info::discovery::CatalogSnapshot as Deployments;
@@ -75,7 +76,11 @@ fn group(router: &ProxyRouter, name: &str) -> Option<ModelGroupInfo> {
     let costs = &installed.costs;
     let sources = GroupSources {
         deployment_info: &metadata,
-        providers: &GroupProviders { resolution, costs },
+        providers: &GroupProviders {
+            resolution,
+            costs,
+            inferred: &router.inferred,
+        },
         parameters: &ChatParams {
             resolution,
             cost_map: &costs.map,
@@ -567,4 +572,119 @@ fn follow_uses_mistral_only_for_prefix_normalization() {
     assert_eq!(group(&router, "waiting").unwrap().providers, ["openrouter"]);
     swap(&router, "{}");
     assert_eq!((router.inferred)("x").as_deref(), Some("openrouter"));
+}
+
+#[rstest]
+#[case::prefix(r#"{"model":"cohere/x"}"#)]
+#[case::custom(r#"{"model":"x","custom_llm_provider":"cohere"}"#)]
+fn follow_rejects_cache_pricing_from_a_different_cohere_provider(#[case] params: &str) {
+    let configured = parts(&format!(
+        r#"[
+        {{"model_name":"chat","litellm_params":{params},
+         "model_info":{{"id":"paid-chat","input_cost_per_token":4}}}},
+        {{"model_name":"bare","litellm_params":{{"model":"x"}}}}
+    ]"#,
+    ));
+    let router =
+        ProxyRouter::build_over(configured, Arc::default(), RouterMetadata::CostMapOnly).unwrap();
+    swap(
+        &router,
+        r#"{"x":{"litellm_provider":"cohere_chat","mode":"chat","input_cost_per_token":1,"cache_read_input_token_cost":2}}"#,
+    );
+    let cache = "cache_read_input_token_cost";
+    let prices = router.cost_map_snapshot();
+    let before: JsonObject = serde_json::from_str(prices.entries["paid-chat"].get()).unwrap();
+    assert_eq!(before[cache], Json::Number(Number::from(2_u64)));
+    swap(
+        &router,
+        r#"{"x":{"litellm_provider":"cohere","mode":"chat","input_cost_per_token":1,"cache_read_input_token_cost":7}}"#,
+    );
+    let costs = router.costs();
+    let row: JsonObject = serde_json::from_str(costs.map.entries["paid-chat"].get()).unwrap();
+    assert_eq!(price(&row), Decimal::from(4_u32));
+    assert!(!row.contains_key(cache));
+    assert_eq!(group(&router, "bare").unwrap().providers, ["cohere"]);
+    assert_eq!(group(&router, "chat").unwrap().providers, ["cohere_chat"]);
+    let resolution = router.lookup.resolution(&costs.snapshot);
+    let provider = inferred_provider("cohere/x", &resolution).unwrap();
+    assert_eq!(provider.slug(), "cohere_chat");
+}
+
+#[test]
+fn follow_classifies_aliases_with_the_same_precedence_as_canonical_names() {
+    let router =
+        ProxyRouter::build_over(parts("[]"), Arc::default(), RouterMetadata::CostMapOnly).unwrap();
+    swap(
+        &router,
+        r#"{"old":{"litellm_provider":"cohere_chat","aliases":["x"]}}"#,
+    );
+    assert_eq!((router.inferred)("x").as_deref(), Some("cohere_chat"));
+    swap(
+        &router,
+        r#"{"new":{"litellm_provider":"cohere","aliases":["x"]}}"#,
+    );
+    swap(&router, "{}");
+    assert_eq!((router.inferred)("x").as_deref(), Some("cohere"));
+    assert_eq!(
+        (router.inferred)("cohere/x").as_deref(),
+        Some("cohere_chat")
+    );
+}
+
+#[test]
+fn follow_resolves_bare_models_after_wildcard_expansion() {
+    let configured = parts(
+        r#"[
+        {"model_name":"generic/*","litellm_params":{"model":"*"},"model_info":{"id":"wild"}},
+        {"model_name":"explicit/*","litellm_params":{"model":"*","custom_llm_provider":"openai"},"model_info":{"id":"explicit"}}
+    ]"#,
+    );
+    let router =
+        ProxyRouter::build_over(configured, Arc::default(), RouterMetadata::CostMapOnly).unwrap();
+    swap(
+        &router,
+        r#"{"x":{"litellm_provider":"anthropic","mode":"chat"}}"#,
+    );
+    swap(&router, "{}");
+    assert_eq!(
+        group(&router, "generic/x").unwrap().providers,
+        ["anthropic"]
+    );
+    assert_eq!(group(&router, "explicit/x").unwrap().providers, ["openai"]);
+}
+
+#[test]
+fn follow_preserves_registered_provider_configuration() {
+    let custom = "local-provider";
+    let router = ProxyRouter::build_registered(
+        parts("[]"),
+        RouterMetadata::CostMapOnly,
+        vec![custom.to_owned()],
+    )
+    .unwrap();
+    swap(&router, UPDATED);
+    let costs = router.costs();
+    let resolution = router.lookup.resolution(&costs.snapshot);
+    assert!(resolution.custom_providers.contains(custom));
+}
+
+#[test]
+fn follow_does_not_store_an_oversized_active_batch_as_history() {
+    let router =
+        ProxyRouter::build_over(parts("[]"), Arc::default(), RouterMetadata::CostMapOnly).unwrap();
+    let mut held = router.registry.lock().unwrap();
+    let names = held
+        .provider_sets
+        .sets
+        .entry(ProviderModelSet::Anthropic)
+        .or_default();
+    names.extend((0..20_001_usize).map(|id| format!("active-{id}")));
+    router.refresh_cost_map(&held).unwrap();
+    drop(held);
+    assert_eq!(
+        (router.inferred)("active-20000").as_deref(),
+        Some("anthropic")
+    );
+    let retained = router.registry.lock().unwrap();
+    follow::validate_history(&retained.provider_sets).unwrap();
 }

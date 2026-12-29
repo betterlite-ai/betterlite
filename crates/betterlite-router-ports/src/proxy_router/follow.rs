@@ -85,6 +85,10 @@ fn resolver_snapshot(
     for params in live.chain(pending) {
         if let Some(Json::Text(model)) = params.get("model") {
             deployment_hint(&mut catalog, model, sets);
+            if matches!(params.get("custom_llm_provider"), Some(Json::Text(name)) if name == "cohere")
+            {
+                deployment_hint(&mut catalog, &format!("cohere/{model}"), sets);
+            }
         }
     }
     if let Err(error) = validate_history(sets) {
@@ -131,7 +135,7 @@ pub(super) fn follow(
     replay
         .now_or_never()
         .ok_or(ProxyRouterError::ConstructionPending)??;
-    let costs = registered_cost_map(&next, resolver)?;
+    let costs = registered_cost_map(&next, resolver, None)?;
     publish_costs(router, costs, live);
     *registry = next;
     if !Arc::ptr_eq(&catalog, &published) {
