@@ -1,0 +1,17 @@
+task: B10680
+deviations:
+  - what: >-
+      An unknown month in a strict GMT date or a year longer than 4,300 digits
+      invalidates only that Expires attribute.
+    why: >-
+      CPython raises ValueError and discards all Set-Cookie fields in the
+      response. Ignoring the invalid date preserves sibling routing cookies.
+    link: https://github.com/python/cpython/blob/v3.13.16/Lib/http/cookiejar.py#L1625-L1632
+  - what: >-
+      A valid date that rolls past the end of 9999 expires at the last
+      supported instant of that year.
+    why: >-
+      CPython can count seconds beyond the cookie store's maximum date.
+      Clamping keeps the cookie live and preserves the first valid expiry.
+    link: https://github.com/python/cpython/blob/v3.13.16/Lib/calendar.py#L689-L696
+kept_bugs: []

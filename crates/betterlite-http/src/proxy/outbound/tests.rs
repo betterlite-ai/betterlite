@@ -385,6 +385,8 @@ fn redirect_cookie_ports() {
 #[case::short_west(2026, "1 Jan 1970 00:00:00 -530", Some(19_800))]
 #[case::hours_east(2026, "1 Jan 1970 00:00:00 +01", Some(-3_600))]
 #[case::loose_gmt(2026, "Thu, 01 Jan 0070 00:00:00 gMt", Some(3_155_760_000))]
+#[case::beyond_last_second(2026, "31 Dec 9999 24:00:61 GMT", Some(253_402_300_799))]
+#[case::year_digit_limit(2026, &format!("1 Jan {}1970", "0".repeat(4_296)), Some(0))]
 fn redirect_cookie_dates(#[case] year: i32, #[case] date: &str, #[case] expected: Option<i64>) {
     let url = Url::parse("http://host/start").unwrap();
     let now = OffsetDateTime::UNIX_EPOCH.replace_year(year).unwrap();
@@ -428,16 +430,21 @@ fn first_valid_expiry(#[case] expiry: &str, #[case] deleted: bool) {
     assert_eq!(jar.cookies(&next), (!deleted).then_some(original));
 }
 
-#[test]
-fn session_cookie_ports() {
+#[rstest]
+#[case::asctime("Thu Jan  1 00:00:00 1970")]
+#[case::strict_bad_month("Thu, 01 Jax 1970 00:00:00 GMT")]
+#[case::excess_year_digits(&format!("1 Jan {}1970", "0".repeat(4_297)))]
+fn session_cookie_ports(#[case] date: &str) {
     let (url, mut jar, next) = seeded_route();
     let fields = [
-        "route=gone; Path=/; Expires=Thu Jan  1 00:00:00 1970; Port=9000",
-        "region=west; Path=/; Expires=Thu Jan  1 00:00:00 1970; Port=8000",
+        format!("route=gone; Path=/; Expires={date}; Port=9000"),
+        format!("region=west; Path=/; Expires={date}; Port=8000"),
+        "other=ok; Path=/".to_owned(),
     ]
-    .map(HeaderValue::from_static);
+    .map(|field| HeaderValue::try_from(field).unwrap());
     jar.set_cookies(&cookie_fields(&fields), &url);
-    assert_eq!(jar.cookies(&next).unwrap(), "route=ok; region=west");
+    let expected = "route=ok; region=west; other=ok";
+    assert_eq!(jar.cookies(&next).unwrap(), expected);
 }
 
 #[test]
@@ -463,10 +470,8 @@ fn whole_second_expiry() {
 #[test]
 fn unicode_cookie_integers() {
     let url = Url::parse("http://host:8000/v1/start").unwrap();
-    let mut jar = redirects(
-        &url,
-        &["route=ok; Version=\u{ff10}", "port=yes; Port=\u{660},8000"],
-    );
+    let fields = ["route=ok; Version=\u{ff10}", "port=yes; Port=\u{660},8000"];
+    let mut jar = redirects(&url, &fields);
     let next = url.join("/v1").unwrap();
     assert_eq!(jar.cookies(&next).unwrap(), "route=ok; port=yes");
     let expired = HeaderValue::from_str("route=gone; Max-Age=\u{660}").unwrap();
@@ -768,14 +773,9 @@ fn redirect_port_replay() {
 #[test]
 fn redirect_ipv6_port() {
     let url = Url::parse("http://[::1]:8000/start").unwrap();
-    let jar = redirects(
-        &url,
-        &[
-            "fallback=yes; Port=80",
-            "explicit=no; Port=8000",
-            "bare=yes; Port",
-        ],
-    );
+    let fallback = "fallback=yes; Port=80";
+    let fields = [fallback, "explicit=no; Port=8000", "bare=yes; Port"];
+    let jar = redirects(&url, &fields);
     assert_eq!(jar.cookies(&url).unwrap(), "fallback=yes; bare=yes");
 }
 
