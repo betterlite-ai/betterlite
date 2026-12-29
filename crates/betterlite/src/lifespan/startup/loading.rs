@@ -25,6 +25,7 @@ use crate::db_config_overlay::reload::{
     PendingReload, finish_reload, reload_stores, resolve_reload,
 };
 use crate::db_config_overlay::source::{ConfigSource, read_config};
+use crate::db_config_overlay::state::PASS_THROUGH_ENDPOINTS;
 use crate::db_object_sync::prompts::Prompts;
 use crate::lifespan::config_load::alerting::apply_alerting;
 use crate::lifespan::config_load::audit::AuditInputs;
@@ -47,7 +48,7 @@ pub(super) struct Loaded {
     pub(super) values: SyncValues,
 }
 
-// the one config read Started.proxy_config came from, kept for the overlay so the file is read once
+// The overlay builder needs the resolved routes. The settings stores come from Loaded.proxy_config.
 pub(super) struct ConfigRead {
     pub(super) file: ConfigMap,
     pub(super) source: ConfigSource,
@@ -185,12 +186,8 @@ async fn file_state(
     let raw = read_config(&source, reference_environment, &values.workers)
         .await
         .map_err(|error| StepError::new("proxy_config", error))?;
-    let store = runner
-        .inputs
-        .config
-        .sections
-        .model_public_settings
-        .store_model_in_db;
+    let sections = &runner.inputs.config.sections;
+    let store = sections.model_public_settings.store_model_in_db;
     let mut state = ProxyConfigState::new(path.unwrap_or_default(), store);
     reload_stores(&mut state, &raw).map_err(|error| StepError::new("proxy_config", error))?;
     // start has no database-owned values yet, so the reload scrub gets an empty set
@@ -205,10 +202,14 @@ async fn file_state(
             .map_err(|error| StepError::new("proxy_config", error))?;
     restore_oidc_tokens(runner.secrets.as_ref(), oidc_cache);
     normalize_storage(&state, &mut file)?;
-    let resolved = finish_reload(&mut state, file);
+    let mut routes = finish_reload(&mut state, file).values;
     state.store_model_in_db = state.store_model_in_db_enabled();
+    routes.retain(|section, _| section == "general_settings");
+    if let Some(JsonValue::Object(general)) = routes.get_mut("general_settings") {
+        general.retain(|key, _| key == PASS_THROUGH_ENDPOINTS);
+    }
     let read = ConfigRead {
-        file: resolved.values,
+        file: routes,
         source,
         config_file_path: config_path.map(str::to_owned),
     };
