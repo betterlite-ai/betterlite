@@ -15,6 +15,7 @@ use betterlite_secret_managers::secret_lookup::live::fake::live_with_reader;
 use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
 use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReader;
 use betterlite_test_ports::refused_port::RefusedPort;
+use futures_util::SinkExt as _;
 use futures_util::future::{Either, select};
 use redis::{Value, cmd};
 use rstest::rstest;
@@ -25,6 +26,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 use tracing::Level;
 
+use super::node::await_command;
 use super::{forward_connections, manager, working_cluster};
 use crate::coord_redis_boot::attach::UsageAttach;
 use crate::coord_redis_boot::build::{
@@ -446,6 +448,38 @@ async fn live_sync_health_failure_after_discovery_keeps_async_client() {
         reader.reads.lock().unwrap().as_slice(),
         [REDIS_CLUSTER_NODES; 6]
     );
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn live_rotated_cluster_survives_a_rejected_sync_ping() {
+    let (mut tasks, port) = working_cluster().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let direct = listener.local_addr().unwrap().port();
+    tasks.spawn(async move {
+        let mut info = await_command(&listener, "INFO").await;
+        info.send(b"+redis_version:7.0.0\r\n".to_vec())
+            .await
+            .unwrap();
+        let mut sync = await_command(&listener, "PING").await;
+        sync.send(b"-ERR denied\r\n".to_vec()).await.unwrap();
+    });
+    let active = seeds(port);
+    let (secrets, _reader) = rotation(&[None, None, None, None, Some(&active)]);
+    let mut wire = wiring();
+    let failures = Arc::new(PingFailures::default());
+    wire.hooks = Arc::<PingFailures>::clone(&failures);
+    let config = params(&format!(r#"{{"host":"127.0.0.1","port":{direct}}}"#));
+    let cache = build_usage_redis(&config, &wire, &secrets).await.unwrap();
+    assert_eq!(cache.redis_major_version, 7);
+    assert_eq!(
+        failures.0.lock().unwrap().as_slice(),
+        [(
+            "redis_sync_ping",
+            "Redis startup connection failed".to_owned()
+        )]
+    );
+    assert!(cache.admin.ping(None).await.unwrap());
     tasks.shutdown().await;
 }
 
