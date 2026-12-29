@@ -14,7 +14,7 @@ use betterlite_core::api::chat_mcp_plans::records::{
 use betterlite_core::api::responses_mcp_execute::records::CallContext;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::chat::{
-    ChatCall, ChatCallInput, ChatCompletionAnswer, ChatFailure, ChatStreamAnswer,
+    ChatCall, ChatCallInput, ChatCompletionAnswer as Buffered, ChatFailure, ChatStreamAnswer,
 };
 use betterlite_http::{error::HttpError, proxy::transport_error::TransportError};
 use betterlite_models::{controls::control_options::ControlOptions, decisions::Json};
@@ -31,29 +31,25 @@ use http::HeaderMap;
 use indexmap::IndexMap;
 use std::time::{Duration, Instant};
 use std::{fmt::Display, sync::Arc};
-
+type Runner = PortRunner<McpLlmTools<Json>>;
 #[derive(Clone)]
 pub(crate) struct ChatMcpCall {
     server: Arc<ServerState>,
     deployment: ChatDeployment,
-    runner: Arc<PortRunner<McpLlmTools<Json>>>,
+    runner: Arc<Runner>,
     plan: Arc<ChatMcpPlansResult<Json>>,
     context: Arc<CallContext>,
     headers: Arc<ArcSwap<HeaderMap>>,
     request: ChatRequest,
     start: Instant,
 }
-pub(crate) fn failure<E>(error: E) -> ChatFailure
-where
-    E: Display,
-{
+pub(crate) fn failure<E: Display>(error: E) -> ChatFailure {
     tracing::warn!(%error, "MCP chat request failed");
     ChatFailure::Internal {
         message: error.to_string(),
     }
 }
 type Answer<T> = Result<T, ChatFailure>;
-
 pub(super) fn loop_failure(error: ChatMcpError) -> ChatFailure {
     match error {
         ChatMcpError::Completion(source) => ChatFailure::Route(source),
@@ -90,10 +86,7 @@ fn plan_input(
     Ok(Some(input))
 }
 impl McpLlmTools<Json> {
-    async fn runner(
-        mut self,
-        timeout: Duration,
-    ) -> Result<(PortRunner<Self>, GatewayCaller), DispatchError> {
+    async fn runner(mut self, timeout: Duration) -> Result<(Runner, GatewayCaller), DispatchError> {
         let area = self.area().map_err(failure)?;
         self.snapshot(&area).await;
         let caller = GatewayCaller {
@@ -138,13 +131,12 @@ impl ChatMcpCall {
         if plan.mode == CallMode::Direct {
             return Ok(Arc::clone(ordinary));
         }
-        let context = gateway_context(&plan, caller)?;
         Ok(Arc::new(Self {
             server: Arc::clone(&step.server),
             deployment: deployment.clone(),
             runner: Arc::new(runner),
+            context: Arc::new(gateway_context(&plan, caller)?),
             plan: Arc::new(plan),
-            context: Arc::new(context),
             headers: Arc::default(),
             start,
             request: chat.request.clone(),
@@ -167,9 +159,8 @@ impl CompletionTransport for ChatMcpCall {
         if !call.stream {
             let result = executor.send(&self.deployment, &request).await?;
             self.headers.store(Arc::new(result.upstream.headers));
-            return Ok(Reply::Completion(serde_json::from_value(
-                serde_json::to_value(result.response)?,
-            )?));
+            let body = serde_json::to_value(result.response)?;
+            return Ok(Reply::Completion(serde_json::from_value(body)?));
         }
         let response = executor.stream(&self.deployment, &request).await?;
         self.headers
@@ -193,7 +184,6 @@ impl CompletionTransport for ChatMcpCall {
         Ok(Reply::Stream(stream.boxed()))
     }
 }
-
 fn add_listing(plan: &ChatMcpPlansResult<Json>, response: &mut Completion) {
     if plan.follow_up.is_some() || plan.openai_tools.is_empty() {
         return;
@@ -213,17 +203,13 @@ impl ChatCall for ChatMcpCall {
     fn prepare(&self, request: &ChatRequest) -> Answer<ControlOptions> {
         control_options(request).map_err(ChatFailure::from)
     }
-    async fn complete(
-        &self,
-        _: ChatCallInput<'_>,
-        _: ControlOptions,
-    ) -> Answer<ChatCompletionAnswer> {
+    async fn complete(&self, _: ChatCallInput<'_>, _: ControlOptions) -> Answer<Buffered> {
         let reply = self.initial().await?;
         let pending = self.runner.run_loop(&self.plan, reply, self, &self.context);
         match pending.await {
             Ok(Reply::Completion(mut response)) => {
                 add_listing(&self.plan, &mut response);
-                Ok(ChatCompletionAnswer {
+                Ok(Buffered {
                     body: serde_json::to_vec(&response).map_err(failure)?,
                     upstream_time: self.start.elapsed(),
                     upstream_headers: self.headers.load().as_ref().clone(),
@@ -239,7 +225,6 @@ impl ChatCall for ChatMcpCall {
         Ok(stream_answer(self.clone(), first))
     }
 }
-
 fn stream_answer(transport: ChatMcpCall, first: Reply<'static>) -> ChatStreamAnswer {
     let upstream_headers = transport.headers.load().as_ref().clone();
     let upstream_time = transport.start.elapsed();
@@ -267,11 +252,7 @@ fn stream_answer(transport: ChatMcpCall, first: Reply<'static>) -> ChatStreamAns
         upstream_time,
     }
 }
-
-fn stream_error<E>(error: E) -> HttpError
-where
-    E: Display,
-{
+fn stream_error<E: Display>(error: E) -> HttpError {
     tracing::warn!(%error,"MCP stream stopped");
     HttpError::Timeout
 }

@@ -187,18 +187,15 @@ pub(super) fn usage(
     apply_identity(&mut reply, shaper);
     Ok(reply)
 }
-
 // The typed delta rejects every key outside its seven, so a provider's other ones leave the relayed chunk.
 #[rustfmt::skip]
 const TYPED_DELTA_KEYS: [&str; 7] = ["role", "content", "refusal", "tool_calls", "function_call", "reasoning_content", "thinking_blocks"];
-
 // Bedrock's usage carries details the typed reader rejects, so that origin lifts it aside and grafts it back after the parse.
 #[derive(Clone, Copy, Debug)]
 pub enum UsageMode {
     Typed,
     Grafted,
 }
-
 pub fn frame(
     event: &[u8],
     model: &str,
@@ -211,7 +208,6 @@ pub fn frame(
         UsageMode::Grafted => project::<UsageRecord>(event, model, include_usage, &state),
     }
 }
-
 pub fn typed_frame(
     event: &[u8],
     model: &str,
@@ -222,23 +218,19 @@ pub fn typed_frame(
     state.observe(&observed);
     project::<ChatUsage>(event, model, include_usage, state)
 }
-
 trait UsageDetails {
     fn fill_details(&mut self, state: &StreamUsageState);
 }
-
 impl UsageDetails for ChatUsage {
     fn fill_details(&mut self, state: &StreamUsageState) {
         state.apply(self);
     }
 }
-
 impl UsageDetails for UsageRecord {
     fn fill_details(&mut self, _state: &StreamUsageState) {
         self.fill_completion_details();
     }
 }
-
 fn project<U>(
     event: &[u8],
     model: &str,
@@ -250,9 +242,21 @@ where
 {
     let mut body: JsonObject = serde_json::from_slice(event)?;
     let usage = body.shift_remove("usage");
+    let mut extra = JsonObject::new();
+    if let Some((key, Json::Object(fields))) = body.shift_remove_entry("provider_specific_fields") {
+        let core = ["id", "object", "created", "model", "choices", "usage"];
+        for (name, value) in &fields {
+            if name != "hidden_params" && !name.starts_with('_') && !core.contains(&name.as_str()) {
+                let public = body.shift_remove(name).unwrap_or_else(|| value.clone());
+                extra.insert(name.clone(), public);
+            }
+        }
+        extra.insert(key, Json::Object(fields));
+    }
     let Some(mut reply) = parse_body(body, model, include_usage)? else {
         return Ok(None);
     };
+    reply.extend(extra);
     if include_usage && let Some(raw @ Json::Object(_)) = usage {
         let mut parsed: U = serde_json::from_value(serde_json::to_value(raw)?)?;
         parsed.fill_details(state);
@@ -261,14 +265,12 @@ where
     }
     Ok(Some(Json::Object(reply)))
 }
-
 fn parse_body(
     mut body: JsonObject,
     model: &str,
     include_usage: bool,
 ) -> Result<Option<JsonObject>, ChunkError> {
     let mut extensions = Vec::new();
-    let provider_fields = body.shift_remove_entry("provider_specific_fields");
     if let Some(Json::List(choices)) = body.get_mut("choices") {
         for delta in choices.iter_mut().filter_map(delta_fields) {
             extensions.push(delta.shift_remove("provider_specific_fields"));
@@ -279,7 +281,6 @@ fn parse_body(
         return Ok(None);
     };
     let mut reply: JsonObject = serde_json::from_slice(&serde_json::to_vec(&chunk)?)?;
-    reply.extend(provider_fields.filter(|(_, value)| matches!(value, Json::Object(_))));
     if let Some(Json::List(choices)) = reply.get_mut("choices") {
         for (delta, extension) in choices.iter_mut().filter_map(delta_fields).zip(extensions) {
             if let Some(fields @ Json::Object(_)) = extension {
