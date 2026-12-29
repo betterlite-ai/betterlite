@@ -14,6 +14,10 @@ use crate::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRe
 #[async_trait]
 pub trait VideoEntry: Send + Sync {
     async fn call(&self, args: VideoCallArgs) -> Result<VideoReply, ErrorClass>;
+
+    async fn call_with_headers(&self, args: VideoCallArgs) -> Result<VideoReply, GenericError> {
+        self.call(args).await.map_err(GenericError::from)
+    }
 }
 
 // The entry point behind each of the nine video call types.
@@ -105,7 +109,7 @@ impl GenericCallExecutor for VideoCallExecutor {
             uploads,
             specific_deployment: false,
         };
-        match self.entry.call(call).await.map_err(GenericError::from)? {
+        match self.entry.call_with_headers(call).await? {
             VideoReply::Json(value) => serde_json::from_value(value)
                 .map(GenericOutcome::Json)
                 .map_err(unconverted),

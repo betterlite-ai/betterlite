@@ -277,7 +277,7 @@ async fn async_only_provider() {
 }
 
 #[tokio::test]
-async fn logging_taken_after_decode() {
+async fn logging_survives_decode_and_provider_errors() {
     let direct = job("cinema").await.direct;
     let mut fields = VideoOptions::new();
     fields.insert("video_id".to_owned(), JsonValue::from("video_123"));
@@ -287,8 +287,8 @@ async fn logging_taken_after_decode() {
     let unsupported = direct.content(fields.clone()).await.unwrap_err();
     assert!(unsupported.to_string().contains("unknown"));
     fields.insert("prompt".to_owned(), JsonValue::from("change"));
-    let duplicate = direct.remix(fields).await.unwrap_err();
-    assert!(duplicate.to_string().contains("already dispatched"));
+    let retried = direct.remix(fields).await.unwrap_err();
+    assert!(retried.to_string().contains("unknown"));
 }
 
 #[tokio::test]

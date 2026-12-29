@@ -14,7 +14,6 @@ use betterlite_core::operation::video_generation::Job;
 use betterlite_http::proxy::limits::check_headers;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_logging::logging_pre_post::env::PrePostEnv;
-use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::openai_video_identifiers::ids::decode_video_id_with_provider;
 use betterlite_openai::videos::VideoOptions;
@@ -33,6 +32,7 @@ use serde::Deserialize;
 use url::Url;
 
 use self::generation::Creation;
+use super::log::AttemptLog;
 use crate::state::ServerState;
 
 pub(crate) trait Session: Direct {
@@ -41,7 +41,7 @@ pub(crate) trait Session: Direct {
 
 pub(crate) struct Prepared<'call> {
     pub(crate) input: Creation,
-    pub(crate) logging: Box<LoggingState>,
+    pub(crate) logging: AttemptLog<'call>,
     pub(crate) env: PrePostEnv<'call>,
 }
 

@@ -284,13 +284,14 @@ mod router_failure {
     use super::{JOB, router_calls};
     use crate::routes;
     use axum::Router;
-    use axum::body::to_bytes;
-    use axum::http::StatusCode;
+    use axum::body::{Body, to_bytes};
+    use axum::http::{Request, StatusCode};
     use betterlite_config::sections::deployment_construction::RouterConstruction;
     use betterlite_core::api::video_router_calls::types::VideoCallKind;
     use betterlite_http_fixture::error::FixtureError;
     use betterlite_http_fixture::reply::reply;
     use betterlite_http_fixture::server::serve;
+    use betterlite_openai::openai_video_identifiers::ids::encode_video_id_with_provider;
     use rstest::rstest;
     use std::sync::Arc;
     use std::time::Duration;
@@ -359,6 +360,36 @@ mod router_failure {
         check_counts(&state, 0);
         let sent = captured(server).await.unwrap();
         assert_eq!(sent.line, "POST /videos/video_a/remix HTTP/1.1");
+    }
+
+    #[tokio::test]
+    async fn routed_content_error_headers() {
+        let failed = reply(
+            "404 Not Found",
+            &[
+                ("x-request-id", "failed-get"),
+                ("set-cookie", "provider=private"),
+            ],
+            r#"{"detail":"missing"}"#,
+        );
+        let upstream = serve(failed, Duration::ZERO).unwrap();
+        let base = format!("http://{}", upstream.address);
+        let mut source = config(&base, Deployment::OpenAi("fal-ai/demo"), "");
+        source.model_list.first_mut().unwrap().litellm_params.model =
+            Some("fal_ai/fal-ai/demo".to_owned());
+        let (app, _state) = boot(&source).await;
+        let id = encode_video_id_with_provider("video_1", "fal_ai", Some("fal-ai/demo"));
+        let call = Request::get(format!("/videos/{id}/content"))
+            .header("authorization", "Bearer oracle-master")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.oneshot(call).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let headers = response.headers();
+        assert_eq!(headers["llm_provider-x-request-id"], "failed-get");
+        assert!(!headers.contains_key("llm_provider-set-cookie"));
+        assert!(!headers.contains_key("set-cookie"));
+        assert!(captured(upstream).await.unwrap().line.starts_with("GET "));
     }
 }
 
@@ -536,23 +567,33 @@ mod all_video_entries {
         );
     }
 
+    #[rstest]
+    #[case::character(
+        VideoCallKind::CreateCharacter,
+        CHARACTER,
+        "/videos/characters",
+        "sky.mp4"
+    )]
+    #[case::generation(VideoCallKind::Generation, JOB, "/videos", "input_reference.png")]
     #[tokio::test]
-    async fn character_retry() {
+    async fn retry_reuses_request(
+        #[case] kind: VideoCallKind,
+        #[case] body: &str,
+        #[case] path: &str,
+        #[case] filename: &str,
+    ) {
         let failed = reply(
             "500 Internal Server Error",
             &[("content-type", "application/json")],
-            r#"{"error":{"message":"retry character"}}"#,
+            r#"{"error":{"message":"retry video"}}"#,
         );
-        let answer = reply("200 OK", &[("content-type", "application/json")], CHARACTER);
+        let answer = reply("200 OK", &[("content-type", "application/json")], body);
         let server = serve_each(vec![failed, answer]).unwrap();
         let base = format!("http://{}", server.address);
         let mut source = config(&base, Deployment::OpenAi("cinema"), "");
         source.router_settings.num_retries = Some(1);
         let (app, _state) = boot(&source).await;
-        let response = app
-            .oneshot(request(VideoCallKind::CreateCharacter))
-            .await
-            .unwrap();
+        let response = app.oneshot(request(kind)).await.unwrap();
         let status = response.status();
         let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
         assert_eq!(status, StatusCode::OK, "{bytes:?}");
@@ -561,9 +602,9 @@ mod all_video_entries {
             .unwrap()
             .unwrap();
         let [first, retried] = calls.as_slice() else {
-            panic!("expected exactly two character calls");
+            panic!("expected exactly two provider attempts");
         };
-        assert_eq!(first.line, "POST /videos/characters HTTP/1.1");
+        assert_eq!(first.line, format!("POST {path} HTTP/1.1"));
         assert_eq!(retried.line, first.line);
         assert!(
             retried
@@ -571,7 +612,7 @@ mod all_video_entries {
                 .to_ascii_lowercase()
                 .contains("authorization: bearer cinema-key")
         );
-        assert!(retried.body.contains("filename=\"sky.mp4\""));
+        assert!(retried.body.contains(&format!("filename=\"{filename}\"")));
     }
 
     const STUDIO: &str = "veo-3.1-generate-preview";

@@ -178,7 +178,7 @@ pub(super) async fn status(
     let (input, mut logging) = calls.prepare::<Status>(fields)?;
     let env = calls.env();
     let (caller, request) = status_call(calls, input, &env)?;
-    match Box::pin(caller.avideo_status(request, None, &mut logging)).await {
+    match Box::pin(caller.avideo_status(request, None, logging.state()?)).await {
         Ok(video) => serde_json::to_value(video).map_err(|error| rejected(error.to_string())),
         Err(VideoStatusCallError::Mapped { class, message }) => {
             Err(VideoRouterError::Mapped { class, message })

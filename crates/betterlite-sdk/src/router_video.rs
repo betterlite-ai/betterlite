@@ -107,9 +107,15 @@ impl RouterVideo {
             .await
             .map_err(|error| {
                 let message = error.to_string();
-                VideoRouterError::Mapped {
-                    class: router_from_generic(error).class,
-                    message,
+                let failure = router_from_generic(error);
+                let class = failure.class;
+                match failure.response_headers {
+                    Some(headers) => VideoRouterError::MappedWithHeaders {
+                        class,
+                        message,
+                        headers: headers.into_iter().collect(),
+                    },
+                    None => VideoRouterError::Mapped { class, message },
                 }
             })?;
         match outcome {

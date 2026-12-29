@@ -125,7 +125,7 @@ pub(super) async fn generation(
     let resolution = tables.context(&snapshot);
     let env = calls.env();
     let context = LogContext {
-        state: &mut logging,
+        state: logging.state()?,
         env: &env,
     };
     let video = Box::pin(caller.avideo_generation(request, None, &resolution, context))
@@ -151,7 +151,7 @@ pub(super) async fn list(
     let resolution = tables.context(&snapshot);
     let request = ListRequest {
         transport: &transport,
-        deps: calls.deps(&mut logging, &env),
+        deps: calls.deps(logging.state()?, &env),
         call: &VideoListCall::from(input),
         client: None,
     };

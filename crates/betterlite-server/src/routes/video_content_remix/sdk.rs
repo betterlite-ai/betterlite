@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
@@ -45,6 +45,7 @@ use super::openai::{Failure as TransformError, OpenAi};
 use super::provider_headers::ProviderHeadersHandler;
 use super::status::status;
 use super::videos::{generation, list};
+use crate::app::inference::video_runtime::log::AttemptLog;
 
 impl ClientSource for OpenAi {
     type Client = ProxiedClient;
@@ -149,23 +150,16 @@ pub(super) fn rejected(message: String) -> VideoRouterError {
 }
 
 impl Calls {
-    // Both ports share a single logging state. Only take it once the input has decoded.
     pub(super) fn prepare<Input>(
         &self,
         fields: VideoOptions,
-    ) -> Result<(Input, Box<LoggingState>), VideoRouterError>
+    ) -> Result<(Input, AttemptLog<'_>), VideoRouterError>
     where
         Input: DeserializeOwned,
     {
         let input = serde_path_to_error::deserialize(JsonValue::Object(fields))
             .map_err(|error| rejected(error.to_string()))?;
-        let logging = self
-            .logging
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-            .ok_or_else(|| rejected("the video request was already dispatched".to_owned()))?;
-        Ok((input, logging))
+        Ok((input, AttemptLog::take(&self.logging)))
     }
 
     pub(super) fn env(&self) -> PrePostEnv<'_> {
@@ -231,7 +225,7 @@ impl Direct for Calls {
     async fn content(&self, fields: VideoOptions) -> Result<Vec<u8>, VideoRouterError> {
         let (input, mut logging) = self.prepare::<Content>(fields)?;
         let (caller, request) = self.content_call(input);
-        match Box::pin(caller.avideo_content(request, None, &mut logging)).await {
+        match Box::pin(caller.avideo_content(request, None, logging.state()?)).await {
             Ok(bytes) => Ok(bytes),
             Err(VideoContentCallError::Mapped { class, message }) => {
                 Err(VideoRouterError::Mapped { class, message })
@@ -257,7 +251,7 @@ impl Direct for Calls {
         let env = self.env();
         let answer = Box::pin(avideo_remix(RemixRequest {
             transport: &transport,
-            deps: self.deps(&mut logging, &env),
+            deps: self.deps(logging.state()?, &env),
             call: &VideoRemixCall::from(input),
             client: None,
         }))

@@ -1,4 +1,3 @@
-use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::video_router_calls::calls::VideoRouterError;
 use betterlite_core::api::video_router_calls::types::VideoCallKind::{
@@ -7,21 +6,22 @@ use betterlite_core::api::video_router_calls::types::VideoCallKind::{
 use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoReply};
 use betterlite_core::operation::video_edit::Job as EditJob;
 use betterlite_core::operation::video_generation::Job;
-use betterlite_error::error::ErrorClass;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_sdk::call_wrapper::error::plain_error;
-use betterlite_sdk::router_video::executor::VideoEntry;
+use betterlite_sdk::router_call_contract::error::GenericError;
 use opentelemetry::Context;
 
 use super::VideoSession::{self, Characters, Edits, Jobs};
 
 pub(super) struct Entry(pub(super) VideoCallKind);
 
-fn class(error: VideoRouterError) -> ErrorClass {
+fn mapped(error: VideoRouterError) -> GenericError {
     match error {
-        VideoRouterError::Mapped { class, .. }
-        | VideoRouterError::MappedWithHeaders { class, .. } => class,
-        VideoRouterError::NotFound(source) => plain_error(&source.to_string()),
+        VideoRouterError::Mapped { class, .. } => GenericError::from(class),
+        VideoRouterError::MappedWithHeaders { class, headers, .. } => {
+            GenericError::from(class).with_response_headers(headers.into_iter().collect())
+        }
+        VideoRouterError::NotFound(source) => GenericError::from(plain_error(&source.to_string())),
     }
 }
 
@@ -38,11 +38,11 @@ fn with_model(mut reply: VideoReply, id: Option<String>) -> VideoReply {
     reply
 }
 
-#[async_trait]
-impl VideoEntry for Entry {
-    async fn call(&self, args: VideoCallArgs) -> Result<VideoReply, ErrorClass> {
+impl Entry {
+    pub(super) async fn call(&self, args: VideoCallArgs) -> Result<VideoReply, GenericError> {
         let context = Context::current();
-        let missing = || plain_error("video call has no matching request session");
+        let missing =
+            || GenericError::from(plain_error("video call has no matching request session"));
         let session = context.get::<VideoSession>().ok_or_else(missing)?;
         let model_id = args
             .fields
@@ -76,6 +76,6 @@ impl VideoEntry for Entry {
         };
         result
             .map(|reply| with_model(reply, model_id))
-            .map_err(class)
+            .map_err(mapped)
     }
 }

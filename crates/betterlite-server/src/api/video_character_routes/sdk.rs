@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_config::{sections::settings::JsonValue, tls::TlsPolicy};
@@ -28,26 +28,13 @@ use serde::Deserialize;
 use url::Url;
 
 use super::transport::Provider;
+use crate::app::inference::video_runtime::log::AttemptLog;
 use crate::state::ServerState;
 
 pub(crate) struct Calls {
     pub(super) server: Arc<ServerState>,
     pub(super) config_ids: Arc<BTreeMap<String, usize>>,
-    pub(super) logging: Mutex<Option<LoggingState>>,
-}
-
-// A failed or cancelled attempt returns the request log without holding a lock during I/O.
-struct LogLease<'call> {
-    slot: &'call Mutex<Option<LoggingState>>,
-    state: Option<LoggingState>,
-}
-
-impl Drop for LogLease<'_> {
-    fn drop(&mut self) {
-        if let Some(state) = self.state.take() {
-            *self.slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(state);
-        }
-    }
+    pub(super) logging: Mutex<Option<Box<LoggingState>>>,
 }
 
 #[derive(Deserialize)]
@@ -137,19 +124,8 @@ impl Calls {
         let mut clients = HttpClients::new(tls, Arc::clone(&shared.client.policy));
         let mut env = logging_env(&self.server.executor.redactor, &TracingSink);
         env.now = self.server.virtual_key_auth.clock.now().fixed_offset();
-        let log = self
-            .logging
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        let mut lease = LogLease {
-            slot: &self.logging,
-            state: log,
-        };
-        let state = lease
-            .state
-            .as_mut()
-            .ok_or_else(|| invalid("character log is in use"))?;
+        let mut lease = AttemptLog::take(&self.logging);
+        let state = lease.state()?;
         let mut transport =
             CharacterTransport::with_generated_boundary(provider, &mut clients, state, &env);
         let timeout = self.server.config.litellm_settings.request_timeout;

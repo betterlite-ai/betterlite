@@ -55,6 +55,7 @@ use super::executor::{VideoEntries, VideoEntry, video_executors};
 use super::{AttemptScope, GenericDispatch, RouterVideo};
 use crate::call_setup::RequestMap;
 use crate::call_wrapper::error::plain_error;
+use crate::call_wrapper::response_headers::ResponseHeaders;
 use crate::router_call_contract::error::{FailureCause, GenericError};
 use crate::router_call_contract::executors::GenericExecutors;
 use crate::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
@@ -63,6 +64,7 @@ const GROUP: &str = "my-group";
 
 struct FakeEntry {
     answer: Result<VideoReply, ErrorClass>,
+    headers: Option<ResponseHeaders>,
     seen: Mutex<Vec<VideoCallArgs>>,
 }
 
@@ -71,6 +73,16 @@ impl VideoEntry for FakeEntry {
     async fn call(&self, args: VideoCallArgs) -> Result<VideoReply, ErrorClass> {
         self.seen.lock().unwrap().push(args);
         self.answer.clone()
+    }
+
+    async fn call_with_headers(&self, args: VideoCallArgs) -> Result<VideoReply, GenericError> {
+        self.call(args).await.map_err(|class| {
+            let error = GenericError::from(class);
+            match &self.headers {
+                Some(headers) => error.with_response_headers(headers.clone()),
+                None => error,
+            }
+        })
     }
 }
 
@@ -144,6 +156,7 @@ fn answer_for(kind: VideoCallKind) -> VideoReply {
 fn fake(answer: Result<VideoReply, ErrorClass>) -> Arc<FakeEntry> {
     Arc::new(FakeEntry {
         answer,
+        headers: None,
         seen: Mutex::new(Vec::new()),
     })
 }
@@ -543,6 +556,31 @@ async fn wrapper_errors_keep_an_sdk_failure(#[case] kind: VideoCallKind) {
     let (got, message) = mapped(route(&router(&generic), kind, args).await);
     assert_eq!(got, class);
     assert_eq!(message, "the video id is not valid");
+}
+
+#[tokio::test]
+async fn wrapper_preserves_provider_headers() {
+    let class = bad_request("the content is not available");
+    let headers = BTreeMap::from([("x-request-id".to_owned(), "failed-get".to_owned())]);
+    let entry = Arc::new(FakeEntry {
+        answer: Err(class.clone()),
+        headers: Some(headers.clone().into_iter().collect()),
+        seen: Mutex::new(Vec::new()),
+    });
+    let generic = dispatch(executors(&entry), None);
+    let args = plain_args(&[("video_id", "video_1")]);
+    let Err(VideoRouterError::MappedWithHeaders {
+        class: actual,
+        headers: received,
+        message,
+    }) = route(&router(&generic), VideoCallKind::Content, args).await
+    else {
+        panic!("expected the mapped provider failure and its headers");
+    };
+    assert_eq!(actual, class);
+    assert_eq!(message, "the content is not available");
+    assert_eq!(received, headers);
+    assert_eq!(only_call(&entry).fields["video_id"], "video_1");
 }
 
 const OBJECT: &str = r#"{"object":"video","id":"video_1","status":"completed","created_at":1,"seconds":"4","model":"sora-2"}"#;

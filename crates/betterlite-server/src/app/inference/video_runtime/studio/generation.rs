@@ -142,7 +142,7 @@ impl Providers {
         let snapshot = tables.model_cost.load();
         let resolution = tables.context(&snapshot);
         let context = LogContext {
-            state: &mut logging,
+            state: logging.state()?,
             env: &env,
         };
         let video = Box::pin(caller.avideo_generation(request, None, &resolution, context))

@@ -1,5 +1,6 @@
 pub(crate) mod deployment;
 mod entries;
+pub(crate) mod log;
 pub(crate) mod studio;
 mod tests;
 
@@ -182,11 +183,17 @@ struct SessionEntry {
 #[async_trait]
 impl VideoEntry for SessionEntry {
     async fn call(&self, args: VideoCallArgs) -> Result<VideoReply, ErrorClass> {
+        self.call_with_headers(args)
+            .await
+            .map_err(|error| error.class())
+    }
+
+    async fn call_with_headers(&self, args: VideoCallArgs) -> Result<VideoReply, GenericError> {
         // Only HTTP handlers bind a request session. Standalone router calls use the shared SDK.
         if Context::current().get::<VideoSession>().is_some() {
             Entry(self.kind).call(args).await
         } else {
-            self.sdk.call(args).await
+            self.sdk.call_with_headers(args).await
         }
     }
 }

@@ -170,7 +170,7 @@ fn operation(call: &Call<'_>, data: &Object, file: Option<VideoUpload>, log: Log
     let adapter = Arc::new(Calls {
         server: Arc::clone(&call.state.server),
         config_ids: Arc::clone(&call.state.config_ids),
-        logging: Mutex::new(Some(log)),
+        logging: Mutex::new(Some(Box::new(log))),
     });
     let routing = call.runtime.map(|runtime| {
         let sdk = VideoSession::Characters(Arc::clone(&adapter));
