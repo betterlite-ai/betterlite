@@ -205,7 +205,7 @@ async fn endpoint_text_stream_duration_limit() {
         sleep(Duration::from_millis(200)).await;
         socket.write_all(rest.as_bytes()).await.unwrap();
     };
-    let (_, (router, result)) = timeout(
+    let ((), (router, result)) = timeout(
         Duration::from_secs(10),
         join(upstream, run_async_text(assembly, args)),
     )

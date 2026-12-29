@@ -3,11 +3,8 @@ pub(super) mod provider;
 pub(super) mod request;
 mod tests;
 mod wiring;
-use self::provider::{
-    relay::Relay,
-    text_reply,
-    text_stream::{Live, caller_error, chat_handoff},
-};
+use self::provider::text_stream::{Live, caller_error, chat_handoff};
+use self::provider::{relay::Relay, text_reply};
 use self::request::{Call, Request, Routed};
 use super::convert::{ConvertError, NativeErrorPayload, VALUE_ERROR};
 use super::error::native;
@@ -34,9 +31,8 @@ use betterlite_sdk::router_generic::RouterGenericParts;
 use betterlite_sdk::router_single_calls::AsyncCall::{
     AdapterCompletion, Embedding, ImageGeneration, Rerank, Speech, TextCompletion, Transcription,
 };
-use betterlite_sdk::router_single_calls::support::JsonStream;
 use betterlite_sdk::router_single_calls::{
-    AsyncCall, BatchAnswers, BlockingCall as Sync, RouterSingleCalls,
+    AsyncCall, BatchAnswers, BlockingCall as Sync, RouterSingleCalls, support::JsonStream,
 };
 use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
@@ -165,11 +161,11 @@ impl Endpoints {
         &self,
         model: String,
         prompt: &str,
-        mut args: RequestMap,
+        args: RequestMap,
         asynchronous: bool,
     ) -> PyResult<Py<PyAny>> {
         let failed = |error| Error::Call(caller_error(error, &self.redactor));
-        let (messages, complete_response) = if asynchronous {
+        let (messages, complete) = if asynchronous {
             let scope = AttemptScope::default();
             let call = TextCompletion(prompt);
             let mut routed = args.clone();
@@ -204,18 +200,24 @@ impl Endpoints {
                 return Python::attach(|py| sync_answer(py, answer));
             }
         };
+        self.chat_text(args, model, messages, complete).await
+    }
+    async fn chat_text(
+        &self,
+        mut args: RequestMap,
+        model: String,
+        messages: Json,
+        complete: bool,
+    ) -> PyResult<Py<PyAny>> {
         args.insert("messages".to_owned(), messages);
         args.insert("model".to_owned(), Json::Text(model));
-        self.chat_text(args, complete_response).await
-    }
-    async fn chat_text(&self, mut args: RequestMap, full: bool) -> PyResult<Py<PyAny>> {
         args.shift_remove("complete_response");
         let answer = self
             .completion
             .acompletion(args, None, None)
             .await
             .map_err(|error| native(NativeErrorPayload::from_router_error(&error)))?;
-        let finished = text_reply::finish_chat(answer, full).await?;
+        let finished = text_reply::finish_chat(answer, complete).await?;
         Python::attach(|py| async_answer(py, finished))
     }
     async fn routed_answer(&self, call: Routed, args: RequestMap) -> PyResult<Py<PyAny>> {

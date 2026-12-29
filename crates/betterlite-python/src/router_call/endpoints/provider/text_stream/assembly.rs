@@ -29,42 +29,40 @@ impl Output {
     }
 }
 
-impl TextStream {
-    pub(super) fn encode(&mut self, chunk: StreamChunk) -> Result<String, GenericError> {
-        let shaped = shaped_chunk(chunk, "").map_err(internal)?;
-        let text = serde_json::to_string(&shaped).map_err(internal)?;
-        self.budget.charge(text.len()).map_err(internal)?;
-        if let Some(decoded) = &mut self.decoded {
-            decoded.push(serde_json::from_str(&text).map_err(internal)?);
-        }
-        Ok(text)
+pub(super) fn encode(stream: &mut TextStream, chunk: StreamChunk) -> Result<String, GenericError> {
+    let shaped = shaped_chunk(chunk, "").map_err(internal)?;
+    let text = serde_json::to_string(&shaped).map_err(internal)?;
+    stream.budget.charge(text.len()).map_err(internal)?;
+    if let Some(decoded) = &mut stream.decoded {
+        decoded.push(serde_json::from_str(&text).map_err(internal)?);
     }
+    Ok(text)
+}
 
-    pub(super) async fn finalize(
-        &mut self,
-        pump: StreamState<TextCompletionError>,
-        report: Option<StreamChunk>,
-    ) -> Result<Option<Vec<u8>>, GenericError> {
-        let answer = if let Some(mut history) = self.decoded.take() {
-            let usage = pump.usage();
-            Some(text_reply::from_buffer(&mut history, &self.output, usage.as_ref()).await?)
-        } else {
-            let (records, now) = pump.into_history();
-            let history: Vec<Chunk> = convert(&records)?;
-            self.output.assemble(&history, now).await?
-        };
-        let usage = answer.as_ref().and_then(|body| object_field(body, "usage"));
-        let result = if self.output.complete {
-            answer.as_ref().map(serde_json::to_vec)
-        } else if let Some(mut chunk) = report {
-            chunk.usage = usage.map(convert).transpose()?;
-            Some(serde_json::to_vec(&self.encode(chunk)?))
-        } else {
-            None
-        };
-        let payload = result.transpose().map_err(internal)?;
-        self.exhaustion_pending = payload.is_some();
-        self.terminal.set(answer);
-        Ok(payload)
-    }
+pub(super) async fn finalize(
+    stream: &mut TextStream,
+    pump: StreamState<TextCompletionError>,
+    report: Option<StreamChunk>,
+) -> Result<Option<Vec<u8>>, GenericError> {
+    let answer = if let Some(mut history) = stream.decoded.take() {
+        let usage = pump.usage();
+        Some(text_reply::from_buffer(&mut history, &stream.output, usage.as_ref()).await?)
+    } else {
+        let (records, now) = pump.into_history();
+        let history: Vec<Chunk> = convert(&records)?;
+        stream.output.assemble(&history, now).await?
+    };
+    let usage = answer.as_ref().and_then(|body| object_field(body, "usage"));
+    let result = if stream.output.complete {
+        answer.as_ref().map(serde_json::to_vec)
+    } else if let Some(mut chunk) = report {
+        chunk.usage = usage.map(convert).transpose()?;
+        Some(serde_json::to_vec(&encode(stream, chunk)?))
+    } else {
+        None
+    };
+    let payload = result.transpose().map_err(internal)?;
+    stream.exhaustion_pending = payload.is_some();
+    stream.terminal.set(answer);
+    Ok(payload)
 }

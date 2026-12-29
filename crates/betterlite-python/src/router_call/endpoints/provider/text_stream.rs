@@ -17,7 +17,7 @@ use betterlite_openai::{
         call::TextCompletionRequest,
         error::{ErrorSource, ErrorStatus, TextCompletionError, TextCompletionFailure},
         sdk::SdkError,
-        stream::{StreamState, TEXT_COMPLETION_PROVIDER},
+        stream::{StreamState, TEXT_COMPLETION_PROVIDER, next_chunk},
     },
 };
 use betterlite_redact::secret::Redactor;
@@ -27,6 +27,7 @@ use betterlite_sdk::router_call_contract::{GenericStream, error::FailureCause};
 use betterlite_sdk::router_completion::types::{RouterError, RouterStream};
 use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError::{InvalidChunk, Shape};
 use betterlite_streaming::stream_chunk_shaping::StreamShapeError;
+use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
 use betterlite_streaming::streamed_response_assembly::records::Chunk;
 use betterlite_tokenizer::count::request::Message;
 use std::{cell::Cell, mem, sync::Arc, time::Instant};
@@ -254,24 +255,36 @@ pub(in crate::router_call::endpoints) struct TextStream {
 }
 
 impl TextStream {
+    async fn read_chunk(
+        &mut self,
+        pump: &mut StreamState<TextCompletionError>,
+    ) -> Result<Option<StreamChunk>, GenericError> {
+        let first = !mem::replace(&mut self.opened, true);
+        duration::check(&self.errors, self.duration)?;
+        next_chunk(pump)
+            .await
+            .transpose()
+            .map_err(|error| self.errors.iteration(error, first))
+    }
+
     async fn relay_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
         let Some(mut pump) = self.pump.take() else {
             if mem::take(&mut self.exhaustion_pending) {
-                self.errors.check_duration(self.duration)?;
+                duration::check(&self.errors, self.duration)?;
             }
             return Ok(None);
         };
         while let Some(chunk) = self.read_chunk(&mut pump).await? {
             if self.decoded.is_none() && chunk.usage.is_some() {
-                return self.finalize(pump, Some(chunk)).await;
+                return assembly::finalize(self, pump, Some(chunk)).await;
             }
-            let text = self.encode(chunk)?;
+            let text = assembly::encode(self, chunk)?;
             if !self.output.complete {
                 self.pump = Some(pump);
                 return serde_json::to_vec(&text).map(Some).map_err(internal);
             }
         }
-        self.finalize(pump, None).await
+        assembly::finalize(self, pump, None).await
     }
 }
 
