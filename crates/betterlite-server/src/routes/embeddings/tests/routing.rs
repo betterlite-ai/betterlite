@@ -227,6 +227,29 @@ async fn shared_cooldown_backfill() {
     assert_eq!(service.local_cooling_ids(&ids).unwrap(), ["one"]);
 }
 
+#[tokio::test]
+async fn promotion_uses_reader_clock() {
+    let rows = [private("emb", "one"), private("other", "two")].join("\n");
+    let (_redis, reader, mut writer) = replicas(&rows, None).await;
+    cool(&writer, "one", 4.0_f64).await;
+    // The writer moves past the first deadline while the reader is still at second three.
+    let remote = writer.io.remote.clone();
+    writer.cooldowns = RouterCaches::new(&reader.config, remote, Arc::new(|| 5.0_f64))
+        .unwrap()
+        .cooldowns;
+    cool(&writer, "two", 37.0_f64).await;
+
+    let message = exhausted(&reader, "emb", "4", COOLING).await;
+    assert!(message.contains(r#"cooldown_list=["one", "two"]"#));
+    let cache = &reader.token_limits.as_ref().unwrap().cooldowns.cooldowns;
+    let ids = ["one".to_owned(), "two".to_owned()];
+    assert_eq!(
+        cache.local_expiries(&ids).unwrap(),
+        [Some(4.0_f64), Some(42.0_f64)]
+    );
+    exhausted(&reader, "emb", "4", COOLING).await;
+}
+
 #[rstest]
 #[case::throttled(60.0_f64, "5", LIMITED)]
 #[case::immediate(0.0_f64, "37", COOLING)]
