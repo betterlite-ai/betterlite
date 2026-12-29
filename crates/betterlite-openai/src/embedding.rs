@@ -195,71 +195,69 @@ impl EmbeddingRequest {
         Ok(request)
     }
 }
-impl EmbeddingResponse {
-    fn for_client(mut self, requested_model: Option<&str>) -> Self {
-        if let Some(model_name) = requested_model {
-            model_name.clone_into(&mut self.model);
-        }
-        self
-    }
-}
 
 pub async fn send(
     executor: &ChatExecutor,
     deployment: &ChatDeployment,
     request: &EmbeddingRequest,
 ) -> Result<EmbeddingOutcome, EmbeddingError> {
-    let (client_response, client_tool_calls) =
-        client_mock(&request.passthrough, executor.mock.permission)
-            .map_err(|source| EmbeddingError::Body { source })?;
-    let mock = resolve_mock(
+    let mut outcome =
+        if let Some(mock) = mocked_embedding(executor, deployment, &request.passthrough)? {
+            mock
+        } else {
+            let payload = post(deployment, request)?;
+            let started = Instant::now();
+            let upstream = executor
+                .client
+                .post_json(payload)
+                .await
+                .map_err(|source| EmbeddingError::Http { source })?;
+            if upstream.status >= 400 {
+                return Err(EmbeddingError::Provider {
+                    response: Box::new(upstream),
+                });
+            }
+            EmbeddingOutcome {
+                upstream_time: started.elapsed(),
+                response: serde_json::from_slice(&upstream.body)
+                    .map_err(|source| EmbeddingError::Decode { source })?,
+                upstream,
+            }
+        };
+    if let Some(model) = &request.model {
+        model.as_str().clone_into(&mut outcome.response.model);
+    }
+    Ok(outcome)
+}
+
+fn mocked_embedding(
+    executor: &ChatExecutor,
+    deployment: &ChatDeployment,
+    passthrough: &IndexMap<String, Value>,
+) -> Result<Option<EmbeddingOutcome>, EmbeddingError> {
+    let (client_response, client_tool_calls) = client_mock(passthrough, executor.mock.permission)
+        .map_err(|source| EmbeddingError::Body { source })?;
+    let plan = resolve_mock(
         executor.mock.responses.get(&deployment.model_id),
         client_response.as_ref(),
         client_tool_calls.as_deref(),
         None,
     );
     // LiteLLM mocks an embedding only when mock_response itself is set, unlike the chat path
-    let outcome = match mock.and_then(|plan| plan.response) {
-        Some(mock) => EmbeddingOutcome {
-            response: (executor.mock_embedding)(Some(mock), mock_model(&deployment.litellm_model))?,
-            upstream: UpstreamResponse {
-                status: 200,
-                headers: HeaderMap::new(),
-                body: Vec::new(),
-            },
-            upstream_time: Duration::ZERO,
-        },
-        None => send_upstream(executor, deployment, request).await?,
+    let Some(mock) = plan.and_then(|resolved| resolved.response) else {
+        return Ok(None);
     };
-    Ok(EmbeddingOutcome {
-        response: outcome.response.for_client(request.model.as_deref()),
-        ..outcome
-    })
+    Ok(Some(EmbeddingOutcome {
+        response: (executor.mock_embedding)(Some(mock), mock_model(&deployment.litellm_model))?,
+        upstream: UpstreamResponse {
+            status: 200,
+            headers: HeaderMap::new(),
+            body: Vec::new(),
+        },
+        upstream_time: Duration::ZERO,
+    }))
 }
-async fn send_upstream(
-    executor: &ChatExecutor,
-    deployment: &ChatDeployment,
-    request: &EmbeddingRequest,
-) -> Result<EmbeddingOutcome, EmbeddingError> {
-    let post = post(deployment, request)?;
-    let started = Instant::now();
-    let upstream = executor
-        .client
-        .post_json(post)
-        .await
-        .map_err(|source| EmbeddingError::Http { source })?;
-    if upstream.status >= 400 {
-        return Err(EmbeddingError::Provider {
-            response: Box::new(upstream),
-        });
-    }
-    Ok(EmbeddingOutcome {
-        upstream_time: started.elapsed(),
-        response: serde_json::from_slice(&upstream.body)
-            .map_err(|source| EmbeddingError::Decode { source })?,
-        upstream,
-    })
-}
+
 fn post(
     deployment: &ChatDeployment,
     request: &EmbeddingRequest,

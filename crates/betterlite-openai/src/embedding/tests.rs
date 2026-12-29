@@ -4,6 +4,7 @@ use betterlite_config::vertex::VertexDispatchSettings;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use crate::chat::MockSettings;
 use crate::chat::deployment::{ChatDeployment, OpenAiDefaults, Provider};
@@ -29,7 +30,7 @@ use uuid::Uuid;
 
 use super::{
     EmbeddingError, EmbeddingInput, EmbeddingRecord, EmbeddingRequest, EmbeddingResponse,
-    EmbeddingVector, EncodingFormat, PromptTokensDetails, ResponseRow, servable,
+    EmbeddingUsage, EmbeddingVector, EncodingFormat, PromptTokensDetails, ResponseRow, servable,
 };
 
 #[rstest::rstest]
@@ -404,6 +405,46 @@ async fn embedding_response_model_mapping(#[case] requested: Option<&str>, #[cas
     assert_eq!(mapped.usage.completion_tokens, 0);
     assert_eq!(mapped.usage.completion_tokens_details, None);
     assert_eq!(mapped.usage.prompt_tokens_details, None);
+}
+
+#[tokio::test]
+async fn configured_embedding_mock_keeps_the_requested_model() {
+    let (mut executor, deployment) = embedding_executor("http://127.0.0.1:1", ", api_key: key");
+    let scores = vec![Number::from(2_u32)];
+    executor.mock.responses.insert(
+        deployment.model_id.clone(),
+        MockResponse::Numbers(scores.clone()),
+    );
+    executor.mock_embedding = |mock, model| {
+        let Some(MockResponse::Numbers(values)) = mock else {
+            return Err(MockError::EmbeddingFailure);
+        };
+        Ok(EmbeddingResponse {
+            object: String::from("list"),
+            data: vec![EmbeddingRecord {
+                object: String::from("embedding"),
+                embedding: EmbeddingVector::Floats(values.clone()),
+                index: 0,
+            }],
+            model: model.to_owned(),
+            usage: EmbeddingUsage {
+                prompt_tokens: 0,
+                completion_tokens: 0,
+                completion_tokens_details: None,
+                prompt_tokens_details: None,
+                total_tokens: 0,
+            },
+        })
+    };
+    let request = EmbeddingRequest::parse(br#"{"model":"alias","input":"hello"}"#).unwrap();
+    let outcome = super::send(&executor, &deployment, &request).await.unwrap();
+    assert_eq!(outcome.response.model, "alias");
+    assert_eq!(
+        outcome.response.data[0].embedding,
+        EmbeddingVector::Floats(scores)
+    );
+    assert_eq!(outcome.upstream.status, 200);
+    assert_eq!(outcome.upstream_time, Duration::ZERO);
 }
 
 #[rstest::rstest]
