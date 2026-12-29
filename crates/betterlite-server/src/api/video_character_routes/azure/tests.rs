@@ -1,8 +1,11 @@
 #![cfg(test)]
 
 use crate::api::video_character_routes::{sdk::Arguments, transport::Provider};
-use crate::routes::tests::{empty_config, executor_and_shared, state_for};
+use crate::routes::tests::{empty_config, executor_and_shared, router, state_for};
 use crate::state::ServerState;
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_core::api::video_character_transport::config::{
@@ -10,6 +13,8 @@ use betterlite_core::api::video_character_transport::config::{
 };
 use betterlite_foundry::credentials::params::EntraParams;
 use betterlite_http::interactions::base::{Params, RequestHeaders};
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve_each;
 use betterlite_models::decisions::{Extra, Json};
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
@@ -17,6 +22,8 @@ use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use tokio::task::JoinSet;
+use tower::ServiceExt as _;
 
 #[rstest]
 #[case::principal(Some("tenant"), Some("secret"), None, None, true)]
@@ -95,6 +102,154 @@ async fn resolved_request(
     });
     let url = provider.complete_url("sora-2", None, &params).unwrap();
     (url, headers)
+}
+
+async fn get_with_token(app: Router, reader: &RecordingReader, token: &str) {
+    reader
+        .answers
+        .lock()
+        .unwrap()
+        .insert("AZURE_AD_TOKEN".to_owned(), token.to_owned());
+    let request = Request::get("/videos/characters/char_9")
+        .header("authorization", "Bearer sk-test")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn routed_token_observes_rotation() {
+    let hero = r#"{"id":"char_9","object":"character","created_at":12,"name":"hero"}"#;
+    let answer = reply("200 OK", &[("content-type", "application/json")], hero);
+    let upstream = serve_each(vec![answer.clone(), answer]).unwrap();
+    let source = format!(
+        "general_settings: {{master_key: sk-test, completion_model: clip}}
+model_list:
+  - model_name: clip
+    litellm_params: {{model: azure/sora-2, api_base: 'http://{}'}}
+    model_info: {{id: dep1}}",
+        upstream.address
+    );
+    let lookup = BTreeMap::from([("AZURE_AD_TOKEN".to_owned(), "stale-token".to_owned())]);
+    let config = ConfigLoader { lookup }.load(&source).unwrap();
+    let (server, reader) = with_manager(&config);
+    let app = router(Arc::new(server), Router::new(), Router::new());
+    get_with_token(app.clone(), &reader, "first").await;
+    get_with_token(app, &reader, "second").await;
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || upstream.finish());
+    let sent = tasks.join_next().await.unwrap().unwrap().unwrap();
+    let [first, second] = sent.as_slice() else {
+        panic!("both requests should reach Azure");
+    };
+    let first_headers = first.head.to_ascii_lowercase();
+    let second_headers = second.head.to_ascii_lowercase();
+    assert!(first_headers.contains("authorization: bearer first"));
+    assert!(second_headers.contains("authorization: bearer second"));
+}
+
+#[rstest]
+#[case::configured("stale-token", Some("Bearer stale-token"))]
+#[case::reference("os.environ/DEPLOYMENT_TOKEN", Some("Bearer deployment"))]
+#[case::empty("''", None)]
+#[case::absent("null", None)]
+#[tokio::test]
+async fn routed_token_precedence(#[case] token: &str, #[case] configured: Option<&str>) {
+    let source = format!(
+        "model_list:
+  - model_name: clip
+    litellm_params: {{model: azure/sora-2, api_base: https://azure.example, azure_ad_token: {token}}}"
+    );
+    let lookup = BTreeMap::from([
+        ("AZURE_AD_TOKEN".to_owned(), "stale-token".to_owned()),
+        ("DEPLOYMENT_TOKEN".to_owned(), "deployment".to_owned()),
+    ]);
+    let config = ConfigLoader { lookup }.load(&source).unwrap();
+    let (server, reader) = with_manager(&config);
+    reader
+        .answers
+        .lock()
+        .unwrap()
+        .insert("AZURE_AD_TOKEN".to_owned(), "live".to_owned());
+    let deployment = server.executor.deployments.first().unwrap();
+    let (_, headers) = resolved_request(&server, Some(deployment)).await;
+    assert_eq!(
+        headers["Authorization"].expose_secret(),
+        configured.unwrap_or("Bearer live")
+    );
+    reader.answers.lock().unwrap().clear();
+    let (_, removed) = resolved_request(&server, Some(deployment)).await;
+    assert_eq!(
+        removed
+            .get("Authorization")
+            .map(SecretString::expose_secret),
+        configured
+    );
+    let fields = Extra::from([("azure_ad_token".to_owned(), Json::Text("caller".to_owned()))]);
+    let explicit = super::headers(&server, Some(0), None, &fields)
+        .await
+        .unwrap();
+    assert_eq!(explicit["Authorization"].expose_secret(), "Bearer caller");
+}
+
+#[tokio::test]
+async fn selected_deployment_keeps_its_own_key_and_base() {
+    let source = "litellm_settings: {api_base: https://global.example, api_key: global}
+model_list:
+  - model_name: first
+    litellm_params: {model: azure/sora-2, api_base: https://first.example, api_key: first}
+    model_info: {id: shared}
+  - model_name: clip
+    litellm_params: {model: azure/command-a-03-2025, api_base: https://clip.example, api_key: clip}
+    model_info: {id: shared}";
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(source)
+    .unwrap();
+    let (server, reader) = with_manager(&config);
+    let deployment = server.executor.deployments.last().unwrap();
+    let (url, headers) = resolved_request(&server, Some(deployment)).await;
+    assert_eq!(url, "https://clip.example/openai/v1/videos");
+    assert_eq!(headers["api-key"].expose_secret(), "clip");
+    assert!(reader.reads.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn azure_prefix_ignores_openai_defaults() {
+    let lookup = BTreeMap::from([
+        ("OPENAI_API_KEY".to_owned(), "openai-key".to_owned()),
+        (
+            "OPENAI_BASE_URL".to_owned(),
+            "https://openai.example/v1".to_owned(),
+        ),
+    ]);
+    let config = ConfigLoader { lookup }
+        .load(
+            "model_list:
+  - model_name: clip
+    litellm_params: {model: azure/command-a-03-2025}",
+        )
+        .unwrap();
+    let (server, reader) = with_manager(&config);
+    let deployment = server.executor.deployments.first().unwrap();
+    assert_eq!(deployment.api_base, "https://openai.example/v1");
+    assert_eq!(
+        deployment.api_key.as_ref().unwrap().expose_secret(),
+        "openai-key"
+    );
+    reader.answers.lock().unwrap().extend([
+        (
+            "AZURE_API_BASE".to_owned(),
+            "https://azure.example".to_owned(),
+        ),
+        ("AZURE_API_KEY".to_owned(), "azure-key".to_owned()),
+    ]);
+    let (url, headers) = resolved_request(&server, Some(deployment)).await;
+    assert_eq!(url, "https://azure.example/openai/v1/videos");
+    assert_eq!(headers["api-key"].expose_secret(), "azure-key");
+    assert!(!headers.contains_key("Authorization"));
 }
 
 #[tokio::test]

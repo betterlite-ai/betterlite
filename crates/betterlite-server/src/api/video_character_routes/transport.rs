@@ -1,4 +1,4 @@
-use std::{error::Error, io::Cursor};
+use std::{error::Error, io::Cursor, ptr};
 
 use super::{azure, sdk::Arguments};
 use crate::state::ServerState;
@@ -63,12 +63,14 @@ impl<'call> Provider<'call> {
             }
             Ok(Some(Tag::Azure)) => {
                 let rows = &server.executor.deployments;
-                let index = deployment
-                    .and_then(|item| rows.iter().position(|row| row.model_id == item.model_id));
-                let version = index
+                let index =
+                    deployment.and_then(|item| rows.iter().position(|row| ptr::eq(row, item)));
+                // A model with an Azure prefix can inherit OpenAI defaults during chat resolution.
+                let params = index
                     .and_then(|slot| server.config.model_list.get(slot))
-                    .and_then(|row| row.litellm_params.api_version.as_deref());
-                let prepared = azure::prepare(server, index, deployment, &args.extra).await?;
+                    .map(|row| &row.litellm_params);
+                let version = params.and_then(|row| row.api_version.as_deref());
+                let prepared = azure::prepare(server, index, params, &args.extra).await?;
                 Backend::Azure(prepared, version)
             }
             Ok(Some(Tag::Gemini | Tag::VertexAi | Tag::RunwayMl | Tag::FalAi) | None) => {
@@ -178,11 +180,8 @@ impl CharacterConfig for Provider<'_> {
             Some(_) | None => version,
         };
         let request = UrlRequest {
-            api_base: self.base,
-            fallback_api_base: prepared
-                .fallback_base
-                .as_ref()
-                .map(SecretString::expose_secret),
+            api_base: prepared.api_base.as_ref().map(SecretString::expose_secret),
+            fallback_api_base: None,
             api_version,
         };
         Ok(resource_urls::complete_url(AzureResource::Video, &request)?)

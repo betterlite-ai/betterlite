@@ -3,13 +3,14 @@ use std::{collections::BTreeMap, sync::Arc};
 use betterlite_azure::credentials::source::CallableTokenProvider;
 use betterlite_azure::resource_urls::{ResourceAuth, validate_environment};
 use betterlite_config::sections::azure_credentials::DeploymentSettings;
+use betterlite_config::types::{Config, LiteLlmParams};
 use betterlite_core::api::assistant_read_delete::sdk_dispatch::NoSources;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::video_router_calls::calls::VideoRouterError;
 use betterlite_foundry::credentials::params::EntraParams;
 use betterlite_http::interactions::base::RequestHeaders;
 use betterlite_models::decisions::{Extra, Json};
-use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_reporting::safe_proxy_config::ConfigValue;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::{sdk::invalid, transport::failed};
@@ -22,21 +23,21 @@ type Environment = BTreeMap<String, String>;
 
 pub(super) struct Prepared {
     pub(super) headers: RequestHeaders,
-    pub(super) fallback_base: Option<SecretString>,
+    pub(super) api_base: Option<SecretString>,
 }
 
 pub(super) async fn prepare(
     server: &ServerState,
     index: Option<usize>,
-    deployment: Option<&ChatDeployment>,
+    deployment: Option<&LiteLlmParams>,
     extra: &Extra,
 ) -> Result<Prepared, VideoRouterError> {
     let key = deployment.and_then(|row| row.api_key.as_ref());
     let headers = headers(server, index, key, extra).await?;
     let settings = &server.config.sections.resource_sdk_settings;
-    let fallback_base = if deployment.is_some_and(|row| !row.api_base.is_empty()) {
-        None
-    } else if let Some(base) = settings.api_base.as_deref().filter(|text| !text.is_empty()) {
+    let declared = deployment.and_then(|row| row.api_base.as_deref());
+    let bases = [declared, settings.api_base.as_deref()];
+    let api_base = if let Some(base) = bases.into_iter().flatten().find(|text| !text.is_empty()) {
         Some(SecretString::from(base))
     } else {
         server
@@ -46,10 +47,7 @@ pub(super) async fn prepare(
             .await
             .map_err(|error| failed(server, "azure", error))?
     };
-    Ok(Prepared {
-        headers,
-        fallback_base,
-    })
+    Ok(Prepared { headers, api_base })
 }
 
 async fn api_key(
@@ -105,6 +103,20 @@ fn variables(row: &DeploymentSettings, env: &Environment) -> Environment {
     resolved
 }
 
+// The credential section fills missing tokens at load, so only the document records their origin.
+fn declares_token(config: &Config, index: usize) -> bool {
+    let Some(ConfigValue::List(rows)) = config.document.values.get("model_list") else {
+        return false;
+    };
+    let Some(ConfigValue::Object(row)) = rows.get(index) else {
+        return false;
+    };
+    let Some(ConfigValue::Object(params)) = row.get("litellm_params") else {
+        return false;
+    };
+    matches!(params.get("azure_ad_token"), Some(ConfigValue::Text(text)) if !text.is_empty())
+}
+
 async fn headers(
     server: &ServerState,
     index: Option<usize>,
@@ -120,8 +132,7 @@ async fn headers(
     let defaults = row.map(|deployment| variables(deployment, &Environment::new()));
     let mut credentials =
         params.deployment_settings(defaults.as_ref().unwrap_or(&shared.environment));
-    // Direct calls inherit the Entra settings from the environment, but the token is a live secret.
-    if row.is_none() {
+    if index.is_none_or(|slot| !declares_token(&server.config, slot)) {
         credentials.azure_ad_token = params.azure_ad_token;
     }
     let selected = api_key(server, key, extra).await?;
