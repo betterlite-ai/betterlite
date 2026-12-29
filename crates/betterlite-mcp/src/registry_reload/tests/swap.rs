@@ -362,9 +362,9 @@ async fn newer_reload_reserves_its_turn() {
         let (result, ()) = tokio::join!(mutator.reload_and_prune_owners(), release);
         result.unwrap();
     };
-    timeout(Duration::from_secs(10), async {
+    Box::pin(timeout(Duration::from_secs(10), async {
         tokio::join!(periodic, admin)
-    })
+    }))
     .await
     .unwrap();
     fixture.settle().await;
