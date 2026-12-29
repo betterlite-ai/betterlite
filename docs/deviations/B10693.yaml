@@ -1,45 +1,30 @@
 task: B10693
 deviations:
   - what: >-
-      Removing or reloading a database server retires its own OpenAPI handlers.
-      It keeps other registrations and discovery results that still own a route
-      and restores missing mappings in registration order.
+      Retire only the departing server's handlers and routes. Keep surviving
+      owners and replay missing mappings in registration order.
     why: >-
-      Removing everything under a shared prefix can erase a live server's tools.
-      Leaving an old handler callable when an alias is reused can send a request
-      to the deleted upstream.
+      Prefix removal can erase unrelated handlers or leave a deleted upstream
+      callable after alias reuse.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2886-L2906
-  - what: >-
-      When a database row shadows a configured server ID, its configured
-      handlers are hidden until the row is removed.
-    why: >-
-      A configured handler left visible under the database server's identity
-      would let a call reach the wrong upstream.
+  - what: Hide configured handlers while a database row overrides their ID.
+    why: A configured handler could otherwise run under the database server's identity.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L6831-L6860
   - what: >-
-      When a prefix resolves to another server, each spelling of a local tool
-      uses the first known identifier that resolves to its owner. If all of
-      them are ambiguous, the handler stays unpublished. A shared-prefix
-      listing cannot overwrite the registered owner. When discovery writes
-      a local handler's exact name, initialization restores its registered
-      owner. When two local operations claim that name, execution uses the
-      handler that won the route.
-    why: >-
-      An ambiguous alias can cause the permission check to use a different
-      server from the one that handles the call.
+      Publish a local handler with the identifier that resolves to its owner.
+      Withhold it if all identifiers are ambiguous. Reconcile exact handler
+      names after discovery, including shared prefixes and bare name collisions.
+    why: Authorization and execution must select the same upstream.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2852-L2864
-  - what: >-
-      An admin add or update discards a fetched spec when its server has
-      already been removed or replaced.
-    why: >-
-      Finishing an earlier fetch after a replacement could route calls to
-      the former server.
+  - what: Discard an admin specification fetch if its server was removed or replaced.
+    why: A delayed fetch could restore the previous upstream.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L3265-L3275
-  - what: >-
-      A reload discards staged handlers and server records once a newer
-      database reload begins or an admin changes the registry.
-    why: >-
-      A pending specification fetch could otherwise restore an upstream
-      after an admin deleted it.
+  - what: Discard staged rows when a newer database reload starts or an admin changes the registry.
+    why: An older reload could republish a deleted server.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L6831-L6860
+  - what: >-
+      Stage each configuration load separately and finish publishing before
+      returning. A newer definition supersedes a pending fetch for the same ID.
+    why: Concurrent loads could lose operations or publish them under another server.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2682-L2697
 kept_bugs: []

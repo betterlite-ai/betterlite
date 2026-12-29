@@ -11,7 +11,6 @@ use indexmap::IndexMap;
 use thiserror::Error;
 
 use super::cleanup::Registrations;
-use crate::config_loader::ports::OpenApiToolSink;
 use crate::openapi_tools::tool::OpenApiToolConfig;
 use crate::registry::tool_owner::ToolOwners;
 use crate::server_record::MCPServer;
@@ -28,7 +27,7 @@ pub trait ServerRows: Send + Sync {
     ) -> impl Future<Output = Result<Vec<McpServerTable>, McpTableError>> + Send;
 }
 
-pub trait ToolRegistrySink: OpenApiToolSink {
+pub trait ToolRegistrySink: Send + Sync {
     fn prepare(
         &self,
         name: &str,

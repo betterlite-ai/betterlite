@@ -28,9 +28,9 @@ use betterlite_mcp::discovery_slots::settings::DiscoverySettings;
 use betterlite_mcp::oauth_metadata_cache::OAuthMetadataCache;
 use betterlite_mcp::registry::servers::SharedRegistry;
 use betterlite_mcp::registry_reload::RegistryMutator;
-use betterlite_mcp::registry_reload::cleanup::ToolRoutingCleanup as _;
+use betterlite_mcp::registry_reload::cleanup::{ToolRoutingCleanup as _, server_names};
 use betterlite_mcp::registry_reload::owners::ToolOwnerInitialization as _;
-use betterlite_mcp::registry_reload::ports::SharedToolOwners;
+use betterlite_mcp::registry_reload::ports::{SharedToolOwners, ToolChange, ToolRegistrySink as _};
 use betterlite_mcp::server_build::ServerBuilder;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
@@ -42,8 +42,8 @@ use tokio_util::task::TaskTracker;
 use self::error::McpRegistryError;
 use self::parts::{Collaborators, collaborators, prefix_policy, readers};
 use self::ports::{
-    DbClientStore, DbServerRows, DiscoveryInvalidator, HttpMetadataFetcher, InstructionsCacheCell,
-    McpSlots, RegistryToolSink, ToolListerCell,
+    ConfigLoad, DbClientStore, DbServerRows, DiscoveryInvalidator, HttpMetadataFetcher,
+    InstructionsCacheCell, McpSlots, RegistryToolSink, ToolListerCell,
 };
 
 type McpBuilder<'registry> =
@@ -143,43 +143,72 @@ impl McpRegistry {
         servers: &JsonValue,
         aliases: Option<&JsonValue>,
     ) -> Result<(), McpRegistryError> {
-        let config: IndexMap<String, McpServerConfig> = serde_json::from_value(servers.clone())
-            .map_err(|source| McpRegistryError::ServersShape { source })?;
-        let mcp_aliases: Option<IndexMap<String, String>> =
-            serde_json::from_value(aliases.cloned().unwrap_or(JsonValue::Null))
-                .map_err(|source| McpRegistryError::AliasesShape { source })?;
         let builder = self.builder();
-        let parts = &self.parts;
-        let loader = ConfigLoader {
-            builder: &builder,
-            slots: &self.slots,
-            registry: Arc::clone(&self.servers),
-            dcr: &parts.dcr,
-            tools: &parts.sink,
-            instructions: self.instructions.as_ref(),
-            caches: &parts.invalidator,
-            spec_fetcher: &parts.spec_fetcher,
-            client: parts.client.as_ref(),
-            id_jag_gap: parts.id_jag_gap.as_deref(),
-        };
-        loader.load(&config, mcp_aliases.as_ref()).await?;
-        self.snapshot_config_servers().await;
-        // load_servers_from_config ends with initialize_tool_name_to_mcp_server_name_mapping
+        let load = self.stage_config(&builder, servers, aliases).await?;
+        self.publish_config(load).await;
         if self.lister.lister.initialized() {
             self.mutator(&builder).initialize_tool_owners();
         }
         Ok(())
     }
 
-    async fn snapshot_config_servers(&self) {
+    async fn stage_config(
+        &self,
+        builder: &McpBuilder<'_>,
+        servers: &JsonValue,
+        aliases: Option<&JsonValue>,
+    ) -> Result<ConfigLoad<'_>, McpRegistryError> {
+        let config: IndexMap<String, McpServerConfig> = serde_json::from_value(servers.clone())
+            .map_err(|source| McpRegistryError::ServersShape { source })?;
+        let mcp_aliases: Option<IndexMap<String, String>> =
+            serde_json::from_value(aliases.cloned().unwrap_or(JsonValue::Null))
+                .map_err(|source| McpRegistryError::AliasesShape { source })?;
+        let parts = &self.parts;
+        let load = ConfigLoad {
+            parts,
+            staged: Mutex::default(),
+            revision: Arc::default(),
+        };
+        let loader = ConfigLoader {
+            builder,
+            slots: &self.slots,
+            registry: Arc::clone(&self.servers),
+            dcr: &parts.dcr,
+            tools: &load,
+            instructions: self.instructions.as_ref(),
+            caches: &load,
+            spec_fetcher: &parts.spec_fetcher,
+            client: parts.client.as_ref(),
+            id_jag_gap: parts.id_jag_gap.as_deref(),
+        };
+        loader.load(&config, mcp_aliases.as_ref()).await?;
+        Ok(load)
+    }
+
+    async fn publish_config(&self, load: ConfigLoad<'_>) {
+        let mut specs = load
+            .staged
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner);
         let held = self.servers.read().await;
+        let sink = &self.parts.sink;
+        let latest = sink.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        specs.retain(|id, _| {
+            latest
+                .get(id)
+                .is_some_and(|current| Arc::ptr_eq(current, &load.revision))
+        });
+        drop(latest);
+        sink.publish_tools(
+            ToolChange::Configure(specs, server_names(&held, &self.prefixes)),
+            &self.owners,
+        );
         let configured = held
             .get_registry()
             .into_iter()
             .filter(|server| held.is_config_declared_server(&server.fields.server_id))
             .map(|server| (server.fields.server_id.clone(), server.clone()))
             .collect();
-        drop(held);
         *self
             .config_servers
             .write()
