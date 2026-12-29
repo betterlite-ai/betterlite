@@ -1,12 +1,20 @@
 use std::sync::{Arc, PoisonError};
 use std::time::Instant;
 
+use async_trait::async_trait;
+use betterlite_core::operation::chat::{
+    ChatCall, ChatCallInput, ChatCompletionAnswer, ChatFailure, ChatStreamAnswer,
+};
 use betterlite_logging::logging_pre_post::masking::mask_api_base;
 use betterlite_logging::logging_state::updates::{CallUpdate, update_environment_variables};
+use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::decisions::Json;
+use betterlite_models::key_digest::hashing::hash_token;
 use betterlite_models::params::{ParameterError, ParameterMapping};
 use betterlite_models::resolution::{ResolutionError, ResolutionRequest, ResolvedModel, resolve};
-use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::chat::ChatRequest;
+use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
+use betterlite_openai::gigachat_chat::MODEL_PREFIX;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_setup::function_setup::environment::{
@@ -21,10 +29,12 @@ use betterlite_sdk::completion_request::ports::{
     ProviderLookup,
 };
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::{Deadline, Runtime};
+use secrecy::ExposeSecret as _;
 
 use super::{ChatTarget, Leg, model_info_id};
 use crate::app::inference::completion_target::targets::{Attempt, DeploymentPick as _};
 use crate::app::inference::router_completion::deadlines::{ordinary_timeout, seconds};
+use crate::routes::chat::streaming::ChatCalls;
 
 // Only the end-user fallback and user-agent tags are needed. Never copy credentials or the rest of the body.
 fn logged_proxy_request(request: &RequestMap) -> Json {
@@ -172,7 +182,68 @@ pub(super) fn apply_timeout(
     Ok(())
 }
 
+struct DirectGigachat {
+    calls: Arc<ChatCalls>,
+    uploader_id: String,
+}
+
+#[async_trait]
+impl ChatCall for DirectGigachat {
+    fn prepare(&self, request: &ChatRequest) -> Result<ControlOptions, ChatFailure> {
+        self.calls.prepare(request)
+    }
+
+    async fn complete(
+        &self,
+        mut call: ChatCallInput<'_>,
+        control: ControlOptions,
+    ) -> Result<ChatCompletionAnswer, ChatFailure> {
+        call.deployment.model_id.clone_from(&self.uploader_id);
+        self.calls.complete(call, control).await
+    }
+
+    async fn stream(
+        &self,
+        mut call: ChatCallInput<'_>,
+        control: ControlOptions,
+    ) -> Result<ChatStreamAnswer, ChatFailure> {
+        call.deployment.model_id.clone_from(&self.uploader_id);
+        self.calls.stream(call, control).await
+    }
+}
+
 impl ChatTarget {
+    fn dispatch_calls(
+        &self,
+        request: &mut RequestMap,
+        deployment: &mut ChatDeployment,
+    ) -> Arc<dyn ChatCall> {
+        let calls = Arc::clone(&self.client.calls);
+        if model_info_id(request).is_some() {
+            return calls;
+        }
+        deployment.model_id = (calls.executor.next_id)().to_string();
+        set_direct_id(request, &deployment.model_id);
+        if let Provider::Unsupported { model } = &deployment.provider
+            && let Some(name) = model.strip_prefix(MODEL_PREFIX)
+        {
+            // GigaChat retains the uploader's endpoint and credentials across calls to the resolved model.
+            let base = hash_token(&deployment.api_base);
+            let key = deployment
+                .api_key
+                .as_ref()
+                .map_or_else(String::new, |secret| hash_token(secret.expose_secret()));
+            let mut uploader_id = format!("{name}:{base}:{key}");
+            // A direct call must never select a configured mock or TLS client.
+            let startup = &calls.executor.deployments;
+            while startup.iter().any(|row| row.model_id == uploader_id) {
+                uploader_id.push(':');
+            }
+            return Arc::new(DirectGigachat { calls, uploader_id });
+        }
+        calls
+    }
+
     pub(super) async fn dispatch(
         &self,
         mut request: RequestMap,
@@ -180,11 +251,7 @@ impl ChatTarget {
         attempt: Attempt,
     ) -> Result<CallOutcome, CallError> {
         let mut deployment = self.pick(&request)?;
-        if model_info_id(&request).is_none() {
-            deployment.model_id = (self.client.calls.executor.next_id)().to_string();
-            set_direct_id(&mut request, &deployment.model_id);
-        }
-        let calls = Arc::clone(&self.client.calls);
+        let calls = self.dispatch_calls(&mut request, &mut deployment);
         let bridge = self.client.bridge();
         let deadline = Deadline(deployment.timeout);
         let prepared = Prepared(logging);

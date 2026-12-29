@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use betterlite_core::operation::chat::{ChatCall as _, ChatCallInput, ChatResult, TextCallMode};
 use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::server::serve;
+use betterlite_http_fixture::server::{serve, serve_each};
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::completion_chat_bridge::ChatEndpoint;
@@ -137,6 +137,36 @@ async fn direct_call_keeps_the_file_id_without_model_info(#[case] extra: &str) {
     assert!(!sent.body.contains("dispatch-file"));
     let logged = handle.state.lock().unwrap();
     assert_eq!(logged.litellm_params.get("model_info"), Some(&expected));
+}
+
+#[tokio::test]
+async fn direct_gigachat_reuses_the_uploaded_image() {
+    let headers = [("content-type", "application/json")];
+    let upload = reply("200 OK", &headers, r#"{"id":"image-1"}"#);
+    let answer = reply("200 OK", &headers, ANSWER);
+    let upstream = serve_each(vec![upload, answer.clone(), answer]).unwrap();
+    let environment = BTreeMap::from([("GIGACHAT_ACCESS_TOKEN".to_owned(), "fixture".to_owned())]);
+    let state = state_from("model_list: []\n", &environment);
+    let chat = target(&state);
+    let mut request: RequestMap = serde_json::from_str(
+        r#"{"model":"gigachat/GigaChat-2","timeout":3,"messages":[{"role":"user","content":[
+        {"type":"text","text":"Describe this image"},
+        {"type":"image_url","image_url":{"url":"data:image/png;base64,YWJj"}}]}]}"#,
+    )
+    .unwrap();
+    let base = format!("http://{}/api/v1", upstream.address);
+    request.insert("api_base".to_owned(), Json::Text(base));
+    chat.call(request.clone(), None).await.unwrap();
+    chat.call(request, None).await.unwrap();
+    let sent = upstream.finish().unwrap();
+    let [file, first, second] = sent.as_slice() else {
+        panic!("expected one upload and two chat requests");
+    };
+    assert_eq!(file.line, "POST /api/v1/files HTTP/1.1");
+    assert_eq!(first.line, "POST /api/v1/chat/completions HTTP/1.1");
+    assert_eq!(second.line, first.line);
+    assert!(first.body.contains(r#""attachments":["image-1"]"#));
+    assert!(second.body.contains(r#""attachments":["image-1"]"#));
 }
 
 #[tokio::test]
