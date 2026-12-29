@@ -17,7 +17,7 @@ use futures_util::TryStreamExt as _;
 use rstest::rstest;
 
 use super::{
-    ANSWER, FAILURE, answering, assert_bearer, attempt, delivery, failed_payload, installed,
+    ANSWER, FAILURE, Leg, answering, assert_bearer, attempt, delivery, failed_payload, installed,
     provider_error, target,
 };
 use crate::app::inference::attempt_metadata::tests::logging;
@@ -205,6 +205,30 @@ async fn direct_dispatch_bypasses_a_mock_with_the_generated_id() {
     assert_eq!(chat.picker.pick(&request).unwrap().model_id, "gpt-4o");
     chat.call(request, None).await.unwrap();
     assert_bearer(upstream, "direct-key");
+}
+
+#[rstest]
+#[case::asynchronous(Leg::Async)]
+#[case::blocking(Leg::Blocking)]
+#[tokio::test]
+async fn direct_setup_failure_leaves_callbacks_to_the_caller(#[case] leg: Leg) {
+    let state = state_from("model_list: []\n", &BTreeMap::new());
+    let seen = delivery(&state);
+    let mut chat = target(&state);
+    chat.picker.leg = leg;
+    let handle = logging(0.0);
+    let request = attempt(r#","api_base":"invalid""#);
+    let error = chat.call(request, Some(&handle)).await.unwrap_err();
+    assert_eq!(error.to_string(), "the provider could not be configured");
+    assert!(seen.sync.lock().unwrap().is_empty());
+    assert!(seen.asynchronous.lock().unwrap().is_empty());
+    let logged = handle.state.lock().unwrap();
+    assert_eq!(logged.model, "openai/gpt-4o");
+    assert_eq!(
+        logged.litellm_params.get("api_base"),
+        Some(&Json::Text("invalid".to_owned()))
+    );
+    assert!(!logged.litellm_params.contains_key("acompletion"));
 }
 
 #[rstest]
