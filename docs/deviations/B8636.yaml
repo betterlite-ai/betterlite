@@ -17,12 +17,4 @@ deviations:
       rerank_watsonx_env_base and rerank_watsonx_provider_error tests use a live
       deployment as the only source of project_id and check the provider body.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4943-L4958
-  - what: >-
-      ConfigLoader rejects model_list[].model_info.blocked. LiteLLM accepts
-      the flag and refuses a request with HTTP 403 when all deployments are blocked.
-    why: >-
-      B002 owns the typed model_info schema and B8611 owns RouterParts::from_config.
-      They carry id and access_groups but omit blocked. rerank_blocked and
-      vector_blocked_group exercise the refusal using blocked live deployments.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L11758-L11763
 kept_bugs: []

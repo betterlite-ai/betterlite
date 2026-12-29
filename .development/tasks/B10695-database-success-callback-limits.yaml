@@ -1,47 +1,75 @@
 id: B10695
-title: Count database success callbacks against each list's limit
+title: Count YAML and database callbacks against each event list's limit
 description: |-
-  B10664 decides whether Vantage can register while deployment sync loads
-  database callbacks. In deployment_sync/callbacks.rs, CallbackState::register
+  B10664 wires Vantage registration into startup and deployment sync.
+  B10695 owns callback admission under LITELLM_MAX_CALLBACKS (default 100).
+  In background_jobs/bodies/finops/setup.rs, resolve Vantage construction
+  with the YAML environment before expanding general callbacks into the
+  event lists. If construction fails, later loggers can take those slots.
+
+  In deployment_sync/callbacks.rs, CallbackState::register
   treats every CallbackName as a custom logger. LiteLLM's compatible set is
   smaller. Use the pinned set to choose between registering a plain name
   in its designated list and initializing a logger for the event. In
   success_callback, athina takes only a synchronous slot.
 
   Process names in database order. A compatible logger that initializes
-  tries the synchronous and asynchronous success lists independently.
-  Each list has its own LITELLM_MAX_CALLBACKS limit (default 100). A full
-  synchronous list can still leave room for Vantage in the asynchronous
-  list. A logger that fails to initialize takes neither slot.
+  tries the synchronous and asynchronous lists for its event independently.
+  Each list has its own limit. A full synchronous list can still leave room
+  for Vantage in the asynchronous list. A logger that fails to initialize
+  takes neither slot.
+
+  When database initialization succeeds, try both failure lists before
+  removing the matching YAML name, even if both lists reject the logger.
+  Keep that removal in the live lists across syncs. Restore the displaced
+  name only when the database registration is removed.
 
   Before the server installs its resolver, pending_loggers in
   lifespan/startup/jobs/reports.rs builds a LoggerCatalog without
   PointFiveStartup or LoggerRuntime. In callbacks.rs, initializes therefore
   discounts both PointFive and OpenTelemetry V2 even when they can start.
   Use the resolved configuration and deployment environment to decide
-  admission. PointFive needs a key from pointfive_params.api_key or
+  admission. Count database failure loggers such as Focus on the first
+  sync too, before the shared resolver is installed.
+  PointFive needs a key from pointfive_params.api_key or
   POINTFIVE_API_KEY. With LITELLM_OTEL_V2=true, otel starts with the
   console exporter when no exporter or endpoint is configured.
 
-  Reuse B10664's FinOps gateway fixture with LITELLM_MAX_CALLBACKS=15
-  and one free slot in each success list. Put the names only in the
-  database, supply working Vantage credentials and a mock destination,
-  seed spend data and omit vantage_settings. Exercise POST /vantage/export
-  as an administrator after startup.
+  Reuse B10664's FinOps gateway fixture with a router, working Vantage
+  credentials and a mock destination. Seed spend data, omit vantage_settings
+  and call POST /vantage/export as an administrator. At limit 15 put the
+  names only in the database with one free slot in each event list.
 scope:
   paths:
+    - crates/betterlite/src/background_jobs/bodies/finops/setup.rs
+    - crates/betterlite/src/background_jobs/bodies/finops/loggers.rs
+    - crates/betterlite/src/background_jobs/bodies/finops/tests.rs
+    - crates/betterlite/src/background_jobs/bodies/finops/tests/loggers.rs
+    - crates/betterlite/src/background_jobs/bodies/finops/tests/support.rs
     - crates/betterlite/src/deployment_sync/callbacks.rs
     - crates/betterlite/src/deployment_sync/tests.rs
     - crates/betterlite/src/lifespan/production/tests/config_admin/finops.rs
     - crates/betterlite-logging/src/registry/catalog.rs
   lint_tables: false
 references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L1388-L1401
+    why: Startup replaces general callback names only when the logger initializes.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L1412-L1417
+    why: Only constructed loggers compete for event slots in general callback order.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/__init__.py#L121-L180
     why: The compatible names include pointfive, otel and vantage and exclude athina.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7534-L7543
     why: Database registration sends compatible names through event initialization and other names to the designated list.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L601-L614
     why: A successfully initialized logger attempts both success lists before removing the strings it replaces.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L615-L621
+    why: Both failure lists try the logger before dropping the name even when neither has room.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7570-L7573
+    why: Each sync retains the entries displaced by earlier attempts for the same registration.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5376-L5382
+    why: Unregistering the database callback restores displaced names.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L4847-L4855
+    why: Focus initializes as a distinct logger and can take both failure slots before Vantage.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/logging_callback_manager.py#L68-L82
     why: Plain success names such as athina go to the synchronous list. The string exceptions are dynamodb and openmeter.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/constants.py#L246-L247
@@ -78,6 +106,28 @@ dod:
       exporter. Assert Vantage registers in neither success list.
       POST /vantage/export returns 404 and the mock receives no upload.
     proof: [otel-v2-slots]
+  - text: >-
+      failed_yaml_leaves_cost_slots sets YAML callbacks: [vantage] and
+      FOCUS_CRON_OFFSET=soon at limit 3. The cost logger takes the remaining
+      event slots. Sync database callbacks: [vantage] with an override of
+      FOCUS_CRON_OFFSET=5. Assert Vantage registers in no event list.
+      POST /vantage/export returns 404 and the mock receives no upload.
+    proof: [yaml-cost-slots]
+  - text: >-
+      failure_name_frees_next_sync sets YAML failure_callback: [vantage]
+      and FOCUS_CRON_OFFSET=soon at limit 1. Sync database failure_callback:
+      [vantage] twice with FOCUS_CRON_OFFSET=5. Both lists reject Vantage
+      on the first sync and the YAML name is removed. POST /vantage/export
+      returns 404 with no upload. On the second sync Vantage registers in
+      Failure and the export returns 200 with exactly one upload.
+    proof: [failure-next-sync]
+  - text: >-
+      focus_fills_failure_slots loads database failure_callback: [focus, vantage]
+      at limit 15 on the first deployment sync before the shared resolver is
+      installed. Assert Focus takes both remaining slots and Vantage registers
+      in neither Failure nor AsyncFailure. POST /vantage/export returns 404
+      and the mock receives no upload.
+    proof: [focus-failure-slots]
 checks:
   optional: []
   commands:
@@ -90,13 +140,22 @@ checks:
     - id: otel-v2-slots
       run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::production::tests::config_admin::finops::otel_v2_fills_both_slots$/)'
       why: A missing runtime in the pending catalog can incorrectly leave room for Vantage.
+    - id: yaml-cost-slots
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::production::tests::config_admin::finops::failed_yaml_leaves_cost_slots$/)'
+      why: Removing a failed Vantage marker after expansion leaves slots the cost logger already missed.
+    - id: failure-next-sync
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::production::tests::config_admin::finops::failure_name_frees_next_sync$/)'
+      why: Removing the YAML name from a temporary copy leaves the failure list full on every sync.
+    - id: focus-failure-slots
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::production::tests::config_admin::finops::focus_fills_failure_slots$/)'
+      why: Deferring Focus to the shared resolver lets Vantage take its slots at startup.
 oracle_cases: []
 deviations: []
 out_of_scope:
-  - B10664 owns YAML registration, callback removal and scheduled jobs. Preserve those paths.
+  - B10664 owns the registration lifecycle and scheduled jobs. Preserve its sync triggers and bound loggers.
   - B073 owns the export route and stored settings fallback. Leave exporter implementations unchanged.
 pitfalls:
   - Returning false from initializes for athina loses its synchronous slot unless registration takes the plain name path.
   - Stored Vantage settings let manual exports succeed even when both lists rejected Vantage.
-budget: {max_changed_lines: 350, max_new_expects: 0}
+budget: {max_changed_lines: 600, max_new_expects: 0}
 review_level: standard
