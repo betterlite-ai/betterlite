@@ -45,6 +45,10 @@ description: >-
   value a test still needs goes into the LiveSecrets map the way the predecessor tasks' tests do.
 scope:
   paths:
+    - "crates/betterlite-core/src/api/resource_sdk_settings/live_chains/fixtures.rs"
+    - "crates/betterlite-server/src/api/video_character_routes/azure.rs"
+    - "crates/betterlite-server/src/api/video_character_routes/azure/tests.rs"
+    - "crates/betterlite-server/src/api/video_character_routes/transport.rs"
     - crates/betterlite-config/src/sections/resource_sdk_settings.rs
     - crates/betterlite-config/src/sections/resource_sdk_settings/**
     - crates/betterlite-config/src/sections/batch_provider_cancel/**
