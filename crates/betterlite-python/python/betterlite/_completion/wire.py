@@ -30,6 +30,7 @@ class WireUsage(TypedDict):
     prompt_tokens: NotRequired[int]
     completion_tokens: NotRequired[int]
     total_tokens: NotRequired[int]
+    cost: NotRequired[float | None]
     prompt_tokens_details: NotRequired[dict[str, JsonValue] | None]
     completion_tokens_details: NotRequired[dict[str, JsonValue] | None]
 

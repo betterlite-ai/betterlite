@@ -35,6 +35,7 @@ def usage_from_wire(usage: WireUsage) -> Usage:
         prompt_tokens=usage.get("prompt_tokens"),
         completion_tokens=usage.get("completion_tokens"),
         total_tokens=usage.get("total_tokens"),
+        cost=usage.get("cost"),
         prompt_tokens_details=usage.get("prompt_tokens_details"),
         completion_tokens_details=usage.get("completion_tokens_details"),
     )

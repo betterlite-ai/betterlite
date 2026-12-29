@@ -4,7 +4,9 @@ from pydantic import JsonValue
 from typing_extensions import override
 
 from betterlite._completion import CustomStreamWrapper
+from betterlite._completion.arguments import JSON_OBJECT
 from betterlite._completion.stream import ChunkSource
+from betterlite._native import NativeRouterChatStream
 from betterlite.types.utils import (
     ModelResponseStream,
     TextChoices,
@@ -47,9 +49,18 @@ class TextCompletionStreamWrapper:
         custom_llm_provider: str | None = None,
     ) -> None:
         self.completion_stream = completion_stream
+        self.aclose = completion_stream.aclose
         self.model = model
         self.stream_options = stream_options
         self.custom_llm_provider = custom_llm_provider
+
+    @property
+    def _hidden_params(self) -> dict[str, JsonValue]:
+        match self.completion_stream.source:
+            case NativeRouterChatStream() as source:
+                return JSON_OBJECT.validate_json(source.hidden_params())
+            case object():
+                return {}
 
     def __iter__(self) -> Iterator[TextCompletionResponse]:
         return self
