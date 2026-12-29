@@ -8,6 +8,7 @@ use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
+use betterlite_provider::bedrock_dispatch::runtime::identity;
 use betterlite_provider::provider::Provider;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
@@ -667,7 +668,18 @@ async fn bedrock_regions_distinguish_rows_with_the_same_public_identity() {
             .update(&attempt_row(row), &mut request)
             .unwrap();
         assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(index)));
-        assert_eq!(state.executor.deployments[index].model_id, "shared");
+        let selected = &state.executor.deployments[index];
+        assert_eq!(selected.model_id, "shared");
+        let calls = target(&state)
+            .picker
+            .attempt_calls(selected, &request)
+            .await
+            .unwrap();
+        let runtime = calls.anthropic.bedrock.as_ref().unwrap();
+        assert_eq!(
+            identity(&runtime.ids, calls.bedrock_key.as_deref()),
+            Some(index)
+        );
     }
 }
 
@@ -715,4 +727,37 @@ router_settings: {{num_retries: 0}}",
         upstream.finish().unwrap().line,
         "POST /openai/v1/chat/completions HTTP/1.1"
     );
+}
+
+#[tokio::test]
+async fn live_bedrock_row_cannot_inherit_the_startup_aws_credentials() {
+    let source = "model_list:
+  - model_name: chat
+    model_info: {id: shared, db_model: true}
+    litellm_params: {model: bedrock/chat_completions/test, aws_access_key_id: file-only, aws_region_name: us-east-1}";
+    let state = state_from(source, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    let mut live = attempt_row(&catalog.models[0]);
+    live.litellm_params.shift_remove("aws_access_key_id");
+    live.litellm_params.shift_remove("aws_region_name");
+    let mut request = chat_request();
+    router.parts.clients.update(&live, &mut request).unwrap();
+    assert_eq!(request[STARTUP_INDEX], Json::Null);
+    request.extend(live.litellm_params);
+    let chat = target(&state);
+    let selected = chat.picker.pick(&request).unwrap();
+    let calls = chat
+        .picker
+        .attempt_calls(&selected, &request)
+        .await
+        .unwrap();
+    let runtime = calls.anthropic.bedrock.as_ref().unwrap();
+    let position = identity(&runtime.ids, calls.bedrock_key.as_deref()).unwrap();
+    assert!(runtime.settings.deployments[0].access_key_id.is_some());
+    let resolved = &runtime.settings.deployments[position];
+    assert!(resolved.access_key_id.is_none());
+    assert!(resolved.region_name.is_none());
+    assert_eq!(selected.model_id, "shared");
 }
