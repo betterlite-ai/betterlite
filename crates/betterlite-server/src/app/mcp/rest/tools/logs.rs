@@ -1,6 +1,5 @@
 mod tests;
-use super::Ports;
-use super::pre_call::SECRET_FIELDS;
+use super::{Ports, pre_call::SECRET_FIELDS};
 use crate::api::mcp_rest_tool_execution::flow::Evaluations;
 use crate::api::mcp_rest_tool_execution::ports::{CallLog, ToolCallLogs, ToolCallMetadata};
 use crate::app::inference::failure_logging::{FailureExit, HookStep, hook_step};
@@ -23,9 +22,8 @@ use betterlite_openai::openai_base_config::Object;
 use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
 use betterlite_server_guardrails::guardrails::callback_caps::errors::ProxyHookError;
 use betterlite_server_mcp::mcp::ops_execution::logging::{CallRecord, LogError, ToolCallLog};
-use betterlite_server_mcp::mcp::ops_execution::types::StandardLoggingMcpToolCall;
 use betterlite_server_mcp::mcp::ops_execution::types::{
-    CallFailure, RequestData, sanitized_request_data,
+    CallFailure, RequestData, StandardLoggingMcpToolCall, sanitized_request_data,
 };
 use betterlite_server_mcp::mcp::tool_precheck::records::{
     GuardrailLogWriter, RecordError, RequestLogger,
@@ -75,7 +73,10 @@ impl CallLog for Log {
     }
 }
 impl Log {
-    fn stamp<Metadata: Serialize>(&self, metadata: &Metadata, model: Option<&str>) {
+    fn stamp<Metadata>(&self, metadata: &Metadata, model: Option<&str>)
+    where
+        Metadata: Serialize,
+    {
         let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(state) = pending.as_mut()
             && let Ok(value) = convert(metadata)
@@ -97,7 +98,6 @@ impl ToolCallLog for Log {
     fn request_logger(&self) -> Option<Arc<dyn RequestLogger>> {
         Some(Arc::new(Evaluations(Arc::clone(&self.pending))))
     }
-
     fn set_tool_metadata(&self, metadata: &StandardLoggingMcpToolCall, model: &str) {
         self.stamp(metadata, Some(model));
     }
@@ -191,7 +191,11 @@ impl ToolCallLog for Log {
     }
 }
 
-fn transfer<T: Serialize, D: DeserializeOwned>(source: &T) -> Result<D, RecordError> {
+fn transfer<T, D>(source: &T) -> Result<D, RecordError>
+where
+    T: Serialize,
+    D: DeserializeOwned,
+{
     serde_json::to_value(source)
         .and_then(serde_json::from_value)
         .map_err(RecordError::Target)

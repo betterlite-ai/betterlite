@@ -69,12 +69,12 @@ impl Scope for &Ports {
         access::permissions(self, &server.fields.server_id, key).await
     }
 }
-pub(super) fn request<'call>(root_path: &'call str, call: ListingCall<'call>) -> Request<'call> {
+pub(super) const fn request<'call>(root: &'call str, call: ListingCall<'call>) -> Request<'call> {
     Request {
         headers: call.headers,
         names: call.names,
         client_ip: call.client_ip,
-        root_path,
+        root_path: root,
         proxy_mode: call.proxy_mode,
     }
 }

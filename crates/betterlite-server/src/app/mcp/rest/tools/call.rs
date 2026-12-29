@@ -147,10 +147,9 @@ pub(super) async fn dispatch(
         agents: OnceCell::new(),
         skills: OnceCell::new(),
     };
-    let caller = caller_scope(key);
     let tools = Virtual {
         context: HandlerContext {
-            caller: &caller,
+            caller: &caller_scope(key),
             ports: &subjects,
             scope: &McpRequestScope::default(),
             settings: &subjects.settings,
@@ -160,6 +159,7 @@ pub(super) async fn dispatch(
     };
     invoke(&tools, &ops, action).await
 }
+
 fn caller_scope(key: &Auth) -> CallerScope {
     let identity = key_identity(key);
     CallerScope {

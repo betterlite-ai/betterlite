@@ -183,9 +183,9 @@ impl Routing for LiveRoute<'_> {
             .server_owning_prefix(name, self.policy())
             .cloned()
     }
-    fn exposes_tool(&self, server: &MCPServer, name: &str) -> bool {
+    fn exposes_tool(&self, server: &MCPServer, tool_name: &str) -> bool {
         let shared = &self.ports.mcp.core.registry.owners;
         let owners = shared.read().unwrap_or_else(PoisonError::into_inner);
-        server_exposes_tool(server, name, &owners, self.policy())
+        server_exposes_tool(server, tool_name, &owners, self.policy())
     }
 }

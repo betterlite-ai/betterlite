@@ -20,12 +20,11 @@ use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
 
 use super::ToolCallState;
-use super::direct;
 use super::failure::ToolCallFailure;
 use super::fields;
 use super::logging::logged;
 use super::ports::{ToolCallDeps, ToolCallLogs};
-use super::virtual_tool;
+use super::{direct, virtual_tool};
 
 pub struct CallToolRequest<'request> {
     pub body: &'request [u8],
@@ -49,7 +48,7 @@ pub(crate) struct Evaluations(pub Arc<Mutex<Option<LoggingState>>>);
 
 pub(crate) fn hook_context(logger: Option<Arc<dyn RequestLogger>>) -> Context {
     let sink = EvaluationSink(Arc::new(move |data| {
-        record_guardrail_evals(data, logger.as_deref())
+        record_guardrail_evals(data, logger.as_deref());
     }));
     Context::current_with_value(sink)
 }
@@ -92,10 +91,10 @@ where
         Err(error) => {
             let request_data = serde_json::from_value(JsonValue::Object(error.data.clone()))?;
             let pending = slot.0.lock().unwrap_or_else(PoisonError::into_inner).take();
-            let log = match pending {
-                Some(logging) => state.logs.call_log(logging, &request_data),
-                None => state.logs.failure_log(&request_data),
-            };
+            let log = pending.map_or_else(
+                || state.logs.failure_log(&request_data),
+                |logging| state.logs.call_log(logging, &request_data),
+            );
             logged(
                 log.as_ref(),
                 Err(ToolCallFailure::from_pre_call(error.failure)),
