@@ -199,6 +199,7 @@ fn completion_timeouts_keep_startup_values_without_a_router() {
     walk.source = Arc::new(Absent);
     let effective = walk.router_timeouts();
     assert_eq!(effective.timeout.to_bits(), 600.0_f64.to_bits());
+    assert!(effective.explicit_timeout);
     assert_eq!(
         effective.request_timeout.unwrap().to_bits(),
         4.0_f64.to_bits()
