@@ -3,6 +3,7 @@ pub(crate) mod tests;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_logging::logging_state::updates::update_environment_variables;
 use betterlite_models::decisions::Json;
@@ -44,6 +45,7 @@ impl ChatTarget {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
         attempt: Attempt,
+        caller: Option<&UserAPIKeyAuth>,
     ) -> Result<CallOutcome, CallError> {
         let kind = match (self.leg, attempt) {
             (Leg::Async, Attempt::Call) => CallKind::AsyncCall,
@@ -54,7 +56,7 @@ impl ChatTarget {
         if let Some(handle) = logging {
             record_attempt(handle, &request)?;
         }
-        call_target(self, request, logging, kind).await
+        call_target(self, request, logging, kind, caller).await
     }
 }
 
@@ -72,7 +74,16 @@ impl CallTarget for ChatTarget {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        self.attempt(request, logging, Attempt::Call).await
+        self.attempt(request, logging, Attempt::Call, None).await
+    }
+
+    async fn call_for(
+        &self,
+        request: RequestMap,
+        logging: Option<&LoggingHandle>,
+        caller: Option<&UserAPIKeyAuth>,
+    ) -> Result<CallOutcome, CallError> {
+        self.attempt(request, logging, Attempt::Call, caller).await
     }
 
     async fn retry(
@@ -80,7 +91,7 @@ impl CallTarget for ChatTarget {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        self.attempt(request, logging, Attempt::Retry).await
+        self.attempt(request, logging, Attempt::Retry, None).await
     }
 }
 

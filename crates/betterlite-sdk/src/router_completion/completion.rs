@@ -121,7 +121,7 @@ async fn run_sync_attempt(
         parts.sync_target.as_ref(),
         SYNC_CALL,
         arguments,
-        context.scope.logging.as_ref(),
+        &context.scope,
     )
     .await?;
     let (outcome, hidden) = stamped(parts, context, answered).await;

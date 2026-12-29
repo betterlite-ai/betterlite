@@ -25,6 +25,7 @@ use std::sync::{Arc, Weak};
 #[derive(Clone)]
 pub(crate) struct McpLlmTools<A = UserAPIKeyAuth> {
     shared: Weak<Shared>,
+    pub(crate) timeout: std::time::Duration,
     servers: Arc<[MCPServer]>,
     pub(crate) execution: Settings,
     hooks: Arc<ProxyLoggingHooks>,
@@ -54,6 +55,7 @@ impl<A> McpLlmTools<A> {
             extra_spend_tag_headers: Vec::new(),
         };
         Self {
+            timeout: std::time::Duration::from_secs(300),
             shared: Arc::downgrade(&state.shared),
             servers: Arc::default(),
             execution: sections.responses_mcp_execute,

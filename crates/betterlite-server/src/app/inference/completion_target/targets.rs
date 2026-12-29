@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_sdk::call_setup::{RequestMap, correlation::CallOutcome};
@@ -82,6 +83,7 @@ pub(crate) async fn call_target<T>(
     request: RequestMap,
     logging: Option<&LoggingHandle>,
     kind: CallKind,
+    caller: Option<&UserAPIKeyAuth>,
 ) -> Result<CallOutcome, CallError>
 where
     T: DeploymentPick,
@@ -93,7 +95,11 @@ where
     let deadline = Deadline(deployment.timeout);
     let bridge = client.bridge();
     let calls = Arc::<ChatCalls>::clone(&client.calls);
-    let inner = client.target(deployment, &bridge, &deadline, calls)?;
+    let mut mcp = client.mcp.clone();
+    mcp.key = caller.cloned().map(Arc::new);
+    mcp.timeout = deployment.timeout;
+    let mut inner = client.target(deployment, &bridge, &deadline, calls)?;
+    inner.mcp = &mcp;
     let attempt = match kind {
         CallKind::AsyncCall | CallKind::BlockingCall => Attempt::Call,
         CallKind::AsyncRetry | CallKind::BlockingRetry => Attempt::Retry,
@@ -124,7 +130,7 @@ impl CallTarget for SdkAsyncTarget {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        call_target(self, request, logging, CallKind::AsyncCall).await
+        call_target(self, request, logging, CallKind::AsyncCall, None).await
     }
 
     async fn retry(
@@ -132,7 +138,7 @@ impl CallTarget for SdkAsyncTarget {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        call_target(self, request, logging, CallKind::AsyncRetry).await
+        call_target(self, request, logging, CallKind::AsyncRetry, None).await
     }
 }
 
@@ -147,7 +153,7 @@ impl CallTarget for SdkBlockingTarget {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        call_target(self, request, logging, CallKind::BlockingCall).await
+        call_target(self, request, logging, CallKind::BlockingCall, None).await
     }
 
     async fn retry(
@@ -155,7 +161,7 @@ impl CallTarget for SdkBlockingTarget {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        call_target(self, request, logging, CallKind::BlockingRetry).await
+        call_target(self, request, logging, CallKind::BlockingRetry, None).await
     }
 }
 

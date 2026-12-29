@@ -16,8 +16,8 @@ use betterlite_core::api::{
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use betterlite_models::decisions::Json;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
-use chrono::Utc;
-use std::{sync::LazyLock, time::Duration};
+use std::time::Duration;
+use uuid::Uuid;
 
 use crate::call_setup::RequestMap;
 use crate::completion_request::call::{PreparedCall, PreparedCompletion};
@@ -67,7 +67,19 @@ fn enrich_call(call: &mut PreparedCall, request: &RequestMap) {
     }
 }
 
-static COUNTER: LazyLock<Option<CollectedCounter>> = LazyLock::new(CollectedCounter::bundled);
+#[derive(Clone)]
+pub struct GatewayRuntime {
+    pub counter: CollectedCounter,
+    pub clock: fn() -> i64,
+    pub id: fn() -> Uuid,
+}
+
+#[derive(Clone)]
+pub struct GatewayCaller {
+    pub key: Option<UserAPIKeyAuth>,
+    pub key_header: Option<String>,
+    pub credentials: Vec<String>,
+}
 
 // A gateway already owns the transport, cancellation and session cleanup.
 #[derive(Clone)]
@@ -76,7 +88,8 @@ pub struct PortRunner<P: Listing> {
     discovery: DiscoverySettings,
     settings: Settings,
     prefixes: PrefixPolicy,
-    counter: Option<CollectedCounter>,
+    counter: CollectedCounter,
+    id: fn() -> Uuid,
     limits: ApiLimits,
     clock: fn() -> i64,
     plan_timeout: Duration,
@@ -90,6 +103,7 @@ impl ChatMcpRunner {
         discovery: DiscoverySettings,
         settings: Settings,
         timeout: Duration,
+        runtime: &GatewayRuntime,
     ) -> PortRunner<P> {
         let prefixes = PrefixPolicy {
             separator: discovery.tags.separator.clone(),
@@ -100,9 +114,10 @@ impl ChatMcpRunner {
             discovery,
             settings,
             prefixes,
-            counter: COUNTER.clone(),
+            counter: runtime.counter.clone(),
+            id: runtime.id,
             limits: ApiLimits::default(),
-            clock: || Utc::now().timestamp(),
+            clock: runtime.clock,
             plan_timeout: timeout,
             loop_timeout: timeout,
             error: |failure| CompletionCallError::Conversion {
@@ -114,19 +129,17 @@ impl ChatMcpRunner {
 
 pub fn gateway_context(
     plan: &ChatMcpPlansResult<Json>,
-    auth: Option<UserAPIKeyAuth>,
-    key_header_name: Option<String>,
-    upstream_header_names: Vec<String>,
+    caller: GatewayCaller,
 ) -> Result<CallContext, serde_json::Error> {
     let mut context = execute_context(plan);
     context.proxy_logging = true;
-    context.key_header_name = key_header_name;
-    context.upstream_header_names = upstream_header_names;
+    context.key_header_name = caller.key_header;
+    context.upstream_header_names = caller.credentials;
     if let Some(discovery) = &plan.discovery {
         context.guardrail_context =
             serde_json::from_value(serde_json::to_value(&discovery.context.guardrail_context)?)?;
     }
-    if let Some(key) = auth {
+    if let Some(key) = caller.key {
         context.principal = serde_json::from_value(serde_json::to_value(&key)?)?;
         context.auth = Some(key);
     }

@@ -43,6 +43,7 @@ use super::runner_support::plan_error;
 use super::service::{McpService, McpTransports};
 use super::transport::{TargetProxy, TargetTransport, drive_target_task};
 use super::{CallContext as Context, Catalog, Execute, Grants, Listing, Log, PortRunner, Registry};
+use super::{GatewayCaller, gateway_context};
 // LiteLLM's MCP client defaults to 60s per request; the whole gateway loop gets a wider bound.
 const PLAN_TIMEOUT: Duration = Duration::from_secs(60);
 const LOOP_TIMEOUT: Duration = Duration::from_secs(300);
@@ -99,7 +100,7 @@ where
             .ok_or(CompletionCallError::Clock { value: seconds })?;
         let context = CallContext::start(CallInputs {
             now: || planned_at,
-            id: Uuid::new_v4,
+            id: self.id,
             deadline: None,
             privacy: false,
         });
@@ -142,12 +143,7 @@ where
         let gateway = ChatMcpLoop {
             transport,
             executor,
-            counter: self
-                .counter
-                .as_ref()
-                .ok_or_else(|| CompletionCallError::Conversion {
-                    message: McpLoopSetupError::Counter.to_string(),
-                })?,
+            counter: &self.counter,
             clock: self.clock,
             timeout: self.loop_timeout,
         };
@@ -169,8 +165,16 @@ where
         &self,
         call: &PreparedCall,
         target: &dyn CallTarget,
+        caller: Option<GatewayCaller>,
     ) -> Result<CallOutcome, CompletionCallError> {
-        let plan = self.plan(&plan_input(call)?).await?;
+        let mut input = plan_input(call)?;
+        if let Some(gateway) = &caller {
+            input.request.user_api_key_auth = gateway
+                .key
+                .as_ref()
+                .map(|_| Json::Object(RequestMap::new()));
+        }
+        let plan = self.plan(&input).await?;
         let request: RequestMap = serde_json::from_value(serde_json::to_value(&plan.initial)?)?;
         let mut outcome = target
             .call(request, None)
@@ -189,7 +193,10 @@ where
                     failure: Mutex::new(None),
                 };
                 let initial = convert_outcome::<CompletionCallError>(outcome)?;
-                let context = execute_context(&plan);
+                let context = match caller {
+                    Some(gateway) => gateway_context(&plan, gateway)?,
+                    None => execute_context(&plan),
+                };
                 let result = match self.run_loop(&plan, initial, &transport, &context).await {
                     Ok(follow_up) => outcome_of_loop(follow_up).await,
                     Err(error) => Err(error),
@@ -267,7 +274,8 @@ impl McpLoopRunner for ChatMcpRunner {
             settings: ExecuteSettings::default(),
             error: plan_error,
             service,
-            counter: Some(self.counter.clone()),
+            counter: self.counter.clone(),
+            id: Uuid::new_v4,
             limits: self.limits,
             clock: self.clock,
             plan_timeout: self.plan_timeout,
@@ -276,7 +284,7 @@ impl McpLoopRunner for ChatMcpRunner {
         let prepared = call.clone();
         let task = self.service.tracker.spawn_on(
             async move {
-                let result = worker.execute(&prepared, &proxy).await;
+                let result = worker.execute(&prepared, &proxy, None).await;
                 drop(proxy);
                 cleanup.close();
                 cleanup.wait().await;

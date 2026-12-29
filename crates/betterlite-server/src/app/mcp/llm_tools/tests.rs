@@ -1,4 +1,5 @@
 #![cfg(test)]
+mod access;
 use super::{
     execution::Progress,
     listing::{Access, Catalog, raw, rows},

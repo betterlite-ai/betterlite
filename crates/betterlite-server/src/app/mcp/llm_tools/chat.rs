@@ -31,7 +31,7 @@ use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::completion_call::{error::CompletionCallError, ports::McpLoopRunner};
 use betterlite_sdk::completion_request::call::PreparedCall;
 use betterlite_sdk::mcp_loop::{
-    PortRunner, gateway_context, runner::ChatMcpRunner, service::McpServiceError,
+    GatewayCaller, PortRunner, gateway_context, runner::ChatMcpRunner, service::McpServiceError,
 };
 use futures_util::StreamExt as _;
 use http::HeaderMap;
@@ -90,6 +90,13 @@ fn plan_input(
     Ok(Some(input))
 }
 impl McpLlmTools<Json> {
+    fn caller(&self) -> GatewayCaller {
+        GatewayCaller {
+            key: self.key.as_deref().cloned(),
+            key_header: self.key_header.clone(),
+            credentials: self.credential_names(),
+        }
+    }
     async fn runner(&mut self, timeout: Duration) -> Result<PortRunner<Self>, ChatFailure> {
         let area = self.area().map_err(failure)?;
         self.snapshot(&area).await;
@@ -98,6 +105,7 @@ impl McpLlmTools<Json> {
             self.settings.clone(),
             self.execution,
             timeout,
+            area.chat.as_ref().map_err(failure)?,
         ))
     }
 }
@@ -106,9 +114,9 @@ type Outcome = Result<CallOutcome, CompletionCallError>;
 impl McpLoopRunner for McpLlmTools<Json> {
     async fn run(&self, call: &PreparedCall, target: &dyn CallTarget, _: bool) -> Outcome {
         let mut ports = self.clone();
-        let pending = ports.runner(Duration::from_secs(300));
+        let pending = ports.runner(self.timeout);
         let runner = pending.await.map_err(DispatchError::from)?;
-        runner.execute(call, target).await
+        runner.execute(call, target, Some(ports.caller())).await
     }
 }
 impl ChatMcpCall {
@@ -132,13 +140,7 @@ impl ChatMcpCall {
             return Ok(Arc::clone(ordinary));
         }
         check_access(&plan, &input)?;
-        let context = gateway_context(
-            &plan,
-            ports.key.as_deref().cloned(),
-            ports.key_header.clone(),
-            ports.credential_names(),
-        )
-        .map_err(failure)?;
+        let context = gateway_context(&plan, ports.caller()).map_err(failure)?;
         Ok(Arc::new(Self {
             server: Arc::clone(&step.server),
             deployment: deployment.clone(),
