@@ -640,3 +640,33 @@ model_list:
     let error = chat.call(request, None).await.unwrap_err();
     assert!(error.to_string().contains("TLS client"));
 }
+
+#[tokio::test]
+async fn bedrock_regions_distinguish_rows_with_the_same_public_identity() {
+    let source = "model_list:
+  - model_name: chat
+    model_info: {id: shared}
+    litellm_params: {model: bedrock/chat_completions/test, aws_region_name: us-east-1}
+  - model_name: chat
+    model_info: {id: shared}
+    litellm_params: {model: bedrock/chat_completions/test, aws_region_name: eu-west-1}";
+    let state = state_from(source, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    for (index, region) in ["us-east-1", "eu-west-1"].into_iter().enumerate() {
+        let row = &catalog.models[index];
+        assert_eq!(
+            row.litellm_params["aws_region_name"],
+            Json::Text(region.to_owned())
+        );
+        let mut request = chat_request();
+        router
+            .parts
+            .clients
+            .update(&attempt_row(row), &mut request)
+            .unwrap();
+        assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(index)));
+        assert_eq!(state.executor.deployments[index].model_id, "shared");
+    }
+}
