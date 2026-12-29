@@ -88,36 +88,6 @@ impl CacheInvalidator for DiscoveryInvalidator {
     }
 }
 
-pub(super) struct ConfigLoad<'load> {
-    pub(super) parts: &'load Collaborators,
-    pub(super) staged: Mutex<StagedTools>,
-    pub(super) revision: Arc<()>,
-}
-
-impl ServerDefinitionCaches for ConfigLoad<'_> {
-    fn invalidate(&self, server_id: &str) {
-        self.parts.invalidator.invalidate_server(server_id);
-        let latest = &self.parts.sink.latest;
-        let mut revisions = latest.lock().unwrap_or_else(PoisonError::into_inner);
-        revisions.insert(server_id.to_owned(), Arc::clone(&self.revision));
-        drop(revisions);
-        let mut staged = self.staged.lock().unwrap_or_else(PoisonError::into_inner);
-        staged.insert(server_id.to_owned(), ServerTools::default());
-    }
-}
-
-impl ConfigLoad<'_> {
-    fn record(&self, apply: impl FnOnce(&mut ServerTools)) {
-        // Each loader announces a unique ID before registering its operations in sequence.
-        let mut staged = self.staged.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((_, entry)) = staged.last_mut() {
-            apply(entry);
-        } else {
-            tracing::error!("MCP configuration supplied an operation without a server definition");
-        }
-    }
-}
-
 #[derive(Clone)]
 pub struct HttpMetadataFetcher {
     pub client: Arc<ProxiedClient>,
@@ -166,6 +136,39 @@ pub struct RegistryToolSink {
     pub(super) latest: Mutex<BTreeMap<String, Arc<()>>>,
     pub(super) tools: Arc<ToolRegistry>,
     pub(super) transport: Arc<ProxiedTransport>,
+}
+
+pub(super) struct ConfigLoad<'load> {
+    pub(super) parts: &'load Collaborators,
+    pub(super) staged: Mutex<StagedTools>,
+    pub(super) revision: Arc<()>,
+}
+
+impl ServerDefinitionCaches for ConfigLoad<'_> {
+    fn invalidate(&self, server_id: &str) {
+        self.parts.invalidator.invalidate_server(server_id);
+        let latest = &self.parts.sink.latest;
+        let mut revisions = latest.lock().unwrap_or_else(PoisonError::into_inner);
+        revisions.insert(server_id.to_owned(), Arc::clone(&self.revision));
+        drop(revisions);
+        let mut staged = self.staged.lock().unwrap_or_else(PoisonError::into_inner);
+        staged.insert(server_id.to_owned(), ServerTools::default());
+    }
+}
+
+impl ConfigLoad<'_> {
+    fn record<Apply>(&self, apply: Apply)
+    where
+        Apply: FnOnce(&mut ServerTools),
+    {
+        // Each loader announces a unique ID before registering its operations in sequence.
+        let mut staged = self.staged.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, entry)) = staged.last_mut() {
+            apply(entry);
+        } else {
+            tracing::error!("MCP configuration supplied an operation without a server definition");
+        }
+    }
 }
 
 impl OpenApiToolSink for ConfigLoad<'_> {
