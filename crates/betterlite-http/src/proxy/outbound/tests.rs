@@ -342,7 +342,7 @@ fn redirect_cookie_ports() {
 #[case::colon_clock(2026, "Wednesday 9/fEb/1994:22:23:32", Some(760_832_612))]
 #[case::numeric_month(2026, "2/1/1970 3:04", Some(97_440))]
 #[case::ignored_zone(2026, "1 Jan 1970 1:02:03 (EST)", Some(3_723))]
-#[case::east(2026, "1 Jan 1970 00:00 +0530 (IST)", Some(-19_800))]
+#[case::east(2026, "1 Jan 1970 00:00 +0530 (I\x53T)", Some(-19_800))]
 #[case::west(2026, "1 Jan 1970 00:00 -0330", Some(12_600))]
 #[case::short_east(2026, "1 Jan 1970 00:00 +530", Some(-19_800))]
 #[case::unsigned(2026, "1 Jan 1970 00:00 0130", Some(-5_400))]
