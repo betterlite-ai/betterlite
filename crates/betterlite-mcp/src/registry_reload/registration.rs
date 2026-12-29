@@ -23,7 +23,6 @@ use crate::registry::tool_owner::ToolOwners;
 use crate::server_build::{Decryptor, DeferredSlots, ServerBuilder, StdioPolicy};
 use crate::server_record::MCPServer;
 use crate::tool_registry::handler::LocalTool;
-use crate::tool_registry::registry::ToolRegistry;
 
 // LiteLLM registers with initialize_mapping=False, so the caller runs the mapping rebuild itself
 struct RegistrationSink<'sink, T> {
@@ -215,44 +214,6 @@ impl Visible {
             } else {
                 owners.mapping.entry(name).or_insert(prefix);
             }
-        }
-    }
-
-    pub(super) fn update_handlers(
-        &self,
-        previous: &IndexMap<String, Arc<LocalTool>>,
-        registry: &ToolRegistry,
-    ) {
-        for name in previous.keys() {
-            if !self.tools.contains_key(name) {
-                remove_exact(registry, name);
-            }
-        }
-        for (name, tool) in &self.tools {
-            if previous.get(name).is_some_and(|old| Arc::ptr_eq(old, tool)) {
-                continue;
-            }
-            install(registry, tool);
-        }
-    }
-}
-
-fn install(registry: &ToolRegistry, tool: &LocalTool) {
-    registry.register_tool(
-        &tool.name,
-        &tool.description,
-        tool.input_schema.clone(),
-        Arc::clone(&tool.handler),
-    );
-}
-
-fn remove_exact(registry: &ToolRegistry, name: &str) {
-    // ToolRegistry only removes prefixes. A longer operation can share the entire deleted name.
-    let neighbors = registry.list_tools(Some(name));
-    let _removed = registry.unregister_tools_with_prefix(name);
-    for other in neighbors {
-        if other.name != name {
-            install(registry, &other);
         }
     }
 }

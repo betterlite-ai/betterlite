@@ -173,7 +173,7 @@ impl Registrations {
             }
         }
         let current = self.visible();
-        current.update_handlers(&previous.tools, registry);
+        registry.reconcile_tools(&previous.tools, &current.tools);
         current.update_routes(&previous, owners, configuring);
     }
 
