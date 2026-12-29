@@ -11,6 +11,7 @@ use arc_swap::ArcSwap;
 use betterlite_models::decisions::Json;
 use betterlite_router::bandit_math::sampler::QualitySampler;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::model_catalog_lookup::cache::CacheClear as _;
 use betterlite_router::router_predicates::kinds::deployment_tags;
 use betterlite_router::routing_plugins::TierPlugins;
@@ -110,24 +111,25 @@ fn install(
             .unwrap_or_else(PoisonError::into_inner)
     });
     let live = Arc::new(live_strategies(state, tasks));
+    let mut remaining = startup_declarations(state)?;
     let mut retry = false;
-    while let Some(declared) = startup_declarations(state)? {
+    while let Some(declared) = remaining {
         let snapshot = router
             .as_ref()
             .map(|installed| installed.catalog_snapshot());
-        let rejected =
-            register_configured(&live.registration, &declared, snapshot.as_deref(), retry)
-                .map_err(|source| ServerError::StrategyRegistration(Box::new(source)))?;
+        let mut rejected = BTreeMap::new();
+        register_configured(
+            &live.registration,
+            &declared,
+            snapshot.as_deref(),
+            retry,
+            &mut rejected,
+        )
+        .map_err(|source| ServerError::StrategyRegistration(Box::new(source)))?;
         if rejected.is_empty() {
             break;
         }
-        remove_rejected(state, &rejected);
-        // Only semantic routers are independent of catalog prices and preferences. Keep their running indexes.
-        let mut clean = Registries::default();
-        clean
-            .semantic
-            .clone_from(&live.registration.published.load().semantic);
-        live.registration.published.store(Arc::new(clean));
+        remaining = surviving_declarations(state, &live, &rejected)?;
         retry = true;
     }
     if state.shared.strategies.set(Arc::clone(&live)).is_err() {
@@ -138,9 +140,13 @@ fn install(
     Ok(live)
 }
 
-fn remove_rejected(state: &ServerState, rejected: &BTreeMap<usize, String>) {
+fn surviving_declarations(
+    state: &ServerState,
+    live: &LiveStrategies,
+    rejected: &BTreeMap<usize, String>,
+) -> Result<Option<Declarations>, CatalogError> {
     let Some(router) = state.shared.router.get() else {
-        return;
+        return Ok(None);
     };
     let mut catalog = (*router.catalog_snapshot()).clone();
     for (index, id) in rejected.iter().rev() {
@@ -155,6 +161,13 @@ fn remove_rejected(state: &ServerState, rejected: &BTreeMap<usize, String>) {
     router.group_info.clear();
     router.access_groups.clear();
     router.live_snapshot().clear_caches();
+    // Only semantic routers are independent of catalog prices and preferences. Keep their running indexes.
+    let mut clean = Registries::default();
+    clean
+        .semantic
+        .clone_from(&live.registration.published.load().semantic);
+    live.registration.published.store(Arc::new(clean));
+    startup_declarations(state)
 }
 
 // each complexity router's own plugins under its slot: the name and tags of the catalog deployment with that id
@@ -199,7 +212,8 @@ fn register_configured<E>(
     declared: &Declarations,
     catalog: Option<&DeploymentCatalog>,
     retry: bool,
-) -> Result<BTreeMap<usize, String>, RegistrationError>
+    rejected: &mut BTreeMap<usize, String>,
+) -> Result<(), RegistrationError>
 where
     E: RouteEmbedder + 'static,
 {
@@ -214,7 +228,7 @@ where
         .iter()
         .map(|deployment| (deployment, rows.next()))
         .partition(|(deployment, _)| matches!(deployment.marker, Marker::Adaptive(_)));
-    let mut rejected = BTreeMap::new();
+    let mut failures = Vec::new();
     for (deployment, row) in dedicated.into_iter().chain(others) {
         if (retry && matches!(deployment.marker, Marker::Semantic(_))) || pending(deployment) {
             continue;
@@ -227,18 +241,38 @@ where
                 .map(drop)
         };
         if let Err(error) = result {
-            let Some((index, id)) = row
-                .filter(|(_, spec)| spec.model_info.get("db_model") == Some(&Json::Bool(true)))
-                .and_then(|(index, spec)| spec.id().map(|id| (index, id)))
-            else {
-                return Err(error);
-            };
-            tracing::warn!(%error, id, "dropping invalid database router");
-            rejected.insert(index, id.to_owned());
+            failures.push((row, error));
         }
     }
+    record_failures(failures, rejected)?;
     if rejected.is_empty() {
         registration.finalize_adaptive(&declared.markers, &declared.facts)?;
     }
-    Ok(rejected)
+    Ok(())
+}
+
+type FailedRow<'row> = (Option<(usize, &'row DeploymentSpec)>, RegistrationError);
+
+fn record_failures(
+    failures: Vec<FailedRow<'_>>,
+    rejected: &mut BTreeMap<usize, String>,
+) -> Result<(), RegistrationError> {
+    // Quality indexes read every matching row. Retry those errors once the other invalid rows are gone.
+    let rebuild = failures
+        .iter()
+        .any(|(_, error)| !matches!(error, RegistrationError::Quality(_)));
+    for (row, error) in failures {
+        if rebuild && matches!(error, RegistrationError::Quality(_)) {
+            continue;
+        }
+        let Some((index, id)) = row
+            .filter(|(_, spec)| spec.model_info.get("db_model") == Some(&Json::Bool(true)))
+            .and_then(|(index, spec)| spec.id().map(|id| (index, id)))
+        else {
+            return Err(error);
+        };
+        tracing::warn!(%error, id, "dropping invalid database router");
+        rejected.insert(index, id.to_owned());
+    }
+    Ok(())
 }

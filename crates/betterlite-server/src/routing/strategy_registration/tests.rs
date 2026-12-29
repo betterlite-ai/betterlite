@@ -156,6 +156,31 @@ async fn catalog_start_surviving_facts() {
 }
 
 #[tokio::test]
+async fn catalog_start_quality_facts() {
+    let state = with_catalog(
+        r#"[{"model_name":"chooser","model_info":{"id":"a","db_model":true},
+          "litellm_params":{"model":"auto_router/quality_router",
+            "quality_router_config":{"available_models":["small"],"default_model":"small"}}},
+          {"model_name":"small","model_info":{"id":"invalid","db_model":true},
+          "litellm_params":{"model":"auto_router/quality_router"}},
+          {"model_name":"small","model_info":{"id":"valid","db_model":true,
+            "litellm_routing_preferences":{"quality_tier":3}},
+          "litellm_params":{"model":"openai/gpt-4o"}},
+          {"model_name":"missing","model_info":{"id":"bad-ref","db_model":true},
+          "litellm_params":{"model":"auto_router/quality_router",
+            "quality_router_config":{"available_models":["absent"],"default_model":"small"}}}]"#,
+    );
+    start(&state).await.unwrap();
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    assert_eq!(catalog.models.len(), 2);
+    assert_eq!(catalog.id_index.get("a"), Some(&0));
+    assert_eq!(catalog.id_index.get("valid"), Some(&1));
+    let live = state.shared.strategies.get().unwrap();
+    let published = live.registration.published.load_full();
+    assert_eq!(published.quality.entries["chooser"].len(), 1);
+}
+
+#[tokio::test]
 async fn catalog_start_drops_duplicate() {
     let state = with_catalog(
         r#"[{"model_name":"judge","model_info":{"id":"first","db_model":true},
