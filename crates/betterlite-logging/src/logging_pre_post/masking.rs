@@ -41,23 +41,14 @@ pub fn mask_api_base(api_base: &str) -> String {
     let starts_with_fields = base
         .split_once('=')
         .is_some_and(|(name, _)| !name.contains([':', '/', '?']));
-    // In a bare value, '?' belongs to the secret unless it introduces another assignment.
-    let parts = base.split_once('?').filter(|(_, suffix)| {
-        !starts_with_fields
-            || suffix
-                .split('&')
-                .next()
-                .is_some_and(|first| first.contains('='))
-    });
-    let prefix = parts.map_or(base, |(start, _)| start);
     if starts_with_fields {
-        append_query(&mut masked, prefix, &classifier);
-    } else {
-        append_location(&mut masked, prefix);
-    }
-    if let Some((_, query)) = parts {
+        append_bare_fields(&mut masked, base, &classifier);
+    } else if let Some((location, query)) = base.split_once('?') {
+        append_location(&mut masked, location);
         masked.push('?');
         append_query(&mut masked, query, &classifier);
+    } else {
+        append_location(&mut masked, base);
     }
     masked.push_str(fragment);
     masked
@@ -98,6 +89,21 @@ fn append_location(masked: &mut String, location: &str) {
     masked.push_str(location.strip_suffix(rest).unwrap_or_default());
     masked.push_str(host);
     masked.push_str(path);
+}
+
+fn append_bare_fields(masked: &mut String, mut fields: &str, classifier: &SensitiveDataMasker) {
+    // A '?' inside a bare credential stays hidden unless it introduces another assignment.
+    while let Some((prefix, query)) = fields.match_indices('?').find_map(|(offset, _)| {
+        let (before, remainder) = fields.split_at(offset);
+        let after = remainder.strip_prefix('?')?;
+        let candidate = after.split(['&', '?']).next()?;
+        candidate.contains('=').then_some((before, after))
+    }) {
+        append_query(masked, prefix, classifier);
+        masked.push('?');
+        fields = query;
+    }
+    append_query(masked, fields, classifier);
 }
 
 fn append_query(masked: &mut String, query: &str, classifier: &SensitiveDataMasker) {
