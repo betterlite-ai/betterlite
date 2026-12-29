@@ -3,7 +3,7 @@ use super::{
     Ports, call,
     execution::{Local, byok},
     logs::callback_data,
-    tokens::{database_opt, rows},
+    tokens::{database, rows},
 };
 use crate::api::mcp_rest_tool_execution::failure::ToolCallFailure;
 use crate::app::mcp::identity::access::registry::snapshot;
@@ -101,7 +101,7 @@ pub(super) async fn execute(ports: &Ports, input: Invocation<'_>) -> Reply {
     let registry = &core.registry;
     let (servers, owners) = routing(ports).await;
     let store = rows(ports).map_err(ToolCallFailure::from_access)?;
-    let db = database_opt(ports, store.as_ref());
+    let db = store.as_ref().map(|table| database(ports, table));
     let scan = ports.scan().await;
     let ops = Operations {
         routing: RegistryRouting {

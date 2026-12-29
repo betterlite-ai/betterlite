@@ -6,7 +6,7 @@ use super::{
     guard::{Guard, catalog_log},
     logs::callback_data,
     pre_call::filter_headers,
-    tokens::{database_opt, rows},
+    tokens::{database, rows},
 };
 use crate::api::{request_intake::IntakeCaller, request_setup::prepare};
 use crate::auth::master_database_auth::project;
@@ -119,7 +119,7 @@ type ResourceReply = Result<ReadResourceResult, Error>;
 impl GatewayBackend for Ports {
     async fn list_tools(&self, call: ListingCall<'_>, _log: bool) -> CatalogReply {
         let store = rows(self).map_err(failure)?;
-        let db = database_opt(self, store.as_ref());
+        let db = store.as_ref().map(|table| database(self, table));
         let guard = Guard(Arc::clone(&self.hooks), call.headers.auth);
         let scan = self.scan().await;
         let expanded = call

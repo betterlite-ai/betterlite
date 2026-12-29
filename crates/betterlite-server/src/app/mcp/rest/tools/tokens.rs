@@ -114,12 +114,9 @@ impl UserTokenReads for Ports {
 }
 
 pub(super) type Database<'store> = DatabaseRead<'store, Store<'store>>;
-pub(super) fn database_opt<'db>(
-    ports: &'db Ports,
-    store: Option<&'db Store<'db>>,
-) -> Option<Database<'db>> {
-    store.map(|rows| DatabaseRead {
+pub(super) fn database<'db>(ports: &'db Ports, rows: &'db Store<'db>) -> Database<'db> {
+    DatabaseRead {
         rows,
         cipher: &ports.mcp.core.registry.parts.cipher,
-    })
+    }
 }

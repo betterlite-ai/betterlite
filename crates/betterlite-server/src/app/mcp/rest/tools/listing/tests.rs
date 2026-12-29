@@ -297,7 +297,7 @@ async fn rest_keeps_unprefixed_names() {
         .unwrap();
     check_startup_listing(&mcp, &server).await;
     let ports = Ports::build(&mcp, &state, mcp.upstream.as_ref().unwrap()).unwrap();
-    check_authorized_catalog(&ports, &server).await;
+    Box::pin(check_authorized_catalog(&ports, &server)).await;
     tasks.shutdown().await;
     assert_eq!(tools.len(), 1);
     let tool = tools.first().unwrap();
