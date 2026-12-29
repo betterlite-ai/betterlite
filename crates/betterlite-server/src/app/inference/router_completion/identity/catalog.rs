@@ -5,6 +5,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::model_catalog_lookup::fields::text;
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_sdk::router_completion::types::Deployment;
 use sha2::{Digest as _, Sha256};
 
@@ -40,7 +41,7 @@ pub(in crate::app::inference::router_completion) fn installed_rows(
 }
 
 // The public ID concatenates names and values. JSON preserves their types and boundaries.
-pub(super) fn row_key(id: &str, group: &str, params: &JsonObject) -> Option<String> {
+pub(super) fn row_key(id: (&str, bool), group: &str, params: &JsonObject) -> Option<String> {
     let fields = params.iter().collect::<BTreeMap<_, _>>();
     let bytes = serde_json::to_vec(&(id, group, fields)).ok()?;
     Some(hex::encode(Sha256::digest(bytes)))
@@ -48,7 +49,7 @@ pub(super) fn row_key(id: &str, group: &str, params: &JsonObject) -> Option<Stri
 
 pub(in crate::app::inference::router_completion) fn selection(
     startup: &BTreeMap<String, StartupRow>,
-    catalog: &DeploymentCatalog,
+    router: &ProxyRouter,
     deployment: &Deployment,
     request: &JsonObject,
 ) -> Option<usize> {
@@ -58,9 +59,11 @@ pub(in crate::app::inference::router_completion) fn selection(
     if !group.contains('*') {
         return startup_row(startup, info, group, params).map(|(_, row)| row.index);
     }
-    let patterns = &catalog.pattern_router;
     let model = text(request, "model")?;
-    let rows = patterns.get_pattern_rows(model, text(request, "custom_llm_provider"))?;
+    let supplied = text(request, "custom_llm_provider");
+    let provider = (router.inferred)(model);
+    let patterns = &router.catalog_snapshot().pattern_router;
+    let rows = patterns.get_pattern_rows(model, supplied.or(provider.as_deref()))?;
     rows.into_iter().find_map(|(candidate, spec)| {
         if candidate.model != text(params, "model")? {
             return None;

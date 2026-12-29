@@ -3,6 +3,7 @@
 mod attempts;
 mod deadlines;
 mod identities;
+mod provenance;
 mod selection;
 
 use std::collections::BTreeMap;

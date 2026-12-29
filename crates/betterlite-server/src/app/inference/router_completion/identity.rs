@@ -33,7 +33,6 @@ use crate::server::chat_setup::legacy_providers::{Configured, LegacyProviders};
 #[derive(Clone, Copy)]
 pub(super) struct StartupRow {
     pub(super) index: usize,
-    db_model: bool,
 }
 
 // Timeout settings follow file positions, even when the router filters the catalog.
@@ -50,8 +49,8 @@ pub(super) fn startup_ids(config: &Config) -> BTreeMap<String, StartupRow> {
                 .get(index)
                 .is_some_and(|entry| entry.db_model == Some(true));
             let params = litellm_params(&chat_params(config, index)?).ok()?;
-            let key = catalog::row_key(id, &row.model_name, &params)?;
-            Some((key, StartupRow { index, db_model }))
+            let key = catalog::row_key((id, db_model), &row.model_name, &params)?;
+            Some((key, StartupRow { index }))
         })
         .collect()
 }
@@ -63,15 +62,9 @@ pub(super) fn startup_row(
     group: &str,
     params: &JsonObject,
 ) -> Option<(String, StartupRow)> {
-    let Json::Text(id) = info.get("id")? else {
-        return None;
-    };
-    let key = catalog::row_key(id, group, params)?;
-    let row = *startup.get(&key)?;
-    if matches!(info.get("db_model"), Some(Json::Bool(true))) != row.db_model {
-        return None;
-    }
-    Some((key, row))
+    let db_model = matches!(info.get("db_model"), Some(Json::Bool(true)));
+    let key = catalog::row_key((text(info, "id")?, db_model), group, params)?;
+    startup.get(&key).copied().map(|row| (key, row))
 }
 
 // TimedClients stamps this on each attempt before the caller's parameters replace deployment values.

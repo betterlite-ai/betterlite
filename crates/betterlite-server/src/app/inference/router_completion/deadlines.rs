@@ -112,8 +112,7 @@ impl DeploymentClients for TimedClients {
         request.shift_remove("base_url");
         let stream = matches!(request.get("stream"), Some(Json::Bool(true)));
         let current = self.inner.source.current()?;
-        let catalog = current.catalog_snapshot();
-        let index = selection(&self.startup, &catalog, deployment, request);
+        let index = selection(&self.startup, &current, deployment, request);
         request.insert(
             STARTUP_INDEX.to_owned(),
             index.map_or(Json::Null, |value| Json::Number(Number::from(value))),
