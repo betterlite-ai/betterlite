@@ -2,7 +2,7 @@ pub(crate) mod deployment;
 mod entries;
 pub(crate) mod log;
 pub(crate) mod studio;
-mod tests;
+pub(crate) mod tests;
 
 use std::sync::Arc;
 

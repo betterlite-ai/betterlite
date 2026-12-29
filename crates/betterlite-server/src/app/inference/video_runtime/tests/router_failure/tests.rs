@@ -1,21 +1,121 @@
 #![cfg(test)]
 
-use axum::http::StatusCode;
+use super::{JOB, router_calls};
+use crate::routes;
+use crate::state::auth_key_lookup::tests::database;
+use crate::state::shared::routed_stores;
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_core::api::video_router_calls::types::VideoCallKind;
 use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
+use betterlite_openai::openai_video_identifiers::ids::encode_video_id_with_provider;
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 use tower::ServiceExt as _;
 
-use super::{JOB, boot, captured, request};
-use crate::state::auth_key_lookup::tests::database;
-use crate::state::shared::routed_stores;
+use super::{Deployment, VideoRuntime, boot, check_counts, config, request};
+use crate::api::video_content_remix_routes::tests::captured;
+use crate::app::inference::router_calls::error::RouterCallsError;
+use crate::app::inference::router_completion::RouterPortError;
+use crate::app::inference::video_runtime::VideoRuntimeError;
+use crate::routes::tests::state_for;
+
+#[rstest]
+#[case::create(VideoCallKind::Generation)]
+#[case::remix(VideoCallKind::Remix)]
+#[case::character(VideoCallKind::CreateCharacter)]
+#[case::edit(VideoCallKind::Edit)]
+#[tokio::test]
+async fn construction(#[case] kind: VideoCallKind) {
+    let provider = serve(reply("200 OK", &[], JOB), Duration::ZERO).unwrap();
+    let base = format!("http://{}", provider.address);
+    let source = config(&base, Deployment::OpenAi("cinema"), "");
+    let mut state = state_for(&source);
+    Arc::get_mut(&mut state).unwrap().token_limits = None;
+    assert!(
+        state
+            .shared
+            .router
+            .install_from_config(&source, false, RouterConstruction::default())
+            .unwrap()
+    );
+    let Err(VideoRuntimeError::Router(error)) = VideoRuntime::build(&state) else {
+        panic!("video setup lost the router construction failure");
+    };
+    assert!(matches!(
+        *error,
+        RouterCallsError::Completion(RouterPortError::MissingTokenLimits)
+    ));
+    assert!(state.shared.router_calls.get().is_none());
+    // Other route groups need working calls to mount while video constructors see the failure.
+    let calls = router_calls(&state_for(&source)).unwrap();
+    let app = routes::router(state, Router::new(), Router::new(), &calls);
+    let response = app.oneshot(request(kind)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(matches!(
+        captured(provider).await,
+        Err(FixtureError::NoRequest)
+    ));
+}
+
+#[tokio::test]
+async fn remix_rejection() {
+    let body = r#"{"error":{"type":"invalid_request_error","message":"invalid prompt"}}"#;
+    let answer = reply(
+        "400 Bad Request",
+        &[("content-type", "application/json")],
+        body,
+    );
+    let server = serve(answer, Duration::ZERO).unwrap();
+    let base = format!("http://{}", server.address);
+    let (app, state) = boot(&config(&base, Deployment::OpenAi("cinema"), "")).await;
+    let response = app.oneshot(request(VideoCallKind::Remix)).await.unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bytes:?}");
+    check_counts(&state, 0);
+    let sent = captured(server).await.unwrap();
+    assert_eq!(sent.line, "POST /videos/video_a/remix HTTP/1.1");
+}
+
+#[tokio::test]
+async fn routed_content_error_headers() {
+    let failed = reply(
+        "404 Not Found",
+        &[
+            ("x-request-id", "failed-get"),
+            ("set-cookie", "provider=private"),
+        ],
+        r#"{"detail":"missing"}"#,
+    );
+    let upstream = serve(failed, Duration::ZERO).unwrap();
+    let base = format!("http://{}", upstream.address);
+    let mut source = config(&base, Deployment::OpenAi("fal-ai/demo"), "");
+    source.model_list.first_mut().unwrap().litellm_params.model =
+        Some("fal_ai/fal-ai/demo".to_owned());
+    let (app, _state) = boot(&source).await;
+    let id = encode_video_id_with_provider("video_1", "fal_ai", Some("fal-ai/demo"));
+    let call = Request::get(format!("/videos/{id}/content"))
+        .header("authorization", "Bearer oracle-master")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(call).await.unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let headers = response.headers();
+    assert_eq!(headers["llm_provider-x-request-id"], "failed-get");
+    assert!(!headers.contains_key("llm_provider-set-cookie"));
+    assert!(!headers.contains_key("set-cookie"));
+    assert!(captured(upstream).await.unwrap().line.starts_with("GET "));
+}
 
 #[rstest]
 #[case::restricted(true)]
@@ -84,4 +184,56 @@ model_list:
         );
     }
     fixture.close_async().await.unwrap();
+}
+
+#[test]
+fn deployment_source() {
+    use crate::app::inference::video_runtime::deployment::{SelectionError, selected};
+    use betterlite_openai::chat::deployment::DeploymentError;
+    use std::error::Error as _;
+
+    let fields = serde_json::from_str(
+        r#"{"model":"openai/sora-2","model_info":{"id":"clip"},"timeout":-1}"#,
+    )
+    .unwrap();
+    let Err(error) = selected(&fields) else {
+        panic!("invalid timeout accepted");
+    };
+    assert!(error.source().is_some());
+    let SelectionError::Resolve(source) = &error else {
+        panic!("lost deployment error");
+    };
+    assert!(matches!(source.as_ref(), DeploymentError::Timeout { .. }));
+    assert!(error.to_string().contains("timeout"));
+}
+
+#[tokio::test]
+async fn session_mismatch() {
+    use crate::app::inference::video_runtime::{CharacterCalls, Entry, VideoSession};
+    use betterlite_core::api::video_router_calls::types::VideoCallArgs;
+    use betterlite_openai::videos::VideoOptions;
+    use betterlite_sdk::call_wrapper::error::plain_error;
+    use betterlite_sdk::router_video::executor::VideoEntry as _;
+    use std::sync::Mutex;
+
+    let source = config("https://example.test", Deployment::OpenAi("cinema"), "");
+    let calls = CharacterCalls {
+        server: state_for(&source),
+        config_ids: Arc::default(),
+        logging: Mutex::new(None),
+    };
+    let entry = Entry {
+        kind: VideoCallKind::Generation,
+        session: VideoSession::Characters(Arc::new(calls)),
+    };
+    let args = VideoCallArgs {
+        fields: VideoOptions::new(),
+        uploads: Vec::new(),
+        specific_deployment: false,
+    };
+    let failure = entry.call(args).await.unwrap_err();
+    assert_eq!(
+        failure,
+        plain_error("video call has no matching request session")
+    );
 }

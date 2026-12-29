@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::app::inference::video_runtime::tests::video_router;
 use axum::Router;
 use betterlite_config::loader::ConfigLoader;
-use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as Captured;
@@ -119,13 +119,7 @@ model_list:
 }
 
 pub(super) fn install(server: &ServerState) {
-    assert!(
-        server
-            .shared
-            .router
-            .install_from_config(&server.config, false, RouterConstruction::default())
-            .unwrap()
-    );
+    assert!(server.shared.router.install(video_router(&server.config)));
 }
 
 fn application(server: Arc<ServerState>) -> Router {
@@ -184,4 +178,40 @@ async fn direct_character_key() {
             .contains("authorization: bearer caller-key")
     );
     assert!(!wire.head.contains("server-key"));
+}
+
+#[tokio::test]
+async fn changed_azure_destination() {
+    use super::{GET, request, send};
+    use axum::http::{Method, StatusCode};
+
+    let upstream = serve(
+        reply("200 OK", &[("content-type", "application/json")], HERO),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let source = "general_settings: {master_key: sk-test, completion_model: m1}
+model_list:
+  - model_name: m1
+    litellm_params: {model: azure/sora-2, api_base: 'https://old.example', azure_ad_token: stored}
+    model_info: {id: dep1}";
+    let loader = ConfigLoader {
+        lookup: BTreeMap::from([("AZURE_AD_TOKEN".to_owned(), "ambient".to_owned())]),
+    };
+    let mut config = loader.load(source).unwrap();
+    let server = state_for(&config);
+    *server.shared.live_secrets.environment.try_lock().unwrap() = loader.lookup;
+    let app = application(Arc::clone(&server));
+    let params = &mut config.model_list.first_mut().unwrap().litellm_params;
+    params.api_base = Some(format!("http://{}", upstream.address));
+    let current = server.shared.router.get().unwrap();
+    *current.catalog.write().unwrap() = video_router(&config).catalog_snapshot();
+    let _answer = send(app, request(Method::GET, GET), StatusCode::OK).await;
+    let wire = finish(upstream).await.unwrap();
+    assert!(
+        wire.head
+            .to_ascii_lowercase()
+            .contains("authorization: bearer ambient")
+    );
+    assert!(!wire.head.contains("stored"));
 }

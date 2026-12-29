@@ -66,8 +66,7 @@ model_list:
     .unwrap()
 }
 
-async fn boot(config: &Config) -> (Router, Arc<ServerState>) {
-    let (chat, shared) = executor_and_shared(config, BTreeMap::new(), None);
+pub(crate) fn video_router(config: &Config) -> ProxyRouter {
     let mut parts = RouterParts::from_config(config, false, RouterConstruction::default());
     // Like lifespan::router_boot, install full model entries including their provider declarations.
     let providers = &config.sections.provider_resolution.deployments;
@@ -77,7 +76,12 @@ async fn boot(config: &Config) -> (Router, Arc<ServerState>) {
                 .insert("custom_llm_provider".to_owned(), Json::Text(name.clone()));
         }
     }
-    assert!(shared.router.install(ProxyRouter::build(parts).unwrap()));
+    ProxyRouter::build(parts).unwrap()
+}
+
+async fn boot(config: &Config) -> (Router, Arc<ServerState>) {
+    let (chat, shared) = executor_and_shared(config, BTreeMap::new(), None);
+    assert!(shared.router.install(video_router(config)));
     application(config, chat, Arc::new(shared), &TaskTracker::new())
         .await
         .unwrap()
@@ -326,119 +330,8 @@ mod runtime_assembly {
     }
 }
 
-mod router_failure {
-    mod tests;
-    use super::{JOB, router_calls};
-    use crate::routes;
-    use axum::Router;
-    use axum::body::{Body, to_bytes};
-    use axum::http::{Request, StatusCode};
-    use betterlite_config::sections::deployment_construction::RouterConstruction;
-    use betterlite_core::api::video_router_calls::types::VideoCallKind;
-    use betterlite_http_fixture::error::FixtureError;
-    use betterlite_http_fixture::reply::reply;
-    use betterlite_http_fixture::server::serve;
-    use betterlite_openai::openai_video_identifiers::ids::encode_video_id_with_provider;
-    use rstest::rstest;
-    use std::sync::Arc;
-    use std::time::Duration;
-    use tower::ServiceExt as _;
-
-    use super::{Deployment, VideoRuntime, boot, check_counts, config, request};
-    use crate::api::video_content_remix_routes::tests::captured;
-    use crate::app::inference::router_calls::error::RouterCallsError;
-    use crate::app::inference::router_completion::RouterPortError;
-    use crate::app::inference::video_runtime::VideoRuntimeError;
-    use crate::routes::tests::state_for;
-
-    #[rstest]
-    #[case::create(VideoCallKind::Generation)]
-    #[case::remix(VideoCallKind::Remix)]
-    #[case::character(VideoCallKind::CreateCharacter)]
-    #[case::edit(VideoCallKind::Edit)]
-    #[tokio::test]
-    async fn construction(#[case] kind: VideoCallKind) {
-        let provider = serve(reply("200 OK", &[], JOB), Duration::ZERO).unwrap();
-        let base = format!("http://{}", provider.address);
-        let source = config(&base, Deployment::OpenAi("cinema"), "");
-        let mut state = state_for(&source);
-        Arc::get_mut(&mut state).unwrap().token_limits = None;
-        assert!(
-            state
-                .shared
-                .router
-                .install_from_config(&source, false, RouterConstruction::default())
-                .unwrap()
-        );
-        let Err(VideoRuntimeError::Router(error)) = VideoRuntime::build(&state) else {
-            panic!("video setup lost the router construction failure");
-        };
-        assert!(matches!(
-            *error,
-            RouterCallsError::Completion(RouterPortError::MissingTokenLimits)
-        ));
-        assert!(state.shared.router_calls.get().is_none());
-        // Other route groups need working calls to mount while video constructors see the failure.
-        let calls = router_calls(&state_for(&source)).unwrap();
-        let app = routes::router(state, Router::new(), Router::new(), &calls);
-        let response = app.oneshot(request(kind)).await.unwrap();
-        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-        assert!(matches!(
-            captured(provider).await,
-            Err(FixtureError::NoRequest)
-        ));
-    }
-
-    #[tokio::test]
-    async fn remix_rejection() {
-        let body = r#"{"error":{"type":"invalid_request_error","message":"invalid prompt"}}"#;
-        let answer = reply(
-            "400 Bad Request",
-            &[("content-type", "application/json")],
-            body,
-        );
-        let server = serve(answer, Duration::ZERO).unwrap();
-        let base = format!("http://{}", server.address);
-        let (app, state) = boot(&config(&base, Deployment::OpenAi("cinema"), "")).await;
-        let response = app.oneshot(request(VideoCallKind::Remix)).await.unwrap();
-        let status = response.status();
-        let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{bytes:?}");
-        check_counts(&state, 0);
-        let sent = captured(server).await.unwrap();
-        assert_eq!(sent.line, "POST /videos/video_a/remix HTTP/1.1");
-    }
-
-    #[tokio::test]
-    async fn routed_content_error_headers() {
-        let failed = reply(
-            "404 Not Found",
-            &[
-                ("x-request-id", "failed-get"),
-                ("set-cookie", "provider=private"),
-            ],
-            r#"{"detail":"missing"}"#,
-        );
-        let upstream = serve(failed, Duration::ZERO).unwrap();
-        let base = format!("http://{}", upstream.address);
-        let mut source = config(&base, Deployment::OpenAi("fal-ai/demo"), "");
-        source.model_list.first_mut().unwrap().litellm_params.model =
-            Some("fal_ai/fal-ai/demo".to_owned());
-        let (app, _state) = boot(&source).await;
-        let id = encode_video_id_with_provider("video_1", "fal_ai", Some("fal-ai/demo"));
-        let call = Request::get(format!("/videos/{id}/content"))
-            .header("authorization", "Bearer oracle-master")
-            .body(Body::empty())
-            .unwrap();
-        let response = app.oneshot(call).await.unwrap();
-        assert_eq!(response.status(), StatusCode::NOT_FOUND);
-        let headers = response.headers();
-        assert_eq!(headers["llm_provider-x-request-id"], "failed-get");
-        assert!(!headers.contains_key("llm_provider-set-cookie"));
-        assert!(!headers.contains_key("set-cookie"));
-        assert!(captured(upstream).await.unwrap().line.starts_with("GET "));
-    }
-}
+#[path = "tests/router_failure/tests.rs"]
+mod router_failure;
 
 mod all_video_entries {
     use axum::body::{Body, to_bytes};
@@ -884,10 +777,15 @@ mod all_video_entries {
         );
     }
 
+    #[rstest]
+    #[case::explicit(r#""1080p""#, "1080p")]
+    #[case::inferred("null", "720p")]
     #[tokio::test]
-    async fn studio_options() {
-        let body = r#"{"model":"studio","prompt":"dusk","size":"1280x720","image":{"mimeType":"image/png","bytesBase64Encoded":"Y2xvdWR5"},"negativePrompt":"haze","extra_body":{"resolution":"1080p"}}"#;
-        let (response, server) = studio_post(body.to_owned(), Duration::ZERO).await;
+    async fn studio_options(#[case] resolution: &str, #[case] expected: &str) {
+        let body = format!(
+            r#"{{"model":"studio","prompt":"dusk","size":"1280x720","seconds":"4","image":{{"mimeType":"image/png","bytesBase64Encoded":"Y2xvdWR5"}},"negativePrompt":"haze","extra_body":{{"mock_response":"ignored","durationSeconds":8,"resolution":{resolution}}}}}"#
+        );
+        let (response, server) = studio_post(body, Duration::ZERO).await;
         assert_eq!(response.status(), StatusCode::OK);
         let sent = captured(server).await.unwrap();
         let data: JsonValue = serde_json::from_str(&sent.body).unwrap();
@@ -897,7 +795,8 @@ mod all_video_entries {
             "Y2xvdWR5"
         );
         assert_eq!(data.pointer("/parameters/negativePrompt").unwrap(), "haze");
-        assert_eq!(data.pointer("/parameters/resolution").unwrap(), "1080p");
+        assert_eq!(data.pointer("/parameters/resolution").unwrap(), expected);
+        assert_eq!(data.pointer("/parameters/durationSeconds").unwrap(), 8_i32);
     }
 
     #[tokio::test]

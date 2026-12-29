@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_context::owned_parameter_names::is_litellm_owned_kwarg;
 use betterlite_core::api::bfl::edit::media::SuppliedMedia;
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
 use betterlite_core::api::video_generation_call::VideoGenerationRequest;
@@ -36,7 +37,9 @@ use betterlite_vertex::studio_veo_operation::error::StudioVeoOperationError;
 use betterlite_vertex::studio_veo_operation::records::{VideoContext, create_response};
 use betterlite_vertex::studio_veo_request::create::{CreateInput, create_request};
 use betterlite_vertex::studio_veo_request::error::StudioVeoError;
-use betterlite_vertex::studio_veo_request::params::{MapInput, Reference, map_openai_params};
+use betterlite_vertex::studio_veo_request::params::{
+    MapInput, MappedParams, Reference, map_openai_params,
+};
 use betterlite_vertex::studio_veo_request::url::complete_url;
 use betterlite_vertex::vertex_veo_request::image::{B1120Mime, ImageInput};
 use secrecy::SecretString;
@@ -62,10 +65,6 @@ pub(crate) struct Creation {
 #[derive(Deserialize)]
 struct Parameters {
     image: Option<Json>,
-    input_reference: Option<Json>,
-    size: Option<String>,
-    seconds: Option<String>,
-    resolution: Option<Json>,
     #[serde(flatten)]
     options: Object,
 }
@@ -86,7 +85,7 @@ struct Studio<'call> {
     state: &'call ServerState,
     upload: Option<VideoUpload>,
     headers: Headers,
-    overrides: Object,
+    overrides: Params,
 }
 
 impl Providers {
@@ -102,7 +101,11 @@ impl Providers {
         request.user = input.user;
         request.timeout = input.timeout.or(request.timeout);
         request.kwargs = input.kwargs;
-        request.extra_body = input.extra_body;
+        // The SDK's extra_body record is string-only. Keep typed overrides on this call's config.
+        let mut overrides = input.extra_body.unwrap_or_default();
+        overrides
+            .retain(|name, value| !matches!(value, Field::Null) && !is_litellm_owned_kwarg(name));
+        request.kwargs.extend(overrides.clone());
 
         if upload.is_some() {
             request.kwargs.shift_remove("input_reference");
@@ -111,13 +114,7 @@ impl Providers {
             state: &self.state,
             headers: text_headers(&headers),
             upload,
-            overrides: request
-                .extra_body
-                .as_ref()
-                .map(transcode)
-                .transpose()
-                .map_err(|error| self.failure(error, "ValueError", Some(400)))?
-                .unwrap_or_default(),
+            overrides,
         };
         Ok((providers, request))
     }
@@ -174,9 +171,23 @@ impl ClientSource for Studio<'_> {
 impl VideoGenerationConfig for Studio<'_> {
     fn map_openai_params(&self, options: &Options, _model: &str, _drop_params: bool) -> Params {
         let mut params = openai_video_params(options);
+        params.shift_remove("size");
+        params.shift_remove("seconds");
         if let Some(SuppliedMedia::Text(text)) = &options.input_reference {
-            params.insert("input_reference".to_owned(), Field::Text(text.clone()));
+            params.insert("image".to_owned(), Field::Text(text.clone()));
         }
+        let mapped = map_openai_params(MapInput {
+            input_reference: Reference::Absent,
+            image: None,
+            size: options.size.clone(),
+            seconds: options.seconds.clone(),
+            resolution: options.resolution.clone().map(Json::Text),
+            options: Object::new(),
+        });
+        for (name, value) in mapped.options {
+            params.insert(name, Field::from(&value));
+        }
+        params.extend(self.overrides.clone());
         params
     }
 }
@@ -213,20 +224,14 @@ impl VideoHttpConfig for Studio<'_> {
             .upload
             .as_ref()
             .map(|upload| Cursor::new(upload.bytes.as_slice()));
-        let input_reference = match (file.as_mut(), options.input_reference) {
-            (Some(reader), _) => Reference::Image(ImageInput::File(reader)),
-            (None, Some(value)) => Reference::Image(ImageInput::Json(value)),
-            (None, None) => Reference::Absent,
+        let image = match file.as_mut() {
+            Some(reader) => Some(ImageInput::File(reader)),
+            None => options.image.map(ImageInput::Json),
         };
-        let mut mapped = map_openai_params(MapInput {
-            input_reference,
-            image: options.image.map(ImageInput::Json),
-            size: options.size,
-            seconds: options.seconds,
-            resolution: options.resolution,
+        let mapped = MappedParams {
+            image,
             options: options.options,
-        });
-        mapped.options.extend(self.overrides.clone());
+        };
         let input = CreateInput {
             prompt,
             api_base: context.api_base,

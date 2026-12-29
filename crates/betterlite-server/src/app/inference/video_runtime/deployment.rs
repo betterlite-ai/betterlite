@@ -1,11 +1,22 @@
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
-use betterlite_core::api::video_router_calls::calls::VideoRouterError;
-use betterlite_core::operation::video_edit::invalid;
-use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
+use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError, OpenAiDefaults};
 use betterlite_openai::videos::VideoOptions;
 use secrecy::SecretString;
 use serde::Deserialize;
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub(crate) enum SelectionError {
+    #[error("invalid video deployment field {path}")]
+    Field {
+        path: String,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("invalid video deployment: {0}")]
+    Resolve(#[source] Box<DeploymentError>),
+}
 
 #[derive(Deserialize)]
 struct Identity {
@@ -23,9 +34,12 @@ struct Selected {
 }
 
 // The transport's credential port takes a ChatDeployment. The router has already selected the row.
-pub(crate) fn selected(fields: &VideoOptions) -> Result<ChatDeployment, VideoRouterError> {
+pub(crate) fn selected(fields: &VideoOptions) -> Result<ChatDeployment, SelectionError> {
     let input: Selected = serde_path_to_error::deserialize(JsonValue::Object(fields.clone()))
-        .map_err(|error| invalid(format!("invalid video deployment {}", error.path())))?;
+        .map_err(|error| SelectionError::Field {
+            path: error.path().to_string(),
+            source: error.into_inner(),
+        })?;
     let row = ModelDeployment {
         model_name: input.model.clone(),
         model_info: ModelInfo {
@@ -47,5 +61,5 @@ pub(crate) fn selected(fields: &VideoOptions) -> Result<ChatDeployment, VideoRou
         },
     };
     ChatDeployment::resolve(&row, &OpenAiDefaults::default())
-        .map_err(|_error| invalid("invalid video deployment".to_owned()))
+        .map_err(|error| SelectionError::Resolve(Box::new(error)))
 }

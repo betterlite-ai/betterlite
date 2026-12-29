@@ -4,8 +4,8 @@ use betterlite_core::api::videos_http_transport::video_config::{
     Headers, Params, VideoHttpConfig as _, VideoLogging, VideoRequestContext,
 };
 use betterlite_http::proxy::UpstreamResponse;
-use betterlite_prompts::arguments::json::Object;
 use http::HeaderMap;
+use serde_json::Number;
 
 use super::{Failure, Studio};
 use crate::routes::tests::{empty_config, state_for};
@@ -17,7 +17,7 @@ async fn content_requires_lookup() {
         state: &state,
         upload: None,
         headers: Headers::new(),
-        overrides: Object::new(),
+        overrides: Params::new(),
     };
     let context = VideoRequestContext {
         api_base: "http://localhost",
@@ -36,4 +36,73 @@ async fn content_requires_lookup() {
         .transform_video_content_response(&reply, &mut log)
         .unwrap();
     assert_eq!(data, reply.body);
+}
+
+#[tokio::test]
+async fn studio_logging() {
+    use super::{
+        CatalogTables, Field, LogContext, Redactor, TransportGenerationHandler,
+        VideoGenerationCaller, VideoGenerationRequest,
+    };
+    use betterlite_core::api::video_generation_call::ASYNC_CALL;
+    use betterlite_core::api::video_generation_call::call::VideoGenerationWork;
+    use betterlite_logging::logging_pre_post::env::TracingSink;
+    use betterlite_sdk::router_container::stack::{SessionClock, SessionIds, logging_state};
+    use betterlite_vertex::genai::session::logging_env;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let state = state_for(&empty_config());
+    let mut log = logging_state(
+        "create_video",
+        Some("studio"),
+        &state.redactor,
+        &SessionIds,
+        &SessionClock::start(),
+    )
+    .unwrap()
+    .into_inner()
+    .unwrap();
+    let env = logging_env(&state.redactor, &TracingSink);
+    let context = LogContext {
+        state: &mut log,
+        env: &env,
+    };
+    let caller = VideoGenerationCaller {
+        providers: Studio {
+            state: &state,
+            upload: None,
+            headers: Headers::new(),
+            overrides: Params::new(),
+        },
+        handler: TransportGenerationHandler,
+        redactor: Redactor::clone(&state.redactor),
+        request_timeout: Duration::from_secs(30),
+        drop_params: false,
+    };
+    let tables = CatalogTables::new(Arc::clone(&state.shared.model_cost));
+    let snapshot = tables.model_cost.load();
+    let mut request = VideoGenerationRequest::new("sky".to_owned());
+    request.model = Some("veo-3.1-generate-preview".to_owned());
+    request.custom_llm_provider = Some("gemini".to_owned());
+    request.seconds = Some("8".to_owned());
+    request.size = Some("1280x720".to_owned());
+    request
+        .kwargs
+        .insert(ASYNC_CALL.to_owned(), Field::Bool(true));
+    // The SDK updates the request log before returning the provider future.
+    assert!(matches!(
+        caller.video_generation(request, None, &tables.context(&snapshot), context),
+        Ok(VideoGenerationWork::Pending(_))
+    ));
+    for params in [&log.optional_params, &log.litellm_params] {
+        assert_eq!(
+            params["durationSeconds"],
+            Field::Number(Number::from(8_i64))
+        );
+        assert_eq!(params["aspectRatio"], Field::Text("16:9".to_owned()));
+        assert_eq!(params["resolution"], Field::Text("720p".to_owned()));
+        assert!(!params.contains_key("seconds"));
+        assert!(!params.contains_key("size"));
+    }
 }

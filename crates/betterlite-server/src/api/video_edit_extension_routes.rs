@@ -31,7 +31,7 @@ use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::video_router_calls::calls::VideoRouterError;
 use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoReply, VideoUpload};
 use betterlite_core::dispatch::{error::DispatchError, video_edit, video_extension};
-use betterlite_core::operation::video_edit::{Job, Routing, VideoEditRequest};
+use betterlite_core::operation::video_edit::{Job, Routing, VideoEditRequest, invalid};
 use betterlite_core::routes::{CallType, hook_call_type::HookCallType};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object;
@@ -120,7 +120,9 @@ impl EditSession {
             server: Arc::clone(&self.0.server),
             logging: Arc::clone(&self.0.logging),
             filename: self.0.filename.clone(),
-            deployment: Some(selected(&args.fields)?),
+            deployment: Some(selected(&args.fields).map_err(|error| {
+                invalid(self.0.server.redactor.redact_string(&error.to_string()))
+            })?),
         };
         job.direct(&session, args).await
     }
