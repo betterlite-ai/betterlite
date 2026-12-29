@@ -226,3 +226,33 @@ model_list:
     assert!(changed.executor.client.network_mock);
     assert_eq!(chat.picker.rows.pool.client_count(), 0);
 }
+
+#[tokio::test]
+async fn wildcard_expansion_keeps_the_startup_client() {
+    let source = "model_list:
+  - model_name: alias/*
+    model_info: {id: pattern}
+    litellm_params: {model: openai/*, ssl_verify: false, api_base: https://star.example}";
+    let state = state_from(source, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    let mut expanded = attempt_row(&catalog.models[0]);
+    expanded
+        .litellm_params
+        .insert("model".to_owned(), Json::Text("openai/gpt-4o".to_owned()));
+    let mut request = chat_request();
+    router
+        .parts
+        .clients
+        .update(&expanded, &mut request)
+        .unwrap();
+    assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(0_u32)));
+    let chat = target(&state);
+    let calls = chat
+        .picker
+        .attempt_calls("pattern", &request)
+        .await
+        .unwrap();
+    assert!(Arc::ptr_eq(&calls, &chat.picker.client.calls));
+}
