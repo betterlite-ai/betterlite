@@ -1,7 +1,7 @@
 use super::failure::Failure;
 use super::usage::UsageRecord;
-use crate::stream_frames::StreamUsageState;
-use crate::stream_frames::reported_usage::{Frame as Report, Incoming, Projected, extensions_of};
+use crate::stream_frames::reported_usage::{Projected, extensions_of};
+use crate::stream_frames::{Incoming, Report, StreamUsageState};
 use betterlite_bedrock::{
     converse_events::response::{ConverseChunk, ConverseDelta},
     converse_usage::Usage as ConverseUsage,

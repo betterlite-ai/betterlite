@@ -1,6 +1,6 @@
-use std::mem;
+use std::{collections::BTreeMap, mem};
 
-use betterlite_http::error::HttpError;
+use betterlite_http::{error::HttpError, proxy::limits::TransportLimits};
 use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_openai::{
     chat::deployment::{ChatDeployment, Provider},
@@ -19,20 +19,12 @@ use betterlite_streaming::streamed_response_assembly::{
 };
 use betterlite_tokenizer::count::request::Message;
 use rust_decimal::Decimal;
-use serde::{Deserialize, Serialize, de::Error as _};
+use serde::{Serialize, de::Error as _};
 use thiserror::Error;
 
+use super::{Incoming, Report};
 use crate::bedrock_dispatch::frames::projection::{UsageMode, delta_fields, parse_body};
-use crate::openai_dispatch::{ReportedCost, ReportedUsage};
-
-pub(crate) type Incoming<T> = Frame<JsonObject, Option<ReportedUsage<T>>>;
-
-#[derive(Deserialize, Serialize)]
-pub(crate) struct Frame<Body, Tokens> {
-    #[serde(flatten)]
-    pub(crate) body: Body,
-    pub(crate) usage: Tokens,
-}
+use crate::openai_dispatch::ReportedCost;
 
 #[derive(Debug, Error)]
 pub enum ClosingError {
@@ -53,9 +45,15 @@ pub struct Accumulator {
     closing: Option<Chunk>,
     remaining: usize,
     messages: Option<Vec<Message>>,
-    finish_reason: Option<String>,
-    sent_stop: bool,
+    // A finish reason travels separately from content. None marks a stop already sent for this index.
+    stops: BTreeMap<u32, Option<String>>,
     omit_usage: bool,
+}
+
+impl Default for Accumulator {
+    fn default() -> Self {
+        Self::new(true, &None::<()>, None, TransportLimits::DEFAULT.body_bytes)
+    }
 }
 
 impl Accumulator {
@@ -73,8 +71,7 @@ impl Accumulator {
             cost: header.filter(|cost| *cost > Decimal::ZERO),
             closing: None,
             remaining: limit,
-            finish_reason: None,
-            sent_stop: false,
+            stops: BTreeMap::new(),
         }
     }
 
@@ -106,20 +103,18 @@ impl Accumulator {
         let Some(mut projected) = parse_body(incoming.body, &self.assembly_model, true)? else {
             return Ok((None, None));
         };
-        let already_stopped = self.sent_stop;
         let show = self.visible(&mut projected)?;
-        let mut body = projected.render(mode)?;
-        if already_stopped && incoming.usage.is_none() && !body.contains_key("trace") {
+        if !show && incoming.usage.is_none() && !self.stops.is_empty() {
             return Ok((None, None));
         }
+        let mut body = projected.render(mode)?;
         let mut private = show.then(|| body.clone());
         if let Some(report) = &incoming.usage {
             let mut original: JsonObject = serde_json::from_slice(event)?;
             if let Some(fields) = private {
                 original.extend(fields);
             } else if !self.assembly_model.is_empty() {
-                let model = Json::Text(self.assembly_model.clone());
-                original.insert("model".to_owned(), model);
+                original.insert("model".to_owned(), Json::Text(self.assembly_model.clone()));
             }
             private = Some(original);
             if let Some(ReportedCost::Number(price)) = report.cost {
@@ -128,35 +123,36 @@ impl Accumulator {
         }
         let usage = incoming.usage.map(|report| report.tokens);
         // Projection supplies the empty arguments string for a name-only function delta.
-        let record = Frame { body: &body, usage };
-        self.chunks
-            .push(serde_json::from_slice(&serde_json::to_vec(&record)?)?);
+        let record = serde_json::to_vec(&Report { body: &body, usage })?;
+        self.chunks.push(serde_json::from_slice(&record)?);
         self.keep_identity(projected.chunk, alias, &mut body);
         Ok((show.then_some(body), private))
     }
 
     fn visible(&mut self, projected: &mut Projected) -> Result<bool, ChunkError> {
-        let mut show = projected.meaningful()?;
+        let mut show = false;
+        let mut extensions = projected.extensions.iter();
         for choice in &mut projected.chunk.choices {
-            let Some(reason) = choice.finish_reason.take() else {
-                continue;
-            };
-            self.finish_reason = Some(reason.clone());
-            if !self.sent_stop && !show {
-                self.sent_stop = true;
-                choice.finish_reason = Some(reason);
-                show = true;
+            let fields: JsonObject = serde_json::from_slice(&serde_json::to_vec(&choice.delta)?)?;
+            let extra = extensions.next().into_iter().flat_map(JsonObject::values);
+            let content = choice.logprobs.is_some() || fields.values().chain(extra).any(nonempty);
+            if let Some(reason) = choice.finish_reason.take() {
+                if content {
+                    self.stops.entry(choice.index).or_insert(Some(reason));
+                } else if !matches!(self.stops.insert(choice.index, None), Some(None)) {
+                    choice.finish_reason = Some(reason);
+                }
             }
+            show |= content || choice.finish_reason.is_some();
         }
         Ok(show)
     }
 
     #[must_use]
     pub fn is_terminal_reset(&self, provider: &str, error: &HttpError) -> bool {
-        matches!(
-            (provider, &self.finish_reason, error),
-            ("openai" | "azure", Some(_), HttpError::Request(_))
-        )
+        matches!(provider, "openai" | "azure")
+            && !self.stops.is_empty()
+            && matches!(error, HttpError::Request(_))
     }
 
     fn keep_identity(&mut self, mut chunk: Chunk, alias: &str, body: &mut JsonObject) {
@@ -168,13 +164,31 @@ impl Accumulator {
             chunk.service_tier = chunk.service_tier.or(previous.service_tier);
             chunk.system_fingerprint = chunk.system_fingerprint.or(previous.system_fingerprint);
         }
-        chunk.choices = vec![Choice {
-            index: 0,
-            delta: Delta::default(),
-            finish_reason: Some(self.finish_reason.as_deref().unwrap_or("stop").to_owned()),
-            logprobs: None,
-        }];
         self.closing = Some(chunk);
+    }
+
+    fn closing_frames(&mut self, body: &mut Chunk) -> Result<Vec<JsonObject>, ClosingError> {
+        let mut frames = Vec::new();
+        body.choices.clear();
+        let empty = |index, finish_reason| Choice {
+            index,
+            delta: Delta::default(),
+            finish_reason,
+            logprobs: None,
+        };
+        if self.stops.is_empty() {
+            body.choices.push(empty(0, Some(String::from("stop"))));
+        }
+        for (index, reason) in mem::take(&mut self.stops) {
+            if reason.is_some() {
+                body.choices.push(empty(index, reason));
+            }
+        }
+        if !body.choices.is_empty() {
+            frames.push(serde_json::from_slice(&serde_json::to_vec(body)?)?);
+        }
+        body.choices = vec![empty(0, None)];
+        Ok(frames)
     }
 
     pub async fn finish(
@@ -182,16 +196,10 @@ impl Accumulator {
         counter: &dyn UsageTokenCounter,
     ) -> Result<Vec<JsonObject>, ClosingError> {
         let mut finished = mem::take(self);
-        let mut frames = Vec::new();
         let Some(mut body) = finished.closing.take() else {
-            return Ok(frames);
+            return Ok(Vec::new());
         };
-        if !finished.sent_stop {
-            frames.push(serde_json::from_slice(&serde_json::to_vec(&body)?)?);
-        }
-        if let Some(choice) = body.choices.first_mut() {
-            choice.finish_reason = None;
-        }
+        let mut frames = finished.closing_frames(&mut body)?;
         if finished.omit_usage {
             return Ok(frames);
         }
@@ -207,7 +215,7 @@ impl Accumulator {
         };
         counted.cost = finished.cost;
         let usage = without_nulls(serde_json::to_value(counted)?);
-        let report = Frame { body, usage };
+        let report = Report { body, usage };
         frames.push(serde_json::from_slice(&serde_json::to_vec(&report)?)?);
         Ok(frames)
     }
@@ -241,17 +249,6 @@ pub(crate) struct Projected {
 }
 
 impl Projected {
-    fn meaningful(&self) -> Result<bool, ChunkError> {
-        let mut extra = self.extensions.iter().flat_map(JsonObject::values);
-        for choice in &self.chunk.choices {
-            let fields: JsonObject = serde_json::from_slice(&serde_json::to_vec(&choice.delta)?)?;
-            if choice.logprobs.is_some() || fields.values().any(nonempty) {
-                return Ok(true);
-            }
-        }
-        Ok(extra.any(nonempty))
-    }
-
     pub(crate) fn render(&mut self, mode: UsageMode) -> Result<JsonObject, ChunkError> {
         let mut reply: JsonObject = serde_json::from_slice(&serde_json::to_vec(&self.chunk)?)?;
         let Some(Json::List(choices)) = reply.get_mut("choices") else {

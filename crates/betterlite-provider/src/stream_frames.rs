@@ -2,10 +2,8 @@ use std::fmt::Display;
 use std::sync::{Mutex, PoisonError};
 
 use betterlite_http::error::HttpError;
-use betterlite_http::proxy::limits::TransportLimits;
-use betterlite_models::decisions::Json;
-use betterlite_openai::chat::ChatRequest;
-use betterlite_openai::chat::response::ChatUsage;
+use betterlite_models::{decisions::Json, model_registration::JsonObject};
+use betterlite_openai::chat::{ChatRequest, response::ChatUsage};
 use betterlite_openai::stream::chunk::ChunkError;
 use betterlite_openai::text_completion_stream::chat_chunk;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
@@ -21,22 +19,24 @@ use betterlite_streaming::stream_chunk_shaping::records::{
 use betterlite_streaming::streamed_response_assembly::records::Chunk as StreamRecord;
 use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream, Stream};
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::bedrock_dispatch::frames::projection::typed_frame;
-use reported_usage::Accumulator;
+use crate::{bedrock_dispatch::frames::projection::typed_frame, openai_dispatch::ReportedUsage};
 
 mod reasoning;
 pub mod reported_usage;
 
-impl Default for Accumulator {
-    fn default() -> Self {
-        Self::new(true, &None::<()>, None, TransportLimits::DEFAULT.body_bytes)
-    }
-}
-
 // litellm.constants.REPEATED_CHUNK_LIMIT: the wrapper fails a model that repeats a chunk this many times.
 const REPEATED_CHUNK_LIMIT: usize = 100;
+
+pub(crate) type Incoming<T> = Report<JsonObject, Option<ReportedUsage<T>>>;
+#[derive(Deserialize, Serialize)]
+pub(crate) struct Report<Body, Tokens> {
+    #[serde(flatten)]
+    pub(crate) body: Body,
+    pub(crate) usage: Tokens,
+}
 
 enum Source<S> {
     Reading(S),

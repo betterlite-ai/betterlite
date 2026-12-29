@@ -465,6 +465,36 @@ fn unpriced_content_still_has_estimated_usage() {
 }
 
 #[test]
+fn late_text_reaches_the_client_and_usage_after_another_choice_stops() {
+    let mut usage = Accumulator::default();
+    let first = event(r#"[{"index":0,"delta":{},"finish_reason":"stop"}]"#, "null");
+    let second = event(r#"[{"index":1,"delta":{"content":"late text"}}]"#, "null");
+    let last = event(
+        r#"[{"index":1,"delta":{},"finish_reason":"length"}]"#,
+        "null",
+    );
+    let mut push = |data: &str| usage.push(data.as_bytes(), "up", UsageMode::Typed).unwrap();
+    let stop = serde_json::to_value(push(&first).0.unwrap()).unwrap();
+    assert_eq!(stop["choices"][0]["finish_reason"], "stop");
+    let (client, private) = push(&second);
+    assert_eq!(client, private);
+    let visible = serde_json::to_value(client.unwrap()).unwrap();
+    assert_eq!(visible["choices"][0]["index"], 1_i64);
+    assert_eq!(visible["choices"][0]["delta"]["content"], "late text");
+    let tail = event(r#"[{"index":0,"delta":{"content":"!"}}]"#, "null");
+    let continued = serde_json::to_value(push(&tail).0.unwrap()).unwrap();
+    assert_eq!(continued["choices"][0]["delta"]["content"], "!");
+    assert_eq!(push(&first), (None, None));
+    let end = serde_json::to_value(push(&last).0.unwrap()).unwrap();
+    assert_eq!(end["choices"][0]["index"], 1_i64);
+    assert_eq!(end["choices"][0]["finish_reason"], "length");
+    let frames = finished(&mut usage);
+    assert_eq!(frames.len(), 1);
+    let closing = serde_json::to_value(&frames[0]).unwrap();
+    assert_eq!(closing["usage"]["completion_tokens"], 3_i64);
+}
+
+#[test]
 fn latest_metadata_and_report_survive_a_repeated_stop() {
     let mut usage = Accumulator::default();
     let first = event(
@@ -491,13 +521,6 @@ fn latest_metadata_and_report_survive_a_repeated_stop() {
         .unwrap()
         .0
         .unwrap();
-    let stray = event(r#"[{"index":0,"delta":{"content":"late text"}}]"#, "null");
-    assert_eq!(
-        usage
-            .push(stray.as_bytes(), "up", UsageMode::Typed)
-            .unwrap(),
-        (None, None)
-    );
     assert!(
         usage
             .push(late.as_bytes(), "up", UsageMode::Typed)
