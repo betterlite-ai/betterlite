@@ -170,9 +170,9 @@ class RouterCatalog:
                 self._apply_settings(cfg, cfg.model_fields_set)
                 raise
             _, _, stored = _STATE.validate_json(catalog.attributes())
-        values = {**self.get_settings(), _ARGS: current}
         changes: dict[str, JsonValue] = stored.model_dump(mode="json", include=set(kwargs))
-        self._apply_settings(_Attributes.model_validate({**values, **changes}), kwargs)
+        values = {**self.get_settings(), _ARGS: current, **changes}
+        self._apply_settings(_Attributes.model_validate(values), kwargs)
 
     def _apply_settings(self, cfg: _Attributes, keys: Collection[str]) -> None:
         self.num_retries, self.allowed_fails = cfg.num_retries, cfg.allowed_fails
