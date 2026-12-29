@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::loader::startup::process_environment;
@@ -12,7 +13,7 @@ use betterlite_router::strategy_registration::Release;
 use betterlite_router::strategy_registration::declarations::{Declarations, Marker, declarations};
 use betterlite_router::strategy_registration::error::RegistrationError;
 use betterlite_router::strategy_registration::registry::StrategyKey;
-use betterlite_router::strategy_router_kind::classify_strategy_router_model;
+use betterlite_router::strategy_router_kind::{StrategyRouterKind, classify_strategy_router_model};
 use serde::Serialize;
 use thiserror::Error;
 use tokio::task::JoinError;
@@ -58,8 +59,56 @@ struct Document<'spec> {
 #[derive(Serialize)]
 struct Row<'spec> {
     model_name: Cow<'spec, str>,
-    litellm_params: &'spec JsonObject,
+    litellm_params: Cow<'spec, JsonObject>,
     model_info: &'spec JsonObject,
+}
+
+fn literal<'name>(name: &'name str, lookup: &mut BTreeMap<String, String>) -> Cow<'name, str> {
+    if !name.starts_with("os.environ/") {
+        return Cow::Borrowed(name);
+    }
+    // An '=' key cannot shadow a process variable. Resolve this occurrence to itself in every view.
+    let key = format!("={name}");
+    let reference = format!("os.environ/{key}");
+    lookup.insert(key, name.to_owned());
+    Cow::Owned(reference)
+}
+
+fn parameters<'spec>(
+    spec: &'spec DeploymentSpec,
+    lookup: &mut BTreeMap<String, String>,
+) -> Cow<'spec, JsonObject> {
+    let params = &spec.litellm_params;
+    let Some((_, kind)) = strategy_model(spec) else {
+        return Cow::Borrowed(params);
+    };
+    if spec.model_info.get("db_model") != Some(&Json::Bool(true)) {
+        return Cow::Borrowed(params);
+    }
+    // The database resolves top-level strings only. Tag arrays are already literal in the loader.
+    let mut stored = params.clone();
+    let mut nested: Vec<_> = stored
+        .values_mut()
+        .filter(|value| matches!(value, Json::Object(_)))
+        .collect();
+    while let Some(value) = nested.pop() {
+        match value {
+            Json::Object(fields) => nested.extend(fields.values_mut()),
+            Json::List(items) => {
+                // Tier pools keep bare list strings literal, but resolve model names in objects.
+                nested.extend(items.iter_mut().filter(|item| {
+                    kind != StrategyRouterKind::Complexity || matches!(item, Json::Object(_))
+                }));
+            }
+            Json::Text(name) => {
+                if let Cow::Owned(reference) = literal(name, lookup) {
+                    *name = reference;
+                }
+            }
+            Json::Null | Json::Bool(_) | Json::Number(_) => {}
+        }
+    }
+    Cow::Owned(stored)
 }
 
 pub fn catalog_declarations<'spec, Specs>(specs: Specs) -> Result<Declarations, CatalogError>
@@ -70,16 +119,8 @@ where
     let model_list = specs
         .into_iter()
         .map(|spec| Row {
-            // An '=' key cannot shadow a process variable. Resolve the name to itself in every view.
-            model_name: if spec.model_name.starts_with("os.environ/") {
-                let key = format!("={}", spec.model_name);
-                let reference = format!("os.environ/{key}");
-                lookup.insert(key, spec.model_name.clone());
-                Cow::Owned(reference)
-            } else {
-                Cow::Borrowed(&spec.model_name)
-            },
-            litellm_params: &spec.litellm_params,
+            model_name: literal(&spec.model_name, &mut lookup),
+            litellm_params: parameters(spec, &mut lookup),
             model_info: &spec.model_info,
         })
         .collect();
@@ -106,16 +147,15 @@ pub(super) fn startup_declarations(
     catalog_declarations(&catalog.models).map(Some)
 }
 
-pub(super) fn strategy_model(spec: &DeploymentSpec) -> Option<&str> {
+pub(super) fn strategy_model(spec: &DeploymentSpec) -> Option<(&str, StrategyRouterKind)> {
     let Json::Text(model) = spec.litellm_params.get("model")? else {
         return None;
     };
-    classify_strategy_router_model(model)?;
-    Some(model)
+    Some((model, classify_strategy_router_model(model)?))
 }
 
 pub fn release(live: &Arc<LiveStrategies>, spec: &DeploymentSpec) {
-    let Some(model) = strategy_model(spec) else {
+    let Some((model, _)) = strategy_model(spec) else {
         return;
     };
     let key = StrategyKey {

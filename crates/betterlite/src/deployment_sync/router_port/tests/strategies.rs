@@ -239,6 +239,68 @@ async fn literal_database_model_name() {
     assert!(snapshots(&state).is_empty());
 }
 
+#[tokio::test]
+async fn literal_backend_reference() {
+    let (state, port) = installed().await;
+    let name = "os.environ/HOME";
+    let mut backend = deployment(name, "priced");
+    set_info(&mut backend, "db_model", Json::Bool(true));
+    set_info(
+        &mut backend,
+        "input_cost_per_token",
+        serde_json::from_str("3").unwrap(),
+    );
+    assert!(port.upsert_deployment(backend));
+    let mut router = adaptive("choice", "router");
+    params(&mut router).insert(
+        "adaptive_router_config".to_owned(),
+        serde_json::from_str(
+            r#"{"available_models":["os.environ/HOME","os.environ/UNSET_MODEL_B10635"]}"#,
+        )
+        .unwrap(),
+    );
+    assert!(port.upsert_deployment(router));
+    let held = snapshots(&state);
+    let snapshot = &held[0][0];
+    assert_eq!(
+        snapshot.available_models,
+        [name, "os.environ/UNSET_MODEL_B10635"]
+    );
+    assert_eq!(
+        snapshot.model_costs,
+        [(name.to_owned(), Decimal::from(3_i32))]
+    );
+    let mut configured = adaptive("other", "config");
+    set_info(&mut configured, "db_model", Json::Bool(false));
+    params(&mut configured).insert(
+        "adaptive_router_config".to_owned(),
+        serde_json::from_str(r#"{"available_models":["os.environ/=UNSET"]}"#).unwrap(),
+    );
+    assert!(matches!(
+        upsert_live(&port, configured),
+        Err(UpsertError::Rejected(CatalogError::Config(
+            ConfigError::MissingEnvironment { .. }
+        )))
+    ));
+}
+
+#[tokio::test]
+async fn literal_tier_references() {
+    let (state, port) = installed().await;
+    let mut entry = tiered(true);
+    set_info(&mut entry, "db_model", Json::Bool(true));
+    params(&mut entry).insert(
+        "complexity_router_config".to_owned(),
+        serde_json::from_str(r#"{"tiers":{"SIMPLE":"os.environ/HOME","MEDIUM":["os.environ/PLAIN",{"model_name":"os.environ/OBJECT"}]},"adaptive":true,"deployment_affinity":false}"#).unwrap(),
+    );
+    assert!(port.upsert_deployment(entry));
+    let held = snapshots(&state);
+    let models = &held[0][0].available_models;
+    for name in ["os.environ/HOME", "os.environ/PLAIN", "os.environ/OBJECT"] {
+        assert!(models.iter().any(|model| model == name), "{models:?}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn priced_backend_and_second_id() {
     let (state, port) = installed().await;
@@ -246,6 +308,13 @@ async fn priced_backend_and_second_id() {
     params(&mut backend).insert(
         "output_cost_per_token".to_owned(),
         serde_json::from_str("0.001").unwrap(),
+    );
+    params(&mut backend).insert(
+        "tiered_pricing".to_owned(),
+        serde_json::from_str(
+            r#"[{"range":[1,100],"cache_creation_input_token_cost_above_1hr":0.007}]"#,
+        )
+        .unwrap(),
     );
     assert!(port.upsert_deployment(backend));
     assert!(port.upsert_deployment(adaptive("shared", "db")));
