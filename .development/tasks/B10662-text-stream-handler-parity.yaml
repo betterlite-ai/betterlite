@@ -27,6 +27,8 @@ description: >-
   still receives the closing chunk without recording a deployment success.
 scope:
   paths:
+    - "crates/betterlite-python/python/betterlite/_completion/errors.py"
+    - "crates/betterlite-python/src/router_call/endpoints/tests/text.rs"
     - "crates/betterlite-python/python/betterlite/_router/endpoint_table.py"
     - "crates/betterlite-python/python/betterlite/_text/text.py"
     - "crates/betterlite-python/src/router_call/convert.rs"
