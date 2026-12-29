@@ -1,23 +1,27 @@
-use super::super::fields::{http_headers, secret_headers};
+mod mapping;
+use super::super::fields::{http_headers, opt_text, secret_headers, text_at};
 use super::super::{RequestMap, convert, error::upstream, text_options::names};
 use super::{
     Answer, ChatDeployment, Errors, GenericError, GenericOutcome, StreamBudget,
     TextCompletionRequest, TextSession, TextStream, internal, mid_stream_failure,
 };
-use super::{assembly::Pump, context, duration};
-use betterlite_context::non_default_params::{
-    Params,
-    filters::{apply_openai_param_overrides, provider_rejectable_params},
+use super::{Json, assembly::Pump, context, loads_stream_duration_settings, object_field};
+use betterlite_context::non_default_params::filters::{
+    apply_openai_param_overrides, provider_rejectable_params,
 };
 use betterlite_error::error::ErrorClass;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::stream::BodyStream;
+use betterlite_logging::datadog_llm_obs::values::as_text;
 use betterlite_models::call_helpers::drop_params::{drop_params_env_flag, normalize_drop_params};
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_openai::credentials::stream_options::apply_stream_options;
-use betterlite_openai::openai_base_config::{ModelFamily, Object, model_family};
 use betterlite_openai::{
     chat::execution::ChatError, chat_choices::stream::extract_error_from_chunk, stream::SseParser,
+};
+use betterlite_openai::{openai_base_config::Object, reasoning_models::DropParams};
+use betterlite_prompts::{
+    message_content::Message, message_fields::system_prompt::add_system_prompt_to_messages,
 };
 use betterlite_provider::api::chat_params::ChatParams;
 use betterlite_streaming::provider_chunk_decode::{
@@ -34,48 +38,84 @@ use secrecy::SecretString;
 use std::{collections::VecDeque, time::Instant};
 use uuid::Uuid;
 
-pub(in super::super) fn configure(
+pub(in crate::router_call::endpoints) struct Policy {
+    organization: Option<String>,
+    system: String,
+    allowed: Vec<String>,
+    supported: Vec<String>,
+    drop_params: DropParams,
+}
+
+pub(super) fn policy(
     session: &TextSession,
-    fields: &RequestMap,
-    request: &mut TextCompletionRequest,
-    api_base: &str,
-) -> Result<(), GenericError> {
-    let model = request.model.as_deref().unwrap_or_default();
-    let policy = ChatParams {
+    fields: &mut RequestMap,
+    model: &str,
+) -> Result<Policy, GenericError> {
+    let system = if fields.get("supports_system_message") == Some(&Json::Bool(false)) {
+        String::new()
+    } else {
+        opt_text(fields, "litellm_system_prompt")?.unwrap_or_default()
+    };
+    fields.insert("model".to_owned(), Json::Text(model.to_owned()));
+    let base = fields
+        .get("base_model")
+        .and_then(as_text)
+        .or_else(|| object_field(fields.get("model_info")?, "base_model").and_then(as_text));
+    let params = ChatParams {
         resolution: &session.context(&GlobalCredentials::default()),
         cost_map: &session.model_cost.load().cost_map,
     };
-    let names_for_model = policy.supported(model, Some("openai"), None);
-    let supported = names_for_model.unwrap_or_default();
-    let allowed = names(fields, "allowed_openai_params")?;
     let global = normalize_drop_params(fields.get("_litellm_drop_params")).unwrap_or_else(|| {
         let value = session.environment.get("LITELLM_DROP_PARAMS");
         drop_params_env_flag(value.map(String::as_str)).enabled
     });
-    let mut input: Params = convert(&request.optional_params)?;
+    let request = normalize_drop_params(fields.get("drop_params")) == Some(true);
+    let supported = params.supported(model, Some("openai"), base);
+    Ok(Policy {
+        system,
+        organization: text_at(fields, "organization")?,
+        allowed: names(fields, "allowed_openai_params")?,
+        supported: supported.unwrap_or_default(),
+        drop_params: DropParams { global, request },
+    })
+}
+
+pub(in crate::router_call::endpoints) async fn configure(
+    session: &TextSession,
+    policy: Policy,
+    request: &mut TextCompletionRequest,
+    deployment: &ChatDeployment,
+) -> Result<(), GenericError> {
+    let model = request.model.as_deref().unwrap_or_default();
+    request.organization = policy.organization;
+    let messages: Vec<Message> = convert(&request.messages)?;
+    let projected = add_system_prompt_to_messages(&messages, &policy.system, true);
+    request.messages = Some(convert(&projected)?);
+    let drop_params = policy.drop_params;
+    let input = &mut request.optional_params;
     input.remove("max_retries");
-    let keys = provider_rejectable_params(&input);
-    let mut extra = input
-        .extract_if(.., |key, _| keys.contains(key) && !supported.contains(key))
-        .collect::<Params>();
-    if !global
-        && normalize_drop_params(fields.get("drop_params")) != Some(true)
-        && let Some(key) = extra.keys().find(|key| !allowed.contains(key))
-    {
-        let message = format!("openai does not support parameter {key} for model={model}");
-        let details = Box::new(context(message, None, Some("openai".to_owned())));
-        return Err(GenericError::from(ErrorClass::UnsupportedParams(details)));
+    let mut output = Object::from_iter(input.remove_entry("extra_body"));
+    let unsupported = |message| {
+        let details = context(message, None, Some("openai".to_owned()));
+        GenericError::from(ErrorClass::UnsupportedParams(Box::new(details)))
+    };
+    if !drop_params.global && !drop_params.request {
+        let keys = provider_rejectable_params(&convert(input)?);
+        if let Some(key) = keys.into_iter().find(|key| {
+            let default_count = key == "n" && input.get(key).is_some_and(|count| count == 1_i64);
+            !(default_count || policy.supported.contains(key) || policy.allowed.contains(key))
+        }) {
+            let message = format!("openai does not support parameter {key} for model={model}");
+            return Err(unsupported(message));
+        }
     }
-    let family = model_family(model, &session.capabilities);
-    if matches!(family, ModelFamily::OSeries | ModelFamily::GptReasoning)
-        && let Some(limit) = input.remove("max_tokens")
-    {
-        let key = "max_completion_tokens".to_owned();
-        input.entry(key).or_insert(limit);
-    }
-    let mapped = apply_openai_param_overrides(input, &mut extra, &allowed);
+    mapping::map(session, model, drop_params, input, &mut output)
+        .await
+        .map_err(|error| unsupported(error.to_string()))?;
+    let mut rest = convert(input)?;
+    let mapped = apply_openai_param_overrides(convert(&output)?, &mut rest, &policy.allowed);
     let mut options = mapped.into_iter().collect();
-    apply_stream_options(&mut options, api_base);
+    apply_stream_options(&mut options, &deployment.api_base);
     request.optional_params = convert(&options)?;
     Ok(())
 }
@@ -93,10 +133,12 @@ fn outbound(
         .credential()
         .ok_or_else(|| internal(ChatError::MissingApiKey))?;
     headers.entry("Authorization".to_owned()).or_insert(auth);
-    if let Some(org) = request.organization {
-        headers
-            .entry("OpenAI-Organization".to_owned())
-            .or_insert_with(|| SecretString::from(org));
+    let organization = request
+        .organization
+        .or_else(|| deployment.organization.clone());
+    if let Some(org) = organization {
+        let entry = headers.entry("OpenAI-Organization".to_owned());
+        entry.or_insert_with(|| SecretString::from(org));
     }
     body.insert("model".to_owned(), convert(&model)?);
     body.insert("messages".to_owned(), convert(&request.messages)?);
@@ -128,20 +170,22 @@ impl Chat {
         deployment: &ChatDeployment,
         mut request: TextCompletionRequest,
         mut stream: Box<TextStream>,
+        policy: Policy,
     ) -> Answer {
-        let limit = duration::limit(session)?;
+        configure(session, policy, &mut request, deployment).await?;
+        let settings = loads_stream_duration_settings(&session.environment).map_err(internal)?;
+        let limit = settings.max_streaming_duration_seconds;
+        stream.output.prompt = convert(&request.messages)?;
         let model = request.model.take().unwrap_or_default();
-        let options = &request.optional_params;
-        let stream_options = options.get("stream_options").map(convert).transpose()?;
+        let options = request.optional_params.get("stream_options");
+        let stream_options = options.map(convert).transpose()?;
         let wire = outbound(deployment, &model, request)?;
         let clients = &session.client.deployments;
         let client = clients.get(&deployment.model_id).unwrap_or(&session.client);
         let response = client.send_following(wire).await.map_err(internal)?;
         if !response.response.status().is_success() {
-            let error = response
-                .buffered(client.limits.body_bytes)
-                .await
-                .map_err(internal)?;
+            let buffered = response.buffered(client.limits.body_bytes).await;
+            let error = buffered.map_err(internal)?;
             return Err(upstream(&error, &model, &session.redactor));
         }
         stream.duration = limit.map(|seconds| (Instant::now(), seconds));

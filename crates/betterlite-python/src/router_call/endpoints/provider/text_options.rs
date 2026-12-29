@@ -1,12 +1,10 @@
 pub(in crate::router_call::endpoints) mod bounds;
 mod mapping;
 use super::fields::{argument, header_values, opt_text, take_map};
-use super::text_stream::chat;
 use super::{EndpointError, GenericError, Json, RequestMap, convert};
 use crate::completion::ports::SessionTimeouts;
 use crate::moderation::convert::{SettingsWire, TextArguments, TextCallWire};
 use crate::moderation::session::TextSession;
-use crate::moderation::text::{self, TextAnswer};
 use betterlite_context::non_default_params::{
     Params,
     filters::{Endpoint, get_non_default_params, get_standard_openai_params, non_default_kwargs},
@@ -18,13 +16,10 @@ use betterlite_models::headers::{
     affinity::{AffinityParams, add_provider_affinity_header},
     provider_specific::{ProviderSpecificHeader, provider_specific_headers},
 };
-use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_openai::agent_and_diffusion_hosts::inception_fim::SUPPORTED_PARAMS as FIM;
 use betterlite_openai::fireworks_ai_text_completion::extra_body::map_extra_body_params;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::text_completion_policy::SUPPORTED_PARAMS;
-use betterlite_prompts::message_content::Message;
-use betterlite_prompts::message_fields::system_prompt::add_system_prompt_to_messages;
 use betterlite_sdk::completion_request::{
     call::PreparedTimeout,
     ports::{CompletionTimeout as _, TimeoutRequest},
@@ -33,41 +28,8 @@ use serde_json::Number;
 
 const MOCK_OPTIONS: [&str; 3] = ["mock_response", "mock_tool_calls", "mock_timeout"];
 
-pub(in crate::router_call::endpoints) async fn routed(
-    mut args: RequestMap,
-    session: &TextSession,
-    chat: bool,
-) -> Result<(TextAnswer, Option<Vec<Json>>), GenericError> {
-    let system = if chat && args.get("supports_system_message") != Some(&Json::Bool(false)) {
-        opt_text(&mut args, "litellm_system_prompt")?.unwrap_or_default()
-    } else {
-        String::new()
-    };
-    let original = project_prompt(&mut args)?;
-    let policy = chat.then(|| args.clone());
-    let mut arguments = prepare(args, session).await?.arguments;
-    let globals = GlobalCredentials::default();
-    if chat && arguments.extra.is_empty() {
-        // Request a pending transport only after splitting the chat options from the prompt.
-        arguments.custom_llm_provider = Some("text-completion-openai".to_owned());
-    }
-    let mut answer = text::prepare(session, arguments, &globals, None, true)
-        .await
-        .map_err(|error| GenericError::from(*error.0))?;
-    if let (Some(mut fields), TextAnswer::Pending(pending)) = (policy, &mut answer) {
-        let (deployment, request) = pending.as_mut();
-        request.organization =
-            opt_text(&mut fields, "organization")?.or_else(|| deployment.organization.clone());
-        let messages: Vec<Message> = convert(&request.messages)?;
-        let projected = add_system_prompt_to_messages(&messages, &system, true);
-        request.messages = Some(convert(&projected)?);
-        chat::configure(session, &fields, request, &deployment.api_base)?;
-    }
-    Ok((answer, original))
-}
-
 // The chat fallback needs the original user message to apply the system prompt once.
-fn project_prompt(args: &mut RequestMap) -> Result<Option<Vec<Json>>, GenericError> {
+pub(super) fn project_prompt(args: &mut RequestMap) -> Result<Option<Vec<Json>>, GenericError> {
     let instruction = opt_text(args, "litellm_system_prompt")?.filter(|prompt| !prompt.is_empty());
     let supports_system = match args.shift_remove("supports_system_message") {
         None | Some(Json::Null) => true,

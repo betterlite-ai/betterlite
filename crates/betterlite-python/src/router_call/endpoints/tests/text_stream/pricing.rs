@@ -1,4 +1,4 @@
-use betterlite_sdk::router_completion::types::RouterError;
+use super::provider::text_stream::{chat::configure, duration::billing_clock, pricing::Pricing};
 use betterlite_streaming::stream_chunk_shaping::records::Usage as TextUsage;
 use rust_decimal::Decimal as TextCost;
 
@@ -550,11 +550,7 @@ async fn endpoint_text_stream_dropped(#[case] options: &str) {
 )]
 #[test]
 fn endpoint_text_stream_plan(#[case] args: &str, #[case] expected: Option<bool>) {
-    let request = text_plan(args).unwrap();
-    assert!(!request.contains_key("_routed_async_text"));
-    let plan = request.get("_router_text_pricing");
-    let chat = plan.map(|value| object_field(value, "chat") == Some(&Json::Bool(true)));
-    assert_eq!(chat, expected);
+    assert_eq!(text_plan(args).unwrap(), expected);
 }
 
 #[rstest]
@@ -562,13 +558,14 @@ fn endpoint_text_stream_plan(#[case] args: &str, #[case] expected: Option<bool>)
 #[case::metadata(r#""litellm_metadata":"wrong""#, "litellm_metadata")]
 #[test]
 fn endpoint_text_stream_bad_price(#[case] value: &str, #[case] field: &str) {
+    use betterlite_error::error::class_message;
     let args = format!(r#"{{"_routed_async_text":true,"stream":true,{value}}}"#);
-    let failure = text_plan(&args).unwrap_err();
-    assert_eq!(failure.class.metadata().status_code, 400);
-    assert!(failure.to_string().contains(field));
+    let problem = text_plan(&args).unwrap_err().class();
+    assert_eq!(problem.metadata().status_code, 400);
+    assert!(class_message(&problem).contains(field));
 }
 
-fn text_plan(args: &str) -> Result<RequestMap, RouterError> {
+fn text_plan(args: &str) -> Result<Option<bool>, GenericError> {
     use betterlite_sdk::router_completion::types::Deployment;
     let (assembled, _) = endpoint_assembly(CHAT_MODEL, "http://localhost/v1");
     let deployment = Deployment {
@@ -578,8 +575,14 @@ fn text_plan(args: &str) -> Result<RequestMap, RouterError> {
     };
     let mut request = arguments(args);
     let clients = &assembled.completion.parts.clients;
-    clients.update(&deployment, &mut request)?;
-    Ok(request)
+    clients.update(&deployment, &mut request).unwrap();
+    assert!(!request.contains_key("_routed_async_text"));
+    let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
+    let mut args_map = deployment.litellm_params;
+    args_map.extend(request);
+    let pricing = Pricing::take(&mut args_map, &session, billing_clock())?;
+    assert!(!args_map.contains_key("_router_text_pricing"));
+    Ok(pricing.map(|plan| plan.chat.is_some()))
 }
 
 #[test]
@@ -588,7 +591,7 @@ fn endpoint_text_stream_first_error() {
     let body = r#"data: {"error":{"message":"unavailable","code":503}}"#;
     let server = complete_sse(&format!("{body}\n\n"));
     let args = arguments(&format!(
-        r#"{{"model":"gpt-4o","prompt":"cat","api_key":"sk-test","api_base":"http://{}/v1","stream":true,"_router_text_pricing":{{"chat":true}}}}"#,
+        r#"{{"model":"gpt-4o","prompt":"cat","api_key":"sk-test","api_base":"http://{}/v1","stream":true,"_router_text_pricing":{{}}}}"#,
         server.address
     ));
     let GenericOutcome::Stream(mut stream) = dispatch("atext_completion", args).unwrap() else {
@@ -782,15 +785,29 @@ async fn endpoint_text_stream_org(#[case] caller: &str, #[case] expected: &str) 
 #[case::disabled(HIDE_USAGE, false)]
 #[tokio::test]
 async fn endpoint_text_stream_backed(#[case] options: &str, #[case] expected: bool) {
+    use crate::moderation::text;
+    use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
     let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
-    let args = arguments(&format!(
-        r#"{{"model":"gpt-4o","prompt":"cat","stream":true,"api_base":"https://api.openai.com/v1","api_key":"sk-test"{options}}}"#
+    let mut args = arguments(&format!(
+        r#"{{"model":"gpt-4o","prompt":"cat","stream":true,"_router_text_pricing":{{}},"api_base":"https://api.openai.com/v1","api_key":"sk-test"{options}}}"#
     ));
-    let (answer, _) = text_options::routed(args, &session, true).await.unwrap();
+    let plan = Pricing::take(&mut args, &session, billing_clock())
+        .unwrap()
+        .unwrap();
+    let mut wire = text_options::prepare(args, &session).await.unwrap();
+    wire.arguments.custom_llm_provider = Some("text-completion-openai".to_owned());
+    let globals = GlobalCredentials::default();
+    let answer = text::prepare(&session, wire.arguments, &globals, None, true)
+        .await
+        .unwrap();
     let TextAnswer::Pending(pending) = answer else {
         panic!("missing pending chat request")
     };
-    let params = &pending.1.optional_params;
+    let (deployment, mut request) = *pending;
+    configure(&session, plan.chat.unwrap(), &mut request, &deployment)
+        .await
+        .unwrap();
+    let params = &request.optional_params;
     let effective = params.get("stream_options").unwrap();
     assert_eq!(
         effective.get("include_usage").unwrap().as_bool(),

@@ -3,6 +3,7 @@ use super::{Answer, GenericError, GenericOutcome, Json, error::internal, relay::
 use crate::images::error::context;
 use crate::moderation::{session::TextSession, text::StreamBudget};
 use async_trait::async_trait;
+use betterlite_config::api::responses_stream_primitives::loads_stream_duration_settings;
 use betterlite_error::{
     dispatch::{DispatchInput, RawException, RawExceptionBody as ErrorBody, dispatch},
     error::{ErrorClass, class_message},
@@ -32,11 +33,12 @@ use betterlite_tokenizer::count::request::Message;
 use std::{cell::Cell, mem, sync::Arc, time::Instant};
 
 mod assembly;
-pub(super) mod chat;
-mod duration;
-pub(super) mod pricing;
+pub(in super::super) mod chat;
+pub(in super::super) mod duration;
+pub(in super::super) mod pricing;
 
 pub(super) struct Output {
+    pub(super) pricing: Option<pricing::Pricing>,
     pub(super) complete: bool,
     pub(super) late_usage: bool,
     pub(super) prompt: Option<Vec<Message>>,
@@ -156,15 +158,12 @@ pub(super) async fn open(
     deployment: &ChatDeployment,
     request: TextCompletionRequest,
     output: Output,
-    plan: Option<pricing::Plan>,
 ) -> Answer {
     let errors = Errors {
         model: request.model.clone().unwrap_or_default(),
         redactor: session.redactor.clone(),
     };
     let lazy = request.acompletion;
-    let clock = duration::billing_clock();
-    let (pricing, chat) = pricing::Pricing::prepare(&session.model_cost, &request, plan, clock)?;
     let call = CompletionSend {
         deployment,
         request,
@@ -173,7 +172,6 @@ pub(super) async fn open(
         logger: &mut TracingCompletionLog,
     };
     let mut stream = Box::new(TextStream {
-        pricing,
         pending: None,
         pump: None,
         duration: None,
@@ -185,13 +183,15 @@ pub(super) async fn open(
         exhaustion_pending: false,
         terminal: Cell::default(),
     });
-    if chat {
-        return chat::Chat::open(session, deployment, call.request, stream).await;
+    let pricing = stream.output.pricing.as_mut();
+    if let Some(policy) = pricing.and_then(|plan| plan.chat.take()) {
+        return chat::Chat::open(session, deployment, call.request, stream, policy).await;
     }
     let send =
         http::prepare_stream(&session.executor, call).map_err(|error| stream.errors.send(error))?;
     if lazy {
-        stream.pending = Some((send, duration::limit(session)?));
+        let settings = loads_stream_duration_settings(&session.environment).map_err(internal)?;
+        stream.pending = Some((send, settings.max_streaming_duration_seconds));
         return Ok(GenericOutcome::Stream(stream));
     }
     stream.start_text(send).await?;
@@ -251,7 +251,6 @@ impl GenericStream for TextStream {
 }
 
 pub(in crate::router_call::endpoints) struct TextStream {
-    pricing: Option<pricing::Pricing>,
     pending: Option<(http::PendingStream, Option<f64>)>,
     pump: Option<assembly::Pump>,
     duration: Option<(Instant, f64)>,
@@ -276,8 +275,6 @@ impl TextStream {
             if self.decoded.is_none() && chunk.usage.is_some() {
                 return assembly::finalize(self, pump, Some(chunk)).await;
             }
-            self.output.late_usage |=
-                self.decoded.is_none() && chunk.hidden_params.contains_key("usage");
             let text = assembly::encode(self, chunk)?;
             if !self.output.complete {
                 self.pump = Some(pump);

@@ -1,5 +1,4 @@
 use super::super::{GenericError, Json, convert, error::internal, text_reply};
-use super::pricing::Pricing;
 use super::{Output, TextStream, chat::Chat, duration};
 use crate::router_call::streams::FINISH_USAGE;
 use betterlite_core::cost::usage::tiers::resolve_billable_service_tier;
@@ -23,24 +22,22 @@ pub(super) enum Pump {
 }
 
 impl Output {
-    async fn assemble(
-        &self,
-        rows: &[Chunk],
-        now: i64,
-        mut pricing: Option<&mut Pricing>,
-    ) -> Result<Option<Json>, GenericError> {
-        if let Some(fee) = pricing.as_deref_mut() {
-            let served = rows
-                .iter()
-                .rev()
-                .find_map(|row| row.service_tier.as_deref().filter(|tier| !tier.is_empty()));
+    async fn assemble(&mut self, rows: &[Chunk], now: i64) -> Result<Option<Json>, GenericError> {
+        if let Some(fee) = &mut self.pricing {
+            let mut chunks = rows.iter().rev();
+            let served =
+                chunks.find_map(|row| row.service_tier.as_deref().filter(|tier| !tier.is_empty()));
             fee.service_tier = resolve_billable_service_tier(fee.service_tier.as_deref(), served);
         }
+        let logging = self
+            .pricing
+            .as_ref()
+            .map(|fee| -> &dyn StreamLogging { fee });
         let request = Request {
             chunks: Some(rows),
             messages: self.prompt.as_deref(),
             count_prompt_tokens: None,
-            logging: pricing.map(|fee| -> &dyn StreamLogging { fee }),
+            logging,
             costs: &NoCosts,
             counter: &self.tokens.counter,
             metadata: None,
@@ -53,6 +50,8 @@ impl Output {
 }
 
 pub(super) fn encode(stream: &mut TextStream, chunk: StreamChunk) -> Result<String, GenericError> {
+    stream.output.late_usage |=
+        stream.decoded.is_none() && chunk.hidden_params.contains_key("usage");
     let shaped = shaped_chunk(chunk, "").map_err(internal)?;
     let text = serde_json::to_string(&shaped).map_err(internal)?;
     stream.budget.charge(text.len()).map_err(internal)?;
@@ -83,8 +82,7 @@ pub(super) async fn finalize(
         for (row, record) in history.iter_mut().zip(records) {
             row.hidden_params = Some(JsonValue::Object(record.hidden_params));
         }
-        let pricing = stream.pricing.as_mut();
-        stream.output.assemble(&history, now, pricing).await?
+        stream.output.assemble(&history, now).await?
     };
     let field = |key| answer.as_ref().and_then(|body| object_field(body, key));
     let usage = field("usage");

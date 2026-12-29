@@ -1,8 +1,5 @@
 use std::sync::{Arc, PoisonError};
 
-use betterlite_core::cost::recording::identity::PreparationError;
-use betterlite_core::cost::recording::identity::metadata::{base_model, uses_custom_pricing};
-use betterlite_error::error::{ErrorClass, details::ResponseDetails};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::request_pricing::entry::build_custom_pricing_entry;
@@ -17,53 +14,27 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::DeploymentClients;
 use betterlite_sdk::router_completion::types::{Deployment, DeploymentSlot, RouterError};
 
-use super::error_classes::{context, parallel_limit_error};
+use super::error_classes::parallel_limit_error;
 use super::errors::{EXCLUDED_IDS, RETRY_SKIPPED, integer, list, object, text};
 use crate::call_ports::deployments::GenericDeploymentsAdapter;
 use crate::router_source::RouterSource;
 
-pub const ASYNC_TEXT_ATTEMPT: &str = "_routed_async_text";
-pub const TEXT_PRICING: &str = "_router_text_pricing";
-
-fn text_pricing(
-    deployment: &Deployment,
-    request: &mut RequestMap,
-    effective: &RequestMap,
-    registered: &JsonObject,
-) -> Result<(), PreparationError> {
-    let model = text(&deployment.litellm_params, "model").unwrap_or_default();
-    let id = text(&deployment.model_info, "id").unwrap_or_default();
-    let provider = model.split_once('/').map_or("openai", |(name, _)| name);
-    let mut prices = object(registered, id);
-    let merged = build_custom_pricing_entry(provider, effective, None);
-    let custom = uses_custom_pricing(effective)?;
-    let base = base_model(effective)?.map_or(Json::Null, Json::Text);
+fn stream_rates(deployment: &Deployment, request: &RequestMap, mut prices: JsonObject) -> Json {
+    let provider = text(&prices, "litellm_provider").unwrap_or("openai");
+    let mut rates = build_custom_pricing_entry(provider, &deployment.litellm_params, None);
+    rates.extend(build_custom_pricing_entry(provider, request, None));
     let seconds = ["input_cost_per_second", "output_cost_per_second"];
-    if merged.contains_key("input_cost_per_token") && merged.contains_key("output_cost_per_token")
-        || merged.contains_key("cost_per_second")
-        || seconds.iter().any(|key| merged.contains_key(*key))
+    if rates.contains_key("input_cost_per_token") && rates.contains_key("output_cost_per_token")
+        || rates.contains_key("cost_per_second")
+        || seconds.iter().any(|key| rates.contains_key(*key))
     {
-        prices.extend(merged);
+        prices.extend(rates);
     }
-    let mut plan = JsonObject::from([
-        ("router_model_id".to_owned(), Json::Text(id.to_owned())),
-        ("custom_pricing".to_owned(), Json::Bool(custom)),
-        ("base_model".to_owned(), base),
-        ("prices".to_owned(), Json::Object(prices)),
-    ]);
-    let bare = model.strip_prefix("openai/").unwrap_or(model);
-    let backend = object(registered, bare);
-    let selected = text(effective, "custom_llm_provider").unwrap_or("openai");
-    if selected == "openai"
-        && text(&backend, "mode") == Some("chat")
-        && text(&backend, "litellm_provider") == Some("openai")
-    {
-        plan.insert("chat".to_owned(), Json::Bool(true));
-        request.insert("model".to_owned(), Json::Text(bare.to_owned()));
-    }
-    request.insert(TEXT_PRICING.to_owned(), Json::Object(plan));
-    Ok(())
+    Json::Object(prices)
 }
+
+pub const TEXT_PRICING: &str = "_router_text_pricing";
+pub const ASYNC_TEXT_ATTEMPT: &str = "_routed_async_text";
 
 // B303's cached clients and deployment slot plus the kwargs update with the chosen deployment.
 pub struct ClientsConfig {
@@ -258,28 +229,25 @@ impl DeploymentClients for ClientsAdapter {
         let router = self.source.current()?;
         let key = router_metadata_key(text(request, "original_function"));
         let text_attempt = request.shift_remove(ASYNC_TEXT_ATTEMPT);
-        let params = &deployment.litellm_params;
-        let stream = request.get("stream").or_else(|| params.get("stream"));
-        if text_attempt != Some(Json::Bool(true)) || stream != Some(&Json::Bool(true)) {
-            update_request(deployment, request, key, RequestUpdateMode::Completion);
-            return Ok(());
-        }
-        let adjusted = GenericDeploymentsAdapter::credential_deployment(deployment, request, key)?;
+        let stream = request
+            .get("stream")
+            .or_else(|| deployment.litellm_params.get("stream"));
+        let adjusted =
+            if text_attempt == Some(Json::Bool(true)) && stream == Some(&Json::Bool(true)) {
+                let id = text(&deployment.model_info, "id").unwrap_or_default();
+                let guard = router.registry.lock();
+                let registry = guard.unwrap_or_else(PoisonError::into_inner);
+                let prices = object(&registry.model_cost, id);
+                drop(registry);
+                let effective = stream_rates(deployment, request, prices);
+                request.insert(TEXT_PRICING.to_owned(), effective);
+                GenericDeploymentsAdapter::credential_deployment(deployment, request, key)?
+            } else {
+                None
+            };
         let active = adjusted.as_ref().unwrap_or(deployment);
         update_request(active, request, key, RequestUpdateMode::Completion);
-        let mut effective = params.clone();
-        effective.extend(request.clone());
-        let drops = list(&effective, "additional_drop_params");
-        if drops.contains(&Json::Text("stream".to_owned())) {
-            return Ok(());
-        }
-        let guard = router.registry.lock();
-        let registry = guard.unwrap_or_else(PoisonError::into_inner);
-        text_pricing(deployment, request, &effective, &registry.model_cost).map_err(|error| {
-            let details = context(error.to_string(), Some(&deployment.model_name), None);
-            let response = ResponseDetails::<400>::from(details);
-            RouterError::from(ErrorClass::BadRequest(Box::new(response)))
-        })
+        Ok(())
     }
 
     fn sync_client(&self, deployment: &Deployment, request: &RequestMap) -> Json {
