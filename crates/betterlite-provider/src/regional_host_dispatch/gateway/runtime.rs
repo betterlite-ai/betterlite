@@ -50,7 +50,7 @@ pub(super) struct Identity {
 pub type Uploader<'call> = Arc<Upload<'call>>;
 
 pub enum Upload<'call> {
-    Chat(Box<Attempt<'call>>),
+    Request(Box<Attempt<'call>>),
     Files(Box<GigachatFileUploader<ProxiedGigachatTransport, SystemResolver>>),
 }
 
@@ -66,9 +66,14 @@ struct Snapshot {
     files: Arc<dyn GigachatImageUploader>,
 }
 
-impl Attempt<'_> {
-    async fn resolve(&self) -> Result<&Snapshot, GigaChatError> {
-        self.snapshot
+#[async_trait]
+impl GigachatBearer for Attempt<'_> {
+    async fn access_token(
+        &self,
+        _credentials: Option<&SecretString>,
+    ) -> Result<SecretString, GigaChatError> {
+        let snapshot = self
+            .snapshot
             .get_or_try_init(|| async {
                 let token = gigachat::chat_token(
                     &self.runtime.secrets,
@@ -79,26 +84,17 @@ impl Attempt<'_> {
                 let files = self
                     .runtime
                     .files(self.model_id, self.settings, Some(&token));
-                Ok(Snapshot { token, files })
+                Ok::<_, GigaChatError>(Snapshot { token, files })
             })
-            .await
-    }
-}
-
-#[async_trait]
-impl GigachatBearer for Attempt<'_> {
-    async fn access_token(
-        &self,
-        _credentials: Option<&SecretString>,
-    ) -> Result<SecretString, GigaChatError> {
-        Ok(self.resolve().await?.token.clone())
+            .await?;
+        Ok(snapshot.token.clone())
     }
 }
 
 impl ChatUploads for Upload<'_> {
     fn chat_bearer(&self) -> Option<&dyn GigachatBearer> {
         match self {
-            Self::Chat(attempt) => Some(attempt.as_ref()),
+            Self::Request(attempt) => Some(attempt.as_ref()),
             Self::Files(_) => None,
         }
     }
@@ -108,7 +104,13 @@ impl ChatUploads for Upload<'_> {
 impl GigachatImageUploader for Upload<'_> {
     async fn upload(&self, image_url: &str) -> Option<String> {
         match self {
-            Self::Chat(attempt) => attempt.resolve().await.ok()?.files.upload(image_url).await,
+            Self::Request(attempt) => {
+                if let Some(snapshot) = attempt.snapshot.get() {
+                    return snapshot.files.upload(image_url).await;
+                }
+                let live = attempt.runtime.build_files(attempt.settings, None);
+                live.upload(image_url).await
+            }
             Self::Files(files) => files.upload(image_url).await,
         }
     }
@@ -210,10 +212,11 @@ impl RegionalRuntime {
         model_id: &'call str,
         settings: &'call GigachatFilesSettings<'call>,
     ) -> Uploader<'call> {
-        if settings.api_base_env.is_none() {
+        // Standalone callers can omit the endpoint entirely and share the default downloader.
+        if settings.api_base.or(settings.api_base_env).is_none() {
             return self.files(model_id, settings, None);
         }
-        Arc::new(Upload::Chat(Box::new(Attempt {
+        Arc::new(Upload::Request(Box::new(Attempt {
             runtime: self,
             model_id,
             settings,
@@ -254,7 +257,8 @@ impl RegionalRuntime {
                 settings.credentials
             },
         };
-        let built = self.build_files(&resolved, token);
+        let files = self.build_files(&resolved, token);
+        let built = Arc::new(Upload::Files(Box::new(files)));
         uploaders.insert(identity, Arc::clone(&built));
         built
     }
@@ -263,7 +267,7 @@ impl RegionalRuntime {
         &self,
         settings: &GigachatFilesSettings<'_>,
         token: Option<&SecretString>,
-    ) -> Uploader<'static> {
+    ) -> GigachatFileUploader<ProxiedGigachatTransport, SystemResolver> {
         // A standalone upload authenticates after download, too late to safely reuse an ID.
         let (bearer, capacity): (Arc<dyn GigachatBearer>, usize) = match token {
             Some(value) => (Arc::new(FixedBearer(value.clone())), UPLOADER_CAPACITY),
@@ -280,8 +284,7 @@ impl RegionalRuntime {
             bearer,
             ids: Arc::new(UuidIds),
         };
-        let files = gigachat::uploader(&deps, settings, capacity);
-        Arc::new(Upload::Files(Box::new(files)))
+        gigachat::uploader(&deps, settings, capacity)
     }
 }
 

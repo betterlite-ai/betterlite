@@ -125,13 +125,15 @@ pub(crate) async fn live_call(
     let key = completion_key(secrets, passed, settings)
         .await
         .map_err(|_source| read_failure("GIGACHAT_API_KEY or GIGACHAT_CREDENTIALS"))?;
-    let base = environment_base(secrets, api_base)
-        .await
-        .map_err(|_source| read_failure(API_BASE_VARIABLE))?;
-    Ok(LiveCall {
-        key,
-        base: Some(get_api_base(api_base, base.as_deref())),
-    })
+    let base = if api_base.is_none_or(str::is_empty) {
+        let fallback = environment_base(secrets, api_base)
+            .await
+            .map_err(|_source| read_failure(API_BASE_VARIABLE))?;
+        Some(get_api_base(None, fallback.as_deref()))
+    } else {
+        None
+    };
+    Ok(LiveCall { key, base })
 }
 
 // the message and the log line name the variable only, never a value or a manager answer
@@ -162,7 +164,6 @@ impl GigachatFileTransport for ProxiedGigachatTransport {
 
 pub struct GigachatFilesSettings<'settings> {
     pub api_base: Option<&'settings str>,
-    // Chat supplies the resolved base even for the default endpoint. Standalone uploads can omit it.
     pub api_base_env: Option<&'settings str>,
     pub credentials: Option<&'settings SecretString>,
 }
