@@ -9,14 +9,14 @@ use betterlite_http::proxy::{JsonPost, UpstreamResponse};
 use http::HeaderMap;
 use indexmap::IndexMap;
 use secrecy::SecretString;
-use serde::{Deserialize, Serialize};
+use serde::ser::SerializeMap as _;
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 use thiserror::Error;
 
-use crate::chat::client_mock;
 use crate::chat::deployment::{ChatDeployment, DeploymentError, Provider};
 use crate::chat::execution::ChatExecutor;
-use crate::chat::mock_model;
+use crate::chat::{client_mock, mock_model};
 
 pub mod reply_error;
 
@@ -32,16 +32,13 @@ pub enum EmbeddingInput {
     TokenLists(Vec<Vec<u32>>),
 }
 
+#[serde_with::skip_serializing_none]
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct EmbeddingRequest {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     pub input: EmbeddingInput,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub encoding_format: Option<EncodingFormat>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub dimensions: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
     #[serde(flatten)]
     pub passthrough: IndexMap<String, Value>,
@@ -97,45 +94,52 @@ pub struct CompletionTokensDetails {
     pub rejected_prediction_tokens: Option<u32>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct PromptTokensDetails {
     pub cached_tokens: Option<u32>,
     pub audio_tokens: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_tokens: Option<u32>,
+    pub image_tokens: Option<u32>,
+    pub video_tokens: Option<u32>,
     pub image_count: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub query_count: Option<u64>,
+}
+
+// LiteLLM's billing wrapper retains nullable modality tokens alongside either count.
+impl Serialize for PromptTokensDetails {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut fields = serializer.serialize_map(None)?;
+        fields.serialize_entry("cached_tokens", &self.cached_tokens)?;
+        fields.serialize_entry("audio_tokens", &self.audio_tokens)?;
+        if self.image_count.is_some() || self.query_count.is_some() {
+            fields.serialize_entry("text_tokens", &self.text_tokens)?;
+            fields.serialize_entry("image_tokens", &self.image_tokens)?;
+            fields.serialize_entry("video_tokens", &self.video_tokens)?;
+        }
+        if let Some(images) = self.image_count {
+            fields.serialize_entry("image_count", &images)?;
+        }
+        if let Some(queries) = self.query_count {
+            fields.serialize_entry("query_count", &queries)?;
+        }
+        fields.end()
+    }
 }
 
 #[derive(Debug, Error)]
 pub enum EmbeddingError {
     #[error("the request body is not a valid embeddings request: {source}")]
-    Body {
-        #[source]
-        source: serde_json::Error,
-    },
+    Body { source: serde_json::Error },
     #[error("betterlite does not support the {name} request parameter yet")]
     Unsupported { name: String },
     #[error("the request could not be written as JSON: {source}")]
-    Encode {
-        #[source]
-        source: serde_json::Error,
-    },
+    Encode { source: serde_json::Error },
     #[error("the provider answer is not an embeddings response: {source}")]
-    Decode {
-        #[source]
-        source: serde_json::Error,
-    },
+    Decode { source: serde_json::Error },
     #[error("the embeddings endpoint could not be built: {source}")]
-    Endpoint {
-        #[source]
-        source: DeploymentError,
-    },
+    Endpoint { source: DeploymentError },
     #[error("the provider could not be reached: {source}")]
-    Http {
-        #[source]
-        source: HttpError,
-    },
+    Http { source: HttpError },
     #[error("the provider answered with status {}", .response.status)]
     Provider { response: Box<UpstreamResponse> },
     #[error("no model_list entry is named {model}")]

@@ -47,9 +47,10 @@ fn similarity_round_trips_as_a_number(#[case] wire: &str) {
 
 #[rstest::rstest]
 #[case::legacy(r#"{"cached_tokens":2,"audio_tokens":0}"#)]
-#[case::image(r#"{"cached_tokens":null,"audio_tokens":null,"image_count":1}"#)]
-#[case::query(r#"{"cached_tokens":null,"audio_tokens":null,"query_count":2}"#)]
-#[case::both(r#"{"cached_tokens":null,"audio_tokens":null,"image_count":0,"query_count":0}"#)]
+#[case::image(r#"{"cached_tokens":null,"audio_tokens":null,"text_tokens":null,"image_tokens":null,"video_tokens":null,"image_count":1}"#)]
+#[case::query(r#"{"cached_tokens":null,"audio_tokens":null,"text_tokens":null,"image_tokens":null,"video_tokens":null,"query_count":2}"#)]
+#[case::both(r#"{"cached_tokens":null,"audio_tokens":null,"text_tokens":null,"image_tokens":null,"video_tokens":null,"image_count":0,"query_count":0}"#)]
+#[case::tokens(r#"{"cached_tokens":0,"audio_tokens":1,"text_tokens":2,"image_tokens":3,"video_tokens":4,"image_count":1}"#)]
 fn prompt_details_omit_only_absent_counts(#[case] wire: &str) {
     let details: PromptTokensDetails = serde_json::from_str(wire).unwrap();
     assert_eq!(serde_json::to_string(&details).unwrap(), wire);

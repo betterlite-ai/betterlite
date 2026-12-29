@@ -20,6 +20,7 @@ use betterlite_cache::types::embedding::EmbeddingPayload;
 use betterlite_cache::types::semantic::SemanticCacheScope;
 use betterlite_cache::write_completion::result::CacheableResult;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_models::model_registration::JsonObject;
@@ -399,6 +400,10 @@ fn partial_hit_sums_zero_token_details_once(
     assert_eq!(details.query_count, Some(queries));
     assert_eq!(details.cached_tokens, Some(1));
     assert_eq!(details.audio_tokens, Some(4));
+    let wire = serde_json::to_value(details).unwrap();
+    assert_eq!(wire.get("text_tokens"), Some(&JsonValue::Null));
+    assert_eq!(wire.get("image_tokens"), Some(&JsonValue::Null));
+    assert_eq!(wire.get("video_tokens"), Some(&JsonValue::Null));
 }
 
 pub(crate) fn cache_over(backend: Backend, cache_type: LiteLlmCacheType) -> Arc<Cache> {

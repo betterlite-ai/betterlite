@@ -100,16 +100,16 @@ async fn similarity_requires_a_comparison(#[case] tag: &str) {
 }
 
 #[rstest]
-#[case::titan(TITAN, IMAGE, TITAN_REPLY, json!({"cached_tokens":null,"audio_tokens":null,"image_count":1}), 2)]
+#[case::titan(TITAN, IMAGE, TITAN_REPLY, json!({"cached_tokens":null,"audio_tokens":null,"text_tokens":null,"image_tokens":null,"video_tokens":null,"image_count":1}), 2)]
 #[case::no_images(TITAN, adapters::TEXT, TITAN_REPLY, JsonValue::Null, 2)]
 #[case::nova("bedrock/amazon.nova-2-multimodal-embed-v1", IMAGE,
     r#"{"embeddings":[{"embedding":[1,2,3,4]}]}"#,
-    json!({"cached_tokens":null,"audio_tokens":null,"image_count":1}), 1)]
-#[case::text(MARENGO, adapters::TEXT, MARENGO_REPLY, json!({"cached_tokens":null,"audio_tokens":null,"query_count":1}), 0)]
+    json!({"cached_tokens":null,"audio_tokens":null,"text_tokens":null,"image_tokens":null,"video_tokens":null,"image_count":1}), 1)]
+#[case::text(MARENGO, adapters::TEXT, MARENGO_REPLY, json!({"cached_tokens":null,"audio_tokens":null,"text_tokens":null,"image_tokens":null,"video_tokens":null,"query_count":1}), 0)]
 #[case::image(MARENGO, r#"{"model":"emb","input":"AAAA","input_type":"image"}"#, MARENGO_REPLY,
-    json!({"cached_tokens":null,"audio_tokens":null,"image_count":1}), 0)]
+    json!({"cached_tokens":null,"audio_tokens":null,"text_tokens":null,"image_tokens":null,"video_tokens":null,"image_count":1}), 0)]
 #[case::text_image(MARENGO, r#"{"model":"emb","input":"caption","input_type":"text_image","media_source":"AAAA"}"#,
-    MARENGO_REPLY, json!({"cached_tokens":null,"audio_tokens":null,"image_count":1,"query_count":1}), 0)]
+    MARENGO_REPLY, json!({"cached_tokens":null,"audio_tokens":null,"text_tokens":null,"image_tokens":null,"video_tokens":null,"image_count":1,"query_count":1}), 0)]
 #[tokio::test]
 async fn bedrock_preserves_billed_units(
     #[case] model: &str,
@@ -166,7 +166,7 @@ async fn direct_reply_keeps_scores_and_counts() {
     );
     assert_eq!(
         response["usage"]["prompt_tokens_details"],
-        json!({"cached_tokens":null,"audio_tokens":null,"query_count":1,"image_count":2})
+        json!({"cached_tokens":null,"audio_tokens":null,"text_tokens":null,"image_tokens":null,"video_tokens":null,"query_count":1,"image_count":2})
     );
 }
 
@@ -203,9 +203,10 @@ async fn marengo_hit_and_merge_keep_provider_usage_separate() {
     assert_eq!(hit["usage"], merged["usage"]);
     assert_eq!(hit["data"], merged["data"]);
     assert_eq!(hit["data"].as_array().unwrap().len(), 2);
-    let details = &hit["usage"]["prompt_tokens_details"];
-    assert_eq!(details["image_count"], 4_u32);
-    assert_eq!(details["query_count"], 2_u32);
+    assert_eq!(
+        hit["usage"]["prompt_tokens_details"],
+        json!({"cached_tokens":null,"audio_tokens":null,"text_tokens":null,"image_tokens":null,"video_tokens":null,"image_count":4,"query_count":2})
+    );
     let logged = seen.logged();
     assert_eq!(logged.len(), 3);
     let fresh: Vec<JsonValue> = logged
