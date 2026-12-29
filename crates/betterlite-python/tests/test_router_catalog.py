@@ -17,6 +17,7 @@ from batch_server import parameter_rows
 from completion_server import GOOD_KEY, GOOD_MODEL, CompletionRequest, CompletionServer
 from fastapi.encoders import jsonable_encoder
 from litellm.types.router import RouterRateLimitError as ReferenceLimitError
+from litellm.types.router import RoutingStrategy as ReferenceStrategy
 from opentelemetry.trace import INVALID_SPAN_CONTEXT, NonRecordingSpan
 from pydantic import BaseModel, JsonValue
 from test_model_info import REFERENCE_COST
@@ -81,6 +82,12 @@ class Dumpable(Protocol):
 
 
 class Peer(Protocol):
+    timeout: float
+    cooldown_time: float
+    routing_strategy: str
+    fallbacks: list[JsonValue] | None
+    context_window_fallbacks: list[JsonValue] | None
+    optional_callbacks: list[BaseModel] | None
     max_retries: int | None
     model_names: set[str]
     model_list: list[catalog.CatalogRow]
@@ -91,7 +98,8 @@ class Peer(Protocol):
     enable_weighted_failover: bool
     tag_routing_prefix: str
 
-    def __init__(self, model_list: list[dict[str, JsonValue]]) -> None: ...
+    def __init__(self, model_list: list[dict[str, JsonValue]] | None = None) -> None: ...
+    def reset(self) -> None: ...
     def discard(self) -> None: ...
     def get_model_names(self, team_id: str | None = None) -> list[str]: ...
     def get_model_ids(self, model_name: str | None = None, **options: bool) -> list[str]: ...
@@ -109,7 +117,8 @@ class Peer(Protocol):
     def delete_deployment(self, key: str) -> dict[str, JsonValue] | None: ...
     def get_settings(self) -> dict[str, JsonValue | Dumpable]: ...
     def update_settings(
-        self, **settings: JsonValue | list[Dumpable] | Mapping[str, JsonValue | Dumpable],
+        self, **settings: JsonValue | Dumpable | ReferenceStrategy | list[Dumpable]
+        | Mapping[str, JsonValue | Dumpable],
     ) -> None: ...
     def get_available_deployment(self, model: str,
                                  **kwargs: JsonValue | Request) -> catalog.CatalogRow: ...
@@ -277,10 +286,19 @@ def test_write_replace(routers: tuple[Router, Peer]) -> None:
     compare_catalog(router, reference)
 
 
+def snapshot(router: Router | Peer) -> dict[str, JsonValue]:
+    result: dict[str, JsonValue] = jsonable_encoder(router.get_settings())
+    match result["routing_strategy_args"]:
+        case str() as encoded:
+            result["routing_strategy_args"] = JSON_OBJECT.validate_json(encoded)
+        case dict() | list() | int() | float() | None:
+            pass
+    return result
+
+
 def compare_settings(router: Router, reference: Peer) -> None:
-    actual: dict[str, JsonValue] = jsonable_encoder(router.get_settings())
-    expected: dict[str, JsonValue] = jsonable_encoder(reference.get_settings())
-    assert actual == expected
+    assert snapshot(router) == snapshot(reference)
+    assert router.routing_strategy == reference.routing_strategy
 
 
 def test_settings(routers: tuple[Router, Peer]) -> None:
@@ -293,20 +311,25 @@ def test_settings(routers: tuple[Router, Peer]) -> None:
     assert router.get_settings()["retry_policy"] == RetryPolicy(RateLimitErrorRetries=2)
     assert router.retry_policy == router.get_settings()["retry_policy"]
     assert (router.timeout, router.num_retries) == (30, 3)
-    router.update_settings(
-        retry_policy=RetryPolicy(DefaultRetries=1), fallbacks=[{"blue": ["red"]}],
-        context_window_fallbacks=[{"red": ["blue"]}],
-    )
+    chains: dict[str, JsonValue] = {
+        "fallbacks": [{"blue": ["red"]}], "context_window_fallbacks": [{"red": ["blue"]}],
+    }
+    router.update_settings(retry_policy=RetryPolicy(DefaultRetries=1), **chains)
+    reference.update_settings(retry_policy=MODELS.RetryPolicy(DefaultRetries=1), **chains)
+    compare_settings(router, reference)
     assert router.retry_policy == RetryPolicy(DefaultRetries=1)
     assert router.fallbacks == [{"blue": ["red"]}]
     assert router.context_window_fallbacks == [{"red": ["blue"]}]
     router.update_settings(retry_policy=None)
+    reference.update_settings(retry_policy=None)
+    compare_settings(router, reference)
     assert router.retry_policy is None
 
 
 def test_settings_numeric(routers: tuple[Router, Peer]) -> None:
     router, reference = routers
     maximum = 5
+    assert "max_retries" not in router.get_settings()
     changes: dict[str, JsonValue] = {
         "retry_after": "2", "cooldown_time": 12.8, "allowed_fails": "4",
         "max_retries": maximum, "unrelated": True,
@@ -319,12 +342,17 @@ def test_settings_numeric(routers: tuple[Router, Peer]) -> None:
     router.delete_deployment("red-1")
     assert router.max_retries == reference.max_retries == maximum
     assert router.get_settings()["max_retries"] == maximum
+    router.update_settings(max_retries=None)
+    reference.update_settings(max_retries=None)
+    assert router.get_settings()["max_retries"] is router.max_retries is None
+    compare_settings(router, reference)
 
 
 class EarlyReader(Router):
-    def unseeded(self) -> dict[str, JsonValue]:
-        reader = NativeRouterCatalog(self._native_router)
-        return JSON_OBJECT.validate_json(reader.get_settings())
+    @override
+    def apply_default_settings(self) -> None:
+        self.reader = NativeRouterCatalog(self._native_router)
+        self.early = JSON_OBJECT.validate_json(self.reader.get_settings())
 
 
 @contextmanager
@@ -344,7 +372,7 @@ def test_settings_early_reader(monkeypatch: pytest.MonkeyPatch) -> None:
         router = EarlyReader(
             timeout=5, fallbacks=[{"*": ["red"]}], retry_policy=RetryPolicy(DefaultRetries=2),
         )
-    early = router.unseeded()
+    early = router.early
     assert (early["allowed_fails"], early["timeout"], early["cooldown_time"]) == (11, 5, 42)
     settings = router.get_settings()
     assert settings["fallbacks"] == [{"*": ["red"]}]
@@ -353,6 +381,9 @@ def test_settings_early_reader(monkeypatch: pytest.MonkeyPatch) -> None:
     assert (router.timeout, router.allowed_fails) == (5, 11)
     assert router.retry_policy == settings["retry_policy"]
     assert router.fallbacks == settings["fallbacks"]
+    assert (router.num_retries, router.cooldown_time) == (7, 42)
+    assert router.get_settings() == {**settings, "num_retries": 7}
+    assert JSON_OBJECT.validate_json(router.reader.get_settings()) == {**early, "num_retries": 7}
 
 
 def test_settings_order(routers: tuple[Router, Peer]) -> None:
@@ -363,6 +394,11 @@ def test_settings_order(routers: tuple[Router, Peer]) -> None:
     assert router.get_settings()["retry_after"] == 0
     with pytest.raises(ValueError, match="retry_policy"):
         router.update_settings(retry_policy={"RateLimitErrorRetries": "bad"})
+    router.tag_routing_prefix = "route:"
+    with pytest.raises(ValueError, match="tag_routing_prefix"):
+        router.update_settings(tag_routing_prefix=7)
+    router.update_settings(timeout=5)
+    assert router.tag_routing_prefix == router.get_settings()["tag_routing_prefix"] == "route:"
 
 
 def test_settings_groups(routers: tuple[Router, Peer]) -> None:
@@ -908,6 +944,7 @@ def test_settings_priority_alias(routers: tuple[Router, Peer]) -> None:
     assert router.get_available_deployment("pool")["model_info"]["id"] == "real"
     with pytest.raises(ValueError, match="Priority"):
         router.update_settings(routing_strategy="usage-based-routing")
+    assert router.routing_strategy == router.get_settings()["routing_strategy"] == USAGE
     router.delete_deployment("real")
     assert router.get_available_deployment("pool")["model_info"]["id"] == "red-1"
 
