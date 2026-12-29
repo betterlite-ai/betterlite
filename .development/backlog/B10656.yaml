@@ -1,13 +1,13 @@
 id: B10656
 milestone: R2 bug fixes
 title: "Chat streams relay a provider-reported cost in one closing usage chunk like LiteLLM"
-status: todo
+status: done
 depends_on: [B9694, B10651]
 file: tasks/B10656-stream-reported-cost-relay.yaml
 covers: []
 parent: null
 split_from: B9694
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4807
