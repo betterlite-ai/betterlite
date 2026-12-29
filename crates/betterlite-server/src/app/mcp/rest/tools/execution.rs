@@ -27,7 +27,6 @@ use betterlite_server_mcp::mcp::tool_call::error::{CallError, DispatchError};
 use betterlite_server_mcp::mcp::tool_call::resolve::Lookup;
 use betterlite_server_mcp::mcp::tool_call::{ToolCall, ToolCalls};
 use betterlite_server_mcp::mcp::tool_precheck::error::PreCheckError;
-use betterlite_server_mcp::mcp::tool_precheck::records::RequestLogger;
 use betterlite_server_mcp::mcp::transport_checks::McpHttpError;
 use betterlite_server_mcp::mcp::upstream_auth::{
     AuthError,
@@ -172,10 +171,6 @@ fn tool_request<'call>(
     headers: &'call HeaderSanitizeContext<'call>,
 ) -> ToolCall<'call, Ports> {
     let core = &managed.ports.mcp.core;
-    let hooks = Arc::new(CallHooks(
-        Arc::clone(&managed.ports.hooks),
-        managed.logger.as_ref().map(Arc::clone),
-    ));
     ToolCall {
         server_name: call.server_name,
         name: call.name,
@@ -185,8 +180,8 @@ fn tool_request<'call>(
         server_auth_headers: call.context.server_auth_headers,
         oauth2_headers: call.context.oauth2_headers,
         raw_headers: call.context.raw_headers,
-        hooks: Some(hooks),
-        logging: managed.logger.as_ref().map(Arc::clone),
+        hooks: Some(Arc::<CallHooks>::clone(managed.hooks)),
+        logging: managed.hooks.logger.as_ref().map(Arc::clone),
         guardrail_context: call.guardrail_context,
         header_context: headers,
         client_ip: call.context.client_ip,
@@ -198,7 +193,7 @@ fn tool_request<'call>(
 }
 pub(super) struct Managed<'call> {
     pub ports: &'call Ports,
-    pub logger: Option<Arc<dyn RequestLogger>>,
+    pub hooks: &'call Arc<CallHooks>,
 }
 #[async_trait]
 impl ManagedTools for Managed<'_> {

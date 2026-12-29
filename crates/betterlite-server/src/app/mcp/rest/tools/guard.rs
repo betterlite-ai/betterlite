@@ -206,14 +206,14 @@ impl PostCallGuardrails for Post<'_> {
 
 use betterlite_openai::openai_base_config::Object;
 
-pub(super) struct CallHooks(
-    pub Arc<ProxyLoggingHooks>,
-    pub Option<Arc<dyn RequestLogger>>,
-);
+pub(super) struct CallHooks {
+    pub proxy: Arc<ProxyLoggingHooks>,
+    pub logger: Option<Arc<dyn RequestLogger>>,
+}
 #[async_trait]
 impl McpGuardrailHooks for CallHooks {
     fn auth_guardrails(&self) -> AuthGuardrailsInputs {
-        self.0.auth_guardrails()
+        self.proxy.auth_guardrails()
     }
 
     async fn pre_call(
@@ -221,14 +221,14 @@ impl McpGuardrailHooks for CallHooks {
         key: Option<&UserAPIKeyAuth>,
         data: &mut Object,
     ) -> Result<(), ProxyHookError> {
-        let logging = &self.0.logging;
+        let logging = &self.proxy.logging;
         let installed = logging
             .pre_call
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         let Some(hook) = installed else {
-            return self.0.pre_call(key, data).await;
+            return self.proxy.pre_call(key, data).await;
         };
         // Keep the mutable request on errors so precheck can copy a blocking evaluation.
         let request = PreCallRequest {
@@ -238,7 +238,7 @@ impl McpGuardrailHooks for CallHooks {
             logging: None,
         };
         let listed = callbacks(logging).await;
-        let context = Context::current_with_value(self.1.as_ref().map(Arc::clone));
+        let context = Context::current_with_value(self.logger.as_ref().map(Arc::clone));
         Box::pin(hook.run_mut(key, Some(data), &listed, request))
             .with_context(context)
             .await
@@ -249,6 +249,6 @@ impl McpGuardrailHooks for CallHooks {
         key: Option<&UserAPIKeyAuth>,
         data: &mut Object,
     ) -> Result<(), ProxyHookError> {
-        self.0.during_call(key, data).await
+        self.proxy.during_call(key, data).await
     }
 }

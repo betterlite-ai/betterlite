@@ -127,34 +127,33 @@ pub(super) async fn execute(
     let (request_data, warm_up) = warmup_context(ports, &input);
     let root_path = warm_up.root;
     let registry = &ports.mcp.core.registry;
-    let logger = log.and_then(ToolCallLog::request_logger);
     let mut details = Details::from(request_data);
     details.2 = log;
     let store = rows(ports).map_err(ExecutionError::Access)?;
     let cipher = &registry.parts.cipher;
     let db = store.as_ref().map(|rows| Database { rows, cipher });
     let scan = ports.scan().await;
-    let hooks = CallHooks(Arc::clone(&ports.hooks), logger.as_ref().map(Arc::clone));
+    let hooks = &Arc::new(CallHooks {
+        proxy: Arc::clone(&ports.hooks),
+        logger: log.and_then(ToolCallLog::request_logger),
+    });
     let ops = Operations {
         routing: LiveRoute {
             ports,
             servers: snapshot(registry).await,
         },
-        managed: Managed {
-            ports,
-            logger: logger.as_ref().map(Arc::clone),
-        },
+        managed: Managed { ports, hooks },
         local: Local {
             ports,
             failure: OnceCell::new(),
         },
         warm_up,
-        post: Post(ports, logger.as_deref()),
+        post: Post(ports, hooks.logger.as_deref()),
         log: details,
         byok: byok(ports, db.as_ref(), root_path),
         access: ports,
-        hooks: Some(&hooks),
-        request_logger: logger.as_deref(),
+        hooks: Some(hooks.as_ref()),
+        request_logger: hooks.logger.as_deref(),
         header_context: &HeaderSanitizeContext::from(&scan),
     };
     let result = match input {
