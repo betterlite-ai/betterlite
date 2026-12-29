@@ -3,6 +3,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use betterlite_config::sections::logging_privacy::Settings as PrivacySettings;
 use betterlite_config::sections::request_intake::parse_turn_off_message_logging;
+use betterlite_config::sections::service_callback::SettingsValues;
 use betterlite_config::types::Config;
 use betterlite_core::stream_log_assembly::responses::logging_usage;
 use betterlite_error::normalize::{NormalizeError, Normalizer};
@@ -36,6 +37,7 @@ use indexmap::IndexMap;
 use thiserror::Error;
 
 use super::ServerError;
+use crate::cost_service::success_cost::ProxySuccessCost;
 use crate::proxy_logging::startup::register_callback_loggers;
 use crate::routing::router_observations::{RouterSuccesses, SUCCESS_CALLBACK_NAME};
 use crate::routing::routing_budgets::logger::register_budget_logger;
@@ -68,15 +70,29 @@ pub(crate) fn start_logging(
     registry: Arc<RwLock<CallbackRegistry>>,
     stream_assembler: Arc<dyn StreamAssembler>,
 ) -> Result<LoggingWiring, ServerError> {
+    start_pipeline(
+        &state.config.sections.service_callback,
+        registry,
+        stream_assembler,
+        success_inputs(state)?,
+    )
+}
+
+pub(crate) fn start_pipeline(
+    settings: &SettingsValues,
+    registry: Arc<RwLock<CallbackRegistry>>,
+    stream_assembler: Arc<dyn StreamAssembler>,
+    success: SuccessInputs,
+) -> Result<LoggingWiring, ServerError> {
     let clock: Arc<dyn SuccessClock> = Arc::new(SystemClock);
     let sink: Arc<dyn ServiceEventSink> = Arc::new(TracingSink);
     Ok(LoggingWiring::start(LoggingInputs {
-        settings: &state.config.sections.service_callback,
+        settings,
         clock,
         sink,
         registry,
         stream_assembler,
-        success: success_inputs(state)?,
+        success,
     })?)
 }
 
@@ -151,7 +167,7 @@ pub(crate) fn success_inputs(state: &ServerState) -> Result<SuccessInputs, Succe
         },
         excluded_fields: config.sections.payload_exclusions.excluded_fields.clone(),
         known_callback: Arc::new(|name: &str| KNOWN_CALLBACKS.contains(&name)),
-        cost: None,
+        cost: ProxySuccessCost::from_state(state),
     })
 }
 
