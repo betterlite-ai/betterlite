@@ -1,15 +1,22 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::mem::swap;
 use std::slice;
+use std::sync::Arc;
 
 use betterlite_config::sections::fallback_plans::chains::{FallbackChainEntry, FallbackTarget};
 use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_models::resolution::inferred::inferred_provider;
 use strum::VariantArray as _;
+use tokio::sync::OnceCell;
+
+use crate::fallback_attempts::targets::{has_client_fallback_format, target_model_group};
 
 // The caller owns the resolver's tables, the same split the guardrails crate uses for its provider names.
 pub struct ProviderNames<'context> {
@@ -60,6 +67,7 @@ impl ProviderNames<'_> {
 pub struct ChainMatch<'plan> {
     pub targets: Vec<&'plan FallbackTarget>,
     pub generic: bool,
+    pub index: usize,
 }
 
 #[must_use]
@@ -69,30 +77,30 @@ pub fn get_fallback_model_group<'plan>(
     names: &ProviderNames<'_>,
 ) -> Option<ChainMatch<'plan>> {
     let prefixed = prefixed_model_group(model_group, &chain_keys(chain), names);
-    let mut generic: Option<&'plan [FallbackTarget]> = None;
-    let mut stripped: Option<&'plan [FallbackTarget]> = None;
+    let mut generic: Option<(usize, &'plan [FallbackTarget])> = None;
+    let mut stripped: Option<(usize, &'plan [FallbackTarget])> = None;
     let mut resolved = None;
-    for entry in chain {
+    for (index, entry) in chain.iter().enumerate() {
         match entry {
             FallbackChainEntry::Group(group) => {
                 let Some((name, targets)) = group.iter().next() else {
                     continue;
                 };
                 if name == model_group {
-                    resolved = Some(targets.as_slice());
+                    resolved = Some((index, targets.as_slice()));
                     break;
                 }
                 let matched = prefixed.as_deref() == Some(name.as_str())
                     || stripped_model_group(model_group, name, names);
                 if matched {
-                    stripped = Some(targets.as_slice());
+                    stripped = Some((index, targets.as_slice()));
                 }
                 if name == "*" {
-                    generic = Some(targets.as_slice());
+                    generic = Some((index, targets.as_slice()));
                 }
             }
             FallbackChainEntry::Target(target @ FallbackTarget::Model(_)) => {
-                resolved = Some(slice::from_ref(target));
+                resolved = Some((index, slice::from_ref(target)));
             }
             // Only a bare string is unconditional during group lookup. Client lists run separately.
             FallbackChainEntry::Target(FallbackTarget::Parameters(_)) => {}
@@ -112,18 +120,20 @@ fn chain_keys(chain: &[FallbackChainEntry]) -> Vec<&str> {
 }
 
 fn select<'plan>(
-    resolved: Option<&'plan [FallbackTarget]>,
-    generic: Option<&'plan [FallbackTarget]>,
+    resolved: Option<(usize, &'plan [FallbackTarget])>,
+    generic: Option<(usize, &'plan [FallbackTarget])>,
 ) -> Option<ChainMatch<'plan>> {
-    if let Some(targets) = resolved {
+    if let Some((index, targets)) = resolved {
         return Some(ChainMatch {
             targets: targets.iter().collect(),
             generic: false,
+            index,
         });
     }
-    generic.map(|targets| ChainMatch {
+    generic.map(|(index, targets)| ChainMatch {
         targets: targets.iter().collect(),
         generic: true,
+        index,
     })
 }
 
@@ -180,4 +190,111 @@ fn prefixed_model_group(
     }
     let provider = names.inferred(model_group)?;
     Some(format!("{provider}/{model_group}"))
+}
+
+// Lookup keys feed the same resolver as configured chains. Only a selected index needs typed targets.
+pub type Pending = Option<(Json, OnceCell<Vec<FallbackTarget>>)>;
+pub type Entries = RequestList<Arc<[FallbackChainEntry]>, Arc<[Pending]>>;
+pub type View<'chain> = RequestList<&'chain [FallbackChainEntry], &'chain [Pending]>;
+
+#[derive(Clone, Copy)]
+pub enum RequestList<Keys, Values> {
+    Absent,
+    Direct(Keys),
+    Lookup(Keys, Values),
+}
+
+impl Entries {
+    #[must_use]
+    pub fn as_deref(&self) -> View<'_> {
+        match self {
+            Self::Absent => View::Absent,
+            Self::Direct(items) => View::Direct(items),
+            Self::Lookup(keys, values) => View::Lookup(keys, values),
+        }
+    }
+}
+
+impl<'chain> View<'chain> {
+    pub fn map<T, F: FnOnce(&'chain [FallbackChainEntry]) -> T>(self, read: F) -> Option<T> {
+        match self {
+            Self::Absent => None,
+            Self::Direct(items) | Self::Lookup(items, _) => Some(read(items)),
+        }
+    }
+
+    #[must_use]
+    pub const fn unwrap_or_default(self) -> &'chain [FallbackChainEntry] {
+        match self {
+            Self::Absent => &[],
+            Self::Direct(items) | Self::Lookup(items, _) => items,
+        }
+    }
+}
+
+#[must_use]
+pub fn decode_targets(items: &[Json], model: &str) -> Option<Vec<FallbackTarget>> {
+    let mut targets = Vec::new();
+    for mut item in items.iter().cloned() {
+        if let Json::Object(fields) = &mut item {
+            fields.entry("model".to_owned()).or_insert_with(|| {
+                let current = targets.last().map_or(model, target_model_group);
+                Json::Text(current.to_owned())
+            });
+            nested_keys(fields);
+        }
+        let target: FallbackTarget =
+            serde_json::from_str(&serde_json::to_string(&item).ok()?).ok()?;
+        targets.push(target);
+    }
+    Some(targets)
+}
+
+// Parameter passthrough uses sorted maps. Discard ignored keys before crossing that boundary.
+fn retain_first_keys(field: &str, items: &mut [Json]) {
+    let direct = field == "fallbacks" && has_client_fallback_format(Some(items));
+    for item in items {
+        let Json::Object(fields) = item else {
+            continue;
+        };
+        if direct {
+            nested_keys(fields);
+            continue;
+        }
+        fields.truncate(1);
+        let Some((_, Json::List(values))) = fields.first_mut() else {
+            continue;
+        };
+        for value in values {
+            if let Json::Object(params) = value {
+                nested_keys(params);
+            }
+        }
+    }
+}
+
+const CHAIN_FIELDS: [&str; 3] = [
+    "fallbacks",
+    "context_window_fallbacks",
+    "content_policy_fallbacks",
+];
+
+pub fn nested_keys(fields: &mut JsonObject) {
+    for field in CHAIN_FIELDS {
+        if let Some(Json::List(nested)) = fields.get_mut(field) {
+            retain_first_keys(field, nested);
+        }
+    }
+}
+
+// Hooks use sorted JSON maps. Keep their changes and restore the order of untouched chains.
+pub fn restore_chains(original: &mut JsonObject, updated: &mut JsonObject) {
+    for name in CHAIN_FIELDS {
+        if let Some(value) = original.get_mut(name)
+            && let Some(result) = updated.get_mut(name)
+            && value == result
+        {
+            swap(value, result);
+        }
+    }
 }

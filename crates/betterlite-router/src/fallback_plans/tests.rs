@@ -6,15 +6,19 @@ use betterlite_config::sections::fallback_plans::chains::{
 };
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
+use betterlite_models::decisions::Json;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
+use betterlite_models::model_registration::JsonObject;
 use indexmap::IndexMap;
 use rstest::rstest;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::fallback_attempts::targets::apply_target;
 use crate::fallback_plans::attempts::{AttemptedTargets, attempt_key, has_unattempted_targets};
 use crate::fallback_plans::chains::{
-    ChainMatch, ProviderNames, get_fallback_model_group, resolve_for_lookup_groups,
+    ChainMatch, ProviderNames, decode_targets, get_fallback_model_group, nested_keys,
+    resolve_for_lookup_groups, restore_chains,
 };
 use crate::fallback_plans::controls::HopRequest;
 use crate::fallback_plans::groups::{
@@ -182,6 +186,80 @@ fn first_specific_group_wins(
     let found = resolve_for_lookup_groups(&entries, &groups, &tables.provider_names()).unwrap();
     assert_eq!(target_models(&found.targets), [expected]);
     assert_eq!(found.generic, generic);
+}
+
+#[test]
+fn prepared_fallbacks_keep_order() {
+    let mut request: JsonObject = serde_json::from_str(
+        r#"{"fallbacks":["missing",{"tags":["web"],"model":"web"}],
+            "context_window_fallbacks":[{"tags":["web"],"model":"other"}],
+            "content_policy_fallbacks":["old"],"query":"old"}"#,
+    )
+    .unwrap();
+    let mut prepared: JsonObject = serde_json::from_str(
+        r#"{"fallbacks":["missing",{"model":"web","tags":["web"]}],
+            "context_window_fallbacks":[{"model":"other","tags":["web"]}],
+            "query":"new","metadata":{"id":"prepared"}}"#,
+    )
+    .unwrap();
+    restore_chains(&mut request, &mut prepared);
+    nested_keys(&mut prepared);
+    let expected: JsonObject = serde_json::from_str(
+        r#"{"fallbacks":["missing",{"tags":["web"]}],
+            "context_window_fallbacks":[{"tags":["web"]}],
+            "query":"new","metadata":{"id":"prepared"}}"#,
+    )
+    .unwrap();
+    assert_eq!(prepared, expected);
+}
+
+#[test]
+fn hook_replacement_wins() {
+    let mut request: JsonObject = serde_json::from_str(r#"{"fallbacks":["old"]}"#).unwrap();
+    let mut prepared: JsonObject =
+        serde_json::from_str(r#"{"fallbacks":["new"],"content_policy_fallbacks":[]}"#).unwrap();
+    let expected = prepared.clone();
+    restore_chains(&mut request, &mut prepared);
+    assert_eq!(prepared, expected);
+}
+
+#[rstest]
+#[case::ordinary(
+    r#"{"fallbacks":["missing",{"tags":["web"],"model":"web"}]}"#,
+    r#"{"fallbacks":["missing",{"tags":["web"]}]}"#
+)]
+#[case::later_key(
+    r#"{"fallbacks":["missing",{"model":"web","tags":["web"]}]}"#,
+    r#"{"fallbacks":["missing",{"model":"web"}]}"#
+)]
+#[case::nested_direct(
+    r#"{"fallbacks":[{"tags":["a"],"model":"b","fallbacks":[{"z":["c"],"a":["d"]}]}]}"#,
+    r#"{"fallbacks":[{"tags":["a"],"model":"b","fallbacks":[{"z":["c"]}]}]}"#
+)]
+#[case::nested_group(
+    r#"{"fallbacks":[{"group":["a",{"model":"b","content_policy_fallbacks":[{"z":["c"],"model":"d"}]}]}]}"#,
+    r#"{"fallbacks":[{"group":["a",{"model":"b","content_policy_fallbacks":[{"z":["c"]}]}]}]}"#
+)]
+#[case::unrelated(
+    r#"{"metadata":{"fallbacks":[{"z":["a"],"a":["b"]}]},"fallbacks":null}"#,
+    r#"{"metadata":{"fallbacks":[{"z":["a"],"a":["b"]}]},"fallbacks":null}"#
+)]
+#[case::late_parameter(
+    r#"{"fallbacks":[{"tags":["a"],"messages":[]},{"timeout":0}]}"#,
+    r#"{"fallbacks":[{"tags":["a"],"messages":[]},{"timeout":0}]}"#
+)]
+#[case::dedicated(
+    r#"{"content_policy_fallbacks":[{"tags":["web"],"timeout":0}]}"#,
+    r#"{"content_policy_fallbacks":[{"tags":["web"]}]}"#
+)]
+fn nested_lookup_keeps_first_key(#[case] input: &str, #[case] output: &str) {
+    let item: Json = serde_json::from_str(input).unwrap();
+    let targets = decode_targets(&[item], "primary").unwrap();
+    let mut hop: JsonObject = serde_json::from_str(r#"{"_target_order":7}"#).unwrap();
+    apply_target(&mut hop, targets.first().unwrap()).unwrap();
+    let mut expected: JsonObject = serde_json::from_str(output).unwrap();
+    expected.insert("model".to_owned(), Json::Text("primary".to_owned()));
+    assert_eq!(hop, expected);
 }
 
 fn lookup_names_resolve(names: &ProviderNames<'_>) {
