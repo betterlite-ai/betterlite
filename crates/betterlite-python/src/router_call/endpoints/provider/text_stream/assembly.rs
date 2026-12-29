@@ -40,8 +40,6 @@ fn read_prices(args: &RequestMap) -> Result<PricingValues, GenericError> {
     convert(&fields)
 }
 
-struct Logging<'a>(&'a Output);
-
 fn token_rates(
     output: &Output,
     model: &str,
@@ -57,11 +55,7 @@ fn token_rates(
         .filter(|item| Some(item.provider) == provider)
         .and_then(|entry| models.entries.get(entry.model))
         .map(|entry| &entry.prices.values);
-    let ordinary = if custom {
-        prices
-    } else {
-        catalog.unwrap_or(prices)
-    };
+    let ordinary = catalog.filter(|_| !custom).unwrap_or(prices);
     let (prompt, completion) = (ordinary.input.input_token, ordinary.output.output_token);
     let read = prices
         .cache
@@ -82,16 +76,16 @@ fn token_rates(
     ))
 }
 
-impl StreamLogging for Logging<'_> {
+impl StreamLogging for Output {
     fn provider(&self) -> Option<&str> {
         Some(TEXT_COMPLETION_PROVIDER)
     }
 
     fn response_cost(&self, input: &CostInput<'_>) -> Result<Option<Decimal>, CostError> {
-        if let Some(price) = duration::price(&self.0.prices) {
-            return duration::cost(price, self.0.started.elapsed());
+        if let Some(price) = duration::price(&self.prices) {
+            return duration::cost(price, self.started.elapsed());
         }
-        let rates = token_rates(self.0, input.model, self.provider());
+        let rates = token_rates(self, input.model, self.provider());
         let details = input.usage.prompt_tokens_details.as_ref();
         let usage = CustomTokenUsage {
             prompt_tokens: input.usage.prompt_tokens,
@@ -137,12 +131,11 @@ impl Output {
     }
 
     async fn assemble(&self, rows: &[Chunk], now: i64) -> Result<Option<Json>, GenericError> {
-        let logging = Logging(self);
         let request = Request {
             chunks: Some(rows),
             messages: self.prompt.as_deref(),
             count_prompt_tokens: None,
-            logging: Some(&logging),
+            logging: Some(self),
             costs: &NoCosts,
             counter: &self.tokens.counter,
             metadata: None,

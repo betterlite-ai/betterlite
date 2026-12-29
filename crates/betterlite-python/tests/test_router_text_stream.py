@@ -2,6 +2,7 @@ import asyncio
 import json
 from contextlib import closing
 from http import HTTPStatus
+from typing import TypeAlias
 
 import pytest
 import test_text_completion as text
@@ -11,8 +12,18 @@ from betterlite._native import NativeRouter, NativeRouterEndpoints
 from betterlite._router.endpoints import RouterEndpoints
 from betterlite._text.stream import TextCompletionStreamWrapper
 from betterlite._tool_calls import TOOL_CALLS
-from betterlite.exceptions import RateLimitError
+from betterlite.exceptions import (
+    BadGatewayError,
+    InternalServerError,
+    RateLimitError,
+    ServiceUnavailableError,
+)
 from betterlite.types.utils import TextCompletionResponse
+
+
+OpeningError: TypeAlias = (
+    BadGatewayError | InternalServerError | RateLimitError | ServiceUnavailableError
+)
 
 
 @pytest.mark.parametrize("override", [True, False, None])
@@ -120,11 +131,14 @@ async def text_parts(router: RouterEndpoints) -> list[str]:
             pytest.fail("expected a text stream")
 
 
-def rate_limited_reply(
+def opening_error_reply(
     handler: text.TextHandler, _status: int, _payload: dict[str, JsonValue],
 ) -> None:
-    body = b'{"error":{"message":"rate limit reached","type":"rate_limit_error"}}'
-    handler.send_response(HTTPStatus.TOO_MANY_REQUESTS)
+    authorization = handler.headers.get("Authorization")
+    assert authorization is not None
+    status = int(authorization.rsplit("-", 1)[1])
+    body = b'{"error":{"message":"provider rejected request"}}'
+    handler.send_response(status)
     handler.send_header("Content-Type", "application/json")
     handler.send_header("Content-Length", str(len(body)))
     handler.send_header("Retry-After", "7")
@@ -133,24 +147,40 @@ def rate_limited_reply(
     handler.wfile.write(body)
 
 
-def test_opening_rate_limit(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(text.TextHandler, "reply", rate_limited_reply)
+@pytest.mark.parametrize(("status", "error_type"), [
+    (HTTPStatus.TOO_MANY_REQUESTS, RateLimitError),
+    (HTTPStatus.INTERNAL_SERVER_ERROR, InternalServerError),
+    (HTTPStatus.BAD_GATEWAY, BadGatewayError),
+    (HTTPStatus.SERVICE_UNAVAILABLE, ServiceUnavailableError),
+])
+def test_opening_error_headers(
+    monkeypatch: pytest.MonkeyPatch, status: HTTPStatus, error_type: type[OpeningError],
+) -> None:
+    monkeypatch.setattr(text.TextHandler, "reply", opening_error_reply)
     with closing(text.TextServer()) as server:
-        asyncio.run(check_opening_rate_limit(text_router(server, {"api_key": "sk-rejected"})))
+        router = text_router(server, {"api_key": f"sk-rejected-{status.value}"})
+        asyncio.run(check_opening_error(router, status, error_type))
         assert len(server.calls) == 1
 
 
-async def check_opening_rate_limit(router: RouterEndpoints) -> None:
+async def check_opening_error(
+    router: RouterEndpoints, status: HTTPStatus, error_type: type[OpeningError],
+) -> None:
     answer = await router.atext_completion("public", "hello", stream=True, max_retries=0)
     match answer:
         case TextCompletionStreamWrapper() as stream:
-            with pytest.raises(RateLimitError, match="rate limit reached") as raised:
+            with pytest.raises(error_type, match="provider rejected request") as raised:
                 await anext(stream)
         case object():
             pytest.fail("expected a text stream")
     error = raised.value
-    assert error.status_code == HTTPStatus.TOO_MANY_REQUESTS
+    assert error.status_code == status
     assert error.response is not None
     assert error.response.headers["retry-after"] == "7"
     assert error.response.headers["x-vendor"] == "vendor"
-    assert not error.headers or "x-vendor" not in error.headers
+    match error:
+        case RateLimitError(headers=headers):
+            if headers is not None:
+                assert "x-vendor" not in {name.lower() for name in headers}
+        case BadGatewayError() | InternalServerError() | ServiceUnavailableError():
+            pass
