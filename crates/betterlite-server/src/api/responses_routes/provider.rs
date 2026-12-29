@@ -14,11 +14,10 @@ use betterlite_core::api::responses_compact_http::service::{ClientSource, Shared
 use betterlite_core::api::responses_create::bridge::Created;
 use betterlite_core::api::responses_create::call::ResponsesCreateCall;
 use betterlite_core::api::responses_create::deps::ResponsesCreateDeps;
-use betterlite_core::api::responses_create::error::CreateError;
 use betterlite_core::api::responses_create::interception::CreateInterception;
 use betterlite_core::api::responses_create_call::aresponses;
 use betterlite_core::api::responses_create_call::deps::{AsyncCreateDeps, CreateExecution};
-use betterlite_core::api::responses_create_call::error::{AsyncCreateCause, AsyncCreateError};
+use betterlite_core::api::responses_create_call::error::AsyncCreateError;
 use betterlite_core::api::responses_create_http::service::CreateHooks;
 use betterlite_core::api::responses_hook_policy::callbacks::{
     CallbackLists, CallbackValue, DeploymentHookDispatcher, NamedCallbackResolver, PolicyCallback,
@@ -146,12 +145,7 @@ impl Provider {
         };
         let policy = policy_callbacks(&self.sdk);
         let gateway = mcp_calls::interception(self).await;
-        let admitted =
-            mcp_calls::admitted(self, call, &gateway).map_err(|error| AsyncCreateError {
-                cause: Box::new(AsyncCreateCause::Create(CreateError::Encode(error))),
-                provider: call.custom_llm_provider.clone().unwrap_or_default(),
-                model: call.model.clone(),
-            })?;
+        let admitted = mcp_calls::admitted(call, &gateway);
         let deps = self.create_deps(&configs, &continuation, &policy, &gateway);
         aresponses(
             &AsyncCreateDeps {

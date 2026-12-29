@@ -2,7 +2,7 @@ use super::{dispatch::Dispatched, handler::placed, provider::Provider};
 use crate::app::mcp::llm_tools::{McpLlmTools, logging::state};
 use crate::app::mcp::state::McpState;
 use async_trait::async_trait;
-use betterlite_core::api::request_principal_metadata::{PrincipalFacts, principal::logged_api_key};
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::{
     api_boundaries::ApiLimits,
     responses_create::{
@@ -17,7 +17,9 @@ use betterlite_core::api::{
         interception::{DispatchInterception, NoFileSearch},
         records::{DispatchCall, DispatchSettings},
     },
-    responses_mcp_execute::error::ExecuteError,
+    responses_mcp_execute::{ResponsesMcpExecuteInput, error::ExecuteError, records::CallContext},
+    responses_mcp_results::McpToolResult,
+    responses_mcp_stream_loop::records::ToolExecutor,
     responses_mcp_stream_round::{
         error::StreamError,
         log::NoLog,
@@ -68,43 +70,60 @@ impl InitialProvider for Provider {
 
 // B955 reads presence from metadata. The key itself, including its non-serializable access markers, stays on the ports.
 pub(super) fn admitted(
-    provider: &Provider,
     call: &ResponsesCreateCall,
     gateway: &dyn CreateInterception<()>,
-) -> Result<Option<ResponsesCreateCall>, serde_json::Error> {
+) -> Option<ResponsesCreateCall> {
     let tools = call.tools.as_deref().unwrap_or_default();
     if !tools
         .iter()
         .any(|tool| gateway.mcp_requested(Some(&[value_from_prompt(&tool.0)])))
     {
-        return Ok(None);
+        return None;
     }
     let mut copy = call.clone();
     copy.kwargs.shift_remove("user_api_key_auth");
-    let key: PrincipalFacts = serde_json::from_value(serde_json::to_value(&provider.auth)?)?;
-    let identity = [
-        ("project_id", key.project_id.as_deref()),
-        ("project_alias", key.project_alias.as_deref()),
-        ("key_alias", key.key_alias.as_deref()),
-        ("api_key", logged_api_key(&key)),
-        ("user_id", key.user_id.as_deref()),
-        ("team_id", key.team_id.as_deref()),
-        ("end_user_id", key.end_user_id.as_deref()),
-        ("org_id", key.org_id.as_deref()),
-        ("agent_id", key.agent_id.as_deref()),
-    ]
-    .into_iter()
-    .filter_map(|(name, id)| Some((name.to_owned(), JsonValue::Text(id?.to_owned()))))
-    .collect();
+    let empty = || JsonValue::Object(ParameterMap::new());
     let bucket = copy
         .kwargs
         .entry("litellm_metadata".to_owned())
-        .or_insert_with(|| JsonValue::Object(ParameterMap::new()));
+        .or_insert_with(empty);
     if let JsonValue::Object(fields) = bucket {
-        fields.insert("user_api_key_auth".to_owned(), JsonValue::Object(identity));
+        fields.insert("user_api_key_auth".to_owned(), empty());
     }
-    Ok(Some(copy))
+    Some(copy)
 }
+
+struct Execution(OwnedMcpExecute, UserAPIKeyAuth);
+
+#[async_trait]
+impl ToolExecutor for Execution {
+    async fn execute_tools(
+        &self,
+        input: &ResponsesMcpExecuteInput<'_>,
+    ) -> Result<Vec<McpToolResult>, ExecuteError> {
+        let original = input.context;
+        let context = CallContext {
+            auth: Some(self.1.clone()),
+            principal: serde_json::to_value(&self.1)
+                .and_then(serde_json::from_value)
+                .map_err(|source| ExecuteError::Metadata { source })?,
+            call_id: original.call_id.clone(),
+            trace_id: original.trace_id.clone(),
+            tags: original.tags.clone(),
+            guardrail_context: original.guardrail_context.clone(),
+            proxy_logging: original.proxy_logging,
+            key_header_name: original.key_header_name.clone(),
+            upstream_header_names: original.upstream_header_names.clone(),
+        };
+        self.0
+            .execute_tools(&ResponsesMcpExecuteInput {
+                context: &context,
+                ..*input
+            })
+            .await
+    }
+}
+
 pub(super) async fn interception(provider: &Provider) -> impl CreateInterception<()> {
     let area = McpState::shared(&provider.server);
     let mut ports: McpLlmTools = McpLlmTools::from_state(&provider.server);
@@ -128,7 +147,7 @@ pub(super) async fn interception(provider: &Provider) -> impl CreateInterception
         create: provider.clone(),
         search: None::<(NoFileSearch, NoFileSearch)>,
         discovery,
-        executor: Arc::new(execution),
+        executor: Arc::new(Execution(execution, provider.auth.clone())),
         provider: Arc::new(provider.clone()),
         round_log: Arc::new(NoLog),
         ids: Arc::new(move || id().simple().to_string()),

@@ -339,7 +339,6 @@ async fn invalid_discovery_input(
 #[tokio::test]
 async fn mcp_execution_identity() {
     use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
-    use betterlite_auth::resolved_key::credential::safe_hash_api_key;
     use betterlite_core::api::responses_create::call::ResponsesCreateCall;
     use serde_json::json;
 
@@ -356,15 +355,10 @@ async fn mcp_execution_identity() {
         "kwargs":{"user_api_key_auth":{"team_id":"untrusted"},"litellm_metadata":{"user_api_key_auth":{"user_id":"fake"}}}
     })).unwrap();
     let gateway = mcp_calls::interception(&provider).await;
-    let admitted = mcp_calls::admitted(&provider, &call, &gateway)
-        .unwrap()
-        .unwrap();
+    let admitted = mcp_calls::admitted(&call, &gateway).unwrap();
     assert!(!admitted.kwargs.contains_key("user_api_key_auth"));
     let metadata = serde_json::to_value(admitted.kwargs.get("litellm_metadata").unwrap()).unwrap();
-    assert_eq!(
-        metadata["user_api_key_auth"],
-        json!({"user_id":"member","team_id":"ops","end_user_id":"customer","key_alias":"lab","api_key":safe_hash_api_key("sk-sensitive"),"project_id":"science","project_alias":"research"})
-    );
+    assert_eq!(metadata["user_api_key_auth"], json!({}));
 }
 
 fn continuation_for(address: SocketAddr) -> Continuation {
