@@ -53,11 +53,11 @@ fn exchange_proxy(client: &ProxiedClient, url: &Url) -> Result<Option<Proxy>, Tr
         .get_key_value(url.scheme())
         .or_else(|| routes.get_key_value("all"))
         .or_else(|| client.policy.fallback.get_key_value(url.scheme()));
+    // NO_PROXY can bypass even an invalid mount, so check rejection against the exchange URL.
     let Some((mount, ProxyRoute::Forward(server))) = route else {
-        return match client.rejected(url) {
-            Some(error) => Err(TransportError::Rejected(error)),
-            None => Ok(None),
-        };
+        return client
+            .rejected(url)
+            .map_or(Ok(None), |error| Err(TransportError::Rejected(error)));
     };
     let mut proxy = forward_proxy(&client.policy, server, mount.scheme);
     if url.scheme() == "https" {
