@@ -141,6 +141,8 @@ where
                 None => merged.push(stored.clone()),
             }
         }
+        // A concurrent local write can exceed the limit even when every shared read missed.
+        enforce_entry_capacity(&mut state, self.settings.max_entries, 0);
         merged
     }
 
@@ -155,6 +157,7 @@ where
                 insert(&mut state, key, value, now, self.settings);
             }
         }
+        enforce_entry_capacity(&mut state, self.settings.max_entries, 0);
     }
 }
 
@@ -182,11 +185,11 @@ fn insert<V>(
 ) where
     V: Clone,
 {
-    let Some(prior_limit) = settings.max_entries.checked_sub(1) else {
+    if settings.max_entries == 0 {
         return;
-    };
-    // A local write can fill the tier while the shared read is pending.
-    enforce_entry_capacity(state, now, prior_limit);
+    }
+    state.entries.retain(|_, entry| now < entry.expires_at);
+    enforce_entry_capacity(state, settings.max_entries, 1);
     if let Some(resident) = state.entries.get_mut(key) {
         resident.value.clone_from(value);
         return;
@@ -206,12 +209,18 @@ pub(super) fn push_unique(keys: &mut Vec<RouteKey>, key: &RouteKey) {
     }
 }
 
-fn enforce_entry_capacity<V>(state: &mut TierState<V>, now: f64, max_entries: usize) {
-    state.entries.retain(|_, entry| now < entry.expires_at);
+fn enforce_entry_capacity<V>(state: &mut TierState<V>, capacity: usize, incoming: usize) {
+    if capacity == 0 {
+        state.entries.clear();
+        return;
+    }
+    let max_entries = capacity.saturating_sub(incoming);
     while state.entries.len() > max_entries {
+        // Overflowing writes arrived after the first full tier, so they cannot evict themselves.
         let Some(oldest) = state
             .entries
             .iter()
+            .take(capacity)
             .min_by(|left, right| left.1.expires_at.total_cmp(&right.1.expires_at))
             .map(|(key, _)| key.clone())
         else {
