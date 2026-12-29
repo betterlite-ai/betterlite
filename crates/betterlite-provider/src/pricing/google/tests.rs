@@ -11,8 +11,12 @@ use betterlite_core::routes::CallType;
 use betterlite_models::catalog::{BundledCatalog, ModelCatalog, UnknownFields};
 use betterlite_models::cost_usage::CostUsage;
 use betterlite_models::price_lookup::PriceLookup as _;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_models::token_cost::GenericCostResult;
 use betterlite_models::token_cost::prompt_overlap::PromptExtras;
+use chrono::DateTime;
+use jiff::tz::{TimeZoneDatabase, db};
+use std::sync::Arc;
 
 use super::{GoogleLookup, call_type_name};
 use crate::pricing::ProviderPricing;
@@ -44,6 +48,8 @@ fn token_request<'request>(
         usage,
         prompt_extras: extras,
         catalog,
+        moment: DateTime::UNIX_EPOCH,
+        database: db(),
         service_tier: None,
         vertex_location: None,
     }
@@ -109,6 +115,8 @@ fn a_vertex_regional_location_applies_the_endpoint_uplift() {
     let extras = PromptExtras::default();
     let request = TokenPriceRequest {
         catalog: &BundledCatalog::default().get(),
+        moment: DateTime::UNIX_EPOCH,
+        database: &TimeZoneDatabase::none(),
         provider: "vertex_ai",
         model: "claude-haiku-4-5",
         usage: &usage,
@@ -127,6 +135,8 @@ fn a_character_priced_vertex_model_bills_its_character_rate() {
     let extras = PromptExtras::default();
     let request = CharacterPriceRequest {
         catalog: &BundledCatalog::default().get(),
+        moment: DateTime::UNIX_EPOCH,
+        database: &TimeZoneDatabase::none(),
         provider: "vertex_ai",
         model: "chirp",
         prompt_characters: Some(1000),
@@ -148,6 +158,8 @@ fn a_vertex_ai_beta_character_call_reads_the_vertex_record() {
     let extras = PromptExtras::default();
     let request = CharacterPriceRequest {
         catalog: &BundledCatalog::default().get(),
+        moment: DateTime::UNIX_EPOCH,
+        database: &TimeZoneDatabase::none(),
         provider: "vertex_ai_beta",
         model: "chirp",
         prompt_characters: Some(1000),
@@ -261,6 +273,8 @@ fn a_non_google_call_stays_unavailable_for_both_formulas() {
     assert_eq!(unavailable(ProviderPricing.token_cost(&token)), "anthropic");
     let character = CharacterPriceRequest {
         catalog: &BundledCatalog::default().get(),
+        moment: DateTime::UNIX_EPOCH,
+        database: &TimeZoneDatabase::none(),
         provider: "anthropic",
         model: "claude-3-5-sonnet",
         prompt_characters: Some(1),
@@ -277,6 +291,8 @@ fn a_non_google_call_stays_unavailable_for_both_formulas() {
     // openai/gpt-4o has a token record, so only the vertex gate keeps the character formula off it
     let priced_elsewhere = CharacterPriceRequest {
         catalog: &BundledCatalog::default().get(),
+        moment: DateTime::UNIX_EPOCH,
+        database: &TimeZoneDatabase::none(),
         provider: "openai",
         model: "gpt-4o",
         prompt_characters: Some(1),
@@ -325,6 +341,8 @@ fn a_vertex_model_outside_the_cost_map_stays_unavailable() {
     assert_eq!(unavailable(pricing.token_cost(&token)), "vertex_ai");
     let character = CharacterPriceRequest {
         catalog: &BundledCatalog::default().get(),
+        moment: DateTime::UNIX_EPOCH,
+        database: &TimeZoneDatabase::none(),
         provider: "vertex_ai",
         model: "not-a-model",
         prompt_characters: Some(1),
@@ -414,4 +432,100 @@ fn vertex_pricing_reads_the_request_catalog() {
         unavailable(ProviderPricing.token_cost(&missing)),
         "vertex_ai"
     );
+}
+
+fn private_gemini(prices: &str) -> Arc<ModelCatalog> {
+    let json = format!(
+        r#"{{"vertex_ai/gemini-2-private":{{"litellm_provider":"vertex_ai","mode":"chat",
+            "input_cost_per_token":2,"output_cost_per_token":3,{prices}}}}}"#
+    );
+    Arc::new(ModelCatalog::parse(json.as_bytes(), UnknownFields::Warn).unwrap())
+}
+
+#[test]
+fn vertex_tier_follows_a_swap_without_a_base_rate_change() {
+    let store = CatalogStore::default();
+    let usage = cost_usage(4, 0);
+    let extras = PromptExtras::default();
+    for (rate, expected) in [(1_i32, "4"), (3, "12")] {
+        let catalog = private_gemini(&format!(
+            r#""tiered_pricing":[{{"range":[0,10],"input_cost_per_token":{rate}}}]"#
+        ));
+        store.store(Arc::new(CatalogSnapshot::from(catalog)));
+        let snapshot = store.load();
+        let request = token_request(
+            "vertex_ai",
+            "gemini-2-private",
+            &usage,
+            &extras,
+            &snapshot.catalog,
+        );
+        assert_eq!(charges(ProviderPricing.token_cost(&request)).0, expected);
+    }
+}
+
+#[test]
+fn off_peak_prices_use_the_request_time_zone_and_instant() {
+    let catalog = private_gemini(
+        r#""off_peak_pricing":{"input_cost_per_token":1,
+        "weekday_timezone":"America/Los_Angeles",
+        "windows":[{"hours_utc":"00:00-01:00","weekdays":["wed"]}]}"#,
+    );
+    let usage = cost_usage(4, 0);
+    let extras = PromptExtras::default();
+    // At the epoch it is Thursday in UTC and still Wednesday in Los Angeles.
+    let mut request = token_request("vertex_ai", "gemini-2-private", &usage, &extras, &catalog);
+    assert_eq!(charges(ProviderPricing.token_cost(&request)).0, "4");
+    request.moment = DateTime::from_timestamp(3600, 0).unwrap();
+    assert_eq!(charges(ProviderPricing.token_cost(&request)).0, "8");
+    let empty = TimeZoneDatabase::none();
+    request.moment = DateTime::UNIX_EPOCH;
+    request.database = &empty;
+    assert_eq!(charges(ProviderPricing.token_cost(&request)).0, "8");
+}
+
+#[test]
+fn off_peak_cache_read_distinguishes_zero_from_absence() {
+    for (extra, present) in [("", false), (r#","cache_read_input_token_cost":0"#, true)] {
+        let catalog = private_gemini(&format!(
+            r#""off_peak_pricing":{{"input_cost_per_token":1{extra}}}"#
+        ));
+        let lookup = GoogleLookup { catalog: &catalog };
+        let rates = lookup
+            .effective_priced_model("gemini-2-private", Some("vertex_ai"))
+            .unwrap();
+        assert_eq!(rates.off_peak_cache_read_present, present);
+        assert_eq!(
+            rates
+                .off_peak_pricing
+                .unwrap()
+                .cache_read_input_token_cost
+                .is_some(),
+            present
+        );
+    }
+}
+
+#[test]
+fn character_fallback_prices_both_sides_in_the_same_window() {
+    let catalog = private_gemini(
+        r#""off_peak_pricing":{"hours_utc":"00:00-01:00",
+        "input_cost_per_token":1,"output_cost_per_token":2}"#,
+    );
+    let request = CharacterPriceRequest {
+        catalog: &catalog,
+        moment: DateTime::UNIX_EPOCH,
+        database: &TimeZoneDatabase::none(),
+        provider: "vertex_ai",
+        model: "gemini-2-private",
+        usage: &cost_usage(4, 5),
+        prompt_extras: &PromptExtras::default(),
+        prompt_characters: None,
+        completion_characters: None,
+        service_tier: None,
+        vertex_location: None,
+    };
+    let (prompt, completion) = charges(ProviderPricing.character_cost(&request));
+    assert_eq!(prompt, "4");
+    assert_eq!(completion, "10");
 }

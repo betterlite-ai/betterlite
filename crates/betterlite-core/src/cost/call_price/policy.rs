@@ -7,6 +7,8 @@ use betterlite_models::token_cost::GenericCostResult;
 use betterlite_models::token_cost::prompt_overlap::PromptExtras;
 use betterlite_openai::api::rerank_contracts::records::RerankBilledUnits;
 use betterlite_openai::api::vector_store_records::records::vector::VectorStoreSearchResponse;
+use chrono::{DateTime, Utc};
+use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 
 use crate::routes::CallType;
@@ -20,6 +22,8 @@ pub enum VertexRoute {
 
 pub struct TokenPriceRequest<'request> {
     pub catalog: &'request ModelCatalog,
+    pub moment: DateTime<Utc>,
+    pub database: &'request TimeZoneDatabase,
     pub provider: &'request str,
     pub model: &'request str,
     pub usage: &'request CostUsage,
@@ -30,6 +34,8 @@ pub struct TokenPriceRequest<'request> {
 
 pub struct CharacterPriceRequest<'request> {
     pub catalog: &'request ModelCatalog,
+    pub moment: DateTime<Utc>,
+    pub database: &'request TimeZoneDatabase,
     pub provider: &'request str,
     pub model: &'request str,
     pub prompt_characters: Option<i64>,

@@ -184,6 +184,8 @@ fn xai_failure(field: &str, rate: &str, prompt_tokens: i64) -> ChargeResult {
     };
     let request = TokenPriceRequest {
         catalog: &ModelCatalog::default(),
+        moment: policy.moment,
+        database: policy.database,
         provider: "xai",
         model: "grok-3",
         usage: &usage,

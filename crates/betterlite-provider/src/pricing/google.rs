@@ -1,3 +1,4 @@
+use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::cost::call_price::policy::error::PolicyError;
 use betterlite_core::cost::call_price::policy::{
     CharacterPriceRequest, TokenPriceRequest, VertexRoute,
@@ -7,7 +8,9 @@ use betterlite_models::catalog::{CatalogEntry, ModelCatalog};
 use betterlite_models::cost_usage::CostUsage;
 use betterlite_models::lookup::info::ModelQuery;
 use betterlite_models::lookup::resolve::find_info;
+use betterlite_models::price_fields::nested::TierPricing;
 use betterlite_models::price_lookup::{PriceLookup, PriceRecord, PricedModel};
+use betterlite_models::tiered_pricing::{Scalar, Tier, TierRange};
 use betterlite_models::token_cost::error::TokenCostError;
 use betterlite_models::token_cost::generic_cost_per_token as calculate_generic_cost;
 use betterlite_models::token_cost::prompt_overlap::PromptExtras;
@@ -22,7 +25,7 @@ use betterlite_vertex::google_pricing::routing::{CostMetric, cost_router};
 use betterlite_vertex::google_pricing::studio;
 use betterlite_vertex::google_pricing::token::{TokenRequest, cost_per_token};
 use betterlite_vertex::google_pricing::usage::{GoogleUsage, ServerToolUse};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 
@@ -31,7 +34,7 @@ pub(super) fn token_cost(
     request: &TokenPriceRequest<'_>,
 ) -> Result<GenericCostResult, PolicyError> {
     match request.provider {
-        "vertex_ai" | "vertex_ai_beta" => vertex_cost(&VertexPrice::Token(request)),
+        "vertex_ai" | "vertex_ai_beta" => vertex_cost(request, None),
         "gemini" => studio_token_cost(request),
         provider => Err(PolicyError::UnavailableAdapter(provider.to_owned())),
     }
@@ -41,7 +44,21 @@ pub(super) fn character_cost(
     request: &CharacterPriceRequest<'_>,
 ) -> Result<GenericCostResult, PolicyError> {
     require_vertex(request.provider)?;
-    vertex_cost(&VertexPrice::Character(request))
+    let input = TokenPriceRequest {
+        catalog: request.catalog,
+        moment: request.moment,
+        database: request.database,
+        model: request.model,
+        provider: request.provider,
+        usage: request.usage,
+        prompt_extras: request.prompt_extras,
+        service_tier: request.service_tier,
+        vertex_location: request.vertex_location,
+    };
+    vertex_cost(
+        &input,
+        Some((request.prompt_characters, request.completion_characters)),
+    )
 }
 
 // only Vertex bills per character; every other provider has no character rate
@@ -69,39 +86,20 @@ pub(super) fn vertex_route(
     )
 }
 
-// The two vertex formulas share their inputs, so one function prepares them and picks the formula by the call's metric.
-enum VertexPrice<'call, 'request> {
-    Token(&'call TokenPriceRequest<'request>),
-    Character(&'call CharacterPriceRequest<'request>),
-}
-
-struct GooglePriceInput<'request> {
-    catalog: &'request ModelCatalog,
-    model: &'request str,
-    provider: &'request str,
-    service_tier: Option<&'request str>,
-    vertex_location: Option<&'request str>,
-    prompt_extras: &'request PromptExtras,
-    usage: GoogleUsage,
+fn vertex_cost(
+    input: &TokenPriceRequest<'_>,
     characters: Option<(Option<i64>, Option<i64>)>,
-}
-
-fn vertex_cost(price: &VertexPrice<'_, '_>) -> Result<GenericCostResult, PolicyError> {
-    let input = prepare_input(price);
-    let delegate = GoogleDelegate {
-        lookup: GoogleLookup {
-            catalog: input.catalog,
-        },
-        prompt_extras: input.prompt_extras,
-    };
+) -> Result<GenericCostResult, PolicyError> {
+    let delegate = GoogleDelegate::from(input);
+    let usage = google_usage(input.usage);
     let Some(entry) = record_entry(input.catalog, input.model, Some(input.provider)) else {
         return Err(PolicyError::UnavailableAdapter(input.provider.to_owned()));
     };
-    let formula = match input.characters {
+    let formula = match characters {
         None => cost_per_token(
             &delegate,
             entry,
-            &input.usage,
+            &usage,
             &TokenRequest {
                 model: input.model,
                 custom_llm_provider: input.provider,
@@ -112,7 +110,7 @@ fn vertex_cost(price: &VertexPrice<'_, '_>) -> Result<GenericCostResult, PolicyE
         Some((prompt, completion)) => cost_per_character(
             &delegate,
             entry,
-            &input.usage,
+            &usage,
             &CharacterRequest {
                 model: input.model,
                 custom_llm_provider: input.provider,
@@ -126,39 +124,21 @@ fn vertex_cost(price: &VertexPrice<'_, '_>) -> Result<GenericCostResult, PolicyE
     formula.map_err(|error| pricing_failure(input.provider, &error))
 }
 
-// both vertex formulas read the same request fields, so one conversion prepares their shared input
-fn prepare_input<'request>(price: &VertexPrice<'_, 'request>) -> GooglePriceInput<'request> {
-    match price {
-        VertexPrice::Token(request) => GooglePriceInput {
-            catalog: request.catalog,
-            model: request.model,
-            provider: request.provider,
-            service_tier: request.service_tier,
-            vertex_location: request.vertex_location,
+impl<'request> From<&TokenPriceRequest<'request>> for GoogleDelegate<'request> {
+    fn from(request: &TokenPriceRequest<'request>) -> Self {
+        Self {
+            lookup: GoogleLookup {
+                catalog: request.catalog,
+            },
             prompt_extras: request.prompt_extras,
-            usage: google_usage(request.usage),
-            characters: None,
-        },
-        VertexPrice::Character(request) => GooglePriceInput {
-            catalog: request.catalog,
-            model: request.model,
-            provider: request.provider,
-            service_tier: request.service_tier,
-            vertex_location: request.vertex_location,
-            prompt_extras: request.prompt_extras,
-            usage: google_usage(request.usage),
-            characters: Some((request.prompt_characters, request.completion_characters)),
-        },
+            moment: request.moment,
+            database: request.database,
+        }
     }
 }
 
 fn studio_token_cost(request: &TokenPriceRequest<'_>) -> Result<GenericCostResult, PolicyError> {
-    let delegate = GoogleDelegate {
-        lookup: GoogleLookup {
-            catalog: request.catalog,
-        },
-        prompt_extras: request.prompt_extras,
-    };
+    let delegate = GoogleDelegate::from(request);
     let usage = google_usage(request.usage);
     studio::cost_per_token(&delegate, request.model, &usage, request.service_tier)
         .map_err(|error| pricing_failure(request.provider, &error))
@@ -166,6 +146,8 @@ fn studio_token_cost(request: &TokenPriceRequest<'_>) -> Result<GenericCostResul
 
 struct GoogleDelegate<'request> {
     lookup: GoogleLookup<'request>,
+    moment: DateTime<Utc>,
+    database: &'request TimeZoneDatabase,
     prompt_extras: &'request PromptExtras,
 }
 
@@ -185,10 +167,10 @@ impl GenericTokenPricing for GoogleDelegate<'_> {
                 service_tier: request.service_tier,
                 data_residency: None,
                 vertex_location: request.vertex_location,
-                moment: Utc::now(),
+                moment: self.moment,
             },
             &self.lookup,
-            &TimeZoneDatabase::none(),
+            self.database,
         )
     }
 
@@ -197,8 +179,7 @@ impl GenericTokenPricing for GoogleDelegate<'_> {
         record: &CatalogEntry,
         vertex_location: Option<&str>,
     ) -> Decimal {
-        let serialized = serde_json::to_value(&record.prices).unwrap_or_default();
-        let prices: PriceRecord = serde_json::from_value(serialized).unwrap_or_default();
+        let prices = transcode(&record.prices).unwrap_or_default();
         regional::vertex_endpoint_uplift(&prices, vertex_location)
     }
 }
@@ -219,11 +200,19 @@ fn record_entry<'catalog>(
     catalog.entries.get(canonical.as_ref())
 }
 
-// the price record a cost map entry's prices decode to
-fn price_record(entry: &CatalogEntry) -> Option<PriceRecord> {
-    let serialized = serde_json::to_value(&entry.prices).ok()?;
-    let record = serde_json::from_value(serialized).ok()?;
-    Some(record)
+// Decimal serialization preserves exact prices as text, but tier selection needs numeric bounds.
+fn token_tier(source: &TierPricing) -> Option<Tier> {
+    let mut tier: Tier = transcode(source).ok()?;
+    tier.range = match &source.range {
+        None => TierRange::Missing,
+        Some(bounds) => TierRange::Values(
+            bounds
+                .iter()
+                .map(|bound| bound.to_string().parse().ok().map(Scalar::Number))
+                .collect::<Option<_>>()?,
+        ),
+    };
+    Some(tier)
 }
 
 impl PriceLookup for GoogleLookup<'_> {
@@ -232,13 +221,14 @@ impl PriceLookup for GoogleLookup<'_> {
         model: &str,
         custom_llm_provider: Option<&str>,
     ) -> Option<PriceRecord> {
-        price_record(record_entry(self.catalog, model, custom_llm_provider)?)
+        let entry = record_entry(self.catalog, model, custom_llm_provider)?;
+        transcode(&entry.prices).ok()
     }
 
     fn raw_cost_map_entry(&self, key: &str) -> Option<PriceRecord> {
         let canonical = self.catalog.lookup.get(key)?;
         let entry = self.catalog.entries.get(canonical.as_ref())?;
-        price_record(entry)
+        transcode(&entry.prices).ok()
     }
 
     fn effective_priced_model(
@@ -246,11 +236,15 @@ impl PriceLookup for GoogleLookup<'_> {
         model: &str,
         custom_llm_provider: Option<&str>,
     ) -> Option<PricedModel> {
+        let prices = &record_entry(self.catalog, model, custom_llm_provider)?.prices;
         Some(PricedModel {
-            record: self.effective_model_info(model, custom_llm_provider)?,
-            tiered_pricing: Vec::new(),
-            off_peak_pricing: None,
-            off_peak_cache_read_present: false,
+            record: transcode(prices).ok()?,
+            tiered_pricing: prices.tiers.iter().map(token_tier).collect::<Option<_>>()?,
+            off_peak_pricing: transcode(&prices.off_peak).ok()?,
+            off_peak_cache_read_present: prices
+                .off_peak
+                .as_ref()
+                .is_some_and(|block| block.cache_read_input_token_cost.is_some()),
         })
     }
 }

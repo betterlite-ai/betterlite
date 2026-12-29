@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::super::view::FullPrices;
-use super::{CostService, ProviderFormulas, hf_service};
+use super::{CATALOG, CostService, ProviderFormulas};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::model_metadata_resolution::hf_config::HF_CONFIG_BASE_URL;
@@ -48,7 +48,7 @@ pub(super) fn snapshot(raw: &str) -> Arc<CatalogSnapshot> {
 }
 #[test]
 fn full_prices_preserve_all_catalog_views() {
-    let (service, _log) = hf_service(1);
+    let service = live_service(Arc::new(CatalogStore::from(snapshot(CATALOG))));
     let view = service.lookup.load();
     let prices = FullPrices(&view, None);
     let model = "gpt-4o";

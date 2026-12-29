@@ -335,6 +335,8 @@ fn default_token_and_character_policies_report_their_provider() {
     let extras = PromptExtras::default();
     let token = TokenPriceRequest {
         catalog: &ModelCatalog::default(),
+        moment: DateTime::UNIX_EPOCH,
+        database: &TimeZoneDatabase::none(),
         provider: "p-token",
         model: "m",
         usage: &usage,
@@ -344,6 +346,8 @@ fn default_token_and_character_policies_report_their_provider() {
     };
     let character = CharacterPriceRequest {
         catalog: &ModelCatalog::default(),
+        moment: DateTime::UNIX_EPOCH,
+        database: &TimeZoneDatabase::none(),
         provider: "p-character",
         model: "m",
         prompt_characters: None,

@@ -24,7 +24,9 @@ use betterlite_models::token_cost::prompt_overlap::PromptExtras;
 use betterlite_openai::api::rerank_contracts::records::RerankBilledUnits;
 use betterlite_provider::pricing::grounding::ProviderFormulas;
 use betterlite_tokenizer::count::error::CountError;
+use chrono::DateTime;
 use indexmap::IndexMap;
+use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 use serde::Deserialize as _;
 use serde::de::value::{Error as ParseError, StrDeserializer};
@@ -380,7 +382,6 @@ fn service_cost_native_policy_delegates_vertex_routes() {
 
 #[test]
 fn service_cost_native_policy_delegates_token_and_character_cost() {
-    let pricing = ProviderPricing;
     let usage = CostUsage {
         prompt_tokens: 1000,
         completion_tokens: 500,
@@ -390,33 +391,34 @@ fn service_cost_native_policy_delegates_token_and_character_cost() {
         cache_read_tokens: None,
         numeric_extras: BTreeMap::new(),
     };
-    let extras = PromptExtras::default();
     let token = TokenPriceRequest {
         catalog: &BundledCatalog::default().get(),
+        moment: DateTime::UNIX_EPOCH,
+        database: &TimeZoneDatabase::none(),
         provider: "vertex_ai",
         model: "gemini-2.0-flash",
         usage: &usage,
-        prompt_extras: &extras,
+        prompt_extras: &PromptExtras::default(),
         service_tier: None,
         vertex_location: None,
     };
-    let token_cost = pricing.token_cost(&token).expect("the token cost prices");
+    let token_cost = ProviderPricing.token_cost(&token).unwrap();
     assert_eq!(token_cost.prompt_cost, dec("0.00015"));
     assert_eq!(token_cost.completion_cost, dec("0.0003"));
     let character = CharacterPriceRequest {
         catalog: &BundledCatalog::default().get(),
+        moment: DateTime::UNIX_EPOCH,
+        database: &TimeZoneDatabase::none(),
         provider: "vertex_ai",
         model: "chirp",
         prompt_characters: Some(1000),
         completion_characters: Some(2000),
         usage: &usage,
-        prompt_extras: &extras,
+        prompt_extras: &PromptExtras::default(),
         service_tier: None,
         vertex_location: None,
     };
-    let char_cost = pricing
-        .character_cost(&character)
-        .expect("the character cost prices");
+    let char_cost = ProviderPricing.character_cost(&character).unwrap();
     assert_eq!(char_cost.prompt_cost, dec("0.03"));
     assert_eq!(char_cost.completion_cost, dec("0"));
 }

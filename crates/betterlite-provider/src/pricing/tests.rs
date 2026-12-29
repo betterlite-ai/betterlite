@@ -12,6 +12,8 @@ use betterlite_models::price_lookup::PriceRecord;
 use betterlite_models::token_cost::prompt_overlap::PromptExtras;
 use betterlite_models::usage_sum::Usage;
 use betterlite_openai::api::rerank_contracts::records::RerankBilledUnits;
+use chrono::DateTime;
+use jiff::tz::TimeZoneDatabase;
 
 use super::ProviderPricing;
 
@@ -29,6 +31,8 @@ fn an_uninstalled_token_or_character_formula_is_a_typed_unavailable_adapter() {
     let extras = PromptExtras::default();
     let token = TokenPriceRequest {
         catalog: &ModelCatalog::default(),
+        moment: DateTime::UNIX_EPOCH,
+        database: &TimeZoneDatabase::none(),
         provider: "deepseek",
         model: "chat",
         usage: &usage,
@@ -38,6 +42,8 @@ fn an_uninstalled_token_or_character_formula_is_a_typed_unavailable_adapter() {
     };
     let character = CharacterPriceRequest {
         catalog: &ModelCatalog::default(),
+        moment: DateTime::UNIX_EPOCH,
+        database: &TimeZoneDatabase::none(),
         provider: "vertex_ai",
         model: "gemini",
         prompt_characters: Some(1),
