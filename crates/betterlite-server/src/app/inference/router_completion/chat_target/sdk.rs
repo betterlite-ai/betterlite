@@ -1,6 +1,7 @@
 use std::sync::PoisonError;
 use std::time::Instant;
 
+use betterlite_bedrock::aws_settings::AUTHENTICATION_PARAMS;
 use betterlite_config::types::LiteLlmParams;
 use betterlite_logging::logging_pre_post::masking::mask_api_base;
 use betterlite_logging::logging_state::updates::{CallUpdate, update_environment_variables};
@@ -8,7 +9,6 @@ use betterlite_models::decisions::Json;
 use betterlite_models::params::{ParameterError, ParameterMapping};
 use betterlite_models::resolution::{ResolutionError, ResolutionRequest, ResolvedModel, resolve};
 use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_provider::bedrock_dispatch::gateway::ROUTED_BEDROCK;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_setup::function_setup::environment::{
@@ -192,8 +192,11 @@ impl ChatTarget {
     ) -> Result<CallOutcome, CallError> {
         let deployment = self.pick(&request)?;
         let started = Instant::now();
-        let (calls, bedrock) = self.bounded_calls(&deployment, &request).await?;
-        request.retain(|name, _| name != STARTUP_INDEX && !bedrock.contains_key(name));
+        let calls = self.bounded_calls(&deployment, &request).await?;
+        request.shift_remove(STARTUP_INDEX);
+        if calls.bedrock_key.is_some() {
+            request.retain(|name, _| !AUTHENTICATION_PARAMS.contains(&name.as_str()));
+        }
         let usage = calls.executor.mock.usage;
         let bridge = self.client.bridge();
         let deadline = Deadline(deployment.timeout.saturating_sub(started.elapsed()));
@@ -202,9 +205,7 @@ impl ChatTarget {
         inner.mock.usage = usage;
         inner.ports.logging = &prepared;
         inner.ports.model_metadata = self;
-        let fake = Runtime {
-            start: Instant::now(),
-        };
+        let fake = Runtime { start: started };
         let asynchronous;
         let target: &dyn CallTarget = match self.leg {
             Leg::Async => {
@@ -217,11 +218,10 @@ impl ChatTarget {
             }
             Leg::Blocking => &inner,
         };
-        let dispatch = match attempt {
-            Attempt::Call => target.call(request, logging),
-            Attempt::Retry => target.retry(request, logging),
-        };
-        ROUTED_BEDROCK.scope(bedrock, dispatch).await
+        match attempt {
+            Attempt::Call => target.call(request, logging).await,
+            Attempt::Retry => target.retry(request, logging).await,
+        }
     }
 
     pub(super) async fn direct(

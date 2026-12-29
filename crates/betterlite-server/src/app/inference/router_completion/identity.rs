@@ -4,7 +4,6 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use betterlite_bedrock::aws_settings::AUTHENTICATION_PARAMS;
 use betterlite_config::tls::TlsPolicyError;
 use betterlite_config::types::Config;
 use betterlite_http::proxy::ProxiedClient;
@@ -93,12 +92,11 @@ impl ChatTarget {
         &self,
         deployment: &ChatDeployment,
         request: &JsonObject,
-    ) -> Result<(Arc<ChatCalls>, JsonObject), TlsOverride> {
+    ) -> Result<Arc<ChatCalls>, TlsOverride> {
         let id = &deployment.model_id;
         let shared = &self.client.calls;
-        let mut bedrock = JsonObject::new();
         if !request.contains_key(STARTUP_INDEX) {
-            return Ok((Arc::clone(shared), bedrock));
+            return Ok(Arc::clone(shared));
         }
         let index = position(request);
         let root = &shared.executor.client;
@@ -114,32 +112,11 @@ impl ChatTarget {
         let unique = index.is_some() && variant.is_none() && !root.network_mock;
         let overrides = changed.is_some() || legacy.is_some() || key.is_some();
         if unique && !overrides && !request.contains_key("mock_timeout") {
-            return Ok((Arc::clone(shared), bedrock));
+            return Ok(Arc::clone(shared));
         }
         let client = self.attempt_client(variant.or(configured), changed).await?;
         let mock = self.selected_mock(key.as_ref().unwrap_or(id), index);
-        if key.is_some() {
-            let defaults = &deployment.drop_policy.additional_drop_params;
-            let drops = request.get("additional_drop_params");
-            bedrock = AUTHENTICATION_PARAMS
-                .into_iter()
-                .filter_map(|field| {
-                    let name = field.to_owned();
-                    let dropped = name.ends_with("_endpoint")
-                        && if let Some(Json::List(fields)) = drops {
-                            fields.contains(&Json::Text(name.clone()))
-                        } else {
-                            defaults.contains(&name)
-                        };
-                    let value = dropped
-                        .then_some(&Json::Null)
-                        .or_else(|| request.get(&name))?;
-                    Some((name, value.clone()))
-                })
-                .collect();
-        }
-        let calls = isolated(shared, client, mock, legacy, key);
-        Ok((Arc::new(calls), bedrock))
+        Ok(Arc::new(isolated(shared, client, mock, legacy, key)))
     }
 
     fn selected_mock(&self, id: &str, index: Option<usize>) -> MockSettings {

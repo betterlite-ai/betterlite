@@ -18,7 +18,6 @@ use betterlite_context::bedrock_config_selection::chat::BedrockChatConfigTag as 
 use betterlite_error::{envelope::WireField, proxy_exception::openai_error_type_for};
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
-use betterlite_models::model_registration::JsonObject;
 use betterlite_models::params::ParameterError;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use futures_util::FutureExt as _;
@@ -28,10 +27,6 @@ use http::HeaderMap;
 use std::sync::{Mutex, PoisonError};
 use std::{error::Error as Cause, io::Error, sync::Arc};
 use std::{fmt, ptr};
-
-tokio::task_local! {
-    pub static ROUTED_BEDROCK: JsonObject;
-}
 
 #[derive(Clone)]
 #[rustfmt::skip]
@@ -193,14 +188,10 @@ impl Adapter for BedrockChat {
     // a Runtime, Mantle or Nova chat reads its get_secret names here, so the sync prepare and execute both see the per-call values
     async fn credentials<'call>(
         &'call self,
-        request: &'call OperationRequest,
+        _request: &'call OperationRequest,
         deployment: &'call mut Deployment,
     ) -> Result<(), OperationError> {
-        let chat = match request.kind() {
-            RequestKind::Chat(chat) => Some(chat),
-            RequestKind::Stream(_) | RequestKind::Embedding(_) | RequestKind::Other => None,
-        };
-        credentials::stage(*self, chat, deployment).await
+        credentials::stage(*self, deployment).await
     }
 
 #[rustfmt::skip]

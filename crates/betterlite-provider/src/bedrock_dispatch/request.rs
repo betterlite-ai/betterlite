@@ -1,4 +1,3 @@
-use super::credentials;
 use super::gateway::{rejected, unavailable};
 use super::runtime::{BedrockRuntime, call_values};
 use super::{BedrockChat, Call, Completion, compose, runtime_route, selection};
@@ -20,21 +19,20 @@ pub(super) fn parameters( chat: &ChatOperation, deployment: &Deployment, stream:
     let fields = chat_request_fields(&chat.request)?.params;
     let (policy, _global) = parameter_policy(&fields, deployment)?;
     let mut optional: ParamMap = convert(fields)?;
-    let headers = merged_headers(&mut optional, &deployment.model)?;
-    optional.retain(|name, _| !AUTHENTICATION_PARAMS.contains(&name.as_str()));
     let plan = BedrockPlanRequest {
         model: deployment.model.clone(),
         api_base: Some(deployment.api_base.clone()).filter(|value| !value.is_empty()),
         request_params: optional.clone(),
         additional_drop_params: policy.additional_drop_params,
         model_id: optional.get("model_id").map(convert).transpose()?.flatten(),
-        aws_region_name: credentials::setting((!stream).then_some(chat), "aws_region_name", None)?,
+        aws_region_name: None,
         aws_bedrock_runtime_endpoint: None,
         settings: BedrockAwsSettings::default(),
         price_map: ParamMap::new(),
         converse_models: IndexSet::new(),
         request_metadata_owned: false,
     };
+    let headers = merged_headers(&mut optional, &plan.model)?;
     let prompts = optional
         .shift_remove("custom_prompt_dict")
         .map(convert)
@@ -70,6 +68,7 @@ fn filter(optional: &mut ParamMap, plan: &BedrockPlanRequest, provider: BedrockC
                     | "drop_params"
                     | "aws_bedrock_client"
             )
+            && !AUTHENTICATION_PARAMS.contains(&name.as_str())
             && !plan.additional_drop_params.contains(name)
     });
     if stream && !direct_mantle {
@@ -88,7 +87,7 @@ pub(super) fn configure( shared: &AnthropicRuntime, runtime: &BedrockRuntime, in
         session_region: values.session_region.map(str::to_owned),
         aws_bedrock_runtime_endpoint: values.runtime_endpoint.map(str::to_owned),
     };
-    input.plan.aws_region_name = input.plan.aws_region_name.take().or_else(|| aws.region_name.clone());
+    input.plan.aws_region_name.clone_from(&aws.region_name);
     if input.prompts.is_empty() {
         input.prompts = convert(runtime.invoke.resolve(index).custom_prompt_dict)?;
     }

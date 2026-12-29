@@ -1,15 +1,12 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
-use betterlite_bedrock::aws_settings::sources::Credentials;
-use betterlite_bedrock::signing::json_post::{JsonPost, sign_aws_json_post};
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::mock_response::MockResponse;
 use betterlite_error::error::ErrorClass;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::request::Request;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
 use betterlite_provider::bedrock_dispatch::runtime::identity;
@@ -20,9 +17,7 @@ use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::types::Deployment;
 use betterlite_server_management::python_hooks::PythonHooks;
-use chrono::NaiveDateTime;
 use rstest::rstest;
-use secrecy::SecretString;
 use serde_json::Number;
 
 use super::identities::assert_provider_reply;
@@ -129,7 +124,7 @@ async fn matching_id_cannot_substitute_a_siblings_mock(#[case] index: usize, #[c
         .clients
         .update(&deployment, &mut request)
         .unwrap();
-    let (calls, _) = target(&state)
+    let calls = target(&state)
         .picker
         .attempt_calls(&state.executor.deployments[index], &request)
         .await
@@ -160,14 +155,14 @@ async fn a_unique_row_reuses_the_startup_client_unless_tls_changes() {
     let chat = target(&state);
     let mut request = RequestMap::new();
     request.insert(STARTUP_INDEX.to_owned(), Json::Number(Number::from(0_u32)));
-    let (shared, _) = chat
+    let shared = chat
         .picker
         .attempt_calls(&state.executor.deployments[0], &request)
         .await
         .unwrap();
     assert!(Arc::ptr_eq(&shared, &chat.picker.client.calls));
     request.insert("mock_timeout".to_owned(), Json::Bool(false));
-    let (suppressed_timeout, _) = chat
+    let suppressed_timeout = chat
         .picker
         .attempt_calls(&state.executor.deployments[0], &request)
         .await
@@ -175,13 +170,13 @@ async fn a_unique_row_reuses_the_startup_client_unless_tls_changes() {
     assert!(!Arc::ptr_eq(&suppressed_timeout, &shared));
     request.shift_remove("mock_timeout");
     request.insert("ssl_verify".to_owned(), Json::Bool(false));
-    let (changed, _) = chat
+    let changed = chat
         .picker
         .attempt_calls(&state.executor.deployments[0], &request)
         .await
         .unwrap();
     assert!(!Arc::ptr_eq(&changed, &shared));
-    let (again, _) = chat
+    let again = chat
         .picker
         .attempt_calls(&state.executor.deployments[0], &request)
         .await
@@ -224,7 +219,7 @@ async fn check_replacement(
     );
     request.extend(deployment.litellm_params.clone());
     let picked = chat.picker.pick(&request).unwrap();
-    let (calls, _) = chat.picker.attempt_calls(&picked, &request).await.unwrap();
+    let calls = chat.picker.attempt_calls(&picked, &request).await.unwrap();
     assert!(calls.executor.mock.responses.is_empty());
     assert!(calls.executor.client.deployments.is_empty());
 }
@@ -273,7 +268,7 @@ model_list:
     let chat = target(&state);
     let mut request = RequestMap::new();
     request.insert(STARTUP_INDEX.to_owned(), Json::Number(Number::from(0_u32)));
-    let (selected, _) = chat
+    let selected = chat
         .picker
         .attempt_calls(&state.executor.deployments[0], &request)
         .await
@@ -281,7 +276,7 @@ model_list:
     assert!(selected.executor.mock.responses.is_empty());
     assert!(selected.executor.client.network_mock);
     request.insert("ssl_verify".to_owned(), Json::Bool(false));
-    let (changed, _) = chat
+    let changed = chat
         .picker
         .attempt_calls(&state.executor.deployments[0], &request)
         .await
@@ -313,7 +308,7 @@ async fn wildcard_expansion_keeps_the_startup_client() {
         .unwrap();
     assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(0_u32)));
     let chat = target(&state);
-    let (calls, _) = chat
+    let calls = chat
         .picker
         .attempt_calls(&state.executor.deployments[0], &request)
         .await
@@ -681,7 +676,7 @@ async fn bedrock_regions_distinguish_rows_with_the_same_public_identity(
     assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(index)));
     let selected = &state.executor.deployments[index];
     assert_eq!(selected.model_id, "shared");
-    let (calls, _) = target(&state)
+    let calls = target(&state)
         .picker
         .attempt_calls(selected, &request)
         .await
@@ -764,7 +759,7 @@ async fn live_bedrock_row_cannot_inherit_the_startup_aws_credentials() {
     request.extend(live.litellm_params);
     let chat = target(&state);
     let selected = chat.picker.pick(&request).unwrap();
-    let (calls, _) = chat
+    let calls = chat
         .picker
         .attempt_calls(&selected, &request)
         .await
@@ -834,7 +829,7 @@ async fn bedrock_numeric_references_keep_the_original_id_and_runtime() {
     assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(0_u32)));
     let selected = &state.executor.deployments[0];
     assert_eq!(selected.model_id, generated);
-    let (calls, _) = target(&state)
+    let calls = target(&state)
         .picker
         .attempt_calls(selected, &request)
         .await
@@ -874,113 +869,10 @@ async fn identical_concatenated_parameters_cannot_share_a_mock() {
         .update(&attempt_row(real), &mut request)
         .unwrap();
     assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(1_u32)));
-    let (calls, _) = target(&state)
+    let calls = target(&state)
         .picker
         .attempt_calls(&state.executor.deployments[1], &request)
         .await
         .unwrap();
     assert!(calls.executor.mock.responses.is_empty());
-}
-
-#[rstest]
-#[case::live(true, "bedrock/chat_completions/test")]
-#[case::request_override(false, "bedrock/chat_completions/test")]
-#[case::mantle_override(false, "bedrock_mantle/test")]
-#[tokio::test]
-async fn bedrock_signs_with_the_effective_aws_settings(#[case] live: bool, #[case] model: &str) {
-    let upstream = answering();
-    let source = format!("model_list:
-  - model_name: chat
-    model_info: {{id: shared, db_model: true}}
-    litellm_params: {{model: {model}, api_base: 'http://{}', aws_access_key_id: file-access, aws_secret_access_key: file-secret, aws_region_name: us-east-1}}
-router_settings: {{num_retries: 0}}", upstream.address);
-    let state = state_from(&source, &BTreeMap::new());
-    assert!(install_router(&state, false));
-    let router = router_completion(&state).unwrap().completion;
-    let mut request = chat_request();
-    let settings: RequestMap = serde_json::from_str(r#"{"aws_access_key_id":"chosen-access","aws_secret_access_key":"chosen-secret","aws_session_token":"chosen-token","aws_region_name":"eu-west-1"}"#).unwrap();
-    if live {
-        let handle = state.shared.router.get().unwrap();
-        let mut catalog = (*handle.catalog_snapshot()).clone();
-        catalog.models[0].litellm_params.extend(settings);
-        *handle.catalog.write().unwrap() = Arc::new(catalog);
-    } else {
-        request.extend(settings);
-        request.insert(
-            "aws_sts_endpoint".to_owned(),
-            Json::Text("://untrusted".to_owned()),
-        );
-    }
-    let answer = router.acompletion(request, None, None).await.unwrap();
-    assert_provider_reply(answer, "shared");
-    assert_selected_signature(&upstream.finish().unwrap());
-}
-
-#[tokio::test]
-async fn converse_signs_with_request_credentials() {
-    let body = r#"{"output":{"message":{"role":"assistant","content":[{"text":"converse answer"}]}},"stopReason":"end_turn","usage":{"inputTokens":3,"outputTokens":2,"totalTokens":5}}"#;
-    let upstream = serve(
-        reply("200 OK", &[("content-type", "application/json")], body),
-        Duration::ZERO,
-    )
-    .unwrap();
-    let source = format!("model_list:
-  - model_name: chat
-    model_info: {{id: shared}}
-    litellm_params: {{model: bedrock/converse/test, api_base: 'http://{}', aws_access_key_id: file-access, aws_secret_access_key: file-secret, aws_region_name: us-east-1}}
-router_settings: {{num_retries: 0}}", upstream.address);
-    let state = state_from(&source, &BTreeMap::new());
-    assert!(install_router(&state, false));
-    let router = router_completion(&state).unwrap().completion;
-    let mut request = chat_request();
-    let overrides: RequestMap = serde_json::from_str(r#"{"aws_access_key_id":"chosen-access","aws_secret_access_key":"chosen-secret","aws_session_token":"chosen-token","aws_region_name":"eu-west-1"}"#).unwrap();
-    request.extend(overrides);
-    let AsyncAnswer::Response(answer) = router.acompletion(request, None, None).await.unwrap()
-    else {
-        panic!("expected a buffered Converse reply");
-    };
-    assert!(
-        serde_json::to_string(&answer)
-            .unwrap()
-            .contains("converse answer")
-    );
-    assert_selected_signature(&upstream.finish().unwrap());
-}
-
-fn assert_selected_signature(sent: &Request) {
-    let fields = sent
-        .head
-        .lines()
-        .filter_map(|line| line.split_once(": "))
-        .map(|(key, value)| (key.to_ascii_lowercase(), value))
-        .collect::<BTreeMap<_, _>>();
-    let time = NaiveDateTime::parse_from_str(fields["x-amz-date"], "%Y%m%dT%H%M%SZ").unwrap();
-    let path = sent.line.split_ascii_whitespace().nth(1).unwrap();
-    let expected = sign_aws_json_post(JsonPost {
-        service_name: "bedrock",
-        region: Some("eu-west-1"),
-        url: &format!("http://{}{path}", fields["host"]),
-        body: &sent.body,
-        headers: &[("content-type".to_owned(), fields["content-type"].to_owned())],
-        credentials: &Credentials {
-            access_key_id: SecretString::from("chosen-access"),
-            secret_access_key: SecretString::from("chosen-secret"),
-            session_token: Some(SecretString::from("chosen-token")),
-        },
-        now: SystemTime::from(time.and_utc()),
-    })
-    .unwrap();
-    let signature = expected
-        .headers
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
-        .unwrap();
-    assert_eq!(fields["authorization"], signature.1);
-    let headers = sent.head.to_lowercase();
-    assert!(headers.contains("authorization: aws4-hmac-sha256 credential=chosen-access/"));
-    assert!(headers.contains("/eu-west-1/bedrock/aws4_request"));
-    assert!(headers.contains("x-amz-security-token: chosen-token"));
-    assert!(!sent.body.contains("chosen-secret"));
-    assert!(!sent.body.contains(STARTUP_INDEX));
-    assert!(!headers.contains("file-access"));
 }

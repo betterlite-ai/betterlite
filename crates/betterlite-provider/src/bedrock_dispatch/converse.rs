@@ -1,4 +1,3 @@
-use super::credentials;
 use super::gateway::{classified, malformed, unavailable};
 use super::runtime::{call_values, regions};
 use super::transform::{Environment, Inputs};
@@ -130,11 +129,11 @@ impl RerankTransport for Buffered {
 #[rustfmt::skip]
 pub(super) async fn prepare<'env>( input: &Inputs<'_>, shared: &AnthropicRuntime, environment: &mut Environment<'env>, catalogs: &CatalogSources<'env>, settings: ConverseSettings<'_>, ) -> Result<Signed, OperationError> {
     let runtime = input.runtime;
-    let aws = credentials::settings(input)?;
+    let aws = runtime.settings.deployments.get(input.index).ok_or_else(unavailable)?;
     let sources=runtime.sources; let now=(sources.now)();
     let gateway = Gateway { client: &runtime.remote.client, signed: Mutex::new(None) }; let betas = shared.beta.matrix().await;
     let deps = ConverseDeps {
-        credentials: &Identity(&runtime.credentials, &aws), signer: &gateway, factory: &gateway,
+        credentials: &Identity(&runtime.credentials, aws), signer: &gateway, factory: &gateway,
         supplied_buffered: None, supplied_stream: None, ids: Arc::new(sources),
         clock: sources.clock,
         redactor: &shared.redactor, betas: &betas, now,
@@ -143,7 +142,6 @@ pub(super) async fn prepare<'env>( input: &Inputs<'_>, shared: &AnthropicRuntime
     let headers: Vec<_> = call.headers.iter().map(|(key, value)| (key.clone(), value.clone())).collect();
     let messages:Vec<_>=convert(&input.chat.request.messages)?;
     let mut request=call_input(input, settings,&messages,&headers)?;
-    if let Some(region)=&aws.region_name{request.optional_params.insert("aws_region_name".to_owned(),convert(region)?);}
     let assembly = ConverseAssembly {
         environment, lookup: shared, catalogs, packaged: &shared.catalog, model_cost: &call.price_map,
         media: ConverseMedia { remote: &runtime.remote, new_id: &|| (sources.clock.next_id)().to_string() },
@@ -184,7 +182,8 @@ fn call_input<'request>(input:&'request Inputs<'_>, settings:ConverseSettings<'r
     let region_inputs=regions(aws,values);
     let mut params:Object=convert(&call.metadata)?;
     params.insert("custom_prompt_dict".to_owned(), convert(&call.prompts)?);
-    let optional_params=call.optional.clone();
+    let mut optional_params=call.optional.clone();
+    if let Some(region)=&aws.region_name{optional_params.insert("aws_region_name".to_owned(),convert(region)?);}
     Ok(ConverseCall {
         model: &call.model, messages,
         optional_params, litellm_params: params,

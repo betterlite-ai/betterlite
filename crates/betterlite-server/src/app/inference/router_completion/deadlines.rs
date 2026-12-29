@@ -170,7 +170,7 @@ impl ChatTarget {
         &self,
         deployment: &ChatDeployment,
         request: &RequestMap,
-    ) -> Result<(Arc<ChatCalls>, RequestMap), CallError> {
+    ) -> Result<Arc<ChatCalls>, CallError> {
         let (message, provider) = if matches!(request.get("mock_timeout"), Some(Json::Bool(true))) {
             sleep(deployment.timeout).await;
             (CompletionRequestError::MockTimeout.to_string(), "openai")
