@@ -35,7 +35,10 @@ pub struct SyncClient(Arc<LiveSyncClient>, Option<(Handle, LiveAsyncClient)>);
 
 impl SyncClient {
     // Like LiveSyncClient, this runs on a blocking thread. Use the same slot map and sockets as discovery.
-    pub fn query<T: FromRedisValue>(&self, command: &redis::Cmd) -> Result<T, ClientReuseError> {
+    pub fn query<T>(&self, command: &redis::Cmd) -> Result<T, ClientReuseError>
+    where
+        T: FromRedisValue,
+    {
         if let Some((runtime, opened)) = &self.1 {
             return Ok(runtime.block_on(opened.query(command))?);
         }

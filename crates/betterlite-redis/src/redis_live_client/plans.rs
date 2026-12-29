@@ -157,7 +157,7 @@ impl ConnectionPlan for ClusterPlan {
 fn protocol(value: Option<&PassthroughValue>) -> ProtocolVersion {
     let version = match value {
         Some(PassthroughValue::Text(text)) => number::<u64>("protocol", text).ok().flatten(),
-        Some(PassthroughValue::Number(value)) => value.as_u64(),
+        Some(PassthroughValue::Number(numeric)) => numeric.as_u64(),
         _ => None,
     };
     if version == Some(3) {
