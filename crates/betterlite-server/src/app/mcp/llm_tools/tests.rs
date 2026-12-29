@@ -162,6 +162,8 @@ fn model_reply(body: &JsonValue, first: bool) -> Response {
         responses_events(&data)
     }
 }
+const TERMINAL_PROVIDER_FIELDS: &str =
+    r#"{"citations":["source"],"hidden_params":{},"id":"provider-id","created":1700000001}"#;
 fn chat_events(mut data: JsonValue) -> Response {
     let choice = &mut data["choices"][0];
     let mut delta = choice["message"].take();
@@ -173,7 +175,8 @@ fn chat_events(mut data: JsonValue) -> Response {
     data["choices"] = json!([{"index":0,"delta":delta,"finish_reason":null}]);
     let mut end = data.clone();
     if reason == "tool_calls" {
-        end["provider_specific_fields"] = json!({"citations":["source"]});
+        data["provider_specific_fields"] = json!({"citations":["first"]});
+        end["provider_specific_fields"] = serde_json::from_str(TERMINAL_PROVIDER_FIELDS).unwrap();
     }
     end["choices"] = json!([{"index":0,"delta":{},"finish_reason":reason}]);
     sse(&[data, end])
@@ -473,11 +476,14 @@ async fn chat_auto_streams() {
     let body = exchange("/v1/chat/completions", true, &record).await;
     let mut events = body.lines().filter_map(|line| line.strip_prefix("data:"));
     let frame: JsonValue = serde_json::from_str(events.next().unwrap()).unwrap();
-    assert!(frame.get("provider_specific_fields").is_none());
+    assert_eq!(frame["provider_specific_fields"]["citations"][0], "first");
+    assert!(frame.get("citations").is_none());
+    assert!(frame.get("hidden_params").is_none());
     let tools = &frame["choices"][0]["delta"]["provider_specific_fields"]["mcp_list_tools"];
     assert_eq!(tools[0]["function"]["name"], "alpha-echo");
     let end: JsonValue = serde_json::from_str(events.next().unwrap()).unwrap();
-    assert_eq!(end["provider_specific_fields"]["citations"][0], "source");
+    let provider_fields: JsonValue = serde_json::from_str(TERMINAL_PROVIDER_FIELDS).unwrap();
+    assert_eq!(end["provider_specific_fields"], provider_fields);
     let fields = &end["choices"][0]["delta"]["provider_specific_fields"];
     assert_eq!(fields["mcp_tool_calls"][0]["id"], "call_1");
     assert_eq!(fields["mcp_call_results"][0]["tool_call_id"], "call_1");
