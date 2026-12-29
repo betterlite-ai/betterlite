@@ -37,6 +37,7 @@ pub struct UpstreamFacts {
     pub headers: HeaderMap,
     pub elapsed: Duration,
     pub per_read_timeout: bool,
+    pub extra: Headers,
 }
 
 // The OpenAI SDK over betterlite's pooled outbound client; max_retries is not applied because the pool never retries
@@ -76,7 +77,6 @@ impl ClientConstructor for HttpCompletionConstructor {
             organization: arguments.organization.clone(),
             timeout,
             facts: Arc::clone(&self.facts),
-            extra: Headers::new(),
         }))
     }
 }
@@ -90,7 +90,6 @@ pub struct HttpCompletionSdk {
     organization: Option<String>,
     timeout: Duration,
     facts: Arc<Mutex<Option<UpstreamFacts>>>,
-    extra: Headers,
 }
 
 struct Prepared {
@@ -164,10 +163,10 @@ impl HttpCompletionSdk {
         };
         let mut overridden = HashSet::new();
         let legacy = fields.iter().map(|(name, value)| (name, value.as_str()));
-        let live = self.extra.iter();
-        let secrets = live.map(|(name, value)| (name, Some(value.0.expose_secret())));
-        for (name, value) in legacy.chain(secrets) {
-            let text = value.ok_or_else(|| SdkError::Other {
+        let state = self.facts.lock().unwrap_or_else(PoisonError::into_inner);
+        let live = state.iter().flat_map(|facts| &facts.extra);
+        for (name, raw) in legacy.chain(live.map(|(id, val)| (id, Some(val.0.expose_secret())))) {
+            let text = raw.ok_or_else(|| SdkError::Other {
                 message: format!("the extra header {name} is not a string"),
             })?;
             let header_name =
@@ -268,7 +267,7 @@ fn record_facts(facts: &Mutex<Option<UpstreamFacts>>, headers: &HeaderMap, elaps
     *facts.lock().unwrap_or_else(PoisonError::into_inner) = Some(UpstreamFacts {
         headers: headers.clone(),
         elapsed,
-        per_read_timeout: false,
+        ..UpstreamFacts::default()
     });
 }
 
@@ -287,9 +286,8 @@ pub fn prepare_stream(
     mut call: CompletionSend<'_>,
 ) -> Result<PendingStream, TextCompletionFailure> {
     let facts = UpstreamFacts {
-        headers: HeaderMap::new(),
-        elapsed: Duration::ZERO,
         per_read_timeout: call.request.request.acompletion,
+        ..UpstreamFacts::default()
     };
     let transport = executor.transport(&mut call, &Arc::new(Mutex::new(Some(facts))));
     let provider = executor.route(call.deployment).text_provider();

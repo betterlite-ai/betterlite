@@ -1,6 +1,6 @@
 use super::catalog::CompletionCatalog;
 use super::http::headers::{ExtraHeaders, ScopedHeaders};
-use super::map_extra_body_params;
+use super::{TransportRequest, Value, map_extra_body_params};
 use crate::chat::deployment::request_params::merged_request;
 use crate::fireworks_ai_chat_params::supported::accepts_text_param;
 use crate::openai_base_config::{CatalogCapabilities, Object};
@@ -23,7 +23,6 @@ use betterlite_models::{
 };
 use betterlite_paths::paths::{Document, PathLimits, delete::remove};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
-use serde_json::Value;
 use std::{collections::BTreeSet, fmt};
 
 mod mapping;
@@ -37,7 +36,6 @@ use crate::chat::deployment::ChatDeployment;
 use crate::text_completion_policy::SUPPORTED_PARAMS as TEXT_PARAMS;
 use crate::text_completion_request::{CONTROL_PARAMS, CUSTOM_PROMPT_PARAMS};
 use crate::text_completion_request::{CompletionPrompt, CompletionRequest, PromptRefusal};
-use crate::text_completion_transport::call::TextCompletionRequest as TransportRequest;
 use prepared::PreparedOptions;
 
 const MISSING_PROMPT: &str =
@@ -147,6 +145,12 @@ pub(super) async fn provider_options(
         .map_err(|error| CompletionFailure::new(400, INVALID_TYPE, error.to_string()))?;
     let mut params: Params = convert(&merged_request(deployment, &empty))?;
     params.retain(|name, _| !matches!(name.as_str(), "stream" | "messages"));
+    let bytes = |item: &Value| item.as_str().map_or(usize::MAX, str::len);
+    for key in LISTS {
+        if let Some(Value::Array(items)) = request.passthrough.get(key) {
+            check_size(key, items.iter().map(bytes))?;
+        }
+    }
     params.extend(convert::<Params, _>(request)?);
     for key in CONTROL_PARAMS.into_iter().chain(CUSTOM_PROMPT_PARAMS) {
         params.remove(key);
@@ -186,6 +190,7 @@ pub fn accepts(name: &str) -> bool {
         || OPTIONS.split_whitespace().any(|key| key == name)
 }
 
+pub const LISTS: [&str; 2] = ["additional_drop_params", "allowed_openai_params"];
 pub fn check_size<I>(name: &str, mut lengths: I) -> Result<(), CompletionFailure>
 where
     I: ExactSizeIterator<Item = usize>,

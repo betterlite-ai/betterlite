@@ -35,7 +35,6 @@ use crate::together_ai_completion;
 use self::catalog::{CompletionCatalog, CompletionRoute, route_for};
 use self::failure::PreparationError;
 use self::failure::{CompletionFailure, INTERNAL_ERROR, exception_text, transport_failure};
-use self::http::headers::ProtectedConstructor;
 use self::http::{HttpCompletionConstructor, UpstreamFacts};
 use self::request::prepared::{PreparedOptions, PreparedText};
 use self::request::{fim_request, transport_request};
@@ -204,18 +203,18 @@ impl CompletionExecutor {
         &self,
         call: &mut CompletionSend<'_>,
         facts: &Arc<Mutex<Option<UpstreamFacts>>>,
-    ) -> TextCompletionTransport<ProtectedConstructor> {
-        let mut keyed = call.deployment.clone();
-        keyed.api_key.clone_from(&call.request.request.api_key);
-        // The pooled client owns the live headers. The legacy transport must only receive logging metadata.
+    ) -> TextCompletionTransport<HttpCompletionConstructor> {
+        let mut deployment = call.deployment.clone();
+        deployment.api_key.clone_from(&call.request.request.api_key);
         call.request.request.headers = Some(SecretHeaders::default());
-        let base = HttpCompletionConstructor {
-            client: self.client.clone(),
-            authorization: keyed.credential(),
-            facts: Arc::clone(facts),
-        };
+        let mut state = facts.lock().unwrap_or_else(PoisonError::into_inner);
+        state.get_or_insert_default().extra = take(&mut call.request.headers);
         TextCompletionTransport {
-            constructor: ProtectedConstructor(base, take(&mut call.request.headers)),
+            constructor: HttpCompletionConstructor {
+                client: self.client.clone(),
+                authorization: deployment.credential(),
+                facts: Arc::clone(facts),
+            },
             configs: TRANSFORMS,
             now: system_instant,
             next_id: Uuid::new_v4,
@@ -234,7 +233,7 @@ fn read_reply(reply: TextCompletionReply) -> Result<CompletionResponse, Completi
 }
 
 async fn drive(
-    transport: &TextCompletionTransport<ProtectedConstructor>,
+    transport: &TextCompletionTransport<HttpCompletionConstructor>,
     call: CompletionSend<'_>,
     provider: ProviderId,
 ) -> Result<TextCompletionOutcome, CompletionFailure> {

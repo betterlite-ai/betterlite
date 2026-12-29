@@ -70,7 +70,7 @@ async fn model_specific_support() {
 
 #[rstest]
 #[case::count("0,".repeat(256))]
-#[case::bytes(format!(r#""{}","#, "a".repeat(65_537)))]
+#[case::bytes(format!(r#""{}","#, "a".repeat(0x0001_0001)))]
 fn bounds_before_conversion(
     #[values("additional_drop_params", "allowed_openai_params")] key: &str,
     #[case] items: String,

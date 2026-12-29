@@ -1,4 +1,4 @@
-use crate::text_completion_transport::sdk::{RawCompletion, SdkError, status_error};
+use crate::text_completion_transport::sdk::{RawCompletion, SdkError, StatusError};
 use crate::together_ai_chat::TogetherChatError;
 use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
 use betterlite_error::envelope::WireField;
@@ -118,10 +118,14 @@ pub(super) fn wrapped_failure(
 }
 
 pub(super) fn failed_stream(kind: ClientKind, message: String) -> RawCompletion {
-    let error = match kind {
-        ClientKind::Sync => status_error(500, HeaderMap::new(), message.as_bytes()),
-        ClientKind::Asynchronous => SdkError::Other { message },
-    };
+    let error = SdkError::Status(Box::new(StatusError {
+        status: (kind == ClientKind::Sync).then_some(500),
+        message,
+        headers: HeaderMap::new(),
+        error_type: None,
+        param: None,
+        code: None,
+    }));
     RawCompletion::Stream {
         status: 200,
         headers: HeaderMap::new(),
