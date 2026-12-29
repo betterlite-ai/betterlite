@@ -14,8 +14,10 @@ use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_video::executor::VideoEntry;
 
 use super::VideoSession::{self, Characters, Edits, Jobs};
+use super::{Access, unavailable};
 
 pub(super) struct Entry {
+    pub(super) access: Access,
     pub(super) kind: VideoCallKind,
     pub(super) session: VideoSession,
 }
@@ -43,6 +45,28 @@ fn with_model(mut reply: VideoReply, id: Option<String>) -> VideoReply {
     reply
 }
 
+impl Entry {
+    fn selected_id(&self, args: &VideoCallArgs) -> Result<Option<String>, GenericError> {
+        let info = args.fields.get("model_info");
+        let model_id = info
+            .and_then(|item| item.get("id"))
+            .and_then(JsonValue::as_str);
+        if let Some(owner) = info
+            .and_then(|item| item.get("team_id"))
+            .and_then(JsonValue::as_str)
+        {
+            match &self.access {
+                Access::Admin => {}
+                Access::Team(team) if team == owner => {}
+                Access::Team(_) | Access::Unscoped => {
+                    return Err(unavailable(model_id.unwrap_or_default(), 403));
+                }
+            }
+        }
+        Ok(model_id.map(str::to_owned))
+    }
+}
+
 #[async_trait]
 impl VideoEntry for Entry {
     async fn call(&self, args: VideoCallArgs) -> Result<VideoReply, ErrorClass> {
@@ -52,12 +76,7 @@ impl VideoEntry for Entry {
     }
 
     async fn call_with_headers(&self, args: VideoCallArgs) -> Result<VideoReply, GenericError> {
-        let model_id = args
-            .fields
-            .get("model_info")
-            .and_then(|info| info.get("id"))
-            .and_then(JsonValue::as_str)
-            .map(str::to_owned);
+        let model_id = self.selected_id(&args)?;
         let result = match (&self.session, self.kind) {
             (Jobs(sdk), Content) => sdk.content(args.fields).await.map(VideoReply::Bytes),
             (Jobs(sdk), Remix) => sdk.remix(args.fields).await.map(VideoReply::Json),

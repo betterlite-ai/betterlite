@@ -8,8 +8,10 @@ use crate::state::shared::routed_stores;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
+use axum::response::Response;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_core::api::video_router_calls::types::VideoCallKind;
 use betterlite_db::key_user_writes::hash::hash_token;
@@ -170,7 +172,8 @@ async fn fallback_access(#[case] enforce: bool) {
         r#"{"error":{"message":"unavailable"}}"#,
     );
     let primary = serve(failure, Duration::ZERO).unwrap();
-    let fallback = serve(reply("200 OK", headers, JOB), Duration::ZERO).unwrap();
+    let backup = JOB.replace("sora-2", "backup-renderer");
+    let fallback = serve(reply("200 OK", headers, &backup), Duration::ZERO).unwrap();
     let config = fallback_config(
         fixture.options.url.expose_secret(),
         primary.address,
@@ -194,13 +197,24 @@ async fn fallback_access(#[case] enforce: bool) {
             Err(FixtureError::NoRequest)
         ));
     } else {
-        assert_eq!(response.status(), StatusCode::OK);
+        check_backup(response).await;
         assert_eq!(
             captured(fallback).await.unwrap().line,
             "POST /videos HTTP/1.1"
         );
     }
     fixture.close_async().await.unwrap();
+}
+
+async fn check_backup(response: Response) {
+    assert_eq!(response.status(), StatusCode::OK);
+    let headers = response.headers();
+    assert_eq!(headers["x-litellm-model-id"], "backup");
+    assert_eq!(headers["x-litellm-attempted-fallbacks"], "1");
+    let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+    let body: JsonValue = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["model"], "backup-renderer");
+    assert!(body.get("_hidden_params").is_none());
 }
 
 #[test]
@@ -213,7 +227,12 @@ fn deployment_source() {
         r#"{"model":"openai/sora-2","model_info":{"id":"clip"},"timeout":-1}"#,
     )
     .unwrap();
-    let Err(error) = selected(&fields) else {
+    let server = state_for(&config(
+        "http://localhost",
+        Deployment::OpenAi("cinema"),
+        "",
+    ));
+    let Err(error) = selected(&fields, &server) else {
         panic!("invalid timeout accepted");
     };
     assert!(error.source().is_some());
@@ -226,7 +245,7 @@ fn deployment_source() {
 
 #[tokio::test]
 async fn session_mismatch() {
-    use crate::app::inference::video_runtime::{CharacterCalls, Entry, VideoSession};
+    use crate::app::inference::video_runtime::{Access, CharacterCalls, Entry, VideoSession};
     use betterlite_core::api::video_router_calls::types::VideoCallArgs;
     use betterlite_openai::videos::VideoOptions;
     use betterlite_sdk::call_wrapper::error::plain_error;
@@ -236,10 +255,10 @@ async fn session_mismatch() {
     let source = config("https://example.test", Deployment::OpenAi("cinema"), "");
     let calls = CharacterCalls {
         server: state_for(&source),
-        config_ids: Arc::default(),
         logging: Mutex::new(None),
     };
     let entry = Entry {
+        access: Access::Unscoped,
         kind: VideoCallKind::Generation,
         session: VideoSession::Characters(Arc::new(calls)),
     };
