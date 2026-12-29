@@ -1,17 +1,11 @@
-use super::super::{
-    failure::CompletionFailure,
-    request::{INVALID_TYPE, check_size, convert},
-};
+use super::super::failure::CompletionFailure;
+use super::super::request::{check_size, convert};
 use crate::openai_base_config::Object;
 use crate::text_completion_transport::sdk::SdkError;
 use betterlite_context::non_default_params::Params;
-use betterlite_models::{
-    controls::json_value::JsonValue,
-    headers::{
-        affinity::add_provider_affinity_header,
-        provider_specific::{ProviderSpecificHeader, provider_specific_headers},
-    },
-};
+use betterlite_models::controls::json_value::JsonValue;
+use betterlite_models::headers::affinity::add_provider_affinity_header;
+use betterlite_models::headers::provider_specific::{self, ProviderSpecificHeader};
 use http::HeaderValue;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret, SecretString};
@@ -49,10 +43,11 @@ pub fn attach(
         Some(single @ JsonValue::Object(_)) => vec![convert(single)?],
         Some(list) => convert(list)?,
     };
-    headers.extend(provider_specific_headers(Some(&entries), Some(provider)));
+    let scoped = provider_specific::provider_specific_headers(Some(&entries), Some(provider));
+    headers.extend(scoped);
     if params.contains_key("provider_affinity_header") {
         headers = add_provider_affinity_header(&headers, &convert(params)?)
-            .map_err(|error| CompletionFailure::new(400, INVALID_TYPE, error.to_string()))?;
+            .map_err(|error| CompletionFailure::new(400, None, error.to_string()))?;
     }
     let lengths = headers
         .iter()

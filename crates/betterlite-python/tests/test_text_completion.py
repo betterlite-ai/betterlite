@@ -730,6 +730,7 @@ def test_text_provider_options() -> None:
     with closing(TextServer()) as server:
         text_completion(
             prompt="hi", model="fireworks_ai/llama-v3p1-8b-instruct", top_k=MAX_TOKENS,
+            context_length_exceeded_behavior="truncate",
             metadata={"session_id": "abc"}, provider_affinity_header="x-session",
             api_base=server.url, api_key=GOOD_KEY,
         )
@@ -737,6 +738,7 @@ def test_text_provider_options() -> None:
     assert header_of(sent, "x-session") == "abc"
     assert "metadata" not in sent["body"]
     assert sent["body"]["top_k"] == MAX_TOKENS
+    assert sent["body"]["context_length_exceeded_behavior"] == "truncate"
 
 
 @pytest.fixture(autouse=False)

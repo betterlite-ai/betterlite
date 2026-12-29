@@ -1,5 +1,7 @@
+use crate::together_ai_chat::TogetherChatError;
 use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
 use betterlite_error::envelope::WireField;
+use betterlite_models::params::ParameterError;
 use betterlite_redact::secret::Redactor;
 
 use crate::text_completion_transport::error::{
@@ -21,7 +23,9 @@ pub struct CompletionFailure {
 #[derive(Debug, thiserror::Error)]
 pub enum PreparationError {
     #[error("{0}")]
-    Unsupported(String),
+    Unsupported(#[source] ParameterError),
+    #[error("{0}")]
+    Together(#[from] TogetherChatError),
     #[error(transparent)]
     Request(#[from] CompletionFailure),
 }

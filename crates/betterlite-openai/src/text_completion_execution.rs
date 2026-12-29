@@ -110,6 +110,23 @@ impl CompletionExecutor {
         route_for(deployment, &sets)
     }
 
+    pub async fn text_transport(
+        &self,
+        deployment: &ChatDeployment,
+        request: &CompletionRequest,
+        streamed: bool,
+        agent_hosts: &Settings,
+    ) -> Result<TransportRequest, CompletionFailure> {
+        self.prepare_text(deployment, request, agent_hosts, (streamed, None))
+            .await
+            .map_err(|error| match error {
+                PreparationError::Unsupported(_) | PreparationError::Together(_) => {
+                    CompletionFailure::new(400, Some(request::UNSET_TYPE), error.to_string())
+                }
+                PreparationError::Request(failure) => failure,
+            })
+    }
+
     // main.py's switch: a non-chat OpenAI model goes to the text-completion-openai identity
     pub async fn prepare_text(
         &self,
@@ -132,11 +149,9 @@ impl CompletionExecutor {
             built.optional_params.clone_from(options);
             return Ok(built);
         }
-        let params = request.parameters(deployment, streamed)?;
+        let params = request::parameters(request, deployment, streamed)?;
         let fields = &request.passthrough;
-        let info = fields
-            .get("model_info")
-            .and_then(|item| item.get("base_model"));
+        let info = fields.get("model_info").and_then(|i| i.get("base_model"));
         let hint = fields.get("base_model").or(info).and_then(Value::as_str);
         let preparation = Parameters {
             model,
@@ -154,7 +169,7 @@ impl CompletionExecutor {
             defaults: deployment.drop_policy.clone(),
             global_drop_params: deployment.global_drop_params,
         };
-        built.optional_params = preparation.prepare(params).await?;
+        built.optional_params = request::prepare(preparation, params).await?;
         Ok(built)
     }
 

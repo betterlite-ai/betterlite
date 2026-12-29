@@ -1,5 +1,6 @@
 use super::http::headers::attach;
 use crate::chat::deployment::request_params::merged_request;
+use crate::fireworks_ai_chat_params::settings::FireworksChatSettings;
 use crate::fireworks_ai_text_completion::extra_body::map_extra_body_params;
 use crate::openai_base_config::{CatalogCapabilities, Object};
 use crate::reasoning_models::DropParams;
@@ -20,6 +21,7 @@ use betterlite_models::{
     call_helpers::drop_params::normalize_drop_params, catalog::ModelCatalog, decisions::Json,
 };
 use betterlite_paths::paths::{Document, PathLimits, delete::remove};
+use serde::de::value::MapDeserializer;
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -27,7 +29,6 @@ use std::fmt;
 
 mod mapping;
 
-use super::CompletionExecutor;
 use super::failure::{CompletionFailure, INTERNAL_ERROR, PreparationError};
 use crate::agent_and_diffusion_hosts::inception_fim::resolve;
 use crate::chat::StreamOptions;
@@ -45,7 +46,7 @@ const INVALID_REQUEST_ERROR: &str = "invalid_request_error";
 pub(super) const INVALID_TYPE: Option<&str> = Some(INVALID_REQUEST_ERROR);
 
 // getattr(e, "type", "None") in the completion route: UnsupportedParamsError sets no type, and param keeps APIError's class default None
-const UNSET_TYPE: &str = "None";
+pub(super) const UNSET_TYPE: &str = "None";
 
 // the prompt dispatch builds the messages the OpenAI handler transforms into the provider prompt
 pub(super) fn transport_request(
@@ -96,7 +97,11 @@ pub(super) fn fim_request(
 }
 
 // Preserve insertion order inside header dictionaries across both typed boundaries.
-pub(super) fn convert<T: DeserializeOwned, S: Serialize>(data: &S) -> Result<T, CompletionFailure> {
+pub(super) fn convert<T, S>(data: &S) -> Result<T, CompletionFailure>
+where
+    T: DeserializeOwned,
+    S: Serialize,
+{
     serde_json::to_vec(data)
         .and_then(|bytes| serde_json::from_slice(&bytes))
         .map_err(|error| CompletionFailure::new(400, INVALID_TYPE, error.to_string()))
@@ -115,13 +120,18 @@ pub struct Parameters<'call> {
 
 #[derive(Deserialize)]
 struct Controls {
-    drop_params: Option<Json>,
+    #[serde(rename = "drop_params")]
+    policy: Option<Json>,
     allowed_openai_params: Option<Vec<String>>,
-    additional_drop_params: Option<Vec<String>>,
+    #[serde(rename = "additional_drop_params")]
+    paths: Option<Vec<String>>,
 }
 
 // Read just the usage flag after passthrough has captured the entire stream_options value.
-pub(crate) fn usage<'de, D: Deserializer<'de>>(de: D) -> Result<Option<StreamOptions>, D::Error> {
+pub(crate) fn usage<'de, D>(de: D) -> Result<Option<StreamOptions>, D::Error>
+where
+    D: Deserializer<'de>,
+{
     #[derive(Deserialize)]
     struct View {
         stream_options: Option<Usage>,
@@ -134,49 +144,49 @@ pub(crate) fn usage<'de, D: Deserializer<'de>>(de: D) -> Result<Option<StreamOpt
     Ok(options.map(|Usage { include_usage }| StreamOptions { include_usage }))
 }
 
-impl CompletionRequest {
-    pub(super) fn parameters(
-        &self,
-        deployment: &ChatDeployment,
-        streamed: bool,
-    ) -> Result<Params, CompletionFailure> {
-        for name in ["allowed_openai_params", "additional_drop_params"] {
-            if let Some(Value::Array(items)) = self.passthrough.get(name) {
-                let lengths = items.iter().map(|item| item.as_str().map_or(0, str::len));
-                check_size(name, lengths)?;
-            }
+pub(super) fn parameters(
+    request: &CompletionRequest,
+    deployment: &ChatDeployment,
+    streamed: bool,
+) -> Result<Params, CompletionFailure> {
+    for name in ["allowed_openai_params", "additional_drop_params"] {
+        if let Some(Value::Array(items)) = request.passthrough.get(name) {
+            let lengths = items.iter().map(|item| item.as_str().map_or(0, str::len));
+            check_size(name, lengths)?;
         }
-        // Only deployment defaults come from chat. Text accepts integer logprobs and token prompts.
-        let empty = serde_json::from_str(r#"{"messages":[]}"#)
-            .map_err(|error| CompletionFailure::new(400, INVALID_TYPE, error.to_string()))?;
-        let mut params: Params = convert(&merged_request(deployment, &empty))?;
-        params.remove("stream");
-        params.remove("messages");
-        params.extend(convert::<Params, _>(self)?);
-        for key in CONTROL_PARAMS.into_iter().chain(CUSTOM_PROMPT_PARAMS) {
-            params.remove(key);
-        }
-        if streamed {
-            params.insert("stream".to_owned(), JsonValue::Bool(true));
-        }
-        Ok(params)
     }
-
-    #[must_use]
-    pub fn accepts(name: &str) -> bool {
-        const OPTIONS: &str = "best_of echo suffix top_k base_model model_info max_retries additional_drop_params allowed_openai_params \
-            drop_params extra_body extra_headers headers extra_query provider_specific_header \
-            provider_affinity_header session_id litellm_session_id litellm_metadata";
-        CHAT_STANDARD_PARAMETER_NAMES.contains(&name)
-            || EXTRA_BODY_PARAMS.contains(&name)
-            || OPTIONS.split_whitespace().any(|key| key == name)
+    // Only deployment defaults come from chat. Text accepts integer logprobs and token prompts.
+    let empty = serde_json::from_str(r#"{"messages":[]}"#)
+        .map_err(|error| CompletionFailure::new(400, INVALID_TYPE, error.to_string()))?;
+    let mut params: Params = convert(&merged_request(deployment, &empty))?;
+    params.remove("stream");
+    params.remove("messages");
+    params.extend(convert::<Params, _>(request)?);
+    for key in CONTROL_PARAMS.into_iter().chain(CUSTOM_PROMPT_PARAMS) {
+        params.remove(key);
     }
+    if streamed {
+        params.insert("stream".to_owned(), JsonValue::Bool(true));
+    }
+    Ok(params)
 }
 
-pub fn check_size<I: ExactSizeIterator<Item = usize>>(
-    name: &str,
-    mut lengths: I,
-) -> Result<(), CompletionFailure> {
+#[must_use]
+pub fn accepts(name: &str) -> bool {
+    const OPTIONS: &str = "best_of echo suffix base_model model_info max_retries additional_drop_params allowed_openai_params \
+            drop_params extra_body extra_headers headers extra_query provider_specific_header \
+            provider_affinity_header session_id litellm_session_id litellm_metadata";
+    let setting = MapDeserializer::new([(name, Value::Null)].into_iter());
+    CHAT_STANDARD_PARAMETER_NAMES.contains(&name)
+        || EXTRA_BODY_PARAMS.contains(&name)
+        || OPTIONS.split_whitespace().any(|key| key == name)
+        || FireworksChatSettings::deserialize(setting).is_ok()
+}
+
+pub fn check_size<I>(name: &str, mut lengths: I) -> Result<(), CompletionFailure>
+where
+    I: ExactSizeIterator<Item = usize>,
+{
     let max_bytes = TransportLimits::DEFAULT.header_bytes;
     if lengths.len() > 256 || lengths.try_fold(max_bytes, usize::checked_sub).is_none() {
         let message = format!("{name} exceeds 256 entries or 64 KiB");
@@ -185,23 +195,24 @@ pub fn check_size<I: ExactSizeIterator<Item = usize>>(
     Ok(())
 }
 
-impl Parameters<'_> {
-    pub async fn prepare(mut self, mut params: Params) -> Result<Object, PreparationError> {
-        let provider = <&str>::from(self.provider);
-        let controls: Controls = convert(&params)?;
-        let paths = controls
-            .additional_drop_params
-            .as_deref()
-            .unwrap_or(&self.defaults.additional_drop_params);
-        check_size("additional_drop_params", paths.iter().map(String::len))?;
-        let drop_params = DropParams {
-            global: self.global_drop_params,
-            request: normalize_drop_params(controls.drop_params.as_ref())
-                .or(self.defaults.drop_params)
-                .unwrap_or(false),
-        };
-        params.remove("engine");
-        params.remove("prompt_cache_retention");
+pub async fn prepare(
+    mut config: Parameters<'_>,
+    mut params: Params,
+) -> Result<Object, PreparationError> {
+    let provider = <&str>::from(config.provider);
+    let controls: Controls = convert(&params)?;
+    let defaults = &config.defaults.additional_drop_params;
+    let paths = controls.paths.as_deref().unwrap_or(defaults);
+    check_size("additional_drop_params", paths.iter().map(String::len))?;
+    let drop_params = DropParams {
+        global: config.global_drop_params,
+        request: normalize_drop_params(controls.policy.as_ref())
+            .or(config.defaults.drop_params)
+            .unwrap_or(false),
+    };
+    params.remove("engine");
+    params.remove("prompt_cache_retention");
+    let processed = {
         let request = PreProcessRequest {
             passed_params: &get_non_default_params(&get_standard_openai_params(&params)),
             special_params: &non_default_kwargs(&params, Endpoint::Completion),
@@ -209,35 +220,39 @@ impl Parameters<'_> {
             additional_drop_params: paths,
             provider_config: None,
         };
-        let processed = base_pre_process_params(&request, STANDARD, &["messages", "extra_headers"]);
-        let allowed = controls.allowed_openai_params.unwrap_or_default();
-        check_size("allowed_openai_params", allowed.iter().map(String::len))?;
-        let input = processed.non_default_params;
-        let mapped = self.map(input, drop_params, &allowed).await?;
-        let specific = ProviderSpecificRequest {
-            passed_params: &processed.passed_params,
-            custom_llm_provider: provider,
-            openai_params: &STANDARD.split_whitespace().collect::<Vec<_>>(),
-            additional_drop_params: paths,
-        };
-        let options = add_provider_specific_params(mapped, &specific)
-            .map_err(|error| CompletionFailure::new(400, INVALID_TYPE, error.to_string()))?;
-        let mut output = filtered(options, paths)?;
-        if self.provider == ProviderId::FireworksAi {
-            output = map_extra_body_params(&mut self.capabilities, self.model, &output).await;
-        }
-        attach(&params, provider, output).map_err(PreparationError::Request)
+        base_pre_process_params(&request, STANDARD, &["messages", "extra_headers"])
+    };
+    let allowed = controls.allowed_openai_params.unwrap_or_default();
+    check_size("allowed_openai_params", allowed.iter().map(String::len))?;
+    let input = processed.non_default_params;
+    let mapped = config.map(input, drop_params, &allowed).await?;
+    let specific = ProviderSpecificRequest {
+        passed_params: &processed.passed_params,
+        custom_llm_provider: provider,
+        openai_params: &STANDARD.split_whitespace().collect::<Vec<_>>(),
+        additional_drop_params: paths,
+    };
+    let mut output = filtered(mapped, &specific)?;
+    if config.provider == ProviderId::FireworksAi {
+        output = map_extra_body_params(&mut config.capabilities, config.model, &output).await;
     }
+    attach(&params, provider, output).map_err(PreparationError::Request)
 }
 
-fn filtered(options: Params, paths: &[String]) -> Result<Object, CompletionFailure> {
+fn filtered(
+    mapped: Params,
+    specific: &ProviderSpecificRequest<'_>,
+) -> Result<Object, CompletionFailure> {
+    let options = add_provider_specific_params(mapped, specific)
+        .map_err(|error| CompletionFailure::new(400, INVALID_TYPE, error.to_string()))?;
     let limits = PathLimits {
         max_path_bytes: 512,
         max_depth: 32,
         max_selectors: 32,
         max_visits: 4096,
     };
-    let nested = paths
+    let nested = specific
+        .additional_drop_params
         .iter()
         .filter(|path| path.contains(['.', '[']))
         .collect::<BTreeSet<_>>();
@@ -268,27 +283,8 @@ impl fmt::Debug for CompletionRequest {
 
 fn refusal(error: ParameterError) -> PreparationError {
     if matches!(error, ParameterError::Unsupported { .. }) {
-        return PreparationError::Unsupported(error.to_string());
+        return PreparationError::Unsupported(error);
     }
     let failure = CompletionFailure::new(400, INVALID_TYPE, error.to_string());
     PreparationError::Request(failure)
-}
-
-impl CompletionExecutor {
-    pub async fn text_transport(
-        &self,
-        deployment: &ChatDeployment,
-        request: &CompletionRequest,
-        streamed: bool,
-        agent_hosts: &Settings,
-    ) -> Result<TransportRequest, CompletionFailure> {
-        self.prepare_text(deployment, request, agent_hosts, (streamed, None))
-            .await
-            .map_err(|error| match error {
-                PreparationError::Unsupported(message) => {
-                    CompletionFailure::new(400, Some(UNSET_TYPE), message)
-                }
-                PreparationError::Request(failure) => failure,
-            })
-    }
 }

@@ -5,16 +5,13 @@ use betterlite_models::{
 };
 use serde_json::Value;
 
-use super::{
-    CompletionFailure, DropParams, INVALID_TYPE, Object, Parameters, PreparationError, convert,
-    refusal,
-};
+use super::{CompletionFailure, DropParams, INVALID_TYPE, Object, Parameters, PreparationError};
+use super::{convert, refusal};
 use crate::agent_and_diffusion_hosts::inception_fim::{
     InceptionTextCompletionConfig, SUPPORTED_PARAMS as FIM,
 };
-use crate::fireworks_ai_chat_params::{
-    mapping::map_openai_params, supported::supported_openai_params,
-};
+use crate::fireworks_ai_chat_params::mapping::map_openai_params;
+use crate::fireworks_ai_chat_params::supported::supported_openai_params;
 use crate::openai_base_config::{ConfigFamily, Headers, OpenAiConfig, OpenAiSettings};
 use crate::text_completion_policy::{
     SUPPORTED_PARAMS, TextCompletionProviderTag as Tag, select_completion_provider,
@@ -99,9 +96,7 @@ impl Parameters<'_> {
             catalog: self.catalog,
             drop_params,
         };
-        config
-            .map_openai_params(mapping, reader)
-            .map_err(|error| PreparationError::Unsupported(error.to_string()))?;
+        config.map_openai_params(mapping, reader)?;
         Ok(mapped)
     }
 

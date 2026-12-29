@@ -12,7 +12,7 @@ use serde_json::{Map, Value};
 use tokio::net::TcpListener;
 
 use super::super::catalog::{CompletionRoute, route_for};
-use super::super::failure::CompletionFailure;
+use super::super::failure::{CompletionFailure, PreparationError};
 use super::super::http::headers::HeaderSecret;
 use super::super::log::TracingCompletionLog;
 use super::super::{CompletionCallAnswer, CompletionExecutor, CompletionSend, TRANSFORMS};
@@ -22,6 +22,7 @@ use crate::text_completion_request::CompletionRequest;
 use crate::text_completion_transport::call::TextCompletionRequest;
 use crate::text_completion_transport::error::TransformError;
 use crate::text_completion_transport::sdk::missing_api_key;
+use betterlite_models::params::ParameterError;
 
 const TOGETHER_MODEL: &str = "together_ai/meta-llama/Llama-3.3-70B-Instruct-Turbo";
 const FIREWORKS_MODEL: &str = "fireworks_ai/llama-v3p1-8b-instruct";
@@ -124,6 +125,11 @@ async fn hosted_body(model: &str, body: &str) -> Result<Map<String, Value>, Tran
     "text-completion-openai/instruct",
     r#"{"prompt":"hello","best_of":2,"echo":true}"#,
     Ok(r#"{"model":"instruct","prompt":"hello","extra_body":{"best_of":2,"echo":true}}"#)
+)]
+#[case::fireworks_context_length(
+    FIREWORKS_MODEL,
+    r#"{"prompt":"hello","context_length_exceeded_behavior":"truncate"}"#,
+    Ok(r#"{"model":"accounts/fireworks/models/llama-v3p1-8b-instruct","prompt":"hello","extra_body":{"context_length_exceeded_behavior":"truncate"}}"#)
 )]
 #[case::fireworks_top_k(
     FIREWORKS_MODEL,
@@ -600,8 +606,8 @@ async fn headers_and_body_options(#[case] model: &str) {
 #[rstest]
 #[case::maximum_count(256, 0, true)]
 #[case::too_many(257, 0, false)]
-#[case::maximum_bytes(1, 65533, true)]
-#[case::too_many_bytes(1, 65534, false)]
+#[case::maximum_bytes(1, 0xFFFD, true)]
+#[case::too_many_bytes(1, 0xFFFE, false)]
 #[tokio::test]
 async fn merged_header_limits(#[case] count: usize, #[case] length: usize, #[case] accepted: bool) {
     let mut request = completion(r#""hello""#);
@@ -881,8 +887,8 @@ async fn base_model_support(#[case] hint: Option<&str>, #[case] extra: &str, #[c
 #[rstest]
 #[case::entries(256, 1, true)]
 #[case::over_count(257, 1, false)]
-#[case::bytes(1, 65_536, true)]
-#[case::over_bytes(1, 65_537, false)]
+#[case::bytes(1, 0x0001_0000, true)]
+#[case::over_bytes(1, 0x0001_0001, false)]
 #[tokio::test]
 async fn parameter_list_limits(
     #[values("allowed_openai_params", "additional_drop_params")] key: &str,
@@ -919,7 +925,7 @@ async fn parameter_list_limits(
 #[tokio::test]
 async fn nested_work_limit(#[case] paths: usize, #[case] accepted: bool) {
     let overhead = r#"{"extra_body":{"item":""}}"#.len();
-    let extra = "x".repeat(1_048_576_usize.checked_sub(overhead).unwrap());
+    let extra = "x".repeat(0x0010_0000_usize.checked_sub(overhead).unwrap());
     let list: Vec<_> = (0..paths)
         .map(|id| format!("extra_body.field{id}"))
         .collect();
@@ -947,4 +953,46 @@ async fn nested_work_limit(#[case] paths: usize, #[case] accepted: bool) {
                 .contains("additional_drop_params")
         );
     }
+}
+
+#[tokio::test]
+async fn forbidden_affinity_is_a_bad_request() {
+    let request = CompletionRequest::parse(
+        br#"{"prompt":"cat","provider_affinity_header":"Authorization","session_id":"abc"}"#,
+    )
+    .unwrap();
+    let error = executor()
+        .text_transport(
+            &unsupported(TOGETHER_MODEL),
+            &request,
+            false,
+            &Settings::default(),
+        )
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.status, 400);
+    assert_eq!(error.error_type, None);
+    assert_eq!(error.param, None);
+    assert!(error.message.contains("provider_affinity_header"));
+}
+
+#[tokio::test]
+async fn unsupported_source_retains_model_and_fields() {
+    let request =
+        CompletionRequest::parse(br#"{"prompt":"cat","max_completion_tokens":2}"#).unwrap();
+    let result = executor()
+        .prepare_text(
+            &unsupported("text-completion-openai/instruct"),
+            &request,
+            &Settings::default(),
+            (false, None),
+        )
+        .await;
+    let Err(PreparationError::Unsupported(ParameterError::Unsupported { model, names })) = result
+    else {
+        panic!("missing structured unsupported parameter error");
+    };
+    assert_eq!(model, "instruct");
+    assert_eq!(names, ["max_completion_tokens"]);
 }

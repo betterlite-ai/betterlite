@@ -2,7 +2,7 @@ use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_models::decisions::Json;
 use betterlite_openai::moderation_request::ModerationInput;
 use betterlite_openai::openai_base_config::Object;
-use betterlite_openai::text_completion_execution::request::check_size;
+use betterlite_openai::text_completion_execution::request::{accepts, check_size};
 use betterlite_openai::text_completion_request::{CompletionPrompt, CompletionRequest};
 use betterlite_sdk::call_wrapper::error::{class_name, class_status};
 use indexmap::IndexMap;
@@ -185,13 +185,11 @@ pub(crate) fn body(arguments: &TextArguments) -> Result<IndexMap<String, Json>, 
                 source: serde_json::Error::io(io::Error::other(error)),
             })?;
         }
-        if CompletionRequest::accepts(field) {
+        if accepts(field) {
             body.insert(field.to_owned(), value.clone());
             continue;
         }
-        return Err(ConvertError::Unsupported {
-            name: field.to_owned(),
-        });
+        return Err(ConvertError::Unsupported { name: name.clone() });
     }
     Ok(body)
 }

@@ -69,13 +69,11 @@ impl StreamBudget {
     }
 }
 
-impl TextSession {
-    pub(crate) fn global_drop(&self, setting: Option<&Json>) -> bool {
-        normalize_drop_params(setting).unwrap_or_else(|| {
-            let value = self.environment.get("LITELLM_DROP_PARAMS");
-            drop_params_env_flag(value.map(String::as_str)).enabled
-        })
-    }
+pub(crate) fn global_drop(session: &TextSession, setting: Option<&Json>) -> bool {
+    normalize_drop_params(setting).unwrap_or_else(|| {
+        let value = session.environment.get("LITELLM_DROP_PARAMS");
+        drop_params_env_flag(value.map(String::as_str)).enabled
+    })
 }
 
 pub(crate) async fn call(
@@ -130,7 +128,7 @@ pub(crate) async fn prepare(
         declared_facts.provider,
         declared_facts.globals,
     )?;
-    deployment.global_drop_params = session.global_drop(arguments.global_drop_params.as_ref());
+    deployment.global_drop_params = global_drop(session, arguments.global_drop_params.as_ref());
     answer_for(session, &deployment, &arguments, &facts, routed).await
 }
 
@@ -162,23 +160,21 @@ async fn sent_text(
     facts: &CallFacts<'_>,
     routed: bool,
 ) -> Result<TextAnswer, CallFailure> {
-    let executor = &session.executor;
-    let redactor = &session.redactor;
+    let (executor, redactor) = (&session.executor, &session.redactor);
     let request = completion_request(arguments).map_err(|error| convert_failure(&error, facts))?;
     let streamed = arguments.stream == Some(true);
     let options = (streamed, routed.then_some(&arguments.provider_options));
     let transport = executor
         .prepare_text(deployment, &request, &session.agent_hosts, options)
         .await
-        .map_err(|failure| match failure {
-            PreparationError::Unsupported(message) => {
-                let model = Some(facts.model.to_owned());
-                let provider = Some(facts.provider.to_owned());
-                raised(Raised::UnsupportedParams, message, model, provider)
+        .map_err(|failure| {
+            if let PreparationError::Request(error) = failure {
+                return provider_failure(&RawSource::Completion(&error), facts, redactor);
             }
-            PreparationError::Request(error) => {
-                provider_failure(&RawSource::Completion(&error), facts, redactor)
-            }
+            let model = Some(facts.model.to_owned());
+            let provider = Some(facts.provider.to_owned());
+            let message = failure.to_string();
+            raised(Raised::UnsupportedParams, message, model, provider)
         })?;
     if routed && streamed {
         let pending = Box::new((deployment.clone(), transport));

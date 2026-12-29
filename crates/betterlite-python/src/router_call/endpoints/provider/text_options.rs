@@ -6,6 +6,7 @@ use crate::completion::ports::SessionTimeouts;
 use crate::images::error::context;
 use crate::moderation::convert::{SettingsWire, TextArguments, TextCallWire};
 use crate::moderation::session::TextSession;
+use crate::moderation::text::global_drop;
 use betterlite_config::sections::drop_params::DeploymentDropPolicy;
 use betterlite_core::message_utilities::small_helpers::should_run_mock_completion;
 use betterlite_error::error::ErrorClass;
@@ -14,7 +15,8 @@ use betterlite_models::{
 };
 use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::text_completion_execution::failure::PreparationError;
-use betterlite_openai::text_completion_execution::{http::headers::attach, request::Parameters};
+use betterlite_openai::text_completion_execution::http::headers::attach;
+use betterlite_openai::text_completion_execution::request::{self, Parameters};
 use betterlite_provider::api::chat_params::ChatParams;
 use betterlite_sdk::completion_request::{
     call::PreparedTimeout,
@@ -69,7 +71,7 @@ pub(in crate::router_call::endpoints) async fn prepare(
     };
     let fields = &mut arguments.extra;
     arguments.timeout = deadline(requested.as_ref(), fields, provider)?;
-    let global = session.global_drop(arguments.global_drop_params.as_ref());
+    let global = global_drop(session, arguments.global_drop_params.as_ref());
     set_retries(fields);
     if let Some(stream) = arguments.stream {
         fields.insert("stream".to_owned(), Json::Bool(stream));
@@ -130,13 +132,14 @@ async fn filter(
     ) = provider.parse()
     {
         let preparation = parameters(session, id, model, fields, global);
-        preparation.prepare(convert(fields)?).await
+        request::prepare(preparation, convert(fields)?).await
     } else {
         // Chat handles its own parameter policy after the handoff, but validates affinity even on a mock.
         attach(&convert(fields)?, provider, Object::new()).map_err(PreparationError::Request)
     };
     result.map_err(|failure| match failure {
-        PreparationError::Unsupported(message) => {
+        PreparationError::Unsupported(_) | PreparationError::Together(_) => {
+            let message = failure.to_string();
             let details = context(message, Some(model.to_owned()), Some(provider.to_owned()));
             GenericError::from(ErrorClass::UnsupportedParams(Box::new(details)))
         }
@@ -155,13 +158,11 @@ fn parameters<'call>(
         resolution: &session.context(&GlobalCredentials::default()),
         cost_map: &session.model_cost.load().cost_map,
     };
-    let hint = fields
-        .get("base_model")
-        .or_else(|| match fields.get("model_info") {
-            Some(Json::Object(info)) => info.get("base_model"),
-            Some(_) | None => None,
-        });
-    let base = match hint {
+    let info = match fields.get("model_info") {
+        Some(Json::Object(data)) => data.get("base_model"),
+        Some(_) | None => None,
+    };
+    let base = match fields.get("base_model").or(info) {
         Some(Json::Text(name)) => Some(name.as_str()),
         Some(_) | None => None,
     };

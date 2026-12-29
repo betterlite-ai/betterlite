@@ -64,33 +64,6 @@ pub(super) async fn text_completion(
     JsonStream::text_answer(answer, model, complete, Some(hidden)).await
 }
 
-impl JsonStream {
-    pub async fn text_answer(
-        answer: AsyncAnswer,
-        model: &str,
-        complete: bool,
-        blocking: Option<JsonObject>,
-    ) -> BlockingResult {
-        match Self::collect(answer).await {
-            Err((mut error, true)) if !complete => {
-                if blocking.is_none() {
-                    let ErrorClass::Unclassified(raw) = error.class else {
-                        return Err(generic_from_router(error, None));
-                    };
-                    error.class = ErrorClass::ApiConnection(raw);
-                }
-                Ok(SyncAnswer::Stream(Box::new(FailedText {
-                    model: model.to_owned(),
-                    hidden: blocking.unwrap_or_default(),
-                    error: Some(error),
-                })))
-            }
-            Err((error, _)) => Err(generic_from_router(error, None)),
-            Ok(body) => Ok(SyncAnswer::Response(body)),
-        }
-    }
-}
-
 // A Python generator raises a failure opening the text stream on its first read.
 struct FailedText {
     model: String,
@@ -222,6 +195,31 @@ impl SyncAttempt for SyncExecutorAttempt {
 
 // Python receives the provider's bounded text chunks or one assembled response.
 impl JsonStream {
+    pub async fn text_answer(
+        answer: AsyncAnswer,
+        model: &str,
+        complete: bool,
+        blocking: Option<JsonObject>,
+    ) -> BlockingResult {
+        match Self::collect(answer).await {
+            Err((mut error, true)) if !complete => {
+                if blocking.is_none() {
+                    let ErrorClass::Unclassified(raw) = error.class else {
+                        return Err(generic_from_router(error, None));
+                    };
+                    error.class = ErrorClass::ApiConnection(raw);
+                }
+                Ok(SyncAnswer::Stream(Box::new(FailedText {
+                    model: model.to_owned(),
+                    hidden: blocking.unwrap_or_default(),
+                    error: Some(error),
+                })))
+            }
+            Err((error, _)) => Err(generic_from_router(error, None)),
+            Ok(body) => Ok(SyncAnswer::Response(body)),
+        }
+    }
+
     pub async fn collect_text(answer: AsyncAnswer) -> Result<Box<Json>, GenericError> {
         Self::collect(answer)
             .await

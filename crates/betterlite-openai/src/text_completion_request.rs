@@ -11,7 +11,7 @@ use crate::chat::{
     FunctionDefinition, FunctionName, ResponseFormat, Stop, StreamOptions, Tool, ToolChoice,
 };
 use crate::text_completion_execution::http::headers::HeaderSecret;
-use crate::text_completion_execution::request::usage;
+use crate::text_completion_execution::request::{accepts, usage};
 use crate::text_completion_policy::SUPPORTED_PARAMS;
 
 use self::extra_body::attach_extra_body;
@@ -265,7 +265,7 @@ impl CompletionRequest {
     fn check_params(&self) -> Result<(), CompletionRequestError> {
         for name in self.passthrough.keys() {
             if CONTROL_PARAMS.contains(&name.as_str())
-                || Self::accepts(name)
+                || accepts(name)
                 || CUSTOM_PROMPT_PARAMS.contains(&name.as_str())
             {
                 continue;
