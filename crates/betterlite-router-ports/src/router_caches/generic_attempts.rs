@@ -176,7 +176,12 @@ impl Monitor {
         let bytes = match step {
             Ok(part) => part.as_deref(),
             Err(FailedChunk::Messages(err)) => return attempt.failure(&classify(err), None).await,
-            Err(FailedChunk::Executor(error)) => return generic_failure(&attempt, error).await,
+            Err(FailedChunk::Executor(error)) => {
+                if attempt.call_type != "atext_completion" || chunks().is_some() {
+                    generic_failure(&attempt, error).await;
+                }
+                return;
+            }
         };
         let responses = matches!(attempt.call_type.as_str(), "responses" | "aresponses");
         for value in self.events(bytes, responses, &chunks) {
@@ -207,6 +212,9 @@ impl Monitor {
     fn finish(&mut self, attempt: &Attempt, chunks: Option<Vec<Json>>) {
         for chunk in chunks.into_iter().flatten() {
             self.record(&chunk, attempt);
+        }
+        if attempt.call_type == "atext_completion" && self.usage.is_empty() {
+            return;
         }
         if attempt.call_type == ANTHROPIC_MESSAGES {
             attempt.success(message_tokens(mem::take(&mut self.usage)));
