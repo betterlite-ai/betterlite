@@ -256,10 +256,13 @@ impl ChallengePorts for TestPorts {
 
     fn preflight_token_exchange(
         &self,
-        _server: &MCPServer,
-        _input: &PreemptiveInput<'_>,
+        server: &MCPServer,
+        input: &PreemptiveInput<'_>,
     ) -> impl Future<Output = Result<(), McpHttpError>> + Send {
-        self.record("preflight_token_exchange".to_owned());
+        self.record(format!(
+            "preflight:{}:{}",
+            server.fields.server_id, input.view.route_path
+        ));
         ready(Ok(()))
     }
 

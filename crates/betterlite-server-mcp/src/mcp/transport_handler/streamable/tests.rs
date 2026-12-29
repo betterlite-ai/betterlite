@@ -148,11 +148,17 @@ async fn the_scoped_endpoint_names_the_server_and_carries_its_instructions() {
     ports.servers = vec![support::server("team-one")];
     ports.allowed = vec![support::server("team-one")];
     ports.instructions = Some("team-one instructions".to_owned());
+    let events = Arc::clone(&ports.events);
     let transport = support::transport(ports);
     let router = support::router(&transport);
     let response = support::send(&router, support::post("/mcp/team-one", INITIALIZE_BODY)).await;
     assert_eq!(response.status(), StatusCode::OK);
     let body = support::body_text(response).await;
+    assert!(
+        support::events(&events)
+            .iter()
+            .any(|event| event == "preflight:team-one:/mcp/team-one")
+    );
     assert!(body.contains(r#""name":"team-one""#), "{body}");
     assert!(
         body.contains(r#""instructions":"team-one instructions""#),
