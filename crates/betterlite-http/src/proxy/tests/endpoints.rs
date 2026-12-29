@@ -5,6 +5,7 @@ use std::io;
 use std::iter::once;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -302,11 +303,13 @@ async fn provider_connects_to_short_ip(#[case] host: &str) {
 struct Loopback {
     host: &'static str,
     address: SocketAddr,
+    resolved: AtomicBool,
 }
 
 impl dns::Resolve for Loopback {
     fn resolve(&self, name: Name) -> Resolving {
         assert_eq!(name.as_str(), self.host);
+        self.resolved.store(true, Ordering::SeqCst);
         let addresses: Addrs = Box::new(once(self.address));
         Box::pin(async move { Ok(addresses) })
     }
@@ -327,10 +330,12 @@ async fn unused_proxy_preserves_dns(#[case] proxy: &str) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (tls, builder) = loopback_tls();
-    let configured = builder.dns_resolver(Loopback {
+    let resolver = Arc::new(Loopback {
         host: "auth.test",
         address,
+        resolved: AtomicBool::new(false),
     });
+    let configured = builder.dns_resolver(Arc::clone(&resolver));
     let shared =
         ProxiedClient::build(configured, &Arc::new(policy), TransportLimits::DEFAULT).unwrap();
     let request = grant(&format!("https://auth.test:{}", address.port()));
@@ -340,6 +345,7 @@ async fn unused_proxy_preserves_dns(#[case] proxy: &str) {
     .await
     .unwrap();
     assert_eq!(response.unwrap().status, 200);
+    assert!(resolver.resolved.load(Ordering::SeqCst));
     assert!(post.starts_with("POST /oauth/token HTTP/1.1\r\n"));
 }
 
@@ -405,6 +411,7 @@ impl Resolve for Loopback {
     async fn resolve(&self, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
         assert_eq!(host, self.host);
         assert_eq!(port, self.address.port());
+        self.resolved.store(true, Ordering::SeqCst);
         Ok(vec![self.address])
     }
 }
@@ -423,15 +430,25 @@ async fn exchange_uses_raw_host(#[case] input: &str, #[case] host: &'static str)
     let shared = client("HTTP_PROXY", &value);
     let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let target = format!("http://{}", origin.local_addr().unwrap());
-    let resolver = Arc::new(Loopback { host, address });
+    let resolver = Arc::new(Loopback {
+        host,
+        address,
+        resolved: AtomicBool::new(false),
+    });
     let unrelated = TcpListener::bind(("127.0.0.2", address.port()))
         .await
         .unwrap();
     let builder = base_builder().resolve("exchange.invalid", unrelated.local_addr().unwrap());
-    let response = UpstreamResponse::exchange_with_dns(&shared, builder, grant(&target), resolver)
-        .await
-        .unwrap();
+    let response = UpstreamResponse::exchange_with_dns(
+        &shared,
+        builder,
+        grant(&target),
+        Arc::<Loopback>::clone(&resolver),
+    )
+    .await
+    .unwrap();
     assert_eq!(response.status, 200);
+    assert!(resolver.resolved.load(Ordering::SeqCst));
     assert!(unrelated.accept().now_or_never().is_none());
     assert!(origin.accept().now_or_never().is_none());
     let heads = proxy.heads.lock().unwrap();
