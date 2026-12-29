@@ -234,6 +234,8 @@ const CLASSIFY: &str = r#","embeddingPurpose":"CLASSIFICATION""#;
 #[case::catalog_request_format(&TITAN, true, r#","encoding_format":"float","embeddingTypes":null"#, json!(["binary"]))]
 #[case::titan_request_both(&TITAN, true, r#","encoding_format":"base64","embeddingTypes":["float"]"#, json!(["float"]))]
 #[case::titan_request_types(&TITAN_FORMAT, true, r#","embeddingTypes":["binary"]"#, json!(["binary"]))]
+#[case::titan_null_native(&TITAN_FORMAT, false, r#","embeddingTypes":null,"encoding_format":"base64""#, json!(["binary"]))]
+#[case::titan_empty_list(&TITAN_FORMAT, true, r#","embeddingTypes":[],"encoding_format":"float""#, json!([]))]
 #[tokio::test]
 async fn bedrock_native_options(
     #[case] options: &NativeOptions,
@@ -284,6 +286,16 @@ async fn bedrock_native_options(
 #[case::request_both(
     "dimensions: 1024",
     r#","dimensions":384,"embedding_dimension":256"#,
+    256
+)]
+#[case::null_request_alias(
+    "dimensions: 1024",
+    r#","dimensions":384,"embedding_dimension":null"#,
+    384
+)]
+#[case::null_alias_with_default(
+    "embedding_dimension: 256",
+    r#","dimensions":1024,"embedding_dimension":null"#,
     256
 )]
 #[tokio::test]
