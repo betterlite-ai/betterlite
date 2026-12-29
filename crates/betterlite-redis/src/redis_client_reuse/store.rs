@@ -10,7 +10,7 @@ use super::error::InitializationError;
 use super::pubsub::cluster_node_connection;
 use crate::redis_client_factories::RedisClient;
 use crate::redis_client_factories::pool::PoolConfig;
-use crate::redis_connection_settings::model::scalars::PassthroughValue;
+use crate::redis_connection_settings::model::scalars::PassthroughValue::Bool;
 use crate::redis_connection_settings::model::settings::RedisConnectionSettings;
 use crate::redis_live_client::open::initialize_commands;
 use crate::redis_live_client::{LiveAsyncClient, LiveClientFactory};
@@ -52,8 +52,7 @@ impl ClientEntry {
             let client = open().await?;
             return Ok(lock(&self.idle).get_or_insert(client).clone());
         };
-        let dynamic = group.passthrough.get("dynamic_startup_nodes");
-        let fixed = dynamic == Some(&PassthroughValue::Bool(false));
+        let fixed = group.passthrough.get("dynamic_startup_nodes") == Some(&Bool(false));
         let mut client = if fixed && !self.primary.initialized() {
             open().await?
         } else {

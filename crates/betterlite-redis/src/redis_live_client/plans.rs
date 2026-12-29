@@ -1,4 +1,4 @@
-use redis::ProtocolVersion;
+use redis::ProtocolVersion::RESP3;
 use redis::aio::ConnectionManagerConfig;
 use redis::cluster::ClusterClient;
 use redis::cluster_read_routing::RandomReplicaStrategy;
@@ -90,7 +90,6 @@ pub(crate) struct ClusterPlan {
     username: Option<String>,
     password: Option<SecretString>,
     socket_keepalive: bool,
-    protocol: ProtocolVersion,
     read_from_replicas: bool,
 }
 
@@ -114,7 +113,6 @@ impl ConnectionPlan for ClusterPlan {
         credentials: Option<&RedisCredentials>,
     ) -> Result<ClusterClient, LiveClientError> {
         let mut builder = ClusterClient::builder(self.nodes.clone())
-            .use_protocol(self.protocol)
             .connection_timeout(self.timeouts.connect)
             .response_timeout(self.timeouts.response)
             .connection_concurrency_limit(self.limit);
@@ -148,12 +146,20 @@ impl ConnectionPlan for ClusterPlan {
     }
 }
 
+fn with_protocol(info: ConnectionInfo, version: Option<&PassthroughValue>) -> ConnectionInfo {
+    if matches!(version, Some(PassthroughValue::Text(value)) if value == "3") {
+        let settings = info.redis_settings().clone().set_protocol(RESP3);
+        return info.set_redis_settings(settings);
+    }
+    info
+}
+
 pub(crate) fn plan_standalone(
     fields: &ConnectionFields,
     source: Option<SourceProvider>,
     limit: usize,
 ) -> Result<StandalonePlan, LiveClientError> {
-    tls::warn_unmapped(&fields.passthrough, &[]);
+    tls::warn_unmapped(&fields.passthrough, &["url_resp"]);
     let mut tls_settings = tls::from_passthrough(&fields.passthrough)?;
     if fields.ssl == Some(true) {
         tls_settings.state = TlsState::Enabled;
@@ -171,7 +177,7 @@ pub(crate) fn plan_standalone(
     let base = connection_info::info(host, port, fields.db.unwrap_or(0), username, password)?;
     let info = connection_info::with_keepalive(base, fields.socket_keepalive);
     Ok(StandalonePlan {
-        info,
+        info: with_protocol(info, fields.passthrough.get("url_resp")),
         tls: tls_settings,
         timeouts,
         limit,
@@ -223,7 +229,8 @@ pub(crate) fn plan_cluster(
     for node in &record.startup_nodes {
         let port = u16::try_from(node.port)
             .map_err(|_source| LiveClientError::InvalidSetting { field: "port" })?;
-        nodes.push(ConnectionAddr::Tcp(node.host.clone(), port).into_connection_info()?);
+        let seed = ConnectionAddr::Tcp(node.host.clone(), port).into_connection_info()?;
+        nodes.push(with_protocol(seed, record.passthrough.get("url_resp")));
     }
     let (username, password) = match &source {
         Some(_) => (None, None),
@@ -238,10 +245,6 @@ pub(crate) fn plan_cluster(
         username,
         password,
         socket_keepalive: record.socket_keepalive == Some(true),
-        protocol: match record.passthrough.get("url_resp") {
-            Some(PassthroughValue::Text(version)) if version == "3" => ProtocolVersion::RESP3,
-            Some(_) | None => ProtocolVersion::RESP2,
-        },
         read_from_replicas: matches!(
             record.passthrough.get("read_from_replicas"),
             Some(PassthroughValue::Bool(true))

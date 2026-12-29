@@ -88,10 +88,8 @@ pub(super) async fn connect(
     let LiveRequest(request, references, secrets) = saved.as_ref();
     let (mut sync, _) = client_environment(request, secrets, references, ClientKind::Sync).await?;
     let fields = args.as_object_mut().ok_or(CoordRedisError::NotMapping)?;
-    fields.retain(|_key, value| !value.is_null());
-    fields.remove("namespace");
-    fields.remove("redis_flush_size");
-    fields.remove("startup_nodes");
+    let excluded = ["namespace", "redis_flush_size", "startup_nodes"];
+    fields.retain(|key, value| !value.is_null() && !excluded.contains(&key.as_str()));
     fields.remove("socket_timeout");
     let nodes = (request.family == RedisCacheFamily::Cluster).then_some(&sync.startup_nodes);
     let timeout = &request.overrides.socket_timeout;

@@ -3,10 +3,8 @@ use std::sync::Arc;
 use redis::Value::{Array, BulkString, Int};
 use redis::aio::ConnectionLike;
 use redis::cluster_async::{ClusterConnection, Connect};
-use redis::cluster_routing::{
-    MultiSlotArgPattern, MultipleNodeRoutingInfo, Route, RoutingInfo, SlotAddr,
-};
-use redis::{cluster::NodeAddress, cmd};
+use redis::cluster_routing::{MultiSlotArgPattern, MultipleNodeRoutingInfo, Route, RoutingInfo};
+use redis::{cluster::NodeAddress, cluster_routing::SlotAddr, cmd};
 use tokio::runtime::Handle;
 
 use super::connection_info;

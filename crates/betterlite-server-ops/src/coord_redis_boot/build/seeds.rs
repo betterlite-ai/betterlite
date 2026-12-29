@@ -37,7 +37,13 @@ pub(super) fn configure_url(settings: &mut RedisConnectionSettings) -> Result<()
     let Some(url) = settings.url.take() else {
         return Ok(());
     };
-    let (mut parsed, absent) = parse_endpoint(url.expose_secret())?;
+    let raw = url.expose_secret();
+    let endpoint = parse_redis_url(raw);
+    let absent = endpoint.is_none();
+    let mut parsed = endpoint
+        .or_else(|| parse_redis_url(&raw.replacen("@/", "@localhost/", 1)))
+        .or_else(|| parse_redis_url(&raw.replacen("://:", "://localhost:", 1)))
+        .ok_or(MissingTarget)?;
     let mut query = BTreeMap::new();
     for (name, mut value) in parsed.query_pairs().into_owned() {
         if !value.is_empty() && !query.contains_key(&name) {
@@ -63,22 +69,11 @@ pub(super) fn configure_url(settings: &mut RedisConnectionSettings) -> Result<()
         }
         _ => return Err(MissingTarget),
     }
-    parsed.set_query(None);
-    parsed.query_pairs_mut().extend_pairs(query);
+    parsed.query_pairs_mut().clear().extend_pairs(query);
     let uri = parsed.as_str();
     uri.into_connection_info().map_err(|_error| MissingTarget)?;
     settings.url = standalone.then(|| SecretString::from(uri));
     Ok(())
-}
-
-fn parse_endpoint(raw: &str) -> Result<(Url, bool), CoordRedisError> {
-    if let Some(url) = parse_redis_url(raw) {
-        return Ok((url, false));
-    }
-    let url = parse_redis_url(&raw.replacen("@/", "@localhost/", 1))
-        .or_else(|| parse_redis_url(&raw.replacen("://:", "://localhost:", 1)))
-        .ok_or(MissingTarget)?;
-    Ok((url, true))
 }
 
 fn tcp_url(
