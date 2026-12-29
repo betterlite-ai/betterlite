@@ -2,7 +2,7 @@ use betterlite_models::fireworks_catalog_metadata::{Capability, Catalog, capabil
 
 use super::FireworksCapabilities;
 
-const BASE_SUPPORTED_PARAMS: [&str; 37] = [
+pub(crate) const BASE_SUPPORTED_PARAMS: [&str; 37] = [
     "stream",
     "max_completion_tokens",
     "max_tokens",

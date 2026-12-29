@@ -1,6 +1,6 @@
 use super::http::headers::attach;
 use crate::chat::deployment::request_params::merged_request;
-use crate::fireworks_ai_chat_params::settings::FireworksChatSettings;
+use crate::fireworks_ai_chat_params::supported::BASE_SUPPORTED_PARAMS;
 use crate::fireworks_ai_text_completion::extra_body::map_extra_body_params;
 use crate::openai_base_config::{CatalogCapabilities, Object};
 use crate::reasoning_models::DropParams;
@@ -21,7 +21,6 @@ use betterlite_models::{
     call_helpers::drop_params::normalize_drop_params, catalog::ModelCatalog, decisions::Json,
 };
 use betterlite_paths::paths::{Document, PathLimits, delete::remove};
-use serde::de::value::MapDeserializer;
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{collections::BTreeSet, fmt};
@@ -174,11 +173,10 @@ pub fn accepts(name: &str) -> bool {
     const OPTIONS: &str = "best_of echo suffix base_model model_info max_retries additional_drop_params allowed_openai_params \
             drop_params extra_body extra_headers headers extra_query provider_specific_header \
             provider_affinity_header session_id litellm_session_id litellm_metadata";
-    let setting = MapDeserializer::new([(name, Value::Null)].into_iter());
     CHAT_STANDARD_PARAMETER_NAMES.contains(&name)
+        || BASE_SUPPORTED_PARAMS.contains(&name)
         || EXTRA_BODY_PARAMS.contains(&name)
         || OPTIONS.split_whitespace().any(|key| key == name)
-        || FireworksChatSettings::deserialize(setting).is_ok()
 }
 
 pub fn check_size<I>(name: &str, mut lengths: I) -> Result<(), CompletionFailure>

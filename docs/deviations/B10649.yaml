@@ -1,4 +1,5 @@
 task: B10649
-deviations: []
+deviations:
+  - {what: "Text completion logs redact header values and omit the extra_headers transport option from the recorded body.", why: "Logging the SDK input can persist caller and deployment credentials.", link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/completion/handler.py#L74-L82"}
 kept_bugs:
   - {what: "An explicitly allowed max_completion_tokens can reach the text SDK and raise InternalServerError 500 before any HTTP request.", why: "The handler maps unexpected SDK keywords to this error. Router clients can rely on its class and status.", link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/completion/handler.py#L140-L163"}

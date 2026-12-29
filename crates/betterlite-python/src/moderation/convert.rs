@@ -2,14 +2,14 @@ use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_models::decisions::Json;
 use betterlite_openai::moderation_request::ModerationInput;
 use betterlite_openai::openai_base_config::Object;
-use betterlite_openai::text_completion_execution::request::{accepts, check_size};
+use betterlite_openai::text_completion_execution::request::accepts;
 use betterlite_openai::text_completion_request::{CompletionPrompt, CompletionRequest};
 use betterlite_sdk::call_wrapper::error::{class_name, class_status};
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::{fmt, io};
+use std::fmt;
 
 use super::session::Entry;
 
@@ -173,17 +173,6 @@ pub(crate) fn body(arguments: &TextArguments) -> Result<IndexMap<String, Json>, 
             continue;
         }
         // the policy's provider parameters, then the three settings fields the transport takes itself
-        if matches!(field, "allowed_openai_params" | "additional_drop_params")
-            && let Json::List(items) = value
-        {
-            let lengths = items.iter().map(|item| match item {
-                Json::Text(text) => text.len(),
-                Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => 0,
-            });
-            check_size(field, lengths).map_err(|error| ConvertError::Body {
-                source: serde_json::Error::io(io::Error::other(error)),
-            })?;
-        }
         if accepts(field) {
             body.insert(field.to_owned(), value.clone());
             continue;

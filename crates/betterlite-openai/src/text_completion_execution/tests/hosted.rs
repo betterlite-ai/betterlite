@@ -136,6 +136,11 @@ async fn hosted_body(model: &str, body: &str) -> Result<Map<String, Value>, Tran
     r#"{"prompt":"hello","top_k":3}"#,
     Ok(r#"{"model":"accounts/fireworks/models/llama-v3p1-8b-instruct","prompt":"hello","extra_body":{"top_k":3}}"#)
 )]
+#[case::fireworks_safe_tokenization(
+    FIREWORKS_MODEL,
+    r#"{"prompt":"hello","safe_tokenization":false}"#,
+    Ok(r#"{"model":"accounts/fireworks/models/llama-v3p1-8b-instruct","prompt":"hello","extra_body":{"safe_tokenization":false}}"#)
+)]
 #[case::together_prompt(
     TOGETHER_MODEL,
     r#"{"model":"hosted","prompt":"hello"}"#,

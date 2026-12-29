@@ -151,7 +151,9 @@ impl CompletionExecutor {
         }
         let params = request::parameters(request, deployment, streamed)?;
         let fields = &request.passthrough;
-        let info = fields.get("model_info").and_then(|i| i.get("base_model"));
+        let info = fields
+            .get("model_info")
+            .and_then(|info| info.get("base_model"));
         let hint = fields.get("base_model").or(info).and_then(Value::as_str);
         let preparation = Parameters {
             model,

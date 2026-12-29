@@ -48,6 +48,7 @@ use crate::text_completion_transport::sdk::{
 use betterlite_http::client_kind::ClientKind;
 
 mod hosted;
+mod logging;
 
 fn deployment(model: &str) -> ChatDeployment {
     let listed = ModelDeployment {
