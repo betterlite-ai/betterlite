@@ -192,6 +192,7 @@ fn floats(record: &EmbeddingRecord, model: &str) -> Result<Vec<f64>, EmbedError>
         EmbeddingVector::Base64(_) => {
             Err(failed(model, "the provider answered a base64 embedding"))
         }
+        EmbeddingVector::Score(_) => Err(failed(model, "the provider answered a scalar embedding")),
     }
 }
 mod tests;
