@@ -11,7 +11,7 @@ use betterlite_core::api::video_remix_list_transport::VideoRemixListTransport;
 use betterlite_core::api::video_router_calls::calls::VideoRouterError;
 use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoUpload};
 use betterlite_core::api::videos_http_transport::video_config::{
-    Headers, Params, VideoEnvironment,
+    Headers, Params, RequestFiles, VideoEnvironment,
 };
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::controls::json_value::JsonValue as Metadata;
@@ -37,6 +37,25 @@ use betterlite_core::api::video_remix_list_transport::{
 use betterlite_core::api::video_selection::VideoConfigTag;
 use betterlite_openai::edenai_videos;
 use betterlite_openai::error::ProviderError;
+use betterlite_openai::openai_video_identifiers::multipart::MediaBody;
+
+use super::openai::{Failure, form_parts};
+
+impl Eden {
+    pub(super) fn video_form(
+        &self,
+        model: &str,
+        prompt: &str,
+        base: &str,
+        params: &Params,
+    ) -> Result<(Params, RequestFiles, String), Failure> {
+        let options = transcode(params)?;
+        let upload = self.openai.upload.as_ref();
+        let media = upload.map(|clip| MediaBody::Bytes(&clip.bytes));
+        let form = edenai_videos::create_request(model, prompt, base, &options, media);
+        form_parts(&form.fields, form.files, form.api_base)
+    }
+}
 
 // video_generation's declared arguments; every other key is one of its loose keywords
 #[derive(Deserialize)]

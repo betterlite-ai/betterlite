@@ -101,7 +101,7 @@ fn eden_transcription_assembles_the_request_for_the_native_transport() {
     use crate::gateway_provider_dispatch::media::transcription_request;
     use betterlite_openai::api::audio_file_input::{AudioFile, AuthorizedAudioFiles};
     use betterlite_openai::edenai_common::EdenAiEnv;
-    use betterlite_openai::edenai_transcription::PlanInput;
+    use betterlite_openai::edenai_image::media::PlanInput;
     use secrecy::SecretString;
     use std::collections::BTreeMap;
     use std::io::{self, Read};

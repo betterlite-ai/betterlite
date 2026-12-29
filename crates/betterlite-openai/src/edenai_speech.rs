@@ -1,14 +1,14 @@
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
-use secrecy::SecretString;
 use serde_json::Value;
 use thiserror::Error;
 
 use crate::api::speech_provider_contract::{SpeechVoice, TextToSpeechRequestData};
 use crate::edenai_common::{
-    CONTENT_TYPE, EdenAiEnv, JSON_CONTENT_TYPE, MissingApiKey, authorized_headers, endpoint_url,
+    CONTENT_TYPE, JSON_CONTENT_TYPE, MissingApiKey, authorized_headers, endpoint_url,
     reported_cost_from_headers, with_header,
 };
+use crate::edenai_image::media::PlanInput;
 use crate::files::records::BinaryContent;
 use crate::openai_base_config::{Headers, Object};
 
@@ -32,14 +32,6 @@ pub fn map_openai_params(
         Some(SpeechVoice::Options(_fields)) | None => None,
     };
     (chosen, optional_params.clone())
-}
-
-pub struct PlanInput<'request> {
-    pub model: &'request str,
-    pub headers: &'request Headers,
-    pub api_key: Option<&'request SecretString>,
-    pub api_base: Option<&'request str>,
-    pub env: &'request EdenAiEnv,
 }
 
 pub struct SpeechPlan {

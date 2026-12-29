@@ -262,9 +262,9 @@ impl VideoStatusConfig for Eden {
     fn transform_video_status_retrieve_request(
         &self,
         id: &str,
-        context: VideoRequestContext<'_>,
+        ctx: VideoRequestContext<'_>,
     ) -> Result<(String, Params), ProviderFailure> {
-        OpenAi::transform_video_status_retrieve_request(&self.openai, id, context)
+        self.openai.transform_video_status_retrieve_request(id, ctx)
     }
 
     // ast-grep-ignore: no-long-names

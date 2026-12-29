@@ -1,17 +1,19 @@
 use betterlite_models::decisions::HiddenParams;
-use secrecy::SecretString;
 use serde_json::Value;
 use thiserror::Error;
 
 use crate::edenai_common::{
-    CONTENT_TYPE, EdenAiEnv, JSON_CONTENT_TYPE, MissingApiKey, authorized_headers, endpoint_url,
-    pick, reported_cost_from_bytes, set_response_cost, with_header,
+    CONTENT_TYPE, JSON_CONTENT_TYPE, MissingApiKey, authorized_headers, endpoint_url, pick,
+    reported_cost_from_bytes, set_response_cost, with_header,
 };
 use crate::image_generation::decode::decode_image_reply;
 use crate::image_generation::reply::{ImageGenerationReply, ImageReplyError};
-use crate::openai_base_config::{Headers, Object};
+use crate::openai_base_config::Object;
 
+pub mod media;
 mod tests;
+
+use self::media::{MediaPlan, PlanInput};
 
 pub const SUPPORTED_PARAMS: [&str; 10] = [
     "background",
@@ -41,24 +43,11 @@ pub fn map_openai_params(non_default_params: &Object, optional_params: &Object) 
     mapped
 }
 
-pub struct PlanInput<'request> {
-    pub model: &'request str,
-    pub headers: &'request Headers,
-    pub api_key: Option<&'request SecretString>,
-    pub api_base: Option<&'request str>,
-    pub env: &'request EdenAiEnv,
-}
-
-pub struct ImagePlan {
-    pub url: String,
-    pub headers: Headers,
-}
-
-pub fn plan(input: &PlanInput<'_>) -> Result<ImagePlan, EdenAiImageError> {
+pub fn plan(input: &PlanInput<'_>) -> Result<MediaPlan, EdenAiImageError> {
     let authorized = authorized_headers(input.headers, input.api_key, input.model, input.env)?;
     let headers = with_header(&authorized, CONTENT_TYPE, JSON_CONTENT_TYPE);
     let url = endpoint_url(input.api_base, "images/generations", input.env);
-    Ok(ImagePlan { url, headers })
+    Ok(MediaPlan { url, headers })
 }
 
 #[must_use]

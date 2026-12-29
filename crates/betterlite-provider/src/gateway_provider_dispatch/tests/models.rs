@@ -6,7 +6,7 @@ use rstest::rstest;
 
 use crate::gateway_provider_dispatch::context::DispatchSettings;
 use crate::gateway_provider_dispatch::models::{
-    ModelsError, ModelsRequest, ModelsResponse, ModelsTransport, edenai_models, get_models,
+    ModelsCatalog, ModelsError, ModelsRequest, ModelsResponse, ModelsTransport, get_models,
 };
 
 use super::support::{Fixture, secret};
@@ -78,6 +78,7 @@ fn the_listing_reads_the_ids_of_a_successful_reply() {
     let fixture = Fixture::new();
     let ids = get_models(
         &transport,
+        ModelsCatalog::Vercel,
         Some("http://passed"),
         DispatchSettings::from(&fixture.settings),
     )
@@ -97,6 +98,7 @@ fn the_url_appends_models_to_the_resolved_base_without_trimming() {
     let transport = Transport::replying(200, r#"{"data":[]}"#);
     get_models(
         &transport,
+        ModelsCatalog::Vercel,
         Some("http://passed"),
         DispatchSettings::from(&fixture.settings),
     )
@@ -106,6 +108,7 @@ fn the_url_appends_models_to_the_resolved_base_without_trimming() {
     let slashed = Transport::replying(200, r#"{"data":[]}"#);
     get_models(
         &slashed,
+        ModelsCatalog::Vercel,
         Some("http://passed/"),
         DispatchSettings::from(&fixture.settings),
     )
@@ -122,13 +125,23 @@ fn the_url_falls_from_the_passed_base_to_the_environment_to_the_default() {
     let mut fixture = Fixture::new();
     fixture.settings.environment.vercel_ai_gateway_api_base = Some(String::from("http://env"));
     let transport = Transport::replying(200, r#"{"data":[]}"#);
-    get_models(&transport, None, DispatchSettings::from(&fixture.settings))
-        .expect("the listing answers");
+    get_models(
+        &transport,
+        ModelsCatalog::Vercel,
+        None,
+        DispatchSettings::from(&fixture.settings),
+    )
+    .expect("the listing answers");
     assert_eq!(transport.only_url(), "http://env/models");
 
     let empty = Transport::replying(200, r#"{"data":[]}"#);
-    get_models(&empty, Some(""), DispatchSettings::from(&fixture.settings))
-        .expect("the listing answers");
+    get_models(
+        &empty,
+        ModelsCatalog::Vercel,
+        Some(""),
+        DispatchSettings::from(&fixture.settings),
+    )
+    .expect("the listing answers");
     assert_eq!(
         empty.only_url(),
         "http://env/models",
@@ -137,8 +150,13 @@ fn the_url_falls_from_the_passed_base_to_the_environment_to_the_default() {
 
     fixture.settings.environment.vercel_ai_gateway_api_base = None;
     let default = Transport::replying(200, r#"{"data":[]}"#);
-    get_models(&default, None, DispatchSettings::from(&fixture.settings))
-        .expect("the listing answers");
+    get_models(
+        &default,
+        ModelsCatalog::Vercel,
+        None,
+        DispatchSettings::from(&fixture.settings),
+    )
+    .expect("the listing answers");
     assert_eq!(default.only_url(), "https://ai-gateway.vercel.sh/v1/models");
 }
 
@@ -152,12 +170,14 @@ fn a_configured_key_changes_nothing_in_the_request() {
     let keyed_transport = Transport::replying(200, r#"{"data":[]}"#);
     get_models(
         &plain_transport,
+        ModelsCatalog::Vercel,
         None,
         DispatchSettings::from(&fixture.settings),
     )
     .expect("the listing answers");
     get_models(
         &keyed_transport,
+        ModelsCatalog::Vercel,
         None,
         DispatchSettings::from(&keyed.settings),
     )
@@ -175,8 +195,13 @@ fn a_configured_key_changes_nothing_in_the_request() {
 fn a_non_success_status_is_the_reply_error(#[case] status: u16, #[case] text: &str) {
     let fixture = Fixture::new();
     let transport = Transport::replying(status, text);
-    let error = get_models(&transport, None, DispatchSettings::from(&fixture.settings))
-        .expect_err("the listing refuses a non-200 reply");
+    let error = get_models(
+        &transport,
+        ModelsCatalog::Vercel,
+        None,
+        DispatchSettings::from(&fixture.settings),
+    )
+    .expect_err("the listing refuses a non-200 reply");
     let ModelsError::Reply(VercelModelsError::Status {
         code,
         text: reply_text,
@@ -193,8 +218,13 @@ fn a_non_success_status_is_the_reply_error(#[case] status: u16, #[case] text: &s
 fn a_body_that_is_not_a_model_list_is_the_shape_error() {
     let fixture = Fixture::new();
     let transport = Transport::replying(200, "not json");
-    let error = get_models(&transport, None, DispatchSettings::from(&fixture.settings))
-        .expect_err("the listing refuses an unreadable reply");
+    let error = get_models(
+        &transport,
+        ModelsCatalog::Vercel,
+        None,
+        DispatchSettings::from(&fixture.settings),
+    )
+    .expect_err("the listing refuses an unreadable reply");
     assert!(matches!(
         error,
         ModelsError::Reply(VercelModelsError::Shape(_))
@@ -205,8 +235,13 @@ fn a_body_that_is_not_a_model_list_is_the_shape_error() {
 fn a_transport_failure_names_the_underlying_message() {
     let fixture = Fixture::new();
     let transport = Transport::failing("connection refused");
-    let error = get_models(&transport, None, DispatchSettings::from(&fixture.settings))
-        .expect_err("the listing surfaces the transport error");
+    let error = get_models(
+        &transport,
+        ModelsCatalog::Vercel,
+        None,
+        DispatchSettings::from(&fixture.settings),
+    )
+    .expect_err("the listing surfaces the transport error");
     let source = error.source().expect("the transport error is kept");
     assert_eq!(source.to_string(), "connection refused");
     assert_eq!(
@@ -223,13 +258,17 @@ fn edenai_models_uses_public_listing_and_prefixes_ids() {
     let transport = Transport::replying(200, r#"{"data":[{"id":"openai/gpt-4o"}]}"#);
     let settings = DispatchSettings::from(&fixture.settings);
     assert_eq!(
-        edenai_models(&transport, None, settings).unwrap(),
+        get_models(&transport, ModelsCatalog::EdenAi, None, settings).unwrap(),
         ["edenai/openai/gpt-4o"]
     );
     assert_eq!(transport.only_url(), "https://eden/v3/models");
     let failed = Transport::replying(429, "slow down");
-    let Err(ModelsError::Eden(error)) = edenai_models(&failed, Some("https://other"), settings)
-    else {
+    let Err(ModelsError::Eden(error)) = get_models(
+        &failed,
+        ModelsCatalog::EdenAi,
+        Some("https://other"),
+        settings,
+    ) else {
         panic!("expected Eden status");
     };
     assert_eq!(failed.only_url(), "https://other/models");

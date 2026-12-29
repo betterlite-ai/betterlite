@@ -14,7 +14,7 @@ use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::audio_file_input::{AudioFile, AudioTuple, TupleContent};
 use betterlite_openai::edenai_common::EdenAiEnv;
-use betterlite_openai::edenai_transcription::PlanInput;
+use betterlite_openai::edenai_image::media::PlanInput;
 use betterlite_openai::hosted_vllm_media::resolved_api_key;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::transcription::call::{TranscriptionCall, TranscriptionRequest};

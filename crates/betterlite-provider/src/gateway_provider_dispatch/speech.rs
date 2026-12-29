@@ -3,9 +3,8 @@ use betterlite_http::proxy::UpstreamResponse;
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_openai::api::speech_provider_contract::{SpeechVoice, TextToSpeechRequestData};
 use betterlite_openai::edenai_common::EdenAiEnv;
-use betterlite_openai::edenai_speech::{
-    self, EdenAiSpeechError, PlanInput, SpeechPlan, SpeechReply,
-};
+use betterlite_openai::edenai_image::media::PlanInput;
+use betterlite_openai::edenai_speech::{self, EdenAiSpeechError, SpeechPlan, SpeechReply};
 use betterlite_openai::files::records::BinaryContent;
 use betterlite_openai::openai_base_config::Object;
 use indexmap::IndexMap;

@@ -1,6 +1,4 @@
-use std::collections::BTreeMap;
-use std::error::Error;
-use std::io::Error as IoError;
+use std::{collections::BTreeMap, error::Error, io::Error as IoError};
 
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_openai::chat_content::{Mode, RefuseDownloads};

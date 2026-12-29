@@ -43,39 +43,33 @@ where
     },
 }
 
-// VercelAIGatewayConfig.get_models: a GET to the passed base, else VERCEL_AI_GATEWAY_API_BASE, else the public default, with no Authorization header
+pub enum ModelsCatalog {
+    Vercel,
+    EdenAi,
+}
+
 pub fn get_models<T>(
     transport: &T,
+    catalog: ModelsCatalog,
     api_base: Option<&str>,
     settings: DispatchSettings<'_>,
 ) -> Result<Vec<String>, ModelsError<T::Error>>
 where
     T: ModelsTransport,
 {
-    let environment = settings.vercel_environment();
-    let response = fetch(transport, models_url(api_base, &environment))?;
-    Ok(parse_models(response.status, &response.body)?)
-}
-
-pub fn edenai_models<T: ModelsTransport>(
-    transport: &T,
-    api_base: Option<&str>,
-    settings: DispatchSettings<'_>,
-) -> Result<Vec<String>, ModelsError<T::Error>> {
-    let url = edenai_chat::models_url(api_base, &EdenAiEnv::from(settings));
-    let reply = fetch(transport, url)?;
-    Ok(edenai_chat::get_models(&CatalogReply {
-        status: reply.status,
-        headers: &Headers::new(),
-        text: &decode_replacing_invalid(&reply.body),
-    })?)
-}
-
-fn fetch<T: ModelsTransport>(
-    transport: &T,
-    url: String,
-) -> Result<ModelsResponse, ModelsError<T::Error>> {
-    transport
+    let url = match catalog {
+        ModelsCatalog::Vercel => models_url(api_base, &settings.vercel_environment()),
+        ModelsCatalog::EdenAi => edenai_chat::models_url(api_base, &EdenAiEnv::from(settings)),
+    };
+    let reply = transport
         .get(&ModelsRequest { url })
-        .map_err(|source| ModelsError::Request { source })
+        .map_err(|source| ModelsError::Request { source })?;
+    match catalog {
+        ModelsCatalog::Vercel => Ok(parse_models(reply.status, &reply.body)?),
+        ModelsCatalog::EdenAi => Ok(edenai_chat::get_models(&CatalogReply {
+            status: reply.status,
+            headers: &Headers::new(),
+            text: &decode_replacing_invalid(&reply.body),
+        })?),
+    }
 }

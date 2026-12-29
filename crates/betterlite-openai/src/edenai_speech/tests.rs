@@ -2,6 +2,7 @@
 
 use betterlite_http::proxy::UpstreamResponse;
 use http::HeaderMap;
+use rstest::rstest;
 use rust_decimal::Decimal;
 use secrecy::SecretString;
 use serde_json::Value;
@@ -221,29 +222,25 @@ fn transform_request_returns_only_a_dict_body() {
     assert_eq!(data.headers, None);
 }
 
-#[test]
-fn binary_reply_keeps_the_audio_and_replaces_or_clears_the_charge() {
-    let rows = [
-        (
-            Some((EDENAI_COST_HEADER, "0.25")),
-            Some(Decimal::new(25, 2)),
-        ),
-        (Some(("cost", "2")), Some(Decimal::from(2_i32))),
-        (None, None),
-        (Some((EDENAI_COST_HEADER, "free")), None),
-    ];
-    for (header, expected) in rows {
-        let mut headers = HeaderMap::new();
-        if let Some((name, value)) = header {
-            headers.insert(name, value.parse().unwrap());
-        }
-        let content = BinaryContent::from_response(UpstreamResponse {
-            status: 200,
-            headers,
-            body: vec![0, 255, 1],
-        });
-        let reply = transform_response(content);
-        assert_eq!(reply.content.body, [0, 255, 1]);
-        assert_eq!(reply.response_cost, expected);
+#[rstest]
+#[case::eden_cost(Some((EDENAI_COST_HEADER, "0.25")), Some(Decimal::new(25, 2)))]
+#[case::cost_alias(Some(("cost", "2")), Some(Decimal::from(2_i32)))]
+#[case::missing(None, None)]
+#[case::invalid(Some((EDENAI_COST_HEADER, "free")), None)]
+fn binary_reply_keeps_the_audio_and_replaces_or_clears_the_charge(
+    #[case] header: Option<(&'static str, &str)>,
+    #[case] expected: Option<Decimal>,
+) {
+    let mut headers = HeaderMap::new();
+    if let Some((name, value)) = header {
+        headers.insert(name, value.parse().unwrap());
     }
+    let content = BinaryContent::from_response(UpstreamResponse {
+        status: 200,
+        headers,
+        body: vec![0, 255, 1],
+    });
+    let reply = transform_response(content);
+    assert_eq!(reply.content.body, [0, 255, 1]);
+    assert_eq!(reply.response_cost, expected);
 }

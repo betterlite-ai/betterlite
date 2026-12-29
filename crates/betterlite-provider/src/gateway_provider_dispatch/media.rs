@@ -3,6 +3,7 @@ use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::call_helpers::headers::{AdditionalHeaders, set_provider_response_headers};
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::audio_file_input::{AudioFile, AuthorizedAudioFiles};
+use betterlite_openai::edenai_image::media::PlanInput;
 use betterlite_openai::edenai_transcription::{self, EdenAiTranscriptionError, TransformInput};
 use betterlite_openai::files::stream::flatten_headers;
 use indexmap::IndexMap;
@@ -51,7 +52,7 @@ pub enum TranscriptionError {
 }
 
 pub fn transcription_request(
-    input: &edenai_transcription::PlanInput<'_>,
+    input: &PlanInput<'_>,
     optional_params: &IndexMap<String, Json>,
     audio: AudioFile<'_>,
     files: &dyn AuthorizedAudioFiles,

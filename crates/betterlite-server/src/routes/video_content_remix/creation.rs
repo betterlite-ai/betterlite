@@ -3,7 +3,6 @@ use std::collections::BTreeMap;
 use super::queue::{Eden, Queue};
 use betterlite_core::api::bfl::edit::media::SuppliedMedia;
 use betterlite_core::api::fal::video_results::error::VideoResultsError;
-use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::runway::video_lifecycle::error::VideoLifecycleError;
 use betterlite_core::api::video_generation_call::providers::{
     VideoGenerationConfig, VideoGenerationProviders, openai_video_params,
@@ -200,14 +199,7 @@ impl VideoHttpConfig for Creator {
                 openai.transform_video_create_request(model, prompt, optional_params, context)
             }
             Self::Queued(queue) => queue.create(model, prompt, optional_params, context.api_base),
-            Self::Eden(eden) => {
-                let options = transcode(optional_params)?;
-                let upload = eden.openai.upload.as_ref();
-                let media = upload.map(|file| MediaBody::Bytes(&file.bytes));
-                let form =
-                    edenai_videos::create_request(model, prompt, context.api_base, &options, media);
-                form_parts(&form.fields, form.files, form.api_base)
-            }
+            Self::Eden(eden) => eden.video_form(model, prompt, context.api_base, optional_params),
             Self::Hosted(hosted) => hosted.create_request(model, prompt, optional_params, context),
         }
     }

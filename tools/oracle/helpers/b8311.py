@@ -5,6 +5,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import ClassVar, Final, Literal, NotRequired, Protocol, TypedDict, runtime_checkable
 
 import litellm
+from litellm.types.llms.openai import HttpxBinaryResponseContent
 from pydantic import ConfigDict, JsonValue, TypeAdapter
 
 litellm.suppress_debug_info = True
@@ -92,7 +93,7 @@ class RequestRecord(TypedDict):
 
 @runtime_checkable
 class SpeechApi(Protocol):
-    def speech(self, **fields: str | int | None) -> object: ...
+    def speech(self, **fields: str | int | None) -> HttpxBinaryResponseContent: ...
 
 
 class AnswerHandler(BaseHTTPRequestHandler):

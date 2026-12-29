@@ -14,7 +14,8 @@ use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_openai::api::image_contracts::records::ImageResponse;
 use betterlite_openai::compatible_wire::header_map;
 use betterlite_openai::edenai_common::EdenAiEnv;
-use betterlite_openai::edenai_image::{PlanInput, plan, request_body, transform_response};
+use betterlite_openai::edenai_image::media::{MediaPlan, PlanInput};
+use betterlite_openai::edenai_image::{plan, request_body, transform_response};
 use betterlite_openai::image_generation::transport::ImageGenerationTransport as _;
 use betterlite_openai::openai_base_config::Headers;
 use betterlite_provider::api::image_contracts::generation::BaseImageGenerationConfig;
@@ -71,11 +72,11 @@ pub(super) async fn send(
     send_regional(operations, request).await
 }
 
-async fn eden_env(
+async fn eden_plan(
     setup: &GenerationSetup,
     request: &GenericRequest<'_>,
-    api_base: Option<&str>,
-) -> Result<EdenAiEnv, Box<RawException>> {
+) -> Result<MediaPlan, Box<RawException>> {
+    let api_base = text_param(request.litellm_params, "api_base");
     let key = request
         .api_key
         .filter(|key| !key.expose_secret().is_empty())
@@ -86,11 +87,18 @@ async fn eden_env(
     };
     let secrets = config_secrets(&setup.secrets, &names, key, api_base).await;
     let found = looked_up(secrets, request.model, request.provider)?;
-    Ok(EdenAiEnv {
-        api_base: found.base.map(|base| base.expose_secret().to_owned()),
-        api_key: found.key,
-        global_api_key: setup.settings.api_key.clone(),
+    plan(&PlanInput {
+        model: request.model.unwrap_or_default(),
+        api_base,
+        api_key: request.api_key,
+        env: &EdenAiEnv {
+            api_base: found.base.map(|base| base.expose_secret().to_owned()),
+            api_key: found.key,
+            global_api_key: setup.settings.api_key.clone(),
+        },
+        headers: &Headers::new(),
     })
+    .map_err(|error| eden_failure(request, 401, &error))
 }
 
 fn eden_failure(
@@ -109,20 +117,11 @@ fn eden_failure(
 
 fn eden_post(
     request: &GenericRequest<'_>,
-    env: &EdenAiEnv,
-    api_base: Option<&str>,
+    image: &MediaPlan,
 ) -> Result<OutboundRequest, Box<RawException>> {
-    let input = PlanInput {
-        model: request.model.unwrap_or_default(),
-        api_base,
-        api_key: request.api_key,
-        env,
-        headers: &Headers::new(),
-    };
     let options =
         transcode(request.optional_params).map_err(|error| eden_failure(request, 500, &error))?;
-    let image = plan(&input).map_err(|error| eden_failure(request, 401, &error))?;
-    let fields = request_body(input.model, request.prompt, &options);
+    let fields = request_body(request.model.unwrap_or_default(), request.prompt, &options);
     let body = serde_json::to_vec(&fields).map_err(|error| eden_failure(request, 500, &error))?;
     Ok(OutboundRequest {
         method: Method::POST,
@@ -139,9 +138,8 @@ async fn eden_image(
     operations: &RouteImageOperations<'_>,
     request: &GenericRequest<'_>,
 ) -> Result<BranchAnswer, Box<RawException>> {
-    let api_base = text_param(request.litellm_params, "api_base");
-    let env = eden_env(&operations.calls.generation, request, api_base).await?;
-    let post = eden_post(request, &env, api_base)?;
+    let plan = eden_plan(&operations.calls.generation, request).await?;
+    let post = eden_post(request, &plan)?;
     let client = &operations.calls.executor.client;
     let raw = client
         .generate(post)

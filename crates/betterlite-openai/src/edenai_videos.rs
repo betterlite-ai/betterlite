@@ -8,6 +8,7 @@ use crate::edenai_common::{
     EdenAiEnv, EdenAiError, MissingApiKey, authorized_headers, endpoint_url, get_error_class,
     reported_cost_from_bytes,
 };
+use crate::edenai_image::media::MediaPlan;
 use crate::files::stream::flatten_headers;
 use crate::openai_base_config::{Headers, Object};
 use crate::openai_video_identifiers::multipart::MediaBody;
@@ -45,23 +46,14 @@ pub struct PlanInput<'request> {
     pub env: &'request EdenAiEnv,
 }
 
-pub struct VideoPlan {
-    pub url: String,
-    pub headers: Headers,
-}
-
-pub fn plan(input: &PlanInput<'_>) -> Result<VideoPlan, EdenAiVideoError> {
-    let chosen = input
-        .api_key
-        .filter(|key| !key.expose_secret().is_empty())
-        .or_else(|| {
-            input
-                .litellm_params_api_key
-                .filter(|key| !key.expose_secret().is_empty())
-        });
+pub fn plan(input: &PlanInput<'_>) -> Result<MediaPlan, EdenAiVideoError> {
+    let chosen = [input.api_key, input.litellm_params_api_key]
+        .into_iter()
+        .flatten()
+        .find(|key| !key.expose_secret().is_empty());
     let headers = authorized_headers(input.headers, chosen, input.model, input.env)?;
     let url = endpoint_url(input.api_base, "videos", input.env);
-    Ok(VideoPlan { url, headers })
+    Ok(MediaPlan { url, headers })
 }
 
 pub fn create_request<'media>(

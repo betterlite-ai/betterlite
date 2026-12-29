@@ -1,6 +1,5 @@
 use betterlite_models::decisions::{HiddenParams, Json};
 use indexmap::IndexMap;
-use secrecy::SecretString;
 use thiserror::Error;
 
 use crate::api::audio_file_input::{
@@ -11,10 +10,10 @@ use crate::api::transcription_contract::{
     AudioTranscriptionRequestData, TranscriptionResponse,
 };
 use crate::edenai_common::{
-    EdenAiEnv, JSON_CONTENT_TYPE, MissingApiKey, authorized_headers, endpoint_url,
-    reported_cost_from_bytes, set_response_cost,
+    JSON_CONTENT_TYPE, MissingApiKey, authorized_headers, endpoint_url, reported_cost_from_bytes,
+    set_response_cost,
 };
-use crate::openai_base_config::Headers;
+use crate::edenai_image::media::{MediaPlan, PlanInput};
 use crate::transcription::config::{self, TranscriptionFamily};
 use crate::transcription::decode::{ReplyFormat, decode_transcription_reply};
 use crate::transcription::error::TranscriptionError;
@@ -48,23 +47,10 @@ impl EdenAiTranscriptionError {
     }
 }
 
-pub struct PlanInput<'request> {
-    pub model: &'request str,
-    pub headers: &'request Headers,
-    pub api_key: Option<&'request SecretString>,
-    pub api_base: Option<&'request str>,
-    pub env: &'request EdenAiEnv,
-}
-
-pub struct TranscriptionPlan {
-    pub url: String,
-    pub headers: Headers,
-}
-
-pub fn plan(input: &PlanInput<'_>) -> Result<TranscriptionPlan, EdenAiTranscriptionError> {
+pub fn plan(input: &PlanInput<'_>) -> Result<MediaPlan, EdenAiTranscriptionError> {
     let headers = authorized_headers(input.headers, input.api_key, input.model, input.env)?;
     let url = endpoint_url(input.api_base, "audio/transcriptions", input.env);
-    Ok(TranscriptionPlan { url, headers })
+    Ok(MediaPlan { url, headers })
 }
 
 pub struct TransformInput<'request> {
