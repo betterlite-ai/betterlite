@@ -76,14 +76,14 @@ impl TryFrom<ResponseRow<u64>> for EmbeddingRecord {
 impl EmbeddingRecord {
     #[must_use]
     pub fn wire(&self) -> ResponseRow<u64, &str, &EmbeddingVector> {
-        let low = u64::from(self.index);
+        let high = match &self.embedding {
+            EmbeddingVector::Score(score) => score.index_high,
+            EmbeddingVector::Base64(_) | EmbeddingVector::Floats(_) => 0,
+        };
         ResponseRow {
             object: &self.object,
             embedding: &self.embedding,
-            index: match &self.embedding {
-                EmbeddingVector::Score(score) => (u64::from(score.index_high) << u32::BITS) | low,
-                EmbeddingVector::Base64(_) | EmbeddingVector::Floats(_) => low,
-            },
+            index: (u64::from(high) << u32::BITS).saturating_add(u64::from(self.index)),
         }
     }
 }
