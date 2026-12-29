@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
@@ -213,4 +214,42 @@ fn httpx_exchange_route() {
     );
     let (mount, _) = policy.primary.get_key_value("https").unwrap();
     assert_eq!(mount.scheme, Scheme::Https);
+}
+
+#[test]
+fn httpx_mount_priority() {
+    let policy = resolve_httpx(&BTreeMap::from([
+        (
+            "HTTPS_PROXY".to_owned(),
+            "http://primary.example:443".to_owned(),
+        ),
+        (
+            "ALL_PROXY".to_owned(),
+            "https://fallback.example".to_owned(),
+        ),
+        ("SOCKS_PROXY".to_owned(), "http://socks.example".to_owned()),
+    ]));
+    assert_eq!(policy.primary.len(), 2);
+    let (primary, _) = policy.primary.get_key_value("https").unwrap();
+    let (fallback, _) = policy.primary.get_key_value("all").unwrap();
+    assert_eq!(primary.scheme, Scheme::Http);
+    assert_eq!(fallback.scheme, Scheme::Https);
+    assert_eq!(
+        render(&policy, "https://auth.openai.com"),
+        "primary.example:443"
+    );
+    assert_eq!(
+        render(&policy, "http://example.org"),
+        "fallback.example:443"
+    );
+    assert_ne!(primary, fallback);
+    assert!(fallback < primary);
+    let other = resolve_httpx(&BTreeMap::from([(
+        "HTTPS_PROXY".to_owned(),
+        "https://primary.example".to_owned(),
+    )]));
+    let (secure, _) = other.primary.get_key_value("https").unwrap();
+    assert_eq!(primary, secure);
+    assert_eq!(primary.cmp(secure), Ordering::Equal);
+    assert_eq!(primary.partial_cmp(fallback), Some(Ordering::Greater));
 }

@@ -13,7 +13,7 @@ pub(super) type Routes = BTreeMap<Mount, ProxyRoute>;
 // Mount priority and lookup depend on the target scheme alone, regardless of the connection to the proxy.
 #[derive(Clone, Debug, Eq)]
 pub struct Mount {
-    pub(super) target: String,
+    pub target: String,
     pub scheme: Scheme,
 }
 
