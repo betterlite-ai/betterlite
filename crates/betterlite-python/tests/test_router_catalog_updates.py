@@ -1,4 +1,5 @@
 import asyncio
+import importlib
 from copy import deepcopy
 from typing import Final
 
@@ -9,12 +10,15 @@ from litellm.exceptions import BadRequestError as ReferenceBadRequest
 from litellm.types.router import RouterRateLimitError as ReferenceLimitError
 from litellm.types.router import RoutingStrategy as ReferenceStrategy
 from opentelemetry.trace import INVALID_SPAN_CONTEXT, NonRecordingSpan
-from pydantic import JsonValue, TypeAdapter
+from pydantic import BaseModel, Field, InstanceOf, JsonValue, TypeAdapter
 from test_router_calls import PROMPT, hidden
 from test_router_catalog import LATENCY, MODELS, PARAMS, POOL, AuthBucket, Peer, compare_settings
 
 import betterlite
+import betterlite._settings.callbacks as callbacks
 from betterlite import Router
+from betterlite._completion.arguments import JSON_OBJECT
+from betterlite._settings.callbacks import Callback
 from betterlite.exceptions import BadRequestError
 from betterlite.types.router import RetryPolicy, RouterRateLimitError, RoutingStrategy
 
@@ -244,6 +248,35 @@ class TestCatalog:
         self.router.routing_strategy = "simple-shuffle"
         self.reject_lar1()
 
+    def test_settings_leave_lar1(self) -> None:
+        router = self.router
+        router.routing_strategy = "lar1"
+        router.routing_strategy_args = BAD_ARGS.copy()
+        router.update_settings(routing_strategy="simple-shuffle")
+        view = router.get_settings()
+        assert view["routing_strategy"] == router.routing_strategy == "simple-shuffle"
+        assert view["routing_strategy_args"] == router.routing_strategy_args == BAD_ARGS
+
+    def test_settings_direct_shuffle(self) -> None:
+        router = self.router
+        router.update_settings(routing_strategy="lar1")
+        router.routing_strategy = "simple-shuffle"
+        router.update_settings(routing_strategy_args=BAD_ARGS)
+        view = router.get_settings()
+        assert view["routing_strategy"] == router.routing_strategy == "simple-shuffle"
+        assert view["routing_strategy_args"] == router.routing_strategy_args == BAD_ARGS
+
+    def test_settings_missing_timeout(self) -> None:
+        del self.router.timeout
+        assert "timeout" not in self.router.get_settings()
+        retries = 5
+        self.router.update_settings(num_retries=retries)
+        view = self.router.get_settings()
+        assert "timeout" not in view
+        assert view["num_retries"] == retries
+        with pytest.raises(AttributeError):
+            _ = self.router.timeout
+
     def test_settings_cooldown_error(self, package: str) -> None:
         router = self.router
         router.update_settings(timeout=5)
@@ -282,9 +315,13 @@ class TestCatalog:
         assert latency.routing_strategy_args == {"ttl": 42}
         self.assert_latency(10)
 
-    def test_settings_reapply_args(self) -> None:
+    @pytest.mark.parametrize("direct", [True, False])
+    def test_settings_reapply_args(self, *, direct: bool) -> None:
         router = self.router
-        router.update_settings(routing_strategy="lar1")
+        if direct:
+            router.routing_strategy = "lar1"
+        else:
+            router.update_settings(routing_strategy="lar1")
         with pytest.raises(ValueError, match="threshold"):
             router.update_settings(routing_strategy_args=BAD_ARGS, timeout=20)
         view = router.get_settings()
@@ -295,6 +332,11 @@ class TestCatalog:
         args: dict[str, JsonValue] = {"ttl": 42, "ttft_percentile": 1.5}
         latency.update_settings(routing_strategy_args=args)
         assert latency.routing_strategy_args == args
+        self.assert_latency(10)
+
+    def test_settings_clear_latency(self, latency: Router | Peer) -> None:
+        latency.update_settings(routing_strategy_args=None)
+        assert latency.routing_strategy_args is None
         self.assert_latency(10)
 
     def test_settings_latency_args(self, latency: Router | Peer) -> None:
@@ -390,17 +432,26 @@ def test_select_completion_prefix(prefixed: tuple[Router, Peer]) -> None:
     assert selected == expected["model_info"]["id"] == "deep"
 
 
+def check_cache_reset(router: cases.EarlyReader) -> None:
+    assert betterlite.success_callback == betterlite.failure_callback == []
+    assert betterlite.cache is None
+    assert JSON_OBJECT.validate_json(router.reader.get_settings())["retry_policy"] is None
+    assert router.cache.get_cache("saved") is None
+
+
 def test_settings_reset(routers: tuple[Router, Peer]) -> None:
-    router, reference = Router(timeout=5, retry_policy=RetryPolicy(DefaultRetries=1)), routers[1]
+    router = cases.EarlyReader(timeout=5, retry_policy=RetryPolicy(DefaultRetries=1))
+    reference = routers[1]
     reference.update_settings(timeout=5, retry_policy={"DefaultRetries": 1})
+    assert router.early["retry_policy"] is not None
+    betterlite.cache = betterlite.Cache(type="local")
     router.cache.set_cache("saved", "value")
     assert router.cache.get_cache("saved") == "value"
     betterlite.success_callback, betterlite.failure_callback = ["sentry"], ["sentry"]
     for target in (router, reference):
         target.timeout, target.routing_strategy_args = 13.5, {"ttl": 42}
         target.reset()
-    assert betterlite.success_callback == betterlite.failure_callback == []
-    assert router.cache.get_cache("saved") is None
+    check_cache_reset(router)
     for edit in (False, True):
         if edit:
             router.set_model_list([])
@@ -410,6 +461,27 @@ def test_settings_reset(routers: tuple[Router, Peer]) -> None:
         assert view["retry_policy"] is router.retry_policy is None
         assert view["routing_strategy_args"] == router.routing_strategy_args == {"ttl": 42}
         assert (view["timeout"], router.timeout) == (13.5, 13.5)
+
+
+class CallbackLists(BaseModel):
+    success: InstanceOf[list[Callback]] = Field(alias="_async_success_callback")
+    failure: InstanceOf[list[Callback]] = Field(alias="_async_failure_callback")
+
+
+def test_settings_async_callbacks() -> None:
+    router = Router()
+    before = CallbackLists.model_validate(betterlite, from_attributes=True)
+    # Reload both modules to bind fresh callback lists on the package after router import.
+    importlib.reload(callbacks)
+    importlib.reload(betterlite)
+    current = CallbackLists.model_validate(betterlite, from_attributes=True)
+    assert current.success is not before.success
+    assert current.failure is not before.failure
+    current.success.append("sentry")
+    current.failure.append("sentry")
+    router.reset()
+    after = CallbackLists.model_validate(betterlite, from_attributes=True)
+    assert after.success == after.failure == []
 
 
 def test_settings_models(routers: tuple[Router, Peer]) -> None:
@@ -425,6 +497,11 @@ def test_settings_models(routers: tuple[Router, Peer]) -> None:
     assert policy.model_dump() == reference.model_group_retry_policy["red"].model_dump()
     router.model_group_retry_policy = {"red": RetryPolicy(DefaultRetries=1)}
     reference.model_group_retry_policy = {"red": MODELS.RetryPolicy(DefaultRetries=1)}
+    match router.get_settings()["model_group_retry_policy"]:
+        case {"red": RetryPolicy() as saved}:
+            assert saved.DefaultRetries == 1
+        case object():
+            pytest.fail("get_settings lost the retry policy instance")
     changes: dict[str, JsonValue] = {
         "model_group_alias": {"nick": "red"}, "routing_strategy_args": {"ttl": 80},
         "enable_tag_filtering": True, "enable_weighted_failover": True,
@@ -452,6 +529,43 @@ def test_settings_alias_order(routers: tuple[Router, Peer]) -> None:
     assert router.get_model_names() == reference.get_model_names()
     assert router.get_model_list() == reference.get_model_list()
     assert router.get_model_names()[:3] == ["zeta", "alpha", "red"]
+
+
+def test_settings_alias_collision(routers: tuple[Router, Peer]) -> None:
+    router, reference = routers
+    for target in routers:
+        target.update_settings(model_group_alias={"blue": "red"})
+    assert router.get_model_names() == reference.get_model_names() == ["blue", "red", "blue"]
+    assert router.get_model_list() == reference.get_model_list()
+    assert router.get_model_list("blue") == reference.get_model_list("blue")
+
+
+def test_settings_direct_alias(routers: tuple[Router, Peer]) -> None:
+    router, reference = routers
+    for target in routers:
+        target.update_settings(model_group_alias={"old": "red"})
+        target.model_group_alias = {"green": "red"}
+        target.update_settings(timeout=5)
+    assert router.get_model_names() == reference.get_model_names() == ["green", "red", "blue"]
+    assert router.get_model_list() == reference.get_model_list()
+    for target in routers:
+        target.model_group_alias = {}
+        target.update_settings(timeout=8)
+    assert router.get_model_list() == reference.get_model_list()
+    assert router.get_model_names() == reference.get_model_names() == ["red", "blue"]
+
+
+def test_settings_rejected_timeout() -> None:
+    router = cases.EarlyReader(timeout=5, retry_policy=RetryPolicy(DefaultRetries=1))
+    with pytest.raises(ValueError, match="timeout"):
+        router.update_settings(timeout=-1)
+    assert JSON_OBJECT.validate_json(router.reader.get_settings()) == router.early
+    router.update_settings(num_retries=5)
+    router.reset()
+    assert (router.timeout, router.num_retries, router.retry_policy) == (5, 5, None)
+    assert JSON_OBJECT.validate_json(router.reader.get_settings()) == {
+        **router.early, "num_retries": 5, "retry_policy": None,
+    }
 
 
 def test_settings_invalid_alias(routers: tuple[Router, Peer]) -> None:

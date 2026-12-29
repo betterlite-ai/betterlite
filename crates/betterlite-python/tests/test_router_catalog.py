@@ -80,6 +80,8 @@ class Dumpable(Protocol):
     def __init__(self, **fields: JsonValue) -> None: ...
     def model_dump(self) -> dict[str, JsonValue]: ...
 
+class Probe(Router):
+    unrelated: bool
 
 class Peer(Protocol):
     timeout: float
@@ -93,7 +95,7 @@ class Peer(Protocol):
     model_list: list[catalog.CatalogRow]
     model_group_alias: dict[str, str]
     model_group_retry_policy: dict[str, Dumpable]
-    routing_strategy_args: dict[str, JsonValue]
+    routing_strategy_args: dict[str, JsonValue] | None
     enable_tag_filtering: bool
     enable_weighted_failover: bool
     tag_routing_prefix: str
@@ -135,9 +137,8 @@ REFERENCE: Final[Module[Peer]] = importlib.import_module("litellm")
 MODELS: Final[Module[Dumpable]] = importlib.import_module("litellm.types.router")
 PROXY_TYPES: Final[Module[BaseModel]] = importlib.import_module("litellm.proxy._types")
 
-
 @pytest.fixture(autouse=False)
-def routers() -> Iterator[tuple[Router, Peer]]:
+def routers() -> Iterator[tuple[Probe, Peer]]:
     red: dict[str, JsonValue] = {"id": "red-1", "access_groups": ["staff", "free"]}
     blue: dict[str, JsonValue] = {"id": "blue-1", "access_groups": ["staff"]}
     team: JsonValue = {"id": "blue-2", "team_id": "team", "team_public_model_name": "public"}
@@ -149,7 +150,7 @@ def routers() -> Iterator[tuple[Router, Peer]]:
     prices = deepcopy(REFERENCE_COST.model_cost)
     reference = REFERENCE.Router(deepcopy(entries))
     try:
-        yield Router(entries), reference
+        yield Probe(entries), reference
     finally:
         reference.discard()
         REFERENCE_COST.model_cost.clear()
@@ -318,8 +319,7 @@ def test_settings(routers: tuple[Router, Peer]) -> None:
     compare_settings(router, reference)
     assert router.retry_policy is None
 
-
-def test_settings_numeric(routers: tuple[Router, Peer]) -> None:
+def test_settings_numeric(routers: tuple[Probe, Peer]) -> None:
     router, reference = routers
     maximum = 5
     assert "max_retries" not in router.get_settings()
@@ -332,6 +332,8 @@ def test_settings_numeric(routers: tuple[Router, Peer]) -> None:
     compare_settings(router, reference)
     assert (router.retry_after, router.cooldown_time, router.allowed_fails) == (2, 12, 4)
     assert "unrelated" not in router.get_settings()
+    with pytest.raises(AttributeError):
+        _ = router.unrelated
     router.delete_deployment("red-1")
     assert router.max_retries == reference.max_retries == maximum
     assert router.get_settings()["max_retries"] == maximum
