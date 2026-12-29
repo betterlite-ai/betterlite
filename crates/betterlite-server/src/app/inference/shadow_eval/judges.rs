@@ -51,7 +51,7 @@ pub fn judge_sdk(state: &Arc<ServerState>) -> Result<SdkJudge, ShadowRoutersErro
 }
 
 async fn judge_dispatch(arm: JudgeArm<'_>, call: JudgeCall) -> Result<Json, JudgeDispatchError> {
-    let arguments = call.arguments().map_err(|error| JudgeDispatchError {
+    let mut arguments = call.arguments().map_err(|error| JudgeDispatchError {
         message: error.to_string(),
     })?;
     let message = match arm {
@@ -61,7 +61,7 @@ async fn judge_dispatch(arm: JudgeArm<'_>, call: JudgeCall) -> Result<Json, Judg
                 Err(error) => error.to_string(),
             }
         }
-        JudgeArm::Sdk(judge) => match judge.logging.start(&arguments) {
+        JudgeArm::Sdk(judge) => match judge.logging.start(&mut arguments) {
             Ok(handle) => return judge.dispatch(&handle, &arguments).await,
             Err(error) => error.to_string(),
         },

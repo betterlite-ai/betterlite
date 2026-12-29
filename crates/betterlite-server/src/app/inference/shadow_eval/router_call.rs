@@ -9,12 +9,12 @@ use super::leg_logging::LegLogging;
 pub(crate) async fn routed_body(
     completion: &RouterCompletion,
     logging: &LegLogging,
-    request: RequestMap,
+    mut request: RequestMap,
     stream_error: &str,
 ) -> Result<Json, RouterError> {
     // an error raised inside function_setup fails the leg before any attempt starts
     let handle = logging
-        .start(&request)
+        .start(&mut request)
         .map_err(|error| RouterError::from(error.to_string()))?;
     // a failed attempt is the target's to log, and a selection failure has no logging object in LiteLLM
     match Box::pin(completion.acompletion(request, Some(&handle), None)).await? {

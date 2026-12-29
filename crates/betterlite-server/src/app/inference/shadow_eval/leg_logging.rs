@@ -41,12 +41,17 @@ pub(crate) struct LegLogging {
 
 impl LegLogging {
     // wrapper_async runs function_setup for every leg, so each gets a state and a uuid4 call id of its own, never the parent's
-    pub(crate) fn start(&self, arguments: &RequestMap) -> Result<LoggingHandle, LegLoggingError> {
+    pub(crate) fn start(
+        &self,
+        arguments: &mut RequestMap,
+    ) -> Result<LoggingHandle, LegLoggingError> {
+        // The SDK dispatch generates a second ID if the wrapper leaves it out of the request.
+        let call_id = Uuid::new_v4().to_string();
+        arguments.insert("litellm_call_id".to_owned(), Json::Text(call_id.clone()));
         let mut data = serde_json::to_value(arguments)
             .and_then(serde_json::from_value::<JsonMap>)
             .map_err(LegLoggingError::Arguments)?;
-        let call_id = Uuid::new_v4().to_string();
-        let state = build_state(LoggingRequest {
+        let mut state = build_state(LoggingRequest {
             data: &mut data,
             route_type: RouteType::Completion,
             start_time: Utc::now().fixed_offset(),
@@ -54,6 +59,9 @@ impl LegLogging {
             loggers: self.loggers.as_ref(),
             redactor: &self.redactor,
         })?;
+        state
+            .litellm_params
+            .insert("litellm_call_id".to_owned(), Json::Text(call_id));
         Ok(LoggingHandle {
             state: Arc::new(Mutex::new(state)),
             correlation: Arc::new(Mutex::new(CorrelationContext::default())),
