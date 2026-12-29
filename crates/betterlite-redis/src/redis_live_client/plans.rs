@@ -1,3 +1,4 @@
+use redis::ProtocolVersion;
 use redis::aio::ConnectionManagerConfig;
 use redis::cluster::ClusterClient;
 use redis::cluster_read_routing::RandomReplicaStrategy;
@@ -89,6 +90,7 @@ pub(crate) struct ClusterPlan {
     username: Option<String>,
     password: Option<SecretString>,
     socket_keepalive: bool,
+    protocol: ProtocolVersion,
     read_from_replicas: bool,
 }
 
@@ -112,6 +114,7 @@ impl ConnectionPlan for ClusterPlan {
         credentials: Option<&RedisCredentials>,
     ) -> Result<ClusterClient, LiveClientError> {
         let mut builder = ClusterClient::builder(self.nodes.clone())
+            .use_protocol(self.protocol)
             .connection_timeout(self.timeouts.connect)
             .response_timeout(self.timeouts.response)
             .connection_concurrency_limit(self.limit);
@@ -210,7 +213,7 @@ pub(crate) fn plan_cluster(
     source: Option<SourceProvider>,
     limit: usize,
 ) -> Result<ClusterPlan, LiveClientError> {
-    tls::warn_unmapped(&record.passthrough, &["read_from_replicas"]);
+    tls::warn_unmapped(&record.passthrough, &["read_from_replicas", "url_resp"]);
     let mut tls_settings = tls::from_passthrough(&record.passthrough)?;
     if record.ssl == Some(true) {
         tls_settings.state = TlsState::Enabled;
@@ -235,6 +238,10 @@ pub(crate) fn plan_cluster(
         username,
         password,
         socket_keepalive: record.socket_keepalive == Some(true),
+        protocol: match record.passthrough.get("url_resp") {
+            Some(PassthroughValue::Text(version)) if version == "3" => ProtocolVersion::RESP3,
+            Some(_) | None => ProtocolVersion::RESP2,
+        },
         read_from_replicas: matches!(
             record.passthrough.get("read_from_replicas"),
             Some(PassthroughValue::Bool(true))

@@ -115,7 +115,7 @@ fn tcp_url(
         }
         if let Some(protocol) = query.get("protocol") {
             let version = PassthroughValue::Text(protocol.clone());
-            settings.passthrough.insert("protocol".to_owned(), version);
+            settings.passthrough.insert("url_resp".to_owned(), version);
         }
         let server = address.trim_matches(['[', ']']).to_owned();
         let port = i64::from(url.port().unwrap_or(6379));
