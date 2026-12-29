@@ -43,9 +43,10 @@ use super::support::{
 };
 use crate::coord_redis_boot::attach::UsageAttach;
 use crate::coord_redis_boot::build::{
-    build_from_live_environment, build_usage_redis, client_environment, usage_reads,
+    build_from_live_environment, build_usage_redis, client_environment, inferred_request,
+    usage_reads,
 };
-use crate::coord_redis_boot::env_refs::{ReferenceRead, inferred_request};
+use crate::coord_redis_boot::env_refs::ReferenceRead;
 use crate::coord_redis_boot::error::CoordRedisError;
 use crate::coord_redis_boot::init::{
     AdminPing, buffer_redis, init_env_fallback, init_from_config, init_from_db,

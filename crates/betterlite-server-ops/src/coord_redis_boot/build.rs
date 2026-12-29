@@ -22,7 +22,7 @@ use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::text_to_bool;
 use secrecy::ExposeSecret;
 
-use super::env_refs::{inferred_request, recheck_cluster, redis_text};
+use super::env_refs::{References, inferred_overrides, parse_url, recheck_cluster, redis_text};
 use super::error::CoordRedisError;
 use super::init::{finish, server_version};
 use crate::cache_settings_read::view::carries_value;
@@ -167,13 +167,8 @@ pub async fn build_usage_redis(
     wiring: &RedisCacheWiring,
     secrets: &LiveSecrets,
 ) -> Result<RedisCache, CoordRedisError> {
-    Box::pin(connect(
-        usage_request(params, secrets).await?,
-        &[],
-        wiring,
-        secrets,
-    ))
-    .await
+    let request = usage_request(params, secrets).await?;
+    Box::pin(connect(request, &[], wiring, secrets)).await
 }
 
 pub(crate) async fn live_target(secrets: &LiveSecrets) -> Result<bool, RedisSettingsError> {
@@ -193,6 +188,20 @@ pub async fn build_from_live_environment(
     let (request, references) = inferred?;
     let cache = Box::pin(connect(request, &references, wiring, secrets)).await?;
     Ok(Some(cache))
+}
+
+pub(super) fn inferred_request(
+    probe: &ReadProbe<'_>,
+) -> Result<(RedisCacheRequest, References), CoordRedisError> {
+    let family = env_family(probe)?;
+    let (overrides, references) = inferred_overrides(probe, family)?;
+    let request = RedisCacheRequest {
+        overrides,
+        family,
+        namespace: None,
+        redis_flush_size: None,
+    };
+    Ok((request, references))
 }
 
 // litellm hands RedisCache every model_dump field, so the cache's own namespace and flush size come from the block and the client never sees them.
@@ -230,17 +239,18 @@ async fn pool(
     secrets: &LiveSecrets,
     references: &[(String, String)],
 ) -> Result<Option<(RedisConnectionSettings, PoolConfig)>, CoordRedisError> {
-    let (settings, copy) =
+    let (mut settings, copy) =
         client_environment(request, secrets, references, ClientKind::Async).await?;
     if settings.startup_nodes.is_some() {
         return Ok(None);
     }
-    let target = resolve_target(
-        None,
-        settings.sentinel_nodes.as_deref(),
-        settings.url.as_ref().map(ExposeSecret::expose_secret),
-        settings.host.as_deref(),
-    )?;
+    if let Some(url) = settings.url.take() {
+        parse_url(&mut settings, &url)?;
+        settings.url = Some(url);
+    }
+    let sentinel = settings.sentinel_nodes.as_deref();
+    let url = settings.url.as_ref().map(ExposeSecret::expose_secret);
+    let target = resolve_target(None, sentinel, url, settings.host.as_deref())?;
     let config = build_connection_pool(&settings, target, &copy).map_err(RedisCacheError::from)?;
     Ok(config.map(|value| (settings, value)))
 }
@@ -267,34 +277,24 @@ async fn connect(
     if request.family == RedisCacheFamily::Standalone {
         resolved = pool(&request, secrets, references).await?;
     }
-    let (settings, _copy) =
-        client_environment(&request, secrets, references, ClientKind::Async).await?;
+    let kind = ClientKind::Async;
+    let (mut settings, _) = client_environment(&request, secrets, references, kind).await?;
     let store = Arc::clone(&wiring.store);
     let mut transport = RedisTransport::new(sync, request.family, factory, store, None)
         .map_err(RedisCacheError::from)?;
-    bind_async(&mut transport, settings, resolved)?;
-    Ok(Box::pin(finish(transport, request, wiring, &record, version)).await)
-}
-
-fn bind_async(
-    transport: &mut RedisTransport,
-    mut settings: RedisConnectionSettings,
-    pool: Option<(RedisConnectionSettings, PoolConfig)>,
-) -> Result<(), RedisCacheError> {
-    let record = if settings.startup_nodes.as_ref().is_some_and(Vec::is_empty) {
-        RedisClient::Cluster(cluster::build(&settings, ClientKind::Async)?)
-    } else {
-        build_client(&settings, ClientKind::Async)?
-    };
-    transport.async_record = if let Some((pooled, config)) = pool
-        && matches!(record, RedisClient::Direct(_) | RedisClient::Url(_))
+    if let Some((pooled, config)) = resolved
+        && settings.startup_nodes.is_none()
+        && (settings.url.is_some() || settings.sentinel_nodes.as_ref().is_none_or(Vec::is_empty))
     {
         transport.pool = Some(config);
         settings = pooled;
-        build_client(&settings, ClientKind::Async)?
+    }
+    transport.async_record = if settings.startup_nodes.as_ref().is_some_and(Vec::is_empty) {
+        cluster::build(&settings, kind).map(RedisClient::Cluster)
     } else {
-        record
-    };
+        build_client(&settings, kind)
+    }
+    .map_err(RedisCacheError::from)?;
     transport.settings = settings;
-    Ok(())
+    Ok(Box::pin(finish(transport, request, wiring, &record, version)).await)
 }

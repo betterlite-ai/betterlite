@@ -1,15 +1,16 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, collections::BTreeSet};
 #[cfg(any(test, feature = "testing"))]
 use std::{collections::BTreeMap, sync::Arc};
 
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_env::{flag, number};
 use betterlite_redis::redis_cache::error::RedisCacheError;
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
 use betterlite_redis::redis_connection_settings::coercion::coerce_number;
 use betterlite_redis::redis_connection_settings::environment::EnvironmentLookup as _;
 use betterlite_redis::redis_connection_settings::error::RedisSettingsError;
 use betterlite_redis::redis_connection_settings::model::nodes::{
-    ClusterNodeConfig, ClusterNodeInput, StartupNodesInput,
+    ClusterNodeInput, NodeInput, StartupNodesInput,
 };
 use betterlite_redis::redis_connection_settings::model::scalars::FloatOrText;
 use betterlite_redis::redis_connection_settings::model::settings::{
@@ -21,16 +22,15 @@ use betterlite_redis::redis_live_client::LiveClientError;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::SecretValue;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
-use redis::{ConnectionAddr, IntoConnectionInfo as _};
+use redis::{ConnectionAddr, ConnectionInfo, IntoConnectionInfo as _, parse_redis_url};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::de::Error as _;
 #[cfg(any(test, feature = "testing"))]
 use tokio::sync::Mutex;
 
-use super::build::{CACHE_TIMEOUT, REDIS_CLUSTER_NODES, env_family};
+use super::build::{CACHE_TIMEOUT, REDIS_CLUSTER_NODES};
 use super::error::CoordRedisError;
 use super::settings::CoordinationRedisBlock;
-use crate::redis_cache_wiring::build::RedisCacheRequest;
 use betterlite_server_management::proxy_request_contracts::ContractError;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::CoordinationRedisParams;
 
@@ -51,33 +51,6 @@ impl ReferenceRead {
         match self {
             Self::Secret => Ok(secrets.secret(name).await?),
             Self::SecretStr => Ok(secrets.secret_str(name).await?.map(SecretValue::Text)),
-        }
-    }
-
-    async fn credential(
-        self,
-        value: Option<JsonValue>,
-        field: &str,
-        secrets: &LiveSecrets,
-    ) -> Result<Option<SecretString>, CoordRedisError> {
-        let Some(raw) = value else {
-            return Ok(None);
-        };
-        let invalid = |message: &str| {
-            CoordRedisError::Params(ContractError::from(serde_json::Error::custom(format!(
-                "{field}: {message}"
-            ))))
-        };
-        let Some(name) = raw
-            .as_str()
-            .filter(|text| text.starts_with(OS_ENVIRON_PREFIX))
-        else {
-            return serde_json::from_value(raw).map_err(|source| invalid(&source.to_string()));
-        };
-        match self.read(secrets, name).await? {
-            None => Ok(None),
-            Some(SecretValue::Text(secret)) => Ok(Some(secret)),
-            Some(SecretValue::Bool(_)) => Err(invalid("expected a string")),
         }
     }
 }
@@ -133,21 +106,21 @@ impl CoordinationRedisBlock {
             return Err(CoordRedisError::NotMapping);
         };
         let mut credential =
-            |field: &'static str| reads.credential(fields.remove(field), field, secrets);
+            |field: &'static str| take_secret(fields.remove(field), field, secrets, reads);
         let password = credential("password").await?;
         let url = credential("url").await?;
         let sentinel_password = credential("sentinel_password").await?;
         for (field, value) in &mut fields {
-            let Some(name) = value
-                .as_str()
-                .filter(|text| text.starts_with(OS_ENVIRON_PREFIX))
-            else {
+            let JsonValue::String(name) = value else {
+                continue;
+            };
+            let Some(key) = name.strip_prefix(OS_ENVIRON_PREFIX) else {
                 continue;
             };
             *value = match reads.read(secrets, name).await? {
                 None => JsonValue::Null,
                 Some(SecretValue::Bool(flag)) => JsonValue::Bool(flag),
-                Some(SecretValue::Text(text)) => typed_text(field, name, text.expose_secret())?,
+                Some(SecretValue::Text(text)) => typed_text(field, key, text.expose_secret())?,
             };
         }
         let mut params = CoordinationRedisParams::from_value(&JsonValue::Object(fields))?;
@@ -158,20 +131,36 @@ impl CoordinationRedisBlock {
     }
 }
 
+async fn take_secret(
+    raw: Option<JsonValue>,
+    name: &str,
+    secrets: &LiveSecrets,
+    reads: ReferenceRead,
+) -> Result<Option<SecretString>, CoordRedisError> {
+    let Some(value) = raw else { return Ok(None) };
+    if let Some(text) = value.as_str()
+        && text.starts_with(OS_ENVIRON_PREFIX)
+    {
+        return match reads.read(secrets, text).await? {
+            None => Ok(None),
+            Some(SecretValue::Text(secret)) => Ok(Some(secret)),
+            Some(SecretValue::Bool(_)) => Err(not_text_source(name, "expected a string")),
+        };
+    }
+    serde_json::from_value(value).map_err(|source| not_text_source(name, &source.to_string()))
+}
+
+fn not_text_source(name: &str, message: &str) -> CoordRedisError {
+    CoordRedisError::Params(ContractError::from(serde_json::Error::custom(format!(
+        "{name}: {message}"
+    ))))
+}
+
 // get_secret returns text for anything but "true"/"false", so the model's own field type decides the rest.
-fn typed_text(field: &str, reference: &str, text: &str) -> Result<JsonValue, CoordRedisError> {
-    let name = reference
-        .strip_prefix(OS_ENVIRON_PREFIX)
-        .unwrap_or(reference);
+fn typed_text(field: &str, name: &str, text: &str) -> Result<JsonValue, CoordRedisError> {
     match field {
-        "port" => {
-            let port = betterlite_env::number::<i64>(name, text)?;
-            Ok(JsonValue::from(port))
-        }
-        "ssl" | "aws_iam_auth" | "aws_iam_serverless" => {
-            let flag = betterlite_env::flag(name, text)?;
-            Ok(flag.map_or(JsonValue::Null, JsonValue::Bool))
-        }
+        "port" => Ok(JsonValue::from(number::<i64>(name, text)?)),
+        "ssl" | "aws_iam_auth" | "aws_iam_serverless" => Ok(JsonValue::from(flag(name, text)?)),
         _ => Ok(JsonValue::String(text.to_owned())),
     }
 }
@@ -189,10 +178,10 @@ pub(super) async fn redis_text(
 }
 
 // RedisCache adds its named arguments before **kwargs, preserving that order for reference lookups.
-pub(super) fn inferred_request(
+pub(super) fn inferred_overrides(
     probe: &ReadProbe<'_>,
-) -> Result<(RedisCacheRequest, References), CoordRedisError> {
-    let family = env_family(probe)?;
+    family: RedisCacheFamily,
+) -> Result<(RedisOverrides, References), CoordRedisError> {
     let named = ["host", "port", "password", "socket_timeout"];
     let rest = ENVIRONMENT_KWARGS
         .into_iter()
@@ -224,13 +213,7 @@ pub(super) fn inferred_request(
             .lookup(REDIS_CLUSTER_NODES)
             .map(StartupNodesInput::Text);
     }
-    let request = RedisCacheRequest {
-        overrides,
-        family,
-        namespace: None,
-        redis_flush_size: None,
-    };
-    Ok((request, references))
+    Ok((overrides, references))
 }
 
 pub(super) async fn recheck_cluster(
@@ -247,48 +230,27 @@ pub(super) async fn recheck_cluster(
         for input in replacement {
             let port = coerce_number("REDIS_PORT", Some(input.port))?
                 .ok_or(CoordRedisError::MissingTarget)?;
-            nodes.push(ClusterNodeConfig {
-                host: input.host,
-                port,
-            });
+            nodes.push(ClusterNodeInput::from_parts(input.host, port));
         }
     }
-    if let Some(url) = settings.url.take() {
-        return append_url(settings, &url);
-    }
-    if nodes.is_empty() {
-        return Err(CoordRedisError::MissingTarget);
-    }
-    Ok(())
-}
-
-fn append_url(
-    settings: &mut RedisConnectionSettings,
-    url: &SecretString,
-) -> Result<(), CoordRedisError> {
-    let info = url
-        .expose_secret()
-        .into_connection_info()
-        .map_err(LiveClientError::from)
-        .map_err(RedisCacheError::from)?;
+    let Some(url) = settings.url.take() else {
+        nodes.first().ok_or(CoordRedisError::MissingTarget)?;
+        return Ok(());
+    };
+    let info = parse_url(settings, &url)?;
     let auth = info.redis_settings();
-    if auth.db() != 0 {
-        return Err(CoordRedisError::MissingTarget);
-    }
     let (ConnectionAddr::Tcp(host, port) | ConnectionAddr::TcpTls { host, port, .. }) = info.addr()
     else {
         return Err(CoordRedisError::MissingTarget);
     };
+    if auth.db() != 0 {
+        return Err(CoordRedisError::MissingTarget);
+    }
     if matches!(info.addr(), ConnectionAddr::TcpTls { .. }) {
         settings.ssl = Some(true);
     }
-    settings
-        .startup_nodes
-        .get_or_insert_default()
-        .push(ClusterNodeConfig {
-            host: host.clone(),
-            port: i64::from(*port),
-        });
+    let node = ClusterNodeInput::from_parts(host.clone(), i64::from(*port));
+    settings.startup_nodes.get_or_insert_default().push(node);
     if let Some(name) = auth.username() {
         settings.username = Some(name.to_owned());
     }
@@ -296,4 +258,43 @@ fn append_url(
         settings.password = Some(SecretString::from(password));
     }
     Ok(())
+}
+
+pub(super) fn parse_url(
+    settings: &mut RedisConnectionSettings,
+    url: &SecretString,
+) -> Result<ConnectionInfo, CoordRedisError> {
+    let mut parsed = parse_redis_url(url.expose_secret()).ok_or(CoordRedisError::MissingTarget)?;
+    if !matches!(parsed.scheme(), "redis" | "rediss" | "unix") {
+        return Err(CoordRedisError::MissingTarget);
+    }
+    let mut seen = BTreeSet::new();
+    let mut db = None;
+    let pairs = parsed
+        .query_pairs()
+        .filter(|(k, v)| !v.is_empty() && seen.insert(k.clone()));
+    for (name, value) in pairs {
+        let key = name.as_ref();
+        match key {
+            "db" => db = Some(value.into_owned()),
+            "socket_timeout" => settings.socket_timeout = number(key, &value)?,
+            "socket_connect_timeout" => settings.socket_connect_timeout = number(key, &value)?,
+            "socket_keepalive" => {
+                let upper = value.to_ascii_uppercase();
+                settings.socket_keepalive =
+                    Some(!matches!(upper.as_str(), "0" | "F" | "FALSE" | "N" | "NO"));
+            }
+            "max_connections" => settings.max_connections = number(key, &value)?,
+            "health_check_interval" => settings.health_check_interval = number(key, &value)?,
+            _ => {}
+        }
+    }
+    if let Some(database) = db {
+        parsed.set_path(&database);
+    }
+    parsed
+        .into_connection_info()
+        .map_err(LiveClientError::from)
+        .map_err(RedisCacheError::from)
+        .map_err(CoordRedisError::from)
 }
