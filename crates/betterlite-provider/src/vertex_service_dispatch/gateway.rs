@@ -1,6 +1,4 @@
-use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::time::Duration;
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use betterlite_core::api::batch_list_route::page::BatchListRouteResult;
 use betterlite_core::api::batch_provider_cancel::http::{

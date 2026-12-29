@@ -1,6 +1,5 @@
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
-use super::files::Storage;
 use betterlite_config::sections::studio_identity::Settings as StudioSettings;
 use betterlite_config::sections::vertex_credential_sources::VertexSettings;
 use betterlite_config::sections::vertex_credential_sources::credential_source::{
@@ -32,11 +31,10 @@ use betterlite_vertex::vertex_files::error::VertexFilesError;
 use betterlite_vertex::vertex_rag_ingest::error::RagIngestError;
 use betterlite_vertex::vertex_rag_ingest::execution::{RagIngest, StoreRequest};
 use http::Method;
-use std::sync::Arc;
 use thiserror::Error;
 
 use super::batches::run_batch;
-use super::files::{FileOperation, run_file};
+use super::files::{FileOperation, Storage, run_file};
 use super::{BatchOperation, Services, VertexServicePrepared, VertexServiceResult as Reply};
 use crate::operation::{OperationError, OperationRequest, OperationResult, success};
 use crate::prepared::PreparedRequest;
@@ -87,20 +85,6 @@ pub enum NativeError {
     Encode(#[from] serde_json::Error),
     #[error("the Vertex request failed")]
     Transport(#[from] TransportError),
-}
-
-impl VertexServicePrepared {
-    #[must_use]
-    pub fn params(&self) -> VertexParams<'_> {
-        VertexParams {
-            credentials: self.credentials.as_deref(),
-            project: self.project.as_deref(),
-            location: self.location.as_deref(),
-            ai_credentials: None,
-            ai_project: None,
-            ai_location: None,
-        }
-    }
 }
 
 impl<Transport: CacheTransport, Fetch: ProtectedGet> Services<'_, Transport, Fetch> {
@@ -199,6 +183,17 @@ impl NativeError {
 }
 
 impl VertexServicePrepared {
+    #[must_use]
+    pub fn params(&self) -> VertexParams<'_> {
+        VertexParams {
+            credentials: self.credentials.as_deref(),
+            project: self.project.as_deref(),
+            location: self.location.as_deref(),
+            ai_credentials: None,
+            ai_project: None,
+            ai_location: None,
+        }
+    }
     pub fn resolved(
         api_base: Option<String>,
         project: Option<String>,

@@ -1,7 +1,7 @@
-use std::collections::BTreeMap;
-use std::error::Error;
+use std::{collections::BTreeMap, error::Error};
 
 use betterlite_config::sections::vertex_credential_sources::VertexSettings;
+use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::vector_search_execution::config::{
     Params, PreparedSearch, SearchConfig, SearchQuery, SearchRequest, VectorStoreLogging,
     VectorStoreResponse,
@@ -18,7 +18,7 @@ use betterlite_openai::api::vector_store_records::records::vector::VectorStoreSe
 use betterlite_openai::vector_stores::Headers;
 use betterlite_vertex::endpoint_target::headers::set_headers;
 use betterlite_vertex::provider_metadata::timestamp::LocalTimeContext;
-use betterlite_vertex::token_cache::error::CredentialCacheError;
+use betterlite_vertex::token_cache::{CredentialCache, error::CredentialCacheError};
 use betterlite_vertex::vertex_discovery_search::authorization as discovery_auth;
 use betterlite_vertex::vertex_discovery_search::options::VertexSearchOptions;
 use betterlite_vertex::vertex_discovery_search::records::{
@@ -33,7 +33,6 @@ use betterlite_vertex::vertex_rag_store::records::search as rag;
 use http::Response;
 
 use super::VertexServicePrepared;
-use betterlite_vertex::token_cache::CredentialCache;
 
 #[derive(Debug, Clone, Copy)]
 pub enum Backend {
@@ -223,9 +222,7 @@ impl WriteConfig for Retrieval {
             SearchConfig::error_class(self, "invalid Vertex corpus", 502, headers)
         };
         let created = transform_create_response(&reply, &self.local).map_err(|_error| failure())?;
-        serde_json::to_value(created)
-            .and_then(serde_json::from_value)
-            .map_err(|_error| failure())
+        transcode(&created).map_err(|_error| failure())
     }
     fn error_class(&self, message: &str, status_code: u16, headers: HeaderMap) -> BaseLlmException {
         SearchConfig::error_class(self, message, status_code, headers)
