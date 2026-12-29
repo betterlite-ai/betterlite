@@ -8,7 +8,7 @@ use betterlite_server_mcp::mcp::{
 };
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use chrono::{DateTime, Utc};
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use uuid::Uuid;
 
 use betterlite_mcp::config_loader::ports::InstructionsCache;
@@ -30,7 +30,7 @@ pub struct McpState {
     pub(super) chat: Result<GatewayRuntime, McpLoopSetupError>,
     pub(super) limits: Arc<CallLimits>,
     pub(super) alerts: Arc<CatalogAlerts>,
-    pub(super) discovery: OnceLock<Option<Arc<Discovery<LiveClients>>>>,
+    pub(super) discovery: Mutex<Option<Arc<Discovery<LiveClients>>>>,
     pub core: McpCore,
     pub identity: McpIdentity,
     pub tokens: McpTokens,
@@ -74,7 +74,7 @@ impl McpState {
             chat: gateway_runtime(),
             limits: Arc::default(),
             alerts: Arc::default(),
-            discovery: OnceLock::new(),
+            discovery: Mutex::default(),
             core,
             identity,
             tokens,

@@ -41,9 +41,10 @@ use chrono::{DateTime, Utc};
 use std::{
     error::Error,
     result::Result as StdResult,
-    sync::{Arc, Mutex, OnceLock, PoisonError},
+    sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
+use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 type Time = DateTime<Utc>;
@@ -92,7 +93,7 @@ pub(super) struct Active {
     ports: Ports,
     pending: Arc<Mutex<Option<LoggingState>>>,
     now: fn() -> Time,
-    completed: OnceLock<Box<dyn CallLog>>,
+    completed: OnceCell<Box<dyn CallLog>>,
     writer: Arc<GuardrailLogWriter>,
 }
 impl Active {
@@ -120,7 +121,7 @@ pub(super) fn initialize<A>(adapter: &McpLlmTools<A>, request: &LogRequest) -> R
         ports,
         pending,
         now: adapter.now,
-        completed: OnceLock::new(),
+        completed: OnceCell::new(),
         writer,
     })
 }

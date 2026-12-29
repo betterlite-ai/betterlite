@@ -56,7 +56,7 @@ use betterlite_server_mcp::{
     mcp::upstream_discovery::{Discovery, Lists, client::LiveClients},
 };
 use secrecy::ExposeSecret as _;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use tokio::runtime::Handle;
 use tokio::sync::Mutex;
 use tokio_util::task::LocalPoolHandle;
@@ -197,14 +197,19 @@ impl Ports {
         upstream: &Arc<McpUpstream>,
     ) -> Option<Self> {
         let callers = mcp.identity.callers.as_ref().ok()?;
-        let discovery = mcp
-            .discovery
-            .get_or_init(|| Self::discovery(mcp, state, upstream));
+        // The REST mount and model calls must share one local worker and discovery cache.
+        let discovery = {
+            let mut slot = mcp.discovery.lock().unwrap_or_else(PoisonError::into_inner);
+            if slot.is_none() {
+                *slot = Self::discovery(mcp, state, upstream);
+            }
+            Arc::clone(slot.as_ref()?)
+        };
         Some(Self {
             index: Mutex::default(),
             agent_index: AgentSearchIndex::default(),
             skill_index: SkillSearchIndex::default(),
-            discovery: Arc::clone(discovery.as_ref()?),
+            discovery,
             state: Arc::clone(state),
             mcp: Arc::clone(mcp),
             upstream: Arc::clone(upstream),
