@@ -38,6 +38,7 @@ use betterlite_server_mcp::mcp::ops_gateway::{
 use betterlite_server_mcp::mcp::session_registry::tracking::Tracking as _;
 use betterlite_server_mcp::mcp::transport_handler::TransportPorts as _;
 use futures_util::future::BoxFuture;
+use http::request::Builder;
 use rmcp::{
     RoleServer, ServerHandler,
     model::{
@@ -91,16 +92,18 @@ async fn register(state: &ServerState, server: MCPServer) {
         ServerRegistry::new(settings, vec![server], Vec::new());
 }
 
-async fn send(app: &Router, path: &str, body: &'static str) -> Response {
-    let request = Request::post(path)
+fn mcp_post(path: &str) -> Builder {
+    Request::post(path)
         .extension(ConnectInfo("127.0.0.1:8080".parse::<SocketAddr>().unwrap()))
         .header(header::AUTHORIZATION, "Bearer sk-master")
         .header(header::HOST, "gateway.example")
         .header(header::ACCEPT, "application/json, text/event-stream")
         .header(header::CONTENT_TYPE, "application/json")
         .header("x-mcp-toolset-id", "forged")
-        .body(Body::from(body))
-        .unwrap();
+}
+
+async fn send(app: &Router, path: &str, body: &'static str) -> Response {
+    let request = mcp_post(path).body(Body::from(body)).unwrap();
     app.clone().oneshot(request).await.unwrap()
 }
 
@@ -318,6 +321,13 @@ async fn live_allowlist() {
     config.lock().await.general_settings.load_yaml(changes);
     let denied = send(&app, "/mcp/proxy", PROMPTS).await;
     assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    let listed = mcp_post("/mcp/proxy")
+        .header("x-client", "tool")
+        .body(Body::from(PROMPTS))
+        .unwrap();
+    let admitted = app.clone().oneshot(listed).await.unwrap();
+    assert_eq!(admitted.status(), StatusCode::OK);
+    assert!(text(admitted).await.contains("-32601"));
     config
         .lock()
         .await
