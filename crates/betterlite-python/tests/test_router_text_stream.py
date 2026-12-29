@@ -9,6 +9,7 @@ from pydantic import JsonValue
 from typing_extensions import override
 
 from betterlite._native import NativeRouter, NativeRouterEndpoints
+from betterlite._router.endpoint_table import Answer
 from betterlite._router.endpoints import RouterEndpoints
 from betterlite._text.stream import TextCompletionStreamWrapper
 from betterlite._tool_calls import TOOL_CALLS
@@ -38,17 +39,22 @@ async def check_stream_options(server: text.TextServer, *, override: bool | None
         answer = await router.atext_completion(
             "public", "hello", stream=True, stream_options={"include_usage": override},
         )
-    match answer:
-        case TextCompletionStreamWrapper(stream_options=options) as stream:
-            assert options == expected
-            chunks = [chunk async for chunk in stream]
-            usage = chunks[-1].usage
-            total = text.TOTAL_TOKENS if override is not False else 0
-            assert (0 if usage is None else usage.total_tokens) == total
-        case object():
-            pytest.fail("expected a text stream")
+    stream = require_text_stream(answer)
+    assert stream.stream_options == expected
+    chunks = [chunk async for chunk in stream]
+    usage = chunks[-1].usage
+    total = text.TOTAL_TOKENS if override is not False else 0
+    assert (0 if usage is None else usage.total_tokens) == total
     (sent,) = server.calls
     assert sent["body"]["stream_options"] == expected
+
+
+def require_text_stream(answer: Answer) -> TextCompletionStreamWrapper:
+    match answer:
+        case TextCompletionStreamWrapper():
+            return answer
+        case object():
+            pytest.fail("expected a text stream")
 
 
 def text_router(server: text.TextServer, params: dict[str, JsonValue]) -> RouterEndpoints:
@@ -116,15 +122,12 @@ def test_complete_override() -> None:
 
 async def text_parts(router: RouterEndpoints) -> list[str]:
     answer = await router.atext_completion("public", "hello", stream=True, complete_response=False)
-    match answer:
-        case TextCompletionStreamWrapper() as stream:
-            parts = [chunk.choices[0].text async for chunk in stream]
-            match stream:
-                case TextCompletionStreamWrapper(_hidden_params=hidden):
-                    assert "usage" not in hidden
-            return [part for part in parts if part]
-        case object():
-            pytest.fail("expected a text stream")
+    stream = require_text_stream(answer)
+    parts = [chunk.choices[0].text async for chunk in stream]
+    match stream:
+        case TextCompletionStreamWrapper(_hidden_params=hidden):
+            assert "usage" not in hidden
+    return [part for part in parts if part]
 
 
 class OpeningErrorHandler(text.TextHandler):
@@ -172,10 +175,7 @@ async def read_opening_error(
     router: RouterEndpoints, error_type: type[APIStatusError],
 ) -> APIStatusError:
     answer = await router.atext_completion("public", "hello", stream=True, max_retries=0)
-    match answer:
-        case TextCompletionStreamWrapper() as stream:
-            with pytest.raises(error_type, match="provider rejected request") as raised:
-                await anext(stream)
-            return raised.value
-        case object():
-            pytest.fail("expected a text stream")
+    stream = require_text_stream(answer)
+    with pytest.raises(error_type, match="provider rejected request") as raised:
+        await anext(stream)
+    return raised.value
