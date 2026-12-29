@@ -82,11 +82,8 @@ pub(super) async fn speech(
         runway_versions: versions.as_deref().unwrap_or_default(),
         fresh: || async { connect().await.ok() },
     };
-    let eden = request
-        .custom_llm_provider
-        .as_deref()
-        .unwrap_or_else(|| Provider::slug(deployment))
-        == "edenai";
+    let override_slug = request.custom_llm_provider.as_deref();
+    let eden = override_slug.unwrap_or_else(|| Provider::slug(deployment)) == "edenai";
     let audio = invoke(state, target, request, &context, &clients).await?;
     let content_type = audio.headers.get("content-type").cloned();
     let cost = eden

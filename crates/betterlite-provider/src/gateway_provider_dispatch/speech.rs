@@ -89,6 +89,8 @@ impl Prepared<'_> {
 }
 
 impl TextToSpeechConfig for SpeechPlan {
+    // The empty mapping is already the default of IndexMap.
+    #[cfg_attr(test, mutants::skip)]
     fn class_attributes(&self) -> IndexMap<String, ClassAttribute> {
         IndexMap::new()
     }
