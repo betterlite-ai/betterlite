@@ -62,10 +62,8 @@ async fn run_async_text(
             while let Some(text) = next.call0()?.extract::<Option<String>>()? {
                 chunks.push(Json::Text(text));
             }
-            Ok(RequestMap::from([
-                ("kind".to_owned(), Json::Text("chunks".to_owned())),
-                ("chunks".to_owned(), Json::List(chunks)),
-            ]))
+            let entry = ("chunks".to_owned(), Json::List(chunks));
+            Ok(RequestMap::from([entry]))
         })
     });
     let collected = reads.join_next().await.unwrap().unwrap();
@@ -96,8 +94,7 @@ async fn endpoint_buffered_usage(
     #[case] expected: i64,
 ) {
     Python::initialize();
-    let body = text_stream_body(&reports.concat(), separate_stop);
-    let server = complete_sse(&body);
+    let server = complete_sse(&text_stream_body(&reports.concat(), separate_stop));
     let assembly = endpoint_assembly(TEXT_MODEL, &format!("http://{}/v1", server.address));
     let complete = matches!(output, TextReply::Complete);
     let args = format!(
@@ -125,7 +122,6 @@ fn assert_text_reply(fields: &RequestMap, output: TextReply, tokens: i64) {
         assert_eq!(object_field(usage, "total_tokens"), Some(&total));
         return;
     };
-    assert_eq!(fields.get("kind"), Some(&Json::Text("chunks".to_owned())));
     let chunks = text_chunks(fields);
     let reports = chunks.iter().filter_map(|item| item.usage.as_ref());
     assert_eq!(reports.count(), usize::from(visible.is_some()));
@@ -256,9 +252,8 @@ fn assert_text_route(stream: &Py<PyAny>) {
     let raw = Python::attach(|py| {
         let value = stream.bind(py).call_method0("hidden_params")?;
         value.extract::<String>()
-    })
-    .unwrap();
-    let hidden = arguments(&raw);
+    });
+    let hidden = arguments(&raw.unwrap());
     assert_eq!(hidden.get("model_id").and_then(as_text), Some("first"));
     let headers = hidden.get("additional_headers").unwrap();
     let value = |key| object_field(headers, key).unwrap();
@@ -385,13 +380,11 @@ fn assert_text_error(payload: &RequestMap, class: &str, status: u16, kind: &str)
 async fn text_policy_failure(body: &str, message: &str) -> (NativeRouter, RequestMap) {
     Python::initialize();
     let server = complete_sse(body);
+    let address = server.address;
     let settings = format!(
-        r#"{{"num_retries":0,"model_list":[{{
-            "model_name":"g",
-            "litellm_params":{{"model":"{TEXT_MODEL}","tpm":100,"api_base":"http://{}/v1","api_key":"sk-test"}},
-            "model_info":{{"id":"first","allowed_fails":3,"allowed_fails_policy":{{"InternalServerErrorAllowedFails":0}}}}
-        }}]}}"#,
-        server.address
+        r#"{{"num_retries":0,"model_list":[{{"model_name":"g",
+        "litellm_params":{{"model":"{TEXT_MODEL}","tpm":100,"api_base":"http://{address}/v1","api_key":"sk-test"}},
+        "model_info":{{"id":"first","allowed_fails":3,"allowed_fails_policy":{{"InternalServerErrorAllowedFails":0}}}}}}]}}"#
     );
     let args = r#"{"model":"g","prompt":"cat","stream":true}"#;
     let (router, result) = run_async_text(assemble_endpoints(&settings), args).await;
@@ -428,10 +421,7 @@ async fn endpoint_text_repetition(#[case] text: &str, #[case] expected: (&str, u
 }
 
 #[rstest]
-#[case::error(
-    r#"data: {"error":{"message":"slow down","type":"rate_limit_error"}}"#,
-    9
-)]
+#[case::error(r#"data: {"error":{"message":"slow down"}}"#, 9)]
 #[case::truncated(r#"data: {"error":{"message":"slow"#, 9)]
 #[case::usage(TEXT_USAGE.trim_end(), 9)]
 #[case::delivered(TEXT_USAGE, 12)]
@@ -837,6 +827,16 @@ fn endpoint_text_stream_invalid(#[case] name: &str, #[case] model: &str, #[case]
     assert_eq!(text("code"), Some("invalid_value"));
 }
 
+#[test]
+fn endpoint_text_stream_redirect() {
+    let server = serve(reply("302 Found", &[], ""), Duration::ZERO).unwrap();
+    let payload = text_open_error("atext_completion", TEXT_MODEL, server.address);
+    server.finish().unwrap();
+    assert_eq!(payload.kind, "APIError");
+    assert_eq!(payload.status_code, Some(302));
+    assert_eq!(payload.body, None);
+}
+
 #[rstest]
 fn endpoint_text_stream_timeout(#[values("atext_completion", "text_completion")] name: &str) {
     let headers = [("content-type", "text/event-stream")];
@@ -941,15 +941,13 @@ fn text_usage_history_limit(#[case] count: usize, #[case] size: usize, #[case] e
     let answer = AsyncAnswer::Stream(Box::new(JsonStream(stream)));
     let result = get_runtime().block_on(JsonStream::collect_text(answer));
     if exceeds {
-        let error = result.unwrap_err();
-        assert!(
-            error.to_string().contains("4096 chunks or 16 MiB"),
-            "{error}"
-        );
+        let message = result.unwrap_err().to_string();
+        assert!(message.contains("4096 chunks or 16 MiB"), "{message}");
     } else {
         let Json::Object(fields) = *result.unwrap() else {
             panic!("missing text");
         };
+        assert_eq!(fields.get("kind").and_then(as_text), Some("chunks"));
         assert_text_reply(&fields, TextReply::Chunks(None), 12);
     }
     server.finish().unwrap();

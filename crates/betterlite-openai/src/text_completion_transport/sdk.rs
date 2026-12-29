@@ -137,7 +137,7 @@ impl RawCompletion {
             Ok(chunk.map_err(SseError::Body)?.map(|bytes| (bytes, input)))
         });
         let mut body: ByteStream = reads.boxed();
-        if status < 400 {
+        if !routed_async || (200..300).contains(&status) {
             return Ok(Self::Stream {
                 status,
                 headers,
