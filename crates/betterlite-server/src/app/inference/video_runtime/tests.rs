@@ -86,7 +86,17 @@ pub(crate) fn video_router(config: &Config) -> ProxyRouter {
     let azure = &config.sections.azure_credentials;
     for index in &azure.explicit_token_rows {
         let row = parts.entries.get_mut(*index).unwrap();
-        if let Some(token) = &azure.deployments.get(*index).unwrap().azure_ad_token {
+        let credentials = azure.deployments.get(*index).unwrap();
+        for (name, value) in [
+            ("client_id", &credentials.client_id),
+            ("tenant_id", &credentials.tenant_id),
+        ] {
+            if let Some(text) = value {
+                row.litellm_params
+                    .insert(name.to_owned(), Json::Text(text.clone()));
+            }
+        }
+        if let Some(token) = &credentials.azure_ad_token {
             row.litellm_params.insert(
                 "azure_ad_token".to_owned(),
                 Json::Text(token.expose_secret().to_owned()),
@@ -354,7 +364,7 @@ mod router_failure;
 mod studio_tls;
 
 mod all_video_entries {
-    use super::studio_tls::tls_request;
+    use super::studio_tls::{content_tls, tls_request};
 
     use axum::body::{Body, to_bytes};
     use axum::http::{Request, StatusCode};
@@ -596,6 +606,14 @@ mod all_video_entries {
     async fn studio_tls_policy(#[case] verify: bool, #[case] initial: Option<bool>) {
         let response = tls_request(verify, initial).await;
         assert_eq!(response.status().is_success(), !verify);
+    }
+
+    #[rstest]
+    #[case::operation(false)]
+    #[case::artifact(true)]
+    #[tokio::test]
+    async fn studio_content_tls(#[case] artifact: bool) {
+        content_tls(artifact).await;
     }
 
     const STUDIO: &str = "veo-3.1-generate-preview";

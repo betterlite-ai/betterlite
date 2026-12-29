@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use crate::api::video_character_routes::{sdk::Arguments, transport::Provider};
+use crate::app::inference::video_runtime::tests::video_router;
 use crate::routes::tests::{empty_config, executor_and_shared, router, state_for};
 use crate::state::ServerState;
 use axum::Router;
@@ -506,16 +507,18 @@ async fn direct_base(#[case] configured: Option<&str>, #[case] expected: &str) {
 
 #[tokio::test]
 async fn unavailable_exchange() {
-    let server = state_for(&empty_config());
-    let fields = Extra::from([
-        (
-            "azure_ad_token".to_owned(),
-            Json::Text("oidc/source".to_owned()),
-        ),
-        ("tenant_id".to_owned(), Json::Text("tenant".to_owned())),
-        ("client_id".to_owned(), Json::Text("client".to_owned())),
-    ]);
-    let error = super::headers(&server, None, None, &fields)
+    let source = "model_list:
+  - model_name: clip
+    litellm_params: {model: azure/sora-2, azure_ad_token: oidc/source, client_id: client, tenant_id: tenant}";
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(source)
+    .unwrap();
+    let server = state_for(&config);
+    let catalog = video_router(&config).catalog_snapshot();
+    let fields = &catalog.models.first().unwrap().litellm_params;
+    let error = super::headers(&server, None, None, fields)
         .await
         .unwrap_err();
     assert!(error.to_string().contains("credentials cannot be resolved"));

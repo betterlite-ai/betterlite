@@ -230,9 +230,9 @@ impl Direct for Providers {
             video_id: &id,
             api_base: &base,
             headers: &headers,
-            deadline: selected.limits.read_timeout,
+            deadline: self.state.shared.http.limits.read_timeout,
         };
-        let mut request = content_request(&lookup, &selected)
+        let mut request = content_request(&lookup, &self.state.shared.http)
             .await
             .map_err(|error| self.operation_error(&error))?;
         // The operation may point to a signed CDN URL outside the Studio credential scope.
