@@ -7,6 +7,7 @@ use betterlite_config::loader::{ConfigLoader, parse_view};
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::request::Request as Captured;
 use betterlite_http_fixture::server::Serving;
 use betterlite_router::catalog_updates::entries::ModelEntry;
@@ -55,9 +56,9 @@ pub(super) fn boot(case: &Scenario) -> Arc<ServerState> {
         Arc::new(shared),
     ));
     if !config.model_list.is_empty() {
-        let shared = &state.shared;
+        let installed = &state.shared;
         let construction =
-            RouterConstruction::read(&shared.live_secrets.lookup, &shared.environment);
+            RouterConstruction::read(&installed.live_secrets.lookup, &installed.environment);
         let mut parts = RouterParts::from_config(&config, false, construction);
         let (deployments, _) = parse_view::<Deployments>(&case.config).unwrap();
         parts.entries = deployments.model_list;
@@ -81,9 +82,13 @@ pub(super) async fn call(gateway: Router, request: Request<Body>, status: Status
 }
 
 pub(super) async fn upstream(server: Serving) -> Captured {
+    finish_upstream(server).await.unwrap()
+}
+
+pub(super) async fn finish_upstream(server: Serving) -> Result<Captured, FixtureError> {
     let mut tasks = JoinSet::new();
     tasks.spawn_blocking(move || server.finish());
-    tasks.join_next().await.unwrap().unwrap().unwrap()
+    tasks.join_next().await.unwrap().unwrap()
 }
 
 pub(super) const NAMED_ACCOUNT_CONFIG: &str = "

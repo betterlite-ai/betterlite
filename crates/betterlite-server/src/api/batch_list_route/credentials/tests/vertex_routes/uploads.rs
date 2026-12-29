@@ -130,11 +130,9 @@ async fn named_custom_endpoint_rejects_batch_upload() {
         response.contains("batch prediction is not supported"),
         "{response}"
     );
-    assert!(
-        timeout(Duration::from_millis(50), sink.accept())
-            .await
-            .is_err()
-    );
+    timeout(Duration::from_millis(50), sink.accept())
+        .await
+        .unwrap_err();
 }
 
 #[tokio::test]

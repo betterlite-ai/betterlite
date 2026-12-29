@@ -10,9 +10,8 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use rstest::rstest;
 use std::time::Duration;
-use tokio::task::spawn_blocking;
 
-use super::support::{Scenario, app, boot, call, upstream};
+use super::support::{Scenario, app, boot, call, finish_upstream, upstream};
 use crate::api::batch_list_route::credentials::text_field;
 use crate::routes::tests::router;
 
@@ -76,8 +75,10 @@ async fn target_batch_listing_skips_non_vertex_deployments() {
         .unwrap();
     let body = call(gateway, request, StatusCode::OK).await;
     assert!(body.contains(r#""data":[]"#), "{body}");
-    let served = spawn_blocking(move || server.finish()).await.unwrap();
-    assert!(matches!(served, Err(FixtureError::NoRequest)));
+    assert!(matches!(
+        finish_upstream(server).await,
+        Err(FixtureError::NoRequest)
+    ));
 }
 
 #[tokio::test]

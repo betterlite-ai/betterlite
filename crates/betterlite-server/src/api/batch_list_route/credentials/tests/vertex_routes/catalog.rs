@@ -5,7 +5,7 @@ use betterlite_core::api::vertex_service_bindings::SLOT;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use rstest::rstest;
-use secrecy::ExposeSecret as _;
+use secrecy::ExposeSecret;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -86,8 +86,8 @@ async fn file_catalog_pins_the_active_deployment_privately() {
         Json::Text("s.json".to_owned())
     );
     assert_eq!(private["gcs_bucket_name"], Json::Text("beta".to_owned()));
-    assert!(vertex_fields(&server.shared, "first").is_err());
-    assert!(vertex_fields(&server.shared, "south").is_err());
+    vertex_fields(&server.shared, "first").unwrap_err();
+    vertex_fields(&server.shared, "south").unwrap_err();
     assert!(!selected.contains_key("vertex_credentials"));
     assert!(
         files
@@ -128,7 +128,7 @@ async fn named_account_overrides_inline(#[case] model: Option<&str>, #[case] leg
     assert_eq!(values["custom_endpoint"].expose_secret(), flag);
     assert_eq!(values["extra_headers"].expose_secret(), "{}");
     assert_eq!(
-        pins.values.get("model").map(|name| name.expose_secret()),
+        pins.values.get("model").map(ExposeSecret::expose_secret),
         model
     );
 }

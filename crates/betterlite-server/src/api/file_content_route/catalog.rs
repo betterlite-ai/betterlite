@@ -128,7 +128,7 @@ pub(crate) fn file_pins(shared: &Shared, pins: &mut Trusted) -> Result<bool, Box
             ("extra_headers", Json::Null) => "{}".to_owned(),
             ("vertex_ai_credentials", Json::Object(map)) => dumps_object(map),
             ("extra_headers", Json::Object(map))
-                if map.values().all(|value| matches!(value, Json::Text(_))) =>
+                if map.values().all(|header| matches!(header, Json::Text(_))) =>
             {
                 dumps_object(map)
             }

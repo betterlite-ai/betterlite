@@ -120,8 +120,7 @@ impl ProductionOpener {
         D: FileContentDispatch<Client = Download, Logging = SilentLogging, Error = DispatchError>,
     {
         resolve_call(&self.shared, &mut call)?;
-        let known_models = BTreeSet::new();
-        let custom_providers = BTreeSet::new();
+        let (known_models, custom_providers) = (BTreeSet::new(), BTreeSet::new());
         let model_cost = self.model_cost.load();
         let resolution = self.resolution(&model_cost, &known_models, &custom_providers);
         let sdk_kwargs = kwargs(&call.data, call.trusted.as_ref())
@@ -155,11 +154,10 @@ impl ProductionOpener {
             logger: None,
             logging: None,
         };
-        service
+        let answer = service
             .run(ContentEntry::Async, &content_call, context)
-            .await
-            .map(|content| opened(&call.data, content))
-            .map_err(failure)
+            .await;
+        Ok(opened(&call.data, answer.map_err(failure)?))
     }
 }
 #[async_trait]

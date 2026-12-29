@@ -38,7 +38,7 @@ use betterlite_vertex::{
     vertex_batch_upload::rows::RowContext, vertex_files::FileRequest,
 };
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
-use secrecy::ExposeSecret as _;
+use secrecy::ExposeSecret;
 use std::sync::Arc;
 use std::{collections::BTreeMap, future::ready, time::Duration};
 use uuid::Uuid;
@@ -153,21 +153,20 @@ impl Providers<'_> {
             .map_err(internal)?;
         entry.storage.api_key = snapshot.values.remove("api_key").or(fallback_key);
         entry.storage.headers = upload.headers.into_iter().collect();
-        let data = upload.data.file;
         let file = FileData::Tuple3 {
-            filename: data.filename,
-            content: FileBody::Bytes(data.data),
-            content_type: data.content_type,
+            filename: upload.data.file.filename,
+            content: FileBody::Bytes(upload.data.file.data),
+            content_type: upload.data.file.content_type,
         };
+        let model = snapshot.values.get("model");
         let request = FileRequest {
             file: &file,
             purpose: upload.data.purpose,
-            deployment_model: snapshot.values.get("model").map(|key| key.expose_secret()),
+            deployment_model: model.map(ExposeSecret::expose_secret),
             passthrough: upload.params.passthrough.unwrap_or_default(),
             custom_endpoint: entry.custom_endpoint,
         };
-        let transport = &shared.client;
-        let tokens = &vertex_credential_cache(self.0);
+        let (transport, tokens) = (&shared.client, &vertex_credential_cache(self.0));
         let deps = GcsDeps { transport, tokens };
         let operation = self.translate(request, &entry, deps).await?;
         let task = vertex_file(&entry, operation, &upload.timeout, transport, tokens);
@@ -187,9 +186,8 @@ impl Providers<'_> {
         let fetcher =
             Fetcher::new(client, user_urls(config), size, media_clock()).map_err(internal)?;
         let cache = &DualLocalCache::with_clock(media_clock()).map_err(internal)?;
-        let limits = ApiLimits::default();
+        let (limits, gcs) = (ApiLimits::default(), Some(deps));
         let projection = BatchProjection { limits, cache };
-        let gcs = Some(deps);
         let rows = BatchRows { projection, gcs };
         let catalog = Arc::clone(&self.0.shared.model_cost.load().catalog);
         let lookup = CatalogLookup { catalog };
