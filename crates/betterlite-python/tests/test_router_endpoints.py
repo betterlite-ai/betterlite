@@ -68,12 +68,10 @@ def router_for(
     base: str | None, model: str, key: str = GOOD_KEY, *, group: str = "public",
     limits: dict[str, int] | None = None, **defaults: JsonValue,
 ) -> RouterEndpoints:
-    backend = model if "/" in model else f"openai/{model}"
-    params: dict[str, JsonValue] = {"model": backend, "api_key": key}
+    backend = model if "/" in model or model == text.TEXT_MODEL else f"openai/{model}"
+    params: dict[str, JsonValue] = {"model": backend, "api_key": key, **(limits or {})}
     if base is not None:
         params["api_base"] = base
-    if limits is not None:
-        params.update(limits)
     entry: JsonValue = {"model_name": group, "litellm_params": params, "model_info": {"id": "east"}}
     settings = {"model_list": [entry], "num_retries": 0, "default_litellm_params": defaults}
     return RouterEndpoints(NativeRouterEndpoints(NativeRouter(json.dumps(settings), TOOL_CALLS)))
@@ -299,11 +297,11 @@ class TextOptions(TypedDict, total=False):
     max_completion_tokens: int
     drop_params: bool
     stream: bool
+    allowed_openai_params: list[JsonValue]
 
 class TestText:
     def setup_method(self) -> None:
-        self.server = text.TextServer()
-        self.original = betterlite.drop_params
+        self.server, self.original = text.TextServer(), betterlite.drop_params
 
     def teardown_method(self) -> None:
         betterlite.drop_params = self.original
@@ -337,21 +335,24 @@ class TestText:
         assert sent["body"]["model"] == "accounts/fireworks/models/llama-v3p1-8b-instruct"
         assert sent["body"]["logit_bias"] == {"12": -3}
 
-    def test_calls_text_keyword_stream(self) -> None:
-        router = router_for(self.server.url, TOGETHER, group=TOGETHER)
+    @pytest.mark.parametrize("model", [TOGETHER, text.TEXT_MODEL])
+    def test_calls_text_keyword_stream(self, model: str) -> None:
+        router = router_for(self.server.url, model, group=model)
         opts: TextOptions = {"max_completion_tokens": 2, "stream": True}
-        stream = STREAM.validate_python(router.text_completion(TOGETHER, "hi", **opts))
+        if model == text.TEXT_MODEL:
+            opts["allowed_openai_params"] = ["max_completion_tokens"]
+        stream = STREAM.validate_python(router.text_completion(model, "hi", **opts))
         with pytest.raises(errors.InternalServerError, match="max_completion_tokens") as raised:
             next(stream)
         assert (raised.value.status_code, list(stream)) == (HTTPStatus.INTERNAL_SERVER_ERROR, [])
         with pytest.raises(errors.InternalServerError, match="max_completion_tokens"):
-            router.text_completion(TOGETHER, "hi", complete_response=True, **opts)
+            router.text_completion(model, "hi", complete_response=True, **opts)
         with asyncio.Runner() as runner:
-            routed = router_for(self.server.url, TOGETHER)
+            routed = router_for(self.server.url, model)
             reply = runner.run(routed.atext_completion("public", "hi", **opts))
             with pytest.raises(errors.APIConnectionError, match="max_completion_tokens") as exc:
                 runner.run(text.async_texts_of(STREAM.validate_python(reply)))
-            assert (exc.value.llm_provider, exc.value.model) == ("openai", TOGETHER)
+            assert (exc.value.llm_provider, exc.value.model) == ("openai", model)
         assert (exc.value.status_code, self.server.calls) == (HTTPStatus.INTERNAL_SERVER_ERROR, [])
 
     def test_calls_text_timeout(self) -> None:
@@ -441,9 +442,8 @@ async def limited_text(server: CompletionServer) -> None:
     assert not server.calls
     await unread.aclose()
     assert not server.calls
-    stream = STREAM.validate_python(await router.atext_completion(
-        "public", "hello", stream=True, num_retries=1, max_retries=0,
-    ))
+    pending = router.atext_completion("public", "hello", stream=True, num_retries=1, max_retries=0)
+    stream = STREAM.validate_python(await pending)
     assert not server.calls
     with pytest.raises(RateLimitError) as raised:
         await anext(stream)
