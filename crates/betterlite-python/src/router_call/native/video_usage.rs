@@ -86,7 +86,7 @@ impl GenericAttempt for Observed<Arc<dyn GenericAttempt>> {
         let usage @ Usage(router, _, clock) = self.1.as_ref();
         let snapshot = router.catalog_snapshot();
         let rows = router
-            .catalog_queries(&snapshot)
+            .catalog_queries(&snapshot, &router.indexes_snapshot())
             .lookup
             .get_model_list(model_group, None)
             .map_err(|error| plain_error(&error.to_string()))?;
@@ -125,7 +125,8 @@ impl GroupMetadata for Usage {
             cost_map,
             fast_mode_catalog: &self.0.fast_mode,
         };
-        let queries = self.0.catalog_queries(snapshot);
+        let indexes = self.0.indexes_snapshot();
+        let queries = self.0.catalog_queries(snapshot, &indexes);
         let mut keys = ModelCostKeys::default();
         // The Python router uses only the local cost map. Its registry lock cannot cross an await.
         let read = queries.cached_model_group_info(&sources, model_group, &mut keys);

@@ -66,12 +66,15 @@ pub(super) fn body(input: &Input, head: &mut HeaderMap, state: &Session) -> Chec
     let data = encode(&boundary, &parts).map_err(transport)?;
     Ok(RequestBody::Bytes { content_type, data })
 }
-pub(super) async fn send_attempt<T: Exchange>(
+pub(super) async fn send_attempt<T>(
     calls: &Calls<T>,
     deployment: &Route,
     outbound: OutboundRequest,
     identity: Option<&Identity>,
-) -> Checked<Reply> {
+) -> Checked<Reply>
+where
+    T: Exchange,
+{
     let state = &calls.0;
     let auth = identity.map(|config| calls.auth(config, None));
     let backup = auth.as_ref().map(|_| outbound.clone());
