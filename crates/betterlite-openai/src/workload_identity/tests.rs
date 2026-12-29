@@ -306,7 +306,7 @@ impl WorkloadIdentityTransport for TlsExchange {
 }
 
 fn tls_exchange(listener: &TcpListener, roots: ClientConfig) -> TlsExchange {
-    let proxy = format!("https://user:pass@{}", listener.local_addr().unwrap());
+    let proxy = format!("https://user:p%252Fss@{}", listener.local_addr().unwrap());
     let policy = resolve_httpx(&BTreeMap::from([
         ("HTTPS_PROXY".to_owned(), proxy),
         (
@@ -349,7 +349,7 @@ async fn proxy_connect(
                 name.eq_ignore_ascii_case("proxy-authorization")
                     .then_some(value)
             });
-        assert_eq!(authorization, Some("Basic dXNlcjpwYXNz"));
+        assert_eq!(authorization, Some("Basic dXNlcjpwJTJGc3M="));
     }
     tunnel.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.unwrap();
     Some(tunnel)

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use betterlite_config::proxy::{ProxyPolicy, ProxyRoute, ProxyServer};
 use betterlite_config::sections::provider_url_destination::pattern::Scheme;
 use reqwest::header::{ACCEPT, HeaderMap, HeaderValue};
-use reqwest::{ClientBuilder, NoProxy, Proxy, Url};
+use reqwest::{ClientBuilder, Proxy, Url};
 use secrecy::ExposeSecret as _;
 
 use super::outbound::OutboundRequest;
@@ -38,10 +38,7 @@ fn forward_proxy(policy: &Arc<ProxyPolicy>, server: &Arc<ProxyServer>, scheme: S
         )
         | None => None,
     });
-    authenticated(proxy, server)
-}
-
-fn authenticated(proxy: Proxy, server: &ProxyServer) -> Proxy {
+    // Only custom proxies let basic_auth encode the decoded credentials without a URL round trip.
     match &server.credentials {
         Some(credentials) => {
             proxy.basic_auth(&credentials.username, credentials.password.expose_secret())
@@ -62,21 +59,14 @@ fn exchange_proxy(client: &ProxiedClient, url: &Url) -> Result<Option<Proxy>, Tr
             None => Ok(None),
         };
     };
-    let mut proxy = Proxy::all(proxy_url(server, mount.scheme)).map_err(TransportError::Build)?;
+    let mut proxy = forward_proxy(&client.policy, server, mount.scheme);
     if url.scheme() == "https" {
         proxy = proxy.headers(HeaderMap::from_iter([(
             ACCEPT,
             HeaderValue::from_static("*/*"),
         )]));
     }
-    // NoProxy only matches hosts. Resolve scheme, port and suffix rules for this one grant first.
-    let exclusions = if client.policy.route(url).is_none() {
-        url.host_str()
-            .and_then(|host| NoProxy::from_string(host.trim_matches(['[', ']'])))
-    } else {
-        None
-    };
-    Ok(Some(authenticated(proxy, server).no_proxy(exclusions)))
+    Ok(Some(proxy))
 }
 
 impl UpstreamResponse {
