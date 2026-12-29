@@ -1,0 +1,20 @@
+task: B10669
+deviations: []
+kept_bugs:
+  - what: >-
+      The OpenAI client's cookie jar compares explicit Port lists with 80
+      when HTTPX omits a default HTTPS port or the host is an IPv6 literal.
+    why: >-
+      CPython uses the HTTP default when the authority has no port or the
+      text after its first colon is nonnumeric. Changing that number changes
+      which routing cookie survives a same-origin redirect.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/common_utils.py#L324-L330
+  - what: >-
+      The OpenAI SDK keeps all multipart Content-Type fields when their joined
+      text contains the lowercase word boundary. HTTPX can then include a
+      comma and the next media type in the delimiter, or generate a delimiter
+      if the word occurred outside a boundary parameter.
+    why: >-
+      An upstream that reads the same joined value can depend on that
+      delimiter. Replacing the fields would also drop caller parameters.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/openai.py#L415-L422
