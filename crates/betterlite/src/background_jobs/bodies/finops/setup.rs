@@ -19,10 +19,10 @@ use tokio::sync::{Mutex as AsyncMutex, OnceCell};
 use super::super::super::ports::{
     ExportJob, SpendExportKind, SpendExportSetup, SpendExports, VantageSetup,
 };
-use super::FinopsExports;
 use super::engines::{FocusEngines, ProductionEngine, ProductionError};
 use super::{
-    GeneralCapacity, Memberships, VantageLoggers, event_lists, logger_entry, vantage_list,
+    CallbackName, FinopsExports, GeneralCapacity, Memberships, VantageLoggers, event_lists,
+    logger_entry, vantage_list,
 };
 use crate::deployment_sync::callbacks::{
     CallbackEntry, CallbackEvent, CallbackList, CallbackLists, CallbackState, missing_from,
@@ -98,7 +98,7 @@ type Registry = Arc<dyn CallbackLists>;
 type Binding = (CallbackState, GeneralCapacity);
 type Instance = Arc<dyn VantageExportLogger>;
 type BuildLogger = Box<dyn Fn(&Env) -> Option<Instance> + Send + Sync>;
-pub type InitializeLogger = Box<dyn Fn(&str, &Env) -> bool + Send + Sync>;
+pub type InitializeLogger = Box<dyn Fn(CallbackName, &Env) -> bool + Send + Sync>;
 
 pub struct VantageEvents {
     pub initialize: InitializeLogger,
@@ -122,8 +122,12 @@ pub fn bind(original: Registry, events: VantageEvents, environment: &Env) -> Bin
         cached: Mutex::default(),
         pending: Mutex::default(),
     });
-    if lists.events.yaml.requested {
-        lists.publish(None, environment);
+    if lists.events.yaml.requested
+        && let Some(logger) = lists.logger(environment)
+    {
+        for list in lists.events.yaml.vantage_lists() {
+            lists.events.loggers.register(Arc::clone(&logger), list);
+        }
     }
     let state = CallbackState::new(Arc::<DeploymentLists>::clone(&lists));
     let room = Arc::new(move || lists.current().has_room(CallbackList::Callbacks));
@@ -133,51 +137,21 @@ pub fn bind(original: Registry, events: VantageEvents, environment: &Env) -> Bin
 impl DeploymentLists {
     fn current(&self) -> Memberships {
         let mut current = self.events.yaml.clone();
-        let logger = self.concrete();
         for (list, entry) in self.entries() {
             // The proxy hook already occupies the legacy limiter's slot in both event pairs.
-            if Some(&entry) == logger.as_ref() {
-                current.add(list, logger_entry(VANTAGE_CALLBACK));
-            } else if !matches!(&entry, CallbackEntry::Logger(id) if id.class_name == CLASS_NAME) {
+            if !matches!(&entry, CallbackEntry::Logger(id) if id.class_name == CLASS_NAME) {
                 current.add(list, entry);
             }
         }
         current
     }
 
-    fn publish(&self, event: Option<CallbackEvent>, environment: &Env) {
+    fn logger(&self, environment: &Env) -> Option<Instance> {
         let mut cache = self.cached.lock().unwrap_or_else(PoisonError::into_inner);
         if cache.is_none() {
             *cache = (self.events.build)(environment);
         }
-        let Some(logger) = cache.clone() else { return };
-        drop(cache);
-        let loggers = &self.events.loggers;
-        let Some(kind) = event else {
-            for list in self.events.yaml.vantage_lists() {
-                loggers.register(Arc::clone(&logger), list);
-            }
-            return;
-        };
-        let pair = event_lists(kind);
-        let slots = pair.map(vantage_list);
-        let registered = || slots.iter().any(|&list| loggers.has_registered_in(list));
-        if !registered() {
-            let current = self.current();
-            for list in pair.into_iter().filter(|&list| current.has_room(list)) {
-                loggers.register(Arc::clone(&logger), vantage_list(list));
-            }
-        }
-        // The resolver can become available after the concrete logger was accepted.
-        if registered() {
-            self.add_custom_logger(VANTAGE_CALLBACK, kind);
-        }
-    }
-
-    fn concrete(&self) -> Option<CallbackEntry> {
-        let cache = self.cached.lock().unwrap_or_else(PoisonError::into_inner);
-        let identity = cache.as_ref()?.registration_identity();
-        Some(CallbackEntry::Logger(identity))
+        cache.as_ref().map(Arc::clone)
     }
 }
 
@@ -186,16 +160,6 @@ impl CallbackLists for DeploymentLists {
         let mut entries = self.original.entries();
         let pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         entries.extend(missing_from(&pending, &entries));
-        drop(pending);
-        let Some(logger) = self.concrete() else {
-            return entries;
-        };
-        let events = [CallbackEvent::Success, CallbackEvent::Failure];
-        for list in events.into_iter().flat_map(event_lists) {
-            if self.events.loggers.has_registered_in(vantage_list(list)) {
-                entries.push((list, logger.clone()));
-            }
-        }
         entries
     }
 
@@ -207,31 +171,47 @@ impl CallbackLists for DeploymentLists {
         self.original.add_custom_logger(name, event);
     }
 
-    fn add_from_environment(&self, name: &str, event: CallbackEvent, environment: &Env) {
-        if name == VANTAGE_CALLBACK {
-            self.publish(Some(event), environment);
-            return;
-        }
-        self.add_custom_logger(name, event);
+    fn add_from_environment(&self, name: CallbackName, event: CallbackEvent, env: &Env) {
+        let instance = if name == CallbackName::Vantage {
+            let Some(logger) = self.logger(env) else {
+                return;
+            };
+            Some(logger)
+        } else {
+            self.add_custom_logger(name.as_str(), event);
+            None
+        };
         let mut current = self.current();
         let before = current.entries.clone();
-        current.event(name, event, false);
+        current.event(name.as_str(), event, false);
         let added = missing_from(&current.entries, &before);
-        if !added.is_empty() && (self.events.initialize)(name, environment) {
-            let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-            pending.extend(added);
+        if let Some(logger) = instance {
+            let loggers = &self.events.loggers;
+            for (list, _) in &added {
+                loggers.register(Arc::clone(&logger), vantage_list(*list));
+            }
+            // The shared resolver may arrive a sync later than the concrete logger.
+            let slots = event_lists(event).map(vantage_list);
+            if slots.iter().any(|&list| loggers.has_registered_in(list)) {
+                self.add_custom_logger(VANTAGE_CALLBACK, event);
+            }
+        } else if added.is_empty() || !(self.events.initialize)(name, env) {
+            return;
         }
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        pending.extend(added);
     }
 
     fn remove_entry(&self, list: CallbackList, entry: &CallbackEntry) {
-        if self.concrete().as_ref() == Some(entry) {
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        let owned = pending
+            .extract_if(.., |(key, item)| *key == list && item == entry)
+            .next();
+        drop(pending);
+        if owned.is_some() && *entry == logger_entry(VANTAGE_CALLBACK) {
             let _removed = self.events.loggers.remove_from_list(vantage_list(list));
-        } else {
-            let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-            pending.retain(|(key, item)| *key != list || item != entry);
-            drop(pending);
-            self.original.remove_entry(list, entry);
         }
+        self.original.remove_entry(list, entry);
     }
 
     fn restore_entry(&self, list: CallbackList, entry: &CallbackEntry) {

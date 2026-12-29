@@ -6,9 +6,7 @@ use betterlite_config::types::Config;
 use betterlite_db::database_failures::metrics::SystemWallClock;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_logging::datadog_logging::settings::{DatadogInit, DatadogSettings};
 use betterlite_logging::finops::metering::clock::SystemClock;
-use betterlite_logging::generic_api_logger::generic_settings::ENDPOINT_VARIABLE;
 use betterlite_logging::prometheus_query::clock::SystemClock as QueryClock;
 use betterlite_logging::prometheus_query::http_transport::HttpPrometheusTransport;
 use betterlite_logging::prometheus_query::{PrometheusQuery, PrometheusSettings};
@@ -44,6 +42,7 @@ use crate::background_jobs::bodies::ports::FallbackMetricPort;
 use crate::background_jobs::ports::{
     CaptureRateJobs, ExportJob, PtuRollupJobs, SpendExportKind, SpendExportSetup, SpendExports,
 };
+use crate::deployment_sync::callbacks::initializes;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::job_scheduler::{BoxFuture, Clock};
 use crate::lifespan::ports::Env;
@@ -160,7 +159,7 @@ pub(super) fn exports(
     let tasks = jobs.first.tasks.clone();
     let timezone_database = jobs.model.job_settings.timezones.clone();
     let engine_setup = engines(jobs, database, Arc::clone(&client)).shared();
-    let general_has_room = install_callbacks(jobs, engine_setup.clone(), config, startup);
+    let general_has_room = install(jobs, engine_setup.clone(), config, startup);
     let handle = database.clone();
     let build = async move {
         let (focus_factory, environment) = engine_setup.await;
@@ -222,12 +221,7 @@ fn engines(
     })
 }
 
-fn install_callbacks(
-    jobs: &Jobs<'_>,
-    engines: EngineSetup,
-    config: &Config,
-    startup: &Env,
-) -> GeneralCapacity {
+fn install(jobs: &Jobs<'_>, engines: EngineSetup, config: &Config, env: &Env) -> GeneralCapacity {
     let factory = EventEngines {
         environment: Arc::clone(&jobs.assembled.shared.environment),
         engines,
@@ -253,7 +247,7 @@ fn install_callbacks(
             Some(Arc::new(logger))
         }),
     }
-    .install(&jobs.model.deployment_sync, startup)
+    .install(&jobs.model.deployment_sync, env)
 }
 
 // Before the server installs its resolver, use the same catalog against the deployment snapshot.
@@ -274,14 +268,7 @@ fn pending_loggers(jobs: &Jobs<'_>, settings: &Config) -> InitializeLogger {
             shutdown,
             aws: credentials,
         });
-        match name {
-            "litellm_agent" | "prometheus" => true,
-            "datadog" => DatadogSettings::resolve(&DatadogInit::default(), environment).is_ok(),
-            "generic_api" => environment
-                .get(ENDPOINT_VARIABLE)
-                .is_some_and(|url| !url.is_empty()),
-            _ => matches!(catalog.resolve_logger(name), Ok(Some(_))),
-        }
+        initializes(name, environment, &catalog)
     })
 }
 

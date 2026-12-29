@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use betterlite_config::sections::callback_settings::Settings as CallbackSettings;
 use betterlite_config::sections::callback_settings::names::CallbackName;
+use betterlite_config::sections::callback_settings::names::CallbackName::{Dynamodb, Openmeter};
 use betterlite_config::sections::settings::{JsonValue, SettingsStore};
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_logging::finops::cloudzero::delivery::transport::{BillingTransport, Clock};
@@ -161,7 +162,7 @@ impl Memberships {
                     (true, None) | (false, Some(_)) => logger_entry(key),
                 };
                 if setting == CallbackSetting::SuccessCallback
-                    && matches!(name, "openmeter" | "dynamodb")
+                    && matches!(CallbackName::from_name(name), Some(Openmeter | Dynamodb))
                 {
                     lists.add(AsyncSuccessCallback, entry);
                 } else if lists.add(setting.existing_list(), entry)

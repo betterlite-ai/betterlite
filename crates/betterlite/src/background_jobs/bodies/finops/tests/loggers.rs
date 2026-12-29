@@ -23,8 +23,8 @@ use betterlite_server_spend::finops::vantage::store::{VantageCallbackList, Vanta
 use secrecy::ExposeSecret as _;
 use tokio_util::task::TaskTracker;
 
-use super::super::Memberships;
 use super::super::setup::{VantageEvents, bind};
+use super::super::{CallbackName, Memberships};
 use super::callbacks;
 use super::support::{
     FakeFocusFactory, FakeTransport, FixedClock, NameList, RecordingLease, TestExports,
@@ -70,7 +70,7 @@ async fn bind_yaml(exports: &TestExports) -> CallbackState {
     settings.callbacks = (exports.names)().await.names;
     let factory = exports.focus_factory.clone();
     let events = VantageEvents {
-        initialize: Box::new(|name, _| name == "focus"),
+        initialize: Box::new(|name, _| name == CallbackName::Focus),
         yaml: Memberships::from_yaml(&settings, Some(&[])),
         loggers: Arc::clone(&exports.vantage_loggers),
         build: Box::new(move |environment| {
@@ -116,7 +116,7 @@ fn rejected_event_caches_logger() {
     let builds = Arc::clone(&calls);
     let loggers = Arc::new(VantageLoggers::new());
     let events = VantageEvents {
-        initialize: Box::new(|name, _| name == "focus"),
+        initialize: Box::new(|name, _| name == CallbackName::Focus),
         yaml: Memberships::from_yaml(&callbacks(1), Some(&[])),
         loggers: Arc::clone(&loggers),
         build: Box::new(move |environment| {
@@ -200,6 +200,37 @@ fn earlier_database_logger_wins() {
 }
 
 #[test]
+fn shared_registration_preserves_yaml_events() {
+    let registry = CallbackRegistry::new(100).with_resolver(Arc::new(TestVantage));
+    let original: Arc<dyn CallbackLists> =
+        Arc::new(RegistryCallbackLists::new(Arc::new(RwLock::new(registry))));
+    let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
+    let mut settings = callbacks(100);
+    settings.success_callback.push("vantage".to_owned());
+    let loggers = Arc::clone(&exports.vantage_loggers);
+    let events = VantageEvents {
+        initialize: Box::new(|_, _| false),
+        yaml: Memberships::from_yaml(&settings, None),
+        loggers: Arc::clone(&loggers),
+        build: Box::new(move |_| Some(vantage_logger(exports.focus_factory.clone()))),
+    };
+    let (mut state, _) = bind(Arc::clone(&original), events, &BTreeMap::new());
+    let yaml = loggers.snapshot();
+    assert_eq!(yaml.len(), 1);
+    let general = serde_json::from_str(r#"{"callbacks":["vantage"]}"#).unwrap();
+    state.sync(Some(&general)).unwrap();
+    assert!(!original.entries().is_empty());
+    assert!(loggers.has_registered_in(VantageCallbackList::Failure));
+    state.sync(None).unwrap();
+    assert!(original.entries().is_empty());
+    assert!(!loggers.has_registered_in(VantageCallbackList::Failure));
+    assert!(!loggers.has_registered_in(VantageCallbackList::AsyncFailure));
+    assert!(loggers.has_registered_in(VantageCallbackList::Success));
+    assert!(loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
+    assert!(Arc::ptr_eq(&yaml[0], &loggers.snapshot()[0]));
+}
+
+#[test]
 fn sync_restores_displaced_name() {
     let registry = CallbackRegistry::new(1).with_resolver(Arc::new(TestVantage));
     let original: Arc<dyn CallbackLists> =
@@ -209,7 +240,7 @@ fn sync_restores_displaced_name() {
     let loggers = Arc::new(VantageLoggers::new());
     let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
     let events = VantageEvents {
-        initialize: Box::new(|name, _| name == "focus"),
+        initialize: Box::new(|name, _| name == CallbackName::Focus),
         yaml: Memberships {
             limit: 1,
             entries: Vec::new(),
