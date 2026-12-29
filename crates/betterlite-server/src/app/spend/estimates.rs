@@ -51,7 +51,7 @@ fn estimate_router(state: &ServerState) -> RouterSnapshot {
         let router = handle.get()?;
         Some(Arc::new(ConfiguredRouter {
             catalog: router.catalog_snapshot(),
-            model_group_alias: router.aliases.clone(),
+            model_group_alias: router.indexes_snapshot().aliases.clone(),
             provider_budget_config: provider_budget_config.clone(),
             budget_limiter: budget_limiter.clone(),
         }))

@@ -1,6 +1,7 @@
 use super::RoutingAdapter;
 use super::eligibility::SyncRouteServices;
-use crate::completion_ports::routing_helpers;
+use crate::completion_ports::errors::{EXCLUDED_IDS, RETRY_SKIPPED};
+use crate::completion_ports::routing_helpers::{self, RoutingView};
 use crate::proxy_router::router::ProxyRouter;
 use betterlite_config::sections::router_weights::Group;
 use betterlite_models::decisions::Json;
@@ -8,6 +9,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_prompts::arguments::json::{Json as PromptJson, Object};
 use betterlite_prompts::message_content::Message;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
+use betterlite_router::context::tag_routing::TagInputs;
 use betterlite_router::deployment_catalog::types::Authority;
 use betterlite_router::responses_affinity::history::AffinityRequest;
 use betterlite_router::router_core::pipeline::Resolved;
@@ -33,6 +35,8 @@ pub(super) struct RouteInputs<'route> {
     pub(super) model: &'route str,
     pub(super) snapshot: Arc<DeploymentCatalog>,
     pub(super) facts: RequestFacts,
+    pub(super) tags: Option<TagInputs>,
+    pub(super) excluded: Vec<String>,
     pub(super) skipped: Vec<String>,
     pub(super) prompt_messages: Option<Vec<Message>>,
     pub(super) prompt_kwargs: Option<Object>,
@@ -49,7 +53,7 @@ impl RouteInputs<'_> {
             environment: None,
             specific_deployment: self.shape.specific_deployment,
             affinity: self.shape.affinity,
-            excluded_deployment_ids: &[],
+            excluded_deployment_ids: &self.excluded,
             retry_skipped_deployment_ids: &self.skipped,
             scoped_weights: self.scoped.as_ref(),
         }
@@ -62,12 +66,13 @@ pub(super) async fn prepared_route<'route>(
     shape: RouteShape<'route>,
 ) -> Result<(RouteInputs<'route>, StrategyDispatch, Resolved), RouterError> {
     let snapshot = router.catalog_snapshot();
+    let indexes = router.indexes_snapshot();
     let facts = adapter.route_facts(&snapshot, selection).await;
     let (prompt_messages, prompt_kwargs) = if shape.synchronous {
         (None, None)
     } else {
         let parsed_messages = typed_messages(selection.1, selection.3)?;
-        let messages = if router.routing_groups.is_priority_group(selection.0) {
+        let messages = if indexes.routing_groups.is_priority_group(selection.0) {
             None
         } else {
             parsed_messages
@@ -77,20 +82,36 @@ pub(super) async fn prepared_route<'route>(
     let services = shape
         .synchronous
         .then(|| SyncRouteServices(Arc::clone(&adapter.config.services)));
-    let inputs = RouteInputs {
+    let mut inputs = RouteInputs {
         model: selection.0,
         snapshot,
         facts,
-        skipped: routing_helpers::skipped_ids(selection.3),
+        tags: None,
+        excluded: routing_helpers::skipped_ids(selection.3, EXCLUDED_IDS),
+        skipped: routing_helpers::skipped_ids(selection.3, RETRY_SKIPPED),
         prompt_messages,
         prompt_kwargs,
-        scoped: routing_helpers::scoped_weights(router, selection),
+        scoped: routing_helpers::scoped_weights(&indexes, selection),
         shape,
         services,
     };
-    let (dispatch, resolved) = adapter.prepare_route(router, &inputs)?;
+    let (dispatch, resolved) = adapter.prepare_route(router, &mut inputs, &indexes, selection.3)?;
     Ok((inputs, dispatch, resolved))
 }
+pub(super) fn resolved_tags(
+    adapter: &RoutingAdapter,
+    view: RoutingView<'_>,
+    kwargs: &RequestMap,
+) -> Result<Option<TagInputs>, RouterError> {
+    let Some(group) = view.tag_group else {
+        return Ok(None);
+    };
+    let startup = adapter.config.services.tag_policy();
+    let applied = view.router.applied_settings();
+    let tags = TagInputs::from_request(group.into_inner(), kwargs, startup, &applied)?;
+    Ok(Some(tags))
+}
+
 pub(super) fn route_context<'route>(
     adapter: &'route RoutingAdapter,
     request: &'route RouteRequest<'route>,
@@ -108,6 +129,7 @@ pub(super) fn route_context<'route>(
         limits,
         params,
         policy: RoutePolicy {
+            tags: inputs.tags.as_ref(),
             enable_pre_call_checks: adapter.config.enable_pre_call_checks,
             drop_params: adapter.config.drop_params,
             prompt: PromptInputs {
