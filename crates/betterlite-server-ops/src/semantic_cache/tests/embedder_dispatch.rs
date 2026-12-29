@@ -181,6 +181,7 @@ fn check_router(router: &Available, metadata: &Object) {
 }
 
 #[rstest]
+#[case::score(r#"{"data":[{"embedding":0}]}"#, "invalid embedding number")]
 #[case::invalid(r#"{"data":[{"embedding":"!"}]}"#, "invalid base64 embedding")]
 #[case::partial_float(r#"{"data":[{"embedding":"AAAA"}]}"#, "incomplete FLOAT32 embedding")]
 #[case::overflow(r#"{"data":[{"embedding":[1e999]}]}"#, "invalid embedding number")]

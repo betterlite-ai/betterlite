@@ -1,6 +1,7 @@
 import json
 from base64 import b64encode
-from collections.abc import Coroutine, MutableMapping
+from collections.abc import Coroutine, Mapping, MutableMapping
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import Final, Generic, Literal, Protocol, TypeAlias, TypeVar, overload
 
@@ -9,14 +10,8 @@ from typing_extensions import override
 
 import betterlite
 from betterlite import _native
-from betterlite._completion.arguments import (
-    JSON,
-    JSON_OBJECT,
-    CallValue,
-    TimeoutValues,
-    is_response_format_class,
-    timeout_value,
-)
+from betterlite._completion import arguments as params
+from betterlite._completion.arguments import JSON, JSON_OBJECT, CallValue, TimeoutValues
 from betterlite._completion.completion import MODEL
 from betterlite._endpoints.payload import FILE_KEY, plain_value
 from betterlite._responses import stream as responses
@@ -117,10 +112,22 @@ def metadata_value(value: CallValue) -> dict[str, JsonValue]:
     encoded = METADATA.dump_json(fields, serialize_as_any=True, fallback=dict[str, object])
     return JSON_OBJECT.validate_json(encoded)
 
-def chat_arguments(
-    model: str | None, stream: CallValue, kwargs: dict[str, CallValue],
-    defaults: dict[str, CallValue],
-) -> str:
+def call_defaults(supplied: Mapping[str, CallValue] | None, timeout: float | None,
+                  caching_groups: list[tuple[str, ...]] | None) -> dict[str, CallValue]:
+    options: dict[str, CallValue] = {} if supplied is None else dict(supplied)
+    raw = options.pop("metadata", None)
+    memo: dict[int, CallValue] = {}  # SDK exceptions cannot be reconstructed by deepcopy.
+    match options:
+        case {"mock_response": u.ModelResponseStream() | Exception() as mock}:
+            memo[id(mock)] = mock
+        case object():
+            pass
+    fields: Metadata = {} if raw is None else deepcopy(METADATA.validate_python(raw))
+    fields["caching_groups"] = deepcopy(caching_groups)
+    return {"timeout": timeout, "max_retries": 0, **deepcopy(options, memo), "metadata": fields}
+
+def chat_arguments(model: str | None, stream: CallValue, kwargs: dict[str, CallValue],
+                   defaults: dict[str, CallValue]) -> str:
     if model is None:
         model = MODEL.validate_python(defaults.get("model"))
     if model is None:
@@ -137,24 +144,18 @@ def chat_arguments(
     return model
 
 def text_arguments(kwargs: dict[str, TextValue]) -> dict[str, CallValue]:
-    arguments: dict[str, CallValue] = {}
-    for key, value in kwargs.items():
-        match value:
-            case dict() if key == "logit_bias":
-                arguments[key] = logit_bias_value(value)
-            case dict():
-                arguments[key] = JSON_OBJECT.validate_python(value, strict=True)
-            case object():
-                arguments[key] = value
+    arguments: dict[str, CallValue] = dict(kwargs)
+    if (bias := kwargs.get("logit_bias")) is not None:
+        arguments["logit_bias"] = logit_bias_value(bias)
     arguments["_litellm_drop_params"] = betterlite.drop_params
     return arguments
 
 def endpoint_request(kwargs: dict[str, CallValue]) -> str:
     request_timeout = kwargs.get("request_timeout")
-    if not is_response_format_class(request_timeout):
+    if not params.is_response_format_class(request_timeout):
         match request_timeout:
             case TimeoutValues():
-                kwargs["request_timeout"] = timeout_value(request_timeout)
+                kwargs["request_timeout"] = params.timeout_value(request_timeout)
             case object():
                 pass
     for key in ("file", "image", "mask", "input_reference", "video"):
@@ -253,15 +254,14 @@ class BoundCall:
                 if (kind := data["type"]) == "AuthenticationError":
                     raise OpenAIError("Missing credentials for moderation") from exc
                 match data.get("body"):
-                    case {"type": "TypeError"}:
+                    case {"type": "TypeError"} if "message" in data:
                         raise TypeError(data["message"]) from exc
                     case list() | dict() | bool() | float() | str() | int() | None:
-                        if kind in {"Timeout", "APIConnectionError"}:
+                        if kind in {"Timeout", "APIConnectionError"} and "message" in data:
                             exception = APITimeoutError if kind == "Timeout" else APIConnectionError
                             raise exception(request=Request("POST", data["message"])) from exc
             raise calls.router_error(exc) from exc
         return answer_from(self.call_type, raw, kwargs)
-
 
 class Caller(Protocol[Reply_co]):
     def __call__(

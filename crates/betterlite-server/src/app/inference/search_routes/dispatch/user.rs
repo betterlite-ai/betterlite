@@ -145,6 +145,9 @@ impl SearchHop {
         // model is the walk's current group, while search_tool_name still names the initial tool.
         args.shift_remove("search_tool_name");
         args.shift_remove("_target_order");
+        args.shift_remove("fallbacks");
+        args.shift_remove("context_window_fallbacks");
+        args.shift_remove("content_policy_fallbacks");
         args.insert("disable_fallbacks".to_owned(), Json::Bool(true));
         let request = GenericRequest {
             call_type: "asearch".to_owned(),
