@@ -40,11 +40,11 @@ type UpdateError = CatalogError<NoFetchError>;
 type Environment<'call, 'resolution> =
     RegistrationEnvironment<'call, RouterModelInfo<'call, 'resolution>, NoFetch>;
 
-// Two full input catalogs of provider memberships. Count keys and bytes separately
-// so neither many tiny names nor a few long names can exhaust the retained index.
+// Allow two full catalogs of provider history, bounded by both key count and name bytes.
 pub(super) fn validate_history(sets: &ProviderModelSets) -> Result<(), ModelCatalogError> {
     const MAX_MEMBERSHIPS: usize = 20_000;
     const MAX_NAME_BYTES: usize = 0x0200_0000;
+
     let count = sets.sets.values().map(BTreeSet::len).sum::<usize>();
     if count > MAX_MEMBERSHIPS {
         return Err(ModelCatalogError::TooManyEntries {

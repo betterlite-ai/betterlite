@@ -60,8 +60,7 @@ where
     where
         F: Fn() -> Result<Vec<u8>, CatalogError> + Send + Sync + 'static,
     {
-        // The retry policy finishes with a synchronous adoption. Stage that result privately
-        // so backoff, fetching and validation all finish before we wait for deployment sync.
+        // Stage the retry privately so only publication waits for deployment sync.
         let staging = CatalogService {
             source: service.source.clone(),
             current: Arc::default(),
@@ -75,6 +74,7 @@ where
         let RetryOutcome::Adopted(snapshot) = self.0.run(Arc::new(staging)).await else {
             return RetryOutcome::Kept;
         };
+
         match service.reload_snapshot(snapshot).await {
             ReloadOutcome::Reloaded(snapshot) => RetryOutcome::Adopted(snapshot),
             ReloadOutcome::Unavailable(failure) => {
