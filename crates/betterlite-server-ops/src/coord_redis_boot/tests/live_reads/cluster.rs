@@ -455,6 +455,7 @@ async fn live_recheck_adds_the_tls_url_to_the_new_seeds() {
 #[case::nonzero_database(Some("redis://127.0.0.1:6379/1"))]
 #[case::nonzero_query_database(Some("redis://127.0.0.1:6379/0?db=1"))]
 #[case::unix(Some("redis+unix:///unused.sock"))]
+#[case::unix_without_cluster_support(Some("unix:///unused.sock"))]
 #[case::direct_only(None)]
 #[tokio::test]
 async fn live_empty_recheck_requires_a_cluster_url(#[case] url: Option<&str>) {

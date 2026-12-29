@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use redis::FromRedisValue;
+use redis::cluster_async::ClusterConnection as Cluster;
 use tokio::runtime::Handle;
 use tokio::sync::{Mutex as AsyncMutex, OnceCell};
 use tokio::task::{JoinSet, yield_now};
@@ -9,7 +10,7 @@ use super::cache_key::async_client_cache_key;
 use super::error::{ClientReuseError, needs_reconnect};
 use super::pubsub::{LivePubSubClient, cluster_node_connection};
 use super::service_hooks::ServiceHooks;
-use super::store::{ClientEntry, ClientInitializer, RedisClientStore};
+use super::store::{AsyncTarget, ClientEntry, ClientInitializer, RedisClientStore};
 use super::sync_client::LiveSyncClient;
 use crate::cache_primitives::protocol::AsyncRedisCommands as _;
 use crate::redis_cache::connect::startup_client;
@@ -20,6 +21,7 @@ use crate::redis_client_factories::dispatch::build_client;
 use crate::redis_client_factories::pool::PoolConfig;
 use crate::redis_connection_settings::model::settings::{ClientKind, RedisConnectionSettings};
 use crate::redis_live_client::open::initialize_commands;
+use crate::redis_live_client::{DEFAULT_ROUTE, Discovery, LiveClientError::Join, LiveTarget};
 use crate::redis_live_client::{LiveAsyncClient, LiveClientError::Redis, LiveClientFactory};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,10 +31,7 @@ pub enum RedisCacheFamily {
 }
 
 #[derive(Clone)]
-pub struct SyncClient {
-    blocking: Arc<LiveSyncClient>,
-    cluster: Option<(Handle, LiveAsyncClient)>,
-}
+pub struct SyncClient(Arc<LiveSyncClient>, Option<(Handle, Cluster<Discovery>)>);
 
 impl SyncClient {
     // Like LiveSyncClient, this runs on a blocking thread. Use the same slot map and sockets as discovery.
@@ -40,10 +39,11 @@ impl SyncClient {
     where
         T: FromRedisValue,
     {
-        if let Some((runtime, opened)) = &self.cluster {
-            return Ok(runtime.block_on(opened.query(command))?);
+        if let Some((runtime, opened)) = &self.1 {
+            let reply = runtime.block_on(command.query_async(&mut opened.clone()));
+            return Ok(reply.map_err(Redis)?);
         }
-        self.blocking.query(command)
+        self.0.query(command)
     }
 }
 
@@ -75,20 +75,17 @@ impl RedisTransport {
         let async_record = build_client(&settings, ClientKind::Async)?;
         let sync_record = build_client(&settings, ClientKind::Sync)?;
         let local = Arc::new(ClientEntry::default());
-        let sync_client = SyncClient {
-            blocking: Arc::new(LiveSyncClient {
-                factory: Arc::clone(&factory),
-                client: sync_record,
-                connection: Mutex::new(None),
-            }),
-            cluster: None,
-        };
+        let blocking = Arc::new(LiveSyncClient {
+            factory: Arc::clone(&factory),
+            client: sync_record,
+            connection: Mutex::new(None),
+        });
         Ok(Self {
             initializer: None,
             startup: Arc::default(),
             family,
             cache_key,
-            sync_client,
+            sync_client: SyncClient(blocking, None),
             async_record,
             factory,
             store,
@@ -111,28 +108,31 @@ impl RedisTransport {
         key: String,
         initializer: Arc<dyn ClientInitializer>,
     ) -> Result<Self, ClientReuseError> {
-        let record = &self.sync_client.blocking.client;
+        let record = &self.sync_client.0.client;
         if let RedisClient::Cluster(group) = record {
-            let mut opened = self.factory.open_async(record, None).await?;
-            let LiveAsyncClient::Cluster(conn) = &mut opened else {
+            let blocking = Arc::clone(&self.sync_client.0);
+            let runtime = Handle::current();
+            let open = runtime
+                .spawn_blocking(move || blocking.factory.blocking_endpoint(&blocking.client));
+            let LiveTarget::Cluster(client) = open.await.map_err(Join)??.target else {
                 return Err(ClientReuseError::NoPubSubNode);
             };
-            let node = initialize_commands(conn).await?;
+            let mut opened = client.get_async_generic_connection().await.map_err(Redis)?;
+            let node = initialize_commands(&mut opened, DEFAULT_ROUTE).await?;
             let mut probe = cluster_node_connection(group)?;
             probe.host = Some(node.host().to_owned());
             probe.port = Some(i64::from(node.port()));
             self.async_record = RedisClient::Direct(probe);
-            self.sync_client.cluster = Some((Handle::current(), opened));
+            self.sync_client.1 = Some((runtime, opened));
         } else {
             self.async_record.clone_from(record);
         }
         self.cache_key = key;
         self.initializer = Some(initializer);
-        // Keep the task from holding a reference to its own JoinSet.
-        Ok(Self {
-            startup: Arc::default(),
-            ..self.clone()
-        })
+        // Give the probe a separate task set so it cannot keep its own JoinSet alive.
+        let probe = self.clone();
+        self.startup = Arc::default();
+        Ok(probe)
     }
 
     pub async fn health_ping(mut self, hooks: &dyn ServiceHooks) -> Result<(), RedisAdminError> {
@@ -142,16 +142,16 @@ impl RedisTransport {
         let Ok(target) = self.store.resolve(&self.cache_key, &entry, source).await else {
             return Ok(());
         };
-        self.settings.clone_from(&target.settings);
-        self.async_record.clone_from(&target.record);
-        self.pool.clone_from(&target.pool);
-        let client = match entry.connection.get() {
-            Some(held) => held.clone(),
-            None if matches!(target.record, RedisClient::Cluster(_)) => {
-                let opened = self.initialized_client(source, &entry).await;
-                opened.map_err(|_error| StartupConnection)?.0
-            }
-            None => startup_client(&self).await?,
+        let client = if let Some(held) = entry.connection.get() {
+            held.clone()
+        } else if matches!(target.record, RedisClient::Cluster(_)) {
+            let cluster = self.initialized_client(source).await;
+            cluster.map_err(|_error| StartupConnection)?.0
+        } else {
+            self.settings.clone_from(&target.settings);
+            self.async_record.clone_from(&target.record);
+            self.pool.clone_from(&target.pool);
+            startup_client(&self).await?
         };
         let reply = ping_commands(&client, hooks, None).await;
         if matches!(reply, Err(LiveClient(Redis(error))) if needs_reconnect(&error)) {
@@ -167,12 +167,12 @@ impl RedisTransport {
         client.ping().await.map_err(|_source| StartupConnection)
     }
 
-    async fn initialized_client<'entry>(
+    async fn initialized_client(
         &self,
         source: &dyn ClientInitializer,
-        entry: &'entry Arc<ClientEntry>,
-    ) -> Result<(LiveAsyncClient, &'entry RedisClient), ClientReuseError> {
-        let target = self.store.resolve(&self.cache_key, entry, source).await?;
+    ) -> Result<(LiveAsyncClient, Arc<AsyncTarget>), ClientReuseError> {
+        let entry = self.entry()?;
+        let target = self.store.resolve(&self.cache_key, &entry, source).await?;
         let record = &target.record;
         let client = entry
             .connection
@@ -180,19 +180,17 @@ impl RedisTransport {
                 let pool = target.pool.as_ref();
                 let mut opened = self.factory.open_async(record, pool).await?;
                 if let LiveAsyncClient::Cluster(conn) = &mut opened {
-                    initialize_commands(conn).await?;
+                    initialize_commands(conn, 0).await?;
                 }
                 Ok::<_, ClientReuseError>(opened)
             })
             .await?;
-        Ok((client.clone(), record))
+        Ok((client.clone(), target))
     }
 
     pub async fn async_client(&self) -> Result<LiveAsyncClient, ClientReuseError> {
         if let Some(source) = self.initializer.as_deref() {
-            let entry = self.entry()?;
-            let (opened, _) = self.initialized_client(source, &entry).await?;
-            return Ok(opened);
+            return self.initialized_client(source).await.map(|pair| pair.0);
         }
         match self.family {
             RedisCacheFamily::Standalone => {
@@ -232,14 +230,14 @@ impl RedisTransport {
     }
 
     pub async fn pubsub_client(&self) -> Result<LivePubSubClient, ClientReuseError> {
-        let entry;
-        let (client, current) = if let Some(source) = self.initializer.as_deref() {
-            entry = self.entry()?;
-            self.initialized_client(source, &entry).await?
-        } else {
-            (self.async_client().await?, &self.async_record)
+        let (client, current) = match self.initializer.as_deref() {
+            Some(source) => {
+                let (opened, target) = self.initialized_client(source).await?;
+                (opened, target.record.clone())
+            }
+            None => (self.async_client().await?, self.async_record.clone()),
         };
-        let record = match (&client, current) {
+        let record = match (&client, &current) {
             (LiveAsyncClient::Cluster(_), RedisClient::Cluster(cluster_record)) => {
                 RedisClient::Direct(cluster_node_connection(cluster_record)?)
             }
@@ -251,7 +249,7 @@ impl RedisTransport {
             ) => {
                 return Ok(LivePubSubClient {
                     client,
-                    record: current.clone(),
+                    record: current,
                     factory: Arc::clone(&self.factory),
                 });
             }

@@ -11,9 +11,14 @@ pub(crate) mod tests;
 
 use std::time::Duration;
 
+use redis::Value::{Array, Int};
+use redis::aio::ConnectionLike;
 use redis::aio::ConnectionManager;
+use redis::aio::MultiplexedConnection as Connection;
 use redis::cluster::ClusterClient;
 use redis::cluster_async::ClusterConnection;
+use redis::cluster_async::Connect;
+use redis::{Arg, AsyncConnectionConfig, IntoConnectionInfo, Pipeline, RedisFuture, Value};
 use redis::{Client, Cmd, FromRedisValue};
 use tokio::task::JoinError;
 
@@ -79,4 +84,54 @@ pub enum LiveClientError {
     NoSentinelMaster { service_name: String },
     #[error("the redis connection task failed")]
     Join(#[from] JoinError),
+}
+
+// Reserve a driver-local route outside Redis's key space so sorting the ranges preserves the first advertised primary.
+pub(crate) const DEFAULT_ROUTE: u16 = 16_384;
+
+#[derive(Clone)]
+pub struct Discovery(Connection);
+
+impl Connect for Discovery {
+    fn connect_with_config<'a, T>(info: T, config: AsyncConnectionConfig) -> RedisFuture<'a, Self>
+    where
+        T: IntoConnectionInfo + Send + 'a,
+    {
+        let opening = Connection::connect_with_config(info, config);
+        Box::pin(async move { opening.await.map(Self) })
+    }
+}
+
+impl ConnectionLike for Discovery {
+    fn req_packed_command<'a>(&'a mut self, cmd: &'a Cmd) -> RedisFuture<'a, Value> {
+        let response = self.0.req_packed_command(cmd);
+        let args = [b"CLUSTER".as_slice(), b"SLOTS"].map(Arg::Simple);
+        if !cmd.args_iter().eq(args) {
+            return response;
+        }
+        Box::pin(async move {
+            let mut reply = response.await?;
+            if let Array(slots) = &mut reply
+                && let Some([Int(_), Int(_), owner, ..]) =
+                    slots.first().and_then(Value::as_sequence)
+            {
+                let route = Int(i64::from(DEFAULT_ROUTE));
+                slots.push(Array(vec![route.clone(), route, owner.clone()]));
+            }
+            Ok(reply)
+        })
+    }
+
+    fn req_packed_commands<'a>(
+        &'a mut self,
+        pipeline: &'a Pipeline,
+        offset: usize,
+        count: usize,
+    ) -> RedisFuture<'a, Vec<Value>> {
+        self.0.req_packed_commands(pipeline, offset, count)
+    }
+
+    fn get_db(&self) -> i64 {
+        self.0.get_db()
+    }
 }

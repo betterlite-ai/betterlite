@@ -4,9 +4,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use betterlite_redis::redis_live_client::Discovery;
+use betterlite_redis_fixture::server::RedisFixture;
 use futures_util::future::join;
 use futures_util::{SinkExt as _, StreamExt as _};
-use redis::{ValueCodec, from_redis_value};
+use redis::aio::ConnectionLike as _;
+use redis::cluster_async::Connect as _;
+use redis::{AsyncConnectionConfig, ValueCodec, from_redis_value, pipe};
 use rstest::rstest;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
@@ -28,6 +32,20 @@ struct Owner {
     extra_pings: AtomicUsize,
     command_reply: &'static str,
     version: u8,
+}
+
+#[tokio::test]
+async fn live_discovery_preserves_node_database_and_pipeline_replies() {
+    let server = RedisFixture::start().await.unwrap();
+    let url = format!("{}?db=2", server.as_ref());
+    let mut node = Discovery::connect_with_config(url, AsyncConnectionConfig::new())
+        .await
+        .unwrap();
+    assert_eq!(node.get_db(), 2);
+    let mut commands = pipe();
+    commands.cmd("PING").cmd("ECHO").arg("second");
+    let replies: Vec<String> = commands.query_async(&mut node).await.unwrap();
+    assert_eq!(replies, ["PONG", "second"]);
 }
 
 impl Owner {
@@ -79,6 +97,7 @@ impl Owner {
 async fn owners(
     tasks: &mut JoinSet<()>,
     command_reply: &'static str,
+    upper_first: bool,
 ) -> (String, Arc<Owner>, Arc<Owner>) {
     let left = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let right = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -104,24 +123,33 @@ async fn owners(
     });
     default.listen(high, tasks);
     other.listen(low, tasks);
+    let lower = ":0\r\n:8191";
+    let upper = ":8192\r\n:16383";
+    let (first_range, second_range) = if upper_first {
+        (upper, lower)
+    } else {
+        (lower, upper)
+    };
     let slots = format!(
-        "*2\r\n*3\r\n:0\r\n:8191\r\n*2\r\n$9\r\n127.0.0.1\r\n:{first}\r\n*3\r\n:8192\r\n:16383\r\n*2\r\n$9\r\n127.0.0.1\r\n:{second}\r\n"
+        "*2\r\n*3\r\n{first_range}\r\n*2\r\n$9\r\n127.0.0.1\r\n:{first}\r\n*3\r\n{second_range}\r\n*2\r\n$9\r\n127.0.0.1\r\n:{second}\r\n"
     );
     (slots, default, other)
 }
 
 #[rstest]
-#[case::denied("-NOPERM COMMAND denied\r\n", true)]
-#[case::malformed("+OK\r\n", true)]
-#[case::short_row("*1\r\n*1\r\n+ping\r\n", true)]
-#[case::permitted(COMMANDS, false)]
+#[case::denied("-NOPERM COMMAND denied\r\n", true, 0)]
+#[case::malformed("+OK\r\n", true, 0)]
+#[case::short_row("*1\r\n*1\r\n+ping\r\n", true, 0)]
+#[case::permitted(COMMANDS, false, 0)]
+#[case::upper_range_first(COMMANDS, false, 8192)]
 #[tokio::test]
 async fn live_discovery_checks_command_on_the_first_primary(
     #[case] reply: &'static str,
     #[case] denied: bool,
+    #[case] first_start: u16,
 ) {
     let (mut tasks, port) = working_cluster().await;
-    let (slots, first, other) = owners(&mut tasks, reply).await;
+    let (slots, first, other) = owners(&mut tasks, reply, first_start == 8192).await;
     let seed = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let bootstrap = seeds(seed.local_addr().unwrap().port());
     let rotated = seeds(port);
@@ -213,7 +241,7 @@ async fn live_partial_slot_map_can_discover_a_primary_without_slot_zero() {
 #[tokio::test]
 async fn live_rotated_async_cluster_requires_command() {
     let (mut tasks, port) = working_cluster().await;
-    let (slots, first, _other) = owners(&mut tasks, "-NOPERM COMMAND denied\r\n").await;
+    let (slots, first, _other) = owners(&mut tasks, "-NOPERM COMMAND denied\r\n", false).await;
     let seed = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let bootstrap = seeds(seed.local_addr().unwrap().port());
     let active = seeds(port);

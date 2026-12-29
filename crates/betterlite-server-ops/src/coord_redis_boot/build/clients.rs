@@ -1,31 +1,25 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_redis::cache_primitives::version::RedisVersionValue;
-use betterlite_redis::redis_cache::RedisCache;
-use betterlite_redis::redis_cache::error::RedisCacheError;
 use betterlite_redis::redis_client_factories::pool::{PoolConfig, build_connection_pool};
 use betterlite_redis::redis_client_factories::{RedisClient, dispatch::build_client};
 use betterlite_redis::redis_client_reuse::error::{ClientReuseError, InitializationError};
 use betterlite_redis::redis_client_reuse::store::{AsyncTarget, ClientInitializer};
 use betterlite_redis::redis_client_reuse::transport::{RedisCacheFamily, RedisTransport};
 use betterlite_redis::redis_connection_settings::model::scalars::PassthroughValue;
-use betterlite_redis::redis_connection_settings::model::settings::{
-    ClientKind, RedisConnectionSettings,
-};
 use betterlite_redis::redis_connection_settings::secret_reads::ENVIRONMENT_KWARGS;
 use betterlite_redis::redis_connection_settings::target::resolve_target;
-use futures_util::future::BoxFuture;
+use futures_util::{TryFutureExt as _, future::BoxFuture};
 use redis::{InfoDict, cmd};
 use secrecy::ExposeSecret;
 use sha2::{Digest as _, Sha256};
 
 use super::seeds::{configure_url, recheck_cluster};
-use super::{LiveRequest, client_environment};
-use crate::coord_redis_boot::error::CoordRedisError;
+use super::{
+    BTreeMap, ClientKind, CoordRedisError, JsonValue, LiveRequest, RedisCache, RedisCacheError,
+    RedisCacheWiring, RedisConnectionSettings, client_environment,
+};
 use crate::coord_redis_boot::init::{assemble, setup_health_pings};
-use crate::redis_cache_wiring::build::RedisCacheWiring;
 
 async fn pool(
     live: &LiveRequest,
@@ -45,21 +39,16 @@ async fn pool(
 }
 
 impl ClientInitializer for LiveRequest {
-    fn resolve(&self) -> BoxFuture<'_, Result<Box<AsyncTarget>, ClientReuseError>> {
-        Box::pin(async {
-            // Settings errors can quote manager replies, so the shared client exposes only the failure category.
-            let target = self.resolve_target().await;
-            target.map_err(|_source| ClientReuseError::from(InitializationError))
-        })
+    fn resolve(&self) -> BoxFuture<'_, Result<Arc<AsyncTarget>, ClientReuseError>> {
+        let resolved = self.resolve_target();
+        Box::pin(resolved.map_err(|_source| ClientReuseError::from(InitializationError)))
     }
 }
 
 impl LiveRequest {
-    async fn resolve_target(&self) -> Result<Box<AsyncTarget>, CoordRedisError> {
-        let resolved = match self.request.family {
-            RedisCacheFamily::Cluster => None,
-            RedisCacheFamily::Standalone => pool(self).await?,
-        };
+    async fn resolve_target(&self) -> Result<Arc<AsyncTarget>, CoordRedisError> {
+        let standalone = self.request.family == RedisCacheFamily::Standalone;
+        let resolved = if standalone { pool(self).await? } else { None };
         let kind = ClientKind::Async;
         let (mut settings, _) =
             client_environment(&self.request, &self.secrets, &self.references, kind).await?;
@@ -82,7 +71,7 @@ impl LiveRequest {
             configure_url(&mut settings)?;
         }
         let record = build_client(&settings, kind).map_err(RedisCacheError::from)?;
-        Ok(Box::new(AsyncTarget {
+        Ok(Arc::new(AsyncTarget {
             settings,
             record,
             pool,
@@ -151,7 +140,6 @@ fn normalize_steps(settings: &mut RedisConnectionSettings) {
     if let Some(PassthroughValue::Number(number)) = option
         && let Some(steps) = number.as_i64()
     {
-        // Negative divisors have the same multiples and longer periods exceed the isolation counter.
         *number = serde_json::Number::from(u32::try_from(steps.unsigned_abs()).unwrap_or_default());
     }
 }
