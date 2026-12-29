@@ -692,12 +692,15 @@ def test_settings_cached_group(routers: tuple[Router, Peer], invalidate: str) ->
     for target in routers:
         target.update_settings(routing_groups=cases.SHUFFLE)
         assert target.get_model_names() == ["pool", "red", "blue"]
-        target.model_group_alias = {"pool": "blue"}
-        target.reset()
-    assert router.get_model_list("pool") == reference.get_model_list("pool")
+    router.model_group_alias = {"pool": "blue"}
+    reference.model_group_alias = {"pool": "blue"}
     expected = ["pool", "pool", "red", "blue"]
     assert router.get_model_names() == reference.get_model_names() == expected
     assert router.get_model_list() == reference.get_model_list()
+    router.reset()
+    reference.reset()
+    assert router.get_model_list("pool") == reference.get_model_list("pool")
+    assert router.get_model_names() == reference.get_model_names() == expected
     for target in routers:
         if invalidate == "edit":
             target.delete_deployment("red-1")
@@ -783,8 +786,9 @@ def test_settings_metadata(monkeypatch: pytest.MonkeyPatch, routers: tuple[Route
     }
     router, reference = Router([row]), routers[1]
     reference.set_model_list([deepcopy(row)])
+    router.model_group_alias = {"nick": "red"}
+    reference.model_group_alias = {"nick": "red"}
     for target in (router, reference):
-        target.model_group_alias = {"nick": "red"}
         for action in ("initial", "update", "reset"):
             if action == "update":
                 target.update_settings(timeout=5)
