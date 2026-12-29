@@ -45,8 +45,7 @@ impl Gateway {
         job: Job<'_>,
         timeout: Option<Duration>,
     ) -> Result<Reply, NativeError> {
-        let client = &self.fallback.client;
-        let urls = &self.urls;
+        let (client, urls) = (&self.fallback.client, &self.urls);
         let fetcher = SafeGet { urls, client };
         let zone = TimeZone::system();
         let services = Services {
@@ -78,8 +77,7 @@ impl Gateway {
         };
         let base = Some(call.api_base);
         let entry = Deployment::resolved(base, call.vertex_project, call.vertex_location, account)?;
-        let after = window.after.as_deref();
-        let limit = window.limit;
+        let (after, limit) = (window.after.as_deref(), window.limit);
         let job = Job::List { after, limit };
         let Reply::Batches(page) = self.job(entry, job, None).await? else {
             return Err(NativeError::Unsupported);
@@ -153,11 +151,9 @@ impl BatchReadDispatch for Gateway {
             }
             None => None,
         };
-        let base = Some(input.api_base.clone());
-        let project = input.vertex_project.clone();
-        let location = input.vertex_location.clone();
+        let (base, batch_id) = (Some(input.api_base.clone()), &input.batch_id);
+        let (project, location) = (input.vertex_project.clone(), input.vertex_location.clone());
         let entry = Deployment::resolved(base, project, location, account).map_err(failure)?;
-        let batch_id = &input.batch_id;
         let job = Job::Retrieve { batch_id };
         self.single_job(entry, job, None).await.map_err(failure)
     }
@@ -176,10 +172,9 @@ impl BatchCancelDispatch for Gateway {
         let base = input.api_base.map(str::to_owned);
         let project = input.vertex_project.map(str::to_owned);
         let location = input.vertex_location.map(str::to_owned);
-        let credentials = input.vertex_credentials;
+        let (credentials, batch_id) = (input.vertex_credentials, input.values.batch_id);
         let account = credentials.map(|key| key.expose_secret().to_owned());
         let entry = Deployment::resolved(base, project, location, account).map_err(failure)?;
-        let batch_id = input.values.batch_id;
         let job = Job::Cancel { batch_id };
         let timeout = sdk_timeout(input.values.timeout).duration()?;
         self.single_job(entry, job, Some(timeout))
