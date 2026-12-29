@@ -6,6 +6,7 @@ use Strategy::{ProviderBudgetRouting, UsageBasedRouting};
 use betterlite_config::types::RouterFallback;
 use betterlite_router::access_windows::reservation::reserved_deployments;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
+use betterlite_router::context::tag_routing::TagInputs;
 use betterlite_router::deployment_catalog::error::CatalogLookupError as LookupError;
 use betterlite_router::deployment_catalog::types::CandidateView;
 use betterlite_router::deployment_catalog::{lookup::CatalogResolver, scope::litellm_model};
@@ -16,18 +17,14 @@ use betterlite_router::model_group_usage::access_filter as access;
 use betterlite_router::retry_policy::fallback::first_default_fallback;
 use betterlite_router::router_core::error::RoutingError;
 use betterlite_router::router_core::pipeline::{self, Resolved, StrategyRoute, healthy};
+use betterlite_router::router_core::route::{PromptInputs, RouteKind};
 use betterlite_router::router_core::route::{RouteContext as Context, RoutePolicy, RouteRequest};
-use betterlite_router::router_core::services::RouteServices;
-use betterlite_router::router_core::services::{Cancelled, CoolingDeploymentsFuture as Cooling};
 use betterlite_router::routing_groups::priority::prioritized;
 use betterlite_router::static_eligibility::request::RequestFacts;
 use betterlite_router::strategy::StrategyContext;
 use betterlite_router::strategy_dispatch::groups::{RoutingGroups, RoutingScope};
 use betterlite_router::strategy_dispatch::service::StrategyDispatch;
 use betterlite_router::strategy_dispatch::types::{Resolution, StrategyOverride};
-use betterlite_router::tag_routing::deployment::TagDeployment;
-use betterlite_router::tag_routing::service::{TagPolicy, TagRequest, TagRouter};
-use betterlite_router::tag_routing::{error::TagRoutingError, request::RequestKwargs};
 use pyo3::exceptions::PyNotImplementedError;
 use serde::Deserialize as _;
 use std::mem::replace;
@@ -46,10 +43,9 @@ pub(super) struct View {
     facts: RequestFacts,
     specific: bool,
     strategy: Strategy,
-    tags: TagRouter,
+    tags: Option<TagInputs>,
     named: OnceCell<String>,
     global: BTreeMap<String, String>,
-    mismatch: OnceCell<TagRoutingError>,
 }
 impl CandidateView for View {
     fn routing_group(&self, model: &str, team_id: Option<&str>) -> Option<Rows> {
@@ -94,31 +90,6 @@ impl CandidateView for View {
         (self.data.live.router.inferred)(model)
     }
 }
-impl RouteServices for View {
-    fn cooling_deployments<'read>(&'read self, ids: &'read [String]) -> Cooling<'read> {
-        self.data.live.services.cooling_deployments(ids)
-    }
-    fn filter_deployments(&self, deployments: Rows) -> Result<Rows, Cancelled> {
-        let model = self.common();
-        let kwargs = RequestKwargs::from_object(&self.options.prompt, model);
-        let configured = get_all_deployments(&self.snapshot, model, None, None);
-        let group: Vec<_> = configured.iter().map(TagDeployment::from_spec).collect();
-        let healthy: Vec<_> = deployments.iter().map(TagDeployment::from_spec).collect();
-        let request = TagRequest {
-            model,
-            group: Some(&group),
-            healthy: &healthy,
-            kwargs: Some(&kwargs),
-        };
-        let filtered = self.tags.route(&request).map_err(|error| {
-            drop(self.mismatch.set(error));
-            Cancelled
-        })?;
-        let chosen = filtered.selected.into_iter();
-        let selected = chosen.filter_map(|index| deployments.get(index).cloned());
-        Ok(selected.collect())
-    }
-}
 pub(super) struct Picker {
     dispatch: StrategyDispatch,
     groups: RoutingGroups,
@@ -129,14 +100,6 @@ impl Picker {
         let target = &owner.target;
         let settings = &owner.settings.values;
         let mut options = request.request_kwargs.unwrap_or_default();
-        let prefix = settings.get("tag_routing_prefix");
-        let text = prefix.and_then(JsonValue::as_str).unwrap_or_default();
-        let flag = settings.get("enable_tag_filtering");
-        let policy = TagPolicy {
-            enable_tag_filtering: flag.and_then(JsonValue::as_bool),
-            routing_prefix: text.to_owned(),
-            match_any: true,
-        };
         let raw = settings.get("fallbacks").unwrap_or(&JsonValue::Null);
         let fallbacks = checked(Option::<Vec<_>>::deserialize(raw))?;
         let active = target.dispatch.state().selector.map(|current| current.args);
@@ -151,10 +114,9 @@ impl Picker {
                 strategy: target.strategy,
                 disabled: request.disable_token_counter,
                 data: data.clone(),
-                tags: TagRouter { policy },
+                tags: None,
                 named: OnceCell::new(),
                 global: request.model_alias_map,
-                mismatch: OnceCell::new(),
                 lar1: target.lar1.clone(),
                 facts: options.inputs(request.messages, request.input),
                 options,
@@ -200,6 +162,8 @@ impl Picker {
             .map_err(|error| routing_error(view.source(), &error))?;
         if sync {
             choice = Some(choose(&mut routing, view.group(true))?);
+        } else {
+            self.view.tags = Some(view.tag_inputs()?);
         }
         Ok(self.run(resolved, choice, sync))
     }
@@ -212,10 +176,7 @@ impl Picker {
         let rows = match healthy::pool(&view.context(&request, sync), resolved).await {
             Ok(rows) => rows,
             Err(RoutingError::NoDeployment(error)) => return limit(view, &error.model, false),
-            Err(error) => {
-                let tags = view.mismatch.get().cloned().map(RoutingError::TagRouting);
-                return Err(routing_error(view.common(), &tags.unwrap_or(error)));
-            }
+            Err(error) => return Err(routing_error(view.common(), &error)),
         };
         let Some(resolution) = choice.as_ref() else {
             return view.classify(&rows);
@@ -264,14 +225,36 @@ impl View {
         let alias = self.data.indexes.aliases.get(name);
         alias.and_then(AliasTarget::resolved).unwrap_or(name)
     }
+    fn tag_inputs(&self) -> PyResult<TagInputs> {
+        let live = &self.data.live;
+        let startup = live.services.tag_policy();
+        let applied = live.router.applied_settings();
+        let name = self.common().to_owned();
+        checked(TagInputs::from_request(
+            name,
+            &self.options.prompt,
+            startup,
+            &applied,
+        ))
+    }
     fn context<'ctx>(&'ctx self, request: &'ctx RouteRequest<'ctx>, sync: bool) -> Context<'ctx> {
         let live = &self.data.live;
         Context {
             request,
-            services: if sync { &*live.services } else { self },
+            services: &*live.services,
             limits: &live.limits,
             params: &live.params,
-            policy: RoutePolicy::default(),
+            policy: RoutePolicy {
+                tags: self.tags.as_ref(),
+                enable_pre_call_checks: false,
+                drop_params: false,
+                prompt: PromptInputs::default(),
+                kind: if sync {
+                    RouteKind::Blocking
+                } else {
+                    RouteKind::Selection
+                },
+            },
             clients: None,
             catalog: Some(&self.snapshot),
         }

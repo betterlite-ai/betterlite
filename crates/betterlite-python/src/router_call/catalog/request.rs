@@ -2,10 +2,11 @@ use super::{Arc, Live, Payload, PyErr, PyResult, Python, Reply, Strategy, select
 use super::{BTreeMap, Duration, Semaphore, VALUE_ERROR, checked, encode, get_runtime, native};
 use betterlite_config::sections::router_weights::Weights;
 use betterlite_models::decisions::Json;
-use betterlite_prompts::arguments::json::{Json as Field, Object};
+use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_catalog::error::CatalogLookupError as Lookup;
 use betterlite_router::deployment_catalog::types::Authority;
 use betterlite_router::lar1_routing::metadata::Lar1Metadata;
+use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_router::model_group_info::fields::text_list;
 use betterlite_router::model_group_usage::access_filter::KeyGrants;
 use betterlite_router::router_core::{error::RoutingError, pipeline::StrategyRoute as Route};
@@ -50,18 +51,24 @@ pub(super) struct Options {
     pub(super) pinned: Option<bool>,
     pub(super) routing_strategy: Option<String>,
     #[serde(flatten)]
-    pub(super) prompt: Object,
+    pub(super) prompt: JsonObject,
 }
 impl Options {
+    fn principal(&self, bucket: &str) -> Option<&JsonObject> {
+        let Json::Object(fields) = self.prompt.get(bucket)? else {
+            return None;
+        };
+        let Json::Object(key) = fields.get("user_api_key_auth")? else {
+            return None;
+        };
+        Some(key)
+    }
     pub(super) fn grants(&self, bucket: &str) -> Option<KeyGrants> {
-        let fields = self.prompt.get(bucket)?.as_object()?;
-        let key = fields.get("user_api_key_auth")?.as_object()?;
-        let names = |field: &str| {
-            let Some(Field::List(rows)) = key.get(field) else {
-                return Vec::new();
-            };
-            let strings = rows.iter().filter_map(Field::as_str);
-            strings.map(str::to_owned).collect()
+        let key = self.principal(bucket)?;
+        let names = |field: &'static str| {
+            key.get(field)
+                .and_then(|value| text_list(value, field).ok())
+                .unwrap_or_default()
         };
         Some(KeyGrants {
             models: names("models"),
@@ -69,16 +76,14 @@ impl Options {
         })
     }
     pub(super) fn authority(&self) -> Authority<'_> {
-        let mut buckets = ["metadata", "litellm_metadata"]
-            .into_iter()
-            .filter_map(|name| self.prompt.get(name)?.as_object());
-        let principal = buckets
-            .clone()
-            .find_map(|fields| fields.get("user_api_key_auth")?.as_object());
-        let role = principal.and_then(|key| key.get("user_role")?.as_str());
-        let team_id = buckets.find_map(|fields| {
-            let id = fields.get("user_api_key_team_id")?.as_str();
-            id.filter(|value| !value.is_empty())
+        let buckets = ["metadata", "litellm_metadata"];
+        let principal = buckets.iter().find_map(|bucket| self.principal(bucket));
+        let role = principal.and_then(|key| text(key, "user_role"));
+        let team_id = buckets.iter().find_map(|name| {
+            let Json::Object(fields) = self.prompt.get(*name)? else {
+                return None;
+            };
+            text(fields, "user_api_key_team_id").filter(|value| !value.is_empty())
         });
         Authority {
             team_id,
@@ -86,8 +91,10 @@ impl Options {
         }
     }
     pub(super) fn metadata(&self) -> Result<Lar1Metadata, PyErr> {
-        let fields = self.prompt.get("metadata").and_then(Field::as_object);
-        let lar1 = fields.and_then(|metadata| metadata.get("lar1"));
+        let Some(Json::Object(fields)) = self.prompt.get("metadata") else {
+            return Ok(Lar1Metadata::default());
+        };
+        let lar1 = fields.get("lar1");
         let bytes = checked(lar1.map(serde_json::to_vec).transpose())?;
         let values = bytes.as_deref().map(Lar1Metadata::from_request_metadata);
         Ok(values.unwrap_or_default())
