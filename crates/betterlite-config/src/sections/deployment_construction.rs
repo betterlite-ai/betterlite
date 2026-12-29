@@ -54,12 +54,12 @@ struct RawInfo {
     updated_at: Option<String>,
     created_by: Option<String>,
     updated_by: Option<String>,
-    output_cost_per_token: Option<RawNumber>,
-    input_cost_per_character: Option<RawNumber>,
-    output_cost_per_character: Option<RawNumber>,
-    cache_read_input_token_cost: Option<RawNumber>,
+    output_cost_per_token: Option<String>,
+    input_cost_per_character: Option<String>,
+    output_cost_per_character: Option<String>,
+    cache_read_input_token_cost: Option<String>,
     #[serde(rename = "cache_creation_input_token_cost")]
-    cache_creation: Option<RawNumber>,
+    cache_creation: Option<String>,
     tiered_pricing: Option<Vec<TierPricing>>,
 }
 
@@ -80,9 +80,9 @@ impl RawInfo {
         index: usize,
         lookup: &dyn EnvironmentLookup,
     ) -> Result<MirroredPrices, ConfigError> {
-        let rate = |key: &str, value| {
+        let rate = |key: &str, value: Option<String>| {
             let path = format!("model_list.{index}.model_info.{key}");
-            resolve_number(value, &path, lookup, parse_money)
+            resolve_number(value.map(RawNumber::Text), &path, lookup, parse_money)
         };
         Ok(MirroredPrices {
             output_token: rate("output_cost_per_token", self.output_cost_per_token.take())?,

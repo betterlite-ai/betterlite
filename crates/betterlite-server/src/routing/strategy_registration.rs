@@ -44,7 +44,7 @@ pub struct LiveStrategies {
     persistence: Persistence,
 }
 
-fn live_strategies(state: &Arc<ServerState>) -> LiveStrategies {
+fn live_strategies(state: &Arc<ServerState>, tasks: TaskTracker) -> LiveStrategies {
     let classifier = Arc::new(RouterClassifier {
         router: Arc::new(SlotClassifierRouter {
             state: Arc::downgrade(state),
@@ -68,13 +68,7 @@ fn live_strategies(state: &Arc<ServerState>) -> LiveStrategies {
         },
         state: Arc::downgrade(state),
         runtime: Handle::current(),
-        tasks: state
-            .audit_sink
-            .parts
-            .tasks
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone(),
+        tasks,
         persistence: Persistence::default(),
     }
 }
@@ -90,8 +84,9 @@ pub async fn start(state: &Arc<ServerState>) -> Result<(), ServerError> {
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
     let dispatch = dispatcher::get_default(Clone::clone);
+    let tracker = tasks.clone();
     let live = tasks
-        .spawn_blocking(move || dispatcher::with_default(&dispatch, || install(&owned)))
+        .spawn_blocking(move || dispatcher::with_default(&dispatch, || install(&owned, tracker)))
         .await
         .map_err(CatalogError::from)??;
     live.load_persisted()
@@ -99,7 +94,10 @@ pub async fn start(state: &Arc<ServerState>) -> Result<(), ServerError> {
         .map_err(|source| ServerError::AdaptivePersistence(Box::new(source)))
 }
 
-fn install(state: &Arc<ServerState>) -> Result<Arc<LiveStrategies>, ServerError> {
+fn install(
+    state: &Arc<ServerState>,
+    tasks: TaskTracker,
+) -> Result<Arc<LiveStrategies>, ServerError> {
     let _reconcile = state.shared.model_reconcile_lock.blocking_lock();
     let router = state.shared.router.get();
     // Direct row writes also use the registry lock, including the final catalog swap.
@@ -109,7 +107,7 @@ fn install(state: &Arc<ServerState>) -> Result<Arc<LiveStrategies>, ServerError>
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     });
-    let live = Arc::new(live_strategies(state));
+    let live = Arc::new(live_strategies(state, tasks));
     if let Some(declared) = startup_declarations(state)? {
         let snapshot = router
             .as_ref()

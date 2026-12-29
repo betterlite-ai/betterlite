@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::loader::startup::process_environment;
@@ -56,7 +57,7 @@ struct Document<'spec> {
 
 #[derive(Serialize)]
 struct Row<'spec> {
-    model_name: &'spec str,
+    model_name: Cow<'spec, str>,
     litellm_params: &'spec JsonObject,
     model_info: &'spec JsonObject,
 }
@@ -65,28 +66,25 @@ pub fn catalog_declarations<'spec, Specs>(specs: Specs) -> Result<Declarations, 
 where
     Specs: IntoIterator<Item = &'spec DeploymentSpec>,
 {
-    let rows: Vec<_> = specs.into_iter().collect();
-    let model_list = rows
-        .iter()
+    let mut lookup = process_environment();
+    let model_list = specs
+        .into_iter()
         .map(|spec| Row {
-            // Catalog names are already resolved. Never treat a stored name as an environment lookup.
+            // An '=' key cannot shadow a process variable. Resolve the name to itself in every view.
             model_name: if spec.model_name.starts_with("os.environ/") {
-                "literal-catalog-name"
+                let key = format!("={}", spec.model_name);
+                let reference = format!("os.environ/{key}");
+                lookup.insert(key, spec.model_name.clone());
+                Cow::Owned(reference)
             } else {
-                &spec.model_name
+                Cow::Borrowed(&spec.model_name)
             },
             litellm_params: &spec.litellm_params,
             model_info: &spec.model_info,
         })
         .collect();
     let text = serde_json::to_string(&Document { model_list }).map_err(RegistrationError::from)?;
-    let lookup = process_environment();
-    let mut config = ConfigLoader { lookup }.load(&text)?;
-    let quality = &mut config.sections.quality_router.deployments;
-    for (spec, (model, facts)) in rows.iter().zip(config.model_list.iter_mut().zip(quality)) {
-        model.model_name.clone_from(&spec.model_name);
-        facts.model_name.clone_from(&spec.model_name);
-    }
+    let config = ConfigLoader { lookup }.load(&text)?;
     declarations(&config).map_err(CatalogError::from)
 }
 

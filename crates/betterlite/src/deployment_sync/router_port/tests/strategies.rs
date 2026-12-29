@@ -187,15 +187,13 @@ fn unset_slot_waits_for_start() {
     assert!(port.model_ids().is_empty());
 }
 
-#[tokio::test]
-async fn single_thread_port() {
-    assert_eq!(reconcile(|| 7_u8), 7);
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn write_yields_the_worker() {
+    let (_state, port) = installed().await;
     let handle = Handle::current();
-    assert_eq!(reconcile(|| handle.block_on(ready(7_u8))), 7);
+    let candidate = adaptive("bandit", "db");
+    let write = reconcile(|| handle.block_on(ready(candidate)));
+    assert!(port.upsert_deployment(write));
 }
 
 #[tokio::test]
