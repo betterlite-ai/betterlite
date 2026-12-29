@@ -38,20 +38,27 @@ pub(super) enum Follow {
     Never,
 }
 
-fn forward_proxy(policy: &Arc<ProxyPolicy>, server: &Arc<ProxyServer>, mount: &str) -> Proxy {
+fn forward_proxy(
+    policy: &Arc<ProxyPolicy>,
+    server: &Arc<ProxyServer>,
+    mount: &str,
+    scheme: &'static str,
+) -> Proxy {
     let secure = uses_tls(policy, mount);
     let protocol = if secure { "https" } else { "http" };
     let target = format!("{protocol}://{}:{}", server.host, server.port);
     let routing = Arc::clone(policy);
     let chosen = Arc::clone(server);
     let mut proxy = Proxy::custom(move |url| match routing.route(url) {
-        Some(ProxyRoute::Forward(found)) if Arc::ptr_eq(found, &chosen) => Some(target.clone()),
+        Some(ProxyRoute::Forward(found)) if Arc::ptr_eq(found, &chosen) => {
+            (url.scheme() == scheme).then(|| target.clone())
+        }
         Some(
             ProxyRoute::Forward(_) | ProxyRoute::Unsupported { .. } | ProxyRoute::Invalid { .. },
         )
         | None => None,
     });
-    if httpx_settings(policy).is_some() {
+    if scheme == "https" && httpx_settings(policy).is_some() {
         let accept = HeaderValue::from_static("*/*");
         proxy = proxy.headers(HeaderMap::from_iter([(ACCEPT, accept)]));
     }
@@ -74,7 +81,13 @@ pub(crate) fn with_forward_routes(
     let mut configured = builder;
     for (mount, route) in policy.primary.iter().chain(&policy.fallback) {
         if let ProxyRoute::Forward(server) = route {
-            configured = configured.proxy(forward_proxy(policy, server, mount));
+            // Reqwest also sends proxy headers on forwarded HTTP requests, so split ALL_PROXY by destination.
+            for scheme in ["http", "https"]
+                .into_iter()
+                .filter(|&destination| mount == destination || mount == "all")
+            {
+                configured = configured.proxy(forward_proxy(policy, server, mount, scheme));
+            }
         }
     }
     configured
@@ -82,6 +95,8 @@ pub(crate) fn with_forward_routes(
 
 #[derive(Debug, thiserror::Error)]
 enum TunnelError {
+    #[error(transparent)]
+    Proxy(#[from] HttpError),
     #[error(transparent)]
     Transport(#[from] TransportError),
     #[error(transparent)]
@@ -103,11 +118,16 @@ enum TunnelError {
 fn exchange_route<'policy>(
     policy: &'policy ProxyPolicy,
     url: &Url,
+    deferred: &str,
 ) -> Result<Option<(bool, &'policy ProxyServer)>, HttpError> {
     let selected = policy.route(url);
     let mut tunnel = None;
     // HTTPX validates every configured mount, including those bypassed for this URL.
     for (mount, route) in &policy.primary {
+        let active = selected.is_some_and(|target| ptr::addr_eq(target, route));
+        if !active && deferred.split(',').any(|name| name == mount) {
+            continue;
+        }
         let server = match route {
             ProxyRoute::Forward(server) => server,
             ProxyRoute::Invalid { name } => {
@@ -119,7 +139,7 @@ fn exchange_route<'policy>(
                 });
             }
         };
-        if selected.is_some_and(|target| ptr::addr_eq(target, route)) {
+        if active {
             tunnel = Some((uses_tls(policy, mount), server.as_ref()));
         }
     }
@@ -131,16 +151,17 @@ impl UpstreamResponse {
         client: &ProxiedClient,
         request: OutboundRequest,
     ) -> Result<Self, TransportError> {
-        let Some((ca_file, _)) = httpx_settings(&client.policy) else {
+        let Some(settings) = httpx_settings(&client.policy) else {
             return client.send_buffered(request).await;
         };
-        let route =
-            exchange_route(&client.policy, &request.url).map_err(TransportError::Rejected)?;
-        if client.network_mock || request.url.scheme() != "https" {
-            return client.send_buffered(request).await;
-        }
         let deadline = request.deadline;
-        let exchange = https_exchange(client, request, route, ca_file);
+        let exchange = async move {
+            let route = exchange_route(&client.policy, &request.url, settings.deferred)?;
+            if client.network_mock || request.url.scheme() != "https" {
+                return Ok(client.send_buffered(request).await?);
+            }
+            https_exchange(client, request, route, settings.ca_file).await
+        };
         let result = timeout(deadline, Box::pin(exchange)).await;
         let source = match result {
             Ok(Ok(response)) => return Ok(response),
@@ -156,6 +177,13 @@ impl UpstreamResponse {
             Ok(_) => Err(TransportError::Closed),
         }
     }
+}
+
+fn exchange_http1() -> http1::Builder {
+    let mut builder = http1::Builder::new();
+    // Even an empty HTTP/1 field takes four wire bytes in a 64 KiB head.
+    builder.max_headers(16_384);
+    builder
 }
 
 async fn https_exchange(
@@ -184,7 +212,7 @@ async fn https_exchange(
         None => MaybeTlsStream::Plain(TcpStream::connect(authority).await?),
     };
     let socket = tls.connect(origin, connected).await?;
-    let (mut sender, driver) = http1::handshake(TokioIo::new(socket)).await?;
+    let (mut sender, driver) = exchange_http1().handshake(TokioIo::new(socket)).await?;
     let service = service_fn(move |outbound| sender.send_request(outbound));
     let name = post.uri().authority().map_or("", Authority::as_str);
     let header = HeaderValue::try_from(name).map_err(http::Error::from)?;
@@ -232,7 +260,7 @@ async fn open_tunnel(
         request = request.header(PROXY_AUTHORIZATION, value);
     }
     let connect = request.body(Body::default())?;
-    let (mut sender, driver) = http1::handshake(TokioIo::new(socket)).await?;
+    let (mut sender, driver) = exchange_http1().handshake(TokioIo::new(socket)).await?;
     // Hyper treats 204 as bodyless before checking CONNECT, so take back the socket without shutdown.
     let response = async move {
         let reply = sender.send_request(connect).await?;

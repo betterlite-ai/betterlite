@@ -221,6 +221,7 @@ fn httpx_exchange_route(#[case] value: &str, #[case] secure: bool, #[case] port:
 
 #[rstest]
 #[case::socks("socks5://proxy.example", "unsupported socks5")]
+#[case::invalid_scheme("user:pw@proxy.example/path://bad", "invalid all")]
 #[case::bad_port("https://proxy.example:99999", "invalid all")]
 #[case::bad_escape("https://user:%FF@proxy.example", "user:\u{fffd}@proxy.example:443")]
 #[case::bad_user("http://%FF:pass@proxy.example", "\u{fffd}:pass@proxy.example:80")]
@@ -229,9 +230,67 @@ fn httpx_exchange_route(#[case] value: &str, #[case] secure: bool, #[case] port:
 #[case::newline("http://proxy.\nexample", "invalid all")]
 #[case::username("https://user@proxy.example", "user:@proxy.example:443")]
 #[case::password("https://:secret@proxy.example", ":secret@proxy.example:443")]
+#[case::domain_user(
+    r"https://DOMAIN\alice:pw@proxy.example:8443",
+    r"DOMAIN\alice:pw@proxy.example:8443"
+)]
+#[case::authority(
+    "https://us@er:pw:1@proxy.example/path@host:bad",
+    "us@er:pw:1@proxy.example:443"
+)]
+#[case::empty_user("https://:@proxy.example", "proxy.example:443")]
+#[case::ipv4_leading_zero("https://127.0.0.01", "invalid all")]
+#[case::ipv4_overflow("https://256.0.0.1", "invalid all")]
+#[case::ipv4("https://127.0.0.1", "127.0.0.1:443")]
+#[case::ipv6("https://[::1]:+8443", "[::1]:8443")]
+#[case::bad_ipv6("https://[bad]:8443", "invalid all")]
+#[case::empty_host("https:///path", "invalid all")]
+#[case::fullwidth("https://\u{ff50}roxy.example", "invalid all")]
+#[case::symbol("https://\u{2603}.example", "invalid all")]
+#[case::unnormalized("https://e\u{301}.example", "invalid all")]
+#[case::idna("https://B\u{dc}CHER.example", "xn--bcher-kva.example:443")]
+#[case::signed("https://proxy.example:+8443", "proxy.example:8443")]
+#[case::separated("https://proxy.example: 8_443 ", "proxy.example:8443")]
+#[case::maximum("https://proxy.example:65535", "proxy.example:65535")]
+#[case::empty_port("https://proxy.example:", "proxy.example:443")]
+#[case::zero("http://proxy.example:0", "proxy.example:0")]
+#[case::bad_separator("https://proxy.example:1__2", "invalid all")]
+#[case::malformed("https://proxy.example:bad", "invalid all")]
+#[case::mixed_digits("https://proxy.example:+\u{ff18}_4\u{664}3", "proxy.example:8443")]
+#[case::new_digits("https://proxy.example:\u{10d44}\u{10d44}\u{10d43}", "invalid all")]
+#[case::negative("https://proxy.example:-1", "invalid all")]
+#[case::negative_zero("https://proxy.example:-0", "proxy.example:0")]
+#[case::empty_octet("https://1.2..3", "1.2..3:443")]
+#[case::four_labels("https://one.two.three.example", "one.two.three.example:443")]
+#[case::short_host("https://127.1", "127.1:443")]
+#[case::ipv6_without_port("https://[::1]", "[::1]:443")]
+#[case::extra_port("https://example.org:1:443", "invalid all")]
+#[case::misplaced_bracket("https://proxy.example]", "invalid all")]
+#[case::sign_only("https://proxy.example:+", "invalid all")]
 fn httpx_all_proxy(#[case] value: &str, #[case] expected: &str) {
     let env = BTreeMap::from([("ALL_PROXY".to_owned(), value.to_owned())]);
     let policy = resolve_httpx(&env);
+    assert_eq!(render(&policy, "https://auth.openai.com"), expected);
+}
+
+#[rstest]
+#[case::boundary(65_536, "proxy.example:443")]
+#[case::too_long(65_537, "invalid https")]
+fn proxy_url_character_limit(#[case] length: usize, #[case] expected: &str) {
+    let prefix = "https://proxy.example/";
+    let path = "\u{3bb}".repeat(length.saturating_sub(prefix.len()));
+    let value = format!("{prefix}{path}");
+    let policy = resolve_httpx(&BTreeMap::from([("HTTPS_PROXY".to_owned(), value)]));
+    assert_eq!(render(&policy, "https://auth.openai.com"), expected);
+}
+
+#[rstest]
+#[case::boundary(4300, "proxy.example:0")]
+#[case::too_long(4301, "invalid https")]
+fn proxy_port_digit_limit(#[case] digits: usize, #[case] expected: &str) {
+    let port = "0".repeat(digits);
+    let value = format!("https://proxy.example:{port}");
+    let policy = resolve_httpx(&BTreeMap::from([("HTTPS_PROXY".to_owned(), value)]));
     assert_eq!(render(&policy, "https://auth.openai.com"), expected);
 }
 
@@ -245,7 +304,7 @@ fn exchange_trust_bundle(#[case] path: Option<&str>, #[case] expected: Option<&s
         env.insert("SSL_CERT_FILE".to_owned(), value.to_owned());
     }
     let policy = resolve_httpx(&env);
-    let (ca_file, _) = httpx_settings(&policy).unwrap();
+    let ca_file = httpx_settings(&policy).unwrap().ca_file;
     assert_eq!(ca_file, expected);
 }
 

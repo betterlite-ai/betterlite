@@ -18,7 +18,7 @@ use betterlite_config::types::ProxyTrust;
 use betterlite_test_ports::full_listener::FullListener;
 use futures_util::{FutureExt as _, StreamExt as _, stream};
 use rcgen::generate_simple_self_signed;
-use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
+use reqwest::header::{ACCEPT, AUTHORIZATION, HeaderMap, HeaderValue};
 use reqwest::{Certificate, ClientBuilder, Method, Request, Url};
 use rstest::rstest;
 use rustls::ServerConfig;
@@ -223,7 +223,8 @@ async fn delayed_tunnel(
     advance(Duration::from_secs(6)).await;
     let mut tunnel = proxy.accept(socket).await.unwrap();
     verify_connect_headers(&connect_head(&mut tunnel).await);
-    let answer = format!("HTTP/1.1 {status} Connection Established\r\n\r\n");
+    let fields = "X-Test: a\r\n".repeat(101);
+    let answer = format!("HTTP/1.1 {status} Connection Established\r\n{fields}\r\n");
     tunnel.write_all(answer.as_bytes()).await.unwrap();
     let mut stream = origin.accept(tunnel).await.unwrap();
     assert_eq!(
@@ -239,7 +240,7 @@ async fn delayed_tunnel(
     advance(delay).await;
     let data = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x02\xff\xab\x56\x2a\xc9\xcf\x4e\xcd\x53\xb2\x52\x4a\x4c\x4e\x4e\x2d\x28\x49\x4d\x51\xaa\x05\x00\x1c\xef\x2a\x60\x14\x00\x00\x00";
     let header = format!(
-        "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
+        "HTTP/1.1 200 OK\r\n{fields}Content-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
         data.len()
     );
     let mut reply = header.into_bytes();
@@ -398,6 +399,38 @@ async fn exchange_mock_skips_proxy() {
         .await
         .unwrap();
     assert_eq!(actual.status, 200);
+}
+
+#[rstest]
+#[case::http("HTTP_PROXY")]
+#[case::all("ALL_PROXY")]
+#[tokio::test]
+async fn forwarded_accept(#[case] mount: &str) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy = format!("http://{}", listener.local_addr().unwrap());
+    let policy = resolve_httpx(&BTreeMap::from([(mount.to_owned(), proxy)]));
+    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let mut request = Request::new(Method::GET, Url::parse(CLOSED).unwrap());
+    let accept = HeaderValue::from_static("application/octet-stream");
+    request.headers_mut().insert(ACCEPT, accept);
+    let serve = async {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let head = connect_head(&mut socket).await;
+        socket
+            .write_all(b"HTTP/1.1 204 No Content\r\n\r\n")
+            .await
+            .unwrap();
+        head.to_ascii_lowercase()
+    };
+    let (result, head) = timeout(Duration::from_secs(5), async {
+        tokio::join!(client.execute(request), serve)
+    })
+    .await
+    .unwrap();
+    assert_eq!(result.unwrap().status(), 204);
+    assert!(head.starts_with("get http://127.0.0.1:1/v1/models http/1.1"));
+    assert!(head.contains("\r\naccept: application/octet-stream\r\n"));
+    assert!(!head.contains("accept: */*"));
 }
 
 #[tokio::test]

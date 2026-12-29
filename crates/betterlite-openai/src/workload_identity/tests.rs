@@ -1,12 +1,12 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::fs;
 use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_config::proxy::bypass::resolve_httpx;
-use betterlite_http::error::HttpError;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError;
@@ -16,6 +16,7 @@ use http::header::AUTHORIZATION;
 use http::{HeaderMap, HeaderValue, Method};
 use rcgen::generate_simple_self_signed;
 use rstest::rstest;
+use secrecy::ExposeSecret as _;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::sync::Barrier;
@@ -27,6 +28,8 @@ use tokio_rustls::rustls::{ClientConfig, RootCertStore, ServerConfig};
 use url::Url;
 
 use self::support::{Fixture, Reply, Script, answer, secret, token_reply};
+use super::auth::WorkloadIdentityAuth;
+use super::config::SdkCapability;
 use super::error::WorkloadIdentityError;
 use super::exchange::{exchange_request, token_from_response};
 use super::transport::WorkloadIdentityTransport;
@@ -44,18 +47,19 @@ mod resolution;
 mod secrets;
 
 #[rstest]
-#[case::malformed("https://proxy.example:bad", "https")]
-#[case::unsupported("ftp://proxy.example", "ftp")]
-#[case::control("https://127.0.\t0.1:PORT", "https")]
+#[case::malformed("HTTPS_PROXY", "https://proxy.example:bad", "InvalidProxyUrl")]
+#[case::unsupported("HTTPS_PROXY", "ftp://proxy.example", "UnsupportedProxyScheme")]
+#[case::control("HTTPS_PROXY", "https://127.0.\t0.1:PORT", "InvalidProxyUrl")]
+#[case::unused("HTTP_PROXY", "https://proxy.example:bad", "InvalidProxyUrl")]
+#[case::wide("HTTPS_PROXY", "https://proxy.example:99999", "InvalidProxyUrl")]
+#[case::leading_zero("HTTPS_PROXY", "https://127.0.0.01:PORT", "InvalidProxyUrl")]
+#[case::idna("HTTPS_PROXY", "https://\u{ff50}roxy.example:PORT", "InvalidProxyUrl")]
 #[tokio::test]
-async fn invalid_exchange_proxy(#[case] proxy: &str, #[case] expected: &str) {
+async fn invalid_exchange_proxy(#[case] key: &str, #[case] proxy: &str, #[case] expected: &str) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("https://{}/oauth/token", listener.local_addr().unwrap());
     let port = listener.local_addr().unwrap().port();
-    let env = BTreeMap::from([(
-        "HTTPS_PROXY".to_owned(),
-        proxy.replace("PORT", &port.to_string()),
-    )]);
+    let env = BTreeMap::from([(key.to_owned(), proxy.replace("PORT", &port.to_string()))]);
     let client = ProxiedClient::outbound(&Arc::new(resolve_httpx(&env))).unwrap();
     let request = exchange_request(&url, &secret("subject"), "idp", "sa").unwrap();
     let result = timeout(
@@ -65,14 +69,10 @@ async fn invalid_exchange_proxy(#[case] proxy: &str, #[case] expected: &str) {
     .await
     .unwrap();
     assert!(listener.accept().now_or_never().is_none());
-    let Err(TransportError::Rejected(
-        HttpError::InvalidProxyUrl { name: field }
-        | HttpError::UnsupportedProxyScheme { scheme: field },
-    )) = result
-    else {
-        panic!("proxy configuration must fail before connecting");
+    let Err(TransportError::Connect(source)) = result else {
+        panic!("proxy configuration must produce a retryable connection error");
     };
-    assert_eq!(field, expected);
+    assert!(format!("{source:?}").contains(expected));
 }
 
 async fn capture_head<S>(socket: &mut S) -> String
@@ -84,24 +84,25 @@ where
         assert!(bytes.len() < 8192);
         bytes.push(socket.read_u8().await.unwrap());
     }
-    String::from_utf8(bytes).unwrap().to_ascii_lowercase()
+    String::from_utf8(bytes).unwrap()
 }
 
-async fn capture_post<S>(mut socket: S) -> String
+async fn capture_post<S>(mut socket: S, reply: &str) -> String
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let head = capture_head(&mut socket).await;
+    let head = capture_head(&mut socket).await.to_ascii_lowercase();
     let size = head
         .lines()
         .find_map(|line| line.strip_prefix("content-length: "))
         .unwrap();
     let mut body = vec![0_u8; size.parse().unwrap()];
     socket.read_exact(&mut body).await.unwrap();
-    socket
-        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
-        .await
-        .unwrap();
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{reply}",
+        reply.len()
+    );
+    socket.write_all(response.as_bytes()).await.unwrap();
     head
 }
 
@@ -115,12 +116,16 @@ async fn exchange_post_headers() {
     let (result, head) = timeout(Duration::from_secs(5), async {
         tokio::join!(
             WorkloadIdentityTransport::send_exchange(&client, request),
-            async { capture_post(listener.accept().await.unwrap().0).await }
+            async { capture_post(listener.accept().await.unwrap().0, "").await }
         )
     })
     .await
     .unwrap();
     assert_eq!(result.unwrap().status, 200);
+    assert_exchange_headers(&head);
+}
+
+fn assert_exchange_headers(head: &str) {
     assert!(head.starts_with("post /oauth/token http/1.1\r\n"));
     assert!(head.lines().any(|line| line == "accept: */*"));
     assert!(head.lines().any(|line| line == "connection: keep-alive"));
@@ -138,10 +143,13 @@ async fn exchange_post_headers() {
     );
 }
 
-fn provider_tls() -> (TlsAcceptor, ClientConfig) {
-    let signed =
-        generate_simple_self_signed(vec!["127.0.0.1".to_owned(), "api.openai.com".to_owned()])
-            .unwrap();
+fn provider_tls() -> (TlsAcceptor, ClientConfig, String) {
+    let signed = generate_simple_self_signed(vec![
+        "127.0.0.1".to_owned(),
+        "api.openai.com".to_owned(),
+        "auth.openai.com".to_owned(),
+    ])
+    .unwrap();
     let crypto = Arc::new(aws_lc_rs::default_provider());
     let key = PrivatePkcs8KeyDer::from(signed.signing_key.serialize_der());
     let server = ServerConfig::builder_with_provider(Arc::clone(&crypto))
@@ -157,16 +165,78 @@ fn provider_tls() -> (TlsAcceptor, ClientConfig) {
         .unwrap()
         .with_root_certificates(roots)
         .with_no_client_auth();
-    (TlsAcceptor::from(Arc::new(server)), client)
+    (
+        TlsAcceptor::from(Arc::new(server)),
+        client,
+        signed.cert.pem(),
+    )
+}
+
+async fn capture_exchange(listener: TcpListener, tls: TlsAcceptor) -> String {
+    let (socket, _) = listener.accept().await.unwrap();
+    let mut tunnel = tls.accept(socket).await.unwrap();
+    let head = capture_head(&mut tunnel).await;
+    assert!(head.starts_with("CONNECT auth.openai.com:443 HTTP/1.1\r\n"));
+    assert!(head.lines().any(|line| {
+        line.split_once(": ").is_some_and(|(key, value)| {
+            key.eq_ignore_ascii_case("proxy-authorization") && value == "Basic RE9NQUlOXGFsaWNlOnB3"
+        })
+    }));
+    tunnel
+        .write_all(b"HTTP/1.1 204 No Content\r\n\r\n")
+        .await
+        .unwrap();
+    let reply = r#"{"access_token":"replacement","expires_in":3600}"#;
+    capture_post(tls.accept(tunnel).await.unwrap(), reply).await
+}
+
+#[tokio::test]
+async fn refresh_through_tls_proxy() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy = format!(
+        r"https://DOMAIN\alice:pw@{}",
+        listener.local_addr().unwrap()
+    );
+    let (tls, _, certificate) = provider_tls();
+    let fixture = Fixture::new(Vec::new());
+    let path = fixture.dir.path().join("ca.pem");
+    fs::write(&path, certificate).unwrap();
+    let env = BTreeMap::from([
+        ("HTTPS_PROXY".to_owned(), proxy),
+        (
+            "HTTP_PROXY".to_owned(),
+            "http://proxy.example:99999".to_owned(),
+        ),
+        ("NO_PROXY".to_owned(), "api.openai.com".to_owned()),
+        (
+            "SSL_CERT_FILE".to_owned(),
+            path.to_str().unwrap().to_owned(),
+        ),
+    ]);
+    let client = ProxiedClient::outbound(&Arc::new(resolve_httpx(&env))).unwrap();
+    let identity = fixture
+        .config("one", "subject")
+        .to_sdk_workload_identity(SdkCapability::AVAILABLE)
+        .unwrap();
+    let auth = WorkloadIdentityAuth::new(identity, Arc::new(client), fixture.clock.monotonic());
+    let serve = capture_exchange(listener, tls);
+    let (token, head) = timeout(Duration::from_secs(5), async {
+        tokio::join!(auth.get_token(), serve)
+    })
+    .await
+    .unwrap();
+    assert_eq!(token.unwrap().expose_secret(), "replacement");
+    assert_exchange_headers(&head);
+    assert!(!head.contains("proxy-authorization"));
 }
 
 async fn capture_provider(listener: TcpListener, tls: TlsAcceptor) -> String {
     let (socket, _) = listener.accept().await.unwrap();
     let mut tunnel = tls.accept(socket).await.unwrap();
     let head = capture_head(&mut tunnel).await;
-    assert!(head.starts_with("connect api.openai.com:443 http/1.1"));
+    assert!(head.starts_with("CONNECT api.openai.com:443 HTTP/1.1"));
     tunnel.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.unwrap();
-    capture_post(tls.accept(tunnel).await.unwrap()).await
+    capture_post(tls.accept(tunnel).await.unwrap(), "").await
 }
 
 #[rstest]
@@ -177,7 +247,7 @@ async fn provider_keeps_client(#[case] identity: bool) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let proxy = format!("https://{}", listener.local_addr().unwrap());
     let policy = resolve_httpx(&BTreeMap::from([("HTTPS_PROXY".to_owned(), proxy)]));
-    let (tls, roots) = provider_tls();
+    let (tls, roots, _) = provider_tls();
     let mut defaults = HeaderMap::new();
     defaults.insert("x-provider", HeaderValue::from_static("configured"));
     let builder = base_builder()

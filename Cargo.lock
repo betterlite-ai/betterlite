@@ -1643,6 +1643,7 @@ dependencies = [
  "deadpool-postgres",
  "derive_more",
  "fancy-regex 0.19.2",
+ "idna",
  "indexmap 2.14.2",
  "insta",
  "mutants",

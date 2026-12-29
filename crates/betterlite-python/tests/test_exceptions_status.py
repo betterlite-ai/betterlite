@@ -1,4 +1,6 @@
+import asyncio
 import inspect
+from pathlib import Path
 from typing import Annotated, Final
 
 import httpx
@@ -8,9 +10,12 @@ import pytest
 from pydantic import BaseModel, BeforeValidator, ConfigDict, JsonValue
 
 import betterlite.exceptions as our_errors
+from betterlite._native import NativeRouter, NativeRouterEndpoints
+from betterlite._router.endpoints import RouterEndpoints
+from betterlite._tool_calls import TOOL_CALLS
 from betterlite.exceptions._http import Request as OurRequest
 from betterlite.exceptions._http import Response as OurResponse
-from betterlite.exceptions._openai_base import AuthenticationError, OAuthError
+from betterlite.exceptions._openai_base import APIConnectionError, AuthenticationError, OAuthError
 
 _MESSAGE: Final[str] = "invalid api key"
 _CONTEXT: Final[str] = "context window of 4096 tokens exceeded"
@@ -496,6 +501,28 @@ def test_oauth_status(status: int, body: JsonValue | bytes | None) -> None:
     assert str(ours) == str(theirs)
     assert _StatusView.model_validate(ours) == _StatusView.model_validate(theirs)
     assert _signature_views(ours) == _signature_views(theirs)
+
+
+def test_exchange_proxy_connection_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    token = tmp_path / "subject"
+    token.write_text("mounted", encoding="utf-8")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
+    monkeypatch.setenv("OPENAI_API_KEY", "   ")
+    monkeypatch.setenv("OPENAI_IDENTITY_PROVIDER_ID", "provider")
+    monkeypatch.setenv("OPENAI_SERVICE_ACCOUNT_ID", "account")
+    monkeypatch.setenv("OPENAI_IDENTITY_TOKEN_FILE", str(token))
+    monkeypatch.setenv("DEFAULT_MAX_RETRIES", "1")
+    monkeypatch.delenv("REQUEST_METHOD", raising=False)
+    monkeypatch.delenv("http_proxy", raising=False)
+    monkeypatch.setenv("HTTP_PROXY", "https://proxy.example:bad")
+    monkeypatch.setenv("https_proxy", "")
+    monkeypatch.setenv("all_proxy", "")
+    router = RouterEndpoints(NativeRouterEndpoints(NativeRouter("{}", TOOL_CALLS)))
+    with pytest.raises(APIConnectionError) as raised:
+        asyncio.run(router.amoderation(input="hi"))
+    assert raised.value.__class__ is APIConnectionError
+    assert raised.value.request is not None
+    assert raised.value.request.url == "https://api.openai.com/v1/moderations"
 
 
 def test_bad_request_non_dict_body() -> None:
