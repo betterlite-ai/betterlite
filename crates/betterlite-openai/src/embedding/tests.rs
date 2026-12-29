@@ -84,6 +84,16 @@ fn prompt_details_omit_only_absent_counts(#[case] wire: &str) {
 }
 
 #[test]
+fn null_counts_keep_legacy_details() {
+    let wire = r#"{"cached_tokens":2,"audio_tokens":0,"image_count":null,"query_count":null}"#;
+    let details: PromptTokensDetails = serde_json::from_str(wire).unwrap();
+    assert_eq!(
+        serde_json::to_string(&details).unwrap(),
+        r#"{"cached_tokens":2,"audio_tokens":0}"#
+    );
+}
+
+#[test]
 fn parses_embedding_response_vectors() {
     let floats: EmbeddingVector = serde_json::from_str("[0.1,0.2]").expect("float vector");
     let base64: EmbeddingVector = serde_json::from_str("\"AQID\"").expect("base64 vector");

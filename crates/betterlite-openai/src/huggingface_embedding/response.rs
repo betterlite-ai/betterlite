@@ -1,8 +1,6 @@
 use std::num::TryFromIntError;
 
-use serde::de::Error as _;
-use serde::ser::SerializeStruct as _;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
 
 use crate::embedding::{EmbeddingRecord as GatewayRecord, EmbeddingVector};
@@ -31,8 +29,7 @@ pub struct SimilaritiesReply {
     pub similarities: Vec<(usize, Value)>,
 }
 
-// The gateway indexes vectors by batch position, but a similarity can name an
-// arbitrary source row. Only the enclosing record emits that ID.
+// Similarity IDs can exceed the batch index range and belong on the enclosing record.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(transparent)]
 pub struct SimilarityScore {
@@ -50,8 +47,8 @@ impl From<Number> for EmbeddingVector {
     }
 }
 
-#[derive(Deserialize)]
-struct ResponseRow {
+#[derive(Deserialize, Serialize)]
+pub(crate) struct ResponseRow {
     object: String,
     embedding: EmbeddingVector,
     index: u64,
@@ -89,33 +86,39 @@ impl GatewayRecord {
     }
 }
 
-pub(crate) fn response_rows<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Vec<GatewayRecord>, D::Error> {
-    let rows = Vec::<ResponseRow>::deserialize(deserializer)?;
-    rows.into_iter()
-        .enumerate()
-        .map(|(position, row)| {
-            GatewayRecord::from_provider(row.object, row.embedding, row.index, position)
-                .map_err(D::Error::custom)
-        })
-        .collect()
-}
+#[derive(Deserialize)]
+#[serde(transparent)]
+pub(crate) struct ResponseRows(Vec<ResponseRow>);
 
-impl<'de> Deserialize<'de> for GatewayRecord {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let row = ResponseRow::deserialize(deserializer)?;
-        Self::from_provider(row.object, row.embedding, row.index, 0).map_err(D::Error::custom)
+impl TryFrom<ResponseRows> for Vec<GatewayRecord> {
+    type Error = TryFromIntError;
+
+    fn try_from(rows: ResponseRows) -> Result<Self, Self::Error> {
+        rows.0
+            .into_iter()
+            .enumerate()
+            .map(|(position, row)| {
+                GatewayRecord::from_provider(row.object, row.embedding, row.index, position)
+            })
+            .collect()
     }
 }
 
-impl Serialize for GatewayRecord {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut row = serializer.serialize_struct("EmbeddingRecord", 3)?;
-        row.serialize_field("object", &self.object)?;
-        row.serialize_field("embedding", &self.embedding)?;
-        row.serialize_field("index", &self.provider_index())?;
-        row.end()
+impl TryFrom<ResponseRow> for GatewayRecord {
+    type Error = TryFromIntError;
+
+    fn try_from(row: ResponseRow) -> Result<Self, Self::Error> {
+        Self::from_provider(row.object, row.embedding, row.index, 0)
+    }
+}
+
+impl From<GatewayRecord> for ResponseRow {
+    fn from(record: GatewayRecord) -> Self {
+        Self {
+            index: record.provider_index(),
+            object: record.object,
+            embedding: record.embedding,
+        }
     }
 }
 

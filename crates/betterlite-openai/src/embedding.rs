@@ -9,15 +9,15 @@ use betterlite_http::proxy::{JsonPost, UpstreamResponse};
 use http::HeaderMap;
 use indexmap::IndexMap;
 use secrecy::SecretString;
-use serde::ser::SerializeMap as _;
-use serde::{Deserialize, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use serde_with::{As, TryFromInto};
 use thiserror::Error;
 
 use crate::chat::deployment::{ChatDeployment, DeploymentError, Provider};
 use crate::chat::execution::ChatExecutor;
 use crate::chat::{client_mock, mock_model};
-use crate::huggingface_embedding::response::{SimilarityScore, response_rows};
+use crate::huggingface_embedding::response::{ResponseRow, ResponseRows, SimilarityScore};
 
 pub mod reply_error;
 
@@ -55,13 +55,14 @@ pub enum EncodingFormat {
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct EmbeddingResponse {
     pub object: String,
-    #[serde(deserialize_with = "response_rows")]
+    #[serde(deserialize_with = "As::<TryFromInto<ResponseRows>>::deserialize")]
     pub data: Vec<EmbeddingRecord>,
     pub model: String,
     pub usage: EmbeddingUsage,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(try_from = "ResponseRow", into = "ResponseRow")]
 pub struct EmbeddingRecord {
     pub object: String,
     pub embedding: EmbeddingVector,
@@ -82,9 +83,7 @@ pub struct EmbeddingUsage {
     pub prompt_tokens: u32,
     #[serde(default)]
     pub completion_tokens: u32,
-    #[serde(default)]
     pub completion_tokens_details: Option<CompletionTokensDetails>,
-    #[serde(default)]
     pub prompt_tokens_details: Option<PromptTokensDetails>,
     pub total_tokens: u32,
 }
@@ -97,35 +96,38 @@ pub struct CompletionTokensDetails {
     pub rejected_prediction_tokens: Option<u32>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
-pub struct PromptTokensDetails {
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct BilledTokens {
     pub cached_tokens: Option<u32>,
     pub audio_tokens: Option<u32>,
     pub text_tokens: Option<u32>,
     pub image_tokens: Option<u32>,
     pub video_tokens: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub image_count: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub query_count: Option<u64>,
 }
 
-// LiteLLM's billing wrapper retains nullable modality tokens alongside either count.
-impl Serialize for PromptTokensDetails {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut fields = serializer.serialize_map(None)?;
-        fields.serialize_entry("cached_tokens", &self.cached_tokens)?;
-        fields.serialize_entry("audio_tokens", &self.audio_tokens)?;
-        if self.image_count.is_some() || self.query_count.is_some() {
-            fields.serialize_entry("text_tokens", &self.text_tokens)?;
-            fields.serialize_entry("image_tokens", &self.image_tokens)?;
-            fields.serialize_entry("video_tokens", &self.video_tokens)?;
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(untagged, from = "BilledTokens")]
+pub enum PromptTokensDetails {
+    Billed(Box<BilledTokens>),
+    Standard {
+        cached_tokens: Option<u32>,
+        audio_tokens: Option<u32>,
+    },
+}
+
+impl From<BilledTokens> for PromptTokensDetails {
+    fn from(details: BilledTokens) -> Self {
+        if details.image_count.is_some() || details.query_count.is_some() {
+            return Self::Billed(Box::new(details));
         }
-        if let Some(images) = self.image_count {
-            fields.serialize_entry("image_count", &images)?;
+        Self::Standard {
+            cached_tokens: details.cached_tokens,
+            audio_tokens: details.audio_tokens,
         }
-        if let Some(queries) = self.query_count {
-            fields.serialize_entry("query_count", &queries)?;
-        }
-        fields.end()
     }
 }
 
