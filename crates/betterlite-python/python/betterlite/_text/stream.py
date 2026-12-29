@@ -17,6 +17,14 @@ from betterlite.types.utils import (
 ROUTED_OPTIONS: Final = "_router_text_stream_options"
 
 
+def _native_hidden(source: ChunkSource) -> dict[str, JsonValue]:
+    match source:
+        case NativeRouterChatStream():
+            return JSON_OBJECT.validate_json(source.hidden_params())
+        case object():
+            return {}
+
+
 class ChunkList(ChunkSource):
     def __init__(self, chunks: list[str]) -> None:
         self.chunks = chunks
@@ -56,16 +64,16 @@ class TextCompletionStreamWrapper:
         self.model = model
         self.stream_options = stream_options
         self.custom_llm_provider = custom_llm_provider
+        hidden = _native_hidden(completion_stream.source)
+        if ROUTED_OPTIONS in hidden:
+            options = hidden[ROUTED_OPTIONS]
+            self.stream_options = None if options is None else JSON_OBJECT.validate_python(options)
 
     @property
     def _hidden_params(self) -> dict[str, JsonValue]:
-        match self.completion_stream.source:
-            case NativeRouterChatStream() as source:
-                hidden = JSON_OBJECT.validate_json(source.hidden_params())
-                hidden.pop(ROUTED_OPTIONS, None)
-                return hidden
-            case object():
-                return {}
+        hidden = _native_hidden(self.completion_stream.source)
+        hidden.pop(ROUTED_OPTIONS, None)
+        return hidden
 
     def __iter__(self) -> Iterator[TextCompletionResponse]:
         return self

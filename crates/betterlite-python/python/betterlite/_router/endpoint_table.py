@@ -189,7 +189,7 @@ def answer_from(kind: str, value: str | bytes | _native.NativeRouterChatStream
                 return ResponseEvents(value)
             stream = calls.RouterStream(value)
             if kind in {"text_completion", "atext_completion"} and arguments is not None:
-                return text_stream(stream, arguments, routed=kind == "atext_completion")
+                return text_stream(stream, arguments)
             return stream
         case str():
             return json_answer(kind, value, arguments)

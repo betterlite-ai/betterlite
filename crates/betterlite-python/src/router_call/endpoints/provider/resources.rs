@@ -10,7 +10,7 @@ use super::{
     relay::Relay,
     response_usage::ResponseTokens,
 };
-use super::{RouteMetadata, RuntimeApiBase, media, text_options, text_stream};
+use super::{RouteMetadata, RuntimeApiBase, media, text_options, text_reply, text_stream};
 use crate::embeddings::{
     convert::{EmbeddingArguments, EmbeddingCallWire, EmbeddingSettingsWire},
     response::routed_answer,
@@ -109,7 +109,8 @@ impl Resources {
         Ok(GenericOutcome::Json(Json::Object(response)))
     }
     async fn text(&self, mut args: RequestMap, asynchronous: bool) -> Answer {
-        let mut output = text_stream::Output::read(&mut args, asynchronous, &self.tokens)?;
+        let complete_response = text_reply::take_complete_response(&mut args)?;
+        let pricing = text_stream::Pricing::read(&args, asynchronous)?;
         let original_messages = text_options::project_prompt(&mut args)?;
         let wire = text_options::prepare(args, &self.text).await?;
         let globals = GlobalCredentials::default();
@@ -123,17 +124,26 @@ impl Resources {
                 let (deployment, mut request) = *pending;
                 request.acompletion = asynchronous;
                 // Token ID prompts have no text messages for the estimator.
-                output.prompt = request
+                let prompt = request
                     .messages
                     .as_ref()
                     .and_then(|data| convert(data).ok());
+                let output = text_stream::Output {
+                    complete: complete_response,
+                    prompt,
+                    tokens: Arc::clone(&self.tokens),
+                    pricing,
+                };
                 text_stream::open(&self.text, &deployment, request, output).await
             }
             TextAnswer::Chat { messages: fallback } => {
                 let messages = original_messages.unwrap_or(fallback);
                 let fields = RequestMap::from([
                     ("router_chat_messages".to_owned(), Json::List(messages)),
-                    ("complete_response".to_owned(), Json::Bool(output.complete)),
+                    (
+                        "complete_response".to_owned(),
+                        Json::Bool(complete_response),
+                    ),
                 ]);
                 Ok(GenericOutcome::Json(Json::Object(fields)))
             }

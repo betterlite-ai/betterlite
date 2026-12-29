@@ -5,7 +5,6 @@ from pydantic import BaseModel, Field, JsonValue, TypeAdapter
 from typing_extensions import NotRequired, TypedDict
 
 from betterlite._completion import CustomStreamWrapper
-from betterlite._completion.arguments import JSON_OBJECT
 from betterlite._completion.completion import completion_from_arguments, settle_outcome
 from betterlite._completion.stream import CompletionOutcome, usage_from_wire
 from betterlite._completion.wire import WireUsage
@@ -19,8 +18,8 @@ from betterlite._endpoints import (
     read_settings,
     to_call_payload,
 )
-from betterlite._native import NativeRouterChatStream, NativeTextError, NativeTextSession
-from betterlite._text.stream import ROUTED_OPTIONS, ChunkList, TextCompletionStreamWrapper
+from betterlite._native import NativeTextError, NativeTextSession
+from betterlite._text.stream import ChunkList, TextCompletionStreamWrapper
 from betterlite.types.utils import ModelResponse, TextChoices, TextCompletionResponse
 from betterlite.types.utils.text_completion import HiddenParams
 
@@ -216,20 +215,12 @@ def sync_outcome(
 
 
 def text_stream(
-    stream: CustomStreamWrapper, values: Mapping[str, CallValue], *, routed: bool = False,
+    stream: CustomStreamWrapper, values: Mapping[str, CallValue]
 ) -> TextCompletionStreamWrapper:
-    options = values.get("stream_options")
-    match stream.source:
-        case NativeRouterChatStream() as source if routed:
-            hidden = JSON_OBJECT.validate_json(source.hidden_params())
-            if ROUTED_OPTIONS in hidden:
-                options = hidden[ROUTED_OPTIONS]
-        case object():
-            pass
     return TextCompletionStreamWrapper(
         completion_stream=stream,
         model=TEXT.validate_python(values.get("model")),
-        stream_options=OPTIONS.validate_python(options),
+        stream_options=OPTIONS.validate_python(values.get("stream_options")),
         custom_llm_provider=TEXT.validate_python(values.get("custom_llm_provider")),
     )
 

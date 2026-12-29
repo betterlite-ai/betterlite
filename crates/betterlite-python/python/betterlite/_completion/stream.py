@@ -3,7 +3,6 @@ from typing import Protocol, TypeAlias
 
 from betterlite._completion.wire import (
     CHUNK,
-    UsageExtras,
     WireChoice,
     WireChunk,
     WireDelta,
@@ -32,25 +31,8 @@ class ChunkSource(Protocol):
 
 
 def usage_from_wire(usage: WireUsage) -> Usage:
-    extras: UsageExtras = {}
-    if (created := usage.get("cache_creation_input_tokens")) is not None:
-        extras["cache_creation_input_tokens"] = created
-    if (cached := usage.get("cache_read_input_tokens")) is not None:
-        extras["cache_read_input_tokens"] = cached
-    if (geo := usage.get("inference_geo")) is not None:
-        extras["inference_geo"] = geo
-    if (speed := usage.get("speed")) is not None:
-        extras["speed"] = speed
-    return Usage(
-        prompt_tokens=usage.get("prompt_tokens"),
-        completion_tokens=usage.get("completion_tokens"),
-        total_tokens=usage.get("total_tokens"),
-        cost=usage.get("cost"),
-        server_tool_use=usage.get("server_tool_use"),
-        prompt_tokens_details=usage.get("prompt_tokens_details"),
-        completion_tokens_details=usage.get("completion_tokens_details"),
-        **extras,
-    )
+    fields = {name: value for name, value in usage.items() if value is not None}
+    return Usage.model_validate(fields)
 
 
 def message_from_wire(message: WireMessage) -> Message:

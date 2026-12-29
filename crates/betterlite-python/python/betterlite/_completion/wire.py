@@ -28,14 +28,11 @@ class WireChoice(TypedDict):
     provider_specific_fields: NotRequired[dict[str, JsonValue] | None]
 
 
-class UsageExtras(TypedDict):
+class WireUsage(TypedDict):
     cache_creation_input_tokens: NotRequired[int | None]
     cache_read_input_tokens: NotRequired[int | None]
     inference_geo: NotRequired[str | None]
     speed: NotRequired[str | None]
-
-
-class WireUsage(UsageExtras):
     prompt_tokens: NotRequired[int]
     completion_tokens: NotRequired[int]
     total_tokens: NotRequired[int]

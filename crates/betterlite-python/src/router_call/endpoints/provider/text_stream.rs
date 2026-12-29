@@ -1,5 +1,5 @@
 use super::response_usage::ResponseTokens;
-use super::{Answer, GenericError, GenericOutcome, Json, convert, error::internal, relay::Relay};
+use super::{Answer, GenericError, GenericOutcome, Json, error::internal, relay::Relay};
 use crate::images::error::context;
 use crate::moderation::{session::TextSession, text::StreamBudget};
 use async_trait::async_trait;
@@ -13,7 +13,6 @@ use betterlite_models::price_fields::values::PricingValues;
 use betterlite_openai::{
     chat::deployment::ChatDeployment,
     text_completion_execution::{CompletionSend, http, log::TracingCompletionLog},
-    text_completion_stream::shaped_chunk,
     text_completion_transport::{
         call::TextCompletionRequest,
         error::{ErrorSource, ErrorStatus, TextCompletionError, TextCompletionFailure},
@@ -27,7 +26,7 @@ use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::router_call_contract::{GenericStream, error::FailureCause};
 use betterlite_sdk::router_completion::types::{RouterError, RouterStream};
 use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError::{InvalidChunk, Shape};
-use betterlite_streaming::stream_chunk_shaping::{StreamShapeError, records::StreamChunk};
+use betterlite_streaming::stream_chunk_shaping::StreamShapeError;
 use betterlite_streaming::streamed_response_assembly::records::Chunk;
 use betterlite_tokenizer::count::request::Message;
 use std::{cell::Cell, sync::Arc, time::Instant};
@@ -39,7 +38,12 @@ pub(super) struct Output {
     pub(super) complete: bool,
     pub(super) prompt: Option<Vec<Message>>,
     pub(super) tokens: Arc<ResponseTokens>,
+    pub(super) pricing: Pricing,
+}
+
+pub(super) struct Pricing {
     base_model: Option<String>,
+    request_model: Option<String>,
     prices: PricingValues,
     started: Instant,
 }
@@ -179,7 +183,7 @@ pub(super) async fn open(
         errors,
         budget: StreamBudget::default(),
         decoded: (!lazy).then(Vec::new),
-        hidden: None,
+        opened: false,
         terminal: Cell::default(),
     });
     if lazy {
@@ -223,14 +227,14 @@ impl GenericStream for TextStream {
     async fn close(&mut self) {
         self.pending = None;
         self.pump = None;
+        self.duration = None;
     }
     fn chunks(&self) -> Option<Vec<Json>> {
-        // Only a created wrapper has hidden params, even on a first-frame error.
-        self.hidden.as_ref()?;
-        Some(self.terminal.take().into_iter().collect())
+        self.opened
+            .then(|| self.terminal.take().into_iter().collect())
     }
     fn hidden_params(&self) -> HiddenParams {
-        self.hidden.clone().unwrap_or_default()
+        HiddenParams::new()
     }
     fn has_buffered_provider_output(&self) -> bool {
         false
@@ -251,26 +255,16 @@ pub(in crate::router_call::endpoints) struct TextStream {
     errors: Errors,
     budget: StreamBudget,
     decoded: Option<Vec<Chunk>>,
-    hidden: Option<HiddenParams>,
+    opened: bool,
     pub(super) terminal: Cell<Option<Json>>,
 }
 
 impl TextStream {
-    fn encode(&mut self, chunk: StreamChunk) -> Result<String, GenericError> {
-        if !chunk.hidden_params.is_empty() {
-            self.hidden = Some(convert(&chunk.hidden_params)?);
-        }
-        let shaped = shaped_chunk(chunk, "").map_err(internal)?;
-        let text = serde_json::to_string(&shaped).map_err(internal)?;
-        self.budget.charge(text.len()).map_err(internal)?;
-        if let Some(decoded) = &mut self.decoded {
-            decoded.push(serde_json::from_str(&text).map_err(internal)?);
-        }
-        Ok(text)
-    }
-
     async fn relay_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
         let Some(mut pump) = self.pump.take() else {
+            if self.terminal.get_mut().is_some() {
+                self.errors.check_duration(self.duration.take())?;
+            }
             return Ok(None);
         };
         let mut report = None;

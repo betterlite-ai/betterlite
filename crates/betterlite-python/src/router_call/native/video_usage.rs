@@ -15,8 +15,10 @@ use betterlite_router::model_group_usage::metadata::GroupMetadata;
 use betterlite_router::model_group_usage::response_headers as usage_headers;
 use betterlite_router::router_core::headers::Response;
 use betterlite_router::router_observations::counter::CounterSink as _;
-use betterlite_router::router_observations::logged::{counted_tokens, request_facts};
+use betterlite_router::router_observations::logged::{deployment_usage, request_facts};
+use betterlite_router::router_observations::usage::DeploymentUsage;
 use betterlite_router::routing_state::metadata::COUNTED_TOKENS_KEY;
+use betterlite_router_ports::proxy_router::deployment_info::deployment_model_info;
 use betterlite_router_ports::proxy_router::model_info::InstalledRouter;
 use betterlite_sdk::call_setup::RequestMap as Args;
 use betterlite_sdk::call_wrapper::error::plain_error;
@@ -54,12 +56,16 @@ impl GenericCallExecutor for List {
             request.args.shift_remove("model_info");
         }
         // Deployment defaults can restore stale credits right up to the usage callback.
-        for key in ROUTER_METADATA_BUCKETS {
-            if let Some(Json::Object(fields)) = request.args.get_mut(key) {
-                fields.shift_remove(COUNTED_TOKENS_KEY);
-            }
-        }
+        clear_usage_credit(&mut request.args);
         self.0.call(request).await
+    }
+}
+
+fn clear_usage_credit(args: &mut Args) {
+    for key in ROUTER_METADATA_BUCKETS {
+        if let Some(Json::Object(fields)) = args.get_mut(key) {
+            fields.shift_remove(COUNTED_TOKENS_KEY);
+        }
     }
 }
 #[async_trait]
@@ -138,7 +144,8 @@ pub(crate) fn install_text(entries: &mut [(String, Executor)], native: &super::N
 
 #[async_trait]
 impl GenericCallExecutor for Observed<Executor> {
-    async fn call(&self, request: GenericRequest) -> Answer {
+    async fn call(&self, mut request: GenericRequest) -> Answer {
+        clear_usage_credit(&mut request.args);
         let args = request.args.clone();
         let reply = self.0.call(request).await?;
         let GenericOutcome::Stream(inner) = reply else {
@@ -152,9 +159,8 @@ impl GenericCallExecutor for Observed<Executor> {
         }
         let options = args.get("stream_options").cloned().unwrap_or(Json::Null);
         route.insert("_router_text_stream_options".to_owned(), options);
-        if let Some(id) = facts.deployment_id
-            && self.1.0.catalog_snapshot().id_index.contains_key(id)
-            && counted_tokens(&args).is_none()
+        if let (Some(id), Some(group)) = (facts.deployment_id, facts.model_group)
+            && tracks_usage(&self.1.0, id, group)
             && let Some(Json::Object(headers)) = route.get_mut("additional_headers")
             && let Some(Json::Number(rpm)) = headers.get_mut("x-ratelimit-remaining-requests")
             && let Some(left) = rpm.as_i64()
@@ -163,6 +169,21 @@ impl GenericCallExecutor for Observed<Executor> {
         }
         Ok(GenericOutcome::Stream(Box::new(Stamped(inner, route))))
     }
+}
+
+fn tracks_usage(router: &ProxyRouter, id: &str, group: &str) -> bool {
+    let catalog = router.catalog_snapshot();
+    let deployment = catalog
+        .id_index
+        .get(id)
+        .and_then(|index| catalog.models.get(*index));
+    let Some(found) = deployment else {
+        return false;
+    };
+    deployment_model_info(router, found, group).is_ok_and(|info| {
+        let fields = info.as_ref().unwrap_or(&found.model_info);
+        deployment_usage(found, fields) != DeploymentUsage::default()
+    })
 }
 
 pub(crate) struct Stamped(pub(crate) Box<dyn GenericStream>, pub(crate) Args);
@@ -176,10 +197,7 @@ impl GenericStream for Stamped {
         self.0.close().await;
     }
     fn hidden_params(&self) -> Args {
-        let mut fields = self.0.hidden_params();
-        fields.shift_remove("usage");
-        fields.extend(self.1.clone());
-        fields
+        self.1.clone()
     }
     fn has_buffered_provider_output(&self) -> bool {
         self.0.has_buffered_provider_output()

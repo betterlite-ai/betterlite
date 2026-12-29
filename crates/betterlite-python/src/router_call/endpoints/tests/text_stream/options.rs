@@ -31,29 +31,46 @@ async fn endpoint_text_stream_details(#[case] cost: &str, #[case] expected: &str
 #[case::tokens(
     TEXT_MODEL,
     r#""input_cost_per_token":0.001,"output_cost_per_token":0.002,"cost_per_second":0.001"#,
+    "",
     Some("0.021")
 )]
 #[case::zero(
     TEXT_MODEL,
     r#""input_cost_per_token":0,"output_cost_per_token":0"#,
+    "",
     None
 )]
 #[case::duration(
     TEXT_MODEL,
     r#""input_cost_per_token":0,"output_cost_per_token":0,"cost_per_second":0.001"#,
+    "",
     Some("positive")
 )]
 #[case::partial(
     "openai/custom-instruct",
     r#""input_cost_per_token":0.001"#,
+    "",
     Some("0.003")
 )]
-#[case::input_only(TEXT_MODEL, r#""input_cost_per_token":0.1"#, Some("0.3"))]
-#[case::output_only(TEXT_MODEL, r#""output_cost_per_token":0.2"#, Some("1.8"))]
+#[case::input_only(TEXT_MODEL, r#""input_cost_per_token":0.1"#, "", Some("0.3"))]
+#[case::output_only(TEXT_MODEL, r#""output_cost_per_token":0.2"#, "", Some("1.8"))]
+#[case::caller_only(
+    TEXT_MODEL,
+    r#""stream":true"#,
+    r#","input_cost_per_token":0.1"#,
+    Some("0.0000225")
+)]
+#[case::caller_pair(
+    TEXT_MODEL,
+    r#""stream":true"#,
+    r#","input_cost_per_token":0.1,"output_cost_per_token":0.2"#,
+    Some("2.1")
+)]
 #[tokio::test]
 async fn endpoint_text_stream_deployment_price(
     #[case] model: &str,
     #[case] prices: &str,
+    #[case] call_prices: &str,
     #[case] expected: Option<&str>,
 ) {
     use betterlite_streaming::stream_chunk_shaping::usage_totals::resolve_provider_reported_cost;
@@ -66,9 +83,8 @@ async fn endpoint_text_stream_deployment_price(
         r#"{{"model_list":[{{"model_name":"g","litellm_params":{{"model":"{model}","api_base":"http://{}/v1","api_key":"sk-test",{prices}}},"model_info":{{"id":"first"}}}}]}}"#,
         upstream.address
     );
-    let args =
-        r#"{"model":"g","prompt":"cat","stream":true,"stream_options":{"include_usage":true}}"#;
-    let (_router, result) = run_async_text(assemble_endpoints(&settings), args).await;
+    let args = format!(r#"{{"model":"g","prompt":"cat","stream":true{SHOW_USAGE}{call_prices}}}"#);
+    let (_router, result) = run_async_text(assemble_endpoints(&settings), &args).await;
     let chunks = text_chunks(&result.unwrap());
     let usage = chunks.last().unwrap().usage.as_ref().unwrap();
     let cost = usage.cost.as_ref().and_then(resolve_provider_reported_cost);
@@ -104,22 +120,44 @@ async fn endpoint_text_stream_hidden_usage() {
 }
 
 #[rstest]
-#[case::catalog("", "0.000024")]
-#[case::custom(r#","input_cost_per_token":0.1"#, "0.3")]
+#[case::catalog("davinci-002", "", "", None, "0.000024")]
+#[case::custom(
+    "davinci-002",
+    r#","input_cost_per_token":0.1"#,
+    r#","base_model":"babbage-002"#,
+    None,
+    "0.3"
+)]
+#[case::deployment_default("babbage-002", r#","base_model":"davinci-002"#, "", None, "0.000024")]
+#[case::override_model("davinci-002", "", r#","base_model":"babbage-002"#, None, "0.0000048")]
+#[case::prefixed("text-completion-openai/davinci-002", "", "", None, "0.000024")]
+#[case::mixed_case("DavinCi-002", "", "", None, "0.000024")]
+#[case::unmapped("unpriced", "", "", Some("davinci-002"), "0.000024")]
+#[case::requested("unpriced", "", "", Some("unpriced-response"), "0.0000225")]
 #[tokio::test]
-async fn endpoint_text_stream_base_price(#[case] prices: &str, #[case] expected: &str) {
+async fn endpoint_text_stream_base_price(
+    #[case] base: &str,
+    #[case] params: &str,
+    #[case] call: &str,
+    #[case] reply_model: Option<&str>,
+    #[case] expected: &str,
+) {
     use betterlite_streaming::stream_chunk_shaping::usage_totals::resolve_provider_reported_cost;
     use rust_decimal::Decimal;
 
     Python::initialize();
-    let upstream = complete_sse(&text_stream_body(TEXT_USAGE, false));
+    let standard = text_stream_body(TEXT_USAGE, false);
+    let body = match reply_model {
+        Some(name) => standard.replace("gpt-3.5-turbo-instruct", name),
+        None => standard,
+    };
+    let upstream = complete_sse(&body);
     let settings = format!(
-        r#"{{"model_list":[{{"model_name":"g","litellm_params":{{"model":"{TEXT_MODEL}","api_base":"http://{}/v1","api_key":"sk-test"{prices}}},"model_info":{{"id":"first","base_model":"davinci-002"}}}}]}}"#,
+        r#"{{"model_list":[{{"model_name":"g","litellm_params":{{"model":"{TEXT_MODEL}","api_base":"http://{}/v1","api_key":"sk-test"{params}}},"model_info":{{"id":"first","base_model":"{base}"}}}}]}}"#,
         upstream.address
     );
-    let args =
-        r#"{"model":"g","prompt":"cat","stream":true,"stream_options":{"include_usage":true}}"#;
-    let (_router, result) = run_async_text(assemble_endpoints(&settings), args).await;
+    let args = format!(r#"{{"model":"g","prompt":"cat","stream":true{SHOW_USAGE}{call}}}"#);
+    let (_router, result) = run_async_text(assemble_endpoints(&settings), &args).await;
     let chunks = text_chunks(&result.unwrap());
     let usage = chunks.last().unwrap().usage.as_ref().unwrap();
     let cost = usage.cost.as_ref().and_then(resolve_provider_reported_cost);
@@ -157,6 +195,48 @@ async fn endpoint_text_stream_clientside_credential() {
             .to_ascii_lowercase()
             .contains("authorization: bearer sk-override")
     );
+}
+
+#[rstest]
+#[case::unlimited("", r#",{"model_name":"g","litellm_params":{"model":"openai/gpt-3.5-turbo-instruct","api_key":"sk-sibling","order":2,"rpm":10},"model_info":{"id":"sibling"}}"#, "", None)]
+#[case::stale(
+    r#","rpm":10"#,
+    "",
+    r#","metadata":{"_litellm_router_usage_counted_tokens":0}"#,
+    Some(1)
+)]
+#[tokio::test]
+async fn endpoint_text_stream_pending_rpm(
+    #[case] limit: &str,
+    #[case] sibling: &str,
+    #[case] metadata: &str,
+    #[case] stored: Option<i64>,
+) {
+    Python::initialize();
+    let upstream = complete_sse(&text_stream_body(TEXT_USAGE, false));
+    let settings = format!(
+        r#"{{"model_list":[{{"model_name":"g","litellm_params":{{"model":"{TEXT_MODEL}","api_base":"http://{}/v1","api_key":"sk-test","order":1{limit}}},"model_info":{{"id":"first"}}}}{sibling}]}}"#,
+        upstream.address
+    );
+    let args = format!(r#"{{"model":"g","prompt":"cat","stream":true{metadata}}}"#);
+    let (router, result) = run_async_text(assemble_endpoints(&settings), &args).await;
+    let fields = result.unwrap();
+    let hidden = fields.get("_hidden_params").unwrap();
+    assert_eq!(
+        object_field(hidden, "model_id").and_then(as_text),
+        Some("first")
+    );
+    let headers = object_field(hidden, "additional_headers").unwrap();
+    let remaining = 10_i64.checked_sub(stored.unwrap_or_default()).unwrap();
+    assert_eq!(
+        object_field(headers, "x-ratelimit-remaining-requests"),
+        Some(&Json::Number(Number::from(remaining)))
+    );
+    assert_eq!(
+        router.caches.counters.read(&endpoint_keys(TEXT_MODEL).rpm),
+        stored
+    );
+    upstream.finish().unwrap();
 }
 
 #[tokio::test]
@@ -221,13 +301,13 @@ fn endpoint_text_stream_duration() {
     assert_eq!(price, Some(Decimal::new(2501, 3)));
 }
 
-fn duration_assembly(address: SocketAddr) -> (Assembled, RouterCaches) {
+fn duration_assembly(address: SocketAddr, limit: &str) -> (Assembled, RouterCaches) {
     use betterlite_config::api::responses_stream_primitives::STREAM_DURATION_ENV;
 
     let settings = format!(
         r#"{{"model_list":[{{"model_name":"g","litellm_params":{{"model":"{TEXT_MODEL}","api_base":"http://{address}/v1","api_key":"sk-test","rpm":10}},"model_info":{{"id":"first"}}}}]}}"#
     );
-    let environment = BTreeMap::from([(STREAM_DURATION_ENV.to_owned(), "0.1".to_owned())]);
+    let environment = BTreeMap::from([(STREAM_DURATION_ENV.to_owned(), limit.to_owned())]);
     let config = parse_with_environment(&settings, environment).unwrap();
     let caches = RouterCaches::new(&config.config, None, Arc::new(|| 0.0_f64)).unwrap();
     let scheduler = request_scheduler(&config.config, None, Arc::new(|| 0.0_f64)).unwrap();
@@ -249,7 +329,7 @@ async fn endpoint_text_stream_duration_limit() {
     use futures_util::future::join;
     Python::initialize();
     let listener = AsyncListener::bind("127.0.0.1:0").await.unwrap();
-    let assembly = duration_assembly(listener.local_addr().unwrap());
+    let assembly = duration_assembly(listener.local_addr().unwrap(), "0.1");
     let args = r#"{"model":"g","prompt":"cat","stream":true,"timeout":1}"#;
     let upstream = async {
         let (mut socket, _) = listener.accept().await.unwrap();
@@ -280,4 +360,43 @@ async fn endpoint_text_stream_duration_limit() {
         router.caches.counters.read(&endpoint_keys(TEXT_MODEL).tpm),
         None
     );
+}
+
+#[test]
+fn endpoint_text_stream_usage_timeout() {
+    Python::initialize();
+    let operation = async {
+        let upstream = complete_sse(&text_stream_body(TEXT_USAGE, false));
+        let (assembled, caches) = duration_assembly(upstream.address, "0.25");
+        let router = from_assembled(assembled, caches).unwrap();
+        let endpoints = NativeRouterEndpoints::new(&router).unwrap();
+        let args =
+            format!(r#"{{"model":"g","prompt":"cat","stream":true,"timeout":1{SHOW_USAGE}}}"#);
+        let request = endpoints.0.parse("atext_completion", &args)?;
+        let stream = endpoints.0.run(request).await?;
+        loop {
+            let item = read_text_chunk(&stream).await?;
+            let raw = Python::attach(|py| item.extract::<String>(py))?;
+            let chunk: StreamChunk = serde_json::from_str(&raw).unwrap();
+            if let Some(usage) = chunk.usage {
+                assert_eq!(usage.total_tokens, 12);
+                break;
+            }
+        }
+        sleep(Duration::from_millis(400)).await;
+        let error = read_text_chunk(&stream).await.unwrap_err();
+        let payload = text_error_payload(&error, "Stream exceeded max streaming duration");
+        assert_text_error(&payload, "Timeout", 408, "");
+        assert_eq!(
+            router.caches.counters.read(&endpoint_keys(TEXT_MODEL).rpm),
+            None
+        );
+        assert_eq!(
+            router.caches.counters.read(&endpoint_keys(TEXT_MODEL).tpm),
+            None
+        );
+        upstream.finish().unwrap();
+        Ok(())
+    };
+    Python::attach(|py| run(py, operation)).unwrap();
 }
