@@ -1,16 +1,16 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_cache_admin::RedisAdminError;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::text_to_bool;
 use tokio::time::timeout;
 
 use super::attach::{UsageAttach, attach_usage_redis};
-use super::build::{build_from_env, build_usage_redis};
-use super::env_refs::{ResolveContext, resolve_params};
+use super::build::{build_from_live_environment, build_usage_redis};
+use super::env_refs::{ReferenceRead, ReferenceSource};
 use super::error::CoordRedisError;
 use super::settings::{
     CoordinationGeneralSettings, CoordinationLitellmSettings, CoordinationRedisBlock,
@@ -39,12 +39,13 @@ impl UsageRedisProbe for AdminPing {
 
 pub async fn config_coordination_params(
     settings: &CoordinationRedisSettings,
-    context: &ResolveContext<'_>,
+    secrets: &dyn ReferenceSource,
 ) -> Result<Option<CoordinationRedisParams>, CoordRedisError> {
     let Some(block) = settings.general_settings.coordination_redis.as_ref() else {
         return Ok(None);
     };
-    let params = resolve_params(block, context).await?;
+    let live = secrets.live();
+    let params = block.resolve_params(&live, ReferenceRead::Secret).await?;
     if !params.has_connection_target() {
         return Err(CoordRedisError::MissingTarget);
     }
@@ -53,14 +54,14 @@ pub async fn config_coordination_params(
 
 pub async fn init_from_config(
     settings: &CoordinationRedisSettings,
-    context: &ResolveContext<'_>,
+    secrets: &LiveSecrets,
     wiring: &RedisCacheWiring,
     attach: &UsageAttach<'_>,
 ) -> Result<Option<Arc<RedisCache>>, CoordRedisError> {
-    let Some(params) = config_coordination_params(settings, context).await? else {
+    let Some(params) = config_coordination_params(settings, secrets).await? else {
         return Ok(None);
     };
-    let cache = Arc::new(build_usage_redis(&params, wiring, context.env).await?);
+    let cache = Arc::new(build_usage_redis(&params, wiring, secrets).await?);
     let enable_auth = settings.litellm_settings.enable_redis_auth_cache == Some(true);
     attach_usage_redis(&cache, enable_auth, attach);
     tracing::info!(
@@ -72,21 +73,21 @@ pub async fn init_from_config(
 pub async fn init_from_db(
     persisted: Option<&CoordinationRedisBlock>,
     litellm_settings: &CoordinationLitellmSettings,
-    context: &ResolveContext<'_>,
+    secrets: &LiveSecrets,
     wiring: &RedisCacheWiring,
     attach: &UsageAttach<'_>,
 ) -> Result<Option<Arc<RedisCache>>, CoordRedisError> {
     let Some(block) = persisted else {
         return Ok(None);
     };
-    let params = resolve_params(block, context).await?;
+    let params = block.resolve_params(secrets, ReferenceRead::Secret).await?;
     if !params.has_connection_target() {
         tracing::warn!(
             "coordination_redis saved in the database names no connection target; ignoring it."
         );
         return Ok(None);
     }
-    let cache = Arc::new(build_usage_redis(&params, wiring, context.env).await?);
+    let cache = Arc::new(build_usage_redis(&params, wiring, secrets).await?);
     attach_usage_redis(
         &cache,
         litellm_settings.enable_redis_auth_cache == Some(true),
@@ -102,16 +103,17 @@ pub async fn init_from_db(
 pub async fn init_env_fallback(
     litellm_settings: &CoordinationLitellmSettings,
     wiring: &RedisCacheWiring,
-    env: &BTreeMap<String, String>,
+    secrets: &LiveSecrets,
     probe: &dyn UsageRedisProbe,
     attach: &UsageAttach<'_>,
 ) -> Option<Arc<RedisCache>> {
-    let cache = match build_from_env(wiring, env).await {
+    let cache = match build_from_live_environment(wiring, secrets).await {
         Ok(Some(cache)) => Arc::new(cache),
         Ok(None) => return None,
         Err(error) => {
+            let reason = error.client_diagnostic();
             tracing::warn!(
-                "coordination_redis: could not build a Redis client from REDIS_* environment variables ({error}); cross-pod coordination stays in-memory. Set general_settings.coordination_redis explicitly to require it."
+                "coordination_redis: could not build a Redis client from REDIS_* environment variables ({reason}); cross-pod coordination stays in-memory. Set general_settings.coordination_redis explicitly to require it."
             );
             return None;
         }
@@ -143,7 +145,7 @@ pub async fn buffer_redis(
     settings: &CoordinationGeneralSettings,
     usage_redis: Option<&Arc<RedisCache>>,
     wiring: &RedisCacheWiring,
-    env: &BTreeMap<String, String>,
+    secrets: &LiveSecrets,
 ) -> Result<Option<Arc<RedisCache>>, CoordRedisError> {
     if let Some(redis) = usage_redis {
         return Ok(Some(Arc::clone(redis)));
@@ -151,7 +153,9 @@ pub async fn buffer_redis(
     if !buffer_wanted(settings.use_redis_transaction_buffer.as_ref()) {
         return Ok(None);
     }
-    Ok(build_from_env(wiring, env).await?.map(Arc::new))
+    Ok(build_from_live_environment(wiring, secrets)
+        .await?
+        .map(Arc::new))
 }
 
 // litellm reads the flag as a bool or a string through str_to_bool, so "false" and "no" leave the buffer off.
