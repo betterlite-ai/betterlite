@@ -29,6 +29,7 @@ use betterlite_openai::chat::deployment::{ChatDeployment, Provider as Deployment
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest};
 use betterlite_provider::azure_dispatch::call::Composition;
+use betterlite_provider::provider::Provider;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
 
@@ -214,16 +215,26 @@ impl EmbeddingCall for Selected {
                 upstream_time: Duration::ZERO,
             });
         }
-        let context = self.context().await?;
         let Some((adapter, model)) = Adapter::select(&call.deployment, &chat.model_cost) else {
+            let runtimes = server.embedding_runtimes();
+            let providers = &server.shared.legacy_providers;
+            // A custom handler uses the selected credentials but never sends through the HTTP client.
+            let custom = !providers.handlers.is_empty()
+                && Provider::from_deployment(&call.deployment, runtimes.azure)
+                    .is_err_and(|missing| providers.custom_handler(missing).is_ok());
+            let client = if custom {
+                &chat.client
+            } else {
+                self.context().await?.client
+            };
             let selected = Source::Catalog {
-                client: context.client,
+                client,
                 configured: settings.configured,
             };
-            let runtimes = server.embedding_runtimes();
             let vertex = state.vertex.as_ref();
             return Box::pin(legacy(chat, vertex, runtimes, call, selected)).await;
         };
+        let context = self.context().await?;
         Ok(Box::pin(adapter.embed(model, &call, context)).await?)
     }
 }

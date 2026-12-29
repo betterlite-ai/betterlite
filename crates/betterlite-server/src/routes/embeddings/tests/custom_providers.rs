@@ -8,6 +8,8 @@ use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_server_management::python_hooks::PythonHooks;
 use pyo3::types::{PyAnyMethods as _, PyDict, PyDictMethods as _, PyModule};
 use pyo3::{Py, PyAny, Python};
+use rstest::rstest;
+use tempfile::tempdir;
 
 use super::{
     HANDLER_RESPONSE, MockEmbeddingReply, adapters, caller_through_key_stage, config_for, post,
@@ -19,16 +21,17 @@ use crate::state::ServerState;
 
 const RESPONSE_MODULE: &str = "betterlite.types.utils";
 
-fn configured_router() -> (Config, ProxyRouter) {
-    let rows = "- {model_name: emb, litellm_params: {model: my-model, custom_llm_provider: my-llm, api_key: own, api_base: https://handler.invalid/v1, weight: 1}}
+const ROWS: &str = "- {model_name: emb, litellm_params: {model: my-model, custom_llm_provider: my-llm, api_key: own, api_base: https://handler.invalid/v1, weight: 1}}
 - {model_name: other, model_info: {team_id: red, team_public_model_name: unrelated}, litellm_params: {model: huggingface/org/embed, mock_response: [9]}}
 - {model_name: emb, model_info: {id: rejected}, litellm_params: {model: my-llm/my-model, tag_regex: ['('], mock_response: [8], weight: 1}}";
+
+fn configured_router(startup: &str, live: &str) -> (Config, ProxyRouter) {
     let source = format!(
-        "model_list:\n{rows}\nlitellm_settings:\n  custom_provider_map:\n  - {{provider: my-llm, custom_handler: legacy_settings_handler.handler}}"
+        "model_list:\n{startup}\nlitellm_settings:\n  ssl_verify: false\n  custom_provider_map:\n  - {{provider: my-llm, custom_handler: legacy_settings_handler.handler}}"
     );
     let config = config_for(&source);
     let mut parts = RouterParts::from_config(&config, false, RouterConstruction::default());
-    parts.entries = serde_saphyr::from_str(rows).unwrap();
+    parts.entries = serde_saphyr::from_str(live).unwrap();
     parts.entries.push(
         serde_saphyr::from_str(
             "{model_name: emb, model_info: {id: unregistered}, litellm_params: {model: unknown-provider/model}}",
@@ -70,10 +73,19 @@ fn install_response(py: Python<'_>) -> Option<Py<PyAny>> {
     Some(modules.unbind())
 }
 
+#[rstest]
+#[case::configured(ROWS, ROWS)]
+#[case::live_verification_with_missing_ca(
+    "- {model_name: emb, model_info: {id: handler}, litellm_params: {model: my-llm/my-model}}",
+    "- {model_name: emb, model_info: {id: handler}, litellm_params: {model: my-llm/my-model, ssl_verify: true, api_key: own, api_base: https://handler.invalid/v1}}"
+)]
 #[tokio::test]
-async fn installed_router_keeps_the_custom_embedding_handler() {
-    let (config, router) = configured_router();
-    let (chat, mut shared) = executor_and_shared(&config, BTreeMap::new(), None);
+async fn custom_embedding_uses_live_credentials(#[case] startup: &str, #[case] live: &str) {
+    let (config, router) = configured_router(startup, live);
+    let folder = tempdir().unwrap();
+    let missing = folder.path().join("missing.pem").display().to_string();
+    let environment = BTreeMap::from([("SSL_CERT_FILE".to_owned(), missing)]);
+    let (chat, mut shared) = executor_and_shared(&config, environment, None);
     assert!(shared.router.install(router));
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tools/oracle/fixtures/legacy-settings/config.yaml");
