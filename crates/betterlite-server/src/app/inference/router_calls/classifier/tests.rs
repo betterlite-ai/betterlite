@@ -8,6 +8,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::request::Request;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::decisions::Json;
 use betterlite_router::classifier_context::native::NativePayload;
@@ -22,6 +23,7 @@ use betterlite_sdk::router_call_contract::executors::GenericExecutors;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 
 use super::SlotClassifierRouter;
+use crate::app::inference::evals::tests::capture;
 use crate::app::inference::router_calls::calls_over;
 use crate::app::inference::router_completion::tests::{install_router, state_from};
 use crate::app::inference::router_completion::{proxy_seam, router_completion};
@@ -77,6 +79,15 @@ fn upstream(status: &str, body: &str) -> Serving {
     serve(reply(status, &JSON_HEADERS, body), Duration::ZERO).unwrap()
 }
 
+async fn capture_primary(primary: Serving, backup: Serving) -> Result<Request, FixtureError> {
+    let request = capture(primary).await;
+    assert!(matches!(
+        capture(backup).await,
+        Err(FixtureError::NoRequest)
+    ));
+    request
+}
+
 fn assert_one_attempt(state: &ServerState) {
     let calls = state.shared.router_calls.get().unwrap();
     let counts = calls.completion.counters.lock().unwrap();
@@ -89,17 +100,16 @@ async fn classifier_call_answers_the_upstream_content() {
     let primary = upstream("200 OK", ANSWER);
     let backup = upstream("200 OK", ANSWER);
     let state = installed(primary.address, backup.address);
-    let reply = router_classifier(&state).complete(&call()).await.unwrap();
-    assert_eq!(reply.content, VERDICT);
+    let reply = router_classifier(&state).complete(&call()).await;
+    let sent = capture_primary(primary, backup).await.unwrap();
+    assert_eq!(reply.unwrap().content, VERDICT);
     assert_one_attempt(&state);
-    let sent = primary.finish().unwrap();
     assert_eq!(sent.line, CHAT_LINE);
     let head = sent.head.to_lowercase();
     assert!(
         head.contains("authorization: bearer classifier-key"),
         "{head}"
     );
-    assert!(matches!(backup.finish(), Err(FixtureError::NoRequest)));
 }
 
 #[tokio::test]
@@ -108,13 +118,13 @@ async fn classifier_upstream_failure_is_called_once_and_never_falls_back() {
     let backup = upstream("200 OK", ANSWER);
     let state = installed(primary.address, backup.address);
     let answer = router_classifier(&state).complete(&call()).await;
+    let sent = capture_primary(primary, backup).await.unwrap();
     assert!(
         matches!(answer, Err(ClassifierCallError::Failed { .. })),
         "{answer:?}"
     );
-    assert_eq!(primary.finish().unwrap().line, CHAT_LINE);
+    assert_eq!(sent.line, CHAT_LINE);
     assert_one_attempt(&state);
-    assert!(matches!(backup.finish(), Err(FixtureError::NoRequest)));
 }
 
 struct Responses;
@@ -156,11 +166,11 @@ async fn classifier_responses_table() {
         require_encrypted_task_support: true,
         reasoning: None,
     });
-    let reply = router_classifier(&state).complete(&request).await.unwrap();
-    assert_eq!(reply.content, "native verdict");
+    let reply = router_classifier(&state).complete(&request).await;
+    let sent = capture_primary(primary, backup).await;
+    assert_eq!(reply.unwrap().content, "native verdict");
     assert_one_attempt(&state);
-    assert!(matches!(primary.finish(), Err(FixtureError::NoRequest)));
-    assert!(matches!(backup.finish(), Err(FixtureError::NoRequest)));
+    assert!(matches!(sent, Err(FixtureError::NoRequest)));
 }
 
 #[tokio::test]
@@ -180,10 +190,10 @@ async fn classifier_dropped_state_answers_failed() {
     let completion = router_classifier(&state);
     drop(state);
     let answer = completion.complete(&call()).await;
+    let sent = capture_primary(primary, backup).await;
     let Err(ClassifierCallError::Failed { message }) = answer else {
         panic!("a classifier over a dropped state answered {answer:?}");
     };
     assert!(message.contains("server state"), "{message}");
-    assert!(matches!(primary.finish(), Err(FixtureError::NoRequest)));
-    assert!(matches!(backup.finish(), Err(FixtureError::NoRequest)));
+    assert!(matches!(sent, Err(FixtureError::NoRequest)));
 }

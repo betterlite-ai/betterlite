@@ -1,7 +1,6 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,13 +17,14 @@ use betterlite_router::strategy_registration::complexity::classifier::Classifier
 use betterlite_router::strategy_registration::declarations::{Marker, declarations};
 use betterlite_router::tier_definitions::checks::ClassifierKind;
 use rstest::rstest;
-use tempfile::NamedTempFile;
 use tracing::Level;
 use tracing::instrument::WithSubscriber as _;
 
 use super::pending_classifier::pending_classifier;
 use super::start;
+use crate::app::inference::evals::tests::capture;
 use crate::app::inference::router_completion::tests::{install_router, state_from};
+use crate::health_readiness::tests::support::LogBuffer;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
@@ -107,14 +107,14 @@ const OTHER_DEPLOYMENTS: &str = "
 ";
 
 async fn startup_log(state: &Arc<ServerState>) -> String {
-    let log = NamedTempFile::new().unwrap();
+    let log = LogBuffer::default();
     let subscriber = tracing_subscriber::fmt()
         .with_max_level(Level::WARN)
         .with_ansi(false)
-        .with_writer(Arc::new(log.reopen().unwrap()))
+        .with_writer(log.clone())
         .finish();
     start(state).with_subscriber(subscriber).await.unwrap();
-    fs::read_to_string(log.path()).unwrap()
+    log.contents()
 }
 
 #[rstest]
@@ -166,8 +166,8 @@ router_settings:
     (state, provider)
 }
 
-fn assert_judge_called(state: &ServerState, provider: Serving) {
-    let sent = provider.finish().unwrap();
+async fn assert_judge_called(state: &ServerState, provider: Serving) {
+    let sent = capture(provider).await.unwrap();
     assert_eq!(sent.line, "POST /v1/chat/completions HTTP/1.1");
     assert!(
         sent.head
@@ -202,9 +202,9 @@ async fn classifier_registered_llm(#[case] kind: &str, #[case] extra: &str) {
         markers: &[],
         encrypted_task: None,
     };
-    let outcome = service.classify(&request).await.unwrap();
-    assert_judge_called(&state, provider);
-    let ClassifierOutcome::Classified(verdict) = outcome else {
+    let outcome = service.classify(&request).await;
+    assert_judge_called(&state, provider).await;
+    let ClassifierOutcome::Classified(verdict) = outcome.unwrap() else {
         panic!("the classifier used the default model");
     };
     assert_eq!(verdict.cause, RoutingDecisionCause::LlmClassifier);
@@ -230,8 +230,9 @@ async fn classifier_capability_model() {
         markers: &[],
         encrypted_task: None,
     };
-    let verdict = service.classify(&request).await.unwrap();
-    assert_judge_called(&state, provider);
+    let outcome = service.classify(&request).await;
+    assert_judge_called(&state, provider).await;
+    let verdict = outcome.unwrap();
     assert_eq!(verdict.cause, RoutingDecisionCause::CapabilityClassifier);
     assert_eq!(verdict.tier.name(), "SIMPLE");
 }
