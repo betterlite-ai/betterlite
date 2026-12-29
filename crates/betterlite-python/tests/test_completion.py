@@ -704,16 +704,16 @@ def test_mock_catalog_cost(model: str, reported: str | None, prompt: int, cost: 
 )
 def test_mock_output_cost(model: str, kind: str, cost: float) -> None:
     mock = stream_mock(None)
+    expected: dict[str, JsonValue] = {kind: 8, "text_tokens": 2}
     mock["usage"] = {
         "prompt_tokens": 100, "completion_tokens": 10, "total_tokens": 110,
-        "completion_tokens_details": {kind: 8, "text_tokens": 2},
+        "completion_tokens_details": expected,
     }
     chunks = asyncio.run(async_mock_chunks(mock, {"include_usage": True}, model=model))
     closing = chunks[-1].model_dump(exclude_none=True)
     counts = arguments.JSON_OBJECT.validate_python(closing["usage"])
     details = arguments.JSON_OBJECT.validate_python(counts["completion_tokens_details"])
-    assert details[kind] == 8
-    assert details["text_tokens"] == 2
+    assert {key: details[key] for key in expected} == expected
     assert counts["cost"] == pytest.approx(cost)
 
 
