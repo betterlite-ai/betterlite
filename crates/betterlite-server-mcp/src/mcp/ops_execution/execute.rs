@@ -18,12 +18,13 @@ use crate::mcp::ops_execution::local::LocalTools;
 use crate::mcp::ops_execution::logging::ToolCallLog;
 use crate::mcp::ops_execution::managed::ManagedTools;
 use crate::mcp::ops_execution::route::{
-    Routed, Routing, needs_warm_up, resolve, standard_logging_call,
+    Routed, Routing, needs_warm_up, standard_logging_call, strip_known_server_prefix,
 };
 use crate::mcp::ops_execution::types::{
     Call, StandardLoggingMcpToolCall, mcp_server_cost_info, mcp_session_id_from_headers,
 };
 use crate::mcp::ops_execution::warm_up::ToolWarmUp;
+use crate::mcp::ops_scoping::tools::resolve_display_name;
 use crate::mcp::tool_precheck::checks::KeyTeamToolAccess;
 use crate::mcp::tool_precheck::hooks::McpGuardrailHooks;
 use crate::mcp::tool_precheck::records::RequestLogger;
@@ -55,14 +56,7 @@ where
     Access: StdError + Send + Sync + 'static,
 {
     pub async fn execute_mcp_tool(&self, call: Call<'_>) -> ToolResult<Access> {
-        let initial = resolve(
-            &self.routing,
-            call.name,
-            call.allowed_servers,
-            call.requested_server_id,
-        )
-        .map_err(ExecutionError::from_http)?;
-        self.preflight(&call, &initial).await?;
+        self.preflight(&call).await?;
         let routed = resolve_for_call(&self.routing, &call).map_err(ExecutionError::from_http)?;
         let mut metadata = standard_logging_call(
             &self.routing,
@@ -105,16 +99,24 @@ where
         }
     }
 
-    async fn preflight(
-        &self,
-        call: &Call<'_>,
-        routed: &Routed,
-    ) -> Result<(), ExecutionError<Access>> {
+    async fn preflight(&self, call: &Call<'_>) -> Result<(), ExecutionError<Access>> {
+        // A bare spelling owned by another server can collide with this prefix until listing.
+        let name = resolve_display_name(call.name, call.allowed_servers, self.routing.policy());
+        let requested = call.requested_server_id.and_then(|id| {
+            call.allowed_servers
+                .iter()
+                .find(|server| server.fields.server_id == id)
+        });
+        let prefixed = self.routing.server_owning_prefix(&name);
+        let Some(server) = prefixed.as_ref().or(requested) else {
+            return Ok(());
+        };
+        let tool = strip_known_server_prefix(&self.routing, &name, server);
         let headers = header_input(call);
         challenge_missing_subject(
             &SubjectScope {
-                server: routed.first_call_target.as_ref(),
-                requested: routed.requested_server.as_ref(),
+                server: Some(server),
+                requested,
                 allowed: call.allowed_servers,
                 root_path: call.root_path,
                 scalar_root_path: call.scalar_root_path,
@@ -122,21 +124,9 @@ where
             &headers,
         )
         .map_err(ExecutionError::from_subject)?;
-        if let Some(server) = routed.first_call_target.as_ref()
-            && needs_warm_up(
-                &self.routing,
-                Some(server),
-                &routed.first_call_tool_name,
-                call.allowed_servers,
-            )
-        {
+        if needs_warm_up(&self.routing, Some(server), &tool, call.allowed_servers) {
             self.warm_up
-                .list_before_call(
-                    server,
-                    &routed.first_call_tool_name,
-                    call.allowed_servers,
-                    &headers,
-                )
+                .list_before_call(server, &tool, call.allowed_servers, &headers)
                 .await;
         }
         Ok(())

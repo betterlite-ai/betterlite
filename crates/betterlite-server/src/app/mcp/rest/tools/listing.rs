@@ -8,6 +8,7 @@ use crate::api::mcp_rest_tools::error::ToolFetchError;
 use crate::api::mcp_rest_tools::ports::{FaultTag, ListFault, ServerToolsRequest};
 use crate::app::mcp::upstream::listing::Listing;
 use betterlite_auth::admitted_key::key_identity;
+use betterlite_db::mcp_stored_contracts::MCPAuth;
 use betterlite_mcp::credentials::AuthValue;
 use betterlite_mcp::faults::list_outcomes::{ListCarrier, ListFaultCategory as Category};
 use betterlite_mcp::request_context::McpContext;
@@ -46,7 +47,10 @@ impl<'call> From<ServerToolsRequest<'call>> for ServerListing<'call> {
 impl ServerListing<'_> {
     pub(super) async fn resolve_byok(&mut self, ports: &Ports) -> Result<(), ToolFetchError> {
         let server = self.input.server;
-        if !server.fields.is_byok {
+        if !server.fields.is_byok
+            || self.auth.is_some()
+            || server.fields.auth_type == Some(MCPAuth::Oauth2)
+        {
             return Ok(());
         }
         let fail = |error| listing_error(&server.fields.name, error);
@@ -62,17 +66,10 @@ impl ServerListing<'_> {
             .input
             .user_auth
             .and_then(|key| key_identity(key).user_id);
-        if self.auth.is_some() {
-            checks
-                .check(server, user.as_deref())
-                .await
-                .map_err(|error| fail(Some(CallError::Byok(error))))?;
-        } else {
-            let token = byok_header(&checks, server, user.as_deref(), None)
-                .await
-                .map_err(|error| fail(Some(error)))?;
-            self.auth = token.map(AuthValue::Text);
-        }
+        let token = byok_header(&checks, server, user.as_deref(), None)
+            .await
+            .map_err(|error| fail(Some(error)))?;
+        self.auth = token.map(AuthValue::Text);
         Ok(())
     }
 

@@ -205,7 +205,12 @@ async fn check_session_ids(mut request: Request, next: Next) -> Response {
         let packet: Packet = serde_json::from_slice(&bytes).unwrap();
         match packet.method.as_str() {
             "initialize" => assert_eq!(packet.id, Some(1)),
-            "tools/list" => assert_eq!(packet.id, Some(2)),
+            "tools/list" => {
+                assert_eq!(packet.id, Some(2));
+                if request.headers().contains_key("x-test-byok") {
+                    assert_eq!(request.headers()["authorization"], "Bearer supplied");
+                }
+            }
             "prompts/list" => assert!(packet.id.is_some()),
             "tools/call" => {
                 assert!(packet.id.is_some());
@@ -537,11 +542,10 @@ impl CallLog for TestLog {
     fn stamp_tool_metadata(&self, _metadata: &ToolCallMetadata) {}
 }
 
-#[tokio::test]
-async fn authenticated_call_during_discovery() {
-    use super::super::tests::ports as live_ports;
-    let ports = live_ports();
-    let (mut server, mut tasks) = catalog_server().await;
+use super::super::tests::ports as live_ports;
+
+async fn oauth_catalog() -> (MCPServer, JoinSet<()>) {
+    let (mut server, tasks) = catalog_server().await;
     server.fields.auth_type = Some(MCPAuth::Oauth2);
     server.fields.delegate_auth_to_upstream = true;
     server.fields.mcp_info = Some(
@@ -550,6 +554,18 @@ async fn authenticated_call_during_discovery() {
         )
         .unwrap(),
     );
+    (server, tasks)
+}
+
+fn authorized_user() -> UserAPIKeyAuth {
+    let data=serde_json::from_str(r#"{"user_id":"user","object_permission":{"object_permission_id":"perm","mcp_servers":["toolsrv"],"mcp_tool_search_enabled":true}}"#).unwrap();
+    UserAPIKeyAuth::construct(AuthInput::Dict(data)).unwrap()
+}
+
+#[tokio::test]
+async fn authenticated_call_during_discovery() {
+    let ports = live_ports();
+    let (server, mut tasks) = oauth_catalog().await;
     let slow =
         serde_json::from_str(r#"{"server_id":"slow","name":"slow","transport":"http"}"#).unwrap();
     let registry = &ports.mcp.core.registry;
@@ -559,12 +575,11 @@ async fn authenticated_call_during_discovery() {
     timeout(Duration::from_secs(5), blocked.0.notified())
         .await
         .unwrap();
-    let data=serde_json::from_str(r#"{"user_id":"user","object_permission":{"object_permission_id":"perm","mcp_servers":["toolsrv"],"mcp_tool_search_enabled":true}}"#).unwrap();
-    let key = UserAPIKeyAuth::construct(AuthInput::Dict(data)).unwrap();
+    let key = authorized_user();
     list_as_user(&ports, &server, &key).await;
     let completed = timeout(
         Duration::from_secs(10),
-        Box::pin(ready_and_warm(&ports, &server, &key)),
+        Box::pin(ready_and_warm(&ports, &server, &key, "serialize")),
     )
     .await;
     blocked.1.notify_one();
@@ -581,7 +596,28 @@ async fn authenticated_call_during_discovery() {
     );
 }
 
-async fn ready_and_warm(ports: &Ports, server: &MCPServer, caller: &UserAPIKeyAuth) {
+#[tokio::test]
+async fn first_call_overwrites_colliding_bare_name() {
+    let ports = live_ports();
+    let (server, mut tasks) = oauth_catalog().await;
+    let other =
+        serde_json::from_str(r#"{"server_id":"other","name":"other","transport":"http"}"#).unwrap();
+    let registry = &ports.mcp.core.registry;
+    *registry.servers.write().await = registry_with(other, vec![server.clone()]);
+    let name = "toolsrv-serialize";
+    registry
+        .owners
+        .write()
+        .unwrap()
+        .mapping
+        .insert(name.to_owned(), "other".to_owned());
+    let key = authorized_user();
+    Box::pin(ready_and_warm(&ports, &server, &key, name)).await;
+    assert_eq!(registry.owners.read().unwrap().mapping[name], "toolsrv");
+    tasks.shutdown().await;
+}
+
+async fn ready_and_warm(ports: &Ports, server: &MCPServer, caller: &UserAPIKeyAuth, name: &str) {
     let data = RequestData::new();
     let raw = [
         ("mcp-session-id".to_owned(), SecretString::from("session")),
@@ -600,7 +636,7 @@ async fn ready_and_warm(ports: &Ports, server: &MCPServer, caller: &UserAPIKeyAu
     )]);
     let log = Details::from(&data);
     let direct = ExecuteToolCall {
-        name: "serialize",
+        name,
         arguments: &data,
         root: Some("/tenant"),
         log: &log,
@@ -777,4 +813,50 @@ async fn list_as_user(ports: &Ports, server: &MCPServer, key: &UserAPIKeyAuth) {
         ports.mcp.core.registry.owners.read().unwrap().mapping["toolsrv-serialize"],
         "toolsrv"
     );
+}
+
+#[tokio::test]
+async fn byok_listing_uses_supplied_header() {
+    let (mut server, mut tasks) = catalog_server().await;
+    server.fields.is_byok = true;
+    let ports = live_ports();
+    let supplied = BTreeMap::from([(
+        "Authorization".to_owned(),
+        SecretString::from("Bearer supplied"),
+    )]);
+    let input = ServerToolsRequest {
+        server: &server,
+        root: None,
+        server_auth_header: Some(ServerAuthHeader::PerServer(supplied)),
+        extra_headers: Some(BTreeMap::from([(
+            "x-test-byok".to_owned(),
+            "yes".to_owned(),
+        )])),
+        raw_headers: &BTreeMap::new(),
+        client_ip: None,
+        user_auth: None,
+        guardrails: true,
+    };
+    let tools = ports.list_server_tools(input).await.unwrap();
+    assert_eq!(tools.first().unwrap().name, "serialize");
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn oauth_listing_defers_to_oauth() {
+    let mut server = tool_server();
+    server.fields.is_byok = true;
+    server.fields.auth_type = Some(MCPAuth::Oauth2);
+    let mut listing = ServerListing::from(ServerToolsRequest {
+        server: &server,
+        root: None,
+        server_auth_header: None,
+        extra_headers: None,
+        raw_headers: &BTreeMap::new(),
+        client_ip: None,
+        user_auth: None,
+        guardrails: true,
+    });
+    listing.resolve_byok(&live_ports()).await.unwrap();
+    assert!(listing.auth.is_none());
 }
