@@ -28,6 +28,8 @@ use crate::proxy_router::pre_call_inputs::RouterTokenLimits;
 use crate::proxy_router::router::ProxyRouter;
 use crate::proxy_router::{History, Memberships, live_keys};
 
+mod registration;
+
 const CACHE: &str = "cache_read_input_token_cost";
 const TIER: &str = "input_cost_per_token_priority";
 const MISTRAL: &str = r#"{"mistral/x":{"litellm_provider":"mistral","mode":"chat"}}"#;
@@ -812,6 +814,10 @@ fn follow_registration_spelling() {
     r#"{"openrouter/zebra":{"litellm_provider":"openrouter","mode":"chat",
     "input_cost_per_token":2},"zebra":{"litellm_provider":"openrouter","mode":"chat"}}"#
 )]
+#[case::different_spelling(
+    r#"{"openrouter/Zebra":{"litellm_provider":"openrouter","mode":"chat",
+    "input_cost_per_token":2},"zebra":{"litellm_provider":"openrouter","mode":"chat"}}"#
+)]
 fn follow_full_registry(#[case] catalog: &str) {
     let router = build(
         WILDCARD,
@@ -853,7 +859,8 @@ fn follow_full_registry(#[case] catalog: &str) {
 #[case::web_search("web_search_options")]
 fn follow_hosted_capabilities(#[case] name: &str) {
     let router = build(
-        "[]",
+        r#"[{"model_name":"hosted","litellm_params":{"model":"perplexity/capable-model"},
+            "model_info":{"id":"perplexity/capable-model"}}]"#,
         r#"{"perplexity/capable-model":{"litellm_provider":"cohere_chat","mode":"chat"}}"#,
     );
     let capable = r#"{"perplexity/capable-model":{"litellm_provider":"perplexity","mode":"chat",
@@ -869,47 +876,22 @@ fn follow_hosted_capabilities(#[case] name: &str) {
     };
     swap(&router, capable);
     assert!(supported());
+    let params = group(&router, "hosted")
+        .unwrap()
+        .supported_openai_params
+        .unwrap();
+    assert!(params.iter().any(|param| param == name));
     assert_eq!(
         (router.inferred)("cohere/perplexity/capable-model").as_deref(),
         Some("cohere_chat")
     );
     swap(&router, plain);
     assert!(!supported());
-}
-
-#[rstest]
-#[case::declared("gpt-41", "custom")]
-#[case::responses("responses/gpt-41", "custom")]
-#[case::identifier("other", "azure/gpt-41")]
-fn follow_shared_alias(#[case] model: &str, #[case] id: &str) {
-    let entries = format!(
-        r#"[
-        {{"model_name":"night","litellm_params":{{"model":"openrouter/gpt-4.1"}},
-          "model_info":{{"id":"night-id","off_peak_pricing":{{"input_cost_per_token":1}}}}}},
-        {{"model_name":"service","litellm_params":{{"model":"{model}","custom_llm_provider":"azure"}},
-          "model_info":{{"id":"{id}","supports_reasoning":true}}}}
-    ]"#
-    );
-    let router = build(&entries, "{}");
-    swap(
-        &router,
-        r#"{
-        "openrouter/gpt-4.1":{"litellm_provider":"openrouter","mode":"chat","input_cost_per_token":2},
-        "gpt-4.1":{"litellm_provider":"vertex_ai-chat-models","mode":"chat","supports_reasoning":false}
-    }"#,
-    );
-    assert_eq!(
-        price(&registered(&router, "night-id")),
-        Decimal::from(2_u32)
-    );
-    assert_eq!(
-        registered(&router, "azure/gpt-41")["supports_reasoning"],
-        Json::Bool(true)
-    );
-    assert_eq!(
-        registered(&router, "gpt-4.1")["supports_reasoning"],
-        Json::Bool(false)
-    );
+    let updated = group(&router, "hosted")
+        .unwrap()
+        .supported_openai_params
+        .unwrap();
+    assert!(!updated.iter().any(|param| param == name));
 }
 
 #[test]
@@ -947,4 +929,22 @@ fn follow_bounded_alias_provider() {
     assert!(costs.providers.entries.contains_key("short"));
     assert!(!costs.providers.entries.contains_key("long"));
     assert_eq!(costs.providers.metadata("long").unwrap().provider, over);
+}
+
+#[test]
+fn follow_known_openai_params() {
+    let router = build(
+        "[]",
+        r#"{"retained-demo":{"litellm_provider":"openai","mode":"chat"}}"#,
+    );
+    swap(
+        &router,
+        r#"{"openai/retained-demo":{"litellm_provider":"openai","mode":"chat"}}"#,
+    );
+    let info = router.model_info("retained-demo", Some("openai")).unwrap();
+    let Json::List(params) = &info["supported_openai_params"] else {
+        panic!("expected OpenAI parameters");
+    };
+    assert!(params.contains(&Json::Text("user".to_owned())));
+    assert!(!params.contains(&Json::Text("reasoning_effort".to_owned())));
 }
