@@ -26,10 +26,10 @@ use betterlite_secret_managers::secret_read_dispatch::http_transport::TlsVerific
 use betterlite_secret_managers::secret_read_dispatch::protocols::{
     AwsSecretsManagerClient, SyncSecretReader,
 };
-use betterlite_secret_managers::secret_read_dispatch::reqwest_exchange::ReqwestExchange;
 use betterlite_secret_managers::secret_read_dispatch::vault_http::VaultHttpTransport;
 use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use betterlite_secret_managers::vault::HashicorpSecretManager;
+use betterlite_server::app::admin::config::settings::managers::ManagerExchange;
 use tokio::time::Instant as TokioInstant;
 
 use self::custom::{ConfigFile, custom_client};
@@ -148,7 +148,7 @@ fn reader_client(
     litellm_ssl_verify: Option<&VerifySetting>,
 ) -> Result<SelectedClient, ConfigBootError> {
     let clock: Clock = Arc::new(TokioInstant::now);
-    let exchange = Arc::new(ReqwestExchange::default());
+    let exchange = Arc::new(ManagerExchange::default());
     match reader {
         ReaderManager::Vault => {
             let transport = VaultHttpTransport {

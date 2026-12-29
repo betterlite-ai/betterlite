@@ -5,7 +5,6 @@ use betterlite_bedrock::mantle_inputs::records::MantleGlobals;
 use betterlite_bedrock::signing::target::RegionInputs;
 use betterlite_provider::bedrock_dispatch::runtime::mantle_globals;
 use betterlite_router_ports::completion_ports::api_base::RuntimeApiBase;
-use betterlite_router_ports::completion_ports::clients::ClientsAdapter;
 use betterlite_router_ports::completion_ports::compaction::summary::RouterSummary;
 use betterlite_router_ports::completion_ports::fallbacks::FallbacksAdapter;
 use betterlite_router_ports::completion_ports::metrics::MetricsAdapter;
@@ -28,6 +27,7 @@ use betterlite_sdk::silent_experiment::SilentExperiments;
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime as SdkRuntime;
 use tokio::runtime::Handle;
 
+use super::deadlines::TimedClients;
 use super::inputs::Inputs;
 use super::source::CheckedSource;
 use super::{RouterPortError, RouterSeam};
@@ -78,14 +78,11 @@ fn base_adapters(
         source: Arc::clone(&source),
         config: Arc::new(inputs.fallbacks_config(state, seam.config)),
     });
-    let clients: Arc<dyn DeploymentClients> = Arc::new(ClientsAdapter {
-        source: Arc::clone(&source),
-        config: Arc::new(Inputs::clients_config(seam.config)),
-    });
-    let scheduler: Arc<dyn Schedulers> = Arc::new(SchedulerAdapter {
-        source: Arc::clone(&source),
-        config: Arc::new(inputs.scheduler_config()),
-    });
+    let clients: Arc<dyn DeploymentClients> = Arc::new(TimedClients::new(
+        Arc::clone(&source),
+        seam.config,
+        &inputs.timeouts,
+    ));
     let prompts: Arc<dyn PromptManagement> = Arc::new(PromptsAdapter {
         source: Arc::clone(&source),
         routing: Arc::clone(&routing),
@@ -93,11 +90,14 @@ fn base_adapters(
         compiler: Arc::new(UnmanagedPrompts),
     });
     Ok(Base {
+        scheduler: Arc::new(SchedulerAdapter {
+            source: Arc::clone(&source),
+            config: Arc::new(inputs.scheduler_config()),
+        }),
         source,
         routing,
         fallbacks,
         clients,
-        scheduler,
         prompts,
     })
 }

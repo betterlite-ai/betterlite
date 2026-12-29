@@ -1,9 +1,8 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
-use tokio::sync::Mutex;
 
 use async_trait::async_trait;
 use betterlite_redis::redis_cache::RedisCache;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::CoordinationRedisParams;
 use thiserror::Error;
 
@@ -26,6 +25,12 @@ pub trait DisposableRedis: Send + Sync {
 
 #[async_trait]
 pub trait DisposableRedisFactory: Send + Sync {
+    // With the oracle feature enabled the route state carries a case map, so mounted servers borrow the probe's live lookup.
+    #[cfg(any(test, feature = "testing"))]
+    fn fixture_secrets(&self) -> Option<&LiveSecrets> {
+        None
+    }
+
     async fn build(
         &self,
         params: &CoordinationRedisParams,
@@ -35,20 +40,24 @@ pub trait DisposableRedisFactory: Send + Sync {
 // B8377 builds the client from the validated params; no live coordination cache is swapped.
 pub struct UsageRedisProbe {
     pub wiring: Arc<RedisCacheWiring>,
-    pub environment: Arc<Mutex<BTreeMap<String, String>>>,
+    pub secrets: LiveSecrets,
 }
 
 #[async_trait]
 impl DisposableRedisFactory for UsageRedisProbe {
+    #[cfg(any(test, feature = "testing"))]
+    fn fixture_secrets(&self) -> Option<&LiveSecrets> {
+        Some(&self.secrets)
+    }
+
     async fn build(
         &self,
         params: &CoordinationRedisParams,
     ) -> Result<Arc<dyn DisposableRedis>, ProbeFailure> {
-        let environment = self.environment.lock().await.clone();
-        let cache = build_usage_redis(params, self.wiring.as_ref(), &environment)
+        let cache = build_usage_redis(params, self.wiring.as_ref(), &self.secrets)
             .await
             .map_err(|error| ProbeFailure {
-                message: error.to_string(),
+                message: error.client_diagnostic(),
             })?;
         Ok(Arc::new(UsageRedisConnection { cache }))
     }
