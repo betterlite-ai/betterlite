@@ -45,6 +45,13 @@ use crate::logging_pre_post::masking::mask_api_base;
 )]
 #[case::relative_authority("//user:pass@[::1]:8080", "//[::1]:8080")]
 #[case::last_at_in_authority("https://u:p@ss@host/@path", "https://host/@path")]
+#[case::extra_slash("HTTPS:///user:password@host/v1", "HTTPS:///host/v1")]
+#[case::backslashes(r"http:\\user:password@host\@v1", r"http:\\host\@v1")]
+#[case::without_slashes("https:u=a:pass@host", "https:host")]
+#[case::websocket("ws:/user@host/v1", "ws:/host/v1")]
+#[case::secure_websocket("wss:user@host/v1", "wss:host/v1")]
+#[case::ftp("ftp:///user@host/v1", "ftp:///host/v1")]
+#[case::custom_scheme("custom://user:password@host", "custom://host")]
 fn redacts_credentials(#[case] api_base: &str, #[case] expected: &str) {
     assert_eq!(mask_api_base(api_base), expected);
 }
@@ -74,6 +81,7 @@ fn redacts_credentials(#[case] api_base: &str, #[case] expected: &str) {
     "https://h/key=path&token=ok#?key=fragment",
     "https://h/key=path&token=ok#?key=fragment"
 )]
+#[case::relative_path("models//name@version", "models//name@version")]
 fn logging_pre_post_behavior_tests_behavior(#[case] api_base: &str, #[case] expected: &str) {
     assert_eq!(mask_api_base(api_base), expected);
 }

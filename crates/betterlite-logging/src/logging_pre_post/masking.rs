@@ -1,11 +1,11 @@
 use betterlite_models::decisions::Json;
+use betterlite_redact::structured::SensitiveDataMasker;
 use indexmap::IndexMap;
+use percent_encoding::percent_decode_str;
 
-const KEY_MARKER: &str = "key=";
 const API_BASE_MASK: &str = "*****";
 const SHORT_VALUE_MASK: &str = "*****";
 const MIDDLE_MASK: &str = "****";
-const API_BASE_TAIL_CHARS: usize = 4;
 const UNMASKED_CHARS: usize = 4;
 const EDGE_CHARS: usize = 2;
 const NESTING_LIMIT: usize = 20;
@@ -29,13 +29,72 @@ fn last_chars(text: &str, count: usize) -> String {
 
 #[must_use]
 pub fn mask_api_base(api_base: &str) -> String {
-    let Some((before_marker, _)) = api_base.split_once(KEY_MARKER) else {
-        return api_base.to_owned();
+    // Re-serializing a parsed URL would normalize the host, port and escapes and miss malformed bases.
+    let (base, fragment) = api_base.split_at(api_base.find('#').unwrap_or(api_base.len()));
+    let mut masked = String::with_capacity(api_base.len());
+    if let Some((location, query)) = base.split_once('?') {
+        append_location(&mut masked, location);
+        masked.push('?');
+        append_query(&mut masked, query);
+    } else if base
+        .split_once('=')
+        .is_some_and(|(name, _)| !name.contains([':', '/']))
+    {
+        append_query(&mut masked, base);
+    } else {
+        append_location(&mut masked, base);
+    }
+    masked.push_str(fragment);
+    masked
+}
+
+fn append_location(masked: &mut String, location: &str) {
+    let (scheme, tail) = location
+        .split_once(':')
+        .filter(|(candidate, _)| !candidate.contains('/'))
+        .unwrap_or(("", location));
+    // URL parsers accept any number of slashes and backslashes before these schemes' hosts.
+    let rest = if ["http", "https", "ws", "wss", "ftp"]
+        .iter()
+        .any(|name| scheme.eq_ignore_ascii_case(name))
+    {
+        tail.trim_start_matches(['/', '\\'])
+    } else if let Some(after_slashes) = tail.strip_prefix("//") {
+        after_slashes
+    } else {
+        masked.push_str(location);
+        return;
     };
-    format!(
-        "{before_marker}{KEY_MARKER}{API_BASE_MASK}{}",
-        last_chars(api_base, API_BASE_TAIL_CHARS)
-    )
+    let (authority, path) = rest.split_at(rest.find(['/', '\\']).unwrap_or(rest.len()));
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    masked.push_str(location.strip_suffix(rest).unwrap_or_default());
+    masked.push_str(host);
+    masked.push_str(path);
+}
+
+fn append_query(masked: &mut String, query: &str) {
+    let masker =
+        SensitiveDataMasker::with_patterns(["apikey", "sig", "signature"], Vec::<String>::new());
+    for (index, field) in query.split('&').enumerate() {
+        if index != 0 {
+            masked.push('&');
+        }
+        let Some((name, value)) = field.split_once('=') else {
+            masked.push_str(field);
+            continue;
+        };
+        let decoded = percent_decode_str(name).decode_utf8_lossy();
+        let shown = if masker.is_sensitive_key(&decoded, &[]) {
+            API_BASE_MASK
+        } else {
+            value
+        };
+        masked.push_str(name);
+        masked.push('=');
+        masked.push_str(shown);
+    }
 }
 
 fn mask_value(value: &Json, depth: usize) -> Json {
