@@ -20,6 +20,7 @@ use thiserror::Error;
 use self::judges::RouterJudge;
 use self::leg_logging::LegLogging;
 use self::router_shadow::RouterShadow;
+use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::router_completion::{RouterPortError, router_completion};
 use crate::app::inference::success_logging::SuccessExit;
 use crate::server::ServerError;
@@ -47,6 +48,8 @@ pub fn shadow_routers(state: &Arc<ServerState>) -> Result<ShadowRouters, ShadowR
     let logging = LegLogging {
         success: SuccessExit::for_server(state)
             .map_err(|error| ShadowRoutersError::Wiring(Box::new(error)))?,
+        failure: FailureExit::for_server(state)
+            .map_err(|error| ShadowRoutersError::Wiring(Box::new(ServerError::from(error))))?,
         loggers: state.callback_loggers.resolver(),
         redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
             .map_err(ShadowRoutersError::Redaction)?,
