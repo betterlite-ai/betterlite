@@ -153,7 +153,6 @@ fn resources(env: &BTreeMap<String, String>) -> ResourceSdkSettings {
         api_key: None,
         openai_key: None,
         azure_key: None,
-        azure_ad_token: env.get("AZURE_AD_TOKEN").cloned().map(SecretString::from),
         organization: None,
         vertex_project: None,
         vertex_location: None,
@@ -161,13 +160,6 @@ fn resources(env: &BTreeMap<String, String>) -> ResourceSdkSettings {
         openai_api_base: env.get("OPENAI_API_BASE").cloned(),
         openai_api_key: env.get("OPENAI_API_KEY").cloned().map(SecretString::from),
         openai_organization: env.get("OPENAI_ORGANIZATION").cloned(),
-        azure_api_base: env.get("AZURE_API_BASE").cloned(),
-        azure_api_version: env.get("AZURE_API_VERSION").cloned(),
-        azure_openai_api_key: env
-            .get("AZURE_OPENAI_API_KEY")
-            .cloned()
-            .map(SecretString::from),
-        azure_api_key: env.get("AZURE_API_KEY").cloned().map(SecretString::from),
         vertexai_project: None,
         vertexai_location: None,
         vertexai_credentials: None,

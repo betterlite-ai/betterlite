@@ -1,15 +1,16 @@
 use betterlite_models::decisions::Json;
 use betterlite_router::classifier_message_text::encrypted::encrypted_classifier_task;
 use betterlite_router::classifier_message_text::error::ClassifierTextError;
+use betterlite_router::classifier_verdict::call::RequestKwargs;
 use indexmap::IndexMap;
 
-use super::Payload;
 use super::service::invalid;
 use crate::router_probes::error::OperationError;
 
 // the delegated task B384 extracts from the request's input, which makes the classifier call a Responses one
-pub(super) fn encrypted_task(payload: &Payload) -> Result<Option<Json>, OperationError> {
-    let request_kwargs = payload.request_kwargs.as_ref();
+pub(crate) fn encrypted_task(
+    request_kwargs: Option<&RequestKwargs>,
+) -> Result<Option<Json>, OperationError> {
     let input = request_kwargs.and_then(|kwargs| kwargs.get("input"));
     let has_messages = request_kwargs.is_some_and(|kwargs| kwargs.contains_key("messages"));
     // the item's input_text parts as the user message the human-ask scan reads

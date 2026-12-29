@@ -33,6 +33,7 @@ use super::decisions_router;
 use super::failures::DecisionFailures;
 use super::preparation::DecisionSetup;
 use crate::app::inference::router_calls::router_calls;
+use crate::app::inference::user_router::UserRouterSource;
 use crate::auth_context::testing::master_caller;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
@@ -52,7 +53,10 @@ const REFUSED_CALL_ID: &str = "call-refused";
 
 fn application(state: &Arc<ServerState>) -> Router {
     let calls = router_calls(state).unwrap();
-    decisions_router(state, &calls).layer(Extension(master_caller()))
+    let users = Arc::new(UserRouterSource {
+        state: Arc::clone(state),
+    });
+    decisions_router(&users, &calls).layer(Extension(master_caller()))
 }
 
 async fn post(application: Router, path: &str, body: &'static str) -> Response {
@@ -157,7 +161,8 @@ async fn decisions_router_refuses_a_list_body() {
 async fn decisions_router_needs_a_caller() {
     let state = state_for(&empty_config());
     let calls = router_calls(&state).unwrap();
-    let response = post(decisions_router(&state, &calls), "/v1/decisions", DECISIONS).await;
+    let users = Arc::new(UserRouterSource { state });
+    let response = post(decisions_router(&users, &calls), "/v1/decisions", DECISIONS).await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 

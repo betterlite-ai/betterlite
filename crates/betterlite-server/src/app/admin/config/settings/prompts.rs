@@ -28,7 +28,7 @@ use betterlite_core::cost::prompt_cache_scenarios::prompt_cache_prediction::{
 };
 use betterlite_core::message_utilities::prompt_cache_checks::PromptCacheSettings;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::{decisions::Json, resolution::ResolutionContext};
+use betterlite_models::{decisions::Json, resolution::ResolutionContext, source::CatalogSnapshot};
 use betterlite_router::{
     catalog_updates::catalog::DeploymentCatalog, deployment_catalog::scope::litellm_model,
     deployment_identity::spec::DeploymentSpec, routing_value_store::Clock,
@@ -81,6 +81,7 @@ pub(super) fn routes(state: &Arc<ServerState>) -> Router {
 }
 
 struct Host {
+    snapshot: Arc<CatalogSnapshot>,
     resources: Arc<Resources>,
     catalog: Option<Catalog>,
     access: DeploymentView,
@@ -209,7 +210,7 @@ impl PredictionHost for Host {
     }
 
     fn resolution(&self) -> ResolutionContext<'_> {
-        self.resources.prices.0.lookup.resolution()
+        self.resources.prices.0.lookup.resolution(&self.snapshot)
     }
 
     fn services<'services>(

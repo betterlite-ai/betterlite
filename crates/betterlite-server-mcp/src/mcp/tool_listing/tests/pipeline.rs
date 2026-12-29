@@ -268,3 +268,19 @@ async fn openapi_names_guarded_once(#[case] add_prefix: bool, #[case] expected: 
         }
     );
 }
+
+#[tokio::test]
+async fn stale_listing_after_removal() {
+    let service = listing(Vec::new());
+    let server = record("");
+    let tools = service
+        .server_tools(
+            &server,
+            &ListingRequest::default(),
+            &mut McpContext::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(tools.first().unwrap().name, "s-search");
+    assert!(service.owners.lock().unwrap().mapping.is_empty());
+}

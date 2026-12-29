@@ -9,17 +9,16 @@ use axum::{Json, Router};
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::dispatch::log::TracingCallLog;
 use betterlite_core::dispatch::{Dispatch, NoRules};
-use betterlite_core::operation::CallResult;
-use betterlite_core::operation::Operation;
-use betterlite_core::operation::embedding::EmbeddingFailure;
 use betterlite_core::operation::embedding::{
-    EmbeddingCall, EmbeddingRequest as DispatchEmbeddingRequest, EmbeddingResult, EmbeddingRoute,
-    route_error,
+    EmbeddingCall, EmbeddingFailure, EmbeddingRequest as DispatchEmbeddingRequest, EmbeddingResult,
+    EmbeddingRoute, route_error,
 };
+use betterlite_core::operation::{CallResult, Operation};
 use betterlite_http::error::HttpError;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest};
+use betterlite_provider::provider::embedding::Workers;
 use betterlite_redact::secret::Redactor;
 use std::sync::Arc;
 use std::time::Instant;
@@ -35,8 +34,7 @@ use crate::routes::chat::call_hooks::{
     CallFailure, Hooked, RouteCall, StepSlot, dispatch_call, request_data,
 };
 use crate::routing::router_weights::strip_untrusted_root_controls;
-use crate::server::chat_setup::provider_call::CallError;
-use crate::server::chat_setup::provider_call::Runtimes;
+use crate::server::chat_setup::provider_call::{CallError, Runtimes};
 use crate::server::{ErrorBody, ErrorObject, RouterErrorFields};
 
 use super::chat::headers::failure_headers;
@@ -60,13 +58,10 @@ pub(crate) fn embedding_routes(
     read_through: Option<Arc<dyn ModelReadThrough>>,
     runtimes: Runtimes<'_>,
 ) -> Router {
-    let calls = vertex::calls(Arc::clone(&executor), vertex, runtimes);
+    let calls = vertex::calls(Arc::clone(&executor), vertex.clone(), runtimes);
     let log = Arc::new(TracingCallLog);
-    let dispatch = Arc::new(Dispatch::new(
-        executor.deployments.clone(),
-        Arc::new(NoRules),
-        log,
-    ));
+    let rows = executor.deployments.clone();
+    let dispatch = Arc::new(Dispatch::new(rows, Arc::new(NoRules), log));
     let mut router = Router::new();
     router = router.route("/embeddings", post(embeddings));
     router = router.route("/v1/embeddings", post(embeddings));
@@ -75,7 +70,10 @@ pub(crate) fn embedding_routes(
     router.with_state(EmbeddingState {
         executor,
         calls,
+        vertex,
         dispatch,
+        workers: Arc::default(),
+        policies: Arc::default(),
         read_through,
         step: Arc::new(OnceCell::new()),
         cache: Arc::new(OnceCell::new()),
@@ -87,7 +85,10 @@ pub(crate) fn embedding_routes(
 struct EmbeddingState {
     executor: Arc<ChatExecutor>,
     calls: Arc<dyn EmbeddingCall>,
+    vertex: Option<Arc<dyn EmbeddingCall>>,
     dispatch: Arc<Dispatch>,
+    workers: Arc<Workers>,
+    policies: Arc<vertex::Policies>,
     read_through: Option<Arc<dyn ModelReadThrough>>,
     step: StepSlot,
     cache: CacheStepSlot,
@@ -96,6 +97,7 @@ struct EmbeddingState {
 }
 
 // what a stepped request adds to its call: the cache lookup its data asked for and the route's failure exit
+#[derive(Default)]
 struct StepParts {
     attempt: Option<Box<CacheAttempt>>,
     failure: Option<StepFailure>,
@@ -114,18 +116,19 @@ async fn embeddings(
     parts: Parts,
     body: Bytes,
 ) -> Response {
-    let started = Instant::now();
-    let path_model = model_in_path.map(|Path(model)| model);
-    let step_inputs = (caller.server.clone(), request_data(&body));
-    if let (Some(server), Some(data)) = step_inputs {
-        let request = StepRequest {
-            server,
-            parts: &parts,
-            path_model,
-            data,
-            started,
-        };
-        return Box::pin(stepped_embedding(&state, request, &caller)).await;
+    let (started, path_model) = (Instant::now(), model_in_path.map(|Path(model)| model));
+    if let Some(server) = &caller.server {
+        let fields = request_data(&body);
+        if let Some(data) = fields {
+            let request = StepRequest {
+                server: Arc::clone(server),
+                parts: &parts,
+                path_model,
+                data,
+                started,
+            };
+            return Box::pin(stepped_embedding(&state, request, &caller)).await;
+        }
     }
     let header = caller.headers.get("x-litellm-call-id");
     let call_id = resolve_call_id(header.and_then(|value| value.to_str().ok()));
@@ -135,8 +138,9 @@ async fn embeddings(
         Err(error) => return render(route_error(&error, redactor), &call_id, None, None),
     };
     let model = path_model.or_else(|| request.model.clone());
-    let deployment = match read_through::route(&state, model.as_deref(), &caller).await {
-        Ok(deployment) => deployment,
+    let deployment = match read_through::route(&state, model.as_deref(), &caller, None).await {
+        Ok(Ok((deployment, _))) => deployment,
+        Ok(Err(error)) => return internal_message(&error.message, &call_id, None, redactor),
         Err(not_found) => return read_through::not_found_response(not_found, &call_id),
     };
     let call = RouteCall {
@@ -146,11 +150,7 @@ async fn embeddings(
         stepped: None,
         exit: None,
     };
-    let bare = StepParts {
-        attempt: None,
-        failure: None,
-    };
-    execute(&state, request, &deployment, call, bare).await
+    execute(&state, request, &deployment, call, StepParts::default()).await
 }
 
 async fn execute(

@@ -3,6 +3,8 @@ from typing import Final
 from pydantic import JsonValue, TypeAdapter
 from typing_extensions import NotRequired, TypedDict
 
+from betterlite.types.utils import ServerToolUse
+
 
 class WireMessage(TypedDict):
     role: str
@@ -27,9 +29,15 @@ class WireChoice(TypedDict):
 
 
 class WireUsage(TypedDict):
+    cache_creation_input_tokens: NotRequired[int | None]
+    cache_read_input_tokens: NotRequired[int | None]
+    inference_geo: NotRequired[str | None]
+    speed: NotRequired[str | None]
     prompt_tokens: NotRequired[int]
     completion_tokens: NotRequired[int]
     total_tokens: NotRequired[int]
+    cost: NotRequired[float | None]
+    server_tool_use: NotRequired[ServerToolUse | None]
     prompt_tokens_details: NotRequired[dict[str, JsonValue] | None]
     completion_tokens_details: NotRequired[dict[str, JsonValue] | None]
 

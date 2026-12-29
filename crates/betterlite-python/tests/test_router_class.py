@@ -96,7 +96,7 @@ def discarding(router: ReferenceRouter) -> Iterator[ReferenceRouter]:
 
 
 @pytest.fixture(autouse=True)
-def _restore_router_globals() -> Iterator[None]:
+def restore_router_globals() -> Iterator[None]:
     costs = betterlite.model_cost.copy()
     reference_costs = deepcopy(REFERENCE_COST.model_cost)
     models = betterlite.open_ai_chat_completion_models.copy()
@@ -304,10 +304,8 @@ def test_build_azure_patterns(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_build_pattern_order(provider: CompletionServer) -> None:
-    models = [
-        deployment(name, "openai/gpt-4o", provider.url, GOOD_KEY)
-        for name in ("*", "openai/*", "o*ai*")
-    ]
+    names = ("*", "openai/*", "o*ai*")
+    models = [deployment(name, "openai/gpt-4o", provider.url, GOOD_KEY) for name in names]
     models.append(deployment("openai/*", "openai/gpt-4o-mini", provider.url, GOOD_KEY))
     router = Router(models)
     patterns = router.pattern_router.patterns
@@ -398,8 +396,11 @@ def test_build_defaults() -> None:
     first.context_window_fallbacks.append({"small": ["large"]})
     first.content_policy_fallbacks.append({"primary": ["safe"]})
     first.default_litellm_params["user"] = "alice"
+    assert first.model_group_alias is not None
     first.model_group_alias["alias"] = "primary"
+    assert first.model_group_retry_policy is not None
     first.model_group_retry_policy["primary"] = router_types.RetryPolicy(DefaultRetries=1)
+    assert first.routing_strategy_args is not None
     first.routing_strategy_args["ttl"] = 1
     first.cache_kwargs["ttl"] = 1
     first.router_general_settings.async_only_mode = True
@@ -409,8 +410,7 @@ def test_build_defaults() -> None:
     for empty in (
         second.model_list, second.fallbacks, second.context_window_fallbacks,
         second.content_policy_fallbacks, second.search_tools, second.guardrail_list,
-        second.routing_plugins,
-        second.model_group_alias, second.model_group_retry_policy,
+        second.routing_plugins, second.model_group_alias, second.model_group_retry_policy,
         second.routing_strategy_args, second.cache_kwargs, second.auto_routers,
         second.adaptive_routers, second.complexity_routers, second.quality_routers,
         second.team_pattern_routers, second.pattern_router.patterns,
@@ -720,8 +720,8 @@ def test_build_response_format(recorded: list[dict[str, JsonValue]]) -> None:
     assert settings["default_litellm_params"] == expected
     assert settings["model_list"] == [{
         "model_name": "structured", "litellm_params": {"model": "openai/gpt-4o", **expected},
-        "model_info": {"id": expected_id},
     }]
+    assert settings["generated_ids"] == [expected_id]
     assert router.model_list[0]["model_info"]["id"] == expected_id
     assert params["response_format"] is Answer
     assert params["logit_bias"] == {12: -3}
@@ -840,13 +840,14 @@ def test_build_rate_inheritance() -> None:
     assert shared.get("off_peak_pricing") is None
 
 
-def test_build_priced_orgs() -> None:
+@pytest.mark.parametrize("key", ["priced-organizations", None])
+def test_build_priced_orgs(key: str | None) -> None:
     entry: dict[str, JsonValue] = {
         "model_name": "priced",
         "litellm_params": {
             "model": GOOD_MODEL, "organization": ["x", "y"], "input_cost_per_token": 0.007,
         },
-        "model_info": {"id": "priced-organizations"},
+        "model_info": {"id": key},
     }
     with discarding(REFERENCE.Router([entry])) as reference:
         router = Router([entry])
@@ -854,6 +855,8 @@ def test_build_priced_orgs() -> None:
         assert "cache_read_input_token_cost" not in first["model_info"]
         assert second["model_info"]["cache_read_input_token_cost"] is not None
         assert second["model_info"]["input_cost_per_token_priority"] is not None
+        for actual, expected in zip(router.model_list, reference.model_list, strict=True):
+            expected["model_info"]["id"] = key if key is not None else actual["model_info"]["id"]
         assert router.model_list == reference.model_list
 
 

@@ -1,0 +1,259 @@
+id: B10692
+title: Pass gateway text completion headers to providers without putting credentials in chat JSON
+description: |-
+  B8803 (#4406) made chat_input in routes/completions/options.rs:30-35
+  serialize extra_headers into ChatRequest.passthrough. Dispatch reads
+  them back and some prepared calls retain a copy of the request. B10649
+  protects text headers from serialization. Removing the conversion alone
+  would lose caller headers on the chat path of POST /v1/completions.
+
+  B10649 leaves header order in the gateway's stepped intake to this
+  task. In stepped.rs the sorted map serialized before parse_input puts
+  X-Scope before x-scope even when the caller sent x-scope first in
+  extra_headers. LiteLLM keeps both in caller order. Carry that order
+  from the body in completions.rs through StepRequest and keep the
+  pre-call hook's edits. Authentication skips RequestBodyInput on
+  configured public routes, so order recovery cannot depend on it.
+
+  Give every family one typed, request-local handoff at the provider
+  boundary. Reuse B10649's protected headers and the ordered header
+  helpers in prepared/body/headers. Keep credentials secret until wire
+  construction and mark sensitive values. Never serialize the header
+  map into chat JSON, even temporarily. Keep api_version, ttl, drop_params
+  and the distinction between absent and explicit stream intact.
+
+  Use the selected provider for each attempt, buffered or streamed.
+  Preserve the proxy's forwarding policy. Merge extra_headers over
+  headers, then apply matching provider_specific_header entries in
+  order. Respect existing affinity, provider authentication, defaults,
+  header order, size limits and invalid-header errors. Do not copy raw
+  inbound authentication headers or apply a blanket overlay after signing.
+
+  Trace both supplied_headers and supplied_header_entries with rg in
+  crates/betterlite-provider/src. Hosted gateway/chat.rs:43,183 uses
+  both views through chat_headers.rs:38 and saves a request clone at
+  line 71. Keep the prepared variants at prepared.rs:114-115 and the
+  fields at hosted_platform_dispatch/gateway.rs:91 and
+  regional_host_dispatch/gateway.rs:84 encapsulated. Follow the regional
+  readers in gateway/prepare/chat_call.rs, compatible_gateway.rs and
+  nlp_cloud_gateway.rs. Self-hosted gateway/chat.rs:72-73 uses both views.
+
+  Include OpenAI, both compatible provider groups, Anthropic, Cohere
+  chat in embedding_rerank_providers, legacy proxy and custom handlers,
+  subscriptions, Fal, xAI/Mistral and Vertex (Agent Engine, Gemini
+  including Studio, and partner calls). Azure, Foundry and Bedrock
+  extract headers from chat parameters directly. Move those reads too.
+  For aiohttp_openai preserve the pinned non-secret extra_headers body
+  option and its provider-only HTTP authorization. Exclude credentials
+  from that body.
+
+  On a failed xAI call, xai_mistral/failure.rs puts the supplied headers
+  in additional_args. The logging keyword mask misses Cookie and x-mcp-auth,
+  both credential names in betterlite-openai/src/request.rs. Keep benign
+  headers in the failure record and exclude credentials before post_call.
+  Record the security fixes in docs/deviations/B10692.yaml with what,
+  why and the pinned links below. Check the other readers for credentials
+  reaching logs or callbacks through chat JSON and record any further fixes.
+scope:
+  paths:
+    - crates/betterlite-server/src/routes/completions.rs
+    - crates/betterlite-server/src/routes/completions/options.rs
+    - crates/betterlite-server/src/routes/completions/stepped.rs
+    - crates/betterlite-server/src/routes/completions/stepped/tests.rs
+    - crates/betterlite-server/src/routes/completions/tests.rs
+    - crates/betterlite-server/src/routes/completions/tests/**
+    - crates/betterlite-provider/src/prepared.rs
+    - crates/betterlite-provider/src/prepared/body/headers.rs
+    - crates/betterlite-provider/src/prepared/body/headers/{sources,wire}.rs
+    - crates/betterlite-provider/src/hosted_platform_dispatch/gateway.rs
+    - crates/betterlite-provider/src/hosted_platform_dispatch/gateway/chat.rs
+    - crates/betterlite-provider/src/hosted_platform_dispatch/gateway/chat_headers.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/gateway.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/gateway/prepare/chat_call.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/{compatible_gateway,nlp_cloud_gateway}.rs
+    - crates/betterlite-provider/src/self_hosted_dispatch/gateway/chat.rs
+    - crates/betterlite-provider/src/openai_dispatch.rs
+    - crates/betterlite-provider/src/azure_dispatch.rs
+    - crates/betterlite-provider/src/foundry_dispatch.rs
+    - crates/betterlite-provider/src/foundry_dispatch/chat/prepare.rs
+    - crates/betterlite-provider/src/anthropic_dispatch/gateway/call.rs
+    - crates/betterlite-provider/src/bedrock_dispatch/request.rs
+    - crates/betterlite-provider/src/vertex_dispatch/{execution,gemini,partner}.rs
+    - crates/betterlite-provider/src/{compatible_providers,compatible_providers_m_z,embedding_rerank_providers}/chat.rs
+    - crates/betterlite-provider/src/legacy_dispatch/{proxy,custom,custom/handler}.rs
+    - crates/betterlite-provider/src/provider/{media_providers,subscription/headers}.rs
+    - crates/betterlite-provider/src/xai_mistral/{target,failure}.rs
+    - crates/betterlite-provider/src/aiohttp_openai_dispatch.rs
+    - crates/betterlite-provider/src/{hosted_platform_dispatch,regional_host_dispatch,self_hosted_dispatch}/gateway/tests.rs
+    - crates/betterlite-provider/src/{hosted_platform_dispatch,regional_host_dispatch,self_hosted_dispatch}/gateway/tests/**
+    - crates/betterlite-provider/src/{prepared,openai_dispatch,azure_dispatch,foundry_dispatch,anthropic_dispatch,bedrock_dispatch,vertex_dispatch}/tests.rs
+    - crates/betterlite-provider/src/{prepared,openai_dispatch,azure_dispatch,foundry_dispatch,anthropic_dispatch,bedrock_dispatch,vertex_dispatch}/tests/**
+    - crates/betterlite-provider/src/{compatible_providers,compatible_providers_m_z,embedding_rerank_providers,legacy_dispatch,xai_mistral,aiohttp_openai_dispatch}/tests.rs
+    - crates/betterlite-provider/src/{compatible_providers,compatible_providers_m_z,embedding_rerank_providers,legacy_dispatch,xai_mistral,aiohttp_openai_dispatch}/tests/**
+    - crates/betterlite-provider/src/provider/{subscription,media_providers}/tests.rs
+    - crates/betterlite-provider/src/provider/{subscription,media_providers}/tests/**
+    - docs/deviations/B10692.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/litellm_pre_call_utils.py#L1322-L1341
+    why: Proxy forwarding selects x- headers except x-stainless and also accepts anthropic-beta prefixes.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/litellm_pre_call_utils.py#L1450-L1462
+    why: A matching model group can enable forwarding.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/litellm_pre_call_utils.py#L1495-L1498
+    why: The global forwarding switch places selected headers in the call's headers argument.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2211-L2216
+    why: The proxy continues with the data returned by the pre-call hook.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L7662-L7669
+    why: Text completion passes the caller's keyword arguments to completion with the converted messages.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5338-L5349
+    why: The dict update overwrites exact matches and keeps names that differ only in case in caller order.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L1818-L1822
+    why: The OpenAI text completion call passes the merged headers to the provider adapter.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/completion/handler.py#L52-L56
+    why: The adapter passes the same mapping as extra_headers without sorting or folding names.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5506-L5512
+    why: The resolved provider selects the final scoped overrides.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_provider_specific_headers.py#L25-L39
+    why: Only matching scopes contribute headers and later matches win.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5723-L5736
+    why: Affinity applies to the resolved headers with the configured fallback.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2078-L2106
+    why: xAI receives the merged headers and posts them as additional arguments on failure.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2428-L2436
+    why: The aiohttp branch also puts extra_headers in optional parameters.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/aiohttp_openai/chat/transformation.py#L48-L58
+    why: The aiohttp adapter supplies only its own authorization header.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/chat/gpt_transformation.py#L502-L511
+    why: The inherited request transformation writes optional parameters into the body.
+dod:
+  - text: >-
+      Update bridge_keeps_intake_fields to check the typed handoff and
+      absence of headers from passthrough and serialized chat while keeping
+      its other assertions. In private_text_headers drive buffered and
+      streaming calls against a mock. Check an allowed forwarded header,
+      colliding names, matching and nonmatching provider overrides and a
+      credential sentinel. Verify the winning headers at the mock and no
+      credential name or value in the chat JSON or upstream body.
+    proof: [gateway-headers, intake-fields]
+  - text: >-
+      In public_text_header_order use hooked_app with /v1/completions in
+      general_settings.public_routes and a native text deployment. POST
+      a literal JSON body with "extra_headers":{"x-scope":"first","X-Scope":"second"}.
+      Have the pre-call hook change the prompt and update x-scope to
+      edited. At the mock provider check the edited prompt and read all
+      x-scope values case-insensitively in wire order. Expect exactly
+      "edited" then "second".
+    proof: [public-header-order]
+  - text: >-
+      Add a text_headers test or test module in each family named by the
+      checks. Share fixtures and assertions. Each test must pass a harmless
+      trace header and a synthetic credential through the typed handoff,
+      observe the trace value at the actual outbound request or final
+      provider call and serialize the corresponding ChatRequest. Assert
+      neither credential name nor value appears there or in the body.
+      For aiohttp check the trace in the final extra_headers body option
+      and only provider authorization on the wire. Cover delayed send and
+      the request copies retained for decoding.
+    proof: [
+      hosted-headers, regional-headers, self-hosted-headers, openai-headers,
+      azure-headers, foundry-headers, anthropic-headers, bedrock-headers,
+      vertex-headers, compatible-headers, compatible-m-z-headers,
+      embedding-rerank-headers, legacy-headers, subscription-headers,
+      fal-headers, xai-mistral-headers, aiohttp-headers
+    ]
+  - text: >-
+      In private_failure_headers fail a bridged xAI request and capture
+      model_call_details on the pre-call state. Check that the trace
+      survives and mixed-case Cookie and x-mcp-auth values do not reach
+      callback data. Verify the documented deviations.
+    proof: [failure-headers, header-deviations]
+checks:
+  optional: []
+  commands:
+    - id: gateway-headers
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::completions::tests::call_hooks::private_text_headers($|::)/)'
+      why: A test starting at provider preparation misses the gateway serializer.
+    - id: public-header-order
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::completions::stepped::tests::public_text_header_order$/)'
+      why: An authenticated request can recover the original order from RequestBodyInput and hide the public route failure.
+    - id: intake-fields
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::completions::tests::call_hooks::(bridge_keeps_intake_fields|azure_text_uses_query_version)($|::)/)'
+      why: The old bridge test requires the unsafe copy and Azure also needs the query version.
+    - id: hosted-headers
+      run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^hosted_platform_dispatch::gateway::tests::text_headers($|::)/)'
+      why: Hosted platforms resolve headers and build ordered wire entries separately.
+    - id: regional-headers
+      run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^regional_host_dispatch::gateway::tests::text_headers($|::)/)'
+      why: Regional calls keep their own prepared state.
+    - id: self-hosted-headers
+      run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^self_hosted_dispatch::gateway::tests::text_headers($|::)/)'
+      why: Self-hosted chat reads both the resolved map and the original order.
+    - id: openai-headers
+      run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^openai_dispatch::tests::text_headers($|::)/)'
+      why: OpenAI builds the final header map in the shared wire helper.
+    - id: azure-headers
+      run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^azure_dispatch::tests::text_headers($|::)/)'
+      why: Azure extracts credentials from the optional parameters today.
+    - id: foundry-headers
+      run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^foundry_dispatch::tests::text_headers($|::)/)'
+      why: Azure AI currently extracts extra headers while splitting the request body.
+    - id: anthropic-headers
+      run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^anthropic_dispatch::tests::text_headers($|::)/)'
+      why: Anthropic reads caller headers at execution time.
+    - id: bedrock-headers
+      run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^bedrock_dispatch::tests::text_headers($|::)/)'
+      why: Bedrock currently merges headers after copying request parameters into its plan.
+    - id: vertex-headers
+      run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^vertex_dispatch::tests::text_headers($|::)/)'
+      why: Vertex and Studio can send headers after preparation.
+    - id: compatible-headers
+      run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^compatible_providers::tests::text_headers($|::)/)'
+      why: The A through L adapters resolve caller headers in chat preparation.
+    - id: compatible-m-z-headers
+      run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^compatible_providers_m_z::tests::text_headers($|::)/)'
+      why: The M through Z adapters distinguish explicit headers from configured defaults.
+    - id: embedding-rerank-headers
+      run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^embedding_rerank_providers::tests::text_headers($|::)/)'
+      why: The chat arms of these providers have their own header merge.
+    - id: legacy-headers
+      run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^legacy_dispatch::tests::text_headers($|::)/)'
+      why: Legacy proxy and custom calls share the bridge but build different requests.
+    - id: subscription-headers
+      run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^provider::subscription::tests::text_headers($|::)/)'
+      why: Subscription authentication finishes asynchronously.
+    - id: fal-headers
+      run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^provider::media_providers::tests::text_headers($|::)/)'
+      why: Fal keeps its configured authorization when a caller supplies headers.
+    - id: xai-mistral-headers
+      run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^xai_mistral::tests::text_headers($|::)/)'
+      why: xAI and Mistral share a target builder with separate failure behavior.
+    - id: aiohttp-headers
+      run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^aiohttp_openai_dispatch::tests::text_headers($|::)/)'
+      why: The aiohttp transformation handles extra headers as body options.
+    - id: failure-headers
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::completions::tests::xai_failure_logging::private_failure_headers$/)'
+      why: A successful response never exercises the xAI failure callback.
+    - id: header-deviations
+      run: >-
+        grep -Fq 'Cookie' docs/deviations/B10692.yaml
+        && grep -Fq 'https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2078-L2106' docs/deviations/B10692.yaml
+        && grep -Fq 'https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2428-L2436' docs/deviations/B10692.yaml
+      why: Record both places where forwarding a credential as data would expose it.
+oracle_cases: []
+deviations:
+  - what: Exclude credential headers such as Cookie and x-mcp-auth from xAI failure logging.
+    why: Callbacks can read additional_args and the existing mask misses these names.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2078-L2106
+  - what: Omit credentials from the aiohttp_openai extra_headers body option.
+    why: A credential in the JSON body can be retained as ordinary request data.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2428-L2436
+out_of_scope:
+  - B10649 owns native text parameter preparation and the Python router.
+  - Leave direct chat intake, proxy header selection, non-chat operations and provider routing unchanged.
+pitfalls:
+  - Check the merged B10649 handoff before starting. The open branch still returns only ChatRequest from chat_input and has no private header field.
+  - A clean provider body alone says nothing about credentials retained on the serialized chat request.
+  - A header added after preparation misses adapters that authenticate or assemble the request during execution.
+  - Several gateway test files are near 1000 lines. Register a child module for new cases.
+budget: {max_changed_lines: 700, max_new_expects: 0}
+review_level: security

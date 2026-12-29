@@ -314,7 +314,9 @@ impl FakeLister {
     }
 }
 
+use std::convert::Infallible;
 impl ToolLister for FakeLister {
+    type Cause = Infallible;
     fn list_tools(
         &self,
         server: &MCPServer,

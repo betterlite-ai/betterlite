@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_logging::callback_config::{CallbackVars, FeatureFlags};
@@ -31,6 +32,7 @@ use betterlite_logging::registry::{CallbackRegistry, Registration};
 use betterlite_logging::s3_transport::options::PartitionGranularity;
 use betterlite_models::decisions::Json;
 use betterlite_redact::secret::Redactor;
+use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use chrono::DateTime;
 use indexmap::IndexMap;
 use rand::SeedableRng as _;
@@ -42,7 +44,8 @@ use super::{start_logging, success_inputs};
 use crate::api::anthropic_messages_routes::tests::support::logging_state;
 use crate::app::tests::started_state;
 use crate::proxy_logging::adapters::limiter::loggers::logger_identity;
-use crate::routes::tests::state_for;
+use crate::proxy_logging::failure_ports::runtime::failure_runtime;
+use crate::routes::tests::{executor_and_shared, state_for};
 use crate::routing::router_observations::SUCCESS_CALLBACK_NAME;
 use crate::routing::routing_budgets::logger::CALLBACK_NAME;
 use crate::server::chat_setup::chat_executor;
@@ -207,6 +210,40 @@ fn later_logging_state() -> LoggingState {
     let redactor = Redactor::new(16).unwrap();
     let next_trace = || "trace-later".to_owned();
     LoggingState::new(init, setup, &redactor, next_trace, || Duration::ZERO).unwrap()
+}
+
+#[tokio::test]
+async fn failure_runtime_leaves_success_pricing_uninitialized() {
+    let config = loaded("");
+    let (executor, mut shared) = executor_and_shared(&config, BTreeMap::new(), None);
+    let reader = Arc::new(RecordingReader::default());
+    shared.live_secrets = live_with_reader(
+        Arc::clone(&reader),
+        Some(vec![PTU_COST_ATTRIBUTION_ENV_VAR.to_owned()]),
+        Arc::default(),
+    );
+    shared.secrets = Arc::clone(&shared.live_secrets.lookup);
+    let state = Arc::new(ServerState::new(
+        &config,
+        Arc::new(executor),
+        Arc::new(shared),
+    ));
+    reader.reads.lock().unwrap().clear();
+
+    failure_runtime(&state).unwrap();
+    assert!(reader.reads.lock().unwrap().is_empty());
+    assert!(state.chat_calls.cell.get().is_none());
+    assert!(success_inputs(&state).unwrap().cost.is_none());
+
+    let wiring = Slot::wiring(&state).unwrap();
+    assert!(wiring.success.cost.is_some());
+    assert!(Arc::ptr_eq(&wiring, &Slot::wiring(&state).unwrap()));
+    failure_runtime(&state).unwrap();
+    wiring.pipeline.stop().await;
+    assert_eq!(
+        *reader.reads.lock().unwrap(),
+        [PTU_COST_ATTRIBUTION_ENV_VAR]
+    );
 }
 
 #[tokio::test]
