@@ -23,10 +23,8 @@ use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_types::ports::Executor;
 use betterlite_sdk::router_call_types::{RouterCallType, RouterCallTypes};
-use betterlite_sdk::router_completion::{
-    RouterCompletion,
-    types::{AsyncAnswer, AttemptScope, SyncAnswer},
-};
+use betterlite_sdk::router_completion::RouterCompletion;
+use betterlite_sdk::router_completion::types::{AsyncAnswer, AttemptScope, SyncAnswer};
 use betterlite_sdk::router_generic::RouterGenericParts;
 use betterlite_sdk::router_single_calls::AsyncCall::{
     AdapterCompletion, Embedding, ImageGeneration, Rerank, Speech, TextCompletion, Transcription,
@@ -188,9 +186,11 @@ impl Endpoints {
                 return Python::attach(|py| async_answer(py, AsyncAnswer::Response(body)));
             }
         } else {
-            let call = Sync::TextCompletion(prompt);
-            let send = self.blocking.blocking_call(&model, call, args.clone());
-            let answer = send.await.map_err(failed)?;
+            let answer = self
+                .blocking
+                .blocking_call(&model, Sync::TextCompletion(prompt), args.clone())
+                .await
+                .map_err(failed)?;
             if let SyncAnswer::Response(body) = &answer
                 && let Some(handoff) = chat_handoff(body)
             {

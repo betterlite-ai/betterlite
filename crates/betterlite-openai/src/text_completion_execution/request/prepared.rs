@@ -1,14 +1,16 @@
-use super::{super::http::headers::Headers, CompletionFailure, Object, TransportRequest, convert};
+use super::{super::http::headers::Headers, CompletionFailure as Failure, INVALID_TYPE, Object};
 
 pub struct PreparedText {
-    pub request: TransportRequest,
+    pub request: super::TransportRequest,
     pub headers: Headers,
 }
 
 impl PreparedText {
-    pub fn from_chat(mut request: TransportRequest) -> Result<Self, CompletionFailure> {
+    pub fn from_chat(mut request: super::TransportRequest) -> Result<Self, Failure> {
         let fields = request.optional_params.remove("extra_headers");
-        let headers = convert::<Option<Headers>, _>(&fields)?.unwrap_or_default();
+        let headers = serde_json::from_value::<Option<Headers>>(fields.unwrap_or_default())
+            .map_err(|_err| Failure::new(400, INVALID_TYPE, "invalid extra_headers".to_owned()))?
+            .unwrap_or_default();
         Ok(Self { request, headers })
     }
 }
