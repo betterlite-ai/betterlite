@@ -1,9 +1,5 @@
-use super::super::{catalog::CompletionCatalog, http::headers::Headers};
-use super::{
-    CatalogCapabilities, ChatDeployment, CompletionFailure, CompletionRequest, Error, INVALID_TYPE,
-    Json, ModelCatalog, Object, Parameters, ProviderId, TransportRequest, Value, parameters,
-    prepare,
-};
+use super::super::http::headers::Headers;
+use super::{CompletionFailure, INVALID_TYPE, Object, TransportRequest};
 
 pub struct PreparedText {
     pub request: TransportRequest,
@@ -25,34 +21,4 @@ impl PreparedText {
 pub struct PreparedOptions {
     pub params: Object,
     pub headers: Headers,
-}
-
-pub(in crate::text_completion_execution) async fn provider_options(
-    deployment: &ChatDeployment,
-    request: &CompletionRequest,
-    streamed: bool,
-    (model, provider): (&str, ProviderId),
-    (catalog, sets): (&ModelCatalog, &CompletionCatalog),
-) -> Result<PreparedOptions, Error> {
-    let params = parameters(request, deployment, streamed)?;
-    let fields = &request.passthrough;
-    let direct = fields.get("base_model").and_then(Value::as_str);
-    let preparation = Parameters {
-        model,
-        provider,
-        base_model: direct.or_else(|| match &deployment.base_model {
-            Some(Json::Text(name)) => Some(name.as_str()),
-            Some(_) | None => fields.get("model_info")?.get("base_model")?.as_str(),
-        }),
-        supported: Vec::new(),
-        capabilities: catalog,
-        catalog: &CatalogCapabilities {
-            chat_models: sets.chat_models.clone(),
-            text_models: sets.text_models.clone(),
-        },
-        defaults: deployment.drop_policy.clone(),
-        global_drop_params: deployment.global_drop_params,
-    };
-    let headers = (&request.scoped_headers, request.extra_headers.as_ref());
-    prepare(preparation, params, headers).await
 }

@@ -33,8 +33,8 @@ use self::failure::PreparationError;
 use self::failure::{CompletionFailure, INTERNAL_ERROR, exception_text, transport_failure};
 use self::http::headers::ProtectedConstructor;
 use self::http::{HttpCompletionConstructor, UpstreamFacts};
-use self::request::prepared::{PreparedOptions, PreparedText, provider_options};
-use self::request::{fim_request, transport_request};
+use self::request::prepared::{PreparedOptions, PreparedText};
+use self::request::{fim_request, provider_options, transport_request};
 
 pub mod catalog;
 pub mod failure;

@@ -1,3 +1,4 @@
+use super::catalog::CompletionCatalog;
 use super::http::headers::{ExtraHeaders, ScopedHeaders};
 use crate::chat::deployment::request_params::merged_request;
 use crate::fireworks_ai_chat_params::supported::accepts_text_param;
@@ -133,17 +134,18 @@ where
     Ok(options.map(|Usage { include_usage }| StreamOptions { include_usage }))
 }
 
-pub(super) fn parameters(
-    request: &CompletionRequest,
+pub(super) async fn provider_options(
     deployment: &ChatDeployment,
+    request: &CompletionRequest,
     streamed: bool,
-) -> Result<Params, CompletionFailure> {
+    (model, provider): (&str, ProviderId),
+    (catalog, sets): (&ModelCatalog, &CompletionCatalog),
+) -> Result<PreparedOptions, Error> {
     // Only deployment defaults come from chat. Text accepts integer logprobs and token prompts.
     let empty = serde_json::from_str(r#"{"messages":[]}"#)
         .map_err(|error| CompletionFailure::new(400, INVALID_TYPE, error.to_string()))?;
     let mut params: Params = convert(&merged_request(deployment, &empty))?;
-    params.remove("stream");
-    params.remove("messages");
+    params.retain(|name, _| !matches!(name.as_str(), "stream" | "messages"));
     params.extend(convert::<Params, _>(request)?);
     for key in CONTROL_PARAMS.into_iter().chain(CUSTOM_PROMPT_PARAMS) {
         params.remove(key);
@@ -151,7 +153,26 @@ pub(super) fn parameters(
     if streamed {
         params.insert("stream".to_owned(), JsonValue::Bool(true));
     }
-    Ok(params)
+    let fields = &request.passthrough;
+    let direct = fields.get("base_model").and_then(Value::as_str);
+    let preparation = Parameters {
+        model,
+        provider,
+        base_model: direct.or_else(|| match &deployment.base_model {
+            Some(Json::Text(name)) => Some(name.as_str()),
+            Some(_) | None => fields.get("model_info")?.get("base_model")?.as_str(),
+        }),
+        supported: Vec::new(),
+        capabilities: catalog,
+        catalog: &CatalogCapabilities {
+            chat_models: sets.chat_models.clone(),
+            text_models: sets.text_models.clone(),
+        },
+        defaults: deployment.drop_policy.clone(),
+        global_drop_params: deployment.global_drop_params,
+    };
+    let headers = (&request.scoped_headers, request.extra_headers.as_ref());
+    prepare(preparation, params, headers).await
 }
 
 #[must_use]

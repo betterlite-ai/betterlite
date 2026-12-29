@@ -122,14 +122,12 @@ pub(crate) async fn prepare(
         api_key,
         globals,
     };
-    let mut deployment = session.resolved(
-        &declared(&declared_facts),
-        declared_facts.model,
-        declared_facts.provider,
-        declared_facts.globals,
-    )?;
+    let listed = declared(&declared_facts);
+    let mut deployment = session.resolved(&listed, &model, &provider, declared_facts.globals)?;
     deployment.litellm_model = requested;
-    deployment.global_drop_params = global_drop(session, arguments.global_drop_params.as_ref());
+    if !routed {
+        deployment.global_drop_params = global_drop(session, arguments.global_drop_params.as_ref());
+    }
     answer_for(session, &deployment, &arguments, &facts, routed).await
 }
 
