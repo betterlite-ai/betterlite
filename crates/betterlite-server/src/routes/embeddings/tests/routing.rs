@@ -377,6 +377,17 @@ async fn catalog_backfill_window(#[case] named: &str, #[case] full: bool) {
     }
 }
 
+#[tokio::test]
+async fn full_results_after_backfill() {
+    // At interval zero, each error-handler read has 200 local hits and 201 shared hits.
+    let ids = large_ids(400);
+    let rows: Vec<_> = ids.iter().map(|id| private("emb", id)).collect();
+    let (_redis, reader, writer) = replicas(&rows.join("\n"), Some(0.0_f64)).await;
+    fill(&writer, &ids, Some("z0")).await;
+    let message = exhausted(&reader, "emb", "11", COOLING).await;
+    assert!(message.contains(&format!("cooldown_list={ids:?}")));
+}
+
 struct DelayedRead {
     store: StoreCooldowns,
     key: &'static str,
