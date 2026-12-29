@@ -266,6 +266,38 @@ async fn bedrock_native_options(
 }
 
 #[rstest]
+#[case::request(
+    "input_type: search_query",
+    r#","encoding_format":"float","embeddingTypes":["binary"],"dimensions":1024,"embedding_dimension":256"#
+)]
+#[case::deployment(
+    "encoding_format: float, dimensions: 1024, embeddingTypes: [binary], embedding_dimension: 256",
+    ""
+)]
+#[case::mixed(
+    "embeddingTypes: [binary], embedding_dimension: 256",
+    r#","encoding_format":"float","dimensions":1024"#
+)]
+#[tokio::test]
+async fn cohere_keeps_mapped_options_with_amazon_keys(
+    #[case] options: &str,
+    #[case] overrides: &str,
+) {
+    let body = outbound_body(
+        "model: 'bedrock/cohere.embed-v4:0', aws_region_name: eu-west-1",
+        options,
+        Some("dimensions: 512"),
+        overrides,
+        r#"{"embeddings":[[0.25,0.5]],"meta":{"billed_units":{"input_tokens":5}}}"#,
+    )
+    .await;
+    assert_eq!(body["embedding_types"], json!(["float"]));
+    assert_eq!(body["output_dimension"], 1024_i32);
+    assert!(body.get("embeddingTypes").is_none());
+    assert!(body.get("embedding_dimension").is_none());
+}
+
+#[rstest]
 #[case::defaults("embeddingPurpose: null", "", 3072)]
 #[case::output(
     "embeddingPurpose: null",

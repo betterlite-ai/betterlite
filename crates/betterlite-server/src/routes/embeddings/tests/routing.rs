@@ -153,33 +153,83 @@ async fn virtual_group_exhaustion_uses_the_group_name_for_cooldowns() {
     assert_eq!(envelope["error"]["type"], "rate_limit_error");
 }
 
-#[tokio::test]
-async fn exhaustion_reads_the_cooldown_written_by_another_replica() {
+async fn shared_cooldown_app(rows: &str, ids: &[String]) -> (Router, FakeRedis) {
     let redis = FakeRedis::try_start().await.unwrap();
     let settings = format!(
         "router_settings: {{redis_host: 127.0.0.1, redis_port: {}}}",
         redis.port()
     );
-    let rows = PRIVATE.replace("model_name: internal", "model_name: emb");
-    let state = catalog_state(&rows, &rows, &settings);
+    let state = catalog_state(rows, rows, &settings);
     let writer = Runtime::new(&state.config, Arc::clone(&state.shared.router)).unwrap();
-    writer
-        .cooldowns
-        .cooldowns
+    for id in ids {
+        writer
+            .cooldowns
+            .cooldowns
+            .add(id, "busy", 429, Some(37.0_f64))
+            .await
+            .unwrap();
+    }
+    let reader = state.token_limits.as_ref().unwrap();
+    assert!(reader.cooldowns.local_cooling_ids(ids).unwrap().is_empty());
+    let app = adapters::routes(state).layer(Extension(caller_through_key_stage("{}")));
+    (app, redis)
+}
+
+#[tokio::test]
+async fn exhaustion_reads_the_cooldown_written_by_another_replica() {
+    let rows = PRIVATE.replace("model_name: internal", "model_name: emb");
+    let (app, _redis) = shared_cooldown_app(&rows, &[String::from("private")]).await;
+    let (headers, answer) = exchange(app, adapters::TEXT, StatusCode::TOO_MANY_REQUESTS).await;
+    assert_eq!(headers["retry-after"], "37");
+    let envelope: JsonValue = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(envelope["error"]["type"], "all_deployments_in_cooldown");
+}
+
+#[tokio::test]
+async fn shared_cooldowns_outlive_local_cache_capacity() {
+    let mut ids: Vec<_> = (0_u16..200).map(|index| format!("z{index}")).collect();
+    let mut rows: Vec<_> = ids
+        .iter()
+        .map(|id| {
+            format!("- {{model_name: other, model_info: {{id: {id}}}, litellm_params: {{{HUB}}}}}")
+        })
+        .collect();
+    ids.push(String::from("a"));
+    rows.push(
+        PRIVATE
+            .replace("model_name: internal", "model_name: emb")
+            .replace("id: private", "id: a"),
+    );
+    let (app, _redis) = shared_cooldown_app(&rows.join("\n"), &ids).await;
+    let (headers, answer) = exchange(app, adapters::TEXT, StatusCode::TOO_MANY_REQUESTS).await;
+    assert_eq!(headers["retry-after"], "37");
+    let envelope: JsonValue = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(envelope["error"]["type"], "all_deployments_in_cooldown");
+}
+
+#[tokio::test]
+async fn exhaustion_uses_only_the_named_groups_shortest_cooldown() {
+    let first = PRIVATE.replace("model_name: internal", "model_name: emb");
+    let second = first.replace("id: private", "id: second");
+    let other = PRIVATE.replace("id: private", "id: other");
+    let rows = format!("{first}\n{second}\n{other}");
+    let state = catalog_state(&rows, &rows, "");
+    let cache = &state.token_limits.as_ref().unwrap().cooldowns.cooldowns;
+    cache
         .add("private", "busy", 429, Some(37.0_f64))
         .await
         .unwrap();
-    let reader = state.token_limits.as_ref().unwrap();
-    assert!(
-        reader
-            .cooldowns
-            .local_cooling_ids(&[String::from("private")])
-            .unwrap()
-            .is_empty()
-    );
+    cache
+        .add("second", "busy", 429, Some(29.0_f64))
+        .await
+        .unwrap();
+    cache
+        .add("other", "busy", 429, Some(11.0_f64))
+        .await
+        .unwrap();
     let app = adapters::routes(state).layer(Extension(caller_through_key_stage("{}")));
     let (headers, answer) = exchange(app, adapters::TEXT, StatusCode::TOO_MANY_REQUESTS).await;
-    assert_eq!(headers["retry-after"], "37");
+    assert_eq!(headers["retry-after"], "29");
     let envelope: JsonValue = serde_json::from_slice(&answer).unwrap();
     assert_eq!(envelope["error"]["type"], "all_deployments_in_cooldown");
 }
