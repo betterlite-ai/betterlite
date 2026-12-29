@@ -1,9 +1,8 @@
-use super::edits::Live;
-use super::{NativeErrorPayload, encode, invalid, native};
+use super::{Arc, Live, Payload, PyErr, PyResult, Python, Reply, Strategy, selection::View};
+use super::{encode, get_runtime, invalid, native};
 use betterlite_config::sections::router_weights::Weights;
 use betterlite_models::decisions::Json;
 use betterlite_prompts::arguments::json::{Json as Field, Object};
-use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_catalog::error::CatalogLookupError as Lookup;
 use betterlite_router::lar1_routing::metadata::Lar1Metadata;
 use betterlite_router::model_group_info::fields::text_list;
@@ -11,15 +10,12 @@ use betterlite_router::model_group_usage::access_filter::KeyGrants;
 use betterlite_router::router_core::{error::RoutingError, pipeline::StrategyRoute as Route};
 use betterlite_router::static_eligibility::error::EligibilityError;
 use betterlite_router::static_eligibility::request::RequestFacts as Facts;
-use betterlite_router::strategy::{self, Strategy as Selector, StrategyContext};
+use betterlite_router::strategy::{self, Strategy as Selector, StrategyContext as Context};
 use betterlite_router::strategy_dispatch::override_resolution::resolve;
-use betterlite_router::strategy_dispatch::strategy::RoutingStrategy as Strategy;
 use betterlite_router::strategy_dispatch::types::{Resolution, RoutingRequest};
 use betterlite_tokenizer::count::request::{Message, TextInput, TokenRequest};
-use pyo3::{PyErr, PyResult, Python, types::PyAnyMethods as _};
-use pyo3_async_runtimes::tokio::get_runtime;
+use pyo3::types::PyAnyMethods as _;
 use serde::Deserialize;
-use std::sync::Arc;
 use tokio::{task::JoinSet, time::timeout};
 #[derive(Deserialize)]
 pub(super) struct Selection {
@@ -58,13 +54,11 @@ impl Options {
         let metadata = self.prompt.get(bucket)?.as_object()?;
         let key = metadata.get("user_api_key_auth")?.as_object()?;
         let names = |field: &str| {
-            let Some(Field::List(list)) = key.get(field) else {
+            let Some(Field::List(rows)) = key.get(field) else {
                 return Vec::new();
             };
-            list.iter()
-                .filter_map(Field::as_str)
-                .map(str::to_owned)
-                .collect()
+            let strings = rows.iter().filter_map(Field::as_str);
+            strings.map(str::to_owned).collect()
         };
         Some(KeyGrants {
             models: names("models"),
@@ -82,8 +76,8 @@ impl Options {
         let fields = self.prompt.get("metadata").and_then(Field::as_object);
         let lar1 = fields.and_then(|metadata| metadata.get("lar1"));
         let bytes = lar1.map(serde_json::to_vec).transpose().map_err(invalid)?;
-        let metadata = bytes.as_deref().map(Lar1Metadata::from_request_metadata);
-        Ok(metadata.unwrap_or_default())
+        let value = bytes.as_deref().map(Lar1Metadata::from_request_metadata);
+        Ok(value.unwrap_or_default())
     }
     pub(super) fn inputs(&mut self, messages: Option<Vec<Json>>, input: Option<Json>) -> Facts {
         Facts {
@@ -152,50 +146,40 @@ pub(super) async fn count(live: &Live, facts: &Facts, mode: Strategy) -> Option<
     };
     timeout(live.timeout, task).await.ok()?
 }
-pub(super) async fn select_healthy(
-    live: &Live,
-    catalog: &DeploymentCatalog,
-    context: StrategyContext<'_>,
-    sync: bool,
-    pinned: Option<bool>,
-) -> PyResult<String> {
-    let (model, rows) = (context.model_group, context.deployments);
-    let request = context.route.request;
-    let named = !request.specific_deployment && !catalog.model_names.contains(request.model);
+pub(super) async fn select_healthy(view: &View, ctx: Context<'_>, sync: bool) -> Reply {
+    let (model, rows) = (ctx.model_group, ctx.deployments);
+    let request = ctx.route.request;
+    let named = !request.specific_deployment && !view.snapshot.model_names.contains(request.model);
+    let pinned = !sync && view.options.pinned == Some(true);
     if let [row] = rows
-        && ((!sync && pinned == Some(true)) || (named && row.id() == Some(request.model)))
+        && (pinned || (named && row.id() == Some(request.model)))
     {
         return encode(&row.to_json());
     }
     // Sync cost routing and groups configured with LAR-1 have no pool selector.
-    let mode = context.resolution.strategy;
+    let mode = ctx.resolution.strategy;
     if mode != Strategy::Lar1
         && (!sync || mode != Strategy::CostBasedRouting)
         && let Some(selector) = Selector::of(mode)
     {
-        let mut random = (live.random)()?;
-        let index = strategy::select(selector, context, &mut random)
-            .await
-            .map_err(|error| routing_error(model, &error))?;
+        let mut random = (view.live.random)()?;
+        let result = strategy::select(selector, ctx, &mut random).await;
+        let index = result.map_err(|error| routing_error(model, &error))?;
         if let Some(row) = rows.get(index) {
             return encode(&row.to_json());
         }
     }
-    Err(limit(live, catalog, model))
+    limit(view, model)
 }
-pub(super) fn limit(live: &Live, catalog: &DeploymentCatalog, model: &str) -> PyErr {
-    let lookup = live.router.catalog_queries(catalog).lookup;
+pub(super) fn limit(view: &View, model: &str) -> Reply {
+    let live = &view.live;
+    let lookup = live.router.catalog_queries(&view.snapshot).lookup;
     let keys = lookup.get_model_ids(Some(model), false);
-    let ids = match text_list(&Json::List(keys), "model_ids") {
-        Ok(ids) => ids,
-        Err(error) => return invalid(error),
-    };
+    let ids = text_list(&Json::List(keys), "model_ids").map_err(invalid)?;
     let delay = live.services.min_cooldown(&ids);
     let details = (model, delay, false, live.services.cooldown_list(), ids);
-    match encode(&details) {
-        Ok(text) => native(NativeErrorPayload::plain("RouterRateLimitError", text)),
-        Err(failure) => failure,
-    }
+    let body = encode(&details)?;
+    Err(native(Payload::plain("RouterRateLimitError", body)))
 }
 pub(super) fn routing_error(model: &str, error: &RoutingError) -> PyErr {
     let (kind, status, name) =
@@ -212,7 +196,7 @@ pub(super) fn routing_error(model: &str, error: &RoutingError) -> PyErr {
         } else {
             return invalid(error);
         };
-    let mut payload = NativeErrorPayload::plain(kind, error.to_string());
+    let mut payload = Payload::plain(kind, error.to_string());
     payload.model = Some(name.to_owned());
     payload.status_code = Some(status);
     native(payload)

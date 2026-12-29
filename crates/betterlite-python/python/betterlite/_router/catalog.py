@@ -93,34 +93,31 @@ class RouterCatalog:
 
     @cached_property
     def _catalog(self) -> NativeRouterCatalog:
-        with native_errors():
-            initial = _Attributes.model_validate(self, from_attributes=True)
-            data = initial.model_dump_json(exclude_unset=True)
-            return NativeRouterCatalog(self._native_router, data)
+        initial = _Attributes.model_validate(self, from_attributes=True)
+        data = initial.model_dump_json(exclude_unset=True)
+        return NativeRouterCatalog(self._native_router, data)
 
     @contextmanager
     def _change(self) -> Iterator[NativeRouterCatalog]:
         with native_errors():
-            catalog = self._catalog
+            live = self._catalog
             try:
-                yield catalog
+                yield live
             finally:
-                rows, names, state = _CATALOG.validate_json(catalog.attributes())
-                self.model_list, self.model_names = rows, names
-                self.num_retries, self.retry_after = state.num_retries, state.retry_after
-                self.timeout, self.cooldown_time = state.timeout, state.cooldown_time
-                if state.max_retries is not None:
-                    self.max_retries = state.max_retries
-                self.allowed_fails = state.allowed_fails
-                self.model_group_alias = state.model_group_alias
-                self.model_group_retry_policy = state.model_group_retry_policy
-                self.routing_strategy_args = state.routing_strategy_args
-                self.enable_tag_filtering = state.enable_tag_filtering
-                self.enable_weighted_failover = state.enable_weighted_failover
-                self.tag_routing_prefix = state.tag_routing_prefix
-                self.retry_policy = state.retry_policy
-                self.routing_strategy = state.routing_strategy
-                regular, context = state.fallbacks, state.context_window_fallbacks
+                self.model_list, self.model_names, cfg = _CATALOG.validate_json(live.attributes())
+                self.num_retries, self.allowed_fails = cfg.num_retries, cfg.allowed_fails
+                self.timeout, self.cooldown_time = cfg.timeout, cfg.cooldown_time
+                if cfg.max_retries is not None:
+                    self.max_retries = cfg.max_retries
+                self.model_group_alias = cfg.model_group_alias
+                self.model_group_retry_policy = cfg.model_group_retry_policy
+                self.routing_strategy_args = cfg.routing_strategy_args
+                self.enable_tag_filtering = cfg.enable_tag_filtering
+                self.enable_weighted_failover = cfg.enable_weighted_failover
+                self.tag_routing_prefix = cfg.tag_routing_prefix
+                self.routing_strategy, self.retry_policy = cfg.routing_strategy, cfg.retry_policy
+                self.retry_after = cfg.retry_after
+                regular, context = cfg.fallbacks, cfg.context_window_fallbacks
                 self.fallbacks = [] if regular is None else regular
                 self.context_window_fallbacks = [] if context is None else context
 
@@ -173,9 +170,8 @@ class RouterCatalog:
 
     def get_model_list(self, model_name: str | None = None, team_id: str | None = None) -> _Rows:
         with native_errors():
-            return _ROWS.validate_json(
-                self._catalog.model_list(json.dumps(model_name), json.dumps(team_id))
-            )
+            rows = self._catalog.model_list(json.dumps(model_name), json.dumps(team_id))
+            return _ROWS.validate_json(rows)
 
     def get_model_access_groups(
         self, model_name: str | None = None, model_access_group: str | None = None,

@@ -1,20 +1,19 @@
-use super::{decode, invalid};
-use betterlite_config::sections::deployment_construction::RouterConstruction;
+use super::{Arc, DeploymentSpec, Duration, PyResult, RouterConstruction, RouterParams};
+use super::{RouterTokenLimits, Semaphore, StdRng, TimeZoneDatabase, decode, invalid};
 use betterlite_context::bedrock_model::get_bedrock_base_model;
 use betterlite_models::model_catalog_keys::ModelCostKeys as Keys;
 use betterlite_models::model_registration::{
-    CostMapFetcher, JsonObject as Row, ModelCostEntries, ModelInfoLookup, ModelRegistry,
-    RegistrationEnvironment,
+    CostMapFetcher, JsonObject as Row, ModelCostEntries, ModelInfoLookup,
+    ModelRegistry as Registry, RegistrationEnvironment,
 };
-use betterlite_models::resolution::{ResolutionRequest, resolve};
 use betterlite_router::access_windows::window::access_windows_config_error;
-use betterlite_router::catalog_updates::catalog::{CatalogHandle, DeploymentCatalog};
+use betterlite_router::catalog_updates::catalog::{CatalogHandle as Handle, DeploymentCatalog};
 use betterlite_router::catalog_updates::updater::{CatalogEffects, CatalogUpdater};
 use betterlite_router::catalog_updates::{admission::admit_provider, entries::ModelEntry};
 use betterlite_router::deployment_clients::mismatch::credential_mismatch_warning;
 use betterlite_router::deployment_identity::construct::{Construction, ConstructionPolicy};
-use betterlite_router::deployment_identity::error::InvalidDeployment;
-use betterlite_router::deployment_identity::{params::require_model, spec::DeploymentSpec};
+use betterlite_router::deployment_identity::error::InvalidDeployment::{self, Rejected};
+use betterlite_router::deployment_identity::params::require_model;
 use betterlite_router::deployment_pricing::PricingInputs;
 use betterlite_router::model_catalog_lookup::{cache::CacheClear as _, fields::text};
 use betterlite_router::router_core::services::RouteServices;
@@ -22,18 +21,11 @@ use betterlite_router::static_eligibility::environment::active_in_environment;
 use betterlite_router::strategy_router_kind::classify_strategy_router_model;
 use betterlite_router_ports::proxy_router::construction::NoFetchError;
 use betterlite_router_ports::proxy_router::model_info::tables::live_registration_info;
-use betterlite_router_ports::proxy_router::pre_call_inputs::{RouterParams, RouterTokenLimits};
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_sdk::call_wrapper::ports::WrapperClock;
 use betterlite_tokenizer::count::Counter;
 use futures_util::FutureExt as _;
-use jiff::tz::TimeZoneDatabase;
-use pyo3::PyErr;
-use rand::rngs::StdRng;
-use std::future::ready;
-use std::sync::{Arc, PoisonError};
-use std::time::Duration;
-use tokio::sync::Semaphore;
+use std::{future::ready, sync::PoisonError};
 pub(super) enum Edit {
     Set(Vec<ModelEntry>),
     Add(DeploymentSpec),
@@ -53,7 +45,7 @@ pub(super) struct Live {
     pub(super) timezones: TimeZoneDatabase,
     pub(super) clock: Arc<dyn WrapperClock>,
     pub(super) new_id: fn() -> String,
-    pub(super) random: fn() -> Result<StdRng, PyErr>,
+    pub(super) random: fn() -> PyResult<StdRng>,
 }
 type CostMap = Result<ModelCostEntries, NoFetchError>;
 impl CostMapFetcher for Live {
@@ -73,34 +65,21 @@ impl ModelInfoLookup for Live {
 type Validation<T> = Result<T, InvalidDeployment>;
 impl ConstructionPolicy for Live {
     fn check_access_windows(&self, model_info: &Row, model_name: &str) -> Validation<()> {
-        let problem = access_windows_config_error(model_info, model_name, &self.timezones);
-        if let Some(message) = problem {
-            return Err(InvalidDeployment::Rejected { message });
-        }
-        Ok(())
+        let issue = access_windows_config_error(model_info, model_name, &self.timezones);
+        issue.map_or(Ok(()), |message| Err(Rejected { message }))
     }
     fn is_active_for_environment(&self, model_info: &Row) -> Validation<bool> {
-        active_in_environment(model_info, self.config.environment.as_deref()).map_err(|error| {
-            InvalidDeployment::Rejected {
-                message: error.to_string(),
-            }
+        let active = active_in_environment(model_info, self.config.environment.as_deref());
+        active.map_err(|error| Rejected {
+            message: error.to_string(),
         })
     }
     #[cfg_attr(test, mutants::skip)]
     fn warn_credential_mismatch(&self, model_name: &str, litellm_params: &Row) {
-        let Some(model) = text(litellm_params, "model") else {
-            return;
-        };
-        let request = ResolutionRequest {
-            model,
-            custom_llm_provider: text(litellm_params, "custom_llm_provider"),
-            api_base: None,
-            api_key: None,
-        };
-        if let Ok(found) = resolve(&request, &self.router.lookup.resolution())
-            && let Some(message) =
-                credential_mismatch_warning(model_name, litellm_params, Some(found.provider.slug()))
-        {
+        let custom = text(litellm_params, "custom_llm_provider");
+        let inferred = text(litellm_params, "model").and_then(|name| (self.router.inferred)(name));
+        let provider = custom.or(inferred.as_deref());
+        if let Some(message) = credential_mismatch_warning(model_name, litellm_params, provider) {
             tracing::warn!("{message}");
         }
     }
@@ -126,20 +105,16 @@ impl CatalogEffects for Live {
         self.router.access_groups.clear();
     }
 }
+type Change = PyResult<Option<DeploymentSpec>>;
 impl Live {
-    pub(super) fn deployment(&self, body: &str) -> Result<DeploymentSpec, PyErr> {
+    pub(super) fn deployment(&self, body: &str) -> PyResult<DeploymentSpec> {
         let entry: ModelEntry = decode(body)?;
         let params = entry.litellm_params;
         require_model(&params).map_err(invalid)?;
         let (name, info) = (entry.model_name, entry.model_info);
         DeploymentSpec::new(name, params, info, entry.extra, self.new_id).map_err(invalid)
     }
-    async fn edit(
-        &self,
-        registry: &mut ModelRegistry,
-        handle: &CatalogHandle,
-        edit: Edit,
-    ) -> Result<Option<DeploymentSpec>, PyErr> {
+    async fn edit(&self, registry: &mut Registry, handle: &Handle, edit: Edit) -> Change {
         let context = self.router.lookup.resolution();
         let environment = RegistrationEnvironment {
             lookup: self,
@@ -172,7 +147,7 @@ impl Live {
         }
         .map_err(invalid)
     }
-    pub(super) fn apply(&self, edit: Edit) -> Result<Option<DeploymentSpec>, PyErr> {
+    pub(super) fn apply(&self, edit: Edit) -> Change {
         let router = &self.router;
         let reset = matches!(edit, Edit::Set(_));
         let registration = !matches!(edit, Edit::Delete(_));
@@ -180,7 +155,7 @@ impl Live {
         let lock = router.registry.lock();
         let mut registry = lock.unwrap_or_else(PoisonError::into_inner);
         let initial = router.catalog_snapshot();
-        let next = CatalogHandle::from(Arc::clone(&initial));
+        let next = Handle::from(Arc::clone(&initial));
         // B6022 uses the bundled cost map. Its lookups finish without suspending the registry owner.
         let update = self.edit(&mut registry, &next, edit).now_or_never();
         let answer = update.ok_or_else(|| invalid("deployment registration did not finish"))??;

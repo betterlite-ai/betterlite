@@ -1,15 +1,13 @@
-use super::edits::Live;
 use super::request::{Options, Selection, choose, count, limit, routing_error, select_healthy};
-use super::{NativeRouterCatalog, arguments, encode, invalid};
+use super::{Arc, BTreeMap, DeploymentSpec, JsonValue, Live, NativeRouterCatalog};
+use super::{PyResult, Reply, Strategy, encode, invalid, settings_target};
 use Strategy::{ProviderBudgetRouting, UsageBasedRouting};
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::RouterFallback;
 use betterlite_router::access_windows::reservation::reserved_deployments;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_catalog::error::CatalogLookupError as LookupError;
 use betterlite_router::deployment_catalog::lookup::CatalogResolver;
 use betterlite_router::deployment_catalog::types::{Authority, CandidateView};
-use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::fallback_attempts::targets::target_model_group;
 use betterlite_router::lar1_routing::strategy::{Lar1Strategy, pick, sync_deployment};
 use betterlite_router::model_catalog_lookup::{alias::AliasMap, listing::get_all_deployments};
@@ -18,29 +16,26 @@ use betterlite_router::retry_policy::fallback::first_default_fallback;
 use betterlite_router::router_core::error::RoutingError;
 use betterlite_router::router_core::pipeline::{self, Resolved, StrategyRoute, healthy};
 use betterlite_router::router_core::route::{RouteContext as Context, RoutePolicy, RouteRequest};
-use betterlite_router::router_core::services::{
-    Cancelled, CoolingDeploymentsFuture as Cooling, RouteServices,
-};
+use betterlite_router::router_core::services::RouteServices;
+use betterlite_router::router_core::services::{Cancelled, CoolingDeploymentsFuture as Cooling};
 use betterlite_router::routing_groups::{index::RoutingGroupIndex, priority::prioritized};
 use betterlite_router::static_eligibility::request::RequestFacts;
 use betterlite_router::strategy::StrategyContext;
 use betterlite_router::strategy_dispatch::groups::{RoutingGroups, RoutingScope};
 use betterlite_router::strategy_dispatch::service::StrategyDispatch;
-use betterlite_router::strategy_dispatch::strategy::RoutingStrategy as Strategy;
 use betterlite_router::strategy_dispatch::types::{Resolution, StrategyOverride};
 use betterlite_router::tag_routing::deployment::TagDeployment;
 use betterlite_router::tag_routing::service::{TagPolicy, TagRequest, TagRouter};
 use betterlite_router::tag_routing::{error::TagRoutingError, request::RequestKwargs};
-use pyo3::{PyResult, exceptions::PyNotImplementedError};
+use pyo3::exceptions::PyNotImplementedError;
 use serde::Deserialize as _;
-use std::{collections::BTreeMap, mem::replace, sync::Arc};
+use std::mem::replace;
 use tokio::sync::OnceCell;
-type Reply = PyResult<String>;
 type Rows = Vec<DeploymentSpec>;
 type Pool = Result<Rows, LookupError>;
-struct View {
-    live: Arc<Live>,
-    snapshot: Arc<DeploymentCatalog>,
+pub(super) struct View {
+    pub(super) live: Arc<Live>,
+    pub(super) snapshot: Arc<DeploymentCatalog>,
     aliases: BTreeMap<String, String>,
     alias_map: AliasMap,
     disabled: bool,
@@ -48,7 +43,7 @@ struct View {
     fallbacks: Vec<RouterFallback>,
     model: String,
     lar1: Lar1Strategy,
-    options: Options,
+    pub(super) options: Options,
     facts: RequestFacts,
     specific: bool,
     strategy: Strategy,
@@ -71,14 +66,13 @@ impl CandidateView for View {
         Some(rows)
     }
     fn filter_access_groups(&self, model: &str, deployments: Rows, team_id: Option<&str>) -> Rows {
-        let primary = self.options.grants("metadata");
-        let secondary = self.options.grants("litellm_metadata");
+        let [auth, sdk] = ["metadata", "litellm_metadata"].map(|key| self.options.grants(key));
         let grants = access::AccessFilterRequest {
             model,
             team_id,
             deployments: &deployments,
-            metadata: primary.as_ref(),
-            litellm_metadata: secondary.as_ref(),
+            metadata: auth.as_ref(),
+            litellm_metadata: sdk.as_ref(),
         };
         let router = &self.live.router;
         let mut lookup = router.catalog_queries(&self.snapshot).lookup;
@@ -106,10 +100,8 @@ impl RouteServices for View {
         self.live.services.cooling_deployments(ids)
     }
     fn filter_deployments(&self, deployments: Rows) -> Result<Rows, Cancelled> {
-        let resolved = self
-            .fallback
-            .get()
-            .map_or_else(|| self.group(false), String::as_str);
+        let fallback = self.fallback.get().map(String::as_str);
+        let resolved = fallback.unwrap_or_else(|| self.group(false));
         let model = if self.specific { &self.model } else { resolved };
         let kwargs = RequestKwargs::from_object(&self.options.prompt, model);
         let configured = get_all_deployments(&self.snapshot, model, None, None);
@@ -171,7 +163,7 @@ impl Picker {
                 specific: request.specific_deployment.unwrap_or_default(),
                 live: Arc::clone(&target.live),
                 snapshot: target.live.router.catalog_snapshot(),
-                aliases: arguments::resolved(&target.aliases),
+                aliases: settings_target::resolved(&target.aliases),
                 groups: index.clone(),
                 model: request.model,
                 fallbacks: fallbacks.unwrap_or_default(),
@@ -229,16 +221,14 @@ impl Picker {
         view.facts.input = input.or_else(|| view.options.input.take());
         let request = view.request(sync);
         let context = view.context(&request, sync);
-        let pool = healthy::pool(&context, resolved).await;
-        let rows = pool.map_err(|error| {
-            if let Some(mismatch) = view.mismatch.get() {
-                return invalid(mismatch);
+        let rows = match healthy::pool(&context, resolved).await {
+            Ok(rows) => rows,
+            Err(RoutingError::NoDeployment(reason)) => return limit(view, &reason.model),
+            Err(error) => {
+                let tags = view.mismatch.get();
+                return Err(tags.map_or_else(|| routing_error(&view.model, &error), invalid));
             }
-            if let RoutingError::NoDeployment(reason) = &error {
-                return limit(&view.live, &view.snapshot, &reason.model);
-            }
-            routing_error(&view.model, &error)
-        })?;
+        };
         let Some(resolution) = choice.as_ref() else {
             return view.classify(&rows);
         };
@@ -249,8 +239,7 @@ impl Picker {
             dispatch: &mut self.dispatch,
             resolution,
         };
-        let pinned = view.options.pinned;
-        select_healthy(&view.live, &view.snapshot, selector, sync, pinned).await
+        select_healthy(view, selector, sync).await
     }
 }
 impl View {
