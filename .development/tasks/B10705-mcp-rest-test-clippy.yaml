@@ -1,5 +1,5 @@
 id: B10705
-title: "Fix six Clippy errors in the MCP REST tool tests"
+title: "Fix the Clippy errors B10660 and B10681 left in tests on main"
 description: >-
   B10660 (PR 4854, f39c2a4f8d8) merged before lint finished. On main,
   Clippy --all-targets now reports six errors in betterlite-server tests.
@@ -20,11 +20,22 @@ description: >-
   At line 389 replace serde_json::json! with JsonMap::new() and insert
   "tags" with JsonValue::Array(vec![JsonValue::String("spent".to_owned())]).
   Insert JsonValue::Object(metadata) under "metadata" in data.
+
+
+  B10681 (5ae543e43eb) left 83 more errors on main in
+  betterlite-config sections/deployment_request_params/tests.rs: every json! literal
+  in the rstest cases expands to the disallowed serde_json::Map and Into::into and
+  to default numeric fallback. Change those #[case] expected values to raw JSON
+  strings (r#"{"truncate":0}"#) typed &str, and parse each one once in the test
+  body with serde_json::from_str::<JsonValue>(expected).unwrap(), the way
+  betterlite-server tests do. Keep every case name and every expected value. Drop
+  the json import when nothing uses it.
 scope:
   paths:
     - crates/betterlite-server/src/api/mcp_rest_tools/tests.rs
     - crates/betterlite-server/src/app/mcp/rest/tools/listing/tests.rs
     - crates/betterlite-server/src/app/mcp/rest/tools/logs/tests.rs
+    - crates/betterlite-config/src/sections/deployment_request_params/tests.rs
   lint_tables: false
 references:
   - url: https://github.com/betterlite-ai/betterlite/blob/f39c2a4f8d813db76cb75feccede8a4e7145bcf2/crates/betterlite-server/src/api/mcp_rest_tools/tests.rs#L182-L207
@@ -62,6 +73,9 @@ checks:
         grep -qF 'impl PreCallHooks<Self> for Exhausted' "$file" &&
         grep -qF 'impl TagBudgets<Self> for Exhausted' "$file" &&
         ! grep -nE 'serde_json::(Map|json!)|\.into\(\)' "$file"
+    - id: config-json-cases
+      why: The deployment request param tests must not use json! literals.
+      run: "! grep -n 'json!' crates/betterlite-config/src/sections/deployment_request_params/tests.rs"
 oracle_cases: []
 deviations: []
 out_of_scope:
@@ -71,5 +85,5 @@ pitfalls:
   - Keep the spent tag in a one-element array so check_tags still exercises the same budget rejection.
 review_level: standard
 budget:
-  max_changed_lines: 40
+  max_changed_lines: 160
   max_new_expects: 0
