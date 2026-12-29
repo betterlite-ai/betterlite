@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod declared_ids;
+mod deployment_sync;
 mod plugins;
 mod pre_overlay;
 mod startup;
@@ -39,6 +40,7 @@ use super::plugins::BootPlugins;
 use super::raw;
 use crate::config_boot::test_support::{capture_logs, managed_state, secret_lookup};
 use crate::db_object_sync::search_tools::error::SearchToolsError;
+use crate::lifespan::tests::handoff_support::{PLAIN, start_handoff};
 
 const HEURISTIC_LIMIT_MESSAGE: &str = "config.yaml model_list: At most 1 auto-router(s) with classifier_type 'heuristic_v2' can be registered but this would make 2. Use classifier_type 'heuristic' for this router or remove an existing heuristic_v2 router. A LiteLLM license with the 'auto_router' feature lifts the limit.";
 
@@ -832,4 +834,24 @@ fn model_list_shape_errors_stop_startup() {
     inject(&mut null_list, "model_list", ConfigValue::Null);
     run_without_cache(&env, &mut null_list).expect("a null model list is empty");
     assert!(env.router().is_some());
+}
+
+#[tokio::test]
+async fn startup_reloads_the_router_over_the_executor_store() {
+    let handoff = start_handoff(PLAIN).await;
+    let startup = handoff.startup.as_ref().unwrap();
+    let installed = startup.started.router.get().unwrap();
+    let service = &startup.started.model_sync.cost_map;
+    let sync = startup.started.model_reconcile_lock.try_lock().unwrap();
+    assert!(startup.started.router.reconcile_lock.try_lock().is_err());
+    drop(sync);
+    assert!(Arc::ptr_eq(
+        &startup.chat.model_cost,
+        &installed.lookup.model_cost
+    ));
+    let before = installed.cost_map_snapshot();
+    let snapshot = service.current.load();
+    service.registrations.reapply(&snapshot).unwrap();
+    assert!(!Arc::ptr_eq(&before, &installed.cost_map_snapshot()));
+    handoff.stop().await;
 }

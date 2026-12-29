@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::convert::Infallible;
 use std::sync::{Arc, MutexGuard, PoisonError};
 
@@ -21,6 +22,7 @@ use betterlite_router::deployment_model_info::metadata::{
 };
 use futures_util::FutureExt as _;
 
+use super::construction::RouterCosts;
 use super::router::ProxyRouter;
 use live_snapshot::LiveCostSnapshot;
 use record::{RecordTables, full_model_info};
@@ -62,7 +64,7 @@ struct ModelInfoTables<'call, 'resolution> {
     metadata: &'call RouterMetadata,
     known: &'call dyn KnownModelNames,
 }
-// litellm.get_model_info for the deployments being built, over the bundled cost map a request would read.
+// litellm.get_model_info for the deployments being built, over the adopted cost map.
 pub(super) struct RouterModelInfo<'call, 'resolution> {
     pub(super) cost_map: &'call ModelCostMap,
     pub(super) resolution: &'call ResolutionContext<'resolution>,
@@ -111,15 +113,18 @@ impl ModelInfoLookup for RouterModelInfo<'_, '_> {
 }
 
 // The tables one installed-router read borrows: its catalog snapshot, resolver, port and registration registry.
-pub struct InstalledRouter<'router> {
+pub struct InstalledRouter<'router, 'view> {
+    pub costs: Arc<RouterCosts>,
+    pub context: OnceCell<ResolutionContext<'view>>,
     pub snapshot: Arc<DeploymentCatalog>,
+    // Fixed SDK callers borrow this field directly. Metadata resolves over the locked registry's catalog.
     pub resolution: ResolutionContext<'router>,
     pub discovery: &'router DiscoveryCache,
     pub source: RouterModelMetadata<'router>,
     pub registry: MutexGuard<'router, ModelRegistry>,
 }
 
-impl<'router> InstalledRouter<'router> {
+impl<'router, 'view> InstalledRouter<'router, 'view> {
     #[must_use]
     pub fn new(router: &'router ProxyRouter) -> Self {
         let registry = router
@@ -127,6 +132,8 @@ impl<'router> InstalledRouter<'router> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         Self {
+            costs: router.costs(),
+            context: OnceCell::new(),
             snapshot: router.catalog_snapshot(),
             resolution: router.lookup.resolution(&router.lookup_snapshot),
             discovery: &router.discovery,
@@ -138,14 +145,20 @@ impl<'router> InstalledRouter<'router> {
     // the metadata the deployment read and the group aggregation both borrow
     #[must_use]
     pub fn metadata<'read, 'catalog>(
-        &'read self,
+        &'view self,
         catalog: &'read CatalogSnapshot<'catalog>,
-    ) -> InstalledRouterMetadata<'read, 'catalog, 'router, RouterModelMetadata<'router>> {
+    ) -> InstalledRouterMetadata<'read, 'catalog, 'view, RouterModelMetadata<'router>>
+    where
+        'view: 'read,
+    {
+        let resolution = self
+            .context
+            .get_or_init(|| self.source.router.lookup.resolution(&self.costs.snapshot));
         InstalledRouterMetadata {
             snapshot: catalog,
             discovery: self.discovery,
             registry: &self.registry,
-            resolution: &self.resolution,
+            resolution,
             source: &self.source,
         }
     }
@@ -191,21 +204,20 @@ async fn router_model_info(
     custom_llm_provider: Option<&str>,
     keys: &mut ModelCostKeys,
 ) -> Option<JsonObject> {
-    let cost_snapshot = router.lookup.model_cost.load();
-    let resolution = router.lookup.resolution(&cost_snapshot);
+    let snapshot = router.live_snapshot();
+    // Load the map after its cache so the cache can never serve an older price.
+    let costs = router.costs();
     let request = MetadataRequest {
         model,
         custom_llm_provider,
         api_base: None,
         api_key: None,
     };
-    let snapshot = router.live_snapshot();
-    // the map loads after the snapshot, so a record cached in its caches was built over this map or a newer one
-    let cost_map = router.cost_map_snapshot();
-    let static_cost = snapshot.entries.as_deref().unwrap_or(&cost_map.entries);
+    let resolution = router.lookup.resolution(&costs.snapshot);
+    let static_cost = snapshot.entries.as_deref().unwrap_or(&costs.map.entries);
     let tables = ModelInfoTables {
         record: RecordTables {
-            cost_map: &cost_map,
+            cost_map: &costs.map,
             model_cost: static_cost,
             resolution: &resolution,
             hf: &router.hf,
