@@ -67,15 +67,21 @@ impl Options {
     }
     pub(super) fn grants(&self, bucket: &str) -> Option<KeyGrants> {
         let key = self.principal(bucket)?;
-        let grant = |item: &Json| {
-            let Json::Text(name) = item else { return None };
-            Some(name.clone())
-        };
         let names = |field: &str| {
             let Some(Json::List(items)) = key.get(field) else {
                 return Vec::new();
             };
-            items.iter().filter_map(grant).collect()
+            items
+                .iter()
+                .filter_map(|item| match item {
+                    Json::Text(name) => Some(name.clone()),
+                    Json::Null
+                    | Json::Bool(_)
+                    | Json::Number(_)
+                    | Json::List(_)
+                    | Json::Object(_) => None,
+                })
+                .collect()
         };
         Some(KeyGrants {
             models: names("models"),
@@ -83,11 +89,8 @@ impl Options {
         })
     }
     pub(super) fn apply_team_name<'req>(&'req self, request: &mut RouteRequest<'req>) {
-        let Authority {
-            team_id: None,
-            proxy_admin: true,
-        } = request.authority
-        else {
+        let authority = request.authority;
+        let (None, true) = (authority.team_id, authority.proxy_admin) else {
             return;
         };
         let group = ["metadata", "litellm_metadata"]
