@@ -1,20 +1,33 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use betterlite_config::sections::regional_host_keys::{Environment, Settings as RegionalKeys};
 use betterlite_config::types::Config;
+use betterlite_http_fixture::error::FixtureError;
+use betterlite_http_fixture::request::Request;
+use betterlite_http_fixture::server::{Serving, serve, serve_each};
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_openai::embedding::EmbeddingRequest;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
+use betterlite_secret_managers::secret_lookup::manager::ManagerState;
+use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
+use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReader;
+use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
+use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
+use serde::Deserialize;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex as AsyncMutex;
+use tokio::time::timeout;
 
-use crate::operation::{EmbeddingOperation, OperationRequest};
+use crate::operation::{EmbeddingOperation, OperationError, OperationRequest};
 use crate::prepared::deployment::Deployment;
 use crate::provider::Provider;
-use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
+use crate::regional_host_dispatch::gateway::runtime::{MAX_UPLOADERS, RegionalRuntime};
 use crate::regional_host_dispatch::gigachat::completion_key;
 
 use super::super::Regional;
@@ -246,4 +259,314 @@ async fn live_gigachat_a_base_outside_hosted_keys_is_read_from_the_map() {
 
     assert!(head.starts_with("POST /map/v1/chat/completions "), "{head}");
     assert_eq!(asked(&reader), ["GIGACHAT_ACCESS_TOKEN"]);
+}
+
+const IMAGE: &[u8] = br#"{"model":"g","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,YQ=="}}]}]}"#;
+const OTHER_IMAGE: &[u8] = br#"{"model":"g","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,Yg=="}}]}]}"#;
+const TOKEN: &str = "GIGACHAT_ACCESS_TOKEN";
+const CREDENTIALS: &str = "GIGACHAT_CREDENTIALS";
+const BASE: &str = "GIGACHAT_API_BASE";
+const AUTH_URL: &str = "GIGACHAT_AUTH_URL";
+
+struct RotatingReader {
+    values: BTreeMap<&'static str, Vec<SecretString>>,
+    counts: Mutex<BTreeMap<String, usize>>,
+}
+
+impl SyncSecretReader for RotatingReader {
+    fn sync_read_secret(&self, name: &str) -> Option<SecretString> {
+        let mut counts = self.counts.lock().unwrap();
+        let count = counts.entry(name.to_owned()).or_default();
+        let index = *count;
+        *count = count.checked_add(1).unwrap();
+        let values = self.values.get(name)?;
+        values.get(index).or_else(|| values.last()).cloned()
+    }
+}
+
+impl RotatingReader {
+    fn reads(&self, name: &str) -> usize {
+        self.counts
+            .lock()
+            .unwrap()
+            .get(name)
+            .copied()
+            .unwrap_or_default()
+    }
+}
+
+fn rotating_runtime(
+    answers: &[(&'static str, &[&str])],
+) -> (Arc<RegionalRuntime>, Arc<RotatingReader>) {
+    let reader = Arc::new(RotatingReader {
+        values: answers
+            .iter()
+            .map(|(name, values)| {
+                (
+                    *name,
+                    values.iter().copied().map(SecretString::from).collect(),
+                )
+            })
+            .collect(),
+        counts: Mutex::default(),
+    });
+    let lookup = SecretLookup::environment_only();
+    let shared = Arc::clone(&reader);
+    *lookup.manager.write().unwrap() = Some(Arc::new(ManagerState {
+        client: SecretManagerClient::Vault(shared),
+        settings: Some(SecretManagerSettings::default()),
+        system: Some(KeyManagementSystem::HashicorpVault),
+        access_mode: SecretAccessMode::ReadOnly,
+        hosted_keys: None,
+        writer: None,
+    }));
+    let secrets = LiveSecrets {
+        lookup: Arc::new(lookup),
+        environment: Arc::default(),
+    };
+    let runtime = RegionalRuntime::new(
+        &config(),
+        &client(),
+        Arc::new(ModelCatalog::default()),
+        secrets,
+    )
+    .unwrap();
+    (Arc::new(runtime), reader)
+}
+
+fn upstream(bodies: &[&str]) -> (Serving<Vec<Request>>, String) {
+    let server = serve_each(
+        bodies
+            .iter()
+            .map(|body| reply(200, "application/json", body).into_bytes())
+            .collect(),
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address);
+    (server, base)
+}
+
+async fn send_image(entry: &Deployment, body: &'static [u8]) -> Result<(), OperationError> {
+    let provider = Provider::Regional(Regional::Gigachat);
+    let prepared = provider
+        .prepare(&chat_request(body, false), entry, &catalog())
+        .unwrap();
+    let runtime = entry.regional.as_ref().unwrap();
+    let sent = timeout(
+        Duration::from_secs(5),
+        provider.execute(&runtime.client, &prepared, entry),
+    )
+    .await
+    .unwrap()?;
+    provider.decode(&prepared, sent)?;
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct ChatBody {
+    messages: [ImageMessage; 1],
+}
+
+#[derive(Deserialize)]
+struct ImageMessage {
+    attachments: Vec<String>,
+}
+
+fn check_post(request: &Request, path: &str, auth: &str) {
+    assert_eq!(request.line, format!("POST {path} HTTP/1.1"));
+    let headers: Vec<_> = request
+        .head
+        .lines()
+        .filter_map(|line| line.strip_prefix("authorization: "))
+        .collect();
+    assert_eq!(headers, [auth]);
+}
+
+fn check_chat(request: &Request, auth: &str, id: &str) {
+    check_post(request, "/chat/completions", auth);
+    let body: ChatBody = serde_json::from_str(&request.body).unwrap();
+    assert_eq!(body.messages[0].attachments, [id]);
+}
+
+fn check_pair(pair: &[Request], auth: &str, id: &str) {
+    assert_eq!(pair.len(), 2);
+    check_post(&pair[0], "/files", auth);
+    check_chat(&pair[1], auth, id);
+}
+
+const FILE_A: &str = r#"{"id":"file-a"}"#;
+const FILE_B: &str = r#"{"id":"file-b"}"#;
+
+#[tokio::test]
+async fn upload_one_bearer() {
+    let (server, base) = upstream(&[FILE_A, CHAT_REPLY]);
+    let (runtime, reader) = rotating_runtime(&[(TOKEN, &["first", "second"])]);
+    let entry = regional_entry("GigaChat-2", &base, runtime);
+    send_image(&entry, IMAGE).await.unwrap();
+    assert_eq!(reader.reads(TOKEN), 1);
+    check_pair(&server.finish().unwrap(), "Bearer first", "file-a");
+}
+
+async fn rotate_credentials(second: &'static [u8]) -> Vec<Request> {
+    let (oauth, url) = upstream(&[
+        r#"{"access_token":"oauth-a"}"#,
+        r#"{"access_token":"oauth-b"}"#,
+    ]);
+    let (server, base) = upstream(&[FILE_A, CHAT_REPLY, FILE_B, CHAT_REPLY]);
+    let (runtime, reader) = rotating_runtime(&[
+        (CREDENTIALS, &["account-a", "account-b"]),
+        (AUTH_URL, &[&url]),
+    ]);
+    let mut entry = regional_entry("GigaChat-2", &base, runtime);
+    entry.api_key = None;
+    send_image(&entry, IMAGE).await.unwrap();
+    assert_eq!(reader.reads(CREDENTIALS), 1);
+    assert_eq!(reader.reads(TOKEN), 1);
+    send_image(&entry, second).await.unwrap();
+    assert_eq!(reader.reads(CREDENTIALS), 2);
+    assert_eq!(reader.reads(TOKEN), 2);
+    let grants = oauth.finish().unwrap();
+    check_post(&grants[0], "/", "Basic account-a");
+    check_post(&grants[1], "/", "Basic account-b");
+    server.finish().unwrap()
+}
+
+#[tokio::test]
+async fn upload_new_image() {
+    let sent = rotate_credentials(OTHER_IMAGE).await;
+    check_pair(&sent[..2], "Bearer oauth-a", "file-a");
+    check_pair(&sent[2..], "Bearer oauth-b", "file-b");
+    assert!(sent[2].body.contains("\r\n\r\nb\r\n"));
+}
+
+#[tokio::test]
+async fn upload_credentials_rotate() {
+    let sent = rotate_credentials(IMAGE).await;
+    check_pair(&sent[..2], "Bearer oauth-a", "file-a");
+    check_pair(&sent[2..], "Bearer oauth-b", "file-b");
+}
+
+#[tokio::test]
+async fn upload_token_rotates() {
+    let (server, base) = upstream(&[FILE_A, CHAT_REPLY, FILE_B, CHAT_REPLY]);
+    let (runtime, reader) = rotating_runtime(&[(TOKEN, &["direct-a", "direct-b"])]);
+    let entry = regional_entry("GigaChat-2", &base, runtime);
+    send_image(&entry, IMAGE).await.unwrap();
+    assert_eq!(reader.reads(TOKEN), 1);
+    send_image(&entry, IMAGE).await.unwrap();
+    assert_eq!(reader.reads(TOKEN), 2);
+    let sent = server.finish().unwrap();
+    check_pair(&sent[..2], "Bearer direct-a", "file-a");
+    check_pair(&sent[2..], "Bearer direct-b", "file-b");
+}
+
+#[tokio::test]
+async fn upload_endpoint_changes() {
+    let (first, base_a) = upstream(&[FILE_A, CHAT_REPLY]);
+    let (second, base_b) = upstream(&[FILE_B, CHAT_REPLY]);
+    let (runtime, reader) = rotating_runtime(&[(TOKEN, &["fixed"]), (BASE, &[&base_a, &base_b])]);
+    let entry = regional_entry("GigaChat-2", "", runtime);
+    send_image(&entry, IMAGE).await.unwrap();
+    assert_eq!(reader.reads(BASE), 1);
+    check_pair(&first.finish().unwrap(), "Bearer fixed", "file-a");
+    send_image(&entry, IMAGE).await.unwrap();
+    assert_eq!(reader.reads(BASE), 2);
+    assert_eq!(reader.reads(TOKEN), 2);
+    check_pair(&second.finish().unwrap(), "Bearer fixed", "file-b");
+}
+
+#[tokio::test]
+async fn upload_cache_hit() {
+    let (server, base) = upstream(&[FILE_A, CHAT_REPLY, CHAT_REPLY]);
+    let (runtime, reader) = rotating_runtime(&[(TOKEN, &["fixed"])]);
+    let entry = regional_entry("GigaChat-2", &base, runtime);
+    send_image(&entry, IMAGE).await.unwrap();
+    assert_eq!(reader.reads(TOKEN), 1);
+    send_image(&entry, IMAGE).await.unwrap();
+    assert_eq!(reader.reads(TOKEN), 2);
+    let sent = server.finish().unwrap();
+    check_pair(&sent[..2], "Bearer fixed", "file-a");
+    check_chat(&sent[2], "Bearer fixed", "file-a");
+}
+
+async fn fill_uploaders(entry: &mut Deployment, limit: usize) {
+    for index in 0..limit {
+        entry.model_id = Some(format!("group-{index}"));
+        send_image(entry, IMAGE).await.unwrap();
+        let runtime = entry.regional.as_ref().unwrap();
+        assert_eq!(
+            runtime.uploaders.lock().unwrap().len(),
+            index.checked_add(1).unwrap().min(MAX_UPLOADERS)
+        );
+    }
+}
+
+#[rstest]
+#[case::bare("GigaChat-2")]
+#[case::prefixed("gigachat/GigaChat-2")]
+#[tokio::test]
+async fn upload_map_bound(#[case] model: &str) {
+    let limit = MAX_UPLOADERS.checked_add(1).unwrap();
+    let mut replies = [FILE_A, CHAT_REPLY].repeat(limit);
+    replies.extend([CHAT_REPLY, FILE_B, CHAT_REPLY]);
+    let (server, base) = upstream(&replies);
+    let (runtime, reader) = rotating_runtime(&[(TOKEN, &["fixed"])]);
+    let mut entry = regional_entry(model, &base, Arc::clone(&runtime));
+    fill_uploaders(&mut entry, limit).await;
+    // The newest deployment is a hit, but the first has been evicted.
+    send_image(&entry, IMAGE).await.unwrap();
+    entry.model_id = Some("group-0".to_owned());
+    send_image(&entry, IMAGE).await.unwrap();
+    assert_eq!(runtime.uploaders.lock().unwrap().len(), MAX_UPLOADERS);
+    assert_eq!(reader.reads(TOKEN), limit.checked_add(2).unwrap());
+    let sent = server.finish().unwrap();
+    let (initial, repeated) = sent.split_at(limit.checked_mul(2).unwrap());
+    initial
+        .chunks_exact(2)
+        .for_each(|pair| check_pair(pair, "Bearer fixed", "file-a"));
+    check_chat(&repeated[0], "Bearer fixed", "file-a");
+    check_pair(&repeated[1..], "Bearer fixed", "file-b");
+}
+
+async fn reject_attempts(entry: &mut Deployment) {
+    for index in 0..=MAX_UPLOADERS {
+        entry.model_id = Some(format!("denied-{index}"));
+        let error = send_image(entry, IMAGE).await.unwrap_err();
+        let OperationError::Provider { response } = error else {
+            panic!("expected an authentication error");
+        };
+        assert_eq!(response.status, 401);
+        assert!(response.headers.is_empty());
+        assert_eq!(
+            response.body,
+            b"GigaChat credentials are not set: fill in GIGACHAT_CREDENTIALS or GIGACHAT_API_KEY"
+        );
+    }
+}
+
+#[rstest]
+#[case::bare("GigaChat-2")]
+#[case::prefixed("gigachat/GigaChat-2")]
+#[tokio::test]
+async fn upload_map_bound_auth_failure(#[case] model: &str) {
+    let server = serve(
+        reply(200, "application/json", CHAT_REPLY).into_bytes(),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let (runtime, reader) = rotating_runtime(&[]);
+    let mut entry = regional_entry(
+        model,
+        &format!("http://{}", server.address),
+        Arc::clone(&runtime),
+    );
+    entry.api_key = None;
+    reject_attempts(&mut entry).await;
+    assert!(runtime.uploaders.lock().unwrap().is_empty());
+    assert_eq!(
+        reader.reads(CREDENTIALS),
+        MAX_UPLOADERS.checked_add(1).unwrap()
+    );
+    assert_eq!(reader.reads(TOKEN), MAX_UPLOADERS.checked_add(1).unwrap());
+    assert!(matches!(server.finish(), Err(FixtureError::NoRequest)));
 }
