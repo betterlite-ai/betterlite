@@ -218,14 +218,15 @@ where
 }
 impl<E> StreamState<E> {
     #[must_use]
-    pub fn into_history(self) -> Vec<StreamChunk> {
+    pub fn into_history(self) -> (Vec<StreamChunk>, i64) {
         // A text delta can carry the finish reason that only the later closing chunk displays.
         let mut chunks = self.wrapper.shaper.chunks;
-        let last = chunks.iter_mut().rev().find_map(|c| c.choices.first_mut());
+        let mut reverse = chunks.iter_mut().rev();
+        let last = reverse.find_map(|chunk| chunk.choices.first_mut());
         if let (Some(choice), Some(reason)) = (last, self.wrapper.decode.received_finish_reason) {
             choice.finish_reason = Some(reason);
         }
-        chunks
+        (chunks, (self.wrapper.shaper.now)().seconds)
     }
     #[must_use]
     pub fn usage(&self) -> Option<TextUsage> {

@@ -38,21 +38,21 @@ use betterlite_tokenizer::image::settings::Settings;
 use betterlite_tokenizer::image::tokens::{DEFAULT_BASE_TOKENS, Mode, calculate_img_tokens};
 use rust_decimal::Decimal;
 
-use super::{GenericError, convert, error::internal, relay::Relay, text_stream::Output};
+use super::{GenericError as Error, convert, error::internal, relay::Relay, text_stream::Output};
 use crate::completion::setup::runtime_config;
 use crate::responses::session::SessionState;
 
 impl Output {
-    pub(super) async fn assemble(&self, history: &[Chunk]) -> Result<Option<Json>, GenericError> {
+    pub(super) async fn assemble(&self, rows: &[Chunk], now: i64) -> Result<Option<Json>, Error> {
         let request = Request {
-            chunks: Some(history),
+            chunks: Some(rows),
             messages: self.prompt.as_deref(),
             count_prompt_tokens: None,
             logging: Some(self.tokens.as_ref()),
             costs: &NoCosts,
             counter: &self.tokens.counter,
             metadata: None,
-            now: chrono::Utc::now().timestamp(),
+            now,
         };
         let hooks = silent_hooks().map_err(internal)?;
         let reply = stream_chunk_builder(&request, &hooks).await;

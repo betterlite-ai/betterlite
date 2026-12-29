@@ -279,8 +279,9 @@ impl TextStream {
             let usage = pump.usage();
             Some(text_reply::from_buffer(&mut history, &self.output, usage.as_ref()).await?)
         } else {
-            let history: Vec<Chunk> = convert(&pump.into_history())?;
-            self.output.assemble(&history).await?
+            let (records, now) = pump.into_history();
+            let history: Vec<Chunk> = convert(&records)?;
+            self.output.assemble(&history, now).await?
         };
         let result = if self.output.complete {
             answer.as_ref().map(serde_json::to_vec)
