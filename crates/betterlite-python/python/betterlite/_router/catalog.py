@@ -139,17 +139,23 @@ class RouterCatalog:
         self._ready = True
 
     @contextmanager
-    def _change(self, fields: Sequence[str] = ()) -> Iterator[NativeRouterCatalog]:
-        current = _Attributes.model_validate(self, from_attributes=True)
-        values: dict[str, JsonValue] = current.model_dump(include=current.model_fields_set)
+    def _change(self) -> Iterator[NativeRouterCatalog]:
         with native_errors():
             live = self._catalog
+            yield live
+            self.model_list, self.model_names, _ = _CATALOG.validate_json(live.attributes())
+
+    def update_settings(self, **kwargs: InitValue | RoutingStrategy) -> None:
+        current = _Attributes.model_validate(self, from_attributes=True)
+        values: dict[str, JsonValue] = current.model_dump(include=current.model_fields_set)
+        applied: list[str] = []
+        with native_errors():
             try:
-                yield live
+                self._write(kwargs, applied)
             finally:
-                self.model_list, self.model_names, raw = _CATALOG.validate_json(live.attributes())
+                raw = JSON_OBJECT.validate_json(self._catalog.get_settings())
                 self._native_prefix = raw["tag_routing_prefix"]
-                values.update((name, raw[name]) for name in fields if name in raw)
+                values.update((name, raw[name]) for name in applied if name in raw)
                 cfg = _Attributes.model_validate(values)
                 self.num_retries, self.allowed_fails = cfg.num_retries, cfg.allowed_fails
                 self.timeout, self.cooldown_time = cfg.timeout, cfg.cooldown_time
@@ -237,35 +243,29 @@ class RouterCatalog:
                 pass
         return answer
 
-    def _stage_args(self, value: InitValue | RoutingStrategy) -> None:
-        # Repeating the prior value makes the final comparison leave the active selector alone.
-        prior: list[tuple[str, JsonValue]] = [(_ARGS, self._strategy_args)]
-        self._catalog.update_settings(to_json(prior * 2).decode())
-        self._strategy_args = _INFO.validate_python(value)
-
-    def update_settings(self, **kwargs: InitValue | RoutingStrategy) -> None:
-        applied: list[str] = []
+    def _write(self, changes: dict[str, InitValue | RoutingStrategy], applied: list[str]) -> None:
         pending: list[tuple[str, InitValue | RoutingStrategy]] = []
-        with self._change(applied) as catalog:
-            for name, value in kwargs.items():
-                if name == _ARGS:
-                    if value == self._strategy_args:
-                        continue
-                    self._stage_args(value)
-                if name in {_ARGS, "routing_groups"}:
-                    pending.append((name, value))
+        for name, value in changes.items():
+            if name == _ARGS:
+                if value == self._strategy_args:
                     continue
-                pairs: list[tuple[str, InitValue | RoutingStrategy]] = [(name, value)]
-                if name == "model_group_alias" and value is not None:
-                    pairs = [(name, list(JSON_OBJECT.validate_python(value).items()))]
-                if name == "routing_strategy" and _ARGS in kwargs:
-                    strategy = settings.normalize_strategy(_MODE.validate_python(value))
-                    if strategy != self.routing_strategy:
-                        pairs.append((_ARGS, kwargs[_ARGS]))
-                catalog.update_settings(to_json(pairs).decode())
-                applied.append(name)
-            if pending:
-                catalog.update_settings(to_json(pending).decode())
+                prior: list[tuple[str, JsonValue]] = [(name, self._strategy_args)]
+                self._catalog.update_settings(to_json(prior * 2).decode())  # Defer activation.
+                self._strategy_args = _INFO.validate_python(value)
+            if name in {_ARGS, "routing_groups"}:
+                pending.append((name, value))
+                continue
+            pairs: list[tuple[str, InitValue | RoutingStrategy]] = [(name, value)]
+            if name == "model_group_alias" and value is not None:
+                pairs = [(name, list(JSON_OBJECT.validate_python(value).items()))]
+            if name == "routing_strategy" and _ARGS in changes:
+                strategy = settings.normalize_strategy(_MODE.validate_python(value))
+                if strategy != self.routing_strategy:
+                    pairs.append((_ARGS, changes[_ARGS]))
+            self._catalog.update_settings(to_json(pairs).decode())
+            applied.append(name)
+        if pending:
+            self._catalog.update_settings(to_json(pending).decode())
 
     def get_available_deployment(
         self, model: str, messages: Messages | None = None,
