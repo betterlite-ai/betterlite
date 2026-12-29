@@ -1,6 +1,6 @@
 use super::apply_record::{InvocationClock, RecordedGuardrail};
 use super::failures::with_original_response;
-use super::other_adapters::mcp::MCP_CALL_TYPES;
+use super::other_adapters::mcp::{MCP_CALL_TYPES, PostCall};
 use super::recorder::AppliedGuardrailRecorder;
 use super::translation::UnifiedTranslation;
 use crate::guardrails::bedrock_passthrough::event_stream::hook::PostCallSuccessHook;
@@ -104,11 +104,14 @@ where
             .await
             .map(|_data| ())
     }
-    async fn rewrite_input<'call, G: GuardrailContract + Send>(
+    async fn rewrite_input<'call, G>(
         &self,
         call: InputCall<'call, G>,
         [plain_event, mcp_event]: [Event; 2],
-    ) -> Result<Option<&'call mut BTreeMap<String, GuardrailValue>>, GuardrailFailure> {
+    ) -> Result<Option<&'call mut BTreeMap<String, GuardrailValue>>, GuardrailFailure>
+    where
+        G: GuardrailContract + Send + Sync,
+    {
         let known_call_type = match call.call_type {
             HookCallType::Known(call_type) => Some(call_type),
             HookCallType::Unlisted(_) => None,
@@ -145,25 +148,20 @@ where
         outcome?;
         Ok(Some(data))
     }
-    pub async fn post_call_success<G: GuardrailContract + Send>(
+    pub async fn post_call_success<G, T>(
         &self,
         guardrail: Option<&GuardrailToRun<G>>,
         request: HookRequest<'_>,
-        response: CallResponse,
-    ) -> Result<Option<GuardrailValue>, GuardrailFailure> {
+        response: T,
+    ) -> Result<Option<GuardrailValue>, GuardrailFailure>
+    where
+        G: GuardrailContract + Send + Sync,
+        PostCall: From<T>,
+    {
         let Some(applied) = guardrail else {
             return Ok(None);
         };
-        self.post_call_for(applied, request, response, Event::PostCall)
-            .await
-    }
-    pub async fn post_call_for<G: GuardrailContract + Send>(
-        &self,
-        applied: &GuardrailToRun<G>,
-        request: HookRequest<'_>,
-        response: CallResponse,
-        event: Event,
-    ) -> Result<Option<GuardrailValue>, GuardrailFailure> {
+        let PostCall(response, event) = PostCall::from(response);
         let Some(to_apply) = self.admitted(applied, &request, event)? else {
             return Ok(None);
         };

@@ -34,6 +34,7 @@ use crate::guardrails::pipeline_executor::hooks::{PipelineGuardrail, StepGuardra
 use crate::guardrails::unified_guardrail::hooks::{
     CallResponse, GuardrailToRun, HookRequest, InputCall,
 };
+use crate::guardrails::unified_guardrail::other_adapters::mcp::PostCall;
 use crate::proxy_logging::session_hooks::fields::CallerToolCallStore;
 
 const KEY_PROJECTION: Projection<'static> = Projection {
@@ -203,8 +204,9 @@ async fn run_post_call(
     } else {
         Event::PostCall
     };
+    let output = PostCall(CallResponse { body, kind }, event);
     let checked = hooks
-        .post_call_for(run, request, CallResponse { body, kind }, event)
+        .post_call_success(Some(run), request, output)
         .await
         .map_err(|failure| proxy_error(&failure))?;
     let answer = checked.as_ref().map(convert).transpose()?;

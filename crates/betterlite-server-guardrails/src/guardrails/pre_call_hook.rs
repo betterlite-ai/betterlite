@@ -1,6 +1,12 @@
+use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError, RwLock};
 
+use crate::guardrails::pipeline_executor::data::RECORDS_KEY;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_guardrails::guardrail_records::{
+    error::GuardrailSpanError,
+    record::{GuardrailInvocationRecord, GuardrailSpanSink},
+};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use opentelemetry::Context;
 
@@ -56,7 +62,16 @@ impl PreCallHook {
     ) -> Self {
         Self {
             pipelines,
-            hooks,
+            hooks: Arc::new(HookExecution {
+                unified: Arc::clone(&hooks.unified),
+                balancer: Arc::clone(&hooks.balancer),
+                bases: Arc::clone(&hooks.bases),
+                recorder: Arc::clone(&hooks.recorder),
+                metrics: hooks.metrics.as_ref().map(Arc::clone),
+                sensitive_routing: hooks.sensitive_routing.as_ref().map(Arc::clone),
+                clock: Arc::clone(&hooks.clock),
+                sink: Arc::new(PreCallSpans(hooks)),
+            }),
             alerts,
             service_logging,
             cache,
@@ -155,5 +170,19 @@ impl PreCallHook {
                 Err(error)
             }
         }
+    }
+}
+
+// Decorated native hooks emit the decision before a raw snapshot is discarded.
+struct PreCallSpans(Arc<HookExecution>);
+
+impl GuardrailSpanSink for PreCallSpans {
+    fn emit(&self, record: &GuardrailInvocationRecord) -> Result<(), GuardrailSpanError> {
+        if let Some(sink) = Context::current().get::<EvaluationSink>()
+            && let Ok(bucket) = serde_json::to_value(BTreeMap::from([(RECORDS_KEY, [record])]))
+        {
+            (sink.0)(&JsonMap::from_iter([("metadata".to_owned(), bucket)]));
+        }
+        self.0.sink.emit(record)
     }
 }

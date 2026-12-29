@@ -286,19 +286,23 @@ async fn rest_block_logs_once(#[case] mode: (bool, bool)) {
     assert_failure(&event, "filter");
 }
 
+#[rstest]
+#[case::ordinary(false)]
+#[case::raw(true)]
 #[tokio::test]
-async fn signer_rejection_keeps_the_decision() {
+async fn signer_rejection_keeps_the_decision(#[case] raw: bool) {
     use super::super::tests::guardrail_ports;
     let services = Arc::new(
-        guardrail_ports(
+        guardrail_ports(&format!(
             "guardrails:
   - guardrail_name: signer
     litellm_params:
       guardrail: mcp_jwt_signer
       mode: pre_mcp_call
       default_on: true
-      required_claims: [email]",
-        )
+      scan_raw_request: {raw}
+      required_claims: [email]"
+        ))
         .await,
     );
     let event = rest_failure(

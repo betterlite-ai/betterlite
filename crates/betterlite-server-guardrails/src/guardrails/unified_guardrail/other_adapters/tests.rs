@@ -15,7 +15,7 @@ use betterlite_guardrails::guardrail_translation::BaseTranslation as _;
 
 use crate::guardrails::unified_guardrail::other_adapters::RerankTranslation;
 use crate::guardrails::unified_guardrail::other_adapters::google_genai::GoogleGenAiTranslation;
-use crate::guardrails::unified_guardrail::other_adapters::mcp::McpTranslation;
+use crate::guardrails::unified_guardrail::other_adapters::mcp::{McpTranslation, PostCall};
 use crate::guardrails::unified_guardrail::tests::support::{
     FakeGuardrail, SpanLog, applied, blocked, cache, hooked, hooks, no_call, object, principal,
     to_run, value,
@@ -108,7 +108,11 @@ async fn mcp_block_keeps_the_decision(#[case] mode: &str) {
             body: value(r#"{"content":[{"type":"text","text":"secret"}]}"#),
         };
         service
-            .post_call_for(&run, request, response, GuardrailEventHooks::PostMcpCall)
+            .post_call_success(
+                Some(&run),
+                request,
+                PostCall(response, GuardrailEventHooks::PostMcpCall),
+            )
             .await
             .unwrap_err()
     };

@@ -19,7 +19,17 @@ use betterlite_guardrails::mcp_guardrail_translation::tool_request::McpToolReque
 use betterlite_guardrails::mcp_guardrail_translation::{process_input, process_output};
 use indexmap::IndexMap;
 
+use super::super::hooks::CallResponse;
 use super::converted;
+use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
+
+pub struct PostCall(pub CallResponse, pub GuardrailEventHooks);
+
+impl From<CallResponse> for PostCall {
+    fn from(response: CallResponse) -> Self {
+        Self(response, GuardrailEventHooks::PostCall)
+    }
+}
 
 pub const MCP_CALL_TYPES: [CallType; 2] = [CallType::CallMcpTool, CallType::ListMcpTools];
 
