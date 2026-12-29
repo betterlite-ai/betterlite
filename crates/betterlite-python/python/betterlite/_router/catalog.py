@@ -16,6 +16,7 @@ from betterlite.types import router as models
 from betterlite.types.router import CatalogRow, Deployment, RetryPolicy
 from betterlite.types.utils.base import Dumpable, InitValue
 
+
 class _Span(Protocol):
     def is_recording(self) -> bool: ...
 
@@ -87,11 +88,10 @@ class RouterCatalog:
     _latency: settings.LatencyArgs | None = None
     _groups: _Rows | None = None
     routing_strategy: models.RoutingStrategy | str | None
-
+    model_list: list[CatalogRow]
     @property
     def tag_routing_prefix(self) -> str | None:
         return self._prefix
-
     @tag_routing_prefix.setter
     def tag_routing_prefix(self, value: str | None) -> None:
         with native_errors():
