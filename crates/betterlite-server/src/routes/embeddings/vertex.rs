@@ -13,11 +13,8 @@ use betterlite_config::sections::{
 };
 use betterlite_config::tls::TlsPolicy;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::source::CatalogStore;
 use betterlite_provider::provider::embedding::{Adapter, Context, internal};
-use betterlite_router::deployment_catalog::scope::litellm_model;
 use betterlite_router::deployment_identity::spec::DeploymentSpec as Spec;
-use betterlite_router::model_catalog_lookup::fields::text as parameter;
 use secrecy::SecretString;
 use tokio::sync::OnceCell;
 
@@ -249,13 +246,6 @@ impl EmbeddingCall for Selected {
         Ok(Box::pin(adapter.embed(model, &call, context)).await?)
     }
 }
-pub(super) fn spec_adapter(row: &Spec, costs: &Arc<CatalogStore>) -> Option<Adapter> {
-    let name = litellm_model(row);
-    let full = parameter(&row.litellm_params, "custom_llm_provider")
-        .filter(|provider| !provider.is_empty() && name.split('/').next() != Some(*provider))
-        .map(|provider| format!("{provider}/{name}"));
-    Adapter::named(full.as_deref().unwrap_or(name), costs).map(|(adapter, _)| adapter)
-}
 type Resolved = Result<(ChatDeployment, Settings), RowError>;
 pub(super) fn resolve(server: &ServerState, spec: &Spec) -> Resolved {
     let params = &spec.litellm_params;
@@ -276,7 +266,7 @@ pub(super) fn resolve(server: &ServerState, spec: &Spec) -> Resolved {
         token: None,
         defaults: EmbeddingDefaults::default(),
     };
-    if spec_adapter(spec, &inputs.model_cost).is_none() {
+    if Adapter::select(&deployment, &inputs.model_cost).is_none() {
         return Ok((deployment, settings));
     }
     let document = format!(r#"{{"model_list":[{encoded}]}}"#);

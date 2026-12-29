@@ -15,7 +15,6 @@ use super::{
 };
 use crate::proxy_router::tests::router_over;
 use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, json, posted};
-use crate::routes::embeddings::vertex::spec_adapter;
 use crate::routes::tests::executor_and_shared;
 use crate::state::ServerState;
 
@@ -68,7 +67,7 @@ fn embedding_default_debug_redacts_configured_headers() {
     Some("bedrock")
 )]
 #[case::legacy("{model: openai/text-embedding-3-small}", None)]
-fn spec_adapter_respects_the_declared_provider(
+fn resolved_adapter_respects_the_declared_provider(
     #[case] params: &str,
     #[case] expected: Option<&str>,
 ) {
@@ -81,7 +80,8 @@ fn spec_adapter_respects_the_declared_provider(
         String::new,
     )
     .unwrap();
-    let adapter = spec_adapter(&spec, &state.executor.model_cost);
+    let (row, _settings) = resolve(&state, &spec).unwrap();
+    let adapter = Adapter::select(&row, &state.executor.model_cost).map(|(adapter, _)| adapter);
     match (adapter, expected) {
         (Some(Adapter::HuggingFace), Some("hub"))
         | (Some(Adapter::Bedrock), Some("bedrock"))

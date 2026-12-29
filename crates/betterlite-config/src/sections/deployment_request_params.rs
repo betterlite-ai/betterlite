@@ -118,6 +118,7 @@ number: Number => [max_time, repetition_penalty];
 }
 headers: HeaderDefaults, extra_headers: HeaderDefaults, embedding_types: Vec<String>,
 }
+
 // the request params a deployment carries into every call, under the caller's own
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DeploymentRequestParams {
@@ -157,12 +158,14 @@ pub struct DeploymentRequestParams {
     pub output_config: Option<Json>,
     pub extra_body: Option<Json>,
 }
+
 // one entry per model_list item, in file order, so a deployment's params pair with its catalog row
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Settings {
     pub deployments: Vec<DeploymentRequestParams>,
     pub embeddings: Vec<EmbeddingDefaults>,
 }
+
 impl Section for Raw {
     type Settings = Settings;
 
@@ -184,6 +187,7 @@ impl Section for Raw {
         Ok(settings)
     }
 }
+
 fn deployment_params<L>(
     mut raw: RawParams,
     prefix: &str,
@@ -199,12 +203,8 @@ where
     params.top_p = resolved_scalar(raw.top_p.take(), &path("top_p"), lookup, number)?;
     params.choice_count =
         resolved_scalar(raw.choice_count.take(), &path("n"), lookup, parse_integer)?;
-    params.max_tokens = resolved_scalar(
-        raw.max_tokens.take(),
-        &path("max_tokens"),
-        lookup,
-        parse_integer,
-    )?;
+    let integer = |value, key| resolved_scalar(value, &path(key), lookup, parse_integer);
+    params.max_tokens = integer(raw.max_tokens.take(), "max_tokens")?;
     params.max_completion_tokens = resolved_scalar(
         raw.max_completion_tokens.take(),
         &path("max_completion_tokens"),
@@ -224,12 +224,7 @@ where
         number,
     )?;
     params.seed = resolved_scalar(raw.seed.take(), &path("seed"), lookup, parse_seed)?;
-    params.top_logprobs = resolved_scalar(
-        raw.top_logprobs.take(),
-        &path("top_logprobs"),
-        lookup,
-        parse_integer,
-    )?;
+    params.top_logprobs = integer(raw.top_logprobs.take(), "top_logprobs")?;
     let text = |value, key| text_param(value, &path(key), lookup);
     params.reasoning_effort = text(raw.reasoning_effort.take(), "reasoning_effort")?;
     params.user = text(raw.user.take(), "user")?;
@@ -242,6 +237,7 @@ where
     fill_flags_and_shapes(&mut params, raw, prefix, lookup)?;
     Ok(params)
 }
+
 // the flag params read the same way across their fields, so one table names each field once
 fn fill_flags_and_shapes<L>(
     params: &mut DeploymentRequestParams,
