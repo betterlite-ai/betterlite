@@ -355,6 +355,28 @@ async fn shortest_after_eviction() {
     exhausted(&reader, "emb", "11", LIMITED).await;
 }
 
+#[rstest]
+#[case::full("z1", true)]
+#[case::sparse("z0", false)]
+#[tokio::test]
+async fn catalog_backfill_window(#[case] named: &str, #[case] full: bool) {
+    let ids = large_ids(200);
+    let (_redis, reader, writer) = large_pool(&ids, Some(named)).await;
+    if full {
+        fill(&writer, &ids, None).await;
+    } else {
+        cool(&writer, named, 37.0_f64).await;
+    }
+    exhausted(&reader, "emb", "37", COOLING).await;
+    let service = &reader.token_limits.as_ref().unwrap().cooldowns;
+    let active = service.local_cooling_ids(&ids).unwrap();
+    if full {
+        assert_eq!(active, &ids[1..]);
+    } else {
+        assert_eq!(active, [named]);
+    }
+}
+
 struct DelayedRead {
     store: StoreCooldowns,
     key: &'static str,
