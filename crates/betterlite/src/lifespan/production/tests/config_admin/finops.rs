@@ -302,7 +302,39 @@ async fn sync_toggles_database_logger() {
     assert!(targets.uploads.is_empty());
     set_callbacks(store, SUCCESS).await;
     sync.add_deployment().await;
+    assert!(Arc::ptr_eq(&first[0], &loggers.snapshot()[0]));
     targets.export(&app, "stored").await;
+    drop(first);
+    app.stop().await;
+    targets.server.shutdown().await;
+}
+
+#[tokio::test]
+async fn sync_retains_failure() {
+    let mut targets = Destinations::listen().await;
+    let overlapping = r#"{"callbacks":["vantage"],"failure_callback":["vantage"]}"#;
+    let app = targets.events(CONFIG, overlapping).await;
+    let store = &app.started.database.as_ref().unwrap().store;
+    let sync = &app.started.model_sync.sync_port;
+    let loggers = &app.started.vantage_loggers;
+    let first = loggers.snapshot();
+    assert_eq!(first.len(), 1);
+    assert_events(loggers, true);
+    assert!(!loggers.has_registered_in(VantageCallbackList::Callbacks));
+    set_callbacks(store, r#"{"failure_callback":["vantage"]}"#).await;
+    sync.add_deployment().await;
+    assert!(!loggers.has_registered_in(VantageCallbackList::Success));
+    assert!(!loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
+    assert!(loggers.has_registered_in(VantageCallbackList::Failure));
+    assert!(loggers.has_registered_in(VantageCallbackList::AsyncFailure));
+    assert!(Arc::ptr_eq(&first[0], &loggers.snapshot()[0]));
+    targets.export(&app, "stored").await;
+    set_callbacks(store, r#"{"failure_callback":["focus"]}"#).await;
+    sync.add_deployment().await;
+    assert!(loggers.snapshot().is_empty());
+    app.request(FIRST, EXPORT_PATH, "{}", StatusCode::NOT_FOUND)
+        .await;
+    assert!(targets.uploads.is_empty());
     drop(first);
     app.stop().await;
     targets.server.shutdown().await;

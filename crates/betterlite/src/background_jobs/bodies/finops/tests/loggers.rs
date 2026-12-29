@@ -176,6 +176,10 @@ fn failed_yaml_logger_can_retry_on_sync() {
     state.vantage = Some(bind(events(&exports), &settings, &invalid));
     assert!(loggers.snapshot().is_empty());
     let config = serde_json::from_str(r#"{"success_callback":["vantage"]}"#).unwrap();
+    state
+        .sync_with_environment(Some(&config), &invalid)
+        .unwrap();
+    assert!(loggers.snapshot().is_empty());
     let corrected = environment_from(&[("FOCUS_CRON_OFFSET", "5")]);
     state
         .sync_with_environment(Some(&config), &corrected)

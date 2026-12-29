@@ -71,12 +71,11 @@ async fn handoff_jobs_register_once_with_deployment_sync_before_team_budgets() {
 }
 
 #[rstest]
-#[case::array(JsonValue::Array(vec![JsonValue::String("vantage".to_owned())]), VantageSetup::Absent, false)]
-#[case::string(JsonValue::String("cloudzero".to_owned()), VantageSetup::Absent, true)]
+#[case::array(JsonValue::Array(vec![JsonValue::String("vantage".to_owned())]), false)]
+#[case::string(JsonValue::String("cloudzero".to_owned()), true)]
 #[tokio::test]
 async fn handoff_jobs_read_live_export_callbacks_and_configured_alerting(
     #[case] callbacks: JsonValue,
-    #[case] vantage: VantageSetup,
     #[case] cloudzero: bool,
 ) {
     let handoff = start_handoff(HandoffSetup {
@@ -100,7 +99,7 @@ async fn handoff_jobs_read_live_export_callbacks_and_configured_alerting(
         .unwrap();
     drop(config);
     let setup = exports.setup().await;
-    assert_eq!(setup.vantage, vantage);
+    assert_eq!(setup.vantage, VantageSetup::Absent);
     assert!(handoff.started().vantage_loggers.snapshot().is_empty());
     assert_eq!(setup.cloudzero, cloudzero);
     let mut updated = live.lock().await;
