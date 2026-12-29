@@ -266,11 +266,11 @@ pub struct Startup<T> {
     pub retry: Option<T>,
 }
 
-pub(crate) type StartupOutcome<C, S, J> = Startup<RetryTask<C, S, J>>;
+pub type StartupOutcome<C, S, J> = Startup<RetryTask<C, S, J>>;
 
 pub struct BackgroundRetry<C, S, J>(RetryTask<C, S, J>);
 
-pub(crate) struct RetryTask<C, S, J> {
+pub struct RetryTask<C, S, J> {
     request: CatalogRequest,
     first_outcome: Retryable,
     limits: FetchLimits,

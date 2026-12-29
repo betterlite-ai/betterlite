@@ -67,8 +67,8 @@ where
             current: Arc::default(),
             clock: Arc::clone(&service.clock),
             bundled: Mutex::new(BundledCatalog {
+                asset: BundledCatalog::default().asset,
                 cached: Some(service.bundled_catalog()),
-                ..BundledCatalog::default()
             }),
             registrations: Arc::new(NoRuntimeRegistrations),
         };
