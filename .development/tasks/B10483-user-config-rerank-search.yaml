@@ -88,6 +88,9 @@ description: >-
   hosted_vllm/decider}`; compare status, the body and the upstream path and body.
 scope:
   paths:
+    - "crates/betterlite-python/src/router_call/assembly.rs"
+    - "crates/betterlite-python/src/router_call/assembly/ports.rs"
+    - "crates/betterlite-python/src/router_call/assembly/ports/config.rs"
     - "crates/betterlite-server/src/app/inference/router_completion/inputs.rs"
     - "crates/betterlite-router/src/fallback_plans/chains.rs"
     - "crates/betterlite-router-ports/src/completion_ports/tests/support.rs"
