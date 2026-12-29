@@ -928,10 +928,10 @@ mod text {
     }
 
     #[test]
-    fn async_keyword_on_open() {
+    fn async_buffered_keyword_is_immediate() {
         let server = serve(reply("200 OK", &[], TEXT_REPLY), Duration::ZERO).unwrap();
         let args = arguments(&format!(
-            r#"{{"model":"together_ai/model","prompt":"cat","api_key":"sk-test","api_base":"http://{}/v1","stream":true,"max_completion_tokens":2}}"#,
+            r#"{{"model":"together_ai/model","prompt":"cat","api_key":"sk-test","api_base":"http://{}/v1","stream":false,"max_completion_tokens":2}}"#,
             server.address
         ));
         let error = failure("atext_completion", args);
