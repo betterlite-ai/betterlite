@@ -28,7 +28,7 @@ use betterlite_server_management::model_visibility::discoverable::undiscoverable
 use super::access::RouteAccess;
 use super::state::RouteState;
 use crate::model_list::Grants;
-use crate::model_list::discovery::Listing;
+use crate::model_list::discovery::{Execution, Listing};
 use crate::proxy_router::source::model_group_info as router_model_group_info;
 use crate::state::auth_model_lists::deployments::RouterListing;
 
@@ -99,7 +99,7 @@ impl GroupInfoPorts for RoutePorts<'_> {
         let expand =
             || get_complete_model_list(request.proxy_model_list, &listing_request, &context);
         let names = expand()?;
-        if providers.resolve().await {
+        if providers.resolve(Execution::Worker).await? {
             return expand().map_err(DependencyError::from);
         }
         Ok(names)
@@ -122,7 +122,7 @@ impl GroupInfoPorts for RoutePorts<'_> {
             credentials: &self.state.credentials,
         };
         let names = available_models_for_user(auth, request, &sources).await?;
-        if providers.resolve().await {
+        if providers.resolve(Execution::Worker).await? {
             return available_models_for_user(auth, request, &sources)
                 .await
                 .map_err(DependencyError::from);
@@ -210,7 +210,7 @@ impl Grants<'_> {
         };
         let expand = || authorized_names(self.auth, &self.request, &sources, self.expanded);
         let names = expand().await?;
-        if providers.resolve().await {
+        if providers.resolve(Execution::Worker).await? {
             return expand().await;
         }
         Ok(names)

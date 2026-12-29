@@ -23,6 +23,7 @@ use betterlite_models::source::CatalogStore;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_server_management::model_listing::available::AvailableModelsRequest;
+use futures_util::FutureExt as _;
 use futures_util::future::try_join_all;
 use futures_util::poll;
 use indexmap::IndexMap;
@@ -38,7 +39,7 @@ use super::Slot;
 use super::deployments::RouterListing;
 use crate::app::inference::router_completion::tests::install_router;
 use crate::model_list::Grants;
-use crate::model_list::discovery::Listing;
+use crate::model_list::discovery::{Execution, Listing};
 use crate::routes::tests::{snapshot_over, state_for};
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
@@ -166,7 +167,7 @@ async fn listed(
             let listing = Listing::from(&slot.providers);
             let names = listing.valid_models(provider, Some(parameters)).unwrap();
             assert!(names.is_empty());
-            assert!(listing.resolve().await);
+            assert!(listing.resolve(Execution::Worker).await.unwrap());
             listing.valid_models(provider, Some(parameters)).unwrap()
         }
     };
@@ -594,7 +595,13 @@ async fn deployment_rows_overflow() {
         })
         .count();
     assert_eq!(scheduled, 1_001);
-    assert!(batch.resolve_now().unwrap());
+    assert!(
+        batch
+            .resolve(Execution::Inline)
+            .now_or_never()
+            .unwrap()
+            .unwrap()
+    );
     assert_eq!(
         providers.cache.lock().unwrap().ttl_entries().len(),
         CACHE_CAPACITY
@@ -621,13 +628,18 @@ async fn deployment_rows_worker_limit() {
     ));
     let pending = Listing::from(providers);
     assert_eq!(pending.valid_models(Some("openai"), None), Some(Vec::new()));
-    let mut waiting = Box::pin(pending.resolve());
+    let mut waiting = Box::pin(pending.resolve(Execution::Worker));
     assert!(poll!(&mut waiting).is_pending());
     drop(owners.pop());
-    assert!(timeout(Duration::from_secs(2), waiting).await.unwrap());
+    assert!(
+        timeout(Duration::from_secs(2), waiting)
+            .await
+            .unwrap()
+            .unwrap()
+    );
     let cached = Listing::from(providers);
     assert_eq!(cached.valid_models(Some("openai"), None), Some(Vec::new()));
-    assert!(!cached.resolve().await);
+    assert!(!cached.resolve(Execution::Worker).await.unwrap());
 }
 
 #[tokio::test(flavor = "multi_thread")]

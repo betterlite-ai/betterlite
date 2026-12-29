@@ -19,11 +19,12 @@ use betterlite_models::provider_model_sets::ProviderModelSets;
 use betterlite_models::source::derived::CatalogDerived;
 use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_provider::self_hosted_dispatch::error::LemonadeError;
+use futures_util::FutureExt as _;
 use secrecy::ExposeSecret as _;
 use tokio::sync::TryAcquireError;
 use tokio::time::Instant;
 
-use crate::model_list::discovery::{Fetch, Flights, Listing};
+use crate::model_list::discovery::{Execution, Fetch, Flights, Listing};
 use crate::proxy_router::handle::RouterHandle;
 use crate::state::shared::Shared;
 
@@ -75,10 +76,12 @@ impl Slot {
                 .authorized_models(request, &providers, deployments)
         };
         let names = expand()?;
-        if providers.resolve_now().map_err(|error| {
-            tracing::warn!(%error, "synchronous listing cannot wait for a provider worker");
-            WildcardError::Lookup
-        })? {
+        // Inline discovery never waits for a permit or another caller.
+        let resolved = providers
+            .resolve(Execution::Inline)
+            .now_or_never()
+            .unwrap_or(Err(WildcardError::Lookup))?;
+        if resolved {
             return expand();
         }
         Ok(names)

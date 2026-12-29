@@ -1,17 +1,15 @@
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
-use std::convert::Infallible;
-use std::future::ready;
 use std::mem;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use betterlite_auth::auth_model_lists::parameters::ModelParameters;
 use betterlite_auth::auth_model_lists::providers::ProviderModels;
+use betterlite_auth::auth_model_lists::wildcard::WildcardError;
 use betterlite_models::available_models::cache::CacheError;
 use betterlite_models::available_models::parameters::LiteLlmParams;
 use betterlite_models::identity::provider_id::ProviderId;
-use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 use secrecy::ExposeSecret;
 use sha2::{Digest as _, Sha256};
@@ -163,6 +161,40 @@ async fn wait(mut waiter: watch::Receiver<Vec<String>>) -> Vec<String> {
     waiter.borrow_and_update().clone()
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Execution {
+    Inline,
+    Worker,
+}
+
+impl Execution {
+    async fn run(
+        self,
+        catalog: &Arc<CatalogModels>,
+        key: &str,
+        fetch: Fetch,
+    ) -> Result<Vec<String>, WildcardError> {
+        match self {
+            Self::Inline => {
+                let owner = catalog.flights.try_start(key).map_err(|error| {
+                    tracing::warn!(%error, "synchronous listing cannot wait for a provider worker");
+                    WildcardError::Lookup
+                })?;
+                Ok(owner.run(catalog, &fetch))
+            }
+            Self::Worker => {
+                let load = catalog.flights.load(catalog, key, fetch);
+                Ok(timeout(LISTING_TIMEOUT, load)
+                    .await
+                    .unwrap_or_else(|error| {
+                        tracing::warn!(%error, "provider listing timed out");
+                        Vec::new()
+                    }))
+            }
+        }
+    }
+}
+
 // The authorization API is synchronous at the provider boundary. Collect only the endpoints the caller can list.
 pub(crate) struct Listing<'request> {
     catalog: &'request Arc<CatalogModels>,
@@ -210,49 +242,20 @@ impl Listing<'_> {
         Ok(Vec::new())
     }
 
-    async fn resolve_with<Loader, Response, Error>(&self, load: Loader) -> Result<bool, Error>
-    where
-        Loader: Fn(String, Fetch) -> Response,
-        Response: Future<Output = Result<(String, Vec<String>), Error>>,
-    {
+    pub(crate) async fn resolve(&self, execution: Execution) -> Result<bool, WildcardError> {
         let pending = mem::take(&mut *self.pending.lock().unwrap_or_else(PoisonError::into_inner));
         if pending.is_empty() {
             return Ok(false);
         }
         let mut answers = Vec::with_capacity(pending.len());
         for (key, fetch) in pending {
-            answers.push(load(key, fetch).await?);
+            let models = execution.run(self.catalog, &key, fetch).await?;
+            answers.push((key, models));
         }
         self.answers
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .extend(answers);
         Ok(true)
-    }
-
-    // Slot supplies only ready results, so one poll handles the batch without waiting for permits.
-    pub(crate) fn resolve_now(&self) -> Result<bool, ListingError> {
-        self.resolve_with(|key, fetch| {
-            let owner = self.catalog.flights.try_start(&key);
-            ready(owner.map(|worker| (key, worker.run(self.catalog, &fetch))))
-        })
-        .now_or_never()
-        .unwrap_or(Err(ListingError::Busy))
-    }
-
-    pub(crate) async fn resolve(&self) -> bool {
-        let Ok(resolved) = self
-            .resolve_with(|key, fetch| async move {
-                let load = self.catalog.flights.load(self.catalog, &key, fetch);
-                let models = timeout(LISTING_TIMEOUT, load)
-                    .await
-                    .unwrap_or_else(|error| {
-                        tracing::warn!(%error, "provider listing timed out");
-                        Vec::new()
-                    });
-                Ok::<_, Infallible>((key, models))
-            })
-            .await;
-        resolved
     }
 }
