@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
@@ -13,8 +12,9 @@ use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_router::catalog_queries::CatalogQueries;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
+use betterlite_router::deployment_catalog::error::CatalogLookupError;
+use betterlite_router::deployment_catalog::types::{CatalogMatch, LookupRequest};
 use betterlite_router::deployment_model_info::cache::DiscoveryCache;
-use betterlite_router::model_catalog_lookup::alias;
 use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
 use betterlite_router::model_group_lookups::access_groups::AccessGroups;
 use betterlite_router::model_group_lookups::group_info::GroupInfoCache;
@@ -25,7 +25,7 @@ use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
 use serde_json::value::RawValue;
 
-use super::build::{CatalogIndexes, Tables, hf_client, inferred_names, log_initialized_models};
+use super::build::{GROUP_INFO_CAPACITY, Tables, inferred_names, resolve_embedding_candidates};
 use super::construction::{RouterCosts, registered_cost_map};
 use super::error::ProxyRouterError;
 use super::indexes::RouterIndexes;
@@ -34,13 +34,13 @@ use super::model_info::{MODEL_INFO_CAPACITY, RouterMetadata, SelfHostedLookups};
 use super::parts::RouterParts;
 use super::{RouterRegistry, follow};
 
-// inferred_provider behind the wildcard lookup, boxed so the router outlives the lookup that answers it
 pub type InferredProvider = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
-// A cached group info entry per named group; DEFAULT_MAX_LRU_CACHE_SIZE in LiteLLM's router.
-const GROUP_INFO_CAPACITY: i64 = 64;
+pub struct RouterSources {
+    pub model_cost: Arc<CatalogStore>,
+    pub custom_providers: Vec<String>,
+}
 
-// The proxy's one router: the catalog behind one lock, the router settings, the shared search tools, the response-cache flag and the usage Redis.
 pub struct ProxyRouter {
     pub catalog: RwLock<Arc<DeploymentCatalog>>,
     pub indexes: RwLock<Arc<RouterIndexes>>,
@@ -59,11 +59,8 @@ pub struct ProxyRouter {
     // The fixed SDK and fallback-chain contexts borrow their initial catalog for the router lifetime.
     pub lookup_snapshot: Arc<CatalogSnapshot>,
     pub hf: HfConfigClient<NoHfConfig>,
-    // self-hosted reads for the live router, or the cost map only for config copies
     pub metadata: RouterMetadata,
-    // the live cost entries and the read caches built from them, swapped together after an in-place registration
     pub live_cost: RwLock<Arc<LiveCostSnapshot>>,
-    // every reader shares the list the router was built with
     pub search_tools: Arc<SearchToolList>,
     pub settings: RouterSettings,
     pub cache_responses: AtomicBool,
@@ -76,7 +73,6 @@ pub struct ProxyRouter {
 }
 
 impl ProxyRouter {
-    // Router.__init__ over the proxy's values: the catalog and its indexes, the aliases, the routing groups and the shared services behind them.
     pub fn build(parts: RouterParts) -> Result<Self, ProxyRouterError> {
         Self::build_over(
             parts,
@@ -96,27 +92,35 @@ impl ProxyRouter {
         )
     }
 
-    pub fn build_over(
+    pub fn build_registered(
         parts: RouterParts,
-        model_cost: Arc<CatalogStore>,
         metadata: RouterMetadata,
+        custom_providers: Vec<String>,
     ) -> Result<Self, ProxyRouterError> {
-        log_initialized_models(&parts.entries);
-        let hf = hf_client();
-        let snapshot = LiveCostSnapshot::new(None, MODEL_INFO_CAPACITY);
-        let tables = Tables::load(&parts, model_cost, &metadata, &snapshot, &hf)?;
+        let sources = RouterSources {
+            model_cost: Arc::new(CatalogStore::bundled()),
+            custom_providers,
+        };
+        Self::build_over(parts, sources, metadata)
+    }
+
+    pub fn build_over<Sources>(
+        parts: RouterParts,
+        sources: Sources,
+        metadata: RouterMetadata,
+    ) -> Result<Self, ProxyRouterError>
+    where
+        RouterSources: From<Sources>,
+    {
+        let tables = Tables::load(&parts, RouterSources::from(sources), &metadata)?;
         let costs = registered_cost_map(&tables.registry, Arc::clone(&tables.snapshot))?;
         let cost_map = Arc::new(RwLock::new(Arc::clone(&costs)));
-        let indexes = CatalogIndexes::new(&parts, &tables.catalog)?;
         Ok(Self {
             catalog: RwLock::new(tables.catalog),
-            indexes: RwLock::new(Arc::new(RouterIndexes {
-                aliases: alias::from_config(&parts.model_group_alias),
-                routing_groups: indexes.routing_groups,
-            })),
+            indexes: RwLock::new(Arc::new(tables.indexes)),
             group_info: GroupInfoCache::new(GROUP_INFO_CAPACITY),
             access_groups: AccessGroups::default(),
-            discovery: indexes.discovery,
+            discovery: tables.discovery,
             registry: RouterRegistry::from(tables.registry),
             fast_mode: Arc::clone(&costs.fast_mode),
             timezones: parts.timezones,
@@ -126,9 +130,9 @@ impl ProxyRouter {
             cost_map,
             lookup: tables.lookup,
             lookup_snapshot: tables.snapshot,
-            hf,
+            hf: tables.hf,
             metadata,
-            live_cost: RwLock::new(Arc::new(snapshot)),
+            live_cost: RwLock::new(Arc::new(tables.live)),
             search_tools: Arc::new(SearchToolList::new(parts.search_tools)),
             settings: parts.settings,
             cache_responses: AtomicBool::new(parts.cache_responses),
@@ -139,7 +143,6 @@ impl ProxyRouter {
         })
     }
 
-    // switch_on_llm_response_caching: the flag only ever turns on, after the cache it names exists.
     pub fn enable_cache_responses(&self) {
         if self.cache_responses.swap(true, Ordering::SeqCst) {
             return;
@@ -147,7 +150,6 @@ impl ProxyRouter {
         tracing::debug!("Set router.cache_responses=True after initializing cache");
     }
 
-    // The usage Redis reaches the router only while its cache has none.
     #[must_use]
     pub fn attach_redis(&self, client: Arc<RedisCache>) -> bool {
         let mut redis = self.redis.write().unwrap_or_else(PoisonError::into_inner);
@@ -166,7 +168,6 @@ impl ProxyRouter {
             .clone()
     }
 
-    // The deployments of one consistent moment; a writer swaps in the next catalog and keeps this one readable.
     #[must_use]
     pub fn catalog_snapshot(&self) -> Arc<DeploymentCatalog> {
         let held = self.catalog.read().unwrap_or_else(PoisonError::into_inner);
@@ -175,7 +176,6 @@ impl ProxyRouter {
         snapshot
     }
 
-    // The runtime router_settings of this moment; the next update swaps in a new value and keeps this one readable.
     #[must_use]
     pub fn applied_settings(&self) -> Arc<AppliedSettings> {
         let held = self.applied.read().unwrap_or_else(PoisonError::into_inner);
@@ -192,7 +192,6 @@ impl ProxyRouter {
         indexes
     }
 
-    // CatalogQueries over the snapshot and the router's live lookup handles.
     #[must_use]
     pub fn catalog_queries<'router>(
         &'router self,
@@ -211,7 +210,18 @@ impl ProxyRouter {
         }
     }
 
-    // Router.model_group_alias as the policy engine reads it: each alias with the group it resolves to.
+    pub fn resolve_candidates(
+        &self,
+        snapshot: &DeploymentCatalog,
+        indexes: &RouterIndexes,
+        request: &LookupRequest<'_>,
+    ) -> Result<CatalogMatch, CatalogLookupError> {
+        let queries = self.catalog_queries(snapshot, indexes);
+        let admitted = queries.is_recognized_model(request.model)
+            || snapshot.model_names.iter().any(|name| name.contains('*'));
+        resolve_embedding_candidates(self, snapshot, indexes, request, admitted)
+    }
+
     #[must_use]
     pub fn model_group_aliases(&self) -> Vec<(String, String)> {
         self.indexes_snapshot()
@@ -225,7 +235,6 @@ impl ProxyRouter {
             .collect()
     }
 
-    // The cost map of one consistent moment; refresh_cost_map swaps in the next one and keeps this one readable.
     #[must_use]
     pub fn cost_map_snapshot(&self) -> Arc<ModelCostMap> {
         let held = self.cost_map.read().unwrap_or_else(PoisonError::into_inner);
@@ -271,7 +280,6 @@ impl ProxyRouter {
         snapshot
     }
 
-    // Replaces the static entries and read caches reads use after an in-place registration changes the registry's cost map.
     pub fn store_live_cost(&self, model_cost: &JsonObject) {
         let Ok(bytes) = serde_json::to_vec(model_cost) else {
             tracing::warn!("the live model cost could not be encoded");
@@ -287,13 +295,5 @@ impl ProxyRouter {
             .write()
             .unwrap_or_else(PoisonError::into_inner);
         *live = Arc::new(snapshot);
-    }
-}
-
-impl fmt::Debug for ProxyRouter {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ProxyRouter")
-            .field("settings", &self.settings)
-            .finish_non_exhaustive()
     }
 }

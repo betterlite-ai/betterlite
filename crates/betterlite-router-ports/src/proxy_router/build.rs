@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use betterlite_config::sections::routing_groups::RoutingGroupSettings;
@@ -16,8 +17,15 @@ use betterlite_models::provider_model_sets::ProviderModelSets;
 use betterlite_models::resolution::inferred::inferred_provider;
 use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
-use betterlite_router::catalog_updates::entries::ModelEntry;
+use betterlite_router::deployment_catalog::error::CatalogLookupError as LookupError;
+use betterlite_router::deployment_catalog::lookup::CatalogResolver;
+use betterlite_router::deployment_catalog::scope::all_deployments;
+use betterlite_router::deployment_catalog::types::{CandidateView, CatalogMatch, LookupRequest};
+use betterlite_router::deployment_identity::spec::DeploymentSpec as Spec;
 use betterlite_router::deployment_model_info::cache::DiscoveryCache;
+use betterlite_router::fallback_attempts::targets::target_model_group;
+use betterlite_router::model_catalog_lookup::alias;
+use betterlite_router::retry_policy::fallback::first_default_fallback;
 use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::routing_groups::error::RoutingGroupError;
 use betterlite_router::routing_groups::group::parse_routing_groups;
@@ -28,21 +36,33 @@ use betterlite_bedrock::model_name_normalizers::name_normalizers;
 
 use super::construction::{RouterCosts, add_provider_hint, build_catalog};
 use super::error::ProxyRouterError;
-use super::model_info::{RouterMetadata, RouterModelInfo, live_snapshot::LiveCostSnapshot};
+use super::indexes::RouterIndexes;
+use super::model_info::{
+    MODEL_INFO_CAPACITY, RouterMetadata, RouterModelInfo, live_snapshot::LiveCostSnapshot,
+};
 use super::parameters::remember_catalog;
 use super::parts::RouterParts;
-use super::router::InferredProvider;
+use super::router::{InferredProvider, ProxyRouter, RouterSources};
 
-// load_config's green block: the header once, then every model name it read, invalid entries included.
-pub(super) fn log_initialized_models(entries: &[ModelEntry]) {
-    if entries.is_empty() {
-        return;
-    }
-    tracing::info!("LiteLLM: Proxy initialized with Config, Set models:");
-    for entry in entries {
-        tracing::info!("    {}", entry.model_name);
+impl fmt::Debug for ProxyRouter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProxyRouter")
+            .field("settings", &self.settings)
+            .finish_non_exhaustive()
     }
 }
+
+impl From<Arc<CatalogStore>> for RouterSources {
+    fn from(model_cost: Arc<CatalogStore>) -> Self {
+        Self {
+            model_cost,
+            custom_providers: Vec::new(),
+        }
+    }
+}
+
+// LiteLLM's DEFAULT_MAX_LRU_CACHE_SIZE bounds the model group info cache.
+pub(super) const GROUP_INFO_CAPACITY: i64 = 64;
 
 // _init_routing_groups over the typed config groups, through the same parse and with the warnings it logs.
 fn routing_group_index(
@@ -77,16 +97,8 @@ fn raw_group(group: &RoutingGroupSettings) -> JsonMap {
         "group_name".to_owned(),
         Json::Text(group.group_name.clone()),
     );
-    raw.insert(
-        "models".to_owned(),
-        Json::List(
-            group
-                .models
-                .iter()
-                .map(|model| Json::Text(model.clone()))
-                .collect(),
-        ),
-    );
+    let models = group.models.iter().cloned().map(Json::Text).collect();
+    raw.insert("models".to_owned(), Json::List(models));
     raw.insert(
         "routing_strategy".to_owned(),
         Json::Text(group.routing_strategy.clone()),
@@ -128,20 +140,26 @@ pub(super) fn seeded_registry(
     })
 }
 
-fn model_cost_lookup(store: Arc<CatalogStore>, parts: &RouterParts) -> ModelCostLookup {
+fn model_cost_lookup(sources: RouterSources, parts: &RouterParts) -> ModelCostLookup {
+    if !parts.entries.is_empty() {
+        tracing::info!("LiteLLM: Proxy initialized with Config, Set models:");
+        for entry in &parts.entries {
+            tracing::info!("    {}", entry.model_name);
+        }
+    }
     let settings = LookupSettings {
         known_model_names: parts
             .entries
             .iter()
             .map(|entry| entry.model_name.clone())
             .collect(),
-        custom_providers: BTreeSet::new(),
+        custom_providers: sources.custom_providers.into_iter().collect(),
         environment: parts.environment.clone(),
         policies: ProviderPolicies::default(),
         globals: GlobalCredentials::default(),
         normalizers: name_normalizers(),
     };
-    ModelCostLookup::live(store, settings)
+    ModelCostLookup::live(sources.model_cost, settings)
 }
 
 // litellm's inferred_provider behind the wildcard lookup's closure.
@@ -168,31 +186,31 @@ pub(super) fn inferred_names(
     })
 }
 
-pub(super) fn hf_client() -> HfConfigClient<NoHfConfig> {
-    HfConfigClient {
-        client: NoHfConfig,
-        base_url: HF_CONFIG_BASE_URL.to_owned(),
-    }
-}
-
 // One snapshot supplies both provider admission and every deployment price at construction.
 pub(super) struct Tables {
     pub(super) snapshot: Arc<CatalogSnapshot>,
     pub(super) catalog: Arc<DeploymentCatalog>,
     pub(super) lookup: Arc<ModelCostLookup>,
+    pub(super) hf: HfConfigClient<NoHfConfig>,
+    pub(super) live: LiveCostSnapshot,
+    pub(super) indexes: RouterIndexes,
+    pub(super) discovery: DiscoveryCache,
     pub(super) registry: ModelRegistry,
 }
 
 impl Tables {
     pub(super) fn load(
         parts: &RouterParts,
-        store: Arc<CatalogStore>,
+        sources: RouterSources,
         metadata: &RouterMetadata,
-        live: &LiveCostSnapshot,
-        hf: &HfConfigClient<NoHfConfig>,
     ) -> Result<Self, ProxyRouterError> {
-        let snapshot = store.load();
-        let lookup = Arc::new(model_cost_lookup(store, parts));
+        let lookup = Arc::new(model_cost_lookup(sources, parts));
+        let snapshot = lookup.model_cost.load();
+        let hf = HfConfigClient {
+            client: NoHfConfig,
+            base_url: HF_CONFIG_BASE_URL.to_owned(),
+        };
+        let live = LiveCostSnapshot::new(None, MODEL_INFO_CAPACITY);
         let mut registry = seeded_registry(
             &snapshot,
             ProviderModelSets::default(),
@@ -201,36 +219,82 @@ impl Tables {
         let model_info = RouterModelInfo {
             cost_map: &snapshot.cost_map,
             resolution: &lookup.resolution(&snapshot),
-            hf,
-            snapshot: live,
+            hf: &hf,
+            snapshot: &live,
             metadata,
         };
         let catalog = build_catalog(parts, &model_info, &mut registry)?;
+        let known = catalog.name_index.keys().cloned().collect();
         Ok(Self {
+            indexes: RouterIndexes {
+                aliases: alias::from_config(&parts.model_group_alias),
+                routing_groups: routing_group_index(parts, &known)?,
+            },
+            discovery: DiscoveryCache::for_deployments(catalog.models.len()),
             snapshot,
             catalog,
             lookup,
             registry,
+            hf,
+            live,
         })
     }
 }
 
-// The catalog's routing groups and discovery slots, computed from its named deployments.
-pub(super) struct CatalogIndexes {
-    pub(super) routing_groups: RoutingGroupIndex,
-    pub(super) discovery: DiscoveryCache,
-}
-
-impl CatalogIndexes {
-    pub(super) fn new(
-        parts: &RouterParts,
-        catalog: &DeploymentCatalog,
-    ) -> Result<Self, ProxyRouterError> {
-        // LiteLLM's known_model_names holds the deployments it created, not every config entry
-        let known: BTreeSet<String> = catalog.name_index.keys().cloned().collect();
-        Ok(Self {
-            routing_groups: routing_group_index(parts, &known)?,
-            discovery: DiscoveryCache::for_deployments(catalog.models.len()),
-        })
+struct EmbeddingView<'router>(
+    &'router RouterIndexes,
+    &'router ProxyRouter,
+    &'router DeploymentCatalog,
+    bool,
+);
+impl CandidateView for EmbeddingView<'_> {
+    fn routing_group(&self, model: &str, team_id: Option<&str>) -> Option<Vec<Spec>> {
+        let group = self.0.routing_groups.callable_group(model)?;
+        let priorities = group.model_priorities.as_ref();
+        let rows = group.models.iter().flat_map(|name| {
+            let mut deployments = all_deployments(self.2, name, team_id);
+            let Some(order) = priorities.and_then(|levels| levels.get(name)) else {
+                return deployments;
+            };
+            for row in &mut deployments {
+                row.litellm_params
+                    .insert("order".to_owned(), Json::Number(Number::from(*order)));
+            }
+            deployments
+        });
+        Some(rows.collect())
     }
+    fn filter_access_groups(&self, _: &str, deployments: Vec<Spec>, _: Option<&str>) -> Vec<Spec> {
+        deployments
+    }
+    fn filter_reserved(
+        &self,
+        deployments: Vec<Spec>,
+        _: Option<&str>,
+    ) -> Result<Vec<Spec>, LookupError> {
+        Ok(deployments)
+    }
+    fn default_fallback(&self) -> Option<String> {
+        let configured = || first_default_fallback(&self.1.settings.fallbacks);
+        let first = self.3.then(configured).flatten()?;
+        Some(target_model_group(first).to_owned())
+    }
+    fn inferred_provider(&self, model: &str) -> Option<String> {
+        (self.1.inferred)(model)
+    }
+}
+pub(super) fn resolve_embedding_candidates(
+    router: &ProxyRouter,
+    catalog: &DeploymentCatalog,
+    indexes: &RouterIndexes,
+    request: &LookupRequest<'_>,
+    admitted: bool,
+) -> Result<CatalogMatch, LookupError> {
+    CatalogResolver {
+        catalog,
+        model_group_alias: &indexes.alias_targets(),
+        model_alias_map: &BTreeMap::new(),
+        view: &EmbeddingView(indexes, router, catalog, admitted),
+    }
+    .resolve(request)
 }
