@@ -848,7 +848,8 @@ def test_settings_metadata(
             assert active["model_name"] == "red"
             assert info.items() <= active["model_info"].items()
             assert "team_id" not in active["model_info"]
-            assert target.get_model_list("red") == target.get_model_list() == [active]
+            expected = [JSON_OBJECT.validate_python(active)]
+            assert target.get_model_list("red") == target.get_model_list() == expected
         target.set_model_list([])
         assert (target.model_list, target.model_names) == ([], set())
 
@@ -870,36 +871,63 @@ def restricted(
 
 def test_settings_delete_metadata(restricted: tuple[Router, Peer]) -> None:
     for router in restricted:
-        before = deepcopy(router.model_list)
+        public = router.model_list
+        before = deepcopy(public)
         assert router.delete_deployment("missing") is None
+        assert router.model_list is public
         assert router.model_list == before
         assert router.delete_deployment("other") is not None
         assert router.model_list == [before[0]]
-        assert router.get_model_list("red") == router.get_model_list() == [before[0]]
+        expected = [JSON_OBJECT.validate_python(before[0])]
+        assert router.get_model_list("red") == router.get_model_list() == expected
 
 
-def test_settings_upsert_metadata(restricted: tuple[Router, Peer]) -> None:
+def test_settings_reuse_id(restricted: tuple[Router, Peer]) -> None:
+    router, reference = restricted
+    removed = router.delete_deployment("dev")
+    assert removed is not None
+    assert removed.model_dump(exclude_none=True) == reference.delete_deployment("dev")
+    new = cases.deployment("red", "dev", {}, **PARAMS)
+    peer = MODELS.Deployment(**new.model_dump(exclude_none=True))
+    assert router.add_deployment(new) is not None
+    assert reference.add_deployment(peer) is not None
+    cases.compare_catalog(router, reference)
+    assert "supported_environments" not in router.model_list[-1]["model_info"]
+
+
+@pytest.mark.parametrize("field", ["restriction", "name", "params"])
+def test_settings_upsert_metadata(restricted: tuple[Router, Peer], field: str) -> None:
     router, reference = restricted
     before = deepcopy(reference.model_list)
+    public = router.model_list
     same = cases.deployment("red", "dev", {"supported_environments": ["development"]}, **PARAMS)
     peer = MODELS.Deployment(**same.model_dump(exclude_none=True))
     assert router.upsert_deployment(same) is reference.upsert_deployment(peer) is None
+    assert router.model_list is public
     assert router.model_list == reference.model_list == before
     assert router.get_model_names() == reference.get_model_names() == ["red", "blue"]
 
-    unrestricted = cases.deployment("red", "dev", {}, **PARAMS)
-    changed = router.upsert_deployment(unrestricted)
+    updated = same.model_copy(deep=True)
+    if field == "restriction":
+        updated = cases.deployment("red", "dev", {}, **PARAMS)
+    elif field == "name":
+        updated.model_name = "green"
+    else:
+        updated.litellm_params.model = cases.MINI
+    changed = router.upsert_deployment(updated)
     expected = reference.upsert_deployment(
-        MODELS.Deployment(**unrestricted.model_dump(exclude_none=True)),
+        MODELS.Deployment(**updated.model_dump(exclude_none=True)),
     )
     assert changed is not None
     assert expected is not None
     assert changed.model_dump() == expected.model_dump()
-    assert router.get_model_names() == reference.get_model_names() == ["blue", "red"]
-    assert router.model_list == reference.model_list
-    assert "supported_environments" not in router.model_list[-1]["model_info"]
-    assert router.get_model_list("red") == reference.get_model_list("red")
-    assert router.get_model_list() == reference.get_model_list()
+    cases.compare_catalog(router, reference)
+    name = updated.model_name
+    assert router.get_model_names() == ["blue", name]
+    assert ("supported_environments" in router.model_list[-1]["model_info"]) == (
+        field != "restriction"
+    )
+    assert router.get_model_list(name) == reference.get_model_list(name)
 
 
 @pytest.mark.parametrize("edit", ["add", "upsert", "delete"])
