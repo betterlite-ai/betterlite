@@ -445,13 +445,13 @@ fn private_gemini(prices: &str) -> Arc<ModelCatalog> {
 
 #[test]
 fn vertex_tier_follows_a_swap_without_a_base_rate_change() {
-    let tier = |rate: i32| {
+    let tier = |rate| {
         let catalog = private_gemini(&format!(
             r#""tiered_pricing":[{{"range":[0,10],"input_cost_per_token":{rate}}}]"#
         ));
         Arc::new(CatalogSnapshot::from(catalog))
     };
-    let store = CatalogStore::from(tier(1));
+    let store = CatalogStore::from(tier(1_i32));
     let usage = cost_usage(4, 0);
     let extras = PromptExtras::default();
     let prompt_charge = || {
@@ -466,7 +466,7 @@ fn vertex_tier_follows_a_swap_without_a_base_rate_change() {
         charges(ProviderPricing.token_cost(&request)).0
     };
     assert_eq!(prompt_charge(), "4");
-    store.store(tier(3));
+    store.store(tier(3_i32));
     assert_eq!(prompt_charge(), "12");
 }
 
