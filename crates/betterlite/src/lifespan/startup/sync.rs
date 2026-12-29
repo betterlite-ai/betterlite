@@ -23,7 +23,6 @@ use super::runner::Booting;
 use super::shared::Shared;
 use crate::background_jobs::bodies::ports::ReloadRowsPort;
 use crate::background_jobs::register::reloads::storage_override;
-use crate::db_config_overlay::environ::SettingsSecrets;
 use crate::db_config_overlay::route_installer::decode_endpoints;
 use crate::db_config_overlay::runtime_sink::redaction::AlertRedactor;
 use crate::db_config_overlay::runtime_sink::{
@@ -125,10 +124,6 @@ fn build_sync(
         object_sync: Arc::clone(&object_sync),
         shared: SharedConfigSync {
             policy,
-            settings_secrets: Arc::new(SettingsSecrets {
-                lookup: Arc::clone(&loaders.shared.secrets),
-                workers: Arc::clone(&values.workers),
-            }),
             search_reload: Some(object_sync),
             pass_through: Arc::clone(&loaders.non_llm.pass_through),
             config_overlay: overlay.port,
