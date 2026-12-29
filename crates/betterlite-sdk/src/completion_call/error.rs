@@ -1,8 +1,8 @@
 use crate::call_setup::RequestMap;
 use crate::call_wrapper::error::CallError;
 use crate::call_wrapper::response_headers::ResponseHeaders;
+use crate::completion_request::args::CompletionArgs;
 use crate::completion_request::error::CompletionRequestError;
-use crate::completion_request::{args::CompletionArgs, call::PreparedCall};
 use crate::mcp_loop::service::McpServiceError;
 use betterlite_config::sections::mock_response::failure::MockError;
 use betterlite_core::api::chat_agentic_loop::error::AgenticLoopError;
@@ -21,7 +21,6 @@ use betterlite_openai::chat::{RequestError, execution::ChatError};
 use betterlite_redact::secret::Redactor;
 use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError;
 use betterlite_streaming::provider_chunk_decode::wrapper::WrapperError;
-use serde::de::DeserializeOwned;
 use std::io::{self, Write};
 use thiserror::Error;
 use tokio::task::JoinError;
@@ -95,18 +94,6 @@ type CallResult<T> = Result<T, CompletionCallError>;
 pub(super) fn parse_args(request: &RequestMap, limit: usize) -> CallResult<CompletionArgs> {
     let _mock = mock_input(request, limit)?;
     serde_json::from_value(serde_json::to_value(request)?).map_err(CompletionCallError::from)
-}
-pub(super) fn optional_kwarg<T>(call: &PreparedCall, field: &'static str) -> CallResult<Option<T>>
-where
-    T: DeserializeOwned,
-{
-    let mut value = call.kwargs.get(field);
-    if let ("mock_response", Some(Json::Object(item))) = (field, value) {
-        value = item.get("model_response").or(value);
-    }
-    let encoded = serde_json::to_value(value)?;
-    serde_json::from_value(encoded)
-        .map_err(|source| CompletionCallError::MockArgument(field, source))
 }
 pub(super) enum MockInput<'input> {
     Chunk(&'input Json),

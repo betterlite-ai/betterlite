@@ -136,33 +136,30 @@ class CustomStreamWrapper:
     def __iter__(self) -> Iterator[ModelResponseStream]:
         return self
 
-    def _chunk(self, text: str) -> ModelResponseStream:
+    def _chunk(self, text: str | None) -> ModelResponseStream | None:
+        wire = None if text is None else CHUNK.validate_json(text)
+        if self.pending is not None and (wire is None or "usage" in wire):
+            params, name, value = self.pending
+            params[name] = value
+            self.pending = None
+        if wire is None:
+            return None
         first = not self.sent_first
         self.sent_first = True
-        wire = CHUNK.validate_json(text)
         hidden = wire.get("hidden_params")
         if first and hidden is not None and "response_cost" in hidden:
             field = "usage" if "initial_usage" in hidden else "response_cost"
             self.pending = hidden, field, hidden[field]
             hidden[field] = hidden.pop("initial_usage", None)
-        if "usage" in wire:
-            self._finish()
         return chunk_from_wire(wire, first=first)
-
-    def _finish(self) -> None:
-        if self.pending is not None:
-            hidden, field, value = self.pending
-            hidden[field] = value
-            self.pending = None
 
     def __next__(self) -> ModelResponseStream:
         if self.closed:
             raise StopIteration
-        text = self.source.next_chunk()
-        if text is None:
-            self._finish()
+        chunk = self._chunk(self.source.next_chunk())
+        if chunk is None:
             raise StopIteration
-        return self._chunk(text)
+        return chunk
 
     def __aiter__(self) -> AsyncIterator[ModelResponseStream]:
         return self
@@ -170,11 +167,10 @@ class CustomStreamWrapper:
     async def __anext__(self) -> ModelResponseStream:
         if self.closed:
             raise StopAsyncIteration
-        text = await self.source.anext_chunk()
-        if text is None:
-            self._finish()
+        chunk = self._chunk(await self.source.anext_chunk())
+        if chunk is None:
             raise StopAsyncIteration
-        return self._chunk(text)
+        return chunk
 
     def close(self) -> None:
         self.closed = True

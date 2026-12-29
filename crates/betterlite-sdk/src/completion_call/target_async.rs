@@ -1,6 +1,6 @@
 use super::error::{CompletionCallError, into_call_error, parse_args};
 use super::retry;
-use super::target::CompletionTarget;
+use super::target::{CompletionTarget, mock_stream};
 use crate::call_setup::RequestMap;
 use crate::call_setup::correlation::CallOutcome;
 use crate::call_wrapper::error::CallError;
@@ -13,9 +13,15 @@ use crate::mcp_loop::enrich_prepared;
 use async_trait::async_trait;
 use betterlite_context::agentic_callback::AgenticCallback;
 use betterlite_core::api::chat_agentic_loop::fake_stream::FakeStreamPort;
+use betterlite_core::mock;
 use betterlite_models::decisions::Json;
 use betterlite_openai::completion_chat_bridge::answer::chat_completion_body;
 use betterlite_openai::text_completion_response::CompletionResponse;
+use betterlite_streaming::provider_chunk_decode::wrapper::StreamWrapper;
+use betterlite_streaming::stream_chunk_shaping::creation;
+use betterlite_streaming::stream_chunk_shaping::records::{JsonObject, JsonValue};
+use serde_json::from_value;
+use std::iter::from_fn;
 use std::{sync::Arc, time::Duration};
 pub(crate) mod tail;
 const TEXT_COMPLETION_PROVIDERS: [&str; 3] = [
@@ -84,9 +90,7 @@ impl AsyncCompletionTarget<'_> {
         if !is_text_completion_body(json) {
             return Ok(outcome);
         }
-        let Ok(response) =
-            serde_json::from_value::<CompletionResponse>(serde_json::to_value(json)?)
-        else {
+        let Ok(response) = from_value::<CompletionResponse>(serde_json::to_value(json)?) else {
             return Ok(outcome);
         };
         let created = self.inner.clock.now().timestamp();
@@ -195,4 +199,50 @@ pub(crate) fn provider_of(prepared: &PreparedCompletion) -> Option<&str> {
         PreparedCompletion::Mock(call) => call.call.custom_llm_provider.as_deref(),
         PreparedCompletion::Fallbacks(_) | PreparedCompletion::ModelList(_) => None,
     }
+}
+pub(super) async fn chunk_mock(
+    mut wrapper: StreamWrapper,
+    call: &MockCall,
+    supplied: &Json,
+    is_async: bool,
+) -> Result<CallOutcome, CompletionCallError> {
+    let request = &call.call;
+    let provider = request.custom_llm_provider.as_deref().unwrap_or("openai");
+    let raw: JsonObject = from_value(serde_json::to_value(supplied)?)?;
+    let reported = raw.contains_key("usage");
+    let mut delta = mock::chat::supplied_chunk(&mut wrapper, JsonValue::Object(raw), is_async)?;
+    if provider != "openai" {
+        wrapper.shaper.model = format!("{provider}/{}", request.model);
+        if let (true, Some(item)) = (reported, &mut delta) {
+            item.model.clone_from(&wrapper.shaper.model);
+        }
+    }
+    let hidden = wrapper.shaper.progress.sent_last_chunk && !wrapper.has_stream_options;
+    let closing_chunks = from_fn(|| wrapper.finish());
+    let stream = delta.map(Ok).into_iter().chain(closing_chunks);
+    let mut chunks = stream.collect::<Result<Vec<_>, _>>()?;
+    let messages = from_value(serde_json::to_value(&request.messages)?)?;
+    let history = wrapper.shaper.chunks;
+    let closing = chunks.last_mut().filter(|item| item.usage.is_some());
+    if let (Some(last), Some(first)) = (closing, history.first()) {
+        creation::stamp_served_service_tier(last, first);
+    }
+    let prompt = if hidden { Some(0) } else { call.prompt_tokens };
+    let usage = mock::chat::stream_usage(history, messages, prompt).await?;
+    let price = usage.as_ref().and_then(|counts| counts.cost.clone());
+    if let (false, Some(item), Some(cost)) = (reported, chunks.first_mut(), price) {
+        item.hidden_params.insert("response_cost".to_owned(), cost);
+    }
+    if let Some(last) = chunks.last_mut() {
+        if hidden {
+            let value = from_value(serde_json::to_value(usage)?)?;
+            let params = &mut last.hidden_params;
+            if let Some(initial) = params.insert("usage".to_owned(), value) {
+                params.insert("initial_usage".to_owned(), initial);
+            }
+        } else if last.usage.is_some() {
+            last.usage = usage;
+        }
+    }
+    Ok(mock_stream(from_value(serde_json::to_value(chunks)?)?))
 }
