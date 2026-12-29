@@ -3,7 +3,7 @@ import inspect
 import json
 import os
 from collections import Counter
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from typing import Annotated, Final, Literal, TypeAlias
 
@@ -25,9 +25,9 @@ from betterlite.types.utils.base import InitValue
 
 __all__ = [
     "CONTENT_FALLBACKS", "CONTEXT_FALLBACKS", "DEFAULT_GENERAL", "DEFAULT_TIMEOUT", "FALLBACKS",
-    "AliasOrder", "Fallbacks", "Omitted", "RouterOptions", "Strategies", "call_defaults",
-    "call_values", "deployment_id", "fallback_list", "native_router", "normalize_strategy",
-    "ptu_pricing", "settings_text", "timeouts",
+    "AliasOrder", "Fallbacks", "Omitted",
+    "RouterOptions", "Strategies", "call_defaults", "call_values", "deployment_id", "fallback_list",
+    "native_router", "normalize_strategy", "ptu_pricing", "settings_text", "timeouts",
 ]
 
 DEFAULT_GENERAL: Final[RouterGeneralSettings] = RouterGeneralSettings()
@@ -49,8 +49,9 @@ class _InputRow(TypedDict):
     litellm_params: dict[str, _Param | type[BaseModel] | InstanceOf[Exception]]
     model_info: NotRequired[InstanceOf[Mapping[str, _Param]] | InstanceOf[models.ModelInfo] | None]
 
-_HIDDEN: Final = ConfigDict(hide_input_in_errors=True)
-_ROWS: Final[TypeAdapter[list[_InputRow]]] = TypeAdapter(list[_InputRow], config=_HIDDEN)
+_ROWS: Final[TypeAdapter[list[_InputRow]]] = TypeAdapter(
+    list[_InputRow], config=ConfigDict(hide_input_in_errors=True)
+)
 _Setting: TypeAlias = (
     InitValue | RoutingStrategy | models.AssistantsTypedDict | Sequence[_InputRow]
     | Sequence[models.GuardrailTypedDict] | Sequence[models.SearchToolTypedDict]
@@ -93,10 +94,9 @@ class Omitted(list[JsonValue]):
 Fallbacks: TypeAlias = Annotated[list[JsonValue] | None, pydantic.BeforeValidator(Omitted.resolve)]
 
 class AliasOrder(Counter[str]):
-    def __init__(self, aliases: Collection[str] | None) -> None:
-        # Non-alias rows share the zero rank and keep their native order.
-        super().__init__({key: pos for pos, key in enumerate(aliases, -len(aliases))}
-                         if aliases else {})
+    def __init__(self, aliases: dict[str, str | models.RouterModelGroupAliasItem] | None) -> None:
+        names = aliases or ()
+        super().__init__({key: pos for pos, key in enumerate(names, -len(names))})
 
     def rank(self, row: dict[str, JsonValue]) -> int:
         return self[str(row["model_name"])]
