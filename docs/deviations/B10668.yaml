@@ -9,4 +9,7 @@ deviations:
   - what: Exchange requests advertise gzip and deflate. HTTPX can also advertise optional Brotli and Zstandard decoders.
     why: The shared transport enables gzip and deflate. Advertising an unavailable decoder could cause an otherwise valid token response to reach the JSON parser still compressed.
     link: https://github.com/encode/httpx/blob/0.28.1/httpx/_client.py#L305-L313
+  - what: The exchange tunnel verifies both TLS peers with the configured SSL_CERT_FILE or the workspace WebPKI roots. It does not read SSL_CERT_DIR or inherit a custom reqwest builder's trust store.
+    why: The HTTPX exchange has its own verified TLS context. The shared Rust TLS loader accepts a bounded PEM bundle and does not implement OpenSSL certificate directory lookup.
+    link: https://github.com/encode/httpx/blob/0.28.1/httpx/_config.py#L32-L40
 kept_bugs: []

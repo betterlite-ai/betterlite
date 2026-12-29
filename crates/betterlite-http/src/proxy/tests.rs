@@ -25,7 +25,8 @@ use rustls::ServerConfig;
 use rustls::crypto::aws_lc_rs;
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use secrecy::SecretString;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tempfile::NamedTempFile;
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream as Connection};
 use tokio::task::{JoinSet, yield_now};
 use tokio::time::{advance, sleep, timeout};
@@ -44,20 +45,27 @@ const CLOSED: &str = "http://127.0.0.1:1/v1/models";
 // past basic_auth the password lives only as base64 in Proxy-Authorization, so a leak can skip the plaintext
 const LEAKS: [&str; 3] = ["secret", "dXNlcjpzZWNyZXQ=", "dXNAZXI6cEBzczpzZWNyZXQ="];
 
-fn proxy_certificate(host: &str) -> (TlsAcceptor, Certificate) {
+fn proxy_certificate(host: &str) -> (TlsAcceptor, String) {
     let signed = generate_simple_self_signed(vec![host.to_owned()]).unwrap();
     let key = PrivatePkcs8KeyDer::from(signed.signing_key.serialize_der());
     let cert = signed.cert.der();
-    let server = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+    let mut server = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
         .with_safe_default_protocol_versions()
         .unwrap()
         .with_no_client_auth()
         .with_single_cert(vec![cert.clone()], PrivateKeyDer::Pkcs8(key))
         .unwrap();
-    (
-        TlsAcceptor::from(Arc::new(server)),
-        Certificate::from_der(cert).unwrap(),
-    )
+    server.alpn_protocols = vec![b"http/1.1".to_vec()];
+    (TlsAcceptor::from(Arc::new(server)), signed.cert.pem())
+}
+
+async fn connect_head<Socket: AsyncRead + Unpin>(stream: &mut Socket) -> String {
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        assert!(head.len() < 8192);
+        head.push(stream.read_u8().await.unwrap());
+    }
+    String::from_utf8(head).unwrap()
 }
 
 async fn proxy_tunnel(listener: &TcpListener, tls: TlsAcceptor) -> Option<String> {
@@ -67,40 +75,71 @@ async fn proxy_tunnel(listener: &TcpListener, tls: TlsAcceptor) -> Option<String
     // A plaintext CONNECT would start with C instead of a TLS handshake record.
     assert_eq!(record, [22]);
     let mut stream = tls.accept(socket).await.ok()?;
-    let mut head = Vec::new();
-    while !head.ends_with(b"\r\n\r\n") {
-        assert!(head.len() < 8192);
-        head.push(stream.read_u8().await.unwrap());
-    }
+    let head = connect_head(&mut stream).await;
     stream
         .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
         .await
         .unwrap();
-    Some(String::from_utf8(head).unwrap())
+    Some(head)
 }
 
-fn exchange_client(address: SocketAddr, roots: Vec<Certificate>) -> ProxiedClient {
+fn exchange_client(address: SocketAddr, roots: &[String]) -> (ProxiedClient, NamedTempFile) {
+    let file = NamedTempFile::new().unwrap();
+    fs::write(file.path(), roots.concat()).unwrap();
     let environment = BTreeMap::from([
         (
             "HTTPS_PROXY".to_owned(),
             format!("https://user:secret@{address}"),
         ),
         ("NO_PROXY".to_owned(), "api.openai.com".to_owned()),
+        (
+            "SSL_CERT_FILE".to_owned(),
+            file.path().to_str().unwrap().to_owned(),
+        ),
     ]);
     let policy = Arc::new(resolve_httpx(&environment));
-    let builder = base_builder().http1_only().tls_certs_only(roots);
-    ProxiedClient::build(builder, &policy, TransportLimits::DEFAULT).unwrap()
+    let certificates = roots
+        .iter()
+        .map(|pem| Certificate::from_pem(pem.as_bytes()).unwrap());
+    let builder = base_builder().http1_only().tls_certs_only(certificates);
+    let client = ProxiedClient::build(builder, &policy, TransportLimits::DEFAULT).unwrap();
+    (client, file)
+}
+
+fn exchange_post() -> OutboundRequest {
+    let mut headers = HeaderMap::new();
+    headers.insert("accept-encoding", HeaderValue::from_static("gzip, deflate"));
+    OutboundRequest {
+        method: Method::POST,
+        url: Url::parse("https://auth.openai.com/oauth/token").unwrap(),
+        query: Vec::new(),
+        headers,
+        body: RequestBody::Json(b"{}".to_vec()),
+        deadline: Duration::from_secs(10),
+    }
 }
 
 #[rstest]
-#[case::trusted("127.0.0.1", true, Some("CONNECT auth.openai.com:443 HTTP/1.1"))]
-#[case::untrusted("127.0.0.1", false, None)]
-#[case::wrong_host("localhost", true, None)]
+#[case::trusted(
+    "127.0.0.1",
+    true,
+    Some("CONNECT auth.openai.com:443 HTTP/1.1"),
+    "exchange"
+)]
+#[case::untrusted("127.0.0.1", false, None, "exchange")]
+#[case::wrong_host("localhost", true, None, "exchange")]
+#[case::shared(
+    "127.0.0.1",
+    true,
+    Some("CONNECT auth.openai.com:443 HTTP/1.1"),
+    "shared"
+)]
 #[tokio::test]
 async fn exchange_proxy_tls(
     #[case] host: &str,
     #[case] trusted: bool,
     #[case] expected: Option<&str>,
+    #[case] transport: &str,
 ) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (tls, certificate) = proxy_certificate(host);
@@ -109,17 +148,17 @@ async fn exchange_proxy_tls(
     } else {
         proxy_certificate(host).1
     };
-    let client = exchange_client(listener.local_addr().unwrap(), vec![root]);
-    let request = OutboundRequest {
-        method: Method::POST,
-        url: Url::parse("https://auth.openai.com/oauth/token").unwrap(),
-        query: Vec::new(),
-        headers: HeaderMap::new(),
-        body: RequestBody::Json(b"{}".to_vec()),
-        deadline: Duration::from_secs(10),
+    let (client, _roots) = exchange_client(listener.local_addr().unwrap(), &[root]);
+    let request = exchange_post();
+    let send = async {
+        if transport == "shared" {
+            client.send_buffered(request).await
+        } else {
+            client.send_exchange(request).await
+        }
     };
     let (result, observed) = timeout(Duration::from_secs(5), async {
-        tokio::join!(client.send_buffered(request), proxy_tunnel(&listener, tls))
+        tokio::join!(send, proxy_tunnel(&listener, tls))
     })
     .await
     .unwrap();
@@ -132,16 +171,25 @@ async fn exchange_proxy_tls(
         expected
     );
     if let Some(head) = observed {
-        assert!(
-            head.lines()
-                .any(|line| line.eq_ignore_ascii_case("Accept: */*"))
-        );
-        assert!(
-            head.lines().any(
-                |line| line.eq_ignore_ascii_case("Proxy-Authorization: Basic dXNlcjpzZWNyZXQ=")
-            )
-        );
+        verify_connect_headers(&head);
     }
+}
+
+fn verify_connect_headers(head: &str) {
+    assert!(
+        head.lines()
+            .any(|line| line.eq_ignore_ascii_case("Accept: */*"))
+    );
+    assert!(
+        head.lines()
+            .any(|line| line.eq_ignore_ascii_case("Host: auth.openai.com:443"))
+    );
+    let authorization = head.lines().find_map(|line| {
+        let (key, value) = line.split_once(": ")?;
+        key.eq_ignore_ascii_case("proxy-authorization")
+            .then_some(value)
+    });
+    assert_eq!(authorization, Some("Basic dXNlcjpzZWNyZXQ="));
 }
 
 async fn delayed_tunnel(
@@ -149,56 +197,65 @@ async fn delayed_tunnel(
     proxy: TlsAcceptor,
     origin: TlsAcceptor,
     delay: Duration,
+    status: u16,
 ) {
     let (socket, _) = listener.accept().await.unwrap();
     yield_now().await;
     advance(Duration::from_secs(6)).await;
     let mut tunnel = proxy.accept(socket).await.unwrap();
-    let mut connect = Vec::new();
-    while !connect.ends_with(b"\r\n\r\n") {
-        assert!(connect.len() < 8192);
-        connect.push(tunnel.read_u8().await.unwrap());
-    }
-    tunnel
-        .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-        .await
-        .unwrap();
+    verify_connect_headers(&connect_head(&mut tunnel).await);
+    let answer = format!("HTTP/1.1 {status} Connection Established\r\n\r\n");
+    tunnel.write_all(answer.as_bytes()).await.unwrap();
     let mut stream = origin.accept(tunnel).await.unwrap();
+    assert_eq!(
+        stream.get_ref().1.alpn_protocol(),
+        Some(b"http/1.1".as_slice())
+    );
     let mut post = Vec::new();
     while !post.ends_with(b"\r\n\r\n{}") {
         assert!(post.len() < 8192);
         post.push(stream.read_u8().await.unwrap());
     }
     assert!(post.starts_with(b"POST /oauth/token HTTP/1.1\r\n"));
+    let sent = String::from_utf8(post).unwrap();
+    assert!(
+        sent.lines()
+            .any(|line| line.eq_ignore_ascii_case("Host: auth.openai.com"))
+    );
+    assert!(!sent.to_ascii_lowercase().contains("proxy-authorization"));
     advance(delay).await;
-    let _written = stream
-        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
-        .await;
+    let data = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x02\xff\xab\x56\x2a\xc9\xcf\x4e\xcd\x53\xb2\x52\x4a\x4c\x4e\x4e\x2d\x28\x49\x4d\x51\xaa\x05\x00\x1c\xef\x2a\x60\x14\x00\x00\x00";
+    let header = format!(
+        "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
+        data.len()
+    );
+    let mut reply = header.into_bytes();
+    reply.extend_from_slice(data);
+    let _written = stream.write_all(&reply).await;
 }
 
 #[rstest]
-#[case::inside(3, false)]
-#[case::combined(6, true)]
+#[case::inside(200, 3, false)]
+#[case::combined(200, 6, true)]
+#[case::no_content(204, 3, false)]
+#[case::upper_success(299, 3, false)]
 #[tokio::test(start_paused = true)]
-async fn exchange_proxy_deadline(#[case] seconds: u64, #[case] expired: bool) {
+async fn exchange_proxy_deadline(#[case] status: u16, #[case] seconds: u64, #[case] expired: bool) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (proxy, proxy_root) = proxy_certificate("127.0.0.1");
     let (origin, origin_root) = proxy_certificate("auth.openai.com");
-    let client = exchange_client(
-        listener.local_addr().unwrap(),
-        vec![proxy_root, origin_root],
-    );
-    let request = OutboundRequest {
-        method: Method::POST,
-        url: Url::parse("https://auth.openai.com/oauth/token").unwrap(),
-        query: Vec::new(),
-        headers: HeaderMap::new(),
-        body: RequestBody::Json(b"{}".to_vec()),
-        deadline: Duration::from_secs(10),
-    };
+    let (client, _roots) =
+        exchange_client(listener.local_addr().unwrap(), &[proxy_root, origin_root]);
+    let request = exchange_post();
     let (result, ()) = tokio::join!(
-        client.send_buffered(request),
-        delayed_tunnel(&listener, proxy, origin, Duration::from_secs(seconds))
+        client.send_exchange(request),
+        delayed_tunnel(
+            &listener,
+            proxy,
+            origin,
+            Duration::from_secs(seconds),
+            status
+        )
     );
     if expired {
         assert!(
@@ -206,8 +263,73 @@ async fn exchange_proxy_deadline(#[case] seconds: u64, #[case] expired: bool) {
             "{result:?}"
         );
     } else {
-        assert_eq!(result.unwrap().status, 200);
+        let response = result.unwrap();
+        assert_eq!(response.status, 200);
+        assert_eq!(response.body, br#"{"token":"accepted"}"#);
     }
+}
+
+#[tokio::test]
+async fn exchange_mock_skips_proxy() {
+    let environment =
+        BTreeMap::from([("HTTPS_PROXY".to_owned(), "https://127.0.0.1:1".to_owned())]);
+    let mut client = ProxiedClient::outbound(&Arc::new(resolve_httpx(&environment))).unwrap();
+    client.network_mock = true;
+    let actual = client.send_exchange(exchange_post()).await.unwrap();
+    assert_eq!(actual.status, 200);
+}
+
+#[tokio::test]
+async fn exchange_verifies_origin_after_204() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (proxy, proxy_root) = proxy_certificate("127.0.0.1");
+    let (origin, wrong_root) = proxy_certificate("another.example");
+    let (client, _roots) =
+        exchange_client(listener.local_addr().unwrap(), &[proxy_root, wrong_root]);
+    let handshake = async {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut tunnel = proxy.accept(socket).await.unwrap();
+        verify_connect_headers(&connect_head(&mut tunnel).await);
+        tunnel
+            .write_all(b"HTTP/1.1 204 No Content\r\n\r\n")
+            .await
+            .unwrap();
+        origin.accept(tunnel).await.unwrap_err();
+    };
+    let (result, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(client.send_exchange(exchange_post()), handshake)
+    })
+    .await
+    .unwrap();
+    assert!(matches!(result, Err(TransportError::Connect(_))));
+}
+
+#[tokio::test]
+async fn exchange_proxy_rejects_300() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy = format!("http://{}", listener.local_addr().unwrap());
+    let environment = BTreeMap::from([("ALL_PROXY".to_owned(), proxy)]);
+    let client = ProxiedClient::outbound(&Arc::new(resolve_httpx(&environment))).unwrap();
+    let handle = async {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let text = connect_head(&mut socket).await;
+        assert!(text.starts_with("CONNECT auth.openai.com:443 HTTP/1.1\r\n"));
+        assert!(!text.to_ascii_lowercase().contains("proxy-authorization"));
+        socket
+            .write_all(b"HTTP/1.1 300 Multiple Choices\r\nContent-Length: 0\r\n\r\n")
+            .await
+            .unwrap();
+        assert_eq!(socket.read(&mut [0_u8; 1]).await.unwrap(), 0);
+    };
+    let (result, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(client.send_exchange(exchange_post()), handle)
+    })
+    .await
+    .unwrap();
+    let Err(TransportError::Connect(error)) = result else {
+        panic!("CONNECT 300 should fail before the origin handshake");
+    };
+    assert!(format!("{error:?}").contains("300"));
 }
 
 async fn answer(listener: &TcpListener) -> String {

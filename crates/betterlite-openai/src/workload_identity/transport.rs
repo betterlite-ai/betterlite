@@ -1,7 +1,5 @@
 use std::future::Future;
 
-use betterlite_config::proxy::ProxyRoute;
-use betterlite_http::error::HttpError;
 use betterlite_http::proxy::outbound::OutboundRequest;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
@@ -23,22 +21,7 @@ impl WorkloadIdentityTransport for ProxiedClient {
         &self,
         request: OutboundRequest,
     ) -> Result<UpstreamResponse, TransportError> {
-        // HTTPX builds all proxy transports before choosing a destination.
-        for (mount, route) in &self.policy.primary {
-            if mount.httpx {
-                let failure = match route {
-                    ProxyRoute::Forward(_) => continue,
-                    ProxyRoute::Invalid { name } => {
-                        HttpError::InvalidProxyUrl { name: name.clone() }
-                    }
-                    ProxyRoute::Unsupported { scheme } => HttpError::UnsupportedProxyScheme {
-                        scheme: scheme.clone(),
-                    },
-                };
-                return Err(TransportError::Rejected(failure));
-            }
-        }
-        Self::send_buffered(self, request).await
+        self.send_exchange(request).await
     }
 }
 

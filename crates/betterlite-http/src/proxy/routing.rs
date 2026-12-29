@@ -1,11 +1,37 @@
 use std::sync::Arc;
+use std::{io, ptr};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use betterlite_config::proxy::bypass::Mount;
 use betterlite_config::proxy::{ProxyPolicy, ProxyRoute, ProxyServer};
 use betterlite_config::sections::provider_url_destination::pattern::Scheme;
-use reqwest::header::{ACCEPT, HeaderMap, HeaderValue};
-use reqwest::{ClientBuilder, Proxy};
+use betterlite_config::tls::Verification;
+use bytes::Bytes;
+use futures_util::stream;
+use http::header::{ACCEPT, HOST, PROXY_AUTHORIZATION};
+use http::uri::Authority;
+use http::{HeaderMap, HeaderValue, Method, Request, StatusCode, Uri};
+use http_body_util::BodyExt as _;
+use hyper::client::conn::http1;
+use hyper_util::rt::TokioIo;
+use reqwest::{Body, ClientBuilder, Proxy, Response, Url};
+use rustls::pki_types::{InvalidDnsNameError, ServerName};
 use secrecy::ExposeSecret as _;
+use tokio::net::TcpStream;
+use tokio::task::JoinError;
+use tokio::time::timeout;
+use tokio_rustls::TlsConnector;
+use tokio_tungstenite::MaybeTlsStream;
+use tower::{ServiceExt as _, service_fn};
+use tower_http::decompression::Decompression;
+
+use super::limits::check_headers;
+use super::outbound::OutboundRequest;
+use super::transport_error::TransportError;
+use super::{ProxiedClient, StreamResponse, UpstreamResponse};
+use crate::error::HttpError;
+use crate::tls::{TlsError, websocket_client_config};
 
 #[derive(Clone, Copy)]
 pub(super) enum Follow {
@@ -57,4 +83,173 @@ pub(crate) fn with_forward_routes(
         }
     }
     configured
+}
+
+#[derive(Debug, thiserror::Error)]
+enum TunnelError {
+    #[error(transparent)]
+    Transport(#[from] TransportError),
+    #[error(transparent)]
+    Tls(#[from] TlsError),
+    #[error(transparent)]
+    Task(#[from] JoinError),
+    #[error("the tunnel socket failed")]
+    Io(#[from] io::Error),
+    #[error(transparent)]
+    Http(#[from] hyper::Error),
+    #[error(transparent)]
+    Request(#[from] http::Error),
+    #[error(transparent)]
+    Host(#[from] InvalidDnsNameError),
+    #[error("the proxy rejected CONNECT with HTTP {0}")]
+    Rejected(StatusCode),
+}
+
+impl ProxiedClient {
+    fn exchange_route(&self, url: &Url) -> Result<Option<(&Mount, &ProxyServer)>, HttpError> {
+        let selected = self.policy.route(url);
+        let mut tunnel = None;
+        // HTTPX validates every configured mount, including those bypassed for this URL.
+        for (mount, route) in self.policy.primary.iter().filter(|(mount, _)| mount.httpx) {
+            match route {
+                ProxyRoute::Forward(server) => {
+                    if selected.is_some_and(|target| ptr::addr_eq(target, route)) {
+                        tunnel = Some((mount, server.as_ref()));
+                    }
+                }
+                ProxyRoute::Invalid { name } => {
+                    return Err(HttpError::InvalidProxyUrl { name: name.clone() });
+                }
+                ProxyRoute::Unsupported { scheme } => {
+                    return Err(HttpError::UnsupportedProxyScheme {
+                        scheme: scheme.clone(),
+                    });
+                }
+            }
+        }
+        Ok(tunnel.filter(|_| url.scheme() == "https" && !self.network_mock))
+    }
+
+    pub async fn send_exchange(
+        &self,
+        request: OutboundRequest,
+    ) -> Result<UpstreamResponse, TransportError> {
+        let Some((mount, server)) = self
+            .exchange_route(&request.url)
+            .map_err(TransportError::Rejected)?
+        else {
+            return self.send_buffered(request).await;
+        };
+        let deadline = request.deadline;
+        let exchange = self.tunnel_exchange(request, mount, server);
+        let result = timeout(deadline, Box::pin(exchange)).await;
+        let source = match result {
+            Ok(Ok(response)) => return Ok(response),
+            Ok(Err(TunnelError::Transport(error))) => return Err(error),
+            Ok(Err(error)) => error,
+            Err(elapsed) => TunnelError::Io(io::Error::from(elapsed)),
+        };
+        // TransportError carries reqwest errors. Its public stream adapter preserves the typed source.
+        let failed = Body::wrap_stream(stream::once(async { Err::<Bytes, _>(source) }));
+        match failed.collect().await {
+            Err(error) if error.is_timeout() => Err(TransportError::Deadline(error)),
+            Err(error) => Err(TransportError::Connect(error)),
+            Ok(_) => Err(TransportError::Closed),
+        }
+    }
+
+    async fn tunnel_exchange(
+        &self,
+        request: OutboundRequest,
+        mount: &Mount,
+        server: &ProxyServer,
+    ) -> Result<UpstreamResponse, TunnelError> {
+        let host = request.url.host_str().unwrap_or_default();
+        let authority = format!("{host}:{}", request.url.port().unwrap_or(443));
+        let origin = ServerName::try_from(host.trim_matches(['[', ']']).to_owned())?;
+        let (built, lease) = self.lease(request)?;
+        let mut post = Request::<Body>::try_from(built).map_err(TransportError::Build)?;
+        let trust = mount
+            .ca_file
+            .clone()
+            .map_or(Verification::Enabled, Verification::CaFile);
+        let mut config = self
+            .tracker
+            .spawn_blocking(move || websocket_client_config(&trust))
+            .await??;
+        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let tls = TlsConnector::from(Arc::new(config));
+        let limit = self.limits.header_bytes;
+        let connected = open_tunnel(&tls, mount.scheme, &authority, server, limit).await?;
+        let secure = tls.connect(origin, connected).await?;
+        let (mut sender, driver) = http1::handshake(TokioIo::new(secure)).await?;
+        let service = service_fn(move |outbound| sender.send_request(outbound));
+        let name = post.uri().authority().map_or("", Authority::as_str);
+        let header = HeaderValue::try_from(name).map_err(http::Error::from)?;
+        post.headers_mut().insert(HOST, header);
+        let path = post.uri().path_and_query().cloned();
+        *post.uri_mut() = path.map(Uri::from).unwrap_or_default();
+        let receive = async move {
+            let reply = Decompression::new(service).oneshot(post).await?;
+            check_headers(reply.headers(), limit).map_err(TransportError::from)?;
+            let response = Response::from(reply.map(Body::wrap));
+            let result = StreamResponse { response, lease }
+                .buffered(self.limits.body_bytes)
+                .await?;
+            Ok::<_, TunnelError>(result)
+        };
+        let (result, _) = tokio::try_join!(receive, async {
+            driver.without_shutdown().await.map_err(TunnelError::from)
+        })?;
+        Ok(result)
+    }
+}
+
+async fn open_tunnel(
+    tls: &TlsConnector,
+    scheme: Scheme,
+    authority: &str,
+    server: &ProxyServer,
+    limit: usize,
+) -> Result<MaybeTlsStream<TcpStream>, TunnelError> {
+    let host = server.host.trim_matches(['[', ']']);
+    let tcp = TcpStream::connect((host, server.port)).await?;
+    let socket = match scheme {
+        Scheme::Http => MaybeTlsStream::Plain(tcp),
+        Scheme::Https => {
+            let name = ServerName::try_from(host.to_owned())?;
+            MaybeTlsStream::Rustls(tls.connect(name, tcp).await?)
+        }
+    };
+    let mut request = Request::builder()
+        .method(Method::CONNECT)
+        .uri(authority)
+        .header(HOST, authority)
+        .header(ACCEPT, "*/*");
+    if let Some(credentials) = &server.credentials {
+        let password = credentials.password.expose_secret();
+        let mut basic = String::from("Basic ");
+        STANDARD.encode_string(format!("{}:{password}", credentials.username), &mut basic);
+        let mut value = HeaderValue::try_from(basic).map_err(http::Error::from)?;
+        value.set_sensitive(true);
+        request = request.header(PROXY_AUTHORIZATION, value);
+    }
+    let connect = request.body(Body::default())?;
+    let (mut sender, driver) = http1::handshake(TokioIo::new(socket)).await?;
+    // Hyper treats 204 as bodyless before checking CONNECT, so take back the socket without shutdown.
+    let response = async move {
+        let reply = sender.send_request(connect).await?;
+        check_headers(reply.headers(), limit).map_err(TransportError::from)?;
+        Ok::<_, TunnelError>(reply.status())
+    };
+    let (status, parts) = tokio::try_join!(response, async {
+        driver.without_shutdown().await.map_err(TunnelError::from)
+    })?;
+    if !status.is_success() {
+        return Err(TunnelError::Rejected(status));
+    }
+    if !parts.read_buf.is_empty() {
+        return Err(TunnelError::Io(io::Error::from(io::ErrorKind::InvalidData)));
+    }
+    Ok(parts.io.into_inner())
 }
