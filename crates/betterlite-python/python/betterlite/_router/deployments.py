@@ -109,7 +109,7 @@ class RouterDeployments:
             self._publish(to_json((("model_group_alias", aliases),)).decode())
         return _Aliases() if aliases is None else aliases
 
-    def _projections(self, aliases: _Aliases) -> list[tuple[str, CatalogRow]]:
+    def _projections(self, aliases: _Aliases, lookup: str | None) -> list[tuple[str, CatalogRow]]:
         members: defaultdict[str, list[CatalogRow]] = defaultdict(list[CatalogRow])
         for row in self.model_list:
             members[row["model_name"]].append(row)
@@ -120,31 +120,31 @@ class RouterDeployments:
             if name not in members and name not in aliases:
                 members[name] = [row for model in group.models for row in members[model]]
                 projected.extend((name, row) for row in members[name])
-        for name, value in aliases.items():
-            match value:
-                case str():
-                    target = value
-                case Mapping():
-                    target = value["model"]
+        for name, target in _alias_targets(aliases):
             projected.extend((name, row) for row in members[target])
+        if lookup is not None:
+            projected.extend(
+                (lookup, row) for row in self.model_list if "*" in row["model_name"]
+                or "*" in str(row["model_info"].get("team_public_model_name"))
+            )
         return projected
 
     def _restore_listing(self, rows: _Rows, aliases: _Aliases, requested: str | None) -> None:
         if not any(_ENV in row["model_info"] for row in self.model_list):
             return
-        projected = self._projections(aliases)
+        projected = self._projections(aliases, requested)
         if requested is not None:
-            for row in self.model_list:
-                public = row["model_info"].get("team_public_model_name")
-                if "*" in row["model_name"] or "*" in str(public):
-                    projected.append((requested, row))
             _restore(rows, self.model_list, projected)
-        else:
-            end = len(rows) - len(self.model_list)
-            _restore(rows[:end], (), projected)
-            _restore(rows[end:], self.model_list)
+            return
 
-    def get_model_list(self, model_name: str | None = None, team_id: str | None = None) -> _Rows:
+        # An alias can share both the name and ID of an ordinary deployment.
+        end = len(rows) - len(self.model_list)
+        _restore(rows[:end], (), projected)
+        _restore(rows[end:], self.model_list)
+
+    def get_model_list(
+        self, model_name: str | None = None, team_id: str | None = None,
+    ) -> _Rows:
         with native_errors():
             aliases = self._sync_aliases()
             data = self._catalog.model_list(json.dumps(model_name), json.dumps(team_id))
@@ -169,3 +169,12 @@ class RouterDeployments:
             elif info["team_id"] == team_id and (public := info.get("team_public_model_name")):
                 names.append(str(public))
         return names
+
+
+def _alias_targets(aliases: _Aliases) -> Generator[tuple[str, str], None, None]:
+    for name, value in aliases.items():
+        match value:
+            case str():
+                yield name, value
+            case Mapping():
+                yield name, value["model"]
