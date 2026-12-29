@@ -32,6 +32,7 @@ use rmcp::{
 };
 use rstest::rstest;
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::slice;
 use std::sync::Arc;
 use tokio::{
@@ -216,18 +217,7 @@ impl ServerHandler for Reader {
 
 #[tokio::test]
 async fn upstream_instructions_survive_until_reload() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let service: StreamableHttpService<Reader, LocalSessionManager> = StreamableHttpService::new(
-        || Ok(Reader),
-        Arc::default(),
-        StreamableHttpServerConfig::default(),
-    );
-    let upstream = Router::new().nest_service("/read", service);
-    let mut tasks = JoinSet::new();
-    tasks.spawn(async move {
-        axum::serve(listener, upstream).await.unwrap();
-    });
+    let (address, mut tasks) = serve_instructions().await;
     let state = state_for(&master_key_config());
     let mcp = McpState::shared(&state);
     let mut server: MCPServer =
@@ -239,6 +229,19 @@ async fn upstream_instructions_survive_until_reload() {
     ports.cache_instructions(&server).await.unwrap();
     assert_eq!(
         mcp.instructions.merge(slice::from_ref(&server)).as_deref(),
+        Some("Read upstream")
+    );
+    mcp.core.registry.instructions.clear();
+    mcp.core
+        .health
+        .remember_instructions("inventory", Some("Read upstream"));
+    ports.cache_instructions(&server).await.unwrap();
+    assert_eq!(
+        ports
+            .merge_instructions(slice::from_ref(&server))
+            .await
+            .unwrap()
+            .as_deref(),
         Some("Read upstream")
     );
     tasks.shutdown().await;
@@ -389,4 +392,20 @@ async fn orphan_tool_failure() {
         "{payload}"
     );
     assert!(payload.contains(r#""isError":true"#), "{payload}");
+}
+
+async fn serve_instructions() -> (SocketAddr, JoinSet<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let service: StreamableHttpService<Reader, LocalSessionManager> = StreamableHttpService::new(
+        || Ok(Reader),
+        Arc::default(),
+        StreamableHttpServerConfig::default(),
+    );
+    let upstream = Router::new().nest_service("/read", service);
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move {
+        axum::serve(listener, upstream).await.unwrap();
+    });
+    (address, tasks)
 }

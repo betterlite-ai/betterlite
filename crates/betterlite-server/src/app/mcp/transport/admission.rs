@@ -212,3 +212,5 @@ fn live_failure(error: AdmissionRejection<KeyLookupError, GateRejection>) -> Fai
         }
     }
 }
+
+mod tests;
