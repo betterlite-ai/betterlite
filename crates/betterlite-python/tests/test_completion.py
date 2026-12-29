@@ -758,6 +758,50 @@ def test_mock_output_cost(model: str, kind: str, cost: float) -> None:
     assert counts["cost"] == pytest.approx(cost)
 
 
+@pytest.mark.parametrize(
+    ("model", "tokens", "extra", "price"),
+    [
+        ("claude-sonnet-4-6", 100, {"inference_geo": "us"}, 0.0003465),
+        ("claude-opus-4-8", 100, {"speed": "fast"}, 0.00105),
+        ("claude-opus-4-8", 100, {"speed": "fast", "inference_geo": "us"}, 0.001155),
+        ("claude-sonnet-4-5", 8, {"server_tool_use": {"web_search_requests": 1}}, 0.010039),
+        ("claude-sonnet-4-5", 8, {
+            "server_tool_use": {"web_search_requests": 2}, "cost": 0.25,
+        }, 0.25),
+    ],
+)
+def test_mock_provider_charges(
+    model: str, tokens: int, extra: dict[str, JsonValue], price: float,
+) -> None:
+    mock = stream_mock(None)
+    mock["usage"] = {"prompt_tokens": tokens, "completion_tokens": 1, **extra}
+    for chunks in mock_sequences(mock, {"include_usage": True}, model=f"anthropic/{model}"):
+        counts = arguments.JSON_OBJECT.validate_python(chunks[-1].model_dump()["usage"])
+        assert counts["cost"] == pytest.approx(price)
+
+
+async def custom_rates(mock: ModelResponseStream) -> list[ModelResponseStream]:
+    options: dict[str, JsonValue] = {"include_usage": True}
+    response = await acompletion(
+        STREAM_MODEL, MESSAGES, stream=True, mock_response=mock, stream_options=options,
+        input_cost_per_token=0.1, output_cost_per_token=0.2,
+    )
+    return [chunk async for chunk in stream_response(response)]
+
+
+def test_mock_token_rates() -> None:
+    choices: list[JsonValue] = [{"delta": {"content": "hi"}}]
+    mock = ModelResponseStream(choices=choices)
+    options: dict[str, JsonValue] = {"include_usage": True}
+    result = completion(
+        STREAM_MODEL, MESSAGES, stream=True, mock_response=mock, stream_options=options,
+        input_cost_per_token=0.1, output_cost_per_token=0.2,
+    )
+    for chunks in (list(stream_response(result)), asyncio.run(custom_rates(mock))):
+        usage = arguments.JSON_OBJECT.validate_python(chunks[-1].model_dump()["usage"])
+        assert usage["cost"] == pytest.approx(1.0)
+
+
 def test_mock_metadata_and_cost() -> None:
     mock = ModelResponseStream(
         choices=[], provider_specific_fields={"region": "a"},

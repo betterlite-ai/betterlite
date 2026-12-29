@@ -9,6 +9,7 @@ use betterlite_config::sections::mock_response::{
 use betterlite_logging::fields::usage::parse::usage_from_mapping;
 use betterlite_models::billed_tokens::BilledTokenError;
 use betterlite_models::cost_usage::CostUsage;
+use betterlite_models::price_lookup::PriceRecord;
 use betterlite_models::source::CatalogStore;
 use betterlite_models::token_cost::error::TokenCostError;
 use betterlite_models::token_cost::prompt_overlap::PromptExtras;
@@ -39,7 +40,7 @@ fn catalog_cost(
         cost: CostUsage::from(&pricing_usage(&logged).unwrap()),
         extras: PromptExtras::default(),
     };
-    stream_cost(first, &view, catalog, tier)
+    stream_cost(first, &view, catalog, (tier, PriceRecord::new()))
 }
 
 #[test]
@@ -48,7 +49,7 @@ fn supplied_reasoning_uses_default_encoding() {
         r#"[{"model":"gpt-4o","choices":[{"delta":{"reasoning_content":"你好世界","content":"你好世界"}}]}]"#,
     ).unwrap();
     let catalog = CatalogStore::bundled();
-    let usage = assembled_usage(&chunks, &[], Some(8), &catalog.load()).unwrap();
+    let usage = assembled_usage(&chunks, (&[], Some(8)), &catalog.load()).unwrap();
     let details = usage.completion_tokens_details.unwrap();
     assert_eq!(details.reasoning_tokens, Some(5));
     assert_eq!(details.text_tokens, Some(2));
@@ -66,7 +67,7 @@ fn supplied_usage_counts_the_delta_with_reserved_input() {
     let messages: Vec<Message> =
         serde_json::from_str(r#"[{"role":"user","content":"hi"}]"#).unwrap();
     let catalog = CatalogStore::bundled();
-    let usage = assembled_usage(&chunks, &messages, Some(42), &catalog.load()).unwrap();
+    let usage = assembled_usage(&chunks, (&messages, Some(42)), &catalog.load()).unwrap();
     assert_eq!(usage.prompt_tokens, 42);
     assert_eq!(usage.completion_tokens, 7);
     assert_eq!(usage.total_tokens, 49);
@@ -208,7 +209,7 @@ fn zero_catalog_cost_is_omitted() {
     )
     .unwrap();
     let catalog = CatalogStore::bundled();
-    let usage = assembled_usage(&chunks, &[], Some(8), &catalog.load()).unwrap();
+    let usage = assembled_usage(&chunks, (&[], Some(8)), &catalog.load()).unwrap();
     assert_eq!(usage.prompt_tokens, 8);
     assert_eq!(
         catalog_cost(&chunks[0], &usage, catalog, None).unwrap(),

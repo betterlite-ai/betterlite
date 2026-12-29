@@ -2,12 +2,10 @@ use std::error::Error as _;
 use std::time::Duration;
 
 use betterlite_core::dispatch::error::DispatchError;
-use betterlite_core::mock::chat::{assembled_usage, stream_cost};
 use betterlite_error::error::class_message;
 use betterlite_http::error::HttpError;
 use betterlite_models::billed_tokens::BilledTokenError;
 use betterlite_models::decisions::Json;
-use betterlite_models::source::CatalogStore;
 use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError;
 use betterlite_streaming::provider_chunk_decode::wrapper::WrapperError;
 use betterlite_streaming::stream_chunk_shaping::records::{
@@ -317,35 +315,42 @@ fn sentinel_request() -> RequestMap {
 }
 
 fn include_usage(call: &mut RequestMap) {
-    call.insert(
-        String::from("stream_options"),
-        json(r#"{"include_usage":true}"#),
-    );
+    let options = json(r#"{"include_usage":true}"#);
+    call.insert("stream_options".to_owned(), options);
 }
 
+const SEARCH_USAGE: &str = r#""server_tool_use":{"web_search_requests":2}"#;
+
 #[rstest]
-#[case::one_hour_writes(
-    "anthropic/claude-sonnet-4-5",
-    r#"{"cache_write_tokens":80,"cache_creation_token_details":{"ephemeral_1h_input_tokens":80}}"#,
-    Decimal::new(555, 6)
-)]
-#[case::cached_audio(
-    "gpt-audio",
-    r#"{"text_tokens":60,"audio_tokens":40,"cached_tokens":20,"cached_tokens_details":{"audio_tokens":20}}"#,
-    Decimal::new(850, 6)
-)]
-fn supplied_cache_breakdown(#[case] model: &str, #[case] details: &str, #[case] expected: Decimal) {
-    let chunks: Vec<StreamChunk> = serde_json::from_str(&format!(
-        r#"[{{"id":"sample","model":"{model}","choices":[{{"index":0,"delta":{{"content":"hi"}}}}],
-            "usage":{{"prompt_tokens":100,"completion_tokens":1,"total_tokens":101,
-            "prompt_tokens_details":{details}}}}}]"#,
-    ))
-    .unwrap();
-    let catalog = CatalogStore::bundled();
-    let usage = assembled_usage(&chunks, &[], None, &catalog.load()).unwrap();
-    let view = request::mock_usage(&usage).unwrap();
-    let price = stream_cost(&chunks[0], &view, catalog, None).unwrap();
-    assert_eq!(price, Some(expected));
+#[case::one_hour_writes("claude-sonnet-4-5",
+    r#""prompt_tokens_details":{"cache_write_tokens":80,"cache_creation_token_details":{"ephemeral_1h_input_tokens":80}}"#, 555, 6)]
+#[case::cached_audio("gpt-audio",
+    r#""prompt_tokens_details":{"text_tokens":60,"audio_tokens":40,"cached_tokens":20,"cached_tokens_details":{"audio_tokens":20}}"#, 850, 6)]
+#[case::us("claude-sonnet-4-6", r#""inference_geo":"US""#, 3465, 7)]
+#[case::fast("claude-opus-4-8", r#""speed":"fast""#, 105, 5)]
+#[case::standard("claude-opus-4-8", r#""speed":"standard""#, 525, 6)]
+#[case::search("claude-sonnet-4-5", SEARCH_USAGE, 20_315, 6)]
+#[tokio::test]
+async fn supplied_cache_breakdown(
+    #[case] model: &str,
+    #[case] details: &str,
+    #[case] amount: i64,
+    #[case] scale: u32,
+) {
+    let mut harness = Harness::new();
+    harness.metadata = FakeMetadata::resolving(model);
+    if model.starts_with("claude") {
+        harness.metadata.resolved_provider = Some("anthropic");
+    }
+    let mut chunk = request(r#"{"id":"sample","choices":[{"delta":{"content":"hi"}}]}"#);
+    let usage = json(&format!(
+        r#"{{"prompt_tokens":100,"completion_tokens":1,{details}}}"#
+    ));
+    chunk.insert("usage".to_owned(), usage);
+    let mut call = supplied_request(Json::Object(chunk));
+    include_usage(&mut call);
+    let chunks = mock_chunks(harness.target().call(call, None).await.unwrap());
+    check_cost(&chunks[2], amount, scale);
 }
 
 fn check_cost(chunk: &StreamChunk, amount: i64, scale: u32) {
@@ -411,12 +416,8 @@ fn mock_chunks(outcome: CallOutcome) -> Vec<StreamChunk> {
 #[tokio::test]
 async fn finished_mock_has_no_second_finish() {
     let harness = Harness::new();
-    let mut call = supplied_request(json(
-        r#"{
-        "object":"chat.completion.chunk","id":"sample",
-        "choices":[{"index":0,"delta":{},"finish_reason":"length"}]
-    }"#,
-    ));
+    let chunk = json(r#"{"id":"sample","choices":[{"delta":{},"finish_reason":"length"}]}"#);
+    let mut call = supplied_request(chunk);
     let implicit = mock_chunks(harness.target().call(call.clone(), None).await.unwrap());
     let params = &implicit[0].hidden_params;
     assert_eq!(params["response_cost"], JsonValue::Null);
@@ -425,10 +426,8 @@ async fn finished_mock_has_no_second_finish() {
     };
     assert_eq!(counts["total_tokens"].as_i64(), Some(0));
     assert!(!counts.contains_key("cost"));
-    call.insert(
-        String::from("stream_options"),
-        json(r#"{"include_usage":false}"#),
-    );
+    let options = json(r#"{"include_usage":false}"#);
+    call.insert("stream_options".to_owned(), options);
     let chunks = mock_chunks(harness.target().call(call, None).await.unwrap());
     assert_eq!(chunks.len(), 1);
     assert!(!chunks[0].hidden_params.contains_key("usage"));
@@ -457,14 +456,17 @@ async fn supplied_finish_has_final_hidden_cost(#[case] sync: bool) {
     let harness = Harness::new();
     let call = supplied_request(json(
         r#"{
-        "object":"chat.completion.chunk","id":"sample",
-        "usage":{"prompt_tokens":21,"completion_tokens":13},
+        "id":"sample","usage":{"prompt_tokens":21,"completion_tokens":13},
         "choices":[{"index":0,"delta":{},"finish_reason":"length"}]
     }"#,
     ));
     let chunks = mock_chunks(call_mock(&harness, call, sync).await.unwrap());
     assert_eq!(chunks.len(), 1);
     assert!(chunks[0].usage.is_none());
+    let JsonValue::Object(initial) = &chunks[0].hidden_params["initial_usage"] else {
+        panic!("missing preliminary usage");
+    };
+    assert_eq!(initial["total_tokens"].as_i64(), Some(34));
     let JsonValue::Object(counts) = &chunks[0].hidden_params["usage"] else {
         panic!("expected hidden usage");
     };
@@ -482,9 +484,7 @@ async fn supplied_finish_has_final_hidden_cost(#[case] sync: bool) {
 #[tokio::test]
 async fn empty_delta_still_closes_without_usage(#[case] sync: bool) {
     let harness = Harness::new();
-    let mut call = supplied_request(json(
-        r#"{"object":"chat.completion.chunk","id":"sample","choices":[{"delta":{}}]}"#,
-    ));
+    let mut call = supplied_request(json(r#"{"id":"sample","choices":[{"delta":{}}]}"#));
     include_usage(&mut call);
     let chunks = mock_chunks(call_mock(&harness, call, sync).await.unwrap());
     assert_eq!(chunks.len(), 2);
@@ -553,22 +553,31 @@ async fn usage_alone_is_suppressed_until_the_end() {
     assert_eq!(chunks[1].usage.as_ref().unwrap().total_tokens, 34);
 }
 
+#[rstest]
+#[case::catalog(false, 175, 6)]
+#[case::custom(true, 56, 1)]
 #[tokio::test]
-async fn admission_count_prices_the_supplied_delta() {
+async fn admission_count_prices_the_supplied_delta(
+    #[case] custom: bool,
+    #[case] amount: i64,
+    #[case] scale: u32,
+) {
     let mut harness = Harness::new();
     harness.metadata = FakeMetadata::resolving("gpt-4o");
     let mut call = sentinel_request();
     include_usage(&mut call);
-    call.insert(
-        String::from("metadata"),
-        json(r#"{"user_api_key_budget_reservation":{"input_tokens":42}}"#),
-    );
+    let reservation = json(r#"{"user_api_key_budget_reservation":{"input_tokens":42}}"#);
+    call.insert("metadata".to_owned(), reservation);
+    if custom {
+        call.insert("input_cost_per_token".to_owned(), json("0.1"));
+        call.insert("output_cost_per_token".to_owned(), json("0.2"));
+    }
     let chunks = mock_chunks(harness.target().call(call, None).await.unwrap());
     let usage = chunks[2].usage.as_ref().unwrap();
     assert_eq!(usage.prompt_tokens, 42);
     assert_eq!(usage.completion_tokens, 7);
     assert_eq!(usage.total_tokens, 49);
-    check_cost(&chunks[2], 175, 6);
+    check_cost(&chunks[2], amount, scale);
 }
 
 #[tokio::test]
@@ -751,9 +760,8 @@ async fn supplied_chunk_choice_limit_is_inclusive(#[case] sync: bool) {
     let first = &chunks[0].choices[0].delta;
     assert_eq!(first.role.as_deref(), Some("assistant"));
     assert_eq!(chunks[0].choices[1].delta.role, None);
-    let error = call_mock(&harness, many_choices(129), sync)
-        .await
-        .unwrap_err();
+    let oversized = many_choices(129);
+    let error = call_mock(&harness, oversized, sync).await.unwrap_err();
     assert_eq!(class_status(&error.class), Some(400));
     assert!(class_message(&error.class).contains("129 choices"));
 }
@@ -794,13 +802,10 @@ async fn oversized_mock_precedes_preparation(
 #[tokio::test]
 async fn mapping_mock_returns_the_finished_mapping() {
     let harness = Harness::new();
-    let call = request(
-        r#"{
-        "model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"stream":true,
-        "mock_response":{"model_response_stream":{"choices":[]},"id":"sample","model":"custom"}
-    }"#,
-    );
-    let expected = call["mock_response"].clone();
+    let mut call = sentinel_request();
+    let expected =
+        json(r#"{"model_response_stream":{"choices":[]},"id":"sample","model":"custom"}"#);
+    call.insert("mock_response".to_owned(), expected.clone());
     let result = harness.target().call(call, None).await.unwrap();
     assert_eq!(body_text(&result), Some(&expected));
 }
@@ -820,14 +825,9 @@ async fn nonstream_mapping_uses_the_mock_decoder(#[case] sync: bool) {
     );
     let result = call_mock(&harness, call, sync).await.unwrap();
     let answer = body_text(&result).unwrap();
-    assert_eq!(
-        dig(answer, &["model"]),
-        Some(&Json::Text("custom".to_owned()))
-    );
-    assert_eq!(
-        dig(answer, &["object"]),
-        Some(&Json::Text("chat.completion".to_owned()))
-    );
+    assert_eq!(dig(answer, &["model"]), Some(&json(r#""custom""#)));
+    let object = json(r#""chat.completion""#);
+    assert_eq!(dig(answer, &["object"]), Some(&object));
     assert!(answer_choices(answer).is_empty());
 }
 

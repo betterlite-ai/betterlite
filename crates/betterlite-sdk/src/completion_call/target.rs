@@ -27,11 +27,12 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::chat::MockSettings;
 use betterlite_redact::secret::Redactor;
 use betterlite_streaming::provider_chunk_decode::wrapper::{StreamSetup, StreamWrapper};
-use betterlite_streaming::stream_chunk_shaping::creation;
+use betterlite_streaming::stream_chunk_shaping::creation::StreamInstant;
 use betterlite_streaming::stream_chunk_shaping::records::{JsonObject, JsonValue};
 use futures_util::StreamExt as _;
 use futures_util::stream::FuturesUnordered;
 use serde::de::DeserializeOwned;
+use serde_json::{Number, from_value, to_value};
 use std::sync::Arc;
 use uuid::Uuid;
 pub(crate) const MAX_MODEL_LIST_DEPLOYMENTS: usize = 100;
@@ -69,13 +70,11 @@ impl CompletionTarget<'_> {
                     let wrapper = self.mock_wrapper(&call.call)?;
                     return chunk_mock(wrapper, &call, raw, acompletion).await;
                 }
-                if let Some(data @ Json::Object(fields)) = mock {
-                    let object = fields.get("object");
-                    if fields.contains_key("model_response_stream")
-                        || matches!(object, Some(Json::Text(name)) if name == "chat.completion.chunk")
-                    {
-                        return Ok(CallOutcome::Response(data.clone()));
-                    }
+                if let Some(data @ Json::Object(fields)) = mock
+                    && (fields.contains_key("model_response_stream")
+                        || matches!(fields.get("object"), Some(Json::Text(name)) if name == "chat.completion.chunk"))
+                {
+                    return Ok(CallOutcome::Response(data.clone()));
                 }
                 self.mock_call(&call)
             }
@@ -162,25 +161,25 @@ impl CompletionTarget<'_> {
         let provider = request.custom_llm_provider.as_deref().unwrap_or("openai");
         let logged = JsonValue::String(provider.to_owned());
         let headers = JsonValue::Object(JsonObject::new());
+        let timestamp = JsonValue::Number(Number::from(created));
         let hidden = JsonObject::from([
             ("model_id".to_owned(), model_id),
             ("api_base".to_owned(), JsonValue::String(String::new())),
             ("custom_llm_provider".to_owned(), logged),
             ("additional_headers".to_owned(), headers),
             ("response_cost".to_owned(), JsonValue::Null),
-            ("created_at".to_owned(), JsonValue::Number(created.into())),
+            ("created_at".to_owned(), timestamp),
         ]);
         let merge = optional_kwarg(request, "merge_reasoning_content_in_choices")?;
         let options = request.non_default_params.get("stream_options");
         let setup = StreamSetup {
             model: request.model.clone(),
-            stream_options: serde_json::from_value(serde_json::to_value(options)?)?,
+            stream_options: from_value(to_value(options)?)?,
             merge_reasoning_in_choices: merge.unwrap_or(false),
             is_function_call: false,
             base_hidden_params: hidden,
             repeated_chunk_limit: 1,
-            // StreamSetup accepts function pointers only. The target seeds the timestamps and ID.
-            now: || creation::StreamInstant {
+            now: || StreamInstant {
                 seconds: 0,
                 timestamp: 0.0,
             },
@@ -236,8 +235,14 @@ impl CallTarget for CompletionTarget<'_> {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        let args = CompletionArgs::bounded(&request, self.stream_bytes)
+        CompletionArgs::bounded(&request, self.stream_bytes)
             .map_err(|error| into_call_error(&error, "", "", &self.redactor))?;
+        let encoded = serde_json::to_value(&request).map_err(|error| {
+            into_call_error(&CompletionCallError::from(error), "", "", &self.redactor)
+        })?;
+        let args: CompletionArgs = serde_json::from_value(encoded).map_err(|error| {
+            into_call_error(&CompletionCallError::from(error), "", "", &self.redactor)
+        })?;
         let model = args.model.clone().unwrap_or_default();
         let prepared = prepare_completion(&args, &self.settings, &self.ports)
             .await

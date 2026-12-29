@@ -9,7 +9,7 @@ use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_core::cost::call_price::usage::UsageView;
 use betterlite_core::cost::completion::usage::pricing::pricing_usage;
 use betterlite_core::dispatch::Dispatch;
-use betterlite_core::mock::chat::MAX_MOCK_CHOICES;
+use betterlite_core::mock::chat::{MAX_MOCK_CHOICES, Rates, stream_cost};
 use betterlite_core::model_catalog_fetch::header_pairs;
 use betterlite_core::operation::chat::first_message::first_message_has_content;
 use betterlite_core::operation::chat::{
@@ -19,47 +19,49 @@ use betterlite_core::operation::chat::{
 use betterlite_core::operation::{CallResult, Operation};
 use betterlite_http::error::HttpError;
 use betterlite_logging::fields::usage::parse::usage_from_mapping;
+use betterlite_models::billed_tokens::BilledTokenError as CostError;
 use betterlite_models::call_helpers::headers::{
     AdditionalHeaders, HeaderSource, process_response_headers,
 };
-use betterlite_models::cost_usage::modality_projection::CachedTokenCounters;
+use betterlite_models::cost_usage::CostUsage;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::source::CatalogStore as Store;
 use betterlite_models::token_cost::prompt_overlap::PromptExtras;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::stream::SseParser;
+use betterlite_streaming::stream_chunk_shaping::records::StreamChunk as Chunk;
 use betterlite_streaming::stream_usage_assembly::wire::Usage;
 use bytes::BufMut as _;
 use futures_util::StreamExt as _;
 use indexmap::IndexMap;
+use rust_decimal::Decimal;
 use secrecy::ExposeSecret as _;
 use serde_json::Number;
+use serde_json::{from_value, to_value};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use uuid::Uuid;
 impl CompletionArgs {
-    pub(super) fn bounded(request: &RequestMap, bytes: usize) -> Result<Self, CompletionCallError> {
+    pub(super) fn bounded(request: &RequestMap, bytes: usize) -> Result<(), CompletionCallError> {
         if matches!(request.get("stream"), Some(Json::Bool(true)))
             && let Some(body @ (Json::Object(_) | Json::List(_))) = request.get("mock_response")
         {
-            let chunk = if let Json::List(items) = body {
-                items.first().unwrap_or(body)
-            } else {
-                body
-            };
-            if let Json::Object(data) = chunk
+            let limit = MAX_MOCK_CHOICES;
+            if let Json::List(items) = body
+                && let Some(Json::Object(data)) = items.first()
                 && let Some(Json::List(choices)) = data.get("choices")
             {
                 let count = u32::try_from(choices.len()).unwrap_or(u32::MAX);
-                let limit = MAX_MOCK_CHOICES;
                 if count > limit {
-                    return Err(MockError::TooManyChoices { count, limit }.into());
+                    let error = MockError::TooManyChoices { count, limit };
+                    return Err(CompletionCallError::Mock(error));
                 }
             }
             serde_json::to_writer(Vec::new().limit(bytes).writer(), body)
                 .map_err(|source| CompletionCallError::MockChunkBytes(bytes, source))?;
         }
-        Ok(serde_json::from_value(serde_json::to_value(request)?)?)
+        Ok(())
     }
 }
 pub fn args_to_map(args: &CompletionArgs) -> Result<RequestMap, CompletionCallError> {
@@ -237,25 +239,19 @@ fn append_payloads(
     }
     Ok(())
 }
-
-pub(super) fn mock_usage(usage: &Usage) -> Option<UsageView> {
-    let fields = serde_json::from_value(serde_json::to_value(usage).ok()?).ok()?;
+fn mock_usage(usage: &Usage) -> Option<UsageView> {
+    let fields = from_value(to_value(usage).ok()?).ok()?;
     let counts = pricing_usage(&usage_from_mapping(&fields).ok()?).ok()?;
-    let cost = (&counts).into();
+    let cost = CostUsage::from(&counts);
     let prompt = counts.prompt_tokens_details.unwrap_or_default();
     let details = usage.prompt_tokens_details.as_ref();
     let writes = details.and_then(|detail| detail.cache_creation_token_details.as_ref());
-    let hits = prompt.cached_tokens_details;
+    let hits = details.and_then(|data| data.extra.get("cached_tokens_details"));
     let extras = PromptExtras {
         cache_write_tokens: prompt.cache_write_tokens,
         cache_creation_tokens: prompt.cache_creation_tokens,
-        cache_creation_token_details: serde_json::from_value(serde_json::to_value(writes).ok()?)
-            .ok()?,
-        cached_tokens_details: hits.map(|cache| CachedTokenCounters {
-            text_tokens: cache.text_tokens,
-            audio_tokens: cache.audio_tokens,
-            image_tokens: cache.image_tokens,
-        }),
+        cache_creation_token_details: from_value(to_value(writes).ok()?).ok()?,
+        cached_tokens_details: from_value(to_value(hits).ok()?).ok()?,
         character_count: prompt.character_count,
         image_count: prompt.image_count,
         video_length_seconds: prompt.video_length_seconds,
@@ -263,4 +259,30 @@ pub(super) fn mock_usage(usage: &Usage) -> Option<UsageView> {
         query_count: prompt.query_count,
     };
     Some(UsageView { cost, extras })
+}
+type Charge = Result<(), CostError>;
+pub(super) fn price(usage: &mut Usage, first: &Chunk, store: Store, rates: Rates<'_>) -> Charge {
+    let snapshot = store.load();
+    if let Some(view) = mock_usage(usage) {
+        usage.cost = stream_cost(first, &view, store, rates)?;
+    }
+    let model = snapshot.catalog.entries.get(&first.model);
+    if let (Some(amount), Some(entry)) = (&mut usage.cost, model) {
+        let terms = &entry.prices.provider_specific;
+        let geo = usage.inference_geo.as_deref().map(str::to_ascii_lowercase);
+        let regional = terms.us.filter(|_| geo.as_deref() == Some("us"));
+        let speed = usage.speed.as_deref();
+        let fast = terms.fast.filter(|_| speed == Some("fast"));
+        for multiplier in [fast, regional].into_iter().flatten() {
+            *amount = amount.checked_mul(multiplier).ok_or(CostError::Overflow)?;
+        }
+        let search = &entry.prices.search_context;
+        if let (Some(tools), Some(fees)) = (&usage.server_tool_use, search) {
+            let count = Decimal::from(tools.web_search_requests.unwrap_or_default());
+            let rate = fees.search_context_size_medium.unwrap_or_default();
+            let fee = rate.checked_mul(count).ok_or(CostError::Overflow)?;
+            *amount = amount.checked_add(fee).ok_or(CostError::Overflow)?;
+        }
+    }
+    Ok(())
 }

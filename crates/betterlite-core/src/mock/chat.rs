@@ -10,7 +10,7 @@ use betterlite_config::sections::mock_response::{
 use betterlite_context::bedrock_model::regions::AmazonBedrockGlobalConfig;
 use betterlite_models::billed_tokens::BilledTokenError;
 use betterlite_models::model_metadata_resolution::names::NameNormalizers;
-use betterlite_models::price_lookup::PriceLookup as _;
+use betterlite_models::price_lookup::{PriceLookup as _, PriceRecord};
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::source::{CatalogSnapshot as Catalog, CatalogStore as Store};
@@ -33,7 +33,8 @@ use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 use serde_json::{from_value, to_value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -62,17 +63,18 @@ fn mock_prices(store: Store) -> CatalogLookup {
     CatalogLookup::live(Arc::new(store), settings)
 }
 type Cost = Result<Option<Decimal>, BilledTokenError>;
-pub fn stream_cost(first: &Chunk, view: &UsageView, store: Store, tier: Option<&str>) -> Cost {
+pub type Rates<'a> = (Option<&'a str>, PriceRecord);
+pub fn stream_cost(first: &Chunk, view: &UsageView, store: Store, rates: Rates<'_>) -> Cost {
     let field = |key: &str| first.hidden_params.get(key).and_then(JsonValue::as_str);
     let provider = field("custom_llm_provider");
     let reported = field("provider_response_model");
     let prices = mock_prices(store);
     let lookup = |model: &str| prices.effective_priced_model(model, provider);
-    let Some(pricing) = reported.and_then(lookup).or_else(|| lookup(&first.model)) else {
-        return Ok(None);
-    };
+    let resolved = reported.and_then(lookup).or_else(|| lookup(&first.model));
+    let mut pricing = resolved.unwrap_or_default();
+    pricing.record.extend(rates.1);
     let served = first.extra.get("service_tier").and_then(JsonValue::as_str);
-    let billable = resolve_billable_service_tier(tier, served);
+    let billable = resolve_billable_service_tier(rates.0, served);
     let request = GenericCostRequest {
         model: &first.model,
         custom_llm_provider: provider,
@@ -89,13 +91,10 @@ pub fn stream_cost(first: &Chunk, view: &UsageView, store: Store, tier: Option<&
     let amount = total.ok_or(BilledTokenError::Overflow)?;
     Ok((amount > Decimal::ZERO).then_some(amount))
 }
+pub type Prompt<'a> = (&'a [Message], Option<i64>);
 #[must_use]
-pub fn assembled_usage(
-    chunks: &[Chunk],
-    messages: &[Message],
-    reserved: Option<i64>,
-    catalog: &Catalog,
-) -> Option<Usage> {
+pub fn assembled_usage(chunks: &[Chunk], input: Prompt<'_>, catalog: &Catalog) -> Option<Usage> {
+    let (messages, reserved) = input;
     let first = chunks.first()?;
     let encoding = openai_tokenizer_encoding_name(&first.model, &catalog.catalog);
     let bpe = TiktokenEngine::from_bpe_file(encoding, &assets::bundled(encoding)?).ok()?;

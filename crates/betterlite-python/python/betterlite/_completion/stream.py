@@ -158,7 +158,8 @@ class CustomStreamWrapper:
     def __next__(self) -> ModelResponseStream:
         if self.closed:
             raise StopIteration
-        if (text := self.source.next_chunk()) is None:
+        text = self.source.next_chunk()
+        if text is None:
             self._settle()
             raise StopIteration
         return self._chunk(text)
