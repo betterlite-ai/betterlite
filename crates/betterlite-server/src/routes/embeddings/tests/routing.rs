@@ -116,6 +116,24 @@ async fn unavailable_public_and_active_private_exhaust_the_pool(#[case] conditio
 }
 
 #[tokio::test]
+async fn exhausted_pool_reports_the_cached_cooldown_and_type() {
+    let rows = PRIVATE.replace("model_name: internal", "model_name: emb");
+    let state = catalog_state(&rows, &rows, "");
+    let runtime = state.token_limits.as_ref().unwrap();
+    runtime
+        .cooldowns
+        .cooldowns
+        .add("private", "busy", 429, Some(37.0_f64))
+        .await
+        .unwrap();
+    let app = adapters::routes(state).layer(Extension(caller_through_key_stage("{}")));
+    let (headers, answer) = exchange(app, adapters::TEXT, StatusCode::TOO_MANY_REQUESTS).await;
+    assert_eq!(headers["retry-after"], "37");
+    let envelope: JsonValue = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(envelope["error"]["type"], "all_deployments_in_cooldown");
+}
+
+#[tokio::test]
 async fn teamless_caller_only_reaches_public_embeddings_in_a_mixed_pool() {
     let rows = "- {model_name: emb, model_info: {id: public}, litellm_params: {model: openai/embed, weight: 0, mock_response: [1]}}
 - {model_name: emb, model_info: {id: private, team_id: blue}, litellm_params: {model: openai/embed, weight: 1, mock_response: [2]}}
