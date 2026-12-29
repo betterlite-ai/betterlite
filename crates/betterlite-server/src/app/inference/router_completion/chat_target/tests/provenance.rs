@@ -121,7 +121,10 @@ async fn priority_group_keeps_the_bedrock_startup_row(#[case] model: &str) {
     let source = format!("model_list:
   - model_name: chat
     model_info: {{id: configured}}
-    litellm_params: {{model: bedrock/chat_completions/test, api_base: 'http://{}', api_key: trusted, aws_region_name: us-east-1, aws_sts_endpoint: 'https://sts.example.test', order: 9}}
+    litellm_params: {{model: bedrock/chat_completions/test, mock_response: sibling, order: 5, weight: 0}}
+  - model_name: chat
+    model_info: {{id: configured}}
+    litellm_params: {{model: bedrock/chat_completions/test, api_base: 'http://{}', api_key: trusted, aws_region_name: us-east-1, aws_sts_endpoint: 'https://sts.example.test', order: 9, weight: 1}}
 router_settings:
   num_retries: 0
   model_group_alias: {{priority-alias: priority}}
@@ -145,7 +148,7 @@ router_settings:
         .clients
         .update(&selected, &mut request)
         .unwrap();
-    assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(0_u32)));
+    assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(1_u32)));
     let answer = router
         .acompletion(named_request(model), None, None)
         .await
@@ -155,10 +158,14 @@ router_settings:
 }
 
 #[rstest]
-#[case::region(r#""eu-west-1""#)]
-#[case::malformed("[]")]
+#[case::stream(r#""eu-west-1""#, true)]
+#[case::malformed("[]", true)]
+#[case::buffered(r#""eu-west-1""#, false)]
 #[tokio::test]
-async fn bedrock_stream_provider_keeps_configured_and_live_aws_settings(#[case] region: &str) {
+async fn bedrock_provider_reads_only_the_region_the_call_needs(
+    #[case] region: &str,
+    #[case] stream: bool,
+) {
     let upstream = answering();
     let source = format!(
         "model_list:
@@ -167,26 +174,41 @@ async fn bedrock_stream_provider_keeps_configured_and_live_aws_settings(#[case] 
     litellm_params: {{model: bedrock/chat_completions/test, api_base: 'http://{}', aws_access_key_id: file-access, aws_secret_access_key: file-secret}}",
         upstream.address
     );
-    let variables = BTreeMap::from([("AWS_REGION".to_owned(), "us-east-1".to_owned())]);
+    let variables = BTreeMap::from([
+        ("AWS_REGION".to_owned(), "us-east-1".to_owned()),
+        (
+            "AWS_BEDROCK_RUNTIME_ENDPOINT".to_owned(),
+            "https://bedrock.example.test".to_owned(),
+        ),
+    ]);
     let state = state_from(&source, &variables);
     let executor = &state.executor;
     let mut deployment = ProviderDeployment::from_chat(&executor.deployments[0]);
     deployment.anthropic = state.anthropic_runtime.runtime.clone().ok();
-    let operation = OperationRequest::Stream(Box::new(ChatOperation {
+    let chat = Box::new(ChatOperation {
         model: deployment.model.clone(),
         request: serde_json::from_str(&format!(
-            r#"{{"messages":[{{"role":"user","content":"hi"}}],"aws_access_key_id":"override-access","aws_region_name":{region}}}"#
+            r#"{{"messages":[{{"role":"user","content":"hi"}}],"aws_bedrock_client":false,"aws_access_key_id":"override-access","aws_region_name":{region}}}"#
         ))
         .unwrap(),
         control: ControlOptions::new(None).unwrap(),
-    }));
+    });
+    let operation = if stream {
+        OperationRequest::Stream(chat)
+    } else {
+        OperationRequest::Chat(chat)
+    };
     let provider = BedrockChat::Runtime;
     provider
         .credentials(&operation, &mut deployment)
         .await
         .unwrap();
     let live = deployment.aws_environment.as_ref().unwrap();
-    assert_eq!(live.region.as_deref(), Some("us-east-1"));
+    assert_eq!(live.region.as_deref(), stream.then_some("us-east-1"));
+    assert_eq!(
+        live.runtime_endpoint.as_deref(),
+        Some("https://bedrock.example.test")
+    );
     let prepared = provider
         .prepare(&operation, &deployment, &executor.catalog)
         .unwrap();
@@ -198,8 +220,14 @@ async fn bedrock_stream_provider_keeps_configured_and_live_aws_settings(#[case] 
     );
     let request = upstream.finish().unwrap();
     let headers = request.head.to_ascii_lowercase();
-    assert!(headers.contains("credential=file-access/"));
-    assert!(headers.contains("/us-east-1/bedrock/aws4_request"));
+    let (credential, signed_region) = if stream {
+        ("file-access", "us-east-1")
+    } else {
+        ("override-access", "eu-west-1")
+    };
+    assert!(headers.contains(&format!("credential={credential}/")));
+    assert!(headers.contains(&format!("/{signed_region}/bedrock/aws4_request")));
+    assert!(!request.body.contains("aws_bedrock_client"));
 }
 
 fn named_request(model: &str) -> RequestMap {
