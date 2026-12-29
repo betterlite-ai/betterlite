@@ -24,11 +24,7 @@ pub fn encode(boundary: &str, parts: &[MultipartPart]) -> Result<Vec<u8>, Transp
     let delimiter = format!("--{boundary}");
     let mut body = Vec::new();
     for part in parts {
-        if part
-            .data
-            .windows(delimiter.len())
-            .any(|window| window == delimiter.as_bytes())
-        {
+        if has_delimiter(&part.data, delimiter.as_bytes()) {
             return Err(TransportError::MultipartBoundary {
                 boundary: boundary.to_owned(),
             });
@@ -59,4 +55,15 @@ pub fn encode(boundary: &str, parts: &[MultipartPart]) -> Result<Vec<u8>, Transp
     }
     body.extend_from_slice(format!("{delimiter}--\r\n").as_bytes());
     Ok(body)
+}
+
+fn has_delimiter(data: &[u8], delimiter: &[u8]) -> bool {
+    // The encoder adds CRLF after the field, so its last line can also delimit a part.
+    data.split(|byte| *byte == b'\n')
+        .filter_map(|line| line.strip_prefix(delimiter))
+        .any(|tail| {
+            let remainder = tail.strip_prefix(b"--").unwrap_or(tail);
+            let padding = remainder.strip_suffix(b"\r").unwrap_or(remainder);
+            padding.iter().all(|byte| matches!(byte, b' ' | b'\t'))
+        })
 }
