@@ -2,17 +2,21 @@
 
 use std::str::FromStr as _;
 
+use betterlite_bedrock::mantle_inputs::cost_region::MantleRegions;
+use betterlite_bedrock::mantle_inputs::records::MantleGlobals;
 use betterlite_config::cost_adjustments::CostAdjustmentMap;
 use betterlite_core::cost::completion::error::CompletionCostError;
 use betterlite_core::cost::prepare::error::PrepareError;
+use betterlite_core::cost::recording::VertexRegionNormalizer as _;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 
 use betterlite_models::decisions::Json;
+use betterlite_sdk::rag_query_call::pipeline::native::pricing::RagPricing;
 
 use crate::cost::billing::{CallRequest, CompletionRequest};
 use crate::cost::convert::{UsageRequest, parse};
-use crate::cost::engine::{Engine, usage_object};
+use crate::cost::engine::{Engine, RegionPorts, usage_object};
 use crate::cost::error::EngineError;
 use crate::cost::native::charged;
 use crate::cost::settings::{Settings, SettingsWire};
@@ -231,4 +235,28 @@ fn cost_usage_object_transforms_an_openai_decisions_usage() {
     assert_eq!(usage.prompt_tokens, 4);
     assert_eq!(usage.completion_tokens, 2);
     assert_eq!(usage.total_tokens, 6);
+}
+
+#[test]
+fn rag_pricing_resolves_the_model_through_the_engine_lookup() {
+    let built = engine();
+    let pricing = RagPricing {
+        lookup: &built.settings.lookup,
+    };
+    let resolved = pricing.resolved("openai/gpt-4o").unwrap();
+    assert_eq!(resolved.provider.slug(), "openai");
+    assert_eq!(resolved.model, "gpt-4o");
+}
+
+#[test]
+fn vertex_regions_use_the_catalog_bound_to_the_recorded_charge() {
+    let built = engine();
+    let globals = MantleGlobals::default();
+    let ports = RegionPorts {
+        view: built.settings.lookup.load(),
+        mantle: MantleRegions { globals: &globals },
+    };
+    let model = "qwen/qwen3-235b-a22b-instruct-2507-maas";
+    assert_eq!(ports.region(model, Some("us-south1")), "us-south1");
+    assert_eq!(ports.region(model, Some("europe-west1")), "global");
 }

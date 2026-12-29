@@ -5,16 +5,17 @@ use std::time::SystemTime;
 use async_trait::async_trait;
 use betterlite_config::cost_adjustments::{AdjustmentEntry, Settings as AdjustmentSettings};
 use betterlite_config::sections::full_model_metadata::TogetherLimits;
+use betterlite_config::sections::vertex_credential_sources::VertexSettings;
 use betterlite_core::cost::call_price::model_names::ends_before_breakdown;
 use betterlite_core::cost::call_price::policy::ProviderPricePolicy;
 use betterlite_core::cost::completion::args::{
     CompletionArgs, CostCalculator, SpecialBorrows, SyncImage, ToolBorrows,
 };
 use betterlite_core::cost::completion::completion_cost as completion_stage;
-use betterlite_core::cost::completion::lookup::{CatalogLookup, LookupError};
+use betterlite_core::cost::completion::lookup::{CatalogLookup, LoadedLookup, LookupError};
 use betterlite_core::cost::completion::reading;
 use betterlite_core::cost::completion::resolver::uses_full_cache;
-use betterlite_core::cost::completion::tool_source::{RecordedSource, ToolReads};
+use betterlite_core::cost::completion::tool_source::RecordedSource;
 use betterlite_core::cost::image_dispatch::error::ImageDispatchError;
 use betterlite_core::cost::image_dispatch::options::SizePattern;
 use betterlite_core::cost::prepare::{BillingTokenCounter, CompletionBillingInput, ResponseView};
@@ -29,6 +30,7 @@ use betterlite_models::lemonade_model_metadata::ModelInfoClient;
 use betterlite_models::model_metadata_resolution::hf_config::HfConfigClient;
 use betterlite_models::provider_model_sets::ProviderModelSets;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_models::source::derived::CatalogDerived;
 use betterlite_models::tool_fees::prices::ToolPrices;
 use betterlite_provider::pricing::ProviderPricing;
 use betterlite_provider::pricing::grounding::{
@@ -42,6 +44,7 @@ use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 
 use self::adjustments::Adjustments;
+use self::view::{ChargeView, FullPrices};
 
 pub(crate) mod adjustments;
 pub mod calculation;
@@ -49,6 +52,7 @@ pub(crate) mod deployment;
 pub mod response;
 pub(crate) mod stream_billing;
 mod tests;
+pub(crate) mod view;
 mod xai;
 
 // DEFAULT_REPLICATE_GPU_PRICE_PER_SECOND: every Replicate call is priced as an A100 80GB second.
@@ -86,10 +90,11 @@ pub struct CostService<Formulas, Client = ProxiedClient> {
     // The transport belongs to the async charge paths only. Other server users borrow the synchronous catalog.
     hf: Option<HfConfigClient<Client>>,
     tiers: TogetherLimits,
+    pub(crate) vertex: VertexSettings,
     pub(crate) lookup: CatalogLookup,
     pub(crate) policies: Policies<Formulas>,
     pub(crate) pattern: SizePattern,
-    pub(crate) models: ProviderModelSets,
+    models: CatalogDerived<ProviderModelSets>,
     pub(crate) database: TimeZoneDatabase,
     pub(crate) discount: BTreeMap<String, AdjustmentEntry>,
     pub(crate) margin: BTreeMap<String, AdjustmentEntry>,
@@ -122,8 +127,9 @@ pub(crate) struct Bound<'bound, Formulas> {
     pub(crate) image: SyncImage<'bound, ProviderImagePricing<'bound>>,
     pub(crate) tools: GroundingPricing<'bound, Formulas>,
     pub(crate) resolution: ResolutionContext<'bound>,
-    full: response::FullPrices<'bound>,
-    tool_source: RecordedSource<'bound, CatalogLookup>,
+    pub(crate) view: &'bound ChargeView<'bound>,
+    full: FullPrices<'bound>,
+    tool_source: RecordedSource<'bound, LoadedLookup<'bound>>,
     pub(crate) adjustments: Adjustments,
 }
 
@@ -139,15 +145,14 @@ where
         database: TimeZoneDatabase,
         overrides: Arc<RuntimeOverrides>,
     ) -> Result<Self, CostServiceError> {
-        let mut models = ProviderModelSets::default();
-        models.add_known_models(lookup.resolution().catalog);
         Ok(Self {
             hf: None,
             tiers: TogetherLimits::default(),
+            vertex: VertexSettings::default(),
             lookup,
             policies,
             pattern: SizePattern::new()?,
-            models,
+            models: CatalogDerived::default(),
             database,
             discount: adjustments.cost_discount_config.clone(),
             margin: adjustments.cost_margin_config.clone(),
@@ -173,30 +178,31 @@ where
         call: &'call Call<'_, '_>,
     ) -> CostCalculator<
         'call,
-        CatalogLookup,
+        LoadedLookup<'call>,
         SyncImage<'call, ProviderImagePricing<'call>>,
-        CatalogLookup,
+        LoadedLookup<'call>,
     > {
+        let lookup = &bound.view.lookup;
         let kind = effective_call_type(&call.args.billing);
         CostCalculator {
             special: SpecialBorrows {
                 lookup: if uses_full_cache(kind) || ends_before_breakdown(call.args, kind) {
                     &bound.full
                 } else {
-                    &self.lookup
+                    lookup
                 },
-                resolver: &self.lookup,
+                resolver: lookup,
                 image_policy: &bound.image,
                 special_policy: &*self.policies.special,
                 size_pattern: &self.pattern,
                 database: &self.database,
-                replicate_models: &self.models,
+                replicate_models: &bound.view.models,
                 replicate_price: REPLICATE_PRICE_PER_SECOND,
                 discount: &bound.adjustments.discount,
                 margin: &bound.adjustments.margin,
             },
-            catalog: &self.lookup,
-            inference: &self.lookup,
+            catalog: lookup,
+            inference: lookup,
             counter: call.counter,
             price_policy: &*self.policies.price,
             resolution: &bound.resolution,
@@ -212,16 +218,17 @@ where
         &'call self,
         model_key: Option<&'call str>,
         moment: DateTime<Utc>,
-        reads: Arc<ToolReads>,
+        view: &'call ChargeView<'call>,
     ) -> Bound<'call, Formulas> {
         Bound {
+            view,
             image: SyncImage {
                 build: |lookup, database, at| ProviderImagePricing {
                     lookup,
                     database,
                     moment: at,
                 },
-                lookup: &self.lookup,
+                lookup: &view.lookup,
                 database: &self.database,
                 moment,
             },
@@ -229,11 +236,11 @@ where
                 formulas: self.policies.formulas,
                 model_key,
             },
-            resolution: self.lookup.resolution(),
-            full: response::FullPrices(&self.lookup, None),
+            resolution: self.lookup.resolution(&view.lookup.snapshot),
+            full: FullPrices(&view.lookup, None),
             tool_source: RecordedSource {
-                source: &self.lookup,
-                reads,
+                source: &view.lookup,
+                reads: Arc::clone(&view.reads),
             },
             adjustments: self.adjustments(),
         }
@@ -252,16 +259,16 @@ where
         Clock: FnMut() -> SystemTime + Send,
     {
         let moment = reading(clock);
-        let reads = Arc::new(ToolReads::default());
+        let view = Arc::new(ChargeView::load(self));
         let prefetch = response::prefetch_for_charge(
             self,
             call,
             target.is_some(),
             moment.as_ref().copied().unwrap_or_default(),
-            Arc::clone(&reads),
+            Arc::clone(&view),
         );
         let pricing = Box::pin(async move {
-            let bound = self.bound_at(call.args.billing.model, moment?, reads);
+            let bound = self.bound_at(call.args.billing.model, moment?, &view);
             let calculator = self.calculator(&bound, call);
             completion_stage(&calculator, call.args, clock, target).await
         });

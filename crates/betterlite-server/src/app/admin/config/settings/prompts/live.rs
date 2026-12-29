@@ -69,6 +69,7 @@ impl Predictions {
             access.deployments = deployments.collect::<Result<_, _>>()?;
         }
         let host = Host {
+            snapshot: self.resources.prices.0.lookup.model_cost.load(),
             resources: Arc::clone(&self.resources),
             catalog: catalog.as_ref().map(Arc::clone).map(Catalog),
             access,
