@@ -92,16 +92,24 @@ async fn resolved_request(
     deployment: Option<&ChatDeployment>,
 ) -> (String, RequestHeaders) {
     let mut args: Arguments = serde_json::from_str("{}").unwrap();
-    let index = deployment.map(|item| {
+    if let Some(item) = deployment {
         let rows = &server.executor.deployments;
         let slot = rows.iter().position(|row| addr_eq(row, item)).unwrap();
         let params = &server.config.model_list[slot].litellm_params;
         args.api_base.clone_from(&params.api_base);
         args.api_key.clone_from(&params.api_key);
-        slot
-    });
-    let selected = ("azure", deployment.map(|row| row.model_id.as_str()), index);
-    let provider = Provider::resolve(server, &mut args, selected, None)
+        let azure = &server.config.sections.azure_credentials;
+        if azure.explicit_token_rows.contains(&slot)
+            && let Some(token) = &azure.deployments[slot].azure_ad_token
+        {
+            args.extra.insert(
+                "azure_ad_token".to_owned(),
+                Json::Text(token.expose_secret().to_owned()),
+            );
+        }
+    }
+    let id = deployment.map(|row| row.model_id.as_str());
+    let provider = Provider::resolve(server, &mut args, "azure", id, None)
         .await
         .unwrap();
     let params = Params::new();

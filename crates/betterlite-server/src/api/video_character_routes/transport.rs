@@ -33,24 +33,25 @@ use betterlite_openai::video_edits::{error::VideoEditError, response::decode_cha
 use betterlite_openai::videos::config::{self, VideoCredentials};
 use indexmap::IndexMap;
 
-enum Backend<'call> {
+enum Backend {
     OpenAi(Option<SecretString>),
     Hosted(SecretString),
-    Azure(Box<azure::Prepared>, Option<&'call str>),
+    Azure(Box<azure::Prepared>),
 }
 
 pub(super) struct Provider<'call> {
     server: &'call ServerState,
     filename: Option<&'call str>,
     pub(super) base: Option<String>,
-    backend: Backend<'call>,
+    backend: Backend,
 }
 
 impl<'call> Provider<'call> {
     pub(super) async fn resolve(
         server: &'call ServerState,
         args: &mut Arguments,
-        (name, deployment, index): (&str, Option<&str>, Option<usize>),
+        name: &str,
+        deployment: Option<&str>,
         filename: Option<&'call str>,
     ) -> Result<Self, VideoRouterError> {
         let id = name.parse().map_err(|error| failed(server, name, error))?;
@@ -62,9 +63,7 @@ impl<'call> Provider<'call> {
                 let key_text = resolved_api_key(key.as_ref(), &server.shared.environment);
                 Backend::Hosted(SecretString::from(key_text))
             }
-            Ok(Some(Tag::Azure)) => {
-                azure_backend(server, index, key, base.clone(), &args.extra).await?
-            }
+            Ok(Some(Tag::Azure)) => azure_backend(server, key, base.clone(), &args.extra).await?,
             Ok(Some(Tag::Gemini | Tag::VertexAi | Tag::RunwayMl | Tag::FalAi) | None) => {
                 let source = VideoSelectionError::Unavailable {
                     provider: name.to_owned(),
@@ -83,16 +82,12 @@ impl<'call> Provider<'call> {
 }
 
 // The selected attempt carries the live destination without chat's OpenAI defaults.
-async fn azure_backend<'call>(
-    server: &'call ServerState,
-    index: Option<usize>,
+async fn azure_backend(
+    server: &ServerState,
     api_key: Option<SecretString>,
     api_base: Option<String>,
     extra: &Extra,
-) -> Result<Backend<'call>, VideoRouterError> {
-    let version = index
-        .and_then(|slot| server.config.model_list.get(slot))
-        .and_then(|row| row.litellm_params.api_version.as_deref());
+) -> Result<Backend, VideoRouterError> {
     let params = LiteLlmParams {
         api_key,
         api_base,
@@ -106,8 +101,9 @@ async fn azure_backend<'call>(
         tpm: None,
         weight: None,
     };
-    let prepared = azure::prepare(server, index, Some(&params), extra).await?;
-    Ok(Backend::Azure(Box::new(prepared), version))
+    // The attempt already contains the live row. Missing Azure credentials fall back to live secrets.
+    let prepared = azure::prepare(server, None, Some(&params), extra).await?;
+    Ok(Backend::Azure(Box::new(prepared)))
 }
 
 pub(super) fn failed<E>(server: &ServerState, name: &str, source: E) -> VideoRouterError
@@ -166,7 +162,7 @@ impl CharacterConfig for Provider<'_> {
         let settings = &self.server.config.sections.resource_sdk_settings;
         let mut headers = environment.headers;
         let key = match &self.backend {
-            Backend::Azure(prepared, _) => {
+            Backend::Azure(prepared) => {
                 headers.extend(prepared.headers.clone());
                 return headers;
             }
@@ -191,14 +187,14 @@ impl CharacterConfig for Provider<'_> {
     ) -> Result<String, Failure> {
         let env = &self.server.shared.environment;
         let base = self.base.as_deref();
-        let (prepared, version) = match &self.backend {
-            Backend::Azure(prepared, version) => (prepared, *version),
+        let prepared = match &self.backend {
+            Backend::Azure(prepared) => prepared,
             Backend::OpenAi(_) => return Ok(config::complete_url(base)),
             Backend::Hosted(_) => return Ok(videos::get_complete_url(base, env)?),
         };
         let api_version = match litellm_params.get("api_version") {
             Some(JsonValue::Text(text)) => Some(text.as_str()),
-            Some(_) | None => version,
+            Some(_) | None => None,
         };
         let request = UrlRequest {
             api_base: prepared.api_base.as_ref().map(SecretString::expose_secret),

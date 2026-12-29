@@ -11,33 +11,19 @@ use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as Captured;
 use betterlite_http_fixture::server::{Serving, serve};
-use betterlite_router_ports::proxy_router::parts::RouterParts;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
+use rstest::rstest;
 use tokio::task::JoinSet;
 
 use super::HERO;
 use crate::proxy_logging::state::callbacks::install_hooks_service;
 use crate::proxy_logging::testing::RecordingProxyHooks;
-use crate::proxy_router::router::ProxyRouter;
 use crate::routes::tests::router;
-use crate::routes::tests::{empty_config, state_for};
+use crate::routes::tests::state_for;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
-
-pub(super) struct Routes {
-    pub(super) server: Arc<ServerState>,
-    pub(super) standby: Option<Arc<ProxyRouter>>,
-}
-
-pub(super) fn for_test(parts: Option<RouterParts>) -> Routes {
-    let standby = parts.map(|config| Arc::new(ProxyRouter::build(config).unwrap()));
-    Routes {
-        server: state_for(&empty_config()),
-        standby,
-    }
-}
 
 pub(super) fn gateway(status: &str, body: &str) -> (Router, Serving) {
     deployment_gateway(status, body, "openai/sora-2", "/v1")
@@ -180,8 +166,11 @@ async fn direct_character_key() {
     assert!(!wire.head.contains("server-key"));
 }
 
+#[rstest]
+#[case::changed_base("https://old.example")]
+#[case::removed_token("")]
 #[tokio::test]
-async fn changed_azure_destination() {
+async fn changed_azure_destination(#[case] initial: &str) {
     use super::{GET, request, send};
     use axum::http::{Method, StatusCode};
 
@@ -198,14 +187,27 @@ model_list:
     let loader = ConfigLoader {
         lookup: BTreeMap::from([("AZURE_AD_TOKEN".to_owned(), "ambient".to_owned())]),
     };
-    let mut config = loader.load(source).unwrap();
+    let base = format!("http://{}", upstream.address);
+    let original = if initial.is_empty() {
+        base.as_str()
+    } else {
+        initial
+    };
+    let config = loader
+        .load(&source.replace("https://old.example", original))
+        .unwrap();
+    let replacement = loader
+        .load(
+            &source
+                .replace("https://old.example", &base)
+                .replace(", azure_ad_token: stored", ""),
+        )
+        .unwrap();
     let server = state_for(&config);
     *server.shared.live_secrets.environment.try_lock().unwrap() = loader.lookup;
     let app = application(Arc::clone(&server));
-    let params = &mut config.model_list.first_mut().unwrap().litellm_params;
-    params.api_base = Some(format!("http://{}", upstream.address));
     let current = server.shared.router.get().unwrap();
-    *current.catalog.write().unwrap() = video_router(&config).catalog_snapshot();
+    *current.catalog.write().unwrap() = video_router(&replacement).catalog_snapshot();
     let _answer = send(app, request(Method::GET, GET), StatusCode::OK).await;
     let wire = finish(upstream).await.unwrap();
     assert!(

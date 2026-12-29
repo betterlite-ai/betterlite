@@ -120,7 +120,7 @@ impl EditSession {
             server: Arc::clone(&self.0.server),
             logging: Arc::clone(&self.0.logging),
             filename: self.0.filename.clone(),
-            deployment: Some(selected(&args.fields).map_err(|error| {
+            deployment: Some(selected(&args.fields, &self.0.server).map_err(|error| {
                 invalid(self.0.server.redactor.redact_string(&error.to_string()))
             })?),
         };

@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
@@ -49,7 +48,6 @@ pub(crate) struct Routes {
     pub(crate) server: Arc<ServerState>,
     pub(crate) pre_call: Arc<dyn PreCall<UserAPIKeyAuth>>,
     pub(crate) runtime: Result<Option<VideoRuntime>, VideoRuntimeError>,
-    pub(crate) config_ids: Arc<BTreeMap<String, usize>>,
     pub(crate) dispatch: Dispatch,
 }
 
@@ -163,7 +161,6 @@ fn operation(call: &Call<'_>, data: &Object, file: Option<VideoUpload>, log: Log
     let team_id = team_id(call.key).map(str::to_owned);
     let adapter = Arc::new(Calls {
         server: Arc::clone(&call.state.server),
-        config_ids: Arc::clone(&call.state.config_ids),
         logging: Mutex::new(Some(Box::new(log))),
     });
     let routing = call.runtime.map(|runtime| {

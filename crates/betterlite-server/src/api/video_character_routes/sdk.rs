@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -32,9 +31,8 @@ use crate::app::inference::video_runtime::log::AttemptLog;
 use crate::state::ServerState;
 
 pub(crate) struct Calls {
-    pub(super) server: Arc<ServerState>,
-    pub(super) config_ids: Arc<BTreeMap<String, usize>>,
-    pub(super) logging: Mutex<Option<Box<LoggingState>>>,
+    pub(crate) server: Arc<ServerState>,
+    pub(crate) logging: Mutex<Option<Box<LoggingState>>>,
 }
 
 #[derive(Deserialize)]
@@ -42,7 +40,6 @@ pub(super) struct Arguments {
     name: Option<String>,
     character_id: Option<String>,
     custom_llm_provider: Option<String>,
-    model: Option<String>,
     pub(super) api_base: Option<String>,
     pub(super) api_key: Option<SecretString>,
     litellm_call_id: Option<String>,
@@ -75,7 +72,6 @@ impl Calls {
             .map_err(|error| invalid(&format!("invalid {}", error.path())))?;
         let upload = args.uploads.pop();
         let (filename, bytes) = upload.map(|file| (file.filename, file.bytes)).unzip();
-        let index = deployment.and_then(|id| self.config_index(id, &fields));
         let name = fields
             .custom_llm_provider
             .take()
@@ -83,22 +79,13 @@ impl Calls {
         let provider = Provider::resolve(
             &self.server,
             &mut fields,
-            (&name, deployment, index),
+            &name,
+            deployment,
             filename.as_deref(),
         )
         .await?;
         let character = self.send(&provider, &name, fields, bytes).await?;
         response(&character, deployment, provider.base.as_deref())
-    }
-
-    fn config_index(&self, id: &str, fields: &Arguments) -> Option<usize> {
-        let index = *self.config_ids.get(id)?;
-        let params = &self.server.config.model_list.get(index)?.litellm_params;
-        // A live row can reuse an id with a different destination, where startup auth must not follow it.
-        if params.model != fields.model || params.api_base != fields.api_base {
-            return None;
-        }
-        Some(index)
     }
 
     async fn send(
