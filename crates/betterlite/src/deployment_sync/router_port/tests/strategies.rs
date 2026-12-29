@@ -309,11 +309,10 @@ async fn literal_tier_references() {
         serde_json::from_str(r#"{"tiers":{"SIMPLE":"os.environ/HOME","MEDIUM":["os.environ/PLAIN",{"model_name":"os.environ/OBJECT"}]},"adaptive":true,"deployment_affinity":false}"#).unwrap(),
     );
     assert!(port.upsert_deployment(entry));
-    let held = snapshots(&state);
-    let models = &held[0][0].available_models;
-    for name in ["os.environ/HOME", "os.environ/PLAIN", "os.environ/OBJECT"] {
-        assert!(models.iter().any(|model| model == name), "{models:?}");
-    }
+    assert_eq!(
+        snapshots(&state)[0][0].available_models,
+        ["os.environ/HOME", "os.environ/PLAIN", "os.environ/OBJECT"]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
