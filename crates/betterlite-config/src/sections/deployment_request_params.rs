@@ -29,21 +29,28 @@ struct RawDeployment {
     litellm_params: RawParams,
 }
 
+#[derive(Clone, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+enum Truncate {
+    Tokens(i64),
+    Mode(String),
+}
+
 // Keep each option visible to serde_ignored without flattening discovery of unknown keys.
 macro_rules! options {
     (struct RawParams { $($chat:tt)* }
-     groups { $($parse:ident : $ty:ty => [$($field:ident),+];)+ }
+     groups { $($parse:ident : $raw:ty => $ty:ty, [$($field:ident $(= $name:literal)?),+];)+ }
      $($direct:ident : $shape:ty),+ $(,)?) => {
         #[derive(Default, Deserialize)]
         struct RawParams {
             $($chat)*
-            $($($field: Option<RawParam>,)+)+
+            $($($(#[serde(rename = $name)])? $field: Option<$raw>,)+)+
             $($direct: Option<$shape>,)+
         }
         #[serde_with::skip_serializing_none]
         #[derive(Clone, Default, PartialEq, Eq, Serialize)]
         pub struct EmbeddingDefaults {
-            $($($field: Option<$ty>,)+)+
+            $($($(#[serde(rename = $name)])? $field: Option<$ty>,)+)+
             $($direct: Option<$shape>,)+
         }
         fn embedding<L>(raw: &mut RawParams, root: &str, env: &L) -> Result<EmbeddingDefaults, ConfigError>
@@ -52,9 +59,18 @@ macro_rules! options {
         {
             let path = |key| format!("{root}.{key}");
             Ok(EmbeddingDefaults {
-                $($($field: options!(@parse $parse, raw.$field.take(), &path(stringify!($field)), env)?,)+)+
+                $($($field: options!(@parse $parse, raw.$field.take(), &path(options!(@key $field $(= $name)?)), env)?,)+)+
                 $($direct: raw.$direct.take(),)+
             })
+        }
+    };
+    (@key $field:ident = $name:literal) => { $name };
+    (@key $field:ident) => { stringify!($field) };
+    (@parse types, $value:expr, $path:expr, $env:expr) => { modalities($value, $path) };
+    (@parse truncate, $value:expr, $path:expr, $env:expr) => {
+        match $value {
+            Some(RawParam::Scalar(RawNumber::Integer(tokens))) => Ok(Some(Truncate::Tokens(tokens))),
+            other => text_param(other, $path, $env).map(|mode| mode.map(Truncate::Mode)),
         }
     };
     (@parse flag, $value:expr, $path:expr, $env:expr) => {
@@ -110,11 +126,13 @@ struct RawParams {
     extra_body: Option<Json>,
 }
 groups {
-text: String => [input_type, encoding_format, truncate, model_id];
-flag: bool => [use_cache, wait_for_model, normalize];
-parse_seed: i64 => [dimensions];
-parse_integer: u32 => [top_k, min_length, max_length, output_dimension];
-number: Number => [max_time, repetition_penalty];
+text: RawParam => String, [input_type, encoding_format, model_id, nova_purpose = "embeddingPurpose"];
+truncate: RawParam => Truncate, [truncate];
+types: RawModalities => Vec<String>, [titan_types = "embeddingTypes"];
+flag: RawParam => bool, [use_cache, wait_for_model, normalize];
+parse_seed: RawParam => i64, [dimensions, embedding_dimension, nova_dimension = "embeddingDimension"];
+parse_integer: RawParam => u32, [top_k, min_length, max_length, output_dimension];
+number: RawParam => Number, [max_time, repetition_penalty];
 }
 headers: HeaderDefaults, extra_headers: HeaderDefaults, embedding_types: Vec<String>,
 }
@@ -175,14 +193,11 @@ impl Section for Raw {
     {
         let mut deployments = Vec::with_capacity(self.model_list.len());
         let mut embeddings = Vec::with_capacity(self.model_list.len());
-        for (index, mut deployment) in self.model_list.into_iter().enumerate() {
+        for (index, deployment) in self.model_list.into_iter().enumerate() {
             let prefix = format!("model_list.{index}.litellm_params");
-            embeddings.push(embedding(&mut deployment.litellm_params, &prefix, lookup)?);
-            deployments.push(deployment_params(
-                deployment.litellm_params,
-                &prefix,
-                lookup,
-            )?);
+            let mut params = deployment.litellm_params;
+            embeddings.push(embedding(&mut params, &prefix, lookup)?);
+            deployments.push(deployment_params(params, &prefix, lookup)?);
         }
         Ok(Settings {
             deployments,
@@ -201,31 +216,16 @@ where
 {
     let mut params = DeploymentRequestParams::default();
     let path = |key: &str| format!("{prefix}.{key}");
-    params.temperature =
-        resolved_scalar(raw.temperature.take(), &path("temperature"), lookup, number)?;
-    params.top_p = resolved_scalar(raw.top_p.take(), &path("top_p"), lookup, number)?;
-    params.choice_count =
-        resolved_scalar(raw.choice_count.take(), &path("n"), lookup, parse_integer)?;
+    let numeric = |value, key| resolved_scalar(value, &path(key), lookup, number);
     let integer = |value, key| resolved_scalar(value, &path(key), lookup, parse_integer);
+    params.temperature = numeric(raw.temperature.take(), "temperature")?;
+    params.top_p = numeric(raw.top_p.take(), "top_p")?;
+    params.choice_count = integer(raw.choice_count.take(), "n")?;
     params.max_tokens = integer(raw.max_tokens.take(), "max_tokens")?;
-    params.max_completion_tokens = resolved_scalar(
-        raw.max_completion_tokens.take(),
-        &path("max_completion_tokens"),
-        lookup,
-        parse_integer,
-    )?;
-    params.presence_penalty = resolved_scalar(
-        raw.presence_penalty.take(),
-        &path("presence_penalty"),
-        lookup,
-        number,
-    )?;
-    params.frequency_penalty = resolved_scalar(
-        raw.frequency_penalty.take(),
-        &path("frequency_penalty"),
-        lookup,
-        number,
-    )?;
+    params.max_completion_tokens =
+        integer(raw.max_completion_tokens.take(), "max_completion_tokens")?;
+    params.presence_penalty = numeric(raw.presence_penalty.take(), "presence_penalty")?;
+    params.frequency_penalty = numeric(raw.frequency_penalty.take(), "frequency_penalty")?;
     params.seed = resolved_scalar(raw.seed.take(), &path("seed"), lookup, parse_seed)?;
     params.top_logprobs = integer(raw.top_logprobs.take(), "top_logprobs")?;
     let text = |value, key| text_param(value, &path(key), lookup);

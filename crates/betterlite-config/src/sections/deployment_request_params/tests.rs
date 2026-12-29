@@ -11,11 +11,12 @@ use std::path::PathBuf;
 
 use betterlite_models::decisions::Json;
 use rstest::rstest;
-use serde_json::Number;
+use serde_json::{Number, json};
 
 use crate::loader::{ConfigError, ConfigLoader, parse_view};
 use crate::sections::Section as _;
 use crate::sections::deployment_request_params::{DeploymentRequestParams, Settings};
+use crate::sections::settings::JsonValue;
 
 fn settings(source: &str, variables: &[(&str, &str)]) -> Result<Settings, ConfigError> {
     let lookup: BTreeMap<String, String> = variables
@@ -204,6 +205,26 @@ fn full_params() -> DeploymentRequestParams {
 fn an_openai_deployment_with_every_request_param_loads() {
     let loaded = settings(EVERY_PARAM, &[]).expect("every request param is a known key");
     assert_eq!(loaded.deployments, [full_params()]);
+}
+
+#[rstest]
+#[case::tokens("truncate: 0", json!({"truncate":0_i64}))]
+#[case::quoted("truncate: '128'", json!({"truncate":"128"}))]
+#[case::mode("truncate: os.environ/MODE", json!({"truncate":"START"}))]
+#[case::empty("truncate: ''", json!({"truncate":""}))]
+#[case::types("embedding_types: [float], embeddingTypes: [binary]", json!({"embedding_types":["float"],"embeddingTypes":["binary"]}))]
+#[case::empty_types("embeddingTypes: []", json!({"embeddingTypes":[]}))]
+#[case::purpose("embeddingPurpose: os.environ/PURPOSE", json!({"embeddingPurpose":"TEXT_RETRIEVAL"}))]
+#[case::unset("truncate: null, embeddingTypes: null, embeddingPurpose: null, embeddingDimension: null", json!({}))]
+fn embedding_default_wire_types(#[case] options: &str, #[case] expected: JsonValue) {
+    let source = format!(
+        "model_list:\n- model_name: emb\n  litellm_params: {{model: huggingface/org/embed, {options}}}"
+    );
+    let loaded = settings(&source, &[("MODE", "START"), ("PURPOSE", "TEXT_RETRIEVAL")]).unwrap();
+    assert_eq!(
+        serde_json::to_value(&loaded.embeddings[0]).unwrap(),
+        expected
+    );
 }
 
 #[test]
@@ -529,6 +550,12 @@ fn error_path(error: &ConfigError) -> &str {
 #[case::extra_body("extra_body", "5")]
 #[case::max_tokens_negative("max_tokens", "-1")]
 #[case::seed_fractional("seed", "1.5")]
+#[case::truncate_flag("truncate", "true")]
+#[case::truncate_fraction("truncate", "1.5")]
+#[case::truncate_list("truncate", "[128]")]
+#[case::titan_types("embeddingTypes", "binary")]
+#[case::nova_purpose("embeddingPurpose", "4")]
+#[case::nova_dimension("embeddingDimension", "true")]
 fn a_wrong_type_names_its_path(#[case] key: &str, #[case] value: &str) {
     let source = format!(
         "model_list:\n  - model_name: probe\n    litellm_params:\n      model: openai/probe\n      {key}: {value}\n"
