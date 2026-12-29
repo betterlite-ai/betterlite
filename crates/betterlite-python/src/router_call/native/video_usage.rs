@@ -15,7 +15,7 @@ use betterlite_router::model_group_usage::metadata::GroupMetadata;
 use betterlite_router::model_group_usage::response_headers as usage_headers;
 use betterlite_router::router_core::headers::Response;
 use betterlite_router::router_observations::counter::CounterSink as _;
-use betterlite_router::router_observations::logged::request_facts;
+use betterlite_router::router_observations::logged::{counted_tokens, request_facts};
 use betterlite_router::routing_state::metadata::COUNTED_TOKENS_KEY;
 use betterlite_router_ports::proxy_router::model_info::InstalledRouter;
 use betterlite_sdk::call_setup::RequestMap as Args;
@@ -152,7 +152,9 @@ impl GenericCallExecutor for Observed<Executor> {
         }
         let options = args.get("stream_options").cloned().unwrap_or(Json::Null);
         route.insert("_router_text_stream_options".to_owned(), options);
-        if facts.deployment_id.is_some()
+        if let Some(id) = facts.deployment_id
+            && self.1.0.catalog_snapshot().id_index.contains_key(id)
+            && counted_tokens(&args).is_none()
             && let Some(Json::Object(headers)) = route.get_mut("additional_headers")
             && let Some(Json::Number(rpm)) = headers.get_mut("x-ratelimit-remaining-requests")
             && let Some(left) = rpm.as_i64()
@@ -175,6 +177,7 @@ impl GenericStream for Stamped {
     }
     fn hidden_params(&self) -> Args {
         let mut fields = self.0.hidden_params();
+        fields.shift_remove("usage");
         fields.extend(self.1.clone());
         fields
     }

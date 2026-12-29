@@ -40,7 +40,7 @@ async fn endpoint_text_stream_details(#[case] cost: &str, #[case] expected: &str
 )]
 #[case::duration(
     TEXT_MODEL,
-    r#""input_cost_per_token":0,"cost_per_second":0.001"#,
+    r#""input_cost_per_token":0,"output_cost_per_token":0,"cost_per_second":0.001"#,
     Some("positive")
 )]
 #[case::partial(
@@ -48,6 +48,8 @@ async fn endpoint_text_stream_details(#[case] cost: &str, #[case] expected: &str
     r#""input_cost_per_token":0.001"#,
     Some("0.003")
 )]
+#[case::input_only(TEXT_MODEL, r#""input_cost_per_token":0.1"#, Some("0.3"))]
+#[case::output_only(TEXT_MODEL, r#""output_cost_per_token":0.2"#, Some("1.8"))]
 #[tokio::test]
 async fn endpoint_text_stream_deployment_price(
     #[case] model: &str,
@@ -91,13 +93,13 @@ async fn endpoint_text_stream_hidden_usage() {
     let (router, result) = run_async_text(assembly, args).await;
     let fields = result.unwrap();
     let hidden = fields.get("_hidden_params").unwrap();
-    let usage = object_field(hidden, "usage").unwrap();
-    assert_eq!(
-        object_field(usage, "total_tokens"),
-        Some(&Json::Number(Number::from(9_i64)))
-    );
+    assert_eq!(object_field(hidden, "usage"), None);
     assert_text_reply(&fields, TextReply::Chunks(None), 9);
     assert_endpoint_attempt(&router, TEXT_MODEL, false, AttemptLeg::Async).await;
+    assert_eq!(
+        router.caches.counters.read(&endpoint_keys(TEXT_MODEL).tpm),
+        Some(9)
+    );
     upstream.finish().unwrap();
 }
 
@@ -105,13 +107,18 @@ async fn endpoint_text_stream_hidden_usage() {
 async fn endpoint_text_stream_clientside_credential() {
     Python::initialize();
     let upstream = complete_sse(&text_stream_body(TEXT_USAGE, false));
-    let assembly = endpoint_assembly(TEXT_MODEL, &format!("http://{}/v1", upstream.address));
+    let assembly = retrying_text(upstream.address);
     let args = r#"{"model":"g","prompt":"cat","stream":true,"api_key":"sk-override"}"#;
     let (router, result) = run_async_text(assembly, args).await;
     let fields = result.unwrap();
     let hidden = fields.get("_hidden_params").unwrap();
     let model_id = object_field(hidden, "model_id").and_then(as_text).unwrap();
     assert_ne!(model_id, "first");
+    let headers = object_field(hidden, "additional_headers").unwrap();
+    assert_eq!(
+        object_field(headers, "x-ratelimit-remaining-requests"),
+        Some(&Json::Number(Number::from(10_i64)))
+    );
     let keys = usage_keys(model_id, TEXT_MODEL, EndpointClock.now().to_utc());
     assert_eq!(router.caches.counters.read(&keys.rpm), None);
     assert_eq!(
@@ -186,4 +193,65 @@ fn endpoint_text_stream_duration() {
     let elapsed = Duration::new(1, 250_500_000);
     let price = cost(Decimal::from(2_u8), elapsed).unwrap();
     assert_eq!(price, Some(Decimal::new(2501, 3)));
+}
+
+fn duration_assembly(address: SocketAddr) -> (Assembled, RouterCaches) {
+    use betterlite_config::api::responses_stream_primitives::STREAM_DURATION_ENV;
+
+    let settings = format!(
+        r#"{{"model_list":[{{"model_name":"g","litellm_params":{{"model":"{TEXT_MODEL}","api_base":"http://{address}/v1","api_key":"sk-test","rpm":10}},"model_info":{{"id":"first"}}}}]}}"#
+    );
+    let environment = BTreeMap::from([(STREAM_DURATION_ENV.to_owned(), "0.1".to_owned())]);
+    let config = parse_with_environment(&settings, environment).unwrap();
+    let caches = RouterCaches::new(&config.config, None, Arc::new(|| 0.0_f64)).unwrap();
+    let scheduler = request_scheduler(&config.config, None, Arc::new(|| 0.0_f64)).unwrap();
+    let assembled = assemble(AssemblyInput {
+        config,
+        client: outbound_client(&BTreeMap::new()).unwrap(),
+        caches: caches.clone(),
+        tool_calls: Arc::new(NativeToolCalls::new().unwrap()),
+        scheduler,
+        clock: Arc::new(EndpointClock),
+        runtime: get_runtime().handle().clone(),
+    })
+    .unwrap();
+    (assembled, caches)
+}
+
+#[tokio::test]
+async fn endpoint_text_stream_duration_limit() {
+    use futures_util::future::join;
+    Python::initialize();
+    let listener = AsyncListener::bind("127.0.0.1:0").await.unwrap();
+    let assembly = duration_assembly(listener.local_addr().unwrap());
+    let args = r#"{"model":"g","prompt":"cat","stream":true,"timeout":1}"#;
+    let upstream = async {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        assert_ne!(socket.read(&mut [0_u8; 4096]).await.unwrap(), 0);
+        let body = text_stream_body("", false);
+        let (first, rest) = body.split_once("\n\n").unwrap();
+        let start = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{first}\n\n",
+            body.len()
+        );
+        socket.write_all(start.as_bytes()).await.unwrap();
+        sleep(Duration::from_millis(200)).await;
+        socket.write_all(rest.as_bytes()).await.unwrap();
+    };
+    let (_, (router, result)) = timeout(
+        Duration::from_secs(10),
+        join(upstream, run_async_text(assembly, args)),
+    )
+    .await
+    .unwrap();
+    let payload = text_error_payload(
+        &result.unwrap_err(),
+        "Stream exceeded max streaming duration",
+    );
+    assert_text_error(&payload, "Timeout", 408, "");
+    assert_eq!(router.caches.counters.successes_for_minute("first"), 0);
+    assert_eq!(
+        router.caches.counters.read(&endpoint_keys(TEXT_MODEL).tpm),
+        None
+    );
 }

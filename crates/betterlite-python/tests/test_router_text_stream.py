@@ -75,17 +75,44 @@ def test_stream_credential_id() -> None:
 
 
 async def check_credential_identity(router: RouterEndpoints) -> None:
-    answer = await router.atext_completion("public", "hello", stream=True, api_key="sk-override")
-    match answer:
-        case TextCompletionStreamWrapper(_hidden_params=hidden) as stream:
-            assert hidden["model_id"] != "east"
-            await stream.aclose()
-        case object():
-            pytest.fail("expected a text stream")
     configured = await router.atext_completion("public", "hello", stream=True)
     match configured:
         case TextCompletionStreamWrapper(_hidden_params=hidden) as stream:
             assert hidden["model_id"] == "east"
             await stream.aclose()
+        case object():
+            pytest.fail("expected a text stream")
+    first = await credential_id(router, "sk-override")
+    assert first != "east"
+    assert await credential_id(router, "sk-override") == first
+    second = await credential_id(router, "sk-different")
+    assert second not in ("east", first)
+
+
+async def credential_id(router: RouterEndpoints, key: str) -> JsonValue:
+    answer = await router.atext_completion("public", "hello", stream=True, api_key=key)
+    match answer:
+        case TextCompletionStreamWrapper(_hidden_params=hidden) as stream:
+            await stream.aclose()
+            return hidden["model_id"]
+        case object():
+            pytest.fail("expected a text stream")
+
+
+def test_complete_override() -> None:
+    with closing(text.TextServer()) as server:
+        router = text_router(server, {"complete_response": True})
+        assert asyncio.run(text_parts(router)) == [f"hello {part}" for part in text.STREAM_PARTS]
+
+
+async def text_parts(router: RouterEndpoints) -> list[str]:
+    answer = await router.atext_completion("public", "hello", stream=True, complete_response=False)
+    match answer:
+        case TextCompletionStreamWrapper() as stream:
+            parts = [chunk.choices[0].text async for chunk in stream]
+            match stream:
+                case TextCompletionStreamWrapper(_hidden_params=hidden):
+                    assert "usage" not in hidden
+            return [part for part in parts if part]
         case object():
             pytest.fail("expected a text stream")

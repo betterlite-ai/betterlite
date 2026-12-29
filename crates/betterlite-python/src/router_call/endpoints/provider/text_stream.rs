@@ -3,6 +3,7 @@ use super::{Answer, GenericError, GenericOutcome, Json, convert, error::internal
 use crate::images::error::context;
 use crate::moderation::{session::TextSession, text::StreamBudget};
 use async_trait::async_trait;
+use betterlite_config::api::responses_stream_primitives::loads_stream_duration_settings;
 use betterlite_error::{
     dispatch::{DispatchInput, RawException, RawExceptionBody as ErrorBody, dispatch},
     error::{ErrorClass, class_message},
@@ -17,7 +18,7 @@ use betterlite_openai::{
         call::TextCompletionRequest,
         error::{ErrorSource, ErrorStatus, TextCompletionError, TextCompletionFailure},
         sdk::SdkError,
-        stream::{StreamState, TEXT_COMPLETION_PROVIDER, next_chunk as read_chunk},
+        stream::{StreamState, TEXT_COMPLETION_PROVIDER},
     },
 };
 use betterlite_redact::secret::Redactor;
@@ -38,7 +39,6 @@ pub(super) struct Output {
     pub(super) complete: bool,
     pub(super) prompt: Option<Vec<Message>>,
     pub(super) tokens: Arc<ResponseTokens>,
-    publish_hidden_usage: bool,
     prices: PricingValues,
     started: Instant,
 }
@@ -173,6 +173,7 @@ pub(super) async fn open(
     let mut stream = Box::new(TextStream {
         pending: None,
         pump: None,
+        duration: None,
         output,
         errors,
         budget: StreamBudget::default(),
@@ -181,7 +182,8 @@ pub(super) async fn open(
         terminal: Cell::default(),
     });
     if lazy {
-        stream.pending = Some(send);
+        let settings = loads_stream_duration_settings(&session.environment).map_err(internal)?;
+        stream.pending = Some((send, settings.max_streaming_duration_seconds));
         return Ok(GenericOutcome::Stream(stream));
     }
     stream.pump = Some(send.await.map_err(|error| stream.errors.send(error))?);
@@ -211,8 +213,9 @@ impl RouterStream for Live {
 #[async_trait]
 impl GenericStream for TextStream {
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
-        if let Some(send) = self.pending.take() {
+        if let Some((send, limit)) = self.pending.take() {
             self.pump = Some(send.await.map_err(|error| self.errors.send(error))?);
+            self.duration = limit.map(|seconds| (Instant::now(), seconds));
         }
         self.relay_chunk().await
     }
@@ -240,8 +243,9 @@ impl GenericStream for TextStream {
 }
 
 pub(in crate::router_call::endpoints) struct TextStream {
-    pending: Option<http::PendingStream>,
+    pending: Option<(http::PendingStream, Option<f64>)>,
     pump: Option<StreamState<TextCompletionError>>,
+    duration: Option<(Instant, f64)>,
     output: Output,
     errors: Errors,
     budget: StreamBudget,
@@ -269,10 +273,7 @@ impl TextStream {
             return Ok(None);
         };
         let mut report = None;
-        while let Some(item) = read_chunk(&mut pump).await {
-            let first = self.hidden.is_none();
-            self.hidden.get_or_insert_default();
-            let chunk = item.map_err(|error| self.errors.iteration(error, first))?;
+        while let Some(chunk) = self.read_chunk(&mut pump).await? {
             if self.decoded.is_none() && chunk.usage.is_some() {
                 report = Some(chunk);
                 break;

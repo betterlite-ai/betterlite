@@ -54,14 +54,12 @@ fn token_rates(
     prices: &PricingValues,
     catalog: Option<&PricingValues>,
 ) -> Option<(Decimal, Decimal, Option<Decimal>, Option<Decimal>)> {
-    let prompt = prices
-        .input
-        .input_token
-        .or_else(|| catalog?.input.input_token);
-    let completion = prices
-        .output
-        .output_token
-        .or_else(|| catalog?.output.output_token);
+    let ordinary = if prices.input.input_token.is_some() || prices.output.output_token.is_some() {
+        prices
+    } else {
+        catalog.unwrap_or(prices)
+    };
+    let (prompt, completion) = (ordinary.input.input_token, ordinary.output.output_token);
     let read = prices
         .cache
         .cache_read_input_token
@@ -131,7 +129,6 @@ impl Output {
         Ok(Self {
             prices,
             started: Instant::now(),
-            publish_hidden_usage: asynchronous && !args.contains_key("stream_options"),
             complete,
             tokens: Arc::clone(tokens),
             prompt: None,
@@ -181,11 +178,6 @@ impl TextStream {
             chunk.usage = usage.map(convert).transpose()?;
             Some(serde_json::to_vec(&self.encode(chunk)?))
         } else {
-            if self.output.publish_hidden_usage
-                && let (Some(hidden), Some(total)) = (&mut self.hidden, usage)
-            {
-                hidden.insert("usage".to_owned(), total.clone());
-            }
             None
         };
         self.terminal.set(answer);
