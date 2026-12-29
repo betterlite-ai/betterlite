@@ -10,7 +10,8 @@ impl HealthRouter for ProxyRouter {
     #[cfg_attr(test, mutants::skip)]
     fn get_deployment(&self, model_id: &str) -> Result<Option<DeploymentSpec>, LookupFailure> {
         let snapshot = self.catalog_snapshot();
-        let queries = self.catalog_queries(&snapshot);
+        let indexes = self.indexes_snapshot();
+        let queries = self.catalog_queries(&snapshot, &indexes);
         Ok(queries.lookup.get_deployment(model_id)?.cloned())
     }
 
@@ -21,21 +22,24 @@ impl HealthRouter for ProxyRouter {
         team_id: Option<&str>,
     ) -> Result<Vec<DeploymentSpec>, LookupFailure> {
         let snapshot = self.catalog_snapshot();
-        let queries = self.catalog_queries(&snapshot);
+        let indexes = self.indexes_snapshot();
+        let queries = self.catalog_queries(&snapshot, &indexes);
         Ok(queries.lookup.get_model_list(model_name, team_id)?)
     }
 
     #[cfg_attr(test, mutants::skip)]
     fn get_model_names(&self, team_id: Option<&str>) -> Result<Vec<String>, LookupFailure> {
         let snapshot = self.catalog_snapshot();
-        let queries = self.catalog_queries(&snapshot);
+        let indexes = self.indexes_snapshot();
+        let queries = self.catalog_queries(&snapshot, &indexes);
         Ok(queries.lookup.get_model_names(team_id)?)
     }
 
     #[cfg_attr(test, mutants::skip)]
     fn get_model_access_groups(&self) -> Result<AccessGroupMap, LookupFailure> {
         let snapshot = self.catalog_snapshot();
-        let queries = self.catalog_queries(&snapshot);
+        let indexes = self.indexes_snapshot();
+        let queries = self.catalog_queries(&snapshot, &indexes);
         Ok(queries
             .access_groups
             .get_model_access_groups(&queries.lookup, None, None, None)?)

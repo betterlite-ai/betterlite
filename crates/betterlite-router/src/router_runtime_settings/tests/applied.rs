@@ -270,3 +270,69 @@ fn applied_checks_reach_the_published_values() {
         Some(vec![OptionalPreCallCheck::PromptCaching])
     );
 }
+
+#[test]
+fn applied_flags_parse_the_router_sections() {
+    let aliases = object(vec![
+        ("plain", json!("chat")),
+        (
+            "private",
+            object(vec![("model", json!("other")), ("hidden", json!(true))]),
+        ),
+    ]);
+    let settings = values(vec![
+        ("model_group_alias", aliases),
+        ("enable_weighted_failover", json!(true)),
+        ("enable_tag_filtering", json!(false)),
+        ("tag_routing_prefix", json!("route:")),
+    ]);
+    let applied = AppliedSettings::from_values(&settings).unwrap();
+    let groups = applied.model_group_alias.unwrap();
+    let plain = groups.get("plain").unwrap();
+    assert_eq!(plain.model, "chat");
+    assert!(!plain.hidden);
+    let private = groups.get("private").unwrap();
+    assert_eq!(private.model, "other");
+    assert!(private.hidden);
+    assert_eq!(applied.enable_weighted_failover, Some(true));
+    assert_eq!(applied.enable_tag_filtering, Some(false));
+    assert_eq!(applied.tag_routing_prefix.as_deref(), Some("route:"));
+}
+
+#[test]
+fn applied_flags_distinguish_absence_and_resets() {
+    let initial = AppliedSettings::from_values(&BTreeMap::new()).unwrap();
+    assert_eq!(initial.model_group_alias, None);
+    assert_eq!(initial.enable_weighted_failover, None);
+    assert_eq!(initial.enable_tag_filtering, None);
+    assert_eq!(initial.tag_routing_prefix, None);
+    let settings = values(vec![
+        ("model_group_alias", JsonValue::Null),
+        ("enable_weighted_failover", JsonValue::Null),
+        ("enable_tag_filtering", json!(true)),
+        ("tag_routing_prefix", json!("")),
+    ]);
+    let applied = AppliedSettings::from_values(&settings).unwrap();
+    assert!(applied.model_group_alias.unwrap().is_empty());
+    assert_eq!(applied.enable_weighted_failover, Some(false));
+    assert_eq!(applied.enable_tag_filtering, Some(true));
+    assert_eq!(applied.tag_routing_prefix.as_deref(), Some(""));
+    let resets = AppliedSettings::from_values(&values(vec![
+        ("enable_tag_filtering", JsonValue::Null),
+        ("tag_routing_prefix", JsonValue::Null),
+    ]))
+    .unwrap();
+    assert_eq!(resets.enable_tag_filtering, Some(false));
+    assert_eq!(resets.tag_routing_prefix.as_deref(), Some(""));
+}
+
+#[rstest]
+#[case::alias("model_group_alias", object(vec![("a", object(vec![("model", json!("g"))]))]))]
+#[case::failover("enable_weighted_failover", json!("yes"))]
+#[case::tags("enable_tag_filtering", json!([]))]
+#[case::prefix("tag_routing_prefix", json!(false))]
+fn applied_flags_reject_invalid_values(#[case] key: &str, #[case] value: JsonValue) {
+    let bad = values(vec![(key, value)]);
+    let error = AppliedSettings::from_values(&bad).unwrap_err();
+    assert!(matches!(error, RouterSettingsError::Target { name, .. } if name == key));
+}
