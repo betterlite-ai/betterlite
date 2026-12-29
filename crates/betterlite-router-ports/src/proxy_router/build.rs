@@ -34,7 +34,7 @@ use serde_json::Number;
 
 use betterlite_bedrock::model_name_normalizers::name_normalizers;
 
-use super::construction::{RouterCosts, build_catalog, registered_cost_map};
+use super::construction::build_catalog;
 use super::error::ProxyRouterError;
 use super::indexes::RouterIndexes;
 use super::model_info::{RouterMetadata, RouterModelInfo, live_snapshot::LiveCostSnapshot};
@@ -181,7 +181,7 @@ fn model_cost_lookup(sources: RouterSources, parts: &RouterParts) -> ModelCostLo
 pub(super) fn inferred_names(lookup: Arc<ModelCostLookup>, costs: LiveCosts) -> InferredProvider {
     Box::new(move |model: &str| {
         let installed = Arc::clone(&costs.read().unwrap_or_else(PoisonError::into_inner));
-        let resolution = installed.resolution(&lookup);
+        let resolution = lookup.resolution(&installed.providers);
         inferred_provider(model, &resolution).map(|provider| provider.slug().to_owned())
     })
 }
@@ -195,7 +195,7 @@ pub(super) fn hf_client() -> HfConfigClient<NoHfConfig> {
 
 // One snapshot supplies both provider admission and every deployment price at construction.
 pub(super) struct Tables {
-    pub(super) costs: Arc<RouterCosts>,
+    pub(super) snapshot: Arc<CatalogSnapshot>,
     pub(super) catalog: Arc<DeploymentCatalog>,
     pub(super) lookup: Arc<ModelCostLookup>,
     pub(super) hf: HfConfigClient<NoHfConfig>,
@@ -231,7 +231,7 @@ impl Tables {
                 routing_groups: routing_group_index(parts, &known)?,
             },
             discovery: DiscoveryCache::for_deployments(catalog.models.len()),
-            costs: registered_cost_map(&registry, snapshot, &BTreeMap::new(), &catalog)?,
+            snapshot,
             catalog,
             lookup,
             registry,

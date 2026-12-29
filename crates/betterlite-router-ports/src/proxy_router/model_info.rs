@@ -23,7 +23,7 @@ use betterlite_router::deployment_model_info::metadata::{
 use futures_util::FutureExt as _;
 
 use super::construction::RouterCosts;
-use super::parameters::explicit;
+use super::parameters::hosted;
 use super::router::ProxyRouter;
 use live_snapshot::LiveCostSnapshot;
 use record::{RecordTables, full_model_info};
@@ -159,7 +159,7 @@ impl<'router, 'view> InstalledRouter<'router, 'view> {
     {
         let resolution = self
             .context
-            .get_or_init(|| self.costs.resolution(&self.source.router.lookup));
+            .get_or_init(|| self.source.router.lookup.resolution(&self.costs.providers));
         InstalledRouterMetadata {
             snapshot: catalog,
             discovery: self.discovery,
@@ -219,11 +219,8 @@ async fn router_model_info(
         api_base: None,
         api_key: None,
     };
-    let mut resolution = costs.resolution(&router.lookup);
-    // A provider-qualified capability lookup reads current metadata, independent of historical hints.
-    if custom_llm_provider.is_some()
-        || (explicit(model) && !model.starts_with("azure/") && !model.starts_with("cohere/"))
-    {
+    let mut resolution = router.lookup.resolution(&costs.providers);
+    if hosted(model, custom_llm_provider) {
         resolution.catalog = &costs.snapshot.catalog;
     }
     let static_cost = snapshot.entries.as_deref().unwrap_or(&costs.map.entries);

@@ -1,11 +1,13 @@
-use std::borrow::Cow;
 use std::mem;
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_context::bedrock_model::get_bedrock_base_model;
 use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_registration::error::RegistrationWarning;
-use betterlite_models::model_registration::{ModelRegistry, RegistrationEnvironment};
+use betterlite_models::model_registration::{
+    JsonObject, ModelInfoLookup, ModelRegistry, RegistrationEnvironment,
+};
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_models::source::CatalogSnapshot;
 use betterlite_router::catalog_updates::admission::{admit_provider, normalize};
@@ -17,7 +19,6 @@ use betterlite_router::deployment_identity::construct::{
 use betterlite_router::deployment_identity::error::DeploymentError;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::deployment_pricing::PricingInputs;
-use betterlite_router::deployment_pricing::deployment::Deployment;
 use betterlite_router::deployment_pricing::error::DeploymentPricingError;
 use betterlite_router::deployment_pricing::payload::deployment_cost_payload;
 use betterlite_router::deployment_pricing::register::register_in_cost_map;
@@ -32,9 +33,9 @@ use super::construction::{
 };
 use super::error::ProxyRouterError;
 use super::model_info::{RouterMetadata, RouterModelInfo, live_snapshot::LiveCostSnapshot};
-use super::parameters::{provider_catalog, refresh_name};
+use super::parameters::{hosted, provider_catalog, refresh_name};
 use super::router::ProxyRouter;
-use super::{lookup_names, memberships};
+use super::{Deployment, backend_cost_map_keys, memberships, text};
 
 type UpdateError = CatalogError<NoFetchError>;
 type Environment<'call, 'resolution> =
@@ -47,10 +48,44 @@ struct Replay<'call> {
 }
 
 impl Replay<'_> {
-    fn resolution(&self) -> ResolutionContext<'_> {
+    fn resolution(&self, model: &str, declared: Option<&str>) -> ResolutionContext<'_> {
         let mut context = self.router.lookup.resolution(self.snapshot);
-        context.catalog = &self.providers;
+        if !hosted(model, declared) {
+            context.catalog = &self.providers;
+        }
         context
+    }
+}
+
+struct Registration<'call, 'router> {
+    state: Mutex<(&'call mut Replay<'router>, Vec<String>)>,
+    lookup: &'call RouterModelInfo<'call, 'call>,
+    provider: Option<&'call str>,
+}
+
+impl ModelInfoLookup for Registration<'_, '_> {
+    async fn get_model_info(
+        &self,
+        model: &str,
+        costs: &JsonObject,
+        keys: &mut ModelCostKeys,
+    ) -> Option<JsonObject> {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let lookup = RouterModelInfo {
+            resolution: &state.0.resolution(model, None),
+            ..*self.lookup
+        };
+        let read = lookup.get_model_info(model, costs, keys);
+        read.now_or_never().flatten()
+    }
+
+    fn clear_caches(&self) {
+        self.lookup.clear_caches();
+        // ModelRegistry calls this once after each successful key, even when it skipped lookup.
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(key) = state.1.pop() {
+            refresh_name(&mut state.0.providers, &key, self.provider);
+        }
     }
 }
 
@@ -146,7 +181,7 @@ async fn rebuild(
         let policy = ConfigPolicy {
             environment: router.environment.as_deref(),
             timezones: router.timezones.clone(),
-            resolution: &view.resolution(),
+            resolution: &view.resolution("", None),
         };
         let mut construction = Construction {
             registry,
@@ -168,30 +203,30 @@ async fn replay_price(
     spec: &DeploymentSpec,
     view: &mut Replay<'_>,
 ) -> Result<(), DeploymentPricingError<NoFetchError>> {
-    let deployment = Deployment::read(&spec.litellm_params, &spec.model_info)?;
-    for name in lookup_names(&deployment, &view.snapshot.cost_map.vertex) {
-        refresh_name(&mut view.providers, &registry.provider_sets.sets, &name);
-    }
+    let target = Deployment::read(&spec.litellm_params, &spec.model_info)?.target;
     // BackendSource otherwise folds the declaration into both backend names before lookup.
-    let mut params = Cow::Borrowed(&spec.litellm_params);
-    let target = deployment.target;
-    let metadata = target
-        .custom_llm_provider
-        .map_or(RouterMetadata::CostMapOnly, |provider| {
-            params.to_mut().shift_remove("custom_llm_provider");
-            RouterMetadata::Declared(provider.to_owned())
-        });
-    let mut lookup = RouterModelInfo {
-        resolution: &view.resolution(),
-        metadata: &metadata,
+    let mut params = spec.litellm_params.clone();
+    params.shift_remove("custom_llm_provider");
+    let declared = target.custom_llm_provider.map(str::to_owned);
+    let lookup = RouterModelInfo {
+        resolution: &view.resolution(target.model, target.custom_llm_provider),
+        metadata: &declared.map_or(RouterMetadata::CostMapOnly, RouterMetadata::Declared),
         ..*environment.lookup
     };
     let payload =
         deployment_cost_payload(&params, &spec.model_info, registry, &lookup, pricing).await?;
-    lookup.metadata = environment.lookup.metadata;
+    let mut keys = backend_cost_map_keys(target.model, target.custom_llm_provider);
+    keys.reverse();
+    keys.extend(target.model_id.map(str::to_owned));
     let active = RegistrationEnvironment {
-        lookup: &lookup,
-        ..*environment
+        lookup: &Registration {
+            state: Mutex::new((view, keys)),
+            lookup: environment.lookup,
+            provider: text(&payload, "litellm_provider"),
+        },
+        fetcher: environment.fetcher,
+        generalizations: environment.generalizations,
+        bedrock_base_model: environment.bedrock_base_model,
     };
     register_in_cost_map(registry, &active, pricing, &target, &payload).await
 }

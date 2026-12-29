@@ -4,8 +4,6 @@ use std::sync::Arc;
 
 use betterlite_context::anthropic_catalog_lookup::RawCatalog;
 use betterlite_context::bedrock_model::get_bedrock_base_model;
-use betterlite_core::cost::completion::lookup::CatalogLookup;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_metadata_resolution::names::{ModelCostMap, VertexModelSets};
 use betterlite_models::model_registration::{
@@ -179,22 +177,10 @@ pub(super) fn build_catalog(
 
 pub struct RouterCosts {
     pub history: Memberships,
-    pub providers: ModelCatalog,
+    pub providers: CatalogSnapshot,
     pub snapshot: Arc<CatalogSnapshot>,
     pub map: Arc<ModelCostMap>,
     pub fast_mode: Arc<RawCatalog>,
-}
-
-impl RouterCosts {
-    #[must_use]
-    pub fn resolution<'call>(
-        &'call self,
-        lookup: &'call CatalogLookup,
-    ) -> ResolutionContext<'call> {
-        let mut context = lookup.resolution(&self.snapshot);
-        context.catalog = &self.providers;
-        context
-    }
 }
 
 // Only inbound maps have a byte limit. Runtime registrations can extend an already validated map.
@@ -210,7 +196,10 @@ pub(super) fn registered_cost_map(
     let cost_map = ModelCostMap { entries, vertex };
     let fast_mode: RawCatalog = serde_json::from_slice(&bytes)?;
     let history = memberships(previous, registry, catalog, &cost_map.vertex);
-    let providers = provider_catalog(&snapshot.catalog, &history);
+    let providers = CatalogSnapshot {
+        catalog: Arc::new(provider_catalog(&snapshot.catalog, &history)),
+        ..snapshot.as_ref().clone()
+    };
     Ok(Arc::new(RouterCosts {
         history,
         providers,

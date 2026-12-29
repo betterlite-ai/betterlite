@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use betterlite_models::decisions::Json;
 use betterlite_models::lookup::cost_map_keys::{backend_cost_map_keys, cost_map_backend_model};
 use betterlite_models::model_metadata_resolution::names::{VertexModelSets, apply_aliases};
 use betterlite_models::model_registration::ModelRegistry;
@@ -26,19 +25,15 @@ mod tests;
 
 pub type Memberships = BTreeMap<Set, BTreeSet<String>>;
 
-const MEMBER_LIMIT: usize = 20_000;
-const NAME_BYTES: usize = 0x0200_0000;
-
 fn lookup_names(deployment: &Deployment<'_>, vertex: &VertexModelSets) -> Vec<String> {
     let target = deployment.target;
     let provider = target.custom_llm_provider;
-    let mut keys = backend_cost_map_keys(target.model, provider);
-    keys.extend(target.model_id.map(str::to_owned));
-    let mut names = keys.clone();
-    for key in &mut keys {
-        apply_aliases(key, &mut None, vertex);
+    let mut names = backend_cost_map_keys(target.model, provider);
+    names.extend(target.model_id.map(str::to_owned));
+    for mut key in names.clone() {
+        apply_aliases(&mut key, &mut None, vertex);
+        names.push(key);
     }
-    names.extend(keys);
     let tier = cost_map_backend_model(deployment.litellm_params, deployment.model_info);
     for model in [Some(target.model), tier].into_iter().flatten() {
         let mut alias = model.to_owned();
@@ -55,17 +50,14 @@ fn live_keys(
     vertex: &VertexModelSets,
 ) -> BTreeSet<String> {
     let mut keys = BTreeSet::new();
-    let sources = [prior, &registry.provider_sets.sets];
-    let known = sources
-        .into_iter()
-        .filter_map(|sets| sets.get(&Set::Openrouter));
+    let known = [prior, &registry.provider_sets.sets].map(|sets| sets.get(&Set::Openrouter));
     for spec in &catalog.models {
         let Ok(deployment) = Deployment::read(&spec.litellm_params, &spec.model_info) else {
             continue;
         };
         let inherited = deployment.target.model_id.is_some_and(|id| {
             let name = id.split_once('/').map_or(id, |(_, rest)| rest);
-            known.clone().any(|names| names.contains(name))
+            known.iter().flatten().any(|set| set.contains(name))
         });
         let normalized =
             inherited || text(&spec.model_info, "litellm_provider") == Some("openrouter");
@@ -98,7 +90,7 @@ impl History {
             return true;
         }
         let bytes = self.bytes.saturating_add(name.len());
-        if self.count >= MEMBER_LIMIT || bytes > NAME_BYTES {
+        if self.count >= 20_000 || bytes > 0x0200_0000 {
             return false;
         }
         names.insert(name.to_owned());
@@ -129,18 +121,7 @@ fn memberships(
     let live = live_keys(catalog, prior, registry, vertex);
     let active = all.filter(|(_, name)| live.contains(*name));
     // Refresh precedes publication. Protect normalized registrations even if the pair already existed.
-    let mut pending = BTreeSet::<&str>::new();
-    for (key, value) in &registry.model_cost {
-        if let Json::Object(row) = value {
-            let id = text(row, "id");
-            pending.extend(id);
-            if text(row, "litellm_provider") == Some("openrouter") {
-                let name = id.unwrap_or(key);
-                pending.extend(name.split_once('/').map(|(_, rest)| rest));
-            }
-        }
-    }
-    let renewed = now.clone().filter(|(_, name)| pending.contains(*name));
+    let renewed = now.clone().filter(|(set, _)| *set == Set::Openrouter);
     for (set, name) in active.chain(renewed).chain(now) {
         kept.insert(set, name);
     }

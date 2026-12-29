@@ -94,7 +94,7 @@ fn follow_bare_mistral() {
     );
     let costs = router.costs();
     assert!(costs.snapshot.catalog.metadata("mistral/x").is_none());
-    assert!(costs.providers.metadata("mistral/x").is_none());
+    assert!(costs.providers.catalog.metadata("mistral/x").is_none());
     assert_eq!(
         costs.snapshot.catalog.metadata("x").unwrap().provider,
         "mistral"
@@ -327,7 +327,7 @@ fn follow_overlapping_prefixes() {
     assert_eq!(group(&router, "inner").unwrap().providers, ["openai"]);
     assert_eq!(group(&router, "chat").unwrap().providers, ["cohere_chat"]);
     assert_eq!(group(&router, "text").unwrap().providers, ["cohere"]);
-    assert!(router.costs().providers.metadata("x").is_none());
+    assert!(router.costs().providers.catalog.metadata("x").is_none());
     assert_eq!(
         (router.inferred)("cohere/mistral/x").as_deref(),
         Some("cohere_chat")
@@ -401,10 +401,8 @@ fn follow_alias_and_bare_order() {
     );
     assert_eq!(group(&router, "service").unwrap().providers, ["openai"]);
     assert_eq!((router.inferred)("x").as_deref(), Some("openai"));
-    assert_eq!(
-        router.costs().providers.metadata("x").unwrap().model,
-        "chat"
-    );
+    let catalog = &router.costs().providers.catalog;
+    assert_eq!(catalog.metadata("x").unwrap().model, "chat");
     assert_eq!(
         (router.inferred)("cohere/ordinary").as_deref(),
         Some("cohere")
@@ -495,7 +493,7 @@ fn follow_pricing_cache_clear() {
     let costs = router.costs();
     let prices = RouterModelInfo {
         cost_map: &costs.map,
-        resolution: &costs.resolution(&router.lookup),
+        resolution: &router.lookup.resolution(&costs.providers),
         hf: &router.hf,
         snapshot: &live,
         metadata: &RouterMetadata::Declared("openai".to_owned()),
@@ -541,23 +539,21 @@ fn follow_canonical_alias() {
         &costs.snapshot.catalog
     ));
     assert_eq!((router.inferred)("azure/").as_deref(), Some("azure"));
+    let catalog = &costs.providers.catalog;
     assert_eq!(
-        costs.providers.metadata("cohere_chat/0").unwrap().provider,
+        catalog.metadata("cohere_chat/0").unwrap().provider,
         "anthropic"
     );
     assert_eq!(
-        costs.providers.entries["cohere_chat/0"]
+        catalog.entries["cohere_chat/0"]
             .fields
             .metadata
             .litellm_provider,
         "anthropic"
     );
-    assert_eq!(costs.providers.lookup["mistral/x"].as_ref(), "real");
-    assert_eq!(
-        costs.providers.metadata("mistral/").unwrap().provider,
-        "openai"
-    );
-    assert_eq!(costs.providers.metadata("mistral/x").unwrap().model, "real");
+    assert_eq!(catalog.lookup["mistral/x"].as_ref(), "real");
+    assert_eq!(catalog.metadata("mistral/").unwrap().provider, "openai");
+    assert_eq!(catalog.metadata("mistral/x").unwrap().model, "real");
     swap(&router, "{}");
     assert_eq!(group(&router, "service").unwrap().providers, ["openai"]);
 }
@@ -876,11 +872,11 @@ fn follow_hosted_capabilities(#[case] name: &str) {
     };
     swap(&router, capable);
     assert!(supported());
-    let params = group(&router, "hosted")
+    let advertised = group(&router, "hosted")
         .unwrap()
         .supported_openai_params
         .unwrap();
-    assert!(params.iter().any(|param| param == name));
+    assert!(advertised.iter().any(|param| param == name));
     assert_eq!(
         (router.inferred)("cohere/perplexity/capable-model").as_deref(),
         Some("cohere_chat")
@@ -926,9 +922,12 @@ fn follow_bounded_alias_provider() {
     );
     let router = build("[]", &raw);
     let costs = router.costs();
-    assert!(costs.providers.entries.contains_key("short"));
-    assert!(!costs.providers.entries.contains_key("long"));
-    assert_eq!(costs.providers.metadata("long").unwrap().provider, over);
+    assert!(costs.providers.catalog.entries.contains_key("short"));
+    assert!(!costs.providers.catalog.entries.contains_key("long"));
+    assert_eq!(
+        costs.providers.catalog.metadata("long").unwrap().provider,
+        over
+    );
 }
 
 #[test]

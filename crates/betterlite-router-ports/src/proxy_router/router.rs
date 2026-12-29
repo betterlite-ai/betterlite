@@ -114,7 +114,9 @@ impl ProxyRouter {
         RouterSources: From<Sources>,
     {
         let tables = Tables::load(&parts, RouterSources::from(sources), &metadata)?;
-        let cost_map = Arc::new(RwLock::new(Arc::clone(&tables.costs)));
+        let map = Arc::clone(&tables.snapshot);
+        let costs = registered_cost_map(&tables.registry, map, &BTreeMap::new(), &tables.catalog)?;
+        let cost_map = Arc::new(RwLock::new(Arc::clone(&costs)));
         Ok(Self {
             catalog: RwLock::new(tables.catalog),
             indexes: RwLock::new(Arc::new(tables.indexes)),
@@ -122,14 +124,14 @@ impl ProxyRouter {
             access_groups: AccessGroups::default(),
             discovery: tables.discovery,
             registry: Mutex::new(tables.registry),
-            fast_mode: Arc::clone(&tables.costs.fast_mode),
+            fast_mode: Arc::clone(&costs.fast_mode),
             timezones: parts.timezones,
             environment: parts.construction.environment,
             ptu_cost_attribution: parts.construction.ptu_cost_attribution,
             inferred: inferred_names(Arc::clone(&tables.lookup), Arc::clone(&cost_map)),
             cost_map,
             lookup: tables.lookup,
-            lookup_snapshot: Arc::clone(&tables.costs.snapshot),
+            lookup_snapshot: tables.snapshot,
             hf: tables.hf,
             metadata,
             live_cost: RwLock::new(Arc::new(tables.live)),
@@ -252,10 +254,9 @@ impl ProxyRouter {
     }
 
     pub fn refresh_cost_map(&self, registry: &ModelRegistry) -> Result<(), ProxyRouterError> {
-        let current = self.costs();
-        let snapshot = Arc::clone(&current.snapshot);
-        let catalog = self.catalog_snapshot();
-        let rebuilt = registered_cost_map(registry, snapshot, &current.history, &catalog)?;
+        let old = self.costs();
+        let map = Arc::clone(&old.snapshot);
+        let rebuilt = registered_cost_map(registry, map, &old.history, &self.catalog_snapshot())?;
         *self
             .cost_map
             .write()

@@ -4,56 +4,60 @@ use std::sync::Arc;
 use betterlite_models::catalog::{CatalogEntry, ModelCatalog};
 use betterlite_models::catalog_generalizations::CatalogGeneralizations;
 use betterlite_models::entry::ModelFields;
-use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::price_fields::PriceFields;
 use betterlite_models::provider_model_sets::ProviderModelSet as Set;
 
 use super::Memberships;
 
-// The bare-name branches of get_llm_provider run in this order even across catalog generations.
-const INFERENCE: &[(Set, &str)] = &[
-    (Set::OpenAiChatCompletion, "openai"),
-    (Set::OpenAiTextCompletion, "text-completion-openai"),
-    (Set::Anthropic, "anthropic"),
-    (Set::Cohere, "cohere"),
-    (Set::CohereChat, "cohere_chat"),
-    (Set::Openrouter, "openrouter"),
-    (Set::VertexChat, "vertex_ai-chat-models"),
-    (Set::VertexCodeChat, "vertex_ai-code-chat-models"),
-    (Set::VertexLanguage, "vertex_ai-language-models"),
-    (Set::VertexText, "vertex_ai-text-models"),
-    (Set::VertexCodeText, "vertex_ai-code-text-models"),
-    (Set::VertexEmbedding, "vertex_ai-embedding-models"),
-    (Set::VertexVision, "vertex_ai-vision-models"),
-    (Set::VertexAiImage, "vertex_ai-image-models"),
-    (Set::VertexAiVideo, "vertex_ai-video-models"),
-    (Set::Ai21, "ai21"),
-    (Set::Ai21Chat, "ai21"),
-    (Set::AlephAlpha, "aleph_alpha"),
-    (Set::NlpCloud, "nlp_cloud"),
-    (Set::Bedrock, "bedrock"),
-    (Set::BedrockConverse, "bedrock_converse"),
-    (Set::Watsonx, "watsonx"),
-    (Set::Empower, "empower"),
-    (Set::GradientAi, "gradient_ai"),
+// Inference order matters across reloads. Only marked providers also learn from register_model.
+const INFERENCE: &[(Set, &str, bool)] = &[
+    (Set::OpenAiChatCompletion, "openai", true),
+    (Set::OpenAiTextCompletion, "text-completion-openai", true),
+    (Set::Anthropic, "anthropic", true),
+    (Set::Cohere, "cohere", true),
+    (Set::CohereChat, "cohere_chat", false),
+    (Set::Openrouter, "openrouter", true),
+    (Set::VertexChat, "vertex_ai-chat-models", true),
+    (Set::VertexCodeChat, "vertex_ai-code-chat-models", true),
+    (Set::VertexLanguage, "vertex_ai-language-models", false),
+    (Set::VertexText, "vertex_ai-text-models", true),
+    (Set::VertexCodeText, "vertex_ai-code-text-models", true),
+    (Set::VertexEmbedding, "vertex_ai-embedding-models", false),
+    (Set::VertexVision, "vertex_ai-vision-models", false),
+    (Set::VertexAiImage, "vertex_ai-image-models", false),
+    (Set::VertexAiVideo, "vertex_ai-video-models", false),
+    (Set::Ai21, "ai21", true),
+    (Set::Ai21Chat, "ai21", true),
+    (Set::AlephAlpha, "aleph_alpha", true),
+    (Set::NlpCloud, "nlp_cloud", true),
+    (Set::Bedrock, "bedrock", true),
+    (Set::BedrockConverse, "bedrock_converse", false),
+    (Set::Watsonx, "watsonx", false),
+    (Set::Empower, "empower", false),
+    (Set::GradientAi, "gradient_ai", false),
 ];
 
-pub(super) fn explicit(model: &str) -> bool {
-    model
-        .split_once('/')
-        .is_some_and(|(prefix, _)| prefix.parse::<ProviderId>().is_ok())
+pub(super) fn hosted(model: &str, declared: Option<&str>) -> bool {
+    let provider = declared.or_else(|| model.split_once('/').map(|(prefix, _)| prefix));
+    let platforms = ["perplexity", "groq", "fireworks_ai", "together_ai"];
+    provider.is_some_and(|name| platforms.contains(&name))
 }
 
-pub(super) fn refresh_name(catalog: &mut ModelCatalog, sets: &Memberships, model: &str) {
-    if explicit(model) {
+pub(super) fn refresh_name(catalog: &mut ModelCatalog, key: &str, incoming: Option<&str>) {
+    let model = match incoming {
+        Some("openrouter") => key.split_once('/').map_or(key, |(_, rest)| rest),
+        Some(_) => key,
+        None => return,
+    };
+    if model.starts_with("mistral/") {
         return;
     }
     let current = catalog.entries.get(model);
-    for &(set, provider) in INFERENCE {
+    for &(_, provider, registered) in INFERENCE {
         if current.is_some_and(|row| row.fields.metadata.litellm_provider == provider) {
             break;
         }
-        if sets.get(&set).is_some_and(|names| names.contains(model)) {
+        if registered && Some(provider) == incoming {
             hint(catalog, model, provider);
             break;
         }
@@ -122,15 +126,14 @@ pub(super) fn provider_catalog(source: &ModelCatalog, history: &Memberships) -> 
     let mut catalog = expanded(source);
     catalog.generalizations =
         CatalogGeneralizations::install(source.generalizations.rules.clone()).0;
-    for &(set, provider) in INFERENCE.iter().rev() {
+    for &(set, provider, _) in INFERENCE.iter().rev() {
         for name in history.get(&set).into_iter().flatten() {
             hint(&mut catalog, name, provider);
         }
     }
-    if let Some(keys) = history.get(&Set::MistralChat) {
-        for key in keys.iter().filter(|key| key.starts_with("mistral/")) {
-            hint(&mut catalog, key, "mistral");
-        }
+    let keys = history.get(&Set::MistralChat).into_iter().flatten();
+    for key in keys.filter(|key| key.starts_with("mistral/")) {
+        hint(&mut catalog, key, "mistral");
     }
     prefix_members(&mut catalog, source, history);
     catalog

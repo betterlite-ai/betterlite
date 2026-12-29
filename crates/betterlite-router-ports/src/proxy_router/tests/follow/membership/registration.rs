@@ -1,8 +1,10 @@
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
 use rstest::rstest;
 use rust_decimal::Decimal;
 
 use super::{NIGHT, build, price, registered, swap};
+use crate::proxy_router::parameters::refresh_name;
 
 #[rstest]
 #[case::declared("gpt-41", "custom")]
@@ -67,4 +69,24 @@ fn follow_responses_registration_order() {
         Json::Text("vertex_ai-chat-models".to_owned())
     );
     assert_eq!(price(&original), Decimal::from(8_u32));
+}
+
+#[test]
+fn registration_inference_order() {
+    let mut catalog = ModelCatalog::default();
+    refresh_name(&mut catalog, "x", Some("cohere_chat"));
+    assert!(!catalog.entries.contains_key("x"));
+    refresh_name(&mut catalog, "openrouter/x", Some("openrouter"));
+    assert_eq!(
+        catalog.entries["x"].fields.metadata.litellm_provider,
+        "openrouter"
+    );
+    refresh_name(&mut catalog, "x", Some("openai"));
+    refresh_name(&mut catalog, "openrouter/x", Some("openrouter"));
+    assert_eq!(
+        catalog.entries["x"].fields.metadata.litellm_provider,
+        "openai"
+    );
+    refresh_name(&mut catalog, "openrouter/mistral/x", Some("openrouter"));
+    assert!(!catalog.entries.contains_key("mistral/x"));
 }
