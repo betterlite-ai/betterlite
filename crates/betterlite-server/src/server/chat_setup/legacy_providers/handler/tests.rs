@@ -233,7 +233,8 @@ async fn a_handler_serves_chat_a_stream_and_an_embedding(#[case] instance: &str)
     assert_stream(&state).await;
     let embedding_request =
         EmbeddingRequest::parse(br#"{"model":"serving","input":"hi"}"#).unwrap();
-    let (answer, _, _) = embed(providers, missing("my-llm"), deployment, &embedding_request)
+    let inputs = state.embedding_runtimes().inputs(deployment);
+    let (answer, _, _) = embed(providers, missing("my-llm"), inputs, &embedding_request)
         .await
         .unwrap();
     assert_eq!(answer.model, "serving");
@@ -257,7 +258,8 @@ async fn a_provider_without_a_handler_answers_the_unknown_provider_400() {
         Err(CallError::Route(ChatError::UnknownProvider { provider })) if provider == "ghost-llm"
     ));
     let embedding = EmbeddingRequest::parse(br#"{"model":"serving","input":"hi"}"#).unwrap();
-    let unknown_embedding = embed(providers, missing("ghost-llm"), deployment, &embedding).await;
+    let inputs = state.embedding_runtimes().inputs(deployment);
+    let unknown_embedding = embed(providers, missing("ghost-llm"), inputs, &embedding).await;
     assert!(matches!(
         unknown_embedding,
         Err(CallError::Route(EmbeddingError::UnknownProvider { provider })) if provider == "ghost-llm"

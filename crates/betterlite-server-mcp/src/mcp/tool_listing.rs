@@ -24,6 +24,7 @@ use betterlite_mcp::credentials::AuthValue;
 use betterlite_mcp::registry::lookup::ServerLookups as _;
 use betterlite_mcp::registry::servers::SharedRegistry;
 use betterlite_mcp::registry::tool_owner::ToolOwners;
+use betterlite_mcp::registry_reload::ports::SharedToolOwners;
 use betterlite_mcp::request_context::McpContext;
 use betterlite_mcp::server_health::instructions::ServerInstructions;
 use betterlite_mcp::server_record::MCPServer;
@@ -35,7 +36,7 @@ use futures_util::future::join_all;
 use rmcp::ServiceError;
 use std::borrow::Borrow;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, LockResult, PoisonError, RwLockReadGuard};
 use std::time::Duration;
 use tokio::time::timeout;
 
@@ -84,6 +85,17 @@ impl Default for ListingRequest<'_> {
     }
 }
 
+#[derive(Default)]
+pub struct OwnerStore(pub SharedToolOwners);
+impl OwnerStore {
+    // Native reads through lock() and recovers a poisoned guard. Report the potentially incomplete mapping.
+    pub fn lock(&self) -> LockResult<RwLockReadGuard<'_, ToolOwners>> {
+        self.0
+            .read()
+            .inspect_err(|_error| tracing::warn!("MCP owner registration interrupted"))
+    }
+}
+
 // The gateway shares its clients. An isolated listing can own them and change its stdio policy.
 pub struct ToolListing<F, I, Clients = Arc<UpstreamClients>> {
     pub clients: Clients,
@@ -91,7 +103,7 @@ pub struct ToolListing<F, I, Clients = Arc<UpstreamClients>> {
     pub instructions: I,
     pub registry: SharedRegistry,
     pub local_tools: Arc<ToolRegistry>,
-    pub owners: Mutex<ToolOwners>,
+    pub owners: OwnerStore,
     pub prefix_policy: PrefixPolicy,
     pub timeout: Duration,
     pub clock: Arc<dyn WallClock>,
@@ -224,14 +236,25 @@ where
             .remember_instructions(&server.fields.server_id, fetched.instructions.as_deref());
         let guarded =
             guard_catalog(server, fetched.tools, &self.prefix_policy, request.logging).await?;
-        let mut owners = self.owners.lock().unwrap_or_else(PoisonError::into_inner);
-        Ok(prefix_tools(
+        let mut owners = ToolOwners::default();
+        let tools = prefix_tools(
             &guarded,
             server,
             &self.prefix_policy,
             request.add_prefix,
             &mut owners,
-        )?)
+        )?;
+        // A reload can retire the server while its upstream or guardrails are pending.
+        let live = self.registry.read().await;
+        if live.server_by_id(&server.fields.server_id, None) == Some(server) {
+            let mut store = self
+                .owners
+                .0
+                .write()
+                .unwrap_or_else(PoisonError::into_inner);
+            store.mapping.extend(owners.mapping);
+        }
+        Ok(tools)
     }
 
     async fn openapi_tools(
