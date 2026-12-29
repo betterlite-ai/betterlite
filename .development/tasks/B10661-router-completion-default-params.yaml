@@ -49,5 +49,5 @@ pitfalls:
   - The merger creates an empty metadata map even with no defaults. Keep the existing argument keys when default_litellm_params is empty.
 review_level: standard
 budget:
-  max_changed_lines: 160
+  max_changed_lines: 220
   max_new_expects: 0
