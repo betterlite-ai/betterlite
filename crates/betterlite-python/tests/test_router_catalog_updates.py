@@ -368,6 +368,23 @@ class TestCatalog:
         assert latency.routing_strategy_args == {"ttl": 20}
         self.assert_latency(20)
 
+    def test_settings_lar1_shadow(self, latency: Router | Peer) -> None:
+        groups: list[JsonValue] = [cases.PRIORITY.model_dump()]
+        latency.update_settings(routing_groups=groups)
+        latency.update_settings(routing_strategy="lar1")
+        latency.update_settings(model_group_alias={"pool": "red"})
+        latency.routing_strategy = LATENCY
+        self.assert_latency(10)
+        latency.update_settings(routing_strategy_args={"ttl": 20})
+        assert latency.routing_strategy_args == {"ttl": 20}
+        self.assert_latency(20)
+        view = latency.get_settings()
+        assert view["model_group_alias"] == {"pool": "red"}
+        assert view["routing_groups"] == groups
+        with pytest.raises(ValueError, match="Priority"):
+            latency.update_settings(routing_groups=groups)
+        self.assert_latency(20)
+
     @pytest.mark.parametrize("strategy", [
         "simple-shuffle", "least-busy", "cost-based-routing", "provider-budget-routing",
     ])
