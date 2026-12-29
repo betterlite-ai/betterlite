@@ -16,15 +16,15 @@ use betterlite_sdk::router_completion::ports::DeploymentClients;
 use betterlite_sdk::router_completion::types::{Deployment, DeploymentSlot, RouterError};
 use serde_json::Number;
 
+use super::identity::STARTUP_INDEX;
 use super::identity::catalog::{InstalledRow, installed_rows};
-use super::identity::{STARTUP_INDEX, startup_ids};
 use super::inputs::Inputs;
 use crate::routing::routing_timeouts::TimeoutSettings;
 
 pub(super) struct TimedClients {
     inner: ClientsAdapter,
     timeouts: RouterTimeouts,
-    startup: BTreeMap<String, InstalledRow>,
+    startup: BTreeMap<String, Vec<InstalledRow>>,
     deployments: Vec<DeploymentTimeouts>,
 }
 
@@ -36,7 +36,7 @@ impl TimedClients {
     ) -> Self {
         let startup = source
             .current()
-            .map(|router| installed_rows(config, &router.catalog_snapshot(), &startup_ids(config)))
+            .map(|router| installed_rows(config, &router.catalog_snapshot()))
             .unwrap_or_default();
         Self {
             inner: ClientsAdapter {
@@ -58,7 +58,7 @@ impl TimedClients {
     ) -> Result<Seconds, CallError> {
         let index = text(&deployment.model_info, "id")
             .and_then(|id| self.startup.get(id))
-            .and_then(|row| row.selected(deployment));
+            .and_then(|rows| rows.iter().find_map(|row| row.selected(deployment)));
         request.insert(
             STARTUP_INDEX.to_owned(),
             index.map_or(Json::Null, |value| Json::Number(Number::from(value))),

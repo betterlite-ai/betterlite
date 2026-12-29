@@ -3,54 +3,28 @@ pub(super) mod catalog;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use betterlite_config::sections::mock_response::MockResponse;
-use betterlite_config::types::Config;
+use betterlite_config::tls::TlsPolicyError;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::proxy::pool::PoolError;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::MockSettings;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::text_completion_execution::CompletionExecutor;
+use betterlite_provider::provider::Provider;
 use betterlite_redact::secret::Redactor;
-use betterlite_router::deployment_identity::stable_id::generated_ids;
-use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
+use betterlite_router::model_catalog_lookup::fields::text;
 use rand::SeedableRng as _;
-use tokio::task::JoinSet;
+use thiserror::Error;
+use tokio::task::{JoinError, JoinSet};
 
 use super::chat_target::ChatTarget;
 use crate::routes::chat::streaming::ChatCalls;
+use crate::server::chat_setup::legacy_providers::{Configured, LegacyProviders};
 
 // TimedClients stamps this on each attempt before the caller's parameters replace deployment values.
 pub(super) const STARTUP_INDEX: &str = "_betterlite_startup_index";
-
-pub(super) struct StartupRow {
-    pub(super) index: usize,
-    others: Vec<usize>,
-}
-
-pub(super) fn startup_ids(config: &Config) -> BTreeMap<String, StartupRow> {
-    let mut ids = BTreeMap::<String, StartupRow>::new();
-    let generated = generated_ids(config);
-    for (index, row) in config.model_list.iter().enumerate() {
-        let implicit = generated.get(index).and_then(Option::as_ref);
-        let Some(id) = row.model_info.id.as_ref().or(implicit) else {
-            continue;
-        };
-        if let Some(first) = ids.get_mut(id) {
-            first.others.push(index);
-        } else {
-            ids.insert(
-                id.clone(),
-                StartupRow {
-                    index,
-                    others: Vec::new(),
-                },
-            );
-        }
-    }
-    ids
-}
 
 fn position(request: &JsonObject) -> Option<usize> {
     let Json::Number(index) = request.get(STARTUP_INDEX)? else {
@@ -73,20 +47,25 @@ pub(super) fn selected_startup<'rows>(
     rows.iter().find(|row| row.model_id == id)
 }
 
-fn flag(request: &JsonObject, key: &str) -> Option<bool> {
-    if let Some(Json::Bool(value)) = request.get(key) {
-        Some(*value)
-    } else {
-        None
-    }
+#[derive(Debug, Error)]
+pub(super) enum TlsOverride {
+    #[error("invalid TLS policy: {0}")]
+    Policy(#[from] Arc<TlsPolicyError>),
+    #[error("could not initialize the TLS client: {0}")]
+    Client(#[from] PoolError),
+    #[error("TLS client initialization failed: {0}")]
+    Task(#[from] JoinError),
+    #[error("TLS client unavailable")]
+    Missing,
 }
 
 impl ChatTarget {
     pub(super) async fn attempt_calls(
         &self,
-        id: &str,
+        deployment: &ChatDeployment,
         request: &JsonObject,
-    ) -> Result<Arc<ChatCalls>, CallError> {
+    ) -> Result<Arc<ChatCalls>, TlsOverride> {
+        let id = &deployment.model_id;
         let shared = &self.client.calls;
         if !request.contains_key(STARTUP_INDEX) {
             return Ok(Arc::clone(shared));
@@ -98,18 +77,23 @@ impl ChatTarget {
             .and_then(|row| self.rows.verification.get(row))
             .copied()
             .flatten();
-        let requested = flag(request, "ssl_verify").or(verification);
-        let timeout = flag(request, "mock_timeout");
+        let changed = if let Some(Json::Bool(value)) = request.get("ssl_verify") {
+            (Some(*value) != verification).then_some(*value)
+        } else {
+            None
+        };
+        let legacy = legacy_settings(shared, deployment, request);
         let variant = index.and_then(|row| configured?.deployments.get(&row.to_string()));
         if index.is_some()
             && variant.is_none()
-            && requested == verification
-            && timeout.is_none()
+            && changed.is_none()
+            && legacy.is_none()
+            && !request.contains_key("mock_timeout")
             && !root.network_mock
         {
             return Ok(Arc::clone(shared));
         }
-        let client = if let Some(flag) = requested.filter(|flag| Some(*flag) != verification) {
+        let client = if let Some(flag) = changed {
             self.override_client(root, flag).await?
         } else if let Some(client) = index.and(variant.or(configured)) {
             client.clone()
@@ -118,34 +102,18 @@ impl ChatTarget {
             default_client.deployments = Arc::default();
             default_client
         };
-        Ok(Arc::new(isolated(
-            shared,
-            client,
-            self.selected_mock(id, index, timeout),
-        )))
+        let mock = self.selected_mock(id, index);
+        Ok(Arc::new(isolated(shared, client, mock, legacy)))
     }
 
-    fn selected_mock(&self, id: &str, index: Option<usize>, timeout: Option<bool>) -> MockSettings {
-        let settings = &self.rows.mocks;
-        let shared = &self.client.calls.executor.mock;
+    fn selected_mock(&self, id: &str, index: Option<usize>) -> MockSettings {
         let mut mock = MockSettings {
+            usage: self.rows.mocks.usage,
+            permission: self.client.calls.executor.mock.permission,
             responses: BTreeMap::new(),
             mock_timeouts: BTreeSet::new(),
-            usage: shared.usage,
-            permission: shared.permission,
         };
-        let response = index
-            .and_then(|row| settings.deployments.get(row))
-            .and_then(Option::as_ref);
-        let loaded = index
-            .and_then(|row| settings.mock_timeouts.get(row))
-            .copied();
-        if timeout.or(loaded) == Some(true) {
-            mock.mock_timeouts.insert(id.to_owned());
-            mock.responses
-                .insert(id.to_owned(), MockResponse::Text(String::new()));
-        }
-        if let Some(answer) = response {
+        if let Some(Some(answer)) = index.and_then(|row| self.rows.mocks.deployments.get(row)) {
             mock.responses.insert(id.to_owned(), answer.clone());
         }
         mock
@@ -155,29 +123,53 @@ impl ChatTarget {
         &self,
         root: &ProxiedClient,
         flag: bool,
-    ) -> Result<ProxiedClient, CallError> {
+    ) -> Result<ProxiedClient, TlsOverride> {
         if root.network_mock {
             return Ok(root.clone());
         }
-        let Some(Ok(tls)) = self.rows.overrides.get(&flag) else {
-            return Err(CallError::from(plain_error("invalid TLS settings")));
-        };
+        let [off, on] = &self.rows.overrides;
+        let tls = if flag { on } else { off }.clone()?;
         let policy = Arc::clone(&root.policy);
         let pool = Arc::clone(&self.rows.pool);
-        let selected = tls.clone();
         let mut blocking = JoinSet::new();
-        // Building a policy the file did not select can require reading a certificate.
-        blocking.spawn_blocking(move || pool.client(&selected, &policy));
-        match blocking.join_next().await {
-            Some(Ok(Ok(client))) => Ok(client),
-            Some(Ok(Err(_)) | Err(_)) | None => Err(CallError::from(plain_error(
-                "could not initialize the TLS client",
-            ))),
-        }
+        // Keep the permit until the certificate read finishes, even if the request times out.
+        let permit = Arc::clone(&self.rows.tls_lock).lock_owned().await;
+        blocking.spawn_blocking(move || {
+            let result = pool.client(&tls, &policy);
+            drop(permit);
+            result
+        });
+        let result = blocking.join_next().await.ok_or(TlsOverride::Missing)??;
+        result.map_err(TlsOverride::Client)
     }
 }
 
-fn isolated(shared: &ChatCalls, client: ProxiedClient, mock: MockSettings) -> ChatCalls {
+fn legacy_settings(
+    shared: &ChatCalls,
+    row: &ChatDeployment,
+    request: &JsonObject,
+) -> Option<LegacyProviders> {
+    let Ok(Provider::Legacy(_)) = Provider::from_deployment(row, &shared.azure) else {
+        return None;
+    };
+    let present = |name| text(request, name).is_some_and(|value| !value.is_empty());
+    let flags = Configured {
+        base: present("api_base"),
+        key: present("api_key"),
+    };
+    Some(LegacyProviders {
+        handlers: Vec::new(),
+        settings: Arc::clone(&shared.legacy.settings),
+        configured: BTreeMap::from([(row.model_id.clone(), flags)]),
+    })
+}
+
+fn isolated(
+    shared: &ChatCalls,
+    client: ProxiedClient,
+    mock: MockSettings,
+    legacy: Option<LegacyProviders>,
+) -> ChatCalls {
     let source = &shared.executor;
     let random = source
         .random
@@ -209,7 +201,7 @@ fn isolated(shared: &ChatCalls, client: ProxiedClient, mock: MockSettings) -> Ch
         self_hosted: Arc::clone(&shared.self_hosted),
         subscription: Arc::clone(&shared.subscription),
         azure: Arc::clone(&shared.azure),
-        legacy: Arc::clone(&shared.legacy),
+        legacy: legacy.map_or_else(|| Arc::clone(&shared.legacy), Arc::new),
         system_messages_first: shared.system_messages_first,
     }
 }

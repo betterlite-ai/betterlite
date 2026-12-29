@@ -1,27 +1,32 @@
-use std::sync::PoisonError;
+use std::sync::{Arc, PoisonError};
 use std::time::Instant;
 
 use betterlite_config::types::LiteLlmParams;
+use betterlite_core::dispatch::error::DispatchError;
 use betterlite_logging::logging_pre_post::masking::mask_api_base;
 use betterlite_logging::logging_state::updates::{CallUpdate, update_environment_variables};
 use betterlite_models::decisions::Json;
 use betterlite_models::params::{ParameterError, ParameterMapping};
 use betterlite_models::resolution::{ResolutionError, ResolutionRequest, ResolvedModel, resolve};
 use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_provider::provider::Provider;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_setup::function_setup::environment::{
     SetupEnvironment, setup_environment,
 };
-use betterlite_sdk::call_wrapper::error::{CallError, field_error};
+use betterlite_sdk::call_wrapper::error::{CallError, field_error, plain_error};
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
+use betterlite_sdk::completion_call::error::{CompletionCallError, into_call_error};
 use betterlite_sdk::completion_call::target_async::AsyncCompletionTarget;
+use betterlite_sdk::completion_request::error::CompletionRequestError;
 use betterlite_sdk::completion_request::ports::{
     ChatPolicy, CompletionLogging, EnvironmentUpdate, ModelMetadata, ParameterMappingRequest,
     ProviderLookup,
 };
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::{Deadline, Runtime};
+use tokio::time::{sleep, timeout};
 
 use super::{ChatTarget, Leg, model_info_id, record_attempt, text};
 use crate::app::inference::completion_target::CompletionError;
@@ -30,6 +35,7 @@ use crate::app::inference::completion_target::targets::{
 };
 use crate::app::inference::router_completion::deadlines::{ordinary_timeout, seconds};
 use crate::app::inference::router_completion::identity::STARTUP_INDEX;
+use crate::routes::chat::streaming::ChatCalls;
 
 // Only the end-user fallback and user-agent tags are needed. Never copy credentials or the rest of the body.
 fn logged_proxy_request(request: &RequestMap) -> Json {
@@ -183,6 +189,35 @@ pub(super) fn apply_timeout(
 }
 
 impl ChatTarget {
+    async fn bounded_calls(
+        &self,
+        deployment: &ChatDeployment,
+        request: &RequestMap,
+    ) -> Result<Arc<ChatCalls>, CallError> {
+        let failure = |error| {
+            into_call_error(
+                &error,
+                &deployment.litellm_model,
+                Provider::slug(deployment),
+                &self.client.calls.executor.redactor,
+            )
+        };
+        if matches!(request.get("mock_timeout"), Some(Json::Bool(true))) {
+            sleep(deployment.timeout).await;
+            let cause = CompletionRequestError::MockTimeout;
+            return Err(failure(CompletionCallError::Request(cause)));
+        }
+        let building = self.attempt_calls(deployment, request);
+        timeout(deployment.timeout, building)
+            .await
+            .map_err(|_elapsed| {
+                let call_id = deployment.model_id.clone();
+                let expired = DispatchError::DeadlineExpired { call_id };
+                failure(CompletionCallError::Dispatch(expired))
+            })?
+            .map_err(|error| CallError::from(plain_error(&error.to_string())))
+    }
+
     pub(super) async fn dispatch(
         &self,
         mut request: RequestMap,
@@ -190,18 +225,15 @@ impl ChatTarget {
         attempt: Attempt,
     ) -> Result<CallOutcome, CallError> {
         let deployment = self.pick(&request)?;
-        let id = &deployment.model_id;
-        let calls = self.attempt_calls(id, &request).await?;
+        let started = Instant::now();
+        let calls = self.bounded_calls(&deployment, &request).await?;
         request.shift_remove(STARTUP_INDEX);
-        // The gateway waits for mock_timeout before considering a response, even if both are set.
-        if calls.executor.mock.mock_timeouts.contains(id) {
-            request.shift_remove("mock_timeout");
-            request.shift_remove("mock_response");
-        }
+        let usage = calls.executor.mock.usage;
         let bridge = self.client.bridge();
-        let deadline = Deadline(deployment.timeout);
+        let deadline = Deadline(deployment.timeout.saturating_sub(started.elapsed()));
         let prepared = Prepared(logging);
         let mut inner = self.client.target(deployment, &bridge, &deadline, calls)?;
+        inner.mock.usage = usage;
         inner.ports.logging = &prepared;
         inner.ports.model_metadata = self;
         let fake = Runtime {

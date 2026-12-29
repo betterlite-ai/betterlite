@@ -28,6 +28,7 @@ use betterlite_provider::provider::Provider;
 use secrecy::ExposeSecret as _;
 use serde::Serialize;
 use thiserror::Error;
+use tokio::sync::Mutex;
 use url::Url;
 
 use super::anthropic_defaults::apply_anthropic_defaults;
@@ -168,7 +169,8 @@ pub(super) fn resolve_entry(
 pub(crate) struct RowInputs {
     pub(crate) mocks: Mocks,
     pub(crate) verification: Vec<Option<bool>>,
-    pub(crate) overrides: BTreeMap<bool, Result<TlsPolicy, TlsPolicyError>>,
+    pub(crate) overrides: [Result<TlsPolicy, Arc<TlsPolicyError>>; 2],
+    pub(crate) tls_lock: Arc<Mutex<()>>,
     pub(crate) pool: Arc<ClientPool>,
     pub(crate) defaults: OpenAiDefaults,
     pub(crate) globals: GlobalCredentials,
@@ -188,8 +190,8 @@ impl RowInputs {
         model_cost: Arc<CatalogStore>,
         azure: Arc<Composition>,
     ) -> Self {
-        let overrides =
-            [false, true].map(|flag| (flag, TlsPolicy::resolve(config, &environment, Some(flag))));
+        let overrides = [false, true]
+            .map(|flag| TlsPolicy::resolve(config, &environment, Some(flag)).map_err(Arc::new));
         Self {
             mocks: config.sections.mock_response.clone(),
             verification: config
@@ -198,7 +200,8 @@ impl RowInputs {
                 .map(|row| row.litellm_params.ssl_verify)
                 .collect(),
             pool: Arc::new(ClientPool::new(overrides.len(), TransportLimits::DEFAULT)),
-            overrides: BTreeMap::from(overrides),
+            overrides,
+            tls_lock: Arc::default(),
             defaults: openai_defaults(config),
             globals: GlobalCredentials::from(config),
             environment,

@@ -12,24 +12,26 @@ use betterlite_provider::provider::Provider;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_wrapper::target::CallTarget as _;
 use betterlite_sdk::router_completion::types::Deployment;
 use betterlite_server_management::python_hooks::PythonHooks;
 use rstest::rstest;
 use serde_json::Number;
+use tokio::time::Instant;
 
 use super::identities::assert_provider_reply;
 use super::{
-    AsyncAnswer, DeploymentSpec, LoggedTarget, RouterCompletion, answering, assert_bearer,
+    AsyncAnswer, DeploymentSpec, LoggedTarget, RouterCompletion, answering, assert_bearer, attempt,
     installed, target,
 };
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
+use crate::app::inference::router_completion::identity::STARTUP_INDEX;
 use crate::app::inference::router_completion::identity::catalog::installed_rows;
-use crate::app::inference::router_completion::identity::{STARTUP_INDEX, startup_ids};
 use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::router_completion::tests::{chat_request, install_router, state_from};
 use crate::proxy_router::handle::restore_chat_params;
 use crate::server::chat_setup::legacy_providers::LegacyProviders;
-use crate::server::shared_state::shared;
+use crate::server::shared_state::shared as shared_state;
 use crate::state::ServerState;
 
 #[tokio::test]
@@ -122,7 +124,7 @@ async fn matching_id_cannot_substitute_a_siblings_mock(#[case] index: usize, #[c
         .unwrap();
     let calls = target(&state)
         .picker
-        .attempt_calls("shared", &request)
+        .attempt_calls(&state.executor.deployments[index], &request)
         .await
         .unwrap();
     assert_eq!(
@@ -139,20 +141,20 @@ async fn a_unique_row_reuses_the_startup_client_unless_tls_changes() {
     request.insert(STARTUP_INDEX.to_owned(), Json::Number(Number::from(0_u32)));
     let shared = chat
         .picker
-        .attempt_calls("dep-one", &request)
+        .attempt_calls(&state.executor.deployments[0], &request)
         .await
         .unwrap();
     assert!(Arc::ptr_eq(&shared, &chat.picker.client.calls));
     request.insert("ssl_verify".to_owned(), Json::Bool(false));
     let changed = chat
         .picker
-        .attempt_calls("dep-one", &request)
+        .attempt_calls(&state.executor.deployments[0], &request)
         .await
         .unwrap();
     assert!(!Arc::ptr_eq(&changed, &shared));
     let again = chat
         .picker
-        .attempt_calls("dep-one", &request)
+        .attempt_calls(&state.executor.deployments[0], &request)
         .await
         .unwrap();
     assert!(Arc::ptr_eq(
@@ -191,7 +193,9 @@ async fn check_replacement(
         request["timeout"],
         serde_json::from_str::<Json>("8.0").unwrap()
     );
-    let calls = chat.picker.attempt_calls("shared", &request).await.unwrap();
+    request.extend(deployment.litellm_params.clone());
+    let picked = chat.picker.pick(&request).unwrap();
+    let calls = chat.picker.attempt_calls(&picked, &request).await.unwrap();
     assert!(calls.executor.mock.responses.is_empty());
     assert!(calls.executor.client.deployments.is_empty());
 }
@@ -220,8 +224,7 @@ fn preinstalled_replacement_cannot_claim_file_settings(
         r#"{{"model":"{model}","api_base":"{base}","api_key":"{key}"}}"#
     ))
     .unwrap();
-    let ids = startup_ids(&state.config);
-    assert!(installed_rows(&state.config, &catalog, &ids).is_empty());
+    assert!(installed_rows(&state.config, &catalog).is_empty());
 }
 
 #[tokio::test]
@@ -240,11 +243,19 @@ model_list:
     let chat = target(&state);
     let mut request = RequestMap::new();
     request.insert(STARTUP_INDEX.to_owned(), Json::Number(Number::from(0_u32)));
-    let selected = chat.picker.attempt_calls("shared", &request).await.unwrap();
+    let selected = chat
+        .picker
+        .attempt_calls(&state.executor.deployments[0], &request)
+        .await
+        .unwrap();
     assert!(selected.executor.mock.responses.is_empty());
     assert!(selected.executor.client.network_mock);
     request.insert("ssl_verify".to_owned(), Json::Bool(false));
-    let changed = chat.picker.attempt_calls("shared", &request).await.unwrap();
+    let changed = chat
+        .picker
+        .attempt_calls(&state.executor.deployments[0], &request)
+        .await
+        .unwrap();
     assert!(changed.executor.client.network_mock);
     assert_eq!(chat.picker.rows.pool.client_count(), 0);
 }
@@ -264,6 +275,7 @@ async fn wildcard_expansion_keeps_the_startup_client() {
         .litellm_params
         .insert("model".to_owned(), Json::Text("openai/gpt-4o".to_owned()));
     let mut request = chat_request();
+    request.insert("model".to_owned(), Json::Text("alias/gpt-4o".to_owned()));
     router
         .parts
         .clients
@@ -273,7 +285,7 @@ async fn wildcard_expansion_keeps_the_startup_client() {
     let chat = target(&state);
     let calls = chat
         .picker
-        .attempt_calls("pattern", &request)
+        .attempt_calls(&state.executor.deployments[0], &request)
         .await
         .unwrap();
     assert!(Arc::ptr_eq(&calls, &chat.picker.client.calls));
@@ -553,30 +565,7 @@ router_settings: {{num_retries: 0}}", upstream.address
         "ALEPH_ALPHA_API_BASE".to_owned(),
         "http://127.0.0.1:1/complete".to_owned(),
     )]);
-    let loaded = state_from(&source, &environment);
-    let executor = &loaded.executor;
-    let mut memory = shared(
-        Arc::clone(&executor.model_cost),
-        executor.client.clone(),
-        environment.clone(),
-    )
-    .unwrap();
-    memory.legacy_providers = Arc::new(
-        LegacyProviders::load(
-            &loaded.config,
-            &executor.deployments,
-            &environment,
-            &PythonHooks::new(None),
-        )
-        .await
-        .unwrap(),
-    );
-    assert!(!memory.legacy_providers.configured["shared"].base);
-    let state = Arc::new(ServerState::new(
-        &loaded.config,
-        Arc::clone(executor),
-        Arc::new(memory),
-    ));
+    let state = legacy_state(&source, &environment).await;
     assert!(install_router(&state, false));
     let router = router_completion(&state).unwrap().completion;
     let mut request = chat_request();
@@ -591,4 +580,63 @@ router_settings: {{num_retries: 0}}", upstream.address
             .to_lowercase()
             .contains(&format!("authorization: bearer {expected}"))
     );
+}
+
+async fn legacy_state(source: &str, environment: &BTreeMap<String, String>) -> Arc<ServerState> {
+    let loaded = state_from(source, environment);
+    let executor = &loaded.executor;
+    let mut memory = shared_state(
+        Arc::clone(&executor.model_cost),
+        executor.client.clone(),
+        environment.clone(),
+    )
+    .unwrap();
+    memory.legacy_providers = Arc::new(
+        LegacyProviders::load(
+            &loaded.config,
+            &executor.deployments,
+            environment,
+            &PythonHooks::new(None),
+        )
+        .await
+        .unwrap(),
+    );
+    assert!(!memory.legacy_providers.configured["shared"].base);
+    Arc::new(ServerState::new(
+        &loaded.config,
+        Arc::clone(executor),
+        Arc::new(memory),
+    ))
+}
+
+#[tokio::test(start_paused = true)]
+async fn tls_override_wait_is_bounded_by_the_selected_deadline() {
+    let upstream = answering();
+    let state = installed(upstream.address);
+    let chat = target(&state);
+    let mut request = attempt(r#","model_info":{"id":"dep-one"},"ssl_verify":false,"timeout":0.1"#);
+    request.insert(STARTUP_INDEX.to_owned(), Json::Number(Number::from(0_u32)));
+    let guard = Arc::clone(&chat.picker.rows.tls_lock).lock_owned().await;
+    let start = Instant::now();
+    let error = chat.call(request, None).await.unwrap_err();
+    drop(guard);
+    assert_eq!(error.class.metadata().status_code, 408);
+    assert_eq!(start.elapsed(), Duration::from_millis(100));
+    assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
+async fn tls_override_reports_a_client_build_failure() {
+    let variables = BTreeMap::from([("SSL_CERT_FILE".to_owned(), "absent-ca.pem".to_owned())]);
+    let source = "litellm_settings: {ssl_verify: false}
+model_list:
+  - model_name: chat
+    model_info: {id: shared}
+    litellm_params: {model: openai/gpt-4o, ssl_verify: false}";
+    let state = state_from(source, &variables);
+    let chat = target(&state);
+    let mut request = attempt(r#","model_info":{"id":"shared"},"ssl_verify":true"#);
+    request.insert(STARTUP_INDEX.to_owned(), Json::Number(Number::from(0_u32)));
+    let error = chat.call(request, None).await.unwrap_err();
+    assert!(error.to_string().contains("TLS client"));
 }

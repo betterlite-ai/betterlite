@@ -23,8 +23,8 @@ use serde_json::Number;
 
 use super::{ANSWER, assert_bearer, installed, target, upsert};
 use crate::app::inference::attempt_metadata::tests::logging;
+use crate::app::inference::router_completion::identity::STARTUP_INDEX;
 use crate::app::inference::router_completion::identity::catalog::installed_rows;
-use crate::app::inference::router_completion::identity::startup_ids;
 use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::router_completion::tests::startup::loaded_state;
 use crate::app::inference::router_completion::tests::{chat_request, install_router, state_from};
@@ -244,18 +244,19 @@ model_list:
     model_info: {id: three, db_model: true}
     litellm_params: {model: openai/gpt-4o, request_timeout: 0.25}";
     let state = state_from(yaml, &BTreeMap::new());
-    let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
-    parts.entries[2]
-        .model_info
-        .insert("db_model".to_owned(), Json::Bool(true));
-    let built = ProxyRouter::build(parts).unwrap();
-    assert!(state.shared.router.install(built));
+    assert!(install_router(&state, false));
     let router = router_completion(&state).unwrap().completion;
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    let row = &catalog.models[catalog.id_index[id]];
     let deployment = Deployment {
-        model_name: "chat".to_owned(),
+        model_name: row.model_name.clone(),
         model_info: serde_json::from_str(&format!(r#"{{"id":"{id}","db_model":{database}}}"#))
             .unwrap(),
-        litellm_params: serde_json::from_str(r#"{"model":"openai/gpt-4o"}"#).unwrap(),
+        litellm_params: if id == "two" && database {
+            serde_json::from_str(r#"{"model":"openai/gpt-4o"}"#).unwrap()
+        } else {
+            row.litellm_params.clone()
+        },
     };
     let mut request = chat_request();
     router
@@ -263,6 +264,13 @@ model_list:
         .clients
         .update(&deployment, &mut request)
         .unwrap();
+    let index = catalog.id_index[id];
+    let expected_position = if id == "two" && database {
+        Json::Null
+    } else {
+        Json::Number(Number::from(index))
+    };
+    assert_eq!(request[STARTUP_INDEX], expected_position);
     let expected = serde_json::from_str::<Json>(seconds).unwrap();
     assert_eq!(request.get("timeout"), Some(&expected));
 }
@@ -300,10 +308,12 @@ async fn canonical_timeout_keeps_the_file_id_as_the_executor_key() {
 async fn validated_timeout_is_indexed_by_the_original_text_id() {
     let (state, id) = file_timeout_router("127.0.0.1:1".parse().unwrap(), "0.10");
     let router = router_completion(&state).unwrap().completion;
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    let row = &catalog.models[catalog.id_index[&id]];
     let deployment = Deployment {
-        model_name: "chat".to_owned(),
-        model_info: RequestMap::from([("id".to_owned(), Json::Text(id))]),
-        litellm_params: serde_json::from_str(r#"{"model":"openai/gpt-4o"}"#).unwrap(),
+        model_name: row.model_name.clone(),
+        model_info: row.model_info.clone(),
+        litellm_params: row.litellm_params.clone(),
     };
     let mut request = chat_request();
     router
@@ -311,6 +321,7 @@ async fn validated_timeout_is_indexed_by_the_original_text_id() {
         .clients
         .update(&deployment, &mut request)
         .unwrap();
+    assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(0_u32)));
     assert_eq!(
         request.get("timeout"),
         Some(&serde_json::from_str::<Json>("0.1").unwrap())
@@ -356,8 +367,7 @@ fn catalog_text_cannot_alias_an_unrelated_file_row(
         litellm_params: params,
         extra: RequestMap::new(),
     });
-    let aliases = startup_ids(&config);
-    assert!(installed_rows(&config, &catalog, &aliases).is_empty());
+    assert!(installed_rows(&config, &catalog).is_empty());
 }
 
 #[rstest]
@@ -370,9 +380,8 @@ async fn file_router_uses_the_pre_export_request_timeout_for_a_text_reference(#[
     let upstream = serve(response, Duration::from_millis(500)).unwrap();
     let (state, id) = file_timeout_router(upstream.address, wait);
     let catalog = state.shared.router.get().unwrap().catalog_snapshot();
-    let aliases = startup_ids(&state.config);
-    let selected = installed_rows(&state.config, &catalog, &aliases);
-    assert_eq!(selected[&id].index, 0);
+    let selected = installed_rows(&state.config, &catalog);
+    assert_eq!(selected[&id][0].index, 0);
     let router = router_completion(&state).unwrap().completion;
     let handle = logging(0.0);
     let Err(error) = router

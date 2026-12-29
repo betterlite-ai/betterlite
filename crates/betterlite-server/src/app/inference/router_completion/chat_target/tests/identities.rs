@@ -31,7 +31,6 @@ use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::chat_stream::tests::booted;
 use crate::app::inference::completion_target::targets::DeploymentPick;
 use crate::app::inference::router_completion::identity::catalog::installed_rows;
-use crate::app::inference::router_completion::identity::startup_ids;
 use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::router_completion::tests::startup::{load_before_exports, loaded_state};
 use crate::app::inference::router_completion::tests::{chat_request, install_router, state_from};
@@ -313,7 +312,7 @@ model_list:
     let original =
         serde_json::from_str(&format!(r#"{{"model":"bedrock/m","{field}":"1200"}}"#)).unwrap();
     let id = generate_model_id("aws", &original);
-    assert_eq!(startup_ids(&config)[&id].index, 0);
+    assert_eq!(deployments[0].model_id, id);
 }
 
 fn bedrock_timeout_catalog(config: &Config) -> (Arc<DeploymentCatalog>, String, String) {
@@ -358,10 +357,9 @@ model_list:
     ]);
     let state = loaded_state(&config, &exported);
     let (catalog, first, second) = bedrock_timeout_catalog(&config);
-    let aliases = startup_ids(&config);
-    let rows = installed_rows(&config, &catalog, &aliases);
-    assert_eq!(rows[&first].index, 0);
-    assert_eq!(rows[&second].index, 1);
+    let rows = installed_rows(&config, &catalog);
+    assert_eq!(rows[&first][0].index, 0);
+    assert_eq!(rows[&second][0].index, 1);
     let runtime = state.anthropic_runtime.runtime.as_ref().unwrap();
     let ids = &runtime.bedrock.as_ref().unwrap().ids;
     let deployments = &state.executor.deployments;
@@ -396,10 +394,9 @@ async fn full_file_ids_select_the_correct_bedrock_runtime_despite_typed_alias_co
         Json::Text("us-east-1".to_owned()),
     );
     let router = ProxyRouter::build(parts).unwrap();
-    let aliases = startup_ids(&state.config);
-    let installed_ids = installed_rows(&state.config, &router.catalog_snapshot(), &aliases);
-    assert_eq!(installed_ids[&first].index, 0);
-    assert_eq!(installed_ids[&second].index, 1);
+    let installed_ids = installed_rows(&state.config, &router.catalog_snapshot());
+    assert_eq!(installed_ids[&first][0].index, 0);
+    assert_eq!(installed_ids[&second][0].index, 1);
     assert!(state.shared.router.install(router));
     let picker = target(&state).picker;
     let request = |id: &str| attempt(&format!(r#","model_info":{{"id":"{id}"}}"#));
@@ -921,14 +918,15 @@ async fn selected_mock_has_its_own_reply_and_tls_client() {
     let mut request = first.litellm_params.clone();
     request.extend(timed_attempt(&router, first, "30.0"));
     let chat = target(&state);
-    let calls = chat.picker.attempt_calls("shared", &request).await.unwrap();
+    let row = &state.executor.deployments[0];
+    let calls = chat.picker.attempt_calls(row, &request).await.unwrap();
     let clients = &state.executor.client.deployments;
     assert!(Arc::ptr_eq(
         &calls.executor.client.deployments,
         &clients["control"].deployments
     ));
     request.insert("ssl_verify".to_owned(), Json::Bool(true));
-    let verified = chat.picker.attempt_calls("shared", &request).await.unwrap();
+    let verified = chat.picker.attempt_calls(row, &request).await.unwrap();
     assert!(!Arc::ptr_eq(
         &verified.executor.client.deployments,
         &clients["control"].deployments
