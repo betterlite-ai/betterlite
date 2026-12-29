@@ -9,6 +9,7 @@ use betterlite_config::types::{Config, LiteLlmParams, ModelDeployment, ModelInfo
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::entries::ModelEntry;
+use betterlite_router::deployment_identity::stable_id::generated_ids;
 use betterlite_router::search_tool_routing::entry::SearchToolEntry;
 use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
@@ -55,7 +56,7 @@ impl RouterParts {
         }
         Self {
             entries,
-            generated_ids: Vec::new(),
+            generated_ids: generated_ids(config).to_vec(),
             settings: config.router_settings.as_ref().clone(),
             model_group_alias: config.sections.deployment_catalog.model_group_alias.clone(),
             routing_groups: config.sections.routing_groups.clone(),

@@ -1,13 +1,13 @@
 id: B10687
 milestone: R2 bug fixes
 title: "Route async video list usage tests deterministically and preserve provider limits"
-status: todo
+status: done
 depends_on: []
 file: tasks/B10687-video-list-usage.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4868

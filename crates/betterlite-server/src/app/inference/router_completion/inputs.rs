@@ -11,7 +11,6 @@ use betterlite_router::request_scheduler::service::RequestScheduler;
 use betterlite_router::router_compaction::armings::Armings;
 use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::router_predicates::params::ParamSupport;
-use betterlite_router::routing_timeouts::plan::RouterTimeouts;
 use betterlite_router::static_eligibility::optional::DeploymentPreCallCheck;
 use betterlite_router::static_eligibility::tokens::{TokenCounter, TokenLimits};
 use betterlite_router_ports::completion_ports::clients::ClientsConfig;
@@ -51,16 +50,10 @@ pub(super) struct Inputs {
     // the tokenizer the router counts with, which the attempt's cost step prices with too
     pub(super) counter: Arc<Counter>,
     pub(super) tool_calls: Arc<dyn ToolCallViews>,
-    pub(super) timeouts: RouterTimeouts,
+    pub(super) timeouts: timeouts::TimeoutSettings,
     pub(super) armings: Arc<Armings>,
     pub(super) turn_off_message_logging: bool,
     pub(super) enable_pre_call_checks: bool,
-}
-
-fn resolve_timeouts(config: &Config) -> Result<RouterTimeouts, RouterPortError> {
-    let resolved = timeouts::resolve(&config.sections.routing_timeouts)
-        .map_err(|source| RouterPortError::Timeouts(Box::new(source)))?;
-    Ok(resolved.router)
 }
 
 impl Inputs {
@@ -83,7 +76,8 @@ impl Inputs {
             store: Arc::clone(&state.shared.tool_calls),
             master_key: state.config.general_settings.master_key.is_some(),
         });
-        let timeouts = resolve_timeouts(seam.config)?;
+        let timeouts = timeouts::resolve(&seam.config.sections.routing_timeouts)
+            .map_err(|source| RouterPortError::Timeouts(Box::new(source)))?;
         let armings = Armings::from_config(seam.config)
             .map_err(|source| RouterPortError::Armings(Box::new(source)))?;
         let sections = &seam.config.sections;
@@ -170,7 +164,7 @@ impl Inputs {
             policies: retries.policies,
             num_retries: retries.num_retries,
             backoff: retries.backoff,
-            timeouts: self.timeouts,
+            timeouts: self.timeouts.router,
             max_fallbacks: plans.max_fallbacks,
             access,
             budget,
@@ -195,7 +189,7 @@ impl Inputs {
     pub(super) fn scheduler_config(&self) -> SchedulerConfig {
         SchedulerConfig {
             scheduler: self.scheduler.as_ref().map(Arc::clone),
-            timeouts: self.timeouts,
+            timeouts: self.timeouts.router,
         }
     }
 }
