@@ -4,6 +4,7 @@ use std::sync::{Arc, PoisonError};
 
 use betterlite_models::catalog::{CatalogError, ModelCatalog};
 use betterlite_models::fetch_policy::response::FetchResponse;
+use betterlite_models::full_model_metadata::cache::ModelInfoCache;
 use betterlite_models::full_model_metadata::{
     HelperQuery, HelperSources, get_model_info_helper_cached,
 };
@@ -27,11 +28,11 @@ use betterlite_models::resolution::ResolutionContext;
 use betterlite_models::source::derived::CatalogDerived;
 use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use futures_util::FutureExt as _;
-use serde_json::value::RawValue;
+use serde_json::value::{RawValue, to_raw_value};
 
 pub mod caches;
 
-use self::caches::{LookupCaches, cached, private_store};
+use self::caches::{LookupCaches, private_store};
 use crate::cost::call_price::model_names::{bounded_repo_path, inferred_hf, names_for};
 use crate::cost::completion::resolver::{MetadataCacheKind as Cache, priced_model};
 
@@ -227,11 +228,8 @@ impl<Client: ModelInfoClient> LoadedLookup<'_, Client> {
             api_base: None,
             api_key: None,
         };
-        let mut keys = self
-            .caches
-            .keys
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let index = &self.caches.keys;
+        let mut keys = index.lock().unwrap_or_else(PoisonError::into_inner);
         let result = get_model_info_helper(
             &request,
             &environment,
@@ -272,20 +270,23 @@ impl<Client: ModelInfoClient> LoadedLookup<'_, Client> {
     }
 }
 
-impl<Client: ModelInfoClient> PriceLookup for LoadedLookup<'_, Client> {
+fn cached(cache: &ModelInfoCache, model: &str, provider: Option<&str>) -> Option<Box<RawValue>> {
+    let handle = cache.find(model, provider, None)?;
+    let info = handle.lock().unwrap_or_else(PoisonError::into_inner);
+    to_raw_value(&*info).ok()
+}
+impl<Client: ModelInfoClient> PriceLookup for CatalogLookup<Client> {
     fn effective_model_info(
         &self,
         model: &str,
         custom_llm_provider: Option<&str>,
     ) -> Option<PriceRecord> {
-        let raw = self
-            .cached_info(model, custom_llm_provider)
-            .or_else(|| self.uncached(model, custom_llm_provider))?;
-        serde_json::from_str(raw.get()).ok()
+        serde_json::from_str(self.resolved(model, custom_llm_provider)?.get()).ok()
     }
 
     fn raw_cost_map_entry(&self, key: &str) -> Option<PriceRecord> {
-        serde_json::from_str(self.snapshot.cost_map.entries.get(key)?.get()).ok()
+        let snapshot = self.model_cost.load();
+        serde_json::from_str(snapshot.cost_map.entries.get(key)?.get()).ok()
     }
 
     fn effective_priced_model(
@@ -293,6 +294,7 @@ impl<Client: ModelInfoClient> PriceLookup for LoadedLookup<'_, Client> {
         model: &str,
         custom_llm_provider: Option<&str>,
     ) -> Option<PricedModel> {
-        self.priced(Cache::Helper, model, custom_llm_provider)
+        self.load()
+            .effective_priced_model(model, custom_llm_provider)
     }
 }

@@ -1,5 +1,4 @@
-use serde_json::value::{RawValue, to_raw_value};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::full_model_metadata::cache::ModelInfoCache;
@@ -79,18 +78,20 @@ pub(super) fn private_store(map: ModelCostMap, catalog: Arc<ModelCatalog>) -> Ar
     Arc::new(CatalogStore::from(Arc::new(snapshot)))
 }
 
-impl<Client: ModelInfoClient> PriceLookup for CatalogLookup<Client> {
+impl<Client: ModelInfoClient> PriceLookup for LoadedLookup<'_, Client> {
     fn effective_model_info(
         &self,
         model: &str,
         custom_llm_provider: Option<&str>,
     ) -> Option<PriceRecord> {
-        serde_json::from_str(self.resolved(model, custom_llm_provider)?.get()).ok()
+        let raw = self
+            .cached_info(model, custom_llm_provider)
+            .or_else(|| self.uncached(model, custom_llm_provider))?;
+        serde_json::from_str(raw.get()).ok()
     }
 
     fn raw_cost_map_entry(&self, key: &str) -> Option<PriceRecord> {
-        let snapshot = self.model_cost.load();
-        serde_json::from_str(snapshot.cost_map.entries.get(key)?.get()).ok()
+        serde_json::from_str(self.snapshot.cost_map.entries.get(key)?.get()).ok()
     }
 
     fn effective_priced_model(
@@ -98,17 +99,6 @@ impl<Client: ModelInfoClient> PriceLookup for CatalogLookup<Client> {
         model: &str,
         custom_llm_provider: Option<&str>,
     ) -> Option<PricedModel> {
-        self.load()
-            .priced(Cache::Helper, model, custom_llm_provider)
+        self.priced(Cache::Helper, model, custom_llm_provider)
     }
-}
-
-pub(super) fn cached(
-    cache: &ModelInfoCache,
-    model: &str,
-    provider: Option<&str>,
-) -> Option<Box<RawValue>> {
-    let handle = cache.find(model, provider, None)?;
-    let info = handle.lock().unwrap_or_else(PoisonError::into_inner);
-    to_raw_value(&*info).ok()
 }
