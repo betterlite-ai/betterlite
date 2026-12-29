@@ -114,11 +114,9 @@ where
             .retain(|_tool_name, mapped| !owned.contains(&mapped.replace(' ', "_")));
         if has_spec && !prefix_root.is_empty() {
             let separator = &self.builder.prefixes.separator;
-            self.tools.unregister_prefix(
-                &format!("{prefix_root}{separator}"),
-                &prefix_root,
-                &mut owners,
-            );
+            let prefix = format!("{prefix_root}{separator}");
+            self.tools
+                .unregister_prefix(&prefix, &prefix_root, &mut owners);
         }
     }
 

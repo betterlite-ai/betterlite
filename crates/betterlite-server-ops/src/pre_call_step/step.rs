@@ -86,17 +86,16 @@ impl<K: PreCallKey> PreCallStep<K> {
         self.ports.compression.arm(&mut final_data).await;
         record_tags(&final_data, tags_before);
         prefetch(self, &final_data);
-        let local = Mutex::new(None);
-        let slot = input
-            .request
-            .extensions
-            .get::<HookLog>()
-            .map_or(&local, |log| log.0.as_ref());
-        *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(logging);
+        let mut local = Some(logging);
+        let slot = input.request.extensions.get::<HookLog>();
+        if let Some(log) = slot {
+            *log.0.lock().unwrap_or_else(PoisonError::into_inner) = local.take();
+        }
         final_data = hook(self, final_data, input).await?;
         check_added_tags(self, &final_data, input, tags_before).await?;
         attach(self, &mut final_data, input).await;
-        let mut pending = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut guard = slot.map(|log| log.0.lock().unwrap_or_else(PoisonError::into_inner));
+        let pending = guard.as_deref_mut().unwrap_or(&mut local);
         let mut state = pending.take().ok_or_else(|| PreCallError {
             failure: internal(String::from("Missing pre-call logging state")),
             data: final_data.clone(),

@@ -196,16 +196,13 @@ impl ToolPrefixSink for RegistryToolSink {
     fn unregister_prefix(&self, prefix: &str, owner: &str, keep: &mut ToolOwners) {
         let mut registered = self.owners.write().unwrap_or_else(PoisonError::into_inner);
         let tools = self.tools.list_tools(Some(prefix));
-        let (retired, remaining): (Vec<_>, Vec<_>) = tools.into_iter().partition(|tool| {
-            registered
-                .mapping
-                .get(&tool.name)
-                .is_some_and(|id| id.replace(' ', "_") == owner)
-        });
-        registered
-            .mapping
-            .retain(|_, id| id.replace(' ', "_") != owner);
-        keep.mapping.extend(registered.mapping.clone());
+        let names = &mut registered.mapping;
+        let matches_owner = |id: &String| id.replace(' ', "_") == owner;
+        let (retired, remaining): (Vec<_>, Vec<_>) = tools
+            .into_iter()
+            .partition(|tool| names.get(&tool.name).is_some_and(matches_owner));
+        names.retain(|_name, id| !matches_owner(id));
+        keep.mapping.extend(names.clone());
         for tool in retired {
             let _removed = self.tools.unregister_tools_with_prefix(&tool.name);
         }

@@ -247,14 +247,14 @@ fn failure_event(events: &BlockEvents) -> Arc<LoggerEvent> {
     let [event] = failures.as_slice() else {
         panic!("expected one MCP failure event")
     };
-    assert_eq!(
-        event.payload.litellm_call_id.as_deref(),
-        Some("blocked-mcp")
-    );
     Arc::clone(event)
 }
 
 fn assert_failure(event: &LoggerEvent, name: &str) {
+    assert_eq!(
+        event.payload.litellm_call_id.as_deref(),
+        Some("blocked-mcp")
+    );
     let Some([decision]) = event.payload.guardrail_information.as_deref() else {
         panic!("expected one guardrail decision")
     };
@@ -374,7 +374,7 @@ impl PreCallKey for Exhausted {
 }
 
 #[async_trait]
-impl PreCallHooks<Self> for Exhausted {
+impl PreCallHooks<Exhausted> for Exhausted {
     async fn pre_call_hook(
         &self,
         _key: &Self,
@@ -388,7 +388,7 @@ impl PreCallHooks<Self> for Exhausted {
 }
 
 #[async_trait]
-impl TagBudgets<Self> for Exhausted {
+impl TagBudgets<Exhausted> for Exhausted {
     async fn skips_budget(&self, _route: &str, _model: &RequestModel) -> bool {
         false
     }

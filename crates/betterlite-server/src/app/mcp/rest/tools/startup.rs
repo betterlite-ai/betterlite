@@ -31,25 +31,20 @@ impl BoxedToolLister for Lister {
 }
 
 pub(super) fn failure(error: ListingError) -> ToolListError<ListingError> {
-    match error {
-        ListingError::Failed {
-            carrier:
-                ListCarrier::UpstreamAuth {
-                    status_code,
-                    www_authenticate,
-                    server_name,
-                },
-            ..
-        } => ToolListError::UpstreamAuth(UpstreamAuthError {
-            status_code,
-            www_authenticate,
-            server_name,
-        }),
-        other @ ListingError::Failed {
-            carrier: ListCarrier::ServerList { .. },
-            ..
-        } => ToolListError::Listing(other),
-    }
+    let ListingError::Failed { carrier, source } = error;
+    let ListCarrier::UpstreamAuth {
+        status_code,
+        www_authenticate,
+        server_name,
+    } = carrier
+    else {
+        return ToolListError::Listing(ListingError::Failed { carrier, source });
+    };
+    ToolListError::UpstreamAuth(UpstreamAuthError {
+        status_code,
+        www_authenticate,
+        server_name,
+    })
 }
 
 pub(super) fn install(registry: &McpRegistry, listing: &Arc<Listing>) {
