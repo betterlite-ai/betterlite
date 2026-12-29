@@ -8,7 +8,6 @@ use crate::api::responses_compact_call::error::CompactFailure;
 use crate::api::responses_create_http::error::CreateError as HttpCreateError;
 use crate::api::responses_create_http::error::ParamError as HttpParamError;
 use crate::api::responses_mcp_discovery::error::ResponsesMcpDiscoveryError as DiscoveryError;
-use crate::api::responses_mcp_dispatch::error::ResponsesMcpDispatchError as DispatchError;
 use crate::api::responses_parameters::error::{
     ResponsesParametersError, UNSUPPORTED_PARAMS_STATUS,
 };
@@ -32,7 +31,7 @@ pub struct InterceptionError {
     pub message: String,
     // CreateInterception has one error type, but each deployment supplies its own port failures.
     #[source]
-    pub(crate) source: Option<Arc<dyn StdError + Send + Sync>>,
+    pub source: Option<Arc<dyn StdError + Send + Sync>>,
 }
 
 impl InterceptionError {
@@ -51,29 +50,14 @@ impl InterceptionError {
     where
         Port: StdError + Send + Sync + 'static,
     {
-        let cause = self.source.as_deref()?;
-        match cause.downcast_ref::<DiscoveryError<Port>>()? {
-            DiscoveryError::Listing(error) | DiscoveryError::AllowedServers(error) => Some(error),
-            DiscoveryError::Preparation(_) => None,
-        }
-    }
-}
-
-impl<Create, Follow> From<DispatchError<Create, Follow, InterceptionError>> for InterceptionError
-where
-    Create: StdError + Send + Sync + 'static,
-    Follow: StdError + Send + Sync + 'static,
-{
-    fn from(error: DispatchError<Create, Follow, Self>) -> Self {
-        // A second listing already crossed the interception boundary. Keep its discovery source.
-        let message = error.to_string();
-        if let DispatchError::Refetch(cause) = error {
-            return Self { message, ..cause };
-        }
-        Self {
-            message,
-            source: Some(Arc::new(error)),
-        }
+        std::iter::successors(self.source(), |&cause| cause.source())
+            .find_map(<dyn StdError>::downcast_ref::<DiscoveryError<Port>>)
+            .and_then(|failure| match failure {
+                DiscoveryError::Listing(error) | DiscoveryError::AllowedServers(error) => {
+                    Some(error)
+                }
+                DiscoveryError::Preparation(_) => None,
+            })
     }
 }
 #[derive(Debug, Error)]

@@ -6,7 +6,7 @@ use betterlite_auth::{
     toolset_scope::{scope_to_toolset, toolset_view},
 };
 use betterlite_core::api::chat_mcp_loop::error::ChatMcpError;
-use betterlite_core::api::responses_mcp_dispatch::interception::tag_texts;
+use betterlite_core::api::responses_mcp_dispatch::interception::input::tag_texts;
 use betterlite_core::api::{
     responses_mcp_discovery::ToolListingRequest,
     responses_mcp_selection::records::{McpPermissionContext, TOOLSET_SCOPE_ID},

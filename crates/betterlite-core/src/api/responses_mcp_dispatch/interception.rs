@@ -1,6 +1,6 @@
 mod answer;
 mod arm;
-mod input;
+pub mod input;
 mod live;
 
 mod tests;
@@ -46,7 +46,6 @@ use crate::api::responses_mcp_stream_round::provider::InitialProvider;
 use crate::api::responses_routes::interception::FILE_SEARCH_ENTRY;
 
 use self::answer::file_search_answer;
-pub use self::input::tag_texts;
 
 use super::{GatewayCreate, RefetchTools};
 
@@ -91,7 +90,10 @@ where
         let follow_up = NoFileSearch;
         let searches = NoFileSearch;
         let service = self.service((&follow_up, &searches));
-        let result = service.run(&prepared).await?;
+        let result = service
+            .run(&prepared)
+            .await
+            .map_err(InterceptionError::caused_by)?;
         match result {
             ResponsesMcpDispatchResult::Direct => Ok(Interception::Continue(())),
             ResponsesMcpDispatchResult::Handled(handled) => match handled.answer {
@@ -112,22 +114,27 @@ where
     }
 
     async fn file_search(&self, args: &FileSearchArgs<'_>, _context: ()) -> InterceptionResult<()> {
-        let (follow_up, searches) = self.search.as_ref().ok_or(NoFileSearch)?;
+        let Some((follow_up, searches)) = &self.search else {
+            return Err(InterceptionError::from(NoFileSearch));
+        };
         let prepared = self.search_input(args).await?;
         let service = self.service((follow_up, searches));
-        checked_search(service.run(&prepared).await?)
+        match service
+            .run(&prepared)
+            .await
+            .map_err(InterceptionError::caused_by)?
+        {
+            ResponsesMcpDispatchResult::FileSearch(found) => {
+                Ok(Interception::Handled(Box::new(file_search_answer(*found))))
+            }
+            ResponsesMcpDispatchResult::Direct | ResponsesMcpDispatchResult::Handled(_) => {
+                Err(InterceptionError {
+                    source: None,
+                    message: String::from("the emulated file search dispatch did not run its loop"),
+                })
+            }
+        }
     }
-}
-
-// Once emulation has been requested, falling through to a model response would skip the search.
-fn checked_search(result: ResponsesMcpDispatchResult) -> InterceptionResult<()> {
-    let ResponsesMcpDispatchResult::FileSearch(found) = result else {
-        return Err(InterceptionError {
-            source: None,
-            message: String::from("the emulated file search dispatch did not run its loop"),
-        });
-    };
-    Ok(Interception::Handled(Box::new(file_search_answer(*found))))
 }
 
 #[async_trait]
@@ -204,8 +211,8 @@ impl VectorStoreSearches for NoFileSearch {
 
     async fn asearch(
         &self,
-        _: SearchRequest<'_>,
-    ) -> Result<VectorStoreSearchResponse, Self::Error> {
+        _request: SearchRequest<'_>,
+    ) -> Result<VectorStoreSearchResponse, InterceptionError> {
         Err(InterceptionError::from(Self))
     }
 }

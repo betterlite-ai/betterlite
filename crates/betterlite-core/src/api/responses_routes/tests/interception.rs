@@ -27,7 +27,7 @@ fn discovery_cause_survives_refetch() {
     let failure = InterceptionError::caused_by(listing);
     assert_eq!(failure.message, "the mcp tool listing failed");
     let dispatch = Dispatch::<Error, Error, _>::Refetch(failure);
-    let repeated = InterceptionError::from(dispatch);
+    let repeated = InterceptionError::caused_by(dispatch);
     assert_eq!(repeated.message, "the second gateway tool listing failed");
     assert_eq!(
         repeated.discovery_failure::<Error>().unwrap().kind(),
@@ -55,7 +55,7 @@ fn only_discovery_ports_report_listing_failures() {
     let initial = Dispatch::<Error, Error, InterceptionError>::InitialCall(Error::from(
         ErrorKind::PermissionDenied,
     ));
-    let model = InterceptionError::from(initial);
+    let model = InterceptionError::caused_by(initial);
     assert_eq!(model.message, "the initial Responses call failed");
     assert!(model.discovery_failure::<Error>().is_none());
 }
