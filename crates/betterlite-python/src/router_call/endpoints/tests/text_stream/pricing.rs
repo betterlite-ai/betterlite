@@ -1,0 +1,210 @@
+use betterlite_streaming::stream_chunk_shaping::records::Usage as TextUsage;
+use rust_decimal::Decimal as TextCost;
+
+const INSTRUCT_COST: &str = "0.0000225";
+const DAVINCI_COST: &str = "0.000024";
+const DAVINCI_BASE: &str = r#","base_model":"davinci-002""#;
+const INSTRUCT_BASE: &str = r#","base_model":"gpt-3.5-turbo-instruct""#;
+const WIRE_INSTRUCT: &str = "gpt-3.5-turbo-instruct";
+const TEXT_REASONING: &str = r#","completion_tokens_details":{"reasoning_tokens":4}"#;
+const TEXT_INPUT: &str = r#","input_cost_per_token":0.1"#;
+const TEXT_PAIR: &str = r#","input_cost_per_token":0.1,"output_cost_per_token":0.1"#;
+const TEXT_FLAT: &str = r#","input_cost_per_token":0.001,"output_cost_per_token":0.002,"output_cost_per_reasoning_token":0.005"#;
+const TEXT_TIERS: &str = r#","tiered_pricing":[{"range":[3,10],"input_cost_per_token":0.01,"output_cost_per_token":0.02},{"range":[0,3],"input_cost_per_token":0.001,"output_cost_per_token":0.002,"output_cost_per_reasoning_token":0.005}]"#;
+
+async fn text_cost(
+    params: &str,
+    info: &str,
+    caller: &str,
+    wire_model: &str,
+    details: &str,
+) -> Option<TextCost> {
+    Python::initialize();
+    let usage = TEXT_USAGE.replace(
+        r#""total_tokens":12"#,
+        &format!(r#""total_tokens":12{details}"#),
+    );
+    let body = text_stream_body(&usage, true).replace(WIRE_INSTRUCT, wire_model);
+    let server = complete_sse(&body);
+    let settings = format!(
+        r#"{{"model_list":[{{"model_name":"g","litellm_params":{{"model":"{TEXT_MODEL}","api_base":"http://{}/v1","api_key":"sk-test","tpm":100{params}}},"model_info":{{"id":"first"{info}}}}}]}}"#,
+        server.address
+    );
+    let args = format!(r#"{{"model":"g","prompt":"cat","stream":true{SHOW_USAGE}{caller}}}"#);
+    let (_, answer) = run_async_text(assemble_endpoints(&settings), &args).await;
+    let fields = answer.unwrap();
+    let sent = server.finish().unwrap();
+    let request = arguments(&sent.body);
+    for key in [
+        "input_cost_per_token",
+        "tiered_pricing",
+        "base_model",
+        "_router_text_pricing",
+    ] {
+        assert!(!request.contains_key(key), "{key}");
+    }
+    assert_text_reply(&fields, TextReply::Chunks(Some(12)), 12);
+    let chunks = text_chunks(&fields);
+    let report = chunks.last().unwrap().usage.as_ref().unwrap();
+    report.cost.as_ref().map(|value| {
+        let StreamValue::Number(number) = value else {
+            panic!("expected numeric cost")
+        };
+        number.to_string().parse().unwrap()
+    })
+}
+
+#[rstest]
+#[case::missing(TEXT_INPUT)]
+#[case::override_default(TEXT_PAIR)]
+#[tokio::test]
+async fn endpoint_text_stream_rates(#[case] params: &str) {
+    let caller = r#","output_cost_per_token":0.2"#;
+    let cost = text_cost(params, "", caller, WIRE_INSTRUCT, "").await;
+    assert_eq!(cost, Some("2.1".parse().unwrap()));
+}
+
+#[rstest]
+#[case::custom(TEXT_INPUT, INSTRUCT_COST)]
+#[case::ordinary("", DAVINCI_COST)]
+#[tokio::test]
+async fn endpoint_text_stream_single(#[case] caller: &str, #[case] expected: &str) {
+    let cost = text_cost("", DAVINCI_BASE, caller, WIRE_INSTRUCT, "").await;
+    assert_eq!(cost, Some(expected.parse().unwrap()));
+}
+
+#[rstest]
+#[case::nested("", "", DAVINCI_COST)]
+#[case::deployment(INSTRUCT_BASE, "", INSTRUCT_COST)]
+#[case::top_level(INSTRUCT_BASE, DAVINCI_BASE, DAVINCI_COST)]
+#[tokio::test]
+async fn endpoint_text_stream_metadata(
+    #[case] info: &str,
+    #[case] base: &str,
+    #[case] expected: &str,
+) {
+    let caller =
+        format!(r#","litellm_metadata":{{"model_info":{{"base_model":"davinci-002"}}}}{base}"#);
+    let cost = text_cost("", info, &caller, WIRE_INSTRUCT, "").await;
+    assert_eq!(cost, Some(expected.parse().unwrap()));
+}
+
+#[tokio::test]
+async fn endpoint_text_stream_provider() {
+    let cost = text_cost("", "", "", "davinci-002", "").await;
+    assert_eq!(cost, Some(DAVINCI_COST.parse().unwrap()));
+}
+
+#[rstest]
+#[case::unmapped(r#","base_model":"unpriced""#, INSTRUCT_COST)]
+#[case::prefer_base(INSTRUCT_BASE, INSTRUCT_COST)]
+#[tokio::test]
+async fn endpoint_text_stream_base_price(#[case] base: &str, #[case] expected: &str) {
+    let cost = text_cost("", "", base, "davinci-002", "").await;
+    assert_eq!(cost, Some(expected.parse().unwrap()));
+}
+
+#[rstest]
+#[case::tiers(TEXT_TIERS, "0.033")]
+#[case::flat(TEXT_FLAT, "0.033")]
+#[case::no_reasoning(r#","tiered_pricing":[{"range":[0,3],"input_cost_per_token":0.001,"output_cost_per_token":0.002}]"#, "0.021")]
+#[case::zero_reasoning(r#","tiered_pricing":[{"range":[0,3],"input_cost_per_token":0.001,"output_cost_per_token":0.002,"output_cost_per_reasoning_token":0}]"#, "0.013")]
+#[tokio::test]
+async fn endpoint_text_stream_pricing(#[case] params: &str, #[case] expected: &str) {
+    let cost = text_cost(params, DAVINCI_BASE, "", "davinci-002", TEXT_REASONING).await;
+    assert_eq!(cost, Some(expected.parse().unwrap()));
+}
+
+#[rstest]
+#[case::explicit_text(
+    "",
+    TEXT_FLAT,
+    r#","completion_tokens_details":{"text_tokens":1,"reasoning_tokens":4}"#,
+    Some("0.025")
+)]
+#[case::cache(
+    r#","cache_read_input_token_cost":0.01"#,
+    TEXT_PAIR,
+    r#","prompt_tokens_details":{"cached_tokens":2}"#,
+    Some("1.02")
+)]
+#[case::override_info(TEXT_FLAT, TEXT_PAIR, "", Some("0.021"))]
+#[case::reported_zero(TEXT_PAIR, "", r#","cost":0"#, Some("0"))]
+#[case::computed_zero(r#","input_cost_per_token":0,"output_cost_per_token":0"#, "", "", None)]
+#[tokio::test]
+async fn endpoint_text_stream_custom(
+    #[case] params: &str,
+    #[case] info: &str,
+    #[case] details: &str,
+    #[case] expected: Option<&str>,
+) {
+    let cost = text_cost(params, info, "", WIRE_INSTRUCT, details).await;
+    assert_eq!(cost, expected.map(|value| value.parse().unwrap()));
+}
+
+#[rstest]
+#[case::hidden("")]
+#[case::public(SHOW_USAGE)]
+#[case::disabled(HIDE_USAGE)]
+#[tokio::test]
+async fn endpoint_text_stream_final(#[case] options: &str) {
+    Python::initialize();
+    let details = format!(r#""total_tokens":12,"cost":0.25{TEXT_REASONING}"#);
+    let usage = TEXT_USAGE.replace(r#""total_tokens":12"#, &details);
+    let server = complete_sse(&text_stream_body(&usage, true));
+    let assembly = endpoint_assembly(TEXT_MODEL, &format!("http://{}/v1", server.address));
+    let args = format!(r#"{{"model":"g","prompt":"cat","stream":true{options}}}"#);
+    let (router, answer) = run_async_text(assembly, &args).await;
+    let fields = answer.unwrap();
+    server.finish().unwrap();
+    let public = options == SHOW_USAGE;
+    assert_text_reply(&fields, TextReply::Chunks(public.then_some(12)), 12);
+    assert_eq!(
+        object_field(fields.get("_hidden_params").unwrap(), "usage"),
+        None
+    );
+    let chunks = text_chunks(&fields);
+    let mut finishes = chunks.iter().filter(|chunk| {
+        chunk
+            .choices
+            .iter()
+            .any(|choice| choice.finish_reason.is_some())
+    });
+    let finish = finishes.next().unwrap();
+    assert_eq!(finishes.next(), None);
+    let hidden = finish.hidden_params.get("usage");
+    assert_eq!(hidden.is_some(), options.is_empty());
+    let last = chunks.last().unwrap();
+    assert_eq!(last == finish, !public);
+    if let Some(value) = hidden {
+        let decoded = serde_json::from_slice(&serde_json::to_vec(value).unwrap()).unwrap();
+        assert_final_usage(&decoded);
+    } else if public {
+        assert_final_usage(last.usage.as_ref().unwrap());
+    }
+    assert_endpoint_attempt(&router, TEXT_MODEL, false, AttemptLeg::Async).await;
+    assert_eq!(
+        router.caches.counters.read(&endpoint_keys(TEXT_MODEL).tpm),
+        Some(12)
+    );
+}
+
+fn assert_final_usage(usage: &TextUsage) {
+    assert_eq!(
+        (
+            usage.prompt_tokens,
+            usage.completion_tokens,
+            usage.total_tokens
+        ),
+        (3, 9, 12)
+    );
+    let details = usage.completion_tokens_details.as_ref().unwrap();
+    assert_eq!(
+        details
+            .extra
+            .get("reasoning_tokens")
+            .and_then(StreamValue::as_i64),
+        Some(4)
+    );
+    assert_eq!(usage.cost, Some(serde_json::from_str("0.25").unwrap()));
+}

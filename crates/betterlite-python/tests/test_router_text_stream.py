@@ -28,26 +28,58 @@ from betterlite.types.utils import TextCompletionResponse
 @pytest.mark.parametrize("override", [True, False, None])
 def test_deployment_stream_options(*, override: bool | None) -> None:
     with closing(text.TextServer()) as server:
-        asyncio.run(check_stream_options(server, override=override))
+        asyncio.run(check_stream_options(server, text.TEXT_MODEL, override=override))
 
 
-async def check_stream_options(server: text.TextServer, *, override: bool | None) -> None:
-    params: dict[str, JsonValue] = {"stream_options": {"include_usage": True}}
+class ChatUsageHandler(text.TextHandler):
+    @override
+    def chat_stream(self) -> None:
+        self.start_stream()
+        self.frame(text.chat_frame("hi", None))
+        self.frame(text.chat_frame(None, text.FINISH_REASON))
+        self.frame(text.usage_frame() | {"model": text.CHAT_MODEL, "object": "chat.completion.chunk"})
+        self.wfile.write(b"data: [DONE]\n\n")
+        self.wfile.flush()
+
+
+@pytest.mark.parametrize("override", [None, False])
+def test_chat_stream_options(*, override: bool | None) -> None:
+    with closing(text.TextServer()) as server:
+        server.RequestHandlerClass = ChatUsageHandler
+        asyncio.run(check_stream_options(server, text.CHAT_MODEL, override=override))
+        (sent,) = server.calls
+        assert sent["path"] == text.CHAT_PATH
+        assert sent["body"]["model"] == text.CHAT_MODEL
+        assert sent["body"]["messages"] == [{"role": "user", "content": "hello"}]
+        assert "prompt" not in sent["body"]
+
+
+async def check_stream_options(
+    server: text.TextServer, model: str, *, override: bool | None,
+) -> None:
+    params: dict[str, JsonValue] = {
+        "model": f"openai/{model}",
+        "stream_options": {"include_usage": True},
+        "temperature": 1,
+    }
     router = text_router(server, params)
     expected = {"include_usage": override is not False}
     if override is None:
-        answer = await router.atext_completion("public", "hello", stream=True)
+        answer = await router.atext_completion("public", "hello", stream=True, temperature=0)
     else:
         answer = await router.atext_completion(
-            "public", "hello", stream=True, stream_options={"include_usage": override},
+            "public", "hello", stream=True, temperature=0, stream_options={"include_usage": override},
         )
     stream = require_text_stream(answer)
     assert stream.stream_options == expected
     chunks = [chunk async for chunk in stream]
+    assert all(chunk.usage is None or chunk.usage.total_tokens == 0 for chunk in chunks[:-1])
     usage = chunks[-1].usage
     total = text.TOTAL_TOKENS if override is not False else 0
     assert (0 if usage is None else usage.total_tokens) == total
     (sent,) = server.calls
+    assert sent["body"]["stream"] is True
+    assert sent["body"]["temperature"] == 0
     assert sent["body"]["stream_options"] == expected
 
 

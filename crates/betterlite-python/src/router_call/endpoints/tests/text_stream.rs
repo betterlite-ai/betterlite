@@ -14,6 +14,7 @@ use tokio::net::{TcpListener as AsyncListener, TcpStream as AsyncSocket};
 use tokio::task::JoinSet;
 use tokio::time::sleep;
 include!("text_stream/options.rs");
+include!("text_stream/pricing.rs");
 
 const TEXT_MODEL: &str = "openai/gpt-3.5-turbo-instruct";
 const TEXT_DELTA: &str = r#"data: {"id":"cmpl-1","object":"text_completion","model":"gpt-3.5-turbo-instruct","created":1,"choices":[{"text":"h","index":0,"finish_reason":null}]}"#;
