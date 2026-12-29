@@ -1,11 +1,11 @@
 use std::cell::OnceCell;
+use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::sync::{Arc, MutexGuard, PoisonError};
 
 use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::self_hosted_metadata::{SelfHostedCredentials, SelfHostedMetadata};
-use betterlite_models::decisions::Json;
 use betterlite_models::full_model_metadata::cache::{MetadataCaches, ModelInfoCache};
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_metadata_resolution::MetadataRequest;
@@ -24,6 +24,7 @@ use betterlite_router::deployment_model_info::metadata::{
 use futures_util::FutureExt as _;
 
 use super::construction::RouterCosts;
+use super::parameters::azure_provider;
 use super::router::ProxyRouter;
 use live_snapshot::LiveCostSnapshot;
 use record::{RecordTables, full_model_info};
@@ -48,10 +49,8 @@ pub enum RouterMetadata {
     // boxed to satisfy the denied clippy::large_enum_variant lint
     SelfHosted(Box<SelfHostedLookups>),
     CostMapOnly,
+    Replay(BTreeSet<String>),
 }
-
-// The same size for the resolved model info behind cached_deployment_model_info, its own lru in LiteLLM.
-pub(super) const MODEL_INFO_CAPACITY: i64 = 64;
 
 // The full and helper metadata caches, both sized to one capacity.
 #[must_use]
@@ -79,7 +78,7 @@ pub(super) struct RouterModelInfo<'call, 'resolution> {
 
 pub(super) struct PricingLookup<'call, 'resolution> {
     pub(super) lookup: &'call RouterModelInfo<'call, 'resolution>,
-    pub(super) params: &'call JsonObject,
+    pub(super) provider: Option<&'call str>,
 }
 
 impl ModelInfoLookup for PricingLookup<'_, '_> {
@@ -89,17 +88,8 @@ impl ModelInfoLookup for PricingLookup<'_, '_> {
         model_cost: &JsonObject,
         keys: &mut ModelCostKeys,
     ) -> Option<JsonObject> {
-        let (backend, declared) = match (
-            model.split_once('/'),
-            self.params.get("custom_llm_provider"),
-        ) {
-            (Some((prefix, name)), Some(Json::Text(provider))) if prefix == provider => {
-                (name, Some(prefix))
-            }
-            _ => (model, None),
-        };
         self.lookup
-            .registration_info(backend, declared, model_cost, keys)
+            .registration_info(model, self.provider, model_cost, keys)
             .await
     }
 
@@ -112,11 +102,17 @@ impl RouterModelInfo<'_, '_> {
     async fn registration_info(
         &self,
         model: &str,
-        provider: Option<&str>,
+        declared: Option<&str>,
         model_cost: &JsonObject,
         keys: &mut ModelCostKeys,
     ) -> Option<JsonObject> {
         keys.lowercase_index = None;
+        let provider = match self.metadata {
+            RouterMetadata::Replay(azure) => {
+                declared.or_else(|| azure.contains(model).then_some("openai"))
+            }
+            RouterMetadata::SelfHosted(_) | RouterMetadata::CostMapOnly => declared,
+        };
         let request = MetadataRequest {
             model,
             custom_llm_provider: provider,
@@ -251,15 +247,16 @@ async fn router_model_info(
     custom_llm_provider: Option<&str>,
     keys: &mut ModelCostKeys,
 ) -> Option<JsonObject> {
+    let snapshot = router.live_snapshot();
+    // Load the map after its cache so the cache can never serve an older price.
+    let costs = router.costs();
     let request = MetadataRequest {
         model,
-        custom_llm_provider,
+        custom_llm_provider: custom_llm_provider
+            .or_else(|| azure_provider(&costs.memberships, model)),
         api_base: None,
         api_key: None,
     };
-    let snapshot = router.live_snapshot();
-    // the map loads after the snapshot, so a record cached in its caches was built over this map or a newer one
-    let costs = router.costs();
     let resolution = router.lookup.resolution(&costs.snapshot);
     let static_cost = snapshot.entries.as_deref().unwrap_or(&costs.map.entries);
     let tables = ModelInfoTables {
@@ -291,7 +288,7 @@ async fn model_info_from_tables(
             };
             full_model_info(&tables.record, &dynamic, request, keys, caches).await
         }
-        RouterMetadata::CostMapOnly => {
+        RouterMetadata::CostMapOnly | RouterMetadata::Replay(_) => {
             full_model_info(&tables.record, &NoDynamicMetadata, request, keys, caches).await
         }
     }

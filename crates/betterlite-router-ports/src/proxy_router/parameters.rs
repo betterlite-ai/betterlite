@@ -2,9 +2,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use betterlite_core::cost::completion::lookup::CatalogLookup as ModelCostLookup;
 use betterlite_models::catalog::ModelCatalog;
-use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
-use betterlite_models::model_registration::JsonObject;
 use betterlite_models::provider_model_sets::{ProviderModelSet as Set, ProviderModelSets};
 use betterlite_models::resolution::inferred::inferred_provider;
 use betterlite_models::resolution::{ResolutionContext, ResolutionError};
@@ -50,46 +48,29 @@ fn provider(sets: &ProviderModelSets, model: &str) -> Option<&'static str> {
         .find_map(|&(set, slug)| member(sets, set, model).then_some(slug))
 }
 
-// A declared Cohere group checks chat membership even when the bare model resolves to Cohere.
-pub(super) fn declared_memberships<'a, I>(
-    sets: &ProviderModelSets,
-    deployments: I,
-) -> ProviderModelSets
-where
-    I: Iterator<Item = &'a JsonObject>,
-{
-    let mut retained = ProviderModelSets::default();
-    let chat = retained.sets.entry(Set::CohereChat).or_default();
-    for params in deployments {
-        if let Some(Json::Text(custom)) = params.get("custom_llm_provider")
-            && custom == "cohere"
-            && let Some(Json::Text(model)) = params.get("model")
-            && member(sets, Set::CohereChat, model)
-        {
-            chat.insert(model.clone());
-        }
-    }
-    retained
-}
-
 pub(super) fn deployment_hint(catalog: &mut ModelCatalog, model: &str, sets: &ProviderModelSets) {
-    let mut prefix = |set, name: &str, slug: &str| {
-        if member(sets, set, name) {
-            // Bare inference uses entries. Each prefix check needs independent metadata in the lookup index.
-            let key = format!("{slug}/{name}");
-            let entry = add_provider_hint(catalog, &key, slug);
-            name.clone_into(&mut entry.name);
-            catalog.lookup.insert(name.to_owned(), Arc::from(key));
-        }
-    };
-    if let Some(name) = model.strip_prefix("cohere/") {
-        prefix(Set::CohereChat, name, "cohere_chat");
-    } else if let Some(name) = model.strip_prefix("azure/") {
-        prefix(Set::CohereChat, name, "cohere_chat");
-        prefix(Set::MistralChat, &format!("mistral/{name}"), "mistral");
-    } else if let Some(slug) = provider(sets, model) {
+    if let Some(slug) = provider(sets, model) {
         add_provider_hint(catalog, model, slug);
     }
+    // Cohere checks the lookup index. Azure can also check the independent Mistral set.
+    let slug = if member(sets, Set::CohereChat, model) {
+        "cohere_chat"
+    } else if member(sets, Set::MistralChat, model) {
+        "mistral"
+    } else {
+        return;
+    };
+    let key = format!("{slug}/{model}");
+    let entry = add_provider_hint(catalog, &key, slug);
+    model.clone_into(&mut entry.name);
+    catalog.lookup.insert(model.to_owned(), Arc::from(key));
+}
+
+pub(super) fn azure_provider(sets: &ProviderModelSets, model: &str) -> Option<&'static str> {
+    let name = model.strip_prefix("azure/")?;
+    (member(sets, Set::CohereChat, name)
+        || member(sets, Set::MistralChat, &format!("mistral/{name}")))
+    .then_some("openai")
 }
 
 fn prefix_provider(
@@ -98,12 +79,10 @@ fn prefix_provider(
     custom: Option<&str>,
 ) -> Option<ProviderAnswer> {
     let chat = |name| member(sets, Set::CohereChat, name);
-    if let Some(name) = model.strip_prefix("azure/")
-        && (chat(name) || member(sets, Set::MistralChat, &format!("mistral/{name}")))
-    {
+    if let Some(provider) = azure_provider(sets, model) {
         return Some(ProviderAnswer {
             litellm_model: model.to_owned(),
-            provider: "openai".to_owned(),
+            provider: provider.to_owned(),
         });
     }
     let candidate = if custom == Some("cohere") && chat(model) {

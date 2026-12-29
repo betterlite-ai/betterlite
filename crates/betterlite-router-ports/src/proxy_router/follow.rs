@@ -1,9 +1,10 @@
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::mem;
 use std::sync::{Arc, PoisonError};
 
 use betterlite_context::bedrock_model::get_bedrock_base_model;
-use betterlite_models::catalog::{CatalogError as ModelCatalogError, ModelCatalog};
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::catalog_generalizations::CatalogGeneralizations;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::error::RegistrationWarning;
@@ -18,23 +19,25 @@ use betterlite_router::deployment_identity::construct::{
 };
 use betterlite_router::deployment_identity::error::DeploymentError;
 use betterlite_router::deployment_pricing::PricingInputs;
+use betterlite_router::deployment_pricing::deployment::Deployment;
 use betterlite_router::deployment_pricing::error::DeploymentPricingError;
-use betterlite_router::deployment_pricing::register::register_deployment_pricing;
+use betterlite_router::deployment_pricing::payload::deployment_cost_payload;
+use betterlite_router::deployment_pricing::register::register_in_cost_map;
 use betterlite_router::model_catalog_lookup::cache::CacheClear as _;
 use betterlite_router::strategy_router_kind::classify_strategy_router_model;
 use futures_util::FutureExt as _;
 use uuid::Uuid;
 
-use super::build::seeded_registry;
+use super::build::{MODEL_INFO_CAPACITY, seeded_registry};
 use super::construction::{
     ConfigPolicy, NO_FETCH, NoFetch, NoFetchError, RouterCosts, registered_cost_map,
 };
 use super::error::ProxyRouterError;
+use super::live_keys;
 use super::model_info::{
-    MODEL_INFO_CAPACITY, PricingLookup, RouterMetadata, RouterModelInfo,
-    live_snapshot::LiveCostSnapshot,
+    PricingLookup, RouterMetadata, RouterModelInfo, live_snapshot::LiveCostSnapshot,
 };
-use super::parameters::{declared_memberships, deployment_hint, remember_catalog};
+use super::parameters::{azure_provider, deployment_hint, remember_catalog};
 use super::router::ProxyRouter;
 
 type UpdateError = CatalogError<NoFetchError>;
@@ -42,32 +45,20 @@ type Environment<'call, 'resolution> =
     RegistrationEnvironment<'call, RouterModelInfo<'call, 'resolution>, NoFetch>;
 
 // Allow two full catalogs of provider history, bounded by both key count and name bytes.
-pub(super) fn validate_history(sets: &ProviderModelSets) -> Result<(), ModelCatalogError> {
+pub(super) fn within_history_limit(sets: &ProviderModelSets) -> bool {
     const MAX_MEMBERSHIPS: usize = 20_000;
     const MAX_NAME_BYTES: usize = 0x0200_0000;
 
-    let count = sets.sets.values().map(BTreeSet::len).sum::<usize>();
-    if count > MAX_MEMBERSHIPS {
-        return Err(ModelCatalogError::TooManyEntries {
-            count,
-            limit: MAX_MEMBERSHIPS,
-        });
-    }
-    let size = sets.sets.values().flatten().map(String::len).sum::<usize>();
-    if size > MAX_NAME_BYTES {
-        return Err(ModelCatalogError::TooLarge {
-            size,
-            limit: MAX_NAME_BYTES,
-        });
-    }
-    Ok(())
+    sets.sets.values().map(BTreeSet::len).sum::<usize>() <= MAX_MEMBERSHIPS
+        && sets.sets.values().flatten().map(String::len).sum::<usize>() <= MAX_NAME_BYTES
 }
 
 fn resolver_snapshot(
     snapshot: &CatalogSnapshot,
     deployments: &DeploymentCatalog,
+    registry: &ModelRegistry,
     sets: &mut ProviderModelSets,
-) -> Arc<CatalogSnapshot> {
+) -> (Arc<CatalogSnapshot>, RouterMetadata) {
     let current = &snapshot.catalog;
     let mut catalog = ModelCatalog {
         entries: current.entries.clone(),
@@ -77,30 +68,32 @@ fn resolver_snapshot(
         revision: current.revision.clone(),
         adopted_size: current.adopted_size,
     };
-    // Only installed and pending deployments need a persistent typed resolver entry.
-    let live = deployments.models.iter().map(|spec| &spec.litellm_params);
-    let pending = deployments
-        .provider_unresolved
-        .iter()
-        .map(|input| &input.litellm_params);
-    let parameters = live.chain(pending);
-    for params in parameters.clone() {
-        if let Some(Json::Text(model)) = params.get("model") {
-            deployment_hint(&mut catalog, model, sets);
+    let mut keys = live_keys(deployments, registry);
+    for input in &deployments.provider_unresolved {
+        if let Some(Json::Text(model)) = input.litellm_params.get("model") {
+            keys.insert(model.clone());
         }
     }
-    if let Err(error) = validate_history(sets) {
-        tracing::warn!(%error, "retaining only current and deployed provider memberships");
-        *sets = declared_memberships(sets, parameters);
-        // A bare deployment hint can mask the adopted provider used for prefix resolution.
-        remember_catalog(sets, current);
-        sets.add_known_models(&catalog);
+    let mut azure = BTreeSet::new();
+    for model in &keys {
+        deployment_hint(&mut catalog, model, sets);
+        if azure_provider(sets, model).is_some() {
+            azure.insert(model.clone());
+        }
     }
-    Arc::new(CatalogSnapshot {
+    if !within_history_limit(sets) {
+        tracing::warn!("retaining only current and deployed provider memberships");
+        for names in sets.sets.values_mut() {
+            names.retain(|name| keys.contains(name));
+        }
+        remember_catalog(sets, current);
+    }
+    let resolver = Arc::new(CatalogSnapshot {
         catalog: Arc::new(catalog),
         cost_map: Arc::clone(&snapshot.cost_map),
         provenance: snapshot.provenance.clone(),
-    })
+    });
+    (resolver, RouterMetadata::Replay(azure))
 }
 
 // Stage the rebuild beside the installed registry so a failed read cannot leave a partial replay.
@@ -109,18 +102,14 @@ pub(super) fn follow_snapshot(
     registry: &ModelRegistry,
     snapshot: &CatalogSnapshot,
 ) -> Result<ModelRegistry, ProxyRouterError> {
-    let previous = router.costs();
-    let history = if validate_history(&previous.memberships).is_ok() {
-        previous.memberships.clone()
-    } else {
-        ProviderModelSets::default()
-    };
+    let history = router.costs().memberships.clone();
     let mut next = seeded_registry(snapshot, history, registry.runtime_registered.clone())?;
     let mut published = router
         .catalog
         .write()
         .unwrap_or_else(PoisonError::into_inner);
-    let resolver = resolver_snapshot(snapshot, &published, &mut next.provider_sets);
+    let (resolver, metadata) =
+        resolver_snapshot(snapshot, &published, registry, &mut next.provider_sets);
     let live = LiveCostSnapshot::new(None, MODEL_INFO_CAPACITY);
     let lookup = RouterModelInfo {
         cost_map: &snapshot.cost_map,
@@ -128,7 +117,7 @@ pub(super) fn follow_snapshot(
         hf: &router.hf,
         snapshot: &live,
         // A reload cannot wait on a self-hosted metadata request while it holds the registry lock.
-        metadata: &RouterMetadata::CostMapOnly,
+        metadata: &metadata,
     };
     let mut catalog = Arc::clone(&published);
     let replay = rebuild(router, &mut next, &mut catalog, &lookup);
@@ -218,31 +207,30 @@ async fn reapply(
 ) -> Result<(), UpdateError> {
     // An ID can itself be another deployment's backend key. Keep each pair in catalog order.
     for spec in &catalog.models {
+        let deployment = match Deployment::read(&spec.litellm_params, &spec.model_info) {
+            Ok(valid) => valid,
+            Err(error) => {
+                tracing::error!(%error, "could not rebuild a deployment during price reload");
+                continue;
+            }
+        };
         let lookup = PricingLookup {
             lookup: environment.lookup,
-            params: &spec.litellm_params,
+            provider: deployment.target.custom_llm_provider,
         };
-        let registration = RegistrationEnvironment {
-            lookup: &lookup,
-            fetcher: environment.fetcher,
-            generalizations: environment.generalizations,
-            bedrock_base_model: environment.bedrock_base_model,
-        };
-        match register_deployment_pricing(
-            registry,
-            &spec.litellm_params,
-            &spec.model_info,
-            &registration,
-            pricing,
-        )
-        .await
-        {
-            Ok(()) => {}
-            Err(DeploymentPricingError::Read(error)) => {
-                tracing::error!(%error, "could not rebuild a deployment during price reload");
-            }
-            Err(error) => return Err(UpdateError::from(DeploymentError::from(error))),
+        // BackendSource otherwise folds the provider into the name, losing native prefixes.
+        let mut params = Cow::Borrowed(deployment.litellm_params);
+        if lookup.provider.is_some() {
+            params.to_mut().shift_remove("custom_llm_provider");
         }
+        let payload =
+            deployment_cost_payload(&params, deployment.model_info, registry, &lookup, pricing)
+                .await
+                .map_err(DeploymentPricingError::<NoFetchError>::from)
+                .map_err(DeploymentError::from)?;
+        register_in_cost_map(registry, environment, pricing, &deployment.target, &payload)
+            .await
+            .map_err(DeploymentError::from)?;
     }
     let warnings = registry
         .reapply_runtime_registrations(environment)
@@ -250,10 +238,7 @@ async fn reapply(
         .map_err(DeploymentPricingError::<NoFetchError>::from)
         .map_err(DeploymentError::from)?;
     for RegistrationWarning::MissingCachePricing { model } in warnings {
-        tracing::warn!(
-            model,
-            "custom pricing has no built-in cache rates, defaulting cache pricing to zero"
-        );
+        tracing::warn!(model, "missing built-in cache rates, defaulting to zero");
     }
     Ok(())
 }

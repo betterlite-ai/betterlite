@@ -183,6 +183,42 @@ fn upsert_at_capacity_routes_normalized_openrouter_names() {
 }
 
 #[test]
+fn upsert_at_capacity_keeps_an_inherited_openrouter_membership() {
+    let env = BootEnv::new(environment(&[]));
+    let (port, source) = boot(&env);
+    let router = env.router().unwrap();
+    let service = &source.service;
+    *service.bundled.lock().unwrap() = BundledCatalog {
+        asset: || {
+            Ok(br#"{"openrouter/fresh":{"litellm_provider":"openrouter","mode":"chat","input_cost_per_token":2}}"#.to_vec())
+        },
+        cached: None,
+    };
+    let adopted = service.adopt_bundled(BundledSource::Local, (service.clock)());
+    assert!(Arc::ptr_eq(&adopted, &router.lookup.model_cost.load()));
+    let wildcard = serde_json::from_str(
+        r#"{"model_name":"openrouter/*","litellm_params":{"model":"openrouter/*"},"model_info":{"id":"wild"}}"#,
+    ).unwrap();
+    assert!(port.upsert_deployment(wildcard));
+    let off_peak = serde_json::from_str(
+        r#"{"model_name":"night","litellm_params":{"model":"openrouter/fresh"},
+        "model_info":{"id":"night-id","off_peak_pricing":{"window":"night"}}}"#,
+    )
+    .unwrap();
+    assert!(port.upsert_deployment(off_peak));
+    assert_eq!((router.inferred)("fresh").as_deref(), Some("openrouter"));
+    fill_history(&router);
+    assert!(port.upsert_deployment(openrouter_entry("unrelated-id", "unrelated")));
+    assert!((router.inferred)("inactive-19999").is_none());
+    let ids = router
+        .catalog_queries(&router.catalog_snapshot(), &router.indexes_snapshot())
+        .lookup
+        .candidate_model_ids("fresh", None)
+        .unwrap();
+    assert!(ids.contains("wild"));
+}
+
+#[test]
 fn upsert_at_capacity_restores_a_deleted_backend_under_a_new_id() {
     let env = BootEnv::new(environment(&[]));
     let (port, _source) = boot(&env);

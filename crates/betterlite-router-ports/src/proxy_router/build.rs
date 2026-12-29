@@ -36,9 +36,7 @@ use betterlite_bedrock::model_name_normalizers::name_normalizers;
 use super::construction::build_catalog;
 use super::error::ProxyRouterError;
 use super::indexes::RouterIndexes;
-use super::model_info::{
-    MODEL_INFO_CAPACITY, RouterMetadata, RouterModelInfo, live_snapshot::LiveCostSnapshot,
-};
+use super::model_info::{RouterMetadata, RouterModelInfo, live_snapshot::LiveCostSnapshot};
 use super::parameters::remember_catalog;
 use super::parts::RouterParts;
 use super::router::{ProxyRouter, RouterSources};
@@ -62,6 +60,9 @@ impl From<Arc<CatalogStore>> for RouterSources {
 
 // LiteLLM's DEFAULT_MAX_LRU_CACHE_SIZE bounds the model group info cache.
 pub(super) const GROUP_INFO_CAPACITY: i64 = 64;
+
+// The resolved deployment metadata uses the same default LRU capacity.
+pub(super) const MODEL_INFO_CAPACITY: i64 = 64;
 
 // load_config's green block: the header once, then every model name it read, invalid entries included.
 pub(super) fn log_initialized_models(entries: &[ModelEntry]) {

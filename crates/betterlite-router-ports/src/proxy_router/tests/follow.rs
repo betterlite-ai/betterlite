@@ -389,7 +389,27 @@ fn follow_limits_the_total_bytes_of_provider_names(#[case] bytes: usize, #[case]
         .entry(ProviderModelSet::CohereChat)
         .or_default()
         .insert("x".repeat(bytes));
-    assert_eq!(follow::validate_history(&sets).is_ok(), fits);
+    assert_eq!(follow::within_history_limit(&sets), fits);
+}
+
+#[test]
+fn follow_keeps_a_served_provider_across_repeated_full_catalogs() {
+    let configured = parts(r#"[{"model_name":"served","litellm_params":{"model":"x"}}]"#);
+    let router =
+        ProxyRouter::build_over(configured, Arc::default(), RouterMetadata::CostMapOnly).unwrap();
+    swap(&router, r#"{"x":{"litellm_provider":"anthropic"}}"#);
+    assert_eq!(group(&router, "served").unwrap().providers, ["anthropic"]);
+    let rows = (1..10_000_usize)
+        .map(|id| format!(r#""m{id}":{{"litellm_provider":"openai","aliases":["a{id}"]}}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    let full = format!(r#"{{"x":{{"litellm_provider":"mistral","aliases":["a0"]}},{rows}}}"#);
+    swap(&router, &full);
+    assert!(!follow::within_history_limit(&router.costs().memberships));
+    assert_eq!(group(&router, "served").unwrap().providers, ["anthropic"]);
+    swap(&router, &full);
+    assert_eq!(group(&router, "served").unwrap().providers, ["anthropic"]);
+    assert_eq!((router.inferred)("x").as_deref(), Some("anthropic"));
 }
 
 #[test]
@@ -595,6 +615,10 @@ const CLOUD: &str = r#"{"model_name":"cloud","litellm_params":{"model":"azure/x"
 const EXPLICIT: &str = r#"{"model_name":"declared","litellm_params":{"model":"x","custom_llm_provider":"cohere"},
     "model_info":{"id":"declared-chat","input_cost_per_token":5}}"#;
 const CACHE: &str = "cache_read_input_token_cost";
+const NESTED: &str = r#"{"model_name":"nested","litellm_params":{"model":"cohere/mistral/x"},
+    "model_info":{"id":"paid-nested","input_cost_per_token":4}}"#;
+const PAID_CLOUD: &str = r#"{"model_name":"cloud","litellm_params":{"model":"azure/x"},
+    "model_info":{"id":"paid-cloud","input_cost_per_token":5}}"#;
 
 fn cohere_router(entries: &[&str]) -> ProxyRouter {
     let deployments = entries.join(",");
@@ -638,6 +662,70 @@ fn follow_rejects_cache_pricing_from_a_different_cohere_provider(#[case] deploym
     let resolution = router.lookup.resolution(&costs.snapshot);
     let provider = inferred_provider("cohere/x", &resolution).unwrap();
     assert_eq!(provider.slug(), "cohere_chat");
+}
+
+#[test]
+fn follow_preserves_the_native_provider_prefix_for_inherited_prices() {
+    let configured = parts(
+        r#"[{"model_name":"native","litellm_params":{"model":"perplexity/glm-5.2","custom_llm_provider":"perplexity"},
+        "model_info":{"id":"native-id","input_cost_per_token":4}}]"#,
+    );
+    let router = ProxyRouter::build(configured).unwrap();
+    let bundled = router.lookup.model_cost.load();
+    let backend: JsonObject =
+        serde_json::from_str(bundled.cost_map.entries["perplexity/perplexity/glm-5.2"].get())
+            .unwrap();
+    router.follow(&bundled).unwrap();
+    let costs = router.cost_map_snapshot();
+    let row: JsonObject = serde_json::from_str(costs.entries["native-id"].get()).unwrap();
+    assert_eq!(price(&row), Decimal::from(4_u32));
+    assert_eq!(row[CACHE], backend[CACHE]);
+}
+
+#[test]
+fn follow_registers_shared_keys_with_ordinary_provider_resolution() {
+    let router = cohere_router(&[EXPLICIT, PREFIXED]);
+    let declared = replace_cohere(&router, "declared-chat");
+    let map = router.cost_map_snapshot();
+    let shared: JsonObject = serde_json::from_str(map.entries["cohere/x"].get()).unwrap();
+    let prefixed: JsonObject = serde_json::from_str(map.entries["paid-chat"].get()).unwrap();
+    assert_eq!(price(&declared), Decimal::from(5_u32));
+    assert_eq!(price(&prefixed), Decimal::from(4_u32));
+    let inherited = Json::Number(Number::from(7_u64));
+    assert_eq!(declared[CACHE], inherited);
+    assert_eq!(shared[CACHE], inherited);
+    assert_eq!(prefixed[CACHE], inherited);
+}
+
+#[rstest]
+#[case::azure_last(&[NESTED, PAID_CLOUD])]
+#[case::azure_first(&[PAID_CLOUD, NESTED])]
+fn follow_keeps_overlapping_prefix_checks_independent(#[case] deployments: &[&str]) {
+    let configured = parts(&format!("[{}]", deployments.join(",")));
+    let router =
+        ProxyRouter::build_over(configured, Arc::default(), RouterMetadata::CostMapOnly).unwrap();
+    swap(
+        &router,
+        r#"{"mistral/x":{"litellm_provider":"mistral","mode":"chat"}}"#,
+    );
+    swap(
+        &router,
+        r#"{
+            "mistral/x":{"litellm_provider":"cohere_chat","mode":"chat","input_cost_per_token":1,"cache_read_input_token_cost":7},
+            "azure/x":{"litellm_provider":"openai","mode":"chat","input_cost_per_token":2,"cache_read_input_token_cost":8}
+        }"#,
+    );
+    let costs = router.cost_map_snapshot();
+    let paid: JsonObject = serde_json::from_str(costs.entries["paid-nested"].get()).unwrap();
+    assert_eq!(price(&paid), Decimal::from(4_u32));
+    assert_eq!(paid[CACHE], Json::Number(Number::from(7_u64)));
+    let azure: JsonObject = serde_json::from_str(costs.entries["paid-cloud"].get()).unwrap();
+    assert_eq!(price(&azure), Decimal::from(5_u32));
+    assert_eq!(azure[CACHE], Json::Number(Number::from(8_u64)));
+    let cloud = router.model_info("azure/x", None).unwrap();
+    assert_eq!(cloud[CACHE], Json::Number(Number::from(8_u64)));
+    assert_eq!(group(&router, "nested").unwrap().providers, ["cohere_chat"]);
+    assert_eq!(group(&router, "cloud").unwrap().providers, ["openai"]);
 }
 
 #[test]
@@ -699,14 +787,15 @@ fn follow_preserves_unrelated_id_prefixes_and_clears_pricing_caches() {
         snapshot: &live,
         metadata: &RouterMetadata::CostMapOnly,
     };
-    let params = serde_json::from_str(r#"{"custom_llm_provider":"openai"}"#).unwrap();
     let pricing = PricingLookup {
         lookup: &lookup,
-        params: &params,
+        provider: Some("openai"),
     };
     let registry = router.registry.lock().unwrap();
     let mut keys = ModelCostKeys::default();
-    let row = pricing
+    let declared = pricing.get_model_info("x", &registry.model_cost, &mut keys);
+    assert!(declared.now_or_never().unwrap().is_none());
+    let row = lookup
         .get_model_info("cohere/x", &registry.model_cost, &mut keys)
         .now_or_never()
         .unwrap()
@@ -880,6 +969,6 @@ fn follow_does_not_store_an_oversized_active_batch_as_history() {
     );
     swap(&router, "{}");
     let retained = router.costs();
-    follow::validate_history(&retained.memberships).unwrap();
+    assert!(follow::within_history_limit(&retained.memberships));
     assert!((router.inferred)("active-20000").is_none());
 }

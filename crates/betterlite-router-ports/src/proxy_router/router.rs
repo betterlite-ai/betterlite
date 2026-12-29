@@ -26,12 +26,12 @@ use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
 use serde_json::value::RawValue;
 
-use super::build::{GROUP_INFO_CAPACITY, Tables, resolve_embedding_candidates};
+use super::build::{GROUP_INFO_CAPACITY, MODEL_INFO_CAPACITY};
+use super::build::{Tables, resolve_embedding_candidates};
 use super::construction::{RouterCosts, registered_cost_map};
 use super::error::ProxyRouterError;
 use super::indexes::RouterIndexes;
-use super::model_info::live_snapshot::LiveCostSnapshot;
-use super::model_info::{MODEL_INFO_CAPACITY, RouterMetadata, SelfHostedLookups};
+use super::model_info::{RouterMetadata, SelfHostedLookups, live_snapshot::LiveCostSnapshot};
 use super::parameters::inferred_names;
 use super::parts::RouterParts;
 use super::{RouterRegistry, active_memberships, follow};

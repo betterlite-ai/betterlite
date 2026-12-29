@@ -5,10 +5,11 @@ use betterlite_models::decisions::Json;
 use betterlite_models::lookup::cost_map_keys::backend_cost_map_keys;
 use betterlite_models::model_registration::{JsonObject, ModelRegistry};
 use betterlite_models::provider_model_sets::ProviderModelSets;
+use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_pricing::deployment::Deployment;
 use scopeguard::{ScopeGuard, guard};
 
-use self::follow::validate_history;
+use self::follow::within_history_limit;
 use self::parameters::remember_catalog;
 use self::router::ProxyRouter;
 
@@ -42,28 +43,37 @@ impl RouterRegistry {
     }
 }
 
-fn live_keys(router: &ProxyRouter, registry: &ModelRegistry) -> BTreeSet<String> {
+fn live_keys(catalog: &DeploymentCatalog, registry: &ModelRegistry) -> BTreeSet<String> {
     let mut keys = BTreeSet::new();
     let mut register = |key: &str, info: &JsonObject| {
-        let openrouter =
-            matches!(info.get("litellm_provider"), Some(Json::Text(name)) if name == "openrouter");
-        let name = match key.split_once('/') {
-            Some((_, rest)) if openrouter => rest,
-            _ => key,
-        };
-        keys.insert(name.to_owned());
+        keys.insert(key.to_owned());
+        if let Some((prefix, name)) = key.split_once('/') {
+            let openrouter = matches!(info.get("litellm_provider"), Some(Json::Text(provider)) if provider == "openrouter");
+            if openrouter || matches!(prefix, "cohere" | "azure") {
+                keys.insert(name.to_owned());
+            }
+            if prefix == "azure" {
+                keys.insert(format!("mistral/{name}"));
+            }
+        }
     };
     for (key, info) in &registry.runtime_registered {
         register(key, info);
     }
-    for spec in &router.catalog_snapshot().models {
+    for spec in &catalog.models {
         if let Ok(deployment) = Deployment::read(&spec.litellm_params, &spec.model_info) {
             let target = deployment.target;
+            // An off-peak override can inherit its provider from the backend.
+            let info = match target.model_id.and_then(|id| registry.model_cost.get(id)) {
+                Some(Json::Object(row)) => row,
+                _ => deployment.model_info,
+            };
             if let Some(id) = target.model_id {
-                register(id, deployment.model_info);
+                register(id, info);
             }
+            register(target.model, info);
             for key in backend_cost_map_keys(target.model, target.custom_llm_provider) {
-                register(&key, deployment.model_info);
+                register(&key, info);
             }
         }
     }
@@ -79,9 +89,9 @@ fn active_memberships(router: &ProxyRouter, registry: &ModelRegistry) -> Provide
             .or_default()
             .extend(names.iter().cloned());
     }
-    if let Err(error) = validate_history(&retained) {
-        tracing::warn!(%error, "pruning inactive provider memberships after registration");
-        let keys = live_keys(router, registry);
+    if !within_history_limit(&retained) {
+        tracing::warn!("pruning inactive provider memberships after registration");
+        let keys = live_keys(&router.catalog_snapshot(), registry);
         for (provider, names) in &mut retained.sets {
             let pending = registry.provider_sets.sets.get(provider);
             names.retain(|name| {
