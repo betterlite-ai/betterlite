@@ -1,7 +1,6 @@
 use std::sync::{Arc, PoisonError};
 use std::time::Instant;
 
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::types::LiteLlmParams;
 use betterlite_logging::logging_pre_post::masking::mask_api_base;
 use betterlite_logging::logging_state::updates::{CallUpdate, update_environment_variables};
@@ -27,7 +26,7 @@ use betterlite_server_ops::policy_catalog_routes::sdk::ports::{Deadline, Runtime
 use super::{ChatTarget, Leg, model_info_id, record_attempt, text};
 use crate::app::inference::completion_target::CompletionError;
 use crate::app::inference::completion_target::targets::{
-    Attempt, CallKind, DeploymentPick as _, attempt_mcp, call_target,
+    Attempt, CallKind, DeploymentPick as _, call_target,
 };
 use crate::app::inference::router_completion::deadlines::{ordinary_timeout, seconds};
 
@@ -188,16 +187,13 @@ impl ChatTarget {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
         attempt: Attempt,
-        caller: Option<&UserAPIKeyAuth>,
     ) -> Result<CallOutcome, CallError> {
         let deployment = self.pick(&request)?;
         let calls = Arc::clone(&self.client.calls);
         let bridge = self.client.bridge();
         let deadline = Deadline(deployment.timeout);
         let prepared = Prepared(logging);
-        let mcp = attempt_mcp(&self.client, deployment.timeout, caller);
         let mut inner = self.client.target(deployment, &bridge, &deadline, calls)?;
-        inner.mcp = &mcp;
         inner.ports.logging = &prepared;
         inner.ports.model_metadata = self;
         let fake = Runtime {
@@ -226,7 +222,6 @@ impl ChatTarget {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
         attempt: Attempt,
-        caller: Option<&UserAPIKeyAuth>,
     ) -> Result<CallOutcome, CallError> {
         if let Some(handle) = logging {
             record_attempt(handle, &request)?;
@@ -237,7 +232,7 @@ impl ChatTarget {
             (Leg::Blocking, Attempt::Call) => CallKind::BlockingCall,
             (Leg::Blocking, Attempt::Retry) => CallKind::BlockingRetry,
         };
-        call_target(self, request, logging, kind, caller).await
+        call_target(self, request, logging, kind).await
     }
 
     pub(super) fn direct_key(

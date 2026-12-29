@@ -4,15 +4,13 @@ pub(crate) mod tests;
 use std::sync::{Arc, PoisonError};
 
 use async_trait::async_trait;
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_error::error::class_message;
 use betterlite_error::rate_limit::{RateLimitCategory, RateLimitDimension};
 use betterlite_logging::logging_failure::{FailureClock as _, FailureReport};
 use betterlite_logging::logging_metadata::exception::{ExceptionFacts, failure_facts};
 use betterlite_logging::logging_state::updates::update_environment_variables;
-use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
+use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError, Provider};
 use betterlite_router::router_observations::logged::model_info_id;
 use betterlite_sdk::call_setup::{RequestMap, correlation::CallOutcome};
@@ -37,6 +35,7 @@ pub(crate) enum Leg {
 }
 
 // Router._acompletion's litellm.acompletion: the deployment the router picked, called through the gateway's one ChatCalls
+#[derive(Clone)]
 pub(crate) struct ChatTarget {
     pub(crate) client: Arc<Client>,
     pub(crate) rows: Arc<RowInputs>,
@@ -44,6 +43,7 @@ pub(crate) struct ChatTarget {
 }
 
 // Embeddings reuse the deployment picker without opening a chat failure exit.
+#[derive(Clone)]
 pub(super) struct LoggedTarget {
     pub(super) picker: ChatTarget,
     pub(super) failure: Arc<FailureExit>,
@@ -55,25 +55,23 @@ impl LoggedTarget {
         mut request: RequestMap,
         logging: Option<&LoggingHandle>,
         attempt: Attempt,
-        caller: Option<&UserAPIKeyAuth>,
     ) -> Result<CallOutcome, CallError> {
-        let picker = &self.picker;
         if model_info_id(&request).is_none() {
-            return picker.direct(request, logging, attempt, caller).await;
+            return self.picker.direct(request, logging, attempt).await;
         }
         let clock = &self.failure.runtime.clock;
         let start = clock.now();
         if let Some(handle) = logging {
-            let asynchronous = matches!(picker.leg, Leg::Async);
+            let asynchronous = matches!(self.picker.leg, Leg::Async);
             request.insert("acompletion".to_owned(), Json::Bool(asynchronous));
             record_attempt(handle, &request)?;
         }
-        let outcome = picker.dispatch(request, logging, attempt, caller).await;
+        let outcome = self.picker.dispatch(request, logging, attempt).await;
         if let (Some(handle), Err(error)) = (logging, &outcome) {
             let end = clock.now();
             let mut exception = exception_facts(error);
-            let provider = &mut exception.llm_provider;
             // The blocking SDK can leave the provider empty, even on a timeout before headers.
+            let provider = &mut exception.llm_provider;
             if matches!(provider.as_deref(), None | Some("")) {
                 let state = handle.state.lock().unwrap_or_else(PoisonError::into_inner);
                 provider.clone_from(&state.custom_llm_provider);
@@ -105,16 +103,18 @@ impl CallTarget for LoggedTarget {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        self.attempt(request, logging, Attempt::Call, None).await
+        self.attempt(request, logging, Attempt::Call).await
     }
 
     async fn call_for(
         &self,
         request: RequestMap,
         logging: Option<&LoggingHandle>,
-        caller: Option<&UserAPIKeyAuth>,
+        caller: Option<&betterlite_auth::resolved_key::auth::UserAPIKeyAuth>,
     ) -> Result<CallOutcome, CallError> {
-        self.attempt(request, logging, Attempt::Call, caller).await
+        let mut target = self.clone();
+        target.picker.client = Client::for_tools(&self.picker.client, &request, caller)?;
+        target.call(request, logging).await
     }
 
     async fn retry(
@@ -122,7 +122,7 @@ impl CallTarget for LoggedTarget {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        self.attempt(request, logging, Attempt::Retry, None).await
+        self.attempt(request, logging, Attempt::Retry).await
     }
 }
 

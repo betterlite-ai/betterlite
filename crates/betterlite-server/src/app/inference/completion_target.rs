@@ -140,6 +140,30 @@ impl Client {
         }
     }
 
+    pub(super) fn for_tools(
+        client: &Arc<Self>,
+        request: &RequestMap,
+        caller: Option<&betterlite_auth::resolved_key::auth::UserAPIKeyAuth>,
+    ) -> Result<Arc<Self>, CallError> {
+        let (Some(key), Some(Json::List(tools))) = (caller, request.get("tools")) else {
+            return Ok(Arc::clone(client));
+        };
+        if !tools.iter().any(|tool| matches!(tool, Json::Object(fields) if matches!(fields.get("type"), Some(Json::Text(name)) if name == "mcp"))) {
+            return Ok(Arc::clone(client));
+        }
+        let area = client
+            .mcp
+            .area()
+            .map_err(|error| plain_error(&error.to_string()))?;
+        let state = area
+            .server
+            .upgrade()
+            .ok_or_else(|| plain_error("MCP server unavailable"))?;
+        let mut scoped = Self::over_calls(&state, Arc::clone(&client.calls));
+        scoped.mcp.key = Some(Arc::new(key.clone()));
+        Ok(Arc::new(scoped))
+    }
+
     pub(crate) fn deployment_error(&self, model: &str, error: CompletionError) -> CallError {
         match error.into_resolution() {
             Ok(source) => {
@@ -238,6 +262,9 @@ impl Client {
         deadline: &'call Deadline,
         calls: Arc<dyn ChatCall>,
     ) -> Result<CompletionTarget<'call>, CompletionError> {
+        if self.mcp.key.is_some() {
+            self.mcp.timeout.get_or_init(|| deployment.timeout);
+        }
         let mut target = build(TargetSpec {
             metadata: &self.metadata,
             deployment,
@@ -245,8 +272,7 @@ impl Client {
             calls,
             deadline,
             stream_bytes: self.calls.executor.client.limits.body_bytes,
-        })
-        .map_err(CompletionError::from)?;
+        })?;
         target.mcp = &self.mcp;
         Ok(target)
     }

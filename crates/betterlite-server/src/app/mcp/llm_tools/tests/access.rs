@@ -248,7 +248,7 @@ async fn gateway_call_id(#[case] parent: Option<&str>) {
         ports.clone(),
         ports.settings.clone(),
         ports.execution,
-        ports.timeout,
+        std::time::Duration::from_secs(30),
     );
     let request = serde_json::from_value(json!({
         "model":"mcp-model","messages":[{"role":"user","content":"go"}],

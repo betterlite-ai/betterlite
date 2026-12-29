@@ -23,7 +23,7 @@ use betterlite_mcp::{allowed_union::UnionError, server_record::MCPServer};
 use betterlite_server_mcp::mcp::tool_precheck::records::GuardrailLogWriter;
 use chrono::{DateTime, Utc};
 use std::marker::PhantomData;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -31,7 +31,7 @@ use uuid::Uuid;
 #[derive(Clone)]
 pub(crate) struct McpLlmTools<A = UserAPIKeyAuth> {
     shared: Weak<Shared>,
-    pub(crate) timeout: Duration,
+    pub(crate) timeout: OnceLock<Duration>,
     servers: Arc<[MCPServer]>,
     pub(crate) execution: Settings,
     writer: Arc<GuardrailLogWriter>,
@@ -54,7 +54,7 @@ impl<A> McpLlmTools<A> {
             extra_spend_tag_headers: Vec::new(),
         };
         Self {
-            timeout: Duration::from_secs(300),
+            timeout: OnceLock::new(),
             shared: Arc::downgrade(&state.shared),
             servers: Arc::default(),
             execution: sections.responses_mcp_execute,
@@ -75,7 +75,7 @@ impl<A> McpLlmTools<A> {
         }
     }
     // Completion targets can be installed before the MCP area mounts. Avoid keeping Shared alive through its router.
-    fn area(&self) -> Result<Arc<McpState>, UnionError> {
+    pub(crate) fn area(&self) -> Result<Arc<McpState>, UnionError> {
         self.shared
             .upgrade()
             .and_then(|state| state.mcp_area.get().cloned())

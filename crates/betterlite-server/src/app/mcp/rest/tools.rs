@@ -138,14 +138,7 @@ impl Ports {
         let cipher = &self.mcp.core.registry.parts.cipher;
         let db = store.as_ref().map(|rows| tokens::Database { rows, cipher });
         let source = catalog::catalog(self, db.as_ref(), Some(&logging));
-        let operations = Operations {
-            source: source.source,
-            credentials: source.credentials,
-            access: self,
-            log,
-            prefixes: source.prefixes,
-            timeout: source.timeout,
-        };
+        let operations = Operations { log, ..source };
         let listing = Box::pin(operations.get_tools(request)).await?;
         Ok(listing.tools)
     }

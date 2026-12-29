@@ -78,7 +78,6 @@ pub struct GatewayRuntime {
     pub id: fn() -> Uuid,
 }
 
-#[derive(Clone)]
 pub struct GatewayCaller {
     pub key: Option<UserAPIKeyAuth>,
     pub key_header: Option<String>,

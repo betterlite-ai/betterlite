@@ -24,13 +24,13 @@ use crate::state::ServerState;
 
 // LiteLLM's MCP module globals: one value per process that the keyed routes, the public routes and start all read
 pub struct McpState {
-    pub(super) server: Weak<ServerState>,
-    pub(crate) now: fn() -> DateTime<Utc>,
-    pub(crate) id: fn() -> Uuid,
-    pub(super) chat: Result<GatewayRuntime, McpLoopSetupError>,
-    pub(super) limits: Arc<CallLimits>,
-    pub(super) alerts: Arc<CatalogAlerts>,
-    pub(super) discovery: Mutex<Option<Arc<Discovery<LiveClients>>>>,
+    pub server: Weak<ServerState>,
+    pub now: fn() -> DateTime<Utc>,
+    pub id: fn() -> Uuid,
+    pub chat: Result<GatewayRuntime, McpLoopSetupError>,
+    pub limits: Arc<CallLimits>,
+    pub alerts: Arc<CatalogAlerts>,
+    pub discovery: Mutex<Option<Arc<Discovery<LiveClients>>>>,
     pub core: McpCore,
     pub identity: McpIdentity,
     pub tokens: McpTokens,

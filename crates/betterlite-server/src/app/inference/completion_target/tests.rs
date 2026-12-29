@@ -53,6 +53,43 @@ fn client(base: String) -> Arc<Client> {
     Arc::new(Client::from_server(&state).unwrap())
 }
 
+#[tokio::test]
+async fn scoped_mcp_deployment_timeout() {
+    use crate::{app::mcp::state::McpState, routes::tests::state_for};
+    use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+    use betterlite_server_ops::policy_catalog_routes::sdk::ports::Deadline;
+
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(CONFIG)
+    .unwrap();
+    let state = state_for(&config);
+    drop(McpState::shared(&state));
+    let shared = Arc::new(Client::from_server(&state).unwrap());
+    let key = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
+    let external = serde_json::from_str(r#"{"tools":[{"type":"function"}]}"#).unwrap();
+    let ordinary = Client::for_tools(&shared, &external, Some(&key)).unwrap();
+    assert!(Arc::ptr_eq(&ordinary, &shared));
+    let request =
+        serde_json::from_str(r#"{"tools":[{"type":"mcp","server_url":"litellm_proxy"}]}"#).unwrap();
+    let scoped = Client::for_tools(&shared, &request, Some(&key)).unwrap();
+    assert!(scoped.mcp.key.is_some());
+    assert!(shared.mcp.key.is_none());
+    assert!(Arc::ptr_eq(&scoped.calls, &shared.calls));
+    let mut deployment = state.executor.deployments.first().unwrap().clone();
+    let duration = Duration::from_secs(17);
+    deployment.timeout = duration;
+    let calls = Arc::clone(&scoped.calls);
+    drop(
+        scoped
+            .target(deployment, &scoped.bridge(), &Deadline(duration), calls)
+            .unwrap(),
+    );
+    assert_eq!(scoped.mcp.timeout.get(), Some(&duration));
+    assert!(shared.mcp.timeout.get().is_none());
+}
+
 fn answer_bytes() -> Vec<u8> {
     reply("200 OK", &[("content-type", "application/json")], ANSWER)
 }

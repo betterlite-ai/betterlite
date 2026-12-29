@@ -202,7 +202,11 @@ where
                     Err(error) => Err(error),
                 };
                 // A follow-up model call failed inside the loop, and the loop can only report its own error type.
-                let failure = transport.failure.into_inner().ok().flatten();
+                let failure = transport
+                    .failure
+                    .lock()
+                    .ok()
+                    .and_then(|mut slot| slot.take());
                 failure.map_or(result, Err)
             }
         }

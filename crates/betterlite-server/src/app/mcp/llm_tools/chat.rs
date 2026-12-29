@@ -118,7 +118,9 @@ type Outcome = Result<CallOutcome, CompletionCallError>;
 #[async_trait]
 impl McpLoopRunner for McpLlmTools<Json> {
     async fn run(&self, call: &PreparedCall, target: &dyn CallTarget, _: bool) -> Outcome {
-        let (runner, caller) = self.clone().runner(self.timeout).await?;
+        let fallback = Duration::from_secs(300);
+        let timeout = self.timeout.get().copied().unwrap_or(fallback);
+        let (runner, caller) = self.clone().runner(timeout).await?;
         Box::pin(runner.execute(call, target, Some(caller))).await
     }
 }
