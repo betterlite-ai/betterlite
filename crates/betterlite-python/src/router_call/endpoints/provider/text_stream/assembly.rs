@@ -47,7 +47,7 @@ impl Output {
 
 pub(super) fn encode(stream: &mut TextStream, chunk: StreamChunk) -> Result<String, GenericError> {
     stream.output.late_usage |=
-        stream.decoded.is_none() && chunk.hidden_params.contains_key("usage");
+        stream.output.pricing.is_some() && chunk.hidden_params.contains_key("usage");
     let shaped = shaped_chunk(chunk, "").map_err(internal)?;
     let text = serde_json::to_string(&shaped).map_err(internal)?;
     stream.budget.charge(text.len()).map_err(internal)?;

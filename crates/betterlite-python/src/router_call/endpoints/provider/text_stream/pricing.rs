@@ -10,7 +10,7 @@ use betterlite_logging::logging_state::pricing::takes_custom_pricing;
 use betterlite_models::{
     cost_usage::CostUsage,
     duration_cost::wall_clock::per_second_pricing_cost,
-    model_catalog_keys::{EntryProvider, check_provider_match},
+    lookup::{info::ModelQuery, resolve::find_info},
     price_lookup::{PriceLookup, PriceRecord, PricedModel},
     resolution::ProviderIdentity,
     source::CatalogSnapshot,
@@ -20,6 +20,7 @@ use betterlite_router::routing_baselines::pricing::priced_model;
 use betterlite_router_ports::completion_ports::clients::TEXT_PRICING;
 use betterlite_streaming::stream_usage_assembly::wire::Usage;
 use betterlite_streaming::streamed_response_assembly::cost::{CostError, CostInput, StreamLogging};
+use betterlite_tokenizer::model_capabilities::BEDROCK_NAMES;
 use chrono::{DateTime, Utc};
 use jiff::tz::{TimeZoneDatabase, db};
 use rust_decimal::Decimal;
@@ -81,7 +82,8 @@ impl Pricing {
             service_tier: text_at(args, "service_tier")?
                 .filter(|_| !drops.iter().any(|key| key == "service_tier")),
             base: base_model(args).map_err(EndpointError::Invalid)?,
-            custom: uses_custom_pricing(args).map_err(EndpointError::Invalid)?,
+            custom: prices.contains_key("off_peak_pricing")
+                || uses_custom_pricing(args).map_err(EndpointError::Invalid)?,
             router_model_id: id.and_then(as_text).map(str::to_owned),
             prices,
             chat: (provider == "openai")
@@ -132,16 +134,15 @@ impl Pricing {
         let rates = generic_cost_per_token(&request, self, self.clock.zones).ok()?;
         rates.prompt_cost.checked_add(rates.completion_cost)
     }
-    fn entry(&self, key: &str, provider: Option<&str>) -> Option<PricedModel> {
-        if self.router_model_id.as_deref() == Some(key) {
-            return priced_model(&self.prices, None);
-        }
-        let raw = self.catalog.cost_map.entries.get(key)?;
+    fn catalog_price(&self, model: &str) -> Option<PricedModel> {
+        let query = ModelQuery {
+            model: model.strip_prefix("openai/").unwrap_or(model),
+            provider: self.provider(),
+        };
+        let found = find_info(&self.catalog.catalog, &BEDROCK_NAMES, &query).ok()??;
+        let raw = self.catalog.cost_map.entries.get(&found.key)?;
         let fields: RequestMap = serde_json::from_str(raw.get()).ok()?;
-        let source = fields.get("litellm_provider").and_then(as_text);
-        let declared = source.map_or(EntryProvider::Unconstrained, EntryProvider::Text);
-        let compatible = check_provider_match(declared, provider).ok()?;
-        (compatible && takes_custom_pricing(&fields)).then_some(())?;
+        takes_custom_pricing(&fields).then_some(())?;
         priced_model(&fields, None)
     }
 }
@@ -158,14 +159,24 @@ impl PriceLookup for Pricing {
             .map(|price| price.record)
     }
     fn raw_cost_map_entry(&self, key: &str) -> Option<PriceRecord> {
-        self.entry(key, None).map(|price| price.record)
+        if self.router_model_id.as_deref() == Some(key) {
+            return self.effective_model_info(key, self.provider());
+        }
+        serde_json::from_str(self.catalog.cost_map.entries.get(key)?.get()).ok()
     }
     fn effective_priced_model(&self, model: &str, _: Option<&str>) -> Option<PricedModel> {
-        let deployed = self.router_model_id.as_deref() == Some(model);
-        if deployed || self.catalog.cost_map.entries.contains_key(model) {
-            return self.entry(model, self.provider());
+        let key = model
+            .strip_prefix(&format!("{}/", self.provider))
+            .unwrap_or(model);
+        if self.router_model_id.as_deref() != Some(key) {
+            return self.catalog_price(model);
         }
-        self.entry(model.split_once('/')?.1, self.provider())
+        let inherit = self.prices.contains_key("tiered_pricing")
+            || self.prices.contains_key("off_peak_pricing");
+        let backend = inherit
+            .then(|| self.catalog_price(&self.requested))
+            .flatten();
+        priced_model(&self.prices, backend.as_ref())
     }
 }
 impl StreamLogging for Pricing {
