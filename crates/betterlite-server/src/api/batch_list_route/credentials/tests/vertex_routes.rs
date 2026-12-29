@@ -196,32 +196,32 @@ async fn file_catalog_pins_the_active_deployment_privately() {
     );
 }
 
+const NAMED_ACCOUNT_CONFIG: &str = "
+general_settings: {master_key: sk-test}
+credential_list:
+  - credential_name: account
+    credential_info: {}
+    credential_values:
+      vertex_credentials: {project_id: team}
+      vertex_ai_credentials: {project_id: alias}
+      extra_headers: null
+      custom_endpoint: LEGACY_FLAG
+      gcs_bucket_name: shared
+      allow_legacy_cloud_file_ids: LEGACY_FLAG
+model_list:
+  - model_name: south
+    litellm_params: {model: vertex_ai/gemini-2.5-flash, litellm_credential_name: account, vertex_credentials: inline.json, gcs_bucket_name: beta}
+    model_info: {id: south-id}
+";
+
 #[rstest]
 #[case::wildcard(Some("gemini-2.5-flash-lite"), true)]
 #[case::provider(None, false)]
 #[tokio::test]
 async fn named_account_overrides_inline(#[case] model: Option<&str>, #[case] legacy: bool) {
-    let config = format!(
-        "
-general_settings: {{master_key: sk-test}}
-credential_list:
-  - credential_name: account
-    credential_info: {{}}
-    credential_values:
-      vertex_credentials: {{project_id: team}}
-      vertex_ai_credentials: {{project_id: alias}}
-      extra_headers: null
-      custom_endpoint: {legacy}
-      gcs_bucket_name: shared
-      allow_legacy_cloud_file_ids: {legacy}
-model_list:
-  - model_name: south
-    litellm_params: {{model: vertex_ai/gemini-2.5-flash, litellm_credential_name: account, vertex_credentials: inline.json, gcs_bucket_name: beta}}
-    model_info: {{id: south-id}}
-"
-    );
+    let flag = if legacy { "true" } else { "false" };
     let server = boot(&Scenario {
-        config,
+        config: NAMED_ACCOUNT_CONFIG.replace("LEGACY_FLAG", flag),
         env: BTreeMap::new(),
     });
     let mut fields = JsonObject::new();
@@ -231,17 +231,19 @@ model_list:
     }
     let mut pins = trusted_snapshot(&fields);
     file_pins(&server.shared, &mut pins).unwrap();
-    let flag = if legacy { "true" } else { "false" };
-    for (field, expected) in [
-        ("vertex_credentials", r#"{"project_id": "team"}"#),
-        ("vertex_ai_credentials", r#"{"project_id": "alias"}"#),
-        ("gcs_bucket_name", "shared"),
-        ("allow_legacy_cloud_file_ids", flag),
-        ("custom_endpoint", flag),
-        ("extra_headers", "{}"),
-    ] {
-        assert_eq!(pins.values[field].expose_secret(), expected);
-    }
+    let values = &pins.values;
+    assert_eq!(
+        values["vertex_credentials"].expose_secret(),
+        r#"{"project_id": "team"}"#
+    );
+    assert_eq!(
+        values["vertex_ai_credentials"].expose_secret(),
+        r#"{"project_id": "alias"}"#
+    );
+    assert_eq!(values["gcs_bucket_name"].expose_secret(), "shared");
+    assert_eq!(values["allow_legacy_cloud_file_ids"].expose_secret(), flag);
+    assert_eq!(values["custom_endpoint"].expose_secret(), flag);
+    assert_eq!(values["extra_headers"].expose_secret(), "{}");
     assert_eq!(
         pins.values.get("model").map(|name| name.expose_secret()),
         model
@@ -553,10 +555,10 @@ async fn malformed_named_file_settings_are_rejected_without_exposing_values(
     .with_subscriber(subscriber)
     .await;
     let trace = read_to_string(logs.path()).await.unwrap();
-    for output in [message, trace] {
-        assert!(output.contains(field), "{output}");
-        assert!(!output.contains("header-token-sentinel"));
-    }
+    assert!(message.contains(field), "{message}");
+    assert!(trace.contains(field), "{trace}");
+    assert!(!message.contains("header-token-sentinel"));
+    assert!(!trace.contains("header-token-sentinel"));
 }
 
 #[tokio::test]
