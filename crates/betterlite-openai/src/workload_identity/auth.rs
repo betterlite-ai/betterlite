@@ -29,7 +29,7 @@ enum Snapshot {
 
 pub struct WorkloadIdentityAuth<T> {
     workload_identity: SdkWorkloadIdentity,
-    exchange_url: String,
+    pub(super) exchange_url: String,
     transport: Arc<T>,
     clock: MonotonicClock,
     cached: Mutex<Option<CachedToken>>,
@@ -117,7 +117,7 @@ impl<T: WorkloadIdentityTransport> WorkloadIdentityAuth<T> {
         )?;
         let response = self
             .transport
-            .send_buffered(request)
+            .send_exchange(request)
             .await
             .map_err(WorkloadIdentityError::Transport)?;
         let exchange = token_from_response(&response)?;
