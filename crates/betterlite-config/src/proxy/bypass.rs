@@ -1,10 +1,9 @@
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
-use std::num::ParseIntError;
 use std::sync::Arc;
 
+use certpath::names::idna::domain_to_ascii;
 use dec_from_char::normalize_decimals;
-use idna::uts46::{AsciiDenyList, DnsLength::VerifyAllowRootDot, Hyphens::Check, Uts46};
 use percent_encoding::percent_decode_str;
 use regex::Regex;
 use secrecy::SecretString;
@@ -20,43 +19,25 @@ fn proxy_host(raw: &str) -> Option<String> {
     if let Some(inner) = raw.strip_prefix('[') {
         let mut parts = inner.strip_suffix(']')?.split('%');
         parts.next()?.parse::<Ipv6Addr>().ok()?;
-        if parts.next() == Some("") || parts.next().is_some() {
+        if !raw.is_ascii() || parts.next() == Some("") || parts.next().is_some() {
             return None;
         }
         return Some(raw.to_owned());
     }
-    if raw.contains([':', '[', ']']) {
-        return None;
-    }
-    let numeric = |part: &str| !part.is_empty() && part.bytes().all(|digit| digit.is_ascii_digit());
-    if raw.split('.').count() == 4 && raw.split('.').all(numeric) {
+    let ipv4 = Regex::new(r"^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$").ok()?;
+    if ipv4.is_match(raw) {
         raw.parse::<Ipv4Addr>().ok()?;
     }
     if raw.is_ascii() {
-        return Some(raw.to_ascii_lowercase());
+        return (!raw.contains([':', '[', ']'])).then(|| raw.to_ascii_lowercase());
     }
     let dots = ['\u{3002}', '\u{ff0e}', '\u{ff61}'];
-    idna_host(&raw.to_lowercase().replace(dots, "."))
-}
-
-fn idna_host(host: &str) -> Option<String> {
-    let bytes = host.as_bytes();
-    let encoded = Uts46::new()
-        .to_ascii(bytes, AsciiDenyList::STD3, Check, VerifyAllowRootDot)
-        .ok()?;
-    // UTS 46 checks joiners and bidi. HTTPX also enforces RFC 5892 ContextO per label.
-    let invalid = Regex::new(concat!(
-        r"[^\pL\pM\d\-\u00b7\u0375\u05f3\u05f4\u30fb\u200c\u200d]|",
-        r"(^|[^l])\u00b7|\u00b7($|[^l])|\u0375($|\P{sc=Greek})|(^|\P{sc=Hebrew})[\u05f3\u05f4]|",
-        r"^[^\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}]*\u30fb[^\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}]*$"
-    )).ok()?;
-    let (decoded, _) = idna::domain_to_unicode(&encoded);
-    for (source, label) in host.split('.').zip(decoded.split('.')) {
-        if invalid.is_match(label) || (!source.is_ascii() && source != label) {
-            return None;
-        }
+    let host = raw.to_lowercase().replace(dots, ".");
+    let mut encoded = domain_to_ascii(host.strip_suffix('.').unwrap_or(&host)).ok()?;
+    if host.ends_with('.') {
+        encoded.push('.');
     }
-    Some(encoded.into_owned())
+    Some(encoded)
 }
 
 #[derive(Default)]
@@ -65,26 +46,51 @@ struct Mounts {
     deferred: Vec<String>,
 }
 
-fn proxy_port(text: &str, default: u16) -> Option<Result<u16, ParseIntError>> {
-    if text.is_empty() {
-        return Some(Ok(default));
-    }
-    let signed = text.trim();
+fn proxy_port(text: &str, default: &str) -> Option<String> {
+    let trimmed = text.trim();
+    let signed = if text.is_empty() { default } else { trimmed };
     let digits = signed.strip_prefix(['+', '-']).unwrap_or(signed);
     let valid = Regex::new(r"^[\d&&\p{age=15.1}](?:_?[\d&&\p{age=15.1}])*$").ok()?;
     let number = normalize_decimals(&digits.replace('_', ""));
     if number.len() > 4300 || !valid.is_match(digits) {
         return None;
     }
-    let negative = signed.starts_with('-') && !number.trim_matches('0').is_empty();
-    let port = if negative { signed } else { &number };
-    Some(port.parse())
+    let magnitude = number.trim_start_matches('0');
+    if magnitude.is_empty() {
+        return Some("0".to_owned());
+    }
+    let sign = if signed.starts_with('-') { "-" } else { "" };
+    Some(format!("{sign}{magnitude}"))
 }
 
-fn proxy_credentials(user: &str, suffix: &str) -> Option<ProxyCredentials> {
-    let url = Url::parse(&format!("proxy://host{suffix}")).ok()?;
-    let parts = [Some(url.path()), url.query(), url.fragment()];
-    if parts.into_iter().flatten().any(|part| part.len() > MAX_URL) {
+fn quoted_len(text: &str, escaped: &str) -> usize {
+    let extra = text
+        .bytes()
+        .filter(|&byte| !byte.is_ascii() || escaped.contains(char::from(byte)))
+        .count();
+    text.len().saturating_add(extra.saturating_mul(2))
+}
+
+fn proxy_auth(user: &str, suffix: &str, host: &str, port: &str) -> Option<ProxyCredentials> {
+    let (resource, fragment) = suffix.split_once('#').unwrap_or((suffix, ""));
+    let (path, query) = resource.split_once('?').unwrap_or((resource, ""));
+    let mut segments = Vec::new();
+    for segment in path.split('/').skip(1).filter(|part| *part != ".") {
+        if segment == ".." {
+            segments.pop();
+        } else {
+            segments.push(segment);
+        }
+    }
+    let user_len = quoted_len(user, " \"#<>?`{}/;=@[\\]^|");
+    let colon = if port.is_empty() { "" } else { ":" };
+    let host_len = quoted_len(&format!("{host}{colon}{port}"), " <>^");
+    let authority = user_len.saturating_add(host_len).saturating_add(1);
+    let path_len = quoted_len(&segments.join("/"), " \"#<>?`{}").saturating_add(1);
+    let search = quoted_len(query, " \"#<>");
+    let anchor = quoted_len(fragment, " \"<>`");
+    let lengths = [authority, path_len, search, anchor];
+    if lengths.into_iter().any(|length| length > MAX_URL) {
         return None;
     }
     let (username, password) = user.split_once(':').unwrap_or((user, ""));
@@ -102,29 +108,28 @@ fn httpx_route(name: &str, value: &str, mounts: &mut Mounts) -> Option<ProxyRout
     let (scheme, rest) = value.split_once("://")?;
     let protocol = scheme.to_ascii_lowercase();
     let default = match protocol.as_str() {
-        "http" => 80,
+        "http" => "80",
         "https" => {
             mounts.secure.push(name.to_owned());
-            443
+            "443"
         }
         _ if protocol.contains([':', '@', '/', '?', '#']) => return None,
         _ => return Some(ProxyRoute::Unsupported { scheme: protocol }),
     };
     let authority = rest.split(['/', '?', '#']).next()?;
     let (user, address) = authority.rsplit_once('@').unwrap_or(("", authority));
-    let (raw, port_text) = address
-        .rsplit_once(':')
-        .filter(|_| !address.ends_with(']'))
-        .unwrap_or((address, ""));
+    let split = address.rsplit_once(':').filter(|_| !address.ends_with(']'));
+    let (raw, port_text) = split.unwrap_or((address, ""));
     let host = proxy_host(raw)?;
+    let parsed = proxy_port(port_text, default)?;
     let credentials = if matches!(user, "" | ":") {
         None
     } else {
-        Some(proxy_credentials(user, rest.strip_prefix(authority)?)?)
+        let suffix = rest.strip_prefix(authority)?;
+        let explicit = if parsed == default { "" } else { &parsed };
+        Some(proxy_auth(user, suffix, &host, explicit)?)
     };
-    let parsed = proxy_port(port_text, default)?;
-    // Empty hosts and out-of-range numeric ports fail only when selected.
-    let Some(port) = parsed.ok().filter(|_| !host.is_empty()) else {
+    let Some(port) = parsed.parse().ok().filter(|_| !host.is_empty()) else {
         mounts.deferred.push(name.to_owned());
         return None;
     };
@@ -142,10 +147,9 @@ const HTTPX_NO_PROXY_PREFIX: &str = "\0";
 #[must_use]
 pub fn httpx_settings(policy: &ProxyPolicy) -> Option<(Option<&str>, &str, &str)> {
     let tagged = policy.no_proxy.strip_prefix(HTTPX_NO_PROXY_PREFIX)?;
-    let (_, settings) = tagged.split_once('\0')?;
-    let (path, names) = settings.split_once('\0')?;
-    let (secure, deferred) = names.split_once('\0')?;
-    Some(((!path.is_empty()).then_some(path), secure, deferred))
+    let mut fields = tagged.split('\0').skip(1);
+    let path = fields.next().filter(|path| !path.is_empty());
+    Some((path, fields.next()?, fields.next()?))
 }
 
 #[must_use]

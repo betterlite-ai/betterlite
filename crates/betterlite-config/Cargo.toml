@@ -22,11 +22,11 @@ betterlite-reporting = { path = "../betterlite-reporting" }
 betterlite-secret-managers = { path = "../betterlite-secret-managers" }
 betterlite-secrets = { path = "../betterlite-secrets" }
 betterlite-sigv4 = { path = "../betterlite-sigv4" }
+certpath = "0.1.0"
 chrono.workspace = true
 dec_from_char = "0.2.1"
 derive_more = { version = "2.1.1", default-features = false, features = ["into"] }
 fancy-regex = "0.19.2"
-idna = "1.1.0"
 indexmap = { version = "2.14.2", features = ["serde"] }
 netrc-rs = "0.1.2"
 percent-encoding.workspace = true

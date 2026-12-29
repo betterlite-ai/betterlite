@@ -283,10 +283,66 @@ fn httpx_exchange_route(#[case] value: &str, #[case] secure: bool, #[case] port:
 #[case::bad_hebrew("a\u{5f3}.example", "invalid all")]
 #[case::japanese("\u{30fb}\u{65e5}.example", "xn--vek260n.example:80")]
 #[case::bad_japanese("a\u{30fb}b.example", "invalid all")]
+#[case::mixed_direction(
+    "https://3proxy.\u{645}\u{62b}\u{627}\u{644}",
+    "3proxy.xn--mgbh0fb:443"
+)]
+#[case::ideographic_zero("https://\u{3007}.example", "xn--w6j.example:443")]
+#[case::tatweel("https://\u{645}\u{62b}\u{640}\u{627}\u{644}.example", "invalid all")]
+#[case::unicode_scope("http://[fe80::1%\u{3bb}]:3128", "invalid all")]
 fn httpx_all_proxy(#[case] value: &str, #[case] expected: &str) {
     let env = BTreeMap::from([("ALL_PROXY".to_owned(), value.to_owned())]);
     let policy = resolve_httpx(&env);
     assert_eq!(render(&policy, "https://auth.openai.com"), expected);
+}
+
+fn forwards_https(value: String) -> bool {
+    let env = BTreeMap::from([("HTTPS_PROXY".to_owned(), value)]);
+    let policy = resolve_httpx(&env);
+    matches!(policy.primary.get("https"), Some(ProxyRoute::Forward(_)))
+}
+
+#[rstest]
+#[case::exact(53, true)]
+#[case::over(54, false)]
+fn encoded_proxy_domain(#[case] count: usize, #[case] valid: bool) {
+    let label = "a".repeat(63);
+    let tail = "b".repeat(count);
+    let value = format!("https://{label}.{label}.{label}.{tail}.\u{3007}.");
+    assert_eq!(forwards_https(value), valid);
+}
+
+#[rstest]
+#[case::long_user(12_000, "", "", false)]
+#[case::exact(10_920, "ab", ":+00443", true)]
+#[case::over(10_920, "abc", "", false)]
+#[case::port_exact(10_920, "", ":+001", true)]
+#[case::port_over(10_920, "", ":10", false)]
+#[case::escaped(10_920, ";", "", false)]
+fn encoded_proxy_authority(
+    #[case] count: usize,
+    #[case] suffix: &str,
+    #[case] port: &str,
+    #[case] valid: bool,
+) {
+    let username = "\u{3bb}".repeat(count);
+    let value = format!("https://{username}{suffix}@proxy.example{port}");
+    assert_eq!(forwards_https(value), valid);
+}
+
+#[rstest]
+#[case::escaped_parent("/%2e%2e", "invalid https")]
+#[case::mixed_parent("/.%2E", "invalid https")]
+#[case::literal_parent("/..", "u:p@proxy.example:443")]
+#[case::literal_dot("/.", "invalid https")]
+fn proxy_path_segments(#[case] tail: &str, #[case] expected: &str) {
+    let text = "\u{3bb}".repeat(12_000);
+    let value = format!("https://u:p@proxy.example/{text}{tail}");
+    let env = BTreeMap::from([("HTTPS_PROXY".to_owned(), value)]);
+    assert_eq!(
+        render(&resolve_httpx(&env), "https://auth.openai.com"),
+        expected
+    );
 }
 
 #[rstest]
@@ -308,6 +364,7 @@ fn proxy_url_character_limit(#[case] length: usize, #[case] expected: &str) {
 #[case::empty_user(":@", "/", 12_000, "proxy.example:443")]
 #[case::exact("u:p@", "/abc", 10_922, "u:p@proxy.example:443")]
 #[case::over("u:p@", "/abcd", 10_922, "invalid https")]
+#[case::dot_normalized("u:p@", "/./abc", 10_922, "u:p@proxy.example:443")]
 fn encoded_proxy_component(
     #[case] user: &str,
     #[case] delimiter: &str,
