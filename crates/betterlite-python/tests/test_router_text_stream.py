@@ -3,7 +3,8 @@ import json
 from collections.abc import Mapping
 from contextlib import closing
 from http import HTTPStatus
-from typing import Protocol, runtime_checkable
+from threading import Event
+from typing import Final, Protocol, runtime_checkable
 
 import pytest
 import test_text_completion as text
@@ -22,7 +23,9 @@ from betterlite.exceptions import (
     ServiceUnavailableError,
 )
 from betterlite.exceptions._openai_base import APIStatusError
-from betterlite.types.utils import TextCompletionResponse
+from betterlite.types.utils import ModelResponseStream, TextCompletionResponse, Usage
+
+REASONING_TOKENS: Final = 4
 
 
 @pytest.mark.parametrize("override", [True, False, None])
@@ -54,6 +57,65 @@ def test_chat_stream_options(*, override: bool | None) -> None:
         assert sent["body"]["model"] == text.CHAT_MODEL
         assert sent["body"]["messages"] == [{"role": "user", "content": "hello"}]
         assert "prompt" not in sent["body"]
+
+
+def test_chat_stream_extensions() -> None:
+    with closing(text.TextServer()) as server:
+        server.RequestHandlerClass = ChatUsageHandler
+        router = text_router(server, {"model": f"openai/{text.CHAT_MODEL}"})
+        asyncio.run(read_chat_extensions(router))
+        (sent,) = server.calls
+    assert sent["path"] == text.CHAT_PATH
+    assert text.header_of(sent, "X-Test") == "works"
+    assert sent["body"]["extension"] == "test"
+    assert "extra_headers" not in sent["body"]
+    assert "extra_body" not in sent["body"]
+
+
+async def read_chat_extensions(router: RouterEndpoints) -> None:
+    answer = await router.atext_completion(
+        "public", "hi", stream=True, extra_headers={"X-Test": "works"},
+        extra_body={"extension": "test"},
+    )
+    chunks = [chunk async for chunk in require_text_stream(answer)]
+    assert chunks[-1].choices[0].finish_reason == text.FINISH_REASON
+
+
+def test_chat_stream_system_prompt() -> None:
+    with closing(text.TextServer()) as server:
+        router = text_router(server, {
+            "model": f"openai/{text.CHAT_MODEL}",
+            "litellm_system_prompt": "be nice",
+            "supports_system_message": True,
+        })
+        asyncio.run(text_parts(router))
+        (sent,) = server.calls
+    assert sent["body"]["messages"] == [
+        {"role": "system", "content": "be nice"},
+        {"role": "user", "content": "hello"},
+    ]
+
+
+def test_chat_stream_obfuscation() -> None:
+    options: dict[str, JsonValue] = {"include_usage": True, "include_obfuscation": False}
+    with closing(text.TextServer()) as server:
+        server.RequestHandlerClass = ChatUsageHandler
+        router = text_router(server, {
+            "model": f"openai/{text.CHAT_MODEL}",
+            "stream_options": options,
+        })
+        asyncio.run(check_extended_options(router, options))
+        (sent,) = server.calls
+    assert sent["body"]["stream_options"] == options
+
+
+async def check_extended_options(router: RouterEndpoints, options: dict[str, JsonValue]) -> None:
+    answer = await router.atext_completion("public", "hello", stream=True)
+    stream = require_text_stream(answer)
+    assert stream.stream_options == options
+    chunks = [chunk async for chunk in stream]
+    assert chunks[-1].usage is not None
+    assert chunks[-1].usage.total_tokens == text.TOTAL_TOKENS
 
 
 async def check_stream_options(
@@ -173,6 +235,64 @@ async def text_parts(router: RouterEndpoints) -> list[str]:
         case TextCompletionStreamWrapper(_hidden_params=hidden):
             assert "usage" not in hidden
     return [part for part in parts if part]
+
+
+class LateUsageServer(text.TextServer):
+    def __init__(self) -> None:
+        self.release = Event()
+        super().__init__()
+        self.RequestHandlerClass = LateUsageHandler
+
+
+class LateUsageHandler(text.TextHandler):
+    @override
+    def text_stream(self, prompts: list[str]) -> None:
+        self.start_stream()
+        self.frame(text.text_frame(0, prompts[0], None))
+        self.frame(text.text_frame(0, "", text.FINISH_REASON))
+        match self.owner:
+            case LateUsageServer(release=release):
+                if not release.wait(timeout=10):
+                    return
+        report = text.usage_frame()
+        report["usage"] = {
+            "prompt_tokens": 3, "completion_tokens": 9, "total_tokens": 12,
+            "completion_tokens_details": {"reasoning_tokens": REASONING_TOKENS}, "cost": 0.25,
+        }
+        self.frame(report)
+        self.wfile.write(b"data: [DONE]\n\n")
+        self.wfile.flush()
+
+
+def test_finish_before_late_usage() -> None:
+    with closing(LateUsageServer()) as server:
+        asyncio.run(check_late_usage(server))
+
+
+async def check_late_usage(server: LateUsageServer) -> None:
+    router = text_router(server, {})
+    answer = await router.atext_completion("public", "hello", stream=True)
+    stream = require_text_stream(answer).completion_stream
+    try:
+        async with asyncio.timeout(5):
+            delta = await anext(stream)
+            assert delta.choices[0].delta.content == "hello"
+            finish = await anext(stream)
+            assert finish.choices[0].finish_reason == text.FINISH_REASON
+            match finish:
+                case ModelResponseStream(_hidden_params=provisional):
+                    assert "usage" in provisional
+    finally:
+        server.release.set()
+    with pytest.raises(StopAsyncIteration):
+        await anext(stream)
+    match finish:
+        case ModelResponseStream(_hidden_params=hidden):
+            usage = Usage.model_validate(hidden["usage"])
+            assert (usage.prompt_tokens, usage.completion_tokens, usage.total_tokens) == (3, 9, 12)
+            assert usage.completion_tokens_details is not None
+            assert usage.completion_tokens_details.reasoning_tokens == REASONING_TOKENS
+            assert usage.cost == pytest.approx(0.25)
 
 
 class OpeningErrorHandler(text.TextHandler):

@@ -9,6 +9,8 @@ const WIRE_INSTRUCT: &str = "gpt-3.5-turbo-instruct";
 const TEXT_REASONING: &str = r#","completion_tokens_details":{"reasoning_tokens":4}"#;
 const TEXT_INPUT: &str = r#","input_cost_per_token":0.1"#;
 const TEXT_PAIR: &str = r#","input_cost_per_token":0.1,"output_cost_per_token":0.1"#;
+const DROP_TEXT_EXTRAS: &str =
+    r#","extra_body":{"extension":"discard"},"additional_drop_params":["extra_body"]"#;
 const TEXT_FLAT: &str = r#","input_cost_per_token":0.001,"output_cost_per_token":0.002,"output_cost_per_reasoning_token":0.005"#;
 const TEXT_TIERS: &str = r#","tiered_pricing":[{"range":[3,10],"input_cost_per_token":0.01,"output_cost_per_token":0.02},{"range":[0,3],"input_cost_per_token":0.001,"output_cost_per_token":0.002,"output_cost_per_reasoning_token":0.005}]"#;
 
@@ -34,11 +36,14 @@ async fn text_cost(
     let (_, answer) = run_async_text(assemble_endpoints(&settings), &args).await;
     let fields = answer.unwrap();
     let sent = server.finish().unwrap();
+    assert!(sent.line.starts_with("POST /v1/completions "));
     let request = arguments(&sent.body);
     for key in [
         "input_cost_per_token",
         "tiered_pricing",
         "base_model",
+        "extension",
+        "extra_body",
         "_router_text_pricing",
     ] {
         assert!(!request.contains_key(key), "{key}");
@@ -52,6 +57,12 @@ async fn text_cost(
         };
         number.to_string().parse().unwrap()
     })
+}
+
+#[tokio::test]
+async fn endpoint_text_stream_drop_body() {
+    let cost = text_cost(TEXT_PAIR, "", DROP_TEXT_EXTRAS, WIRE_INSTRUCT, "").await;
+    assert_eq!(cost, Some("1.2".parse().unwrap()));
 }
 
 #[rstest]
@@ -319,6 +330,7 @@ async fn endpoint_text_stream_extra_body() {
 }
 
 #[rstest]
+#[case::drop_body(TEXT_PAIR, DROP_TEXT_EXTRAS, "", "", "1.2")]
 #[case::cache(
     TEXT_PAIR,
     "",
@@ -366,10 +378,14 @@ async fn endpoint_text_stream_chat_cost(
     let fields = answer.unwrap();
     let sent = server.finish().unwrap();
     assert!(sent.line.starts_with("POST /v1/chat/completions "));
+    let request = arguments(&sent.body);
     assert_eq!(
-        arguments(&sent.body).get("service_tier"),
+        request.get("service_tier"),
         arguments(&args).get("service_tier")
     );
+    assert!(!request.contains_key("extension"));
+    assert!(!request.contains_key("extra_body"));
+    assert!(!request.contains_key("_router_text_pricing"));
     let chunks = text_chunks(&fields);
     let usage = chunks.last().unwrap().usage.as_ref().unwrap();
     let Some(StreamValue::Number(number)) = &usage.cost else {
