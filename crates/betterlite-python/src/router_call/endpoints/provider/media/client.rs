@@ -23,7 +23,6 @@ use indexmap::IndexMap;
 use rand::{RngExt as _, rngs::StdRng};
 use secrecy::ExposeSecret;
 use std::ops::Div as _;
-use std::str::from_utf8;
 use std::sync::{Mutex, PoisonError};
 use url::Url;
 pub(super) type Parsed = Checked<ModerationResponse>;
@@ -35,17 +34,19 @@ const LIMIT: usize = TransportLimits::DEFAULT.header_bytes;
 const JSON: &str = "application/json";
 const DEFAULTS: [(&str, &str); 2] = [("Accept", JSON), ("Content-Type", JSON)];
 
-fn joined_content_type(head: &HeaderMap) -> Vec<u8> {
-    head.get_all(CONTENT_TYPE)
+fn joined_content_type(head: &HeaderMap) -> Checked<String> {
+    let fields = head
+        .get_all(CONTENT_TYPE)
         .iter()
-        .map(HeaderValue::as_bytes)
-        .collect::<Vec<_>>()
-        .join(b", ".as_slice())
+        .map(HeaderValue::to_str)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_error| argument(CUSTOM, "ASCII Content-Type values"))?;
+    Ok(fields.join(", "))
 }
 
 pub(super) fn body(input: &Input, head: &mut HeaderMap, state: &Session) -> Checked<RequestBody> {
-    let joined = joined_content_type(head);
-    if !joined.starts_with(b"multipart/form-data") {
+    let value = joined_content_type(head)?;
+    if !value.starts_with("multipart/form-data") {
         let json = serde_json::to_vec(input).map_err(Invalid)?;
         return Ok(RequestBody::Json(json));
     }
@@ -59,7 +60,6 @@ pub(super) fn body(input: &Input, head: &mut HeaderMap, state: &Session) -> Chec
             content_type: None,
         })
         .collect();
-    let value = from_utf8(&joined).map_err(Invalid)?;
     let generate = || (state.executor.next_id)().simple().to_string();
     // The SDK checks the literal before HTTPX parses parameter names case-insensitively.
     if value.contains("boundary")
