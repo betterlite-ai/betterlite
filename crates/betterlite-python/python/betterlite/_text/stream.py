@@ -14,7 +14,6 @@ from betterlite.types.utils import (
     TextCompletionResponse,
 )
 
-
 ROUTED_OPTIONS: Final = "_router_text_stream_options"
 
 
