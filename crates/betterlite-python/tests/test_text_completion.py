@@ -17,6 +17,7 @@ from betterlite._completion.errors import UnsupportedCallArgument
 from betterlite._settings.env import env_settings
 from betterlite._text import TextCompletionStreamWrapper
 from betterlite.exceptions import (
+    APIConnectionError,
     AuthenticationError,
     BadRequestError,
     Timeout,
@@ -61,6 +62,7 @@ TEMPERATURE: Final = 0.2
 TOP_P: Final = 0.9
 CHAT_TEMPERATURE: Final = 0.1
 BAD_REQUEST: Final = 400
+CONNECTION_STATUS: Final = 500
 TIMEOUT_STATUS: Final = 408
 USAGE: Final[dict[str, JsonValue]] = {
     "prompt_tokens": PROMPT_TOKENS,
@@ -811,3 +813,24 @@ def test_text_parameter_limits(field: str, count: int, length: int) -> None:
                 prompt="hi", model=TEXT_MODEL, api_key=GOOD_KEY, api_base=server.url, **args,
             ))
         assert [call["path"] for call in server.calls] == [TEXT_PATH]
+
+
+async def read_keyword_failure(server: TextServer) -> None:
+    result = await atext_completion(
+        model="together_ai/model", prompt="hi", stream=True, max_completion_tokens=2,
+        api_base=server.url, api_key=GOOD_KEY,
+    )
+    match result:
+        case TextCompletionResponse():
+            raise AssertionError("a streaming call answered a complete response")
+        case TextCompletionStreamWrapper():
+            with pytest.raises(APIConnectionError, match="max_completion_tokens") as raised:
+                await anext(result)
+            assert raised.value.status_code == CONNECTION_STATUS
+            with pytest.raises(StopAsyncIteration):
+                await anext(result)
+
+
+def test_async_keyword_failure(policy_server: TextServer) -> None:
+    asyncio.run(read_keyword_failure(policy_server))
+    assert not policy_server.calls

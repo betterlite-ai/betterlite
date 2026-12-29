@@ -2,7 +2,7 @@ from collections.abc import Awaitable, Mapping
 from typing import Annotated, Final, Literal, TypeAlias
 
 from pydantic import BaseModel, Field, JsonValue, TypeAdapter
-from typing_extensions import NotRequired, TypedDict
+from typing_extensions import NotRequired, TypedDict, override
 
 from betterlite._completion import CustomStreamWrapper
 from betterlite._completion.completion import completion_from_arguments, settle_outcome
@@ -20,6 +20,7 @@ from betterlite._endpoints import (
 )
 from betterlite._native import NativeTextError, NativeTextSession
 from betterlite._text.stream import ChunkList, TextCompletionStreamWrapper
+from betterlite.exceptions import APIConnectionError
 from betterlite.types.utils import ModelResponse, TextChoices, TextCompletionResponse
 from betterlite.types.utils.text_completion import HiddenParams
 
@@ -78,6 +79,18 @@ class ChunksWire(BaseModel):
 
 AnswerKind: TypeAlias = Annotated[TextWire | ChatWire | ChunksWire, Field(discriminator="kind")]
 ANSWER: Final[TypeAdapter[AnswerKind]] = TypeAdapter(AnswerKind)
+
+
+class FailedChunks(ChunkList):
+    def __init__(self, error: APIConnectionError) -> None:
+        super().__init__([])
+        self.pending: APIConnectionError | None = error
+
+    @override
+    def next_chunk(self) -> None:
+        if self.pending is not None:
+            failure, self.pending = self.pending, None
+            raise failure
 
 
 def text_completion(
@@ -139,9 +152,15 @@ async def atext_completion(
     engine = TEXT.validate_python(values.pop("engine", None))
     if engine is not None and values.get("model") is None:
         values["model"] = engine
-    answer = await acall_native(
+    call = acall_native(
         NativeTextSession("{}").atext_completion, text_payload(values), NativeTextError
     )
+    try:
+        answer = await call
+    except APIConnectionError as error:
+        if values.get("stream") is not True:
+            raise
+        return text_stream(CustomStreamWrapper(FailedChunks(error)), values)
     return await async_answer(answer, values)
 
 
