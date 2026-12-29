@@ -4859,7 +4859,6 @@ dependencies = [
  "rand 0.10.3",
  "rstest",
  "rust_decimal",
- "scopeguard",
  "secrecy",
  "serde_json",
  "stats_alloc",

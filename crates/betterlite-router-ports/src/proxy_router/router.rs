@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::mem;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
@@ -26,15 +25,15 @@ use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
 use serde_json::value::RawValue;
 
-use super::build::{GROUP_INFO_CAPACITY, MODEL_INFO_CAPACITY};
-use super::build::{Tables, resolve_embedding_candidates};
+use super::build::{
+    GROUP_INFO_CAPACITY, MODEL_INFO_CAPACITY, Tables, inferred_names, resolve_embedding_candidates,
+};
 use super::construction::{RouterCosts, registered_cost_map};
 use super::error::ProxyRouterError;
+use super::follow;
 use super::indexes::RouterIndexes;
 use super::model_info::{RouterMetadata, SelfHostedLookups, live_snapshot::LiveCostSnapshot};
-use super::parameters::inferred_names;
 use super::parts::RouterParts;
-use super::{RouterRegistry, active_memberships, follow};
 
 pub type InferredProvider = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
@@ -49,8 +48,8 @@ pub struct ProxyRouter {
     pub group_info: GroupInfoCache,
     pub access_groups: AccessGroups,
     pub discovery: DiscoveryCache,
-    pub registry: RouterRegistry,
-    pub cost_map: Arc<RwLock<Arc<RouterCosts>>>,
+    pub registry: Mutex<ModelRegistry>,
+    pub cost_map: RwLock<Arc<RouterCosts>>,
     // The SDK's fixed router borrows this initial view directly. Live group reads take costs().
     pub fast_mode: Arc<RawCatalog>,
     pub environment: Option<String>,
@@ -113,23 +112,21 @@ impl ProxyRouter {
     where
         RouterSources: From<Sources>,
     {
-        let mut tables = Tables::load(&parts, RouterSources::from(sources), &metadata)?;
-        let sets = mem::take(&mut tables.registry.provider_sets);
-        let costs = registered_cost_map(&tables.registry, Arc::clone(&tables.snapshot), sets)?;
-        let cost_map = Arc::new(RwLock::new(Arc::clone(&costs)));
+        let tables = Tables::load(&parts, RouterSources::from(sources), &metadata)?;
+        let costs = registered_cost_map(&tables.registry, Arc::clone(&tables.snapshot))?;
         Ok(Self {
             catalog: RwLock::new(tables.catalog),
             indexes: RwLock::new(Arc::new(tables.indexes)),
             group_info: GroupInfoCache::new(GROUP_INFO_CAPACITY),
             access_groups: AccessGroups::default(),
             discovery: tables.discovery,
-            registry: RouterRegistry(Mutex::new(tables.registry)),
+            registry: Mutex::new(tables.registry),
             fast_mode: Arc::clone(&costs.fast_mode),
             timezones: parts.timezones,
             environment: parts.construction.environment,
             ptu_cost_attribution: parts.construction.ptu_cost_attribution,
-            inferred: inferred_names(Arc::clone(&tables.lookup), Arc::clone(&cost_map)),
-            cost_map,
+            inferred: inferred_names(Arc::clone(&tables.lookup)),
+            cost_map: RwLock::new(costs),
             lookup: tables.lookup,
             lookup_snapshot: tables.snapshot,
             hf: tables.hf,
@@ -255,8 +252,7 @@ impl ProxyRouter {
 
     pub fn refresh_cost_map(&self, registry: &ModelRegistry) -> Result<(), ProxyRouterError> {
         let snapshot = Arc::clone(&self.costs().snapshot);
-        let retained = active_memberships(self, registry);
-        let rebuilt = registered_cost_map(registry, snapshot, retained)?;
+        let rebuilt = registered_cost_map(registry, snapshot)?;
         *self
             .cost_map
             .write()
@@ -266,7 +262,7 @@ impl ProxyRouter {
 
     pub fn follow(&self, snapshot: &CatalogSnapshot) -> Result<(), ProxyRouterError> {
         let mut registry = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
-        **registry = follow::follow_snapshot(self, &registry, snapshot)?;
+        *registry = follow::follow_snapshot(self, &registry, snapshot)?;
         Ok(())
     }
 

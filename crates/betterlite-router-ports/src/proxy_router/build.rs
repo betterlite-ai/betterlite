@@ -13,6 +13,7 @@ use betterlite_models::model_registration::{JsonObject, ModelCostEntries, ModelR
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::provider_model_sets::ProviderModelSets;
+use betterlite_models::resolution::inferred::inferred_provider;
 use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::catalog_updates::entries::ModelEntry;
@@ -37,9 +38,8 @@ use super::construction::build_catalog;
 use super::error::ProxyRouterError;
 use super::indexes::RouterIndexes;
 use super::model_info::{RouterMetadata, RouterModelInfo, live_snapshot::LiveCostSnapshot};
-use super::parameters::remember_catalog;
 use super::parts::RouterParts;
-use super::router::{ProxyRouter, RouterSources};
+use super::router::{InferredProvider, ProxyRouter, RouterSources};
 
 impl fmt::Debug for ProxyRouter {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -140,7 +140,6 @@ fn raw_group(group: &RoutingGroupSettings) -> JsonMap {
 
 pub(super) fn seeded_registry(
     snapshot: &CatalogSnapshot,
-    mut provider_sets: ProviderModelSets,
     runtime_registered: ModelCostEntries,
 ) -> Result<ModelRegistry, ProxyRouterError> {
     let model_cost = snapshot
@@ -149,7 +148,8 @@ pub(super) fn seeded_registry(
         .iter()
         .map(|(key, entry)| Ok((key.clone(), serde_json::from_str(entry.get())?)))
         .collect::<Result<JsonObject, serde_json::Error>>()?;
-    remember_catalog(&mut provider_sets, &snapshot.catalog);
+    let mut provider_sets = ProviderModelSets::default();
+    provider_sets.add_known_models(&snapshot.catalog);
     Ok(ModelRegistry {
         model_cost,
         runtime_registered,
@@ -174,6 +174,15 @@ fn model_cost_lookup(sources: RouterSources, parts: &RouterParts) -> ModelCostLo
         normalizers: name_normalizers(),
     };
     ModelCostLookup::live(sources.model_cost, settings)
+}
+
+// litellm's inferred_provider behind the wildcard lookup's closure.
+pub(super) fn inferred_names(lookup: Arc<ModelCostLookup>) -> InferredProvider {
+    Box::new(move |model: &str| {
+        let cost_snapshot = lookup.model_cost.load();
+        let resolution = lookup.resolution(&cost_snapshot);
+        inferred_provider(model, &resolution).map(|provider| provider.slug().to_owned())
+    })
 }
 
 pub(super) fn hf_client() -> HfConfigClient<NoHfConfig> {
@@ -205,11 +214,7 @@ impl Tables {
         let snapshot = lookup.model_cost.load();
         let hf = hf_client();
         let live = LiveCostSnapshot::new(None, MODEL_INFO_CAPACITY);
-        let mut registry = seeded_registry(
-            &snapshot,
-            ProviderModelSets::default(),
-            ModelCostEntries::new(),
-        )?;
+        let mut registry = seeded_registry(&snapshot, ModelCostEntries::new())?;
         let model_info = RouterModelInfo {
             cost_map: &snapshot.cost_map,
             resolution: &lookup.resolution(&snapshot),

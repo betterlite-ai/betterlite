@@ -4,15 +4,11 @@ use std::sync::Arc;
 
 use betterlite_context::anthropic_catalog_lookup::RawCatalog;
 use betterlite_context::bedrock_model::get_bedrock_base_model;
-use betterlite_models::catalog::{CatalogEntry, ModelCatalog};
 use betterlite_models::decisions::Json;
-use betterlite_models::entry::ModelFields;
 use betterlite_models::model_metadata_resolution::names::{ModelCostMap, VertexModelSets};
 use betterlite_models::model_registration::{
     CostMapFetcher, JsonObject, ModelCostEntries, ModelRegistry, RegistrationEnvironment,
 };
-use betterlite_models::price_fields::PriceFields;
-use betterlite_models::provider_model_sets::{ProviderModelSet as Set, ProviderModelSets};
 use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, resolve};
 use betterlite_models::source::CatalogSnapshot;
 use betterlite_router::access_windows::window::access_windows_config_error;
@@ -135,105 +131,49 @@ impl CatalogEffects for RouterEffects<'_, '_> {
     fn invalidated(&self) {}
 }
 
-// Router.set_model_list over the production ports: the catalog the update publishes and the cost map the registry leaves.
+// The construction ports all answer immediately, so one poll must settle the catalog update.
 pub(super) fn build_catalog(
     parts: &RouterParts,
     model_info: &RouterModelInfo<'_, '_>,
     registry: &mut ModelRegistry,
 ) -> Result<Arc<DeploymentCatalog>, ProxyRouterError> {
     let handle = CatalogHandle::default();
-    let policy = ConfigPolicy {
-        environment: parts.construction.environment.as_deref(),
-        timezones: parts.timezones.clone(),
-        resolution: model_info.resolution,
-    };
-    let effects = RouterEffects {
-        resolution: model_info.resolution,
-    };
+    let resolution = model_info.resolution;
     let environment = RegistrationEnvironment {
         lookup: model_info,
         fetcher: &NO_FETCH,
-        generalizations: &model_info.resolution.catalog.generalizations,
+        generalizations: &resolution.catalog.generalizations,
         bedrock_base_model: get_bedrock_base_model,
     };
     let pricing = PricingInputs {
         ptu_cost_attribution: parts.construction.ptu_cost_attribution,
         is_strategy_router: |model| classify_strategy_router_model(model).is_some(),
     };
-    let variables: BTreeMap<String, String> = BTreeMap::new();
     let mut updater = CatalogUpdater {
         catalog: &handle,
-        effects: &effects,
-        env_vars: &variables,
+        effects: &RouterEffects { resolution },
+        env_vars: &BTreeMap::<String, String>::new(),
         construction: Construction {
             registry,
             environment: &environment,
             pricing: &pricing,
-            policy: &policy,
+            policy: &ConfigPolicy {
+                environment: parts.construction.environment.as_deref(),
+                timezones: parts.timezones.clone(),
+                resolution,
+            },
             new_id: || Uuid::new_v4().to_string(),
             ignore_invalid_deployments: true,
         },
     };
-    // every port answers a ready future, so one poll settles the whole update
-    let update = updater.set_model_list(&parts.entries, &parts.generated_ids);
-    let Some(outcome) = update.now_or_never() else {
-        return Err(ProxyRouterError::ConstructionPending);
-    };
-    outcome?;
+    updater
+        .set_model_list(&parts.entries, &parts.generated_ids)
+        .now_or_never()
+        .ok_or(ProxyRouterError::ConstructionPending)??;
     Ok(handle.load_full())
 }
 
-// get_llm_provider checks individual sets in this order. The listing groups overlap.
-pub(super) const INFERENCE: &[(Set, &str)] = &[
-    (Set::OpenAiChatCompletion, "openai"),
-    (Set::OpenAiTextCompletion, "text-completion-openai"),
-    (Set::Anthropic, "anthropic"),
-    (Set::Cohere, "cohere"),
-    (Set::CohereChat, "cohere_chat"),
-    (Set::Openrouter, "openrouter"),
-    (Set::VertexChat, "vertex_ai-chat-models"),
-    (Set::VertexCodeChat, "vertex_ai-code-chat-models"),
-    (Set::VertexText, "vertex_ai-text-models"),
-    (Set::VertexCodeText, "vertex_ai-code-text-models"),
-    (Set::VertexLanguage, "vertex_ai-language-models"),
-    (Set::VertexEmbedding, "vertex_ai-embedding-models"),
-    (Set::VertexVision, "vertex_ai-vision-models"),
-    (Set::VertexAiImage, "vertex_ai-image-models"),
-    (Set::VertexAiVideo, "vertex_ai-video-models"),
-    (Set::Ai21Chat, "ai21"),
-    (Set::Ai21, "ai21"),
-    (Set::AlephAlpha, "aleph_alpha"),
-    (Set::NlpCloud, "nlp_cloud"),
-    (Set::Bedrock, "bedrock"),
-    (Set::BedrockConverse, "bedrock_converse"),
-    (Set::Watsonx, "watsonx"),
-    (Set::Empower, "empower"),
-    (Set::GradientAi, "gradient_ai"),
-];
-
-pub(super) fn add_provider_hint<'a>(
-    catalog: &'a mut ModelCatalog,
-    name: &str,
-    slug: &str,
-) -> &'a mut CatalogEntry {
-    let entry = catalog
-        .entries
-        .entry(name.to_owned())
-        .or_insert_with(|| CatalogEntry {
-            name: name.to_owned(),
-            fields: ModelFields::default(),
-            prices: PriceFields::default(),
-        });
-    slug.clone_into(&mut entry.fields.metadata.litellm_provider);
-    catalog
-        .lookup
-        .entry(name.to_owned())
-        .or_insert_with(|| Arc::from(name));
-    entry
-}
-
 pub struct RouterCosts {
-    pub memberships: ProviderModelSets,
     pub snapshot: Arc<CatalogSnapshot>,
     pub map: Arc<ModelCostMap>,
     pub fast_mode: Arc<RawCatalog>,
@@ -243,7 +183,6 @@ pub struct RouterCosts {
 pub(super) fn registered_cost_map(
     registry: &ModelRegistry,
     snapshot: Arc<CatalogSnapshot>,
-    memberships: ProviderModelSets,
 ) -> Result<Arc<RouterCosts>, ProxyRouterError> {
     let bytes = serde_json::to_vec(&registry.model_cost)?;
     let entries = serde_json::from_slice(&bytes)?;
@@ -251,7 +190,6 @@ pub(super) fn registered_cost_map(
     let cost_map = ModelCostMap { entries, vertex };
     let fast_mode: RawCatalog = serde_json::from_slice(&bytes)?;
     Ok(Arc::new(RouterCosts {
-        memberships,
         snapshot,
         map: Arc::new(cost_map),
         fast_mode: Arc::new(fast_mode),

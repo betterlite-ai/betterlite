@@ -35,7 +35,6 @@ jiff = { version = "0.2.38", default-features = false, features = ["std", "tzdb-
 opentelemetry = { version = "0.33.1", default-features = false, features = ["trace"] }
 rand = { version = "0.10.3", default-features = false, features = ["std_rng", "sys_rng"] }
 rust_decimal.workspace = true
-scopeguard = "1.2.0"
 secrecy = { workspace = true, features = ["serde"] }
 serde_json = { version = "1.0.154", features = ["arbitrary_precision", "raw_value"] }
 thiserror.workspace = true

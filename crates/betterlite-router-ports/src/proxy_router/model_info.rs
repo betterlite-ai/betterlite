@@ -1,5 +1,4 @@
 use std::cell::OnceCell;
-use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::sync::{Arc, MutexGuard, PoisonError};
 
@@ -24,7 +23,6 @@ use betterlite_router::deployment_model_info::metadata::{
 use futures_util::FutureExt as _;
 
 use super::construction::RouterCosts;
-use super::parameters::azure_provider;
 use super::router::ProxyRouter;
 use live_snapshot::LiveCostSnapshot;
 use record::{RecordTables, full_model_info};
@@ -49,7 +47,6 @@ pub enum RouterMetadata {
     // boxed to satisfy the denied clippy::large_enum_variant lint
     SelfHosted(Box<SelfHostedLookups>),
     CostMapOnly,
-    Replay(BTreeSet<String>),
 }
 
 // The full and helper metadata caches, both sized to one capacity.
@@ -67,61 +64,13 @@ struct ModelInfoTables<'call, 'resolution> {
     metadata: &'call RouterMetadata,
     known: &'call dyn KnownModelNames,
 }
-// litellm.get_model_info for the deployments being built, over the bundled cost map a request would read.
+// litellm.get_model_info for the deployments being built, over the adopted cost map.
 pub(super) struct RouterModelInfo<'call, 'resolution> {
     pub(super) cost_map: &'call ModelCostMap,
     pub(super) resolution: &'call ResolutionContext<'resolution>,
     pub(super) hf: &'call HfConfigClient<NoHfConfig>,
     pub(super) snapshot: &'call LiveCostSnapshot,
     pub(super) metadata: &'call RouterMetadata,
-}
-
-pub(super) struct PricingLookup<'call, 'resolution> {
-    pub(super) lookup: &'call RouterModelInfo<'call, 'resolution>,
-    pub(super) provider: Option<&'call str>,
-}
-
-impl ModelInfoLookup for PricingLookup<'_, '_> {
-    async fn get_model_info(
-        &self,
-        model: &str,
-        model_cost: &JsonObject,
-        keys: &mut ModelCostKeys,
-    ) -> Option<JsonObject> {
-        keys.lowercase_index = None;
-        let view = self.lookup;
-        let provider = self.provider.or_else(|| match view.metadata {
-            RouterMetadata::Replay(azure) => azure.contains(model).then_some("openai"),
-            RouterMetadata::SelfHosted(_) | RouterMetadata::CostMapOnly => None,
-        });
-        let request = MetadataRequest {
-            model,
-            custom_llm_provider: provider,
-            api_base: None,
-            api_key: None,
-        };
-        let static_cost =
-            static_cost_entries(model, provider, view.resolution, view.cost_map, model_cost);
-        let tables = ModelInfoTables {
-            record: RecordTables {
-                cost_map: view.cost_map,
-                model_cost: &static_cost,
-                resolution: view.resolution,
-                hf: view.hf,
-            },
-            metadata: view.metadata,
-            known: model_cost,
-        };
-        // registration reads keep their own empty caches; each registration clears the router's read caches
-        let cache = model_info_caches(0);
-        let result = model_info_from_tables(&tables, &request, keys, &cache).await;
-        keys.lowercase_index = None;
-        result
-    }
-
-    fn clear_caches(&self) {
-        self.lookup.clear_caches();
-    }
 }
 
 impl ModelInfoLookup for RouterModelInfo<'_, '_> {
@@ -131,13 +80,33 @@ impl ModelInfoLookup for RouterModelInfo<'_, '_> {
         model_cost: &JsonObject,
         keys: &mut ModelCostKeys,
     ) -> Option<JsonObject> {
-        let pricing = PricingLookup {
-            lookup: self,
-            provider: None,
+        keys.lowercase_index = None;
+        let request = MetadataRequest {
+            model,
+            custom_llm_provider: None,
+            api_base: None,
+            api_key: None,
         };
-        pricing.get_model_info(model, model_cost, keys).await
+        let static_cost =
+            static_cost_entries(model, None, self.resolution, self.cost_map, model_cost);
+        let tables = ModelInfoTables {
+            record: RecordTables {
+                cost_map: self.cost_map,
+                model_cost: &static_cost,
+                resolution: self.resolution,
+                hf: self.hf,
+            },
+            metadata: self.metadata,
+            known: model_cost,
+        };
+        // registration reads keep their own empty caches; each registration clears the router's read caches
+        let cache = model_info_caches(0);
+        let result = model_info_from_tables(&tables, &request, keys, &cache).await;
+        keys.lowercase_index = None;
+        result
     }
 
+    // registration calls this after every deployment so no record looked up before it is served after
     fn clear_caches(&self) {
         self.snapshot.clear_caches();
     }
@@ -160,7 +129,6 @@ impl<'router, 'view> InstalledRouter<'router, 'view> {
     pub fn new(router: &'router ProxyRouter) -> Self {
         let registry = router
             .registry
-            .0
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         Self {
@@ -241,8 +209,7 @@ async fn router_model_info(
     let costs = router.costs();
     let request = MetadataRequest {
         model,
-        custom_llm_provider: custom_llm_provider
-            .or_else(|| azure_provider(&costs.memberships, model)),
+        custom_llm_provider,
         api_base: None,
         api_key: None,
     };
@@ -277,7 +244,7 @@ async fn model_info_from_tables(
             };
             full_model_info(&tables.record, &dynamic, request, keys, caches).await
         }
-        RouterMetadata::CostMapOnly | RouterMetadata::Replay(_) => {
+        RouterMetadata::CostMapOnly => {
             full_model_info(&tables.record, &NoDynamicMetadata, request, keys, caches).await
         }
     }
