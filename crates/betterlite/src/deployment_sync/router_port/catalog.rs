@@ -14,7 +14,6 @@ use betterlite_models::resolution::ResolutionContext;
 use betterlite_router::access_windows::window::access_windows_config_error;
 use betterlite_router::catalog_updates::admission::admit_provider;
 use betterlite_router::catalog_updates::catalog::{CatalogHandle, DeploymentCatalog};
-use betterlite_router::catalog_updates::error::CatalogError;
 use betterlite_router::catalog_updates::updater::{CatalogEffects, CatalogUpdater};
 use betterlite_router::deployment_identity::construct::{Construction, ConstructionPolicy};
 use betterlite_router::deployment_identity::error::InvalidDeployment;
@@ -32,7 +31,7 @@ use futures_util::FutureExt as _;
 use jiff::tz::TimeZoneDatabase;
 use uuid::Uuid;
 
-use super::{HandleRouter, invalidate_router_caches, split_deployment};
+use super::{Admission, HandleRouter, UpsertError, invalidate_router_caches, split_deployment};
 use cost_map::refresh_live_cost;
 
 mod cost_map;
@@ -69,7 +68,7 @@ pub(super) struct LiveRuntime<'call, 'resolution> {
     pub(super) router: &'call ProxyRouter,
     pub(super) router_handle: &'call RouterHandle,
     pub(super) strategies: Option<&'call Arc<LiveStrategies>>,
-    pub(super) admission: strategies::Admission,
+    pub(super) admission: Admission,
     pub(super) environment: Option<&'call str>,
     pub(super) timezones: &'call TimeZoneDatabase,
     pub(super) resolution: &'call ResolutionContext<'resolution>,
@@ -94,8 +93,7 @@ impl CatalogEffects for LiveRuntime<'_, '_> {
         // Only set_model_list runs the construction policy's window and environment checks.
         admit_provider(spec, self.resolution)?;
         if let Some(live) = self.strategies {
-            self.admission.admit(live, &self.router.catalog_snapshot(), spec)
-                .map_err(|error| InvalidDeployment::Rejected { message: error.to_string() })?;
+            self.admission.admit(live, &self.router.catalog_snapshot(), spec)?;
         }
         Ok(())
     }
@@ -126,7 +124,7 @@ impl CatalogEffects for LiveRuntime<'_, '_> {
 
     fn finalize_adaptive(&self, catalog: &DeploymentCatalog) {
         if let Some(live) = self.strategies
-            && let Err(error) = self.admission.finalize(live, catalog)
+            && let Err(error) = self.admission.strategies.finalize(live, catalog)
         {
             tracing::error!(%error, "the adaptive routing catalog could not be finalized");
         }
@@ -137,7 +135,7 @@ impl CatalogEffects for LiveRuntime<'_, '_> {
     }
 }
 
-type UpsertOutcome = Result<Option<DeploymentSpec>, CatalogError<NoFetchError>>;
+type UpsertOutcome = Result<Option<DeploymentSpec>, UpsertError>;
 
 enum CatalogEdit<'id> {
     Upsert(Box<DeploymentSpec>),
@@ -150,6 +148,17 @@ enum CatalogEditOutcome {
 }
 
 impl CatalogEditOutcome {
+    fn with_rejection(self, admission: Admission) -> Self {
+        match admission
+            .rejection
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner)
+        {
+            Some(error) => Self::Upserted(Some(Err(error))),
+            None => self,
+        }
+    }
+
     fn into_upsert(self) -> Option<UpsertOutcome> {
         match self {
             Self::Upserted(outcome) => outcome,
@@ -199,7 +208,7 @@ impl LiveContext<'_> {
         let runtime = LiveRuntime {
             router: self.router, router_handle: &self.port.handle, environment,
             timezones: &self.port.timezones, resolution: &resolution, strategies: self.port.strategies.get(),
-            admission: strategies::Admission::default(),
+            admission: Admission::default(),
         };
         let outcome = {
             let mut updater = CatalogUpdater {
@@ -210,7 +219,10 @@ impl LiveContext<'_> {
                 },
             };
             match edit {
-                CatalogEdit::Upsert(spec) => CatalogEditOutcome::Upserted(updater.upsert_deployment(*spec).now_or_never()),
+                CatalogEdit::Upsert(spec) => {
+                    let result = updater.upsert_deployment(*spec).now_or_never();
+                    CatalogEditOutcome::Upserted(result.map(|write| write.map_err(UpsertError::from)))
+                }
                 CatalogEdit::Delete(id) => CatalogEditOutcome::Deleted(updater.delete_deployment(id)),
             }
         };
@@ -218,29 +230,23 @@ impl LiveContext<'_> {
             self.finish_restore(&runtime, catalog);
         }
         refresh_live_cost(self.router, registry, &outcome);
-        outcome
+        outcome.with_rejection(runtime.admission)
     }
 }
 
 #[rustfmt::skip]
-pub(super) fn upsert_live(port: &HandleRouter, deployment: JsonObject) -> bool {
+pub(super) fn upsert_live(port: &HandleRouter, deployment: JsonObject) -> Result<bool, UpsertError> {
     let Some(parts) = split_deployment(deployment) else {
-        return false;
+        return Ok(false);
     };
-    let spec = match DeploymentSpec::new(parts.model_name, parts.litellm_params, parts.model_info, parts.extra, || Uuid::new_v4().to_string()) {
-        Ok(spec) => spec,
-        Err(error) => {
-            tracing::warn!(error = %error, "the deployment was rejected before it reached the router");
-            return false;
-        }
-    };
+    let spec = DeploymentSpec::new(parts.model_name, parts.litellm_params, parts.model_info, parts.extra, || Uuid::new_v4().to_string())?;
     let id = spec.id().unwrap_or_default();
     let Some(router) = port.handle.get() else {
         tracing::debug!(id, "no router is installed; skipping the deployment upsert");
-        return false;
+        return Ok(false);
     };
     let Some(environment) = port.environment_snapshot(format_args!("upsert deployment {id}")) else {
-        return false;
+        return Ok(false);
     };
     let mut registry = router.registry.lock().unwrap_or_else(PoisonError::into_inner);
     let catalog = CatalogHandle::default();
@@ -249,21 +255,11 @@ pub(super) fn upsert_live(port: &HandleRouter, deployment: JsonObject) -> bool {
     let edit = context.apply(&mut registry, &catalog, CatalogEdit::Upsert(Box::new(spec)));
     let Some(outcome) = edit.into_upsert() else {
         tracing::warn!("the deployment update would wait; skipping it");
-        return false;
+        return Ok(false);
     };
     publish(router.as_ref(), &catalog);
     drop(registry);
-    match outcome {
-        Ok(Some(_added)) => true,
-        Ok(None) => {
-            tracing::debug!("the deployment is unchanged or was dropped as invalid");
-            false
-        }
-        Err(error) => {
-            tracing::error!(error = %error, "the deployment could not be upserted");
-            false
-        }
-    }
+    Ok(outcome?.is_some())
 }
 
 #[rustfmt::skip]

@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
+use std::future::ready;
 use std::sync::Arc;
 use std::time::Duration;
 
-use betterlite_config::loader::ConfigLoader;
+use betterlite_config::loader::{ConfigError, ConfigLoader};
 use betterlite_http::proxy::self_hosted_metadata::SelfHostedCredentials;
 use betterlite_models::call_helpers::generic_params::normalize_generic_params;
 use betterlite_models::decisions::Json;
@@ -13,8 +14,11 @@ use betterlite_router::adaptive_selection::snapshot::snapshot_cells;
 use betterlite_router::bandit_math::BanditCell;
 use betterlite_router::catalog_updates::updater::CatalogEffects as _;
 use betterlite_router::strategy_registration::declarations::{Marker, declarations};
+use betterlite_router::strategy_registration::error::RegistrationError;
 use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
-use betterlite_server::routing::strategy_registration::catalog::{Admission, catalog_declarations};
+use betterlite_server::routing::strategy_registration::catalog::{
+    CatalogError, catalog_declarations,
+};
 use betterlite_server::routing::strategy_registration::start;
 use betterlite_server::server::chat_setup::chat_executor;
 use betterlite_server::server::shared_state::shared_from_process;
@@ -25,12 +29,15 @@ use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
 use rust_decimal::Decimal;
+use tokio::runtime::Handle;
 use tokio::time::timeout;
 
 use super::{
     HandleRouter, LiveRuntime, RouterSlots, backend_deployment, build, deployment, router, set_info,
 };
 use crate::deployment_sync::ports::DeploymentRouter as _;
+use crate::deployment_sync::router_port::catalog::upsert_live;
+use crate::deployment_sync::router_port::{Admission, UpsertError, reconcile};
 use crate::lifespan::router_boot::tests::support::test_client;
 
 const ADAPTIVE: &str = "auto_router/adaptive_router";
@@ -178,6 +185,50 @@ fn unset_slot_waits_for_start() {
     assert!(port.strategies.get().is_none());
     port.delete_deployment("db");
     assert!(port.model_ids().is_empty());
+}
+
+#[tokio::test]
+async fn single_thread_port() {
+    assert_eq!(reconcile(|| 7_u8), 7);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn write_yields_the_worker() {
+    let handle = Handle::current();
+    assert_eq!(reconcile(|| handle.block_on(ready(7_u8))), 7);
+}
+
+#[tokio::test]
+async fn typed_rejection_after_restore() {
+    let (state, port) = installed().await;
+    assert!(port.upsert_deployment(tiered(true)));
+    let mut invalid = adaptive("renamed", "complex");
+    set_info(
+        &mut invalid,
+        "unknown_catalog_key",
+        Json::Text("private".to_owned()),
+    );
+    let error = upsert_live(&port, invalid).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("model_list.2.model_info.unknown_catalog_key")
+    );
+    assert!(!error.to_string().contains("private"));
+    let UpsertError::Rejected(CatalogError::Config(ConfigError::Unsupported { paths })) = error
+    else {
+        panic!("lost the configuration error");
+    };
+    assert_eq!(paths, ["model_list.2.model_info.unknown_catalog_key"]);
+    assert_eq!(snapshots(&state)[0][0].router_name, "tiers");
+    let missing = backend_deployment("broken", "bad", ADAPTIVE);
+    let error = upsert_live(&port, missing).unwrap_err();
+    assert!(matches!(
+        error,
+        UpsertError::Rejected(CatalogError::Registration(
+            RegistrationError::MissingAdaptiveConfig
+        ))
+    ));
 }
 
 #[tokio::test]
