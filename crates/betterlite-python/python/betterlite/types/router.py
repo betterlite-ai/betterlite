@@ -83,11 +83,9 @@ def _lookup(model: str, provider: str | None = None) -> dict[str, JsonValue]:
     except ModelNotMappedError:
         return {}
 
-
 def _raw_entry(key: JsonValue) -> dict[str, JsonValue]:
     stored = None if key is None else betterlite.model_cost.get(_TEXT.validate_python(key))
     return {} if stored is None else _FIELDS.validate_python(stored)
-
 
 def _register(key: str, fields: dict[str, JsonValue], view: dict[str, JsonValue]) -> None:
     provider = fields.get("litellm_provider")
@@ -113,7 +111,6 @@ def _register(key: str, fields: dict[str, JsonValue], view: dict[str, JsonValue]
             case object():
                 merged[name] = value
     betterlite.model_cost[key] = merged
-
 
 def _inherit_rates(
     payload: dict[str, JsonValue], view: dict[str, JsonValue],
@@ -141,7 +138,6 @@ def _inherit_rates(
         case str() | int() | float() | list() | dict() | None:
             pass
 
-
 def _zero_pricing(params: dict[str, JsonValue]) -> None:
     rates = set(_router_types.SPECIAL_MODEL_INFO_PARAMS).union({
         "cache_creation_input_token_cost_above_1hr",
@@ -155,7 +151,6 @@ def _zero_pricing(params: dict[str, JsonValue]) -> None:
     params["search_context_cost_per_query"] = {
         f"search_context_size_{size}": 0.0 for size in ("low", "medium", "high")
     }
-
 
 def _price_model(info: dict[str, JsonValue], params: dict[str, JsonValue],
                  model_id: str) -> dict[str, JsonValue]:
@@ -184,7 +179,6 @@ def _price_model(info: dict[str, JsonValue], params: dict[str, JsonValue],
         _register(alias, shared, _lookup(alias))
     return payload
 
-
 def _resolve_source(source: JsonValue) -> None:
     match source:
         case {"parameters": dict() as fields}:
@@ -199,7 +193,6 @@ def _resolve_source(source: JsonValue) -> None:
         case str() | int() | float() | list() | dict() | None:
             pass
 
-
 def _active(info: dict[str, JsonValue]) -> bool:
     if (supported := info.get("supported_environments")) is None:
         return True
@@ -211,11 +204,9 @@ def _active(info: dict[str, JsonValue]) -> bool:
         raise ValueError("Invalid supported_environments entry")
     return environment in environments
 
-
 def _specificity(pattern: str) -> tuple[int, int]:
     complexity = sum(pattern.count(char) for char in "*+?\\^$|()")
     return len(pattern), complexity
-
 
 class PatternIndex:
     def __init__(self) -> None:
@@ -226,6 +217,15 @@ class PatternIndex:
         self.patterns.setdefault(pattern, []).append(deepcopy(row))
 
 class DeploymentCatalog:
+    @staticmethod
+    def restore_env(rows: list[dict[str, JsonValue]], deployments: list[CatalogRow]) -> None:
+        env = "supported_environments"
+        retained = {str(row["model_info"]["id"]): row["model_info"] for row in deployments}
+        for row in rows:
+            info = _FIELDS.validate_python(row["model_info"])
+            if (source := retained.get(str(info["id"]))) and env in source:
+                row["model_info"] = {**info, env: source[env]}
+
     def __init__(self, settings: str) -> None:
         self.rows: list[CatalogRow] = []
         self.names: set[str] = set()

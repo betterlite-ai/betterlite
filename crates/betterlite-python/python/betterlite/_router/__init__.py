@@ -9,7 +9,7 @@ from typing_extensions import override
 
 import betterlite
 from betterlite import _router_types as models
-from betterlite._completion.arguments import CallValue
+from betterlite._completion.arguments import JSON_OBJECT, CallValue
 from betterlite._native import NativeRouterEndpoints
 from betterlite._router import settings
 from betterlite._router.calls import Messages, RouterCalls, RouterStream, native_errors
@@ -167,6 +167,8 @@ class Router(RouterCalls, RouterEndpoints, RouterCatalog):
             if cooldown_time is None else cooldown_time
         )
         self.disable_cooldowns = disable_cooldowns
+        self.cache_responses = False if cache_responses is None else cache_responses
+        self.cache_kwargs = deepcopy(cache_kwargs)
         self.model_group_alias = {} if model_group_alias is None else deepcopy(model_group_alias)
         self.model_group_retry_policy = deepcopy(model_group_retry_policy)
         self.routing_strategy_args = deepcopy(routing_strategy_args)
@@ -175,10 +177,10 @@ class Router(RouterCalls, RouterEndpoints, RouterCatalog):
         self.set_verbose, self.debug_level = set_verbose, debug_level
         self.ignore_invalid_deployments = ignore_invalid_deployments
         self.auto_router_capability_limit = auto_router_capability_limit
-        self.fallback_access_check = fallback_access_check
-        self.fallback_budget_check = fallback_budget_check
-        self.enable_pre_call_checks = enable_pre_call_checks
-        self.enable_tag_filtering = enable_tag_filtering
+        self.fallback_access_check, self.fallback_budget_check = (
+            fallback_access_check, fallback_budget_check)
+        self.enable_pre_call_checks, self.enable_tag_filtering = (
+            enable_pre_call_checks, enable_tag_filtering)
         self.tag_filtering_match_any, self._prefix = tag_filtering_match_any, tag_routing_prefix
         self.default_max_parallel_requests = default_max_parallel_requests
         self.assistants_config, self.alerting_config = assistants_config, alerting_config
@@ -195,11 +197,10 @@ class Router(RouterCalls, RouterEndpoints, RouterCatalog):
         groups = background_health_check_model_groups  # ast-grep-ignore: no-long-names
         self.background_health_check_model_groups = None if groups is None else frozenset(groups)
         self.provider_budget_config = deepcopy(provider_budget_config)
-        self._init_state(text, cache_kwargs, cache_responses=cache_responses)
+        self._init_state(text)
         self.apply_default_settings()
 
-    def _init_state(self, text: str, cache_kwargs: dict[str, JsonValue],
-                    *, cache_responses: bool | None) -> None:
+    def _init_state(self, text: str) -> None:
         with native_errors():
             native = settings.native_router(text, TOOL_CALLS)
             RouterCalls.__init__(self, native)
@@ -217,10 +218,8 @@ class Router(RouterCalls, RouterEndpoints, RouterCatalog):
         self.team_model_to_deployment_indices = catalog.by_team
         self.team_public_model_names = frozenset(name for _, name in catalog.by_team)
         self.cache = betterlite.DualCache()
-        self.cache_responses = False if cache_responses is None else cache_responses
         if self.cache_responses and betterlite.cache is None:
             betterlite.cache = betterlite.Cache(type="local")
-        self.cache_kwargs = deepcopy(cache_kwargs)
         self.auto_routers: settings.Strategies = {}
         self.complexity_routers: settings.Strategies = {}
         self.adaptive_routers: settings.Strategies = {}
@@ -260,13 +259,14 @@ class Router(RouterCalls, RouterEndpoints, RouterCatalog):
     def discard(self) -> None:
         pass
 
-    @property
-    def tag_routing_prefix(self) -> str | None:
-        return self._prefix
-
-    @tag_routing_prefix.setter
-    def tag_routing_prefix(self, value: str | None) -> None:
-        self.update_settings(tag_routing_prefix=value)
+    def get_model_names(self, team_id: str | None = None) -> list[str]:
+        names: list[str] = []
+        for row in self.get_model_list():
+            if not (info := JSON_OBJECT.validate_python(row["model_info"])).get("team_id"):
+                names.append(str(row["model_name"]))
+            elif info["team_id"] == team_id and (public := info.get("team_public_model_name")):
+                names.append(str(public))
+        return names
 
     @property
     def retry_policy(self) -> RetryPolicy | None:

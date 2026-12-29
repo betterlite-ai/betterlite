@@ -67,6 +67,9 @@ class CallbackLists(BaseModel):
     failure: InstanceOf[list[Callback]] = pydantic.Field(alias="_async_failure_callback")
 
 class LatencyArgs(BaseModel):
+    ttl: float = 3600
+    lowest_latency_buffer: float = 0
+    max_latency_list_size: int = 10
     ttft_percentile: float | None = pydantic.Field(default=None, gt=0, le=1)
 
 def selector(kind: RoutingStrategy | None, args: _Setting) -> RoutingStrategy | None:
@@ -79,8 +82,6 @@ def selector(kind: RoutingStrategy | None, args: _Setting) -> RoutingStrategy | 
               | RoutingStrategy.USAGE_BASED_ROUTING_V2):
             if args is None:
                 raise TypeError("routing_strategy_args must be a mapping")
-            if kind is RoutingStrategy.LATENCY_BASED:
-                LatencyArgs.model_validate(args)
             return kind
 
 class Attributes(BaseModel):
@@ -104,8 +105,7 @@ class Attributes(BaseModel):
     @classmethod
     def publish(cls, catalog: NativeRouterCatalog, send: Callable[[str], str],
                 name: str, value: InitValue | RoutingStrategy) -> "Attributes":
-        candidate = {name: value}
-        timeout = cls.model_validate(candidate).timeout if name == "timeout" else None
+        timeout = cls.model_validate({name: value}).timeout if name == "timeout" else None
         if timeout is not None and timeout <= -1:
             message = f"timeout is a negative number of seconds: {int(timeout)}"
             raise ValueError(f"timeout failed: {message}")
@@ -113,8 +113,8 @@ class Attributes(BaseModel):
         try:
             send(to_json(((name, value),)).decode())
             if name != "model_group_alias":
-                candidate[name] = JSON_OBJECT.validate_json(catalog.get_settings()).get(name)
-            return cls.model_validate(candidate)
+                value = JSON_OBJECT.validate_json(catalog.get_settings()).get(name)
+            return cls.model_validate({name: value})
         except (NativeError, ValueError):
             # Native validation can reject a setting after storing it in the shared map.
             if name in before and JSON_OBJECT.validate_json(catalog.get_settings()) != before:
