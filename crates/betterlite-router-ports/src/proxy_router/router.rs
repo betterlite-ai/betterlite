@@ -26,8 +26,8 @@ use indexmap::IndexMap;
 use serde_json::value::RawValue;
 
 use super::build::{
-    BundledTables, CatalogIndexes, hf_client, inferred_names, log_initialized_models,
-    resolve_embedding_candidates,
+    BundledTables, CatalogIndexes, GROUP_INFO_CAPACITY, MODEL_INFO_CAPACITY, hf_client,
+    inferred_names, log_initialized_models, resolve_embedding_candidates,
 };
 use super::construction::{build_catalog, registered_cost_map};
 use super::error::ProxyRouterError;
@@ -38,12 +38,6 @@ use super::parts::RouterParts;
 
 // inferred_provider behind the wildcard lookup, boxed so the router outlives the lookup that answers it
 pub type InferredProvider = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
-
-// A cached group info entry per named group; DEFAULT_MAX_LRU_CACHE_SIZE in LiteLLM's router.
-const GROUP_INFO_CAPACITY: i64 = 64;
-
-// The same size for the resolved model info behind cached_deployment_model_info, its own lru in LiteLLM.
-const MODEL_INFO_CAPACITY: i64 = 64;
 
 // The proxy's one router: the catalog behind one lock, the router settings, the shared search tools, the response-cache flag and the usage Redis.
 pub struct ProxyRouter {
@@ -224,7 +218,9 @@ impl ProxyRouter {
         request: &LookupRequest<'_>,
     ) -> Result<CatalogMatch, CatalogLookupError> {
         let queries = self.catalog_queries(snapshot, indexes);
-        resolve_embedding_candidates(self, &queries, indexes, request)
+        let admitted = queries.is_recognized_model(request.model)
+            || snapshot.model_names.iter().any(|name| name.contains('*'));
+        resolve_embedding_candidates(self, snapshot, indexes, request, admitted)
     }
 
     // Router.model_group_alias as the policy engine reads it: each alias with the group it resolves to.

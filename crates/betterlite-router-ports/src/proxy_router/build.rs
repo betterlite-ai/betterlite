@@ -15,7 +15,6 @@ use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::provider_model_sets::ProviderModelSets;
 use betterlite_models::resolution::inferred::inferred_provider;
-use betterlite_router::catalog_queries::CatalogQueries;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::deployment_catalog::error::CatalogLookupError as LookupError;
@@ -38,6 +37,12 @@ use super::error::ProxyRouterError;
 use super::indexes::RouterIndexes;
 use super::parts::RouterParts;
 use super::router::{InferredProvider, ProxyRouter};
+
+// Router._get_model_group_info keeps at most this many groups in its lookup cache.
+pub(super) const GROUP_INFO_CAPACITY: i64 = 64;
+
+// The resolved deployment metadata uses the same default LRU capacity.
+pub(super) const MODEL_INFO_CAPACITY: i64 = 64;
 
 // load_config's green block: the header once, then every model name it read, invalid entries included.
 pub(super) fn log_initialized_models(entries: &[ModelEntry]) {
@@ -253,13 +258,11 @@ impl CandidateView for EmbeddingView<'_> {
 }
 pub(super) fn resolve_embedding_candidates(
     router: &ProxyRouter,
-    queries: &CatalogQueries<'_>,
+    catalog: &DeploymentCatalog,
     indexes: &RouterIndexes,
     request: &LookupRequest<'_>,
+    admitted: bool,
 ) -> Result<CatalogMatch, LookupError> {
-    let catalog = queries.lookup.catalog;
-    let admitted = queries.is_recognized_model(request.model)
-        || catalog.model_names.iter().any(|name| name.contains('*'));
     CatalogResolver {
         catalog,
         model_group_alias: &indexes.alias_targets(),
