@@ -21,6 +21,7 @@ use crate::router_call_contract::GenericCallExecutor;
 use crate::router_call_contract::GenericRequest;
 use crate::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
 use crate::router_completion::ports::Routing;
+use crate::router_completion::support::initial_hidden_params;
 use crate::router_completion::types::{
     AsyncAnswer, AttemptScope, Deployment, RouterError, Selection, SyncAnswer, SyncAttempt,
     SyncChunkStream,
@@ -44,12 +45,11 @@ pub(super) async fn text_completion(
     let group = JsonObject::from([(String::from(MODEL_GROUP), Json::Text(model.to_owned()))]);
     merge_metadata_into(&mut request, &group).map_err(|error| generic_from_router(error, None))?;
     let deployment = choose_text(calls, model, prompt, &mut request).await?;
-    let params = deployment.litellm_params.clone();
     let defaults = &calls.completion.settings.default_litellm_params;
     merge_router_defaults(&mut request, defaults)
         .map_err(|error| generic_from_router(error, None))?;
     let caching = calls.completion.settings.cache_responses;
-    let arguments = text_arguments(&params, prompt, caching, request);
+    let arguments = text_arguments(&deployment.litellm_params, prompt, caching, request);
     let complete = matches!(arguments.get("complete_response"), Some(Json::Bool(true)));
     let call = GenericRequest {
         call_type: String::from(TEXT_COMPLETION),
@@ -62,6 +62,7 @@ pub(super) async fn text_completion(
     match JsonStream::collect(answer).await {
         Err((error, true)) if !complete => Ok(SyncAnswer::Stream(Box::new(FailedText {
             model: model.to_owned(),
+            hidden: initial_hidden_params(&deployment, calls.completion.parts.api_base.as_ref()),
             error: Some(error),
         }))),
         Err((error, _)) => Err(generic_from_router(error, None)),
@@ -72,6 +73,7 @@ pub(super) async fn text_completion(
 // A Python generator raises a failure opening the text stream on its first read.
 struct FailedText {
     model: String,
+    hidden: JsonObject,
     error: Option<RouterError>,
 }
 
@@ -85,7 +87,7 @@ impl SyncChunkStream for FailedText {
     }
 
     fn hidden_params(&self) -> JsonObject {
-        JsonObject::new()
+        self.hidden.clone()
     }
 
     fn model(&self) -> &str {

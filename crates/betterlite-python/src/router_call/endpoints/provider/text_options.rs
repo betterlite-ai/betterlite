@@ -137,13 +137,12 @@ fn parameters<'call>(
         resolution: &session.context(&GlobalCredentials::default()),
         cost_map: &session.model_cost.load().cost_map,
     };
+    let supported = source.supported(model, Some(provider), None);
     Parameters {
         provider,
         model,
         global_drop_params,
-        supported: source
-            .supported(model, Some(provider), None)
-            .unwrap_or_default(),
+        supported: supported.unwrap_or_default(),
         capabilities: &session.catalog,
         catalog: &session.capabilities,
         defaults: DeploymentDropPolicy::default(),

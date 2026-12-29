@@ -25,10 +25,9 @@ use super::failure::{CompletionFailure, INTERNAL_ERROR};
 use crate::agent_and_diffusion_hosts::inception_fim::resolve;
 use crate::chat::StreamOptions;
 use crate::chat::deployment::ChatDeployment;
+use crate::text_completion_request::CompletionRequestError;
 use crate::text_completion_request::extra_body::EXTRA_BODY_PARAMS;
-use crate::text_completion_request::{
-    CompletionPrompt, CompletionRequest, CompletionRequestError, PromptRefusal,
-};
+use crate::text_completion_request::{CompletionPrompt, CompletionRequest, PromptRefusal};
 use crate::text_completion_transport::call::TextCompletionRequest as TransportRequest;
 
 const MISSING_PROMPT: &str =

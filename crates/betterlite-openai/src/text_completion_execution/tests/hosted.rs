@@ -723,3 +723,39 @@ async fn prepared_options_are_final() {
         .unwrap();
     assert_eq!(built.optional_params, options);
 }
+
+#[tokio::test]
+async fn together_checks_before_mapping() {
+    let request =
+        CompletionRequest::parse(br#"{"prompt":"cat","context_management":{"edits":[]}}"#).unwrap();
+    let result = executor()
+        .text_transport(
+            &unsupported(TOGETHER_MODEL),
+            &request,
+            false,
+            &Settings::default(),
+        )
+        .await;
+    let Err(failure) = result else {
+        panic!("expected unsupported parameter")
+    };
+    assert_eq!(failure.status, 400);
+    assert!(failure.message.contains("['context_management']"));
+}
+
+#[tokio::test]
+async fn allowed_only_if_supplied() {
+    let request = CompletionRequest::parse(
+        br#"{"prompt":"cat","allowed_openai_params":["max_completion_tokens","tool_choice"],"tool_choice":"required"}"#,
+    ).unwrap();
+    let model = unsupported("fireworks_ai/firerouter/long-context");
+    let built = executor()
+        .text_transport(&model, &request, false, &Settings::default())
+        .await
+        .unwrap();
+    assert_eq!(built.optional_params.len(), 1);
+    assert_eq!(
+        built.optional_params.get("tool_choice"),
+        Some(&Value::from("any"))
+    );
+}

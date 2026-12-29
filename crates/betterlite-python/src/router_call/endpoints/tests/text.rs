@@ -912,7 +912,9 @@ mod text {
         };
         assert_eq!(stream.model(), model);
         assert_eq!(stream.provider(), Some("together_ai"));
-        assert!(stream.hidden_params().is_empty());
+        let first = arguments(r#"{"model_id":"first"}"#);
+        let hidden = stream.hidden_params();
+        assert_eq!(hidden.get("model_id"), first.get("model_id"));
         if action == "close" {
             stream.close();
         } else {

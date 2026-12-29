@@ -114,11 +114,8 @@ impl Parameters<'_> {
         let chat = serde_json::from_value(Value::Object(fields)).map_err(invalid)?;
         let call = CallType::ChatCompletion;
         // The gateway uses the config directly. Fireworks additionally resolves router family aliases.
-        let listed = if self.supported.is_empty() || self.provider == "fireworks_ai" {
-            names
-        } else {
-            &[]
-        };
+        let use_config = self.supported.is_empty() || self.provider == "fireworks_ai";
+        let listed = if use_config { names } else { &[] };
         let result = map_listed_parameters(listed, self.model, call, &chat, policy)
             .map_err(|error| refusal(error, self.provider))?;
         for key in result.dropped_fields {
