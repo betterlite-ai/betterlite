@@ -22,6 +22,7 @@ use betterlite_openai::{
 };
 use betterlite_redact::secret::Redactor;
 use betterlite_router::chat_stream_fallback::ports::mid_stream_failure;
+use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::router_call_contract::{GenericStream, error::FailureCause};
 use betterlite_sdk::router_completion::types::{RouterError, RouterStream};
@@ -292,4 +293,10 @@ pub(in crate::router_call::endpoints) fn chat_handoff(body: &Json) -> Option<(Js
     let messages = object_field(body, "router_chat_messages")?.clone();
     let complete = object_field(body, "complete_response") == Some(&Json::Bool(true));
     Some((messages, complete))
+}
+
+pub(in super::super) fn prepare_chat(args: &mut RequestMap, model: String, messages: Json) {
+    args.insert("messages".to_owned(), messages);
+    args.insert("model".to_owned(), Json::Text(model));
+    args.shift_remove("complete_response");
 }

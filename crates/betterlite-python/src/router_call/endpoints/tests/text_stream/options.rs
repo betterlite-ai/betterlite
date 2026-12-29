@@ -1,3 +1,18 @@
+#[test]
+fn endpoint_text_stream_chat_args() {
+    use super::provider::text_stream::prepare_chat;
+
+    let mut args = arguments(
+        r#"{"model":"provider-name","messages":[],"complete_response":true,"stream":true}"#,
+    );
+    let expected = arguments(
+        r#"{"model":"public","messages":[{"role":"user","content":"cat"}],"stream":true}"#,
+    );
+    let messages = expected.get("messages").unwrap().clone();
+    prepare_chat(&mut args, "public".to_owned(), messages);
+    assert_eq!(args, expected);
+}
+
 #[tokio::test]
 async fn endpoint_text_stream_details() {
     let details = r#""total_tokens":12,"prompt_tokens_details":{"cached_tokens":2},"completion_tokens_details":{"reasoning_tokens":4}"#;

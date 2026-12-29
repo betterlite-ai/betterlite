@@ -3,7 +3,7 @@ pub(super) mod provider;
 pub(super) mod request;
 mod tests;
 mod wiring;
-use self::provider::text_stream::{Live, caller_error, chat_handoff};
+use self::provider::text_stream::{Live, caller_error, chat_handoff, prepare_chat};
 use self::provider::{relay::Relay, text_reply};
 use self::request::{Call, Request, Routed};
 use super::convert::{ConvertError, NativeErrorPayload, VALUE_ERROR};
@@ -209,9 +209,7 @@ impl Endpoints {
         messages: Json,
         complete: bool,
     ) -> PyResult<Py<PyAny>> {
-        args.insert("messages".to_owned(), messages);
-        args.insert("model".to_owned(), Json::Text(model));
-        args.shift_remove("complete_response");
+        prepare_chat(&mut args, model, messages);
         let answer = self
             .completion
             .acompletion(args, None, None)
