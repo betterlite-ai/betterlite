@@ -1,7 +1,7 @@
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_models::decisions::Json;
 use betterlite_openai::moderation_request::ModerationInput;
-use betterlite_openai::text_completion_execution::http::headers::{Headers, ScopedHeaders};
+use betterlite_openai::text_completion_execution::http::headers::{ExtraHeaders, ScopedHeaders};
 use betterlite_openai::text_completion_execution::request::{accepts, prepared::PreparedOptions};
 use betterlite_openai::text_completion_request::{CompletionPrompt, CompletionRequest};
 use betterlite_sdk::call_wrapper::error::{class_name, class_status};
@@ -57,7 +57,7 @@ pub(crate) struct TextArguments {
     pub(crate) provider_options: PreparedOptions,
     #[serde(flatten)]
     pub(crate) scoped_headers: ScopedHeaders,
-    pub(crate) extra_headers: Option<Headers>,
+    pub(crate) extra_headers: Option<ExtraHeaders>,
     #[serde(flatten)]
     pub(crate) extra: IndexMap<String, Json>,
 }

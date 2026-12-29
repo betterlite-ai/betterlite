@@ -6,7 +6,7 @@ use crate::server::chat_setup::entry::RowInputs;
 use crate::state::azure_runtime;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::{reply::reply, server::serve as serve_http};
-use betterlite_models::{decisions::Json, model_registration::JsonObject};
+use betterlite_models::{decisions::Json, model_registration::JsonObject, source::CatalogStore};
 
 const HOSTED_CHAT_STREAM: &str = concat!(
     "data: {\"id\":\"chunk-1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"upstream\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"answer\"},\"finish_reason\":\"stop\"}]}\n\n",
@@ -73,11 +73,10 @@ fn dynamic_deployment_preserves_configured_base_model() {
     let loaded = config(
         "model_list:\n  - model_name: hosted-text\n    litellm_params: {model: together_ai/custom, api_key: oracle-key}\n",
     );
-    let state = state_for(&loaded);
     let rows = RowInputs::new(
         &loaded,
         BTreeMap::new(),
-        Arc::clone(&state.executor.model_cost),
+        Arc::new(CatalogStore::bundled()),
         Arc::new(azure_runtime::build(&loaded)),
     );
     let params = JsonObject::from([(
@@ -98,14 +97,14 @@ async fn caller_base_model_supports_reasoning_on_a_hosted_model(#[case] hint: &s
     let source = format!(
         "model_list:\n  - model_name: hosted-text\n    litellm_params: {{model: together_ai/custom, api_base: 'http://{address}/v1', api_key: oracle-key}}\n"
     );
-    let body = format!(
+    let request_body = format!(
         r#"{{"model":"hosted-text","prompt":"hello","reasoning_effort":"low","extra_headers":{{"Authorization":"Bearer caller-credential"}},{hint}}}"#
     );
     let answer = answered(
         state_for(&config(&source)),
         listener,
         "/v1/completions",
-        &body,
+        &request_body,
         (200, HOSTED_TEXT_REPLY),
     )
     .await;

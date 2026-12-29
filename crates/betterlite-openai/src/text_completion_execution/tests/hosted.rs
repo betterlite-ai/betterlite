@@ -13,7 +13,7 @@ use tokio::net::TcpListener;
 
 use super::super::catalog::{CompletionRoute, route_for};
 use super::super::failure::{CompletionFailure, PreparationError};
-use super::super::http::headers::HeaderSecret;
+use super::super::http::headers::{ExtraHeaders, HeaderSecret};
 use super::super::log::TracingCompletionLog;
 use super::super::request::prepared::PreparedText;
 use super::super::{CompletionCallAnswer, CompletionExecutor, CompletionSend, TRANSFORMS};
@@ -629,7 +629,7 @@ async fn headers_and_body_options(#[case] model: &str) {
 #[tokio::test]
 async fn merged_header_limits(#[case] count: usize, #[case] length: usize, #[case] accepted: bool) {
     let mut request = completion(r#""hello""#);
-    request.extra_headers = Some(
+    request.extra_headers = Some(ExtraHeaders(
         (0..count)
             .map(|id| {
                 (
@@ -638,7 +638,7 @@ async fn merged_header_limits(#[case] count: usize, #[case] length: usize, #[cas
                 )
             })
             .collect(),
-    );
+    ));
     let result = executor()
         .text_transport(
             &unsupported(TOGETHER_MODEL),

@@ -15,7 +15,7 @@ use betterlite_models::identity::provider_id::ProviderId::{
 };
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_openai::text_completion_execution::failure::PreparationError;
-use betterlite_openai::text_completion_execution::http::headers::{Headers, ScopedHeaders};
+use betterlite_openai::text_completion_execution::http::headers::{ExtraHeaders, ScopedHeaders};
 use betterlite_openai::text_completion_execution::request::{
     self, Parameters, prepared::PreparedOptions,
 };
@@ -133,7 +133,7 @@ async fn filter(
     (provider, model): (&str, &str),
     session: &TextSession,
     global: bool,
-    (scoped, extra): (&ScopedHeaders, Option<&Headers>),
+    (scoped, extra): (&ScopedHeaders, Option<&ExtraHeaders>),
 ) -> Result<PreparedOptions, GenericError> {
     let result = if let Ok(
         id @ (FireworksAi | TogetherAi | TextCompletionOpenai | TextCompletionInception),

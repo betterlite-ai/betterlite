@@ -1,4 +1,4 @@
-use super::http::headers::{Headers, ScopedHeaders};
+use super::http::headers::{ExtraHeaders, ScopedHeaders};
 use crate::chat::deployment::request_params::merged_request;
 use crate::fireworks_ai_chat_params::supported::accepts_text_param;
 use crate::fireworks_ai_text_completion::extra_body::map_extra_body_params;
@@ -87,10 +87,12 @@ pub(super) fn fim_request(
 ) -> Result<(), CompletionFailure> {
     // text_completion takes token ids only for the openai, azure and codestral text providers
     if let CompletionPrompt::Tokens(_) | CompletionPrompt::TokenLists(_) = request.prompt {
-        return Err(CompletionFailure::new(500, None, MISSING_PROMPT.to_owned()));
+        let message = String::from(MISSING_PROMPT);
+        return Err(CompletionFailure::new(500, None, message));
     }
-    resolve(built, agent_hosts)
-        .map_err(|error| CompletionFailure::new(400, INVALID_TYPE, error.to_string()))
+    resolve(built, agent_hosts).map_err(|error| {
+        CompletionFailure::new(400, Some(INVALID_REQUEST_ERROR), error.to_string())
+    })
 }
 
 // Preserve insertion order inside header dictionaries across both typed boundaries.
@@ -115,14 +117,10 @@ pub struct Parameters<'call> {
 struct Controls {
     drop_params: Option<Json>,
     allowed_openai_params: Option<Vec<String>>,
-    #[serde(rename = "additional_drop_params")]
-    paths: Option<Vec<String>>,
+    additional_drop_params: Option<Vec<String>>,
 }
 
-pub(crate) fn usage<'de, D>(de: D) -> Result<Option<StreamOptions>, D::Error>
-where
-    D: Deserializer<'de>,
-{
+pub(crate) fn usage<'de, D: Deserializer<'de>>(de: D) -> Result<Option<StreamOptions>, D::Error> {
     #[derive(Deserialize)]
     struct View {
         stream_options: Option<Usage>,
@@ -180,13 +178,14 @@ where
 
 pub async fn prepare(
     mut config: Parameters<'_>,
-    mut params: Params,
-    (scoped, extra): (&ScopedHeaders, Option<&Headers>),
+    mut fields: Params,
+    (scoped, extra): (&ScopedHeaders, Option<&ExtraHeaders>),
 ) -> Result<PreparedOptions, Error> {
     let provider = <&str>::from(config.provider);
-    let controls: Controls = convert(&params)?;
+    let controls: Controls = convert(&fields)?;
     let defaults = &config.defaults.additional_drop_params;
-    let paths = controls.paths.as_deref().unwrap_or(defaults);
+    let requested = controls.additional_drop_params.as_deref();
+    let paths = requested.unwrap_or(defaults);
     check_size("additional_drop_params", paths.iter().map(String::len))?;
     let drop_params = DropParams {
         global: config.global_drop_params,
@@ -194,7 +193,7 @@ pub async fn prepare(
             .or(config.defaults.drop_params)
             .unwrap_or(false),
     };
-    let processed = preprocess(&mut params, provider, paths);
+    let processed = preprocess(&mut fields, provider, paths);
     let allowed = controls.allowed_openai_params.unwrap_or_default();
     check_size("allowed_openai_params", allowed.iter().map(String::len))?;
     let input = processed.non_default_params;
@@ -205,15 +204,12 @@ pub async fn prepare(
         openai_params: &STANDARD.split_whitespace().collect::<Vec<_>>(),
         additional_drop_params: paths,
     };
-    let mut output = filtered(mapped, &specific)?;
+    let mut params = filtered(mapped, &specific)?;
     if config.provider == ProviderId::FireworksAi {
-        output = map_extra_body_params(&mut config.capabilities, config.model, &output).await;
+        params = map_extra_body_params(&mut config.capabilities, config.model, &params).await;
     }
-    let headers = scoped.prepare(extra, &params, provider)?;
-    Ok(PreparedOptions {
-        params: output,
-        headers,
-    })
+    let headers = scoped.prepare(extra, &fields, provider)?;
+    Ok(PreparedOptions { params, headers })
 }
 
 fn preprocess(params: &mut Params, provider: &str, paths: &[String]) -> PreProcessed {

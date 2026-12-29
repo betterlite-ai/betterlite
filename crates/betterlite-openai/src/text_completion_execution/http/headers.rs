@@ -10,12 +10,11 @@ use betterlite_models::headers::affinity::add_provider_affinity_header;
 use http::HeaderValue;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize, Serializer};
 use serde_with::{OneOrMany, serde_as};
 use subtle::ConstantTimeEq as _;
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(transparent)]
 pub struct HeaderSecret(pub SecretString);
 
 impl PartialEq for HeaderSecret {
@@ -26,6 +25,17 @@ impl PartialEq for HeaderSecret {
 }
 
 pub type Headers = IndexMap<String, HeaderSecret>;
+
+// Only the text-to-chat bridge serializes this field. Prepared headers stay secret.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct ExtraHeaders(pub(crate) Headers);
+
+impl Serialize for ExtraHeaders {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let fields = self.0.iter();
+        serializer.collect_map(fields.map(|(name, value)| (name, value.0.expose_secret())))
+    }
+}
 
 #[serde_as]
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -45,12 +55,12 @@ struct ProviderHeader {
 impl ScopedHeaders {
     pub fn prepare(
         &self,
-        extra: Option<&Headers>,
+        extra: Option<&ExtraHeaders>,
         params: &Params,
         provider: &str,
     ) -> Result<Headers, CompletionFailure> {
         let mut headers = self.headers.clone().unwrap_or_default();
-        headers.extend(extra.cloned().into_iter().flatten());
+        headers.extend(extra.into_iter().flat_map(|fields| fields.0.clone()));
         for entry in self.provider_specific_header.iter().flatten() {
             let mut scopes = entry.custom_llm_provider.split(',');
             if scopes.any(|scope| scope.trim() == provider) {

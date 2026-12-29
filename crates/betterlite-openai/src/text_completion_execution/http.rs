@@ -155,15 +155,13 @@ impl HttpCompletionSdk {
                 header_value("openai-organization", organization)?,
             );
         }
-        let fields: Vec<(String, HeaderSecret)> = match extra {
-            Some(fields @ Value::Object(_)) => serde_json::from_value::<Headers>(fields)
+        let fields: Vec<(String, HeaderSecret)> = match extra.unwrap_or_default() {
+            fields @ Value::Object(_) => serde_json::from_value::<Headers>(fields)
                 .map_err(sdk_other)?
                 .into_iter()
                 .collect(),
-            Some(pairs @ Value::Array(_)) => serde_json::from_value(pairs).map_err(sdk_other)?,
-            None | Some(Value::Bool(_) | Value::Null | Value::Number(_) | Value::String(_)) => {
-                Vec::new()
-            }
+            pairs @ Value::Array(_) => serde_json::from_value(pairs).map_err(sdk_other)?,
+            Value::Bool(_) | Value::Null | Value::Number(_) | Value::String(_) => Vec::new(),
         };
         let mut overridden = HashSet::new();
         let legacy = fields.iter().map(|(name, value)| (name, value));
