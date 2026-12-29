@@ -15,6 +15,7 @@ use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::router_core::error::RoutingError;
 use betterlite_router::router_core::services::{CoolingDeploymentsFuture, RouteServices};
 use betterlite_router::router_runtime_settings::applied::AppliedSettings;
+use betterlite_router::routing_timeouts::seconds::Seconds as TimeoutSeconds;
 use betterlite_router::static_eligibility::error::EligibilityError;
 use betterlite_router::static_eligibility::rpm::RateLimited;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy as DispatchStrategy;
@@ -138,6 +139,62 @@ fn applied_router_chains_are_empty_without_a_router() {
         config: cooled_walk(two_deployments(), Arc::new(Services)).config,
     };
     assert_eq!(walk.router_chains(), RouterChains::default());
+}
+
+#[rstest]
+#[case::ordinary(false, &[], "12.0")]
+#[case::streaming(true, &[], "20.0")]
+#[case::updated(false, &[("timeout", "17")], "17.0")]
+#[case::updated_streaming(true, &[("timeout", "17")], "20.0")]
+#[tokio::test]
+async fn applied_completion_timeouts_reach_both_targets(
+    #[case] stream: bool,
+    #[case] applied: &[(&str, &str)],
+    #[case] expected: &str,
+) {
+    let router = two_deployments();
+    let mut walk = cooled_walk(Arc::clone(&router), Arc::new(Services));
+    let timeouts = &mut Arc::get_mut(&mut walk.config).unwrap().timeouts;
+    timeouts.timeout = TimeoutSeconds(12.0_f64);
+    timeouts.stream_timeout = Some(TimeoutSeconds(20.0_f64));
+    let target = Arc::new(Target::default());
+    let mut gateway = completion(
+        Arc::clone(&router),
+        Arc::clone(&target),
+        Arc::new(walk),
+        Arc::new(UnmanagedPrompts),
+    );
+    Arc::get_mut(&mut gateway.settings)
+        .unwrap()
+        .default_litellm_params =
+        serde_json::from_str(r#"{"timeout":30,"stream_timeout":10}"#).unwrap();
+    install_applied(&router, applied);
+    let mut request = chat_request("chat");
+    request.insert(String::from("stream"), Json::Bool(stream));
+    gateway
+        .completion(request.clone(), None, None)
+        .await
+        .unwrap();
+    gateway.acompletion(request, None, None).await.unwrap();
+    let value: Json = serde_json::from_str(expected).unwrap();
+    let calls = lock(&target.seen);
+    let [sync, asynchronous] = calls.as_slice() else {
+        panic!("expected both completion targets");
+    };
+    assert_eq!(sync.get("timeout"), Some(&value));
+    assert_eq!(asynchronous.get("timeout"), Some(&value));
+}
+
+#[test]
+fn completion_timeouts_keep_startup_values_without_a_router() {
+    let mut walk = cooled_walk(two_deployments(), Arc::new(Services));
+    walk.source = Arc::new(Absent);
+    let timeouts = &mut Arc::get_mut(&mut walk.config).unwrap().timeouts;
+    timeouts.request_timeout = Some(TimeoutSeconds(4.0_f64));
+    let effective = walk.router_timeouts();
+    assert_eq!(effective.timeout, Number::from_f64(600.0_f64));
+    assert_eq!(effective.request_timeout, Number::from_f64(4.0_f64));
+    assert_eq!(effective.stream_timeout, None);
 }
 
 #[tokio::test]

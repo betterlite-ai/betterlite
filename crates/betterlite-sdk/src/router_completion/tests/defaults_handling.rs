@@ -20,7 +20,8 @@ type Slot = Option<Box<dyn DeploymentSlot>>;
 impl DeploymentClients for TestLookup {
     fn update(&self, deployment: &Deployment, request: &mut RequestMap) -> Result<(), RouterError> {
         let base = deployment.litellm_params["api_base"].clone();
-        merge_metadata(request, "metadata", object(&[("api_base", base)]))
+        let fields = object(&[("api_base", base), ("team", text("deployment"))]);
+        merge_metadata(request, "metadata", fields)
     }
 
     fn sync_client(&self, _: &Deployment, request: &RequestMap) -> Json {
@@ -193,9 +194,11 @@ async fn run(harness: &Harness, call: RequestMap, sync: bool) -> Result<RequestM
 #[tokio::test]
 async fn empty_and_invalid_defaults(#[case] sync: bool) {
     let plain = Harness::new(settings(), deployment("group", "dep-model"));
+    lock(&plain.fallbacks.timeouts).timeout = Some(Number::from(12_u32));
     let call = chat_request("group");
     let args = run(&plain, call.clone(), sync).await.unwrap();
     assert!(!args.contains_key("metadata"));
+    assert!(!args.contains_key("timeout"));
     let mut options = settings();
     options.default_litellm_params = object(&[("metadata", text("invalid"))]);
     let harness = Harness::new(options, deployment("group", "dep-model"));
