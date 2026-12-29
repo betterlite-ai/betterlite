@@ -796,13 +796,21 @@ fn follow_registration_spelling() {
     check_cache(&router, None, 2);
 }
 
-#[test]
-fn follow_full_registry() {
+#[rstest]
+#[case::historical(
+    r#"{"openrouter/zebra":{"litellm_provider":"openrouter","mode":"chat",
+    "input_cost_per_token":2}}"#
+)]
+#[case::active(
+    r#"{"openrouter/zebra":{"litellm_provider":"openrouter","mode":"chat",
+    "input_cost_per_token":2},"zebra":{"litellm_provider":"openrouter","mode":"chat"}}"#
+)]
+fn follow_full_registry(#[case] catalog: &str) {
     let router = build(
         WILDCARD,
         r#"{"zebra":{"litellm_provider":"openrouter","mode":"chat"}}"#,
     );
-    swap(&router, &FRESH.replace("fresh", "zebra"));
+    swap(&router, catalog);
     let mut registry = router.registry.lock().unwrap();
     let filler = (0_usize..19_998)
         .map(|index| format!("old-{index}"))
@@ -827,17 +835,20 @@ fn follow_full_registry() {
     let active = &costs.history[&ProviderModelSet::Openrouter];
     assert!(active.contains_key("zebra"));
     assert!(active.contains_key("night-id"));
-    assert_eq!(
-        candidates(&router, "zebra"),
-        BTreeSet::from(["wild".to_owned()])
-    );
+    let expected = BTreeSet::from(["wild".to_owned()]);
+    assert_eq!(candidates(&router, "zebra"), expected);
+    swap(&router, "{}");
+    assert_eq!(candidates(&router, "zebra"), expected);
 }
 
 #[rstest]
 #[case::reasoning("reasoning_effort")]
 #[case::web_search("web_search_options")]
 fn follow_hosted_capabilities(#[case] name: &str) {
-    let router = build("[]", "{}");
+    let router = build(
+        "[]",
+        r#"{"perplexity/capable-model":{"litellm_provider":"cohere_chat","mode":"chat"}}"#,
+    );
     let capable = r#"{"perplexity/capable-model":{"litellm_provider":"perplexity","mode":"chat",
         "supports_reasoning":true,"supports_web_search":true}}"#;
     let plain = r#"{"perplexity/capable-model":{"litellm_provider":"perplexity","mode":"chat"}}"#;
@@ -851,8 +862,67 @@ fn follow_hosted_capabilities(#[case] name: &str) {
     };
     swap(&router, capable);
     assert!(supported());
+    assert_eq!(
+        (router.inferred)("cohere/perplexity/capable-model").as_deref(),
+        Some("cohere_chat")
+    );
     swap(&router, plain);
     assert!(!supported());
+}
+
+#[rstest]
+#[case::declared("gpt-41", "custom")]
+#[case::responses("responses/gpt-41", "custom")]
+#[case::identifier("other", "azure/gpt-41")]
+fn follow_shared_alias(#[case] model: &str, #[case] id: &str) {
+    let entries = format!(
+        r#"[
+        {{"model_name":"night","litellm_params":{{"model":"openrouter/gpt-4.1"}},
+          "model_info":{{"id":"night-id","off_peak_pricing":{{"input_cost_per_token":1}}}}}},
+        {{"model_name":"service","litellm_params":{{"model":"{model}","custom_llm_provider":"azure"}},
+          "model_info":{{"id":"{id}","supports_reasoning":true}}}}
+    ]"#
+    );
+    let router = build(&entries, "{}");
+    swap(
+        &router,
+        r#"{
+        "openrouter/gpt-4.1":{"litellm_provider":"openrouter","mode":"chat","input_cost_per_token":2},
+        "gpt-4.1":{"litellm_provider":"vertex_ai-chat-models","mode":"chat","supports_reasoning":false}
+    }"#,
+    );
+    assert_eq!(
+        price(&registered(&router, "night-id")),
+        Decimal::from(2_u32)
+    );
+    assert_eq!(
+        registered(&router, "azure/gpt-41")["supports_reasoning"],
+        Json::Bool(true)
+    );
+    assert_eq!(
+        registered(&router, "gpt-4.1")["supports_reasoning"],
+        Json::Bool(false)
+    );
+}
+
+#[test]
+fn follow_prunes_aliased_tier() {
+    let router = build(
+        r#"[{"model_name":"service","litellm_params":{"model":"azure/deploy"},
+            "model_info":{"id":"custom","base_model":"ada","input_cost_per_token":4}}]"#,
+        r#"{"mistral/ada":{"litellm_provider":"mistral","mode":"chat"}}"#,
+    );
+    fill_history(&router);
+    swap(
+        &router,
+        r#"{"azure/ada":{"litellm_provider":"openai","mode":"chat","input_cost_per_token_priority":7}}"#,
+    );
+    assert_eq!(
+        registered(&router, "custom")[TIER],
+        Json::Number(Number::from(7_u64))
+    );
+    assert_eq!((router.inferred)("azure/ada").as_deref(), Some("openai"));
+    assert!(!router.cost_map_snapshot().entries.contains_key("ada"));
 }
 
 #[test]
