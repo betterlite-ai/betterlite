@@ -151,6 +151,14 @@ async fn a_unique_row_reuses_the_startup_client_unless_tls_changes() {
         .await
         .unwrap();
     assert!(Arc::ptr_eq(&shared, &chat.picker.client.calls));
+    request.insert("mock_timeout".to_owned(), Json::Bool(false));
+    let suppressed_timeout = chat
+        .picker
+        .attempt_calls(&state.executor.deployments[0], &request)
+        .await
+        .unwrap();
+    assert!(!Arc::ptr_eq(&suppressed_timeout, &shared));
+    request.shift_remove("mock_timeout");
     request.insert("ssl_verify".to_owned(), Json::Bool(false));
     let changed = chat
         .picker
