@@ -1,6 +1,7 @@
 use std::mem;
 
 use betterlite_http::{error::HttpError, proxy::limits::TransportLimits};
+use betterlite_logging::fields::usage::{parse::usage_from_mapping, project::usage_json};
 use betterlite_openai::{
     stream::chunk::{Choice, Chunk, ChunkError, Delta},
     text_completion_stream::without_nulls,
@@ -10,8 +11,8 @@ use betterlite_streaming::collected_assembly::silent::{NoCosts, silent_hooks};
 use betterlite_streaming::stream_chunk_shaping::usage_totals::{
     calculate_total_usage, resolve_provider_reported_cost,
 };
-use betterlite_streaming::stream_usage_assembly::UsageTokenCounter;
 use betterlite_streaming::stream_usage_assembly::wire::{Usage, UsageRecord as StreamTokens};
+use betterlite_streaming::stream_usage_assembly::{UsageAssemblyError, UsageTokenCounter};
 use betterlite_streaming::streamed_response_assembly::{
     AssemblyError, Request, response::Response, stream_chunk_builder,
 };
@@ -22,7 +23,7 @@ use thiserror::Error;
 
 use super::{Json, JsonObject, Projected, StreamRecord, nonempty};
 use crate::bedrock_dispatch::frames::projection::{UsageMode, parse_body};
-use crate::openai_dispatch::{Incoming, Report, ReportedCost};
+use crate::openai_dispatch::{Incoming, Report, ReportedCost, ReportedUsage};
 
 #[derive(Debug, Error)]
 pub enum ClosingError {
@@ -90,7 +91,6 @@ impl Accumulator {
             .checked_sub(event.len())
             .ok_or_else(|| serde_json::Error::custom("chat stream exceeded the body limit"))?;
         let incoming: Incoming<StreamTokens> = serde_json::from_slice(event)?;
-        let given = incoming.body.contains_key("system_fingerprint");
         let Some(mut projected) = parse_body(incoming.body, &self.assembly_model, true)? else {
             return Ok((None, None));
         };
@@ -109,7 +109,7 @@ impl Accumulator {
             report.tokens
         });
         let model = &projected.chunk.model;
-        let mut private = if usage.is_some() {
+        let private = if usage.is_some() {
             Some(log_frame(event, show.then_some(&body), model)?)
         } else {
             show.then(|| body.clone())
@@ -120,12 +120,7 @@ impl Accumulator {
             chunks.push(serde_json::from_slice(&record)?);
         }
         let _discarded = projected.chunk.service_tier.take_if(|_| !show);
-        let fingerprint = self.keep_identity(projected.chunk, alias, &mut body, given);
-        if let Some(record) = &mut private
-            && let Some(value) = fingerprint
-        {
-            record.insert("system_fingerprint".to_owned(), Json::Text(value));
-        }
+        self.keep_identity(projected.chunk, alias, &mut body);
         Ok((show.then_some(body), private))
     }
 
@@ -168,26 +163,17 @@ impl Accumulator {
             && matches!(error, HttpError::Request(_))
     }
 
-    fn keep_identity(
-        &mut self,
-        mut chunk: Chunk,
-        alias: &str,
-        body: &mut JsonObject,
-        given: bool,
-    ) -> Option<String> {
+    fn keep_identity(&mut self, mut chunk: Chunk, alias: &str, body: &mut JsonObject) {
         if !alias.is_empty() {
             alias.clone_into(&mut chunk.model);
             body.insert("model".to_owned(), Json::Text(chunk.model.clone()));
         }
-        if let Some(previous) = self.closing.take() {
-            if !given {
-                chunk.system_fingerprint = previous.system_fingerprint;
-            }
-            chunk.service_tier = chunk.service_tier.or(previous.service_tier);
-        }
-        let next = chunk.system_fingerprint.clone();
+        chunk.service_tier = chunk.service_tier.or_else(|| {
+            self.closing
+                .take()
+                .and_then(|previous| previous.service_tier)
+        });
         self.closing = Some(chunk);
-        next
     }
 
     pub async fn finish(
@@ -216,9 +202,14 @@ impl Accumulator {
         body.choices = vec![empty(None)];
         let mut assembled = match finished.assemble(counter, body.created).await {
             Ok(usage) => usage,
-            Err(error @ ClosingError::Assembly(AssemblyError::Usage(_))) => return Err(error),
+            Err(
+                error @ ClosingError::Assembly(AssemblyError::Usage(
+                    UsageAssemblyError::ServerToolUse { .. },
+                )),
+            ) => return Err(error),
             Err(error) => {
                 tracing::warn!(%error, "using reported totals after stream assembly failed");
+                body.service_tier = None;
                 reported_totals(chunks)?
             }
         };
@@ -256,10 +247,14 @@ pub fn reported_totals(chunks: &[StreamRecord]) -> serde_json::Result<Usage> {
     let reports: Vec<_> = chunks
         .iter()
         .filter_map(|record| {
-            let report = Report {
-                body: (),
-                usage: record.usage.as_ref()?,
+            let raw = serde_json::to_vec(record.usage.as_ref()?).ok()?;
+            let decoded: ReportedUsage<JsonObject> = serde_json::from_slice(&raw).ok()?;
+            let normalized = usage_from_mapping(&decoded.tokens).ok()?;
+            let usage = ReportedUsage {
+                cost: decoded.cost,
+                tokens: usage_json(&normalized),
             };
+            let report = Report { body: (), usage };
             serde_json::from_slice(&serde_json::to_vec(&report).ok()?).ok()
         })
         .collect();

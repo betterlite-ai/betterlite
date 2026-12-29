@@ -364,6 +364,53 @@ async fn supplied_counts_skip_estimation() {
     assert_eq!(billed.pointer("/usage/cost").unwrap().to_string(), "0.2");
 }
 
+struct FailingReasoning;
+
+#[async_trait]
+impl UsageTokenCounter for FailingReasoning {
+    async fn count_text(&self, _: &str) -> Result<i64, CountError> {
+        Err(CountError::MissingInput)
+    }
+
+    async fn count_response_text(&self, model: &str, text: &str) -> Result<i64, CountError> {
+        NoEstimates.count_response_text(model, text).await
+    }
+
+    async fn count_messages(
+        &self,
+        model: &str,
+        messages: Option<&[Message]>,
+    ) -> Result<i64, CountError> {
+        NoEstimates.count_messages(model, messages).await
+    }
+}
+
+#[tokio::test]
+async fn priced_reasoning_recovers_from_token_counter_failure() {
+    let mut usage = Accumulator::default();
+    let reasoning = event(
+        r#"[{"index":0,"delta":{"reasoning_content":"think"}}]"#,
+        r#"{"prompt_tokens":4,"completion_tokens":3,"cost":0.2}"#,
+    );
+    let visible = usage
+        .push(reasoning.as_bytes(), "up", UsageMode::Typed)
+        .unwrap();
+    visible.0.unwrap();
+    let stop = event(STOP_CHOICE, "null");
+    usage.push(stop.as_bytes(), "up", UsageMode::Typed).unwrap();
+    let closing = usage.finish(&FailingReasoning).await.unwrap();
+    let body = serde_json::to_value(closing.last().unwrap()).unwrap();
+    assert_eq!(body.pointer("/usage/total_tokens").unwrap(), 7_i64);
+    assert_eq!(
+        body.pointer("/usage/cost")
+            .unwrap()
+            .as_number()
+            .unwrap()
+            .to_string(),
+        "0.2"
+    );
+}
+
 #[tokio::test]
 async fn malformed_tool_usage_retains_its_typed_cause() {
     let mut usage = Accumulator::default();
@@ -580,7 +627,7 @@ fn latest_metadata_and_report_survive_a_repeated_stop() {
     let closing = serde_json::to_value(finished(&mut usage).pop().unwrap()).unwrap();
     assert_eq!(closing.pointer("/usage/cost").unwrap().to_string(), "0.25");
     assert_eq!(closing.get("service_tier").unwrap(), "priority");
-    assert_eq!(closing.get("system_fingerprint").unwrap(), "new");
+    assert!(closing.get("system_fingerprint").is_none());
 }
 
 #[test]
@@ -821,6 +868,10 @@ async fn wrapper_relays_usage_before_ending(#[case] fails: bool) {
     let frame: JsonObject = serde_json::from_slice(data).unwrap();
     let usage = serde_json::to_value(frame.get("usage").unwrap()).unwrap();
     assert_eq!(usage.get("total_tokens").unwrap(), 7_i64);
+    assert_eq!(
+        usage.get("cost").unwrap().as_number().unwrap().to_string(),
+        "0.2"
+    );
     let next = encoded.next().await.unwrap();
     if fails {
         assert!(matches!(next, Err(HttpError::Timeout)));

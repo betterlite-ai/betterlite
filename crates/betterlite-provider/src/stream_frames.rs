@@ -33,7 +33,7 @@ struct Frames {
     wrapper: StreamWrapper,
     model: String,
     include_usage: bool,
-    provider: &'static str,
+    provider: String,
 }
 
 // What one CustomStreamWrapper loop reads beside its chunks; a custom_provider_map handler's chunks take the custom kind.
@@ -94,7 +94,7 @@ impl WrapperSource<'_> {
             wrapper,
             model: self.model.to_owned(),
             include_usage: include_usage || self.request.retain_stream_usage,
-            provider: self.provider,
+            provider: self.provider.to_owned(),
         };
         encode_frames(chunks, frames)
     }
@@ -165,7 +165,7 @@ fn frame(
 }
 
 fn failed(frames: &Frames, error: &dyn Display, stage: &'static str) -> HttpError {
-    let provider = frames.provider;
+    let provider = &frames.provider;
     tracing::warn!(message = %error, stage, "the {provider} provider stream failed");
     HttpError::Timeout
 }

@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, SystemTime};
 
 use betterlite_logging::logging_state::LoggingState;
@@ -13,7 +13,8 @@ use tokio::sync::oneshot;
 use tokio_util::task::TaskTracker;
 
 use super::relay_fixture::{
-    EARLY, STOP, UPDATE, assert_visible, last_chunk, logged_end, source_for,
+    EARLY, STOP, UPDATE, assert_fallback_details, assert_visible, last_chunk, logged_end,
+    source_for,
 };
 use super::{
     ChunkLog, DONE, FIRST, LAST, WITH_USAGE, booted, config, item_source, priced_items, sse,
@@ -23,14 +24,14 @@ use crate::sse_data_generator::types::StreamSnapshot as _;
 use crate::stream_chunks::StreamItem;
 use crate::stream_cleanup::ports::RequestLogging as _;
 
-type Pause = (oneshot::Sender<()>, oneshot::Receiver<()>);
+type Pause = (oneshot::Sender<()>, mpsc::Receiver<()>);
 static ASSEMBLY_PAUSE: Mutex<Option<Pause>> = Mutex::new(None);
 
 fn paused_clock() -> SystemTime {
     let pause = ASSEMBLY_PAUSE.lock().unwrap().take();
     if let Some((started, release)) = pause {
         started.send(()).unwrap();
-        release.blocking_recv().unwrap();
+        release.recv_timeout(Duration::from_secs(5)).unwrap();
     }
     SystemTime::now()
 }
@@ -48,9 +49,10 @@ async fn deployment_assembly_runs_on_the_tracker() {
     let (items, _billing) =
         priced_items(source, deployment, Arc::clone(&server), &request, selection);
     let (started, running) = oneshot::channel();
-    let (release, proceed) = oneshot::channel();
+    let (release, proceed) = mpsc::sync_channel(1);
     *ASSEMBLY_PAUSE.lock().unwrap() = Some((started, proceed));
-    let collecting = tracker.spawn(items.try_collect::<Vec<_>>());
+    let collector = TaskTracker::new();
+    let collecting = collector.spawn(items.try_collect::<Vec<_>>());
 
     tokio::time::timeout(Duration::from_secs(5), running)
         .await
@@ -61,7 +63,7 @@ async fn deployment_assembly_runs_on_the_tracker() {
     let waiting = tracker.wait().now_or_never().is_none();
     release.send(()).unwrap();
 
-    assert_eq!(active, 2);
+    assert_eq!(active, 1);
     assert!(waiting);
     assert_eq!(collecting.await.unwrap().unwrap().len(), 3);
     tracker.wait().await;
@@ -110,6 +112,21 @@ async fn billed_audio_failure_uses_reported_totals() {
     assert!(closing.usage.completion_tokens_details.is_none());
 }
 
+#[rstest]
+#[case::absent("")]
+#[case::null(r#""prompt_tokens":null,"#)]
+#[tokio::test]
+async fn billed_audio_failure_normalizes_partial_reports(#[case] prompt: &str) {
+    let stop = STOP.replace(r#""created":7"#, r#""created":7,"service_tier":"priority""#);
+    let late = BILLING_UPDATE.replace(
+        r#""prompt_tokens":4,"completion_tokens":3,"total_tokens":7,"cost":null"#,
+        &format!(r#"{prompt}"completion_tokens":3,"reasoning_tokens":1,"cache_read_input_tokens":3,"cost":0.025"#),
+    );
+    let closing = billed_usage(&[BILLING_AUDIO, &stop, &late, DONE]).await;
+    assert_fallback_details(&closing.usage);
+    assert_eq!(closing.service_tier, None);
+}
+
 #[tokio::test]
 async fn billed_closing_usage_takes_metadata_from_content_and_stop() {
     let content = FIRST.replace(
@@ -117,10 +134,7 @@ async fn billed_closing_usage_takes_metadata_from_content_and_stop() {
         r#""created":7,"system_fingerprint":"fp1","usage":{"cost":0.0125}"#,
     );
     let stop = LAST
-        .replace(
-            r#""created":7"#,
-            r#""created":7,"system_fingerprint":null,"service_tier":"priority""#,
-        )
+        .replace(r#""created":7"#, r#""created":7,"service_tier":"priority""#)
         .replace(r#""content":"bye""#, "");
     let update = BILLING_UPDATE.replace(r#""cost":null"#, r#""cost":0.025"#);
     let closing = billed_usage(&[&content, &stop, &update, DONE]).await;

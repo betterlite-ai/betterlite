@@ -35,7 +35,10 @@ use crate::app::inference::chat_stream::{
     snapshot::ChunkLog,
     tests::{
         DONE, WITH_USAGE, booted, config,
-        relay_fixture::{EARLY, STOP, UPDATE, assert_visible, last_chunk, logged_end, source_for},
+        relay_fixture::{
+            EARLY, STOP, UPDATE, assert_fallback_details, assert_visible, last_chunk, logged_end,
+            source_for,
+        },
     },
 };
 use crate::routes::chat::streaming::{ChatCalls, relay::relay_bytes, tests::bedrock_exchange};
@@ -504,10 +507,7 @@ async fn bare_closing_usage_takes_metadata_from_content_and_stop() {
         r#""created":7"#,
         r#""created":7,"system_fingerprint":"fp1""#,
     );
-    let stop = STOP.replace(
-        r#""created":7"#,
-        r#""created":7,"system_fingerprint":null,"service_tier":"priority""#,
-    );
+    let stop = STOP.replace(r#""created":7"#, r#""created":7,"service_tier":"priority""#);
     let update = UPDATE.replace(r#""choices":[]"#, r#""choices":[],"service_tier":"flex""#);
     let input = format!("{content}{stop}{update}\n\n{DONE}");
     let request = ChatRequest::parse(ASK.as_bytes()).unwrap();
@@ -566,18 +566,41 @@ async fn converse_trace_follows_stop_before_usage() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{text}");
-    let stop = text.find(r#""finish_reason":"stop""#).unwrap();
-    let trace = r#""trace":{"guardrail":{"action":"NONE"}}"#;
-    let guardrail = text.find(trace).unwrap();
-    let provider = text
-        .find(&format!(r#""provider_specific_fields":{{{trace}}}"#))
+    let frames: Vec<_> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: ").filter(|body| *body != "[DONE]"))
+        .map(|body| {
+            let frame: JsonObject = serde_json::from_str(body).unwrap();
+            serde_json::to_value(frame).unwrap()
+        })
+        .collect();
+    let stop = frames
+        .iter()
+        .position(|frame| {
+            frame
+                .pointer("/choices/0/finish_reason")
+                .is_some_and(|reason| reason == "stop")
+        })
         .unwrap();
-    let usage = text.find(r#""total_tokens":5"#).unwrap();
-    assert!(
-        stop < guardrail && guardrail < usage && stop < provider && provider < usage,
-        "{text}"
+    let trace = &frames[stop.saturating_add(1)];
+    assert_eq!(trace.pointer("/trace/guardrail/action").unwrap(), "NONE");
+    assert_eq!(
+        trace
+            .pointer("/provider_specific_fields/trace/guardrail/action")
+            .unwrap(),
+        "NONE"
     );
-    assert_eq!(text.matches(r#""usage":"#).count(), 1);
+    let usage = frames[stop.saturating_add(2)]
+        .pointer("/usage/total_tokens")
+        .unwrap();
+    assert_eq!(usage, 5_i64);
+    assert_eq!(
+        frames
+            .iter()
+            .filter(|frame| frame.get("usage").is_some())
+            .count(),
+        1
+    );
 }
 
 #[tokio::test]
@@ -853,5 +876,31 @@ async fn broken_audio_keeps_report_and_done() {
     assert_eq!(closing.usage.total_tokens, 7);
     assert_eq!(closing.usage.cost, Some(Decimal::new(125, 4)));
     assert!(closing.usage.completion_tokens_details.is_none());
+    assert_eq!(frames[3].as_ref(), DONE.as_bytes());
+}
+
+#[rstest]
+#[case::absent("")]
+#[case::null(r#""prompt_tokens":null,"#)]
+#[tokio::test]
+async fn bare_audio_failure_normalizes_partial_reports(#[case] prompt: &str) {
+    let (_app, server) = booted(&config("127.0.0.1:1", "")).await;
+    let audio = EARLY.replace(TEXT, r#""audio":{"data":"A","transcript":"paid"}"#);
+    let stop = STOP.replace(r#""created":7"#, r#""created":7,"service_tier":"priority""#);
+    let late = UPDATE.replace(
+        r#""prompt_tokens":4,"completion_tokens":3,"total_tokens":7,"cost":0"#,
+        &format!(r#"{prompt}"completion_tokens":3,"reasoning_tokens":1,"cache_read_input_tokens":3,"cost":0.025"#),
+    );
+    let request = ChatRequest::parse(ASK.as_bytes()).unwrap();
+    let upstream =
+        stream::iter([Ok(format!("{audio}{stop}{late}\n\n{DONE}").into_bytes())]).boxed();
+    let frames: Vec<_> = direct(&server, upstream, &request, "openai")
+        .try_collect()
+        .await
+        .unwrap();
+    assert_eq!(frames.len(), 4);
+    let closing: Closing = serde_json::from_slice(&frames[2][6..]).unwrap();
+    assert_fallback_details(&closing.usage);
+    assert!(!str::from_utf8(&frames[2]).unwrap().contains("service_tier"));
     assert_eq!(frames[3].as_ref(), DONE.as_bytes());
 }

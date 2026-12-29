@@ -132,3 +132,17 @@ pub(crate) fn last_chunk(items: &[StreamItem]) -> &StreamChunk {
     };
     last
 }
+
+pub(crate) fn assert_fallback_details(usage: &Usage) {
+    assert_eq!(usage.prompt_tokens, 0);
+    assert_eq!(usage.completion_tokens, 3);
+    assert_eq!(usage.total_tokens, 3);
+    assert_eq!(usage.cost, Some(Decimal::new(25, 3)));
+    let reasoning = usage.completion_tokens_details.as_ref().unwrap();
+    assert_eq!(reasoning.reasoning_tokens, Some(1));
+    assert_eq!(reasoning.text_tokens, Some(2));
+    assert_eq!(
+        usage.prompt_tokens_details.as_ref().unwrap().cached_tokens,
+        Some(3)
+    );
+}

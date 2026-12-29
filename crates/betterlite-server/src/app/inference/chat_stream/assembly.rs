@@ -208,18 +208,17 @@ impl StreamBilling {
         let provider = text(&self.hidden, CUSTOM_LLM_PROVIDER);
         let now = (self.logging.now)();
         let last = chunks.last()?;
-        let mut reply = match assemble(&chunks, messages.as_deref(), now, counter, None).await {
-            Ok(Some(Response::Chat(reply))) => *reply,
+        let reply = match assemble(&chunks, messages.as_deref(), now, counter, None).await {
+            Ok(Some(Response::Chat(mut reply))) => {
+                reply.service_tier = chunks
+                    .iter()
+                    .rev()
+                    .find_map(|record| record.service_tier.clone());
+                *reply
+            }
             Ok(Some(Response::Text(_)) | None) => return None,
             Err(error) => fallback_reply(&chunks, last, &error)?,
         };
-        reply
-            .system_fingerprint
-            .clone_from(&last.system_fingerprint);
-        reply.service_tier = chunks
-            .iter()
-            .rev()
-            .find_map(|record| record.service_tier.clone());
         let mut usage: JsonObject =
             transcode(&without_nulls(serde_json::to_value(&reply.usage).ok()?)).ok()?;
         let charge = cost(self, &reply, &usage, now).await;
