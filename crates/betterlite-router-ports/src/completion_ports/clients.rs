@@ -3,10 +3,9 @@ use std::sync::{Arc, PoisonError};
 use betterlite_context::non_default_params::names::DEFAULT_CHAT_COMPLETION_PARAMS;
 use betterlite_core::cost::recording::identity::metadata::{base_model, uses_custom_pricing};
 use betterlite_logging::datadog_llm_obs::values::as_text;
-use betterlite_models::{
-    decisions::Json, model_registration::JsonObject,
-    request_pricing::entry::build_custom_pricing_entry,
-};
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_models::request_pricing::entry::build_custom_pricing_entry;
 use betterlite_router::deployment_clients::clients::{
     CachedClient, CachedClients, ClientDeployment, ClientKind, ClientLookup,
 };
@@ -176,15 +175,20 @@ fn client_object(client: &CachedClient, deployment: &Deployment, kind: ClientKin
         ClientKind::Sync => "sync",
         ClientKind::Async => "async",
     };
-    let params = &deployment.litellm_params;
-    let api_key = params.get("api_key").cloned().unwrap_or(Json::Null);
     let entries = [
         ("model_id", Json::Text(client.model_id.clone())),
         ("model_group", Json::Text(client.model_group.clone())),
         ("api_base", Json::Text(client.api_base.clone())),
         ("stream", Json::Bool(client.stream)),
         ("client_type", Json::Text(String::from(kind_name))),
-        ("api_key", api_key),
+        (
+            "api_key",
+            deployment
+                .litellm_params
+                .get("api_key")
+                .cloned()
+                .unwrap_or(Json::Null),
+        ),
     ];
     let mut fields = JsonObject::new();
     for (key, value) in entries {
@@ -255,30 +259,23 @@ impl DeploymentClients for ClientsAdapter {
         let router = self.source.current()?;
         let key = router_metadata_key(text(request, "original_function"));
         let text_attempt = request.shift_remove(ASYNC_TEXT_ATTEMPT);
-        let stream = request
-            .get("stream")
-            .or_else(|| deployment.litellm_params.get("stream"));
-        let streaming = text_attempt == Some(Json::Bool(true)) && stream == Some(&Json::Bool(true));
-        let adjusted = if streaming {
-            GenericDeploymentsAdapter::credential_deployment(deployment, request, key)?
-        } else {
-            None
-        };
-        let active = adjusted.as_ref().unwrap_or(deployment);
-        update_request(active, request, key, RequestUpdateMode::Completion);
-        if !streaming {
+        let params = &deployment.litellm_params;
+        let stream = request.get("stream").or_else(|| params.get("stream"));
+        if text_attempt != Some(Json::Bool(true)) || stream != Some(&Json::Bool(true)) {
+            update_request(deployment, request, key, RequestUpdateMode::Completion);
             return Ok(());
         }
-        let mut effective = deployment.litellm_params.clone();
+        let adjusted = GenericDeploymentsAdapter::credential_deployment(deployment, request, key)?;
+        let active = adjusted.as_ref().unwrap_or(deployment);
+        update_request(active, request, key, RequestUpdateMode::Completion);
+        let mut effective = params.clone();
         effective.extend(request.clone());
         let drops = list(&effective, "additional_drop_params");
         if drops.iter().filter_map(as_text).any(|key| key == "stream") {
             return Ok(());
         }
-        let registry = router
-            .registry
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let guard = router.registry.lock();
+        let registry = guard.unwrap_or_else(PoisonError::into_inner);
         text_pricing(deployment, request, &effective, &registry.model_cost)
     }
 

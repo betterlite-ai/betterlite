@@ -1,11 +1,13 @@
 use super::super::{GenericError, Json, convert, error::internal, text_reply};
 use super::pricing::Pricing;
-use super::{
-    Output, StreamState, TextCompletionError, TextStream, chat::Chat, duration, next_chunk,
-};
+use super::{Output, TextStream, chat::Chat, duration};
 use betterlite_logging::payload::response::object_field;
 use betterlite_openai::text_completion_execution::http::PendingStream;
 use betterlite_openai::text_completion_stream::shaped_chunk;
+use betterlite_openai::text_completion_transport::{
+    error::TextCompletionError,
+    stream::{StreamState, next_chunk},
+};
 use betterlite_streaming::collected_assembly::silent::{NoCosts, silent_hooks};
 use betterlite_streaming::stream_chunk_shaping::records::{JsonValue, StreamChunk};
 use betterlite_streaming::streamed_response_assembly::{
@@ -107,7 +109,7 @@ impl TextStream {
         &mut self,
         pump: &mut Pump,
     ) -> Result<Option<StreamChunk>, GenericError> {
-        let first = mem::take(&mut self.unread);
+        let first = !mem::replace(&mut self.opened, true);
         duration::check(&self.errors, self.duration)?;
         match pump {
             Pump::Chat(chat) => chat.next(&self.errors, first).await,

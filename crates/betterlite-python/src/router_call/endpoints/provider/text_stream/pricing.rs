@@ -25,7 +25,6 @@ use chrono::{DateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 use serde::Deserialize;
-use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
@@ -74,17 +73,9 @@ impl Pricing {
         let Some(value) = entry else {
             return Ok((None, false));
         };
-        if let Some(body) = options.get("extra_body").and_then(|item| item.as_object())
-            && body.is_empty()
-        {
-            options.remove("extra_body");
-        }
         let model = request.model.as_deref().unwrap_or_default();
         let mut plan: Plan = convert(&value)?;
-        plan.service_tier = options
-            .get("service_tier")
-            .and_then(|tier| tier.as_str())
-            .map(str::to_owned);
+        plan.service_tier = options.get("service_tier").map(convert).transpose()?;
         let chat = plan.chat;
         Ok((Some(Self::new(store, model, plan, clock)), chat))
     }
@@ -127,14 +118,11 @@ impl Pricing {
 
     fn cost(&self, input: &CostInput<'_>, elapsed: Duration) -> Option<Decimal> {
         let selected = self.selected(input);
-        let candidates = [
-            selected.as_deref(),
-            Some(input.model),
-            Some(&self.requested),
-        ];
-        let model = candidates
+        let fallback = [input.model, self.requested.as_str()];
+        let model = selected
+            .as_deref()
             .into_iter()
-            .flatten()
+            .chain(fallback)
             .find(|name| self.effective_model_info(name, self.provider()).is_some())?;
         let micros = i128::try_from(elapsed.as_micros()).ok()?;
         let millis = Decimal::try_from_i128_with_scale(micros, 3).ok()?;
@@ -210,21 +198,14 @@ impl StreamLogging for Pricing {
 }
 
 fn counters(usage: &Usage) -> Result<(CostUsage, PromptExtras), GenericError> {
-    let details = usage.prompt_tokens_details.as_ref();
+    let mut tokens: CostUsage = convert(usage)?;
     let completion = usage.completion_tokens_details.as_ref();
-    let tokens = CostUsage {
-        prompt_tokens: usage.prompt_tokens,
-        completion_tokens: usage.completion_tokens,
-        total_tokens: usage.total_tokens,
-        prompt_details: details.map(convert).transpose()?,
-        completion_details: completion.map(convert).transpose()?,
-        cache_read_tokens: details
-            .and_then(|data| data.cached_tokens)
-            .or(usage.cache_read_input_tokens),
-        numeric_extras: BTreeMap::new(),
-    };
+    tokens.completion_details = completion.map(convert).transpose()?;
+    tokens.cache_read_tokens = usage.cache_read_input_tokens;
     let mut extras = PromptExtras::default();
-    if let Some(prompt) = details {
+    if let Some(prompt) = &usage.prompt_tokens_details {
+        tokens.prompt_details = Some(convert(prompt)?);
+        tokens.cache_read_tokens = prompt.cached_tokens.or(tokens.cache_read_tokens);
         extras.cache_write_tokens = prompt.cache_write_tokens;
         extras.cache_creation_tokens = prompt
             .cache_creation_tokens

@@ -16,7 +16,7 @@ use betterlite_openai::{
         call::TextCompletionRequest,
         error::{ErrorSource, ErrorStatus, TextCompletionError, TextCompletionFailure},
         sdk::SdkError,
-        stream::{StreamState, TEXT_COMPLETION_PROVIDER, next_chunk},
+        stream::TEXT_COMPLETION_PROVIDER,
     },
 };
 use betterlite_redact::secret::Redactor;
@@ -179,7 +179,7 @@ pub(super) async fn open(
         errors,
         budget: StreamBudget::default(),
         decoded: (!lazy).then(Vec::new),
-        unread: true,
+        opened: false,
         exhaustion_pending: false,
         terminal: Cell::default(),
     });
@@ -232,7 +232,8 @@ impl GenericStream for TextStream {
         self.exhaustion_pending = false;
     }
     fn chunks(&self) -> Option<Vec<Json>> {
-        (!self.unread).then(|| self.terminal.take().into_iter().collect())
+        self.opened
+            .then(|| self.terminal.take().into_iter().collect())
     }
     fn hidden_params(&self) -> HiddenParams {
         HiddenParams::new()
@@ -257,7 +258,7 @@ pub(in crate::router_call::endpoints) struct TextStream {
     errors: Errors,
     budget: StreamBudget,
     decoded: Option<Vec<Chunk>>,
-    unread: bool,
+    opened: bool,
     exhaustion_pending: bool,
     pub(super) terminal: Cell<Option<Json>>,
 }

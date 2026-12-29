@@ -1,13 +1,22 @@
-use super::super::{convert, error::upstream};
+use super::super::{
+    convert,
+    error::upstream,
+    fields::{http_headers, secret_headers},
+};
 use super::assembly::Pump;
 use super::{
     Answer, ChatDeployment, Errors, GenericError, GenericOutcome, StreamBudget,
     TextCompletionRequest, TextSession, TextStream, internal, mid_stream_failure,
 };
-use betterlite_http::proxy::stream::BodyStream;
+use betterlite_http::proxy::{
+    outbound::{OutboundRequest, RequestBody},
+    stream::BodyStream,
+};
 use betterlite_openai::{
-    chat::{ChatRequest, deployment::Provider, execution::ChatError},
+    chat::execution::ChatError,
     chat_choices::stream::extract_error_from_chunk,
+    credentials::stream_options::apply_stream_options,
+    openai_base_config::{ConfigFamily, Headers, Object, OpenAiConfig, OpenAiSettings},
     stream::SseParser,
 };
 use betterlite_streaming::provider_chunk_decode::{
@@ -19,8 +28,57 @@ use betterlite_streaming::stream_chunk_shaping::{
     records::{JsonObject, JsonValue, StreamChunk, StreamOptions},
 };
 use futures_util::StreamExt as _;
+use http::Method;
+use secrecy::SecretString;
 use std::{collections::VecDeque, time::Instant};
 use uuid::Uuid;
+
+fn outbound(
+    session: &TextSession,
+    deployment: &ChatDeployment,
+    model: &str,
+    request: TextCompletionRequest,
+) -> Result<OutboundRequest, GenericError> {
+    let mut options = request.optional_params;
+    let raw = options.remove("extra_headers");
+    let pairs: Vec<_> = raw.as_ref().map(convert).transpose()?.unwrap_or_default();
+    let mut headers = secret_headers(pairs.into_iter().collect());
+    let auth = deployment
+        .credential()
+        .ok_or_else(|| internal(ChatError::MissingApiKey))?;
+    headers.entry("Authorization".to_owned()).or_insert(auth);
+    if let Some(org) = &deployment.organization {
+        headers
+            .entry("OpenAI-Organization".to_owned())
+            .or_insert_with(|| SecretString::from(org.clone()));
+    }
+    let config = OpenAiConfig {
+        family: ConfigFamily::OpenAi,
+        api_key: None,
+        headers: Headers::new(),
+        settings: OpenAiSettings::default(),
+    };
+    let mut mapped = Object::new();
+    options.remove("max_retries");
+    config.map_params(model, &options, &mut mapped, &session.capabilities);
+    let mut params = convert(&mapped)?;
+    apply_stream_options(&mut params, deployment.endpoint.as_str());
+    let messages = convert(&request.messages)?;
+    let mut body = config.request_body(model, messages, &convert(&params)?);
+    if let Some(mut extra) = options.remove("extra_body")
+        && let Some(fields) = extra.as_object_mut()
+    {
+        body.append(fields);
+    }
+    Ok(OutboundRequest {
+        method: Method::POST,
+        url: deployment.endpoint.clone(),
+        headers: http_headers(headers)?,
+        body: RequestBody::Json(serde_json::to_vec(&body).map_err(internal)?),
+        deadline: deployment.timeout,
+        query: Vec::new(),
+    })
+}
 
 pub(super) struct Chat {
     bytes: Option<BodyStream>,
@@ -34,49 +92,34 @@ impl Chat {
     pub(super) async fn open(
         session: &TextSession,
         deployment: &ChatDeployment,
-        request: TextCompletionRequest,
+        mut request: TextCompletionRequest,
         mut stream: Box<TextStream>,
         limit: Option<f64>,
     ) -> Answer {
-        let model = request.model.unwrap_or_default();
-        let mut selected = deployment.clone();
-        selected.provider = Provider::OpenAi {
-            model: model.clone(),
-        };
-        selected.litellm_model = format!("openai/{model}");
-        let mut options = request.optional_params;
-        options.remove("max_retries");
-        options.insert("messages".to_owned(), convert(&request.messages)?);
-        if let Some(mut extra) = options.remove("extra_body")
-            && let Some(fields) = extra.as_object_mut()
-        {
-            options.append(fields);
+        let model = request.model.take().unwrap_or_default();
+        let options = &request.optional_params;
+        let projection = options.get("stream_options").map(convert).transpose()?;
+        let wire = outbound(session, deployment, &model, request)?;
+        let clients = &session.client.deployments;
+        let client = clients.get(&deployment.model_id).unwrap_or(&session.client);
+        let response = client.send_following(wire).await.map_err(internal)?;
+        if !response.response.status().is_success() {
+            let error = response
+                .buffered(client.limits.body_bytes)
+                .await
+                .map_err(internal)?;
+            return Err(upstream(&error, &model, &session.redactor));
         }
-        let chat: ChatRequest = convert(&options)?;
-        let executor = session
-            .chat_executor(&selected)
-            .map_err(|error| GenericError::from(*error.0))?;
-        let response = executor.stream(&selected, &chat).await.map_err(|error| {
-            if let ChatError::Provider { response } = error {
-                return upstream(&response, &model, &session.redactor);
-            }
-            internal(error)
-        })?;
-        let source = Self::wrap(model, &chat, response.body_stream());
+        let source = Self::wrap(model, projection, response.body_stream());
         stream.duration = limit.map(|seconds| (Instant::now(), seconds));
         stream.pump = Some(Pump::Chat(Box::new(source)));
         Ok(GenericOutcome::Stream(stream))
     }
 
-    fn wrap(model: String, request: &ChatRequest, bytes: BodyStream) -> Self {
+    fn wrap(model: String, stream_options: Option<StreamOptions>, bytes: BodyStream) -> Self {
         let setup = StreamSetup {
             model,
-            stream_options: request
-                .stream_options
-                .as_ref()
-                .map(|options| StreamOptions {
-                    include_usage: options.include_usage == Some(true),
-                }),
+            stream_options,
             merge_reasoning_in_choices: false,
             is_function_call: false,
             base_hidden_params: JsonObject::new(),
