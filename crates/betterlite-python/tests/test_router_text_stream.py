@@ -2,11 +2,11 @@ import asyncio
 import json
 from contextlib import closing
 from http import HTTPStatus
-from typing import TypeAlias
 
 import pytest
 import test_text_completion as text
 from pydantic import JsonValue
+from typing_extensions import override
 
 from betterlite._native import NativeRouter, NativeRouterEndpoints
 from betterlite._router.endpoints import RouterEndpoints
@@ -18,11 +18,8 @@ from betterlite.exceptions import (
     RateLimitError,
     ServiceUnavailableError,
 )
+from betterlite.exceptions._openai_base import APIStatusError
 from betterlite.types.utils import TextCompletionResponse
-
-OpeningError: TypeAlias = (
-    BadGatewayError | InternalServerError | RateLimitError | ServiceUnavailableError
-)
 
 
 @pytest.mark.parametrize("override", [True, False, None])
@@ -130,20 +127,22 @@ async def text_parts(router: RouterEndpoints) -> list[str]:
             pytest.fail("expected a text stream")
 
 
-def opening_error_reply(
-    handler: text.TextHandler, _status: int, _payload: dict[str, JsonValue],
-) -> None:
-    authorization = handler.headers.get("Authorization")
-    assert authorization is not None
-    status = int(authorization.rsplit("-", 1)[1])
-    body = b'{"error":{"message":"provider rejected request"}}'
-    handler.send_response(status)
-    handler.send_header("Content-Type", "application/json")
-    handler.send_header("Content-Length", str(len(body)))
-    handler.send_header("Retry-After", "7")
-    handler.send_header("X-Vendor", "vendor")
-    handler.end_headers()
-    handler.wfile.write(body)
+class OpeningErrorHandler(text.TextHandler):
+    @override
+    def reply(self, status: int, payload: dict[str, JsonValue]) -> None:
+        rejected = self.headers.get("Authorization")
+        if rejected is None or not rejected.startswith("Bearer sk-rejected-"):
+            super().reply(status, payload)
+            return
+        code = int(rejected.rsplit("-", 1)[1])
+        body = b'{"error":{"message":"provider rejected request"}}'
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Retry-After", "7")
+        self.send_header("X-Vendor", "vendor")
+        self.end_headers()
+        self.wfile.write(body)
 
 
 @pytest.mark.parametrize(("status", "error_type"), [
@@ -152,34 +151,31 @@ def opening_error_reply(
     (HTTPStatus.BAD_GATEWAY, BadGatewayError),
     (HTTPStatus.SERVICE_UNAVAILABLE, ServiceUnavailableError),
 ])
-def test_opening_error_headers(
-    monkeypatch: pytest.MonkeyPatch, status: HTTPStatus, error_type: type[OpeningError],
-) -> None:
-    monkeypatch.setattr(text.TextHandler, "reply", opening_error_reply)
+def test_opening_error_headers(status: HTTPStatus, error_type: type[APIStatusError]) -> None:
     with closing(text.TextServer()) as server:
+        server.RequestHandlerClass = OpeningErrorHandler
         router = text_router(server, {"api_key": f"sk-rejected-{status.value}"})
-        asyncio.run(check_opening_error(router, status, error_type))
+        error = asyncio.run(read_opening_error(router, error_type))
         assert len(server.calls) == 1
-
-
-async def check_opening_error(
-    router: RouterEndpoints, status: HTTPStatus, error_type: type[OpeningError],
-) -> None:
-    answer = await router.atext_completion("public", "hello", stream=True, max_retries=0)
-    match answer:
-        case TextCompletionStreamWrapper() as stream:
-            with pytest.raises(error_type, match="provider rejected request") as raised:
-                await anext(stream)
-        case object():
-            pytest.fail("expected a text stream")
-    error = raised.value
     assert error.status_code == status
     assert error.response is not None
     assert error.response.headers["retry-after"] == "7"
     assert error.response.headers["x-vendor"] == "vendor"
     match error:
-        case RateLimitError(headers=headers):
-            if headers is not None:
-                assert "x-vendor" not in {name.lower() for name in headers}
-        case BadGatewayError() | InternalServerError() | ServiceUnavailableError():
+        case RateLimitError(headers=headers) if headers is not None:
+            assert "x-vendor" not in {name.lower() for name in headers}
+        case APIStatusError():
             pass
+
+
+async def read_opening_error(
+    router: RouterEndpoints, error_type: type[APIStatusError],
+) -> APIStatusError:
+    answer = await router.atext_completion("public", "hello", stream=True, max_retries=0)
+    match answer:
+        case TextCompletionStreamWrapper() as stream:
+            with pytest.raises(error_type, match="provider rejected request") as raised:
+                await anext(stream)
+            return raised.value
+        case object():
+            pytest.fail("expected a text stream")
