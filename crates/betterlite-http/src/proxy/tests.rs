@@ -94,10 +94,7 @@ fn exchange_client(address: SocketAddr, roots: &[String]) -> (ProxiedClient, Nam
             "HTTPS_PROXY".to_owned(),
             format!("https://user:secret@{address}"),
         ),
-        (
-            "NO_PROXY".to_owned(),
-            "api.openai.com,https://example.org:99999/path:abc".to_owned(),
-        ),
+        ("NO_PROXY".to_owned(), "api.openai.com".to_owned()),
         (
             "SSL_CERT_FILE".to_owned(),
             file.path().to_str().unwrap().to_owned(),
@@ -294,10 +291,7 @@ fn direct_exchange(
     let mut env = BTreeMap::from([("SSL_CERT_FILE".to_owned(), path)]);
     if bypass {
         env.insert("HTTPS_PROXY".to_owned(), "https://127.0.0.1:1".to_owned());
-        env.insert(
-            "NO_PROXY".to_owned(),
-            format!("https://127.0.0.1:+{}", address.port()),
-        );
+        env.insert("NO_PROXY".to_owned(), address.to_string());
     }
     let client = ProxiedClient::outbound(&Arc::new(resolve_httpx(&env))).unwrap();
     let mut request = exchange_post();

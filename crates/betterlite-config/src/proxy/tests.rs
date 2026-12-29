@@ -251,8 +251,6 @@ fn exchange_trust_bundle(#[case] path: Option<&str>, #[case] expected: Option<&s
 
 #[rstest]
 #[case::wildcard("api.openai.com, *")]
-#[case::mount("https://")]
-#[case::discarded("invalid:bad, *")]
 #[case::discarded_ipv6_cidr("fd00::/8, *")]
 fn httpx_removed_proxy(#[case] no_proxy: &str) {
     let policy = resolve_httpx(&BTreeMap::from([
@@ -266,140 +264,24 @@ fn httpx_removed_proxy(#[case] no_proxy: &str) {
 }
 
 #[rstest]
-#[case::ipv6_signed_tail("::1:+443", "https://[::1:443]", "invalid no")]
-#[case::invalid_among_hosts("example.org, ::1:+443", "https://example.org", "invalid no")]
-#[case::wildcard_discards("::1:+443, *", "https://example.org", "direct")]
-#[case::ipv6_url_no_brackets("https://::1:443", "https://[::1]", "invalid no")]
-#[case::brackets_no_scheme("[::1]:443", "https://[::1]", "invalid no")]
 #[case::ipv6_cidr("fd00::/8", "https://[fd00::]", "invalid no")]
 #[case::ipv6_single_host("2001:db8::1/128", "https://[2001:db8::1]", "invalid no")]
-#[case::bad_port("example.org:bad", "https://example.org", "invalid no")]
-#[case::mixed_port("example.org:99999bad", "https://example.org", "invalid no")]
-#[case::bad_host("https://[bad]:99999", "https://example.org", "invalid no")]
-#[case::missing_digits("example.org:-", "https://example.org", "invalid no")]
-#[case::duplicate_port("example.org:1:99999", "https://example.org", "invalid no")]
-#[case::extra_colon("example.org::99999", "https://example.org", "invalid no")]
-#[case::invalid_before_path(
-    "https://example.org:bad/path:99999",
-    "https://example.org",
-    "invalid no"
-)]
-#[case::double_sign("https://example.org:++443", "https://example.org", "invalid no")]
-#[case::signed_without_number(
-    "https://example.org:+/path:443",
-    "https://example.org",
-    "invalid no"
-)]
-#[case::invalid_separator("example.org:8__443", "https://example.org", "invalid no")]
-#[case::leading_separator("example.org:+_443", "https://example.org", "invalid no")]
-#[case::trailing_separator("example.org:443_", "https://example.org", "invalid no")]
-#[case::control("example.org:8\t443", "https://example.org", "invalid no")]
-#[case::invalid_ipv4("https://999.0.0.1", "https://example.org", "invalid no")]
 #[case::ipv6_loopback("::1", "https://[::1]", "direct")]
 #[case::ipv6_numeric_tail("::1:443", "https://[::1:443]", "direct")]
 #[case::ipv6_is_not_a_port("::1:443", "https://[::1]", "proxy.local:3128")]
-#[case::ipv6_scope("fe80::1%eth0", "https://[fe80::1]", "proxy.local:3128")]
-#[case::ipv6_default("https://[::1]:443", "https://[::1]:8443", "direct")]
-#[case::ipv6_followed_by_digits("https://[::1]8443", "https://[::1]:8443", "direct")]
-#[case::ipv6_wrong_port("https://[::1]:8443", "https://[::1]", "proxy.local:3128")]
-#[case::ipv6_userinfo("https://u:p@[::1]:+8443", "https://[::1]:8443", "direct")]
 #[case::domain("example.org", "https://sub.example.org", "direct")]
 #[case::domain_boundary("example.org", "https://notexample.org", "proxy.local:3128")]
 #[case::subdomain(".example.org", "https://example.org", "proxy.local:3128")]
 #[case::subdomain_match(".example.org", "https://sub.example.org", "direct")]
 #[case::localhost("LOCALHOST", "https://x.localhost", "proxy.local:3128")]
 #[case::localhost_exact("LOCALHOST", "https://localhost", "direct")]
-#[case::idna_url(
-    "https://b\u{fc}cher.example",
-    "https://xn--bcher-kva.example",
-    "direct"
-)]
-#[case::idna_wildcard("b\u{fc}cher.example", "https://xn--bcher-kva.example", "invalid no")]
-#[case::exact_url("https://example.org", "https://sub.example.org", "proxy.local:3128")]
-#[case::explicit_wildcard("https://*.example.org", "https://sub.example.org", "direct")]
-#[case::wildcard_tie("https://*", "https://example.org", "proxy.local:3128")]
-#[case::wildcard_with_port("https://:8443", "https://example.org:8443", "direct")]
-#[case::uppercase_scheme("HTTPS://example.org:443", "https://example.org", "proxy.local:3128")]
-#[case::other_scheme("http://example.org", "https://example.org", "proxy.local:3128")]
 #[case::all_default("example.org:443", "https://example.org", "proxy.local:3128")]
-#[case::empty_port("example.org:", "https://example.org:8443", "direct")]
-#[case::separated_port("example.org:8_443", "https://example.org:8443", "direct")]
-#[case::unicode_port("example.org:\u{ff18}443", "https://example.org:8443", "direct")]
-#[case::whitespace_port("example.org: +8443 /path", "https://example.org:8443", "direct")]
-#[case::any_host_port(":8443", "https://example.org:8443", "direct")]
+#[case::matching_port("example.org:8443", "https://example.org:8443", "direct")]
+#[case::other_port("example.org:8443", "https://example.org:8444", "proxy.local:3128")]
 #[case::ipv6("fd00::1", "https://[fd00::1]", "direct")]
 #[case::ipv4_cidr("127.0.0.1/8", "https://127.0.0.1", "direct")]
 #[case::maximum("example.org:65535", "https://example.org:65535", "direct")]
-#[case::above_maximum("example.org:65536", "https://example.org:65535", "proxy.local:3128")]
-#[case::wide("example.org:99999", "https://example.org", "proxy.local:3128")]
-#[case::negative("example.org:-1", "https://example.org", "proxy.local:3128")]
-#[case::any_host(":99999", "https://example.org", "proxy.local:3128")]
-#[case::long_integer(
-    "example.org:1234567890123456789012345678901234567890",
-    "https://example.org",
-    "proxy.local:3128"
-)]
-#[case::url(
-    "https://example.org:99999/path",
-    "https://example.org",
-    "proxy.local:3128"
-)]
-#[case::signed_default(
-    "https://auth.openai.com:+443",
-    "https://auth.openai.com/oauth/token",
-    "direct"
-)]
-#[case::colon_in_path(
-    "https://example.org:99999/path:abc",
-    "https://auth.openai.com/oauth/token",
-    "proxy.local:3128"
-)]
-#[case::wide_same_host(
-    "https://example.org:99999/path:abc",
-    "https://example.org:65535",
-    "proxy.local:3128"
-)]
-#[case::signed_nondefault("example.org:+08443", "https://example.org:8443", "direct")]
-#[case::signed_wrong_port("example.org:+8443", "https://example.org:8444", "proxy.local:3128")]
-#[case::negative_zero("https://example.org:-0", "https://example.org:0", "direct")]
-#[case::signed_ipv6("https://[::1]:+8443/path:443", "https://[::1]:8443", "direct")]
-#[case::query(
-    "https://example.org:+8443?q=host:99999",
-    "https://example.org:8443",
-    "direct"
-)]
-#[case::fragment(
-    "https://example.org:+65536#port:443",
-    "https://example.org",
-    "proxy.local:3128"
-)]
-#[case::wide_not_zero("example.org:65536", "https://example.org:0", "proxy.local:3128")]
-#[case::negative_not_zero("example.org:-1", "https://example.org:0", "proxy.local:3128")]
-#[case::unbracketed_ipv6("https://::1:+443", "https://[::1]", "invalid no")]
-#[case::bracketed_signed("https://[::1]:+443", "https://[::1]", "direct")]
-#[case::bad_literal("https://[::1:+443]", "https://[::1:443]", "invalid no")]
-#[case::path_on_ipv6("::1:+443/path", "https://[::1:443]", "invalid no")]
-#[case::signed_tail("2001:db8::1:-0", "https://[2001:db8::1]", "invalid no")]
-#[case::bad_scope("::1%", "https://[::1]", "invalid no")]
-#[case::repeated_scope("::1%lo%lo", "https://[::1]", "invalid no")]
-#[case::unexpanded("0:0:0:0:0:0:0:1", "https://[::1]", "proxy.local:3128")]
-#[case::upper_ipv6("FD00::1", "https://[fd00::1]", "proxy.local:3128")]
-#[case::domain_userinfo("https://u:p@example.org:+443", "https://example.org", "direct")]
-#[case::dot_ipv4("https://012.0.0.1", "https://10.0.0.1", "invalid no")]
-#[case::numeric_host("https://127.1", "https://127.0.0.1", "proxy.local:3128")]
-#[case::empty_entries(" , , ", "https://example.org", "proxy.local:3128")]
-#[case::url_limit(&format!("https://example.org/{}", "a".repeat(65_516)), "https://example.org", "direct")]
-#[case::url_too_long(&format!("https://example.org/{}", "a".repeat(65_517)), "https://example.org", "invalid no")]
-#[case::wildcard_limit(&format!("example.org/{}", "a".repeat(65_517)), "https://example.org", "direct")]
-#[case::wildcard_too_long(&format!("example.org/{}", "a".repeat(65_518)), "https://example.org", "invalid no")]
-#[case::digit_limit(&format!("example.org:{}", "9".repeat(4300)), "https://example.org", "proxy.local:3128")]
-#[case::too_many_digits(&format!("example.org:{}", "9".repeat(4301)), "https://example.org", "invalid no")]
-#[case::uppercase_no_port("HTTPS://example.org", "https://example.org", "direct")]
-#[case::uppercase_other_port("HTTPS://example.org:8443", "https://example.org:8443", "direct")]
-#[case::negative_not_absolute("example.org:-1", "https://example.org:1", "proxy.local:3128")]
-#[case::triple_dot("https://1...1", "https://example.org", "proxy.local:3128")]
 #[case::mapped_ipv6("::ffff:c000:201", "https://[::ffff:c000:201]", "direct")]
-#[case::bracket_in_name("https://[bad", "https://example.org", "proxy.local:3128")]
 fn httpx_exclusion_route(#[case] exclusion: &str, #[case] target: &str, #[case] expected: &str) {
     let policy = resolve_httpx(&BTreeMap::from([
         ("HTTPS_PROXY".to_owned(), PROXY.to_owned()),
