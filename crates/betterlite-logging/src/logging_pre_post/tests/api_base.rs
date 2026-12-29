@@ -72,6 +72,16 @@ use crate::logging_pre_post::masking::mask_api_base;
 #[case::bare_second_key("region=eu&key=abc?def", "region=eu&key=*****")]
 #[case::leading_space(" https:user@host/v1", " https:host/v1")]
 #[case::leading_control("\u{1f}https:user@host", "\u{1f}https:host")]
+#[case::bare_and_query_credentials(
+    "key=abcdef&next=/v1?Signature=123456&region=eu",
+    "key=*****&next=/v1?Signature=*****&region=eu"
+)]
+#[case::adjacent_credentials(
+    "token=abc?%53ig=def&api_key=ghi#part",
+    "token=*****?%53ig=*****&api_key=*****#part"
+)]
+#[case::question_in_bare_value("key=abc?def&sig=ghi", "key=*****&sig=*****")]
+#[case::flag_before_credential("https://h/?flag&sig=abc", "https://h/?flag&sig=*****")]
 fn redacts_credentials(#[case] api_base: &str, #[case] expected: &str) {
     assert_eq!(mask_api_base(api_base), expected);
 }

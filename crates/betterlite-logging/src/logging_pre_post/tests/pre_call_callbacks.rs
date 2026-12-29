@@ -22,6 +22,21 @@ fn callback_hides_url_credentials() {
     assert!(!snapshot.contains("abcd"));
 }
 
+#[test]
+fn log_and_callback_mask_secrets() {
+    let call = r#"{"input":"x","additional_args":{"api_base":"key=abcdef&next=/v1?Signature=123456&region=eu"}}"#;
+    let recorded = run_pre("", call, &[Knob::Verbose, Knob::JsonLogs]);
+    let field = r#""api_base": "key=*****&next=/v1?Signature=*****&region=eu""#;
+    assert_eq!(
+        look(&recorded, &Look::Record(0)),
+        format!("Debug:POST Request Sent from LiteLLM:{{{field}}}")
+    );
+    assert_eq!(
+        look(&recorded, &Look::Mentions("logger_pre:", field)),
+        "yes"
+    );
+}
+
 #[rstest]
 #[case::default_order("", &[], Look::Kinds, "logger_fn|logger_pre|input_event")]
 #[case::sentry_runs_first("", &[Knob::Sentry], Look::Kinds, "logger_fn|sentry|logger_pre|input_event")]
