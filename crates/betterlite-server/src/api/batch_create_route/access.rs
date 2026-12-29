@@ -10,7 +10,6 @@ use betterlite_core::api::file_credentials::routing::{
     authorize_model_for_key, authorized_credentials,
 };
 use betterlite_core::api::file_credentials::team::apply_team_credentials;
-use betterlite_core::api::file_upload_routing::route::FILE_UPLOAD_CONTEXT;
 use betterlite_core::api::model_credentials::CredentialSource as _;
 use betterlite_core::api::vertex_service_bindings::SLOT;
 use betterlite_models::decisions::Json;
@@ -25,6 +24,11 @@ use crate::api::fine_tuning_routes::ports::TuningError;
 use crate::routes::file_content::InstalledCatalog;
 use crate::state::ServerState;
 use crate::state::shared::Shared;
+
+pub(in crate::api) enum CredentialUse {
+    Upload,
+    Batch,
+}
 
 // the installed router as the credential catalog, the caller's grants and the fallback settings every batch route resolves a model or provider through
 pub(in crate::api) struct ModelAccess {
@@ -55,6 +59,17 @@ impl ModelAccess {
         model: &str,
         operation_context: &str,
     ) -> Result<JsonObject, TuningError> {
+        self.credentials_for(principal, model, operation_context, CredentialUse::Batch)
+            .await
+    }
+
+    pub(in crate::api) async fn credentials_for(
+        &self,
+        principal: &Principal,
+        model: &str,
+        operation_context: &str,
+        usage: CredentialUse,
+    ) -> Result<JsonObject, TuningError> {
         let catalog = self.catalog.current();
         let authorized = authorized_credentials(
             catalog.as_deref(),
@@ -64,9 +79,11 @@ impl ModelAccess {
             operation_context,
         );
         let mut credentials = Box::pin(authorized).await.map_err(credentials_error)?;
-        if operation_context != FILE_UPLOAD_CONTEXT
-            && let Some(Json::Text(id)) = credentials.shift_remove(SLOT)
-        {
+        let slot = match usage {
+            CredentialUse::Upload => None,
+            CredentialUse::Batch => credentials.shift_remove(SLOT),
+        };
+        if let Some(Json::Text(id)) = slot {
             return vertex_fields(&self.shared, &id).map_err(|error| raised(&error, None));
         }
         // the catalog keeps deployment keys out of its rows; get_deployment_credentials_with_provider answers with the key

@@ -167,21 +167,13 @@ impl Call<'_> {
 }
 
 pub(super) fn validate_destination(data: &Object) -> Result<(), Box<Response>> {
-    // The registry and deployment must control the destination and Vertex credential selection.
-    if let Some(field) = [
-        "api_base",
-        "base_url",
-        "extra_headers",
-        "mock_response",
-        "vertex_credentials",
-        "vertex_ai_credentials",
-        "vertex_project",
-        "vertex_ai_project",
-        "vertex_location",
-        "vertex_ai_location",
-    ]
-    .into_iter()
-    .find(|field| data.contains_key(*field))
+    // A caller-supplied destination or header could send configured credentials to another host.
+    if let Some(field) = ["api_base", "base_url", "extra_headers", "mock_response"]
+        .into_iter()
+        .chain(["vertex_credentials", "vertex_ai_credentials"])
+        .chain(["vertex_project", "vertex_ai_project"])
+        .chain(["vertex_location", "vertex_ai_location"])
+        .find(|field| data.contains_key(*field))
     {
         return Err(Box::new(detail_response(
             400,

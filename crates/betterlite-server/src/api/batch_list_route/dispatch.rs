@@ -84,12 +84,8 @@ async fn list_target_deployments(
     for deployment in deployments {
         let provider = match &deployment.provider {
             DeploymentProvider::OpenAi { .. } => "openai",
-            DeploymentProvider::Unsupported { .. } => {
-                if credentials::provider_name(&deployment.provider) != "vertex_ai" {
-                    continue;
-                }
-                "vertex_ai"
-            }
+            other if credentials::provider_name(other) == "vertex_ai" => "vertex_ai",
+            DeploymentProvider::Unsupported { .. } => continue,
         };
         let mut provider_input = transport::provider_input(
             provider,
