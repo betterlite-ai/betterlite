@@ -22,6 +22,7 @@ from endpoint_server import (
 from pydantic import JsonValue, TypeAdapter
 
 from betterlite._completion.errors import UnsupportedCallArgument
+from betterlite._embeddings.embedding import response_from_answer
 from betterlite.exceptions import (
     APIConnectionError,
     AuthenticationError,
@@ -380,6 +381,23 @@ def test_call_mock_base64() -> None:
         embedding(model=GOOD_MODEL, input="hi", mock_response=BASE64_TEXT)
     )
     assert records_of(response)[0]["embedding"] == BASE64_TEXT
+
+
+def test_response_keeps_similarity_scores() -> None:
+    scores: list[JsonValue] = [
+        {"index": 4294967296, "object": "embedding", "embedding": 0},
+        {"index": 2, "object": "embedding", "embedding": -0.375},
+    ]
+    response = response_from_answer({
+        "object": "list",
+        "model": GOOD_MODEL,
+        "data": scores,
+        "usage": {"prompt_tokens": 0, "total_tokens": 0},
+        "hidden_params": {},
+        "response_headers": {},
+        "response_ms": 0.0,
+    })
+    assert records_of(response) == scores
 
 
 def test_error_unauthorized() -> None:
