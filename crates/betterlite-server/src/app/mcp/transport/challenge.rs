@@ -1,5 +1,4 @@
-use std::collections::BTreeMap;
-use std::time::Duration;
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
@@ -20,7 +19,7 @@ use http::{HeaderMap, header};
 use secrecy::SecretString;
 use url::Url;
 
-use super::ports::ProdPorts;
+use super::{Ports, ports::ProdPorts};
 
 fn exception(response: HttpException) -> McpHttpError {
     McpHttpError {
@@ -29,6 +28,7 @@ fn exception(response: HttpException) -> McpHttpError {
         headers: response.headers.into_iter().collect(),
     }
 }
+
 pub(super) fn probe_post(
     url: &str,
     authorization: &SecretString,
@@ -133,13 +133,8 @@ impl ChallengePorts for ProdPorts {
         &self,
         scope: &RequestScope<'_>,
     ) -> Result<Vec<MCPServer>, McpHttpError> {
-        let tools = self.tools()?;
-        let input = ScopedCall {
-            auth: scope.auth,
-            names: scope.mcp_servers,
-            client_ip: scope.client_ip,
-        };
-        tools.request_scope(input).await.map_err(|error| {
+        let (tools, call) = scoped_backend(self, scope)?;
+        tools.request_scope(call).await.map_err(|error| {
             tracing::error!(%error, "MCP scope resolution failed");
             McpHttpError {
                 status: 500,
@@ -154,29 +149,20 @@ impl ChallengePorts for ProdPorts {
         allowed: &[MCPServer],
         scope: &RequestScope<'_>,
     ) -> Result<(), McpHttpError> {
-        let tools = self.tools()?;
-        let call = ScopedCall {
-            names: scope.mcp_servers,
-            client_ip: scope.client_ip,
-            auth: scope.auth,
+        let (tools, call) = scoped_backend(self, scope)?;
+        let Err(denial) = tools.check_initialize(allowed, call).await else {
+            return Ok(());
         };
-        tools
-            .check_initialize(allowed, call)
-            .await
-            .map_err(|denied| {
-                let status = denied.status().as_u16();
-                let detail = match denied {
-                    Denial::Forbidden { detail } => {
-                        serde_json::to_value(detail).unwrap_or(JsonValue::Null)
-                    }
-                    Denial::Probe(error) => JsonValue::String(error.to_string()),
-                };
-                McpHttpError {
-                    status,
-                    detail,
-                    headers: Vec::new(),
-                }
-            })
+        let status = denial.status().as_u16();
+        let detail = match denial {
+            Denial::Forbidden { detail } => serde_json::to_value(detail).unwrap_or(JsonValue::Null),
+            Denial::Probe(error) => JsonValue::String(error.to_string()),
+        };
+        Err(McpHttpError {
+            status,
+            detail,
+            headers: Vec::new(),
+        })
     }
 
     async fn cache_instructions(&self, server: &MCPServer) -> Result<(), McpHttpError> {
@@ -220,4 +206,17 @@ impl ChallengePorts for ProdPorts {
             www_authenticate: challenge,
         }
     }
+}
+
+fn scoped_backend<'request>(
+    ports: &ProdPorts,
+    scope: &RequestScope<'request>,
+) -> Result<(Arc<Ports>, ScopedCall<'request>), McpHttpError> {
+    let tools = ports.tools()?;
+    let call = ScopedCall {
+        auth: scope.auth,
+        names: scope.mcp_servers,
+        client_ip: scope.client_ip,
+    };
+    Ok((tools, call))
 }

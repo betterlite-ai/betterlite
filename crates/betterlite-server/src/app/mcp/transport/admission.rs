@@ -2,7 +2,7 @@ use std::net::SocketAddr;
 
 use axum::body::Bytes;
 use axum::extract::ConnectInfo;
-use betterlite_auth::auth_errors::conversion::as_proxy_exception;
+use betterlite_auth::auth_errors::conversion::{AuthFailure as GateAuth, as_proxy_exception};
 use betterlite_auth::auth_key_lookup::error::KeyLookupError;
 use betterlite_auth::trusted_network::request::{
     NetworkRequest, get_mcp_client_ip, is_request_from_trusted_proxy,
@@ -163,53 +163,47 @@ fn failure(error: Error) -> Failure {
         ),
         Error::Http { status, detail } => http_error(status, detail),
         Error::Challenge(response) => Failure::Http(response),
-        Error::Auth(auth) => match auth {
-            AuthFailure::Http {
-                status,
-                detail,
-                headers,
-            } => Failure::Http(McpHttpError {
-                status,
-                detail,
-                headers,
-            }),
-            AuthFailure::Proxy { code, message } => Failure::Proxy {
-                code,
-                message,
-                headers: Vec::new(),
-            },
-            AuthFailure::Unclassified(message) => Failure::Other(message),
+        Error::Auth(AuthFailure::Http {
+            status,
+            detail,
+            headers,
+        }) => Failure::Http(McpHttpError {
+            status,
+            detail,
+            headers,
+        }),
+        Error::Auth(AuthFailure::Proxy { code, message }) => Failure::Proxy {
+            code,
+            message,
+            headers: Vec::new(),
         },
+        Error::Auth(AuthFailure::Unclassified(message)) => Failure::Other(message),
         Error::Reload(reload) => http_error(reload.status(), JsonValue::String(reload.to_string())),
-        Error::Live(rejection) => live_failure(rejection),
         Error::Anonymous(_source) => Failure::Other("MCP principal unavailable".to_owned()),
+        Error::Live(AdmissionRejection::Http { status, detail }) => {
+            http_error(status, JsonValue::String(detail))
+        }
+        Error::Live(AdmissionRejection::Gate(GateRejection::Body(source))) => {
+            http_error(source.facts().status, JsonValue::String(source.to_string()))
+        }
+        Error::Live(AdmissionRejection::Gate(GateRejection::Auth(auth))) => proxy_failure(&auth),
+        Error::Live(AdmissionRejection::Subject(_) | AdmissionRejection::KeyRead(_)) => {
+            Failure::Other("MCP credential unavailable".to_owned())
+        }
     }
 }
 
-fn live_failure(error: AdmissionRejection<KeyLookupError, GateRejection>) -> Failure {
-    match error {
-        AdmissionRejection::Http { status, detail } => {
-            http_error(status, JsonValue::String(detail))
-        }
-        AdmissionRejection::Gate(GateRejection::Body(source)) => {
-            http_error(source.facts().status, JsonValue::String(source.to_string()))
-        }
-        AdmissionRejection::Gate(GateRejection::Auth(auth)) => {
-            let client = as_proxy_exception(&auth);
-            let exception = client.exception();
-            Failure::Proxy {
-                code: Some(exception.code.clone()),
-                message: exception.message.clone(),
-                headers: exception
-                    .headers
-                    .iter()
-                    .map(|(name, value)| (name.clone(), value.clone()))
-                    .collect(),
-            }
-        }
-        AdmissionRejection::Subject(_) | AdmissionRejection::KeyRead(_) => {
-            Failure::Other("MCP credential unavailable".to_owned())
-        }
+fn proxy_failure(auth: &GateAuth) -> Failure {
+    let client = as_proxy_exception(auth);
+    let exception = client.exception();
+    Failure::Proxy {
+        code: Some(exception.code.clone()),
+        message: exception.message.clone(),
+        headers: exception
+            .headers
+            .iter()
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect(),
     }
 }
 

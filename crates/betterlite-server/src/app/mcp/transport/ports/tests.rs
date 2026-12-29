@@ -218,6 +218,24 @@ async fn challenge_ports() {
 }
 
 #[tokio::test]
+async fn unavailable_scope_backend() {
+    let state = state_for(&master_key_config());
+    let ports = ProdPorts::new(&state, Arc::default());
+    let scope = RequestScope {
+        auth: None,
+        mcp_servers: None,
+        client_ip: None,
+    };
+    let lookup = ports.allowed_servers(&scope).await.unwrap_err();
+    let initialize = ports
+        .refuse_empty_initialize(&[], &scope)
+        .await
+        .unwrap_err();
+    assert_eq!(lookup.status, 503);
+    assert_eq!(initialize, lookup);
+}
+
+#[tokio::test]
 async fn empty_initialize() {
     let state = state_for(&master_key_config());
     let _app = mount_public(Router::new(), &state);
