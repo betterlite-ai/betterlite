@@ -124,6 +124,35 @@ async fn endpoint_text_stream_provider() {
     assert_eq!(cost, Some(DAVINCI_COST.parse().unwrap()));
 }
 
+#[tokio::test]
+async fn endpoint_text_stream_cache_only() {
+    let cache = r#","cache_read_input_token_cost":0.1"#;
+    let cost = text_cost("", cache, "", "davinci-002", "").await;
+    assert_eq!(cost, Some(INSTRUCT_COST.parse().unwrap()));
+}
+
+#[tokio::test]
+async fn endpoint_text_stream_fireworks() {
+    Python::initialize();
+    let bare = "accounts/fireworks/models/llama-v3p1-8b-instruct";
+    let backend = format!("fireworks_ai/{bare}");
+    let body = text_stream_body(TEXT_USAGE, true).replace(WIRE_INSTRUCT, bare);
+    let server = complete_sse(&body);
+    let router = endpoint_assembly(&backend, &format!("http://{}/v1", server.address));
+    let args = format!(r#"{{"model":"g","prompt":"cat","stream":true{SHOW_USAGE}}}"#);
+    let (_, answer) = run_async_text(router, &args).await;
+    let fields = answer.unwrap();
+    let sent = server.finish().unwrap();
+    assert!(sent.line.starts_with("POST /v1/completions "));
+    assert_eq!(
+        arguments(&sent.body).get("model").and_then(as_text),
+        Some(bare)
+    );
+    assert_text_reply(&fields, TextReply::Chunks(Some(12)), 12);
+    let chunks = text_chunks(&fields);
+    assert_stream_charge(chunks.last().unwrap(), "", "0.0000012");
+}
+
 #[rstest]
 #[case::unmapped(r#","base_model":"unpriced""#, INSTRUCT_COST)]
 #[case::prefer_base(INSTRUCT_BASE, INSTRUCT_COST)]
@@ -404,6 +433,14 @@ async fn endpoint_text_stream_extra_body() {
     "",
     "0.0000975"
 )]
+#[case::dropped_priority(
+    r#","service_tier":"priority""#,
+    r#","additional_drop_params":["service_tier"]"#,
+    "",
+    "",
+    "0.0000975"
+)]
+#[case::requested_priority("", r#","service_tier":"priority""#, "", "", "0.00016575")]
 #[tokio::test]
 async fn endpoint_text_stream_chat_cost(
     #[case] params: &str,
@@ -438,10 +475,10 @@ async fn endpoint_text_stream_chat_cost(
     assert!(!request.contains_key("extra_body"));
     assert!(!request.contains_key("_router_text_pricing"));
     let chunks = text_chunks(&fields);
-    assert_chat_charge(chunks.last().unwrap(), tier, expected);
+    assert_stream_charge(chunks.last().unwrap(), tier, expected);
 }
 
-fn assert_chat_charge(report: &StreamChunk, tier: &str, expected: &str) {
+fn assert_stream_charge(report: &StreamChunk, tier: &str, expected: &str) {
     if !tier.is_empty() {
         let expected_tier = arguments(&format!(r#"{{"model":"gpt-4o"{tier}}}"#));
         let received = report
@@ -550,7 +587,10 @@ async fn endpoint_text_stream_dropped(#[case] options: &str) {
 )]
 #[test]
 fn endpoint_text_stream_plan(#[case] args: &str, #[case] expected: Option<bool>) {
-    assert_eq!(text_plan(args).unwrap(), expected);
+    let (session, mut request) = text_plan(args);
+    let plan = Pricing::take(&mut request, &session, billing_clock()).unwrap();
+    assert!(!request.contains_key("_router_text_pricing"));
+    assert_eq!(plan.map(|pricing| pricing.chat.is_some()), expected);
 }
 
 #[rstest]
@@ -560,12 +600,16 @@ fn endpoint_text_stream_plan(#[case] args: &str, #[case] expected: Option<bool>)
 fn endpoint_text_stream_bad_price(#[case] value: &str, #[case] field: &str) {
     use betterlite_error::error::class_message;
     let args = format!(r#"{{"_routed_async_text":true,"stream":true,{value}}}"#);
-    let problem = text_plan(&args).unwrap_err().class();
+    let (session, mut request) = text_plan(&args);
+    let Err(error) = Pricing::take(&mut request, &session, billing_clock()) else {
+        panic!("invalid pricing field was accepted")
+    };
+    let problem = error.class();
     assert_eq!(problem.metadata().status_code, 400);
     assert!(class_message(&problem).contains(field));
 }
 
-fn text_plan(args: &str) -> Result<Option<bool>, GenericError> {
+fn text_plan(args: &str) -> (TextSession, RequestMap) {
     use betterlite_sdk::router_completion::types::Deployment;
     let (assembled, _) = endpoint_assembly(CHAT_MODEL, "http://localhost/v1");
     let deployment = Deployment {
@@ -580,9 +624,7 @@ fn text_plan(args: &str) -> Result<Option<bool>, GenericError> {
     let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
     let mut args_map = deployment.litellm_params;
     args_map.extend(request);
-    let pricing = Pricing::take(&mut args_map, &session, billing_clock())?;
-    assert!(!args_map.contains_key("_router_text_pricing"));
-    Ok(pricing.map(|plan| plan.chat.is_some()))
+    (session, args_map)
 }
 
 #[test]

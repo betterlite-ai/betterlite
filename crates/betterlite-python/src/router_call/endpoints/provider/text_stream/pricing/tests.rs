@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use super::{Clock, Pricing, RequestMap, TextSession};
+use betterlite_core::cost::context::ProviderInference as _;
 use betterlite_models::decisions::Json;
 use betterlite_models::price_lookup::PriceLookup as _;
 use betterlite_streaming::stream_chunk_shaping::records::JsonObject;
@@ -41,6 +42,8 @@ fn requested_model_fallback() {
         hidden_params: &JsonObject::new(),
     };
     assert_eq!(pricing.provider(), Some("openai"));
+    let inferred = pricing.inferred_provider(input.model).unwrap();
+    assert_eq!(inferred.slug(), "openai");
     let raw = pricing.raw_cost_map_entry("davinci-002").unwrap();
     assert!(raw.contains_key("input_cost_per_token"));
     let requested = pricing.response_cost(&input).unwrap();
@@ -109,7 +112,12 @@ fn custom_requested_model_fallback() {
         r#"{"input_cost_per_token":0.1,"model_info":{"id":"east"},"_router_text_pricing":{"mode":"completion"}}"#,
         Duration::ZERO,
     );
+    let cache_only = fixed_pricing(
+        r#"{"cache_read_input_token_cost":0.1,"model_info":{"id":"east"},"_router_text_pricing":{"cache_read_input_token_cost":0.1}}"#,
+        Duration::ZERO,
+    );
     let requested = Some("0.0000225".parse().unwrap());
+    assert_eq!(cache_only.response_cost(&input).unwrap(), requested);
     assert_eq!(without_id.response_cost(&input).unwrap(), requested);
     assert_eq!(without_rates.response_cost(&input).unwrap(), requested);
     let prefixed = fixed_pricing(
