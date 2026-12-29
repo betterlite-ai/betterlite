@@ -32,6 +32,7 @@ use pyo3::PyErr;
 use rand::rngs::StdRng;
 use std::future::ready;
 use std::sync::{Arc, PoisonError};
+use std::time::Duration;
 use tokio::sync::Semaphore;
 pub(super) enum Edit {
     Set(Vec<ModelEntry>),
@@ -44,6 +45,8 @@ pub(super) struct Live {
     pub(super) services: Arc<dyn RouteServices>,
     pub(super) counter: Arc<Counter>,
     pub(super) admission: Arc<Semaphore>,
+    pub(super) waiters: Semaphore,
+    pub(super) timeout: Duration,
     pub(super) limits: RouterTokenLimits,
     pub(super) params: RouterParams,
     pub(super) config: RouterConstruction,

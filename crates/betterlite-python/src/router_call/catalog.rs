@@ -32,7 +32,7 @@ use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
 use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysRng};
 use serde::{Serialize, de::DeserializeOwned};
-use std::{collections::BTreeMap, fmt::Display, sync::Arc};
+use std::{collections::BTreeMap, fmt::Display, sync::Arc, time::Duration};
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 pub(super) fn register(module: &Bound<'_, PyModule>) -> Result<(), PyErr> {
@@ -88,13 +88,10 @@ struct NativeRouterCatalog {
 fn build(router: &NativeRouter, initial: &str) -> PyResult<NativeRouterCatalog> {
     let services = &router.endpoints;
     let shared = services.source.current().map_err(invalid)?;
-    let mut values: BTreeMap<_, _> = decode(initial)?;
     let retries = &services.fallbacks;
+    let mut values: BTreeMap<_, _> = decode(initial)?;
     if values.is_empty() {
-        let count = retries.num_retries;
-        values.insert("num_retries".to_owned(), JsonValue::from(count));
-        let timeout = retries.timeouts.timeout.0;
-        values.insert("timeout".to_owned(), JsonValue::from(timeout));
+        values = settings_target::startup(router, shared.settings.allowed_fails)?;
     }
     let source = Arc::clone(&services.source);
     let env = shared.lookup.resolution().environment;
@@ -106,6 +103,8 @@ fn build(router: &NativeRouter, initial: &str) -> PyResult<NativeRouterCatalog> 
         router: shared,
         counter: Arc::new(counter.map_err(invalid)?),
         admission: Arc::new(Semaphore::new(4)),
+        waiters: Semaphore::new(2),
+        timeout: Duration::from_secs(10),
         services: Arc::clone(&retries.services),
         limits: RouterTokenLimits {
             source: Arc::clone(&source),

@@ -1,6 +1,6 @@
 use super::arguments::{self, selector_args};
 use super::edits::{Edit, Live};
-use super::{encode, invalid};
+use super::{NativeRouter, encode, invalid};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
@@ -16,11 +16,62 @@ use betterlite_router::static_eligibility::optional::{EnabledChecks, OptionalPre
 use betterlite_router::strategy_dispatch::service::StrategyDispatch;
 use betterlite_router::strategy_dispatch::{args::SelectorArgs, groups::GroupStrategy};
 use betterlite_router::strategy_dispatch::{strategy::RoutingStrategy, types::ArgsUpdate};
-use pyo3::PyResult;
+use pyo3::{PyResult, Python, types::PyAnyMethods as _};
 use serde::Deserialize as _;
 use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError};
 use std::{fmt::Display, mem::take};
+fn default_allowed_fails() -> PyResult<u32> {
+    Python::attach(|py| {
+        let modules = py.import("sys")?.getattr("modules")?;
+        let sdk = modules.call_method1("get", ("betterlite",))?;
+        if sdk.is_none() {
+            return Ok(3);
+        }
+        sdk.getattr("allowed_fails")?.extract()
+    })
+}
+pub(super) fn startup(
+    router: &NativeRouter,
+    allowed: Option<u32>,
+) -> PyResult<BTreeMap<String, JsonValue>> {
+    let retries = &router.endpoints.fallbacks;
+    let config = &router.endpoints.parts.completion.settings;
+    let policy = serde_json::to_value(&retries.policies.global).map_err(invalid)?;
+    let fallbacks = |value| -> PyResult<JsonValue> {
+        let rows = serde_json::to_value(value).map_err(invalid)?;
+        Ok(if rows.is_null() {
+            JsonValue::Array(Vec::new())
+        } else {
+            rows
+        })
+    };
+    let timeout = retries.timeouts.timeout.0;
+    let count = retries.num_retries;
+    let delay = router.caches.cooldowns.applied.cooldown_time().0;
+    let fails = allowed.map_or_else(default_allowed_fails, Ok)?;
+    let empty = serde_json::to_value(BTreeMap::<String, String>::new()).map_err(invalid)?;
+    let strategy = RoutingStrategy::SimpleShuffle.wire_name();
+    let context = fallbacks(&config.context_window_fallbacks)?;
+    let disabled = JsonValue::Bool(false);
+    Ok(BTreeMap::from([
+        ("fallbacks".to_owned(), fallbacks(&config.fallbacks)?),
+        ("context_window_fallbacks".to_owned(), context),
+        ("retry_policy".to_owned(), policy),
+        ("num_retries".to_owned(), JsonValue::from(count)),
+        ("timeout".to_owned(), JsonValue::from(timeout)),
+        ("cooldown_time".to_owned(), JsonValue::from(delay)),
+        ("allowed_fails".to_owned(), JsonValue::from(fails)),
+        ("retry_after".to_owned(), JsonValue::from(0_i64)),
+        ("routing_strategy".to_owned(), JsonValue::from(strategy)),
+        ("routing_strategy_args".to_owned(), empty.clone()),
+        ("model_group_alias".to_owned(), empty.clone()),
+        ("model_group_retry_policy".to_owned(), empty),
+        ("enable_tag_filtering".to_owned(), disabled.clone()),
+        ("enable_weighted_failover".to_owned(), disabled),
+        ("tag_routing_prefix".to_owned(), JsonValue::from("")),
+    ]))
+}
 pub(super) fn failure<E>(name: &str, error: E) -> RouterSettingsError
 where
     E: Display,
@@ -137,7 +188,7 @@ impl RouterSettingsTarget for Target {
         let raw = Option::<Vec<_>>::deserialize(input.unwrap_or(&JsonValue::Null))
             .map_err(|error| failure("routing_groups", error))?;
         let snapshot = self.live.router.catalog_snapshot();
-        let names = &snapshot.model_names;
+        let names = &snapshot.name_index.keys().cloned().collect();
         let parsed = parse_routing_groups(raw.as_deref(), names).map_err(failed)?;
         if let Some(value) = self.pending.get("model_group_alias") {
             self.aliases = arguments::aliases(value)?;

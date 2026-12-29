@@ -8,6 +8,7 @@ from typing import Final, TypeAlias
 from pydantic import BaseModel, JsonValue, TypeAdapter
 from pydantic_core import to_json
 
+import betterlite
 from betterlite._completion.arguments import JSON_OBJECT, CallValue, messages_value
 from betterlite._native import NativeError, NativeRouter, NativeRouterCatalog
 from betterlite._router import settings
@@ -19,6 +20,7 @@ from betterlite.types.utils.base import InitValue
 
 class _Attributes(BaseModel):
     num_retries: int
+    max_retries: int | None = None
     timeout: float
     retry_policy: RetryPolicy | None
     fallbacks: list[JsonValue] | None
@@ -35,7 +37,9 @@ class _Attributes(BaseModel):
     tag_routing_prefix: str | None
 
 
-_Request: TypeAlias = Mapping[str, JsonValue | models.RoutingStrategy | set[str]]
+_Request: TypeAlias = Mapping[
+    str, JsonValue | Mapping[str, BaseModel | JsonValue] | models.RoutingStrategy | set[str]
+]
 _Limit: TypeAlias = tuple[str, float, bool, list[str], list[str]]
 _Rows: TypeAlias = list[dict[str, JsonValue]]
 _Access: TypeAlias = dict[str, list[str]]
@@ -76,6 +80,7 @@ def _selection(
     request: _Request, *, specific: bool | None,
 ) -> str:
     payload: dict[str, JsonValue | _Request] = {
+        "disable_token_counter": betterlite.disable_token_counter,
         "model": model, "input": inputs, "specific_deployment": specific, "request_kwargs": request,
     }
     if messages is not None:
@@ -90,7 +95,8 @@ class RouterCatalog:
     def _catalog(self) -> NativeRouterCatalog:
         with native_errors():
             initial = _Attributes.model_validate(self, from_attributes=True)
-            return NativeRouterCatalog(self._native_router, initial.model_dump_json())
+            data = initial.model_dump_json(exclude_unset=True)
+            return NativeRouterCatalog(self._native_router, data)
 
     @contextmanager
     def _change(self) -> Iterator[NativeRouterCatalog]:
@@ -103,6 +109,8 @@ class RouterCatalog:
                 self.model_list, self.model_names = rows, names
                 self.num_retries, self.retry_after = state.num_retries, state.retry_after
                 self.timeout, self.cooldown_time = state.timeout, state.cooldown_time
+                if state.max_retries is not None:
+                    self.max_retries = state.max_retries
                 self.allowed_fails = state.allowed_fails
                 self.model_group_alias = state.model_group_alias
                 self.model_group_retry_policy = state.model_group_retry_policy
