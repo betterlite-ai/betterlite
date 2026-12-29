@@ -1,14 +1,20 @@
 #![cfg(test)]
 
 use std::fs;
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use futures_util::FutureExt as _;
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::runtime::Builder;
+use tokio::sync::oneshot;
+use tokio::task::JoinSet;
+use tokio::time::timeout;
 
 use crate::gcs_client::gcs_storage_auth::STORAGE_ENDPOINT;
 use crate::gcs_mock::auth::{
-    EnsureAccessToken, GetTokenAndUrl, VertexAuth as _, VertexAuthProvider,
+    AccessToken, EnsureAccessToken, GetTokenAndUrl, VertexAuth as _, VertexAuthProvider,
 };
 
 use super::auth::{AuthError, GoogleCloudAuth};
@@ -40,6 +46,55 @@ fn url_request(auth_header: Option<SecretString>) -> GetTokenAndUrl {
         custom_llm_provider: VertexAuthProvider::VertexAi,
         api_base: None,
     }
+}
+
+async fn cached_token(auth: GoogleCloudAuth, request: EnsureAccessToken) -> AccessToken {
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move { auth.ensure_access_token_async(request).await.unwrap() });
+    timeout(Duration::from_secs(5), tasks.join_next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap()
+}
+
+#[test]
+fn async_gcs_credentials() {
+    let runtime = Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("credentials.json");
+        let request = token_request(Some(file.to_str().unwrap()));
+        let server = token_server("from-file").await;
+        let document = authorized_user_document("refresh", &server);
+        let auth = GoogleCloudAuth::default();
+        let inline = token_request(Some(&document));
+        let expected = auth
+            .ensure_access_token_async(inline.clone())
+            .await
+            .unwrap();
+        let mut blockers = JoinSet::new();
+        let (release, wait) = oneshot::channel();
+        blockers.spawn_blocking(move || wait.blocking_recv().unwrap());
+        // Even the file probe must wait for the only blocking worker.
+        let mut pending = auth.ensure_access_token_async(request.clone());
+        assert!(pending.as_mut().now_or_never().is_none());
+        let hit = cached_token(auth.clone(), inline).await;
+        assert_eq!(hit.token.expose_secret(), expected.token.expose_secret());
+        fs::write(&file, document).unwrap();
+        release.send(()).unwrap();
+        blockers.join_next().await.unwrap().unwrap();
+        let loaded = pending.await.unwrap();
+        assert_eq!(loaded.token.expose_secret(), expected.token.expose_secret());
+        fs::remove_file(file).unwrap();
+        let reused = auth.ensure_access_token_async(request).await.unwrap();
+        assert_eq!(reused.token.expose_secret(), loaded.token.expose_secret());
+        assert_eq!(server.captured().len(), 2);
+    });
 }
 
 #[test]
