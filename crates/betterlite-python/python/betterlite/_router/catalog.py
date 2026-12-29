@@ -47,6 +47,7 @@ _Field: TypeAlias = BaseModel | JsonValue | _Span
 _Bucket: TypeAlias = Mapping[str, _Field | Mapping[str, _Field]]
 _Request: TypeAlias = Mapping[str, JsonValue | _Bucket | RoutingStrategy | set[str] | _Span]
 _PARENT: Final = "litellm_parent_otel_span"
+_ARGS: Final = "routing_strategy_args"
 _Limit: TypeAlias = tuple[str, float, bool, list[str], list[str]]
 _Rows: TypeAlias = list[dict[str, JsonValue]]
 _Catalog: TypeAlias = tuple[list[CatalogRow], set[str], dict[str, JsonValue]]
@@ -79,8 +80,7 @@ def _selection_errors() -> Iterator[None]:
 
 def _selection(model: str, messages: Messages | None, inputs: str | list[JsonValue] | None,
                request: _Request, *, specific: bool | None) -> str:
-    options = dict(request)
-    options.pop(_PARENT, None)
+    options = {name: value for name, value in request.items() if name != _PARENT}
     for name in ("metadata", "litellm_metadata"):
         match request.get(name):
             case Mapping() as bucket:
@@ -230,37 +230,38 @@ class RouterCatalog:
         cfg = _Attributes.model_validate(self, from_attributes=True)
         answer: dict[str, JsonValue | RetryPolicy] = cfg.model_dump(include=cfg.model_fields_set)
         answer.update(retry_policy=self.retry_policy, routing_groups=raw["routing_groups"])
-        match raw["routing_strategy_args"]:
+        match raw[_ARGS]:
             case str() as encoded if self.routing_strategy == "latency-based-routing":
-                answer["routing_strategy_args"] = JSON_OBJECT.validate_json(encoded)
+                answer[_ARGS] = JSON_OBJECT.validate_json(encoded)
             case object():
                 pass
         return answer
 
+    def _stage_args(self, value: InitValue | RoutingStrategy) -> None:
+        # Repeating the prior value makes the final comparison leave the active selector alone.
+        prior: list[tuple[str, JsonValue]] = [(_ARGS, self._strategy_args)]
+        self._catalog.update_settings(to_json(prior * 2).decode())
+        self._strategy_args = _INFO.validate_python(value)
+
     def update_settings(self, **kwargs: InitValue | RoutingStrategy) -> None:
         applied: list[str] = []
-        args_key = "routing_strategy_args"
         pending: list[tuple[str, InitValue | RoutingStrategy]] = []
         with self._change(applied) as catalog:
             for name, value in kwargs.items():
-                if name == args_key:
+                if name == _ARGS:
                     if value == self._strategy_args:
                         continue
-                    # The last pair controls activation. Seed the prior attribute only.
-                    prior = (name, self._strategy_args)
-                    seed: list[tuple[str, JsonValue]] = [prior, prior]
-                    catalog.update_settings(to_json(seed).decode())
-                    self._strategy_args = _INFO.validate_python(value)
-                if name in {args_key, "routing_groups"}:
+                    self._stage_args(value)
+                if name in {_ARGS, "routing_groups"}:
                     pending.append((name, value))
                     continue
                 pairs: list[tuple[str, InitValue | RoutingStrategy]] = [(name, value)]
                 if name == "model_group_alias" and value is not None:
                     pairs = [(name, list(JSON_OBJECT.validate_python(value).items()))]
-                if name == "routing_strategy" and args_key in kwargs:
+                if name == "routing_strategy" and _ARGS in kwargs:
                     strategy = settings.normalize_strategy(_MODE.validate_python(value))
                     if strategy != self.routing_strategy:
-                        pairs.append((args_key, kwargs[args_key]))
+                        pairs.append((_ARGS, kwargs[_ARGS]))
                 catalog.update_settings(to_json(pairs).decode())
                 applied.append(name)
             if pending:
