@@ -1,5 +1,5 @@
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use betterlite_core::operation::chat::{
@@ -9,14 +9,14 @@ use betterlite_http::gigachat_tokens::authenticator::ACCESS_TOKEN_VARIABLE;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::key_digest::hashing::hash_token;
 use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::chat::execution::ChatError;
-use betterlite_openai::chat::{ChatRequest, client_mock};
+use betterlite_openai::chat::{ChatRequest, client_mock, execution::ChatError};
 use betterlite_openai::gigachat_utils::{environment_base, get_api_base};
 use betterlite_provider::operation::OperationResult;
 use betterlite_provider::regional_host_dispatch::gateway::RegionalResult;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use betterlite_provider::regional_host_dispatch::gigachat::completion_key;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
+use http::HeaderMap;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 
@@ -158,28 +158,21 @@ impl ChatCall for DirectGigachat {
         mut call: ChatCallInput<'_>,
         control: ControlOptions,
     ) -> Result<ChatCompletionAnswer, ChatFailure> {
-        let Some(regional) = self.uploads(&mut call).await? else {
-            return self.calls.complete(call, control).await;
-        };
-        let (result, headers, upstream_time) = answer_chat(
-            &self.calls.executor,
-            call.request,
-            &call.deployment,
-            control,
-            self.runtimes(&call, &regional),
-        )
-        .await
-        .map_err(chat_failure)?;
-        let (reply, upstream_headers) =
-            recovery::completed(&self.calls, result, headers, call.request.model.as_deref())
-                .await?;
-        let body = serde_json::to_vec(&reply)
-            .map_err(|source| ChatFailure::Route(ChatError::Encode { source }))?;
-        Ok(ChatCompletionAnswer {
-            body,
-            upstream_headers,
-            upstream_time,
-        })
+        if let Some(regional) = self.uploads(&mut call).await? {
+            let runtimes = self.runtimes(&call, &regional);
+            let answered = answer_chat(
+                &self.calls.executor,
+                call.request,
+                &call.deployment,
+                control,
+                runtimes,
+            )
+            .await
+            .map_err(chat_failure)?;
+            buffered(&self.calls, call.request.model.as_deref(), answered).await
+        } else {
+            self.calls.complete(call, control).await
+        }
     }
 
     async fn stream(
@@ -213,4 +206,21 @@ impl ChatCall for DirectGigachat {
             upstream_time: start.elapsed(),
         })
     }
+}
+
+async fn buffered(
+    calls: &ChatCalls,
+    client_model: Option<&str>,
+    answered: (OperationResult, HeaderMap, Duration),
+) -> Result<ChatCompletionAnswer, ChatFailure> {
+    let (result, headers, upstream_time) = answered;
+    let (reply, upstream_headers) =
+        recovery::completed(calls, result, headers, client_model).await?;
+    let body = serde_json::to_vec(&reply)
+        .map_err(|source| ChatFailure::Route(ChatError::Encode { source }))?;
+    Ok(ChatCompletionAnswer {
+        body,
+        upstream_headers,
+        upstream_time,
+    })
 }
