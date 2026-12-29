@@ -35,6 +35,10 @@ description: |-
   model. A base model adds no new shared registration.
 scope:
   paths:
+    - "crates/betterlite-router-ports/src/proxy_router/build.rs"
+    - "crates/betterlite-router-ports/src/proxy_router/construction.rs"
+    - "crates/betterlite-router-ports/src/proxy_router/follow.rs"
+    - "crates/betterlite-router-ports/src/proxy_router/router.rs"
     - crates/betterlite-router-ports/src/proxy_router.rs
     - crates/betterlite-router-ports/src/proxy_router/parameters.rs
     - crates/betterlite-router-ports/src/proxy_router/model_info.rs
