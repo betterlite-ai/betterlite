@@ -165,7 +165,8 @@ fn parameters<'call>(
         Some(Json::Object(data)) => data.get("base_model"),
         Some(_) | None => None,
     };
-    let base = match fields.get("base_model").or(info) {
+    let direct = fields.get("base_model");
+    let base = match direct.filter(|value| **value != Json::Null).or(info) {
         Some(Json::Text(name)) => Some(name.as_str()),
         Some(_) | None => None,
     };

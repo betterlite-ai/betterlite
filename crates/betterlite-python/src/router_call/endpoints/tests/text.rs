@@ -985,7 +985,7 @@ mod text {
 
     #[rstest]
     #[case::direct(r#"{"base_model":"Qwen/Qwen3.6-Plus"}"#)]
-    #[case::info(r#"{"model_info":{"base_model":"openai/gpt-oss-20b"}}"#)]
+    #[case::info(r#"{"base_model":null,"model_info":{"base_model":"openai/gpt-oss-20b"}}"#)]
     fn endpoint_text_base_model(#[case] hint: &str) {
         let mut args =
             arguments(r#"{"model":"together_ai/other","prompt":"hi","reasoning_effort":"low"}"#);

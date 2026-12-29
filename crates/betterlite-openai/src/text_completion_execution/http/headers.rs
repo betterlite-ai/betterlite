@@ -34,7 +34,6 @@ pub type Headers = IndexMap<String, HeaderSecret>;
 
 #[serde_as]
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(default)]
 pub struct ScopedHeaders {
     pub headers: Option<Headers>,
     #[serde_as(as = "Option<OneOrMany<_>>")]
