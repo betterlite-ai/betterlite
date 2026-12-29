@@ -353,6 +353,12 @@ async fn user_search_uses_its_own_fallback_chain(#[case] primary: &str) {
 #[case::ignored_messages(
     r#"[{"model":"web","fallbacks":[{"other":[],"messages":[{"role":"user","content":"q"}]}]}]"#
 )]
+#[case::ignored_window_messages(
+    r#"[{"model":"web","context_window_fallbacks":[{"other":[],"messages":[{"role":"user","content":"q"}]}]}]"#
+)]
+#[case::ignored_policy_messages(
+    r#"[{"model":"web","content_policy_fallbacks":[{"other":[],"messages":[{"role":"user","content":"q"}]}]}]"#
+)]
 #[tokio::test]
 async fn request_mapping_resolves_the_selected_group(#[case] fallbacks: &str) {
     let user = upstream(SERPER);
