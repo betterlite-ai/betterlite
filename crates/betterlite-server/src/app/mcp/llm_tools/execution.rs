@@ -30,7 +30,7 @@ use betterlite_server_mcp::mcp::{
 };
 use chrono::{DateTime, Utc};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::{error::Error, io};
+use std::{error::Error, io, slice::from_ref};
 
 pub(super) fn transport<E>(error: E) -> ExecuteError
 where
@@ -87,7 +87,7 @@ impl<A: Send + Sync> McpToolExecution for McpLlmTools<A> {
         let area = self.area().map_err(transport)?;
         Ok(resolve_display_name(
             name,
-            std::slice::from_ref(server),
+            from_ref(server),
             &area.core.registry.prefixes,
         ))
     }

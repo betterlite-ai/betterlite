@@ -68,13 +68,16 @@ use rmcp::{
     },
 };
 use serde_json::json;
+use std::future::pending;
 use std::net::SocketAddr;
 use std::time::Duration;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
 };
-use tokio::{net::TcpListener, task::JoinSet};
+use tokio::net::TcpListener;
+use tokio::task::{JoinSet, yield_now};
+use tokio::time::{sleep, timeout};
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
@@ -121,7 +124,7 @@ impl ServerHandler for Echo {
         assert_eq!(request.name, "echo");
         self.0.actions.lock().unwrap().push("call");
         if self.0.scenario == Scenario::SlowTool {
-            tokio::time::sleep(Duration::from_secs(5)).await;
+            sleep(Duration::from_secs(5)).await;
         }
         Ok(CallToolResponse::from(CallToolResult::success(vec![
             ContentBlock::text("orchid"),
@@ -293,9 +296,9 @@ async fn register_alpha(values: &Shared, addr: SocketAddr, record: &Record) {
         .await
         .unwrap();
     // Let config loading finish before the application installs its live lister.
-    tokio::time::timeout(Duration::from_secs(30), async {
+    timeout(Duration::from_secs(30), async {
         while !values.mcp_registry.parts.tasks.is_empty() {
-            tokio::task::yield_now().await;
+            yield_now().await;
         }
     })
     .await
@@ -305,9 +308,9 @@ async fn await_index(state: &ServerState, record: &Record) {
     // The REST mount indexes tool owners at startup. Count only request-time discovery.
     let registry = &state.shared.mcp_registry;
     if registry.lister.lister.get().is_some() {
-        tokio::time::timeout(Duration::from_secs(30), async {
+        timeout(Duration::from_secs(30), async {
             while !registry.owners.read().unwrap().mapping.contains_key("echo") {
-                tokio::task::yield_now().await;
+                yield_now().await;
             }
         })
         .await
@@ -959,7 +962,7 @@ async fn chat_followup_rate_limit() {
 async fn chat_followup_deadline() {
     use betterlite_core::{api::chat_mcp_loop::error::ChatMcpError, operation::chat::ChatFailure};
     use betterlite_openai::chat::execution::ChatError;
-    let elapsed = tokio::time::timeout(Duration::from_secs(1), std::future::pending::<()>())
+    let elapsed = timeout(Duration::from_secs(1), pending::<()>())
         .await
         .unwrap_err();
     assert!(matches!(

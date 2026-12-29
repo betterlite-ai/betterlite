@@ -4,6 +4,7 @@ pub(crate) mod tests;
 use std::sync::{Arc, PoisonError};
 
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_error::error::class_message;
 use betterlite_error::rate_limit::{RateLimitCategory, RateLimitDimension};
@@ -104,12 +105,11 @@ impl CallTarget for LoggedTarget {
     ) -> Result<CallOutcome, CallError> {
         self.attempt(request, logging, Attempt::Call).await
     }
-
     async fn call_for(
         &self,
         request: RequestMap,
         logging: Option<&LoggingHandle>,
-        caller: Option<&betterlite_auth::resolved_key::auth::UserAPIKeyAuth>,
+        caller: Option<&UserAPIKeyAuth>,
     ) -> Result<CallOutcome, CallError> {
         let Some(picker) = for_tools(&self.picker, &request, caller)? else {
             return self.call(request, logging).await;

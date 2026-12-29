@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::ptr::addr_eq;
 use std::sync::Arc;
 use std::sync::mpsc;
 use std::thread;
@@ -66,7 +67,7 @@ fn assert_timeout(client: &Client, state: &ServerState, seconds: u64) {
     let calls = Arc::clone(&client.calls);
     let target = client.target(deployment, &ports, &deadline, calls).unwrap();
     let runner = ports.1.get().unwrap();
-    assert!(std::ptr::addr_eq(target.mcp, runner));
+    assert!(addr_eq(target.mcp, runner));
     assert_eq!(runner.1, Duration::from_secs(seconds));
 }
 

@@ -29,6 +29,7 @@ use betterlite_core::api::{
 };
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_models::controls::json_value::JsonValue;
+use betterlite_sdk::mcp_loop::gateway_principal;
 use rust_decimal::Decimal;
 use std::sync::Arc;
 
@@ -50,13 +51,12 @@ impl GatewayCreate for Provider {
     async fn create(&self, call: &DispatchCall) -> Result<Created<()>, RoundError> {
         let create = call.create_call().map_err(FollowUpError::CreateCall)?;
         let request = placed(create, &self.deployment);
-        let nested = self.mcp_round();
         let area = McpState::shared(&self.server);
         let data = serde_json::from_value(serde_json::json!({
             "model":call.model,"call_type":"aresponses","litellm_call_id":(area.id)().to_string(),"stream":request.stream
         }))?;
         let log = state(&self.server, &data, (area.now)(), area.id)?;
-        Ok(Box::pin(Dispatched::new(nested, log).execute(request)).await?)
+        Ok(Box::pin(Dispatched::new(self.mcp_round(), log).execute(request)).await?)
     }
 }
 #[async_trait]
@@ -104,7 +104,7 @@ impl ToolExecutor for Execution {
         let original = input.context;
         let mut key = self.1.clone();
         let context = CallContext {
-            principal: betterlite_sdk::mcp_loop::gateway_principal(&mut key)
+            principal: gateway_principal(&mut key)
                 .map_err(|source| ExecuteError::Metadata { source })?,
             auth: Some(key),
             call_id: original.call_id.clone(),

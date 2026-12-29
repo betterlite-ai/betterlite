@@ -1,5 +1,5 @@
 use std::error::Error as StdError;
-use std::sync::Arc;
+use std::{iter::successors, sync::Arc};
 
 use crate::api::assistant_records::error::class_name;
 use crate::api::response_id_traversal::response_id::ResponseRewriteError;
@@ -50,7 +50,7 @@ impl InterceptionError {
         Port: StdError + Send + Sync + 'static,
     {
         let root: &(dyn StdError + 'static) = self;
-        let mut causes = std::iter::successors(Some(root), |&cause| {
+        let mut causes = successors(Some(root), |&cause| {
             let next: &(dyn StdError + 'static) = match cause.downcast_ref::<Self>() {
                 Some(nested) => nested.source.as_deref()?,
                 None => cause.source()?,

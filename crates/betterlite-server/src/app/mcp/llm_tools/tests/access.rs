@@ -18,7 +18,9 @@ use betterlite_server_mcp::mcp::{
 use rstest::rstest;
 use serde_json::json;
 use std::sync::{Arc, Mutex};
-use tokio::task::JoinSet;
+use std::time::Duration;
+use tokio::task::{JoinSet, yield_now};
+use tokio::time;
 
 #[rstest]
 #[case::pseudo("litellm_proxy/mcp/alpha")]
@@ -130,7 +132,6 @@ async fn catalog_blocks_description() {
 async fn shared_call_limit() {
     use crate::app::mcp::state::McpState;
     use futures_util::FutureExt as _;
-    use std::time::Duration;
     let record = Arc::default();
     let mut tasks = JoinSet::new();
     let (app, state) = boot(&record, &mut tasks).await;
@@ -139,10 +140,10 @@ async fn shared_call_limit() {
     let permit = semaphore.acquire().await.unwrap();
     let data = json!({"model":"mcp-model","messages":[{"role":"user","content":"go"}],"tools":[{"type":"mcp","server_label":"alpha","server_url":"litellm_proxy/mcp/alpha","require_approval":"never"}]});
     let mut pending = Box::pin(post_gateway(app, "/v1/chat/completions", &data));
-    tokio::time::timeout(Duration::from_secs(30), async {
+    time::timeout(Duration::from_secs(30), async {
         while Arc::strong_count(&semaphore) < 3 {
             assert!(pending.as_mut().now_or_never().is_none());
-            tokio::task::yield_now().await;
+            yield_now().await;
         }
     })
     .await
@@ -241,7 +242,7 @@ async fn gateway_call_id(#[case] parent: Option<&str>) {
         ports.clone(),
         ports.settings.clone(),
         ports.execution,
-        std::time::Duration::from_secs(30),
+        Duration::from_secs(30),
     );
     let request = serde_json::from_value(json!({
         "model":"mcp-model","messages":[{"role":"user","content":"go"}],
