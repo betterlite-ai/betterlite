@@ -6,9 +6,9 @@ use std::time::Duration;
 use axum::{Extension, Router, http::StatusCode};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::{error::FixtureError, reply::reply, server::serve};
+use betterlite_router::cooldown_decisions::config::cooldown_settings;
 use betterlite_router::cooldown_state::cooldown::CooldownCache;
 use betterlite_router::cooldown_state::record::CooldownRecord;
-use betterlite_router::cooldown_state::settings::Settings;
 use betterlite_router::cooldown_state::shared::{CooldownWriteFuture, SharedCooldowns};
 use betterlite_router::cooldown_state::store::StoreCooldowns;
 use betterlite_router::routing_read_batch::store::BatchReadFuture;
@@ -356,6 +356,25 @@ async fn shortest_after_eviction() {
 }
 
 #[rstest]
+#[case::evicted_named(Some("z0"), None, "5", LIMITED)]
+#[case::middle_minimum(None, Some("z130"), "11", LIMITED)]
+#[case::sole_middle(Some("z130"), Some("z130"), "11", COOLING)]
+#[case::sole_penultimate(Some("z199"), Some("z199"), "11", COOLING)]
+#[tokio::test]
+async fn repeat_after_backfill(
+    #[case] sole: Option<&str>,
+    #[case] shortest: Option<&str>,
+    #[case] delay: &str,
+    #[case] kind: &str,
+) {
+    let ids = large_ids(200);
+    let (_redis, reader, writer) = large_pool(&ids, sole).await;
+    fill(&writer, &ids, shortest).await;
+    exhausted(&reader, "emb", delay, kind).await;
+    exhausted(&reader, "emb", delay, kind).await;
+}
+
+#[rstest]
 #[case::full("z1", true)]
 #[case::sparse("z0", false)]
 #[tokio::test]
@@ -391,8 +410,17 @@ async fn full_results_after_backfill() {
 struct DelayedRead {
     store: StoreCooldowns,
     key: &'static str,
+    millis: AtomicU32,
     pending: Notify,
     resume: Notify,
+}
+
+impl DelayedRead {
+    async fn finish_at(&self, millis: u32) {
+        self.pending.notified().await;
+        self.millis.store(millis, Ordering::SeqCst);
+        self.resume.notify_one();
+    }
 }
 
 impl SharedCooldowns for DelayedRead {
@@ -422,33 +450,35 @@ impl SharedCooldowns for DelayedRead {
 
 fn delay_read(
     reader: &mut Arc<ServerState>,
-    clock: &Arc<AtomicU32>,
+    start_millis: u32,
     key: &'static str,
 ) -> Arc<DelayedRead> {
     let state = Arc::get_mut(reader).unwrap();
+    let sections = &state.config.sections;
+    let settings = cooldown_settings(
+        &sections.cooldown_state,
+        sections.cooldown_decisions.cooldown_time,
+    );
     let runtime = state.token_limits.as_mut().unwrap();
     let delayed = Arc::new(DelayedRead {
         store: StoreCooldowns {
             store: runtime.io.remote.clone(),
         },
         key,
+        millis: AtomicU32::new(start_millis),
         pending: Notify::new(),
         resume: Notify::new(),
     });
     let service = Arc::get_mut(&mut runtime.cooldowns).unwrap();
-    let settings = Settings {
-        default_cooldown_time: 5.0_f64,
-        redis_read_interval_seconds: 60.0_f64,
-        enable_health_check_routing: false,
-        staleness_threshold: 600.0_f64,
-        ignore_transient_errors: false,
-    };
-    let now = Arc::clone(clock);
+    let clock = Arc::clone(&delayed);
     let shared = Arc::clone(&delayed);
     service.cooldowns = CooldownCache::new(
         &settings,
         shared,
-        Arc::new(move || f64::from(now.load(Ordering::SeqCst))),
+        Arc::new(move || {
+            let millis = u64::from(clock.millis.load(Ordering::SeqCst));
+            Duration::from_millis(millis).as_secs_f64()
+        }),
     );
     delayed
 }
@@ -457,8 +487,7 @@ fn delay_read(
 async fn concurrent_catalog_reservation() {
     let ids = large_ids(200);
     let (_redis, mut reader, writer) = large_pool(&ids, Some("a")).await;
-    let clock = Arc::new(AtomicU32::new(0));
-    let delayed = delay_read(&mut reader, &clock, "deployment:z0:cooldown");
+    let delayed = delay_read(&mut reader, 0, "deployment:z0:cooldown");
     cool(&writer, "a", 37.0_f64).await;
     let concurrent = async {
         delayed.pending.notified().await;
@@ -475,24 +504,44 @@ async fn concurrent_catalog_reservation() {
 async fn expires_during_shared_read() {
     let ids = large_ids(200);
     let (_redis, mut reader, writer) = large_pool(&ids, Some("z0")).await;
-    let clock = Arc::new(AtomicU32::new(0));
-    let delayed = delay_read(&mut reader, &clock, "deployment:a:cooldown");
+    let delayed = delay_read(&mut reader, 2_850, "deployment:a:cooldown");
     cool(&writer, "z0", 3.0_f64).await;
     cool(&writer, "a", 37.0_f64).await;
     let reads = CooldownReads {
         service: Arc::clone(&reader.token_limits.as_ref().unwrap().cooldowns),
     };
     assert_eq!(reads.cooling(&ids[..1]).await, ["z0"]);
-    let expire = async {
-        delayed.pending.notified().await;
-        clock.store(3, Ordering::SeqCst);
-        delayed.resume.notify_one();
-    };
     let response = exhausted(&reader, "emb", "5", LIMITED);
-    let (message, ()) = timeout(Duration::from_secs(10), join(response, expire))
+    let (message, ()) = timeout(
+        Duration::from_secs(10),
+        join(response, delayed.finish_at(3_000)),
+    )
+    .await
+    .unwrap();
+    assert!(message.contains(r#"cooldown_list=["a"]"#));
+}
+
+#[tokio::test]
+async fn named_batch_keeps_local_hit() {
+    let rows = [private("emb", "one"), private("emb", "missing")].join("\n");
+    let (_redis, mut reader, writer) = replicas(&rows, Some(0.05_f64)).await;
+    let delayed = delay_read(&mut reader, 10_850, "deployment:missing:cooldown");
+    cool(&writer, "one", 11.0_f64).await;
+    let reads = CooldownReads {
+        service: Arc::clone(&reader.token_limits.as_ref().unwrap().cooldowns),
+    };
+    assert_eq!(reads.cooling(&["one".to_owned()]).await, ["one"]);
+    // The local hit is live when the named batch starts and expires before its miss returns.
+    let advance = async {
+        delayed.finish_at(10_950).await;
+        delayed.finish_at(11_050).await;
+        delayed.finish_at(11_150).await;
+    };
+    let response = exhausted(&reader, "emb", "11", LIMITED);
+    let (message, ()) = timeout(Duration::from_secs(10), join(response, advance))
         .await
         .unwrap();
-    assert!(message.contains(r#"cooldown_list=["a"]"#));
+    assert!(message.contains("cooldown_list=[]"));
 }
 
 #[rstest]
