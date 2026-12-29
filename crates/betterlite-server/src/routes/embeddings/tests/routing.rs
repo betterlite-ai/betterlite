@@ -16,7 +16,11 @@ use betterlite_router::routing_read_batch::store::BatchReadFuture;
 use betterlite_router::routing_state_store::test_support::FakeRedis;
 use betterlite_router::routing_value_store::RouteKey;
 use betterlite_router_ports::router_caches::RouterCaches;
+use betterlite_router_ports::router_caches::reads::CooldownReads;
+use futures_util::future::join;
 use rstest::rstest;
+use tokio::sync::Notify;
+use tokio::time::timeout;
 
 use super::{
     EMBEDDING_ANSWER, ErrorEnvelope, HUB, MockEmbeddingReply, RESERVED, adapters, assert_mock,
@@ -267,55 +271,61 @@ async fn named_oversized_id() {
     oversized("emb", LIMITED).await;
 }
 
-fn large_ids() -> Vec<String> {
-    let mut ids: Vec<_> = (0..200_u16).map(|index| format!("z{index}")).collect();
+fn large_ids(count: u16) -> Vec<String> {
+    let mut ids: Vec<_> = (0..count).map(|index| format!("z{index}")).collect();
     ids.push("a".to_owned());
     ids
 }
 
-async fn large_pool(sole_member: Option<&str>) -> (FakeRedis, Arc<ServerState>, Runtime) {
+async fn large_pool(
+    ids: &[String],
+    sole_member: Option<&str>,
+) -> (FakeRedis, Arc<ServerState>, Runtime) {
     let mut rows = Vec::new();
-    for id in large_ids() {
+    for id in ids {
         let group = if sole_member.is_none_or(|member| member == id) {
             "emb"
         } else {
             "other"
         };
-        rows.push(private(group, &id));
+        rows.push(private(group, id));
     }
     replicas(&rows.join("\n"), None).await
 }
 
-async fn fill(writer: &Runtime, shortest: Option<&str>) {
-    for id in large_ids() {
+async fn fill(writer: &Runtime, ids: &[String], shortest: Option<&str>) {
+    for id in ids {
         let seconds = if shortest == Some(id.as_str()) {
             11.0_f64
         } else {
             37.0_f64
         };
-        cool(writer, &id, seconds).await;
+        cool(writer, id, seconds).await;
     }
 }
 
 #[tokio::test]
 async fn last_shared_cooldown() {
-    let (_redis, reader, writer) = large_pool(Some("a")).await;
-    fill(&writer, None).await;
+    let ids = large_ids(200);
+    let (_redis, reader, writer) = large_pool(&ids, Some("a")).await;
+    fill(&writer, &ids, None).await;
     exhausted(&reader, "emb", "37", COOLING).await;
 }
 
 #[tokio::test]
 async fn repeated_shared_cooldown() {
-    let (_redis, reader, writer) = large_pool(Some("a")).await;
-    fill(&writer, None).await;
+    let ids = large_ids(200);
+    let (_redis, reader, writer) = large_pool(&ids, Some("a")).await;
+    fill(&writer, &ids, None).await;
     exhausted(&reader, "emb", "37", COOLING).await;
     exhausted(&reader, "emb", "37", COOLING).await;
 }
 
 #[tokio::test]
 async fn shortest_after_eviction() {
-    let (_redis, reader, writer) = large_pool(None).await;
-    fill(&writer, Some("a")).await;
+    let ids = large_ids(200);
+    let (_redis, reader, writer) = large_pool(&ids, None).await;
+    fill(&writer, &ids, Some("a")).await;
     exhausted(&reader, "emb", "11", LIMITED).await;
     exhausted(&reader, "emb", "11", LIMITED).await;
 }
@@ -325,16 +335,18 @@ async fn shortest_after_eviction() {
 #[case::penultimate("z199")]
 #[tokio::test]
 async fn short_cooldown_survives(#[case] id: &str) {
-    let (_redis, reader, writer) = large_pool(Some(id)).await;
-    fill(&writer, Some(id)).await;
+    let ids = large_ids(200);
+    let (_redis, reader, writer) = large_pool(&ids, Some(id)).await;
+    fill(&writer, &ids, Some(id)).await;
     exhausted(&reader, "emb", "11", COOLING).await;
     exhausted(&reader, "emb", "11", COOLING).await;
 }
 
 #[tokio::test]
 async fn evicted_named_cooldown() {
-    let (_redis, reader, writer) = large_pool(Some("z0")).await;
-    fill(&writer, None).await;
+    let ids = large_ids(200);
+    let (_redis, reader, writer) = large_pool(&ids, Some("z0")).await;
+    fill(&writer, &ids, None).await;
     let message = exhausted(&reader, "emb", "5", LIMITED).await;
     assert!(!message.contains(r#""z0""#));
     assert!(message.contains(r#""a""#));
@@ -342,12 +354,36 @@ async fn evicted_named_cooldown() {
 }
 
 #[tokio::test]
+async fn named_promotion_survives() {
+    let ids = large_ids(200);
+    let (_redis, reader, writer) = large_pool(&ids, Some("z0")).await;
+    let runtime = reader.token_limits.as_ref().unwrap();
+    cool(runtime, "z0", 11.0_f64).await;
+    cool(runtime, "z1", 20.0_f64).await;
+    fill(&writer, &ids[2..], None).await;
+    exhausted(&reader, "emb", "11", COOLING).await;
+    exhausted(&reader, "emb", "11", COOLING).await;
+}
+
+#[tokio::test]
+async fn oldest_reservation_is_released() {
+    let ids = large_ids(1_000);
+    let (_redis, reader, writer) = large_pool(&ids, Some("z0")).await;
+    fill(&writer, &ids, None).await;
+    let message = exhausted(&reader, "emb", "37", COOLING).await;
+    // Every reservation freed by this reread makes the following miss eligible.
+    assert!(message.contains(r#""z1""#));
+    assert!(message.contains(r#""z800""#));
+    assert!(message.contains(r#""a""#));
+}
+
+#[tokio::test]
 async fn backfill_follows_catalog_order() {
-    let mut ids = large_ids();
+    let mut ids = large_ids(200);
     ids.rotate_left(1);
     let rows = ids.iter().map(|id| private("emb", id)).collect::<Vec<_>>();
     let (_redis, reader, writer) = replicas(&rows.join("\n"), None).await;
-    fill(&writer, Some("a")).await;
+    fill(&writer, &ids, Some("a")).await;
     exhausted(&reader, "emb", "11", LIMITED).await;
     let service = &reader.token_limits.as_ref().unwrap().cooldowns;
     let local = service.local_cooling_ids(&ids).unwrap();
@@ -362,7 +398,8 @@ async fn fill_long_cooldowns(runtime: &Runtime) {
 
 #[tokio::test]
 async fn evict_before_promotion() {
-    let (_redis, reader, writer) = large_pool(Some("a")).await;
+    let ids = large_ids(200);
+    let (_redis, reader, writer) = large_pool(&ids, Some("a")).await;
     fill_long_cooldowns(reader.token_limits.as_ref().unwrap()).await;
     cool(&writer, "a", 37.0_f64).await;
     // The catalog reread restores the displaced local hit and still returns its snapshot of a.
@@ -376,30 +413,71 @@ async fn evict_before_promotion() {
 #[case::only_last(1, [None, Some(11)])]
 #[case::both(2, [Some(37), Some(11)])]
 fn cooldown_tier_capacity(#[case] max_entries: usize, #[case] kept: [Option<u32>; 2]) {
-    let tier = LocalTier {
+    let mut tier = LocalTier {
         settings: ReadTierSettings {
             backfill_ttl_seconds: 600.0_f64,
             read_expiry_seconds: 1.0_f64,
             max_entries,
-            max_last_reads: 2,
+            max_last_reads: max_entries,
         },
         clock: Arc::new(|| 3.0_f64),
         state: Mutex::new(TierState::default()),
     };
     let keys = ["z", "a"].map(|id| RouteKey::parse(&format!("deployment:{id}:cooldown")).unwrap());
+    let pending = tier.prepare(&keys);
+    assert_eq!(tier.state.lock().unwrap().last_reads.len(), max_entries);
+    tier.release(&pending.reservation);
+    assert!(tier.state.lock().unwrap().last_reads.is_empty());
     let fetched = BTreeMap::from([(keys[0].clone(), 37_u32), (keys[1].clone(), 11_u32)]);
     tier.backfill(&keys, &fetched);
     assert_eq!(tier.batch_get(&keys), kept);
     assert_eq!(tier.apply(&keys[1..], &[None], &fetched), [Some(11)]);
-    assert_eq!(tier.batch_get(&keys), kept);
+    assert_eq!(tier.batch_get(&keys), [None, kept[1]]);
     let merged = tier.apply(&keys, &[None, None], &fetched);
     assert_eq!(merged, [Some(37), Some(11)]);
     assert_eq!(tier.batch_get(&keys), kept);
+    tier.clock = Arc::new(|| 603.0_f64);
+    assert_eq!(tier.apply(&keys[1..], &[None], &fetched), [Some(11)]);
+    tier.clock = Arc::new(|| 604.0_f64);
+    assert_eq!(tier.batch_get(&keys), [None, kept[1]]);
+}
+
+#[test]
+fn renewed_read_keeps_its_place() {
+    let tier = LocalTier::<u32> {
+        settings: ReadTierSettings {
+            backfill_ttl_seconds: 600.0_f64,
+            read_expiry_seconds: 0.0_f64,
+            max_entries: 2,
+            max_last_reads: 3,
+        },
+        clock: Arc::new(|| 3.0_f64),
+        state: Mutex::new(TierState::default()),
+    };
+    let keys = ["z", "b", "a"].map(|id| RouteKey::parse(id).unwrap());
+    let reserved = || {
+        let state = tier.state.lock().unwrap();
+        state.last_reads.keys().cloned().collect::<Vec<_>>()
+    };
+    let _first = tier.prepare(&keys[..2]);
+    let _renewed = tier.prepare(&keys[..1]);
+    assert_eq!(reserved(), keys[..2]);
+    let _full = tier.prepare(&keys[2..]);
+    assert_eq!(reserved(), keys);
+    let pending = tier.prepare(&keys[1..2]);
+    assert_eq!(reserved(), keys[1..]);
+    let _refilled = tier.prepare(&keys[..1]);
+    tier.release(&pending.reservation);
+    assert_eq!(
+        reserved(),
+        [keys[2].clone(), keys[0].clone(), keys[1].clone()]
+    );
 }
 
 struct DelayedRead {
     store: StoreCooldowns,
-    now: Arc<AtomicU32>,
+    pending: Notify,
+    resume: Notify,
 }
 
 impl SharedCooldowns for DelayedRead {
@@ -413,7 +491,8 @@ impl SharedCooldowns for DelayedRead {
                 .iter()
                 .any(|key| key.as_ref() == "deployment:a:cooldown")
             {
-                self.now.store(4, Ordering::SeqCst);
+                self.pending.notify_one();
+                self.resume.notified().await;
             }
             result
         })
@@ -429,28 +508,83 @@ impl SharedCooldowns for DelayedRead {
     }
 }
 
-#[tokio::test]
-async fn expires_during_shared_read() {
-    let (_redis, mut reader, writer) = large_pool(Some("z0")).await;
-    let state = Arc::get_mut(&mut reader).unwrap();
+fn delay_last_read(reader: &mut Arc<ServerState>, clock: &Arc<AtomicU32>) -> Arc<DelayedRead> {
+    let state = Arc::get_mut(reader).unwrap();
     let runtime = state.token_limits.as_mut().unwrap();
-    let now = Arc::new(AtomicU32::new(0));
-    let delayed = DelayedRead {
+    let delayed = Arc::new(DelayedRead {
         store: StoreCooldowns {
             store: runtime.io.remote.clone(),
         },
-        now: Arc::clone(&now),
-    };
+        pending: Notify::new(),
+        resume: Notify::new(),
+    });
     let service = Arc::get_mut(&mut runtime.cooldowns).unwrap();
+    let settings = Settings {
+        redis_read_interval_seconds: 60.0_f64,
+        ..Settings::default()
+    };
+    let now = Arc::clone(clock);
+    let shared = Arc::clone(&delayed);
     service.cooldowns = CooldownCache::new(
-        &Settings::default(),
-        Arc::new(delayed),
+        &settings,
+        shared,
         Arc::new(move || f64::from(now.load(Ordering::SeqCst))),
     );
-    cool(runtime, "z0", 3.0_f64).await;
+    delayed
+}
+
+#[tokio::test]
+async fn expires_during_shared_read() {
+    let ids = large_ids(200);
+    let (_redis, mut reader, writer) = large_pool(&ids, Some("z0")).await;
+    let clock = Arc::new(AtomicU32::new(0));
+    let delayed = delay_last_read(&mut reader, &clock);
+    cool(&writer, "z0", 3.0_f64).await;
     cool(&writer, "a", 37.0_f64).await;
-    let message = exhausted(&reader, "emb", "5", LIMITED).await;
+    let reads = CooldownReads {
+        service: Arc::clone(&reader.token_limits.as_ref().unwrap().cooldowns),
+    };
+    assert_eq!(reads.cooling(&ids[..1]).await, ["z0"]);
+    let expire = async {
+        delayed.pending.notified().await;
+        clock.store(3, Ordering::SeqCst);
+        delayed.resume.notify_one();
+    };
+    let response = exhausted(&reader, "emb", "5", LIMITED);
+    let (message, ()) = timeout(Duration::from_secs(10), join(response, expire))
+        .await
+        .unwrap();
     assert!(message.contains(r#"cooldown_list=["a"]"#));
+}
+
+#[tokio::test]
+async fn write_during_promotion() {
+    let ids = large_ids(199);
+    let (_redis, mut reader, writer) = large_pool(&ids, Some("z0")).await;
+    let clock = Arc::new(AtomicU32::new(3));
+    let delayed = delay_last_read(&mut reader, &clock);
+    fill(&writer, &ids, Some("z0")).await;
+    let runtime = reader.token_limits.as_ref().unwrap();
+    let reads = CooldownReads {
+        service: Arc::clone(&runtime.cooldowns),
+    };
+    assert_eq!(reads.cooling(&ids[..199]).await, ids[..199]);
+    let write = async {
+        delayed.pending.notified().await;
+        cool(runtime, "a", 20.0_f64).await;
+        delayed.resume.notify_one();
+    };
+    let response = exhausted(&reader, "emb", "5", LIMITED);
+    let (message, ()) = timeout(Duration::from_secs(10), join(response, write))
+        .await
+        .unwrap();
+    assert!(!message.contains(r#""z0""#));
+    let cache = &runtime.cooldowns.cooldowns;
+    let expiry = cache.local_expiries(&ids[199..]).unwrap();
+    assert_eq!(expiry[0].unwrap().to_bits(), 23.0_f64.to_bits());
+    let records = cache.local_records(&ids[199..]).unwrap();
+    let seconds = records[0].as_ref().unwrap().cooldown_time;
+    assert_eq!(seconds.to_bits(), 37.0_f64.to_bits());
 }
 
 #[rstest]
