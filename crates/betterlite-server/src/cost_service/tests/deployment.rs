@@ -4,6 +4,7 @@ use axum::http::HeaderMap;
 use betterlite_core::routes::CallType;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use rstest::rstest;
 use rust_decimal::Decimal;
 
 use super::slot_build::snapshot;
@@ -92,4 +93,45 @@ async fn deployment_residency_uses_the_reloaded_regional_multiplier() {
     assert_eq!(cost_after_swap(&state, initial).await, dec("8.8"));
     let updated = initial.replace("1.1", "1.5");
     assert_eq!(cost_after_swap(&state, &updated).await, dec("12"));
+}
+
+#[rstest]
+#[case::scientific("4e-07", "0.0000008")]
+#[case::exact_decimal("0.1234567890123456789", "0.2469135780246913578")]
+#[tokio::test]
+async fn vertex_deployment_accepts_quoted_tier_rates(#[case] rate: &str, #[case] expected: &str) {
+    let extra = format!(
+        "      tiered_pricing:\n        - range: [0, 10]\n          input_cost_per_token: '{rate}'\n    model_info:\n      id: {MODEL}\n"
+    );
+    let (_app, state) = booted(&vertex_config(&extra)).await;
+    assert_eq!(cost_after_swap(&state, GLOBAL).await, dec(expected));
+}
+
+#[rstest]
+#[case::no_hours("[{}]", "2")]
+#[case::valid_sibling("[{}, {hours_utc: '00:00-00:00'}]", "0.25")]
+#[tokio::test]
+async fn vertex_deployment_skips_windows_without_hours(
+    #[case] windows: &str,
+    #[case] expected: &str,
+) {
+    let extra = format!(
+        "    model_info:\n      id: {MODEL}\n      off_peak_pricing:\n        windows: {windows}\n        input_cost_per_token: 0.125\n"
+    );
+    let (_app, state) = booted(&vertex_config(&extra)).await;
+    assert_eq!(cost_after_swap(&state, GLOBAL).await, dec(expected));
+}
+
+#[tokio::test]
+async fn private_registration_does_not_count_against_the_public_catalog_limit() {
+    let extra = "      input_cost_per_token: 7\n      output_cost_per_token: 0\n    model_info: {id: private}\n";
+    let (_app, state) = booted(&config("127.0.0.1:1", extra)).await;
+    let entries: JsonObject = (0..10_000_usize)
+        .map(|number| (format!("model-{number}"), Json::Object(JsonObject::new())))
+        .collect();
+    let map = serde_json::to_string(&entries).unwrap();
+    assert_eq!(cost_after_swap(&state, &map).await, dec("14"));
+    let loaded = state.shared.model_cost.load();
+    assert_eq!(loaded.catalog.entries.len(), 10_000);
+    assert!(!loaded.cost_map.entries.contains_key("private"));
 }

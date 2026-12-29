@@ -13,9 +13,8 @@ use betterlite_core::cost::recording::{CostRequest as Bill, PortFailure};
 use betterlite_core::cost::special::request::LoggingView;
 use betterlite_core::routes::CallType;
 use betterlite_logging::logging_state::pricing::takes_custom_pricing;
-use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::{JsonObject, merge::update_dictionary};
+use betterlite_models::model_registration::JsonObject;
 use betterlite_models::price_lookup::PriceRecord;
 use betterlite_models::ptu_pricing::{PtuModelInfo, spillover::is_spilled_over_ptu_request};
 use betterlite_models::tool_signals::kwargs::{get_file_search_tool_call, get_web_search_options};
@@ -26,8 +25,8 @@ use betterlite_provider::pricing::grounding::ProviderFormulas;
 use betterlite_router::deployment_catalog::scope::litellm_model;
 use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_vertex::endpoint_target::cost_region::CatalogRegions;
-use indexmap::IndexMap;
-use serde_json::value::to_raw_value;
+mod registration;
+use self::registration::registered_store;
 
 use super::view::ChargeView;
 use super::{CostService, NeverCounts, Policies, calculation::ServiceCost};
@@ -197,27 +196,7 @@ pub(super) fn deployment_service(
     rates: &JsonObject,
 ) -> Result<CostService<ProviderFormulas>, PortFailure> {
     let snapshot = &lookup.snapshot;
-    let catalog = &snapshot.cost_map.entries;
-    let key = registration_key(lookup, id);
-    let mut entry = serde_json::from_str(catalog.get(&key).map_or("{}", |row| row.get()))?;
-    update_dictionary(&mut entry, rates);
-    // Config serializes Decimal as text. The nested schedule bypasses update_dictionary's scalar conversion.
-    if let Some(Json::Object(schedule)) = entry.get_mut("off_peak_pricing") {
-        for (field, rate) in schedule {
-            if field.contains("cost")
-                && let Json::Text(text) = rate
-            {
-                *rate = Json::Number(text.parse()?);
-            }
-        }
-    }
-    let raw = to_raw_value(&entry)?;
-    let mut entries = IndexMap::from([(key.as_str(), raw.as_ref())]);
-    for (name, price) in catalog {
-        entries.entry(name.as_str()).or_insert(price.as_ref());
-    }
-    let bytes = serde_json::to_vec(&entries)?;
-    let typed = ModelCatalog::parse(&bytes, UnknownFields::Warn)?;
+    let store = registered_store(snapshot, registration_key(lookup, id), rates)?;
     let defaults = shared.lookup.resolution(snapshot);
     let settings = LookupSettings {
         known_model_names: defaults.known_model_names.clone(),
@@ -228,7 +207,7 @@ pub(super) fn deployment_service(
         normalizers: name_normalizers(),
     };
     Ok(CostService::new(
-        CatalogLookup::new(&bytes, Arc::new(typed), settings)?,
+        CatalogLookup::live(store, settings),
         &server.config.sections.cost_adjustments,
         Policies::native(),
         shared.database.clone(),
