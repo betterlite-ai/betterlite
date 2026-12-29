@@ -265,8 +265,8 @@ class RouterCatalog:
                 self._strategy(strategy, args, args)
             if strategy != cfg.routing_strategy or _GROUPS in kwargs:
                 self._sync_aliases()
-                saved = JSON_OBJECT.validate_json(self._catalog.get_settings())[_GROUPS]
-                groups = kwargs[_GROUPS] if _GROUPS in kwargs else saved
+                source: Mapping[str, _Value] = kwargs if _GROUPS in kwargs else self.get_settings()
+                groups = source[_GROUPS]
                 self._publish(to_json(((_GROUPS, groups),)).decode())
 
     def get_available_deployment(

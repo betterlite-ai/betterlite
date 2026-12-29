@@ -39,7 +39,17 @@ METADATA: Final[TypeAdapter[Metadata]] = TypeAdapter(InstanceOf[Metadata])
 TextValue: TypeAlias = CallValue | dict[int, int]
 Reply_co = TypeVar("Reply_co", covariant=True)
 Mode = TypeVar("Mode", Literal[True], Literal[False])
+_PAIRED: Final[dict[str, type[BaseModel]]] = {
+    "embedding": u.EmbeddingResponse, "image_generation": u.ImageResponse,
+    "text_completion": u.TextCompletionResponse, "responses": Response,
+    "create_container": ct.ContainerObject, "retrieve_container": ct.ContainerObject,
+    "list_containers": ct.ContainerListResponse, "delete_container": ct.DeleteContainerResult,
+    "video_generation": VideoObject, "video_status": VideoObject, "video_remix": VideoObject,
+    "video_edit": VideoObject, "video_extension": VideoObject,
+    "video_create_character": CharacterObject, "video_get_character": CharacterObject,
+}
 MODELS: Final[dict[str, type[BaseModel]]] = {
+    **_PAIRED, **{"a" + name: model for name, model in _PAIRED.items()},
     "aimage_edit": u.ImageResponse, "moderation": OpenAIModerationResponse,
     "acreate_batch": LiteLLMBatch, "aretrieve_batch": LiteLLMBatch, "acancel_batch": LiteLLMBatch,
     "acreate_file": OpenAIFileObject, "atranscription": u.TranscriptionResponse,
@@ -47,17 +57,7 @@ MODELS: Final[dict[str, type[BaseModel]]] = {
     "acancel_responses": Response, "alist_container_files": ct.ContainerFileListResponse,
     **dict.fromkeys(("aretrieve_container_file", "aupload_container_file"), ct.ContainerFileObject),
     "adelete_container_file": ct.DeleteContainerFileResponse,
-    **{prefix + name: model for prefix in ("", "a") for name, model in {
-        "embedding": u.EmbeddingResponse, "image_generation": u.ImageResponse,
-        "text_completion": u.TextCompletionResponse, "responses": Response,
-        "create_container": ct.ContainerObject, "retrieve_container": ct.ContainerObject,
-        "list_containers": ct.ContainerListResponse, "delete_container": ct.DeleteContainerResult,
-        "video_generation": VideoObject, "video_status": VideoObject, "video_remix": VideoObject,
-        "video_edit": VideoObject, "video_extension": VideoObject,
-        "video_create_character": CharacterObject, "video_get_character": CharacterObject,
-    }.items()},
 }
-
 _Limit: TypeAlias = tuple[str, float, bool, list[str], list[str]]
 _LIMIT: Final[TypeAdapter[_Limit]] = TypeAdapter(_Limit)
 

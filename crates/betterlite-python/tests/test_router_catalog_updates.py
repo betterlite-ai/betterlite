@@ -370,11 +370,12 @@ class TestCatalog:
         assert latency.routing_strategy_args == {"ttl": 42}
         self.assert_latency(10)
 
-    def test_settings_replace_priority(self) -> None:
+    @pytest.mark.parametrize("replacement", [None, list[JsonValue]()])
+    def test_settings_replace_priority(self, replacement: list[JsonValue] | None) -> None:
         groups: list[JsonValue] = [cases.PRIORITY.model_dump(exclude_none=True)]
         self.router.update_settings(routing_groups=groups)
         self.router.update_settings(model_group_alias={"pool": "red"}, routing_strategy=LATENCY,
-                                    routing_groups=[])
+                                    routing_groups=replacement)
         view = self.router.get_settings()
         assert view["model_group_alias"] == self.router.model_group_alias == {"pool": "red"}
         assert view["routing_groups"] == []
