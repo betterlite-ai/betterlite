@@ -16,6 +16,8 @@ description: >-
   Tests: `cargo nextest` covers the JSON conversions in `router_call/catalog/tests.rs` (names start with `catalog_`). `tests/test_router_catalog.py` builds a betterlite `Router` and a LiteLLM `Router` from the same two-group model list in the same process and checks that each method's `inspect.signature` matches LiteLLM's; that `get_model_names`, `get_model_ids`, `get_model_list`, `get_model_info`, `get_model_group_info` and `get_model_access_groups` answer the same (pydantic answers compared by `model_dump()`); that `add_deployment`, `upsert_deployment` and `delete_deployment` change both routers the same way and that an added deployment answers `acompletion` against a local mock server; that `update_settings(num_retries="3", timeout=30.5, retry_policy={"RateLimitErrorRetries": 2})` leaves both `get_settings()` answers equal after `fastapi.encoders.jsonable_encoder`; and that `get_available_deployment` returns a deployment of the asked group.
 scope:
   paths:
+  - "crates/betterlite-python/src/router_call/settings.rs"
+  - "crates/betterlite-python/src/router_call/catalog/selection.rs"
   - crates/betterlite-python/src/router_call.rs
   - crates/betterlite-python/src/router_call/catalog.rs
   - crates/betterlite-python/src/router_call/catalog/**
@@ -101,6 +103,8 @@ deviations:
   - what: "The other public Router helpers (for example `get_model_group_usage`, `arefresh_model_info`, `get_deployment_credentials`, `async_get_fully_unhealthy_model_names`, `validate_fallbacks`) are not on the betterlite Router, so calling one raises `AttributeError`."
     why: They are proxy internals with Rust owners; each needs its own native bridge, and this task exposes the methods LiteLLM's routing docs show.
 out_of_scope:
+  - "Follow-up parity for what B162 built: direct setters and reset (retry_policy, routing_strategy_args, timeout), tag_routing_prefix and alias order in update_settings, team filtering inputs and mixed grant lists in selection, otel span removal in every metadata placement, and the fallback weight tests: B10677."
+  - "Which model name RouterRateLimitError.model carries when selection fails through an alias, a default fallback or a routing group (router.py:14179-14186, 14291-14299): B10671."
   - "The logic behind every method: B844 (model list, names, ids, deployment lookup), B845 (model info), B846 (group info), B847 (access groups), B368 (set, add, upsert and delete), B016 (deployment selection), B9711 (settings). B9710 prices an added deployment, called by B368."
   - "B8356 owns the Router class, its constructor and its attributes; B5078 and B8355 the call methods; B6022 `NativeRouter`."
   - "The `router` argument of the vector store search helpers stays refused with `UnsupportedCallArgument` (B7875); this task gives that code no native handle."
@@ -117,5 +121,5 @@ pitfalls:
   - "Ruff flags LiteLLM's own signatures here (FBT001, FBT002, A002, N803). Put the noqa on the flagged line with the pinned LiteLLM link on the same line, one expect per line; don't add per-file-ignores to ruff.toml."
 review_level: standard
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1700
   max_new_expects: 8

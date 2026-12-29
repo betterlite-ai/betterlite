@@ -99,6 +99,8 @@ fn speech_input(model: &str, options: SpeechOptions) -> SpeechCallInput<'_> {
         input: "hello",
         voice: Some(SpeechVoice::Name(String::from("Joanna"))),
         api_key: None,
+        organization: None,
+        project: None,
         custom_llm_provider: None,
         headers_supplied: !options.extra_headers.is_empty(),
         response_format: options

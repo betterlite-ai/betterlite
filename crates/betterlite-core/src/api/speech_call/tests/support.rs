@@ -6,6 +6,7 @@ use std::mem;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+use crate::api::resource_sdk_settings::live_chains::fixtures::environment_only;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::speech_call::Settings;
 use betterlite_context::media_config_selection::text_to_speech::TextToSpeechConfigTag;
@@ -28,6 +29,7 @@ use betterlite_openai::files::transport::StreamReply;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::speech::result::SpeechTransport;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 use http::HeaderMap;
@@ -532,7 +534,8 @@ pub(super) fn responded(model: &str, audio: Option<&str>) -> ChatResponse {
 
 // one speech call over scripted seams: the settings, the transport and the case environment
 pub(super) struct Harness<Transport> {
-    fixture: Fixture,
+    pub(super) fixture: Fixture,
+    pub(super) secrets: LiveSecrets,
     pub(super) settings: Settings,
     pub(super) transport: Transport,
     pub(super) completions: ScriptedCompletions,
@@ -551,6 +554,7 @@ where
     ) -> Self {
         Self {
             fixture: Fixture::with_environment(variables),
+            secrets: environment_only(variables),
             settings,
             transport,
             completions: ScriptedCompletions::failing(SpeechCallError::Internal {
@@ -588,15 +592,23 @@ where
         logging: &mut dyn SpeechCallLogging,
     ) -> Result<BinaryContent, SpeechException> {
         let context = self.fixture.context();
-        let dispatch = SpeechDispatch {
+        let dispatch = self.dispatch(&context);
+        runtime().block_on(dispatch.speech(call, logging, &redactor()))
+    }
+
+    pub(super) fn dispatch<'service>(
+        &'service self,
+        context: &'service ResolutionContext<'service>,
+    ) -> SpeechDispatch<'service, Transport, ScriptedCompletions, Configs, ScriptedOperations> {
+        SpeechDispatch {
+            secrets: &self.secrets,
             settings: &self.settings,
-            resolution: &context,
+            resolution: context,
             transport: &self.transport,
             completions: &self.completions,
             configs: &self.configs,
             operations: &self.operations,
-        };
-        runtime().block_on(dispatch.speech(call, logging, &redactor()))
+        }
     }
 
     pub(super) fn run_ok(&self, call: &SpeechCall) -> BinaryContent {
