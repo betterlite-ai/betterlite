@@ -11,17 +11,7 @@ from litellm.exceptions import BadRequestError as ReferenceBadRequest
 from opentelemetry.trace import INVALID_SPAN_CONTEXT, NonRecordingSpan
 from pydantic import JsonValue, TypeAdapter
 from test_router_calls import PROMPT, hidden
-from test_router_catalog import (
-    LATENCY,
-    MODELS,
-    PARAMS,
-    POOL,
-    AuthBucket,
-    LimitDetails,
-    Peer,
-    compare_settings,
-    router_defaults,
-)
+from test_router_catalog import LATENCY, MODELS, PARAMS, POOL, AuthBucket, Peer, compare_settings
 
 import betterlite
 from betterlite import Router
@@ -45,13 +35,6 @@ REFERENCE_LATENCY: Final = STRATEGIES.RoutingStrategy["LATENCY_BASED"]
 BAD_ARGS: Final[dict[str, JsonValue]] = {"confidence_threshold_low": 0.8}
 LISTS: Final = ("fallbacks", "context_window_fallbacks")
 CHAIN: Final[list[JsonValue]] = [{"red": ["blue"]}]
-DEVELOPMENT_ROWS: Final[list[dict[str, JsonValue]]] = [
-    {
-        "model_name": "red", "litellm_params": PARAMS.copy(),
-        "model_info": {"id": "dev", "supported_environments": ["development"]},
-    },
-    {"model_name": "blue", "litellm_params": PARAMS.copy(), "model_info": {"id": "other"}},
-]
 
 
 @pytest.fixture(autouse=False)
@@ -230,7 +213,8 @@ class TestCatalog:
         mapped["_excluded_deployment_ids"] = ["red-1", "two"]
         with pytest.RaisesExc[ValueError](self.error) as caught:
             router.get_available_deployment("nick", request_kwargs=mapped)
-        assert LimitDetails.model_validate(caught.value, from_attributes=True).model == "green"
+        details = cases.LimitDetails.model_validate(caught.value, from_attributes=True)
+        assert details.model == "green"
 
     def test_settings_order(self) -> None:
         router = self.router
@@ -572,7 +556,7 @@ def test_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     cooldown_seconds, fails = 17, 8
     monkeypatch.setenv("DEFAULT_COOLDOWN_TIME_SECONDS", str(cooldown_seconds))
     monkeypatch.delenv("REQUEST_TIMEOUT", raising=False)
-    with router_defaults(fails):
+    with cases.router_defaults(fails):
         router = Router()
     assert router.get_settings()["allowed_fails"] == router.allowed_fails == fails
     assert router.get_settings()["cooldown_time"] == router.cooldown_time == cooldown_seconds
@@ -826,7 +810,11 @@ def test_settings_pre_checks(routers: tuple[Router, Peer]) -> None:
 @pytest.fixture(autouse=False)
 def development_rows(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, JsonValue]]:
     monkeypatch.setenv("LITELLM_ENVIRONMENT", "development")
-    return deepcopy(DEVELOPMENT_ROWS)
+    info: dict[str, JsonValue] = {"id": "dev", "supported_environments": ["development"]}
+    return [
+        {"model_name": "red", "litellm_params": PARAMS.copy(), "model_info": info},
+        {"model_name": "blue", "litellm_params": PARAMS.copy(), "model_info": {"id": "other"}},
+    ]
 
 
 @pytest.mark.parametrize("include_inactive", [False, True])
@@ -883,6 +871,18 @@ def test_settings_delete_metadata(restricted: tuple[Router, Peer]) -> None:
         assert router.model_list == [before[0]]
         expected = [JSON_OBJECT.validate_python(before[0])]
         assert router.get_model_list("red") == router.get_model_list() == expected
+
+
+def test_settings_wildcard_id(development_rows: list[dict[str, JsonValue]]) -> None:
+    development_rows[0]["model_name"] = "red-*"
+    router = Router(development_rows)
+    stored = router.model_list[0]
+    before = deepcopy(stored)
+    assert router.delete_deployment("other") is not None
+    assert router.model_list == [before]
+    same = cases.deployment("red-*", "dev", {"supported_environments": ["development"]}, **PARAMS)
+    assert router.upsert_deployment(same) is None
+    assert router.model_list[0] is stored
 
 
 @pytest.mark.parametrize("replace", [False, True])

@@ -39,11 +39,8 @@ class RouterDeployments:
         counts = Counter(str(row["model_info"]["id"]) for row in rows)
         self._retained: dict[str, CatalogRow] = {}
         for row in rows:
-            info = row["model_info"]
-            key = str(info["id"])
-            if counts[key] != 1 or "*" in row["model_name"]:
-                continue
-            if "supported_environments" in info:
+            key = str(row["model_info"]["id"])
+            if counts[key] == 1:
                 self._retained[key] = row
 
     def _refresh_rows(self) -> None:
