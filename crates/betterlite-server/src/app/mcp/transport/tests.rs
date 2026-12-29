@@ -360,8 +360,10 @@ async fn responses_app(upstream: SocketAddr, model: SocketAddr) -> Router {
     let app = router(Arc::clone(&state), Router::new(), Router::new());
     let mut server: MCPServer = serde_json::from_str(r#"{"server_id":"test_srv","name":"test_srv","transport":"http","available_on_public_internet":true,"allow_all_keys":true}"#).unwrap();
     server.fields.url = Some(format!("http://{upstream}/read"));
-    server.fields.tool_name_to_display_name =
-        Some(BTreeMap::from([("alias".to_owned(), "lookup".to_owned())]));
+    server.fields.tool_name_to_display_name = Some(BTreeMap::from([
+        ("lookup".to_owned(), "test_srv-lookup".to_owned()),
+        ("alias".to_owned(), "test_srv-lookup".to_owned()),
+    ]));
     register(&state, server).await;
     app
 }
