@@ -932,7 +932,7 @@ mod text {
     async fn standalone_stream_kind(#[case] asynchronous: bool, #[case] kind: &str) {
         let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
         let mut wire: TextCallWire = serde_json::from_str(
-            r#"{"arguments":{"model":"together_ai/model","prompt":"cat","api_base":"http://127.0.0.1:1/v1","api_key":"sk-test","max_completion_tokens":2,"stream":true}}"#
+            r#"{"settings":{"drop_params":true},"arguments":{"model":"together_ai/model","prompt":"cat","api_base":"http://127.0.0.1:1/v1","api_key":"sk-test","reasoning_effort":"low","max_completion_tokens":2,"stream":true}}"#
         ).unwrap();
         wire.arguments.acompletion = asynchronous;
         let error = call(&session, wire).await.err().unwrap();
