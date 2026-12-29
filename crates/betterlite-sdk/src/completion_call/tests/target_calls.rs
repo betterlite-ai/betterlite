@@ -7,6 +7,7 @@ use betterlite_http::error::HttpError;
 use betterlite_models::billed_tokens::BilledTokenError;
 use betterlite_models::decisions::Json;
 use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError;
+use betterlite_streaming::provider_chunk_decode::wrapper::WrapperError;
 use betterlite_streaming::stream_chunk_shaping::records::{
     JsonValue, StreamChoice, StreamChunk, StreamDelta,
 };
@@ -337,8 +338,7 @@ async fn supplied_stream_keeps_the_delta_and_adds_stop() {
     assert_eq!(delta.content.as_deref(), Some("litellm.RateLimitError"));
     assert_eq!(delta.role.as_deref(), Some("assistant"));
     assert_eq!(chunks[0].choices[0].finish_reason, None);
-    let response_cost = resolve_provider_reported_cost(&chunks[0].hidden_params["response_cost"]);
-    assert_eq!(response_cost, Some(Decimal::new(9, 5)));
+    assert_eq!(chunks[0].hidden_params["response_cost"], JsonValue::Null);
     assert_eq!(chunks[1].hidden_params["response_cost"], JsonValue::Null);
     let finish = &chunks[1].choices[0];
     assert_eq!(finish.finish_reason.as_deref(), Some("stop"));
@@ -512,8 +512,8 @@ async fn supplied_finish_error_names_the_cause() {
     ));
     let (error, message) = mock_error(kwargs).await;
     assert!(matches!(
-        error.source().unwrap().downcast_ref::<ProviderChunkError>(),
-        Some(ProviderChunkError::FinishReasonError { provider }) if provider == "openai"
+        error.source().unwrap().downcast_ref::<WrapperError>(),
+        Some(WrapperError::Chunk(ProviderChunkError::FinishReasonError { provider })) if provider == "openai"
     ));
     assert!(message.contains("finish_reason: error"));
 }
@@ -798,12 +798,10 @@ async fn mapping_mock_returns_the_finished_mapping() {
     let call = request(
         r#"{
         "model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"stream":true,
-        "mock_response":{"model_response":{"object":"chat.completion","id":"sample","model":"custom","choices":[]}}
+        "mock_response":{"object":"chat.completion.chunk","id":"sample","model":"custom","choices":[]}
     }"#,
     );
-    let expected = dig(&call["mock_response"], &["model_response"])
-        .unwrap()
-        .clone();
+    let expected = call["mock_response"].clone();
     let result = harness.target().call(call, None).await.unwrap();
     assert_eq!(body_text(&result), Some(&expected));
 }
@@ -814,7 +812,7 @@ async fn nonstream_mapping_uses_the_mock_decoder() {
     let call = request(
         r#"{
         "model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"stream":false,
-        "mock_response":{"model_response":{"object":"chat.completion.chunk","model":"custom","choices":[]}}
+        "mock_response":{"object":"chat.completion.chunk","model":"custom","choices":[]}
     }"#,
     );
     let result = harness.target().call(call, None).await.unwrap();

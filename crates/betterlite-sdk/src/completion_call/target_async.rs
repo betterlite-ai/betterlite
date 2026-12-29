@@ -1,8 +1,8 @@
-use super::error::{CompletionCallError, into_call_error, parse_args};
+use super::error::{CompletionCallError, into_call_error};
 use super::retry;
-use super::target::{CompletionTarget, mock_stream};
+use super::target::{CompletionTarget, supplied_chunk};
 use crate::call_setup::RequestMap;
-use crate::call_setup::correlation::CallOutcome;
+use crate::call_setup::correlation::{CallOutcome, ChatStream};
 use crate::call_wrapper::error::CallError;
 use crate::call_wrapper::state::LoggingHandle;
 use crate::call_wrapper::target::CallTarget;
@@ -14,13 +14,14 @@ use async_trait::async_trait;
 use betterlite_context::agentic_callback::AgenticCallback;
 use betterlite_core::api::chat_agentic_loop::fake_stream::FakeStreamPort;
 use betterlite_core::mock;
+use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_openai::completion_chat_bridge::answer::chat_completion_body;
 use betterlite_openai::text_completion_response::CompletionResponse;
 use betterlite_streaming::provider_chunk_decode::wrapper::StreamWrapper;
 use betterlite_streaming::stream_chunk_shaping::creation;
-use betterlite_streaming::stream_chunk_shaping::records::{JsonObject, JsonValue};
-use serde_json::from_value;
+use betterlite_streaming::stream_chunk_shaping::records::JsonValue;
+use serde_json::from_value as decode;
 use std::iter::from_fn;
 use std::{sync::Arc, time::Duration};
 pub(crate) mod tail;
@@ -90,7 +91,9 @@ impl AsyncCompletionTarget<'_> {
         if !is_text_completion_body(json) {
             return Ok(outcome);
         }
-        let Ok(response) = from_value::<CompletionResponse>(serde_json::to_value(json)?) else {
+        let Ok(response) =
+            serde_json::from_value::<CompletionResponse>(serde_json::to_value(json)?)
+        else {
             return Ok(outcome);
         };
         let created = self.inner.clock.now().timestamp();
@@ -131,7 +134,7 @@ impl CallTarget for AsyncCompletionTarget<'_> {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        let args: CompletionArgs = parse_args(&request, self.inner.stream_bytes)
+        let args: CompletionArgs = mock_input::parse(&request, self.inner.stream_bytes)
             .map_err(|error| self.async_error(&error, "", None))?;
         let model = args.model.clone().unwrap_or_default();
         let preparing = prepare_acompletion(&args, &self.inner.settings, &self.inner.ports);
@@ -200,6 +203,14 @@ pub(crate) fn provider_of(prepared: &PreparedCompletion) -> Option<&str> {
         PreparedCompletion::Fallbacks(_) | PreparedCompletion::ModelList(_) => None,
     }
 }
+pub(super) fn mock_stream(model_response: Json) -> CallOutcome {
+    CallOutcome::ChatStream(ChatStream {
+        model_response,
+        json_mode: false,
+        converted_from_mock: true,
+        additional_headers: AdditionalHeaders::new(),
+    })
+}
 pub(super) async fn chunk_mock(
     mut wrapper: StreamWrapper,
     call: &MockCall,
@@ -208,41 +219,80 @@ pub(super) async fn chunk_mock(
 ) -> Result<CallOutcome, CompletionCallError> {
     let request = &call.call;
     let provider = request.custom_llm_provider.as_deref().unwrap_or("openai");
-    let raw: JsonObject = from_value(serde_json::to_value(supplied)?)?;
-    let reported = raw.contains_key("usage");
-    let mut delta = mock::chat::supplied_chunk(&mut wrapper, JsonValue::Object(raw), is_async)?;
-    if provider != "openai" {
-        wrapper.shaper.model = format!("{provider}/{}", request.model);
-        if let (true, Some(item)) = (reported, &mut delta) {
-            item.model.clone_from(&wrapper.shaper.model);
-        }
-    }
+    let raw: JsonValue = decode(serde_json::to_value(supplied)?)?;
+    let delta = supplied_chunk(&mut wrapper, raw, provider, is_async)?;
     let hidden = wrapper.shaper.progress.sent_last_chunk && !wrapper.has_stream_options;
     let closing_chunks = from_fn(|| wrapper.finish());
     let stream = delta.map(Ok).into_iter().chain(closing_chunks);
     let mut chunks = stream.collect::<Result<Vec<_>, _>>()?;
-    let messages = from_value(serde_json::to_value(&request.messages)?)?;
+    let messages = decode(serde_json::to_value(&request.messages)?)?;
     let history = wrapper.shaper.chunks;
+    let shared = history.first().is_some_and(|chunk| {
+        chunk.usage.is_none() && !chunk.hidden_params.contains_key("provider_response_model")
+    });
     let closing = chunks.last_mut().filter(|item| item.usage.is_some());
     if let (Some(last), Some(first)) = (closing, history.first()) {
         creation::stamp_served_service_tier(last, first);
     }
     let prompt = if hidden { Some(0) } else { call.prompt_tokens };
-    let usage = mock::chat::stream_usage(history, messages, prompt).await?;
+    let tier = request.non_default_params.get("service_tier");
+    let requested = decode(serde_json::to_value(tier)?)?;
+    let usage = mock::chat::stream_usage(history, messages, prompt, requested).await?;
     let price = usage.as_ref().and_then(|counts| counts.cost.clone());
-    if let (false, Some(item), Some(cost)) = (reported, chunks.first_mut(), price) {
+    if let (true, Some(item), Some(cost)) = (shared, chunks.first_mut(), price) {
         item.hidden_params.insert("response_cost".to_owned(), cost);
     }
     if let Some(last) = chunks.last_mut() {
         if hidden {
-            let value = from_value(serde_json::to_value(usage)?)?;
+            let value = decode(serde_json::to_value(&usage)?)?;
             let params = &mut last.hidden_params;
             if let Some(initial) = params.insert("usage".to_owned(), value) {
                 params.insert("initial_usage".to_owned(), initial);
             }
-        } else if last.usage.is_some() {
+        }
+        if last.usage.is_some() {
             last.usage = usage;
         }
     }
-    Ok(mock_stream(from_value(serde_json::to_value(chunks)?)?))
+    Ok(mock_stream(decode(serde_json::to_value(chunks)?)?))
+}
+pub(super) mod mock_input {
+    use super::{CompletionArgs, CompletionCallError, Json, RequestMap};
+    use betterlite_config::sections::mock_response::failure::MockError;
+    use betterlite_core::mock::chat::MAX_MOCK_CHOICES;
+    use bytes::BufMut as _;
+    type CallResult<T> = Result<T, CompletionCallError>;
+    pub(crate) fn parse(request: &RequestMap, limit: usize) -> CallResult<CompletionArgs> {
+        let _mock = select(request, limit)?;
+        serde_json::from_value(serde_json::to_value(request)?).map_err(CompletionCallError::from)
+    }
+    pub(crate) enum Input<'input> {
+        Chunk(&'input Json),
+        Response(&'input Json),
+    }
+    pub(crate) fn select(request: &RequestMap, limit: usize) -> CallResult<Option<Input<'_>>> {
+        let Some(body @ Json::Object(fields)) = request.get("mock_response") else {
+            return Ok(None);
+        };
+        let stream = fields.get("model_response_stream");
+        let object = fields.get("object");
+        let mapping = matches!(object, Some(Json::Text(name)) if name == "chat.completion.chunk");
+        let Some(chunk) = stream.or(mapping.then_some(body)) else {
+            return Ok(None);
+        };
+        if let Json::Object(data) = chunk
+            && let Some(Json::List(choices)) = data.get("choices")
+        {
+            let count = u32::try_from(choices.len()).unwrap_or(u32::MAX);
+            if count > MAX_MOCK_CHOICES {
+                return Err(CompletionCallError::Mock(MockError::TooManyChoices {
+                    count,
+                    limit: MAX_MOCK_CHOICES,
+                }));
+            }
+        }
+        serde_json::to_writer(Vec::new().limit(limit).writer(), chunk)
+            .map_err(|source| CompletionCallError::MockChunkBytes(limit, source))?;
+        Ok(Some(stream.map_or(Input::Response(chunk), Input::Chunk)))
+    }
 }

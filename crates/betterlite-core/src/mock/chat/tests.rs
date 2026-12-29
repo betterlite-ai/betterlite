@@ -9,6 +9,7 @@ use betterlite_config::sections::mock_response::{
 use betterlite_models::billed_tokens::BilledTokenError;
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_openai::chat::response::ChatUsage;
+use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
 use betterlite_streaming::provider_chunk_decode::wrapper::{StreamSetup, StreamWrapper};
 use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
 use betterlite_streaming::stream_chunk_shaping::records::{JsonObject, StreamChunk};
@@ -16,9 +17,7 @@ use rstest::rstest;
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
-use super::{
-    DEFAULT_CONTENT, MAX_MOCK_CHOICES, response, stream_cost, stream_usage, supplied_chunk,
-};
+use super::{DEFAULT_CONTENT, MAX_MOCK_CHOICES, response, stream_cost, stream_usage};
 
 #[tokio::test]
 async fn supplied_usage_counts_the_delta_with_reserved_input() {
@@ -28,7 +27,7 @@ async fn supplied_usage_counts_the_delta_with_reserved_input() {
     )
     .unwrap();
     let messages = serde_json::from_str(r#"[{"role":"user","content":"hi"}]"#).unwrap();
-    let usage = stream_usage(chunks, messages, Some(42))
+    let usage = stream_usage(chunks, messages, Some(42), None)
         .await
         .unwrap()
         .unwrap();
@@ -39,6 +38,10 @@ async fn supplied_usage_counts_the_delta_with_reserved_input() {
 }
 
 #[rstest]
+#[case::threshold("gpt-5.4", "default", 272_000, 0, Decimal::new(680_015, 6))]
+#[case::crossed("gpt-5.4", "default", 272_001, 0, Decimal::new(13_600_275, 7))]
+#[case::above("gpt-5.4", "default", 300_000, 0, Decimal::new(15_000_225, 7))]
+#[case::cached("gpt-5.4", "default", 300_000, 100_000, Decimal::new(10_500_225, 7))]
 #[case::flex("gpt-5", "flex", 8, 0, Decimal::new(1, 5))]
 #[case::priority("gpt-4o", "priority", 100, 80, Decimal::new(272, 6))]
 #[case::standard("gpt-4o", "default", 100, 80, Decimal::new(16, 5))]
@@ -62,7 +65,28 @@ fn supplied_mock_uses_catalog_pricing(
     ))
     .unwrap();
     assert_eq!(
-        stream_cost(&first, &usage, &catalog).unwrap(),
+        stream_cost(&first, &usage, &catalog, None).unwrap(),
+        Some(expected)
+    );
+}
+
+#[rstest]
+#[case::qualified("mistral", "mistral-small-latest", None, Decimal::new(156, 7))]
+#[case::requested("openai", "gpt-4o", Some("priority"), Decimal::new(442, 6))]
+fn requested_provider_and_tier(
+    #[case] provider: &str,
+    #[case] model: &str,
+    #[case] tier: Option<&str>,
+    #[case] expected: Decimal,
+) {
+    let catalog = BundledCatalog::default().get();
+    let first = serde_json::from_str(&format!(
+        r#"{{"model":"{model}","hidden_params":{{"custom_llm_provider":"{provider}"}}}}"#
+    ))
+    .unwrap();
+    let usage = serde_json::from_str(r#"{"prompt_tokens":100,"completion_tokens":1}"#).unwrap();
+    assert_eq!(
+        stream_cost(&first, &usage, &catalog, tier).unwrap(),
         Some(expected)
     );
 }
@@ -74,7 +98,7 @@ async fn zero_catalog_cost_is_omitted() {
             "choices":[{"index":0,"delta":{"content":"hi"}}]}]"#,
     )
     .unwrap();
-    let usage = stream_usage(chunks, Vec::new(), Some(8))
+    let usage = stream_usage(chunks, Vec::new(), Some(8), None)
         .await
         .unwrap()
         .unwrap();
@@ -93,7 +117,7 @@ fn supplied_cost_retains_token_overflow() {
     )
     .unwrap();
     assert!(matches!(
-        stream_cost(&first, &usage, &catalog),
+        stream_cost(&first, &usage, &catalog, None),
         Err(BilledTokenError::Overflow)
     ));
 }
@@ -119,10 +143,20 @@ fn supplied_delta_bypasses_text_errors() {
         },
     );
     wrapper.shaper.created = Some(21);
-    let chunk = supplied_chunk(&mut wrapper, input, false).unwrap().unwrap();
+    let chunk = wrapper
+        .push(&ProviderChunk::Json(Box::new(input)))
+        .unwrap()
+        .unwrap();
     assert_eq!(chunk.id, "given");
     assert_eq!(chunk.model, "gpt-4o");
-    assert!(chunk.hidden_params.contains_key("usage"));
+    assert_eq!(
+        wrapper.shaper.chunks[0]
+            .usage
+            .as_ref()
+            .unwrap()
+            .prompt_tokens,
+        2
+    );
     assert_eq!(chunk.created, 21);
     assert_eq!(chunk.choices.len(), 1);
     let choice = &chunk.choices[0];

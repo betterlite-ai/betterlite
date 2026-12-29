@@ -1,3 +1,4 @@
+use crate::cost::usage::tiers::resolve_billable_service_tier;
 use betterlite_config::sections::mock_response::failure::MockError;
 use betterlite_config::sections::mock_response::selection::MockPlan;
 use betterlite_config::sections::mock_response::{
@@ -6,24 +7,26 @@ use betterlite_config::sections::mock_response::{
 };
 use betterlite_models::billed_tokens::BilledTokenError;
 use betterlite_models::billed_tokens::custom::{CustomTokenUsage, custom_cost};
-use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
-use betterlite_models::modality_cost::pricing::{price_for_key, service_tier_cost_key};
+use betterlite_models::catalog::{BundledCatalog, ModelCatalog as Catalog};
+use betterlite_models::lookup::{info::ModelQuery, resolve::find_info};
+use betterlite_models::token_rates::{self, base_cost::get_token_base_cost};
 use betterlite_openai::chat::response::{
     AssistantMessage, ChatChoice, ChatResponse, ChatUsage, MessageProviderFields,
 };
 use betterlite_openai::chat::{FunctionCall, ToolCall, choice_finish_reason};
 use betterlite_streaming::collected_assembly::assemble_collected;
 use betterlite_streaming::collected_assembly::counter::{CollectedCounter, count_messages};
-use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
-use betterlite_streaming::provider_chunk_decode::wrapper::{StreamWrapper, WrapperError};
 use betterlite_streaming::stream_chunk_shaping::records::{self, JsonValue, StreamChunk};
 use betterlite_streaming::stream_chunk_shaping::usage_totals::calculate_total_usage;
 use betterlite_streaming::stream_usage_assembly::wire::Usage;
 use betterlite_streaming::streamed_response_assembly::{records::Chunk, response::Response};
 use betterlite_tokenizer::count::request::Message;
 use betterlite_tokenizer::engine::{Engine, assets, tiktoken::TiktokenEngine};
+use betterlite_tokenizer::model_capabilities::BEDROCK_NAMES;
 use betterlite_tokenizer::selection::openai_tokenizer_encoding_name;
+use chrono::DateTime;
 use indexmap::IndexMap;
+use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 use serde_json::{from_value, to_value};
 use std::collections::BTreeMap;
@@ -35,63 +38,86 @@ use uuid::Uuid;
 pub const DEFAULT_CONTENT: &str = "This is a mock request";
 // LiteLLM builds one choice per n before it answers, so a mock caps n instead of allocating billions
 pub const MAX_MOCK_CHOICES: u32 = 128;
-// The mock iterator hands the wrapper a single OpenAI chunk, even when n asks for more.
-pub fn supplied_chunk(
-    wrapper: &mut StreamWrapper,
-    raw: JsonValue,
-    asynchronous: bool,
-) -> Result<Option<StreamChunk>, WrapperError> {
-    let mut visible = wrapper.push(&ProviderChunk::Json(Box::new(raw)))?;
-    let first = wrapper.shaper.chunks.first();
-    let reported = first.and_then(|chunk| chunk.usage.as_ref());
-    if let (Some(item), Some(usage)) = (&mut visible, reported) {
-        if item.choices.is_empty() {
-            item.choices.push(records::StreamChoice::default());
-        }
-        if !asynchronous {
-            let hidden = from_value(to_value(usage)?)?;
-            item.hidden_params.insert("usage".to_owned(), hidden);
-        }
-    }
-    Ok(visible)
+fn find_prices(catalog: &Catalog, query: &ModelQuery<'_>) -> Option<token_rates::ModelInfo> {
+    let info = find_info(catalog, &BEDROCK_NAMES, query).ok()??;
+    let name = catalog.lookup.get(&info.key)?;
+    let entry = catalog.entries.get(name.as_ref())?;
+    to_value(&entry.prices.values).and_then(from_value).ok()
 }
-type PriceResult<T> = Result<Option<T>, BilledTokenError>;
-fn stream_cost(first: &StreamChunk, usage: &Usage, catalog: &ModelCatalog) -> PriceResult<Decimal> {
-    let entry = catalog.entries.get(&first.model);
-    let values = entry.map(|model| &model.prices.values);
-    let Ok(prices) = to_value(values).and_then(from_value) else {
+type Cost = Result<Option<Decimal>, BilledTokenError>;
+fn stream_cost(first: &StreamChunk, usage: &Usage, catalog: &Catalog, tier: Option<&str>) -> Cost {
+    let meta = &first.hidden_params;
+    let provider = meta.get("custom_llm_provider").and_then(JsonValue::as_str);
+    let model = first.model.as_str();
+    let query = ModelQuery { model, provider };
+    let Some(prices) = find_prices(catalog, &query) else {
         return Ok(None);
     };
-    let tier = first.extra.get("service_tier").and_then(JsonValue::as_str);
-    let lookup = |key| price_for_key(&prices, &service_tier_cost_key(key, tier));
-    let pair = lookup("input_cost_per_token")?.zip(lookup("output_cost_per_token")?);
-    let read = lookup("cache_read_input_token_cost")?;
-    let write = lookup("cache_creation_input_token_cost")?;
-    let rates = pair.map(|(input_rate, output_rate)| (input_rate, output_rate, read, write));
+    let served = first.extra.get("service_tier").and_then(JsonValue::as_str);
+    let billable = resolve_billable_service_tier(tier, served);
+    let context = token_rates::RequestContext {
+        provider,
+        service_tier: billable.as_deref(),
+        moment: DateTime::from_timestamp_secs(first.created).unwrap_or_default(),
+        database: &TimeZoneDatabase::none(),
+    };
+    let pricing = token_rates::ModelPricing {
+        model: &prices,
+        tiered_pricing: &[],
+        off_peak_pricing: None,
+    };
+    let prompt_tokens = usage.prompt_tokens;
+    let counts = token_rates::Usage { prompt_tokens };
+    let rates = get_token_base_cost(&pricing, counts, &context)?;
+    let read = Some(rates.cache_read_rate);
+    let write = Some(rates.cache_creation_rate);
+    let fees = Some((rates.input_rate, rates.output_rate, read, write));
     let details = usage.prompt_tokens_details.as_ref();
     let cached = details.and_then(|prompt| prompt.cached_tokens);
     let tokens = CustomTokenUsage {
-        prompt_tokens: usage.prompt_tokens,
+        prompt_tokens,
         completion_tokens: usage.completion_tokens,
         cached_tokens: cached.unwrap_or_default(),
         cache_creation_tokens: usage.cache_creation_input_tokens.unwrap_or_default(),
     };
-    let billed = custom_cost(tokens, rates, None, None)?;
+    let billed = custom_cost(tokens, fees, None, None)?;
     Ok(billed.and_then(|(prompt, completion)| prompt.checked_add(completion)))
 }
 pub async fn stream_usage(
     chunks: Vec<StreamChunk>,
     messages: Vec<Message>,
     prompt_tokens: Option<i64>,
-) -> PriceResult<records::Usage> {
+    requested: Option<String>,
+) -> Result<Option<records::Usage>, BilledTokenError> {
     let mut jobs = JoinSet::new();
     jobs.spawn_blocking(move || {
         let catalog = BundledCatalog::default().get();
-        let Some(mut usage) = assembled_usage(&chunks, &messages, prompt_tokens, &catalog) else {
+        let assemble = || {
+            let first = chunks.first()?;
+            let encoding = openai_tokenizer_encoding_name(&first.model, &catalog);
+            let bpe = TiktokenEngine::from_bpe_file(encoding, &assets::bundled(encoding)?).ok()?;
+            let engine = Engine::Tiktoken(Arc::new(bpe));
+            let counter = CollectedCounter { engine };
+            let mut projected: Vec<Chunk> = to_value(&chunks).and_then(from_value).ok()?;
+            projected.first_mut()?.hidden_params =
+                Some(JsonValue::Object(first.hidden_params.clone()));
+            let assembled = assemble_collected(&projected, &counter, first.created).ok()??;
+            let Response::Chat(chat) = assembled else {
+                return None;
+            };
+            let mut usage = chat.usage;
+            if first.usage.is_none() {
+                let count = || count_messages(&counter, &first.model, Some(&messages)).ok();
+                usage.prompt_tokens = prompt_tokens.or_else(count).unwrap_or_default();
+                usage.total_tokens = usage.prompt_tokens.checked_add(usage.completion_tokens)?;
+            }
+            Some(usage)
+        };
+        let Some(mut usage) = assemble() else {
             return Ok(chunks.first().map(|_| calculate_total_usage(&chunks)));
         };
         if let (None, Some(first)) = (usage.cost, chunks.first()) {
-            let cost = stream_cost(first, &usage, &catalog)?;
+            let cost = stream_cost(first, &usage, &catalog, requested.as_deref())?;
             usage.cost = cost.filter(|amount| *amount > Decimal::ZERO);
         }
         Ok(to_value(usage).and_then(from_value).ok())
@@ -99,33 +125,6 @@ pub async fn stream_usage(
     let result = jobs.join_next().await.and_then(Result::ok);
     result.unwrap_or(Ok(None))
 }
-fn assembled_usage(
-    chunks: &[StreamChunk],
-    messages: &[Message],
-    reserved: Option<i64>,
-    catalog: &ModelCatalog,
-) -> Option<Usage> {
-    let first = chunks.first()?;
-    let encoding = openai_tokenizer_encoding_name(&first.model, catalog);
-    let engine = TiktokenEngine::from_bpe_file(encoding, &assets::bundled(encoding)?).ok()?;
-    let counter = CollectedCounter {
-        engine: Engine::Tiktoken(Arc::new(engine)),
-    };
-    let mut projected: Vec<Chunk> = to_value(chunks).and_then(from_value).ok()?;
-    projected.first_mut()?.hidden_params = Some(JsonValue::Object(first.hidden_params.clone()));
-    let assembled = assemble_collected(&projected, &counter, first.created).ok()??;
-    let Response::Chat(chat) = assembled else {
-        return None;
-    };
-    let mut usage = chat.usage;
-    if first.usage.is_none() {
-        let count = || count_messages(&counter, &first.model, Some(messages)).unwrap_or_default();
-        usage.prompt_tokens = reserved.unwrap_or_else(count);
-        usage.total_tokens = usage.prompt_tokens.checked_add(usage.completion_tokens)?;
-    }
-    Some(usage)
-}
-
 pub enum ChatAnswer<'content> {
     Content(&'content str),
     Object(&'content MockChatObject),
