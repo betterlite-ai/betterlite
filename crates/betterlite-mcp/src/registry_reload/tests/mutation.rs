@@ -538,16 +538,10 @@ async fn reload_keeps_longer_config_prefix() {
     fixture.put_config_server(server(
         r#"{"server_id":"config","name":"foo-bar","alias":"foo-bar","transport":"http","spec_path":"config.json"}"#,
     )).await;
-    for (name, owner) in [("foo-old", "foo"), ("foo-bar-read", "foo-bar")] {
-        fixture.tools.seed_tools(&[name]);
-        fixture.tools.set_tool_owner(name, owner);
-        fixture
-            .owners
-            .write()
-            .unwrap()
-            .mapping
-            .insert(name.to_owned(), owner.to_owned());
-    }
+    fixture.tools.seed_tools(&["foo-old", "foo-bar-read"]);
+    fixture.tools.set_tool_owner("foo-old", "foo");
+    fixture.tools.set_tool_owner("foo-bar-read", "foo-bar");
+    fixture.owners.write().unwrap().mapping = fixture.tools.owners();
     let builder = fixture.builder();
     fixture
         .mutator(&builder)
