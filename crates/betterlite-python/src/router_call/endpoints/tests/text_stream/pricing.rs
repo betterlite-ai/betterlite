@@ -656,6 +656,11 @@ async fn endpoint_text_stream_off_peak() {
 }
 
 #[rstest]
+#[case::merged_prompt(
+    "gpt-4o",
+    r#""litellm_system_prompt":"be nice","supports_system_message":false,"drop_params":false"#,
+    r#""messages":[{"role":"user","content":"be nice cat"}]"#
+)]
 #[case::default_count("gpt-5-search-api", r#""n":1"#, "")]
 #[case::drop_count("gpt-5-search-api", r#""n":2,"drop_params":true"#, "")]
 #[case::standard_count("gpt-4o", r#""n":1"#, r#""n":1"#)]

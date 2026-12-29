@@ -1,11 +1,9 @@
 mod mapping;
 use super::super::fields::{http_headers, opt_text, secret_headers, text_at};
 use super::super::{RequestMap, convert, error::upstream, text_options::names};
-use super::{
-    Answer, ChatDeployment, Errors, GenericError, GenericOutcome, StreamBudget,
-    TextCompletionRequest, TextSession, TextStream, internal, mid_stream_failure,
-};
+use super::{Answer, ChatDeployment, Errors, GenericError, GenericOutcome, StreamBudget};
 use super::{Json, assembly::Pump, context, loads_stream_duration_settings, object_field};
+use super::{TextCompletionRequest, TextSession, TextStream, internal, mid_stream_failure};
 use betterlite_context::non_default_params::filters::{
     apply_openai_param_overrides, provider_rejectable_params,
 };
@@ -15,28 +13,25 @@ use betterlite_http::proxy::stream::BodyStream;
 use betterlite_logging::datadog_llm_obs::values::as_text;
 use betterlite_models::call_helpers::drop_params::{drop_params_env_flag, normalize_drop_params};
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
+use betterlite_openai::chat_choices::stream::extract_error_from_chunk;
 use betterlite_openai::credentials::stream_options::apply_stream_options;
-use betterlite_openai::{
-    chat::execution::ChatError, chat_choices::stream::extract_error_from_chunk, stream::SseParser,
-};
+use betterlite_openai::{chat::execution::ChatError, stream::SseParser};
 use betterlite_openai::{openai_base_config::Object, reasoning_models::DropParams};
-use betterlite_prompts::{
-    message_content::Message, message_fields::system_prompt::add_system_prompt_to_messages,
-};
+use betterlite_prompts::message_content::Message;
+use betterlite_prompts::message_fields::system_prompt::add_system_prompt_to_messages;
 use betterlite_provider::api::chat_params::ChatParams;
-use betterlite_streaming::provider_chunk_decode::{
-    chunk::ProviderChunk,
-    wrapper::{StreamSetup, StreamWrapper},
-};
-use betterlite_streaming::stream_chunk_shaping::{
-    creation::system_instant,
-    records::{JsonObject, JsonValue, StreamChunk},
-};
+use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
+use betterlite_streaming::provider_chunk_decode::wrapper::{StreamSetup, StreamWrapper};
+use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
+use betterlite_streaming::stream_chunk_shaping::records::StreamChunk as Chunk;
+use betterlite_streaming::stream_chunk_shaping::records::{JsonObject, JsonValue};
 use futures_util::StreamExt as _;
 use http::Method;
 use secrecy::SecretString;
 use std::{collections::VecDeque, time::Instant};
 use uuid::Uuid;
+
+type Checked<T> = Result<T, GenericError>;
 
 pub(in crate::router_call::endpoints) struct Policy {
     organization: Option<String>,
@@ -46,30 +41,30 @@ pub(in crate::router_call::endpoints) struct Policy {
     drop_params: DropParams,
 }
 
-pub(super) fn policy(
-    session: &TextSession,
-    fields: &mut RequestMap,
-    model: &str,
-) -> Result<Policy, GenericError> {
-    let supports = fields.get("supports_system_message") != Some(&Json::Bool(false));
-    let system = opt_text(fields, "litellm_system_prompt")?.filter(|_| supports);
-    fields.insert("model".to_owned(), Json::Text(model.to_owned()));
-    let hint = || object_field(fields.get("model_info")?, "base_model").and_then(as_text);
-    let base = fields.get("base_model").and_then(as_text).or_else(hint);
+pub(super) fn policy(session: &TextSession, args: &mut RequestMap, model: &str) -> Checked<Policy> {
+    let system = if args.get("supports_system_message") == Some(&Json::Bool(false)) {
+        String::new()
+    } else {
+        opt_text(args, "litellm_system_prompt")?.unwrap_or_default()
+    };
+    args.insert("model".to_owned(), Json::Text(model.to_owned()));
+    let requested = args.get("base_model").and_then(as_text);
+    let base =
+        requested.or_else(|| object_field(args.get("model_info")?, "base_model").and_then(as_text));
     let params = ChatParams {
         resolution: &session.context(&GlobalCredentials::default()),
         cost_map: &session.model_cost.load().cost_map,
     };
-    let global = normalize_drop_params(fields.get("_litellm_drop_params")).unwrap_or_else(|| {
+    let global = normalize_drop_params(args.get("_litellm_drop_params")).unwrap_or_else(|| {
         let value = session.environment.get("LITELLM_DROP_PARAMS");
         drop_params_env_flag(value.map(String::as_str)).enabled
     });
-    let request = normalize_drop_params(fields.get("drop_params")) == Some(true);
+    let request = normalize_drop_params(args.get("drop_params")) == Some(true);
     let supported = params.supported(model, Some("openai"), base);
     Ok(Policy {
-        system: system.unwrap_or_default(),
-        organization: text_at(fields, "organization")?,
-        allowed: names(fields, "allowed_openai_params")?,
+        system,
+        organization: text_at(args, "organization")?,
+        allowed: names(args, "allowed_openai_params")?,
         supported: supported.unwrap_or_default(),
         drop_params: DropParams { global, request },
     })
@@ -80,7 +75,7 @@ pub(in crate::router_call::endpoints) async fn configure(
     policy: Policy,
     request: &mut TextCompletionRequest,
     deployment: &ChatDeployment,
-) -> Result<(), GenericError> {
+) -> Checked<()> {
     let model = request.model.as_deref().unwrap_or_default();
     request.organization = policy.organization;
     let messages: Vec<Message> = convert(&request.messages)?;
@@ -119,7 +114,7 @@ fn outbound(
     deployment: &ChatDeployment,
     model: &str,
     request: TextCompletionRequest,
-) -> Result<OutboundRequest, GenericError> {
+) -> Checked<OutboundRequest> {
     let mut body = request.optional_params;
     let raw = body.remove("extra_headers");
     let pairs: Vec<_> = raw.as_ref().map(convert).transpose()?.unwrap_or_default();
@@ -127,8 +122,8 @@ fn outbound(
     let credential = deployment.credential();
     let auth = credential.ok_or_else(|| internal(ChatError::MissingApiKey))?;
     headers.entry("Authorization".to_owned()).or_insert(auth);
-    let fallback = || deployment.organization.clone();
-    if let Some(org) = request.organization.or_else(fallback) {
+    let organization = request.organization;
+    if let Some(org) = organization.or_else(|| deployment.organization.clone()) {
         let entry = headers.entry("OpenAI-Organization".to_owned());
         entry.or_insert_with(|| SecretString::from(org));
     }
@@ -202,11 +197,7 @@ impl Chat {
         Ok(GenericOutcome::Stream(stream))
     }
 
-    pub(super) async fn next(
-        &mut self,
-        errors: &Errors,
-        first: bool,
-    ) -> Result<Option<StreamChunk>, GenericError> {
+    pub(super) async fn next(&mut self, errors: &Errors, first: bool) -> Checked<Option<Chunk>> {
         while let Some(bytes) = &mut self.bytes {
             if self.events.is_empty()
                 && let Some(frame) = bytes.next().await
@@ -244,7 +235,7 @@ impl Chat {
         self.wrapper.finish().transpose().map_err(internal)
     }
 
-    pub(super) fn history(self) -> (Vec<StreamChunk>, i64) {
+    pub(super) fn history(self) -> (Vec<Chunk>, i64) {
         let mut shaper = self.wrapper.shaper;
         if let (Some(row), Some(tier)) = (shaper.chunks.last_mut(), self.served_tier) {
             row.extra.insert("service_tier".to_owned(), tier);
