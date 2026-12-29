@@ -8,6 +8,7 @@ use betterlite_error::{
     dispatch::{DispatchInput, RawException, RawExceptionBody as ErrorBody, dispatch},
     error::{ErrorClass, class_message},
 };
+use betterlite_logging::payload::response::object_field;
 use betterlite_models::decisions::HiddenParams;
 use betterlite_models::price_fields::values::PricingValues;
 use betterlite_openai::{
@@ -267,11 +268,9 @@ impl TextStream {
             }
             return Ok(None);
         };
-        let mut report = None;
         while let Some(chunk) = self.read_chunk(&mut pump).await? {
             if self.decoded.is_none() && chunk.usage.is_some() {
-                report = Some(chunk);
-                break;
+                return self.finalize(pump, Some(chunk)).await;
             }
             let text = self.encode(chunk)?;
             if !self.output.complete {
@@ -279,15 +278,12 @@ impl TextStream {
                 return serde_json::to_vec(&text).map(Some).map_err(internal);
             }
         }
-        self.finalize(pump, report).await
+        self.finalize(pump, None).await
     }
 }
 
 pub(in crate::router_call::endpoints) fn chat_handoff(body: &Json) -> Option<(Json, bool)> {
-    let Json::Object(fields) = body else {
-        return None;
-    };
-    let messages = fields.get("router_chat_messages")?.clone();
-    let complete_response = matches!(fields.get("complete_response"), Some(Json::Bool(true)));
-    Some((messages, complete_response))
+    let messages = object_field(body, "router_chat_messages")?.clone();
+    let complete = object_field(body, "complete_response") == Some(&Json::Bool(true));
+    Some((messages, complete))
 }

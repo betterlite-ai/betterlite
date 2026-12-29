@@ -248,13 +248,9 @@ impl DeploymentClients for ClientsAdapter {
 fn retain_request_prices(request: &mut RequestMap) {
     let configured = |key| request.get(key).is_some_and(|value| *value != Json::Null);
     if (configured("input_cost_per_token") && configured("output_cost_per_token"))
-        || [
-            "input_cost_per_second",
-            "output_cost_per_second",
-            "cost_per_second",
-        ]
-        .into_iter()
-        .any(configured)
+        || configured("input_cost_per_second")
+        || configured("output_cost_per_second")
+        || configured("cost_per_second")
     {
         return;
     }

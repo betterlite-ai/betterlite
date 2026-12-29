@@ -177,12 +177,11 @@ fn tracks_usage(router: &ProxyRouter, id: &str, group: &str) -> bool {
         .id_index
         .get(id)
         .and_then(|index| catalog.models.get(*index));
-    let Some(found) = deployment else {
-        return false;
-    };
-    deployment_model_info(router, found, group).is_ok_and(|info| {
-        let fields = info.as_ref().unwrap_or(&found.model_info);
-        deployment_usage(found, fields) != DeploymentUsage::default()
+    deployment.is_some_and(|found| {
+        deployment_model_info(router, found, group).is_ok_and(|info| {
+            let fields = info.as_ref().unwrap_or(&found.model_info);
+            deployment_usage(found, fields) != DeploymentUsage::default()
+        })
     })
 }
 

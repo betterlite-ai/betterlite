@@ -9,6 +9,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_router::fallback_attempts::targets::FallbackValidationError;
 use betterlite_router::strategy_dispatch::error::StrategyDispatchError;
 use betterlite_sdk::call_wrapper::error::{class_name, class_status};
+use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::router_call_contract::GenericRequest;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_completion::types::{AsyncAnswer, RouterError};
@@ -209,26 +210,16 @@ impl NativeErrorPayload {
     pub(crate) fn from_router_error(error: &RouterError) -> Self {
         // LiteLLM raises the original exception of a mid-stream fallback envelope in its place.
         let class = error.original.as_deref().unwrap_or(&error.class);
-        Self {
-            response_headers: error
-                .response_headers
-                .as_ref()
-                .map(|headers| headers.0.clone()),
-            ..Self::of_class(class, error.num_retries)
-        }
+        Self::of_class(class, error.num_retries)
+            .with_response_headers(error.response_headers.as_deref())
     }
 
     #[must_use]
     pub(crate) fn from_generic_error(error: &GenericError) -> Self {
         match error {
             GenericError::UnknownCallType(_) => Self::plain(VALUE_ERROR, error.to_string()),
-            GenericError::Failed(failure) => Self {
-                response_headers: failure
-                    .response_headers
-                    .as_ref()
-                    .map(|headers| headers.0.clone()),
-                ..Self::of_class(&failure.cause.class(), None)
-            },
+            GenericError::Failed(failure) => Self::of_class(&failure.cause.class(), None)
+                .with_response_headers(failure.response_headers.as_deref()),
         }
     }
 
@@ -239,6 +230,11 @@ impl NativeErrorPayload {
             payload.sdk_body = sdk_body(&error.class());
         }
         payload
+    }
+
+    fn with_response_headers(mut self, headers: Option<&ResponseHeaders>) -> Self {
+        self.response_headers = headers.map(|fields| fields.0.clone());
+        self
     }
 
     fn of_class(class: &ErrorClass, num_retries: Option<i64>) -> Self {
