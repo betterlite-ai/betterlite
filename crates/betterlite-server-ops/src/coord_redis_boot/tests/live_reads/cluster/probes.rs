@@ -24,6 +24,53 @@ use crate::coord_redis_boot::tests::support::{
     PingFailures, capture_logs, environment, messages, params, wiring,
 };
 
+#[rstest]
+#[case::cold(false, 4)]
+#[case::warm(true, 6)]
+#[tokio::test]
+async fn live_denied_health_ping_keeps_the_socket_for_del(
+    #[case] warm: bool,
+    #[case] reads: usize,
+) {
+    let (mut tasks, listener, secrets, reader) = rotating_pool().await;
+    let mut wire = wiring();
+    let failures = Arc::new(PingFailures::default());
+    wire.hooks = Arc::<PingFailures>::clone(&failures);
+    let config = params(r#"{"host":"127.0.0.1"}"#);
+    let serve = async move {
+        let mut socket = await_command(&listener, "PING").await;
+        drop(listener);
+        if warm {
+            socket.send(b"+PONG\r\n".to_vec()).await.unwrap();
+            let frame = socket.next().await.unwrap().unwrap();
+            assert_eq!(from_redis_value::<Vec<String>>(frame).unwrap(), ["PING"]);
+        }
+        let denied = b"-NOPERM ping denied\r\n".to_vec();
+        socket.send(denied).await.unwrap();
+        let command = socket.next().await.unwrap().unwrap();
+        let args = from_redis_value::<Vec<String>>(command).unwrap();
+        assert_eq!(args, ["DEL", "permitted"]);
+        socket.send(b":1\r\n".to_vec()).await.unwrap();
+    };
+    let delete = async {
+        if warm {
+            build_usage_redis(&config, &wire, &secrets).await.unwrap();
+        }
+        let cache = build_usage_redis(&config, &wire, &secrets).await.unwrap();
+        cache.admin.async_delete_cache("permitted").await.unwrap()
+    };
+    let ((), count) = timeout(Duration::from_secs(3), join(serve, delete))
+        .await
+        .unwrap();
+    tasks.shutdown().await;
+    assert_eq!(count, 1);
+    assert_eq!(reader.reads.lock().unwrap().len(), reads);
+    let events = failures.0.lock().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].0, "async_ping");
+    assert!(events[0].1.contains("ping denied"));
+}
+
 #[tokio::test]
 async fn live_warm_ping_timeout_reopens_only_the_socket() {
     let (mut tasks, listener, secrets, reader) = rotating_pool().await;

@@ -703,8 +703,10 @@ async fn live_fallback_pings_and_attaches_a_manager_held_host() {
         };
         client.unwrap()
     };
-    // INFO, the two startup probes and the fallback PING each use their own socket.
-    assert_eq!(bridge.len(), 4);
+    // The fallback PING reuses the async probe socket. INFO and the sync probe each open one.
+    assert_eq!(bridge.len(), 3);
+    drop(listener);
+    assert!(redis.admin.ping(None).await.unwrap());
     assert_eq!(redis.transport.settings.port, Some(i64::from(port)));
     assert!(Arc::ptr_eq(&redis, &caches.spend.caches()[0]));
     bridge.shutdown().await;

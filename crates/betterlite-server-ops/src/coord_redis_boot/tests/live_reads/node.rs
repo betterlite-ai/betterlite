@@ -151,8 +151,8 @@ pub(super) async fn fill_store(transport: &RedisTransport) {
     }
 }
 
-pub(super) async fn answer_empty_slots(listener: &TcpListener) {
-    let mut session = await_command(listener, "PING").await;
+pub(super) async fn answer_empty_slots(listener: TcpListener, retries: &mut JoinSet<()>) {
+    let mut session = await_command(&listener, "PING").await;
     loop {
         session.send(b"+PONG\r\n".to_vec()).await.unwrap();
         let frame = session.next().await.unwrap().unwrap();
@@ -161,7 +161,10 @@ pub(super) async fn answer_empty_slots(listener: &TcpListener) {
             continue;
         }
         assert_eq!(args, ["CLUSTER", "SLOTS"]);
-        session.send(b"*0\r\n".to_vec()).await.unwrap();
         break;
     }
+    // redis-rs reconnects to its original seed when a command has no primary to route to.
+    let empty = "*0\r\n".to_owned();
+    session.send(empty.as_bytes().to_vec()).await.unwrap();
+    serve_node(retries, listener, empty, Duration::ZERO, Duration::ZERO);
 }

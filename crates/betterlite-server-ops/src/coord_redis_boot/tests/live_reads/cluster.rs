@@ -685,11 +685,13 @@ async fn live_buffer_rejects_empty_cluster_slots() {
     let secrets = live_with_reader(reader, None, Arc::default());
     let config = settings(r#"{"general_settings":{"use_redis_transaction_buffer":true}}"#);
     let wire = wiring();
-    let answer = answer_empty_slots(&listener);
+    let mut retries = JoinSet::new();
+    let answer = answer_empty_slots(listener, &mut retries);
     let build = buffer_redis(&config.general_settings, None, &wire, &secrets);
     let (result, ()) = timeout(Duration::from_secs(3), join(build, answer))
         .await
         .unwrap();
+    retries.shutdown().await;
     assert!(matches!(result, Err(CoordRedisError::Build(_))));
 }
 
