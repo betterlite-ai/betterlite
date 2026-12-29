@@ -114,6 +114,7 @@ def _selection(model: str, messages: Messages | None, inputs: str | list[JsonVal
 
 class RouterCatalog:
     _native_router: NativeRouter
+    _defaults: set[str]
     _ready = False
 
     @property
@@ -148,7 +149,6 @@ class RouterCatalog:
         if self._ready:
             return
         cfg = _Attributes.model_validate(self, from_attributes=True)
-        self._defaults = {"fallbacks", "context_window_fallbacks"}
         data = cfg.model_dump_json(include=cfg.model_fields_set)  # Keep nested policy defaults.
         self._catalog = NativeRouterCatalog(self._native_router, data)
         self._ready = True

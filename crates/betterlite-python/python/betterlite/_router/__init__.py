@@ -94,6 +94,14 @@ class Router(RouterCalls, RouterEndpoints, RouterCatalog):
         betterlite.suppress_debug_info = True
         retries = betterlite.num_retries if num_retries is None else num_retries
         self.routing_strategy = self._normalize_strategy(routing_strategy)
+        self._defaults = set()
+        if fallbacks is settings.FALLBACKS and betterlite.fallbacks is None:
+            self._defaults.add("fallbacks")
+        if (
+            context_window_fallbacks is settings.CONTEXT_FALLBACKS
+            and betterlite.context_window_fallbacks is None
+        ):
+            self._defaults.add("context_window_fallbacks")
         self.fallbacks = settings.fallback_list(settings.FALLBACKS, fallbacks, betterlite.fallbacks)
         if betterlite.default_fallbacks is not None and default_fallbacks is None:
             self.fallbacks.append({"*": deepcopy(betterlite.default_fallbacks)})
