@@ -22,6 +22,7 @@ description: >-
   all use that same ID.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes/completions/streaming.rs"
     - "crates/betterlite-provider/src/bedrock_dispatch/gateway.rs"
     - "crates/betterlite-provider/src/bedrock_dispatch/credentials.rs"
     - "crates/betterlite-provider/src/bedrock_dispatch/request.rs"
