@@ -1,4 +1,4 @@
-use self::outcome::execute_context;
+use self::{outcome::execute_context, service::McpServiceError};
 use crate::completion_call::error::CompletionCallError;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::responses_mcp_execute::Settings;
@@ -77,7 +77,6 @@ pub struct GatewayRuntime {
     pub clock: fn() -> i64,
     pub id: fn() -> Uuid,
 }
-
 pub struct GatewayCaller {
     pub key: Option<UserAPIKeyAuth>,
     pub key_header: Option<String>,
@@ -115,43 +114,36 @@ impl GatewayRuntime {
         P: Listing,
         CompletionCallError: From<P::Error>,
     {
-        let prefixes = PrefixPolicy {
-            separator: discovery.tags.separator.clone(),
-            short_prefix_enabled: discovery.tags.short_prefix_enabled,
-        };
         PortRunner {
             service,
+            prefixes: PrefixPolicy {
+                separator: discovery.tags.separator.clone(),
+                short_prefix_enabled: discovery.tags.short_prefix_enabled,
+            },
             discovery,
             settings,
-            prefixes,
             counter: self.counter.clone(),
             id: self.id,
             limits: ApiLimits::default(),
             clock: self.clock,
             plan_timeout: timeout,
             loop_timeout: timeout,
-            error: gateway_plan_error,
+            error: |failure| {
+                let sdk_error: ChatMcpPlanError<McpServiceError> = match failure {
+                    ChatMcpPlanError::Discovery(
+                        DiscoveryError::Listing(source) | DiscoveryError::AllowedServers(source),
+                    ) => return CompletionCallError::from(source),
+                    ChatMcpPlanError::Discovery(DiscoveryError::Preparation(source)) => {
+                        ChatMcpPlanError::Discovery(DiscoveryError::Preparation(source))
+                    }
+                    ChatMcpPlanError::Limit(limit) => ChatMcpPlanError::Limit(limit),
+                    ChatMcpPlanError::Expired(expired) => ChatMcpPlanError::Expired(expired),
+                    ChatMcpPlanError::Timeout { source } => ChatMcpPlanError::Timeout { source },
+                };
+                CompletionCallError::McpPlan(Box::new(sdk_error))
+            },
         }
     }
-}
-
-fn gateway_plan_error<Failure>(failure: ChatMcpPlanError<Failure>) -> CompletionCallError
-where
-    Failure: std::error::Error + Send + Sync + 'static,
-    CompletionCallError: From<Failure>,
-{
-    let error = match failure {
-        ChatMcpPlanError::Discovery(
-            DiscoveryError::Listing(source) | DiscoveryError::AllowedServers(source),
-        ) => return CompletionCallError::from(source),
-        ChatMcpPlanError::Discovery(DiscoveryError::Preparation(source)) => {
-            ChatMcpPlanError::Discovery(DiscoveryError::Preparation(source))
-        }
-        ChatMcpPlanError::Limit(limit) => ChatMcpPlanError::Limit(limit),
-        ChatMcpPlanError::Expired(expired) => ChatMcpPlanError::Expired(expired),
-        ChatMcpPlanError::Timeout { source } => ChatMcpPlanError::Timeout { source },
-    };
-    CompletionCallError::McpPlan(Box::new(error))
 }
 
 pub fn gateway_context(
@@ -159,12 +151,11 @@ pub fn gateway_context(
     caller: GatewayCaller,
 ) -> Result<CallContext, serde_json::Error> {
     let mut context = execute_context(plan);
-    context.call_id = None;
     context.proxy_logging = true;
+    context.call_id = None;
     context.key_header_name = caller.key_header;
     context.upstream_header_names = caller.credentials;
-    if let Some(discovery) = &plan.discovery {
-        let source = &discovery.context;
+    if let Some(source) = plan.discovery.as_ref().map(|discovery| &discovery.context) {
         context.call_id.clone_from(&source.litellm_call_id);
         context.guardrail_context =
             serde_json::from_value(serde_json::to_value(&source.guardrail_context)?)?;
