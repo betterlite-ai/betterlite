@@ -24,6 +24,8 @@ from betterlite._router import calls
 from betterlite._text.stream import TextCompletionStreamWrapper
 from betterlite._text.text import sync_answer, text_from_chat, text_stream
 from betterlite.batches._create_retrieve import LiteLLMBatch
+from betterlite.exceptions._http import Request
+from betterlite.exceptions._openai_base import APIConnectionError, APITimeoutError, OpenAIError
 from betterlite.types import utils as u
 from betterlite.types.containers import main as ct
 from betterlite.types.llms.openai import OpenAIFileObject, OpenAIModerationResponse
@@ -66,7 +68,6 @@ MODELS: Final[dict[str, type[BaseModel]]] = {
     "avideo_get_character": CharacterObject, "video_get_character": CharacterObject,
 }
 
-
 class ResponseEvents(responses.BaseResponsesAPIStreamingIterator):
     def __init__(self, source: _native.NativeRouterChatStream) -> None:
         self.source = source
@@ -89,7 +90,6 @@ class ResponseEvents(responses.BaseResponsesAPIStreamingIterator):
     async def aclose(self) -> None:
         await self.source.aclose()
 
-
 def encode_upload(value: JsonValue, blobs: list[bytes], key: str) -> JsonValue:
     match value:
         case list():
@@ -108,17 +108,14 @@ def encode_upload(value: JsonValue, blobs: list[bytes], key: str) -> JsonValue:
         case bool() | float() | str() | int() | None:
             raise TypeError("expected a file or a list of files")
 
-
 def logit_bias_value(value: CallValue) -> dict[str, JsonValue]:
     fields = BIAS.validate_python(value, strict=True)
     return {str(key): bias for key, bias in fields.items()}
-
 
 def metadata_value(value: CallValue) -> dict[str, JsonValue]:
     fields = dict(METADATA.validate_python(value))
     encoded = METADATA.dump_json(fields, serialize_as_any=True, fallback=dict[str, object])
     return JSON_OBJECT.validate_json(encoded)
-
 
 def chat_arguments(
     model: str | None, stream: CallValue, kwargs: dict[str, CallValue],
@@ -139,7 +136,6 @@ def chat_arguments(
             kwargs[key] = metadata_value(value)
     return model
 
-
 def text_arguments(kwargs: dict[str, TextValue]) -> dict[str, CallValue]:
     arguments: dict[str, CallValue] = {}
     for key, value in kwargs.items():
@@ -152,7 +148,6 @@ def text_arguments(kwargs: dict[str, TextValue]) -> dict[str, CallValue]:
                 arguments[key] = value
     arguments["_litellm_drop_params"] = betterlite.drop_params
     return arguments
-
 
 def endpoint_request(kwargs: dict[str, CallValue]) -> str:
     request_timeout = kwargs.get("request_timeout")
@@ -181,7 +176,6 @@ def endpoint_request(kwargs: dict[str, CallValue]) -> str:
         del fields["messages"]
     return json.dumps(fields)
 
-
 def answer_from(kind: str, value: str | bytes | _native.NativeRouterChatStream
                 | _native.NativeRouterMessagesStream,
                 arguments: dict[str, CallValue] | None = None) -> Answer:
@@ -199,7 +193,6 @@ def answer_from(kind: str, value: str | bytes | _native.NativeRouterChatStream
             return stream
         case str():
             return json_answer(kind, value, arguments)
-
 
 def json_answer(
     kind: str, value: str, arguments: dict[str, CallValue] | None,
@@ -229,7 +222,6 @@ def json_answer(
         )
     return result
 
-
 @dataclass(frozen=True)
 class BoundCall:
     native: _native.NativeRouterEndpoints
@@ -253,16 +245,28 @@ class BoundCall:
         self, custom_llm_provider: CallValue = None, client: CallValue = None, **kwargs: CallValue,
     ) -> Answer:
         kwargs.update(custom_llm_provider=custom_llm_provider, client=client)
-        with calls.native_errors():
+        try:
             raw = await self.native.acall(self.call_type, self.request(kwargs))
-            return answer_from(self.call_type, raw, kwargs)
+        except _native.NativeError as exc:
+            direct = self.call_type == "moderation" and kwargs.get("model") is None
+            if direct and "response_headers" not in (data := calls.FAILURE.validate_json(str(exc))):
+                if (kind := data["type"]) == "AuthenticationError":
+                    raise OpenAIError("Missing credentials for moderation") from exc
+                match data.get("body"):
+                    case {"type": "TypeError"}:
+                        raise TypeError(data["message"]) from exc
+                    case list() | dict() | bool() | float() | str() | int() | None:
+                        if kind in {"Timeout", "APIConnectionError"}:
+                            exception = APITimeoutError if kind == "Timeout" else APIConnectionError
+                            raise exception(request=Request("POST", data["message"])) from exc
+            raise calls.router_error(exc) from exc
+        return answer_from(self.call_type, raw, kwargs)
 
 
 class Caller(Protocol[Reply_co]):
     def __call__(
         self, custom_llm_provider: CallValue = None, client: CallValue = None, **kwargs: CallValue,
     ) -> Reply_co: ...
-
 
 class Endpoint(Generic[Mode]):
     def __init__(self, call_type: str | None = None, *, asynchronous: Mode) -> None:
@@ -290,7 +294,6 @@ class Endpoint(Generic[Mode]):
             return self
         bound = BoundCall(instance.native_endpoints, self.call_type or self.name, self.name)
         return bound.acall if self.asynchronous else bound.sync
-
 
 class EndpointTable:
     def __init__(self, native_endpoints: _native.NativeRouterEndpoints) -> None:
