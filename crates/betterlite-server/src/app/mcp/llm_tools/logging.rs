@@ -40,16 +40,23 @@ use betterlite_server_mcp::mcp::{
 use chrono::{DateTime, Utc};
 use std::{
     error::Error,
+    result::Result as StdResult,
     sync::{Arc, Mutex, OnceLock, PoisonError},
     time::Duration,
 };
 use uuid::Uuid;
 
-fn state(
-    ports: &Ports,
-    mut data: RequestData,
-    start: DateTime<Utc>,
-) -> Result<LoggingState, ExecuteError> {
+type Time = DateTime<Utc>;
+type Result<T> = StdResult<T, ExecuteError>;
+
+async fn record(log: &dyn CallLog, event: CallRecord<'_>, start: Time, end: Time) -> Result<()> {
+    log.logging()
+        .record(event, start.fixed_offset(), end.fixed_offset())
+        .await
+        .map_err(log_error)
+}
+
+fn state(ports: &Ports, mut data: RequestData, start: Time) -> Result<LoggingState> {
     let params = Json::Object(data.clone());
     data.retain(|name, _| {
         matches!(
@@ -109,10 +116,7 @@ impl Active {
     }
 }
 
-pub(super) fn initialize<A>(
-    adapter: &McpLlmTools<A>,
-    request: &LogRequest,
-) -> Result<Active, ExecuteError> {
+pub(super) fn initialize<A>(adapter: &McpLlmTools<A>, request: &LogRequest) -> Result<Active> {
     let ports = adapter.services().map_err(transport)?;
     let start = request.start.ok_or(ExecuteError::Logging)?;
     let log = state(&ports, request.data.clone(), start)?;
@@ -148,7 +152,7 @@ impl ToolLog for Active {
                 .insert("mcp_tool_call_metadata".to_owned(), value);
         }
     }
-    async fn pre_call(&self, request: &LogRequest) -> Result<(), ExecuteError> {
+    async fn pre_call(&self, request: &LogRequest) -> Result<()> {
         let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         let log = pending.as_mut().ok_or(ExecuteError::Logging)?;
         let input = request.data.get("input").ok_or(ExecuteError::Logging)?;
@@ -160,7 +164,7 @@ impl ToolLog for Active {
         pre_call(log, &call, &self.env()).map_err(|_| ExecuteError::Logging)?;
         Ok(())
     }
-    async fn post_call(&self, result: &CallToolResult) -> Result<(), ExecuteError> {
+    async fn post_call(&self, result: &CallToolResult) -> Result<()> {
         let mut log = self
             .pending
             .lock()
@@ -189,36 +193,22 @@ impl ToolLog for Active {
     async fn post_mcp_tool_call(
         &self,
         result: CallToolResult,
-        start: DateTime<Utc>,
-        end: DateTime<Utc>,
-    ) -> Result<CallToolResult, ExecuteError> {
-        match self.completed.get() {
-            Some(log) => log
-                .logging()
-                .post_mcp_tool_call_hook(result, start.fixed_offset(), end.fixed_offset())
-                .await
-                .map_err(log_error),
-            None => Err(ExecuteError::Logging),
-        }
-    }
-    async fn success(
-        &self,
-        result: &CallToolResult,
-        start: DateTime<Utc>,
-        end: DateTime<Utc>,
-    ) -> Result<(), ExecuteError> {
-        let event = CallRecord::Success(result);
-        self.completed
-            .get()
-            .ok_or(ExecuteError::Logging)?
-            .logging()
-            .record(event, start.fixed_offset(), end.fixed_offset())
+        start: Time,
+        end: Time,
+    ) -> Result<CallToolResult> {
+        let log = self.completed.get().ok_or(ExecuteError::Logging)?;
+        log.logging()
+            .post_mcp_tool_call_hook(result, start.fixed_offset(), end.fixed_offset())
             .await
             .map_err(log_error)
     }
+    async fn success(&self, result: &CallToolResult, start: Time, end: Time) -> Result<()> {
+        let log = self.completed.get().ok_or(ExecuteError::Logging)?;
+        record(log.as_ref(), CallRecord::Success(result), start, end).await
+    }
 }
 
-fn listing(data: &Listing<'_>) -> Result<RequestData, ExecuteError> {
+fn listing(data: &Listing<'_>) -> Result<RequestData> {
     let mut fields = data.principal_metadata.clone();
     let metadata = fields
         .entry("metadata".to_owned())
@@ -242,10 +232,10 @@ fn listing(data: &Listing<'_>) -> Result<RequestData, ExecuteError> {
 impl Sink for &Ports {
     type State = LoggingState;
     type Error = ExecuteError;
-    async fn start(&self, data: Listing<'_>) -> Result<LoggingState, ExecuteError> {
+    async fn start(&self, data: Listing<'_>) -> Result<LoggingState> {
         state(self, listing(&data)?, data.started_at)
     }
-    async fn success(&self, mut log: LoggingState, counts: Counts<'_>) -> Result<(), ExecuteError> {
+    async fn success(&self, mut log: LoggingState, counts: Counts<'_>) -> Result<()> {
         let outcome = serde_json::json!({
             "allowed_server_count":counts.allowed_server_count,
             "tool_count_total":counts.tool_count_total,
@@ -272,17 +262,13 @@ impl Sink for &Ports {
         data: Listing<'_>,
         error: &OperationsError<P>,
         route: &'static str,
-    ) -> Result<(), ExecuteError> {
+    ) -> Result<()> {
         let auth = data.auth.ok_or(ExecuteError::Logging)?;
         let fields = listing(&data)?;
         let log = self.call_log(state(self, fields.clone(), data.started_at)?, &fields);
         let failure = CallFailure::new("MCPError", &error.to_string(), "");
         let event = CallRecord::Failure(&failure);
-        let start = data.started_at.fixed_offset();
-        log.logging()
-            .record(event, start, Utc::now().fixed_offset())
-            .await
-            .map_err(log_error)?;
+        record(log.as_ref(), event, data.started_at, Utc::now()).await?;
         log.logging()
             .post_call_failure(&failure, &fields, auth, route)
             .await
