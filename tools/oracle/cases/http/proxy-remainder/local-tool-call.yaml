@@ -1,0 +1,50 @@
+name: proxy-remainder-local-tool-call
+config: |-
+  model_list: []
+  general_settings: {master_key: sk-mcp-master}
+  mcp_servers:
+    toolsrv:
+      server_id: toolsrv
+      transport: http
+      url: "{{upstream}}/__mcp_fixture/toolsrv"
+      available_on_public_internet: true
+      allow_all_keys: true
+  mcp_tools:
+    - name: serialize
+      description: Serialize an object to JSON
+      handler: json.dumps
+      input_schema: {type: object, properties: {obj: {type: object}}}
+env: {ORACLE_CASE_GROUP: proxy-remainder-local-tool-call}
+request:
+  method: POST
+  path: /mcp-rest/tools/call
+  headers: {content-type: application/json, authorization: Bearer sk-mcp-master}
+  body:
+    server_id: toolsrv
+    name: serialize
+    arguments: {obj: {answer: 42}}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result: {protocolVersion: "2025-06-18", capabilities: {tools: {}}, serverInfo: {name: toolsrv, version: "1"}}
+  - {status: 202, headers: {}, events: []}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result:
+        tools:
+          - name: serialize
+            description: Test tool
+            inputSchema: {type: object}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /upstream/0/body, why: initialize carries each SDK's own clientInfo}
+    - {pointer: /upstream/2/body/params, why: the first tools/list has no cursor and rmcp supplies progress metadata}

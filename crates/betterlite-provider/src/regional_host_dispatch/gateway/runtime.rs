@@ -1,7 +1,7 @@
-use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use async_trait::async_trait;
 use betterlite_config::sections::regional_host_keys::Settings as RegionalKeys;
 use betterlite_config::sections::{compatible_provider_settings, compatible_providers_m_z};
 use betterlite_config::types::Config;
@@ -14,25 +14,107 @@ use betterlite_http::user_url::validate::SystemResolver;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::lookup::info::ModelQuery;
 use betterlite_models::lookup::resolve::find_info;
-use betterlite_openai::gigachat_chat::config::GigachatBearer;
+use betterlite_openai::gigachat_chat::config::{GigachatBearer, GigachatImageUploader};
+use betterlite_openai::gigachat_chat::error::GigaChatError;
 use betterlite_openai::gigachat_files::GigachatFileUploader;
-use betterlite_openai::gigachat_utils::{IdSource, UuidIds};
+use betterlite_openai::gigachat_utils::{UuidIds, get_api_base};
 use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_tokenizer::model_capabilities::BEDROCK_NAMES;
+use indexmap::IndexMap;
+use secrecy::{ExposeSecret as _, SecretString};
+use sha2::digest::Output;
+use sha2::{Digest as _, Sha256};
+use tokio::sync::OnceCell;
 
 use crate::embedding_rerank_providers::FamilySettings;
 use crate::hosted_platform_dispatch::gateway::HostedSettings;
 use crate::regional_host_dispatch::gigachat::{
-    self, GigachatFilesSettings, GigachatTokenBearer, GigachatUploadDeps, ProxiedGigachatTransport,
+    self, ChatUploads, FixedBearer, GigachatFilesSettings, GigachatTokenBearer, GigachatUploadDeps,
+    ProxiedGigachatTransport,
 };
 use crate::self_hosted_dispatch::runtime::MediaSource;
 
-// The image upload cache LiteLLM keeps in one process-wide dict becomes one map per deployment.
 const UPLOADER_CAPACITY: usize = 1024;
+pub(super) const MAX_UPLOADERS: usize = 32;
 
-pub type Uploader = Arc<GigachatFileUploader<ProxiedGigachatTransport, SystemResolver>>;
+#[derive(Eq, Hash, PartialEq)]
+pub(super) struct Identity {
+    deployment: String,
+    base: String,
+    credentials: Option<Output<Sha256>>,
+    token: Option<Output<Sha256>>,
+}
+
+pub type Uploader<'call> = Arc<Upload<'call>>;
+
+pub enum Upload<'call> {
+    Request(Box<Attempt<'call>>),
+    Files(Box<GigachatFileUploader<ProxiedGigachatTransport, SystemResolver>>),
+}
+
+pub struct Attempt<'call> {
+    runtime: &'call RegionalRuntime,
+    model_id: &'call str,
+    settings: &'call GigachatFilesSettings<'call>,
+    snapshot: OnceCell<Snapshot>,
+}
+
+struct Snapshot {
+    token: SecretString,
+    files: Arc<dyn GigachatImageUploader>,
+}
+
+#[async_trait]
+impl GigachatBearer for Attempt<'_> {
+    async fn access_token(
+        &self,
+        _credentials: Option<&SecretString>,
+    ) -> Result<SecretString, GigaChatError> {
+        let snapshot = self
+            .snapshot
+            .get_or_try_init(|| async {
+                let token = gigachat::chat_token(
+                    &self.runtime.secrets,
+                    &self.runtime.tokens,
+                    self.settings.credentials,
+                )
+                .await?;
+                let files = self
+                    .runtime
+                    .files(self.model_id, self.settings, Some(&token));
+                Ok::<_, GigaChatError>(Snapshot { token, files })
+            })
+            .await?;
+        Ok(snapshot.token.clone())
+    }
+}
+
+impl ChatUploads for Upload<'_> {
+    fn chat_bearer(&self) -> Option<&dyn GigachatBearer> {
+        match self {
+            Self::Request(attempt) => Some(attempt.as_ref()),
+            Self::Files(_) => None,
+        }
+    }
+}
+
+#[async_trait]
+impl GigachatImageUploader for Upload<'_> {
+    async fn upload(&self, image_url: &str) -> Option<String> {
+        match self {
+            Self::Request(attempt) => {
+                if let Some(snapshot) = attempt.snapshot.get() {
+                    return snapshot.files.upload(image_url).await;
+                }
+                let live = attempt.runtime.build_files(attempt.settings, None);
+                live.upload(image_url).await
+            }
+            Self::Files(files) => files.upload(image_url).await,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct ReasoningFlags {
@@ -48,7 +130,7 @@ pub struct RegionalRuntime {
     pub(super) catalog: Arc<ModelCatalog>,
     pub(crate) redactor: Redactor,
     pub(crate) tokens: Arc<dyn GigachatTokens>,
-    pub(super) uploaders: Mutex<HashMap<String, Uploader>>,
+    pub(super) uploaders: Mutex<IndexMap<Identity, Uploader<'static>>>,
     // the three config sections the embedding and rerank family reads per request
     pub(crate) embedding_rerank: FamilySettings,
     // the six hosted platforms' keys, handler flag and cost map
@@ -93,7 +175,7 @@ impl RegionalRuntime {
             catalog,
             redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
             tokens,
-            uploaders: Mutex::new(HashMap::new()),
+            uploaders: Mutex::default(),
             embedding_rerank: FamilySettings {
                 provider: config.sections.embedding_provider_settings.clone(),
                 host: config.sections.embedding_host_settings.clone(),
@@ -123,29 +205,89 @@ impl RegionalRuntime {
         }
     }
 
-    // The uploader for this deployment, built from the first request's credentials and kept after it.
+    // A chat owns its pending authentication even when concurrent requests use the same deployment.
     #[must_use]
-    pub fn uploader(&self, model_id: &str, settings: &GigachatFilesSettings<'_>) -> Uploader {
+    pub fn uploader<'call>(
+        &'call self,
+        model_id: &'call str,
+        settings: &'call GigachatFilesSettings<'call>,
+    ) -> Uploader<'call> {
+        // Standalone callers can omit the endpoint entirely and share the default downloader.
+        if settings.api_base.or(settings.api_base_env).is_none() {
+            return self.files(model_id, settings, None);
+        }
+        Arc::new(Upload::Request(Box::new(Attempt {
+            runtime: self,
+            model_id,
+            settings,
+            snapshot: OnceCell::new(),
+        })))
+    }
+
+    fn files(
+        &self,
+        model_id: &str,
+        settings: &GigachatFilesSettings<'_>,
+        token: Option<&SecretString>,
+    ) -> Uploader<'static> {
+        let fingerprint = |value: &SecretString| Sha256::digest(value.expose_secret().as_bytes());
+        let identity = Identity {
+            deployment: model_id.to_owned(),
+            base: get_api_base(settings.api_base, settings.api_base_env),
+            credentials: settings.credentials.map(fingerprint),
+            token: token.map(fingerprint),
+        };
         let mut uploaders = self
             .uploaders
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if let Some(stored) = uploaders.get(model_id) {
+        if let Some(stored) = uploaders.get(&identity) {
             return Arc::clone(stored);
         }
-        let ids: Arc<dyn IdSource> = Arc::new(UuidIds);
-        let bearer: Arc<dyn GigachatBearer> = Arc::new(GigachatTokenBearer {
-            tokens: Arc::clone(&self.tokens),
-        });
+        if uploaders.len() == MAX_UPLOADERS {
+            uploaders.shift_remove_index(0);
+        }
+        // A fixed bearer needs no copy of the account's long-lived OAuth credentials.
+        let resolved = GigachatFilesSettings {
+            api_base: Some(&identity.base),
+            api_base_env: None,
+            credentials: if token.is_some() {
+                None
+            } else {
+                settings.credentials
+            },
+        };
+        let files = self.build_files(&resolved, token);
+        let built = Arc::new(Upload::Files(Box::new(files)));
+        uploaders.insert(identity, Arc::clone(&built));
+        built
+    }
+
+    fn build_files(
+        &self,
+        settings: &GigachatFilesSettings<'_>,
+        token: Option<&SecretString>,
+    ) -> GigachatFileUploader<ProxiedGigachatTransport, SystemResolver> {
+        // A standalone upload authenticates after download, too late to safely reuse an ID.
+        let (bearer, capacity) = token.map_or_else(
+            || {
+                let live: Arc<dyn GigachatBearer> = Arc::new(GigachatTokenBearer {
+                    tokens: Arc::clone(&self.tokens),
+                });
+                (live, 0)
+            },
+            |value| {
+                let fixed: Arc<dyn GigachatBearer> = Arc::new(FixedBearer(value.clone()));
+                (fixed, UPLOADER_CAPACITY)
+            },
+        );
         let deps = GigachatUploadDeps {
             client: &self.client,
             urls: &self.urls,
             bearer,
-            ids,
+            ids: Arc::new(UuidIds),
         };
-        let built = Arc::new(gigachat::uploader(&deps, settings, UPLOADER_CAPACITY));
-        uploaders.insert(model_id.to_owned(), Arc::clone(&built));
-        built
+        gigachat::uploader(&deps, settings, capacity)
     }
 }
 
