@@ -73,6 +73,7 @@ pub(crate) async fn list(
     let vertex = input.vertex.take();
     let mut request = provider_request(input);
     if let Some((_gateway, data)) = &vertex {
+        request.api_base = text_field(data, "api_base");
         request.vertex_project = text_field(data, "vertex_project");
         request.vertex_location = text_field(data, "vertex_location");
         request.vertex_credentials = text_field(data, "vertex_credentials").map(Json::Text);

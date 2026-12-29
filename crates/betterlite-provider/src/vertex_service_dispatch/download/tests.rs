@@ -37,8 +37,8 @@ use url::ParseError;
 use uuid::Uuid;
 
 use super::{
-    Download, DownloadError, FileProviderConfig, GoogleCloudAuth, VertexServicePrepared, open,
-    streamed,
+    Download, DownloadError, FileProviderConfig, GoogleCloudAuth, file_deployment, file_headers,
+    open, streamed,
 };
 
 fn client() -> ProxiedClient {
@@ -84,27 +84,32 @@ async fn stream_uses_selected_vertex_auth(
     #[case] authorization: Option<&str>,
     #[case] mints: usize,
 ) {
-    let tokens = Arc::new(RecordedMint(AtomicUsize::new(0)));
-    let download = Download {
-        config: config(),
-        client: client(),
-        environment: Arc::new(BTreeMap::new()),
-        credentials: Arc::<RecordedMint>::clone(&tokens),
-        buffered_auth: GoogleCloudAuth::default(),
-        clock: || 10_u64,
-        next_id: Uuid::nil,
+    let tokens = RecordedMint(AtomicUsize::new(0));
+    let trusted = TrustedCredentials {
+        values: BTreeMap::from([
+            (
+                "vertex_credentials".to_owned(),
+                SecretString::from("selected.json"),
+            ),
+            ("vertex_project".to_owned(), SecretString::from("selected")),
+            (
+                "extra_headers".to_owned(),
+                SecretString::from(
+                    r#"{"Authorization":"Bearer configured-header","x-goog-user-project":"billing"}"#,
+                ),
+            ),
+        ]),
     };
-    let entry = selected_stream_deployment();
-    let mut content = content_fixture(None);
-    content.params.api_key = api_key;
-    content.headers = BTreeMap::from([
-        (
-            "Authorization".to_owned(),
-            "Bearer configured-header".to_owned(),
-        ),
-        ("x-goog-user-project".to_owned(), "billing".to_owned()),
-    ]);
-    let headers = download.stream_headers(&entry, &content).await.unwrap();
+    let entry = file_deployment(&config(), &BTreeMap::new(), Some(&trusted), None).unwrap();
+    let request = FileContentRequest {
+        file_id: "gs://docs/f".to_owned(),
+        extra_headers: IndexMap::new(),
+        extra_body: IndexMap::new(),
+        timeout: None,
+    };
+    let headers = file_headers(&entry, &BTreeMap::new(), api_key.as_ref(), &tokens)
+        .await
+        .unwrap();
     assert_eq!(
         headers
             .get("authorization")
@@ -113,16 +118,9 @@ async fn stream_uses_selected_vertex_auth(
     );
     assert_eq!(headers["x-goog-user-project"], "billing");
     assert_eq!(tokens.0.load(Ordering::Relaxed), mints);
-}
-
-fn selected_stream_deployment() -> VertexServicePrepared {
-    VertexServicePrepared::resolved(
-        None,
-        Some("selected".to_owned()),
-        None,
-        Some("selected.json".to_owned()),
-    )
-    .unwrap()
+    assert!(
+        !format!("{request:?} {trusted:?} {entry:?} {headers:?}").contains("configured-header")
+    );
 }
 
 fn content_fixture(

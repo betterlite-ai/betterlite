@@ -232,7 +232,9 @@ async fn jsonl_upload_applies_the_classifier_and_row_bindings(
         passthrough,
         custom_endpoint: false,
     };
-    let prepared_upload = prepare_upload(input, Uuid::nil(), &context).await;
+    let mut entry = deployment("uploader", "p");
+    entry.storage.buckets.deployment = Some("docs".to_owned());
+    let prepared_upload = prepare_upload(input, &entry, Uuid::nil(), &context).await;
     if oversized {
         assert!(
             matches!(prepared_upload,Err(PreparationError::TooLarge(limit)) if limit == limits.max_json_bytes)
@@ -241,8 +243,6 @@ async fn jsonl_upload_applies_the_classifier_and_row_bindings(
         return;
     }
     let operation = prepared_upload.unwrap();
-    let mut entry = deployment("uploader", "p");
-    entry.storage.buckets.deployment = Some("docs".to_owned());
     entry
         .storage
         .headers

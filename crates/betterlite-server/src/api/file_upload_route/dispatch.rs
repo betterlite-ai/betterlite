@@ -189,7 +189,8 @@ impl RouterFileCreate<(), ()> for Balance<'_> {
         model: &str,
         request: &UploadInput<(), ()>,
     ) -> Result<FileObject, Failure> {
-        let access = ModelAccess::new(self.0.server);
+        let mut access = ModelAccess::new(self.0.server);
+        access.preserve_vertex_pin = true;
         let credentials = access
             .credentials(self.0.principal, model, "file upload")
             .await
@@ -210,7 +211,7 @@ impl RouterFileCreate<(), ()> for Balance<'_> {
         self.1
             .create_file(ClientKind::Asynchronous, &upload)
             .await
-            .map_err(internal)
+            .map_err(|error| route_error(RouteError::Write(error)))
     }
 }
 

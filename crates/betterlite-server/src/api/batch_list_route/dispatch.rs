@@ -13,6 +13,7 @@ use betterlite_core::api::batch_list_route::page::BatchListRouteResult;
 use betterlite_core::api::file_credentials::routing::authorized_credentials;
 use betterlite_core::api::file_credentials::team::{TeamCredentialError, apply_team_credentials};
 use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::chat::deployment::Provider as DeploymentProvider;
 use std::convert::Infallible;
 use std::sync::Arc;
 pub(super) enum ModelListKind {
@@ -64,11 +65,7 @@ pub(super) async fn list_model_or_target(
     };
     match kind {
         ModelListKind::Target => list_target_deployments(state, input, model).await,
-        ModelListKind::Model => {
-            let provider = credentials::text_field(&credentials, "custom_llm_provider")
-                .unwrap_or_else(|| String::from("openai"));
-            list_credential_page(state, input, &provider, credentials, Some(model)).await
-        }
+        ModelListKind::Model => list_model_page(state, input, model, credentials).await,
     }
 }
 async fn list_target_deployments(
@@ -76,9 +73,6 @@ async fn list_target_deployments(
     input: &BatchListRouteInput,
     model: &str,
 ) -> Response {
-    let catalog = credentials::RouteCatalog {
-        server: &state.server,
-    };
     let deployments: Vec<_> = state
         .server
         .executor
@@ -88,16 +82,45 @@ async fn list_target_deployments(
         .collect();
     let mut pages = Vec::with_capacity(deployments.len());
     for deployment in deployments {
-        let provider = credentials::provider_name(&deployment.provider);
-        if !matches!(provider.as_str(), "openai" | "vertex_ai") {
-            continue;
+        let provider = match &deployment.provider {
+            DeploymentProvider::OpenAi { .. } => "openai",
+            DeploymentProvider::Unsupported { .. }
+                if credentials::provider_name(&deployment.provider) == "vertex_ai" =>
+            {
+                "vertex_ai"
+            }
+            DeploymentProvider::Unsupported { .. } => continue,
+        };
+        let mut provider_input = transport::provider_input(
+            provider,
+            input,
+            Some(deployment.api_base.clone()),
+            deployment.api_key.clone(),
+            deployment.organization.clone(),
+        );
+        if provider == "vertex_ai" {
+            let catalog = credentials::RouteCatalog {
+                server: &state.server,
+            };
+            let data = catalog.fields(deployment);
+            provider_input.vertex =
+                Some((batch_transport(&state.server, ApiLimits::default()), data));
         }
-        let provider_input = credential_input(state, input, &provider, catalog.fields(deployment));
         if let Ok(page) = run_provider_page(state, provider_input).await {
             pages.push(page);
         }
     }
     Json(BatchListRouteResult::merged(pages)).into_response()
+}
+async fn list_model_page(
+    state: &BatchListRouteState,
+    input: &BatchListRouteInput,
+    model: &str,
+    credentials: JsonObject,
+) -> Response {
+    let provider = credentials::text_field(&credentials, "custom_llm_provider")
+        .unwrap_or_else(|| String::from("openai"));
+    list_credential_page(state, input, &provider, credentials, Some(model)).await
 }
 async fn authorized_model_credentials(
     state: &BatchListRouteState,
@@ -148,22 +171,6 @@ async fn list_credential_page(
     data: JsonObject,
     model: Option<&str>,
 ) -> Response {
-    let provider_input = credential_input(state, input, provider, data);
-    match run_provider_page(state, provider_input).await {
-        Ok(page) => match model {
-            Some(model_name) => Json(page.encode_for_model(model_name)).into_response(),
-            None => Json(page).into_response(),
-        },
-        Err(error) => transport::failure_response(&error),
-    }
-}
-
-fn credential_input(
-    state: &BatchListRouteState,
-    input: &BatchListRouteInput,
-    provider: &str,
-    data: JsonObject,
-) -> transport::ProviderInput {
     let mut provider_input = transport::provider_input(
         provider,
         input,
@@ -174,7 +181,13 @@ fn credential_input(
     if provider == "vertex_ai" {
         provider_input.vertex = Some((batch_transport(&state.server, ApiLimits::default()), data));
     }
-    provider_input
+    match run_provider_page(state, provider_input).await {
+        Ok(page) => match model {
+            Some(model_name) => Json(page.encode_for_model(model_name)).into_response(),
+            None => Json(page).into_response(),
+        },
+        Err(error) => transport::failure_response(&error),
+    }
 }
 fn provider_data(
     state: &BatchListRouteState,

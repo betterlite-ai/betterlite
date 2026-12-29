@@ -1,7 +1,6 @@
 use super::{Failure, ServerState, internal};
 use crate::api::file_content_route::catalog::file_pins;
-use crate::api::managed_file_routes::native::vertex_file;
-use crate::api::managed_file_routes::native::{NativeFiles, SYSTEM, native_name};
+use crate::api::managed_file_routes::native::{NativeFiles, SYSTEM, native_name, vertex_file};
 use crate::server::chat_setup::vertex_embedding::{media_clock, vertex_credential_cache};
 use async_trait::async_trait;
 use betterlite_azure::azure_files::client::{self, ClientSettings, Connection};
@@ -29,8 +28,9 @@ use betterlite_prompts::media_metadata::{FileBody, FileData};
 use betterlite_provider::api::file_provider_selection::{self, FileProviderConfig};
 use betterlite_provider::bedrock_dispatch::runtime::user_urls;
 use betterlite_provider::vertex_dispatch::runtime::CatalogLookup;
+use betterlite_provider::vertex_service_dispatch::VertexServicePrepared;
 use betterlite_provider::vertex_service_dispatch::files::{
-    BatchRows, FileOperation, file_deployment, prepare_upload, thinking,
+    BatchRows, FileOperation, PreparationError, file_deployment, prepare_upload, thinking,
 };
 use betterlite_vertex::studio_files::RequestParams;
 use betterlite_vertex::{
@@ -140,8 +140,7 @@ impl Providers<'_> {
         let config = &self.0.config;
         let shared = &self.0.shared;
         let mut snapshot = upload.params.credentials.clone().unwrap_or_default();
-        let mut headers = Some(upload.headers.into_iter().collect());
-        let resolved = file_pins(shared, &mut snapshot, &mut headers).map_err(internal)?;
+        let resolved = file_pins(shared, &mut snapshot).map_err(internal)?;
         let (base, fallback_key) = if resolved {
             (None, None)
         } else {
@@ -150,7 +149,7 @@ impl Providers<'_> {
         let mut entry = file_deployment(config, &shared.environment, Some(&snapshot), base)
             .map_err(internal)?;
         entry.storage.api_key = snapshot.values.remove("api_key").or(fallback_key);
-        entry.storage.headers = headers.unwrap_or_default();
+        entry.storage.headers = upload.headers.into_iter().collect();
         let data = upload.data.file;
         let file = FileData::Tuple3 {
             filename: data.filename,
@@ -168,17 +167,18 @@ impl Providers<'_> {
         let transport = &shared.client;
         let tokens = &vertex_credential_cache(self.0);
         let deps = GcsDeps { transport, tokens };
-        let operation = self.translate(request, deps).await?;
+        let operation = self.translate(request, &entry, deps).await?;
         let task = vertex_file(&entry, operation, &upload.timeout, transport, tokens);
         Ok(*task
             .await
             .map_err(|error| files_error(FilesError::from(error)))?)
     }
-    async fn translate<'file>(
+    async fn translate(
         &self,
-        request: FileRequest<'file>,
+        request: FileRequest<'_>,
+        entry: &VertexServicePrepared,
         deps: GcsDeps<'_>,
-    ) -> Result<FileOperation<'file>, Failure> {
+    ) -> Result<FileOperation<'static>, Failure> {
         let config = &self.0.config;
         let client = self.0.shared.client.clone();
         let size = config.sections.image_url_download.max_download_size_mb;
@@ -201,8 +201,14 @@ impl Providers<'_> {
             support: &lookup,
             modify_params: true,
         };
-        let prepared = prepare_upload(request, (self.0.executor.next_id)(), &context).await;
-        prepared.map_err(internal)
+        let prepared = prepare_upload(request, entry, (self.0.executor.next_id)(), &context).await;
+        prepared.map_err(|error| match error {
+            PreparationError::File(source) => Failure::Provider {
+                status: source.status_code().unwrap_or(500),
+                message: source.to_string(),
+            },
+            PreparationError::Row(_) | PreparationError::TooLarge(_) => internal(error),
+        })
     }
     async fn azure(&self, call: ProviderCall, data: &FileCreate) -> Result<FileObject, Failure> {
         let opened = Connection {

@@ -4,16 +4,12 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_azure::azure_files::error::AzureFilesError;
 use betterlite_config::sections::resource_sdk_settings::Settings as ResourceSettings;
-use betterlite_config::types::Config;
 use betterlite_core::api::file_content_stream::error::FileContentError;
 use betterlite_core::api::file_content_stream::target::CallerClient;
 use betterlite_core::api::file_content_stream::{
     ContentCall, ContentContext, ContentEntry, ContentKwargs, FileContentStream,
 };
-use betterlite_http::{
-    client_kind::{ClientKind, SuppliedClient},
-    proxy::ProxiedClient,
-};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 use betterlite_logging::gcs_logger::auth::GoogleCloudAuth;
 use betterlite_models::controls::call_params::TrustedCredentials;
 use betterlite_models::decisions::Json;
@@ -30,7 +26,6 @@ use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use chrono::Utc;
 use secrecy::SecretString;
 use serde::de::DeserializeOwned;
-use uuid::Uuid;
 
 use super::catalog::file_pins;
 use super::dispatch::{ContentDispatch, DispatchError};
@@ -50,9 +45,7 @@ pub(in crate::api) struct NoMaterializer;
 
 pub(crate) struct ProductionOpener {
     shared: Arc<Shared>,
-    client: ProxiedClient,
     environment: BTreeMap<String, String>,
-    config: Arc<Config>,
     settings: ResourceSettings,
     // each open resolves the provider over the map this store holds when the call starts
     pub(super) model_cost: Arc<CatalogStore>,
@@ -65,16 +58,13 @@ pub(crate) struct ProductionOpener {
 impl ProductionOpener {
     pub(crate) fn new(state: &Arc<ServerState>) -> Self {
         let settings = resource_settings(&state.config);
-        let config = Arc::new(state.config.clone());
         Self {
-            client: state.shared.client.clone(),
             environment: environment_variables(state),
             shared: Arc::clone(&state.shared),
-            config: Arc::clone(&config),
             api_key: settings.api_key.clone(),
             api_base: settings.api_base.clone(),
             download: Download {
-                config,
+                config: Arc::new(state.config.clone()),
                 client: state.shared.client.clone(),
                 environment: Arc::new(state.shared.environment.clone()),
                 credentials: Arc::new(vertex_credential_cache(state)),
@@ -114,12 +104,12 @@ impl ProductionOpener {
     fn dispatch(&self) -> ContentDispatch {
         ContentDispatch {
             openai: FilesApi {
-                transport: self.client.clone(),
+                transport: self.download.client.clone(),
                 boundaries: self.download.next_id,
             },
-            client: self.client.clone(),
+            client: self.download.client.clone(),
             environment: self.environment.clone(),
-            config: Arc::clone(&self.config),
+            config: Arc::clone(&self.download.config),
         }
     }
 }
@@ -127,9 +117,8 @@ impl ProductionOpener {
 #[async_trait]
 impl ContentOpener for ProductionOpener {
     async fn open(&self, mut call: OpenCall) -> Result<OpenedContent, OpenFailure> {
-        let mut extra_headers = text_map(&call.data, "extra_headers");
         if let Some(snapshot) = &mut call.trusted
-            && file_pins(&self.shared, snapshot, &mut extra_headers)
+            && file_pins(&self.shared, snapshot)
                 .map_err(|error| OpenFailure::Failure(error.to_string()))?
         {
             call.data.shift_remove("api_key");
@@ -149,7 +138,7 @@ impl ContentOpener for ProductionOpener {
                     .unwrap_or(&call.provider)
                     .to_owned(),
             ),
-            extra_headers,
+            extra_headers: text_map(&call.data, "extra_headers"),
             extra_body: text_map(&call.data, "extra_body"),
             chunk_size: 0,
             stream: stream(&call.data).unwrap_or(call.stream),
@@ -237,14 +226,7 @@ pub(super) fn failure(error: FileContentError<DispatchError>) -> OpenFailure {
         }));
     }
     match error {
-        FileContentError::Dispatch(
-            DispatchError::Files(FilesError::Status(status))
-            | DispatchError::Vertex(DownloadError::Files(FilesError::Status(status)))
-            | DispatchError::Azure(AzureFilesError::Files {
-                source: FilesError::Status(status),
-            }),
-        ) => OpenFailure::Status(status),
-        FileContentError::Dispatch(dispatch) => OpenFailure::Failure(dispatch.to_string()),
+        FileContentError::Dispatch(dispatch) => dispatch_failure(dispatch),
         FileContentError::Timeout(timeout) => OpenFailure::Failure(timeout.to_string()),
         FileContentError::UnknownProvider { provider } => {
             OpenFailure::Failure(format!("{provider} is not a valid LlmProviders"))
@@ -262,6 +244,25 @@ pub(super) fn failure(error: FileContentError<DispatchError>) -> OpenFailure {
             "the file content dispatch answered with another reply kind",
         )),
         FileContentError::Secret(secret) => OpenFailure::Failure(secret.to_string()),
+    }
+}
+
+fn dispatch_failure(error: DispatchError) -> OpenFailure {
+    match error {
+        DispatchError::Files(FilesError::Status(status))
+        | DispatchError::Vertex(DownloadError::Files(FilesError::Status(status)))
+        | DispatchError::Azure(AzureFilesError::Files {
+            source: FilesError::Status(status),
+        }) => OpenFailure::Status(status),
+        DispatchError::Files(files) => OpenFailure::Failure(files.to_string()),
+        DispatchError::Azure(azure) => OpenFailure::Failure(azure.to_string()),
+        DispatchError::Vertex(vertex) => OpenFailure::Failure(vertex.to_string()),
+        DispatchError::Unbuilt { config } => OpenFailure::Failure(format!(
+            "the {config} file content call is not implemented in this build"
+        )),
+        DispatchError::Reply => OpenFailure::Failure(String::from(
+            "the file content dispatch answered with another reply kind",
+        )),
     }
 }
 

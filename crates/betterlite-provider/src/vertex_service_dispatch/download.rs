@@ -1,5 +1,4 @@
-use super::VertexServicePrepared;
-use super::files::{Storage, file_deployment};
+use super::files::{Storage, file_deployment, file_headers};
 use super::native::NativeError;
 use crate::api::file_provider_selection::FileProviderConfig;
 use betterlite_config::types::Config;
@@ -25,14 +24,12 @@ use betterlite_openai::batches::sdk::{Timeout, TimeoutError};
 use betterlite_openai::files::error::{FilesError, StatusError};
 use betterlite_openai::files::records::FileContentRequest;
 use betterlite_openai::files::stream::{FileContentStreamingResult, read_error_body};
-use betterlite_vertex::google_count_tokens::{error::GoogleCountError, transport::header_map};
 use betterlite_vertex::vertex_batch_download::records::ConversionContext;
 use betterlite_vertex::vertex_batch_download::streaming::FileContentStreamingResult as Source;
 use betterlite_vertex::vertex_batch_download::streaming::transform_file_content_stream;
 use betterlite_vertex::vertex_file_content::execution::error::FileContentError;
 use betterlite_vertex::vertex_file_content::execution::{ContentRead, file_content};
 use betterlite_vertex::vertex_file_content::settings::ReadDeployment;
-use betterlite_vertex::vertex_files::auth::{EnvironmentRequest, validate_environment};
 use betterlite_vertex::vertex_files::error::VertexFilesError;
 use betterlite_vertex::vertex_files::targets::{ReadTarget, read_url};
 use betterlite_vertex::vertex_interactions::mint::MintAccessToken;
@@ -49,7 +46,6 @@ pub enum DownloadError {
     Deployment(#[from] NativeError),
     Target(#[from] VertexFilesError),
     Authentication(#[from] GcsClientError<GoogleCloudAuth, PooledGcsClient>),
-    Headers(#[from] GoogleCountError),
     Mock(#[from] GcsMockError<GcsTransportError>),
     Deadline(#[from] TimeoutError),
     Buffered(#[from] FileContentError<GoogleCloudAuth, PooledGcsClient>),
@@ -74,9 +70,8 @@ impl Download {
     ) -> Result<ContentReply, DownloadError> {
         let entry = file_deployment(&self.config, &self.environment, content.trusted, None)?;
         let storage = &entry.storage;
-        let http = PooledGcsClient {
-            client: self.client.clone(),
-        };
+        let client = self.client.clone();
+        let http = PooledGcsClient { client };
         let environment = Arc::clone(&self.environment);
         let base = initialize(environment, None, self.buffered_auth.clone(), http)?;
         let mut conversion = ConversionContext {
@@ -100,29 +95,15 @@ impl Download {
         let headers = if base.is_mock_mode {
             HeaderMap::new()
         } else {
-            self.stream_headers(&entry, content).await?
+            let api_key = content.params.api_key.as_ref();
+            let tokens = self.credentials.as_ref();
+            file_headers(&entry, &content.headers, api_key, tokens).await?
         };
         let timeout = sdk_timeout(&content.mode.timeout);
         let stream = open(&self.client, &url, headers, timeout, mock).await?;
         Ok(streamed(stream, &url, disabled, conversion, chunk_size)
             .await
             .map_err(|source| FilesError::Body { source })?)
-    }
-
-    async fn stream_headers(
-        &self,
-        entry: &VertexServicePrepared,
-        content: &GenericContent<'_, FileProviderConfig, Self>,
-    ) -> Result<HeaderMap, DownloadError> {
-        let auth = EnvironmentRequest {
-            headers: content.headers.clone(),
-            api_key: content.params.api_key.as_ref(),
-            credentials: entry.credentials.as_deref(),
-            project: entry.project.as_deref(),
-        };
-        Ok(header_map(
-            &validate_environment(auth, self.credentials.as_ref()).await?,
-        )?)
     }
 }
 

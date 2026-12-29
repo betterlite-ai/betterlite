@@ -30,6 +30,7 @@ use crate::state::ServerState;
 pub(in crate::api) struct ModelAccess {
     pub(in crate::api) catalog: InstalledCatalog,
     pub(in crate::api) grants: ContentGrants<'static, ConfigCatalog>,
+    pub(in crate::api) preserve_vertex_pin: bool,
     shared: Arc<Shared>,
     fallback: FallbackSettings,
 }
@@ -43,6 +44,7 @@ impl ModelAccess {
             grants: ContentGrants::Configured {
                 max_recurse_depth: server.auth_model_patterns.max_recurse_depth,
             },
+            preserve_vertex_pin: false,
             shared: Arc::clone(&server.shared),
             fallback: server.config.sections.batch_route_support.clone(),
         }
@@ -64,8 +66,12 @@ impl ModelAccess {
             operation_context,
         );
         let mut credentials = Box::pin(authorized).await.map_err(credentials_error)?;
-        if let Some(Json::Text(id)) = credentials.shift_remove(SLOT) {
-            return vertex_fields(&self.shared, &id).map_err(|error| raised(&error, None));
+        if let Some(Json::Text(id)) = credentials.get(SLOT) {
+            return if self.preserve_vertex_pin {
+                Ok(credentials)
+            } else {
+                vertex_fields(&self.shared, id).map_err(|error| raised(&error, None))
+            };
         }
         // the catalog keeps deployment keys out of its rows; get_deployment_credentials_with_provider answers with the key
         if let Some(secret) = catalog.and_then(|installed| installed.provider_secret(model, None)) {

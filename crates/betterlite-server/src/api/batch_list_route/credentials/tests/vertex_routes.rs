@@ -4,10 +4,12 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode};
 use betterlite_config::loader::{ConfigLoader, parse_view};
+use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_core::api::file_routing_ids::{RoutingIdType, routing::encode_file_id_with_model};
 use betterlite_core::api::model_credentials::{CredentialSource as _, trusted_snapshot};
 use betterlite_core::api::vertex_service_bindings::SLOT;
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::multipart::{MultipartPart, encode};
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as Captured;
@@ -22,12 +24,17 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
+use tempfile::NamedTempFile;
+use tokio::fs::read_to_string;
+use tokio::net::TcpListener;
 use tokio::task::JoinSet;
+use tokio::time::timeout;
 use tower::ServiceExt as _;
+use tracing::instrument::WithSubscriber as _;
 
 use super::super::RouteCatalog;
 use crate::api::file_content_route::catalog::{ConfigCatalog, file_pins, vertex_fields};
-use crate::routes::tests::{ReplicaPair, router, state_in, state_over};
+use crate::routes::tests::{ReplicaPair, executor_and_shared, router, state_over};
 use crate::state::ServerState;
 
 const FILES: &str = include_str!(
@@ -64,7 +71,14 @@ fn boot(case: &Scenario) -> Arc<ServerState> {
     }
     .load(&case.config)
     .unwrap();
-    let state = state_in(&config, case.env.clone());
+    let (executor, mut shared) = executor_and_shared(&config, case.env.clone(), None);
+    let policy = ProxyPolicy::resolve(&config.litellm_settings.proxy_trust, &case.env).unwrap();
+    shared.client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let state = Arc::new(ServerState::new(
+        &config,
+        Arc::new(executor),
+        Arc::new(shared),
+    ));
     if !config.model_list.is_empty() {
         let shared = &state.shared;
         let construction =
@@ -213,7 +227,7 @@ model_list:
         fields.insert("model".to_owned(), Json::Text(name.to_owned()));
     }
     let mut pins = trusted_snapshot(&fields);
-    file_pins(&server.shared, &mut pins, &mut None).unwrap();
+    file_pins(&server.shared, &mut pins).unwrap();
     assert_eq!(
         pins.values["vertex_credentials"].expose_secret(),
         r#"{"project_id": "team"}"#
@@ -328,7 +342,12 @@ async fn gateway_posts_converted_jsonl_to_the_selected_bucket(
     let metadata = r#"{"id":"docs/litellm-vertex-files/f/1","name":"litellm-vertex-files/f","size":"42","timeCreated":"2024-01-01T00:00:00.000000Z"}"#;
     let server = serve(reply("200 OK", &[], metadata), Duration::ZERO).unwrap();
     let gateway = app(&scenario, &format!("http://{}", server.address));
-    let body = call(gateway, upload_request(route_model), StatusCode::OK).await;
+    let body = call(
+        gateway,
+        upload_request(route_model, UPLOAD_ROW),
+        StatusCode::OK,
+    )
+    .await;
     assert!(body.contains("uploaded"), "{body}");
     let captured = upstream(server).await;
     assert!(
@@ -346,8 +365,9 @@ async fn gateway_posts_converted_jsonl_to_the_selected_bucket(
     assert_eq!(captured.head.contains("Bearer "), minted);
 }
 
-fn upload_request(model: Option<&str>) -> Request<Body> {
-    let input = r#"{"custom_id":"x","method":"POST","url":"/v1/responses","body":{"model":"gemini-2.5-pro","input":"Explain"}}"#;
+const UPLOAD_ROW: &str = r#"{"custom_id":"x","method":"POST","url":"/v1/responses","body":{"model":"gemini-2.5-pro","input":"Explain"}}"#;
+
+fn upload_request(model: Option<&str>, input: &str) -> Request<Body> {
     let parts: Vec<_> = [("purpose", "batch"), ("file", input)]
         .into_iter()
         .chain(model.map(|name| ("model", name)))
@@ -392,25 +412,38 @@ fn named_upload(fields: &str) -> String {
         .replace("  model_list:", &account)
 }
 
+const UPLOAD_HEADERS: &str = "extra_headers: {Authorization: 'Bearer configured-header'}";
+
 #[rstest]
-#[case::cleared(named_upload(CLEARED_UPLOAD_FIELDS), "selected-docs", "Bearer ")]
+#[case::cleared(named_upload(CLEARED_UPLOAD_FIELDS), "selected-docs", "Bearer ", false)]
 #[case::headers(
-    named_upload(&format!(
-        "{NAMED_UPLOAD_KEY}, extra_headers: {{Authorization: 'Bearer configured-header'}}"
-    )),
+    named_upload(&format!("{NAMED_UPLOAD_KEY}, {UPLOAD_HEADERS}")),
     "docs",
-    "Bearer configured-header"
+    "Bearer configured-header",
+    false
+)]
+#[case::balanced(
+    named_upload(&format!("{NAMED_UPLOAD_KEY}, {UPLOAD_HEADERS}")),
+    "docs",
+    "Bearer configured-header",
+    true
 )]
 #[tokio::test]
 async fn upload_uses_named_storage_and_authorization(
     #[case] scenario: String,
     #[case] bucket: &str,
     #[case] authorization: &str,
+    #[case] balanced: bool,
 ) {
     let response = r#"{"id":"test/litellm-vertex-files/f/1","name":"litellm-vertex-files/f","size":"42","timeCreated":"2024-01-01T00:00:00.000000Z"}"#;
     let server = serve(reply("200 OK", &[], response), Duration::ZERO).unwrap();
-    let gateway = app(&scenario, &format!("http://{}", server.address));
-    call(gateway, upload_request(Some("north")), StatusCode::OK).await;
+    let gateway = app(
+        &upload_scenario(&scenario, balanced),
+        &format!("http://{}", server.address),
+    );
+    let input = UPLOAD_ROW.replace("gemini-2.5-pro", "north");
+    let request = upload_request((!balanced).then_some("north"), &input);
+    call(gateway, request, StatusCode::OK).await;
     let captured = upstream(server).await;
     assert!(
         captured
@@ -441,16 +474,85 @@ async fn content_uses_the_named_bucket_after_clearing_inline_storage(#[case] str
     call(app(&source, "http://127.0.0.1:1"), request, StatusCode::OK).await;
 }
 
+fn upload_scenario(source: &str, balanced: bool) -> String {
+    if balanced {
+        source.replace(
+            "  router_settings:",
+            "  litellm_settings: {enable_loadbalancing_on_batch_endpoints: true}\n  router_settings:",
+        )
+    } else {
+        source.to_owned()
+    }
+}
+
+#[rstest]
+#[case::direct(false)]
+#[case::balanced(true)]
 #[tokio::test]
-async fn named_custom_endpoint_rejects_batch_upload() {
-    let source = named_upload(&format!("{NAMED_UPLOAD_KEY}, custom_endpoint: true"));
-    let body = call(
-        app(&source, "http://127.0.0.1:1"),
-        upload_request(Some("north")),
-        StatusCode::BAD_REQUEST,
-    )
+async fn named_custom_endpoint_rejects_batch_upload(#[case] balanced: bool) {
+    let sink = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", sink.local_addr().unwrap());
+    let source = named_upload("api_key: named-key, custom_endpoint: true");
+    let scenario = upload_scenario(&source, balanced)
+        .replace("env: {}", &format!("env: {{HTTPS_PROXY: '{address}'}}"));
+    let row = r#"{"custom_id":"x","method":"POST","url":"/v1/chat/completions","body":{"model":"north","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"gs://docs/photo"}}]}]}}"#;
+    let request = upload_request((!balanced).then_some("north"), row);
+    let response = call(app(&scenario, &address), request, StatusCode::BAD_REQUEST).await;
+    assert!(
+        response.contains("batch prediction is not supported"),
+        "{response}"
+    );
+    assert!(
+        timeout(Duration::from_millis(50), sink.accept())
+            .await
+            .is_err()
+    );
+}
+
+#[rstest]
+#[case::headers("extra_headers", "'Bearer header-token-sentinel'")]
+#[case::header_value("extra_headers", "{Authorization: [header-token-sentinel]}")]
+#[case::bucket("gcs_bucket_name", "[header-token-sentinel]")]
+#[case::alias("vertex_ai_credentials", "[header-token-sentinel]")]
+#[case::custom_endpoint("custom_endpoint", "{name: header-token-sentinel}")]
+#[tokio::test]
+async fn malformed_named_file_settings_are_rejected_without_exposing_values(
+    #[case] field: &str,
+    #[case] value: &str,
+) {
+    let source = named_upload(&format!("{NAMED_UPLOAD_KEY}, {field}: {value}")).replace(
+        "env: {}",
+        "env: {GCS_BUCKET_NAME: docs, GCS_MOCK: 'true', GCS_MOCK_LATENCY_MS: '0'}",
+    );
+    let id = encode_file_id_with_model(
+        "gs://docs/litellm-vertex-files/f",
+        "north",
+        RoutingIdType::File,
+    );
+    let request = Request::get(format!("/v1/files/{id}/content?stream=true"))
+        .header("authorization", "Bearer oracle-master")
+        .body(Body::empty())
+        .unwrap();
+    let logs = NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(logs.reopen().unwrap())
+        .finish();
+    let message = async {
+        call(
+            app(&source, "http://127.0.0.1:1"),
+            request,
+            StatusCode::INTERNAL_SERVER_ERROR,
+        )
+        .await
+    }
+    .with_subscriber(subscriber)
     .await;
-    assert!(body.contains("batch prediction is not supported"), "{body}");
+    let trace = read_to_string(logs.path()).await.unwrap();
+    for output in [message, trace] {
+        assert!(output.contains(field), "{output}");
+        assert!(!output.contains("header-token-sentinel"));
+    }
 }
 
 #[tokio::test]
@@ -471,7 +573,7 @@ async fn vertex_upload_preserves_upstream_rejection() {
     );
     let body = call(
         gateway,
-        upload_request(Some("north")),
+        upload_request(Some("north"), UPLOAD_ROW),
         StatusCode::TOO_MANY_REQUESTS,
     )
     .await;

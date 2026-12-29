@@ -15,13 +15,13 @@ use betterlite_core::api::file_credentials::catalog::{CredentialCatalog, Deploym
 use betterlite_core::api::file_credentials::routing::{GrantRequest, ModelGrant};
 use betterlite_core::api::model_credentials::CredentialSource;
 use betterlite_core::api::model_credentials::trusted_snapshot;
-use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::vertex_service_bindings::SLOT;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_logging::python_json::dumps_object;
 use betterlite_models::controls::call_params::TrustedCredentials as Trusted;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_router::deployment_credentials::params::CredentialParams;
 use betterlite_router::deployment_credentials::resolve::credentials_with_provider as resolve_credentials;
 use betterlite_router::deployment_credentials::selection::credential_deployment;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
@@ -98,23 +98,42 @@ pub(crate) fn vertex_fields(shared: &Shared, id: &str) -> Result<JsonObject, Box
     Ok(fields)
 }
 
-pub(crate) fn file_pins(
-    shared: &Shared,
-    pins: &mut Trusted,
-    headers: &mut Option<BTreeMap<String, String>>,
-) -> Result<bool, Box<ProxyException>> {
+pub(crate) fn file_pins(shared: &Shared, pins: &mut Trusted) -> Result<bool, Box<ProxyException>> {
     let Some(id) = pins.values.remove(SLOT) else {
         return Ok(false);
     };
     let mut fields = vertex_fields(shared, id.expose_secret())?;
-    if let Some(extra) = fields.shift_remove("extra_headers") {
-        *headers = transcode(&extra).map_err(|error| failed(&error))?;
-    }
-    for key in ["allow_legacy_cloud_file_ids", "custom_endpoint"] {
-        if let Some(Json::Bool(flag)) = fields.get(key) {
-            let text = flag.to_string();
-            fields.insert(key.to_owned(), Json::Text(text));
-        }
+    CredentialParams::project(&fields).map_err(|error| failed(&error))?;
+    for key in [
+        "extra_headers",
+        "custom_endpoint",
+        "allow_legacy_cloud_file_ids",
+        "vertex_ai_credentials",
+        "vertex_ai_project",
+        "vertex_ai_location",
+    ] {
+        let Some(value) = fields.get_mut(key) else {
+            continue;
+        };
+        let text = match (key, &*value) {
+            ("extra_headers", Json::Null) => "{}".to_owned(),
+            ("vertex_ai_credentials", Json::Object(map)) => dumps_object(map),
+            ("extra_headers", Json::Object(map))
+                if map.values().all(|value| matches!(value, Json::Text(_))) =>
+            {
+                dumps_object(map)
+            }
+            ("custom_endpoint" | "allow_legacy_cloud_file_ids", Json::Bool(flag)) => {
+                flag.to_string()
+            }
+            ("extra_headers" | "custom_endpoint", Json::Text(_))
+            | (_, Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
+                let error = format!("invalid Vertex file field {key}");
+                return Err(Box::new(failed(&error)));
+            }
+            (_, Json::Null | Json::Text(_)) => continue,
+        };
+        *value = Json::Text(text);
     }
     fields.shift_remove("model");
     pins.values.retain(|name, _| name == "model");

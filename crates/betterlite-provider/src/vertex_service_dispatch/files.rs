@@ -28,8 +28,9 @@ use betterlite_vertex::vertex_files::{
     targets::{ReadTarget, read_url, upload_url},
 };
 use betterlite_vertex::vertex_gcs_access::bucket::{self, BucketCandidates};
+use betterlite_vertex::vertex_interactions::mint::MintAccessToken;
 use futures_util::StreamExt as _;
-use http::{HeaderValue, Method};
+use http::{HeaderMap, HeaderValue, Method};
 use secrecy::{ExposeSecret as _, SecretString};
 use std::{collections::BTreeMap, pin::pin, time::Duration};
 use thiserror::Error;
@@ -41,6 +42,7 @@ pub struct Storage {
     pub account: Option<SecretString>,
     pub api_key: Option<SecretString>,
     pub headers: BTreeMap<String, String>,
+    extra_headers: Option<SecretString>,
 }
 pub struct BatchRows<'call> {
     pub projection: BatchProjection<'call>,
@@ -60,9 +62,13 @@ impl RowMappers for BatchRows<'_> {
     }
 }
 pub enum FileOperation<'call> {
-    Upload(FileRequest<'call>, Uuid, RequestBody),
+    Upload(PreparedUpload),
     Metadata(&'call str),
     Delete(&'call str),
+}
+pub struct PreparedUpload {
+    url: String,
+    body: RequestBody,
 }
 #[derive(Debug, Error)]
 #[error(transparent)]
@@ -73,14 +79,22 @@ pub enum PreparationError {
     TooLarge(usize),
 }
 
-pub async fn prepare_upload<'file, Fetch>(
-    request: FileRequest<'file>,
+pub async fn prepare_upload<Fetch>(
+    mut request: FileRequest<'_>,
+    deployment: &VertexServicePrepared,
     id: Uuid,
     context: &RowContext<'_, BatchRows<'_>, Fetch>,
-) -> Result<FileOperation<'file>, PreparationError>
+) -> Result<FileOperation<'static>, PreparationError>
 where
     Fetch: RemoteMediaFetcher + Sync,
 {
+    request.custom_endpoint = deployment.custom_endpoint;
+    let url = upload_url(
+        &request,
+        deployment.api_base.as_deref(),
+        &deployment.storage.buckets,
+        id,
+    )?;
     let chosen = select_upload(&request, &BatchJsonlFiles)?;
     let mime = chosen.content_type().unwrap_or("application/octet-stream");
     let content_type = HeaderValue::from_static(mime);
@@ -104,7 +118,7 @@ where
         }
     };
     let body = RequestBody::Bytes { content_type, data };
-    Ok(FileOperation::Upload(request, id, body))
+    Ok(FileOperation::Upload(PreparedUpload { url, body }))
 }
 impl FileOperation<'_> {
     fn target(
@@ -114,12 +128,7 @@ impl FileOperation<'_> {
         let storage = &deployment.storage;
         let metadata = |id| read_url(id, &storage.buckets, &storage.trusted, ReadTarget::Metadata);
         match self {
-            Self::Upload(mut request, id, body) => {
-                request.custom_endpoint = deployment.custom_endpoint;
-                let base = deployment.api_base.as_deref();
-                let url = upload_url(&request, base, &storage.buckets, id)?;
-                Ok((Method::POST, url, body))
-            }
+            Self::Upload(upload) => Ok((Method::POST, upload.url, upload.body)),
             Self::Metadata(id) => Ok((Method::GET, metadata(id)?, RequestBody::Empty)),
             Self::Delete(id) => Ok((Method::DELETE, metadata(id)?, RequestBody::Empty)),
         }
@@ -137,32 +146,51 @@ where
     Fetch: Sync,
 {
     let (method, url, body) = operation.target(deployment)?;
-    let request = EnvironmentRequest {
-        headers: deployment.storage.headers.clone(),
-        api_key: deployment.storage.api_key.as_ref(),
-        credentials: deployment.credentials.as_deref(),
-        project: deployment.project.as_deref(),
-    };
-    let auth = validate_environment(request, services.credentials).await?;
+    let storage = &deployment.storage;
+    let headers = file_headers(
+        deployment,
+        &storage.headers,
+        storage.api_key.as_ref(),
+        services.credentials,
+    )
+    .await?;
     let outbound = OutboundRequest {
         method: method.clone(),
         url: url.parse()?,
         query: Vec::new(),
-        headers: header_map(&auth)?,
+        headers,
         body,
         deadline,
     };
     let response = success(services.transport.send(outbound).await?)?;
-    if method == Method::DELETE {
-        return Ok(VertexServiceResult::Deleted(deleted_file(Some(&url))));
-    }
     let shape = match method {
+        Method::DELETE => return Ok(VertexServiceResult::Deleted(deleted_file(Some(&url)))),
         Method::POST => MetadataShape::Upload,
         _ => MetadataShape::Retrieve,
     };
     let file = decode_vertex_file_metadata(&response.body, shape, services.local)?;
     Ok(VertexServiceResult::File(Box::new(file)))
 }
+pub(super) async fn file_headers(
+    entry: &VertexServicePrepared,
+    fallback: &BTreeMap<String, String>,
+    api_key: Option<&SecretString>,
+    tokens: &dyn MintAccessToken,
+) -> Result<HeaderMap, NativeError> {
+    let headers = match &entry.storage.extra_headers {
+        Some(secret) => serde_json::from_str(secret.expose_secret())
+            .map_err(|_| NativeError::Setting("extra_headers"))?,
+        None => fallback.clone(),
+    };
+    let request = EnvironmentRequest {
+        headers,
+        api_key,
+        credentials: entry.credentials.as_deref(),
+        project: entry.project.as_deref(),
+    };
+    Ok(header_map(&validate_environment(request, tokens).await?)?)
+}
+
 pub fn file_deployment(
     config: &Config,
     environment: &BTreeMap<String, String>,
@@ -191,6 +219,7 @@ pub fn file_deployment(
     };
     let flag = field(legacy).map(|value| (legacy.to_owned(), TrustedValue::Text(value)));
     deployment.storage.trusted = frozen_mapping(flag);
+    deployment.storage.extra_headers = fields.remove("extra_headers");
     Ok(deployment)
 }
 impl MinimalEffortSupport for CatalogLookup {
