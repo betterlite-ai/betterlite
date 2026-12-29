@@ -3,6 +3,7 @@
 mod attempts;
 mod deadlines;
 mod identities;
+mod selection;
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;

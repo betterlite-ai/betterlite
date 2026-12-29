@@ -886,3 +886,102 @@ async fn each_router_id_keeps_its_endpoint_and_deadline(
     let clients = &state.executor.client.deployments;
     assert!(clients.contains_key(&picked.model_id));
 }
+
+#[tokio::test]
+async fn selected_mock_has_its_own_reply_and_tls_client() {
+    let source = "model_list:
+  - model_name: chat
+    model_info: {id: shared}
+    litellm_params: {model: openai/gpt-4o, timeout: 30, ssl_verify: false, mock_response: picked, weight: 1}
+  - model_name: chat
+    model_info: {id: shared}
+    litellm_params: {model: openai/gpt-4o, ssl_verify: true, mock_response: skipped, weight: 0}
+  - model_name: third
+    model_info: {id: control}
+    litellm_params: {model: openai/gpt-4o, ssl_verify: false}";
+    let state = state_from(source, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    let answer = router
+        .acompletion(chat_request(), None, None)
+        .await
+        .unwrap();
+    let AsyncAnswer::Response(body) = answer else {
+        panic!("expected the selected mock reply");
+    };
+    assert!(serde_json::to_string(&body).unwrap().contains("picked"));
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    let first = &catalog.models[0];
+    let mut request = first.litellm_params.clone();
+    request.extend(timed_attempt(&router, first, "30.0"));
+    let chat = target(&state);
+    let calls = chat.picker.attempt_calls("shared", &request).await.unwrap();
+    let clients = &state.executor.client.deployments;
+    assert!(Arc::ptr_eq(
+        &calls.executor.client.deployments,
+        &clients["control"].deployments
+    ));
+    request.insert("ssl_verify".to_owned(), Json::Bool(true));
+    let verified = chat.picker.attempt_calls("shared", &request).await.unwrap();
+    assert!(!Arc::ptr_eq(
+        &verified.executor.client.deployments,
+        &clients["control"].deployments
+    ));
+}
+
+#[tokio::test]
+async fn cached_clients_follow_the_selected_destination() {
+    let yaml = "model_list:
+  - model_name: chat
+    model_info: {id: shared}
+    litellm_params: {model: openai/gpt-4o, api_base: https://one.example}
+  - model_name: other
+    model_info: {id: shared}
+    litellm_params: {model: openai/gpt-4o, api_base: https://two.example}";
+    let state = state_from(yaml, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    let clients = &router.parts.clients;
+    let client = |row: &DeploymentSpec| {
+        let deployment = Deployment {
+            model_name: row.model_name.clone(),
+            model_info: row.model_info.clone(),
+            litellm_params: row.litellm_params.clone(),
+        };
+        let request = chat_request();
+        let cached = clients.async_client(&deployment, &request);
+        let Json::Object(fields) = cached else {
+            panic!("missing cached client")
+        };
+        assert_eq!(fields["model_id"], row.model_info["id"]);
+        assert_eq!(fields["model_group"], Json::Text(row.model_name.clone()));
+        assert_eq!(fields["api_base"], row.litellm_params["api_base"]);
+        let Json::Object(blocking) = clients.sync_client(&deployment, &request) else {
+            panic!("missing blocking client");
+        };
+        assert_eq!(blocking["api_base"], row.litellm_params["api_base"]);
+    };
+    client(&catalog.models[0]);
+    client(&catalog.models[1]);
+}
+
+#[tokio::test]
+async fn caller_base_and_key_apply_only_to_the_routed_attempt() {
+    let configured = answering();
+    let alternate = answering();
+    let state = installed(configured.address);
+    let router = router_completion(&state).unwrap().completion;
+    let mut request = chat_request();
+    let base = format!("http://{}/v1", alternate.address);
+    request.insert("api_base".to_owned(), Json::Text(base));
+    request.insert("api_key".to_owned(), Json::Text("override-key".to_owned()));
+    let answer = router.acompletion(request, None, None).await.unwrap();
+    assert_provider_reply(answer, "dep-one");
+    assert_bearer(alternate, "override-key");
+    router
+        .acompletion(chat_request(), None, None)
+        .await
+        .unwrap();
+    assert_bearer(configured, "startup-key");
+}
