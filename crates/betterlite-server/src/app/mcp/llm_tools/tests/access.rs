@@ -4,8 +4,8 @@ use super::{
     ToolsetLookupRequest, UserAPIKeyAuth,
 };
 use super::{
-    Record, RecordingProxyHooks, boot, caller, install_hooks_service, logging_wiring, post_gateway,
-    proxy_logging,
+    Record, RecordingProxyHooks, Scenario, boot, caller, install_hooks_service, logging_wiring,
+    post_gateway, proxy_logging,
 };
 use crate::app::inference::router_completion::router_completion;
 use axum::http::StatusCode;
@@ -107,9 +107,7 @@ async fn catalog_blocks_description() {
     let record = Arc::new(Record {
         actions: Mutex::default(),
         requests: Mutex::default(),
-        block: true,
-        fail: false,
-        rate_limit: false,
+        scenario: Scenario::BlockDescription,
     });
     let mut tasks = JoinSet::new();
     let (app, state) = boot(&record, &mut tasks).await;

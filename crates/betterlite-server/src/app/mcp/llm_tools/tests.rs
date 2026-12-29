@@ -21,6 +21,7 @@ use secrecy::ExposeSecret as _;
 use uuid::Uuid;
 
 use super::McpLlmTools;
+use crate::state::shared::Shared;
 use crate::{
     app::start,
     failure_hook::hook::FailureHookInput,
@@ -44,6 +45,7 @@ use axum::{
     routing::post,
 };
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_config::types::Config;
 use betterlite_config::{loader::ConfigLoader, sections::settings::JsonValue};
 use betterlite_core::api::{
     responses_mcp_discovery::{ToolListingRequest, ToolsetLookup, ToolsetLookupRequest},
@@ -65,6 +67,7 @@ use rmcp::{
     },
 };
 use serde_json::json;
+use std::net::SocketAddr;
 use std::time::Duration;
 use std::{
     collections::BTreeMap,
@@ -74,13 +77,20 @@ use tokio::{net::TcpListener, task::JoinSet};
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Scenario {
+    #[default]
+    Success,
+    BlockDescription,
+    SlowTool,
+    RateLimit,
+}
+
 #[derive(Default)]
 struct Record {
     actions: Mutex<Vec<&'static str>>,
     requests: Mutex<Vec<JsonValue>>,
-    block: bool,
-    fail: bool,
-    rate_limit: bool,
+    scenario: Scenario,
 }
 struct Echo(Arc<Record>);
 impl ServerHandler for Echo {
@@ -108,7 +118,7 @@ impl ServerHandler for Echo {
     ) -> Result<CallToolResponse, ErrorData> {
         assert_eq!(request.name, "echo");
         self.0.actions.lock().unwrap().push("call");
-        if self.0.fail {
+        if self.0.scenario == Scenario::SlowTool {
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
         Ok(CallToolResponse::from(CallToolResult::success(vec![
@@ -160,9 +170,10 @@ fn chat_events(mut data: JsonValue) -> Response {
     sse(&[data, end])
 }
 fn sse(events: &[JsonValue]) -> Response {
+    use std::fmt::Write as _;
     let mut body = String::new();
     for event in events {
-        body.push_str(&format!("data: {event}\n\n"));
+        write!(body, "data: {event}\n\n").unwrap();
     }
     body.push_str("data: [DONE]\n\n");
     ([("content-type", "text/event-stream")], body).into_response()
@@ -180,7 +191,7 @@ fn responses_events(data: &JsonValue) -> Response {
     ])
 }
 
-async fn boot(record: &Arc<Record>, tasks: &mut JoinSet<()>) -> (Router, Arc<ServerState>) {
+fn upstream_routes(record: &Arc<Record>) -> Router {
     let echo = Arc::clone(record);
     let service: StreamableHttpService<Echo, LocalSessionManager> = StreamableHttpService::new(
         move || Ok(Echo(Arc::clone(&echo))),
@@ -192,7 +203,7 @@ async fn boot(record: &Arc<Record>, tasks: &mut JoinSet<()>) -> (Router, Arc<Ser
         capture.actions.lock().unwrap().push("model");
         let mut requests = capture.requests.lock().unwrap();
         let first = requests.is_empty();
-        let mut reply = if capture.rate_limit && !first {
+        let mut reply = if capture.scenario == Scenario::RateLimit && !first {
             (
                 StatusCode::TOO_MANY_REQUESTS,
                 Json(json!({"error":{"type":"requests","message":"slow down","code":"429"}})),
@@ -208,19 +219,16 @@ async fn boot(record: &Arc<Record>, tasks: &mut JoinSet<()>) -> (Router, Arc<Ser
         requests.push(body);
         reply
     });
-    let upstream = Router::new()
+    Router::new()
         .nest_service("/mcp", service)
         .route("/v1/messages", post(|Json(body): Json<JsonValue>| async move {
             assert_eq!(body["mcp_servers"][0]["url"], "https://external.example/mcp/foreign");
             Json(json!({"id":"msg_external","type":"message","role":"assistant","model":"claude-3-haiku-20240307","content":[{"type":"text","text":"anthropic answer"}],"stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":2}}))
         }))
         .route("/chat/completions", model.clone())
-        .route("/responses", model);
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tasks.spawn(async move {
-        axum::serve(listener, upstream).await.unwrap();
-    });
+        .route("/responses", model)
+}
+fn gateway_config(addr: SocketAddr, record: &Record) -> Config {
     let mut source = format!(
         "model_list:
   - model_name: mcp-model
@@ -239,7 +247,7 @@ mcp_servers:
     allow_all_keys: false
 "
     );
-    if record.block {
+    if record.scenario == Scenario::BlockDescription {
         source.push_str(
             "guardrails:
   - guardrail_name: filter
@@ -251,22 +259,17 @@ mcp_servers:
 ",
         );
     }
-    let config = ConfigLoader {
+    ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
     .load(&source)
-    .unwrap();
-    let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
-    let values = shared(
-        Arc::clone(&chat.model_cost),
-        chat.client.clone(),
-        BTreeMap::new(),
-    )
-    .unwrap();
+    .unwrap()
+}
+async fn register_alpha(values: &Shared, addr: SocketAddr, record: &Record) {
     let mut servers = json!({"alpha":{"server_id":"alpha","transport":"http","url":format!("http://{addr}/mcp"),"available_on_public_internet":true,"allow_all_keys":false}});
     servers["alpha"]["extra_headers"] = json!(["x-extra"]);
     servers["alpha"]["max_concurrent_requests"] = json!(1);
-    if record.fail {
+    if record.scenario == Scenario::SlowTool {
         servers["alpha"]["timeout"] = json!(1.0_f64);
     }
     values
@@ -282,19 +285,8 @@ mcp_servers:
     })
     .await
     .unwrap();
-    let (app, state) = application(&config, chat, Arc::new(values), &TaskTracker::new())
-        .await
-        .unwrap();
-    if record.block {
-        use betterlite_guardrails::guardrail_startup::from_config::start_from_config;
-        start_from_config(
-            &state.shared.guardrails.runtime,
-            &config.sections.guardrail_params,
-        )
-        .await
-        .unwrap();
-    }
-    start(&state).await.unwrap();
+}
+async fn await_index(state: &ServerState, record: &Record) {
     // The REST mount indexes tool owners at startup. Count only request-time discovery.
     let registry = &state.shared.mcp_registry;
     if registry.lister.lister.get().is_some() {
@@ -307,6 +299,37 @@ mcp_servers:
         .unwrap();
         record.actions.lock().unwrap().clear();
     }
+}
+async fn boot(record: &Arc<Record>, tasks: &mut JoinSet<()>) -> (Router, Arc<ServerState>) {
+    let upstream = upstream_routes(record);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tasks.spawn(async move {
+        axum::serve(listener, upstream).await.unwrap();
+    });
+    let config = gateway_config(addr, record);
+    let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
+    let values = shared(
+        Arc::clone(&chat.model_cost),
+        chat.client.clone(),
+        BTreeMap::new(),
+    )
+    .unwrap();
+    register_alpha(&values, addr, record).await;
+    let (app, state) = application(&config, chat, Arc::new(values), &TaskTracker::new())
+        .await
+        .unwrap();
+    if record.scenario == Scenario::BlockDescription {
+        use betterlite_guardrails::guardrail_startup::from_config::start_from_config;
+        start_from_config(
+            &state.shared.guardrails.runtime,
+            &config.sections.guardrail_params,
+        )
+        .await
+        .unwrap();
+    }
+    start(&state).await.unwrap();
+    await_index(&state, record).await;
     (app, state)
 }
 
@@ -361,14 +384,14 @@ async fn exchange(path: &str, stream: bool, record: &Arc<Record>) -> String {
     let mut tasks = JoinSet::new();
     let (app, state) = boot(record, &mut tasks).await;
     let recorded = proxy_logging().unwrap();
-    if record.fail {
+    if record.scenario == Scenario::SlowTool {
         install_hooks_service(
             &state.shared.proxy_logging,
             Arc::new(CheckedHooks(Arc::clone(&recorded.hooks))),
         );
     }
     let mut data = json!({"model":"mcp-model","stream":stream,"tools":[{"type":"mcp","server_label":"alpha","server_url":"litellm_proxy/mcp/alpha","require_approval":"never"}]});
-    if record.fail {
+    if record.scenario == Scenario::SlowTool {
         data["tools"][0]["headers"] =
             json!({"X-Company-Credential":"private-value", "x-visible":"kept"});
     }
@@ -386,6 +409,11 @@ async fn exchange(path: &str, stream: bool, record: &Arc<Record>) -> String {
         .await;
     tasks.shutdown().await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    check_exchange(record, &recorded.hooks, &body);
+    body
+}
+
+fn check_exchange(record: &Record, hooks: &RecordingProxyHooks, body: &str) {
     let requests = record.requests.lock().unwrap();
     assert_eq!(requests.len(), 2, "{body}");
     assert!(
@@ -395,16 +423,10 @@ async fn exchange(path: &str, stream: bool, record: &Arc<Record>) -> String {
     );
     let follow = requests.last().unwrap().to_string();
     assert!(!follow.contains("_skip_mcp_handler"));
-    let expected = if record.fail {
-        assert_eq!(recorded.hooks.calls().failures, 1);
+    let expected = if record.scenario == Scenario::SlowTool {
+        assert_eq!(hooks.calls().failures, 1);
         assert_eq!(
-            recorded
-                .hooks
-                .handed_failures()
-                .first()
-                .unwrap()
-                .route
-                .as_deref(),
+            hooks.handed_failures().first().unwrap().route.as_deref(),
             Some("/responses/mcp/call_tool")
         );
         "Tool call failed: MCP call failed with HTTP status 504"
@@ -412,7 +434,6 @@ async fn exchange(path: &str, stream: bool, record: &Arc<Record>) -> String {
         "orchid"
     };
     assert!(follow.contains(expected), "{follow}");
-    body
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -469,9 +490,7 @@ async fn chat_tool_failure() {
     let record = Arc::new(Record {
         actions: Mutex::default(),
         requests: Mutex::default(),
-        block: false,
-        fail: true,
-        rate_limit: false,
+        scenario: Scenario::SlowTool,
     });
     let body = exchange("/v1/chat/completions", false, &record).await;
     assert!(body.contains("finished"));
@@ -799,6 +818,23 @@ async fn registry_and_headers() {
 }
 
 #[tokio::test]
+async fn configured_tool_prefix() {
+    let lookup = BTreeMap::from([
+        ("MCP_TOOL_PREFIX_SEPARATOR".to_owned(), "__".to_owned()),
+        (
+            "LITELLM_USE_SHORT_MCP_TOOL_PREFIX".to_owned(),
+            "true".to_owned(),
+        ),
+    ]);
+    let config = ConfigLoader { lookup }.load("").unwrap();
+    let state = state_over(&config, None);
+    let mut ports = McpLlmTools::<UserAPIKeyAuth>::from_state(&state);
+    ports.snapshot(&McpState::shared(&state)).await;
+    assert_eq!(ports.settings.tags.separator, "__");
+    assert!(ports.settings.tags.short_prefix_enabled);
+}
+
+#[tokio::test]
 async fn execution_log() {
     let state = state_over(&empty_config(), None);
     let ports = McpLlmTools::<UserAPIKeyAuth>::from_state(&state);
@@ -842,9 +878,7 @@ async fn responses_dispatch_failure() {
     let record = Arc::new(Record {
         actions: Mutex::default(),
         requests: Mutex::default(),
-        block: false,
-        fail: true,
-        rate_limit: false,
+        scenario: Scenario::SlowTool,
     });
     let body = exchange("/openai/v1/responses", false, &record).await;
     assert!(body.contains("finished"), "{body}");
@@ -887,9 +921,7 @@ async fn chat_followup_rate_limit() {
     let record = Arc::new(Record {
         actions: Mutex::default(),
         requests: Mutex::default(),
-        block: false,
-        fail: false,
-        rate_limit: true,
+        scenario: Scenario::RateLimit,
     });
     let mut tasks = JoinSet::new();
     let (app, state) = boot(&record, &mut tasks).await;
