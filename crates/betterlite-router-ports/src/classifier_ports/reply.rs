@@ -98,8 +98,7 @@ fn hidden_cost(fields: &IndexMap<String, Json>) -> Option<Decimal> {
     exact_cost(cost.as_str())
 }
 
-// Move the point to the last significant digit before Decimal checks the scale.
-// Both 1.0e-28 and 10e-29 then have the representable scale of 28.
+// Normalize 1.0e-28 and 10e-29 to 1e-28 before Decimal checks the scale.
 fn exact_cost(number: &str) -> Option<Decimal> {
     let (coefficient, exponent) = number.split_once(['e', 'E']).unwrap_or((number, "0"));
     let (sign, magnitude) = coefficient
