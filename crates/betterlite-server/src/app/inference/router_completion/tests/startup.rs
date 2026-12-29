@@ -36,12 +36,7 @@ pub(crate) fn load_before_exports(yaml: &str) -> (Config, BTreeMap<String, Strin
     }
     .load(yaml)
     .unwrap();
-    let value = config
-        .environment_variables
-        .get("ROW_KEY")
-        .unwrap()
-        .as_ref()
-        .unwrap();
+    let value = config.environment_variables["ROW_KEY"].as_ref().unwrap();
     let exported = BTreeMap::from([("ROW_KEY".to_owned(), value.expose_secret().to_owned())]);
     (config, exported)
 }

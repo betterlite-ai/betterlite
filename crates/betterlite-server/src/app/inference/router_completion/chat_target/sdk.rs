@@ -90,12 +90,12 @@ pub(super) fn attempt_environment(model: String, request: &RequestMap) -> SetupE
 struct Prepared<'call>(Option<&'call LoggingHandle>);
 
 impl CompletionLogging for Prepared<'_> {
-    fn update_environment(&self, prepared: &EnvironmentUpdate<'_>) {
+    fn update_environment(&self, update: &EnvironmentUpdate<'_>) {
         let Some(handle) = self.0 else {
             return;
         };
         let mut params = RequestMap::new();
-        let call = prepared.litellm_params;
+        let call = update.litellm_params;
         if let Some(base) = &call.api_base {
             params.insert("api_base".to_owned(), Json::Text(mask_api_base(base)));
         }
@@ -111,19 +111,19 @@ impl CompletionLogging for Prepared<'_> {
             Json::Bool(call.no_log.unwrap_or_default()),
         );
         let mut additional_params = RequestMap::new();
-        if let Some(provider) = prepared.custom_llm_provider {
+        if let Some(provider) = update.custom_llm_provider {
             let value = Json::Text(provider.to_owned());
             params.insert("custom_llm_provider".to_owned(), value.clone());
             additional_params.insert("custom_llm_provider".to_owned(), value);
         }
-        let update = CallUpdate {
-            model: Some(prepared.model.to_owned()),
-            user: prepared.user.map(str::to_owned),
-            optional_params: prepared.optional_params.clone(),
+        let details = CallUpdate {
+            model: Some(update.model.to_owned()),
+            user: update.user.map(str::to_owned),
+            optional_params: update.optional_params.clone(),
             additional_params,
         };
         let mut state = handle.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Err(error) = update_environment_variables(&mut state, &params, update) {
+        if let Err(error) = update_environment_variables(&mut state, &params, details) {
             tracing::error!(%error, "could not record the prepared completion");
         }
     }
@@ -132,31 +132,31 @@ impl CompletionLogging for Prepared<'_> {
 impl ModelMetadata for ChatTarget {
     fn resolve_provider(
         &self,
-        lookup: &ProviderLookup<'_>,
+        request: &ProviderLookup<'_>,
     ) -> Result<ResolvedModel, ResolutionError> {
-        let request = ResolutionRequest {
-            model: lookup.model,
-            custom_llm_provider: lookup.custom_llm_provider,
-            api_base: lookup.api_base,
-            api_key: lookup.api_key,
+        let lookup = ResolutionRequest {
+            model: request.model,
+            custom_llm_provider: request.custom_llm_provider,
+            api_base: request.api_base,
+            api_key: request.api_key,
         };
-        self.rows.with_context(|context| resolve(&request, context))
+        self.rows.with_context(|context| resolve(&lookup, context))
     }
 
     fn chat_policy<'config>(
         &'config self,
         model: &str,
         provider: &str,
-        base: Option<&str>,
+        base_model: Option<&str>,
     ) -> ChatPolicy<'config> {
-        self.client.metadata.chat_policy(model, provider, base)
+        ModelMetadata::chat_policy(&self.client.metadata, model, provider, base_model)
     }
 
     fn parameter_mapping(
         &self,
         request: &ParameterMappingRequest<'_>,
     ) -> Result<ParameterMapping, ParameterError> {
-        self.client.metadata.parameter_mapping(request)
+        ModelMetadata::parameter_mapping(&self.client.metadata, request)
     }
 }
 

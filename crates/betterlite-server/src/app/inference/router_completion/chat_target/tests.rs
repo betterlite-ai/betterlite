@@ -6,7 +6,7 @@ mod identities;
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -645,14 +645,17 @@ impl CallbackLogger for Delivery {
     }
 
     fn log_failure_event(&self, event: &LoggerEvent) -> Result<(), LoggerError> {
-        self.sync.lock().unwrap().push(event.payload.model.clone());
+        self.sync
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(event.payload.model.clone());
         Ok(())
     }
 
     async fn async_log_failure_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
         self.asynchronous
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .push(Arc::clone(&event.payload));
         Ok(())
     }

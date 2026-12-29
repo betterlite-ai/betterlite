@@ -82,12 +82,16 @@ fn row_bedrock_keeps_the_declared_or_generated_router_id() {
   - {model_name: named, model_info: {id: fixed}, litellm_params: {model: bedrock/m, aws_region_name: us-west-2}}
 ";
     let state = state_from(yaml, &BTreeMap::new());
-    let config = &state.config;
-    let chat = &state.executor;
-    let generated = generated_ids(config);
-    assert_eq!(generated[0].as_ref(), Some(&chat.deployments[0].model_id));
-    assert_eq!(generated[1].as_ref(), Some(&chat.deployments[1].model_id));
-    assert_eq!(chat.deployments[2].model_id, "fixed");
+    let [chat, aws, named] = state.executor.deployments.as_slice() else {
+        panic!("all three configured deployments must start");
+    };
+    let generated = generated_ids(&state.config);
+    let [Some(chat_id), Some(aws_id), None] = generated.as_ref() else {
+        panic!("only the first two deployments need generated IDs");
+    };
+    assert_eq!(&chat.model_id, chat_id);
+    assert_eq!(&aws.model_id, aws_id);
+    assert_eq!(named.model_id, "fixed");
 }
 
 fn tls_acceptor() -> TlsAcceptor {
