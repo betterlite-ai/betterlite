@@ -156,6 +156,7 @@ async fn endpoint_text_stream_fireworks() {
 #[rstest]
 #[case::unmapped(r#","base_model":"unpriced""#, INSTRUCT_COST)]
 #[case::prefer_base(INSTRUCT_BASE, INSTRUCT_COST)]
+#[case::chat_base(r#","base_model":"gpt-4o""#, INSTRUCT_COST)]
 #[tokio::test]
 async fn endpoint_text_stream_base_price(#[case] base: &str, #[case] expected: &str) {
     let cost = text_cost("", "", base, "davinci-002", "").await;
@@ -336,6 +337,14 @@ fn endpoint_text_stream_late_finish() {
 #[case::inherited("", TextReply::Chunks(Some(12)))]
 #[case::disabled(HIDE_USAGE, TextReply::Chunks(None))]
 #[case::complete(r#","complete_response":true"#, TextReply::Complete)]
+#[case::filtered(
+    r#","additional_drop_params":["stream_options"]"#,
+    TextReply::Chunks(Some(12))
+)]
+#[case::filtered_off(
+    r#","additional_drop_params":["stream_options"],"stream_options":{"include_usage":false}"#,
+    TextReply::Chunks(None)
+)]
 #[tokio::test]
 async fn endpoint_text_stream_chat(#[case] options: &str, #[case] output: TextReply) {
     Python::initialize();
@@ -351,6 +360,9 @@ async fn endpoint_text_stream_chat(#[case] options: &str, #[case] output: TextRe
     assert!(sent.line.starts_with("POST /v1/chat/completions "));
     let expected = assert_chat_fields(&sent.body, options);
     assert_text_reply(&fields, output, 12);
+    if options.contains("additional_drop_params") {
+        assert_eq!(fields.get("finish_usage"), Some(&Json::Null));
+    }
     if matches!(output, TextReply::Chunks(_)) {
         let hidden = fields.get("_hidden_params").unwrap();
         assert_eq!(
@@ -375,12 +387,14 @@ fn assert_chat_fields(body: &str, options: &str) -> Json {
     let mut want = arguments(
         r#"{"model":"gpt-4o","messages":[{"role":"user","content":"cat"}],"stream":true,"temperature":0,"max_tokens":24}"#,
     );
-    let include_usage = options != HIDE_USAGE;
+    let include_usage = !options.contains("false");
     let expected = Json::Object(RequestMap::from([(
         "include_usage".to_owned(),
         Json::Bool(include_usage),
     )]));
-    want.insert("stream_options".to_owned(), expected.clone());
+    if !options.contains("additional_drop_params") {
+        want.insert("stream_options".to_owned(), expected.clone());
+    }
     assert_eq!(request, want);
     expected
 }
@@ -441,6 +455,7 @@ async fn endpoint_text_stream_extra_body() {
     "0.0000975"
 )]
 #[case::requested_priority("", r#","service_tier":"priority""#, "", "", "0.00016575")]
+#[case::text_base("", DAVINCI_BASE, "", "", "0.0000975")]
 #[tokio::test]
 async fn endpoint_text_stream_chat_cost(
     #[case] params: &str,
@@ -451,7 +466,11 @@ async fn endpoint_text_stream_chat_cost(
 ) {
     Python::initialize();
     let body = RELAY_STREAM
-        .replace(r#""created":7"#, &format!(r#""created":7{tier}"#))
+        .replacen(r#""created":7"#, &format!(r#""created":7{tier}"#), 1)
+        .replace(
+            r#""choices":[]"#,
+            r#""choices":[],"service_tier":"default""#,
+        )
         .replace(
             r#""total_tokens":12"#,
             &format!(r#""total_tokens":12{details}"#),
@@ -530,21 +549,29 @@ async fn endpoint_text_stream_chat_params(
     assert_eq!(request, expected);
 }
 
+#[rstest]
+#[case::server(
+    r#"{"error":{"message":"provider failed","type":"api_error","code":"server_error"}}"#,
+    "provider failed"
+)]
+#[case::numeric(
+    r#"{"error":{"message":"provider failed","code":400}}"#,
+    "provider failed"
+)]
+#[case::finish(r#"{"id":"chatcmpl-1","object":"chat.completion.chunk","created":7,"model":"gpt-4o","choices":[{"index":0,"delta":{},"finish_reason":"error"}]}"#, "finish_reason: error")]
 #[tokio::test]
-async fn endpoint_text_stream_chat_error() {
+async fn endpoint_text_stream_chat_error(#[case] frame: &str, #[case] message: &str) {
     Python::initialize();
     let delta = RELAY_STREAM
         .split_once("\n\n")
         .unwrap()
         .0
         .replace(r#""stop""#, "null");
-    let error =
-        r#"data: {"error":{"message":"provider failed","type":"api_error","code":"server_error"}}"#;
-    let server = complete_sse(&format!("{delta}\n\n{error}\n\ndata: [DONE]\n\n"));
+    let server = complete_sse(&format!("{delta}\n\ndata: {frame}\n\ndata: [DONE]\n\n"));
     let assembly = endpoint_assembly(CHAT_MODEL, &format!("http://{}/v1", server.address));
     let args = r#"{"model":"g","prompt":"cat","stream":true,"max_retries":0}"#;
     let (router, answer) = run_async_text(assembly, args).await;
-    let payload = text_error_payload(&answer.unwrap_err(), "provider failed");
+    let payload = text_error_payload(&answer.unwrap_err(), message);
     assert_text_error(&payload, "MidStreamFallbackError", 500, "");
     server.finish().unwrap();
     assert_eq!(router.caches.counters.successes_for_minute("first"), 0);
@@ -640,6 +667,7 @@ fn endpoint_text_stream_first_error() {
         panic!("expected a live chat stream")
     };
     let failure = get_runtime().block_on(stream.next_chunk()).unwrap_err();
+    assert_eq!(failure.class().metadata().status_code, 500);
     let ErrorClass::MidStreamFallback(details) = failure.class() else {
         panic!("expected a stream failure")
     };
@@ -739,6 +767,17 @@ async fn endpoint_text_stream_off_peak() {
     "gpt-4o",
     r#""litellm_system_prompt":"","supports_system_message":false"#,
     ""
+)]
+#[case::o_series_system(
+    "o3-mini",
+    r#""litellm_system_prompt":"be nice""#,
+    r#""messages":[{"role":"user","content":"be nice"},{"role":"user","content":"cat"}]"#
+)]
+#[case::no_tools("gpt-4o", r#""tool_choice":"auto""#, "")]
+#[case::with_tools(
+    "gpt-4o",
+    r#""tools":[{"type":"function","function":{"name":"lookup"}}],"tool_choice":"auto""#,
+    r#""tools":[{"type":"function","function":{"name":"lookup"}}],"tool_choice":"auto""#
 )]
 #[tokio::test]
 async fn endpoint_text_stream_policy(

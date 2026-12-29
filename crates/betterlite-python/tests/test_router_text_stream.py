@@ -49,11 +49,13 @@ class UsageHandler(text.TextHandler):
 class ChatUsageHandler(UsageHandler):
     @override
     def chat_stream(self) -> None:
-        self.send_choices(text.chat_frame("hi", None), text.chat_frame(None, text.FINISH_REASON))
+        delta = text.chat_frame("hi", None)
+        delta["service_tier"] = "priority"
+        self.send_choices(delta, text.chat_frame(None, text.FINISH_REASON))
         report = text.usage_frame()
         report.update(
             model=text.CHAT_MODEL, object="chat.completion.chunk", id=text.CHAT_ID,
-            service_tier="priority",
+            service_tier="default",
         )
         self.finish_with_usage(report)
 

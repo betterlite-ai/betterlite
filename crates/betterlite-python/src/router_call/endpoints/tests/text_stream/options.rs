@@ -203,6 +203,7 @@ fn duration_assembly(address: SocketAddr, limit: &str, model: &str) -> (Assemble
 #[rstest]
 #[case::text(TEXT_MODEL, text_stream_body("", false))]
 #[case::chat(CHAT_MODEL, RELAY_STREAM.replace(r#""stop""#, "null"))]
+#[case::late_usage(TEXT_MODEL, text_stream_body(TEXT_USAGE, true))]
 #[tokio::test]
 async fn endpoint_text_stream_duration_limit(#[case] model: &str, #[case] body: String) {
     use futures_util::future::join;
@@ -210,9 +211,11 @@ async fn endpoint_text_stream_duration_limit(#[case] model: &str, #[case] body: 
     let listener = AsyncListener::bind("127.0.0.1:0").await.unwrap();
     let assembly = duration_assembly(listener.local_addr().unwrap(), "0.1", model);
     let args = r#"{"model":"g","prompt":"cat","stream":true,"timeout":1}"#;
+    let tail = body.find(TEXT_USAGE);
     let upstream = async {
-        let (first, rest) = body.split_once("\n\n").unwrap();
-        let mut socket = begin_text_reply(&listener, &format!("{first}\n\n"), body.len()).await;
+        let boundary = tail.unwrap_or_else(|| body.find("\n\n").unwrap().saturating_add(2));
+        let (first, rest) = body.split_at(boundary);
+        let mut socket = begin_text_reply(&listener, first, body.len()).await;
         sleep(Duration::from_millis(200)).await;
         socket.write_all(rest.as_bytes()).await.unwrap();
     };
@@ -222,6 +225,14 @@ async fn endpoint_text_stream_duration_limit(#[case] model: &str, #[case] body: 
     )
     .await
     .unwrap();
+    if tail.is_some() {
+        let fields = result.unwrap();
+        let raw = fields.get("finish_usage").and_then(as_text).unwrap();
+        let usage: TextUsage = serde_json::from_str(raw).unwrap();
+        assert_eq!(usage.total_tokens, 12);
+        assert_eq!(router.caches.counters.successes_for_minute("first"), 1);
+        return;
+    }
     let payload = text_error_payload(
         &result.unwrap_err(),
         "Stream exceeded max streaming duration",
