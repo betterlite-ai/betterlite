@@ -1,0 +1,33 @@
+task: B10668
+deviations:
+  - what: A late provider 401 leaves a newer cached bearer intact when the rejected bearer has already been replaced.
+    why: The SDK clears the current token unconditionally. Checking the rejected bearer prevents a delayed response from discarding a successful concurrent refresh and starting a redundant exchange.
+    link: https://github.com/openai/openai-python/blob/v2.54.0/src/openai/auth/_workload.py#L225-L229
+  - what: The exchange uses a ten-second total deadline instead of a separate ten-second timeout for each HTTPX operation.
+    why: The shared buffered transport bounds the lifetime of each request, including the TLS handshake and response body. This also prevents a proxy sending occasional bytes from holding the refresh lock indefinitely.
+    link: https://github.com/openai/openai-python/blob/v2.54.0/src/openai/auth/_workload.py#L251-L263
+  - what: >-
+      The exchange uses reqwest for CONNECT. It accepts a 200 response, rejects interim responses,
+      and sends no ALPN offer to a TLS proxy. The proxy and origin share reqwest's default
+      trust store. SSL_CERT_FILE does not select a separate origin bundle as it does in HTTPX.
+      CONNECT responses are limited to 8 KiB and 100 headers. The origin parser allows
+      16,384 headers before betterlite applies its 64 KiB cap.
+    why: >-
+      Using reqwest keeps proxy negotiation and certificate verification in the shared HTTP stack.
+      HTTPcore accepts any 2xx CONNECT response. Its proxy TLS settings and roots
+      are defined at https://github.com/encode/httpcore/blob/1.0.9/httpcore/_sync/connection.py#L140-L147
+      and https://github.com/encode/httpcore/blob/1.0.9/httpcore/_ssl.py#L6-L9.
+      HTTPX configures origin trust at https://github.com/encode/httpx/blob/0.28.1/httpx/_config.py#L33-L40.
+      HTTPcore sets its header buffer limit at https://github.com/encode/httpcore/blob/1.0.9/httpcore/_sync/http11.py#L43-L63
+      and skips interim responses at https://github.com/encode/httpcore/blob/1.0.9/httpcore/_sync/http11.py#L170-L194.
+    link: https://github.com/encode/httpcore/blob/1.0.9/httpcore/_sync/http_proxy.py#L279-L299
+  - what: >-
+      Exchange requests advertise gzip and deflate. HTTPX can also advertise Brotli and Zstandard.
+      Mixed-case or stacked encodings can leave OAuth metadata compressed, and raw deflate can fail
+      while reading the body.
+    why: >-
+      Reqwest decodes a single lowercase gzip or zlib-wrapped deflate stream within the shared body
+      limit. HTTPX chains decoders at https://github.com/encode/httpx/blob/0.28.1/httpx/_models.py#L699-L719
+      and retries raw deflate at https://github.com/encode/httpx/blob/0.28.1/httpx/_decoders.py#L67-L76.
+    link: https://github.com/encode/httpx/blob/0.28.1/httpx/_client.py#L305-L313
+kept_bugs: []

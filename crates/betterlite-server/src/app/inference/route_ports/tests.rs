@@ -180,6 +180,44 @@ async fn rerank_retries_the_next_deployment() {
 }
 
 #[tokio::test]
+async fn rerank_follows_the_users_fallbacks() {
+    let upstream = serve_each(vec![
+        reply("500 fixture", &JSON_HEADERS, r#"{"error":"unavailable"}"#),
+        reply("200 fixture", &JSON_HEADERS, RERANKED),
+    ])
+    .unwrap();
+    let proxy = serve(
+        reply("200 fixture", &JSON_HEADERS, RERANKED),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let state = single_server("", &format!("http://{}", proxy.address));
+    state.shared.live_secrets.environment.lock().await.insert(
+        "HOSTED_VLLM_API_BASE".to_owned(),
+        format!("http://{}", upstream.address),
+    );
+    let body = r#"{
+        "model":"primary", "query":"q", "documents":["a","b"],
+        "user_config":{
+            "num_retries":0, "fallbacks":[{"primary":["secondary"]}],
+            "model_list":[
+                {"model_name":"primary","litellm_params":{"model":"hosted_vllm/first"}},
+                {"model_name":"secondary","litellm_params":{"model":"hosted_vllm/second"}}
+            ]
+        }
+    }"#;
+    let (status, bytes) = reranked(rerank::routes(&state), body).await;
+    assert_eq!(status, 200, "{bytes:?}");
+    let calls = upstream.finish().unwrap();
+    let [first, second] = calls.as_slice() else {
+        panic!("expected both user deployments");
+    };
+    assert!(first.body.contains("first"));
+    assert!(second.body.contains("second"));
+    assert!(matches!(proxy.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
 async fn rerank_uses_fallback_group() {
     let failing = reply(
         "500 fixture",
