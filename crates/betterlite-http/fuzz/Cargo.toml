@@ -15,7 +15,6 @@ cargo-fuzz = true
 betterlite-config = { path = "../../betterlite-config" }
 betterlite-http = { path = ".." }
 libfuzzer-sys = "0.4.9"
-time = "0.3.55"
 url = "2.5.8"
 
 [[bin]]

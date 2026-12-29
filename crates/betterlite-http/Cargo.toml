@@ -32,7 +32,6 @@ hex.workspace = true
 http = "1.5.0"
 http-body = "1.1.0"
 http-body-util = "0.1.5"
-httpdate = "1.0.3"
 hyper = { version = "1.12.0", features = ["client", "http1"] }
 hyper-util = { workspace = true, features = ["client-legacy", "tokio"] }
 idna = "1.1.0"
@@ -50,7 +49,6 @@ serde-saphyr.workspace = true
 serde_json = { version = "1.0.154", features = ["raw_value"] }
 sha2.workspace = true
 thiserror.workspace = true
-time = "0.3.55"
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "time"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "handshake", "rustls-tls-native-roots"] }
 tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }

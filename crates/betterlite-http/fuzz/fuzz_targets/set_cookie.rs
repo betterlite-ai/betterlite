@@ -4,7 +4,6 @@ use std::str;
 
 use betterlite_http::proxy::outbound::parse_redirect_cookie;
 use libfuzzer_sys::fuzz_target;
-use time::OffsetDateTime;
 use url::Url;
 
 fuzz_target!(|bytes: &[u8]| {
@@ -12,6 +11,6 @@ fuzz_target!(|bytes: &[u8]| {
         return;
     };
     if let Ok(url) = Url::parse("http://api.example.org:8000/v1/a%2fb/start") {
-        let _cookie = parse_redirect_cookie(text, &url, OffsetDateTime::UNIX_EPOCH);
+        let _cookie = parse_redirect_cookie(text, &url);
     }
 });

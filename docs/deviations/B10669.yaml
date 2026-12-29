@@ -1,17 +1,5 @@
 task: B10669
-deviations:
-  - what: A bare Max-Age invalidates only its own cookie.
-    why: >-
-      CPython raises TypeError on the missing value and HTTPX drops the whole
-      batch. Rejecting that field alone preserves valid routing cookies.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/common_utils.py#L324-L330
-  - what: >-
-      Clamp overflowing positive Max-Age values to the latest supported expiry
-      and retain valid sibling cookies.
-    why: >-
-      CPython raises OverflowError converting 309 nines to a float. Clamping
-      prevents HTTPX's loss of the entire batch, including the long-lived cookie.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/common_utils.py#L324-L330
+deviations: []
 kept_bugs:
   - what: >-
       The OpenAI client's cookie jar compares explicit Port lists with 80
