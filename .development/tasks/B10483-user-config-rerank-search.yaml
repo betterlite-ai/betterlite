@@ -191,6 +191,7 @@ oracle_cases:
   - tools/oracle/cases/routing/user-config-ops/systemone-user-router.yaml
 deviations: []
 out_of_scope:
+  - "Decoding request fallback objects beyond a plain model list (the first key of each object, key order through serde_json::Value, keys such as messages that are not targets) and the memory the order cache keeps per alias: B10673."
   - "The user router itself (key filter, the os.environ/ and Redis refusals, the config load, the build), UserRouterSource and the core port: B10467. The MessagesCallSteps routes: B10433. Pass-through and vector store search and create: B10458. Video and containers: B10459. Vector store update: B10484."
   - "Batches, files, fine-tuning and the A2A send: their handlers run common_processing_pre_call_logic and then call the router or the SDK themselves, never route_request (batches_endpoints/endpoints.py L263-L490, openai_files_endpoints/files_endpoints.py L1060-L1180, fine_tuning_endpoints/endpoints.py L125-L175, agent_endpoints/a2a_endpoints.py L782-L880), so user_config never reaches the branch there."
   - "The other route_request branches of the search and decisions dispatch (override merge, model not found): B8634 as it is written."
