@@ -138,21 +138,19 @@ class RouterCatalog:
         self._native_prefix: JsonValue = cfg.tag_routing_prefix
         self._ready = True
 
-    def _merge(self, fields: Sequence[str]) -> _Attributes:
-        self.model_list, self.model_names, raw = _CATALOG.validate_json(self._catalog.attributes())
-        self._native_prefix = raw["tag_routing_prefix"]
-        current = _Attributes.model_validate(self, from_attributes=True)
-        values: dict[str, JsonValue] = current.model_dump(include=current.model_fields_set)
-        values.update((name, raw[name]) for name in fields if name in raw)
-        return _Attributes.model_validate(values)
-
     @contextmanager
     def _change(self, fields: Sequence[str] = ()) -> Iterator[NativeRouterCatalog]:
+        current = _Attributes.model_validate(self, from_attributes=True)
+        values: dict[str, JsonValue] = current.model_dump(include=current.model_fields_set)
         with native_errors():
+            live = self._catalog
             try:
-                yield self._catalog
+                yield live
             finally:
-                cfg = self._merge(fields)
+                self.model_list, self.model_names, raw = _CATALOG.validate_json(live.attributes())
+                self._native_prefix = raw["tag_routing_prefix"]
+                values.update((name, raw[name]) for name in fields if name in raw)
+                cfg = _Attributes.model_validate(values)
                 self.num_retries, self.allowed_fails = cfg.num_retries, cfg.allowed_fails
                 self.timeout, self.cooldown_time = cfg.timeout, cfg.cooldown_time
                 if "max_retries" in cfg.model_fields_set:
@@ -250,7 +248,8 @@ class RouterCatalog:
                         continue
                     # The last pair controls activation. Seed the prior attribute only.
                     prior = (name, self._strategy_args)
-                    catalog.update_settings(to_json([prior, prior]).decode())
+                    seed: list[tuple[str, JsonValue]] = [prior, prior]
+                    catalog.update_settings(to_json(seed).decode())
                     self._strategy_args = _INFO.validate_python(value)
                 if name in {args_key, "routing_groups"}:
                     pending.append((name, value))
