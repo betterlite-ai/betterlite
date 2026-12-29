@@ -580,19 +580,18 @@ async fn expires_during_shared_read() {
 }
 
 #[rstest]
-#[case::shared_hit(199, true, 37.0_f64)]
-#[case::shared_miss(200, false, 20.0_f64)]
+#[case::shared_hit(199, 20.0_f64, 37.0_f64)]
+#[case::shared_miss(200, 20.0_f64, 20.0_f64)]
+#[case::short_write(200, 4.0_f64, 4.0_f64)]
 #[tokio::test]
-async fn write_during_promotion(#[case] count: u16, #[case] shared: bool, #[case] expected: f64) {
+async fn write_during_promotion(#[case] count: u16, #[case] duration: f64, #[case] expected: f64) {
     let ids = large_ids(count);
     let (promoted, pending) = ids.split_at(usize::from(count));
     let (_redis, mut reader, writer) = large_pool(&ids, Some("z0")).await;
     let clock = Arc::new(AtomicU32::new(3));
     let delayed = delay_last_read(&mut reader, &clock);
-    fill(&writer, promoted, Some("z0")).await;
-    if shared {
-        cool(&writer, "a", 37.0_f64).await;
-    }
+    // The last key has a shared value only when it follows 199 promoted records.
+    fill(&writer, &ids[..200], Some("z0")).await;
     let runtime = reader.token_limits.as_ref().unwrap();
     let reads = CooldownReads {
         service: Arc::clone(&runtime.cooldowns),
@@ -600,7 +599,7 @@ async fn write_during_promotion(#[case] count: u16, #[case] shared: bool, #[case
     assert_eq!(reads.cooling(promoted).await, promoted);
     let write = async {
         delayed.pending.notified().await;
-        cool(runtime, "a", 20.0_f64).await;
+        cool(runtime, "a", duration).await;
         delayed.resume.notify_one();
     };
     let response = exhausted(&reader, "emb", "5", LIMITED);
@@ -612,7 +611,8 @@ async fn write_during_promotion(#[case] count: u16, #[case] shared: bool, #[case
     assert_eq!(runtime.cooldowns.local_cooling_ids(&ids).unwrap(), ids[1..]);
     let cache = &runtime.cooldowns.cooldowns;
     let expiry = cache.local_expiries(pending).unwrap();
-    assert_eq!(expiry[0].unwrap().to_bits(), 23.0_f64.to_bits());
+    let deadline = duration.mul_add(1.0_f64, 3.0_f64);
+    assert_eq!(expiry[0].unwrap().to_bits(), deadline.to_bits());
     let records = cache.local_records(pending).unwrap();
     let seconds = records[0].as_ref().unwrap().cooldown_time;
     assert_eq!(seconds.to_bits(), expected.to_bits());
