@@ -11,11 +11,11 @@ mod tests;
 // ModelParameters exposes text fields only, so carry the full row identity on the private listing copy.
 pub(crate) const ROW_FINGERPRINT: &str = "_betterlite_listing_fingerprint";
 
-// A listing transports only the endpoint credentials. Keep other credentials out of
-// the normalizer's working copy and the copies made during wildcard expansion.
 pub(crate) fn row_parameters(mut raw: JsonObject) -> Result<ModelParameters, WildcardError> {
     let mut fields = JsonObject::new();
     let mut identity = JsonObject::new();
+
+    // Remove credentials first because the router normalizer clones every field.
     for name in CREDENTIAL_FIELDS {
         let Some(value) = raw
             .swap_remove(name)
