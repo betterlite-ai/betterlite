@@ -76,7 +76,13 @@ async fn logged_tools() {
         .await;
     tasks.shutdown().await;
     let events = capture.0.lock().unwrap();
-    for label in ["post", "call_mcp_tool", "list_mcp_tools"] {
-        assert!(events.iter().any(|entry| entry == label), "{events:?}");
-    }
+    let count = |label: &str| {
+        events
+            .iter()
+            .filter(|entry| entry.as_str() == label)
+            .count()
+    };
+    assert_eq!(count("post"), 1, "{events:?}");
+    assert_eq!(count("call_mcp_tool"), 1, "{events:?}");
+    assert!(count("list_mcp_tools") > 0, "{events:?}");
 }

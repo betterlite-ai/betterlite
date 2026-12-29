@@ -5,12 +5,17 @@ use super::{
 use crate::app::inference::router_completion::router_completion;
 use axum::http::StatusCode;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_sdk::call_setup::RequestMap;
+use rstest::rstest;
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 use tokio::task::JoinSet;
 
+#[rstest]
+#[case::pseudo("litellm_proxy/mcp/alpha")]
+#[case::absolute("https://gateway.example/mcp/alpha")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn router_binds_caller() {
+async fn router_binds_caller(#[case] url: &str) {
     let record = Arc::new(Record::default());
     let mut tasks = JoinSet::new();
     let (_app, state) = boot(&record, &mut tasks).await;
@@ -26,27 +31,21 @@ async fn router_binds_caller() {
     let allowed = caller(
         r#"{"user_id":"allowed","object_permission":{"object_permission_id":"grant","mcp_servers":["alpha"]}}"#,
     );
-    for url in [
-        "litellm_proxy/mcp/alpha",
-        "https://gateway.example/mcp/alpha",
-    ] {
-        let request = serde_json::from_value(json!({
-            "model":"mcp-model","messages":[{"role":"user","content":"go"}],
-            "tools":[{"type":"mcp","server_label":"alpha","server_url":url}]
-        }))
-        .unwrap();
-        let Err(error) = router.acompletion(request, None, Some(&denied)).await else {
-            panic!("restricted caller reached the model")
-        };
-        assert_eq!(error.class.metadata().status_code, 403);
-        assert!(record.actions.lock().unwrap().is_empty());
-    }
-    let direct = serde_json::from_value(json!({
+    let request: RequestMap = serde_json::from_value(json!({
         "model":"mcp-model","messages":[{"role":"user","content":"go"}],
-        "tools":[{"type":"mcp","server_label":"alpha","server_url":"litellm_proxy/mcp/alpha","require_approval":"never"}]
-    })).unwrap();
+        "tools":[{"type":"mcp","server_label":"alpha","server_url":url,"require_approval":"never"}]
+    }))
+    .unwrap();
+    let Err(error) = router
+        .acompletion(request.clone(), None, Some(&denied))
+        .await
+    else {
+        panic!("restricted caller reached the model")
+    };
+    assert_eq!(error.class.metadata().status_code, 403);
+    assert!(record.actions.lock().unwrap().is_empty());
     router
-        .acompletion(direct, None, Some(&allowed))
+        .acompletion(request, None, Some(&allowed))
         .await
         .unwrap();
     assert_eq!(

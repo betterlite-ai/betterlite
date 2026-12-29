@@ -686,23 +686,20 @@ async fn mixed_toolset_and_direct() {
         permissions: applied.context.as_ref(),
         servers: None,
     };
-    let allowed = ports.allowed_servers(&input).await.unwrap();
-    let mut ids: Vec<_> = allowed
-        .iter()
-        .map(|server| server.fields.server_id.as_str())
-        .collect();
-    ids.sort_unstable();
-    assert_eq!(ids, ["beta-id", direct]);
+    let mut allowed = ports.allowed_servers(&input).await.unwrap();
+    allowed.sort_unstable_by(|left, right| left.fields.name.cmp(&right.fields.name));
+    let [alpha, beta] = allowed.as_slice() else {
+        panic!("expected exactly the directly named server and the toolset server")
+    };
+    assert_eq!(alpha.fields.server_id, direct);
+    assert_eq!(beta.fields.server_id, "beta-id");
     let services = ports.services().unwrap();
     let access = Access(&services, input.permissions);
-    for server in &allowed {
-        let grants = access.tools(server, input.auth).await.unwrap();
-        if server.fields.server_id == "beta-id" {
-            assert_eq!(grants, Some(vec![String::from("echo")]));
-        } else {
-            assert!(grants.is_none());
-        }
-    }
+    assert!(access.tools(alpha, input.auth).await.unwrap().is_none());
+    assert_eq!(
+        access.tools(beta, input.auth).await.unwrap(),
+        Some(vec![String::from("echo")])
+    );
     pair.close().await;
 }
 
