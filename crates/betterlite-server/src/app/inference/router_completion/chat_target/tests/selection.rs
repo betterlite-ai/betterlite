@@ -42,10 +42,12 @@ router_settings: {{timeout: 8, num_retries: 0}}", upstream.address
     let deployment = attempt_row(row);
     *handle.catalog.write().unwrap() = Arc::new(catalog);
     check_replacement(&router, &deployment, &target(&state)).await;
-    router
-        .acompletion(chat_request(), None, None)
-        .await
-        .unwrap();
+    let mut request = chat_request();
+    request.insert(
+        "api_base".to_owned(),
+        Json::Text("http://127.0.0.1:1/v1".to_owned()),
+    );
+    router.acompletion(request, None, None).await.unwrap();
     assert_bearer(upstream, "new-key");
 }
 
@@ -159,12 +161,17 @@ async fn check_replacement(
 ) {
     let mut request = chat_request();
     request.insert(STARTUP_INDEX.to_owned(), Json::Number(Number::from(0_u32)));
+    request.insert(
+        "base_url".to_owned(),
+        Json::Text("https://unused.example".to_owned()),
+    );
     router
         .parts
         .clients
         .update(deployment, &mut request)
         .unwrap();
     assert_eq!(request[STARTUP_INDEX], Json::Null);
+    assert!(!request.contains_key("base_url"));
     assert_eq!(
         request["timeout"],
         serde_json::from_str::<Json>("8.0").unwrap()

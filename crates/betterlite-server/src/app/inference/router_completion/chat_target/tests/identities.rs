@@ -7,6 +7,8 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 use betterlite_http_fixture::error::FixtureError;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve_each;
 use betterlite_models::decisions::Json;
 use betterlite_provider::bedrock_dispatch::runtime::identity;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
@@ -21,7 +23,9 @@ use betterlite_sdk::router_completion::types::{AsyncAnswer, Deployment};
 use rstest::rstest;
 use tower::ServiceExt as _;
 
-use super::{ChatTarget, Leg, answering, assert_bearer, attempt, installed, target, upsert};
+use super::{
+    ANSWER, ChatTarget, Leg, answering, assert_bearer, attempt, installed, target, upsert,
+};
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::chat_stream::tests::booted;
 use crate::app::inference::completion_target::targets::DeploymentPick;
@@ -967,8 +971,9 @@ async fn cached_clients_follow_the_selected_destination() {
 }
 
 #[tokio::test]
-async fn caller_base_and_key_apply_only_to_the_routed_attempt() {
-    let configured = answering();
+async fn caller_key_applies_once_at_the_selected_endpoint() {
+    let response = reply("200 OK", &[("content-type", "application/json")], ANSWER);
+    let configured = serve_each(vec![response.clone(), response]).unwrap();
     let alternate = answering();
     let state = installed(configured.address);
     let router = router_completion(&state).unwrap().completion;
@@ -978,10 +983,14 @@ async fn caller_base_and_key_apply_only_to_the_routed_attempt() {
     request.insert("api_key".to_owned(), Json::Text("override-key".to_owned()));
     let answer = router.acompletion(request, None, None).await.unwrap();
     assert_provider_reply(answer, "dep-one");
-    assert_bearer(alternate, "override-key");
     router
         .acompletion(chat_request(), None, None)
         .await
         .unwrap();
-    assert_bearer(configured, "startup-key");
+    let sent = configured.finish().unwrap();
+    let first = sent[0].head.to_lowercase();
+    let second = sent[1].head.to_lowercase();
+    assert!(first.contains("authorization: bearer override-key"));
+    assert!(second.contains("authorization: bearer startup-key"));
+    assert!(matches!(alternate.finish(), Err(FixtureError::NoRequest)));
 }

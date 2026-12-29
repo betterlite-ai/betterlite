@@ -8,8 +8,6 @@ use betterlite_models::decisions::Json;
 use betterlite_models::params::{ParameterError, ParameterMapping};
 use betterlite_models::resolution::{ResolutionError, ResolutionRequest, ResolvedModel, resolve};
 use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_router::fallback_attempts::metadata::router_metadata_key;
-use betterlite_router::model_catalog_lookup::fields::text as field;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_setup::function_setup::environment::{
@@ -184,20 +182,6 @@ pub(super) fn apply_timeout(
     Ok(())
 }
 
-fn apply_endpoint(request: &RequestMap, deployment: &mut ChatDeployment) -> Result<(), CallError> {
-    let channel = router_metadata_key(field(request, "original_function"));
-    if request.contains_key(STARTUP_INDEX)
-        && let Some(base) = field(request, "api_base")
-        && let Some(Json::Object(metadata)) = request.get(channel)
-        && field(metadata, "api_base") != Some(base)
-    {
-        deployment
-            .override_base(base)
-            .map_err(CompletionError::Deployment)?;
-    }
-    Ok(())
-}
-
 impl ChatTarget {
     pub(super) async fn dispatch(
         &self,
@@ -205,8 +189,7 @@ impl ChatTarget {
         logging: Option<&LoggingHandle>,
         attempt: Attempt,
     ) -> Result<CallOutcome, CallError> {
-        let mut deployment = self.pick(&request)?;
-        apply_endpoint(&request, &mut deployment)?;
+        let deployment = self.pick(&request)?;
         let id = &deployment.model_id;
         let calls = self.attempt_calls(id, &request).await?;
         request.shift_remove(STARTUP_INDEX);

@@ -114,6 +114,9 @@ impl DeploymentClients for TimedClients {
     // This is the last step before finish_arguments merges the caller's keys into the deployment.
     fn update(&self, deployment: &Deployment, request: &mut RequestMap) -> Result<(), RouterError> {
         self.inner.update(deployment, request)?;
+        // B303 keeps credentials on the selected upstream even when a caller supplies another URL.
+        request.shift_remove("api_base");
+        request.shift_remove("base_url");
         let stream = matches!(request.get("stream"), Some(Json::Bool(true)));
         let applied = self.inner.source.current()?.applied_settings();
         let router = applied.router_timeouts(self.timeouts);
