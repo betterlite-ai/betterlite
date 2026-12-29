@@ -19,7 +19,7 @@ use betterlite_streaming::provider_chunk_decode::wrapper::{StreamWrapper, Wrappe
 use betterlite_streaming::stream_chunk_shaping::records::{self, JsonValue, StreamChunk};
 use betterlite_streaming::stream_chunk_shaping::usage_totals::calculate_total_usage;
 use betterlite_streaming::stream_usage_assembly::wire::Usage;
-use betterlite_streaming::streamed_response_assembly::response::Response;
+use betterlite_streaming::streamed_response_assembly::{records::Chunk, response::Response};
 use betterlite_tokenizer::count::request::Message;
 use betterlite_tokenizer::engine::{Engine, assets, tiktoken::TiktokenEngine};
 use betterlite_tokenizer::selection::openai_tokenizer_encoding_name;
@@ -106,20 +106,20 @@ fn assembled_usage(
     catalog: &ModelCatalog,
 ) -> Option<Usage> {
     let first = chunks.first()?;
-    let model = first.model.as_str();
-    let encoding = openai_tokenizer_encoding_name(model, catalog);
+    let encoding = openai_tokenizer_encoding_name(&first.model, catalog);
     let engine = TiktokenEngine::from_bpe_file(encoding, &assets::bundled(encoding)?).ok()?;
     let counter = CollectedCounter {
         engine: Engine::Tiktoken(Arc::new(engine)),
     };
-    let projected: Vec<_> = to_value(chunks).and_then(from_value).ok()?;
+    let mut projected: Vec<Chunk> = to_value(chunks).and_then(from_value).ok()?;
+    projected.first_mut()?.hidden_params = Some(JsonValue::Object(first.hidden_params.clone()));
     let assembled = assemble_collected(&projected, &counter, first.created).ok()??;
     let Response::Chat(chat) = assembled else {
         return None;
     };
     let mut usage = chat.usage;
     if first.usage.is_none() {
-        let count = || count_messages(&counter, model, Some(messages)).unwrap_or_default();
+        let count = || count_messages(&counter, &first.model, Some(messages)).unwrap_or_default();
         usage.prompt_tokens = reserved.unwrap_or_else(count);
         usage.total_tokens = usage.prompt_tokens.checked_add(usage.completion_tokens)?;
     }

@@ -618,6 +618,10 @@ async fn usage_rebuilds_the_delta_with_provider() {
         assert_eq!(chunks.len(), 3);
         assert_eq!(chunks[0].choices[0].delta.content.as_deref(), Some("hi"));
         assert!(chunks.iter().all(|chunk| chunk.model == model));
+        let usage = chunks[2].usage.as_ref().unwrap();
+        assert_eq!(usage.prompt_tokens, 21);
+        assert_eq!(usage.completion_tokens, 1);
+        assert_eq!(usage.total_tokens, 22);
         for chunk in chunks {
             assert_eq!(chunk.hidden_params["model_id"].as_str(), Some("east"));
             assert_eq!(
@@ -712,6 +716,12 @@ async fn supplied_chunk_byte_limit_is_inclusive() {
     let call = supplied_request(chunk);
     let chunks = mock_chunks(harness.target().call(call.clone(), None).await.unwrap());
     assert_eq!(chunks.len(), 2);
+    let accepted = harness
+        .async_target()
+        .call(call.clone(), None)
+        .await
+        .unwrap();
+    assert_eq!(mock_chunks(accepted), chunks);
     harness.stream_bytes = harness.stream_bytes.checked_sub(1).unwrap();
     let sync = harness.target().call(call.clone(), None).await.unwrap_err();
     let asynchronous = harness.async_target().call(call, None).await.unwrap_err();
@@ -744,6 +754,12 @@ async fn supplied_chunk_choice_limit_is_inclusive() {
         Some("assistant")
     );
     assert_eq!(chunks[0].choices[1].delta.role, None);
+    let accepted = harness
+        .async_target()
+        .call(many_choices(128), None)
+        .await
+        .unwrap();
+    assert_eq!(mock_chunks(accepted), chunks);
     let sync = harness
         .target()
         .call(many_choices(129), None)
@@ -771,10 +787,18 @@ async fn oversized_mock_precedes_preparation(
 ) {
     let mut harness = Harness::new();
     harness.stream_bytes = limit;
-    let mut call = many_choices(choices);
-    call.shift_remove("model");
-    let error = harness.target().call(call, None).await.unwrap_err();
-    assert!(class_message(&error.class).contains(message));
+    let mut missing_model = many_choices(choices);
+    missing_model.shift_remove("model");
+    let mut invalid_model = many_choices(choices);
+    invalid_model.insert(String::from("model"), Json::Bool(true));
+    for call in [missing_model, invalid_model] {
+        let sync = harness.target().call(call.clone(), None).await.unwrap_err();
+        let asynchronous = harness.async_target().call(call, None).await.unwrap_err();
+        for error in [sync, asynchronous] {
+            assert_eq!(class_status(&error.class), Some(400));
+            assert!(class_message(&error.class).contains(message));
+        }
+    }
 }
 
 #[tokio::test]

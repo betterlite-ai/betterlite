@@ -1,4 +1,4 @@
-use super::error::{CompletionCallError, into_call_error};
+use super::error::{CompletionCallError, into_call_error, parse_args};
 use super::retry;
 use super::target::CompletionTarget;
 use crate::call_setup::RequestMap;
@@ -127,10 +127,8 @@ impl CallTarget for AsyncCompletionTarget<'_> {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        let encoded = serde_json::to_value(&request)
-            .map_err(|error| self.async_error(&CompletionCallError::from(error), "", None))?;
-        let args: CompletionArgs = serde_json::from_value(encoded)
-            .map_err(|error| self.async_error(&CompletionCallError::from(error), "", None))?;
+        let args: CompletionArgs = parse_args(&request, self.inner.stream_bytes)
+            .map_err(|error| self.async_error(&error, "", None))?;
         let model = args.model.clone().unwrap_or_default();
         let preparing = prepare_acompletion(&args, &self.inner.settings, &self.inner.ports);
         let prepared = Box::pin(preparing)
