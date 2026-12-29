@@ -252,24 +252,31 @@ fn embedding_default_wire_types(#[case] options: &str, #[case] expected: JsonVal
     );
 }
 
+const TITAN: &str = "amazon.titan-embed-text-v2:0";
+const NOVA: &str = "amazon.nova-2-multimodal-embed-v1";
+
 #[rstest]
-#[case::titan_native_wins("encoding_format: float, embeddingTypes: [binary, float]", &[], (false, false), json!({"embeddingTypes":["binary","float"]}))]
-#[case::nova_native_wins("dimensions: 1024, embedding_dimension: 256", &[], (false, false), json!({"embedding_dimension":256}))]
-#[case::titan_request("encoding_format: float, dimensions: 512", &["embeddingTypes", "encoding_format", "dimensions"], (true, false), json!({"dimensions":512}))]
-#[case::nova_request("encoding_format: float, dimensions: 1024", &["embedding_dimension", "encoding_format", "dimensions"], (false, true), json!({"encoding_format":"float"}))]
-#[case::alias_only("dimensions: 1024", &["encoding_format", "dimensions"], (false, false), json!({"dimensions":1024}))]
+#[case::titan_native_wins(TITAN, "encoding_format: float, embeddingTypes: [binary, float]", &[], (false, false), json!({"embeddingTypes":["binary","float"]}))]
+#[case::nova_native_wins(NOVA, "dimensions: 1024, embedding_dimension: 256", &[], (false, false), json!({"embedding_dimension":256}))]
+#[case::titan_request(TITAN, "encoding_format: float, dimensions: 512", &["embeddingTypes", "encoding_format", "dimensions"], (true, false), json!({"dimensions":512}))]
+#[case::nova_request(NOVA, "encoding_format: float, dimensions: 1024", &["embedding_dimension", "encoding_format", "dimensions"], (false, true), json!({"encoding_format":"float"}))]
+#[case::alias_only(NOVA, "dimensions: 1024", &["encoding_format", "dimensions"], (false, false), json!({"dimensions":1024}))]
+#[case::cohere("cohere.embed-v4:0", "encoding_format: float, dimensions: 1024", &["encoding_format", "dimensions", "embeddingTypes", "embedding_dimension"], (false, false), json!({"encoding_format":"float","dimensions":1024}))]
+#[case::titan_other_key(TITAN, "dimensions: 1024, embedding_dimension: 256", &["dimensions"], (false, false), json!({"dimensions":1024,"embedding_dimension":256}))]
+#[case::nova_other_key(NOVA, "encoding_format: float, embeddingTypes: [binary]", &["encoding_format"], (false, false), json!({"encoding_format":"float","embeddingTypes":["binary"]}))]
 fn bedrock_overrides_follow_the_selected_defaults_and_request(
+    #[case] model: &str,
     #[case] options: &str,
     #[case] request: &[&str],
     #[case] suppressed: (bool, bool),
     #[case] expected: JsonValue,
 ) {
     let source = format!(
-        "model_list:\n- model_name: emb\n  litellm_params: {{model: bedrock/amazon.titan-embed-text-v2, {options}}}"
+        "model_list:\n- model_name: emb\n  litellm_params: {{model: 'bedrock/{model}', {options}}}"
     );
     let mut defaults = settings(&source, &[]).unwrap().embeddings.pop().unwrap();
     assert_eq!(
-        defaults.bedrock_overrides(&|key| request.contains(&key)),
+        defaults.bedrock_overrides(model, &|key| request.contains(&key)),
         suppressed
     );
     assert_eq!(serde_json::to_value(defaults).unwrap(), expected);
