@@ -4,7 +4,7 @@ import importlib
 import inspect
 import subprocess
 import sys
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
 from copy import deepcopy
 from functools import partial
@@ -88,7 +88,7 @@ EMPTY_PLUGINS: Final[list[router_types.RoutingPlugin]] = []
 
 
 @contextmanager
-def discarding(router: ReferenceRouter) -> Iterator[ReferenceRouter]:
+def discarding(router: ReferenceRouter) -> Generator[ReferenceRouter, None, None]:
     try:
         yield router
     finally:

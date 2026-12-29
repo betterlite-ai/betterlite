@@ -1,13 +1,11 @@
 import asyncio
 import json
-from collections.abc import Mapping
 from contextlib import closing
 from http import HTTPStatus
-from typing import Protocol, runtime_checkable
 
 import pytest
 import test_text_completion as text
-from pydantic import JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from typing_extensions import override
 
 from betterlite._native import NativeRouter, NativeRouterEndpoints
@@ -23,6 +21,11 @@ from betterlite.exceptions import (
 )
 from betterlite.exceptions._openai_base import APIStatusError
 from betterlite.types.utils import TextCompletionResponse
+
+
+class StreamMetadata(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    hidden: dict[str, JsonValue] = Field(alias="_hidden_params")
 
 
 @pytest.mark.parametrize("override", [True, False, None])
@@ -93,12 +96,9 @@ def test_stream_credential_id() -> None:
 
 async def check_credential_identity(router: RouterEndpoints) -> None:
     configured = await router.atext_completion("public", "hello", stream=True)
-    match configured:
-        case TextCompletionStreamWrapper(_hidden_params=hidden) as stream:
-            assert hidden["model_id"] == "east"
-            await stream.aclose()
-        case object():
-            pytest.fail("expected a text stream")
+    stream = require_text_stream(configured)
+    assert StreamMetadata.model_validate(stream).hidden["model_id"] == "east"
+    await stream.aclose()
     first = await credential_id(router, "sk-override")
     assert first != "east"
     assert await credential_id(router, "sk-override") == first
@@ -108,12 +108,10 @@ async def check_credential_identity(router: RouterEndpoints) -> None:
 
 async def credential_id(router: RouterEndpoints, key: str) -> JsonValue:
     answer = await router.atext_completion("public", "hello", stream=True, api_key=key)
-    match answer:
-        case TextCompletionStreamWrapper(_hidden_params=hidden) as stream:
-            await stream.aclose()
-            return hidden["model_id"]
-        case object():
-            pytest.fail("expected a text stream")
+    stream = require_text_stream(answer)
+    hidden = StreamMetadata.model_validate(stream).hidden
+    await stream.aclose()
+    return hidden["model_id"]
 
 
 def test_complete_override() -> None:
@@ -126,9 +124,7 @@ async def text_parts(router: RouterEndpoints) -> list[str]:
     answer = await router.atext_completion("public", "hello", stream=True, complete_response=False)
     stream = require_text_stream(answer)
     parts = [chunk.choices[0].text async for chunk in stream]
-    match stream:
-        case TextCompletionStreamWrapper(_hidden_params=hidden):
-            assert "usage" not in hidden
+    assert "usage" not in StreamMetadata.model_validate(stream).hidden
     return [part for part in parts if part]
 
 
@@ -150,9 +146,8 @@ class OpeningErrorHandler(text.TextHandler):
         self.wfile.write(body)
 
 
-@runtime_checkable
-class HasErrorHeaders(Protocol):
-    headers: Mapping[str, str] | None
+class ErrorHeaders(BaseModel):
+    headers: dict[str, str] | None = None
 
 
 @pytest.mark.parametrize(("status", "error_type"), [
@@ -171,11 +166,9 @@ def test_opening_error_headers(status: HTTPStatus, error_type: type[APIStatusErr
     assert error.response is not None
     assert error.response.headers["retry-after"] == "7"
     assert error.response.headers["x-vendor"] == "vendor"
-    match error:
-        case HasErrorHeaders(headers=headers) if headers is not None:
-            assert "x-vendor" not in {name.lower() for name in headers}
-        case APIStatusError():
-            pass
+    headers = ErrorHeaders.model_validate(error, from_attributes=True).headers
+    if headers is not None:
+        assert "x-vendor" not in {name.lower() for name in headers}
 
 
 async def read_opening_error(
