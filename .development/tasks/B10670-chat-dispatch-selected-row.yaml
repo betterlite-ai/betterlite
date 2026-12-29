@@ -22,6 +22,11 @@ description: >-
   all use that same ID.
 scope:
   paths:
+    - "crates/betterlite-provider/src/bedrock_dispatch/gateway.rs"
+    - "crates/betterlite-provider/src/bedrock_dispatch/credentials.rs"
+    - "crates/betterlite-provider/src/bedrock_dispatch/request.rs"
+    - "crates/betterlite-provider/src/bedrock_dispatch/wire.rs"
+    - "crates/betterlite-provider/src/bedrock_dispatch/converse.rs"
     - "crates/betterlite-server/src/state/bedrock_runtime.rs"
     - "crates/betterlite-server/src/routes/chat/streaming.rs"
     - "crates/betterlite-server/src/server/chat_setup/entry.rs"
