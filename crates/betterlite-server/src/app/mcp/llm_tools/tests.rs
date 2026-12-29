@@ -138,6 +138,7 @@ impl ServerHandler for Echo {
 }
 fn model_reply(body: &JsonValue, first: bool) -> Response {
     let chat = body.get("messages").is_some();
+    let created = 1_700_000_000_i64;
     let data = if chat {
         let (message, reason) = if first {
             let name = logging::chosen_name(body);
@@ -150,14 +151,14 @@ fn model_reply(body: &JsonValue, first: bool) -> Response {
         } else {
             (json!({"role":"assistant","content":"finished"}), "stop")
         };
-        json!({"id":"chatcmpl-model","created":1700000000,"model":"gpt-4o","object":"chat.completion","choices":[{"index":0,"message":message,"finish_reason":reason}]})
+        json!({"id":"chatcmpl-model","created":created,"model":"gpt-4o","object":"chat.completion","choices":[{"index":0,"message":message,"finish_reason":reason}]})
     } else {
         let item = if first {
             json!({"id":"fc_1","type":"function_call","status":"completed","call_id":"call_1","name":"alpha-echo","arguments":"{}"})
         } else {
             json!({"id":"msg_1","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"finished","annotations":[]}]})
         };
-        json!({"id":"resp_one","object":"response","created_at":1700000000,"model":"gpt-4o","status":"completed","output":[item],"parallel_tool_calls":true,"tool_choice":"auto","tools":[],"usage":{"input_tokens":2,"output_tokens":1,"total_tokens":3}})
+        json!({"id":"resp_one","object":"response","created_at":created,"model":"gpt-4o","status":"completed","output":[item],"parallel_tool_calls":true,"tool_choice":"auto","tools":[],"usage":{"input_tokens":2,"output_tokens":1,"total_tokens":3}})
     };
     if body["stream"] != true {
         return Json(data).into_response();
@@ -475,6 +476,13 @@ async fn chat_auto_executes() {
 async fn chat_auto_streams() {
     let record = Arc::default();
     let body = exchange("/v1/chat/completions", true, &record).await;
+    let first = body
+        .lines()
+        .find_map(|line| line.strip_prefix("data:"))
+        .unwrap();
+    let frame: JsonValue = serde_json::from_str(first).unwrap();
+    assert!(frame.get("hidden_params").is_none());
+    assert!(frame.get("provider_specific_fields").is_none());
     assert!(body.contains("mcp_tool_calls") && body.contains("mcp_list_tools"));
     assert!(body.contains("finished") && body.contains("[DONE]"));
     assert_eq!(

@@ -36,7 +36,7 @@ use std::{fmt::Display, sync::Arc};
 pub(crate) struct ChatMcpCall {
     server: Arc<ServerState>,
     deployment: ChatDeployment,
-    runner: PortRunner<McpLlmTools<Json>>,
+    runner: Arc<PortRunner<McpLlmTools<Json>>>,
     plan: Arc<ChatMcpPlansResult<Json>>,
     context: Arc<CallContext>,
     headers: Arc<ArcSwap<HeaderMap>>,
@@ -142,7 +142,7 @@ impl ChatMcpCall {
         Ok(Arc::new(Self {
             server: Arc::clone(&step.server),
             deployment: deployment.clone(),
-            runner,
+            runner: Arc::new(runner),
             plan: Arc::new(plan),
             context: Arc::new(context),
             headers: Arc::default(),
@@ -255,8 +255,7 @@ fn stream_answer(transport: ChatMcpCall, first: Reply<'static>) -> ChatStreamAns
                     }
                 }
                 let mut frame: JsonMap = serde_json::from_value(serde_json::to_value(&chunk).map_err(stream_error)?).map_err(stream_error)?;
-                frame.shift_remove("hidden_params");
-                frame.shift_remove("provider_specific_fields");
+                frame.retain(|name, _| !matches!(name.as_str(), "hidden_params" | "provider_specific_fields"));
                 let json = serde_json::to_string(&frame).map_err(stream_error)?;
                 yield format!("data: {json}\n\n").into_bytes();
             }
