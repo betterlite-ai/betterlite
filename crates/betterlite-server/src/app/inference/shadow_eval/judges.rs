@@ -2,9 +2,11 @@ use std::sync::{Arc, PoisonError};
 use std::time::Instant;
 
 use async_trait::async_trait;
+use betterlite_http::user_url::httpx_url::HttpxUrl;
 use betterlite_logging::logging_pre_post::masking::mask_api_base;
 use betterlite_logging::logging_state::updates::{CallUpdate, update_environment_variables};
 use betterlite_models::decisions::Json;
+use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
@@ -135,6 +137,30 @@ struct JudgeEnvironment<'call> {
     api_base: String,
 }
 
+pub(super) fn judge_api_base(deployment: &ChatDeployment) -> String {
+    let Provider::OpenAi { .. } = &deployment.provider else {
+        return mask_api_base(&deployment.api_base);
+    };
+    let Ok(mut base) = HttpxUrl::parse(&deployment.api_base) else {
+        return mask_api_base(&deployment.api_base);
+    };
+    // The deployment stores the base without its query. Its endpoint still has both URL suffixes.
+    base.query = deployment.endpoint.query().map(str::to_owned);
+    base.fragment = deployment.endpoint.fragment().map(str::to_owned);
+    // OpenAI appends to HTTPX raw_path, which includes the query and uses "/" for an empty path.
+    match &mut base.query {
+        Some(query) if !query.ends_with('/') => {
+            if base.path.is_empty() {
+                base.path.push('/');
+            }
+            query.push('/');
+        }
+        None if !base.path.is_empty() && !base.path.ends_with('/') => base.path.push('/'),
+        Some(_) | None => {}
+    }
+    mask_api_base(&base.href())
+}
+
 impl CompletionLogging for JudgeEnvironment<'_> {
     fn update_environment(&self, update: &EnvironmentUpdate<'_>) {
         let provider = update
@@ -185,7 +211,7 @@ impl SdkJudge {
         // The deployment has resolved environment defaults that the SDK arguments can omit.
         let environment = JudgeEnvironment {
             handle,
-            api_base: mask_api_base(&deployment.api_base),
+            api_base: judge_api_base(&deployment),
         };
         let calls = Arc::clone(&client.calls);
         let mut inner = client.target(deployment, &bridge, &deadline, calls)?;
