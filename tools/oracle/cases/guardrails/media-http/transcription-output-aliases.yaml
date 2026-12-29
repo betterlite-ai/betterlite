@@ -22,6 +22,13 @@ config: |-
         api_base: "{{upstream}}/v1"
         guardrails: []
   guardrails:
+    - guardrail_name: transcription-input
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: pre_call
+        default_on: true
+        api_base: "{{upstream}}"
+        api_key: oracle-input-key
     - guardrail_name: transcript-output
       litellm_params:
         guardrail: generic_guardrail_api
@@ -64,7 +71,7 @@ steps:
         headers: {content-type: application/json}
         body: {action: GUARDRAIL_INTERVENED, texts: ["The vault code is [redacted]."]}
     compare: &transcript_then_scan
-      headers: [content-type, x-litellm-call-id]
+      headers: [content-type, x-litellm-call-id, x-litellm-applied-guardrails]
       headers_present: []
       upstream_headers: [authorization, content-type, x-api-key]
       ignore: []
@@ -130,12 +137,12 @@ steps:
         x-litellm-call-id: oracle-call-transcription-double
         x-litellm-trace-id: oracle-trace-transcription-double
       body_kind: multipart
-      body:
+      body: &double_form
         parts:
           - {name: model, text: whisper-double}
           - {name: response_format, text: json}
           - {name: file, filename: clip.mp3, content_type: audio/mpeg, fixture: guardrail-media/clip.mp3}
-    upstream:
+    upstream: &double_answers
       - status: 200
         headers: {content-type: application/json}
         body: {text: "Unlock door 2 with 7731.", usage: {type: duration, seconds: 2}}
@@ -145,7 +152,28 @@ steps:
       - status: 200
         headers: {content-type: application/json}
         body: {action: GUARDRAIL_INTERVENED, texts: ["Unlock [door] with [code]."]}
+    capture:
+      - {name: chained_guards, pointer: /headers/x-litellm-applied-guardrails}
     compare: *transcript_then_scan
+  - name: chained-guardrails-without-caller-trace
+    request:
+      method: POST
+      path: /audio/transcriptions
+      headers:
+        authorization: Bearer sk-test
+        host: localhost
+        x-litellm-call-id: oracle-call-transcription-generated
+      body_kind: multipart
+      body: *double_form
+    upstream: *double_answers
+    compare:
+      headers: [content-type, x-litellm-call-id, x-litellm-applied-guardrails]
+      headers_present: []
+      upstream_headers: [authorization, content-type, x-api-key]
+      ignore:
+        - {pointer: /upstream/1/body/litellm_trace_id, why: Each gateway generates its own trace UUID for the call.}
+        - {pointer: /upstream/2/body/litellm_trace_id, why: Each gateway generates its own trace UUID for the call.}
+      body: whole
   - name: empty-list-selects-neither-guardrail
     request:
       method: POST
@@ -164,5 +192,5 @@ steps:
     upstream:
       - status: 200
         headers: {content-type: application/json}
-        body: {text: "Original transcript."}
+        body: {text: "Original transcript.", usage: {type: duration, seconds: 1}}
     compare: *transcript_then_scan
