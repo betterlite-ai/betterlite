@@ -7,6 +7,7 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::Provider;
+use betterlite_provider::provider::embedding::Adapter;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use rstest::rstest;
 
@@ -15,6 +16,7 @@ use super::{
 };
 use crate::proxy_router::tests::router_over;
 use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, json, posted};
+use crate::routes::embeddings::read_through::spec_adapter;
 use crate::routes::tests::executor_and_shared;
 use crate::state::ServerState;
 
@@ -69,6 +71,48 @@ fn invalid_embedding_defaults_name_the_field(#[case] option: &str, #[case] field
     };
     let error = loader.load(&source).unwrap_err();
     assert!(error.to_string().contains(field), "{error}");
+}
+
+#[test]
+fn embedding_default_debug_redacts_configured_headers() {
+    let config = config_for(
+        "model_list:\n- model_name: emb\n  litellm_params: {model: huggingface/org/embed, headers: {authorization: private}}",
+    );
+    let defaults = &config.sections.deployment_request_params.embeddings[0];
+    assert_eq!(format!("{defaults:?}"), "EmbeddingDefaults");
+}
+
+#[rstest]
+#[case::declared("{model: org/embed, custom_llm_provider: huggingface}", Some("hub"))]
+#[case::prefixed(
+    "{model: huggingface/org/embed, custom_llm_provider: huggingface}",
+    Some("hub")
+)]
+#[case::inferred(
+    "{model: amazon.titan-embed-text-v2:0, custom_llm_provider: ''}",
+    Some("bedrock")
+)]
+#[case::legacy("{model: openai/text-embedding-3-small}", None)]
+fn spec_adapter_respects_the_declared_provider(
+    #[case] params: &str,
+    #[case] expected: Option<&str>,
+) {
+    let state = state_for(&config_for(""));
+    let spec = DeploymentSpec::new(
+        "emb".to_owned(),
+        serde_saphyr::from_str(params).unwrap(),
+        JsonObject::new(),
+        JsonObject::new(),
+        String::new,
+    )
+    .unwrap();
+    let adapter = spec_adapter(&spec, &state.executor.model_cost);
+    match (adapter, expected) {
+        (Some(Adapter::HuggingFace), Some("hub"))
+        | (Some(Adapter::Bedrock), Some("bedrock"))
+        | (None, None) => {}
+        (other, _) => panic!("unexpected adapter selection, present={}", other.is_some()),
+    }
 }
 
 #[rstest]
