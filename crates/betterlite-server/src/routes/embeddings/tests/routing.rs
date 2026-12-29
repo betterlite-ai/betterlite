@@ -132,6 +132,18 @@ async fn priority_uses_the_team_public_member_name() {
 }
 
 #[rstest]
+#[case::global(GLOBAL)]
+#[case::team(&PRIVATE.replace("team_id: blue, team_public_model_name: served", "team_id: red, team_public_model_name: 'emb-*'"))]
+#[tokio::test]
+async fn wildcard_matches_do_not_dispatch_embeddings(#[case] rows: &str) {
+    let app = catalog_app(rows, "", RED);
+    let request = r#"{"model":"emb-item","input":"hello"}"#;
+    let answer = post(app, request, StatusCode::BAD_REQUEST).await;
+    let reply: ErrorEnvelope = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(reply.error.message, litellm_text("emb-item"));
+}
+
+#[rstest]
 #[case::teamless("{}", GLOBAL, false)]
 #[case::other_team(RED, GLOBAL, false)]
 #[case::viewer(r#"{"user_role":"proxy_admin_viewer"}"#, GLOBAL, false)]
