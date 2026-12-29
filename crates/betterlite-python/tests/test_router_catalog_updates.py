@@ -15,9 +15,9 @@ from test_router_calls import PROMPT, hidden
 from test_router_catalog import LATENCY, MODELS, PARAMS, POOL, AuthBucket, Peer, compare_settings
 
 import betterlite
-import betterlite._settings.callbacks as callbacks
 from betterlite import Router
 from betterlite._completion.arguments import JSON_OBJECT
+from betterlite._settings import callbacks
 from betterlite._settings.callbacks import Callback
 from betterlite.exceptions import BadRequestError
 from betterlite.types.router import RetryPolicy, RouterRateLimitError, RoutingStrategy
@@ -544,25 +544,34 @@ def test_settings_direct_alias(routers: tuple[Router, Peer]) -> None:
     router, reference = routers
     for target in routers:
         target.update_settings(model_group_alias={"old": "red"})
-        target.model_group_alias = {"green": "red"}
+    router.model_group_alias = {"green": "red"}
+    aliases = router.model_group_alias
+    reference.model_group_alias = {"green": "red"}
+    for target in routers:
         target.update_settings(timeout=5)
     assert router.get_model_names() == reference.get_model_names() == ["green", "red", "blue"]
     assert router.get_model_list() == reference.get_model_list()
+    aliases["yellow"] = "red"
+    reference.model_group_alias["yellow"] = "red"
+    assert router.get_model_names() == reference.get_model_names()
+    assert router.get_model_list() == reference.get_model_list()
+    router.model_group_alias = {}
+    reference.model_group_alias = {}
     for target in routers:
-        target.model_group_alias = {}
         target.update_settings(timeout=8)
     assert router.get_model_list() == reference.get_model_list()
     assert router.get_model_names() == reference.get_model_names() == ["red", "blue"]
 
 
-def test_settings_rejected_timeout() -> None:
-    router = cases.EarlyReader(timeout=5, retry_policy=RetryPolicy(DefaultRetries=1))
+@pytest.mark.parametrize("initial", [5, 13.5])
+def test_settings_rejected_timeout(initial: float) -> None:
+    router = cases.EarlyReader(timeout=initial, retry_policy=RetryPolicy(DefaultRetries=1))
     with pytest.raises(ValueError, match="timeout"):
         router.update_settings(timeout=-1)
     assert JSON_OBJECT.validate_json(router.reader.get_settings()) == router.early
     router.update_settings(num_retries=5)
     router.reset()
-    assert (router.timeout, router.num_retries, router.retry_policy) == (5, 5, None)
+    assert (router.timeout, router.num_retries, router.retry_policy) == (initial, 5, None)
     assert JSON_OBJECT.validate_json(router.reader.get_settings()) == {
         **router.early, "num_retries": 5, "retry_policy": None,
     }
