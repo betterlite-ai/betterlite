@@ -2,14 +2,14 @@ import asyncio
 import importlib
 from copy import deepcopy
 from enum import Enum
-from typing import Final
+from typing import Final, Protocol
 
 import litellm
 import pytest
 import test_router_catalog as cases
 from litellm.exceptions import BadRequestError as ReferenceBadRequest
 from opentelemetry.trace import INVALID_SPAN_CONTEXT, NonRecordingSpan
-from pydantic import BaseModel, Field, InstanceOf, JsonValue, TypeAdapter
+from pydantic import JsonValue, TypeAdapter
 from test_router_calls import PROMPT, hidden
 from test_router_catalog import (
     LATENCY,
@@ -26,7 +26,6 @@ from test_router_catalog import (
 import betterlite
 from betterlite import Router
 from betterlite._completion.arguments import JSON_OBJECT
-from betterlite._settings import callbacks
 from betterlite._settings.callbacks import Callback
 from betterlite.exceptions import BadRequestError
 from betterlite.types.router import (
@@ -350,6 +349,17 @@ class TestCatalog:
         assert latency.routing_strategy_args == args
         self.assert_latency(10)
 
+    @pytest.mark.parametrize("size", [-1, 0, 1])
+    def test_settings_latency_size(self, latency: Router | Peer, size: int) -> None:
+        args: dict[str, JsonValue] = {"ttl": 20, "max_latency_list_size": size}
+        latency.update_settings(routing_strategy_args=args)
+        assert latency.routing_strategy_args == args
+        expected = {**args, "lowest_latency_buffer": 0, "ttft_percentile": None}
+        assert latency.get_settings()["routing_strategy_args"] == expected
+        latency.update_settings(routing_strategy="simple-shuffle")
+        latency.update_settings(routing_strategy=LATENCY, routing_strategy_args=args)
+        assert latency.get_settings()["routing_strategy_args"] == expected
+
     def test_settings_clear_latency(self, latency: Router | Peer) -> None:
         latency.update_settings(routing_strategy_args=None)
         assert latency.routing_strategy_args is None
@@ -593,25 +603,26 @@ def test_settings_reset(routers: tuple[Router, Peer], direct: float | None) -> N
         assert (view["timeout"], router.timeout) == (direct, direct)
 
 
-class CallbackLists(BaseModel):
-    success: InstanceOf[list[Callback]] = Field(alias="_async_success_callback")
-    failure: InstanceOf[list[Callback]] = Field(alias="_async_failure_callback")
+class CallbackLists(Protocol):
+    _async_success_callback: list[Callback]
+    _async_failure_callback: list[Callback]
+
+
+class PackageCallbacks(CallbackLists):
+    def after_reset(self: CallbackLists, router: Router) -> tuple[list[Callback], list[Callback]]:
+        success, failure = self._async_success_callback, self._async_failure_callback
+        try:
+            self._async_success_callback = ["sentry"]
+            self._async_failure_callback = ["sentry"]
+            router.reset()
+            return self._async_success_callback, self._async_failure_callback
+        finally:
+            self._async_success_callback, self._async_failure_callback = success, failure
 
 
 def test_settings_async_callbacks() -> None:
-    router = Router()
-    before = CallbackLists.model_validate(betterlite, from_attributes=True)
-    # Reload both modules to bind fresh callback lists on the package after router import.
-    importlib.reload(callbacks)
-    importlib.reload(betterlite)
-    current = CallbackLists.model_validate(betterlite, from_attributes=True)
-    assert current.success is not before.success
-    assert current.failure is not before.failure
-    current.success.append("sentry")
-    current.failure.append("sentry")
-    router.reset()
-    after = CallbackLists.model_validate(betterlite, from_attributes=True)
-    assert after.success == after.failure == []
+    success, failure = PackageCallbacks.after_reset(betterlite, Router())
+    assert success == failure == []
 
 
 def test_settings_models(routers: tuple[Router, Peer]) -> None:
@@ -673,6 +684,27 @@ def test_settings_alias_collision(routers: tuple[Router, Peer]) -> None:
     assert router.get_model_names() == reference.get_model_names() == ["blue", "red", "blue"]
     assert router.get_model_list() == reference.get_model_list()
     assert router.get_model_list("blue") == reference.get_model_list("blue")
+
+
+@pytest.mark.parametrize("invalidate", ["edit", "rebuild"])
+def test_settings_cached_group(routers: tuple[Router, Peer], invalidate: str) -> None:
+    router, reference = routers
+    for target in routers:
+        target.update_settings(routing_groups=cases.SHUFFLE)
+        assert target.get_model_names() == ["pool", "red", "blue"]
+        target.model_group_alias = {"pool": "blue"}
+        target.reset()
+    assert router.get_model_list("pool") == reference.get_model_list("pool")
+    expected = ["pool", "pool", "red", "blue"]
+    assert router.get_model_names() == reference.get_model_names() == expected
+    assert router.get_model_list() == reference.get_model_list()
+    for target in routers:
+        if invalidate == "edit":
+            target.delete_deployment("red-1")
+        else:
+            target.update_settings(routing_groups=[])
+    assert router.get_model_list() == reference.get_model_list()
+    assert router.get_model_names().count("pool") == reference.get_model_names().count("pool") == 1
 
 
 def test_settings_direct_alias(routers: tuple[Router, Peer]) -> None:
@@ -749,8 +781,10 @@ def test_settings_metadata(monkeypatch: pytest.MonkeyPatch, routers: tuple[Route
     row: dict[str, JsonValue] = {
         "model_name": "red", "litellm_params": PARAMS, "model_info": {**info, "team_id": None},
     }
-    routers[1].set_model_list([deepcopy(row)])
-    for target in (Router([row]), routers[1]):
+    router, reference = Router([row]), routers[1]
+    reference.set_model_list([deepcopy(row)])
+    for target in (router, reference):
+        target.model_group_alias = {"nick": "red"}
         for action in ("initial", "update", "reset"):
             if action == "update":
                 target.update_settings(timeout=5)
@@ -759,6 +793,10 @@ def test_settings_metadata(monkeypatch: pytest.MonkeyPatch, routers: tuple[Route
             assert target.model_names == {"red"}
             assert info.items() <= target.model_list[0]["model_info"].items()
             assert "team_id" not in target.model_list[0]["model_info"]
+            for name in (None, "nick"):
+                alias = target.get_model_list(name)[0]
+                assert alias["model_name"] == "nick"
+                assert info.items() <= JSON_OBJECT.validate_python(alias["model_info"]).items()
         target.set_model_list([])
         assert (target.model_list, target.model_names) == ([], set())
 
