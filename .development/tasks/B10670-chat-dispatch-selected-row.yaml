@@ -136,6 +136,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
+  - "PTU deployment normalization (bedrock identity.rs) and the wildcard provider override in chat_target.rs: B10702. This task keeps main's behavior there."
   - "Per-attempt Bedrock signing credentials for the selected row on streaming calls (a typed field on Deployment::aws_environment, the betterlite-bedrock live_reads carrier, removing the JSON relay in router_completion/identity.rs): B10696. Bedrock streaming keeps main's credential path in this task."
   - Keep catalog indexing, PTU validation, routing weights, SDK dispatch and the HTTP route unchanged.
 pitfalls:
