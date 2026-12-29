@@ -9,6 +9,7 @@ use betterlite_router::lar1_routing::metadata::Lar1Metadata;
 use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_router::model_group_info::fields::text_list;
 use betterlite_router::model_group_usage::access_filter::KeyGrants;
+use betterlite_router::router_core::route::RouteRequest;
 use betterlite_router::router_core::{error::RoutingError, pipeline::StrategyRoute as Route};
 use betterlite_router::static_eligibility::error::EligibilityError;
 use betterlite_router::static_eligibility::request::RequestFacts as Facts;
@@ -34,6 +35,7 @@ pub(super) struct Selection {
 }
 #[derive(Default, Deserialize)]
 pub(super) struct Options {
+    model: Option<String>,
     instructions: Option<String>,
     tools: Option<Vec<Json>>,
     system: Option<Json>,
@@ -65,15 +67,47 @@ impl Options {
     }
     pub(super) fn grants(&self, bucket: &str) -> Option<KeyGrants> {
         let key = self.principal(bucket)?;
-        let names = |field: &'static str| {
-            key.get(field)
-                .and_then(|value| text_list(value, field).ok())
-                .unwrap_or_default()
+        let names = |field: &str| {
+            let Some(Json::List(items)) = key.get(field) else {
+                return Vec::new();
+            };
+            items
+                .iter()
+                .filter_map(|item| {
+                    let Json::Text(name) = item else { return None };
+                    Some(name.clone())
+                })
+                .collect()
         };
         Some(KeyGrants {
             models: names("models"),
             team_models: names("team_models"),
         })
+    }
+    pub(super) fn apply_team_name<'req>(&'req self, request: &mut RouteRequest<'req>) {
+        let Authority {
+            team_id: None,
+            proxy_admin: true,
+        } = request.authority
+        else {
+            return;
+        };
+        let requested = self.model.as_deref().or_else(|| {
+            ["metadata", "litellm_metadata"]
+                .into_iter()
+                .find_map(|bucket| {
+                    let Json::Object(fields) = self.prompt.get(bucket)? else {
+                        return None;
+                    };
+                    text(fields, "model_group")
+                })
+        });
+        // The admin exception requires an explicit name, even after lookup found a team row.
+        if let Some(model) = requested {
+            request.model = model;
+        } else {
+            request.authority.proxy_admin = false;
+        }
     }
     pub(super) fn authority(&self) -> Authority<'_> {
         let buckets = ["metadata", "litellm_metadata"];

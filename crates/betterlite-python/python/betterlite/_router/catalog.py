@@ -40,8 +40,10 @@ class _Span(Protocol):
     def is_recording(self) -> bool: ...
 
 
-_Bucket: TypeAlias = Mapping[str, BaseModel | JsonValue | _Span]
-_Request: TypeAlias = Mapping[str, JsonValue | _Bucket | models.RoutingStrategy | set[str]]
+_Field: TypeAlias = BaseModel | JsonValue | _Span
+_Bucket: TypeAlias = Mapping[str, _Field | Mapping[str, _Field]]
+_Request: TypeAlias = Mapping[str, JsonValue | _Bucket | models.RoutingStrategy | set[str] | _Span]
+_PARENT: Final = "litellm_parent_otel_span"
 _Limit: TypeAlias = tuple[str, float, bool, list[str], list[str]]
 _Rows: TypeAlias = list[dict[str, JsonValue]]
 _Catalog: TypeAlias = tuple[list[CatalogRow], set[str], _Attributes]
@@ -75,11 +77,19 @@ def _selection_errors() -> Iterator[None]:
 def _selection(model: str, messages: Messages | None, inputs: str | list[JsonValue] | None,
                request: _Request, *, specific: bool | None) -> str:
     options = dict(request)
+    options.pop(_PARENT, None)
+    match request.get("litellm_params"):
+        case {"metadata": Mapping() as metadata} as params:
+            clean: dict[str, _Field] = dict(metadata)
+            clean.pop(_PARENT, None)
+            options["litellm_params"] = {**params, "metadata": clean}
+        case object():
+            pass
     for name in ("metadata", "litellm_metadata"):
         match request.get(name):
             case Mapping() as bucket:
-                row: dict[str, BaseModel | JsonValue | _Span] = dict(bucket)
-                row.pop("litellm_parent_otel_span", None)
+                row: dict[str, _Field | Mapping[str, _Field]] = dict(bucket)
+                row.pop(_PARENT, None)
                 if (key := row.get("user_api_key_auth")) is not None:
                     keep = {"models", "team_models"}
                     match key:
