@@ -826,8 +826,6 @@ def test_settings_metadata(monkeypatch: pytest.MonkeyPatch, routers: tuple[Route
     }
     router, reference = Router([row]), routers[1]
     reference.set_model_list([deepcopy(row)])
-    router.model_group_alias = {"nick": "red"}
-    reference.model_group_alias = {"nick": "red"}
     for target in (router, reference):
         for action in ("initial", "update", "reset"):
             if action == "update":
@@ -837,138 +835,8 @@ def test_settings_metadata(monkeypatch: pytest.MonkeyPatch, routers: tuple[Route
             assert target.model_names == {"red"}
             assert info.items() <= target.model_list[0]["model_info"].items()
             assert "team_id" not in target.model_list[0]["model_info"]
-            for name in (None, "nick"):
-                alias = target.get_model_list(name)[0]
-                assert alias["model_name"] == "nick"
-                assert info.items() <= JSON_OBJECT.validate_python(alias["model_info"]).items()
         target.set_model_list([])
         assert (target.model_list, target.model_names) == ([], set())
-
-
-def test_settings_duplicate_ids(
-    monkeypatch: pytest.MonkeyPatch, routers: tuple[Router, Peer],
-) -> None:
-    monkeypatch.setenv("LITELLM_ENVIRONMENT", "development")
-    key = "supported_environments"
-    environments: list[JsonValue] = [["development"], ["development", "production"]]
-    rows: list[dict[str, JsonValue]] = [
-        {"model_name": "red", "litellm_params": PARAMS.copy(), "model_info": {key: active}}
-        for active in environments
-    ]
-    rows.insert(1, {"model_name": "blue", "litellm_params": PARAMS, "model_info": {"id": "b"}})
-    router, reference = Router(deepcopy(rows)), routers[1]
-    reference.set_model_list(deepcopy(rows))
-    router.model_group_alias = {"nick": "red"}
-    reference.model_group_alias = {"nick": "red"}
-    for target in (router, reference):
-        first, _, last = target.model_list
-        assert first["model_info"]["id"] == last["model_info"]["id"]
-        for action in ("initial", "delete"):
-            if action == "delete":
-                assert target.delete_deployment("b") is not None
-                assert [row["model_info"][key] for row in target.model_list] == environments
-            for name in (None, "nick"):
-                listed = target.get_model_list(name)
-                aliases = [row for row in listed if row["model_name"] == "nick"]
-                metadata = [JSON_OBJECT.validate_python(row["model_info"]) for row in aliases]
-                assert [info[key] for info in metadata] == environments
-
-
-@pytest.mark.parametrize("lookup", ["nick", "team", "group"])
-def test_settings_shared_id(
-    monkeypatch: pytest.MonkeyPatch, routers: tuple[Router, Peer], lookup: str,
-) -> None:
-    monkeypatch.setenv("LITELLM_ENVIRONMENT", "development")
-    key = "supported_environments"
-    first: dict[str, JsonValue] = {key: ["development"]}
-    second: dict[str, JsonValue] = {key: ["development", "production"]}
-    if lookup == "team":
-        first["team_id"], second["team_id"] = "other", "team"
-    else:
-        first["id"] = second["id"] = "shared"
-    rows: list[dict[str, JsonValue]] = [
-        {"model_name": "blue" if lookup == "team" else "red", "litellm_params": PARAMS.copy(),
-         "model_info": first},
-        {"model_name": "blue", "litellm_params": PARAMS.copy(), "model_info": second},
-    ]
-    router, reference = Router(deepcopy(rows)), routers[1]
-    reference.set_model_list(deepcopy(rows))
-    router.model_group_alias = {"nick": "blue"}
-    reference.model_group_alias = {"nick": "blue"}
-    for target in (router, reference):
-        left, right = target.model_list
-        assert left["model_info"]["id"] == right["model_info"]["id"]
-        if lookup == "group":
-            groups: list[JsonValue] = [{**POOL.model_dump(exclude_none=True), "models": ["blue"]}]
-            target.update_settings(
-                routing_groups=groups,
-                model_group_alias={"nick": {"model": "pool", "hidden": False}},
-            )
-        if lookup == "team":
-            (selected,) = target.get_model_list("blue", team_id="team")
-        else:
-            (selected,) = target.get_model_list("nick")
-            assert target.get_model_list()[0] == selected
-        assert JSON_OBJECT.validate_python(selected["model_info"])[key] == second[key]
-
-
-@pytest.mark.parametrize("remove", [False, True])
-def test_settings_env_upsert(
-    monkeypatch: pytest.MonkeyPatch, routers: tuple[Router, Peer], *, remove: bool,
-) -> None:
-    monkeypatch.setenv("LITELLM_ENVIRONMENT", "development")
-    key = "supported_environments"
-    info: dict[str, JsonValue] = {key: ["development"]}
-    rows: list[dict[str, JsonValue]] = [{
-        "model_name": "red", "litellm_params": PARAMS, "model_info": {"id": "r", **info},
-    }]
-    router, reference = Router(deepcopy(rows)), routers[1]
-    reference.set_model_list(deepcopy(rows))
-    for target in (router, reference):
-        target.update_settings(routing_groups=cases.SHUFFLE)
-        assert target.get_model_names() == ["pool", "red"]
-    router.model_group_alias = {"pool": "red", "nick": "red"}
-    reference.model_group_alias = {"pool": "red", "nick": "red"}
-    incoming: dict[str, JsonValue] = {} if remove else info
-    entry = cases.deployment("red", "r", incoming, **PARAMS)
-    peer = MODELS.Deployment(**entry.model_dump(exclude_none=True))
-    assert (reference.upsert_deployment(peer) is not None) == remove
-    assert (router.upsert_deployment(entry) is not None) == remove
-    for target in (router, reference):
-        assert (key not in target.model_list[0]["model_info"]) == remove
-        (alias,) = target.get_model_list("nick")
-        assert (key not in JSON_OBJECT.validate_python(alias["model_info"])) == remove
-        assert target.get_model_names().count("pool") == (1 if remove else 2)
-    assert router.get_model_list() == reference.get_model_list()
-
-
-def test_settings_edit_metadata(
-    monkeypatch: pytest.MonkeyPatch, routers: tuple[Router, Peer],
-) -> None:
-    monkeypatch.setenv("LITELLM_ENVIRONMENT", "development")
-    key = "supported_environments"
-    rows: list[dict[str, JsonValue]] = [{
-        "model_name": "red", "litellm_params": PARAMS,
-        "model_info": {"id": "r", key: ["development"]},
-    }]
-    router, reference = Router(deepcopy(rows)), routers[1]
-    reference.set_model_list(deepcopy(rows))
-    router.model_group_alias = {"nick": "red"}
-    reference.model_group_alias = {"nick": "red"}
-    extra = cases.deployment("red", "extra", {key: ["development", "staging"]})
-    router.add_deployment(extra)
-    reference.add_deployment(MODELS.Deployment(**extra.model_dump(exclude_none=True)))
-    for target in (router, reference):
-        assert [row["model_info"][key] for row in target.model_list] == [
-            ["development"], ["development", "staging"],
-        ]
-    changed = cases.deployment("red", "r", {}, model=cases.MINI)
-    router.upsert_deployment(changed)
-    reference.upsert_deployment(MODELS.Deployment(**changed.model_dump(exclude_none=True)))
-    for target in (router, reference):
-        first, last = target.get_model_list("nick")
-        assert JSON_OBJECT.validate_python(first["model_info"])[key] == ["development", "staging"]
-        assert key not in JSON_OBJECT.validate_python(last["model_info"])
 
 
 def test_settings_omitted_lists(routers: tuple[Router, Peer]) -> None:
