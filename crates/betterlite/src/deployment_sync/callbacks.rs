@@ -179,9 +179,13 @@ impl CallbackState {
         previous: Registration,
     ) -> Registration {
         let before = self.lists.entries();
-        if CallbackName::from_name(callback).is_some() {
+        if let Some(name) = CallbackName::from_name(callback) {
             for event in setting.events() {
-                self.lists.add_custom_logger(callback, *event);
+                if let (CallbackName::Vantage, Some(vantage)) = (name, &self.vantage) {
+                    vantage.publish(*event);
+                } else {
+                    self.lists.add_custom_logger(callback, *event);
+                }
             }
         } else {
             self.lists.add_name(setting.existing_list(), callback);

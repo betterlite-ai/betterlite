@@ -222,6 +222,7 @@ fn install(jobs: &Jobs<'_>, engines: EngineSetup, config: &Config, env: &Env) {
     let lock = Arc::clone(&jobs.model.spend_leases.manager);
     VantageEvents {
         loggers: Arc::clone(&jobs.assembled.shared.vantage_loggers),
+        registry: Arc::clone(&jobs.assembled.shared.callbacks),
         build: Box::new(move |environment| {
             let pod_lock = Arc::clone(&lock);
             let deps = FocusLoggerDeps {

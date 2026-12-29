@@ -61,9 +61,10 @@ fn focus_logger(factory: FakeFocusFactory) -> Arc<FocusLogger<FakeFocusFactory>>
     }
 }
 
-fn events(exports: &TestExports) -> VantageEvents {
+fn events(exports: &TestExports, registry: CallbackRegistry) -> VantageEvents {
     let factory = exports.focus_factory.clone();
     VantageEvents {
+        registry: Arc::new(RwLock::new(registry)),
         loggers: Arc::clone(&exports.vantage_loggers),
         build: Box::new(move |environment| {
             let deps = focus_deps(factory.clone());
@@ -77,7 +78,8 @@ fn events(exports: &TestExports) -> VantageEvents {
 async fn bind_yaml(exports: &TestExports) {
     let mut settings = Settings::default();
     settings.callbacks.extend((exports.names)().await.names);
-    let _registration = bind(events(exports), &settings, &exports.environment);
+    let source = events(exports, CallbackRegistry::new(100));
+    let _registration = bind(source, &settings, &exports.environment);
 }
 
 struct TestLogger(CallbackName);
@@ -106,10 +108,11 @@ fn shared_state(
     settings: &Settings,
 ) -> (CallbackState, Arc<dyn CallbackLists>) {
     let registry = CallbackRegistry::new(100).with_resolver(Arc::new(TestResolver));
+    let source = events(exports, registry);
     let original: Arc<dyn CallbackLists> =
-        Arc::new(RegistryCallbackLists::new(Arc::new(RwLock::new(registry))));
+        Arc::new(RegistryCallbackLists::new(Arc::clone(&source.registry)));
     let mut state = CallbackState::new(Arc::clone(&original));
-    state.vantage = Some(bind(events(exports), settings, &exports.environment));
+    state.vantage = Some(bind(source, settings, &exports.environment));
     (state, original)
 }
 
@@ -161,7 +164,7 @@ impl VantageExportLogger for TransferLogger {
 #[test]
 fn exports_during_event_transfers() {
     let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
-    let mut source = events(&exports);
+    let mut source = events(&exports, CallbackRegistry::new(100));
     let env = &exports.environment;
     let loggers = &exports.vantage_loggers;
     let probe = Arc::new(TransferLogger {
@@ -279,24 +282,35 @@ fn failed_yaml_logger_can_retry_on_sync() {
     settings.success_callback.push("vantage".to_owned());
     let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
     let loggers = &exports.vantage_loggers;
-    let registry = Arc::new(RwLock::new(CallbackRegistry::new(100)));
-    let mut state = CallbackState::new(Arc::new(RegistryCallbackLists::new(registry)));
+    let source = events(&exports, CallbackRegistry::new(100));
+    let registry = Arc::clone(&source.registry);
+    let lists: Arc<dyn CallbackLists> = Arc::new(RegistryCallbackLists::new(registry));
+    let mut state = CallbackState::new(Arc::clone(&lists));
     let invalid = environment_from(&[("FOCUS_CRON_OFFSET", "soon")]);
-    state.vantage = Some(bind(events(&exports), &settings, &invalid));
+    state.vantage = Some(bind(source, &settings, &invalid));
     assert!(loggers.snapshot().is_empty());
     let config = serde_json::from_str(r#"{"success_callback":["vantage"]}"#).unwrap();
     state
         .sync_with_environment(Some(&config), &invalid)
         .unwrap();
     assert!(loggers.snapshot().is_empty());
+    assert!(lists.entries().is_empty());
     let corrected = environment_from(&[("FOCUS_CRON_OFFSET", "5")]);
     state
         .sync_with_environment(Some(&config), &corrected)
         .unwrap();
     assert!(loggers.has_registered_in(VantageCallbackList::Success));
     assert!(loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
+    assert!(matches!(
+        lists.entries().as_slice(),
+        [
+            (CallbackList::SuccessCallback, CallbackEntry::Logger(first)),
+            (CallbackList::AsyncSuccessCallback, CallbackEntry::Logger(second))
+        ] if first == second && first.class_name == "vantage"
+    ));
     state.sync_with_environment(None, &corrected).unwrap();
     assert!(loggers.snapshot().is_empty());
+    assert!(lists.entries().is_empty());
 }
 
 fn single_focus_logger(exports: &TestExports) -> Arc<FocusLogger<FakeFocusFactory>> {

@@ -1,20 +1,26 @@
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use async_trait::async_trait;
 use betterlite_config::sections::callback_settings::Settings as CallbackSettings;
 use betterlite_db::finops::vantage_settings::get_vantage_settings;
+use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::finops::cloudzero::delivery::transport::{BillingTransport, Clock};
 use betterlite_logging::finops::focus::engine::ExportSettings;
 use betterlite_logging::focus_records::destinations::FocusTimeWindow;
+use betterlite_logging::registry::CallbackRegistry;
+use betterlite_logging::registry::identity::CallbackIdentity;
+use betterlite_logging::registry::phases::CallbackList;
+use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_server_spend::finops::cloudzero_settings::is_cloudzero_setup;
 use betterlite_server_spend::finops::focus::export::{FocusEngineFactory, FocusExporter};
 use betterlite_server_spend::finops::mavvrik::export::MavvrikEngineFactory;
 use betterlite_server_spend::finops::vantage::export::VantageExportLogger;
 use betterlite_server_spend::finops::vantage::settings::VantageLoggerParams;
 use betterlite_server_spend::finops::vantage::store::VantageCallbackList;
-use betterlite_server_spend::finops::vantage_settings::is_vantage_setup_in_db;
+use betterlite_server_spend::finops::vantage_settings::{VANTAGE_CALLBACK, is_vantage_setup_in_db};
 use futures_util::future::Shared;
+use indexmap::IndexMap;
 use tokio::sync::{Mutex as AsyncMutex, OnceCell};
 
 use super::super::super::ports::{
@@ -93,6 +99,7 @@ type BuildLogger = Box<dyn Fn(&Env) -> Option<Instance> + Send + Sync>;
 
 pub struct VantageEvents {
     pub loggers: Arc<VantageLoggers>,
+    pub registry: Arc<RwLock<CallbackRegistry>>,
     pub build: BuildLogger,
 }
 
@@ -125,18 +132,19 @@ pub(crate) fn bind(
     }
 }
 
+// Like the catalog's Vantage logger, this callback exports spend rows and handles no request events.
+struct VantageCallback;
+
+impl CallbackLogger for VantageCallback {
+    fn callback_name(&self) -> &str {
+        VANTAGE_CALLBACK
+    }
+}
+
 impl VantageRegistration {
     pub(crate) fn sync(&mut self, requested: &BTreeSet<CallbackEvent>, env: &Env) -> bool {
         let loggers = &self.events.loggers;
-        self.database.retain(|event| {
-            if requested.contains(event) {
-                return true;
-            }
-            for list in event_lists(*event) {
-                let _removed = loggers.remove_from_list(list);
-            }
-            false
-        });
+        // Publish replacements first so a manual export can always select the logger during a transfer.
         for &event in requested {
             let lists = event_lists(event);
             if lists.iter().any(|&list| loggers.has_registered_in(list)) {
@@ -153,7 +161,40 @@ impl VantageRegistration {
             }
             self.database.insert(event);
         }
+        self.database.retain(|event| {
+            if requested.contains(event) {
+                return true;
+            }
+            for list in event_lists(*event) {
+                let _removed = loggers.remove_from_list(list);
+            }
+            false
+        });
         true
+    }
+
+    // The first sync precedes the server resolver. Leave YAML entries to server startup.
+    pub(crate) fn publish(&self, event: CallbackEvent) {
+        if !self.database.contains(&event) {
+            return;
+        }
+        let list = match event {
+            CallbackEvent::Success => CallbackList::Success,
+            CallbackEvent::Failure => CallbackList::Failure,
+        };
+        let identity = CallbackIdentity {
+            class_name: VANTAGE_CALLBACK.to_owned(),
+            attributes: IndexMap::new(),
+        };
+        let sink = CallbackSink::Logger(Arc::new(VantageCallback));
+        let mut registry = self
+            .events
+            .registry
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let registration = registry.register(identity, sink, list);
+        drop(registry);
+        tracing::debug!(?registration, ?event, "Vantage callback registration");
     }
 }
 
