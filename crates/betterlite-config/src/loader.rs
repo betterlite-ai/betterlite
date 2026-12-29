@@ -13,12 +13,14 @@ use tracing::dispatcher::{get_default, set_default};
 
 use crate::providers::bedrock::request_policy::metadata_fields;
 use crate::providers::vertex::gemini_live_defer_setup;
-use crate::raw::{RawConfig, RawGeneral, RawLiteLlm, RawNumber, RawRouter};
+use crate::raw::{RawConfig, RawDeployment, RawGeneral, RawLiteLlm, RawNumber, RawRouter};
 use crate::resolve::{parse_float, parse_integer, resolve_number as number, resolve_secret};
 use crate::secret_codec::general_settings;
 use crate::sections::RawSections;
 use crate::sections::custom_dimensions::LoadError;
-use crate::types::{Config, GeneralSettings, LiteLlmSettings, Loaded, ProxyTrust, RouterSettings};
+use crate::types::{
+    Config, GeneralSettings, LiteLlmSettings, Loaded, ModelDeployment, ProxyTrust, RouterSettings,
+};
 mod deployment;
 pub mod startup;
 mod tests;
@@ -72,7 +74,6 @@ pub enum ConfigError {
         source: io::Error,
     },
 }
-
 impl ConfigError {
     #[must_use]
     pub const fn category(&self) -> &'static str {
@@ -89,7 +90,6 @@ impl ConfigError {
         }
     }
 }
-
 pub struct ConfigLoader<L> {
     pub lookup: L,
 }
@@ -154,6 +154,10 @@ where
     Ok((value, ignored))
 }
 
+pub fn parse_deployment(source: &str, lookup: Lookup<'_>) -> Result<ModelDeployment, ConfigError> {
+    let (row, _) = parse_view::<RawDeployment>(source)?;
+    convert_deployment(row, 0, lookup)
+}
 // a key is unknown when every view ignored it or one of its parents; only the outermost such paths are reported
 pub(crate) fn unknown_paths(views: &[BTreeSet<String>]) -> Vec<String> {
     let mut unknown = BTreeSet::new();
@@ -187,7 +191,6 @@ struct DropParamsLookup<'lookup> {
     lookup: Lookup<'lookup>,
     enabled: bool,
 }
-
 impl EnvironmentLookup for DropParamsLookup<'_> {
     fn lookup(&self, name: &str) -> Option<String> {
         if name == "LITELLM_DROP_PARAMS" {
@@ -200,7 +203,6 @@ impl EnvironmentLookup for DropParamsLookup<'_> {
         self.lookup.system_home()
     }
 }
-
 fn convert(raw: RawConfig, loaded: Loaded, lookup: Lookup<'_>) -> Result<Config, ConfigError> {
     let mut model_list = Vec::with_capacity(raw.model_list.len());
     for (index, deployment) in raw.model_list.into_iter().enumerate() {
@@ -224,7 +226,6 @@ fn convert_general(raw: RawGeneral, lookup: Lookup<'_>) -> Result<GeneralSetting
         lookup,
     ))
 }
-
 fn convert_router(raw: RawRouter, lookup: Lookup<'_>) -> Result<RouterSettings, ConfigError> {
     let integer = |value: Option<RawNumber>, path: &str| number(value, path, lookup, parse_integer);
     let float = |value: Option<RawNumber>, path: &str| number(value, path, lookup, parse_float);
@@ -241,7 +242,6 @@ fn convert_router(raw: RawRouter, lookup: Lookup<'_>) -> Result<RouterSettings, 
         fallbacks: raw.fallbacks,
     })
 }
-
 fn convert_litellm(raw: RawLiteLlm, lookup: Lookup<'_>) -> Result<LiteLlmSettings, ConfigError> {
     let retries_path = "litellm_settings.num_retries";
     let timeout_path = "litellm_settings.request_timeout";

@@ -106,6 +106,8 @@ pub(super) fn gateway_context(
     }
 }
 pub(super) struct Gateway<'call> {
+    pub root: &'call str,
+    pub log: Option<&'call dyn ToolCallLog>,
     pub backend: &'call dyn GatewayBackend,
     pub context: OperationContext,
     pub servers: OnceCell<Vec<MCPServer>>,
@@ -113,12 +115,15 @@ pub(super) struct Gateway<'call> {
 }
 
 fn port_error(error: GatewayError) -> Error {
-    let detail = if let GatewayError::Http { detail, .. } = error {
-        http_detail_message(&detail)
+    let detail = if let GatewayError::Http { detail, .. } = &error {
+        http_detail_message(detail)
     } else {
         error.to_string()
     };
-    Error { detail }
+    Error {
+        detail,
+        gateway: Some(Box::new(error)),
+    }
 }
 #[async_trait]
 impl McpOperations for Gateway<'_> {
@@ -134,7 +139,7 @@ impl McpOperations for Gateway<'_> {
             client_ip: self.context.client_ip.as_deref(),
             proxy_mode,
         };
-        let listing = self.backend.list_tools(call, false).await;
+        let listing = self.backend.list_at_root(call, self.root).await;
         Ok(listing.map_err(port_error)?.tools)
     }
     async fn get_allowed_mcp_servers(
@@ -169,10 +174,12 @@ impl McpOperations for Gateway<'_> {
         let ids = allowed.iter().map(|server| &server.fields.server_id);
         if allowed.is_empty() || !ids.eq(call.allowed_servers) {
             return Err(Error {
+                gateway: None,
                 detail: USER_NOT_ALLOWED.to_owned(),
             });
         }
         let arguments = convert(call.arguments).map_err(|error| Error {
+            gateway: None,
             detail: error.to_string(),
         })?;
         let request = ExecuteCall {
@@ -186,7 +193,11 @@ impl McpOperations for Gateway<'_> {
             wire_compat: self.context.wire_compat,
             start_time: Utc::now().fixed_offset(),
         };
-        match self.backend.execute_tool(request, None).await {
+        match self
+            .backend
+            .execute_with_log(request, self.root, self.log)
+            .await
+        {
             Ok(ToolCallResult::Complete(result)) => Ok(ToolOutcome::Complete(result)),
             Ok(ToolCallResult::InputRequired(result)) => Ok(ToolOutcome::InputRequired(result)),
             Err(error) => Err(port_error(error)),

@@ -1,9 +1,7 @@
 use super::direct::routing;
 use super::tokens::{Database, reveal, rows};
-use super::{Ports, ScanSettings};
-use crate::api::mcp_rest_tool_execution::failure::ToolCallFailure;
+use super::{Ports, ScanSettings, guard::CallHooks};
 use async_trait::async_trait;
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::messages_compaction::convert::prompt_json;
 use betterlite_mcp::client::tools::progress::ProgressHost;
 use betterlite_mcp::client::tools::result::ToolCallResult;
@@ -20,6 +18,7 @@ use betterlite_mcp::wire_compat::tool_outcome::{JsonResult, TextResult, ToolOutc
 use betterlite_server_mcp::mcp::catalog_guard::headers::HeaderSanitizeContext;
 use betterlite_server_mcp::mcp::managed_openapi::ManagedOpenApiError;
 use betterlite_server_mcp::mcp::ops_auth::byok::ByokChecks;
+use betterlite_server_mcp::mcp::ops_execution::error::ExecutionError;
 use betterlite_server_mcp::mcp::ops_execution::local::{LocalCall, LocalToolError, LocalTools};
 use betterlite_server_mcp::mcp::ops_execution::managed::{ManagedCall, ManagedError, ManagedTools};
 use betterlite_server_mcp::mcp::ops_gateway::operation::ProgressSink;
@@ -29,13 +28,16 @@ use betterlite_server_mcp::mcp::tool_call::credentials::{
 use betterlite_server_mcp::mcp::tool_call::error::{CallError, DispatchError};
 use betterlite_server_mcp::mcp::tool_call::resolve::Lookup;
 use betterlite_server_mcp::mcp::tool_call::{ToolCall, ToolCalls};
+use betterlite_server_mcp::mcp::tool_precheck::error::PreCheckError;
+use betterlite_server_mcp::mcp::transport_checks::McpHttpError;
 use betterlite_server_mcp::mcp::upstream_auth::{
     AuthError,
     openapi::{ServerAuth, resolve_openapi_tool_auth},
 };
 use betterlite_server_mcp::mcp::upstream_client::Caller;
+use futures_util::FutureExt as _;
 use secrecy::ExposeSecret as _;
-use std::{collections::BTreeMap, convert::Infallible, sync::Arc};
+use std::{collections::BTreeMap, convert::Infallible, future::Future, sync::Arc};
 use tokio::sync::OnceCell;
 async fn local_auth(ports: &Ports, call: &LocalCall<'_>) -> Result<OpenApiCallContext, CallError> {
     let source = &call.context;
@@ -75,7 +77,7 @@ async fn local_auth(ports: &Ports, call: &LocalCall<'_>) -> Result<OpenApiCallCo
     Ok(context)
 }
 
-fn local_auth_error(error: CallError) -> ToolCallFailure {
+fn local_auth_error(error: CallError) -> ExecutionError<RestAccessError> {
     let response = if let CallError::Client(client) = error {
         client.response()
     } else if let CallError::Spec(source) | CallError::Auth(AuthError::Spec(source)) = error {
@@ -87,16 +89,12 @@ fn local_auth_error(error: CallError) -> ToolCallFailure {
             headers: BTreeMap::new(),
         }
     };
-    ToolCallFailure::Http {
-        status: response.status_code,
-        detail: JsonValue::String(response.detail),
-        headers: response.headers,
-    }
+    ExecutionError::from_http(McpHttpError::from(response))
 }
 
 pub(super) struct Local<'request> {
     pub(super) ports: &'request Ports,
-    pub(super) failure: OnceCell<ToolCallFailure>,
+    pub(super) failure: OnceCell<ExecutionError<RestAccessError>>,
 }
 
 #[async_trait]
@@ -141,19 +139,17 @@ impl LocalTools for Local<'_> {
         }
     }
 }
-pub(super) struct Managed<'call> {
-    pub(super) ports: &'call Ports,
-    pub(super) progress: Option<&'call dyn ProgressSink>,
-}
-
 pub(super) struct Progress<'call>(pub(super) &'call dyn ProgressSink);
 
 impl ProgressHost for Progress<'_> {
     type Error = Infallible;
-    async fn report(&self, progress: f64, total: Option<f64>) -> Result<(), Self::Error> {
+    fn report(
+        &self,
+        progress: f64,
+        total: Option<f64>,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send {
         tracing::debug!(progress, ?total, "MCP tool progress");
-        self.0.report(progress, total).await;
-        Ok(())
+        self.0.report(progress, total).map(Ok)
     }
 }
 
@@ -170,13 +166,11 @@ fn oauth_reader(ports: &Ports) -> Box<OAuthRead> {
 }
 
 fn tool_request<'call>(
-    ports: &Ports,
+    managed: &'call Managed<'call>,
     call: ManagedCall<'call>,
     headers: &'call HeaderSanitizeContext<'call>,
-    progress: Option<&'call Progress<'call>>,
 ) -> ToolCall<'call, Progress<'call>> {
-    let core = &ports.mcp.core;
-    let hooks = Arc::clone(&ports.hooks);
+    let core = &managed.ports.mcp.core;
     ToolCall {
         server_name: call.server_name,
         name: call.name,
@@ -186,16 +180,21 @@ fn tool_request<'call>(
         server_auth_headers: call.context.server_auth_headers,
         oauth2_headers: call.context.oauth2_headers,
         raw_headers: call.context.raw_headers,
-        hooks: Some(hooks),
-        logging: None,
+        hooks: Some(Arc::<CallHooks>::clone(managed.hooks)),
+        logging: managed.hooks.logger.as_ref().map(Arc::clone),
         guardrail_context: call.guardrail_context,
         header_context: headers,
         client_ip: call.context.client_ip,
         root_path: call.context.root_path,
-        progress,
+        progress: managed.sink.as_ref(),
         cancelled: core.health_sources.cancel.child_token(),
         wire_compat: WireCompat::Legacy,
     }
+}
+pub(super) struct Managed<'call> {
+    pub ports: &'call Ports,
+    pub hooks: &'call Arc<CallHooks>,
+    pub sink: Option<Progress<'call>>,
 }
 #[async_trait]
 impl ManagedTools for Managed<'_> {
@@ -204,7 +203,11 @@ impl ManagedTools for Managed<'_> {
         let core = &ports.mcp.core;
         let registry = &core.registry;
         let (servers, owners) = routing(ports).await;
-        let store = rows(ports).map_err(|error| ManagedError::Failed(error.to_string()))?;
+        let store = rows(ports).map_err(|error| {
+            ManagedError::Dispatch(Box::new(DispatchError::Precheck(PreCheckError::Access(
+                error,
+            ))))
+        })?;
         let cipher = &registry.parts.cipher;
         let db = store.as_ref().map(|rows| Database { rows, cipher });
         let oauth = oauth_reader(ports);
@@ -226,8 +229,7 @@ impl ManagedTools for Managed<'_> {
         };
         let scan = ports.scan().await;
         let headers = HeaderSanitizeContext::from(&scan);
-        let progress = self.progress.map(Progress);
-        let call = tool_request(ports, request, &headers, progress.as_ref());
+        let call = tool_request(self, request, &headers);
         Box::pin(manager.call_tool(call, ports, &mut McpContext::default()))
             .await
             .map_err(managed_error)
@@ -259,7 +261,7 @@ pub(super) fn byok<'call, Store>(
     }
 }
 
-fn managed_error(error: DispatchError<RestAccessError>) -> ManagedError {
+pub(super) fn managed_error(error: DispatchError<RestAccessError>) -> ManagedError {
     match error {
         DispatchError::Call(
             CallError::UpstreamAuth {
@@ -277,7 +279,8 @@ fn managed_error(error: DispatchError<RestAccessError>) -> ManagedError {
             www_authenticate,
             server_name: server,
         }),
-        DispatchError::Call(failure) => ManagedError::Failed(failure.to_string()),
-        DispatchError::Precheck(failure) => ManagedError::Failed(failure.to_string()),
+        failure @ (DispatchError::Call(_) | DispatchError::Precheck(_)) => {
+            ManagedError::Dispatch(Box::new(failure))
+        }
     }
 }

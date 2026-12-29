@@ -107,6 +107,7 @@ impl AppliedSettings {
     pub fn router_timeouts(&self, startup: RouterTimeouts) -> RouterTimeouts {
         RouterTimeouts {
             timeout: self.timeout.unwrap_or(startup.timeout),
+            explicitly_set: self.timeout.is_some() || startup.explicitly_set,
             stream_timeout: startup.stream_timeout,
             request_timeout: startup.request_timeout,
             default_stream_timeout: startup.default_stream_timeout,
