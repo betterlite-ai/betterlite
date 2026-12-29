@@ -334,8 +334,8 @@ async fn registrations_reach_the_installed_router() {
     assert!(pending.as_mut().now_or_never().is_none());
     assert!(store.load().cost_map.entries.is_empty());
     drop(sync);
-    let loaded = pending.await;
-    assert!(matches!(loaded, ReloadOutcome::Reloaded(_)));
+    let outcome = pending.await;
+    assert!(matches!(outcome, ReloadOutcome::Reloaded(_)));
     let info = installed.model_info("gpt-4o", None).unwrap();
     assert!(matches!(info["input_cost_per_token"], Json::Number(_)));
     reject_failed_replay(handle, &reload).await;

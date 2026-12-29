@@ -157,12 +157,12 @@ async fn outbound_body(
         )
     };
     let active = rows(selected);
-    let state = match stale {
+    let server = match stale {
         Some(startup) => installed(&rows(startup), &active),
         None => state_for(&config_for(&format!("model_list:\n{active}"))),
     };
     let request = format!(r#"{{"model":"emb","input":"hello"{overrides}}}"#);
-    let _answer = post(adapters::routes(state), &request, StatusCode::OK).await;
+    let _answer = post(adapters::routes(server), &request, StatusCode::OK).await;
     let sent = upstream.finish().unwrap();
     serde_json::from_str(&sent.body).unwrap()
 }
@@ -180,7 +180,9 @@ async fn hub_integer_truncate(
 ) {
     let params = "model: huggingface/org/embed, input_type: feature-extraction";
     let body = outbound_body(params, "truncate: 128", stale, overrides, "[[0.25,0.5]]").await;
-    assert_eq!(body, json!({"inputs":"hello", "truncate":expected}));
+    let mut wanted = json!({"inputs":"hello"});
+    wanted["truncate"] = JsonValue::from(expected);
+    assert_eq!(body, wanted);
 }
 
 struct NativeOptions {
@@ -324,7 +326,10 @@ async fn cohere_keeps_mapped_options_with_amazon_keys(
         r#"{"embeddings":[[0.25,0.5]],"meta":{"billed_units":{"input_tokens":5}}}"#,
     )
     .await;
-    assert_eq!(body["embedding_types"], json!([kind]));
+    assert_eq!(
+        body["embedding_types"],
+        JsonValue::Array(vec![JsonValue::from(kind)])
+    );
     assert_eq!(body["output_dimension"], size);
     assert!(body.get("embeddingTypes").is_none());
     assert!(body.get("embedding_dimension").is_none());

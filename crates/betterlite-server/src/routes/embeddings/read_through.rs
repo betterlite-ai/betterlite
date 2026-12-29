@@ -44,15 +44,18 @@ pub(super) async fn route(
     target: Option<Selection>,
 ) -> Result<Pick, NotFound> {
     let scope = router_weights::scope(caller, model).await;
-    let endpoint = route_endpoint("aembedding").unwrap_or("aembedding");
-    let name = model.unwrap_or("None");
-    let executor = &state.executor;
-    let redactor = &executor.redactor;
-    route_with_read_through(model, state.read_through.as_deref(), || {
+    // Own the retry inputs so the AsyncFn stays Send across a model refresh.
+    let model_text = model.map(str::to_owned);
+    let chat = Arc::clone(&state.executor);
+    let redactor = &state.executor.redactor;
+    route_with_read_through(model, state.read_through.as_deref(), move || {
+        let requested = model_text.as_deref();
         let picked = match target.clone() {
-            Some(input) => admitted(input, model.unwrap_or_default(), &scope),
-            None => scope.pick(executor).ok().map(|row| Ok((row.clone(), None))),
+            Some(input) => admitted(input, requested.unwrap_or_default(), &scope),
+            None => scope.pick(&chat).ok().map(|row| Ok((row.clone(), None))),
         };
+        let endpoint = route_endpoint("aembedding").unwrap_or("aembedding");
+        let name = requested.unwrap_or("None");
         ready(picked.ok_or_else(|| ProxyModelNotFoundError::new(endpoint, name, true)))
     })
     .await
@@ -245,7 +248,7 @@ fn exhausted(server: &ServerState, group: &str) -> Rejection {
     plain
 }
 
-type Pool<'a> = (&'a CatalogMatch, &'a [Spec], LookupRequest<'a>);
+type Pool<'pool> = (&'pool CatalogMatch, &'pool [Spec], LookupRequest<'pool>);
 
 fn installed(server: &ServerState, raw: Option<&JsonValue>, pool: Pool<'_>) -> Option<Pick> {
     let ((found, allowed, lookup), chat) = (pool, &server.executor);
