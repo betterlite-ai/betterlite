@@ -235,11 +235,38 @@ def test_streams_mock(live: Live, options: dict[str, JsonValue] | None) -> None:
     check_stream_mock(asyncio.run(default_chunks(router, options)), options)
 
     sync = ours.completion(CHAT, PROMPT, stream=True, stream_options=options)
-    check_stream_mock(list(stream_of(sync)), options)
+    stream = stream_of(sync)
+    first = next(stream)
+    assert hidden(first, "response_cost") is None
+    synchronous = [first, *stream]
     call = ours.acompletion(CHAT, PROMPT, stream=True, stream_options=options)
     chunks, model_id = asyncio.run(collect_chat(call, "model_id"))
     assert model_id == "east"
-    check_stream_mock(chunks, options)
+    for sequence in (synchronous, chunks):
+        check_stream_mock(sequence, options)
+        for chunk in sequence:
+            assert hidden(chunk, "model_id") == "east"
+            assert hidden(chunk, "api_base") == ""
+            assert hidden(chunk, "custom_llm_provider") == "openai"
+            assert hidden(chunk, "additional_headers") == {}
+        assert hidden(sequence[-1], "response_cost") is None
+
+
+def test_streams_finished_hidden_usage() -> None:
+    choices: list[JsonValue] = [{"delta": {}, "finish_reason": "length"}]
+    mock = ModelResponseStream(
+        choices=choices, usage={"prompt_tokens": 21, "completion_tokens": 13, "total_tokens": 34},
+    )
+    for chunks in mock_sequences(mock):
+        (finish,) = chunks
+        counts = JSON_OBJECT.validate_python(hidden(finish, "usage"))
+        details = JSON_OBJECT.validate_python(counts["completion_tokens_details"])
+        assert details["reasoning_tokens"] == 0
+        assert details["text_tokens"] == counts["completion_tokens"]
+        assert [counts["prompt_tokens"], counts["completion_tokens"], counts["total_tokens"]] == [
+            21, 13, 34,
+        ]
+        assert counts["cost"] == pytest.approx(0.0001825)
 
 
 def test_streams_hidden_usage() -> None:

@@ -145,6 +145,7 @@ def raise_text_mock(text: str, model: str, provider: str) -> None:
 
 
 def mock_response_value(value: CallValue, model: str, provider: str) -> JsonValue:
+    # a ModelResponse becomes the JSON a mock object is built from; an Exception is raised
     if is_response_format_class(value):
         return JSON.validate_python(value)
     match value:
@@ -155,6 +156,7 @@ def mock_response_value(value: CallValue, model: str, provider: str) -> JsonValu
             response = ModelResponse.model_validate(value)
             return {"model_response": response.model_dump(exclude_none=True)}
         case ModelResponse():
+            # the Rust mock object rejects unknown keys, so the dump leaves its nulls out
             return JSON.validate_python(value.model_dump(exclude_none=True))
         case Exception():
             raise_mock_exception(value, model, provider)

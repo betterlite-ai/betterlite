@@ -46,7 +46,7 @@ class WireUsage(TypedDict):
 class WireResponse(TypedDict):
     id: str
     created: int
-    model: str
+    model: NotRequired[str | None]
     object: str
     choices: list[WireChoice]
     usage: NotRequired[WireUsage]

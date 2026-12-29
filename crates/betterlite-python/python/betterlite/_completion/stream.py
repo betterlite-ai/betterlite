@@ -66,7 +66,7 @@ def response_from_wire(wire: WireResponse) -> ModelResponse:
     raw_usage = wire.get("usage")
     usage = None if raw_usage is None else usage_from_wire(raw_usage)
     return ModelResponse(
-        id=wire["id"], created=wire["created"], model=wire["model"],
+        id=wire["id"], created=wire["created"], model=wire.get("model"),
         system_fingerprint=wire.get("system_fingerprint"),
         usage=usage,
         choices=[choice_from_wire(choice) for choice in wire["choices"]],

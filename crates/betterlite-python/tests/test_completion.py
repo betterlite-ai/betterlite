@@ -492,6 +492,28 @@ def test_mock_chunk_dictionary() -> None:
         assert reply.choices[0].get("delta") == {"content": SENTINEL}
 
 
+def test_mock_chunk_dictionary_without_model() -> None:
+    choices: list[JsonValue] = [{"delta": {"content": "hi"}}]
+    data = ModelResponseStream(choices=choices).model_dump()
+    sync = completion(STREAM_MODEL, MESSAGES, stream=True, mock_response=data)
+    asynchronous = asyncio.run(acompletion(STREAM_MODEL, MESSAGES, stream=True, mock_response=data))
+    for reply in (model_response(sync), model_response(asynchronous)):
+        assert reply.model is None
+        assert reply.choices[0].get("delta") == {"content": "hi"}
+
+
+def test_mock_chunk_dictionary_without_streaming() -> None:
+    data: dict[str, JsonValue] = {
+        "object": "chat.completion.chunk", "model": "custom", "choices": [],
+    }
+    sync = completion(STREAM_MODEL, MESSAGES, mock_response=data)
+    asynchronous = asyncio.run(acompletion(STREAM_MODEL, MESSAGES, mock_response=data))
+    for reply in (model_response(sync), model_response(asynchronous)):
+        assert reply.model == "custom"
+        assert reply.choices == []
+        assert reply.object == "chat.completion"
+
+
 def mock_sequences(
     mock: ModelResponseStream, options: dict[str, JsonValue] | None = None,
 ) -> tuple[list[ModelResponseStream], list[ModelResponseStream]]:
@@ -499,6 +521,14 @@ def mock_sequences(
         STREAM_MODEL, MESSAGES, stream=True, mock_response=mock, stream_options=options,
     )
     return list(stream_response(result)), asyncio.run(async_mock_chunks(mock, options))
+
+
+def test_mock_empty_stream() -> None:
+    for finish, closing in mock_sequences(ModelResponseStream(), {"include_usage": True}):
+        assert finish.choices[0].finish_reason == "stop"
+        assert "usage" not in closing.model_dump(exclude_none=True)
+        assert closing.choices[0].delta.model_dump(exclude_none=True) == {}
+        assert closing.choices[0].finish_reason is None
 
 
 def test_mock_finish_only() -> None:
@@ -539,15 +569,19 @@ def test_mock_reasoning(*, merge: bool) -> None:
         assert finish.choices[0].finish_reason == "stop"
 
 
-def test_mock_provider_model() -> None:
+@pytest.mark.parametrize("reported", [True, False])
+def test_mock_provider_model(*, reported: bool) -> None:
     model = "claude-3-5-sonnet-20241022"
     selected = f"anthropic/{model}"
     options: dict[str, JsonValue] = {"include_usage": True}
     mock = stream_mock()
+    if reported:
+        mock["usage"] = {"prompt_tokens": 21, "completion_tokens": 13, "total_tokens": 34}
     result = completion(selected, MESSAGES, stream=True, mock_response=mock, stream_options=options)
     asynchronous = asyncio.run(async_mock_chunks(mock, options, model=selected))
     for chunks in (list(stream_response(result)), asynchronous):
-        assert [chunk.model for chunk in chunks] == [model, selected, selected]
+        initial = selected if reported else model
+        assert [chunk.model for chunk in chunks] == [initial, selected, selected]
         assert all(chunk.id == MOCK_ID for chunk in chunks)
 
 
@@ -562,6 +596,19 @@ def test_mock_served_tier() -> None:
         assert usage.get("service_tier") == "priority"
         counts = arguments.JSON_OBJECT.validate_python(usage.model_dump()["usage"])
         assert counts["cost"] == pytest.approx(0.000051)
+
+
+def test_mock_priority_cached_tokens() -> None:
+    choices: list[JsonValue] = [{"delta": {"content": "hi"}}]
+    mock = ModelResponseStream(
+        choices=choices, service_tier="priority", usage={
+            "prompt_tokens": 100, "completion_tokens": 1, "total_tokens": 101,
+            "prompt_tokens_details": {"cached_tokens": 80},
+        },
+    )
+    for _, _, closing in mock_sequences(mock, {"include_usage": True}):
+        counts = arguments.JSON_OBJECT.validate_python(closing.model_dump()["usage"])
+        assert counts["cost"] == pytest.approx(0.000272)
 
 
 def test_mock_metadata_and_cost() -> None:
