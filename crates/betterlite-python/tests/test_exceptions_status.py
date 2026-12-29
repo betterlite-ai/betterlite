@@ -477,9 +477,14 @@ def test_bare_request_raises() -> None:
         pytest.param(400, {"error": None, "error_description": None}, id="null-fields"),
         pytest.param(401, None, id="empty-body"),
         pytest.param(403, "denied", id="text-body"),
+        pytest.param(401, ["invalid_client", "denied", "oauth", "subject", "expired"], id="array"),
+        pytest.param(400, b"denied", id="bytes"),
+        (403, False),
+        pytest.param(401, 21, id="integer"),
+        pytest.param(403, 2.5, id="float"),
     ],
 )
-def test_oauth_status(status: int, body: dict[str, JsonValue] | str | None) -> None:
+def test_oauth_status(status: int, body: JsonValue | bytes | None) -> None:
     url = "https://auth.openai.com/oauth/token"
     response = OurResponse(status, OurRequest("POST", url), _MIXED_HEADERS)
     reference = httpx.Response(status, request=httpx.Request("POST", url), headers=_MIXED_HEADERS)
