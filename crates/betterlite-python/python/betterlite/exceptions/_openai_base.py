@@ -90,11 +90,12 @@ class OAuthError(AuthenticationError):
                 self.error = name
             case object():
                 self.error = None
+        message = "OAuth authentication error."
         match body:
             case {"error_description": str() as description} if description:
                 message = description
             case object():
-                message = "OAuth authentication error."
+                pass
         super().__init__(message, response=response, body=body)
 
 

@@ -472,6 +472,7 @@ def test_bare_request_raises() -> None:
         pytest.param(401, {"error": "invalid_subject_token"}, id="missing-fields"),
         pytest.param(400, {"error_description": "denied"}, id="description-only"),
         pytest.param(403, {"error_description": ""}, id="empty-description"),
+        pytest.param(401, {"error_description": 42}, id="numeric-description"),
         pytest.param(400, {"error": "", "type": "", "param": "", "code": ""}, id="empty-fields"),
         pytest.param(400, {"error": None, "error_description": None}, id="null-fields"),
         pytest.param(401, None, id="empty-body"),
@@ -487,6 +488,7 @@ def test_oauth_status(status: int, body: dict[str, JsonValue] | str | None) -> N
     assert AuthenticationError in type(ours).__mro__
     assert ours.status_code == status
     assert ours.error == theirs.error
+    assert str(ours) == str(theirs)
     assert _StatusView.model_validate(ours) == _StatusView.model_validate(theirs)
     assert _signature_views(ours) == _signature_views(theirs)
 
