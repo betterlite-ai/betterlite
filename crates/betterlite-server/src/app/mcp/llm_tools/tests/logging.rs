@@ -15,6 +15,35 @@ use tokio::task::JoinSet;
 struct Capture(Mutex<Vec<String>>);
 
 #[test]
+fn callback_guardrail_details() {
+    use super::super::hooks::failure_hook;
+    use betterlite_core::api::responses_mcp_execute::error::ExecuteError;
+    use betterlite_server_guardrails::guardrails::callback_caps::errors::ProxyHookError;
+
+    let blocked = ExecuteError::Guardrail {
+        guardrail: "catalog".to_owned(),
+    };
+    assert_eq!(
+        failure_hook(&blocked),
+        ProxyHookError::GuardrailRaised {
+            message: blocked.to_string(),
+            guardrail_name: Some("catalog".to_owned()),
+            status: 400,
+            blocked_content: true,
+        }
+    );
+    let private = ExecuteError::Pii {
+        guardrail: "redact".to_owned(),
+        entity: "EMAIL".to_owned(),
+    };
+    let ProxyHookError::SensitiveDataRoute(route) = failure_hook(&private) else {
+        panic!("sensitive data must retain its guardrail category")
+    };
+    assert_eq!(route.guardrail_name.as_deref(), Some("redact"));
+    assert_eq!(route.detection_info["entity_type"], "EMAIL");
+}
+
+#[test]
 fn typed_callback_errors() {
     use super::super::hooks::log_error;
     use betterlite_core::api::responses_mcp_execute::error::ExecuteError;

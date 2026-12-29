@@ -81,29 +81,34 @@ pub(super) fn dispatch_error(error: DispatchError<RestAccessError>) -> Failure {
     }
 }
 
+fn blocked(guardrail: &str, error: &Failure) -> Hook {
+    let guardrail_name = Some(guardrail.to_owned());
+    if let Failure::Pii { entity, .. } = error {
+        let detected = ("entity_type".to_owned(), serde_json::json!(entity));
+        return Hook::SensitiveDataRoute(Box::new(SensitiveRouteError {
+            guardrail_name,
+            detection_info: BTreeMap::from([detected]),
+            session_id: String::new(),
+            route_to_model: String::new(),
+            sticky_session_routing: false,
+        }));
+    }
+    Hook::GuardrailRaised {
+        message: error.to_string(),
+        guardrail_name,
+        status: 400,
+        blocked_content: true,
+    }
+}
+
 pub(super) fn failure_hook(error: &Failure) -> Hook {
     let status = match error {
         Failure::Http { status } => *status,
         Failure::Timeout { .. } => 504,
         Failure::ArgumentType => 400,
         Failure::UnofferedTool => 403,
-        Failure::Pii { guardrail, entity } => {
-            let detected = ("entity_type".to_owned(), serde_json::json!(entity));
-            return Hook::SensitiveDataRoute(Box::new(SensitiveRouteError {
-                guardrail_name: Some(guardrail.clone()),
-                detection_info: BTreeMap::from([detected]),
-                session_id: String::new(),
-                route_to_model: String::new(),
-                sticky_session_routing: false,
-            }));
-        }
-        Failure::Guardrail { guardrail } => {
-            return Hook::GuardrailRaised {
-                message: error.to_string(),
-                guardrail_name: Some(guardrail.clone()),
-                status: 400,
-                blocked_content: true,
-            };
+        Failure::Pii { guardrail, .. } | Failure::Guardrail { guardrail } => {
+            return blocked(guardrail, error);
         }
         Failure::Metadata { .. }
         | Failure::Principal(_)
