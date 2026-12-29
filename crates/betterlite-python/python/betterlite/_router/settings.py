@@ -95,7 +95,7 @@ Fallbacks: TypeAlias = Annotated[list[JsonValue] | None, pydantic.BeforeValidato
 
 class AliasOrder(Counter[str]):
     def __init__(self, aliases: dict[str, str | models.RouterModelGroupAliasItem] | None) -> None:
-        names = aliases or ()
+        names = () if aliases is None else aliases
         super().__init__({key: pos for pos, key in enumerate(names, -len(names))})
 
     def rank(self, row: dict[str, JsonValue]) -> int:
