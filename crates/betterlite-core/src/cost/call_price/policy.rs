@@ -1,11 +1,14 @@
 pub mod error;
 
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::cost_usage::CostUsage;
 use betterlite_models::price_lookup::PriceRecord;
 use betterlite_models::token_cost::GenericCostResult;
 use betterlite_models::token_cost::prompt_overlap::PromptExtras;
 use betterlite_openai::api::rerank_contracts::records::RerankBilledUnits;
 use betterlite_openai::api::vector_store_records::records::vector::VectorStoreSearchResponse;
+use chrono::{DateTime, Utc};
+use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 
 use crate::routes::CallType;
@@ -18,6 +21,9 @@ pub enum VertexRoute {
 }
 
 pub struct TokenPriceRequest<'request> {
+    pub catalog: &'request ModelCatalog,
+    pub moment: DateTime<Utc>,
+    pub database: &'request TimeZoneDatabase,
     pub provider: &'request str,
     pub model: &'request str,
     pub usage: &'request CostUsage,
@@ -27,6 +33,9 @@ pub struct TokenPriceRequest<'request> {
 }
 
 pub struct CharacterPriceRequest<'request> {
+    pub catalog: &'request ModelCatalog,
+    pub moment: DateTime<Utc>,
+    pub database: &'request TimeZoneDatabase,
     pub provider: &'request str,
     pub model: &'request str,
     pub prompt_characters: Option<i64>,
@@ -59,7 +68,12 @@ pub struct VectorStorePriceRequest<'request> {
 
 // Each default is the typed outcome for a provider nobody installed; an installed provider overrides only the operations it prices.
 pub trait ProviderPricePolicy {
-    fn vertex_route(&self, _model: &str, _call_type: CallType) -> Result<VertexRoute, PolicyError> {
+    fn vertex_route(
+        &self,
+        _model: &str,
+        _call_type: CallType,
+        _catalog: &ModelCatalog,
+    ) -> Result<VertexRoute, PolicyError> {
         Err(PolicyError::UnavailableAdapter("vertex_ai".to_owned()))
     }
 

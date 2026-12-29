@@ -8,8 +8,7 @@ use crate::guardrails::callback_caps::traits::{
 };
 use crate::proxy_logging::state::callbacks::add_proxy_callbacks;
 use crate::proxy_logging::testing::proxy_logging_with_limiter;
-use crate::proxy_router::tests::model_id_of;
-use crate::proxy_router::tests::{load_config, router_from_config};
+use crate::proxy_router::tests::{model_id_of, router_from_config};
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::tests::{config, database};
@@ -26,7 +25,9 @@ use betterlite_anthropic::cache_aware_routing::services::{
 use betterlite_auth::auth_errors::request_state::ReceivedClock;
 use betterlite_auth::auth_model_patterns::view::DeploymentView;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_config::types::Config;
 use betterlite_core::cost::prompt_cache_scenarios::prompt_cache_prediction::{
     RequestHook, has_request_transforms,
 };
@@ -50,9 +51,17 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 use tower::ServiceExt as _;
 
+fn prediction_config() -> Config {
+    ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("model_list:\n  - model_name: chat\n    litellm_params: {model: openai/gpt-4o}\n")
+    .unwrap()
+}
+
 #[tokio::test]
 async fn oneshot_prediction_uses_the_deployment_and_access_view() {
-    let loaded = load_config();
+    let loaded = prediction_config();
     let state = state_for(&loaded);
     let router = router_from_config(&loaded, false);
     let catalog = Catalog(router.catalog_snapshot());
@@ -68,6 +77,7 @@ async fn oneshot_prediction_uses_the_deployment_and_access_view() {
         .proxy_hook;
     *resources.logging.core.listed.write().unwrap() = Arc::from([Arc::clone(hook)]);
     let host = Host {
+        snapshot: state.shared.model_cost.load(),
         resources: Arc::new(resources),
         access: DeploymentView::default(),
         catalog: Some(catalog),
@@ -89,10 +99,11 @@ async fn oneshot_prediction_uses_the_deployment_and_access_view() {
             .overridden_hooks
             .contains(&RequestHook::DeploymentCall)
     }));
-    check_deployment_view(&host, &state);
+    check_host_dependencies(&host, &state);
+    check_deployment_view(&host);
 }
 
-fn check_deployment_view(host: &Host, state: &ServerState) {
+fn check_host_dependencies(host: &Host, state: &ServerState) {
     assert!(host.limiter().is_some());
     assert!(host.access_context().view.is_some());
     let deps = host.access_dependencies();
@@ -103,6 +114,9 @@ fn check_deployment_view(host: &Host, state: &ServerState) {
         host.counter().request_timeout,
         state.shared.client.limits.read_timeout
     );
+}
+
+fn check_deployment_view(host: &Host) {
     let view = host.catalog().unwrap();
     assert_eq!(view.resolve_model_name("absent").unwrap(), None);
     assert_eq!(view.deployment("absent").unwrap(), None);
@@ -116,6 +130,7 @@ fn check_deployment_view(host: &Host, state: &ServerState) {
     );
     let record = view.deployment(id).unwrap().unwrap();
     assert_eq!(record.model_name, "chat");
+    assert_eq!(record.model.as_deref(), Some("openai/gpt-4o"));
     assert_eq!(host.deployment(&record).unwrap().deployment_id, id);
     let catalog = &host.catalog.as_ref().unwrap().0;
     let index = catalog.id_index[id];
@@ -131,12 +146,13 @@ fn check_deployment_view(host: &Host, state: &ServerState) {
 
 #[tokio::test]
 async fn oneshot_prediction_shares_usage_cache_and_catalog_prices() {
-    let mut loaded = load_config();
+    let mut loaded = prediction_config();
     loaded.sections.gemini_cache_create.minimum_token_override = Some(8192);
     let mut state = state_for(&loaded);
     Arc::get_mut(&mut state).unwrap().virtual_key_auth.clock = Arc::new(BillingTime);
     let prices = Prices(Arc::clone(state.cost_service.service.as_ref().unwrap()));
     let host = Host {
+        snapshot: state.shared.model_cost.load(),
         resources: Arc::new(Resources::new(&state, prices)),
         access: DeploymentView::default(),
         catalog: None,
@@ -240,7 +256,7 @@ async fn prediction(app: &Router, id: &str) -> (StatusCode, String) {
 
 #[tokio::test]
 async fn oneshot_prediction_tracks_catalog_replacements_after_mount() {
-    let loaded = load_config();
+    let loaded = prediction_config();
     let state = state_for(&loaded);
     let app = routes(&state);
     let router = router_from_config(&loaded, false);
