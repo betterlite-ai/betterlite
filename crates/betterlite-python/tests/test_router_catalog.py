@@ -82,6 +82,8 @@ class Dumpable(Protocol):
 
 
 class Peer(Protocol):
+    fallbacks: list[JsonValue] | None
+    context_window_fallbacks: list[JsonValue] | None
     retry_policy: Dumpable | None
     timeout: float
     max_retries: int | None

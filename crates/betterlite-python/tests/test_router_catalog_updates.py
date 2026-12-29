@@ -177,6 +177,26 @@ class TestCatalog:
         assert router.retry_policy is router.get_settings()["retry_policy"] is None
         assert router.routing_strategy_args == {"ttl": 42}
 
+    @pytest.mark.parametrize(("regular", "context"), [
+        ([], [{"blue": ["red"]}]),
+        ([{"red": ["blue"]}], []),
+    ])
+    def test_settings_direct_fallbacks(
+        self, regular: list[JsonValue], context: list[JsonValue],
+    ) -> None:
+        router = self.router
+        router.update_settings(fallbacks=None, context_window_fallbacks=None)
+        router.fallbacks = deepcopy(regular)
+        router.context_window_fallbacks = deepcopy(context)
+        router.reset()
+        settings = router.get_settings()
+        assert router.fallbacks == settings["fallbacks"] == regular
+        assert router.context_window_fallbacks == settings["context_window_fallbacks"] == context
+        router.update_settings(timeout=5)
+        updated = router.get_settings()
+        assert router.fallbacks == updated["fallbacks"] == regular
+        assert router.context_window_fallbacks == updated["context_window_fallbacks"] == context
+
     def test_settings_restore_args(self) -> None:
         self.router.update_settings(routing_strategy_args={"ttl": 10})
         self.router.update_settings(routing_strategy=cases.LATENCY)
