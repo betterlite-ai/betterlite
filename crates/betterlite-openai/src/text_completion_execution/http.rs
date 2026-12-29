@@ -5,15 +5,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::{ChatDeployment, CompletionExecutor, TransportRequest, log::TracingCompletionLog};
-use crate::stream::SseError;
 use crate::text_completion_transport::{
     error::{TextCompletionError, TextCompletionFailure},
     stream::{StreamState, tracked_stream},
 };
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError;
-use betterlite_http::{error::HttpError, proxy::ProxiedClient};
-use futures_util::{StreamExt as _, future::BoxFuture, stream::unfold};
+use futures_util::future::BoxFuture;
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use secrecy::{ExposeSecret as _, SecretString};
@@ -21,7 +20,6 @@ use serde_json::{Map, Value};
 use tokio::time::timeout as with_timeout;
 use url::Url;
 
-use crate::speech::result::read_error_body;
 use crate::text_completion_transport::sdk::{
     ClientConstructor, RawCompletion, SdkArguments, SdkError, TextCompletionSdk, status_error,
 };
@@ -29,6 +27,7 @@ use betterlite_http::client_kind::ClientKind;
 use betterlite_models::controls::multipart::{self, DEFAULT_MAX_RECURSE_DEPTH};
 
 const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
+
 const KEYWORDS: &str = "model prompt best_of echo frequency_penalty logit_bias logprobs max_tokens n presence_penalty seed stop stream stream_options suffix temperature top_p user extra_headers extra_query extra_body timeout";
 
 // The provider answer the route needs besides the body it already got from the transport
@@ -38,14 +37,17 @@ pub struct UpstreamFacts {
     pub elapsed: Duration,
     pub per_read_timeout: bool,
 }
+
 // The OpenAI SDK over betterlite's pooled outbound client; max_retries is not applied because the pool never retries
 pub struct HttpCompletionConstructor {
     pub client: ProxiedClient,
     pub authorization: Option<SecretString>,
     pub facts: Arc<Mutex<Option<UpstreamFacts>>>,
 }
+
 impl ClientConstructor for HttpCompletionConstructor {
     type Client = HttpCompletionSdk;
+
     fn construct(
         &self,
         arguments: &SdkArguments,
@@ -55,22 +57,28 @@ impl ClientConstructor for HttpCompletionConstructor {
         let Some(authorization) = self.authorization.clone() else {
             return Ok(None);
         };
-        let seconds = arguments.timeout;
-        let timeout = Duration::try_from_secs_f64(seconds).map_err(|_source| SdkError::Other {
-            message: format!("the completion timeout {seconds} is not a duration"),
-        })?;
-        let base = arguments.base_url.as_deref().unwrap_or(DEFAULT_BASE_URL);
+        let timeout =
+            Duration::try_from_secs_f64(arguments.timeout).map_err(|_source| SdkError::Other {
+                message: format!(
+                    "the completion timeout {} is not a duration",
+                    arguments.timeout
+                ),
+            })?;
         Ok(Some(HttpCompletionSdk {
             client: self.client.clone(),
             kind,
             authorization,
-            base_url: base.to_owned(),
+            base_url: arguments
+                .base_url
+                .clone()
+                .unwrap_or_else(|| DEFAULT_BASE_URL.to_owned()),
             organization: arguments.organization.clone(),
             timeout,
             facts: Arc::clone(&self.facts),
         }))
     }
 }
+
 #[derive(Clone)]
 pub struct HttpCompletionSdk {
     client: ProxiedClient,
@@ -93,6 +101,7 @@ fn header_value(name: &str, value: &str) -> Result<HeaderValue, SdkError> {
         message: format!("the {name} header value is not valid: {source}"),
     })
 }
+
 impl HttpCompletionSdk {
     fn prepare(&self, data: &Map<String, Value>) -> Result<Prepared, SdkError> {
         let accepted = |key: &str| KEYWORDS.split_whitespace().any(|name| name == key);
@@ -134,6 +143,7 @@ impl HttpCompletionSdk {
             })?;
         Ok(Prepared { url, headers, body })
     }
+
     fn request_headers(&self, extra: Option<Value>) -> Result<HeaderMap, SdkError> {
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
@@ -174,10 +184,12 @@ impl HttpCompletionSdk {
         Ok(headers)
     }
 }
+
 impl TextCompletionSdk for HttpCompletionSdk {
     fn kind(&self) -> ClientKind {
         self.kind
     }
+
     fn create(
         &self,
         data: &Map<String, Value>,
@@ -226,27 +238,13 @@ async fn streamed_completion(
         }
         Ok(Err(error)) => return Err(sdk_other(error)),
     };
+    let elapsed = started.elapsed();
     let status = response.response.status().as_u16();
     let headers = response.response.headers().clone();
-    record_facts(facts, &headers, started.elapsed());
-    let reads = unfold(response.body_stream(), move |mut input| async move {
-        Some((with_timeout(limit, input.next()).await.transpose()?, input))
-    });
-    if status >= 400 {
-        let errors = reads.map(|read| read.unwrap_or(Err(HttpError::Timeout)));
-        let body = read_error_body(errors.boxed()).await;
-        return Err(status_error(status, headers, &body));
-    }
-    let body = reads.map(|read| {
-        let bytes = read.map_err(SseError::Timeout)?;
-        bytes.map_err(|error| SdkError::Sse(SseError::Body(error)))
-    });
-    Ok(RawCompletion::Stream {
-        status,
-        headers,
-        body: body.boxed(),
-    })
+    record_facts(facts, &headers, elapsed);
+    RawCompletion::streamed(status, headers, response.body_stream(), limit).await
 }
+
 async fn buffered_completion(
     client: &ProxiedClient,
     request: OutboundRequest,
@@ -270,7 +268,10 @@ fn record_facts(facts: &Mutex<Option<UpstreamFacts>>, headers: &HeaderMap, elaps
     });
 }
 
-fn sdk_other<E: Display>(source: E) -> SdkError {
+fn sdk_other<E>(source: E) -> SdkError
+where
+    E: Display,
+{
     SdkError::Other {
         message: source.to_string(),
     }

@@ -1,14 +1,19 @@
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
+use std::time::Duration;
 
 use betterlite_http::client_kind::ClientKind;
-use futures_util::Stream;
+use betterlite_http::error::HttpError;
+use betterlite_http::proxy::stream::BodyStream;
+use futures_util::{Stream, StreamExt as _, stream::unfold};
 use http::HeaderMap;
 use secrecy::SecretString;
 use serde_json::{Map, Value};
 use thiserror::Error;
+use tokio::time::timeout;
 
+use crate::speech::result::read_error_body;
 use crate::stream::SseError;
 
 // Which httpx client the handler hands the SDK constructor
@@ -115,6 +120,31 @@ pub fn status_error(status: u16, headers: HeaderMap, body: &[u8]) -> SdkError {
 }
 
 impl RawCompletion {
+    pub(crate) async fn streamed(
+        status: u16,
+        headers: HeaderMap,
+        stream: BodyStream,
+        limit: Duration,
+    ) -> Result<Self, SdkError> {
+        let reads = unfold(stream, move |mut input| async move {
+            Some((timeout(limit, input.next()).await.transpose()?, input))
+        });
+        if status >= 400 {
+            let errors = reads.map(|read| read.unwrap_or(Err(HttpError::Timeout)));
+            let body = read_error_body(errors.boxed()).await;
+            return Err(status_error(status, headers, &body));
+        }
+        let body = reads.map(|read| {
+            let bytes = read.map_err(SseError::Timeout)?;
+            bytes.map_err(|error| SdkError::Sse(SseError::Body(error)))
+        });
+        Ok(Self::Stream {
+            status,
+            headers,
+            body: body.boxed(),
+        })
+    }
+
     pub fn parse(self) -> Result<ParsedCompletion, SdkError> {
         match self {
             Self::Buffered {
