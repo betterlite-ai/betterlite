@@ -347,6 +347,8 @@ async fn live_client_read_overrides_a_working_pool() {
     assert!(target(&cache).pool.is_none());
     assert!(matches!(target(&cache).record, RedisClient::Cluster(_)));
     cache.admin.ping(None).await.unwrap_err();
+    assert_eq!(failures.0.lock().unwrap().len(), 2);
+    assert_eq!(failures.0.lock().unwrap()[1].0, "async_ping");
     tasks.shutdown().await;
 }
 
@@ -816,6 +818,7 @@ async fn live_async_cluster_validation_does_not_abort_sync_construction(#[case] 
     assert!(failures.0.lock().unwrap().is_empty());
     let error = cache.admin.ping(None).await.unwrap_err();
     assert!(error.to_string().contains("async client settings"));
+    assert!(failures.0.lock().unwrap().is_empty());
     let mut workers = JoinSet::new();
     workers.spawn_blocking(move || cache.admin.sync_ping(None));
     assert!(workers.join_next().await.unwrap().unwrap().unwrap());

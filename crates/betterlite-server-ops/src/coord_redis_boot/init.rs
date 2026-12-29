@@ -1,3 +1,4 @@
+use std::error::Error;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,8 +10,8 @@ use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_cache_admin::{RedisAdminError, RedisCacheAdmin};
 use betterlite_redis::redis_cache_values::{RedisCacheValues, RedisCacheValuesSettings};
 use betterlite_redis::redis_client_reuse::{
-    breaker_gate::BreakerGate, service_event::ServiceEvent, service_hooks::ServiceHooks,
-    store::ClientInitializer, transport::RedisTransport,
+    breaker_gate::BreakerGate, error::InitializationError, service_event::ServiceEvent,
+    service_hooks::ServiceHooks, transport::RedisTransport,
 };
 use betterlite_redis::redis_counters::RedisCounters;
 use betterlite_router::redis_failure_policy::{RedisFailurePolicy, gate::PolicyGate};
@@ -177,6 +178,22 @@ fn buffer_wanted(flag: Option<&BoolOrText>) -> bool {
     }
 }
 
+struct AdminHooks(Arc<dyn ServiceHooks>);
+
+impl ServiceHooks for AdminHooks {
+    fn success(&self, event: &ServiceEvent) {
+        self.0.success(event);
+    }
+
+    fn failure(&self, event: &ServiceEvent, error: &(dyn Error + Send + Sync)) {
+        // Resolving the async client precedes the PING service call.
+        let source = error.source();
+        if source.is_none_or(|cause| !cause.is::<InitializationError>()) {
+            self.0.failure(event, error);
+        }
+    }
+}
+
 pub(super) fn assemble(
     clients: RedisTransport,
     request: &RedisCacheRequest,
@@ -195,7 +212,7 @@ pub(super) fn assemble(
     let events = || Arc::clone(&hooks);
     let breaker = || Arc::clone(&gate);
     let name = || namespace.clone();
-    let admin = RedisCacheAdmin::new(client(), name(), events(), breaker());
+    let admin = RedisCacheAdmin::new(client(), name(), Arc::new(AdminHooks(events())), breaker());
     let counters = RedisCounters::new(client(), name(), default_ttl, events(), breaker());
     let value_options = RedisCacheValuesSettings {
         namespace: name(),
@@ -223,15 +240,11 @@ pub(super) fn assemble(
     }
 }
 
-pub(super) async fn setup_health_pings(
-    cache: &RedisCache,
-    probe: RedisTransport,
-    source: Arc<dyn ClientInitializer>,
-) {
+pub(super) async fn setup_health_pings(cache: &RedisCache, probe: RedisTransport) {
     // The transport owns the probe until shutdown. Other operations share its resolved target without waiting for PING.
     let hooks = Arc::clone(&cache.hooks);
     cache.transport.startup.lock().await.spawn(async move {
-        if let Err(error) = probe.health_ping(source.as_ref(), hooks.as_ref()).await {
+        if let Err(error) = probe.health_ping(hooks.as_ref()).await {
             failure(hooks.as_ref(), "async_ping", "Async", &error);
         }
     });

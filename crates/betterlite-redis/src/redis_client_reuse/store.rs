@@ -2,14 +2,14 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, Weak};
 
 use futures_util::future::BoxFuture;
-use redis::Value::{Array, BulkString, Int, Map};
+use redis::Value::{Array, BulkString, Int};
 use redis::cluster_routing::{
     MultiSlotArgPattern, MultipleNodeRoutingInfo, Route, RoutingInfo, SlotAddr,
 };
 use redis::{ErrorKind, Value, cluster::NodeAddress, cmd};
 use tokio::sync::OnceCell;
 
-use super::error::ClientReuseError;
+use super::error::{ClientReuseError, InitializationError};
 use crate::redis_client_factories::RedisClient;
 use crate::redis_client_factories::pool::PoolConfig;
 use crate::redis_connection_settings::model::settings::RedisConnectionSettings;
@@ -80,7 +80,7 @@ impl RedisClientStore {
             return Ok(current);
         }
         if pending.len() >= MAX_ENTRIES {
-            return Err(ClientReuseError::Initialization);
+            return Err(ClientReuseError::from(InitializationError));
         }
         let cell = Arc::default();
         pending.insert(key.to_owned(), Arc::downgrade(&cell));
@@ -189,10 +189,9 @@ pub(super) async fn open_target(
         result => result,
     }
     .map_err(LiveClientError::Redis)?;
-    let Map(owners) = replies else {
-        return Err(invalid);
-    };
-    let Some((BulkString(address), Array(commands))) = owners.first() else {
+    let Some((BulkString(address), Array(commands))) =
+        replies.as_map_iter().and_then(|mut owners| owners.next())
+    else {
         return Err(invalid);
     };
     for row in commands {
@@ -201,8 +200,6 @@ pub(super) async fn open_target(
         }
     }
     let endpoint = String::from_utf8_lossy(address);
-    let node = endpoint
-        .parse::<NodeAddress>()
-        .map_err(LiveClientError::Redis)?;
+    let node = endpoint.parse().map_err(LiveClientError::Redis)?;
     Ok((opened, Some(node)))
 }

@@ -13,7 +13,7 @@ use super::store::{ClientEntry, ClientInitializer, RedisClientStore, open_target
 use super::sync_client::LiveSyncClient;
 use crate::cache_primitives::protocol::AsyncRedisCommands as _;
 use crate::redis_cache::connect::startup_client;
-use crate::redis_cache_admin::RedisAdminError::{self, LiveClient};
+use crate::redis_cache_admin::RedisAdminError::{self, LiveClient, StartupConnection};
 use crate::redis_cache_admin::health::ping_commands;
 use crate::redis_client_factories::RedisClient;
 use crate::redis_client_factories::dispatch::build_client;
@@ -74,20 +74,20 @@ impl RedisTransport {
         let async_record = build_client(&settings, ClientKind::Async)?;
         let sync_record = build_client(&settings, ClientKind::Sync)?;
         let local = Arc::new(ClientEntry::default());
-        let blocking = Arc::new(LiveSyncClient {
-            factory: Arc::clone(&factory),
-            client: sync_record,
-            connection: Mutex::new(None),
-        });
+        let sync_client = SyncClient {
+            blocking: Arc::new(LiveSyncClient {
+                factory: Arc::clone(&factory),
+                client: sync_record,
+                connection: Mutex::new(None),
+            }),
+            cluster: None,
+        };
         Ok(Self {
             initializer: None,
             startup: Arc::default(),
             family,
             cache_key,
-            sync_client: SyncClient {
-                blocking,
-                cluster: None,
-            },
+            sync_client,
             async_record,
             factory,
             store,
@@ -131,12 +131,8 @@ impl RedisTransport {
         })
     }
 
-    pub async fn health_ping(
-        mut self,
-        source: &dyn ClientInitializer,
-        hooks: &dyn ServiceHooks,
-    ) -> Result<(), RedisAdminError> {
-        let Ok(entry) = self.entry() else {
+    pub async fn health_ping(mut self, hooks: &dyn ServiceHooks) -> Result<(), RedisAdminError> {
+        let (Some(source), Ok(entry)) = (self.initializer.as_deref(), self.entry()) else {
             return Ok(());
         };
         let Ok(target) = self.store.resolve(&self.cache_key, &entry, source).await else {
@@ -148,11 +144,8 @@ impl RedisTransport {
         let client = match entry.connection.get() {
             Some(held) => held.clone(),
             None if matches!(target.record, RedisClient::Cluster(_)) => {
-                let failed = |_error| RedisAdminError::StartupConnection;
-                self.initialized_client(source, &entry)
-                    .await
-                    .map_err(failed)?
-                    .0
+                let opened = self.initialized_client(source, &entry).await;
+                opened.map_err(|_error| StartupConnection)?.0
             }
             None => startup_client(&self).await?,
         };
@@ -167,8 +160,7 @@ impl RedisTransport {
 
     pub async fn sync_health(&self) -> Result<bool, RedisAdminError> {
         let client = startup_client(self).await?;
-        let failed = |_source| RedisAdminError::StartupConnection;
-        client.ping().await.map_err(failed)
+        client.ping().await.map_err(|_source| StartupConnection)
     }
 
     async fn initialized_client<'entry>(

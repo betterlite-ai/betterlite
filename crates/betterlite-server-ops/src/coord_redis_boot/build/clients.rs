@@ -7,7 +7,7 @@ use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_cache::error::RedisCacheError;
 use betterlite_redis::redis_client_factories::pool::{PoolConfig, build_connection_pool};
 use betterlite_redis::redis_client_factories::{RedisClient, dispatch::build_client};
-use betterlite_redis::redis_client_reuse::error::ClientReuseError;
+use betterlite_redis::redis_client_reuse::error::{ClientReuseError, InitializationError};
 use betterlite_redis::redis_client_reuse::store::{AsyncTarget, ClientInitializer};
 use betterlite_redis::redis_client_reuse::transport::{RedisCacheFamily, RedisTransport};
 use betterlite_redis::redis_connection_settings::model::scalars::PassthroughValue;
@@ -49,32 +49,12 @@ impl ClientInitializer for LiveRequest {
         Box::pin(async {
             // Settings errors can quote manager replies, so the shared client exposes only the failure category.
             let target = self.resolve_target().await;
-            target.map_err(|_source| ClientReuseError::Initialization)
+            target.map_err(|_source| ClientReuseError::from(InitializationError))
         })
     }
 }
 
 impl LiveRequest {
-    fn cache_key(
-        &self,
-        args: &mut JsonValue,
-        sync: &RedisConnectionSettings,
-    ) -> Result<String, CoordRedisError> {
-        let fields = args.as_object_mut().ok_or(CoordRedisError::NotMapping)?;
-        fields.retain(|_key, value| !value.is_null());
-        fields.remove("namespace");
-        fields.remove("redis_flush_size");
-        fields.remove("startup_nodes");
-        fields.remove("socket_timeout");
-        let nodes =
-            (self.request.family == RedisCacheFamily::Cluster).then_some(&sync.startup_nodes);
-        let timeout = &self.request.overrides.socket_timeout;
-        let bytes = serde_json::to_vec(&(fields, nodes, timeout, &self.references))
-            .map_err(|source| CoordRedisError::Overrides { source })?;
-        let hash = hex::encode(Sha256::digest(&bytes));
-        Ok(format!("async-redis-client-{hash}"))
-    }
-
     async fn resolve_target(&self) -> Result<Box<AsyncTarget>, CoordRedisError> {
         let resolved = match self.request.family {
             RedisCacheFamily::Cluster => None,
@@ -120,21 +100,30 @@ pub(super) async fn connect(
     let secrets = &saved.secrets;
     let references = &saved.references;
     let (mut sync, _) = client_environment(request, secrets, references, ClientKind::Sync).await?;
-    let key = saved.cache_key(&mut args, &sync)?;
+    let fields = args.as_object_mut().ok_or(CoordRedisError::NotMapping)?;
+    fields.retain(|_key, value| !value.is_null());
+    fields.remove("namespace");
+    fields.remove("redis_flush_size");
+    fields.remove("startup_nodes");
+    fields.remove("socket_timeout");
+    let nodes = (request.family == RedisCacheFamily::Cluster).then_some(&sync.startup_nodes);
+    let timeout = &request.overrides.socket_timeout;
+    let bytes = serde_json::to_vec(&(fields, nodes, timeout, references))
+        .map_err(|source| CoordRedisError::Overrides { source })?;
+    let key = format!("async-redis-client-{}", hex::encode(Sha256::digest(&bytes)));
     recheck_cluster(&mut sync, secrets).await?;
     normalize_steps(&mut sync);
     let factory = Arc::clone(&wiring.factory);
     let store = Arc::clone(&wiring.store);
     let mut transport = RedisTransport::new(sync, request.family, factory, store, None)
         .map_err(RedisCacheError::from)?;
-    let source: Arc<dyn ClientInitializer> = Arc::<LiveRequest>::clone(&saved);
-    let health = Box::pin(transport.prepare(key, Arc::clone(&source)))
+    let health = Box::pin(transport.prepare(key, Arc::<LiveRequest>::clone(&saved)))
         .await
         .map_err(RedisCacheError::from)?;
     let _constructor_pool = pool(&saved).await?;
     let version = Box::pin(server_version(wiring, &transport.async_record)).await;
     let cache = assemble(transport, request, wiring, version);
-    Box::pin(setup_health_pings(&cache, health, source)).await;
+    Box::pin(setup_health_pings(&cache, health)).await;
     Ok(cache)
 }
 

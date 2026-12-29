@@ -186,7 +186,10 @@ async fn live_concurrent_misses_are_bounded_independently_of_working_clients() {
         .map(|index| start(index).unwrap())
         .collect::<Vec<_>>();
     assert!(Arc::ptr_eq(&start(0).unwrap(), &waiting[0]));
-    assert!(matches!(start(200), Err(ClientReuseError::Initialization)));
+    assert!(matches!(
+        start(200),
+        Err(ClientReuseError::Initialization(_))
+    ));
     assert!(cache.admin.ping(None).await.unwrap());
     assert_eq!(reader.reads.lock().unwrap().len(), 5);
     drop(waiting);
