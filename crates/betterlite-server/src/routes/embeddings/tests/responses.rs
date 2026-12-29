@@ -7,8 +7,9 @@ use axum::http::StatusCode;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::server::{serve, serve_each};
+use betterlite_http_fixture::server::{Serving, serve, serve_each};
 use rstest::rstest;
+use tokio::task::JoinSet;
 
 use super::{adapters, config_for, embedding_router, executor_for, post, state_for};
 use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, record_successes};
@@ -31,6 +32,12 @@ fn gateway(address: SocketAddr, model: &str) -> Router {
     adapters::routes(state_for(&config_for(&source)))
 }
 
+async fn finish<Reply: Send + 'static>(upstream: Serving<Reply>) -> Result<Reply, FixtureError> {
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || upstream.finish());
+    tasks.join_next().await.unwrap().unwrap()
+}
+
 async fn answer(router: Router, body: &str) -> JsonValue {
     let bytes = post(router, body, StatusCode::OK).await;
     serde_json::from_slice(&bytes).unwrap()
@@ -48,7 +55,7 @@ async fn hub_returns_scores_in_provider_order(
     let upstream = serve(reply("200 OK", &[], scores), Duration::ZERO).unwrap();
     let body = format!(r#"{{"model":"emb","input":["source","one","two"],"input_type":"{tag}"}}"#);
     let response = answer(gateway(upstream.address, HUB), &body).await;
-    let sent: JsonValue = serde_json::from_str(&upstream.finish().unwrap().body).unwrap();
+    let sent: JsonValue = serde_json::from_str(&finish(upstream).await.unwrap().body).unwrap();
     assert_eq!(
         sent["inputs"],
         json!({"source_sentence":"source","sentences":["one","two"]})
@@ -63,7 +70,10 @@ async fn hub_returns_scores_in_provider_order(
         response["data"],
         serde_json::from_str::<JsonValue>(&expected).unwrap()
     );
-    assert_eq!(response["usage"]["prompt_tokens_details"], JsonValue::Null);
+    assert_eq!(
+        response["usage"].get("prompt_tokens_details"),
+        Some(&JsonValue::Null)
+    );
 }
 
 #[rstest]
@@ -81,9 +91,12 @@ async fn similarity_requires_a_comparison(#[case] tag: &str) {
     .await;
     let response: JsonValue = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(response["error"]["type"], "invalid_request_error");
-    assert_eq!(response["error"]["param"], JsonValue::Null);
+    assert_eq!(response["error"].get("param"), Some(&JsonValue::Null));
     assert_eq!(response["error"]["code"], "400");
-    assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
+    assert!(matches!(
+        finish(upstream).await,
+        Err(FixtureError::NoRequest)
+    ));
 }
 
 #[rstest]
@@ -107,9 +120,15 @@ async fn bedrock_preserves_billed_units(
 ) {
     let upstream = serve(reply("200 OK", &[], result), Duration::ZERO).unwrap();
     let response = answer(gateway(upstream.address, model), request).await;
-    assert!(upstream.finish().unwrap().line.starts_with("POST /model/"));
+    assert!(
+        finish(upstream)
+            .await
+            .unwrap()
+            .line
+            .starts_with("POST /model/")
+    );
     let usage = &response["usage"];
-    assert_eq!(usage["prompt_tokens_details"], details);
+    assert_eq!(usage.get("prompt_tokens_details"), Some(&details));
     assert_eq!(usage["prompt_tokens"], tokens);
     assert_eq!(usage["total_tokens"], tokens);
     assert_eq!(usage["completion_tokens"], 0_u32);
@@ -120,7 +139,7 @@ async fn marengo_counts_each_media_source_and_nonempty_query() {
     let upstream = serve_each(vec![reply("200 OK", &[], MARENGO_REPLY); 2]).unwrap();
     let request = r#"{"model":"emb","input":["caption",""],"input_type":"multi_input","media_sources":{"a":"AAAA","b":"BBBB"}}"#;
     let response = answer(gateway(upstream.address, MARENGO), request).await;
-    assert_eq!(upstream.finish().unwrap().len(), 2);
+    assert_eq!(finish(upstream).await.unwrap().len(), 2);
     assert_eq!(response["data"].as_array().unwrap().len(), 2);
     let usage = &response["usage"];
     assert_eq!(usage["total_tokens"], 0_u32);
@@ -139,7 +158,7 @@ async fn direct_reply_keeps_scores_and_counts() {
     );
     let router = embedding_router(Arc::new(executor_for(&source)), None, None);
     let response = answer(router, adapters::TEXT).await;
-    assert!(upstream.finish().unwrap().line.starts_with("POST "));
+    assert!(finish(upstream).await.unwrap().line.starts_with("POST "));
     assert_eq!(response["model"], "emb");
     assert_eq!(
         response["data"],
@@ -175,7 +194,7 @@ async fn marengo_hit_and_merge_keep_provider_usage_separate() {
     let both = request.replace(r#"["first"]"#, r#"["first","second"]"#);
     let merged = answer(app.clone(), &both).await;
     state.shared.cache_writes.wait_idle().await;
-    let requests = upstream.finish().unwrap();
+    let requests = finish(upstream).await.unwrap();
     assert_eq!(requests.len(), 2);
     assert!(requests[1].body.contains("second"));
     assert!(!requests[1].body.contains("first"));
@@ -230,7 +249,7 @@ async fn cached_vectors_cannot_remove_a_comparison_sentence(
         response["data"],
         json!([{"object":"embedding","index":0,"embedding":0.25}])
     );
-    let requests = upstream.finish().unwrap();
+    let requests = finish(upstream).await.unwrap();
     let compared: JsonValue = serde_json::from_str(&requests[1].body).unwrap();
     assert_eq!(
         compared["inputs"],
@@ -255,7 +274,7 @@ async fn sentence_transformers_compare_even_with_an_embed_tag() {
     let response = answer(app, &request.replace("first", "second")).await;
     drain_tasks(&state).await;
     assert_eq!(response["data"][0]["embedding"], json!(0.125));
-    let requests = upstream.finish().unwrap();
+    let requests = finish(upstream).await.unwrap();
     let compared: JsonValue = serde_json::from_str(&requests[1].body).unwrap();
     assert_eq!(
         compared["inputs"],
