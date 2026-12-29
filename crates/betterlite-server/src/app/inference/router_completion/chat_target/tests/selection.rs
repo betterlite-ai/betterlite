@@ -225,13 +225,17 @@ fn preinstalled_replacement_cannot_claim_file_settings(
     let state = state_from(source, &BTreeMap::new());
     assert!(install_router(&state, false));
     let mut catalog = (*state.shared.router.get().unwrap().catalog_snapshot()).clone();
+    let startup = startup_ids(&state.config);
+    let mut renamed = state.config.clone();
+    renamed.model_list[0].model_name = "renamed".to_owned();
+    assert!(installed_rows(&renamed, &catalog, &startup).is_empty());
     let row = &mut catalog.models[0];
     row.model_name = group.to_owned();
     row.litellm_params = serde_json::from_str(&format!(
         r#"{{"model":"{model}","api_base":"{base}","api_key":"{key}"}}"#
     ))
     .unwrap();
-    assert!(installed_rows(&state.config, &catalog, &startup_ids(&state.config)).is_empty());
+    assert!(installed_rows(&state.config, &catalog, &startup).is_empty());
 }
 
 #[tokio::test]
