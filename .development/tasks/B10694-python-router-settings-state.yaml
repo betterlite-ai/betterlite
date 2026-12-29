@@ -1,0 +1,151 @@
+id: B10694
+title: Match Python Router state after failed settings updates and fallback clears
+description: |-
+  B10677 (PR #4858) leaves three differences in _router/catalog.py.
+  At line 169 the native strategy can lag a direct Python assignment.
+  Compare the normalized request with the router's current routing_strategy.
+  Initialize a changed strategy at its keyword using the arguments supplied
+  for the whole call. Assign the strategy only after initialization succeeds.
+
+  At line 172 the finally block assumes every keyword ran unless the stored
+  strategy differs from the request. Track which writes succeeded in keyword
+  order. On failure keep those writes, preserve the previous values of the
+  failed and unvisited settings and leave absent attributes absent. Compare
+  strategy arguments with the current Python arguments. Reapply changed
+  arguments and rebuild groups only after the keyword loop completes.
+  A failure in either later step keeps the assignments already made.
+
+  At lines 191-195 a clear creates a new list that get_settings treats as
+  explicitly empty. For both fallbacks and context_window_fallbacks return
+  None after update_settings clears the field with None and [] after an
+  explicit empty list. Preserve the other field independently.
+
+  Add the new comparisons to B10677's TestCatalog in test_router_catalog_updates.py
+  so each runs on fresh betterlite and pinned LiteLLM routers. Reuse the
+  named regressions below. Both Python source files are at 300 lines and
+  test_router_catalog.py is at 1000. Make room within those limits.
+scope:
+  paths:
+    - crates/betterlite-python/python/betterlite/_router/catalog.py
+    - crates/betterlite-python/python/betterlite/_router/settings.py
+    - crates/betterlite-python/tests/test_router_catalog.py
+    - crates/betterlite-python/tests/test_router_catalog_updates.py
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/constants.py#L13-L25
+    why: Runtime updates accept max_retries and both fallback fields.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12190-L12213
+    why: get_settings includes only existing attributes and returns both fallback values verbatim.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12214-L12224
+    why: The active latency selector supplies its own arguments and the installed groups supply the group list.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12231-L12246
+    why: The loop snapshots current settings and converts timeout and cooldown_time before each assignment.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12258-L12280
+    why: Strategy initialization sees the supplied arguments before assignment. Other values including both fallback lists pass through directly.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/lar1_routing.py#L24-L65
+    why: LAR-1 constructs the strategy before assigning it. A low threshold of 0.8 exceeds the default medium threshold of 0.5.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12284-L12290
+    why: Argument reactivation precedes rebuilding groups from the final input after the loop.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1492-L1499
+    why: A priority group colliding with a model or alias fails validation before group replacement.
+dod:
+  - text: >-
+      In test_settings_live_strategy set timeout=5, enable lar1, then assign
+      router.routing_strategy = "simple-shuffle" directly. Save the arguments.
+      Call update_settings(routing_strategy="lar1",
+      routing_strategy_args={"confidence_threshold_low": 0.8}, timeout=20).
+      After the threshold ValueError both attributes and get_settings() must
+      show simple-shuffle, the original arguments and timeout 5.
+    proof: [router-catalog-settings, python-lint]
+  - text: >-
+      In test_settings_cooldown_error start with timeout=5 and no max_retries,
+      assign router.timeout = 13.5, then call update_settings(
+      routing_strategy="latency-based-routing", cooldown_time=None,
+      timeout=20, max_retries=2). Expect TypeError from LiteLLM and the
+      existing cooldown_time ValueError from betterlite. Verify the new
+      strategy, unchanged cooldown and timeout 13.5 on the router and in
+      get_settings(). Reading router.max_retries must raise AttributeError
+      and the key must be absent from get_settings().
+    proof: [router-catalog-settings, python-lint]
+  - text: >-
+      Parameterize test_settings_clear_fallbacks over fallbacks and
+      context_window_fallbacks. Populate both with [{"red": ["blue"]}],
+      clear one via update_settings with None and check get_settings()[field]
+      is None. Update that field to [] and check it equals []. After each
+      call verify the other list is still populated.
+    proof: [router-catalog-settings, python-lint]
+  - text: >-
+      Keep TestCatalog.test_settings_order. Set timeout=5, then assign
+      router.timeout = 13.5. Calling update_settings(routing_strategy="bogus",
+      timeout=20) must raise ValueError and leave 13.5. Reversing the order with
+      update_settings(timeout=5, routing_strategy="bogus") must raise and
+      leave 5 in both the attribute and get_settings().
+    proof: [router-catalog-settings]
+  - text: >-
+      Keep test_settings_init_order. From timeout 5, requesting lar1 with
+      confidence_threshold_low=0.8 before timeout=20 must fail with arguments
+      and timeout unchanged. Switching to latency-based-routing before
+      timeout="bad" and routing_strategy_args={"ttl": 17} must keep the new
+      selector at TTL 17 while the arguments attribute and timeout stay put.
+    proof: [router-catalog-settings]
+  - text: >-
+      Keep test_settings_restore_args. With latency TTL 10 active,
+      update_settings(routing_strategy_args={"ttl": 42}, routing_strategy="bogus")
+      must raise ValueError. The attribute retains 42 while get_settings()
+      still reports the selector's TTL of 10.
+    proof: [router-catalog-settings]
+  - text: >-
+      Keep test_settings_priority_alias. With PRIORITY installed and pool
+      shadowed by a real deployment, switching to usage-based-routing raises
+      ValueError during group validation. Both routing_strategy and
+      get_settings() must retain usage-based-routing.
+    proof: [router-catalog-settings]
+  - text: >-
+      Keep test_settings_replace_priority. With PRIORITY installed,
+      update_settings(model_group_alias={"pool": "red"},
+      routing_strategy="latency-based-routing", routing_groups=[]) must
+      succeed, retain the alias and report no groups.
+    proof: [router-catalog-settings]
+  - text: >-
+      Keep test_settings_latency_args. Activate latency routing with TTL 10,
+      directly assign {"ttl": 42} and update with {"ttl": 42.0}. The active
+      TTL must stay 10 until an update to 60 changes both views to 60.
+    proof: [router-catalog-settings]
+  - text: >-
+      Keep test_router_catalog.py's test_settings_order. After rejecting
+      tag_routing_prefix=7, update_settings(timeout=5) must succeed and
+      preserve the previously assigned "route:" prefix.
+    proof: [router-catalog-settings]
+  - text: >-
+      Keep test_settings_invalid_alias. After rejecting model_group_alias={"bad": 7},
+      update_settings(timeout=5) and set_model_list([]) must succeed with
+      timeout 5, the previous aliases and an empty catalog.
+    proof: [router-catalog-settings]
+checks:
+  optional: []
+  commands:
+    - id: router-catalog-settings
+      why: Compare the Python attributes, reported settings and active selector after each update.
+      run: >-
+        uv build --wheel --out-dir target/python-wheel crates/betterlite-python &&
+        LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm
+        --with "$(ls target/python-wheel/betterlite-*.whl)" pytest
+        crates/betterlite-python/tests/test_router_catalog.py
+        crates/betterlite-python/tests/test_router_catalog_updates.py -k settings
+    - id: python-lint
+      why: The settings bridge and the tests against LiteLLM must pass ruff and strict basedpyright.
+      run: >-
+        uv run --locked --project tools/oracle/litellm ruff check crates/betterlite-python/python crates/betterlite-python/tests &&
+        uv run --locked --project tools/oracle/litellm basedpyright --project crates/betterlite-python/pyrightconfig.json &&
+        uv run --locked --project tools/oracle/litellm basedpyright --project crates/betterlite-python/tests/pyrightconfig.json
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - B10677 owns catalog selection and tag routing. Preserve its prefix and alias validation.
+  - B9711 owns native runtime settings. Leave Rust, constructor defaults and exception translation unchanged.
+pitfalls:
+  - A before and after snapshot misses a successful write of 5 over a direct 13.5 when native timeout was already 5.
+  - Looking up max_retries with a default of None hides a spuriously created attribute.
+  - A fresh empty list bypasses the identity checks for the two default lists in get_settings.
+budget: {max_changed_lines: 300, max_new_expects: 0}
+review_level: standard
