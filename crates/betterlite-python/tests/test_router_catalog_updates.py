@@ -90,8 +90,9 @@ class TestCatalog:
             "metadata": {"user_api_key_auth": admin}, "model": "public",
         }
         select = self.router.async_get_available_deployment
+        # Looking up "public" directly would reject the shared name before the team filter.
         with pytest.RaisesExc[BadRequestError | ReferenceBadRequest](
-            self.bad_request, match="multiple teams",
+            self.bad_request, match="'public' matches deployments from multiple teams",
         ):
             asyncio.run(select(cases.GPT, deepcopy(options), specific_deployment=True))
         del options["model"]
