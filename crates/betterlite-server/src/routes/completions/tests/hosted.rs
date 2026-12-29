@@ -14,6 +14,39 @@ const HOSTED_CHAT_STREAM_WITH_USAGE: &str = concat!(
 const HOSTED_TEXT_REPLY: &str = r#"{"id":"cmpl-1","object":"text_completion","created":1,"model":"upstream","choices":[{"text":"answer","index":0,"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
 
 #[rstest]
+#[case::direct(r#""base_model":"openai/gpt-oss-20b""#)]
+#[case::metadata(r#""model_info":{"base_model":"openai/gpt-oss-20b"}"#)]
+#[tokio::test]
+async fn caller_base_model_supports_reasoning_on_a_hosted_model(#[case] hint: &str) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let address = listener.local_addr().expect("address");
+    let source = format!(
+        "model_list:\n  - model_name: hosted-text\n    litellm_params: {{model: together_ai/custom, api_base: 'http://{address}/v1', api_key: oracle-key}}\n"
+    );
+    let body = format!(
+        r#"{{"model":"hosted-text","prompt":"hello","reasoning_effort":"low","extra_headers":{{"Authorization":"Bearer caller-credential"}},{hint}}}"#
+    );
+    let answer = answered(
+        state_for(&config(&source)),
+        listener,
+        "/v1/completions",
+        &body,
+        (200, HOSTED_TEXT_REPLY),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.raw);
+    let (headers, body) = answer.sent.split_once("\r\n\r\n").unwrap();
+    assert!(
+        headers
+            .to_ascii_lowercase()
+            .contains("authorization: bearer caller-credential")
+    );
+    assert!(body.contains(r#""model":"custom""#));
+    assert!(!body.contains("caller-credential"));
+    assert!(!body.contains("base_model"));
+}
+
+#[rstest]
 #[case::groq("groq", "groq/llama-3.1-8b-instant")]
 #[case::perplexity("perplexity", "perplexity/sonar")]
 #[tokio::test]
