@@ -16,13 +16,15 @@ import test_native_router_cooldown as cooldown
 from batch_server import parameter_rows
 from completion_server import GOOD_KEY, GOOD_MODEL, CompletionRequest, CompletionServer
 from fastapi.encoders import jsonable_encoder
-from pydantic import JsonValue
+from pydantic import BaseModel, JsonValue
 from test_model_info import REFERENCE_COST
 from test_router_calls import reply
 from typing_extensions import override
 
 import betterlite
 from betterlite import Router
+from betterlite._completion.arguments import JSON_OBJECT
+from betterlite._native import NativeRouterCatalog
 from betterlite.exceptions import BadRequestError, ServiceUnavailableError
 from betterlite.types.router import (
     CatalogRow,
@@ -62,6 +64,7 @@ class Dumpable(Protocol):
 
 
 class Peer(Protocol):
+    max_retries: int
     model_names: set[str]
     model_list: list[CatalogRow]
     model_group_alias: dict[str, str]
@@ -309,14 +312,39 @@ def test_settings(routers: tuple[Router, Peer]) -> None:
 def test_settings_numeric(routers: tuple[Router, Peer]) -> None:
     router, reference = routers
     router.update_settings(
-        retry_after="2", cooldown_time=12.8, allowed_fails="4", unrelated=True,
+        retry_after="2", cooldown_time=12.8, allowed_fails="4", max_retries=5, unrelated=True,
     )
     reference.update_settings(
-        retry_after="2", cooldown_time=12.8, allowed_fails="4", unrelated=True,
+        retry_after="2", cooldown_time=12.8, allowed_fails="4", max_retries=5, unrelated=True,
     )
     compare_settings(router, reference)
     assert (router.retry_after, router.cooldown_time, router.allowed_fails) == (2, 12, 4)
     assert "unrelated" not in router.get_settings()
+    router.delete_deployment("red-1")
+    assert router.max_retries == reference.max_retries == router.get_settings()["max_retries"] == 5
+
+
+class EarlyReader(Router):
+    @override
+    def apply_default_settings(self) -> None:
+        reader = NativeRouterCatalog(self._native_router)
+        settings = JSON_OBJECT.validate_json(reader.get_settings())
+        assert settings["fallbacks"] == [{"*": ["red"]}]
+        assert settings["cooldown_time"] == self.cooldown_time
+        assert settings["allowed_fails"] == self.allowed_fails
+
+
+def test_settings_early_reader(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(betterlite, "allowed_fails", 11)
+    monkeypatch.setenv("DEFAULT_COOLDOWN_TIME_SECONDS", "42")
+    router = EarlyReader(fallbacks=[{"*": ["red"]}], retry_policy=RetryPolicy(DefaultRetries=2))
+    settings = router.get_settings()
+    assert settings["fallbacks"] == [{"*": ["red"]}]
+    assert settings["retry_policy"] == RetryPolicy(DefaultRetries=2)
+    router.update_settings(timeout=22)
+    assert router.timeout == 22
+    assert router.retry_policy == settings["retry_policy"]
+    assert router.fallbacks == settings["fallbacks"]
 
 
 def test_settings_order(routers: tuple[Router, Peer]) -> None:
@@ -502,6 +530,12 @@ def test_select_team(routers: tuple[Router, Peer]) -> None:
     )["model_info"]["id"] == "blue-2"
     with pytest.raises(BadRequestError):
         router.get_available_deployment("public", request_kwargs={"metadata": other})
+    router.update_settings(routing_groups=[RoutingGroup(
+        group_name="pool", models=["public", "red"], routing_strategy="priority",
+        model_priorities={"public": 1, "red": 2},
+    )])
+    preferred = router.get_available_deployment("pool", request_kwargs={"metadata": team})
+    assert (preferred["model_name"], preferred["model_info"]["id"]) == ("blue", "blue-2")
 
 
 def test_select_environment(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -511,6 +545,14 @@ def test_select_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     selected = router.get_available_deployment("prod")
     assert selected["model_info"]["id"] == "prod-1"
     assert asyncio.run(router.async_get_available_deployment("prod", {})) == selected
+    router.set_model_list([{
+        "model_name": "pool", "litellm_params": {"model": "openai/gpt-4o"},
+        "model_info": {"id": "staging", "supported_environments": ["staging"]},
+    }, {"model_name": "red", "litellm_params": {"model": "openai/gpt-4o"}}])
+    router.update_settings(routing_groups=[RoutingGroup(
+        group_name="pool", models=["red"], routing_strategy="priority", model_priorities={"red": 1},
+    )])
+    assert router.get_available_deployment("pool")["model_name"] == "red"
 
 
 @pytest.mark.parametrize(("team", "granted"), [("team", True), ("other", False)])
@@ -535,19 +577,41 @@ def test_select_reservation(
 def red_pair(routers: tuple[Router, Peer]) -> Router:
     router, _ = routers
     router.add_deployment(Deployment(
-        model_name="red", litellm_params={"model": "openai/gpt-4o-mini"}, model_info={"id": "two"},
+        model_name="red", litellm_params={"model": "openai/gpt-4o-mini"},
+        model_info={"id": "two", "access_groups": ["other"]},
     ))
     return router
 
 
+class Principal(BaseModel):
+    models: list[str]
+    team_models: list[str]
+
+
+@pytest.mark.parametrize(("bucket", "grants", "expected"), [
+    ("metadata", Principal(models=["staff"], team_models=[]), "red-1"),
+    ("litellm_metadata", Principal(models=[], team_models=["free"]), "red-1"),
+    ("metadata", Principal(models=["staff"], team_models=["red"]), "two"),
+])
+def test_select_grants(red_pair: Router, bucket: str, grants: Principal, expected: str) -> None:
+    options: dict[str, Mapping[str, BaseModel | JsonValue]] = {
+        bucket: {"user_api_key_auth": grants}, "_router_weights": {"red": {"two": 1}},
+    }
+    selected = red_pair.get_available_deployment("red", request_kwargs=options)
+    assert selected["model_info"]["id"] == expected
+    assert asyncio.run(red_pair.async_get_available_deployment("red", options)) == selected
+
+
 @pytest.mark.parametrize(("key", "ids", "expected"), [
+    ("_excluded_deployment_ids", None, "red-1"),
+    ("_retry_skipped_deployment_ids", None, "red-1"),
     ("_excluded_deployment_ids", ["red-1"], "two"),
     ("_excluded_deployment_ids", ["red-1", "two"], None),
     ("_retry_skipped_deployment_ids", ["red-1"], "two"),
     ("_retry_skipped_deployment_ids", ["red-1", "two"], "red-1"),
 ])
 def test_select_exclusions(
-    red_pair: Router, key: str, ids: list[JsonValue], expected: str | None,
+    red_pair: Router, key: str, ids: list[JsonValue] | None, expected: str | None,
 ) -> None:
     options: dict[str, JsonValue] = {"_router_weights": {"red": {"red-1": 1}}, key: ids}
     if expected is None:
@@ -556,6 +620,7 @@ def test_select_exclusions(
     else:
         selected = red_pair.get_available_deployment("red", request_kwargs=options)
         assert selected["model_info"]["id"] == expected
+        assert asyncio.run(red_pair.async_get_available_deployment("red", options)) == selected
 
 
 def test_select_override(red_pair: Router) -> None:
@@ -588,6 +653,10 @@ def test_select_fallback_weights(red_pair: Router, model: str) -> None:
     direct = red_pair.get_available_deployment(model, request_kwargs=options)
     awaited = asyncio.run(red_pair.async_get_available_deployment(model, options))
     assert (direct["model_info"]["id"], awaited["model_info"]["id"]) == ("red-1", "two")
+    weights["purple"] = {"two": 1}
+    red_pair.update_settings(model_group_alias={"nick": "lost", "red": "purple"})
+    aliased = red_pair.get_available_deployment(model, request_kwargs=options)
+    assert aliased["model_info"]["id"] == "two"
 
 
 def test_select_empty_fallback(routers: tuple[Router, Peer]) -> None:
@@ -672,7 +741,7 @@ def test_select_tags(
     assert result["model_info"]["id"] == expected
 
 
-def test_select_usage() -> None:
+def test_select_usage(monkeypatch: pytest.MonkeyPatch) -> None:
     router = Router()
     for name, limit in (("a", 1), ("b", 1000)):
         router.add_deployment(Deployment(
@@ -685,6 +754,12 @@ def test_select_usage() -> None:
     assert kwargs_only["model_info"]["id"] == "a"
     answer = router.get_available_deployment("pool", input="several words in this request")
     assert answer["model_info"]["id"] == "b"
+    with monkeypatch.context() as disabled:
+        disabled.setattr(betterlite, "disable_token_counter", True)
+        chosen = router.get_available_deployment("pool", input="several words in this request")
+        assert chosen["model_info"]["id"] == "a"
+        awaited = router.async_get_available_deployment("pool", {}, input="many words")
+        assert asyncio.run(awaited) == chosen
     router.delete_deployment("b")
     router.update_settings(routing_strategy="latency-based-routing", fallbacks=[{"*": ["pool"]}])
     with pytest.raises(RouterRateLimitError):
@@ -694,6 +769,10 @@ def test_select_usage() -> None:
     with pytest.raises(RouterRateLimitError) as rejected:
         asyncio.run(router.async_get_available_deployment("missing", {}, input="many words"))
     assert rejected.value.model == "missing"
+    pinned = asyncio.run(router.async_get_available_deployment(
+        "pool", {"_encrypted_content_affinity_pinned": True}, input="many words",
+    ))
+    assert pinned == healthy
     router.update_settings(
         routing_strategy="simple-shuffle",
         routing_groups=[RoutingGroup(
@@ -721,6 +800,35 @@ def test_select_sync_cost(routers: tuple[Router, Peer]) -> None:
     assert router.get_available_deployment("red-1")["model_info"]["id"] == "red-1"
     with pytest.raises(RouterRateLimitError):
         router.get_available_deployment("red")
+
+
+def test_select_search() -> None:
+    router = Router()
+    router.add_deployment(Deployment(
+        model_name="plain", litellm_params={"model": "openai/gpt-4o"},
+        model_info={"id": "a", "supports_web_search": False},
+    ))
+    options: dict[str, JsonValue] = {"tools": [{"type": "web_search"}]}
+    assert router.get_available_deployment("plain", request_kwargs=options)["model_name"] == "plain"
+    with pytest.raises(RouterRateLimitError):
+        asyncio.run(router.async_get_available_deployment("plain", options))
+    router.update_settings(routing_strategy="usage-based-routing")
+    answer = asyncio.run(router.async_get_available_deployment("plain", options))
+    assert answer["model_info"]["id"] == "a"
+
+
+@pytest.mark.parametrize("target", ["alias", "fallback"])
+def test_select_missing_target(routers: tuple[Router, Peer], target: str) -> None:
+    router, _ = routers
+    if target == "alias":
+        router.update_settings(model_group_alias={"nick": target})
+    else:
+        router.update_settings(fallbacks=[{"*": [target]}])
+    with pytest.raises(BadRequestError) as direct:
+        router.get_available_deployment("nick")
+    with pytest.raises(BadRequestError) as awaited:
+        asyncio.run(router.async_get_available_deployment("nick", {}))
+    assert direct.value.model == awaited.value.model == target
 
 
 def test_select_errors(routers: tuple[Router, Peer]) -> None:
