@@ -19,7 +19,10 @@ pub(super) fn price(prices: &PricingValues) -> Option<Decimal> {
         .or(prices.output.output_second)
 }
 
-pub(super) fn cost(rate: Decimal, elapsed: Duration) -> Result<Option<Decimal>, CostError> {
+pub(in crate::router_call::endpoints) fn cost(
+    rate: Decimal,
+    elapsed: Duration,
+) -> Result<Option<Decimal>, CostError> {
     // Even Duration::MAX fits in Decimal at microsecond precision.
     let ms = Decimal::from(elapsed.as_micros()).checked_div(Decimal::from(1_000_u32));
     custom_cost(CustomTokenUsage::default(), None, Some(rate), ms)
@@ -27,16 +30,4 @@ pub(super) fn cost(rate: Decimal, elapsed: Duration) -> Result<Option<Decimal>, 
         .map_err(|error| CostError {
             message: error.to_string(),
         })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Decimal, Duration, cost};
-
-    #[test]
-    fn uses_fractional_milliseconds() {
-        let elapsed = Duration::new(1, 250_500_000);
-        let price = cost(Decimal::from(2_u8), elapsed).unwrap();
-        assert_eq!(price, Some(Decimal::new(2501, 3)));
-    }
 }

@@ -22,11 +22,13 @@ def test_deployment_stream_options(*, override: bool | None) -> None:
 async def check_stream_options(server: text.TextServer, *, override: bool | None) -> None:
     params: dict[str, JsonValue] = {"stream_options": {"include_usage": True}}
     router = text_router(server, params)
-    request: dict[str, JsonValue] = {}
-    if override is not None:
-        request["stream_options"] = {"include_usage": override}
     expected = {"include_usage": override is not False}
-    answer = await router.atext_completion("public", "hello", stream=True, **request)
+    if override is None:
+        answer = await router.atext_completion("public", "hello", stream=True)
+    else:
+        answer = await router.atext_completion(
+            "public", "hello", stream=True, stream_options={"include_usage": override},
+        )
     match answer:
         case TextCompletionStreamWrapper(stream_options=options) as stream:
             assert options == expected
@@ -41,7 +43,7 @@ async def check_stream_options(server: text.TextServer, *, override: bool | None
 
 
 def text_router(server: text.TextServer, params: dict[str, JsonValue]) -> RouterEndpoints:
-    deployment = {
+    deployment: dict[str, JsonValue] = {
         "model_name": "public",
         "model_info": {"id": "east"},
         "litellm_params": {
@@ -51,11 +53,11 @@ def text_router(server: text.TextServer, params: dict[str, JsonValue]) -> Router
             **params,
         },
     }
-    settings = json.dumps({"model_list": [deployment], "num_retries": 0})
-    return RouterEndpoints(NativeRouterEndpoints(NativeRouter(settings, TOOL_CALLS)))
+    settings: dict[str, JsonValue] = {"model_list": [deployment], "num_retries": 0}
+    return RouterEndpoints(NativeRouterEndpoints(NativeRouter(json.dumps(settings), TOOL_CALLS)))
 
 
-def test_deployment_complete_response() -> None:
+def test_deployment_response() -> None:
     with closing(text.TextServer()) as server:
         router = text_router(server, {"complete_response": True})
         answer = asyncio.run(router.atext_completion("public", "hello", stream=True))
@@ -66,7 +68,7 @@ def test_deployment_complete_response() -> None:
                 pytest.fail("expected the assembled text response")
 
 
-def test_stream_credential_identity() -> None:
+def test_stream_credential_id() -> None:
     with closing(text.TextServer()) as server:
         router = text_router(server, {})
         asyncio.run(check_credential_identity(router))

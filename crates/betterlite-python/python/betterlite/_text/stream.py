@@ -1,4 +1,5 @@
 from collections.abc import AsyncIterator, Iterator
+from typing import Final
 
 from pydantic import JsonValue
 from typing_extensions import override
@@ -12,6 +13,9 @@ from betterlite.types.utils import (
     TextChoices,
     TextCompletionResponse,
 )
+
+
+ROUTED_OPTIONS: Final = "_router_text_stream_options"
 
 
 class ChunkList(ChunkSource):
@@ -59,7 +63,7 @@ class TextCompletionStreamWrapper:
         match self.completion_stream.source:
             case NativeRouterChatStream() as source:
                 hidden = JSON_OBJECT.validate_json(source.hidden_params())
-                hidden.pop("_router_text_stream_options", None)
+                hidden.pop(ROUTED_OPTIONS, None)
                 return hidden
             case object():
                 return {}

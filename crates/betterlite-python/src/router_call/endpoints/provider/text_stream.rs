@@ -32,7 +32,7 @@ use betterlite_tokenizer::count::request::Message;
 use std::{cell::Cell, sync::Arc, time::Instant};
 
 mod assembly;
-mod duration;
+pub(in crate::router_call::endpoints) mod duration;
 
 pub(super) struct Output {
     pub(super) complete: bool,

@@ -177,3 +177,13 @@ async fn endpoint_text_stream_deployment_options(
         Some(&Json::Bool(call_options != HIDE_USAGE))
     );
 }
+
+#[test]
+fn endpoint_text_stream_duration() {
+    use super::provider::text_stream::duration::cost;
+    use rust_decimal::Decimal;
+
+    let elapsed = Duration::new(1, 250_500_000);
+    let price = cost(Decimal::from(2_u8), elapsed).unwrap();
+    assert_eq!(price, Some(Decimal::new(2501, 3)));
+}
