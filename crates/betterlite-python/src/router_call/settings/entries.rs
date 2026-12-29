@@ -6,31 +6,6 @@ use betterlite_router::catalog_updates::entries::ModelEntry;
 
 use super::super::convert::{ConvertError, ListValue, ObjectValue, TextValue, field};
 
-pub(super) fn generated_ids(
-    fields: &JsonObject,
-    count: usize,
-) -> Result<Vec<Option<String>>, ConvertError> {
-    let Some(items) = field::<ListValue>(fields, "generated_ids")? else {
-        return Ok(Vec::new());
-    };
-    let invalid = ConvertError::Field {
-        field: "generated_ids",
-        expected: "one string or null per native model_list entry",
-    };
-    if items.len() != count {
-        return Err(invalid);
-    }
-    items
-        .into_iter()
-        .map(|item| match item {
-            Json::Null => Some(None),
-            Json::Text(id) => Some(Some(id)),
-            Json::Number(_) | Json::Bool(_) | Json::Object(_) | Json::List(_) => None,
-        })
-        .collect::<Option<_>>()
-        .ok_or(invalid)
-}
-
 pub(super) fn model_entries(fields: &JsonObject) -> Result<Vec<ModelEntry>, ConvertError> {
     let Some(items) = field::<ListValue>(fields, "model_list")? else {
         return Ok(Vec::new());

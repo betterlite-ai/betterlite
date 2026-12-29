@@ -8,6 +8,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::retry_policy::policy::RetryPolicy;
+use betterlite_router::static_eligibility::environment::active_in_environment;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_sdk::router_completion::RouterSettings;
@@ -69,8 +70,8 @@ pub(crate) fn parse_with_environment(
     }
     let settings = parse::sdk_settings(&fields, &config, timeout, lists)?;
     let retry_policy = retry::retry_policy(&fields)?;
-    let generated_ids = entries::generated_ids(&fields, entries.len())?;
-    let parts = router_parts(entries, generated_ids, &config, &settings, &environment);
+    let mut parts = router_parts(entries, &config, &settings, &environment);
+    resolve_entries(&mut parts, &fields)?;
     Ok(RouterConfig {
         config,
         parts,
@@ -83,14 +84,13 @@ pub(crate) fn parse_with_environment(
 
 fn router_parts(
     entries: Vec<ModelEntry>,
-    generated_ids: Vec<Option<String>>,
     config: &Config,
     settings: &RouterSettings,
     environment: &BTreeMap<String, String>,
 ) -> RouterParts {
     RouterParts {
         entries,
-        generated_ids,
+        generated_ids: Vec::new(),
         settings: config.router_settings.as_ref().clone(),
         model_group_alias: IndexMap::new(),
         routing_groups: None,
@@ -100,6 +100,36 @@ fn router_parts(
         construction: RouterConstruction::read(&SecretLookup::environment_only(), environment),
         timezones: TimeZoneDatabase::from_env(),
     }
+}
+
+fn resolve_entries(parts: &mut RouterParts, fields: &JsonObject) -> Result<(), ConvertError> {
+    let current = parts.construction.environment.as_deref();
+    // SDK requests have no environment. Only consume selectors already matched on the native copy.
+    for entry in &mut parts.entries {
+        if let Ok(true) = active_in_environment(&entry.model_info, current) {
+            entry.model_info.shift_remove("supported_environments");
+        }
+    }
+    let Some(keys) = field::<ListValue>(fields, "generated_ids")? else {
+        return Ok(());
+    };
+    let invalid = ConvertError::Field {
+        field: "generated_ids",
+        expected: "one string or null per native model_list entry",
+    };
+    if keys.len() != parts.entries.len() {
+        return Err(invalid);
+    }
+    for key in keys {
+        parts.generated_ids.push(match key {
+            Json::Null => None,
+            Json::Text(id) => Some(id),
+            Json::Number(_) | Json::Bool(_) | Json::Object(_) | Json::List(_) => {
+                return Err(invalid);
+            }
+        });
+    }
+    Ok(())
 }
 
 const DISABLE: &str = "disable_cooldowns";
