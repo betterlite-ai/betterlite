@@ -87,45 +87,38 @@ where
 
     async fn mcp(&self, args: &DispatchArgs<'_>, _context: ()) -> InterceptionResult<()> {
         let prepared = Box::pin(self.prepare(args)).await?;
-        let follow_up = NoFileSearch;
-        let searches = NoFileSearch;
-        let service = self.service((&follow_up, &searches));
-        let result = service.run(&prepared).await?;
-        match result {
-            ResponsesMcpDispatchResult::Direct => Ok(Interception::Continue(())),
+        let service = self.service((&NoFileSearch, &NoFileSearch));
+        let answer = match service.run(&prepared).await? {
+            ResponsesMcpDispatchResult::Direct => return Ok(Interception::Continue(())),
             ResponsesMcpDispatchResult::Handled(handled) => match handled.answer {
-                ResponsesMcpAnswer::Created(created) => {
-                    Ok(Interception::Handled(Box::new(created)))
-                }
+                ResponsesMcpAnswer::Created(created) => created,
                 ResponsesMcpAnswer::Streaming(streaming) => {
                     let live = self.live(args, *streaming, &prepared)?;
-                    Ok(Interception::Handled(Box::new(Created::Live(Box::new(
-                        live,
-                    )))))
+                    Created::Live(Box::new(live))
                 }
             },
-            ResponsesMcpDispatchResult::FileSearch(found) => {
-                Ok(Interception::Handled(Box::new(file_search_answer(*found))))
-            }
-        }
+            ResponsesMcpDispatchResult::FileSearch(found) => file_search_answer(*found),
+        };
+        Ok(Interception::Handled(Box::new(answer)))
     }
 
     async fn file_search(&self, args: &FileSearchArgs<'_>, _context: ()) -> InterceptionResult<()> {
         let (follow_up, searches) = self.search.as_ref().ok_or(NoFileSearch)?;
         let prepared = self.search_input(args).await?;
         let service = self.service((follow_up, searches));
-        match service.run(&prepared).await? {
-            ResponsesMcpDispatchResult::FileSearch(found) => {
-                Ok(Interception::Handled(Box::new(file_search_answer(*found))))
-            }
-            ResponsesMcpDispatchResult::Direct | ResponsesMcpDispatchResult::Handled(_) => {
-                Err(InterceptionError {
-                    source: None,
-                    message: String::from("the emulated file search dispatch did not run its loop"),
-                })
-            }
-        }
+        checked_search(service.run(&prepared).await?)
     }
+}
+
+// Once emulation has been requested, falling through to a model response would skip the search.
+fn checked_search(result: ResponsesMcpDispatchResult) -> InterceptionResult<()> {
+    let ResponsesMcpDispatchResult::FileSearch(found) = result else {
+        return Err(InterceptionError {
+            source: None,
+            message: String::from("the emulated file search dispatch did not run its loop"),
+        });
+    };
+    Ok(Interception::Handled(Box::new(file_search_answer(*found))))
 }
 
 #[async_trait]
