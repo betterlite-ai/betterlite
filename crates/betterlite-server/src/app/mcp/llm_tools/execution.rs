@@ -1,12 +1,8 @@
-use super::{
-    McpLlmTools, hooks,
-    listing::{byok, raw, rows},
-};
-use crate::app::mcp::{identity::access::registry::snapshot, state::McpState};
-use crate::failure_hook::hook::FailureKey;
+use super::{McpLlmTools, Ports, hooks, listing::raw, logging};
+
+use crate::app::inference::failure_logging::{HookStep, hook_step};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::mcp_proxy_hooks::ProxyLoggingHooks;
-use crate::proxy_logging::state::{FailureCall, route_hooks::post_call_failure_hook};
 use async_trait::async_trait;
 use betterlite_core::api::{
     request_destination::RequestData,
@@ -18,40 +14,29 @@ use betterlite_core::api::{
     },
 };
 use betterlite_mcp::{
-    client::tools::{
-        progress::ProgressHost,
-        result::{CallToolResult, ToolCallResult},
-    },
+    client::tools::result::{CallToolResult, ToolCallResult},
     outbound_credentials::collaborators::OAuthTokenStore as _,
     registry::{lookup::ServerLookups as _, tool_owner::ToolOwnerLookups as _},
-    request_context::McpContext,
     server_record::MCPServer,
     wire_compat::tool_outcome::WireCompat,
 };
-use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
 use betterlite_server_mcp::mcp::{
     catalog_guard::headers::HeaderSanitizeContext,
-    ops_auth::byok::DatabaseRead,
+    ops_execution::guardrails::PostCallGuardrails as _,
     ops_scoping::tools::resolve_display_name,
-    tool_call::{ToolCall, ToolCalls, credentials::OAuthRead, resolve::Lookup},
+    tool_call::{ToolCall, credentials::OAuthRead},
+    tool_precheck::records::{GuardrailLogWriter, RequestLogger},
 };
 use chrono::{DateTime, Utc};
 use std::sync::{Arc, PoisonError};
-use std::{convert::Infallible, fmt::Display, io};
+use std::{error::Error, io};
 use uuid::Uuid;
 
-fn transport<E: Display>(error: E) -> ExecuteError {
-    let source = io::Error::other(error.to_string());
-    tracing::warn!(%source, "Gateway MCP call failed");
-    ExecuteError::Transport { source }
-}
-pub(super) struct Progress;
-impl ProgressHost for Progress {
-    type Error = Infallible;
-    async fn report(&self, progress: f64, total: Option<f64>) -> Result<(), Infallible> {
-        tracing::debug!(progress, ?total, "MCP tool progress");
-        Ok(())
+pub(super) fn transport<E: Error + Send + Sync + 'static>(error: E) -> ExecuteError {
+    tracing::warn!(%error, "Gateway MCP call failed");
+    ExecuteError::Transport {
+        source: io::Error::other(error),
     }
 }
 #[async_trait]
@@ -66,8 +51,8 @@ impl<A: Send + Sync> ExecutionLog for McpLlmTools<A> {
         &self,
         request: &LogRequest,
     ) -> Result<Option<Box<dyn ToolLog>>, ExecuteError> {
-        tracing::debug!(route=request.route,started=?request.start,"MCP tool execution");
-        Ok(None)
+        let active = logging::initialize(self, request)?;
+        Ok(Some(Box::new(active)))
     }
 }
 #[async_trait]
@@ -105,18 +90,6 @@ impl<A: Send + Sync> McpToolExecution for McpLlmTools<A> {
         ))
     }
     async fn call_tool(&self, call: &ToolRequest<'_>) -> Result<CallToolResult, ExecuteError> {
-        let area = self.area().map_err(transport)?;
-        let upstream = area.upstream.as_ref().map_err(transport)?;
-        let registry = &area.core.registry;
-        let servers = snapshot(registry).await;
-        let live = &registry.owners;
-        let owners = live.read().unwrap_or_else(PoisonError::into_inner).clone();
-        let lookup = Lookup {
-            registry: &servers,
-            owners: &owners,
-            policy: &registry.prefixes,
-            stdio: &area.core.payload.stdio,
-        };
         let guard = convert(&call.context.guardrail_context).map_err(transport)?;
         let scan = HeaderSanitizeContext {
             upstream_credential_names: &self.credential_names(),
@@ -124,7 +97,8 @@ impl<A: Send + Sync> McpToolExecution for McpLlmTools<A> {
             custom_key_header_name: self.key_header.as_deref(),
             client_side_auth_header_name: &self.settings.header_name,
         };
-        let request = ToolCall::<Progress> {
+        let services = self.services().map_err(transport)?;
+        let request = ToolCall::<Ports> {
             server_name: call.server_name,
             name: call.name,
             arguments: call.arguments.clone().into_iter().collect(),
@@ -133,17 +107,19 @@ impl<A: Send + Sync> McpToolExecution for McpLlmTools<A> {
             server_auth_headers: call.headers.server_auth_headers.as_ref(),
             oauth2_headers: call.headers.oauth2_headers.as_ref(),
             raw_headers: &raw(call.headers.raw_headers.as_ref()),
-            hooks: Some(Arc::<ProxyLoggingHooks>::clone(&self.hooks)),
-            logging: None,
+            hooks: Some(Arc::<ProxyLoggingHooks>::clone(&services.hooks)),
+            logging: call.logger.map(|_| -> Arc<dyn RequestLogger> {
+                Arc::<GuardrailLogWriter>::clone(&self.writer)
+            }),
             guardrail_context: Some(&guard),
             header_context: &scan,
             client_ip: None,
-            root_path: &upstream.clients.settings.scalar_root_path,
+            root_path: &services.upstream.clients.settings.scalar_root_path,
             progress: None,
-            cancelled: area.core.health_sources.cancel.child_token(),
+            cancelled: services.mcp.core.health_sources.cancel.child_token(),
             wire_compat: WireCompat::Legacy,
         };
-        dispatch(self, &area, lookup, request).await
+        dispatch(&services, request).await
     }
     async fn post_mcp_call_hook(
         &self,
@@ -151,74 +127,55 @@ impl<A: Send + Sync> McpToolExecution for McpLlmTools<A> {
         _context: &CallContext,
         response: CallToolResult,
     ) -> Result<CallToolResult, ExecuteError> {
-        hooks::guard(self, data, response).await
+        let services = self.services().map_err(transport)?;
+        (&services)
+            .post_mcp_call(response, data, self.key.as_deref())
+            .await
+            .map_err(hooks::rejected)
     }
     async fn post_call_failure_hook(
         &self,
         call: &LogRequest,
-        context: &CallContext,
+        _context: &CallContext,
         failure: &ExecuteError,
         _traceback_limit: i64,
     ) -> Result<(), ExecuteError> {
         let auth = self.key.as_deref().ok_or(ExecuteError::Logging)?;
-        let mut data: JsonMap = convert(&call.data).map_err(hooks::rejected)?;
-        let key = FailureKey {
-            request_route: Some(call.route.to_owned()),
-            team_id: context.principal.team_id.clone(),
-            logged_key_metadata: JsonMap::new(),
-        };
-        let input = FailureCall {
-            request_data: &mut data,
+        let input = HookStep {
+            data: &convert(&call.data).map_err(hooks::rejected)?,
             error: &ProxyHookError::Other(failure.to_string()),
-            auth,
-            key,
-            error_type: None,
+            key: auth,
             route: Some(call.route),
-            traceback: None,
-            logging: None,
         };
-        let _answer = Box::pin(post_call_failure_hook(&self.hooks.logging, input)).await;
+        let services = self.services().map_err(transport)?;
+        let _answer = hook_step(&services.hooks.logging, input, None).await;
         Ok(())
     }
 }
 
-async fn dispatch<A: Send + Sync>(
-    ports: &McpLlmTools<A>,
-    area: &McpState,
-    lookup: Lookup<'_>,
-    request: ToolCall<'_, Progress>,
+async fn dispatch(
+    ports: &Ports,
+    request: ToolCall<'_, Ports>,
 ) -> Result<CallToolResult, ExecuteError> {
-    let upstream = area.upstream.as_ref().map_err(transport)?;
-    let registry = &area.core.registry;
-    let store = rows(area).map_err(transport)?;
-    let db = store.as_ref().map(|rows| DatabaseRead {
-        rows,
-        cipher: &registry.parts.cipher,
-    });
-    let tokens = Arc::clone(&area.tokens.caches.oauth);
+    let tokens = Arc::clone(&ports.mcp.tokens.caches.oauth);
     let oauth: Box<OAuthRead> = Box::new(move |server, user| {
         let cache = Arc::clone(&tokens);
         Box::pin(async move {
-            let stored = cache.fetch(user, &server.fields.server_id).await;
+            let stored = cache
+                .fetch(user, &server.fields.server_id)
+                .await
+                .inspect_err(|error| tracing::warn!(%error, "MCP OAuth unavailable"));
             Ok(stored.ok().flatten().map(|token| token.access_token))
         })
     });
-    let calls = ToolCalls {
-        lookup,
-        clients: &upstream.clients,
-        byok: byok(area, db.as_ref(), request.root_path),
-        oauth: oauth.as_ref(),
-        limits: &area.limits,
-        registry: &registry.tools,
-        runtime: Arc::clone(&upstream.runtime),
-        instructions: &upstream.listing.instructions,
-        tasks: registry.parts.tasks.clone(),
-    };
-    let outcome = Box::pin(calls.call_tool(request, ports, &mut McpContext::default()))
+    let outcome = ports
+        .model_call(request, oauth.as_ref())
         .await
-        .map_err(transport)?;
+        .map_err(hooks::dispatch_error)?;
     match outcome {
         ToolCallResult::Complete(result) => Ok(result),
-        ToolCallResult::InputRequired(_) => Err(transport("MCP tool requires interactive input")),
+        ToolCallResult::InputRequired(_) => Err(transport(io::Error::other(
+            "MCP tool requires interactive input",
+        ))),
     }
 }

@@ -3,7 +3,7 @@ use crate::app::inference::router_completion::router_completion;
 use axum::http::StatusCode;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use serde_json::json;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio::task::JoinSet;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -32,11 +32,9 @@ async fn router_binds_caller() {
             "tools":[{"type":"mcp","server_label":"alpha","server_url":url}]
         }))
         .unwrap();
-        let error = router
-            .acompletion(request, None, Some(&denied))
-            .await
-            .err()
-            .unwrap();
+        let Err(error) = router.acompletion(request, None, Some(&denied)).await else {
+            panic!("restricted caller reached the model")
+        };
         assert_eq!(error.class.metadata().status_code, 403);
         assert!(record.actions.lock().unwrap().is_empty());
     }
@@ -84,8 +82,11 @@ async fn responses_dispatch_denied() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn catalog_blocks_description() {
     let record = Arc::new(Record {
+        actions: Mutex::default(),
+        requests: Mutex::default(),
         block: true,
-        ..Record::default()
+        fail: false,
+        rate_limit: false,
     });
     let mut tasks = JoinSet::new();
     let (app, state) = boot(&record, &mut tasks).await;
@@ -138,4 +139,62 @@ async fn shared_call_limit() {
         .stop()
         .await;
     tasks.shutdown().await;
+}
+
+#[test]
+fn typed_tool_failures() {
+    use super::super::hooks::{dispatch_error, rejected};
+    use betterlite_core::api::responses_mcp_execute::error::ExecuteError;
+    use betterlite_server_guardrails::guardrails::callback_caps::errors::{
+        ProxyHookError, SensitiveRouteError,
+    };
+    use betterlite_server_mcp::mcp::tool_call::error::{CallError, DispatchError};
+    use std::collections::BTreeMap;
+    let challenge = CallError::UpstreamAuth {
+        status: 401,
+        server: "alpha".to_owned(),
+        www_authenticate: Some("Bearer".to_owned()),
+    };
+    assert!(matches!(
+        dispatch_error(DispatchError::Call(challenge)),
+        ExecuteError::Http { status: 401 }
+    ));
+    let guard = ProxyHookError::GuardrailRaised {
+        message: "blocked".to_owned(),
+        guardrail_name: Some("filter".to_owned()),
+        status: 400,
+        blocked_content: true,
+    };
+    assert!(
+        matches!(dispatch_error(DispatchError::Call(CallError::Hook(guard))),ExecuteError::Guardrail{guardrail} if guardrail=="filter")
+    );
+    let pii = SensitiveRouteError {
+        session_id: "session".to_owned(),
+        route_to_model: "private".to_owned(),
+        guardrail_name: Some("redact".to_owned()),
+        sticky_session_routing: false,
+        detection_info: BTreeMap::from([("entity_type".to_owned(), json!("EMAIL"))]),
+    };
+    assert!(
+        matches!(rejected(ProxyHookError::SensitiveDataRoute(Box::new(pii))),ExecuteError::Pii{entity,guardrail} if entity=="EMAIL" && guardrail=="redact")
+    );
+    assert!(matches!(
+        rejected(ProxyHookError::Http {
+            status: 429,
+            detail: "limited".to_owned()
+        }),
+        ExecuteError::Http { status: 429 }
+    ));
+    let timeout = CallError::Timeout { seconds: 1.0 };
+    assert!(matches!(
+        dispatch_error(DispatchError::Call(timeout)),
+        ExecuteError::Transport { .. }
+    ));
+    let genuine = dispatch_error(DispatchError::Call(CallError::NotFound("echo".to_owned())));
+    let ExecuteError::Transport { source } = genuine else {
+        panic!("expected a transport failure")
+    };
+    assert!(
+        matches!(source.get_ref().unwrap().downcast_ref::<CallError>(),Some(CallError::NotFound(name)) if name=="echo")
+    );
 }

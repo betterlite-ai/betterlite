@@ -50,6 +50,12 @@ fn state(
     start: DateTime<Utc>,
 ) -> Result<LoggingState, ExecuteError> {
     let params = Json::Object(data.clone());
+    data.retain(|name, _| {
+        matches!(
+            name.as_str(),
+            "model" | "call_type" | "litellm_call_id" | "litellm_trace_id"
+        )
+    });
     data.insert("litellm_params".to_owned(), params);
     data.insert("start_time".to_owned(), Json::Text(start.to_rfc3339()));
     data.insert(
@@ -243,7 +249,12 @@ impl Sink for &Ports {
         state(self, listing(&data)?, data.started_at)
     }
     async fn success(&self, mut log: LoggingState, counts: Counts<'_>) -> Result<(), ExecuteError> {
-        let outcome = serde_json::json!({"allowed_server_count":counts.allowed_server_count,"tool_count_total":counts.tool_count_total,"per_server_tool_counts":counts.per_server_tool_counts,"per_server_list_outcomes":counts.per_server_list_outcomes});
+        let outcome = serde_json::json!({
+            "allowed_server_count":counts.allowed_server_count,
+            "tool_count_total":counts.tool_count_total,
+            "per_server_tool_counts":counts.per_server_tool_counts,
+            "per_server_list_outcomes":counts.per_server_list_outcomes
+        });
         log.model_call_details.insert(
             "mcp_list_tools_metadata".to_owned(),
             convert(&outcome).map_err(rejected)?,

@@ -1,9 +1,7 @@
 #![cfg(test)]
 mod access;
-use super::{
-    execution::Progress,
-    listing::{Access, raw, rows},
-};
+mod logging;
+use super::listing::{Access, raw};
 use crate::{
     app::mcp::state::McpState,
     routes::tests::{ReplicaPair, empty_config, state_over},
@@ -16,15 +14,13 @@ use betterlite_core::api::{
     },
     responses_mcp_selection::ports::ToolsetPermissionSource as _,
 };
-use betterlite_mcp::client::tools::progress::ProgressHost as _;
 use betterlite_server_mcp::mcp::{
     ops_listing::scope::Scope as _, tool_precheck::checks::KeyTeamToolAccess as _,
 };
-use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 use uuid::Uuid;
 
-use super::{McpLlmTools, hooks};
+use super::McpLlmTools;
 use crate::{
     app::start,
     failure_hook::hook::FailureHookInput,
@@ -249,7 +245,7 @@ mcp_servers:
   - guardrail_name: filter
     litellm_params:
       guardrail: litellm_content_filter
-      mode: pre_call
+      mode: pre_mcp_call
       default_on: true
       blocked_words: [{keyword: hello, action: BLOCK}]
 ",
@@ -697,6 +693,16 @@ async fn mixed_toolset_and_direct() {
         .collect();
     ids.sort_unstable();
     assert_eq!(ids, ["beta-id", direct]);
+    let services = ports.services().unwrap();
+    let access = Access(&services, input.permissions);
+    for server in &allowed {
+        let grants = access.tools(server, input.auth).await.unwrap();
+        if server.fields.server_id == "beta-id" {
+            assert_eq!(grants, Some(vec![String::from("echo")]));
+        } else {
+            assert!(grants.is_none());
+        }
+    }
     pair.close().await;
 }
 
@@ -711,8 +717,7 @@ async fn toolset_grants() {
     )
     .await;
     let state = state_over(&empty_config(), Some(pair.stores.clone()));
-    let area = McpState::shared(&state);
-    assert!(rows(&area).unwrap().is_some());
+    drop(McpState::shared(&state));
     let mut ports = McpLlmTools::<UserAPIKeyAuth>::from_state(&state);
     assert!(ToolsetCatalog::has_database(&ports));
     assert!(McpToolListing::has_database(&ports));
@@ -754,11 +759,6 @@ async fn registry_and_headers() {
     let (_app, state) = boot(&record, &mut tasks).await;
     let area = McpState::shared(&state);
     let mut ports = McpLlmTools::<UserAPIKeyAuth>::from_state(&state);
-    assert!(ports.post.take().is_some());
-    let result = serde_json::from_str(r#"{"content":[{"type":"text","text":"passed"}]}"#).unwrap();
-    let data = IndexMap::new();
-    let unguarded = hooks::guard(&ports, &data, result).await.unwrap();
-    assert_eq!(unguarded.content.len(), 1);
     let mut server = ports
         .get_mcp_server_by_name("alpha")
         .await
@@ -800,19 +800,20 @@ async fn registry_and_headers() {
     let auth = caller(
         r#"{"user_id":"member","object_permission":{"object_permission_id":"permissions","mcp_servers":["alpha"],"mcp_tool_permissions":{"alpha":["echo"]}}}"#,
     );
-    let scope = Access(&area, None);
+    let services = ports.services().unwrap();
+    let scope = Access(&services, None);
     assert_eq!(
         scope.tools(&server, Some(&auth)).await.unwrap(),
         Some(vec![String::from("echo")])
     );
     assert!(
-        ports
+        services
             .is_tool_allowed_for_server("echo", "alpha", &auth)
             .await
             .unwrap()
     );
     assert!(
-        !ports
+        !services
             .is_tool_allowed_for_server("other", "alpha", &auth)
             .await
             .unwrap()
@@ -825,21 +826,8 @@ async fn registry_and_headers() {
     tasks.shutdown().await;
 }
 
-#[derive(Clone, Default)]
-struct Events(Arc<Mutex<Vec<&'static str>>>);
-impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Events {
-    fn on_event(
-        &self,
-        event: &tracing::Event<'_>,
-        _context: tracing_subscriber::layer::Context<'_, S>,
-    ) {
-        self.0.lock().unwrap().push(event.metadata().target());
-    }
-}
-
 #[tokio::test]
 async fn execution_log() {
-    use tracing_subscriber::layer::SubscriberExt as _;
     let state = state_over(&empty_config(), None);
     let ports = McpLlmTools::<UserAPIKeyAuth>::from_state(&state);
     let before = chrono::Utc::now();
@@ -847,20 +835,7 @@ async fn execution_log() {
     assert!((before..=chrono::Utc::now()).contains(&stamp));
     let first = Uuid::parse_str(&ports.new_call_id()).unwrap();
     assert_ne!(first, Uuid::parse_str(&ports.new_call_id()).unwrap());
-    let events = Events::default();
-    let logger = tracing_subscriber::registry().with(events.clone());
-    let _scope = tracing::subscriber::set_default(logger);
-    let request = LogRequest::default();
-    assert!(ports.initialize(&request).await.unwrap().is_none());
-    Progress.report(0.5_f64, Some(1.0_f64)).await.unwrap();
-    let observed = events.0.lock().unwrap();
-    assert_eq!(
-        observed
-            .iter()
-            .filter(|target| target.ends_with("llm_tools::execution"))
-            .count(),
-        2
-    );
+    assert!(ports.initialize(&LogRequest::default()).await.is_err());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -919,8 +894,11 @@ async fn chat_gateway_selection() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn chat_followup_rate_limit() {
     let record = Arc::new(Record {
+        actions: Mutex::default(),
+        requests: Mutex::default(),
+        block: false,
+        fail: false,
         rate_limit: true,
-        ..Record::default()
     });
     let mut tasks = JoinSet::new();
     let (app, state) = boot(&record, &mut tasks).await;

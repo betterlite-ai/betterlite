@@ -36,9 +36,11 @@ use axum::{Json, Router};
 use betterlite_core::api::mcp_client_resources::settings::ResourceSettings;
 use betterlite_core::skills::search::SkillSearchIndex;
 use betterlite_http::proxy::limits::TransportLimits;
-use betterlite_mcp::allowed_union::UnionError;
 use betterlite_mcp::discovery_slots::clock::TokioClock;
 use betterlite_mcp::rest_access::error::RestAccessError;
+use betterlite_mcp::{
+    allowed_union::UnionError, client::tools::result::ToolCallResult, request_context::McpContext,
+};
 use betterlite_semantic::SemanticTextIndex;
 use betterlite_server_mcp::mcp::catalog_guard::prefix::PrefixPolicy;
 use betterlite_server_mcp::mcp::tool_call::limits::CallLimits;
@@ -46,6 +48,12 @@ use betterlite_server_mcp::mcp::tool_listing::alerts::CatalogAlerts;
 use betterlite_server_mcp::mcp::{
     catalog_guard::{guard::CallerContext, types::MCPTool},
     ops_listing::{Operations, Request, error::OperationsError, logging::ListingLog, scope::Scope},
+};
+use betterlite_server_mcp::mcp::{
+    tool_call::{
+        ToolCall, ToolCalls, credentials::OAuthRead, error::DispatchError, resolve::Lookup,
+    },
+    tool_precheck::error::PreCheckError,
 };
 use betterlite_server_mcp::{
     agent_endpoints::search::index::AgentSearchIndex,
@@ -63,15 +71,46 @@ pub(in crate::app::mcp) struct Ports {
     skill_index: SkillSearchIndex,
     discovery: Arc<Discovery<LiveClients>>,
     pub(in crate::app::mcp) state: Arc<ServerState>,
-    mcp: Arc<McpState>,
-    upstream: Arc<McpUpstream>,
+    pub(in crate::app::mcp) mcp: Arc<McpState>,
+    pub(in crate::app::mcp) upstream: Arc<McpUpstream>,
     sources: Arc<LiveAccessibleSources>,
     scan: ScanSettings,
     alerts: Arc<CatalogAlerts>,
-    hooks: Arc<ProxyLoggingHooks>,
+    pub(in crate::app::mcp) hooks: Arc<ProxyLoggingHooks>,
     limits: Arc<CallLimits>,
 }
 impl Ports {
+    pub(in crate::app::mcp) async fn model_call(
+        &self,
+        request: ToolCall<'_, Self>,
+        oauth: &OAuthRead,
+    ) -> Result<ToolCallResult, DispatchError<RestAccessError>> {
+        let core = &self.mcp.core;
+        let registry = &core.registry;
+        let (servers, owners) = direct::routing(self).await;
+        let store = tokens::rows(self).map_err(PreCheckError::Access)?;
+        let cipher = &registry.parts.cipher;
+        let db = store.as_ref().map(|rows| tokens::Database { rows, cipher });
+        let lookup = Lookup {
+            registry: &servers,
+            owners: &owners,
+            policy: &registry.prefixes,
+            stdio: &core.payload.stdio,
+        };
+        let manager = ToolCalls {
+            lookup,
+            clients: &self.upstream.clients,
+            byok: execution::byok(self, db.as_ref(), request.root_path),
+            oauth,
+            limits: &self.limits,
+            registry: &registry.tools,
+            runtime: Arc::clone(&self.upstream.runtime),
+            instructions: &self.upstream.listing.instructions,
+            tasks: registry.parts.tasks.clone(),
+        };
+        Box::pin(manager.call_tool(request, self, &mut McpContext::default())).await
+    }
+
     pub(in crate::app::mcp) async fn model_tools<S: Scope<Error = UnionError>, L: ListingLog>(
         &self,
         request: &Request<'_>,

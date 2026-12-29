@@ -1,7 +1,7 @@
 use super::{McpLlmTools, listing};
-use crate::app::mcp::{identity::access::registry::union, state::McpState};
+use crate::app::mcp::identity::access::registry::union;
 use async_trait::async_trait;
-use betterlite_auth::resolved_key::auth::{UserAPIKeyAuth as Auth, user_api_key_has_admin_view};
+use betterlite_auth::resolved_key::auth::user_api_key_has_admin_view;
 use betterlite_config::sections::mcp_toolset_storage::MCPToolset;
 use betterlite_core::api::{
     responses_mcp_discovery::{
@@ -13,12 +13,12 @@ use betterlite_core::api::{
 use betterlite_mcp::{
     allowed_union::{UnionError, toolsets::ToolsetPermissions as _},
     server_record::MCPServer,
-    tool_access::{ToolAccess, checks::tool_is_granted},
     tools::schemas::McpTool,
     toolset_cache::lookup::toolset_by_name_cached,
 };
 use betterlite_server_mcp::mcp::{
-    tool_precheck::checks::KeyTeamToolAccess, tool_session_reads::LiveToolReads,
+    ops_auth::HeaderInput,
+    ops_listing::{Request, scope::Scope as _},
 };
 use std::{collections::BTreeMap, fmt::Display};
 
@@ -85,8 +85,23 @@ impl<A: Clone + Send + Sync> McpToolListing for McpLlmTools<A> {
         &self,
         input: &AllowedServersRequest<'_, A>,
     ) -> Result<Vec<MCPServer>, UnionError> {
-        let area = self.area()?;
-        listing::servers(&area, self.key.as_deref(), input.servers, input.permissions)
+        let ports = self.services()?;
+        let request = Request {
+            headers: HeaderInput {
+                per_server: None,
+                fallback: None,
+                oauth: None,
+                raw: &[],
+                auth: self.key.as_deref(),
+                scope: None,
+            },
+            names: input.servers,
+            client_ip: None,
+            root_path: &ports.upstream.clients.settings.scalar_root_path,
+            proxy_mode: false,
+        };
+        listing::Access(&ports, input.permissions)
+            .servers(&request)
             .await
             .map_err(failed)
     }
@@ -113,40 +128,5 @@ impl<A: Clone + Send + Sync> McpToolListing for McpLlmTools<A> {
         } else {
             Ok(ToolsetLookup::Denied)
         }
-    }
-}
-
-pub(super) async fn permissions(
-    area: &McpState,
-    id: &str,
-    key: Option<&Auth>,
-) -> Result<Option<Vec<String>>, UnionError> {
-    let callers = area.identity.callers.as_ref().map_err(failed)?;
-    let data = callers.sources.snapshot().await?;
-    let models = data.models();
-    let view = &data.view(&models);
-    let checker = ToolAccess {
-        access: view.session().access,
-        tools: LiveToolReads {
-            permissions: view,
-            registry: view,
-        },
-    };
-    Box::pin(checker.allowed_tools_for_server(id, key, false))
-        .await
-        .map_err(failed)
-}
-#[async_trait]
-impl<A: Send + Sync> KeyTeamToolAccess for McpLlmTools<A> {
-    type Error = UnionError;
-    async fn is_tool_allowed_for_server(
-        &self,
-        name: &str,
-        id: &str,
-        key: &Auth,
-    ) -> Result<bool, UnionError> {
-        let area = self.area()?;
-        let allowed = permissions(&area, id, Some(key)).await?;
-        Ok(tool_is_granted(name, allowed.as_deref()))
     }
 }
