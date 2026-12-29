@@ -26,7 +26,7 @@ use crate::routes;
 use crate::routes::tests::state_for;
 use crate::state::auth_errors::AuthFailureHook;
 
-const ROUTE: &str = "/v1/files";
+const ROUTE: &str = "/v1/chat/completions";
 const MASTER_KEY: &str = "secret-master-key";
 const DENIED_IP: &str = "203.0.113.9";
 const ALLOWED_IP: &str = "10.0.0.1";
