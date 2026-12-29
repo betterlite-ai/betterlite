@@ -10,6 +10,7 @@ use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
 use betterlite_provider::bedrock_dispatch::runtime::identity;
 use betterlite_provider::provider::Provider;
+use betterlite_router::deployment_identity::stable_id::generate_model_id;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_sdk::call_setup::RequestMap;
@@ -409,16 +410,21 @@ router_settings: {{num_retries: 0, timeout: 8}}", startup.address
     assert!(matches!(startup.finish(), Err(FixtureError::NoRequest)));
 }
 
+#[rstest]
+#[case::different_prefix("openai/*")]
+#[case::overlap("*")]
 #[tokio::test]
-async fn wildcard_provider_prefix_identifies_the_selected_row() {
-    let source = "model_list:
+async fn wildcard_provider_prefix_identifies_the_selected_row(#[case] first: &str) {
+    let source = format!(
+        "model_list:
   - model_name: alias/*
-    model_info: {id: shared}
-    litellm_params: {model: openai/*}
+    model_info: {{id: shared}}
+    litellm_params: {{model: '{first}'}}
   - model_name: alias/*
-    model_info: {id: shared}
-    litellm_params: {model: anthropic/*}";
-    let state = state_from(source, &BTreeMap::new());
+    model_info: {{id: shared}}
+    litellm_params: {{model: anthropic/*}}"
+    );
+    let state = state_from(&source, &BTreeMap::new());
     assert!(install_router(&state, false));
     let router = router_completion(&state).unwrap().completion;
     let catalog = state.shared.router.get().unwrap().catalog_snapshot();
@@ -765,4 +771,154 @@ async fn live_bedrock_row_cannot_inherit_the_startup_aws_credentials() {
     assert!(resolved.access_key_id.is_none());
     assert!(resolved.region_name.is_none());
     assert_eq!(selected.model_id, "shared");
+}
+
+#[tokio::test]
+async fn bedrock_numeric_references_keep_the_original_id_and_runtime() {
+    let source = "model_list:
+  - model_name: chat
+    rpm: 20
+    tpm: 700
+    litellm_params: {model: bedrock/chat_completions/test, timeout: os.environ/WAIT, rpm: 17, aws_region_name: us-east-1}";
+    let state = state_from(
+        source,
+        &BTreeMap::from([("WAIT".to_owned(), "30".to_owned())]),
+    );
+    let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
+    let row = &mut parts.entries[0];
+    row.extra = serde_json::from_str(r#"{"rpm":20,"tpm":700}"#).unwrap();
+    row.litellm_params.insert(
+        "aws_region_name".to_owned(),
+        Json::Text("us-east-1".to_owned()),
+    );
+    let generated = parts.generated_ids[0].clone().unwrap();
+    assert!(
+        state
+            .shared
+            .router
+            .install(ProxyRouter::build(parts).unwrap())
+    );
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    let spec = &catalog.models[0];
+    assert_eq!(spec.id(), Some(generated.as_str()));
+    assert_eq!(
+        spec.litellm_params["timeout"],
+        serde_json::from_str::<Json>("30.0").unwrap()
+    );
+    assert_eq!(
+        spec.litellm_params["rpm"],
+        Json::Number(Number::from(17_u32))
+    );
+    assert_eq!(
+        spec.litellm_params["tpm"],
+        Json::Number(Number::from(700_u32))
+    );
+    let router = router_completion(&state).unwrap().completion;
+    let mut request = chat_request();
+    router
+        .parts
+        .clients
+        .update(&attempt_row(spec), &mut request)
+        .unwrap();
+    assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(0_u32)));
+    let selected = &state.executor.deployments[0];
+    assert_eq!(selected.model_id, generated);
+    let calls = target(&state)
+        .picker
+        .attempt_calls(selected, &request)
+        .await
+        .unwrap();
+    let runtime = calls.anthropic.bedrock.as_ref().unwrap();
+    let position = identity(&runtime.ids, calls.bedrock_key.as_deref()).unwrap();
+    assert_eq!(
+        runtime.settings.deployments[position]
+            .region_name
+            .as_deref(),
+        Some("us-east-1")
+    );
+}
+
+#[tokio::test]
+async fn identical_concatenated_parameters_cannot_share_a_mock() {
+    let source = "model_list:
+  - model_name: chat
+    litellm_params: {model: openai/gpt-4o, api_base: 'https://one.example/v1', mock_response: old}
+  - model_name: chat
+    litellm_params: {model: openai/gpt-4o, api_base: 'https://one.example/v1mock_responseold'}";
+    let state = state_from(source, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    let first = &catalog.models[0];
+    let real = &catalog.models[1];
+    assert_eq!(
+        generate_model_id("chat", &first.litellm_params),
+        generate_model_id("chat", &real.litellm_params)
+    );
+    assert_eq!(first.id(), real.id());
+    let mut request = chat_request();
+    router
+        .parts
+        .clients
+        .update(&attempt_row(real), &mut request)
+        .unwrap();
+    assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(1_u32)));
+    let calls = target(&state)
+        .picker
+        .attempt_calls(&state.executor.deployments[1], &request)
+        .await
+        .unwrap();
+    assert!(calls.executor.mock.responses.is_empty());
+}
+
+#[rstest]
+#[case::live(true)]
+#[case::request_override(false)]
+#[tokio::test]
+async fn bedrock_signs_with_the_effective_aws_settings(#[case] live: bool) {
+    let upstream = answering();
+    let source = format!("model_list:
+  - model_name: chat
+    model_info: {{id: shared, db_model: true}}
+    litellm_params: {{model: bedrock/chat_completions/test, api_base: 'http://{}', aws_access_key_id: file-access, aws_secret_access_key: file-secret, aws_region_name: us-east-1}}
+router_settings: {{num_retries: 0}}", upstream.address);
+    let state = state_from(&source, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    let mut request = chat_request();
+    let settings: RequestMap = serde_json::from_str(r#"{"aws_access_key_id":"chosen-access","aws_secret_access_key":"chosen-secret","aws_session_token":"chosen-token","aws_region_name":"eu-west-1"}"#).unwrap();
+    if live {
+        let handle = state.shared.router.get().unwrap();
+        let mut catalog = (*handle.catalog_snapshot()).clone();
+        catalog.models[0].litellm_params.extend(settings);
+        *handle.catalog.write().unwrap() = Arc::new(catalog);
+    } else {
+        request.extend(settings);
+    }
+    let answer = router.acompletion(request, None, None).await.unwrap();
+    assert_provider_reply(answer, "shared");
+    let sent = upstream.finish().unwrap();
+    let headers = sent.head.to_lowercase();
+    assert!(headers.contains("authorization: aws4-hmac-sha256 credential=chosen-access/"));
+    assert!(headers.contains("/eu-west-1/bedrock/aws4_request"));
+    assert!(headers.contains("x-amz-security-token: chosen-token"));
+    assert!(!sent.body.contains("chosen-secret"));
+    assert!(!headers.contains("file-access"));
+}
+
+#[tokio::test]
+async fn tls_override_cannot_start_after_transport_shutdown() {
+    let state = installed("127.0.0.1:1".parse().unwrap());
+    let chat = target(&state);
+    let mut request = attempt(r#","model_info":{"id":"dep-one"},"ssl_verify":false"#);
+    request.insert(STARTUP_INDEX.to_owned(), Json::Number(Number::from(0_u32)));
+    state
+        .shared
+        .http
+        .drain(Duration::from_secs(1))
+        .await
+        .unwrap();
+    let error = chat.call(request, None).await.unwrap_err();
+    assert!(error.to_string().contains("closed"));
+    assert_eq!(chat.picker.rows.pool.client_count(), 0);
 }
