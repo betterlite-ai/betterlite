@@ -1,0 +1,13 @@
+id: B10673
+milestone: R2 bug fixes
+title: "Request fallbacks follow LiteLLM's object key order and share deployment orders across aliases"
+status: todo
+depends_on: [B10483]
+file: tasks/B10673-request-fallbacks-and-order-cache.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null
