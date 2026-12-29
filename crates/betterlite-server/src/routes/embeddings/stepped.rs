@@ -9,11 +9,11 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::operation::embedding::route_error;
 use betterlite_core::routes::CallType;
 use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::embedding::{EmbeddingInput, EmbeddingRequest};
+use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_provider::provider::Provider;
-use betterlite_provider::provider::embedding::Adapter;
 use betterlite_redact::secret::Redactor;
+use betterlite_router::deployment_catalog::scope::litellm_model;
 use serde::Deserialize as _;
 
 use crate::api::request_intake::IntakeCaller;
@@ -81,32 +81,30 @@ pub(super) async fn stepped_embedding(
 }
 
 fn decoded_input(server: &ServerState, data: &JsonMap) -> Option<JsonValue> {
-    let input = data.get("input")?;
-    input.as_array()?.first()?.as_array()?;
+    let tokens = Vec::<Vec<u32>>::deserialize(data.get("input")?).ok()?;
     let model = data.get("model")?.as_str()?;
-    let executor = &server.executor;
-    let costs = &executor.model_cost;
-    let adapter = if let Some(router) = server.shared.router.get() {
-        let (view, indexes) = (router.catalog_snapshot(), router.indexes_snapshot());
-        let row = router
-            .catalog_queries(&view, &indexes)
-            .lookup
-            .deployment_by_group_name(model)
-            .ok()??;
-        read_through::spec_adapter(row, costs)?
-    } else {
-        let row = executor
-            .deployments
-            .iter()
-            .find(|row| row.model_group == model)?;
-        Adapter::select(row, costs)?.0
+    let supports = |name: &str| {
+        name == "text-embedding-ada-002"
+            || ["openai", "azure", "hosted_vllm", "nebius"]
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
     };
-    if matches!(adapter, Adapter::Foundry) {
+    let accepts_tokens = if let Some(router) = server.shared.router.get() {
+        let (view, indexes) = (router.catalog_snapshot(), router.indexes_snapshot());
+        let query = router.catalog_queries(&view, &indexes);
+        let row = query.lookup.deployment_by_group_name(model).ok()??;
+        supports(litellm_model(row))
+    } else {
+        let row = server
+            .config
+            .model_list
+            .iter()
+            .find(|row| row.model_name == model)?;
+        supports(row.litellm_params.model.as_deref()?)
+    };
+    if accepts_tokens {
         return None;
     }
-    let EmbeddingInput::TokenLists(tokens) = EmbeddingInput::deserialize(input).ok()? else {
-        return None;
-    };
     let runtime = server.anthropic_runtime.runtime.as_deref().ok()?;
     let texts = tokens
         .iter()

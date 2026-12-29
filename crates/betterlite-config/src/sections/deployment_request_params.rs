@@ -72,6 +72,8 @@ struct RawParams {
     use_cache: Option<RawParam>,
     wait_for_model: Option<RawParam>,
     top_k: Option<RawParam>,
+    dimensions: Option<RawParam>,
+    repetition_penalty: Option<RawParam>,
     headers: Option<HeaderDefaults>,
     extra_headers: Option<HeaderDefaults>,
 }
@@ -255,6 +257,8 @@ pub struct EmbeddingDefaults {
     use_cache: Option<bool>,
     wait_for_model: Option<bool>,
     top_k: Option<u32>,
+    dimensions: Option<i64>,
+    repetition_penalty: Option<Number>,
     headers: Option<HeaderDefaults>,
     extra_headers: Option<HeaderDefaults>,
 }
@@ -280,11 +284,15 @@ fn embedding_options<L: EnvironmentLookup>(
         }
         flag_param(value, &path(key), lookup)
     };
+    let signed = |value, key| resolved_scalar(value, &path(key), lookup, parse_seed);
+    let decimal = |value, key| resolved_scalar(value, &path(key), lookup, number);
     Ok(EmbeddingDefaults {
         input_type: text_param(raw.input_type.take(), &path("input_type"), lookup)?,
         use_cache: flag(raw.use_cache.take(), "use_cache")?,
         wait_for_model: flag(raw.wait_for_model.take(), "wait_for_model")?,
         top_k: resolved_scalar(raw.top_k.take(), &path("top_k"), lookup, parse_integer)?,
+        dimensions: signed(raw.dimensions.take(), "dimensions")?,
+        repetition_penalty: decimal(raw.repetition_penalty.take(), "repetition_penalty")?,
         headers: raw.headers.take(),
         extra_headers: raw.extra_headers.take(),
     })

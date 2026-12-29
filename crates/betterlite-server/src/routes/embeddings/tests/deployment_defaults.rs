@@ -116,38 +116,80 @@ fn spec_adapter_respects_the_declared_provider(
 }
 
 #[rstest]
-#[case::configured("", true, 7, "configured")]
-#[case::overridden(r#", "input_type":"embed", "wait_for_model":false, "top_k":0, "extra_headers":{"x-priority":"request"}"#, false, 0, "request")]
+#[case::configured("", (true, 7), "configured", 1.1_f64, true)]
+#[case::overridden(r#", "input_type":"rerank", "wait_for_model":false, "top_k":0, "repetition_penalty":1.2,"extra_headers":{"x-priority":"request"}"#, (false, 0), "request", 1.2_f64, true)]
 #[case::null(
     r#", "input_type":null, "wait_for_model":null, "top_k":null, "extra_headers":null"#,
-    true,
-    7,
-    "configured"
+    (true, 7),
+    "configured",
+    1.1_f64,
+    true
 )]
+#[case::startup("", (true, 7), "configured", 1.1_f64, false)]
 #[tokio::test]
 async fn hub_merges_selected_defaults_and_headers(
     #[case] overrides: &str,
-    #[case] wait: bool,
-    #[case] top_k: u32,
+    #[case] expected_options: (bool, u32),
     #[case] priority: &str,
+    #[case] penalty: f64,
+    #[case] catalog: bool,
 ) {
+    let (wait, top_k) = expected_options;
     let upstream = serve(reply("200 OK", &[], "[[0.25,0.5]]"), Duration::ZERO).unwrap();
     let list = format!(
-        "- model_name: emb\n  litellm_params: {{model: huggingface/org/embed, api_base: http://{}/hub, api_key: own, input_type: feature-extraction, wait_for_model: true, top_k: 7, headers: {{x-configured: 'yes', x-priority: base}}, extra_headers: {{x-priority: configured}}}}",
+        "- model_name: emb\n  litellm_params: {{model: huggingface/org/embed, api_base: http://{}/hub, api_key: own, input_type: feature-extraction, wait_for_model: true, top_k: 7, repetition_penalty: 1.1, headers: {{x-configured: 'yes', x-priority: base}}, extra_headers: {{x-priority: configured}}}}",
         upstream.address
     );
-    let state = installed(&list, &list);
-    let body = format!(r#"{{"model":"emb","input":["hello"]{overrides}}}"#);
+    let state = if catalog {
+        installed(&list, &list)
+    } else {
+        state_for(&config_for(&format!("model_list:\n{list}")))
+    };
+    let body = format!(r#"{{"model":"emb","input":["query","document"]{overrides}}}"#);
     let _answer = post(adapters::routes(state), &body, StatusCode::OK).await;
     let sent = upstream.finish().unwrap();
     assert_eq!(sent.line, "POST /hub HTTP/1.1");
     assert!(sent.head.contains("x-configured: yes"), "{}", sent.head);
     assert!(sent.head.contains(&format!("x-priority: {priority}")));
     let options: JsonValue = serde_json::from_str(&sent.body).unwrap();
-    assert_eq!(options["inputs"], json!(["hello"]));
+    let inputs = if wait {
+        json!(["query", "document"])
+    } else {
+        json!({"query":"query","texts":["document"]})
+    };
+    assert_eq!(options["inputs"], inputs);
     assert_eq!(options["options"]["wait_for_model"], wait);
     assert_eq!(options["parameters"]["top_k"], top_k);
+    assert_eq!(options["parameters"]["repetition_penalty"], penalty);
     assert!(options.get("input_type").is_none());
+}
+
+#[rstest]
+#[case::startup(false, "", 256)]
+#[case::catalog(true, "", 256)]
+#[case::overridden(true, r#", "dimensions":512"#, 512)]
+#[tokio::test]
+async fn titan_uses_the_selected_dimensions(
+    #[case] catalog: bool,
+    #[case] overrides: &str,
+    #[case] dimensions: u32,
+) {
+    let reply_body = r#"{"embedding":[0.25,0.5],"inputTextTokenCount":1}"#;
+    let upstream = serve(reply("200 OK", &[], reply_body), Duration::ZERO).unwrap();
+    let list = format!(
+        "- model_name: emb\n  litellm_params: {{model: 'bedrock/amazon.titan-embed-text-v2:0', dimensions: 256, api_base: http://{}, aws_region_name: eu-west-1, aws_access_key_id: route-access, aws_secret_access_key: route-secret}}",
+        upstream.address
+    );
+    let state = if catalog {
+        installed(&list, &list)
+    } else {
+        state_for(&config_for(&format!("model_list:\n{list}")))
+    };
+    let body = format!(r#"{{"model":"emb","input":"hello"{overrides}}}"#);
+    let _answer = post(adapters::routes(state), &body, StatusCode::OK).await;
+    let sent = upstream.finish().unwrap();
+    let options: JsonValue = serde_json::from_str(&sent.body).unwrap();
+    assert_eq!(options["dimensions"], dimensions);
 }
 
 #[rstest]
@@ -184,6 +226,7 @@ async fn hub_resolves_environment_defaults(#[case] catalog: bool) {
 #[rstest]
 #[case::hub("huggingface/org/embed", "      input_type: feature-extraction\n", json!(["hello"]))]
 #[case::openai("openai/text-embedding-3-small", "", json!([[15339]]))]
+#[case::foundry("embed", "      custom_llm_provider: azure_ai\n", json!(["hello"]))]
 #[tokio::test]
 async fn pre_call_hook_sees_the_provider_input(
     #[case] model: &str,
@@ -203,4 +246,8 @@ async fn pre_call_hook_sees_the_provider_input(
     let calls = test.hooks.pre_call_data();
     let data = calls.first().unwrap().as_ref().unwrap();
     assert_eq!(data.get("input"), Some(&input));
+    if model == "embed" {
+        let sent: JsonValue = serde_json::from_str(&result.sent).unwrap();
+        assert_eq!(sent["input"], input);
+    }
 }
