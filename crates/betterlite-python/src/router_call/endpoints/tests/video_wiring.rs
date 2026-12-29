@@ -60,16 +60,82 @@ fn endpoint_video_empty_provider_id_default() {
 }
 
 #[rstest]
-#[case::page(r#"{"data":[]}"#, "200 OK")]
+#[case::page(r#"{"data":[],"has_more":false}"#, "200 OK")]
+#[case::provider(r#"{"data":[],"_hidden_params":{"origin":"provider"}}"#, "200 OK")]
 #[case::error(r#"{"error":{"message":"denied"}}"#, "400 Bad Request")]
-fn endpoint_video_list_route(#[case] body: &str, #[case] status: &str) {
+fn endpoint_blocking_video_list(#[case] body: &str, #[case] status: &str) {
     let (result, line, _) = resource(
-        "avideo_list",
+        "video_list",
         r#"{"model":"openai/sora-2","model_info":{"id":"east"},"litellm_metadata":{"model_group":"public"}}"#,
         body,
         status,
     );
     assert!(line.starts_with("GET /v1/videos "));
+    let GenericOutcome::Json(Json::Object(page)) = result.unwrap() else {
+        panic!("expected a video list response");
+    };
+    assert_eq!(page, arguments(body));
+}
+
+#[test]
+fn endpoint_async_page_adapter() {
+    let (result, _, _) = resource(
+        "avideo_list",
+        r#"{"model":"openai/sora-2","model_info":{"id":"east"},"litellm_metadata":{"model_group":"public"}}"#,
+        r#"{"data":[]}"#,
+        "200 OK",
+    );
+    let GenericOutcome::Json(page) = result.unwrap() else {
+        panic!("expected an async page");
+    };
+    let hidden = object_field(&page, "_hidden_params").unwrap();
+    assert_eq!(
+        object_field(hidden, "model_id"),
+        Some(&Json::Text("east".to_owned()))
+    );
+    let headers = object_field(hidden, "additional_headers").unwrap();
+    assert_eq!(
+        object_field(headers, "x-litellm-model-group"),
+        Some(&Json::Text("public".to_owned()))
+    );
+}
+
+#[rstest]
+#[case::page(r#"{"data":[]}"#, "200 OK", "public", false)]
+#[case::error(
+    r#"{"error":{"message":"denied"}}"#,
+    "400 Bad Request",
+    "public",
+    false
+)]
+#[case::deployment_id(r#"{"data":[]}"#, "200 OK", "east", false)]
+#[case::specific(r#"{"data":[]}"#, "200 OK", "openai/sora-2", true)]
+fn endpoint_video_list_route(
+    #[case] body: &str,
+    #[case] status: &str,
+    #[case] model: &str,
+    #[case] specific: bool,
+) {
+    Python::initialize();
+    let response = reply(status, &[("content-type", "application/json")], body);
+    let server = serve(response, Duration::ZERO).unwrap();
+    let limits = if model == "public" {
+        ""
+    } else {
+        r#""rpm":7,"tpm":100,"#
+    };
+    let settings = format!(
+        r#"{{"num_retries":0,"model_list":[{{"model_name":"public","model_info":{{"id":"east"}},"litellm_params":{{{limits}"model":"openai/sora-2","api_base":"http://{}/v1","api_key":"sk-test"}}}}]}}"#,
+        server.address
+    );
+    let (built, caches) = assemble_endpoints(&settings);
+    let router = from_assembled(built, caches).unwrap();
+    let endpoints = NativeRouterEndpoints::new(&router).unwrap();
+    let args = arguments(&format!(
+        r#"{{"model":"{model}","specific_deployment":{specific}}}"#
+    ));
+    let result = get_runtime().block_on(endpoints.0.factory.call("avideo_list", args));
+    assert!(server.finish().unwrap().line.starts_with("GET /v1/videos "));
     let GenericOutcome::Json(Json::Object(page)) = result.unwrap() else {
         panic!("expected a video list response");
     };
@@ -82,7 +148,141 @@ fn endpoint_video_list_route(#[case] body: &str, #[case] status: &str) {
     };
     assert_eq!(
         headers.get("x-litellm-model-group"),
+        Some(&Json::Text(model.to_owned()))
+    );
+    assert!(!headers.keys().any(|key| key.starts_with("x-ratelimit-")));
+    assert_eq!(page.contains_key("data"), status == "200 OK");
+}
+
+#[rstest]
+#[case::page("200 OK", r#"{"data":[]}"#, 135, Some("litellm_metadata"))]
+#[case::error(
+    "400 Bad Request",
+    r#"{"error":{"message":"denied"}}"#,
+    135,
+    Some("metadata")
+)]
+#[case::provider(
+    "200 OK",
+    r#"{"data":[],"_hidden_params":{"additional_headers":{"x-ratelimit-remaining-tokens":9}}}"#,
+    9,
+    None
+)]
+fn endpoint_video_list_usage(
+    #[case] status: &str,
+    #[case] body: &str,
+    #[case] remaining: i64,
+    #[case] channel: Option<&str>,
+) {
+    Python::initialize();
+    let server = serve(
+        reply(status, &[("content-type", "application/json")], body),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let router = video_usage_router(server.address);
+    let endpoints = NativeRouterEndpoints::new(&router).unwrap();
+    let mut args = arguments(r#"{"model":"public"}"#);
+    if let Some(key) = channel {
+        let marker = arguments(r#"{"_litellm_router_usage_counted_tokens":0}"#);
+        args.insert(key.to_owned(), Json::Object(marker));
+    }
+    let result = get_runtime().block_on(endpoints.0.factory.call("avideo_list", args));
+    assert!(server.finish().unwrap().line.starts_with("GET /v1/videos "));
+    let GenericOutcome::Json(page) = result.unwrap() else {
+        panic!("expected a video list response");
+    };
+    let hidden = object_field(&page, "_hidden_params").unwrap();
+    let headers = object_field(hidden, "additional_headers").unwrap();
+    let value = |key| object_field(headers, key).unwrap();
+    let number = |count: i64| Json::Number(Number::from(count));
+    assert_eq!(
+        value("x-litellm-model-group"),
+        &Json::Text("public".to_owned())
+    );
+    assert_eq!(value("x-ratelimit-limit-requests"), &number(10));
+    assert_eq!(value("x-ratelimit-remaining-requests"), &number(8));
+    assert_eq!(value("x-ratelimit-limit-tokens"), &number(150));
+    assert_eq!(value("x-ratelimit-remaining-tokens"), &number(remaining));
+    assert_eq!(value("x-litellm-attempted-retries"), &number(0));
+    assert_eq!(value("x-litellm-attempted-fallbacks"), &number(0));
+}
+
+fn video_usage_router(address: SocketAddr) -> NativeRouter {
+    let settings = format!(
+        r#"{{"num_retries":0,"default_litellm_params":{{"metadata":{{"model_group":"misc","_litellm_router_usage_counted_tokens":0}}}},"model_list":[
+        {{"model_name":"public","model_info":{{"id":"east"}},"litellm_params":{{"model":"openai/sora-2","rpm":7,"tpm":100,"order":1,"api_base":"http://{address}/v1","api_key":"sk-test"}}}},
+        {{"model_name":"public","model_info":{{"id":"west"}},"litellm_params":{{"model":"openai/sora-2-pro","rpm":3,"tpm":50,"order":2,"api_base":"http://{address}/v1","api_key":"sk-test"}}}},
+        {{"model_name":"other","model_info":{{"id":"other"}},"litellm_params":{{"model":"openai/sora-2","rpm":9,"tpm":900}}}}
+    ]}}"#
+    );
+    let (built, caches) = assemble_endpoints(&settings);
+    let keys = usage_keys("west", "openai/sora-2-pro", EndpointClock.now().to_utc());
+    caches.counters.write(&keys.tpm, 15, None);
+    caches.counters.write(&keys.rpm, 1, None);
+    from_assembled(built, caches).unwrap()
+}
+
+#[test]
+fn endpoint_video_initial_trace() {
+    Python::initialize();
+    let port = RefusedPort::bind().unwrap();
+    let router = video_usage_router(port.address);
+    let mut args = arguments(r#"{"model":"public","original_generic_function":"avideo_list"}"#);
+    router
+        .endpoints
+        .parts
+        .fallbacks
+        .update("public", &mut args, "litellm_metadata")
+        .unwrap();
+    let Some(Json::Object(fields)) = args.get("litellm_metadata") else {
+        panic!("missing fallback metadata");
+    };
+    assert_eq!(
+        fields.get("model_group"),
         Some(&Json::Text("public".to_owned()))
     );
-    assert_eq!(page.contains_key("data"), status == "200 OK");
+    assert!(matches!(args.get("litellm_trace_id"), Some(Json::Text(id)) if !id.is_empty()));
+}
+
+#[test]
+fn endpoint_video_list_fallback() {
+    Python::initialize();
+    // A JSON error dictionary is a valid video page, so force a decoding failure.
+    let primary = serve(reply("500 Server Error", &[], "{"), Duration::ZERO).unwrap();
+    let backup = serve(reply("200 OK", &[], r#"{"data":[]}"#), Duration::ZERO).unwrap();
+    let settings = format!(
+        r#"{{"num_retries":0,"fallbacks":[{{"public":["backup"]}}],
+        "default_litellm_params":{{"metadata":{{"model_group":"misc","_litellm_router_usage_counted_tokens":0}}}},"model_list":[
+        {{"model_name":"public","model_info":{{"id":"east"}},"litellm_params":{{"model":"openai/sora-2","rpm":7,"tpm":100,"api_base":"http://{}/v1","api_key":"sk-first"}}}},
+        {{"model_name":"backup","model_info":{{"id":"west"}},"litellm_params":{{"model":"openai/sora-2-pro","rpm":12,"tpm":200,"api_base":"http://{}/v1","api_key":"sk-second"}}}}
+    ]}}"#,
+        primary.address, backup.address
+    );
+    let (built, caches) = assemble_endpoints(&settings);
+    let keys = usage_keys("west", "openai/sora-2-pro", EndpointClock.now().to_utc());
+    caches.counters.write(&keys.rpm, 2, None);
+    caches.counters.write(&keys.tpm, 17, None);
+    let router = from_assembled(built, caches).unwrap();
+    let endpoints = NativeRouterEndpoints::new(&router).unwrap();
+    let args = arguments(r#"{"model":"public"}"#);
+    let result = get_runtime().block_on(endpoints.0.factory.call("avideo_list", args));
+    let first = primary.finish().unwrap();
+    assert!(first.line.starts_with("GET /v1/videos "));
+    assert!(backup.finish().unwrap().line.starts_with("GET /v1/videos "));
+    let GenericOutcome::Json(page) = result.unwrap() else {
+        panic!("expected a fallback video page");
+    };
+    let hidden = object_field(&page, "_hidden_params").unwrap();
+    let text = |name: &str| Json::Text(name.to_owned());
+    assert_eq!(object_field(hidden, "model_id"), Some(&text("west")));
+    let headers = object_field(hidden, "additional_headers").unwrap();
+    let value = |key| object_field(headers, key).unwrap();
+    let number = |count: i64| Json::Number(Number::from(count));
+    assert_eq!(value("x-litellm-model-group"), &text("backup"));
+    assert_eq!(value("x-ratelimit-limit-requests"), &number(12));
+    assert_eq!(value("x-ratelimit-remaining-requests"), &number(9));
+    assert_eq!(value("x-ratelimit-limit-tokens"), &number(200));
+    assert_eq!(value("x-ratelimit-remaining-tokens"), &number(183));
+    assert_eq!(value("x-litellm-attempted-fallbacks"), &number(1));
 }

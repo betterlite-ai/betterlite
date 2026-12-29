@@ -1,0 +1,13 @@
+id: B10669
+milestone: R2 bug fixes
+title: "Redirect cookies and multipart boundaries match LiteLLM's OpenAI client"
+status: todo
+depends_on: [B10646]
+file: tasks/B10669-redirect-cookie-policy.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

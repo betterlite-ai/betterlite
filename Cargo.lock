@@ -2275,6 +2275,7 @@ dependencies = [
  "betterlite-sigv4",
  "betterlite-test-ports",
  "bytes",
+ "cookie_store",
  "crc32fast",
  "encoding_rs",
  "futures-util",
@@ -11020,6 +11021,8 @@ checksum = "16a1cfa75cc186dd73d5818e510e042e40927bccc9c236b061cea97e1eb08029"
 dependencies = [
  "base64 0.23.1",
  "bytes",
+ "cookie",
+ "cookie_store",
  "encoding_rs",
  "futures-channel",
  "futures-core",

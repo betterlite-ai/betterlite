@@ -326,7 +326,7 @@ fn runwayml_needs_its_config_and_dispatches_with_it() {
 
 #[test]
 fn openai_compatible_providers_use_the_openai_branch() {
-    let variables = [("OPENAI_API_KEY", "sk-compatible")];
+    let variables = [("OPENAI_API_KEY", "openai-only")];
     let harness = Harness::new(
         loaded_settings(SOURCE, &variables),
         RecordingTransport::ok("audio/mpeg", &[1]),
@@ -334,6 +334,7 @@ fn openai_compatible_providers_use_the_openai_branch() {
     );
     let native = SpeechCall {
         voice: Some(named_voice("alloy")),
+        api_key: Some(SecretString::from("sk-compatible")),
         ..base_call("groq/playai-tts")
     };
     harness.run_ok(&native);
