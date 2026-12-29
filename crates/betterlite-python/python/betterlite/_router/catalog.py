@@ -75,20 +75,20 @@ def _selection_errors() -> Iterator[None]:
 def _selection(model: str, messages: Messages | None, inputs: str | list[JsonValue] | None,
                request: _Request, *, specific: bool | None) -> str:
     options = dict(request)
-    auth = "user_api_key_auth"
     for name in ("metadata", "litellm_metadata"):
         match request.get(name):
             case Mapping() as bucket:
-                fields: dict[str, BaseModel | JsonValue | _Span] = dict(bucket)
-                fields.pop("litellm_parent_otel_span", None)
-                if (key := fields.get(auth)) is not None:
+                row: dict[str, BaseModel | JsonValue | _Span] = dict(bucket)
+                row.pop("litellm_parent_otel_span", None)
+                if (key := row.get("user_api_key_auth")) is not None:
+                    keep = {"models", "team_models"}
                     match key:
                         case Dumpable():
-                            keep = {"models", "team_models", "user_role"}
+                            keep.add("user_role")
                         case object():
-                            keep = {"models", "team_models"}
-                    fields[auth] = JSON_OBJECT.validate_json(to_json(key, include=keep))
-                options[name] = fields
+                            pass
+                    row["user_api_key_auth"] = JSON_OBJECT.validate_json(to_json(key, include=keep))
+                options[name] = row
             case object():
                 pass
     payload: dict[str, JsonValue | _Request] = {
