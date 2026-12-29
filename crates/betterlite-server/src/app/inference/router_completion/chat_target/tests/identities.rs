@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -8,7 +9,7 @@ use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::server::serve_each;
+use betterlite_http_fixture::server::{serve, serve_each};
 use betterlite_models::decisions::Json;
 use betterlite_provider::bedrock_dispatch::runtime::identity;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
@@ -562,7 +563,7 @@ async fn dynamic_rate_limiter_finds_the_mock_by_its_generated_id() {
     booted_proxy::stop(&proxy).await;
 }
 
-fn assert_provider_reply(answer: AsyncAnswer, id: &str) {
+pub(super) fn assert_provider_reply(answer: AsyncAnswer, id: &str) {
     let AsyncAnswer::Response(body) = answer else {
         panic!("expected a buffered reply");
     };
@@ -597,7 +598,8 @@ fn timed_attempt(router: &RouterCompletion, row: &DeploymentSpec, seconds: &str)
 
 #[tokio::test]
 async fn real_row_beats_mock() {
-    let upstream = answering();
+    let response = reply("200 OK", &[("content-type", "application/json")], ANSWER);
+    let upstream = serve(response, Duration::from_millis(500)).unwrap();
     let base = format!("http://{}/v1", upstream.address);
     let real = format!(
         r#"{{"model":"openai/gpt-4o","api_base":"{base}","api_key":"real-key","weight":1,"request_timeout":5,"ssl_verify":false}}"#

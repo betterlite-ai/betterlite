@@ -1,21 +1,36 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::mock_response::MockResponse;
+use betterlite_http_fixture::error::FixtureError;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
+use betterlite_provider::provider::Provider;
+use betterlite_router_ports::proxy_router::parts::RouterParts;
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::types::Deployment;
+use betterlite_server_management::python_hooks::PythonHooks;
 use rstest::rstest;
 use serde_json::Number;
 
+use super::identities::assert_provider_reply;
 use super::{
     AsyncAnswer, DeploymentSpec, LoggedTarget, RouterCompletion, answering, assert_bearer,
     installed, target,
 };
+use crate::app::inference::completion_target::targets::DeploymentPick as _;
 use crate::app::inference::router_completion::identity::catalog::installed_rows;
 use crate::app::inference::router_completion::identity::{STARTUP_INDEX, startup_ids};
 use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::router_completion::tests::{chat_request, install_router, state_from};
+use crate::proxy_router::handle::restore_chat_params;
+use crate::server::chat_setup::legacy_providers::LegacyProviders;
+use crate::server::shared_state::shared;
+use crate::state::ServerState;
 
 #[tokio::test]
 async fn same_group_replacement_drops_the_old_mock_client_and_timeout() {
@@ -262,4 +277,318 @@ async fn wildcard_expansion_keeps_the_startup_client() {
         .await
         .unwrap();
     assert!(Arc::ptr_eq(&calls, &chat.picker.client.calls));
+}
+
+#[tokio::test]
+async fn filtered_mock_cannot_supply_the_active_rows_settings() {
+    let upstream = answering();
+    let source = format!(
+        "model_list:
+  - model_name: chat
+    model_info: {{id: shared}}
+    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{0}/v1', api_key: same, mock_response: inactive, request_timeout: 0.1, ssl_verify: false}}
+  - model_name: chat
+    model_info: {{id: shared}}
+    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{0}/v1', api_key: same, request_timeout: 5, ssl_verify: true}}",
+        upstream.address
+    );
+    let state = state_from(&source, &BTreeMap::new());
+    let construction = RouterConstruction {
+        environment: Some("production".to_owned()),
+        ptu_cost_attribution: false,
+        variables: BTreeMap::new(),
+    };
+    let mut parts = RouterParts::from_config(&state.config, false, construction);
+    restore_chat_params(&mut parts, &state.config);
+    parts.entries[0].model_info.insert(
+        "supported_environments".to_owned(),
+        Json::List(vec![Json::Text("staging".to_owned())]),
+    );
+    assert!(
+        state
+            .shared
+            .router
+            .install(ProxyRouter::build(parts).unwrap())
+    );
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    let [active] = catalog.models.as_slice() else {
+        panic!("only the active row may remain")
+    };
+    let router = router_completion(&state).unwrap().completion;
+    let mut request = chat_request();
+    router
+        .parts
+        .clients
+        .update(&attempt_row(active), &mut request)
+        .unwrap();
+    assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(1_u32)));
+    assert_eq!(
+        request["timeout"],
+        serde_json::from_str::<Json>("5.0").unwrap()
+    );
+    router
+        .acompletion(chat_request(), None, None)
+        .await
+        .unwrap();
+    assert_bearer(upstream, "same");
+}
+
+#[tokio::test]
+async fn replacing_a_mock_before_assembly_uses_the_live_upstream() {
+    let upstream = answering();
+    let source = format!(
+        "model_list:
+  - model_name: chat
+    model_info: {{id: shared, db_model: true}}
+    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: same, mock_response: old}}
+router_settings: {{num_retries: 0}}", upstream.address
+    );
+    let state = state_from(&source, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let handle = state.shared.router.get().unwrap();
+    let mut catalog = (*handle.catalog_snapshot()).clone();
+    catalog.models[0]
+        .litellm_params
+        .shift_remove("mock_response");
+    *handle.catalog.write().unwrap() = Arc::new(catalog);
+    let router = router_completion(&state).unwrap().completion;
+    router
+        .acompletion(chat_request(), None, None)
+        .await
+        .unwrap();
+    assert_bearer(upstream, "same");
+}
+
+#[tokio::test]
+async fn model_only_database_replacement_drops_all_file_settings() {
+    let startup = answering();
+    let live = answering();
+    let source = format!(
+        "model_list:
+  - model_name: chat
+    model_info: {{id: shared, db_model: true}}
+    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: file-key, mock_response: old, timeout: 0.1}}
+router_settings: {{num_retries: 0, timeout: 8}}", startup.address
+    );
+    let environment = BTreeMap::from([
+        ("OPENAI_API_KEY".to_owned(), "live-key".to_owned()),
+        (
+            "OPENAI_BASE_URL".to_owned(),
+            format!("http://{}/v1", live.address),
+        ),
+    ]);
+    let state = state_from(&source, &environment);
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    let handle = state.shared.router.get().unwrap();
+    let mut catalog = (*handle.catalog_snapshot()).clone();
+    let row = &mut catalog.models[0];
+    row.litellm_params.retain(|name, _| name == "model");
+    let deployment = attempt_row(row);
+    *handle.catalog.write().unwrap() = Arc::new(catalog);
+    check_replacement(&router, &deployment, &target(&state)).await;
+    router
+        .acompletion(chat_request(), None, None)
+        .await
+        .unwrap();
+    assert_bearer(live, "live-key");
+    assert!(matches!(startup.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
+async fn wildcard_provider_prefix_identifies_the_selected_row() {
+    let source = "model_list:
+  - model_name: alias/*
+    model_info: {id: shared}
+    litellm_params: {model: openai/*}
+  - model_name: alias/*
+    model_info: {id: shared}
+    litellm_params: {model: anthropic/*}";
+    let state = state_from(source, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    let mut expanded = attempt_row(&catalog.models[1]);
+    let model = Json::Text("anthropic/claude-3-opus-20240229".to_owned());
+    expanded
+        .litellm_params
+        .insert("model".to_owned(), model.clone());
+    let mut request = chat_request();
+    request.insert(
+        "model".to_owned(),
+        Json::Text("alias/claude-3-opus-20240229".to_owned()),
+    );
+    router
+        .parts
+        .clients
+        .update(&expanded, &mut request)
+        .unwrap();
+    assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(1_u32)));
+    request.insert("model".to_owned(), model);
+    let picked = target(&state).picker.pick(&request).unwrap();
+    assert_eq!(Provider::slug(&picked), "anthropic");
+    assert_eq!(picked.endpoint, state.executor.deployments[1].endpoint);
+}
+
+#[tokio::test]
+async fn streaming_mock_timeout_returns_408_without_a_provider_call() {
+    let upstream = answering();
+    let source = format!(
+        "model_list:
+  - model_name: chat
+    model_info: {{id: shared}}
+    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: same, mock_timeout: true, mock_response: unreachable, timeout: 0.1}}
+  - model_name: other
+    model_info: {{id: shared}}
+    litellm_params: {{model: openai/gpt-4o}}
+router_settings: {{num_retries: 0}}", upstream.address
+    );
+    let state = state_from(&source, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    let mut request = chat_request();
+    request.insert("stream".to_owned(), Json::Bool(true));
+    let Err(error) = router.acompletion(request, None, None).await else {
+        panic!("a streaming timeout must not render a mock reply");
+    };
+    assert_eq!(error.class.metadata().status_code, 408);
+    assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
+async fn selected_mock_reports_configured_token_counts() {
+    let environment = BTreeMap::from([
+        (
+            "DEFAULT_MOCK_RESPONSE_PROMPT_TOKEN_COUNT".to_owned(),
+            "13".to_owned(),
+        ),
+        (
+            "DEFAULT_MOCK_RESPONSE_COMPLETION_TOKEN_COUNT".to_owned(),
+            "37".to_owned(),
+        ),
+    ]);
+    let source = "model_list:
+  - model_name: chat
+    model_info: {id: shared}
+    litellm_params: {model: openai/gpt-4o, mock_response: selected}
+  - model_name: other
+    model_info: {id: shared}
+    litellm_params: {model: openai/gpt-4o}";
+    let state = state_from(source, &environment);
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    let AsyncAnswer::Response(body) = router
+        .acompletion(chat_request(), None, None)
+        .await
+        .unwrap()
+    else {
+        panic!("expected a buffered mock");
+    };
+    let Json::Object(fields) = *body else {
+        panic!("missing completion")
+    };
+    let Json::Object(usage) = &fields["usage"] else {
+        panic!("missing token counts")
+    };
+    assert_eq!(usage["prompt_tokens"], Json::Number(Number::from(13_u32)));
+    assert_eq!(
+        usage["completion_tokens"],
+        Json::Number(Number::from(37_u32))
+    );
+    assert_eq!(usage["total_tokens"], Json::Number(Number::from(50_u32)));
+}
+
+#[tokio::test]
+async fn bedrock_uses_its_runtime_when_another_group_shares_the_id() {
+    let upstream = answering();
+    let source = format!(
+        "model_list:
+  - model_name: other
+    model_info: {{id: shared}}
+    litellm_params: {{model: openai/gpt-4o, mock_response: unrelated}}
+  - model_name: chat
+    model_info: {{id: shared}}
+    litellm_params: {{model: bedrock/chat_completions/test, api_key: trusted, api_base: 'http://{}', aws_region_name: us-east-1}}
+router_settings: {{num_retries: 0}}", upstream.address
+    );
+    let state = state_from(&source, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    let answer = router
+        .acompletion(chat_request(), None, None)
+        .await
+        .unwrap();
+    assert_provider_reply(answer, "shared");
+    assert_eq!(
+        upstream.finish().unwrap().line,
+        "POST /openai/v1/chat/completions HTTP/1.1"
+    );
+}
+
+#[rstest]
+#[case::configured(None, "own-key")]
+#[case::override_key(Some("caller-key"), "caller-key")]
+#[tokio::test]
+async fn legacy_provider_keeps_selected_base_and_key(
+    #[case] key: Option<&str>,
+    #[case] expected: &str,
+) {
+    let response = reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        r#"{"completions":[{"completion":"Paris.","finish_reason":"stop"}]}"#,
+    );
+    let upstream = serve(response, Duration::ZERO).unwrap();
+    let source = format!(
+        "model_list:
+  - model_name: chat
+    model_info: {{id: shared}}
+    litellm_params: {{model: aleph_alpha/luminous-base-control, api_base: 'http://{}/complete', api_key: own-key}}
+  - model_name: other
+    model_info: {{id: shared}}
+    litellm_params: {{model: openai/gpt-4o}}
+router_settings: {{num_retries: 0}}", upstream.address
+    );
+    let environment = BTreeMap::from([(
+        "ALEPH_ALPHA_API_BASE".to_owned(),
+        "http://127.0.0.1:1/complete".to_owned(),
+    )]);
+    let loaded = state_from(&source, &environment);
+    let executor = &loaded.executor;
+    let mut memory = shared(
+        Arc::clone(&executor.model_cost),
+        executor.client.clone(),
+        environment.clone(),
+    )
+    .unwrap();
+    memory.legacy_providers = Arc::new(
+        LegacyProviders::load(
+            &loaded.config,
+            &executor.deployments,
+            &environment,
+            &PythonHooks::new(None),
+        )
+        .await
+        .unwrap(),
+    );
+    assert!(!memory.legacy_providers.configured["shared"].base);
+    let state = Arc::new(ServerState::new(
+        &loaded.config,
+        Arc::clone(executor),
+        Arc::new(memory),
+    ));
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    let mut request = chat_request();
+    if let Some(value) = key {
+        request.insert("api_key".to_owned(), Json::Text(value.to_owned()));
+    }
+    router.acompletion(request, None, None).await.unwrap();
+    let sent = upstream.finish().unwrap();
+    assert_eq!(sent.line, "POST /complete HTTP/1.1");
+    assert!(
+        sent.head
+            .to_lowercase()
+            .contains(&format!("authorization: bearer {expected}"))
+    );
 }
