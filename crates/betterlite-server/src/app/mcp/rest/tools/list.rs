@@ -91,17 +91,8 @@ impl ToolListPorts for Ports {
         merge::aggregate_server_key(server, &self.mcp.core.registry.prefixes)
     }
     async fn reject_client(&self, headers: &RawHeaders, auth: &Auth) -> Result<(), Error> {
-        let allowlist = allowlist_from_settings(
-            &self
-                .state
-                .shared
-                .general_settings
-                .state
-                .config
-                .lock()
-                .await
-                .general_settings,
-        );
+        let settings = &self.state.shared.general_settings.state;
+        let allowlist = allowlist_from_settings(&settings.config.lock().await.general_settings);
         let mut raw = HeaderMap::new();
         for (key, value) in headers.items() {
             let name = HeaderName::try_from(key).map_err(|error| Error::Port(error.to_string()))?;

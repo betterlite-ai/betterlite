@@ -76,13 +76,10 @@ impl ToolCallPorts for Ports {
     }
     async fn execute_mcp_tool(&self, call: ExecuteToolCall<'_>) -> Result<ToolCallResult, Failure> {
         let root = &self.upstream.clients.settings.scalar_root_path;
-        execute(
-            self,
-            Invocation::Direct(direct(&call, root)),
-            Some(call.log),
-        )
-        .await
-        .map_err(|error| Failure::from(&error))
+        let input = Invocation::Direct(direct(&call, root));
+        execute(self, input, Some(call.log))
+            .await
+            .map_err(|error| Failure::from(&error))
     }
     async fn virtual_search(&self, call: VirtualSearchCall<'_>) -> VirtualReply {
         let context = gateway_context(call.auth, call.mcp, call.oauth2_headers, call.client_ip);
@@ -127,28 +124,33 @@ pub(super) async fn dispatch(
     context: OperationContext,
     action: Action<'_>,
 ) -> DispatchReply {
-    let (data, guardrails, root, log) = match &action {
-        Action::Tool(call) => (
-            call.request_data.clone(),
-            Some(call.guardrail_context),
-            call.root,
-            Some(call.log.logging()),
-        ),
-        Action::Search(call) => (ToolArguments::new(), None, call.root, None),
-        Action::Forward(_) => (ToolArguments::new(), None, None, None),
+    let (root, tool) = match &action {
+        Action::Tool(call) => (call.root, Some(call)),
+        Action::Search(call) => (call.root, None),
+        Action::Forward(_) => (None, None),
     };
     let ops = Gateway {
         root: root.unwrap_or(&ports.upstream.clients.settings.scalar_root_path),
-        log,
+        log: tool.map(|call| call.log.logging()),
         backend: ports,
         context,
         servers: OnceCell::new(),
-        data,
+        data: tool
+            .map(|call| call.request_data.clone())
+            .unwrap_or_default(),
     };
     let Some(key) = &ops.context.user_api_key_auth else {
         return Err(failure("missing caller"));
     };
-    let subjects = subjects(ports, key)?;
+    let settings = RequestSearch::for_caller(&ports.state, key, &ports.index).map_err(failure)?;
+    let subjects = Subjects {
+        auth: project(key, None, is_master_record(key)),
+        ports,
+        key,
+        settings,
+        agents: OnceCell::new(),
+        skills: OnceCell::new(),
+    };
     let caller = caller_scope(key);
     let tools = Virtual {
         context: HandlerContext {
@@ -158,7 +160,7 @@ pub(super) async fn dispatch(
             settings: &subjects.settings,
             operations: &ops,
         },
-        guardrails,
+        guardrails: tool.map(|call| call.guardrail_context),
     };
     invoke(&tools, &ops, action).await
 }
@@ -235,16 +237,4 @@ impl From<SearchHandlerError> for Failure {
             headers: BTreeMap::new(),
         }
     }
-}
-
-fn subjects<'call>(ports: &'call Ports, key: &'call Auth) -> Result<Subjects<'call>, Failure> {
-    let settings = RequestSearch::for_caller(&ports.state, key, &ports.index).map_err(failure)?;
-    Ok(Subjects {
-        auth: project(key, None, is_master_record(key)),
-        ports,
-        key,
-        settings,
-        agents: OnceCell::new(),
-        skills: OnceCell::new(),
-    })
 }

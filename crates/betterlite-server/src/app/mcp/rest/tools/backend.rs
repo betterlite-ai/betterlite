@@ -189,16 +189,8 @@ impl GatewayBackend for Ports {
         log: Option<&dyn ToolCallLog>,
     ) -> ToolReply {
         let server = call.requested_server_id.as_deref();
-        invoke!(
-            self,
-            Direct,
-            Call,
-            call,
-            server,
-            call.guardrail_context,
-            root,
-            log
-        )
+        let guardrails = call.guardrail_context;
+        invoke!(self, Direct, Call, call, server, guardrails, root, log)
     }
     async fn dispatch_virtual(&self, call: VirtualCall<'_>) -> VirtualReply {
         let context = OperationContext {
