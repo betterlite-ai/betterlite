@@ -12,6 +12,7 @@ use betterlite_server_spend::finops::vantage::store::{VantageCallbackList, Vanta
 use betterlite_server_spend::finops::vantage_exports::{self, EXPORT_PATH, ExportState};
 use betterlite_server_spend::finops::vantage_routes::{self, DELETE_PATH, VantageRoutesState};
 use futures_util::FutureExt as _;
+use rstest::rstest;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio::task::{JoinSet, yield_now};
@@ -26,6 +27,9 @@ use crate::background_jobs::ports::{ExportJob, SpendExportKind, VantageSetup};
 use crate::lifespan::tests::handoff_support::{Extra, Handoff, HandoffSetup, start_handoff};
 
 const LIST: &str = r#"{"callbacks":["vantage"]}"#;
+const SUCCESS: &str = r#"{"success_callback":["vantage"]}"#;
+const YAML_SUCCESS: &str = "litellm_settings:\n  success_callback: [vantage]\n";
+const EMPTY: &str = r#"{"success_callback":[]}"#;
 const LIMIT: Duration = Duration::from_secs(10);
 
 struct Destinations {
@@ -69,10 +73,16 @@ impl Destinations {
     }
 
     async fn seed(&self, store: &PostgresStore, settings: &str) {
+        Self::callbacks(store, settings).await;
         let sql = r#"INSERT INTO "LiteLLM_Config" (param_name, param_value) VALUES
-            ('litellm_settings', $1::text::jsonb),
-            ('vantage_settings', jsonb_build_object('base_url', $2::text))"#;
-        execute_sql(store, sql, &[&settings, &self.stored]).await;
+            ('vantage_settings', jsonb_build_object('base_url', $1::text))"#;
+        execute_sql(store, sql, &[&self.stored]).await;
+    }
+
+    async fn callbacks(store: &PostgresStore, settings: &str) {
+        let sql = r#"INSERT INTO "LiteLLM_Config" (param_name, param_value) VALUES
+            ('litellm_settings', $1::text::jsonb)"#;
+        execute_sql(store, sql, &[&settings]).await;
         let usage = r#"INSERT INTO "LiteLLM_DailyUserSpend"
             (id, user_id, date, api_key, model, spend, created_at, updated_at)
             VALUES ('row', 'user', '2026-01-01', 'fixture', 'gpt-4o', 1, NOW(), NOW() - INTERVAL '1 hour')"#;
@@ -86,11 +96,147 @@ impl Destinations {
         Gateway::with_database(fixture, yaml, &self.variables()).await
     }
 
+    async fn events(&self, yaml: &str, settings: &str, capacity: &str) -> Gateway {
+        let (fixture, opened) = open_fixture().await;
+        let store = &opened.handle.store;
+        Self::callbacks(store, settings).await;
+        let sql = r#"INSERT INTO "LiteLLM_Config" (param_name, param_value) VALUES
+            ('environment_variables', jsonb_build_object('vantage_base_url', $1::text))"#;
+        execute_sql(store, sql, &[&self.stored]).await;
+        close_database(opened).await;
+        let mut variables = self.variables().to_vec();
+        variables.push(("LITELLM_MAX_CALLBACKS", capacity));
+        Gateway::with_database(fixture, yaml, &variables).await
+    }
+
     async fn export(&mut self, app: &Gateway, destination: &str) {
         app.request(FIRST, EXPORT_PATH, "{}", StatusCode::OK).await;
         assert_eq!(self.uploads.try_recv().unwrap(), destination);
         assert!(self.uploads.is_empty());
     }
+}
+
+async fn set_callbacks(store: &PostgresStore, settings: &str) {
+    let sql = r#"UPDATE "LiteLLM_Config" SET param_value = $1::text::jsonb
+        WHERE param_name = 'litellm_settings'"#;
+    execute_sql(store, sql, &[&settings]).await;
+}
+
+#[rstest]
+#[case::models_skipped("  supported_db_objects: [mcp]\n", "", SUCCESS, "100")]
+#[case::yaml_rejected("", YAML_SUCCESS, "{}", "0")]
+#[case::database_rejected("", "", SUCCESS, "0")]
+#[tokio::test]
+async fn unregistered_cannot_export(
+    #[case] general: &str,
+    #[case] callbacks: &str,
+    #[case] database: &str,
+    #[case] capacity: &str,
+) {
+    let mut targets = Destinations::listen().await;
+    let config = CONFIG.replace("model_list:", &format!("{general}model_list:"));
+    let yaml = format!("{config}{callbacks}");
+    let app = targets.events(&yaml, database, capacity).await;
+    app.started
+        .config_sync
+        .shared
+        .config_overlay
+        .reload_config()
+        .await
+        .unwrap();
+    assert_events(&app.started.vantage_loggers, false);
+    app.request(FIRST, EXPORT_PATH, "{}", StatusCode::NOT_FOUND)
+        .await;
+    assert!(targets.uploads.is_empty());
+    app.stop().await;
+    targets.server.shutdown().await;
+}
+
+#[tokio::test]
+async fn sync_toggles_database_logger() {
+    let mut targets = Destinations::listen().await;
+    let app = targets.events(CONFIG, SUCCESS, "100").await;
+    let loggers = &app.started.vantage_loggers;
+    let store = &app.started.database.as_ref().unwrap().store;
+    let sync = &app.started.model_sync.sync_port;
+    let first = loggers.snapshot();
+    assert_eq!(first.len(), 1);
+    assert!(loggers.has_registered_in(VantageCallbackList::Success));
+    assert!(loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
+    assert!(!loggers.has_registered_in(VantageCallbackList::Failure));
+    assert!(!loggers.has_registered_in(VantageCallbackList::AsyncFailure));
+    assert!(!loggers.has_registered_in(VantageCallbackList::Callbacks));
+    targets.export(&app, "stored").await;
+    sync.add_deployment().await;
+    set_callbacks(store, EMPTY).await;
+    app.started
+        .config_sync
+        .shared
+        .config_overlay
+        .reload_config()
+        .await
+        .unwrap();
+    assert!(Arc::ptr_eq(&first[0], &loggers.snapshot()[0]));
+    sync.add_deployment().await;
+    assert!(loggers.snapshot().is_empty());
+    app.request(FIRST, EXPORT_PATH, "{}", StatusCode::NOT_FOUND)
+        .await;
+    assert!(targets.uploads.is_empty());
+    set_callbacks(store, SUCCESS).await;
+    sync.add_deployment().await;
+    targets.export(&app, "stored").await;
+    drop(first);
+    app.stop().await;
+    targets.server.shutdown().await;
+}
+
+#[tokio::test]
+async fn yaml_keeps_original_endpoint() {
+    let mut targets = Destinations::listen().await;
+    let yaml = format!("{CONFIG}{YAML_SUCCESS}");
+    let app = targets.events(&yaml, LIST, "100").await;
+    let changes = &app.started.environment;
+    assert_eq!(changes.lock().await["VANTAGE_BASE_URL"], targets.stored);
+    let loggers = &app.started.vantage_loggers;
+    assert_events(loggers, true);
+    assert_eq!(loggers.snapshot().len(), 1);
+    targets.export(&app, "environment").await;
+    let store = &app.started.database.as_ref().unwrap().store;
+    set_callbacks(store, "{}").await;
+    app.started.model_sync.sync_port.add_deployment().await;
+    assert!(loggers.has_registered_in(VantageCallbackList::Success));
+    assert!(loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
+    assert!(!loggers.has_registered_in(VantageCallbackList::Failure));
+    assert!(!loggers.has_registered_in(VantageCallbackList::AsyncFailure));
+    targets.export(&app, "environment").await;
+    app.stop().await;
+    targets.server.shutdown().await;
+}
+
+#[tokio::test]
+async fn bound_job_survives_removal() {
+    let mut targets = Destinations::listen().await;
+    let handoff = start_handoff(HandoffSetup {
+        config: CONFIG,
+        environment: &targets.variables(),
+        extras: &[Extra::Database],
+    })
+    .await;
+    let inputs = handoff.take_job_inputs().unwrap();
+    Destinations::callbacks(&inputs.database.store, SUCCESS).await;
+    inputs.deployment_sync.add_deployment().await;
+    let exports = &inputs.spend_exports;
+    let job = exports.job(SpendExportKind::Vantage).await.unwrap();
+    set_callbacks(&inputs.database.store, EMPTY).await;
+    inputs.deployment_sync.add_deployment().await;
+    assert!(exports.job(SpendExportKind::Vantage).await.is_none());
+    timeout(LIMIT, (job.run)()).await.unwrap();
+    assert_eq!(targets.uploads.try_recv().unwrap(), "environment");
+    assert!(targets.uploads.is_empty());
+    drop(job);
+    drop(inputs);
+    handoff.stop().await;
+    targets.server.shutdown().await;
 }
 
 async fn delete(app: &Gateway) {
