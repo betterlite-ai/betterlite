@@ -142,6 +142,19 @@ impl Destinations {
         Gateway::with_database(fixture, yaml, &self.variables()).await
     }
 
+    async fn mcp_only(&self) -> Gateway {
+        let app = self.events(CONFIG, EMPTY).await;
+        // Publish the supported objects before the database starts requesting Vantage.
+        app.set_general_row(r#"{"supported_db_objects":["mcp"]}"#)
+            .await;
+        let overlay = &app.started.config_sync.shared.config_overlay;
+        let loaded = overlay.reload_config().await.unwrap();
+        let objects = &loaded.values["general_settings"]["supported_db_objects"];
+        assert_eq!(objects.as_array().unwrap().as_slice(), ["mcp"]);
+        set_callbacks(&app.started.database.as_ref().unwrap().store, SUCCESS).await;
+        app
+    }
+
     async fn export(&mut self, app: &Gateway, destination: &str) {
         app.request(FIRST, EXPORT_PATH, "{}", StatusCode::OK).await;
         assert_eq!(self.uploads.try_recv().unwrap(), destination);
@@ -242,31 +255,41 @@ async fn webhook_and_vantage_coexist(#[case] setting: &str) {
 }
 
 #[rstest]
-#[case::models_skipped("", SUCCESS)]
-#[case::generic_override(GENERIC_VANTAGE, "{}")]
+#[case::models_skipped(None)]
+#[case::generic_override(Some(GENERIC_VANTAGE))]
 #[tokio::test]
-async fn unregistered_cannot_export(#[case] callbacks: &str, #[case] database: &str) {
+async fn unregistered_cannot_export(#[case] webhook: Option<&str>) {
     let mut targets = Destinations::listen().await;
-    let config = CONFIG.replace("model_list:", "  supported_db_objects: [mcp]\nmodel_list:");
-    let yaml = format!("{config}{callbacks}");
-    let app = targets.events(&yaml, database).await;
-    let loaded = app
-        .started
-        .config_sync
-        .shared
-        .config_overlay
-        .reload_config()
-        .await
-        .unwrap();
+    let app = if let Some(callbacks) = webhook {
+        let base = CONFIG.replace("store_model_in_db: true", "store_model_in_db: false");
+        let gateway = targets.events(&format!("{base}{callbacks}"), "{}").await;
+        let listed = listed_callbacks(&gateway).await;
+        assert!(listed.success.iter().any(|name| name == "GenericAPILogger"));
+        gateway
+    } else {
+        targets.mcp_only().await
+    };
+    let overlay = &app.started.config_sync.shared.config_overlay;
+    let loaded = overlay.reload_config().await.unwrap();
     let names = loaded.values["litellm_settings"]["success_callback"]
         .as_array()
         .unwrap();
     assert!(names.iter().any(|name| name == "vantage"));
+    if webhook.is_none() {
+        app.started.model_sync.sync_port.add_deployment().await;
+    }
     assert!(app.started.vantage_loggers.snapshot().is_empty());
     assert_events(&app.started.vantage_loggers, false);
     app.request(FIRST, EXPORT_PATH, "{}", StatusCode::NOT_FOUND)
         .await;
     assert!(targets.uploads.is_empty());
+    if webhook.is_none() {
+        app.set_general_row(r#"{"supported_db_objects":["models"]}"#)
+            .await;
+        overlay.reload_config().await.unwrap();
+        app.started.model_sync.sync_port.add_deployment().await;
+        targets.export(&app, "stored").await;
+    }
     app.stop().await;
     targets.server.shutdown().await;
 }
