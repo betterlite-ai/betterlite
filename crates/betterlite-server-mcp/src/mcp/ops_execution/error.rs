@@ -1,15 +1,19 @@
-use std::error::Error as StdError;
+use std::{error::Error as StdError, sync::Arc};
 
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_mcp::client::tools::result::ToolCallResult;
+use betterlite_mcp::outbound_credentials::adapter::errors::raise_public;
+use betterlite_mcp::rest_access::error::RestAccessError;
 use betterlite_mcp::wire_compat::errors::{HttpException, UpstreamAuthError};
 use thiserror::Error;
 
 use crate::mcp::ops_auth::byok::ByokError;
 use crate::mcp::ops_auth::subject::SubjectError;
 use crate::mcp::ops_execution::logging::LogError;
+use crate::mcp::tool_call::error::{CallError, DispatchError};
 use crate::mcp::tool_precheck::error::{CheckError, PreCheckError};
 use crate::mcp::transport_checks::McpHttpError;
+use crate::mcp::upstream_auth::AuthError;
 use betterlite_server_guardrails::guardrails::callback_caps::errors::ProxyHookError;
 
 pub const USER_NOT_ALLOWED: &str = "User not allowed to call this tool.";
@@ -39,8 +43,21 @@ where
     Cancelled,
     #[error("the key and team tool permission could not be read: {0}")]
     Access(#[source] Access),
-    #[error("{message}")]
-    Internal { error_type: String, message: String },
+    #[error("{source}")]
+    Internal {
+        error_type: String,
+        source: InternalError,
+    },
+}
+
+#[derive(Debug, Error)]
+pub enum InternalError {
+    #[error("{0}")]
+    Call(#[source] Box<CallError>),
+    #[error("{0}")]
+    Serialization(#[source] Arc<serde_json::Error>),
+    #[error("{0}")]
+    Message(String),
 }
 
 impl<Access: StdError + Send + Sync + 'static> ExecutionError<Access> {
@@ -72,6 +89,46 @@ impl<Access: StdError + Send + Sync + 'static> ExecutionError<Access> {
             PreCheckError::Check(CheckError::Hooks(hook)) => Self::Guardrail(hook),
             other @ (PreCheckError::Check(_) | PreCheckError::Access(_)) => Self::PreCheck(other),
         }
+    }
+
+    pub(super) fn from_dispatch(error: DispatchError<RestAccessError>) -> Self {
+        let converted = match error {
+            DispatchError::Precheck(PreCheckError::Check(check))
+            | DispatchError::Call(CallError::Check(check)) => {
+                return Self::from_precheck(PreCheckError::Check(check));
+            }
+            DispatchError::Precheck(PreCheckError::Access(access)) => match access {
+                RestAccessError::Http { status, detail } => {
+                    serde_json::to_value(detail).map(|body| Self::http(status, body))
+                }
+                RestAccessError::Port(message) => {
+                    return Self::internal("RestAccessError", message);
+                }
+            },
+            DispatchError::Call(CallError::Hook(hook)) => return Self::Guardrail(hook),
+            DispatchError::Call(CallError::Client(client)) => {
+                return Self::from_http(McpHttpError::from(client.response()));
+            }
+            DispatchError::Call(
+                CallError::Spec(source) | CallError::Auth(AuthError::Spec(source)),
+            ) => return Self::from_http(McpHttpError::from(raise_public(&source))),
+            DispatchError::Call(missing @ CallError::NotFound(_)) => {
+                return Self::http(404, JsonValue::String(missing.to_string()));
+            }
+            DispatchError::Call(call) => call.http_response().map(|response| {
+                response.map_or_else(
+                    || Self::Internal {
+                        error_type: "MCPError".to_owned(),
+                        source: InternalError::Call(Box::new(call)),
+                    },
+                    Self::from_http,
+                )
+            }),
+        };
+        converted.unwrap_or_else(|source| Self::Internal {
+            error_type: "SerializationError".to_owned(),
+            source: InternalError::Serialization(Arc::new(source)),
+        })
     }
 
     // The subject-token challenge keeps its HTTP exception and headers, as the hook raised it
@@ -134,7 +191,7 @@ impl<Access: StdError + Send + Sync + 'static> ExecutionError<Access> {
     pub fn internal(error_type: &str, message: String) -> Self {
         Self::Internal {
             error_type: error_type.to_owned(),
-            message,
+            source: InternalError::Message(message),
         }
     }
 
@@ -159,9 +216,9 @@ impl<Access: StdError + Send + Sync + 'static> ExecutionError<Access> {
                     .collect(),
             }),
             Self::PreCheck(error) => precheck_response(error),
-            Self::Internal { message, .. } => Some(McpHttpError {
+            Self::Internal { source, .. } => Some(McpHttpError {
                 status: INTERNAL_STATUS,
-                detail: JsonValue::String(message.clone()),
+                detail: JsonValue::String(source.to_string()),
                 headers: Vec::new(),
             }),
             Self::Access(error) => Some(McpHttpError {

@@ -28,7 +28,8 @@ pub(super) fn gateway_error(error: &GatewayError) -> ErrorData {
             format!("{status}: {}", http_detail_message(detail)),
             None,
         ),
-        GatewayError::UpstreamAuth { .. }
+        GatewayError::Execution(_)
+        | GatewayError::UpstreamAuth(_)
         | GatewayError::Guardrail(_)
         | GatewayError::Other { .. } => ErrorData::new(ErrorCode(0), error.to_string(), None),
     }

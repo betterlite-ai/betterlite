@@ -3,8 +3,6 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
-use betterlite_config::loader::ConfigLoader;
-use betterlite_guardrails::guardrail_startup::from_config::start_from_config;
 use betterlite_mcp::client::tools::result::CallToolResult;
 use betterlite_server_mcp::mcp::{
     catalog_guard::guard::GuardrailCallType,
@@ -13,11 +11,11 @@ use betterlite_server_mcp::mcp::{
 };
 
 use super::{
-    super::tests::{configured, ports_for, registry_with},
-    Guard, GuardrailCallContext, GuardrailHook as _, JsonValue, ScanSettings, catalog_log, kwargs,
+    super::tests::{configured, filtered_ports, ports_for, registry_with},
+    Guard, GuardrailCallContext, GuardrailHook as _, JsonValue, Post, ScanSettings, catalog_log,
+    kwargs,
 };
 use crate::{
-    app::{callbacks::start, tests::started_state},
     proxy_logging::{state::callbacks::install_hooks_service, testing::RecordingProxyHooks},
     routes::tests::{empty_config, state_for},
 };
@@ -26,14 +24,12 @@ use crate::{
 async fn catalog_payload() {
     let state = state_for(&empty_config());
     let services = ports_for(&state);
-    let record = serde_json::from_str(r#"{"api_key":"hashed","user_id":"owner","team_id":"team","end_user_id":"end","metadata":{"guardrails":["account"]},"team_metadata":{"guardrails":["team-policy"]}}"#).unwrap();
+    let record = serde_json::from_str(r#"{"api_key":"hashed","user_id":"owner","team_id":"team","end_user_id":"end","metadata":{"guardrails":["account"]},"team_metadata":{"guardrails":["team-policy"]},"project_metadata":{"guardrails":["project-policy"]}}"#).unwrap();
     let key = UserAPIKeyAuth::construct(AuthInput::Dict(record)).unwrap();
     let hook = Guard(Arc::clone(&services.hooks), Some(&key));
     let ordinary = Arc::new(RecordingProxyHooks::default());
-    install_hooks_service(
-        &state.shared.proxy_logging,
-        Arc::<RecordingProxyHooks>::clone(&ordinary),
-    );
+    let service = Arc::clone(&ordinary);
+    install_hooks_service(&state.shared.proxy_logging, service);
     let schema = BTreeMap::from([("type".to_owned(), JsonValue::String("object".to_owned()))]);
     let headers = BTreeMap::from([("x-client".to_owned(), "mcp".to_owned())]);
     let context = GuardrailCallContext {
@@ -56,14 +52,12 @@ async fn catalog_payload() {
     let encoded = serde_json::to_string(metadata.get("guardrails").unwrap()).unwrap();
     assert!(encoded.contains("account"));
     assert!(encoded.contains("team-policy"));
+    assert!(encoded.contains("project-policy"));
     assert_eq!(
-        data.get("mcp_tool_name"),
-        Some(&JsonValue::String("serialize".to_owned()))
+        data["mcp_tool_name"],
+        JsonValue::String("serialize".to_owned())
     );
-    assert_eq!(
-        data.get("mcp_input_schema"),
-        Some(&JsonValue::Object(schema))
-    );
+    assert_eq!(data["mcp_input_schema"], JsonValue::Object(schema));
 }
 
 fn check_catalog_request(request: &McpHookKwargs, headers: &BTreeMap<String, String>) {
@@ -96,57 +90,53 @@ async fn unguarded_result_is_unchanged() {
     }"#,
     )
     .unwrap();
-    let actual = (&ports)
+    let actual = Post(&ports, None)
         .post_mcp_call(result.clone(), &RequestData::new(), None)
         .await
         .unwrap();
     assert_eq!(actual, result);
 }
 
-const POST_CALL_FILTER: &str = "guardrails:
-  - guardrail_name: filter
-    litellm_params:
-      guardrail: litellm_content_filter
-      mode: post_mcp_call
-      default_on: true
-      blocked_words: [{keyword: forbidden, action: BLOCK}]";
-
 #[tokio::test]
 async fn post_call_uses_live_filter() {
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load(POST_CALL_FILTER)
-    .unwrap();
-    let state = started_state(&config).await;
-    start_from_config(
-        &state.shared.guardrails.runtime,
-        &config.sections.guardrail_params,
-    )
-    .await
-    .unwrap();
-    start(&state).await.unwrap();
-    let services = ports_for(&state);
+    use crate::api::mcp_rest_tool_execution::ports::ToolCallLogs as _;
+    use crate::app::inference::attempt_metadata::tests::logging;
+    let services = filtered_ports("post_mcp_call", false).await;
+    let state = Arc::into_inner(logging(0.0).state)
+        .unwrap()
+        .into_inner()
+        .unwrap();
+    let log = services.call_log(state, &RequestData::new());
+    let logger = log.logging().request_logger().unwrap();
+    let post = Post(&services, Some(logger.as_ref()));
     let request: RequestData =
-        serde_json::from_str(r#"{"model":"mcp-tool-call","guardrails":["filter"]}"#).unwrap();
+        serde_json::from_str(r#"{"model":"mcp-tool-call","guardrails":["filter"],"litellm_logging_obj":{"call_type":"ocr"}}"#).unwrap();
     let allowed: CallToolResult =
         serde_json::from_str(r#"{"content":[{"type":"text","text":"safe"}],"isError":false}"#)
             .unwrap();
     assert_eq!(
-        (&services)
-            .post_mcp_call(allowed.clone(), &request, None)
+        post.post_mcp_call(allowed.clone(), &request, None)
             .await
             .unwrap(),
         allowed
     );
+    let snapshot = logger.data().unwrap();
+    let records = &snapshot["litellm_params"]["metadata"]["standard_logging_guardrail_information"];
+    assert_eq!(records.as_array().unwrap().len(), 1);
+    assert_eq!(records[0]["guardrail_name"], "filter");
     let blocked =
         serde_json::from_str(r#"{"content":[{"type":"text","text":"forbidden"}],"isError":false}"#)
             .unwrap();
-    let failure = (&services)
+    let failure = post
         .post_mcp_call(blocked, &request, None)
         .await
         .unwrap_err();
     assert!(failure.to_string().contains("forbidden"), "{failure}");
+    let failed = logger.data().unwrap();
+    let evaluations =
+        &failed["litellm_params"]["metadata"]["standard_logging_guardrail_information"];
+    assert_eq!(evaluations.as_array().unwrap().len(), 2);
+    assert_eq!(evaluations[1]["guardrail_status"], "guardrail_intervened");
 }
 
 use betterlite_mcp::server_record::MCPServer;
@@ -217,4 +207,29 @@ fn check_execution_headers(
     })
     .unwrap();
     assert_eq!(&request.headers, expected);
+}
+
+#[tokio::test]
+async fn execution_hooks_use_the_proxy() {
+    use super::{CallHooks, Object, ProxyLoggingHooks};
+    use crate::proxy_logging::testing;
+    use betterlite_core::routes::CallType;
+    use betterlite_server_mcp::mcp::tool_precheck::hooks::McpGuardrailHooks as _;
+    let harness = testing::proxy_logging().unwrap();
+    let services = ports_for(&state_for(&empty_config()));
+    let hooks = CallHooks {
+        proxy: Arc::new(ProxyLoggingHooks {
+            policies: Arc::clone(&services.hooks.policies),
+            logging: Arc::clone(&harness.logging),
+            premium_user: true,
+        }),
+        logger: None,
+    };
+    assert!(hooks.auth_guardrails().settings.premium_user);
+    let mut data = Object::new();
+    hooks.pre_call(None, &mut data).await.unwrap();
+    hooks.during_call(None, &mut data).await.unwrap();
+    let recorded = harness.hooks.calls();
+    assert_eq!(recorded.pre_calls, 1);
+    assert_eq!(recorded.during, vec![CallType::CallMcpTool]);
 }

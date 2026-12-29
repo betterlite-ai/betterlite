@@ -175,6 +175,7 @@ where
     Access: StdError + Send + Sync + 'static,
 {
     match error {
+        ManagedError::Dispatch(cause) => ExecutionError::from_dispatch(*cause),
         ManagedError::UpstreamAuth(upstream) => ExecutionError::UpstreamAuth(upstream),
         ManagedError::Failed(message) => ExecutionError::internal("MCPError", message),
     }

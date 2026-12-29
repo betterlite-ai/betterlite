@@ -70,7 +70,8 @@ fn diagnose<Inference>(
         cost: Some(cost),
         calculation_failed: false,
         litellm_model_name: None,
-        router_model_id: view::hidden_text(&answer, "model_id").map(str::to_owned),
+        // Full replies use the logged deployment. Only the calculator passes the hidden model_id.
+        router_model_id: None,
     };
     diagnostics::record_diagnostic(recorder, log, &input);
 }

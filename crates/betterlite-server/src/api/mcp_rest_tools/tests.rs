@@ -179,7 +179,7 @@ impl ToolListPorts for FakeDeps {
         }
     }
 
-    fn reject_client(
+    async fn reject_client(
         &self,
         _headers: &RawHeaders,
         _auth: &UserAPIKeyAuth,
@@ -449,6 +449,7 @@ fn request_with<'request>(
     peer: Option<&'request str>,
 ) -> ToolListRequest<'request> {
     ToolListRequest {
+        extensions: None,
         query,
         header_pairs: headers,
         peer,
@@ -610,4 +611,20 @@ fn outcome(outcomes: &BTreeMap<String, OutcomeView>, key: &str) -> OutcomeFields
         },
         None => panic!("missing outcome for {key}"),
     }
+}
+
+#[test]
+fn effective_root_from_extensions() {
+    use super::facts::RequestFacts;
+    use axum::http::Extensions;
+    use betterlite_server_base::middleware::request_root_paths::RequestRootPath;
+    let mut extensions = Extensions::new();
+    extensions.insert(RequestRootPath("/tenant".to_owned()));
+    let mut input = request(None);
+    let network = TrustedNetworkSettings::default();
+    let scalar = RequestFacts::read(&input, &network).unwrap();
+    assert!(scalar.root.is_none());
+    input.extensions = Some(&extensions);
+    let facts = RequestFacts::read(&input, &network).unwrap();
+    assert_eq!(facts.root.as_deref(), Some("/tenant"));
 }

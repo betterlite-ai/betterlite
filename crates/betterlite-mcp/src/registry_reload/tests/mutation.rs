@@ -461,3 +461,57 @@ async fn mutation_initialize_warns_on_tool_list_failure() {
     let owners = fixture.owners.read().unwrap().mapping.clone();
     assert_eq!(owners.get("echo").map(String::as_str), Some("srv-2"));
 }
+
+#[tokio::test]
+async fn reload_prunes_only_stale_names() {
+    let fixture = test_fixture();
+    fixture.rows.set(vec![
+        row(PLAIN_ROW),
+        row(r#"{"server_id":"srv-2","alias":"old","transport":"http","url":"https://old.test"}"#),
+    ]);
+    let builder = fixture.builder();
+    let mutator = fixture.mutator(&builder);
+    mutator.reload_and_prune_owners().await.unwrap();
+    fixture
+        .lister
+        .plan("srv-1", ToolPlan::Tools(strings(&["srv-1-echo"])));
+    fixture
+        .lister
+        .plan("srv-2", ToolPlan::Tools(strings(&["old-read"])));
+    mutator.initialize_tool_owners();
+    fixture.settle().await;
+    let discovered = fixture.owners.read().unwrap().mapping.clone();
+    assert_eq!(discovered["read"], "old");
+    assert_eq!(discovered["old-read"], "old");
+
+    fixture.rows.set(vec![row(PLAIN_ROW)]);
+    mutator.reload_and_prune_owners().await.unwrap();
+    assert_eq!(
+        fixture.owners.read().unwrap().mapping,
+        BTreeMap::from([
+            ("echo".to_owned(), "srv-1".to_owned()),
+            ("srv-1-echo".to_owned(), "srv-1".to_owned()),
+        ])
+    );
+}
+
+#[tokio::test]
+async fn failed_reload_keeps_owners() {
+    let fixture = test_fixture();
+    let builder = fixture.builder();
+    let mutator = fixture.mutator(&builder);
+    mutator.add(&row(PLAIN_ROW)).await.unwrap();
+    fixture
+        .lister
+        .plan("srv-1", ToolPlan::Tools(strings(&["srv-1-read"])));
+    mutator.initialize_tool_owners();
+    fixture.settle().await;
+
+    fixture.rows.fail_with("srv-1");
+    let error = mutator.reload_and_prune_owners().await.unwrap_err();
+    assert!(matches!(error, MutationError::Rows(_)));
+    assert_eq!(fixture.db_ids().await, strings(&["srv-1"]));
+    let owners = fixture.owners.read().unwrap();
+    assert_eq!(owners.mapping["read"], "srv-1");
+    assert_eq!(owners.mapping["srv-1-read"], "srv-1");
+}
