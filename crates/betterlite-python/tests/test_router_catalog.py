@@ -510,7 +510,7 @@ def test_write_shadowing(routers: tuple[Router, Peer]) -> None:
     assert router.get_available_deployment("pool")["model_info"]["id"] == "blue-1"
 
 
-def test_select_team_buckets(routers: tuple[Router, Peer]) -> None:
+def test_select_team(routers: tuple[Router, Peer]) -> None:
     router, _ = routers
     team: dict[str, JsonValue] = {"user_api_key_team_id": "team"}
     other: dict[str, JsonValue] = {"user_api_key_team_id": "other"}

@@ -146,9 +146,8 @@ class RouterCatalog:
         self._strategy_args = value
         if self._ready:
             return
-        # This is the last catalog field set before apply_default_settings can open a reader.
         cfg = _Attributes.model_validate(self, from_attributes=True)
-        data = cfg.model_dump_json(include=cfg.model_fields_set)
+        data = cfg.model_dump_json(include=cfg.model_fields_set)  # Keep nested policy defaults.
         self._catalog = NativeRouterCatalog(self._native_router, data)
         self._ready = True
 
@@ -161,24 +160,9 @@ class RouterCatalog:
     def update_settings(self, **kwargs: InitValue | RoutingStrategy) -> None:
         values = self.get_settings()
         applied: set[str] = set()
-        pending: list[tuple[str, InitValue | RoutingStrategy]] = []
         with native_errors():
             try:
-                for name, value in kwargs.items():
-                    _Update.model_validate({name: value})
-                    if name == _ARGS:
-                        prior: list[tuple[str, JsonValue]] = [(name, self._strategy_args)]
-                        self._catalog.update_settings(to_json(prior * 2).decode())
-                        self._strategy_args = _INFO.validate_python(value)
-                    if name in {_ARGS, "routing_groups", "routing_strategy"}:
-                        pending.append((name, value))
-                    else:
-                        alias = name == "model_group_alias" and value is not None
-                        data = list(JSON_OBJECT.validate_python(value).items()) if alias else value
-                        self._catalog.update_settings(to_json(((name, data),)).decode())
-                    applied.add(name)
-                if pending:
-                    self._catalog.update_settings(to_json(pending).decode())
+                self._write(kwargs, applied)
             finally:
                 raw = JSON_OBJECT.validate_json(self._catalog.get_settings())
                 values.update((key, raw[key]) for key in applied.intersection(raw) - {_ARGS})
@@ -197,6 +181,22 @@ class RouterCatalog:
                 regular, context = cfg.fallbacks, cfg.context_window_fallbacks
                 self.fallbacks = [] if regular is None else regular
                 self.context_window_fallbacks = [] if context is None else context
+
+    def _write(self, changes: dict[str, InitValue | RoutingStrategy], applied: set[str]) -> None:
+        pending: dict[str, InitValue | RoutingStrategy] = {}
+        for name, value in changes.items():
+            pending[name] = value
+            _Update.model_validate(pending)
+            if name == _ARGS:
+                self._catalog.update_settings(to_json(((name, self._strategy_args),) * 2).decode())
+                self._strategy_args = _INFO.validate_python(value)
+            elif name not in {"routing_groups", "routing_strategy"}:
+                if name == "model_group_alias" and value is not None:
+                    pending[name] = list(JSON_OBJECT.validate_python(value).items())
+                self._catalog.update_settings(to_json(((name, pending.pop(name)),)).decode())
+            applied.add(name)
+        if pairs := list(pending.items()):
+            self._catalog.update_settings(to_json(pairs).decode())
 
     def set_model_list(self, model_list: Sequence[Mapping[str, CallValue]]) -> None:
         text = settings.settings_text(inspect.Signature(), model_list=model_list)
