@@ -29,7 +29,6 @@ use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::routing_groups::error::RoutingGroupError;
 use betterlite_router::routing_groups::group::parse_routing_groups;
 use betterlite_router::routing_groups::index::RoutingGroupIndex;
-use betterlite_router::routing_groups::priority::prioritized;
 use serde_json::Number;
 
 use betterlite_bedrock::model_name_normalizers::name_normalizers;
@@ -206,15 +205,31 @@ impl CatalogIndexes {
 }
 
 // the chat route's RoutingView without its tag-policy cell, for callers that only need the resolved candidates
-struct EmbeddingView<'a>(&'a RouterIndexes, &'a ProxyRouter, &'a DeploymentCatalog);
+struct EmbeddingView<'a>(
+    &'a RouterIndexes,
+    &'a ProxyRouter,
+    &'a DeploymentCatalog,
+    bool,
+);
 impl CandidateView for EmbeddingView<'_> {
     fn routing_group(&self, model: &str, team_id: Option<&str>) -> Option<Vec<Spec>> {
         let group = self.0.routing_groups.callable_group(model)?;
-        let rows = group
-            .models
-            .iter()
-            .flat_map(|name| all_deployments(self.2, name, team_id));
-        Some(rows.map(|row| prioritized(group, &row)).collect())
+        let rows = group.models.iter().flat_map(|name| {
+            all_deployments(self.2, name, team_id)
+                .into_iter()
+                .map(|mut row| {
+                    if let Some(priority) = group
+                        .model_priorities
+                        .as_ref()
+                        .and_then(|levels| levels.get(name))
+                    {
+                        row.litellm_params
+                            .insert("order".to_owned(), Json::Number(Number::from(*priority)));
+                    }
+                    row
+                })
+        });
+        Some(rows.collect())
     }
     fn filter_access_groups(&self, _: &str, rows: Vec<Spec>, _: Option<&str>) -> Vec<Spec> {
         rows
@@ -223,6 +238,9 @@ impl CandidateView for EmbeddingView<'_> {
         Ok(rows)
     }
     fn default_fallback(&self) -> Option<String> {
+        if !self.3 {
+            return None;
+        }
         let first = first_default_fallback(&self.1.settings.fallbacks)?;
         Some(target_model_group(first).to_owned())
     }
@@ -237,11 +255,15 @@ impl ProxyRouter {
         indexes: &RouterIndexes,
         request: &LookupRequest<'_>,
     ) -> Result<CatalogMatch, LookupError> {
+        let model = request.model;
+        let query = self.catalog_queries(snapshot, indexes);
+        let admitted = query.is_recognized_model(model)
+            || snapshot.model_names.iter().any(|name| name.contains('*'));
         CatalogResolver {
             catalog: snapshot,
             model_group_alias: &indexes.alias_targets(),
             model_alias_map: &BTreeMap::new(),
-            view: &EmbeddingView(indexes, self, snapshot),
+            view: &EmbeddingView(indexes, self, snapshot, admitted),
         }
         .resolve(request)
     }

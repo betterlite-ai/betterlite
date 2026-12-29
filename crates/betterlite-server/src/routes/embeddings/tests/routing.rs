@@ -1,9 +1,13 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use axum::{Extension, Router, http::StatusCode};
+use betterlite_http_fixture::{error::FixtureError, reply::reply, server::serve};
 use rstest::rstest;
+use std::time::Duration;
 
-use super::{ErrorEnvelope, adapters, assert_mock, caller_through_key_stage, config_for, post};
+use super::{
+    ErrorEnvelope, adapters, assert_mock, caller_through_key_stage, config_for, litellm_text, post,
+};
 use crate::proxy_router::tests::router_over;
 use crate::routes::tests::executor_and_shared;
 use crate::state::ServerState;
@@ -23,14 +27,17 @@ fn catalog_app(rows: &str, settings: &str, auth: &str) -> Router {
     adapters::routes(state).layer(Extension(caller_through_key_stage(auth)))
 }
 
+#[rstest]
+#[case::other_team(RED)]
+#[case::teamless("{}")]
 #[tokio::test]
-async fn routing_group_excludes_other_teams() {
+async fn routing_group_excludes_other_teams(#[case] auth: &str) {
     let global = GLOBAL
         .replace("emb-*", "regular")
         .replace("org/*", "org/global");
     let rows = format!("{global}\n{PRIVATE}");
     let settings = "router_settings:\n  routing_groups:\n  - {group_name: group, models: [regular, internal], routing_strategy: simple-shuffle}";
-    let app = catalog_app(&rows, settings, RED);
+    let app = catalog_app(&rows, settings, auth);
     assert_mock(
         app,
         r#"{"model":"group","input":"hello"}"#,
@@ -61,14 +68,28 @@ async fn routing_group_resolves_a_members_team_public_name() {
     .await;
 }
 
-#[rstest]
-#[case::wildcard("")]
-#[case::blocked_wildcard(", blocked: true")]
 #[tokio::test]
-async fn explicit_embedding_id_precedes_a_wildcard(#[case] info: &str) {
-    let wildcard = GLOBAL.replace("id: global", &format!("id: global{info}"));
+async fn priority_uses_the_team_public_member_name() {
+    let local = PRIVATE.replace("blue", "red");
+    let spare = GLOBAL
+        .replace("emb-*", "spare")
+        .replace("org/*", "org/spare");
+    let rows = format!("{local}\n{spare}");
+    let settings = "router_settings:\n  routing_groups:\n  - {group_name: group, models: [served, spare], routing_strategy: priority, model_priorities: {served: 1, spare: 2}}";
+    let app = catalog_app(&rows, settings, RED);
+    assert_mock(
+        app,
+        r#"{"model":"group","input":"hello"}"#,
+        "private",
+        &[2.0],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn explicit_embedding_id_precedes_a_wildcard() {
     let pinned = "- {model_name: regular, model_info: {id: emb-pinned}, litellm_params: {model: huggingface/org/pinned, mock_response: [2]}}";
-    let rows = format!("{wildcard}\n{pinned}");
+    let rows = format!("{GLOBAL}\n{pinned}");
     let app = catalog_app(&rows, "", RED);
     let request = r#"{"model":"emb-pinned","input":"hello"}"#;
     assert_mock(app, request, "emb-pinned", &[2.0]).await;
@@ -115,12 +136,30 @@ async fn inferred_provider_reaches_its_embedding_wildcard() {
     assert_mock(app, request, "titan", &[1.0]).await;
 }
 
+#[rstest]
+#[case::unknown("", StatusCode::BAD_REQUEST)]
+#[case::admitted(GLOBAL, StatusCode::OK)]
 #[tokio::test]
-async fn missing_embedding_group_uses_router_default_fallback() {
-    let rows = "- {model_name: spare, model_info: {id: hub}, litellm_params: {model: huggingface/org/embed, mock_response: [1]}}";
+async fn missing_embedding_group_requires_proxy_admission(
+    #[case] wildcard: &str,
+    #[case] status: StatusCode,
+) {
+    let upstream = serve(reply("200 OK", &[], "[[0.25,0.5]]"), Duration::ZERO).unwrap();
+    let rows = format!(
+        "- {{model_name: spare, model_info: {{id: hub}}, litellm_params: {{model: huggingface/org/embed, api_base: http://{}, input_type: feature-extraction}}}}\n{wildcard}",
+        upstream.address
+    );
     let settings = "router_settings: {fallbacks: [{'*': [spare]}]}";
-    let app = catalog_app(rows, settings, RED);
-    assert_mock(app, adapters::TEXT, "hub", &[1.0]).await;
+    let app = catalog_app(&rows, settings, RED);
+    let request = r#"{"model":"different","input":"hello"}"#;
+    let answer = post(app, request, status).await;
+    if wildcard.is_empty() {
+        let reply: ErrorEnvelope = serde_json::from_slice(&answer).unwrap();
+        assert_eq!(reply.error.message, litellm_text("different"));
+        assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
+    } else {
+        assert_eq!(upstream.finish().unwrap().line, "POST / HTTP/1.1");
+    }
 }
 
 #[rstest]
@@ -164,10 +203,29 @@ async fn proxy_admin_resolves_only_unambiguous_team_public_names() {
     );
 }
 
+#[rstest]
+#[case::blocked_id(
+    ", blocked: true",
+    "",
+    StatusCode::SERVICE_UNAVAILABLE,
+    "internal_server_error"
+)]
+#[case::blocked_wildcard("", ", blocked: true", StatusCode::FORBIDDEN, "permission_error")]
 #[tokio::test]
-async fn blocked_id_cannot_fall_back_to_an_open_wildcard() {
-    let pinned = "- {model_name: regular, model_info: {id: emb-pinned, blocked: true}, litellm_params: {model: huggingface/org/pinned, mock_response: [2]}}";
-    let app = catalog_app(&format!("{GLOBAL}\n{pinned}"), "", RED);
-    let request = r#"{"model":"emb-pinned","input":"hello"}"#;
-    let _answer = post(app, request, StatusCode::FORBIDDEN).await;
+async fn blocked_id_and_wildcard_keep_their_errors(
+    #[case] id_info: &str,
+    #[case] wildcard_info: &str,
+    #[case] status: StatusCode,
+    #[case] kind: &str,
+) {
+    let pinned = format!(
+        "- {{model_name: regular, model_info: {{id: emb-pinned{id_info}}}, litellm_params: {{model: huggingface/org/pinned, mock_response: [2]}}}}"
+    );
+    let wildcard = GLOBAL.replace("id: global", &format!("id: global{wildcard_info}"));
+    let app = catalog_app(&format!("{wildcard}\n{pinned}"), "", RED);
+    let answer = post(app, r#"{"model":"emb-pinned","input":"hello"}"#, status).await;
+    let reply: ErrorEnvelope = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(reply.error.error_type, kind);
+    assert_eq!(reply.error.param, None);
+    assert_eq!(reply.error.code, status.as_str());
 }

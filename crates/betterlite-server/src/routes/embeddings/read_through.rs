@@ -10,6 +10,7 @@ use betterlite_core::dispatch::llm_passthrough::error::ModelBlockedError as Bloc
 use betterlite_models::deployment_filters::get_order_filtered_deployments;
 use betterlite_provider::provider::embedding::Adapter;
 use betterlite_router::access_windows::reservation::reserved_deployments;
+use betterlite_router::access_windows::team::filter_team_based_models;
 use betterlite_router::catalog_queries::CatalogQueries as Queries;
 use betterlite_router::cooldown_state::filter::all_blocked;
 use betterlite_router::deployment_catalog::error::CatalogLookupError;
@@ -17,7 +18,6 @@ use betterlite_router::deployment_catalog::types::{
     Authority, Candidates, CatalogMatch, LookupRequest,
 };
 use betterlite_router::deployment_identity::spec::DeploymentSpec as Spec;
-use betterlite_router::model_catalog_lookup::listing::should_include_deployment as visible;
 use betterlite_router::model_group_usage::access_filter as access;
 use betterlite_router::router_core::candidates::{weights, without_blocked};
 use betterlite_router::simple_shuffle::scoped::select;
@@ -171,19 +171,20 @@ fn admitted(target: Selection, requested: &str, scope: &Scope) -> Option<Pick> {
         specific_deployment: false,
         authority,
     };
-    let candidates = router.resolve_candidates(&view, &indexes, &lookup);
-    let (group, mut rows) = match candidate_pool(candidates, requested) {
-        Ok(pool) => pool,
+    let query = router.catalog_queries(&view, &indexes);
+    let resolve = || router.resolve_candidates(&view, &indexes, &lookup);
+    let (group, rows) = match candidate_pool(&query, lookup, resolve) {
+        Ok(pair) if pair.1.is_empty() => return None,
+        Ok(pair) => pair,
         Err(error) => return Some(Err(error)),
     };
     let costs = &server.executor.model_cost;
-    if !rows.iter().any(|row| spec_adapter(row, costs).is_some()) {
-        let row = legacy()?;
-        if Adapter::select(row, costs).is_none() {
-            return Some(Ok((row.clone(), None)));
-        }
+    if rows.iter().all(|row| spec_adapter(row, costs).is_none())
+        && let Some(row) = legacy()
+        && Adapter::select(row, costs).is_none()
+    {
+        return Some(Ok((row.clone(), None)));
     }
-    rows.retain(|row| visible(&row.model_name, row, team_id));
     let request = access::AccessFilterRequest {
         model: &group,
         deployments: &rows,
@@ -192,36 +193,61 @@ fn admitted(target: Selection, requested: &str, scope: &Scope) -> Option<Pick> {
         team_id,
     };
     let scoped = saved.as_ref().and_then(|all| all.get(&group));
-    let query = router.catalog_queries(&view, &indexes);
     installed(&server, scoped, (&request, &query))
 }
-fn candidate_pool(
-    matched: Result<CatalogMatch, CatalogLookupError>,
-    requested: &str,
-) -> Result<(String, Vec<Spec>), Raised> {
-    match matched {
-        Ok(found) => Ok(match found.candidates {
-            Candidates::Single(row) => (requested.to_owned(), vec![*row]),
-            Candidates::Pool(rows) => (found.group, rows),
-        }),
-        Err(CatalogLookupError::NoHealthyDeployments { model }) => Ok((model, Vec::new())),
-        Err(error) => Err(Raised {
-            status: Some(400),
-            message: error.to_string(),
-        }),
+fn candidate_pool<F>(
+    query: &Queries<'_>,
+    lookup: LookupRequest<'_>,
+    resolve: F,
+) -> Result<(String, Vec<Spec>), Raised>
+where
+    F: FnOnce() -> Result<CatalogMatch, CatalogLookupError>,
+{
+    let model = lookup.model;
+    if query
+        .lookup
+        .get_model_list(Some(model), lookup.authority.team_id)
+        .is_ok_and(|rows| all_blocked(&rows))
+    {
+        return Err(Raised {
+            status: Some(Blocked::STATUS.as_u16()),
+            message: Blocked {
+                model: model.to_owned(),
+            }
+            .to_string(),
+        });
     }
+    let bad_request = |error: CatalogLookupError| Raised {
+        status: Some(400),
+        message: error.to_string(),
+    };
+    let found = match resolve() {
+        Ok(found) => found,
+        Err(CatalogLookupError::NoHealthyDeployments { model }) => return Ok((model, Vec::new())),
+        Err(error) => return Err(bad_request(error)),
+    };
+    let pinned = matches!(found.candidates, Candidates::Single(_));
+    let pool = found.candidates.deployments().to_vec();
+    let rows = filter_team_based_models(pool, lookup.authority, model).map_err(bad_request)?;
+    if pinned && all_blocked(&rows) {
+        let backend = found.group;
+        let message = format!("Model '{backend}' is currently paused and cannot accept requests.");
+        return Err(Raised {
+            status: Some(503),
+            message,
+        });
+    }
+    let group = if pinned {
+        model.to_owned()
+    } else {
+        found.group
+    };
+    Ok((group, rows))
 }
 type Pool<'row> = (&'row access::AccessFilterRequest<'row>, &'row Queries<'row>);
 fn installed(server: &ServerState, saved: Option<&JsonValue>, pool: Pool<'_>) -> Option<Pick> {
     let ((request, query), chat) = (pool, &server.executor);
     let refused = |status, message| Some(Err(Raised { status, message }));
-    if all_blocked(request.deployments) {
-        let model = request.model.to_owned();
-        return refused(
-            Some(Blocked::STATUS.as_u16()),
-            Blocked { model }.to_string(),
-        );
-    }
     let allowed = access::filter_by_access_groups(request, query.access_groups, &query.lookup)
         .inspect_err(|error| tracing::warn!(%error, "invalid embedding access groups"))
         .ok()?;
