@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::iter::once;
+use std::net::TcpListener as ProxyListener;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -13,6 +14,7 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_sdk::router_call_contract::executors::GenericExecutors;
 use betterlite_sdk::router_generic::ANTHROPIC_MESSAGES;
+use pyo3_async_runtimes::tokio::get_runtime;
 use rstest::rstest;
 use std::fs;
 use std::time::Duration;
@@ -281,15 +283,14 @@ async fn api_key_router_bad_proxy() {
     assert!(matches!(answer, GenericOutcome::Json(Json::List(items)) if items.is_empty()));
 }
 
-#[tokio::test]
-async fn exchange_rejects_bad_proxy() {
+fn exchange_failure(
+    subject: &str,
+    mut environment: BTreeMap<String, String>,
+) -> NativeErrorPayload {
     let token = NamedTempFile::new().unwrap();
-    fs::write(token.path(), "mounted").unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let proxy = format!("http://{}", listener.local_addr().unwrap());
-    let environment = BTreeMap::from([
-        ("HTTP_PROXY".to_owned(), "http://proxy:bad".to_owned()),
-        ("HTTPS_PROXY".to_owned(), proxy),
+    fs::write(token.path(), subject).unwrap();
+    environment.extend([
+        ("DEFAULT_MAX_RETRIES".to_owned(), "0".to_owned()),
         (
             "OPENAI_IDENTITY_PROVIDER_ID".to_owned(),
             "provider".to_owned(),
@@ -300,17 +301,54 @@ async fn exchange_rejects_bad_proxy() {
             token.path().to_str().unwrap().to_owned(),
         ),
     ]);
-    let router = configured_router(r#"{"num_retries":0}"#, environment);
-    let entries = GenericExecutors::new(router.endpoints.entries).unwrap();
-    let request = generic_request(r#"{"call_type":"moderation","args":{"input":"hi"}}"#).unwrap();
-    let executor = entries.executor(&request.call_type).unwrap();
-    let result = timeout(Duration::from_secs(5), executor.call(request)).await;
-    let pending = listener.into_std().unwrap().accept().unwrap_err();
-    assert_eq!(pending.kind(), ErrorKind::WouldBlock);
-    let Err(error) = result.unwrap() else {
-        panic!("moderation accepted an invalid exchange proxy")
-    };
-    assert!(error.to_string().contains("proxy"), "{error}");
+    get_runtime().block_on(async {
+        let router = configured_router(r#"{"num_retries":0}"#, environment);
+        let entries = GenericExecutors::new(router.endpoints.entries).unwrap();
+        let request =
+            generic_request(r#"{"call_type":"moderation","args":{"input":"hi"}}"#).unwrap();
+        let executor = entries.executor(&request.call_type).unwrap();
+        let result = timeout(Duration::from_secs(5), executor.call(request))
+            .await
+            .unwrap();
+        let Err(error) = result else {
+            panic!("moderation accepted an invalid exchange proxy")
+        };
+        NativeErrorPayload::from_sdk_error(&error)
+    })
+}
+
+#[test]
+fn exchange_rejects_bad_proxy() {
+    let listener = ProxyListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let proxy = format!("http://{}", listener.local_addr().unwrap());
+    let environment = BTreeMap::from([
+        ("HTTP_PROXY".to_owned(), "http://proxy:bad".to_owned()),
+        ("HTTPS_PROXY".to_owned(), proxy),
+    ]);
+    let error = exchange_failure("mounted", environment);
+    assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+    assert_eq!(error.kind, "APIConnectionError");
+    assert_eq!(error.message, "https://api.openai.com/v1/moderations");
+    assert!(error.response_headers.is_none());
+}
+
+#[test]
+fn bad_https_exchange_proxy() {
+    let environment = BTreeMap::from([("HTTPS_PROXY".to_owned(), "http://proxy:bad".to_owned())]);
+    let error = exchange_failure("mounted", environment);
+    assert_eq!(error.kind, "APIConnectionError");
+    assert_eq!(error.message, "https://api.openai.com/v1/moderations");
+    assert!(error.response_headers.is_none());
+}
+
+#[test]
+fn empty_token_before_bad_proxy() {
+    let environment = BTreeMap::from([("HTTPS_PROXY".to_owned(), "http://proxy:bad".to_owned())]);
+    let error = exchange_failure("", environment);
+    assert!(error.message.contains("token file"), "{}", error.message);
+    assert!(error.message.contains("is empty"), "{}", error.message);
+    assert!(error.response_headers.is_none());
 }
 
 #[rstest]
