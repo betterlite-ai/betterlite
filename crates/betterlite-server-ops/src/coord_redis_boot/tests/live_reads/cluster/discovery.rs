@@ -417,18 +417,19 @@ async fn live_cluster_routes_reads_with_the_driver(
 
 #[tokio::test]
 async fn live_rotated_pubsub_reaches_the_advertised_owner() {
-    let (mut tasks, port) = working_cluster().await;
+    let (mut tasks, sync_port) = working_cluster().await;
     let seed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let owner = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let primary = owner.local_addr().unwrap().port();
     let bootstrap = seeds(seed.local_addr().unwrap().port());
-    let active = seeds(port);
+    let active = seeds(sync_port);
     let next = Some(bootstrap.as_str());
     let (secrets, reader) = rotation(
         REDIS_CLUSTER_NODES,
         &[None, Some(&active), None, next, next, next],
     );
     let config = params(r#"{"host":"127.0.0.1","socket_timeout":0.5}"#);
-    let slots = format!("*1\r\n*3\r\n:0\r\n:16383\r\n*2\r\n$9\r\n127.0.0.1\r\n:{port}\r\n");
-    let serve = answer_slots(&seed, &slots);
+    let serve = serve_pubsub(&seed, &owner, primary);
     let publish = async {
         let cache = warmed_usage_redis(&config, &wiring(), &secrets)
             .await
@@ -436,7 +437,7 @@ async fn live_rotated_pubsub_reaches_the_advertised_owner() {
         let client = cache.transport.pubsub_client().await.unwrap();
         assert_eq!(
             client.publish("channel", "message").await.unwrap(),
-            i64::from(port)
+            i64::from(primary)
         );
         let _subscription = client.subscribe(&["channel".to_owned()]).await.unwrap();
     };
@@ -445,6 +446,25 @@ async fn live_rotated_pubsub_reaches_the_advertised_owner() {
         .unwrap();
     assert_eq!(reader.reads.lock().unwrap().len(), 6);
     tasks.shutdown().await;
+}
+
+async fn serve_pubsub(seed: &TcpListener, owner: &TcpListener, primary: u16) {
+    let slots = format!("*1\r\n*3\r\n:0\r\n:16383\r\n*2\r\n$9\r\n127.0.0.1\r\n:{primary}\r\n");
+    answer_slots(seed, &slots).await;
+    let mut commands = negotiated(owner, None, None).await;
+    let publish = next_cluster_command(&mut commands).await.unwrap();
+    assert_eq!(publish, ["PUBLISH", "channel", "message"]);
+    commands
+        .send(format!(":{primary}\r\n").into_bytes())
+        .await
+        .unwrap();
+    let mut subscription = negotiated(owner, None, None).await;
+    let subscribe = next_cluster_command(&mut subscription).await.unwrap();
+    assert_eq!(subscribe, ["SUBSCRIBE", "channel"]);
+    subscription
+        .send(b"*3\r\n$9\r\nsubscribe\r\n$7\r\nchannel\r\n:1\r\n".to_vec())
+        .await
+        .unwrap();
 }
 
 async fn advertise_primary(connection: &mut Framed<TcpStream, ValueCodec>, primary: u16) {

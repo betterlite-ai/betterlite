@@ -125,10 +125,6 @@ impl Session {
                     published = format!(":{port}\r\n");
                     published.as_bytes()
                 }
-                "SUBSCRIBE" => {
-                    assert_eq!(args, ["SUBSCRIBE", "channel"]);
-                    b"*3\r\n$9\r\nsubscribe\r\n$7\r\nchannel\r\n:1\r\n".as_slice()
-                }
                 "PING" => {
                     self.pings.fetch_add(1, Ordering::SeqCst);
                     sleep(self.discovery).await;
