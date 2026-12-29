@@ -254,6 +254,8 @@ class LateUsageHandler(text.TextHandler):
             case LateUsageServer(release=release):
                 if not release.wait(timeout=10):
                     return
+            case text.TextServer():
+                raise AssertionError("LateUsageHandler requires a LateUsageServer")
         report = text.usage_frame()
         report["usage"] = {
             "prompt_tokens": 3, "completion_tokens": 9, "total_tokens": 12,

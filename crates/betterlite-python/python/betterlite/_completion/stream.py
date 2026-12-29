@@ -119,18 +119,28 @@ class CustomStreamWrapper:
     source: ChunkSource
     closed: bool
     sent_first: bool
-    _finish_hidden: dict[str, JsonValue] | None
+    _finish: tuple[NativeRouterChatStream, dict[str, JsonValue]] | None
 
     def __init__(self, source: ChunkSource) -> None:
         self.source = source
         self.closed = False
         self.sent_first = False
-        self._finish_hidden = None
+        self._finish = None
 
     def __iter__(self) -> Iterator[ModelResponseStream]:
         return self
 
-    def _chunk(self, text: str) -> ModelResponseStream:
+    def _chunk(
+        self, text: str | None, end: type[StopIteration] | type[StopAsyncIteration],
+    ) -> ModelResponseStream:
+        if text is None:
+            if self._finish is not None:
+                source, hidden = self._finish
+                self._finish = None
+                update = source.finish_usage()
+                if update is not None:
+                    hidden["usage"] = JSON_OBJECT.validate_json(update)
+            raise end
         # only the first chunk carries the assistant role LiteLLM writes
         first = not self.sent_first
         self.sent_first = True
@@ -143,29 +153,15 @@ class CustomStreamWrapper:
                     route = JSON_OBJECT.validate_json(source.hidden_params())
                     if "_router_text_stream_options" in route:
                         hidden["usage"] = params["usage"]
-                        self._finish_hidden = hidden
+                        self._finish = source, hidden
                 case object(), object():
                     pass
         return chunk
 
-    def _finish_usage(self) -> None:
-        match self.source:
-            case NativeRouterChatStream() as source if self._finish_hidden is not None:
-                update = source.finish_usage()
-                if update is not None:
-                    self._finish_hidden["usage"] = JSON_OBJECT.validate_json(update)
-                self._finish_hidden = None
-            case object():
-                pass
-
     def __next__(self) -> ModelResponseStream:
         if self.closed:
             raise StopIteration
-        text = self.source.next_chunk()
-        if text is None:
-            self._finish_usage()
-            raise StopIteration
-        return self._chunk(text)
+        return self._chunk(self.source.next_chunk(), StopIteration)
 
     def __aiter__(self) -> AsyncIterator[ModelResponseStream]:
         return self
@@ -173,11 +169,7 @@ class CustomStreamWrapper:
     async def __anext__(self) -> ModelResponseStream:
         if self.closed:
             raise StopAsyncIteration
-        text = await self.source.anext_chunk()
-        if text is None:
-            self._finish_usage()
-            raise StopAsyncIteration
-        return self._chunk(text)
+        return self._chunk(await self.source.anext_chunk(), StopAsyncIteration)
 
     def close(self) -> None:
         self.closed = True
