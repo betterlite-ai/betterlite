@@ -536,8 +536,11 @@ fn delay_last_read(reader: &mut Arc<ServerState>, clock: &Arc<AtomicU32>) -> Arc
     });
     let service = Arc::get_mut(&mut runtime.cooldowns).unwrap();
     let settings = Settings {
+        default_cooldown_time: 5.0_f64,
         redis_read_interval_seconds: 60.0_f64,
-        ..Settings::default()
+        enable_health_check_routing: false,
+        staleness_threshold: 600.0_f64,
+        ignore_transient_errors: false,
     };
     let now = Arc::clone(clock);
     let shared = Arc::clone(&delayed);
