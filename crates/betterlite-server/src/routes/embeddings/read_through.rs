@@ -7,11 +7,12 @@ use betterlite_auth::model_grant_intersection::token::GrantToken;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::dispatch::llm_passthrough::error::ModelBlockedError as Blocked;
-use betterlite_models::{decisions::Json, deployment_filters::get_order_filtered_deployments};
+use betterlite_models::decisions::Json;
+use betterlite_models::deployment_filters::get_order_filtered_deployments;
 use betterlite_router::access_windows::reservation::reserved_deployments;
 use betterlite_router::access_windows::team::filter_team_based_models;
 use betterlite_router::catalog_queries::CatalogQueries as Queries;
-use betterlite_router::cooldown_state::{filter::all_blocked, record as ttl};
+use betterlite_router::cooldown_state::filter::all_blocked;
 use betterlite_router::deployment_catalog::error::CatalogLookupError as LookupError;
 use betterlite_router::deployment_catalog::types::{self, Candidates, CatalogMatch, LookupRequest};
 use betterlite_router::deployment_credentials::selection as credentials;
@@ -20,19 +21,24 @@ use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_router::model_group_usage::access_filter as access;
 use betterlite_router::router_core::{candidates, no_deployment::NoDeployment};
 use betterlite_router::router_predicates::source_text::source_text;
-use betterlite_router::routing_value_store::RouteKey;
 use betterlite_router::simple_shuffle::scoped::select;
+use betterlite_router_ports::router_caches::reads::CooldownReads;
 use std::sync::{Arc, PoisonError};
 
-use super::vertex::{Selected, Settings, resolve, startup_settings};
-use super::{Dispatch, EmbeddingState, Hooked, NoRules, TracingCallLog, internal_message, render};
-use crate::route_read_through::route_with_read_through;
-use crate::routing::router_weights;
 use axum::response::Response;
 use betterlite_core::operation::embedding::{self, EmbeddingCall, EmbeddingCallInput as Input};
 use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
-use betterlite_openai::chat::{deployment::ChatDeployment, execution::ChatExecutor};
+use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_provider::provider::embedding::Adapter;
+
+use crate::route_read_through::route_with_read_through;
+use crate::routing::router_weights;
+
+use super::vertex::{Selected, Settings, resolve, startup_settings};
+use super::{Dispatch, Hooked, NoRules, TracingCallLog, internal_message};
+use super::{EmbeddingState, render};
+
 pub(super) struct NotFound(String);
 pub(super) async fn route(
     state: &EmbeddingState,
@@ -63,13 +69,7 @@ pub(super) fn not_found_response(not_found: NotFound, call_id: &str) -> Response
     "invalid_request_error".clone_into(&mut route.failure.error_type);
     render(route, call_id, None, Some(not_found.0))
 }
-pub(super) async fn selected(
-    state: &mut EmbeddingState,
-    model: Option<&str>,
-    caller: &IntakeCaller,
-    step @ (server, hook): Step<'_>,
-    id: &str,
-) -> Result<ChatDeployment, Box<Response>> {
+fn selection((server, hook): Step<'_>) -> Selection {
     let auth = &hook.hooks.key;
     let key = GrantToken::of(auth);
     let grants = access::KeyGrants {
@@ -78,8 +78,16 @@ pub(super) async fn selected(
     };
     let saved = hook.data.get("_router_weights").cloned();
     let principal = (key.team_id, auth_is_proxy_admin(auth), grants);
-    let target = (Arc::clone(server), principal, saved);
-    match route(state, model, caller, Some(target)).await {
+    (Arc::clone(server), principal, saved)
+}
+pub(super) async fn selected(
+    state: &mut EmbeddingState,
+    model: Option<&str>,
+    caller: &IntakeCaller,
+    step @ (server, hook): Step<'_>,
+    id: &str,
+) -> Result<ChatDeployment, Box<Response>> {
+    match route(state, model, caller, Some(selection(step))).await {
         Ok(Ok((row, Some(mut settings)))) => {
             let value = hook.data.get("mock_response").cloned().unwrap_or_default();
             let Ok(client) = serde_json::from_value::<Option<_>>(value) else {
@@ -169,8 +177,9 @@ async fn admitted(target: Selection, requested: &str, scope: &Scope) -> Option<P
     };
     let (query, name) = (|| router.catalog_queries(&view, &indexes), Some(requested));
     let mut resolved = router.resolve_candidates(&view, &indexes, &lookup);
-    let check = |found| grant(found, (lookup, grants), &query());
-    let allowed = resolved.as_mut().map_or(Some(Vec::new()), check)?;
+    let allowed = resolved.as_mut().map_or(Some(Vec::new()), |found| {
+        grant(found, (lookup, grants), &query())
+    })?;
     let listed = query().lookup.get_model_list(name, authority.team_id);
     if listed.is_ok_and(|rows| all_blocked(&rows)) {
         let (model, status) = (requested.to_owned(), Blocked::STATUS.as_u16());
@@ -212,39 +221,29 @@ fn grant(found: &mut CatalogMatch, (req, key): Grants<'_>, db: &Queries<'_>) -> 
 }
 type Query<'row> = &'row (dyn Fn() -> Queries<'row> + Sync);
 async fn exhausted(server: &ServerState, group: &str, query: Query<'_>) -> Rejection {
-    let ids = |name| {
-        let values = query().lookup.get_model_ids(name, false);
-        let text_id = |item| match item {
+    let sections = &server.config.sections;
+    let named: Vec<_> = query()
+        .lookup
+        .get_model_ids(Some(group), false)
+        .into_iter()
+        .map(|item| match item {
             Json::Text(id) => id,
             other => source_text(&other),
+        })
+        .collect();
+    let cache = server.token_limits.as_ref().zip(server.shared.router.get());
+    let (cooldown, cooling) = if let Some((runtime, router)) = cache {
+        let reads = CooldownReads {
+            service: Arc::clone(&runtime.cooldowns),
         };
-        values.into_iter().map(text_id).collect::<Vec<_>>()
+        let active = reads.cooling(&named).await;
+        let minimum = reads.min_cooldown(&named);
+        let list = reads.cooldown_list(&router);
+        // A bad key elsewhere in the catalog can leave the diagnostic list empty.
+        (minimum, if list.is_empty() { active } else { list })
+    } else {
+        (sections.cooldown_decisions.cooldown_time, Vec::new())
     };
-    let (named, mut active, sections) = (ids(Some(group)), Vec::new(), &server.config.sections);
-    if let Some(runtime) = &server.token_limits {
-        let (all, cache) = (ids(None), &runtime.cooldowns.cooldowns);
-        let mut records = cache.local_records(&all).unwrap_or_default();
-        // A Redis read reservation can outlive the local entry. Read misses in one batch.
-        let slots = all.iter().zip(&mut records);
-        let gaps = slots.filter(|(_, row)| row.is_none());
-        let parse = |id| RouteKey::parse(&format!("{}{id}{}", ttl::KEY_PREFIX, ttl::KEY_SUFFIX));
-        let pending = gaps.filter_map(|(id, slot)| Some((parse(id).ok()?, slot)));
-        let (keys, missing): (Vec<_>, Vec<_>) = pending.unzip();
-        if let Some(store) = runtime.io.remote.as_ref().filter(|_| !keys.is_empty())
-            && let Ok(shared) = store.batch_get_json(&keys).await
-        {
-            for (slot, record) in missing.into_iter().zip(shared.value) {
-                *slot = record;
-            }
-        }
-        let answered = cache.active_from_results(&all, &records);
-        active = answered.unwrap_or_default();
-    }
-    let members = active.iter().filter(|item| named.contains(&item.model_id));
-    let times = members.map(|item| item.record.cooldown_time);
-    let default = sections.cooldown_decisions.cooldown_time;
-    let cooldown = times.reduce(f64::min).unwrap_or(default);
-    let cooling = active.into_iter().map(|item| item.model_id).collect();
     let checks = sections.static_eligibility.enable_pre_call_checks;
     let error = NoDeployment::new(group.to_owned(), cooldown, checks, cooling, named);
     let mut plain = rejected(429, error.message);
