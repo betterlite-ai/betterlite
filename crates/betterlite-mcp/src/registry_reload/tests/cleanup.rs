@@ -22,8 +22,8 @@ async fn cleanup_removes_openapi_tools_by_prefix_and_owned_mapping_rows() {
             (String::from("bare"), String::from("Prefix_One")),
             (String::from("named"), String::from("Server One")),
             (String::from("other"), String::from("Other")),
-        ]);
-    }
+        ])
+    };
     mutator.cleanup_tool_routing_artifacts(&subject);
     assert_eq!(
         fixture.tools.tools(),
@@ -258,18 +258,15 @@ async fn unshadow_keeps_discovery() {
             r#"{"server_id":"id","name":"Manual Pages","alias":"docs","transport":"http"}"#,
         ))
         .await;
-    fixture
-        .put_config_server(server(
-            r#"{"server_id":"other","name":"remote","alias":"remote","transport":"http"}"#,
-        ))
-        .await;
+    let remote =
+        server(r#"{"server_id":"other","name":"remote","alias":"remote","transport":"http"}"#);
+    fixture.put_config_server(remote).await;
     let mut live = fixture.registry.write().await;
     let mut registrations = Registrations::default();
     let tools = ToolRegistry::default();
-    let mut owners = ToolOwners::default();
-    owners
-        .mapping
-        .insert("read".to_owned(), "remote".to_owned());
+    let mut owners = ToolOwners {
+        mapping: BTreeMap::from([("read".to_owned(), "remote".to_owned())]),
+    };
     let specs = StagedTools::from([("id".to_owned(), operation_routes(&["read", "docs-read"]))]);
     let config = ToolChange::Configure(specs, server_names(&live, &fixture.prefixes));
     let reload = |state: &ServerRegistry| {
@@ -346,8 +343,8 @@ async fn relabel_preserves_discovery() {
         assert_ne!(owners.mapping["foo-listpets"], "foo");
         owners
             .mapping
-            .insert("listpets".to_owned(), "remote".to_owned());
-    }
+            .insert("listpets".to_owned(), "remote".to_owned())
+    };
     fixture.rows.set(vec![survivor]);
     mutator.reload().await.unwrap();
     fixture.settle().await;

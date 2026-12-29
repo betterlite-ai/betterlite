@@ -4,7 +4,7 @@ use crate::key_persistence::fixtures::database::TestDatabase;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_db::database_replica::stores::RoutedStores;
-use betterlite_db::mcp_user_credentials::types::CredentialError;
+use betterlite_db::mcp::table_access::store::McpTableStore;
 use betterlite_mcp::client::tools::result::{CallToolResult, ContentBlock, ToolCallResult};
 use betterlite_mcp::openapi_tools::output::OpenApiToolOutput;
 use betterlite_mcp::openapi_tools::request_headers::OpenApiCallContext;
@@ -15,7 +15,7 @@ use betterlite_mcp::tool_registry::registry::ToolRegistry;
 use betterlite_mcp::wire_compat::tool_outcome::{TextResult, ToolOutcome, WireCompat};
 use betterlite_prompts::arguments::json::Object;
 use betterlite_server_mcp::mcp::catalog_guard::headers::HeaderSanitizeContext;
-use betterlite_server_mcp::mcp::ops_auth::byok::{ByokChecks, CredentialRead};
+use betterlite_server_mcp::mcp::ops_auth::byok::{ByokChecks, DatabaseRead};
 use betterlite_server_mcp::mcp::ops_execution::{
     execute::Operations,
     guardrails::AllowAll,
@@ -165,8 +165,11 @@ async fn mcp_config_load_and_reload_share_the_readers_registry() {
     let instructions = Arc::new(CountingInstructions::default());
     let installed: Arc<dyn InstructionsCache> = Arc::<CountingInstructions>::clone(&instructions);
     assert!(registry.instructions.cache.set(installed).is_ok());
-    let servers = json!({"github":{"url":"https://mcp.example.com/mcp","transport":"http"}});
-    let aliases = json!({"gh":"github"});
+    let servers = serde_json::from_str(
+        r#"{"github":{"url":"https://mcp.example.com/mcp","transport":"http"}}"#,
+    )
+    .unwrap();
+    let aliases = serde_json::from_str(r#"{"gh":"github"}"#).unwrap();
     registry
         .load_servers_from_config(&servers, Some(&aliases))
         .await
@@ -295,14 +298,8 @@ async fn mcp_tool_lister_cell_fails_until_a_lister_is_installed() {
     assert!(matches!(missing, ToolListError::Failed(_)), "{missing}");
     let installed: Arc<dyn BoxedToolLister> = Arc::new(Count::default());
     assert!(registry.lister.lister.set(installed).is_ok());
-    assert!(
-        registry
-            .lister
-            .list_tools(&server)
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    let tools = registry.lister.list_tools(&server).await.unwrap();
+    assert!(tools.is_empty());
 }
 
 fn server_row(url: &str) -> McpServerTable {
@@ -377,7 +374,10 @@ async fn mcp_display_names_exclude_database_only_servers() {
         .add(&server_row("https://db.example.org/mcp"))
         .await
         .unwrap();
-    let config_servers = json!({"docs":{"transport":"http","url":"https://docs.example.org/mcp"}});
+    let config_servers = serde_json::from_str(
+        r#"{"docs":{"transport":"http","url":"https://docs.example.org/mcp"}}"#,
+    )
+    .unwrap();
     registry
         .load_servers_from_config(&config_servers, None)
         .await
@@ -486,8 +486,8 @@ async fn db_registry() -> (TestDatabase, McpRegistry) {
 
 async fn operation_spec(dir: &TempDir, operation: &str) -> String {
     let path = dir.path().join(format!("{operation}.json"));
-    let spec = json!({"paths": {"/tool": {"get": {"operationId": operation}}}});
-    fs::write(&path, spec.to_string()).await.unwrap();
+    let spec = r#"{"paths":{"/tool":{"get":{"operationId":"OP"}}}}"#.replace("OP", operation);
+    fs::write(&path, spec).await.unwrap();
     path.to_str().unwrap().to_owned()
 }
 
@@ -580,8 +580,8 @@ async fn admin_reload_records_owner() {
     {
         let entries = records.lock().unwrap();
         let owned = &entries.database["writer"].tools["docs-write"];
-        assert!(Arc::ptr_eq(&installed.handler, &owned.handler));
-    }
+        assert!(Arc::ptr_eq(&installed.handler, &owned.handler))
+    };
     assert_routes(&live, "writer", "docs", "write").await;
     delete_server(&database, "writer").await;
     live.reload().await.unwrap();
@@ -622,11 +622,11 @@ async fn deleted_alias_is_reusable() {
     let (writer, calls) = upstream(&mut tasks, "writer").await;
     let (third, _) = upstream(&mut tasks, "third").await;
     let read = operation_spec(&dir, "read").await;
-    let rows = json!({
-        "shared":{"server_id":"reader","transport":"http","url":reader,"spec_path":read},
-        "vacant":{"server_id":"empty","alias":"shared","transport":"http","url":"https://vacant.test","spec_path":""},
-        "writer":{"server_id":"other","transport":"http","url":"https://other.test"}
-    });
+    let rows = serde_json::from_str(&format!(r#"{{
+        "shared":{{"server_id":"reader","transport":"http","url":"{reader}","spec_path":"{read}"}},
+        "vacant":{{"server_id":"empty","alias":"shared","transport":"http","url":"https://vacant.test","spec_path":""}},
+        "writer":{{"server_id":"other","transport":"http","url":"https://other.test"}}
+    }}"#)).unwrap();
     live.load_servers_from_config(&rows, None).await.unwrap();
     start_discovery(&live, Arc::new(LocalLister(Arc::clone(&live.tools))));
     let original = live.tools.get_tool("shared-read").unwrap();
@@ -672,11 +672,11 @@ async fn config_survives_db_shadow() {
     let (backup, _) = upstream(&mut tasks, "backup").await;
     let read = operation_spec(&dir, "read").await;
     let search = operation_spec(&dir, "search").await;
-    let servers = json!({
-        "backup":{"server_id":"backup-id","alias":"docs","transport":"http","url":backup,"spec_path":read},
-        "docs":{"server_id":"pinned","transport":"http","url":url,"spec_path":read},
-        "other":{"server_id":"sibling","alias":"docs","transport":"http","url":url,"spec_path":search}
-    });
+    let servers = serde_json::from_str(&format!(r#"{{
+        "backup":{{"server_id":"backup-id","alias":"docs","transport":"http","url":"{backup}","spec_path":"{read}"}},
+        "docs":{{"server_id":"pinned","transport":"http","url":"{url}","spec_path":"{read}"}},
+        "other":{{"server_id":"sibling","alias":"docs","transport":"http","url":"{url}","spec_path":"{search}"}}
+    }}"#)).unwrap();
     live.load_servers_from_config(&servers, None).await.unwrap();
     let original = live.tools.get_tool("docs-read").unwrap();
     let write = operation_spec(&dir, "write").await;
@@ -722,8 +722,8 @@ async fn retire_secondary(database: &TestDatabase, live: &McpRegistry, missing: 
         }
         owners
             .mapping
-            .insert("obsolete".to_owned(), "bar".to_owned());
-    }
+            .insert("obsolete".to_owned(), "bar".to_owned())
+    };
     delete_server(database, "departing").await;
     live.reload().await.unwrap();
     assert_routes(live, "foo-id", "foo", "read").await;
@@ -744,10 +744,10 @@ async fn surviving_route_precedence() {
     let (url, calls) = upstream(&mut tasks, "foo response").await;
     let archive = operation_spec(&dir, "foo-read").await;
     let read = operation_spec(&dir, "read").await;
-    let servers = json!({
-        "archive":{"server_id":"archive-id","transport":"http","url":"https://archive.test","spec_path":archive},
-        "foo":{"server_id":"foo-id","transport":"http","url":url,"spec_path":read}
-    });
+    let servers = serde_json::from_str(&format!(r#"{{
+        "archive":{{"server_id":"archive-id","transport":"http","url":"https://archive.test","spec_path":"{archive}"}},
+        "foo":{{"server_id":"foo-id","transport":"http","url":"{url}","spec_path":"{read}"}}
+    }}"#)).unwrap();
     live.load_servers_from_config(&servers, None).await.unwrap();
     {
         let mut owners = live.owners.write().unwrap();
@@ -756,13 +756,16 @@ async fn surviving_route_precedence() {
             .insert("remote".to_owned(), "elsewhere".to_owned());
         owners
             .mapping
-            .insert("discovered".to_owned(), "foo".to_owned());
-    }
+            .insert("discovered".to_owned(), "foo".to_owned())
+    };
     retire_secondary(&database, &live, false).await;
     virtual_read(&live).await;
     retire_secondary(&database, &live, true).await;
     virtual_read(&live).await;
-    let remote = json!({"archive":{"server_id":"archive-id","transport":"http","url":"https://archive.test"}});
+    let remote = serde_json::from_str(
+        r#"{"archive":{"server_id":"archive-id","transport":"http","url":"https://archive.test"}}"#,
+    )
+    .unwrap();
     live.load_servers_from_config(&remote, None).await.unwrap();
     start_discovery(&live, Arc::new(LocalLister(Arc::clone(&live.tools))));
     live.parts.tasks.close();
@@ -788,22 +791,16 @@ impl VirtualLogging for CallPorts {
     }
 }
 
-impl CredentialRead for CallPorts {
-    async fn credential(&self, _: &str, _: &str) -> Result<Option<SecretString>, CredentialError> {
-        panic!("no BYOK expected")
-    }
-}
-
 #[async_trait]
 impl KeyTeamToolAccess for CallPorts {
     type Error = Infallible;
     async fn is_tool_allowed_for_server(
         &self,
-        name: &str,
-        id: &str,
+        tool_name: &str,
+        server_id: &str,
         _: &UserAPIKeyAuth,
     ) -> Result<bool, Infallible> {
-        Ok(name == "read" && id == "foo-id")
+        Ok(tool_name == "read" && server_id == "foo-id")
     }
 }
 
@@ -858,7 +855,7 @@ impl VirtualTools for Virtual<'_> {
             post: AllowAll,
             log: CallPorts,
             warm_up: NoWarmUp,
-            byok: ByokChecks::<CallPorts> {
+            byok: ByokChecks::<DatabaseRead<'_, McpTableStore<'_>>> {
                 database: None,
                 cache: &self.live.byok_credentials,
                 proxy_base_url: "",
@@ -970,7 +967,9 @@ async fn removal_keeps_longer_name() {
     let live = registry(&config());
     let dir = TempDir::new().unwrap();
     let reader = operation_spec(&dir, "reader").await;
-    let servers = json!({"shared":{"server_id":"long","transport":"http","url":"https://api.test","spec_path":reader}});
+    let servers = serde_json::from_str(&format!(
+        r#"{{"shared":{{"server_id":"long","transport":"http","url":"https://api.test","spec_path":"{reader}"}}}}"#
+    )).unwrap();
     live.load_servers_from_config(&servers, None).await.unwrap();
     let original = live.tools.get_tool("shared-reader").unwrap();
     let mut row = server_row("https://writer.test");
