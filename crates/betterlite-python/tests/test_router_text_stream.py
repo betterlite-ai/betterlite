@@ -1,6 +1,7 @@
 import asyncio
 import json
 from contextlib import closing
+from http import HTTPStatus
 
 import pytest
 import test_text_completion as text
@@ -10,6 +11,7 @@ from betterlite._native import NativeRouter, NativeRouterEndpoints
 from betterlite._router.endpoints import RouterEndpoints
 from betterlite._text.stream import TextCompletionStreamWrapper
 from betterlite._tool_calls import TOOL_CALLS
+from betterlite.exceptions import RateLimitError
 from betterlite.types.utils import TextCompletionResponse
 
 
@@ -116,3 +118,39 @@ async def text_parts(router: RouterEndpoints) -> list[str]:
             return [part for part in parts if part]
         case object():
             pytest.fail("expected a text stream")
+
+
+def rate_limited_reply(
+    handler: text.TextHandler, _status: int, _payload: dict[str, JsonValue],
+) -> None:
+    body = b'{"error":{"message":"rate limit reached","type":"rate_limit_error"}}'
+    handler.send_response(HTTPStatus.TOO_MANY_REQUESTS)
+    handler.send_header("Content-Type", "application/json")
+    handler.send_header("Content-Length", str(len(body)))
+    handler.send_header("Retry-After", "7")
+    handler.send_header("X-Vendor", "vendor")
+    handler.end_headers()
+    handler.wfile.write(body)
+
+
+def test_opening_rate_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(text.TextHandler, "reply", rate_limited_reply)
+    with closing(text.TextServer()) as server:
+        asyncio.run(check_opening_rate_limit(text_router(server, {"api_key": "sk-rejected"})))
+        assert len(server.calls) == 1
+
+
+async def check_opening_rate_limit(router: RouterEndpoints) -> None:
+    answer = await router.atext_completion("public", "hello", stream=True, max_retries=0)
+    match answer:
+        case TextCompletionStreamWrapper() as stream:
+            with pytest.raises(RateLimitError, match="rate limit reached") as raised:
+                await anext(stream)
+        case object():
+            pytest.fail("expected a text stream")
+    error = raised.value
+    assert error.status_code == HTTPStatus.TOO_MANY_REQUESTS
+    assert error.response is not None
+    assert error.response.headers["retry-after"] == "7"
+    assert error.response.headers["x-vendor"] == "vendor"
+    assert not error.headers or "x-vendor" not in error.headers
