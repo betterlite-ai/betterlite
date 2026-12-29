@@ -213,6 +213,7 @@ fn args(specific_deployment: bool) -> VideoCallArgs {
 #[rstest]
 #[case::owner(r#"{"team_id":"studio"}"#, "public", true)]
 #[case::admin(r#"{"user_role":"proxy_admin"}"#, "public", true)]
+#[case::unscoped("{}", "public", false)]
 #[case::other(r#"{"team_id":"other"}"#, "public", false)]
 #[case::group(r#"{"team_id":"other"}"#, "cinema", false)]
 #[case::specific("{}", "openai/sora-2", false)]

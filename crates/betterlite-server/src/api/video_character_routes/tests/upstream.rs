@@ -327,11 +327,13 @@ fn sibling_routes(second_team: &str) -> (Router, Serving) {
 }
 
 #[rstest]
-#[case::owner(r#"{"team_id":"owner"}"#)]
-#[case::admin(r#"{"user_role":"proxy_admin"}"#)]
+#[case::owner(r#"{"team_id":"owner"}"#, "owner")]
+#[case::admin(r#"{"user_role":"proxy_admin"}"#, "owner")]
+#[case::scoped(r#"{"team_id":"other"}"#, "other")]
+#[case::scoped_admin(r#"{"team_id":"other","user_role":"proxy_admin"}"#, "other")]
 #[tokio::test]
-async fn healthy_sibling(#[case] caller: &str) {
-    let (app, upstream) = sibling_routes("owner");
+async fn healthy_sibling(#[case] caller: &str, #[case] second_team: &str) {
+    let (app, upstream) = sibling_routes(second_team);
     let mut call = character_model("public");
     call.extensions_mut()
         .insert(caller_through_key_stage(caller));
