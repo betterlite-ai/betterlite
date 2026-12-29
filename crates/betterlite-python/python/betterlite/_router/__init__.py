@@ -32,7 +32,6 @@ _KEY: Final[TypeAdapter[str]] = TypeAdapter(str)
 class Router(RouterCalls, RouterEndpoints, RouterCatalog):
     _normalize_strategy = staticmethod(settings.normalize_strategy)
     timeout: float | None
-    routing_strategy: models.RoutingStrategy | str | None
 
     def __init__(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L772
         self,
@@ -40,7 +39,8 @@ class Router(RouterCalls, RouterEndpoints, RouterCatalog):
         assistants_config: models.AssistantsTypedDict | None = None,
         search_tools: list[models.SearchToolTypedDict] | None = None,
         guardrail_list: list[models.GuardrailTypedDict] | None = None,
-        redis_url: str | None = None, redis_host: str | None = None, redis_port: int | None = None,
+        redis_url: str | None = None, redis_host: str | None = None,
+        redis_port: int | None = None,
         redis_password: str | None = None, redis_db: int | None = None,
         cache_responses: bool | None = False,  # noqa: FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L787
         cache_kwargs: dict[str, JsonValue] = {},  # noqa: B006  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L788
@@ -151,9 +151,7 @@ class Router(RouterCalls, RouterEndpoints, RouterCatalog):
             health_check_staleness_threshold=health_check_staleness_threshold,
             enable_weighted_failover=enable_weighted_failover,
         )
-        self.default_litellm_params = call_defaults(
-            default_litellm_params, timeout, caching_groups,
-        )
+        self.default_litellm_params = call_defaults(default_litellm_params, timeout, caching_groups)
         self.num_retries = _DEFAULT_RETRIES if retries is None else retries
         self._retry_policy = (
             None if retry_policy is None else RetryPolicy.model_validate(retry_policy)
@@ -207,11 +205,13 @@ class Router(RouterCalls, RouterEndpoints, RouterCatalog):
             RouterCalls.__init__(self, native)
             RouterEndpoints.__init__(self, NativeRouterEndpoints(native))
         catalog = DeploymentCatalog(text)
-        self.model_list, self.model_names = catalog.rows, catalog.names
+        self.model_list = catalog.rows
+        self.model_names = catalog.names
         self.deployment_names = catalog.models
         self.healthy_deployments = self.model_list
         self.provider_default_deployment_ids = catalog.pattern_ids
-        self.pattern_router, self.team_pattern_routers = catalog.patterns, catalog.team_patterns
+        self.pattern_router = catalog.patterns
+        self.team_pattern_routers = catalog.team_patterns
         self.model_id_to_deployment_index_map = catalog.by_id
         self.model_name_to_deployment_indices = catalog.by_name
         self.team_model_to_deployment_indices = catalog.by_team
