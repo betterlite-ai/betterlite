@@ -34,8 +34,6 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
                 server,
                 runtime,
                 config_ids: Arc::new(config_ids),
-                #[cfg(test)]
-                standby: None,
                 dispatch: Dispatch::new(Vec::new(), Arc::new(NoRules), Arc::new(TracingCallLog)),
             })
         });

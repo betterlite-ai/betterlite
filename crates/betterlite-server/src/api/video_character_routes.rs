@@ -29,13 +29,9 @@ use crate::app::pass_through::llm_pipeline::views::RouteViews;
 use crate::auth::auth_identity::AuthContext;
 use crate::passthrough_saas_routes::body::request_body_bytes;
 use crate::pre_call::step_port::{PreCall, PreCallInput};
-#[cfg(test)]
-use crate::proxy_router::router::ProxyRouter;
 use crate::state::ServerState;
 
 mod azure;
-#[cfg(test)]
-mod catalog;
 mod input;
 mod reply;
 pub(crate) mod sdk;
@@ -54,8 +50,6 @@ pub(crate) struct Routes {
     pub(crate) pre_call: Arc<dyn PreCall<UserAPIKeyAuth>>,
     pub(crate) runtime: Result<Option<VideoRuntime>, VideoRuntimeError>,
     pub(crate) config_ids: Arc<BTreeMap<String, usize>>,
-    #[cfg(test)]
-    pub(crate) standby: Option<Arc<ProxyRouter>>,
     pub(crate) dispatch: Dispatch,
 }
 

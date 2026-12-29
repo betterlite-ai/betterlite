@@ -1,15 +1,16 @@
 #![cfg(test)]
 
 mod azure;
+#[path = "catalog.rs"]
+mod catalog;
 mod startup;
 mod upstream;
 
-use self::upstream::{deployment_gateway, finish, gateway, unresolved_gateway};
-use super::{Routes, sdk};
+use self::upstream::{Routes, deployment_gateway, finish, for_test, gateway, unresolved_gateway};
+use super::{Routes as CharacterRoutes, sdk};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
-use crate::proxy_router::router::ProxyRouter;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::request_body::{ParsedBody, RequestBodyInput};
@@ -623,25 +624,20 @@ impl PreCall<UserAPIKeyAuth> for Inspect {
     }
 }
 
-fn for_test(parts: Option<RouterParts>) -> Routes {
-    let server = state_for(&empty_config());
-    Routes {
-        server,
-        runtime: Ok(None),
-        pre_call: Arc::new(Inspect),
-        config_ids: Arc::default(),
-        standby: parts.map(|config| Arc::new(ProxyRouter::build(config).unwrap())),
-        dispatch: Dispatch::new(Vec::new(), Arc::new(NoRules), Arc::new(TracingCallLog)),
-    }
-}
-
 #[rstest]
 #[case::create(Method::POST, CREATE)]
 #[case::get(Method::GET, GET)]
 #[tokio::test]
 async fn pre_call_denial(#[case] method: Method, #[case] path: &str) {
-    let state = for_test(None);
-    assert!(state.catalog().unwrap().is_none());
+    let fixture = for_test(None);
+    assert!(fixture.catalog().unwrap().is_none());
+    let state = CharacterRoutes {
+        server: fixture.server,
+        runtime: Ok(None),
+        pre_call: Arc::new(Inspect),
+        config_ids: Arc::default(),
+        dispatch: Dispatch::new(Vec::new(), Arc::new(NoRules), Arc::new(TracingCallLog)),
+    };
     let app = super::mount(ready(Some(Arc::new(state))).boxed().shared());
     let mut call = request(method, path);
     call.extensions_mut().insert(master_caller());

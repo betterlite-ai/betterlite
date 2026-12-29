@@ -39,8 +39,6 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 use uuid::Uuid;
 
-#[cfg(test)]
-mod catalog;
 mod input;
 mod openai;
 mod reply;

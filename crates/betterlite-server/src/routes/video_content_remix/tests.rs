@@ -1,5 +1,8 @@
 #![cfg(test)]
 
+#[path = "deployments.rs"]
+mod deployments;
+
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -44,9 +47,13 @@ use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde_json::Number;
 
+use self::deployments::DeploymentCalls;
 use super::creation::{Creator, Creators, HostedVllm};
 use super::{
-    bind, caller, deployments::DeploymentCalls, openai::Failure, sdk::NoBlockingClient, services,
+    bind, caller,
+    openai::Failure,
+    sdk::{self, NoBlockingClient},
+    services,
 };
 use crate::app::inference::pre_call::pre_call_step;
 use crate::pre_call::route_type::RouteType;

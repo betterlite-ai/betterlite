@@ -1,7 +1,10 @@
 #![cfg(test)]
 
-use super::catalog::Catalog;
-use super::sdk::Session;
+#[path = "catalog.rs"]
+mod catalog;
+
+use self::catalog::Catalog;
+use super::sdk::{self, Session};
 use crate::api::vector_management_read::caller::CallerView;
 use crate::app::inference::pre_call::pre_call_step;
 use crate::failure_hook::hook::FailureHookInput;

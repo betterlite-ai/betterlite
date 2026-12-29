@@ -1,6 +1,4 @@
 mod creation;
-#[cfg(test)]
-mod deployments;
 mod openai;
 mod provider_headers;
 mod queue;

@@ -11,6 +11,7 @@ use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as Captured;
 use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_router_ports::proxy_router::parts::RouterParts;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use tokio::task::JoinSet;
@@ -18,11 +19,25 @@ use tokio::task::JoinSet;
 use super::HERO;
 use crate::proxy_logging::state::callbacks::install_hooks_service;
 use crate::proxy_logging::testing::RecordingProxyHooks;
+use crate::proxy_router::router::ProxyRouter;
 use crate::routes::tests::router;
-use crate::routes::tests::state_for;
+use crate::routes::tests::{empty_config, state_for};
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
+
+pub(super) struct Routes {
+    pub(super) server: Arc<ServerState>,
+    pub(super) standby: Option<Arc<ProxyRouter>>,
+}
+
+pub(super) fn for_test(parts: Option<RouterParts>) -> Routes {
+    let standby = parts.map(|config| Arc::new(ProxyRouter::build(config).unwrap()));
+    Routes {
+        server: state_for(&empty_config()),
+        standby,
+    }
+}
 
 pub(super) fn gateway(status: &str, body: &str) -> (Router, Serving) {
     deployment_gateway(status, body, "openai/sora-2", "/v1")
