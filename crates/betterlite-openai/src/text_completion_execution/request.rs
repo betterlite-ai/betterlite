@@ -28,13 +28,13 @@ use std::{collections::BTreeSet, fmt};
 mod mapping;
 pub mod prepared;
 
-use super::failure::{CompletionFailure, INTERNAL_ERROR, PreparationError as Error};
+use super::failure::PreparationError as Error;
+use super::failure::{CompletionFailure, INTERNAL_ERROR};
 use crate::agent_and_diffusion_hosts::inception_fim::resolve;
 use crate::chat::StreamOptions;
 use crate::chat::deployment::ChatDeployment;
-use crate::text_completion_request::{
-    CONTROL_PARAMS, CUSTOM_PROMPT_PARAMS, CompletionPrompt, CompletionRequest, PromptRefusal,
-};
+use crate::text_completion_request::{CONTROL_PARAMS, CUSTOM_PROMPT_PARAMS};
+use crate::text_completion_request::{CompletionPrompt, CompletionRequest, PromptRefusal};
 use crate::text_completion_transport::call::TextCompletionRequest as TransportRequest;
 use prepared::PreparedOptions;
 

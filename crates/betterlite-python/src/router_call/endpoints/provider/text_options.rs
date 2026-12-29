@@ -20,6 +20,7 @@ use betterlite_openai::text_completion_execution::request::{
     self, Parameters, prepared::PreparedOptions,
 };
 use betterlite_provider::api::chat_params::ChatParams;
+use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_sdk::completion_request::{
     call::PreparedTimeout,
     ports::{CompletionTimeout as _, TimeoutRequest},
@@ -169,15 +170,10 @@ fn parameters<'call>(
         resolution: &session.context(&GlobalCredentials::default()),
         cost_map: &session.model_cost.load().cost_map,
     };
-    let info = match fields.get("model_info") {
-        Some(Json::Object(data)) => data.get("base_model"),
+    let base = text(fields, "base_model").or_else(|| match fields.get("model_info") {
+        Some(Json::Object(data)) => text(data, "base_model"),
         Some(_) | None => None,
-    };
-    let direct = fields.get("base_model");
-    let base = match direct.filter(|value| **value != Json::Null).or(info) {
-        Some(Json::Text(name)) => Some(name.as_str()),
-        Some(_) | None => None,
-    };
+    });
     let supported = source.supported(model, Some(<&str>::from(provider)), base);
     Parameters {
         provider,

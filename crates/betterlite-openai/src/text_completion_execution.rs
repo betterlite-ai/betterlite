@@ -21,17 +21,18 @@ use crate::text_completion_request::CompletionRequest;
 use crate::text_completion_response::CompletionResponse;
 use crate::text_completion_transport::call::{TextCompletionOutcome, TextCompletionReply};
 use crate::text_completion_transport::error::TextCompletionFailure;
-use crate::text_completion_transport::logging::{CompletionLogger, SecretHeaders};
+use crate::text_completion_transport::logging::CompletionLogger;
+use crate::text_completion_transport::logging::SecretHeaders;
 use crate::text_completion_transport::sdk::{SdkError, StatusError};
 use crate::text_completion_transport::stream::CompletionStream;
 use crate::text_completion_transport::{TextCompletionConfigs, TextCompletionTransport};
 use crate::together_ai_completion;
 
 use self::catalog::{CompletionCatalog, CompletionRoute, route_for};
-use self::failure::{
-    CompletionFailure, INTERNAL_ERROR, PreparationError, exception_text, transport_failure,
-};
-use self::http::{HttpCompletionConstructor, UpstreamFacts, headers::ProtectedConstructor};
+use self::failure::PreparationError;
+use self::failure::{CompletionFailure, INTERNAL_ERROR, exception_text, transport_failure};
+use self::http::headers::ProtectedConstructor;
+use self::http::{HttpCompletionConstructor, UpstreamFacts};
 use self::request::prepared::{PreparedOptions, PreparedText, provider_options};
 use self::request::{fim_request, transport_request};
 
@@ -128,7 +129,7 @@ impl CompletionExecutor {
     pub async fn prepare_text(
         &self,
         deployment: &ChatDeployment,
-        input: &CompletionRequest,
+        request: &CompletionRequest,
         agent_hosts: &Settings,
         (streamed, prepared): (bool, Option<&PreparedOptions>),
     ) -> Result<PreparedText, PreparationError> {
@@ -138,18 +139,21 @@ impl CompletionExecutor {
         let CompletionRoute::Text { model, provider } = &route else {
             return Err(PreparationError::Request(CompletionFailure::route(&route)));
         };
-        let mut request = transport_request(deployment, input, model)?;
+        let mut built = transport_request(deployment, request, model)?;
         if *provider == ProviderId::TextCompletionInception {
-            fim_request(&mut request, input, agent_hosts)?;
+            fim_request(&mut built, request, agent_hosts)?;
         }
         let PreparedOptions { params, headers } = if let Some(options) = prepared {
             options.clone()
         } else {
             let catalog = (snapshot.catalog.as_ref(), sets.as_ref());
-            provider_options(deployment, input, streamed, (model, *provider), catalog).await?
+            provider_options(deployment, request, streamed, (model, *provider), catalog).await?
         };
-        request.optional_params = params;
-        Ok(PreparedText { request, headers })
+        built.optional_params = params;
+        Ok(PreparedText {
+            request: built,
+            headers,
+        })
     }
 
     pub async fn send(

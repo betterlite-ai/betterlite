@@ -167,7 +167,7 @@ async fn sent_text(
     let streamed = arguments.stream == Some(true);
     let options = (streamed, routed.then_some(&arguments.provider_options));
     let prepared = executor.prepare_text(deployment, &request, &session.agent_hosts, options);
-    let transport = prepared.await.map_err(|failure| {
+    let mut transport = prepared.await.map_err(|failure| {
         if let PreparationError::Request(error) = failure {
             return provider_failure(&RawSource::Completion(&error), facts, redactor);
         }
@@ -180,6 +180,7 @@ async fn sent_text(
         let pending = Box::new((deployment.clone(), transport));
         return Ok(TextAnswer::Pending(pending));
     }
+    transport.request.acompletion = routed || arguments.acompletion;
     let mut logger = TracingCompletionLog;
     let answer = executor
         .send(CompletionSend {

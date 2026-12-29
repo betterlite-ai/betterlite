@@ -20,6 +20,7 @@ from betterlite.exceptions import (
     APIConnectionError,
     AuthenticationError,
     BadRequestError,
+    InternalServerError,
     Timeout,
     UnsupportedParamsError,
 )
@@ -860,4 +861,21 @@ async def read_keyword_failure(server: TextServer) -> None:
 
 def test_async_keyword_failure(policy_server: TextServer) -> None:
     asyncio.run(read_keyword_failure(policy_server))
+    assert not policy_server.calls
+
+
+def test_sync_keyword_failure(policy_server: TextServer) -> None:
+    result = text_completion(
+        model="together_ai/model", prompt="hi", stream=True, max_completion_tokens=2,
+        api_base=policy_server.url, api_key=GOOD_KEY,
+    )
+    match result:
+        case TextCompletionResponse():
+            raise AssertionError("a streaming call answered a complete response")
+        case TextCompletionStreamWrapper():
+            with pytest.raises(InternalServerError, match="max_completion_tokens") as raised:
+                next(result)
+            assert raised.value.status_code == CONNECTION_STATUS
+            with pytest.raises(StopIteration):
+                next(result)
     assert not policy_server.calls

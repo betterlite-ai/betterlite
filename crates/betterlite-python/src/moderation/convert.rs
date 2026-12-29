@@ -46,6 +46,7 @@ pub(crate) struct TextArguments {
     pub(crate) model: Option<String>,
     pub(crate) prompt: Option<Json>,
     pub(crate) stream: Option<bool>,
+    pub(crate) acompletion: bool,
     pub(crate) timeout: Option<f64>,
     pub(crate) api_base: Option<String>,
     pub(crate) api_version: Option<String>,

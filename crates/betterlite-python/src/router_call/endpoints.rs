@@ -21,8 +21,7 @@ use betterlite_sdk::router_batch_calls::{BatchCall, RouterBatchCalls};
 use betterlite_sdk::router_batch_retrieve::BatchRetrieveError as Retrieve;
 use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_call_contract::error::GenericError;
-use betterlite_sdk::router_call_types::ports::Executor;
-use betterlite_sdk::router_call_types::{RouterCallType, RouterCallTypes};
+use betterlite_sdk::router_call_types::{RouterCallType, RouterCallTypes, ports::Executor};
 use betterlite_sdk::router_completion::{
     RouterCompletion,
     types::{AsyncAnswer, AttemptScope, SyncAnswer},
@@ -164,8 +163,7 @@ impl Endpoints {
         mut args: RequestMap,
         asynchronous: bool,
     ) -> PyResult<Py<PyAny>> {
-        let defaults = &self.completion.settings.default_litellm_params;
-        text_options::complete_default(&mut args, defaults);
+        text_options::complete_default(&mut args, &self.completion.settings.default_litellm_params);
         let failed = |error| Error::Call(caller_error(error, &self.redactor));
         let (messages, complete) = if asynchronous {
             let scope = AttemptScope::default();
@@ -189,9 +187,11 @@ impl Endpoints {
                 return Python::attach(|py| async_answer(py, AsyncAnswer::Response(body)));
             }
         } else {
-            let call = Sync::TextCompletion(prompt);
-            let send = self.blocking.blocking_call(&model, call, args.clone());
-            let answer = send.await.map_err(failed)?;
+            let answer = self
+                .blocking
+                .blocking_call(&model, Sync::TextCompletion(prompt), args.clone())
+                .await
+                .map_err(failed)?;
             if let SyncAnswer::Response(body) = &answer
                 && let Some(handoff) = chat_handoff(body)
             {

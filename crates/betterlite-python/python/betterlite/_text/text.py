@@ -20,7 +20,7 @@ from betterlite._endpoints import (
 )
 from betterlite._native import NativeTextError, NativeTextSession
 from betterlite._text.stream import ChunkList, TextCompletionStreamWrapper
-from betterlite.exceptions import APIConnectionError
+from betterlite.exceptions import APIConnectionError, InternalServerError
 from betterlite.types.utils import ModelResponse, TextChoices, TextCompletionResponse
 from betterlite.types.utils.text_completion import HiddenParams
 
@@ -82,9 +82,9 @@ ANSWER: Final[TypeAdapter[AnswerKind]] = TypeAdapter(AnswerKind)
 
 
 class FailedChunks(ChunkList):
-    def __init__(self, error: APIConnectionError) -> None:
+    def __init__(self, error: APIConnectionError | InternalServerError) -> None:
         super().__init__([])
-        self.pending: APIConnectionError | None = error
+        self.pending: APIConnectionError | InternalServerError | None = error
 
     @override
     def next_chunk(self) -> None:
@@ -135,9 +135,13 @@ def text_completion(
     # main.py hands its own *args to completion; betterlite has none left for them
     _ = args
     values: dict[str, CallValue] = {**kwargs, **named}
-    answer = call_native(
-        NativeTextSession("{}").text_completion, text_payload(values), NativeTextError
-    )
+    native = NativeTextSession("{}").text_completion
+    try:
+        answer = call_native(native, text_payload(values), NativeTextError)
+    except InternalServerError as error:
+        if not stream or "Completions.create()" not in str(error):
+            raise
+        return text_stream(CustomStreamWrapper(FailedChunks(error)), values)
     return sync_answer(answer, values)
 
 
@@ -152,9 +156,8 @@ async def atext_completion(
     engine = TEXT.validate_python(values.pop("engine", None))
     if engine is not None and values.get("model") is None:
         values["model"] = engine
-    call = acall_native(
-        NativeTextSession("{}").atext_completion, text_payload(values), NativeTextError
-    )
+    payload = text_payload(values, asynchronous=True)
+    call = acall_native(NativeTextSession("{}").atext_completion, payload, NativeTextError)
     try:
         answer = await call
     except APIConnectionError as error:
@@ -164,8 +167,9 @@ async def atext_completion(
     return await async_answer(answer, values)
 
 
-def text_payload(values: Mapping[str, CallValue]) -> CallPayload:
+def text_payload(values: Mapping[str, CallValue], *, asynchronous: bool = False) -> CallPayload:
     arguments = passing_arguments(values)
+    arguments["acompletion"] = asynchronous
     # a missing prompt travels as null, the value main.py's dispatch refuses
     arguments["prompt"] = values.get("prompt")
     payload: dict[str, CallValue] = {"arguments": arguments, "settings": read_settings(SETTINGS)}
