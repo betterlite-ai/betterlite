@@ -17,8 +17,7 @@ from betterlite._settings import sets
 from betterlite.exceptions import ModelNotMappedError
 from betterlite.types.utils.pricing import CustomPricingLiteLLMParams
 
-__all__ = ["CustomRoutingStrategyBase"]
-__all__ += _router_types.__all__
+__all__ = ["CustomRoutingStrategyBase", *_router_types.__all__]
 
 
 @with_config(ConfigDict(extra="allow"))
@@ -30,6 +29,7 @@ class CatalogRow(TypedDict):
 
 class _CatalogInput(TypedDict, total=False):
     model_list: list[dict[str, JsonValue]]
+    generated_ids: list[str | None] | None
 
 
 _INPUT: Final[TypeAdapter[_CatalogInput]] = TypeAdapter(_CatalogInput)
@@ -245,22 +245,23 @@ class DeploymentCatalog:
         self.pattern_ids: list[str] = []
         self.patterns = PatternIndex()
         self.team_patterns: dict[str, PatternIndex] = {}
-        entries = _INPUT.validate_json(settings).get("model_list")
-        if entries is not None:
-            for entry in entries:
-                self._expand(entry)
+        source = _INPUT.validate_json(settings)
+        if (rows := source.get("model_list")) is not None:
+            ids = source.get("generated_ids")
+            for row, key in zip(rows, ids if ids is not None else [None] * len(rows), strict=True):
+                self._expand(row, key)
         for index in (self.patterns, *self.team_patterns.values()):
             ordered = sorted(index.patterns, key=_specificity, reverse=True)
             index.patterns = {key: index.patterns[key] for key in ordered}
 
-    def _expand(self, entry: dict[str, JsonValue]) -> None:
+    def _expand(self, entry: dict[str, JsonValue], generated: str | None) -> None:
         group = _TEXT.validate_python(entry.pop("model_name"))
         self.names.add(group)
         params = _FIELDS.validate_python(entry.pop("litellm_params"))
         raw_info = entry.pop("model_info", None)
         info: dict[str, JsonValue] = {} if raw_info is None else _FIELDS.validate_python(raw_info)
-        if "id" not in info:
-            info["id"] = deployment_id(group, params)
+        if info.get("id") is None:
+            info["id"] = generated if generated is not None else deployment_id(group, params)
         for expanded in _organizations(params):
             row_info, info = info, _price_model(info, expanded)
             if not _active(row_info):
@@ -278,9 +279,8 @@ class DeploymentCatalog:
         row = _ROW.validate_python(deployment.to_json(exclude_none=True, mode="json"))
         self.rows.append(row)
         self.models.append(deployment.litellm_params.model)
-        group = deployment.model_name
+        group, info = deployment.model_name, deployment.model_info
         self.by_name.setdefault(group, []).append(index)
-        info = deployment.model_info
         if info.id is not None:
             self.by_id[info.id] = index
             if "*" in group:

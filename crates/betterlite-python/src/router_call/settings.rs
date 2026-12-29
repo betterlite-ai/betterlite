@@ -69,7 +69,8 @@ pub(crate) fn parse_with_environment(
     }
     let settings = parse::sdk_settings(&fields, &config, timeout, lists)?;
     let retry_policy = retry::retry_policy(&fields)?;
-    let parts = router_parts(entries, &config, &settings, &environment);
+    let generated_ids = entries::generated_ids(&fields, entries.len())?;
+    let parts = router_parts(entries, generated_ids, &config, &settings, &environment);
     Ok(RouterConfig {
         config,
         parts,
@@ -82,13 +83,14 @@ pub(crate) fn parse_with_environment(
 
 fn router_parts(
     entries: Vec<ModelEntry>,
+    generated_ids: Vec<Option<String>>,
     config: &Config,
     settings: &RouterSettings,
     environment: &BTreeMap<String, String>,
 ) -> RouterParts {
     RouterParts {
         entries,
-        generated_ids: Vec::new(),
+        generated_ids,
         settings: config.router_settings.as_ref().clone(),
         model_group_alias: IndexMap::new(),
         routing_groups: None,
