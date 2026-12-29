@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 pub mod batches;
 pub mod native;
+pub mod retrieval;
 mod tests;
 
 // B010's OperationRequest tests build this variant from its bare name, so a call's data travels in the prepared deployment and its operation

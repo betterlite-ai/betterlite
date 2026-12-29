@@ -141,16 +141,10 @@ impl<Transport: CacheTransport, Fetch: ProtectedGet> Services<'_, Transport, Fet
         deployment: &VertexServicePrepared,
         generation: Generation<'_>,
     ) -> Result<VertexServiceResult, NativeError> {
-        let Generation {
-            request,
-            schema,
-            catalog,
-            deadline,
-        } = generation;
         let params = deployment.params();
         let auth = NativeAuth {
             provider: NativeProvider::Vertex,
-            model: &request.model,
+            model: &generation.request.model,
             api_base: deployment.api_base.as_deref(),
             stream: false,
             params,
@@ -158,19 +152,19 @@ impl<Transport: CacheTransport, Fetch: ProtectedGet> Services<'_, Transport, Fet
             studio: &StudioSettings::default(),
             studio_keys: NativeParams::default(),
         };
-        let target = auth_token_and_url(catalog, &auth, |_, _| {
+        let target = auth_token_and_url(generation.catalog, &auth, |_, _| {
             self.credentials
                 .get_access_token(params.credentials, params.project)
         })
         .await?;
-        let body = transform_request(auth.provider, request, schema)?;
+        let body = transform_request(auth.provider, generation.request, generation.schema)?;
         let outbound = OutboundRequest {
             method: Method::POST,
             url: target.url.parse()?,
             query: Vec::new(),
             headers: header_map(&target.headers)?,
             body: RequestBody::Json(serde_json::to_vec(&body)?),
-            deadline,
+            deadline: generation.deadline,
         };
         let response = success(self.transport.send(outbound).await?)?;
         let generated = transform_response(&RawResponse {

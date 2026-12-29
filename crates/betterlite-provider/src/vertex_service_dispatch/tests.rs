@@ -282,3 +282,4 @@ async fn batch_retrieve_keeps_the_provider_status() {
 }
 
 mod capabilities;
+mod retrieval;
