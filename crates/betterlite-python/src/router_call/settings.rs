@@ -69,7 +69,8 @@ pub(crate) fn parse_with_environment(
     }
     let settings = parse::sdk_settings(&fields, &config, timeout, lists)?;
     let retry_policy = retry::retry_policy(&fields)?;
-    let parts = router_parts(entries, &config, &settings, &environment);
+    let mut parts = router_parts(entries, &config, &settings, &environment);
+    entries::resolve(&mut parts, &fields)?;
     Ok(RouterConfig {
         config,
         parts,
