@@ -178,6 +178,18 @@ async fn metadata_fallbacks_are_not_routing_targets() {
 }
 
 #[tokio::test]
+async fn user_search_requires_a_name() {
+    let state = state_for(&empty_config());
+    let app = mounted(&state, master_caller());
+    let body = r#"{"query":"rust","user_config":{}}"#;
+    let (status, bytes) = send(app, "/search", Some(body)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bytes:?}");
+    let answer: SearchFailure = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(answer.error.code, "400");
+    assert!(answer.error.message.contains("search_tool_name or model"));
+}
+
+#[tokio::test]
 async fn user_search_accepts_model_as_the_tool_name() {
     let user = upstream(SERPER);
     let state = state_for(&empty_config());

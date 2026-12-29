@@ -22,4 +22,11 @@ deviations:
       The caller can correct either configuration error. LiteLLM re-raises the selection
       exception and returns HTTP 500.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/search_api_router.py#L168-L179
+  - what: >-
+      POST /search with user_config returns HTTP 400 when neither a search tool
+      name nor a model is available.
+    why: >-
+      The caller can supply search_tool_name or model. LiteLLM leaves the
+      ValueError unhandled and returns HTTP 500.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/search_api_router.py#L135-L138
 kept_bugs: []

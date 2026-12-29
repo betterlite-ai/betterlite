@@ -12,7 +12,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::resolved_key::auth::readers::team_id;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_error::envelope::WireField;
-use betterlite_error::error::details::ApiDetails;
+use betterlite_error::error::details::{ApiDetails, ResponseDetails};
 use betterlite_error::error::{ErrorClass, ErrorContext, class_message};
 use betterlite_error::proxy_exception::{
     ExceptionCode, ProxyException, ProxyExceptionInit, openai_error_type_for,
@@ -92,7 +92,7 @@ impl SearchSteps {
         key: &UserAPIKeyAuth,
         user: Option<&UserRouter>,
     ) -> Result<Json, RouterError> {
-        let authorized = prepare_tool(router, &mut request)?;
+        let authorized = prepare_tool(router, &mut request, user.is_some())?;
         let provider = ToolProvider {
             caller: Arc::new(key.clone()),
             authorized,
@@ -181,6 +181,7 @@ impl SearchSteps {
 fn prepare_tool(
     router: &ProxyRouter,
     request: &mut RequestMap,
+    user_router: bool,
 ) -> Result<Option<String>, RouterError> {
     let group = match request
         .get("search_tool_name")
@@ -188,9 +189,12 @@ fn prepare_tool(
     {
         Some(Json::Text(name)) if !name.is_empty() => name.clone(),
         None | Some(_) => {
-            return Err(RouterError::from(
-                SearchToolRoutingError::NameRequired.to_string(),
-            ));
+            let message = SearchToolRoutingError::NameRequired.to_string();
+            if user_router {
+                let details = ResponseDetails::for_provider(message, None, "");
+                return Err(RouterError::from(ErrorClass::BadRequest(Box::new(details))));
+            }
+            return Err(RouterError::from(message));
         }
     };
     let named = request.contains_key("search_tool_name");

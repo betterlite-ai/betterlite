@@ -45,7 +45,7 @@ async fn empty_tool_does_not_default_to_model() {
         .unwrap();
     let router = user.router.get().unwrap();
     let mut args = serde_json::from_str(r#"{"model":"web","search_tool_name":""}"#).unwrap();
-    let error = prepare_tool(&router, &mut args).unwrap_err();
+    let error = prepare_tool(&router, &mut args, true).unwrap_err();
     assert_eq!(
         class_message(&error.class),
         "search_tool_name or model parameter is required for search"
