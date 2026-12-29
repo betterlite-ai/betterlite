@@ -88,8 +88,12 @@ async fn responses_dispatch_denied(
     let data = json!({"model":"mcp-model","input":"go","tools":[{"type":"mcp","server_label":name,"server_url":format!("litellm_proxy/mcp/{name}"),"require_approval":"never"}]});
     let (status, body) = post_gateway(app, "/responses", &data).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-    assert!(body.contains(name), "{body}");
-    assert!(body.contains("permission_error"), "{body}");
+    let response: super::JsonValue = serde_json::from_str(&body).unwrap();
+    let error = &response["error"];
+    assert_eq!(error["type"], "permission_error", "{body}");
+    assert_eq!(error["code"], "403", "{body}");
+    assert_eq!(error.get("param"), Some(&super::JsonValue::Null), "{body}");
+    assert!(error["message"].as_str().unwrap().contains(name), "{body}");
     assert!(
         logged
             .hooks
