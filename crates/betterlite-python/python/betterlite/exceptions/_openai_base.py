@@ -85,16 +85,16 @@ class OAuthError(AuthenticationError):
     error: str | None
 
     def __init__(self, *, response: Response, body: JsonValue | bytes | None) -> None:
-        message = "OAuth authentication error."
-        self.error = None
         match body:
-            case dict() as fields:
-                match fields.get("error"):
-                    case str() as name:
-                        self.error = name
-                match fields.get("error_description"):
-                    case str() as description if description:
-                        message = description
+            case {"error": str() as name}:
+                self.error = name
+            case object():
+                self.error = None
+        match body:
+            case {"error_description": str() as description} if description:
+                message = description
+            case object():
+                message = "OAuth authentication error."
         super().__init__(message, response=response, body=body)
 
 

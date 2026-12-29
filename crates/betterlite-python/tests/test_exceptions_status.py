@@ -470,13 +470,15 @@ def test_bare_request_raises() -> None:
             },
         ),
         pytest.param(401, {"error": "invalid_subject_token"}, id="missing-fields"),
+        pytest.param(400, {"error_description": "denied"}, id="description-only"),
         pytest.param(403, {"error_description": ""}, id="empty-description"),
         pytest.param(400, {"error": "", "type": "", "param": "", "code": ""}, id="empty-fields"),
         pytest.param(400, {"error": None, "error_description": None}, id="null-fields"),
         pytest.param(401, None, id="empty-body"),
+        pytest.param(403, "denied", id="text-body"),
     ],
 )
-def test_oauth_status(status: int, body: dict[str, JsonValue] | None) -> None:
+def test_oauth_status(status: int, body: dict[str, JsonValue] | str | None) -> None:
     url = "https://auth.openai.com/oauth/token"
     response = OurResponse(status, OurRequest("POST", url), _MIXED_HEADERS)
     reference = httpx.Response(status, request=httpx.Request("POST", url), headers=_MIXED_HEADERS)
