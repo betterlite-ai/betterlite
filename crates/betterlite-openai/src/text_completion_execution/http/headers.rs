@@ -9,7 +9,7 @@ use betterlite_http::client_kind::ClientKind;
 use betterlite_models::headers::affinity::add_provider_affinity_header;
 use http::HeaderValue;
 use indexmap::IndexMap;
-use secrecy::{ExposeSecret, SecretString};
+use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use serde_with::{OneOrMany, serde_as};
 use subtle::ConstantTimeEq as _;
@@ -30,7 +30,7 @@ pub type Headers = IndexMap<String, HeaderSecret>;
 #[serde_as]
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct ScopedHeaders {
-    pub headers: Option<Headers>,
+    headers: Option<Headers>,
     #[serde_as(as = "Option<OneOrMany<_>>")]
     provider_specific_header: Option<Vec<ProviderHeader>>,
 }

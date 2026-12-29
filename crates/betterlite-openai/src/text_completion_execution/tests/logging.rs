@@ -41,10 +41,7 @@ fn state(redactor: &Redactor) -> LoggingState {
     .unwrap()
 }
 
-#[test]
-fn call_logging_keeps_header_names_without_credentials() {
-    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
-    let mut state = state(&redactor);
+fn log_text_call(state: &mut LoggingState, redactor: &Redactor) {
     let env = PrePostEnv {
         debug: DebugSettings::default(),
         globals: GlobalFlags::default(),
@@ -52,17 +49,14 @@ fn call_logging_keeps_header_names_without_credentials() {
             content: false,
             key_info: false,
         },
-        redactor: &redactor,
+        redactor,
         log: &Sink,
         input_callbacks: &[],
         sentry: None,
         logger_fn: None,
         now: state.start_time,
     };
-    let mut logger = LogContext {
-        state: &mut state,
-        env: &env,
-    };
+    let mut logger = LogContext { state, env: &env };
     logger
         .pre_call(PreCallRecord {
             input: Vec::new(),
@@ -78,6 +72,13 @@ fn call_logging_keeps_header_names_without_credentials() {
             .unwrap(),
         })
         .unwrap();
+}
+
+#[test]
+fn call_logging_keeps_header_names_without_credentials() {
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
+    let mut state = state(&redactor);
+    log_text_call(&mut state, &redactor);
     let Some(Json::Object(args)) = state.model_call_details.get("additional_args") else {
         panic!("expected the logged arguments");
     };

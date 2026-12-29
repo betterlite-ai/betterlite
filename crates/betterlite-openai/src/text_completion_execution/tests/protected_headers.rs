@@ -1,4 +1,5 @@
 use betterlite_config::sections::agent_host_settings::Settings;
+use betterlite_context::non_default_params::Params;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde_json::{Map, Value};
@@ -39,19 +40,16 @@ fn request_debug_redacts_headers() {
     ).unwrap();
     let again = request.clone();
     assert_eq!(request, again);
-    let auth = request
+    let prepared = request
         .scoped_headers
-        .headers
-        .as_ref()
-        .unwrap()
-        .get("Authorization")
+        .prepare(
+            request.extra_headers.as_ref(),
+            &Params::new(),
+            "text-completion-openai",
+        )
         .unwrap();
-    let key = request
-        .extra_headers
-        .as_ref()
-        .unwrap()
-        .get("api-key")
-        .unwrap();
+    let auth = prepared.get("Authorization").unwrap();
+    let key = prepared.get("api-key").unwrap();
     assert_ne!(auth, key);
     assert!(!format!("{:?}", request.scoped_headers).contains("marker"));
     let debug = format!("{request:?}");

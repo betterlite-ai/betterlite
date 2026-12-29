@@ -1,6 +1,5 @@
-use betterlite_models::catalog::ModelCatalog;
-use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_models::{catalog::ModelCatalog, decisions::Json};
 use serde_json::Value;
 
 use super::super::catalog::CompletionCatalog;
@@ -47,7 +46,7 @@ pub(in crate::text_completion_execution) async fn provider_options(
     let info = fields.get("model_info");
     let nested = info.and_then(|data| data.get("base_model"));
     let direct = fields.get("base_model").and_then(Value::as_str);
-    let hint = direct.or(nested.and_then(Value::as_str));
+    let hint = direct.or_else(|| nested.and_then(Value::as_str));
     let preparation = Parameters {
         model,
         provider,

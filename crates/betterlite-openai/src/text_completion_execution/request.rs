@@ -11,7 +11,7 @@ use betterlite_context::non_default_params::{
     extra_body::{ProviderSpecificRequest as Extras, add_provider_specific_params},
     filters::{Endpoint, get_non_default_params, get_standard_openai_params, non_default_kwargs},
     names::DEFAULT_CHAT_COMPLETION_PARAMS as STANDARD,
-    pre_process::{PreProcessRequest, base_pre_process_params},
+    pre_process::{PreProcessRequest, PreProcessed, base_pre_process_params},
 };
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_models::controls::json_value::JsonValue;
@@ -22,7 +22,6 @@ use betterlite_models::{
 };
 use betterlite_paths::paths::{Document, PathLimits, delete::remove};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
-use serde_json::Value;
 use std::{collections::BTreeSet, fmt};
 
 mod mapping;
@@ -95,11 +94,7 @@ pub(super) fn fim_request(
 }
 
 // Preserve insertion order inside header dictionaries across both typed boundaries.
-pub(super) fn convert<T, S>(data: &S) -> Result<T, CompletionFailure>
-where
-    T: DeserializeOwned,
-    S: Serialize,
-{
+pub(super) fn convert<T: DeserializeOwned, S: Serialize>(data: &S) -> Result<T, CompletionFailure> {
     serde_json::to_vec(data)
         .and_then(|bytes| serde_json::from_slice(&bytes))
         .map_err(|error| CompletionFailure::new(400, INVALID_TYPE, error.to_string()))
@@ -199,16 +194,7 @@ pub async fn prepare(
             .or(config.defaults.drop_params)
             .unwrap_or(false),
     };
-    params.remove("engine");
-    params.remove("prompt_cache_retention");
-    let request = PreProcessRequest {
-        passed_params: &get_non_default_params(&get_standard_openai_params(&params)),
-        special_params: &non_default_kwargs(&params, Endpoint::Completion),
-        custom_llm_provider: provider,
-        additional_drop_params: paths,
-        provider_config: None,
-    };
-    let processed = base_pre_process_params(&request, STANDARD, &["messages", "extra_headers"]);
+    let processed = preprocess(&mut params, provider, paths);
     let allowed = controls.allowed_openai_params.unwrap_or_default();
     check_size("allowed_openai_params", allowed.iter().map(String::len))?;
     let input = processed.non_default_params;
@@ -228,6 +214,18 @@ pub async fn prepare(
         params: output,
         headers,
     })
+}
+
+fn preprocess(params: &mut Params, provider: &str, paths: &[String]) -> PreProcessed {
+    params.retain(|name, _| !matches!(name.as_str(), "engine" | "prompt_cache_retention"));
+    let request = PreProcessRequest {
+        passed_params: &get_non_default_params(&get_standard_openai_params(params)),
+        special_params: &non_default_kwargs(params, Endpoint::Completion),
+        custom_llm_provider: provider,
+        additional_drop_params: paths,
+        provider_config: None,
+    };
+    base_pre_process_params(&request, STANDARD, &["messages", "extra_headers"])
 }
 
 fn filtered(mapped: Params, specific: &Extras<'_>) -> Result<Object, CompletionFailure> {
