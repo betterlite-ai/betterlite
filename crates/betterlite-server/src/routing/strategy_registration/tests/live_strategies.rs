@@ -443,6 +443,10 @@ async fn stalled_load_is_bounded() {
     catalog.push(bandit("old", &["small"]));
     Admission::default().finalize(slot, &catalog).unwrap();
     wait_for_reader(&database.pool).await;
+    timeout(Duration::from_secs(1), slot.load_persisted())
+        .await
+        .unwrap()
+        .unwrap();
     release(slot, &catalog.models[0]);
     catalog.models[0] = bandit("temporary", &["small"]);
     Admission::default().finalize(slot, &catalog).unwrap();

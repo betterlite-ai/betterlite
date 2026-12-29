@@ -17,6 +17,7 @@ use crate::state::adaptive_persistence::{Installed, Slot};
 enum Work {
     Idle,
     #[default]
+    Scheduled,
     Running,
     Again,
 }
@@ -39,11 +40,14 @@ impl LiveStrategies {
             .work
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if !matches!(*work, Work::Idle) {
-            *work = Work::Again;
-            return;
+        match *work {
+            Work::Idle => *work = Work::Scheduled,
+            Work::Scheduled => return,
+            Work::Running | Work::Again => {
+                *work = Work::Again;
+                return;
+            }
         }
-        *work = Work::Running;
         drop(work);
         let pending = Arc::clone(self);
         let _load = self.tasks.spawn_on(
@@ -56,7 +60,21 @@ impl LiveStrategies {
         );
     }
 
-    pub(super) async fn load_persisted(&self) -> Result<(), AdaptivePersistenceError> {
+    pub async fn load_persisted(&self) -> Result<(), AdaptivePersistenceError> {
+        {
+            let mut work = self
+                .persistence
+                .work
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            match *work {
+                Work::Scheduled | Work::Idle => *work = Work::Running,
+                Work::Running | Work::Again => {
+                    *work = Work::Again;
+                    return Ok(());
+                }
+            }
+        }
         loop {
             let result = self.reconcile_services().await;
             let mut work = self
