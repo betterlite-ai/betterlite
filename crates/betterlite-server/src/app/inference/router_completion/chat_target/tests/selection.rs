@@ -670,3 +670,49 @@ async fn bedrock_regions_distinguish_rows_with_the_same_public_identity() {
         assert_eq!(state.executor.deployments[index].model_id, "shared");
     }
 }
+
+#[tokio::test]
+async fn streaming_bedrock_uses_the_first_row_and_reports_the_public_id() {
+    let events =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"bedrock-stream\"}}]}\n\ndata: [DONE]\n\n";
+    let response = reply("200 OK", &[("content-type", "text/event-stream")], events);
+    let upstream = serve(response, Duration::ZERO).unwrap();
+    let source = format!(
+        "model_list:
+  - model_name: chat
+    model_info: {{id: shared}}
+    litellm_params: {{model: bedrock/chat_completions/test, api_key: trusted, api_base: 'http://{}', aws_region_name: us-east-1}}
+  - model_name: other
+    model_info: {{id: shared}}
+    litellm_params: {{model: openai/gpt-4o, mock_response: unrelated}}
+router_settings: {{num_retries: 0}}",
+        upstream.address
+    );
+    let state = state_from(&source, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    let mut request = chat_request();
+    request.insert("stream".to_owned(), Json::Bool(true));
+    let AsyncAnswer::Stream(mut stream) = router.acompletion(request, None, None).await.unwrap()
+    else {
+        panic!("expected a streamed Bedrock answer")
+    };
+    assert_eq!(
+        stream.hidden_params()["model_id"],
+        Json::Text("shared".to_owned())
+    );
+    let mut chunks = Vec::new();
+    while let Some(chunk) = stream.next_chunk().await.unwrap() {
+        chunks.push(chunk);
+    }
+    stream.close().await;
+    assert!(
+        serde_json::to_string(&chunks)
+            .unwrap()
+            .contains("bedrock-stream")
+    );
+    assert_eq!(
+        upstream.finish().unwrap().line,
+        "POST /openai/v1/chat/completions HTTP/1.1"
+    );
+}
