@@ -14,6 +14,7 @@ use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::available_models::cache::CACHE_CAPACITY;
 use betterlite_models::available_models::parameters::LiteLlmParams;
 use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
@@ -22,6 +23,7 @@ use betterlite_models::source::CatalogStore;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_server_management::model_listing::available::AvailableModelsRequest;
+use futures_util::future::try_join_all;
 use futures_util::poll;
 use indexmap::IndexMap;
 use rstest::rstest;
@@ -420,16 +422,19 @@ fn start_listing(tasks: &mut JoinSet<Vec<String>>, state: &Arc<ServerState>, mod
     tasks.spawn(async move { granted(&shared, model).await });
 }
 
-async fn add_waiter(tasks: &mut JoinSet<Vec<String>>, state: &Arc<ServerState>) {
-    let shared = Arc::clone(state);
-    let (started, ready) = oneshot::channel();
-    tasks.spawn(async move {
-        let mut call = Box::pin(granted(&shared, "lemonade/*"));
-        assert!(poll!(&mut call).is_pending());
-        started.send(()).unwrap();
-        call.await
+async fn add_waiters(tasks: &mut JoinSet<Vec<String>>, state: &Arc<ServerState>, count: usize) {
+    let waiters = (0..count).map(|_caller| {
+        let shared = Arc::clone(state);
+        let (started, ready) = oneshot::channel();
+        tasks.spawn(async move {
+            let mut call = Box::pin(granted(&shared, "lemonade/*"));
+            assert!(poll!(&mut call).is_pending());
+            started.send(()).unwrap();
+            call.await
+        });
+        ready
     });
-    timeout(Duration::from_secs(2), ready)
+    timeout(Duration::from_secs(2), try_join_all(waiters))
         .await
         .unwrap()
         .unwrap();
@@ -518,9 +523,7 @@ fn deployment_rows_concurrent() {
         let state = paired_state(&base, &url);
         let mut misses = JoinSet::new();
         let socket = warm_and_hold(&state, fast, &slow, &mut misses).await;
-        for _caller in 0..8_usize {
-            add_waiter(&mut misses, &state).await;
-        }
+        add_waiters(&mut misses, &state, 8).await;
         let mut hits = JoinSet::new();
         start_listing(&mut hits, &state, "ollama/*");
         let hit = timeout(Duration::from_secs(2), hits.join_next()).await;
@@ -543,7 +546,7 @@ async fn deployment_rows_wait_failure() {
     let state = paired_state(&base, &url);
     let mut misses = JoinSet::new();
     let socket = warm_and_hold(&state, fast, &slow, &mut misses).await;
-    add_waiter(&mut misses, &state).await;
+    add_waiters(&mut misses, &state, 1).await;
     let failure = Reply {
         status: 500,
         body: "{}",
@@ -583,16 +586,20 @@ async fn deployment_rows_overflow() {
     let socket = warm_and_hold(&state, fast, &slow, &mut misses).await;
     // More distinct misses than both the result cache and the old operation registry could retain.
     let providers = &state.auth_model_lists.providers;
-    for index in 0..1_001_usize {
-        let params = litellm_parameters(&format!("{base}/{index}"), None);
-        let listing = Listing::from(providers);
-        assert_eq!(
-            listing.valid_models(Some("openai"), Some(&params)),
-            Some(Vec::new())
-        );
-        assert!(listing.resolve_now().unwrap());
-    }
-    add_waiter(&mut misses, &state).await;
+    let batch = Listing::from(providers);
+    let scheduled = (0..1_001_usize)
+        .filter_map(|index| {
+            let params = litellm_parameters(&format!("{base}/{index}"), None);
+            batch.valid_models(Some("openai"), Some(&params))
+        })
+        .count();
+    assert_eq!(scheduled, 1_001);
+    assert!(batch.resolve_now().unwrap());
+    assert_eq!(
+        providers.cache.lock().unwrap().ttl_entries().len(),
+        CACHE_CAPACITY
+    );
+    add_waiters(&mut misses, &state, 1).await;
     release_listing(socket, slow, misses).await;
 }
 
@@ -604,10 +611,9 @@ async fn deployment_rows_worker_limit() {
         CATALOG,
     );
     let providers = &slot.providers;
-    let mut owners = Vec::new();
-    for index in 0..16_usize {
-        owners.push(providers.flights.try_start(&index.to_string()).unwrap());
-    }
+    let mut owners: Vec<_> = (0..16_usize)
+        .map(|index| providers.flights.try_start(&index.to_string()).unwrap())
+        .collect();
     let groups = IndexMap::new();
     assert!(matches!(
         slot.authorized_models(&request(&groups)),

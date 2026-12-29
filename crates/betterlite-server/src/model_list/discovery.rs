@@ -209,31 +209,37 @@ impl Listing<'_> {
         Ok(Vec::new())
     }
 
-    // Slot also supports synchronous callers. Report contention rather than returning a partial model list.
+    fn finish(&self, answers: Vec<(String, Vec<String>)>) -> bool {
+        if answers.is_empty() {
+            return false;
+        }
+        self.answers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(answers);
+        true
+    }
+
+    // Slot cannot wait for a worker, so publish its answers only when the entire batch succeeds.
     pub(crate) fn resolve_now(&self) -> Result<bool, ListingError> {
         let pending = mem::take(&mut *self.pending.lock().unwrap_or_else(PoisonError::into_inner));
-        if pending.is_empty() {
-            return Ok(false);
-        }
-        for (key, fetch) in pending {
-            let owner = self.catalog.flights.try_start(&key)?;
-            let models = owner.run(self.catalog, &fetch).unwrap_or_else(|error| {
-                tracing::warn!(%error, "Error getting valid models");
-                Vec::new()
-            });
-            self.answers
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(key, models);
-        }
-        Ok(true)
+        let answers = pending
+            .into_iter()
+            .map(|(key, fetch)| {
+                let owner = self.catalog.flights.try_start(&key)?;
+                let models = owner.run(self.catalog, &fetch).unwrap_or_else(|error| {
+                    tracing::warn!(%error, "Error getting valid models");
+                    Vec::new()
+                });
+                Ok((key, models))
+            })
+            .collect::<Result<_, ListingError>>()?;
+        Ok(self.finish(answers))
     }
 
     pub(crate) async fn resolve(&self) -> bool {
         let pending = mem::take(&mut *self.pending.lock().unwrap_or_else(PoisonError::into_inner));
-        if pending.is_empty() {
-            return false;
-        }
+        let mut answers = Vec::with_capacity(pending.len());
         for (key, fetch) in pending {
             let load = self.catalog.flights.load(self.catalog, &key, fetch);
             let models = timeout(LISTING_TIMEOUT, load)
@@ -242,11 +248,8 @@ impl Listing<'_> {
                     tracing::warn!(%error, "provider listing timed out");
                     Vec::new()
                 });
-            self.answers
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(key, models);
+            answers.push((key, models));
         }
-        true
+        self.finish(answers)
     }
 }
