@@ -3,6 +3,8 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use axum::{Extension, Router, http::StatusCode};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::{error::FixtureError, reply::reply, server::serve};
+use betterlite_router::routing_state_store::test_support::FakeRedis;
+use betterlite_router_ports::router_caches::RouterCaches;
 use rstest::rstest;
 
 use super::{
@@ -12,6 +14,7 @@ use super::{
 };
 use crate::proxy_router::tests::router_over;
 use crate::routes::tests::executor_and_shared;
+use crate::routing::io_token_limits::Runtime;
 use crate::state::ServerState;
 
 const GLOBAL: &str = "- {model_name: 'emb-*', model_info: {id: global}, litellm_params: {model: 'huggingface/org/*', weight: 0, mock_response: [1]}}";
@@ -20,6 +23,8 @@ const RED: &str = r#"{"team_id":"red"}"#;
 const ADMIN: &str = r#"{"user_role":"proxy_admin"}"#;
 const SERVED: &str = r#"{"model":"served","input":"hello"}"#;
 const DEFAULT_SPARE: &str = "router_settings: {fallbacks: [{'*': [spare]}]}";
+const LIMITED: &str = "rate_limit_error";
+const COOLING: &str = "all_deployments_in_cooldown";
 
 fn catalog_state(startup: &str, rows: &str, settings: &str) -> Arc<ServerState> {
     let config = config_for(&format!("model_list:\n{startup}\n{settings}"));
@@ -112,6 +117,195 @@ async fn screened_pool_cannot_reuse_startup_mock() {
     )
     .await;
     assert_exhausted(&live, "router_settings: {cooldown_time: 0}", "0.0", None).await;
+}
+
+fn private(group: &str, id: &str) -> String {
+    PRIVATE
+        .replace("internal", group)
+        .replace("id: private", &format!("id: '{id}'"))
+}
+
+async fn cool(runtime: &Runtime, id: &str, seconds: f64) {
+    runtime
+        .cooldowns
+        .cooldowns
+        .add(id, "limited", 429, Some(seconds))
+        .await
+        .unwrap();
+}
+
+async fn exhausted(state: &Arc<ServerState>, group: &str, delay: &str, kind: &str) -> String {
+    let app = adapters::routes(Arc::clone(state)).layer(Extension(caller_through_key_stage("{}")));
+    let body = adapters::TEXT.replace("emb", group);
+    let (headers, answer) = exchange(app, &body, StatusCode::TOO_MANY_REQUESTS).await;
+    assert_eq!(headers["retry-after"], delay);
+    let envelope: JsonValue = serde_json::from_slice(&answer).unwrap();
+    let error = &envelope["error"];
+    assert_eq!(error["type"], kind);
+    assert_eq!(error.get("param"), Some(&JsonValue::Null));
+    assert_eq!(error["code"], "429");
+    error["message"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn virtual_group_delay() {
+    let settings = "router_settings:\n  routing_groups:\n  - {group_name: group, models: [internal], routing_strategy: simple-shuffle}";
+    let state = catalog_state(PRIVATE, PRIVATE, settings);
+    cool(state.token_limits.as_ref().unwrap(), "private", 37.0_f64).await;
+    let message = exhausted(&state, "group", "5", LIMITED).await;
+    assert!(message.contains("Passed model=group."));
+    assert!(message.contains(r#"cooldown_list=["private"]"#));
+}
+
+#[tokio::test]
+async fn named_group_minimum() {
+    let rows = [
+        private("emb", "one"),
+        private("emb", "two"),
+        private("other", "third"),
+    ]
+    .join("\n");
+    let state = catalog_state(PRIVATE, &rows, "");
+    let runtime = state.token_limits.as_ref().unwrap();
+    cool(runtime, "one", 37.0_f64).await;
+    cool(runtime, "two", 29.0_f64).await;
+    cool(runtime, "third", 11.0_f64).await;
+    let message = exhausted(&state, "emb", "29", COOLING).await;
+    assert!(message.contains(r#"cooldown_list=["one", "two", "third"]"#));
+}
+
+#[tokio::test]
+async fn missing_runtime_uses_config() {
+    let mut state = catalog_state(
+        PRIVATE,
+        &private("emb", "one"),
+        "router_settings: {cooldown_time: 7.25}",
+    );
+    Arc::get_mut(&mut state).unwrap().token_limits = None;
+    let message = exhausted(&state, "emb", "8", LIMITED).await;
+    assert!(message.contains("cooldown_list=[]"));
+}
+
+async fn replicas(rows: &str, interval: Option<f64>) -> (FakeRedis, Arc<ServerState>, Runtime) {
+    let redis = FakeRedis::try_start().await.unwrap();
+    let settings = format!(
+        "router_settings: {{redis_host: 127.0.0.1, redis_port: {}}}",
+        redis.port()
+    );
+    let mut reader = catalog_state(PRIVATE, rows, &settings);
+    let state = Arc::get_mut(&mut reader).unwrap();
+    let config = &mut state.config;
+    if let Some(seconds) = interval {
+        config.sections.cooldown_state.read_interval_seconds = seconds;
+    }
+    let mut writer = Runtime::new(config, Arc::clone(&state.shared.router)).unwrap();
+    // Keep requests inside the read interval and make remaining time differ from the stored delay.
+    let runtime = state.token_limits.as_mut().unwrap();
+    let caches = |replica: &Runtime, now| {
+        RouterCaches::new(config, replica.io.remote.clone(), Arc::new(move || now)).unwrap()
+    };
+    writer.cooldowns = caches(&writer, 0.0_f64).cooldowns;
+    runtime.cooldowns = caches(runtime, 3.0_f64).cooldowns;
+    (redis, reader, writer)
+}
+
+#[tokio::test]
+async fn shared_cooldown_backfill() {
+    let (_redis, reader, writer) = replicas(&private("emb", "one"), None).await;
+    cool(&writer, "one", 37.0_f64).await;
+    let ids = ["one".to_owned()];
+    let service = &reader.token_limits.as_ref().unwrap().cooldowns;
+    assert!(service.local_cooling_ids(&ids).unwrap().is_empty());
+    exhausted(&reader, "emb", "37", COOLING).await;
+    assert_eq!(service.local_cooling_ids(&ids).unwrap(), ids);
+}
+
+#[tokio::test]
+async fn expired_record_is_not_cooling() {
+    let rows = [private("emb", "one"), private("emb", "two")].join("\n");
+    let (_redis, reader, writer) = replicas(&rows, None).await;
+    cool(&writer, "one", 3.0_f64).await;
+    cool(&writer, "two", 4.0_f64).await;
+    let message = exhausted(&reader, "emb", "4", LIMITED).await;
+    assert!(message.contains(r#"cooldown_list=["two"]"#));
+}
+
+#[rstest]
+#[case::throttled(60.0_f64, "5", LIMITED)]
+#[case::immediate(0.0_f64, "37", COOLING)]
+#[tokio::test]
+async fn remote_write_after_miss(#[case] interval: f64, #[case] delay: &str, #[case] kind: &str) {
+    let (_redis, reader, writer) = replicas(&private("emb", "one"), Some(interval)).await;
+    exhausted(&reader, "emb", "5", LIMITED).await;
+    cool(&writer, "one", 37.0_f64).await;
+    exhausted(&reader, "emb", delay, kind).await;
+}
+
+#[tokio::test]
+async fn active_remote_overwrite() {
+    let (_redis, reader, writer) = replicas(&private("emb", "one"), Some(0.0_f64)).await;
+    cool(&writer, "one", 37.0_f64).await;
+    exhausted(&reader, "emb", "37", COOLING).await;
+    cool(&writer, "one", 11.0_f64).await;
+    exhausted(&reader, "emb", "37", COOLING).await;
+}
+
+#[tokio::test]
+async fn cross_group_reservation() {
+    let rows = [private("emb", "one"), private("other", "two")].join("\n");
+    let (_redis, reader, writer) = replicas(&rows, None).await;
+    exhausted(&reader, "emb", "5", LIMITED).await;
+    cool(&writer, "two", 37.0_f64).await;
+    exhausted(&reader, "other", "5", LIMITED).await;
+}
+
+async fn oversized(group: &str, kind: &str) {
+    let rows = [private(group, &"x".repeat(1024)), private("emb", "one")].join("\n");
+    let (_redis, reader, writer) = replicas(&rows, None).await;
+    cool(&writer, "one", 37.0_f64).await;
+    exhausted(&reader, "emb", "37", kind).await;
+}
+
+#[tokio::test]
+async fn unrelated_oversized_id() {
+    oversized("other", COOLING).await;
+}
+
+#[tokio::test]
+async fn named_oversized_id() {
+    oversized("emb", LIMITED).await;
+}
+
+async fn full_cache(group: &str, last: f64) -> (FakeRedis, Arc<ServerState>) {
+    let ids = (0..200_u16).map(|index| format!("z{index}"));
+    let mut rows: Vec<_> = ids.clone().map(|id| private(group, &id)).collect();
+    rows.push(private("emb", "a"));
+    let (redis, reader, writer) = replicas(&rows.join("\n"), None).await;
+    for id in ids {
+        cool(&writer, &id, 37.0_f64).await;
+    }
+    cool(&writer, "a", last).await;
+    (redis, reader)
+}
+
+#[tokio::test]
+async fn last_shared_cooldown() {
+    let (_redis, reader) = full_cache("other", 37.0_f64).await;
+    exhausted(&reader, "emb", "37", COOLING).await;
+}
+
+#[tokio::test]
+async fn repeated_shared_cooldown() {
+    let (_redis, reader) = full_cache("other", 37.0_f64).await;
+    exhausted(&reader, "emb", "37", COOLING).await;
+    exhausted(&reader, "emb", "37", COOLING).await;
+}
+
+#[tokio::test]
+async fn shortest_after_eviction() {
+    let (_redis, reader) = full_cache("emb", 11.0_f64).await;
+    exhausted(&reader, "emb", "11", COOLING).await;
+    exhausted(&reader, "emb", "11", LIMITED).await;
 }
 
 #[rstest]
