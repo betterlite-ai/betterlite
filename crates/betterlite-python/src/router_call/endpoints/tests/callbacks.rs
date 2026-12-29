@@ -199,8 +199,8 @@ async fn assert_attempt_counts(
 #[case::batch("acreate_batch", AttemptLeg::Async)]
 #[case::video("video_content", AttemptLeg::Sync)]
 #[case::dispatch("avideo_content", AttemptLeg::Async)]
-#[case::list("avideo_list", AttemptLeg::Async)]
 #[case::factory("avector_store_create", AttemptLeg::Async)]
+#[case::list("avideo_list", AttemptLeg::Async)]
 #[tokio::test]
 async fn endpoint_wired_calls(
     #[case] name: &str,
