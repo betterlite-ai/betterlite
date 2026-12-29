@@ -19,6 +19,7 @@ description: >-
   Keep the later environment for loggers created from the database.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes/embeddings/read_through.rs"
     - "crates/betterlite-logging/src/registry.rs"
     - "crates/betterlite-server-ops/src/callback_metadata_routes.rs"
     - "crates/betterlite-server/src/server/logging_start.rs"
