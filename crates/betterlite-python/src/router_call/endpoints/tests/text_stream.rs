@@ -67,8 +67,16 @@ async fn run_async_text(
                 .bind(py)
                 .call_method0("hidden_params")?
                 .extract::<String>()?;
+            let finish = stream
+                .bind(py)
+                .call_method0("finish_usage")?
+                .extract::<Option<String>>()?;
             Ok(RequestMap::from([
                 ("chunks".to_owned(), Json::List(chunks)),
+                (
+                    "finish_usage".to_owned(),
+                    finish.map_or(Json::Null, Json::Text),
+                ),
                 ("_hidden_params".to_owned(), Json::Object(arguments(&raw))),
             ]))
         })

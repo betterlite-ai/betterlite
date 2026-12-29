@@ -203,11 +203,14 @@ async fn endpoint_text_stream_final(#[case] options: &str) {
     assert_eq!(hidden.is_some(), options.is_empty());
     let last = chunks.last().unwrap();
     assert_ne!(last == finish, public);
-    if let Some(value) = hidden {
-        let decoded = serde_json::from_slice(&serde_json::to_vec(value).unwrap()).unwrap();
-        assert_final_usage(&decoded);
-    } else if public {
-        assert_final_usage(last.usage.as_ref().unwrap());
+    let update = fields.get("finish_usage").and_then(as_text);
+    if options.is_empty() {
+        assert_final_usage(&serde_json::from_str(update.unwrap()).unwrap());
+    } else {
+        assert_eq!(update, None);
+        if public {
+            assert_final_usage(last.usage.as_ref().unwrap());
+        }
     }
     assert_endpoint_attempt(&router, TEXT_MODEL, false, AttemptLeg::Async).await;
     assert_eq!(
@@ -246,6 +249,57 @@ fn assert_final_usage(usage: &TextUsage) {
         Some(4)
     );
     assert_eq!(usage.cost, Some(serde_json::from_str("0.25").unwrap()));
+}
+
+async fn begin_text_reply(listener: &AsyncListener, prefix: &str, size: usize) -> AsyncSocket {
+    let (mut socket, _) = listener.accept().await.unwrap();
+    assert_ne!(socket.read(&mut [0_u8; 4096]).await.unwrap(), 0);
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {size}\r\n\r\n{prefix}",
+    );
+    socket.write_all(head.as_bytes()).await.unwrap();
+    socket
+}
+
+#[test]
+fn endpoint_text_stream_late_finish() {
+    use futures_util::future::join;
+    Python::initialize();
+    let operation = async {
+        let listener = AsyncListener::bind("127.0.0.1:0").await.unwrap();
+        let (router, native) = routed_text_native(listener.local_addr().unwrap());
+        let stream = open_routed_text(&native).await?;
+        let body = text_stream_body(TEXT_USAGE, true);
+        let (prefix, tail) = body.split_at(body.find(TEXT_USAGE).unwrap());
+        let start = begin_text_reply(&listener, prefix, body.len());
+        let open = join(start, read_text_chunk(&stream));
+        let (mut socket, delta) = timeout(Duration::from_secs(10), open).await.unwrap();
+        drop(delta?);
+        drop(read_text_chunk(&stream).await?);
+        let stop = read_text_chunk(&stream).await?;
+        let raw = Python::attach(|py| stop.extract::<String>(py))?;
+        let chunk: StreamChunk = serde_json::from_str(&raw).unwrap();
+        assert_eq!(
+            chunk.choices.first().unwrap().finish_reason.as_deref(),
+            Some("stop")
+        );
+        assert!(chunk.hidden_params.contains_key("usage"));
+        assert_eq!(router.caches.counters.successes_for_minute("first"), 0);
+        socket.write_all(tail.as_bytes()).await.unwrap();
+        let end = read_text_chunk(&stream).await?;
+        assert!(Python::attach(|py| end.is_none(py)));
+        let update = Python::attach(|py| {
+            stream
+                .bind(py)
+                .call_method0("finish_usage")?
+                .extract::<String>()
+        })?;
+        let usage: TextUsage = serde_json::from_str(&update).unwrap();
+        assert_eq!(usage.total_tokens, 12);
+        assert_eq!(router.caches.counters.successes_for_minute("first"), 1);
+        Ok(())
+    };
+    Python::attach(|py| run(py, operation)).unwrap();
 }
 
 #[rstest]

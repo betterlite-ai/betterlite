@@ -211,14 +211,8 @@ async fn endpoint_text_stream_duration_limit(#[case] model: &str, #[case] body: 
     let assembly = duration_assembly(listener.local_addr().unwrap(), "0.1", model);
     let args = r#"{"model":"g","prompt":"cat","stream":true,"timeout":1}"#;
     let upstream = async {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        assert_ne!(socket.read(&mut [0_u8; 4096]).await.unwrap(), 0);
         let (first, rest) = body.split_once("\n\n").unwrap();
-        let start = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{first}\n\n",
-            body.len()
-        );
-        socket.write_all(start.as_bytes()).await.unwrap();
+        let mut socket = begin_text_reply(&listener, &format!("{first}\n\n"), body.len()).await;
         sleep(Duration::from_millis(200)).await;
         socket.write_all(rest.as_bytes()).await.unwrap();
     };
