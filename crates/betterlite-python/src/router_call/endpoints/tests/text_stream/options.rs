@@ -66,6 +66,12 @@ async fn endpoint_text_stream_details(#[case] cost: &str, #[case] expected: &str
     r#","input_cost_per_token":0.1,"output_cost_per_token":0.2"#,
     Some("2.1")
 )]
+#[case::partial_duration(
+    TEXT_MODEL,
+    r#""input_cost_per_token":0.1,"cost_per_second":0.001"#,
+    "",
+    Some("0.3")
+)]
 #[tokio::test]
 async fn endpoint_text_stream_deployment_price(
     #[case] model: &str,
