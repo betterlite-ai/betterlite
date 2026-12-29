@@ -1,7 +1,8 @@
 import inspect
 import json
-from collections.abc import Callable, Generator, Mapping, Sequence
-from contextlib import contextmanager
+from collections import Counter
+from collections.abc import Callable, Mapping, Sequence
+from copy import deepcopy
 from typing import Final, TypeAlias
 
 from pydantic import BaseModel, JsonValue, TypeAdapter
@@ -32,31 +33,64 @@ class RouterDeployments:
     _snapshot: Callable[[], str]
     _groups: _Rows | None = None
 
-    @contextmanager
-    def _change(self, *, replace: bool = False) -> Generator[NativeRouterCatalog, None, None]:
-        with native_errors():
-            before = self._catalog.attributes()
-            yield self._catalog
-            after = self._catalog.attributes()
-            self.model_list, self.model_names, _ = _CATALOG.validate_json(after)
-            if after != before or replace:
-                self._groups = None
+    def _init_rows(self, rows: list[CatalogRow]) -> None:
+        self.model_list = rows
+        # Native startup consumes the environment restriction once it matches.
+        counts = Counter(str(row["model_info"]["id"]) for row in rows)
+        self._retained: dict[str, CatalogRow] = {}
+        for row in rows:
+            info = row["model_info"]
+            key = str(info["id"])
+            if counts[key] != 1 or "*" in row["model_name"]:
+                continue
+            if "supported_environments" in info:
+                self._retained[key] = row
+
+    def _refresh_rows(self) -> None:
+        rows, self.model_names, _ = _CATALOG.validate_json(self._catalog.attributes())
+        for index, row in enumerate(rows):
+            if (saved := self._retained.get(str(row["model_info"]["id"]))) is not None:
+                rows[index] = saved
+        self.model_list = rows
+        self._groups = None
+
+    def _edited(self, answer: str) -> Deployment | None:
+        changed = DEPLOYMENT.validate_json(answer)
+        if changed is not None:
+            self._retained.pop(str(changed.model_info.id), None)
+            self._refresh_rows()
+        return changed
 
     def set_model_list(self, model_list: Sequence[Mapping[str, CallValue]]) -> None:
         text = settings.settings_text(inspect.Signature(), model_list=model_list)
-        with self._change(replace=True) as catalog:
-            catalog.set_model_list(json.dumps(JSON_OBJECT.validate_json(text)["model_list"]))
+        with native_errors():
+            self._catalog.set_model_list(json.dumps(JSON_OBJECT.validate_json(text)["model_list"]))
+            self._retained.clear()
+            self._refresh_rows()
         self.get_model_list()
 
     def add_deployment(self, deployment: Deployment) -> Deployment | None:
-        with self._change() as catalog:
-            answer = catalog.add_deployment(deployment.model_dump_json(exclude_none=True))
-            return DEPLOYMENT.validate_json(answer)
+        with native_errors():
+            payload = deployment.model_dump_json(exclude_none=True)
+            return self._edited(self._catalog.add_deployment(payload))
 
     def upsert_deployment(self, deployment: Deployment) -> Deployment | None:
-        with self._change() as catalog:
-            answer = catalog.upsert_deployment(deployment.model_dump_json(exclude_none=True))
-            return DEPLOYMENT.validate_json(answer)
+        key = deployment.model_info.id
+        saved = self._retained.get(key) if key is not None else None
+        payload = deployment.model_dump_json(exclude_none=True)
+        if saved is not None:
+            incoming = JSON_OBJECT.validate_json(payload)
+            if (saved["model_name"] == deployment.model_name
+                    and saved["litellm_params"] == incoming["litellm_params"]
+                    and saved["model_info"] == incoming["model_info"]):
+                return None
+        with native_errors():
+            changed = self._edited(self._catalog.upsert_deployment(payload))
+            if changed is None and saved is not None:
+                # Removing only the consumed restriction still moves the deployment to the end.
+                self._catalog.delete_deployment(json.dumps(key))
+                return self._edited(self._catalog.add_deployment(payload))
+            return changed
 
     def _sync_aliases(self) -> _Aliases:
         aliases = AliasSettings.model_validate(self, from_attributes=True).model_group_alias
@@ -71,11 +105,17 @@ class RouterDeployments:
             aliases = self._sync_aliases()
             data = self._catalog.model_list(json.dumps(model_name), json.dumps(team_id))
             rows = _ROWS.validate_json(data)
+        end = len(rows) - len(self.model_list) if model_name is None else 0
+        if self._retained:
+            for row in rows[end:]:
+                info = JSON_OBJECT.validate_python(row["model_info"])
+                saved = self._retained.get(str(info["id"]))
+                if saved is not None and saved["model_name"] == row["model_name"]:
+                    row["model_info"] = deepcopy(saved["model_info"])
         if model_name is not None:
             return rows
         order = {name: _Rows() for name in aliases}
         groups: _Rows = []
-        end = len(rows) - len(self.model_list)
         for row in rows[:end]:
             (order[key] if (key := str(row["model_name"])) in order else groups).append(row)
         if self._groups is None:

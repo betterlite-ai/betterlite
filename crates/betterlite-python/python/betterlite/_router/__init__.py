@@ -226,7 +226,7 @@ class Router(RouterCalls, RouterEndpoints, RouterCatalog):
         self.alerting_config = options["alerting_config"]
 
     def _init_state(self, catalog: DeploymentCatalog) -> None:
-        self.model_list = catalog.rows
+        self._init_rows(catalog.rows)
         self.model_names = catalog.names
         self.deployment_names = catalog.models
         self.healthy_deployments = self.model_list

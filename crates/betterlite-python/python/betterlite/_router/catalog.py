@@ -184,8 +184,8 @@ class RouterCatalog(RouterDeployments):
             self.context_window_fallbacks = settings.Omitted() if context is None else context
 
     def delete_deployment(self, id: str) -> Deployment | None:  # noqa: A002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10183
-        with self._change() as catalog:
-            return DEPLOYMENT.validate_json(catalog.delete_deployment(json.dumps(id)))
+        with native_errors():
+            return self._edited(self._catalog.delete_deployment(json.dumps(id)))
 
     def get_deployment(self, model_id: str) -> Deployment | None:
         with native_errors():
