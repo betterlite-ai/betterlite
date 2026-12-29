@@ -734,7 +734,7 @@ enum Outcome {
     "HTTP_PROXY",
     "http",
     "proxy:65535",
-    Outcome::Use("proxy", 65535, Scheme::Http)
+    Outcome::Use("proxy", u16::MAX, Scheme::Http)
 )]
 #[case::port_zero(
     "HTTP_PROXY",
@@ -856,6 +856,38 @@ enum Outcome {
     Outcome::Use("host", 80, Scheme::Http)
 )]
 #[case::unknown_scheme("HTTP_PROXY", "https", "ftp://proxy", Outcome::Reject)]
+#[case::bidi_mark(
+    "HTTP_PROXY",
+    "http",
+    "http://\u{05d0}\u{1b3a}.example:8080",
+    Outcome::Use("xn--4db870i.example", 8080, Scheme::Http)
+)]
+#[case::bidi_unused(
+    "HTTP_PROXY",
+    "https",
+    "http://\u{05d0}\u{1b3a}.example:8080",
+    Outcome::Ignore
+)]
+#[case::bidi_marks(
+    "ALL_PROXY",
+    "http",
+    "\u{5d0}\u{1b3a}\u{1b3c}\u{1b42}\u{1171e}",
+    Outcome::Use("xn--4db870igay49433a", 80, Scheme::Http)
+)]
+#[case::bidi_repeat(
+    "ALL_PROXY",
+    "https",
+    "\u{5d0}\u{1b3a}-0\u{1b3a}",
+    Outcome::Use("xn---0-uld240tca", 80, Scheme::Http)
+)]
+#[case::bidi_non_nfc("HTTP_PROXY", "http", "\u{5d0}\u{1b3a}\u{1b35}", Outcome::Reject)]
+#[case::bidi_latin("HTTP_PROXY", "http", "\u{5d0}\u{1b3a}a", Outcome::Reject)]
+#[case::bidi_bias_limit(
+    "HTTP_PROXY",
+    "http",
+    "\u{5d0}\u{5d1}\u{687}\u{1b3a}",
+    Outcome::Use("xn--4dbc06cm67d", 80, Scheme::Http)
+)]
 fn httpx_proxy_url(
     #[case] variable: &str,
     #[case] target: &str,

@@ -11,6 +11,7 @@ use url::quirks::{domain_to_ascii, domain_to_unicode};
 use super::{ProxyPolicy, ProxyRoute, bypasses, environment_proxies, parse_route};
 use crate::sections::provider_url_destination::pattern::Scheme;
 
+mod bidi;
 pub(super) mod endpoint;
 
 pub(super) type Routes = BTreeMap<Mount, ProxyRoute>;
@@ -170,7 +171,7 @@ fn pattern(entry: &str, grammar: &Regex) -> Option<Pattern> {
         if relative && (path.starts_with("//") || path.starts_with(':')) {
             return None;
         }
-        hostname(field("name"))?
+        hostname(field("name"), idna_label)?
     };
     let port = if raw.is_empty() {
         None
@@ -212,7 +213,7 @@ fn decimal_port(text: &str) -> Option<i64> {
     symbols.next().is_none().then_some(signed)
 }
 
-fn hostname(name: &str) -> Option<String> {
+fn hostname(name: &str, encode: fn(&str, &Regex) -> Option<String>) -> Option<String> {
     let mut parts = name.split('.');
     if parts.clone().count() == 4
         && parts.all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
@@ -240,7 +241,7 @@ fn hostname(name: &str) -> Option<String> {
     )).ok()?;
     let labels = domain
         .split_terminator('.')
-        .map(|label| idna_label(label, &invalid))
+        .map(|label| encode(label, &invalid))
         .collect::<Option<Vec<_>>>()?;
     let mut encoded = labels.join(".");
     (name.is_ascii() || encoded.len() <= 253 && labels.iter().all(|label| label.len() <= 63))

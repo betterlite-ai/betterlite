@@ -1,38 +1,35 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_encode};
+use percent_encoding::{AsciiSet, percent_decode_str, utf8_percent_encode};
 use regex::{Captures, Regex};
 use secrecy::SecretString;
 
+use super::bidi::proxy_label;
 use super::{DECIMAL_ZEROS, MOUNT, Mount, Routes, decimal_port, entries, hostname, ipv6};
 use crate::proxy::{ProxyCredentials, ProxyRoute, ProxyServer};
 use crate::sections::provider_url_destination::pattern::Scheme;
 
 const LIMIT: usize = 0x0001_0000;
-const HOST: &AsciiSet = &CONTROLS
-    .add(b' ')
-    .add(b'<')
-    .add(b'>')
-    .add(b'[')
-    .add(b']')
-    .add(b'^');
-const FRAGMENT: &AsciiSet = &CONTROLS.add(b' ').add(b'"').add(b'<').add(b'>').add(b'`');
+const MOUNTS: [&str; 3] = ["http", "https", "all"];
+const HOST: &AsciiSet = &quoted(b" <>[]^");
+const FRAGMENT: &AsciiSet = &quoted(b" \"<>`");
 const QUERY: &AsciiSet = &FRAGMENT.remove(b'`').add(b'#');
 const PATH: &AsciiSet = &FRAGMENT.add(b'{').add(b'}');
-const USER: &AsciiSet = &PATH
-    .add(b';')
-    .add(b'=')
-    .add(b'@')
-    .add(b'[')
-    .add(b'\\')
-    .add(b']')
-    .add(b'^')
-    .add(b'|');
+const USER: &AsciiSet = &PATH.union(quoted(b";=@[\\]^|"));
+
+const fn quoted(mut delimiters: &[u8]) -> AsciiSet {
+    let mut set = AsciiSet::EMPTY;
+    while let [byte, rest @ ..] = delimiters {
+        set = set.add(*byte);
+        delimiters = rest;
+    }
+    set
+}
 
 pub(super) fn routes(proxies: &BTreeMap<String, String>, exclusions: &mut String) -> Routes {
     let mut mounts = Routes::new();
-    for name in ["http", "https", "all"] {
+    for name in MOUNTS {
         let Some(value) = proxies.get(name) else {
             continue;
         };
@@ -40,9 +37,9 @@ pub(super) fn routes(proxies: &BTreeMap<String, String>, exclusions: &mut String
             continue;
         }
         let Some((mount, route)) = httpx_settings(name, value) else {
-            // HTTPX constructs every retained proxy before it matches even the first request.
+            // A construction failure names the same mount on every route, unlike a deferred error.
             exclusions.clear();
-            return Routes::from([name, "all"].map(|key| {
+            return Routes::from(MOUNTS.map(|key| {
                 let target = key.to_owned();
                 let scheme = Scheme::Http;
                 let failure = ProxyRoute::Invalid {
@@ -66,7 +63,7 @@ fn raw_host(name: &str) -> Option<String> {
     // A proxy uses raw_host, so an ASCII A-label never goes through URL.host's IDNA decoder.
     let mut lower = name.to_ascii_lowercase();
     if !name.is_empty() && (!name.is_ascii() || !lower.starts_with("xn--")) {
-        lower = hostname(name)?;
+        lower = hostname(name, proxy_label)?;
     }
     Some(utf8_percent_encode(&lower, HOST).to_string())
 }
@@ -120,11 +117,8 @@ fn copy_fits(fields: &Captures<'_>, host: &str, port_width: usize) -> bool {
     ]
     .iter()
     .all(|&(value, set, extra)| {
-        utf8_percent_encode(value, set)
-            .map(str::len)
-            .sum::<usize>()
-            .saturating_add(extra)
-            <= LIMIT
+        let length = utf8_percent_encode(value, set).map(str::len).sum::<usize>();
+        length.saturating_add(extra) <= LIMIT
     })
 }
 
@@ -173,20 +167,11 @@ pub(in crate::proxy) fn httpx_settings(name: &str, value: &str) -> Option<(Mount
     let fields = grammar.captures(&input)?;
     let protocol = fields.name("scheme")?.as_str().to_ascii_lowercase();
     let target = name.to_owned();
-    let (scheme, default) = match protocol.as_str() {
-        "http" => (Scheme::Http, 80),
-        "https" => (Scheme::Https, 443),
-        "socks5" | "socks5h" => {
-            return Some((
-                Mount {
-                    target,
-                    scheme: Scheme::Http,
-                },
-                ProxyRoute::Unsupported { scheme: protocol },
-            ));
-        }
+    let (scheme, route) = match protocol.as_str() {
+        "http" => (Scheme::Http, server(name, &fields, 80)?),
+        "https" => (Scheme::Https, server(name, &fields, 443)?),
+        "socks5" | "socks5h" => (Scheme::Http, ProxyRoute::Unsupported { scheme: protocol }),
         _ => return None,
     };
-    let route = server(name, &fields, default)?;
     Some((Mount { target, scheme }, route))
 }
