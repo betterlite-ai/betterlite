@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::io;
 
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -10,10 +9,9 @@ use thiserror::Error;
 use crate::chat::{
     FunctionDefinition, FunctionName, ResponseFormat, Stop, StreamOptions, Tool, ToolChoice,
 };
-use crate::codestral_records::options::SUPPORTED_PARAMS as FIM_PARAMS;
 use crate::text_completion_policy::SUPPORTED_PARAMS;
 
-use self::extra_body::{EXTRA_BODY_PARAMS, attach_extra_body};
+use self::extra_body::attach_extra_body;
 
 pub mod extra_body;
 
@@ -27,13 +25,12 @@ pub const CUSTOM_PROMPT_PARAMS: [&str; 5] = [
 ];
 
 // main.py's text_completion reads these off the request and never forwards them to a provider
-const CONTROL_PARAMS: [&str; 11] = [
+pub(crate) const CONTROL_PARAMS: [&str; 10] = [
     "api_base",
     "api_version",
     "base_url",
     "engine",
     "litellm_params",
-    "metadata",
     "mock_delay",
     "mock_response",
     "mock_timeout",
@@ -215,6 +212,8 @@ pub struct CompletionRequest {
     #[serde(skip_serializing)]
     pub prompt: CompletionPrompt,
     pub stream: Option<bool>,
+    // The text handler forwards the complete dictionary. The chat bridge only needs include_usage.
+    #[serde(skip)]
     pub stream_options: Option<StreamOptions>,
     pub max_tokens: Option<i64>,
     pub temperature: Option<serde_json::Number>,
@@ -237,7 +236,8 @@ pub struct CompletionRequest {
     pub max_retries: Option<i64>,
     // the completion call's own deadline, which replaces the deployment's timeout
     pub timeout: Option<f64>,
-    pub extra_headers: Option<BTreeMap<String, String>>,
+    pub headers: Option<IndexMap<String, String>>,
+    pub extra_headers: Option<IndexMap<String, String>>,
     #[serde(flatten)]
     pub passthrough: IndexMap<String, Value>,
 }
@@ -249,45 +249,42 @@ pub enum FunctionCallChoice {
     Named(FunctionName),
 }
 
+#[derive(Deserialize)]
+struct Usage {
+    include_usage: Option<bool>,
+}
+
 impl CompletionRequest {
     pub fn parse(bytes: &[u8]) -> Result<Self, CompletionRequestError> {
         let mut request: Self = serde_json::from_slice(bytes)
             .map_err(|source| CompletionRequestError::Body { source })?;
         // a client api_key is never used; taking it out here keeps the plaintext out of every log and Debug print
         request.passthrough.retain(|name, _| name != "api_key");
-        request.check_params()?;
-        Ok(request)
-    }
-
-    // every key the provider request would carry must be one the text config supports; controls never reach it
-    fn check_params(&self) -> Result<(), CompletionRequestError> {
-        for name in self.passthrough.keys() {
+        let options = request.passthrough.get("stream_options");
+        if let Some(value) = options.filter(|entry| !entry.is_null()) {
+            let usage = Usage::deserialize(value)
+                .map_err(|source| CompletionRequestError::Body { source })?;
+            request.stream_options = Some(StreamOptions {
+                include_usage: usage.include_usage,
+            });
+        }
+        for name in request.passthrough.keys() {
             if CONTROL_PARAMS.contains(&name.as_str())
-                || SUPPORTED_PARAMS.contains(&name.as_str())
-                || FIM_PARAMS.contains(&name.as_str())
                 || CUSTOM_PROMPT_PARAMS.contains(&name.as_str())
-                || EXTRA_BODY_PARAMS.contains(&name.as_str())
+                || Self::accepts(name)
             {
                 continue;
             }
             return Err(CompletionRequestError::Unsupported { name: name.clone() });
         }
-        Ok(())
+        Ok(request)
     }
 
-    // the transform overlays these onto model/prompt; a stream request never reaches the text endpoint
     pub fn optional_params(&self) -> Result<Map<String, Value>, CompletionRequestError> {
-        let Value::Object(mut params) = serde_json::to_value(self)
-            .map_err(|source| CompletionRequestError::Encode { source })?
-        else {
-            return Err(CompletionRequestError::Encode {
-                source: serde_json::Error::io(io::Error::other(
-                    "the completion request did not serialize as an object",
-                )),
-            });
-        };
+        let mut params: Map<String, Value> = serde_json::to_value(self)
+            .and_then(serde_json::from_value)
+            .map_err(|source| CompletionRequestError::Encode { source })?;
         params.remove("model");
-        // a stream request goes to the not-built TextStream entry; an explicit false reaches the provider like LiteLLM's optional_params
         if self.stream == Some(true) {
             params.remove("stream");
         }

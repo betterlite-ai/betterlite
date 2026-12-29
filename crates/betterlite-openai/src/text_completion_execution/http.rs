@@ -12,7 +12,7 @@ use crate::text_completion_transport::{
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError;
-use futures_util::{StreamExt as _, TryStreamExt as _};
+use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use secrecy::{ExposeSecret as _, SecretString};
@@ -26,6 +26,8 @@ use crate::text_completion_transport::sdk::{
 use betterlite_http::client_kind::ClientKind;
 use betterlite_models::controls::multipart::{self, DEFAULT_MAX_RECURSE_DEPTH};
 
+pub(super) mod headers;
+use headers::header_value;
 const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 
 const KEYWORDS: &str = "model prompt best_of echo frequency_penalty logit_bias logprobs max_tokens n presence_penalty seed stop stream stream_options suffix temperature top_p user extra_headers extra_query extra_body timeout";
@@ -93,12 +95,6 @@ struct Prepared {
     url: Url,
     headers: HeaderMap,
     body: Vec<u8>,
-}
-
-fn header_value(name: &str, value: &str) -> Result<HeaderValue, SdkError> {
-    HeaderValue::try_from(value).map_err(|source| SdkError::Other {
-        message: format!("the {name} header value is not valid: {source}"),
-    })
 }
 
 impl HttpCompletionSdk {
@@ -194,12 +190,21 @@ impl TextCompletionSdk for HttpCompletionSdk {
         data: &Map<String, Value>,
     ) -> impl Future<Output = Result<RawCompletion, SdkError>> + Send {
         let prepared = self.prepare(data);
-        // the SDK's create(stream=True) hands back its chunk iterator instead of a buffered model
         let streamed = matches!(data.get("stream"), Some(Value::Bool(true)));
+        let deferred = streamed && self.kind == ClientKind::Sync;
         let client = self.client.clone();
         let facts = Arc::clone(&self.facts);
         let deadline = self.timeout;
         async move {
+            // The blocking SDK call runs inside the generator, on the first read.
+            if deferred && let Err(SdkError::Other { message }) = &prepared {
+                let error = status_error(500, HeaderMap::new(), message.as_bytes());
+                return Ok(RawCompletion::Stream {
+                    status: 200,
+                    headers: HeaderMap::new(),
+                    body: stream::iter([Err(error)]).boxed(),
+                });
+            }
             let Prepared { url, headers, body } = prepared?;
             let request = OutboundRequest {
                 method: Method::POST,
@@ -265,10 +270,7 @@ fn record_facts(facts: &Mutex<Option<UpstreamFacts>>, headers: &HeaderMap, elaps
     });
 }
 
-fn sdk_other<E>(source: E) -> SdkError
-where
-    E: Display,
-{
+fn sdk_other<E: Display>(source: E) -> SdkError {
     SdkError::Other {
         message: source.to_string(),
     }

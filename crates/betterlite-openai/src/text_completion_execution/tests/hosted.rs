@@ -487,17 +487,17 @@ async fn complete_stream_options(#[case] model: &str, #[values(false, true)] dro
 }
 
 #[rstest]
-#[case::call(false, Some(false), "true", true)]
-#[case::global(true, Some(false), "false", true)]
-#[case::deployment(false, Some(true), "null", true)]
-#[case::override_default(false, Some(true), "false", false)]
-#[case::neither(false, None, "null", false)]
+#[case::call(false, Some(false), "true", None)]
+#[case::global(true, Some(false), "false", None)]
+#[case::deployment(false, Some(true), "null", None)]
+#[case::override_default(false, Some(true), "false", Some(400))]
+#[case::neither(false, None, "null", Some(400))]
 #[tokio::test]
 async fn drop_precedence(
     #[case] global: bool,
     #[case] default: Option<bool>,
     #[case] call: &str,
-    #[case] dropped: bool,
+    #[case] status: Option<u16>,
 ) {
     let mut deployment = unsupported("text-completion-openai/gpt-3.5-turbo-instruct");
     deployment.global_drop_params = global;
@@ -509,13 +509,13 @@ async fn drop_precedence(
     let result = executor()
         .text_transport(&deployment, &request, false, &Settings::default())
         .await;
-    if dropped {
+    if status.is_none() {
         let options = result.unwrap().optional_params;
         assert_eq!(options.len(), 1);
         assert_eq!(options.get("logprobs"), Some(&Value::from(3_i64)));
     } else {
         let failure = result.err().unwrap();
-        assert_eq!(failure.status, 400);
+        assert_eq!(Some(failure.status), status);
         assert_eq!(failure.error_type.as_deref(), Some("None"));
         assert_eq!(failure.param, None);
         assert!(failure.message.contains("max_completion_tokens"));
@@ -581,5 +581,100 @@ async fn headers_and_body_options(#[case] model: &str) {
     assert_eq!(
         built.optional_params,
         serde_json::from_str::<Map<String, Value>>(expected).unwrap()
+    );
+}
+
+#[rstest]
+#[case::maximum_count(256, 0, true)]
+#[case::too_many(257, 0, false)]
+#[case::maximum_bytes(1, 65533, true)]
+#[case::too_many_bytes(1, 65534, false)]
+#[tokio::test]
+async fn merged_header_limits(#[case] count: usize, #[case] length: usize, #[case] accepted: bool) {
+    let mut request = completion(r#""hello""#);
+    request.extra_headers = Some(
+        (0..count)
+            .map(|id| (format!("x-{id}"), "x".repeat(length)))
+            .collect(),
+    );
+    let result = executor()
+        .text_transport(
+            &unsupported(TOGETHER_MODEL),
+            &request,
+            false,
+            &Settings::default(),
+        )
+        .await;
+    if accepted {
+        let options = result.unwrap().optional_params;
+        let pairs = options.get("extra_headers").unwrap().as_array().unwrap();
+        assert_eq!(pairs.len(), count);
+    } else {
+        let Err(failure) = result else {
+            panic!("oversized headers")
+        };
+        assert_eq!(failure.status, 400);
+        assert!(failure.message.contains("extra_headers"));
+    }
+}
+
+#[tokio::test]
+async fn provider_header_order() {
+    let request = CompletionRequest::parse(br#"{"prompt":"cat","headers":{"z":"base","Z":"case","a":"one"},"extra_headers":{"z":"extra","b":"two"},"provider_specific_header":[{"custom_llm_provider":"together_ai","extra_headers":{"z":"scoped"}},{"custom_llm_provider":"openai","extra_headers":{"a":"ignored"}}],"provider_affinity_header":"x-session","metadata":{"session_id":"abc"}}"#).unwrap();
+    let built = executor()
+        .text_transport(
+            &unsupported(TOGETHER_MODEL),
+            &request,
+            false,
+            &Settings::default(),
+        )
+        .await
+        .unwrap();
+    let pairs: Value = serde_json::from_str(
+        r#"[["z","scoped"],["Z","case"],["a","one"],["b","two"],["x-session","abc"]]"#,
+    )
+    .unwrap();
+    assert_eq!(built.optional_params.get("extra_headers"), Some(&pairs));
+    assert_eq!(built.optional_params.len(), 1);
+}
+
+#[tokio::test]
+async fn inception_query_and_headers() {
+    let input = r#"{"prompt":"cat","headers":{"z":"base"},"extra_query":{"audit":1},"user":"u","n":1,"stream_options":null}"#;
+    let built = inception_transport(&inception_deployment("", None), input)
+        .await
+        .unwrap();
+    let expected =
+        serde_json::from_str::<Map<String, Value>>(r#"{"extra_query":{"audit":1}}"#).unwrap();
+    assert_eq!(built.optional_params, expected);
+}
+
+#[tokio::test]
+async fn fireworks_promotes_aliases() {
+    let request =
+        CompletionRequest::parse(br#"{"prompt":"cat","tool_choice":"required"}"#).unwrap();
+    let model = unsupported("fireworks_ai/firerouter/long-context");
+    let built = executor()
+        .text_transport(&model, &request, false, &Settings::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        built.optional_params.get("tool_choice"),
+        Some(&Value::from("any"))
+    );
+}
+
+#[tokio::test]
+async fn named_drop_before_validation() {
+    let request = CompletionRequest::parse(br#"{"prompt":"cat","n":2,"stream":true,"max_tokens":3,"additional_drop_params":["n","stream"]}"#).unwrap();
+    let deployment = inception_deployment("", None);
+    let built = executor()
+        .text_transport(&deployment, &request, true, &Settings::default())
+        .await
+        .unwrap();
+    assert_eq!(built.optional_params.len(), 1);
+    assert_eq!(
+        built.optional_params.get("max_tokens"),
+        Some(&Value::from(3_i64))
     );
 }

@@ -1,0 +1,59 @@
+#![cfg(test)]
+
+use std::collections::BTreeSet;
+
+use betterlite_config::sections::drop_params::DeploymentDropPolicy;
+use betterlite_models::source::CatalogStore;
+use serde_json::Value;
+
+use super::Parameters;
+use crate::openai_base_config::CatalogCapabilities;
+
+#[test]
+fn fireworks_resource_and_aliases() {
+    let store = CatalogStore::bundled();
+    let snapshot = store.load();
+    let parameters = Parameters {
+        provider: "fireworks_ai",
+        model: "gpt-4o",
+        supported: Vec::new(),
+        capabilities: &snapshot.catalog,
+        catalog: &CatalogCapabilities {
+            chat_models: BTreeSet::new(),
+            text_models: BTreeSet::new(),
+        },
+        global_drop_params: false,
+        defaults: DeploymentDropPolicy::default(),
+    };
+    let catalog = parameters.fireworks();
+    assert!(catalog.contains_key("gpt-4o"));
+    assert!(catalog.contains_key("fireworks_ai/accounts/fireworks/routers/firerouter"));
+    assert!(!catalog.contains_key("gpt-4o-mini"));
+}
+
+#[tokio::test]
+async fn model_specific_support() {
+    let store = CatalogStore::bundled();
+    let snapshot = store.load();
+    let parameters = Parameters {
+        provider: "text-completion-openai",
+        model: "custom",
+        supported: vec!["seed".to_owned(), "max_completion_tokens".to_owned()],
+        capabilities: &snapshot.catalog,
+        catalog: &CatalogCapabilities {
+            chat_models: BTreeSet::new(),
+            text_models: BTreeSet::new(),
+        },
+        global_drop_params: true,
+        defaults: DeploymentDropPolicy::default(),
+    };
+    let input =
+        serde_json::from_str(r#"{"temperature":0.5,"seed":0,"max_completion_tokens":2}"#).unwrap();
+    let result = parameters.prepare(input).await.unwrap();
+    assert_eq!(result.len(), 2);
+    assert_eq!(result.get("seed"), Some(&Value::from(0_i64)));
+    assert_eq!(
+        result.get("max_completion_tokens"),
+        Some(&Value::from(2_i64))
+    );
+}

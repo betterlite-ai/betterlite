@@ -3,22 +3,23 @@ use std::time::Duration;
 
 use ::http::HeaderMap;
 use betterlite_config::sections::agent_host_settings::Settings;
+use betterlite_context::non_default_params::Params;
 use betterlite_error::dispatch::{DispatchInput, RawException, RawExceptionBody, dispatch};
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::source::CatalogStore;
 use betterlite_models::source::derived::CatalogDerived;
 use betterlite_redact::secret::Redactor;
 use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
-use serde_json::Value;
 use uuid::Uuid;
 
 use crate::chat::deployment::ChatDeployment;
 use crate::completion_chat_bridge::CompletionEndpoint;
-use crate::fireworks_ai_text_completion::extra_body::map_extra_body_params;
 use crate::fireworks_ai_text_completion::request::project_completion_request;
+use crate::openai_base_config::{CatalogCapabilities, Object};
 use crate::text_completion_policy::transform_completion_request;
-use crate::text_completion_request::CompletionRequest;
+use crate::text_completion_request::{CONTROL_PARAMS, CUSTOM_PROMPT_PARAMS, CompletionRequest};
 use crate::text_completion_response::CompletionResponse;
 use crate::text_completion_transport::call::{
     TextCompletionOutcome, TextCompletionReply, TextCompletionRequest as TransportRequest,
@@ -33,13 +34,13 @@ use crate::together_ai_completion;
 use self::catalog::{CompletionCatalog, CompletionRoute, route_for};
 use self::failure::{CompletionFailure, INTERNAL_ERROR, exception_text, transport_failure};
 use self::http::{HttpCompletionConstructor, UpstreamFacts};
-use self::request::{fim_request, transport_request};
+use self::request::{Parameters, convert, fim_request, transport_request};
 
 pub mod catalog;
 pub mod failure;
 pub mod http;
 pub mod log;
-mod request;
+pub mod request;
 mod tests;
 
 // main.py's text completion switch reaches these four provider tags; Together and Fireworks run their own configs
@@ -115,26 +116,51 @@ impl CompletionExecutor {
         streamed: bool,
         agent_hosts: &Settings,
     ) -> Result<TransportRequest, CompletionFailure> {
+        let snapshot = self.model_cost.load();
+        let sets = self.catalog.get(&snapshot, CompletionCatalog::grown);
+        let route = route_for(deployment, &sets);
+        let CompletionRoute::Text { model, provider } = &route else {
+            return Err(CompletionFailure::route(&route));
+        };
+        let mut params: Params = convert(request)?;
+        for key in CONTROL_PARAMS.into_iter().chain(CUSTOM_PROMPT_PARAMS) {
+            params.remove(key);
+        }
+        if streamed {
+            params.insert("stream".to_owned(), JsonValue::Bool(true));
+        }
+        let preparation = Parameters {
+            model,
+            provider: <&'static str>::from(*provider),
+            supported: Vec::new(),
+            capabilities: &snapshot.catalog,
+            catalog: &CatalogCapabilities {
+                chat_models: sets.chat_models.clone(),
+                text_models: sets.text_models.clone(),
+            },
+            defaults: deployment.drop_policy.clone(),
+            global_drop_params: deployment.global_drop_params,
+        };
+        let options = preparation.prepare(params).await?;
+        self.prepared_transport(deployment, request, options, agent_hosts)
+    }
+
+    pub fn prepared_transport(
+        &self,
+        deployment: &ChatDeployment,
+        request: &CompletionRequest,
+        options: Object,
+        agent_hosts: &Settings,
+    ) -> Result<TransportRequest, CompletionFailure> {
         let route = self.route(deployment);
         let CompletionRoute::Text { model, provider } = &route else {
             return Err(CompletionFailure::route(&route));
         };
         let mut built = transport_request(deployment, request, model)?;
-        if streamed {
-            built
-                .optional_params
-                .insert(String::from("stream"), Value::Bool(true));
-        }
-        // the slot cannot await the capability lookup, so the Fireworks options translate here before begin
-        if *provider == ProviderId::FireworksAi {
-            let snapshot = self.model_cost.load();
-            let mut capabilities = snapshot.catalog.as_ref();
-            built.optional_params =
-                map_extra_body_params(&mut capabilities, model, &built.optional_params).await;
-        }
         if *provider == ProviderId::TextCompletionInception {
-            fim_request(&mut built, request, deployment, agent_hosts)?;
+            fim_request(&mut built, request, agent_hosts)?;
         }
+        built.optional_params = options;
         Ok(built)
     }
 
