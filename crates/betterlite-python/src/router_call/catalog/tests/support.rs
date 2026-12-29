@@ -3,12 +3,13 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_router::router_core::services::{CoolingDeploymentsFuture, RouteServices};
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy as Strategy;
 use pyo3::types::{PyAnyMethods as _, PyModule};
-use pyo3::{Bound, PyAny, Python};
+use pyo3::{Bound, PyAny, PyErr, PyResult, Python};
 use pyo3_async_runtimes::tokio::get_runtime;
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::{INITIAL, NativeRouterCatalog, Options, build, count};
+use super::super::request::Options;
+use super::{INITIAL, NativeRouterCatalog, Picker, build, count, decode};
 use crate::responses::tool_calls::NativeToolCalls;
 use crate::router_call::{native::NativeRouter, register};
 
@@ -54,16 +55,20 @@ pub(super) fn read_settings(handle: &Bound<'_, PyAny>) -> JsonObject {
 pub(super) struct Cooling;
 impl RouteServices for Cooling {
     fn min_cooldown(&self, model_ids: &[String]) -> f64 {
-        if model_ids.is_empty() { 5.0 } else { 19.0 }
+        if model_ids.iter().any(|id| id == "b") {
+            19.0
+        } else {
+            5.0
+        }
     }
     fn cooldown_list(&self) -> Vec<String> {
-        vec!["a".to_owned()]
+        vec!["b".to_owned()]
     }
     fn cooling_deployments<'read>(
         &'read self,
         ids: &'read [String],
     ) -> CoolingDeploymentsFuture<'read> {
-        Box::pin(async move { ids.to_vec() })
+        Box::pin(async move { ids.iter().filter(|id| *id == "b").cloned().collect() })
     }
 }
 
@@ -92,12 +97,52 @@ pub(super) fn admission_timeout(catalog: &mut NativeRouterCatalog) {
     get_runtime().block_on(async {
         let held = owner.admission.acquire_many(4).await.unwrap();
         let facts = Options::default().inputs(None, None);
-        assert!(
-            count(owner, &facts, Strategy::UsageBasedRouting)
-                .await
-                .is_none()
-        );
+        let error = count(owner, &facts, Strategy::UsageBasedRouting)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("token counter timed out"));
         assert_eq!(owner.waiters.available_permits(), 2);
         drop(held);
     });
+}
+
+pub(super) fn latency_rejection(
+    id: &str,
+    settings: &str,
+    probe: &str,
+    request: &str,
+) -> LimitDetails {
+    let rows = r#"[{"model_name":"red","litellm_params":{"model":"openai/gpt-4o","tpm":1},"model_info":{"id":"candidate"}}]"#;
+    let expected_id = serde_json::to_string(id).unwrap();
+    Python::initialize();
+    Python::attach(|py| {
+        let mut catalog = fixture(py);
+        catalog
+            .set_model_list(&rows.replace("candidate", id))
+            .unwrap();
+        catalog.update_settings(settings).unwrap();
+        let healthy = select_async(&catalog, probe).unwrap();
+        assert_eq!(healthy, catalog.deployment(&expected_id).unwrap());
+        let error = select_async(&catalog, request).unwrap_err();
+        decode(&rate_limit_message(py, &error)).unwrap()
+    })
+}
+
+pub(super) fn select_async(catalog: &NativeRouterCatalog, input: &str) -> PyResult<String> {
+    let picker = Picker::new(catalog, decode(input)?)?;
+    get_runtime().block_on(picker.select(false)?)
+}
+
+pub(super) type LimitDetails = (String, f64, bool, Vec<String>, Vec<String>);
+
+pub(super) fn rate_limit_message(py: Python<'_>, error: &PyErr) -> String {
+    let mut payload = values(&error.value(py).str().unwrap().to_string());
+    assert_eq!(
+        payload.get("type"),
+        Some(&parse(r#""RouterRateLimitError""#))
+    );
+    let Some(Json::Text(message)) = payload.shift_remove("message") else {
+        panic!("missing cooldown details");
+    };
+    message
 }

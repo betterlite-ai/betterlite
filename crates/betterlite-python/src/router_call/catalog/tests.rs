@@ -17,42 +17,28 @@ use betterlite_router_ports::proxy_router::construction::NoFetchError;
 use betterlite_router_ports::proxy_router::model_info::RouterModelInfoLookup as _;
 use futures_util::FutureExt as _;
 use pyo3::exceptions::PyNotImplementedError;
-use pyo3::types::{PyAnyMethods as _, PyModule};
-use pyo3::{Bound, PyErr, PyResult, Python};
+use pyo3::types::PyAnyMethods as _;
+use pyo3::{Bound, Python};
 use pyo3_async_runtimes::tokio::get_runtime;
 use rstest::rstest;
+use tokio::{
+    sync::{Semaphore, oneshot},
+    task::yield_now,
+    time::advance,
+};
 
-use super::request::{Options, Selection, count};
+use super::request::{Selection, count, run_count};
 use super::selection::Picker;
 use super::{NativeRouterCatalog, build, decode, invalid};
 use crate::completion::error::NativeError;
 mod support;
 use self::support::{
-    Cooling, admission_timeout, configured, fixture, initial_settings, parse, read_settings,
-    router, values,
+    Cooling, LimitDetails, admission_timeout, configured, fixture, initial_settings,
+    latency_rejection, parse, rate_limit_message, read_settings, router, select_async, values,
 };
 
 const INITIAL: &str = r#"{"model_list":[{"model_name":"red","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"id":"a","access_groups":["staff"]}}],"timeout":45,"num_retries":4}"#;
 const ROW: &str = r#"{"model_name":"blue","litellm_params":{"model":"openai/gpt-4o-mini"},"model_info":{"id":"b","access_groups":["staff","all"]},"tag":"pool"}"#;
-
-fn select_async(catalog: &NativeRouterCatalog, input: &str) -> PyResult<String> {
-    let picker = Picker::new(catalog, decode(input)?)?;
-    get_runtime().block_on(picker.select(false)?)
-}
-
-type LimitDetails = (String, f64, bool, Vec<String>, Vec<String>);
-
-fn rate_limit_message(py: Python<'_>, error: &PyErr) -> String {
-    let mut payload = values(&error.value(py).str().unwrap().to_string());
-    assert_eq!(
-        payload.get("type"),
-        Some(&parse(r#""RouterRateLimitError""#))
-    );
-    let Some(Json::Text(message)) = payload.shift_remove("message") else {
-        panic!("missing cooldown details");
-    };
-    message
-}
 
 #[test]
 fn catalog_reads() {
@@ -143,19 +129,10 @@ fn catalog_replace() {
 fn catalog_startup_global() {
     Python::initialize();
     Python::attach(|py| {
-        let owner = router(py);
-        let modules = py.import("sys").unwrap().getattr("modules").unwrap();
-        let previous = modules.call_method1("get", ("betterlite",)).unwrap();
-        let sdk = PyModule::new(py, "betterlite").unwrap();
-        sdk.setattr("allowed_fails", 11_u32).unwrap();
-        modules.set_item("betterlite", sdk).unwrap();
-        let opened = build(&owner.borrow(), "{}");
-        if previous.is_none() {
-            modules.del_item("betterlite").unwrap();
-        } else {
-            modules.set_item("betterlite", previous).unwrap();
-        }
-        let settings = values(&opened.unwrap().get_settings().unwrap());
+        let config = INITIAL.replace(r#""timeout":45"#, r#""timeout":45,"allowed_fails":11"#);
+        let owner = configured(py, &config);
+        let opened = build(&owner.borrow(), "{}").unwrap();
+        let settings = values(&opened.get_settings().unwrap());
         assert_eq!(settings.get("allowed_fails"), Some(&parse("11")));
         assert_eq!(settings.get("context_window_fallbacks"), Some(&parse("[]")));
     });
@@ -625,13 +602,14 @@ fn catalog_count_disabled() {
     });
 }
 
+const USAGE_ROWS: &str = r#"[{"model_name":"red","litellm_params":{"model":"openai/gpt-4o","tpm":1},"model_info":{"id":"a"}},{"model_name":"red","litellm_params":{"model":"openai/gpt-4o-mini","tpm":1000},"model_info":{"id":"b"}}]"#;
+
 #[test]
 fn catalog_usage_limit() {
     Python::initialize();
     Python::attach(|py| {
         let mut catalog = fixture(py);
-        let rows = r#"[{"model_name":"red","litellm_params":{"model":"openai/gpt-4o","tpm":1},"model_info":{"id":"a"}},{"model_name":"red","litellm_params":{"model":"openai/gpt-4o-mini","tpm":1000},"model_info":{"id":"b"}}]"#;
-        catalog.set_model_list(rows).unwrap();
+        catalog.set_model_list(USAGE_ROWS).unwrap();
         let change = r#"[["routing_strategy","usage-based-routing"]]"#;
         catalog.update_settings(change).unwrap();
         let request = r#"{"model":"red","input":"a request with many words"}"#;
@@ -689,23 +667,6 @@ fn catalog_fallback_weights() {
         assert_eq!(details.0, "red");
         assert_eq!(details.4, ["a", "b"]);
     });
-}
-
-fn latency_rejection(id: &str, settings: &str, probe: &str, request: &str) -> LimitDetails {
-    let rows = r#"[{"model_name":"red","litellm_params":{"model":"openai/gpt-4o","tpm":1},"model_info":{"id":"candidate"}}]"#;
-    let expected_id = serde_json::to_string(id).unwrap();
-    Python::initialize();
-    Python::attach(|py| {
-        let mut catalog = fixture(py);
-        catalog
-            .set_model_list(&rows.replace("candidate", id))
-            .unwrap();
-        catalog.update_settings(settings).unwrap();
-        let healthy = select_async(&catalog, probe).unwrap();
-        assert_eq!(healthy, catalog.deployment(&expected_id).unwrap());
-        let error = select_async(&catalog, request).unwrap_err();
-        decode(&rate_limit_message(py, &error)).unwrap()
-    })
 }
 
 #[rstest]
@@ -769,9 +730,37 @@ fn catalog_token_bypass(#[case] mode: Strategy) {
             .request_kwargs
             .unwrap_or_default()
             .inputs(None, request.input);
-        assert_eq!(count(live, &facts, mode).now_or_never(), Some(None));
+        assert_eq!(
+            count(live, &facts, mode).now_or_never().unwrap().unwrap(),
+            None
+        );
         drop(held);
     });
+}
+
+#[tokio::test(start_paused = true)]
+async fn catalog_count_deadline() {
+    let slots = Arc::new(Semaphore::new(1));
+    let queue = Semaphore::new(1);
+    let deadline = Duration::from_secs(10);
+    let (started, running) = oneshot::channel();
+    let (release, finish) = oneshot::channel();
+    let mut job = pin!(run_count(&slots, &queue, deadline, move || {
+        started.send(()).unwrap();
+        finish.blocking_recv().unwrap();
+        Some(17)
+    }));
+    assert!(job.as_mut().now_or_never().is_none());
+    running.await.unwrap();
+    yield_now().await;
+    advance(deadline).await;
+    let error = job.as_mut().now_or_never().unwrap().unwrap_err();
+    assert!(error.to_string().contains("token counter timed out"));
+    assert_eq!(queue.available_permits(), 1);
+    assert_eq!(slots.available_permits(), 0);
+    release.send(()).unwrap();
+    drop(slots.acquire().await.unwrap());
+    assert_eq!(slots.available_permits(), 1);
 }
 
 #[test]
@@ -782,12 +771,13 @@ fn catalog_token_admission() {
         catalog
             .update_settings(r#"[["routing_strategy","usage-based-routing"]]"#)
             .unwrap();
+        catalog.set_model_list(USAGE_ROWS).unwrap();
         let live = &catalog.target.live;
         assert_eq!(live.waiters.available_permits(), 2);
         assert_eq!(live.timeout, Duration::from_secs(10));
         let admission = &live.admission;
         assert_eq!(admission.available_permits(), 4);
-        let input = r#"{"model":"red","input":"hello"}"#;
+        let input = r#"{"model":"red","input":"a request with many words"}"#;
         let first = Picker::new(&catalog, decode(input).unwrap()).unwrap();
         let second = Picker::new(&catalog, decode(input).unwrap()).unwrap();
         get_runtime().block_on(async {
@@ -797,13 +787,15 @@ fn catalog_token_admission() {
             assert!(left.as_mut().now_or_never().is_none());
             assert!(right.as_mut().now_or_never().is_none());
             assert_eq!(live.waiters.available_permits(), 0);
-            let mode = Strategy::UsageBasedRouting;
-            let fields = Options::default().inputs(None, None);
-            assert_eq!(count(live, &fields, mode).now_or_never(), Some(None));
+            let rejected = Picker::new(&catalog, decode(input).unwrap()).unwrap();
+            let error = rejected.select(false).unwrap().await.unwrap_err();
+            assert!(error.to_string().contains("token counter overloaded"));
             drop(held);
             // Both futures queued for admission before submitting any work to the blocking pool.
             assert_eq!(admission.available_permits(), 2);
-            assert_eq!(left.await.unwrap(), right.await.unwrap());
+            let expected = catalog.deployment(r#""b""#).unwrap();
+            assert_eq!(left.await.unwrap(), expected);
+            assert_eq!(right.await.unwrap(), expected);
             assert_eq!(admission.available_permits(), 4);
         });
         admission_timeout(&mut catalog);
@@ -898,22 +890,43 @@ fn catalog_unsupported_override() {
 }
 
 #[test]
+fn catalog_alias_cooldown() {
+    Python::initialize();
+    Python::attach(|py| {
+        let mut catalog = fixture(py);
+        Arc::get_mut(&mut catalog.target.live).unwrap().services = Arc::new(Cooling);
+        catalog
+            .add_deployment(&ROW.replace("blue", "purple"))
+            .unwrap();
+        let fallback = r#"[["routing_strategy","cost-based-routing"],["fallbacks",[{"*":["red"]}]],["model_group_alias",{"red":"purple"}]]"#;
+        catalog.update_settings(fallback).unwrap();
+        let error = catalog
+            .available_deployment(py, r#"{"model":"missing"}"#)
+            .unwrap_err();
+        let details: LimitDetails = decode(&rate_limit_message(py, &error)).unwrap();
+        assert_eq!(details.4, ["a"]);
+        assert_eq!(details.1.to_bits(), 5.0_f64.to_bits());
+    });
+}
+
+#[test]
 fn catalog_async_cooldown() {
     Python::initialize();
     Python::attach(|py| {
         let mut catalog = fixture(py);
         Arc::get_mut(&mut catalog.target.live).unwrap().services = Arc::new(Cooling);
-        let error = select_async(&catalog, r#"{"model":"red"}"#).unwrap_err();
+        catalog.add_deployment(ROW).unwrap();
+        let error = select_async(&catalog, r#"{"model":"blue"}"#).unwrap_err();
         let message = rate_limit_message(py, &error);
-        assert_eq!(parse(&message), parse(r#"["red",19.0,false,["a"],["a"]]"#));
-        let settings = r#"[["routing_groups",[{"group_name":"pool","models":["red"],"routing_strategy":"simple-shuffle"}]]]"#;
+        assert_eq!(parse(&message), parse(r#"["blue",19.0,false,["b"],["b"]]"#));
+        let settings = r#"[["routing_groups",[{"group_name":"pool","models":["blue"],"routing_strategy":"simple-shuffle"}]]]"#;
         catalog.update_settings(settings).unwrap();
         let group = r#"{"model":"pool"}"#;
         let direct = catalog.available_deployment(py, group).unwrap_err();
         let awaited = select_async(&catalog, group).unwrap_err();
         let details = rate_limit_message(py, &direct);
         assert_eq!(details, rate_limit_message(py, &awaited));
-        assert_eq!(parse(&details), parse(r#"["pool",5.0,false,["a"],[]]"#));
+        assert_eq!(parse(&details), parse(r#"["pool",5.0,false,["b"],[]]"#));
     });
 }
 
