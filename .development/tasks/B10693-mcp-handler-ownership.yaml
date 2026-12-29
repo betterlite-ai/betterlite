@@ -146,7 +146,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
-  - "Tool-name prefix reservations released and reused while one configuration load replaces live servers, and OAuth2 metadata discovery started once per accepted definition across staging and publication: B10710. This task keeps main's behavior there."
+  - "Tool-name prefix selection and reservation across reloads (reuse of a vacated prefix within one load, overlapping loads that choose from separate snapshots) and OAuth2 discovery state across staging and publication (resetting live slots while the replacement is only staged, delayed responses from the previous server, one attempt per accepted definition): B10710. This task keeps main's behavior there."
   - B10660 owns REST dispatch, discovery, logging and authorization. Keep their contracts and the shared owner store intact.
   - Leave OpenAPI parsing, short prefix hashing and database schemas unchanged.
 pitfalls:
