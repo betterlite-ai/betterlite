@@ -272,17 +272,13 @@ async fn read_limited_text(address: SocketAddr, count: &AtomicUsize) {
 
 fn assert_text_route(stream: &Py<PyAny>) {
     let raw = Python::attach(|py| {
-        stream
-            .bind(py)
-            .call_method0("hidden_params")?
-            .extract::<String>()
+        let value = stream.bind(py).call_method0("hidden_params")?;
+        value.extract::<String>()
     })
     .unwrap();
     let hidden = arguments(&raw);
-    assert_eq!(
-        hidden.get("model_id"),
-        Some(&Json::Text("first".to_owned()))
-    );
+    let model_id = Json::Text("first".to_owned());
+    assert_eq!(hidden.get("model_id"), Some(&model_id));
     let headers = hidden.get("additional_headers").unwrap();
     let value = |key| object_field(headers, key).unwrap();
     let number = |count: i64| Json::Number(Number::from(count));
@@ -392,10 +388,8 @@ async fn endpoint_text_stream_error(
     assert!(!payload.contains_key("response_headers"));
     let cooled = assert_attempt_counts(&router, TEXT_MODEL, true, AttemptLeg::Async).await;
     assert!(cooled.is_empty());
-    assert_eq!(
-        router.caches.counters.read(&endpoint_keys(TEXT_MODEL).tpm),
-        None
-    );
+    let counters = &router.caches.counters;
+    assert_eq!(counters.read(&endpoint_keys(TEXT_MODEL).tpm), None);
 }
 
 fn assert_text_error(payload: &RequestMap, class: &str, status: u16, kind: &str) {
@@ -437,12 +431,8 @@ async fn text_policy_failure(body: &str, message: &str) -> (NativeRouter, Reques
 async fn endpoint_text_malformed_json(#[case] data: &str, #[case] message: &str) {
     let body = format!("{TEXT_DELTA}\n\ndata: {data}\n\n");
     let (router, payload) = text_policy_failure(&body, message).await;
-    assert_text_error(
-        &payload,
-        "InternalServerError",
-        500,
-        "internal_server_error",
-    );
+    let kind = "internal_server_error";
+    assert_text_error(&payload, "InternalServerError", 500, kind);
     let cooled = assert_attempt_counts(&router, TEXT_MODEL, true, AttemptLeg::Async).await;
     assert!(cooled.is_empty());
 }
@@ -483,9 +473,7 @@ async fn endpoint_text_repetition(
 async fn endpoint_text_stream_eof(#[case] tail: &str, #[case] tokens: i64) {
     let prefix = text_stream_body("", false);
     let body = format!("{}{tail}", prefix.trim_end_matches("data: [DONE]\n\n"));
-    let headers = [("content-type", "text/event-stream")];
-    let server = serve(reply("200 OK", &headers, &body), Duration::ZERO).unwrap();
-    let (router, result) = routed_text_stream(server).await;
+    let (router, result) = routed_text_stream(complete_sse(&body)).await;
     assert_completed_text(&router, result, "stop", tokens).await;
 }
 
@@ -532,22 +520,16 @@ async fn endpoint_text_stream_failure(#[case] server: Serving, #[case] message: 
 
 async fn assert_iteration_failure(router: &NativeRouter, error: &PyErr, message: &str) {
     let payload = text_error_payload(error, message);
-    assert_text_error(
-        &payload,
-        "InternalServerError",
-        500,
-        "internal_server_error",
-    );
+    let kind = "internal_server_error";
+    assert_text_error(&payload, "InternalServerError", 500, kind);
     let body = payload.get("body").unwrap();
     for field in ["param", "code"] {
         assert!(matches!(object_field(body, field), None | Some(Json::Null)));
     }
     let cooled = assert_attempt_counts(router, TEXT_MODEL, true, AttemptLeg::Async).await;
     assert!(cooled.is_empty());
-    assert_eq!(
-        router.caches.counters.read(&endpoint_keys(TEXT_MODEL).tpm),
-        None
-    );
+    let counters = &router.caches.counters;
+    assert_eq!(counters.read(&endpoint_keys(TEXT_MODEL).tpm), None);
 }
 
 fn complete_sse(body: &str) -> Serving {
@@ -669,6 +651,7 @@ enum TextTail {
     Stalled,
     Corrupt,
     Progress,
+    Limited,
 }
 
 async fn send_text_tail(socket: &mut AsyncSocket, tail: TextTail) {
@@ -708,6 +691,7 @@ async fn send_text_tail(socket: &mut AsyncSocket, tail: TextTail) {
 #[case::stalled(TextTail::Stalled)]
 #[case::corrupt(TextTail::Corrupt)]
 #[case::progress(TextTail::Progress)]
+#[case::limited(TextTail::Limited)]
 #[tokio::test]
 async fn endpoint_text_stream_deadline(#[case] tail: TextTail) {
     use futures_util::future::join;
@@ -720,12 +704,28 @@ async fn endpoint_text_stream_deadline(#[case] tail: TextTail) {
         let (mut socket, _) = listener.accept().await.unwrap();
         let mut buf = [0_u8; 4096];
         assert_ne!(socket.read(&mut buf).await.unwrap(), 0);
-        send_text_tail(&mut socket, tail).await;
+        if matches!(tail, TextTail::Limited) {
+            let head = b"HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n";
+            socket.write_all(head).await.unwrap();
+            let body = br#"{"error":{"message":"rate limit reached","type":"rate_limit_error"}}"#;
+            for chunk in body.chunks(24) {
+                socket.write_all(chunk).await.unwrap();
+                sleep(Duration::from_millis(600)).await;
+            }
+            socket.shutdown().await.unwrap();
+        } else {
+            send_text_tail(&mut socket, tail).await;
+        }
         socket
     };
     let call = join(upstream, run_async_text(assembly, args));
     let (_socket, (router, result)) = timeout(Duration::from_secs(10), call).await.unwrap();
     let message = match tail {
+        TextTail::Limited => {
+            let payload = text_error_payload(&result.unwrap_err(), "rate limit reached");
+            assert_text_error(&payload, "RateLimitError", 429, "");
+            return assert_no_text_attempt(&router).await;
+        }
         TextTail::Stalled => "deadline has elapsed",
         TextTail::Corrupt => "the request failed",
         TextTail::Progress => return assert_completed_text(&router, result, "stop", 9).await,
@@ -794,15 +794,9 @@ fn text_open_error(name: &str, model: &str, address: SocketAddr) -> super::Nativ
 #[case::blocking("text_completion", TEXT_MODEL)]
 fn endpoint_text_stream_invalid(#[case] name: &str, #[case] model: &str) {
     let body = r#"{"error":{"message":"invalid prompt","type":"invalid_request_error","param":"prompt","code":"invalid_value"}}"#;
-    let server = serve(
-        reply(
-            "400 Bad Request",
-            &[("content-type", "application/json")],
-            body,
-        ),
-        Duration::ZERO,
-    )
-    .unwrap();
+    let headers = [("content-type", "application/json")];
+    let response = reply("400 Bad Request", &headers, body);
+    let server = serve(response, Duration::ZERO).unwrap();
     let payload = text_open_error(name, model, server.address);
     server.finish().unwrap();
     assert_eq!(payload.status_code, Some(400));
@@ -828,15 +822,9 @@ fn endpoint_text_stream_invalid(#[case] name: &str, #[case] model: &str) {
 
 #[rstest]
 fn endpoint_text_stream_timeout(#[values("atext_completion", "text_completion")] name: &str) {
-    let server = serve(
-        reply(
-            "200 OK",
-            &[("content-type", "text/event-stream")],
-            TEXT_DELTA,
-        ),
-        Duration::from_secs(2),
-    )
-    .unwrap();
+    let headers = [("content-type", "text/event-stream")];
+    let response = reply("200 OK", &headers, TEXT_DELTA);
+    let server = serve(response, Duration::from_secs(2)).unwrap();
     let payload = text_open_error(name, TEXT_MODEL, server.address);
     server.finish().unwrap();
     assert_eq!(payload.kind, "Timeout");

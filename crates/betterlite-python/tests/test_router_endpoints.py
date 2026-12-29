@@ -59,6 +59,7 @@ class Reference(Protocol):
 
 
 LITELLM: Reference = importlib.import_module("litellm")
+EVENTS: TypeAdapter[ResponseStream] = TypeAdapter(InstanceOf[ResponseStream])
 TEXT_REPLY: TypeAdapter[models.TextCompletionResponse] = TypeAdapter(
     InstanceOf[models.TextCompletionResponse],
 )
@@ -134,7 +135,6 @@ def test_names_arguments() -> None:
         "file": {"filename": "file", "content_type": None, "data_base64": "AP8="},
         "_file_encoding": "base64", "timeout": 1.5, "stream": False,
     }
-
 
 def test_calls_media() -> None:
     with closing(EndpointServer()) as server:
@@ -345,7 +345,6 @@ def test_calls_text_timeout() -> None:
         assert raised.value.status_code == HTTPStatus.REQUEST_TIMEOUT
         assert not server.calls
 
-
 def test_calls_vector_search() -> None:
     with vector.VectorServer() as server:
         router = router_for(server.url, "gpt-4o")
@@ -369,26 +368,19 @@ def test_calls_vector_search() -> None:
 
 
 async def read_events(router: RouterEndpoints) -> list[str]:
-    stream = await router.aresponses(model="public", input="hi", stream=True)
-    match stream:
-        case ResponseStream():
-            events = [event async for event in stream]
-            await stream.aclose()
-            return [str(item.get("delta")) for item in events if item.get("delta") is not None]
-        case object():
-            pytest.fail("expected a stream")
+    answer = await router.aresponses(model="public", input="hi", stream=True)
+    stream = EVENTS.validate_python(answer)
+    events = [event async for event in stream]
+    await stream.aclose()
+    return [str(item.get("delta")) for item in events if item.get("delta") is not None]
 
 def test_calls_response_stream() -> None:
     with ResponsesServer() as server:
         router = router_for(server.url, GOOD_MODEL)
         assert asyncio.run(read_events(router)) == list(DELTAS)
-        match router.responses(model="public", input="hi", stream=True):
-            case ResponseStream() as stream:
-                deltas = [e.get("delta") for e in stream if e.get("delta") is not None]
-                assert deltas == list(DELTAS)
-                stream.close()
-            case object():
-                pytest.fail("expected sync responses events")
+        stream = EVENTS.validate_python(router.responses(model="public", input="hi", stream=True))
+        assert [e.get("delta") for e in stream if e.get("delta") is not None] == list(DELTAS)
+        stream.close()
         assert [call["path"] for call in server.calls] == [RESPONSES_PATH] * 2
 
 
@@ -432,6 +424,11 @@ async def text_parts(router: RouterEndpoints, limits: dict[str, int]) -> list[st
             assert usage.prompt_tokens_details.cached_tokens == 1
             assert usage.completion_tokens_details is not None
             assert usage.completion_tokens_details.reasoning_tokens == 1
+            assert usage.server_tool_use is not None
+            assert usage.server_tool_use.web_search_requests == 1
+            cache = ("cache_creation_input_tokens", "cache_read_input_tokens")
+            for field in (*cache, "inference_geo", "speed"):
+                assert usage[field] == text.USAGE[field]
             expected_cost = 5e-6
             assert usage.cost == expected_cost
             return [chunk.choices[0].text for chunk in chunks]
@@ -459,8 +456,14 @@ def test_calls_chat_text(mode: str) -> None:
 
 @pytest.mark.parametrize("complete", [False, True])
 def test_calls_text_stream(monkeypatch: pytest.MonkeyPatch, *, complete: bool) -> None:
-    monkeypatch.setitem(text.USAGE, "prompt_tokens_details", {"cached_tokens": 1})
-    monkeypatch.setitem(text.USAGE, "completion_tokens_details", {"reasoning_tokens": 1})
+    details: dict[str, JsonValue] = {
+        "prompt_tokens_details": {"cached_tokens": 1},
+        "completion_tokens_details": {"reasoning_tokens": 1},
+        "server_tool_use": {"web_search_requests": 1}, "inference_geo": "us", "speed": "fast",
+        "cache_creation_input_tokens": 1, "cache_read_input_tokens": 1,
+    }
+    for key, value in details.items():
+        monkeypatch.setitem(text.USAGE, key, value)
     with closing(text.TextServer()) as server:
         limits = {"rpm": 10, "tpm": 100}
         router = router_for(server.url, text.TEXT_MODEL, limits=limits)
@@ -473,7 +476,6 @@ def test_calls_text_stream(monkeypatch: pytest.MonkeyPatch, *, complete: bool) -
             case object():
                 pytest.fail("expected a blocking stream")
         assert asyncio.run(text_parts(router, limits))[: len(expected)] == expected
-
 
 def test_calls_batch_operations() -> None:
     with batch.BatchServer() as create, ListServer() as pages:
@@ -912,7 +914,6 @@ def test_calls_responses_error() -> None:
             asyncio.run(router.aresponses(model="public", input="hi"))
         assert raised.value.status_code == HTTPStatus.UNAUTHORIZED
 
-
 def test_calls_hidden_params() -> None:
     fields: dict[str, JsonValue] = {
         "id": "cntr_1", "object": "container", "created_at": 1, "status": "active",
@@ -940,7 +941,6 @@ def test_calls_bytes(kind: str) -> None:
 def test_calls_plain_json(wire: str, expected: str) -> None:
     result = answer_from("allm_passthrough_route", wire)
     assert json.dumps(result, separators=(",", ":")) == expected
-
 
 def test_calls_container_server() -> None:
     with closing(ContainerServer()) as server:
