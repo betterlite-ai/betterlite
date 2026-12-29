@@ -1,3 +1,4 @@
+use betterlite_sdk::router_completion::types::RouterError;
 use betterlite_streaming::stream_chunk_shaping::records::Usage as TextUsage;
 use rust_decimal::Decimal as TextCost;
 
@@ -342,20 +343,16 @@ async fn endpoint_text_stream_chat(#[case] options: &str, #[case] output: TextRe
 
 fn assert_chat_fields(body: &str, options: &str) -> Json {
     let request = arguments(body);
-    let want = arguments(
+    let mut want = arguments(
         r#"{"model":"gpt-4o","messages":[{"role":"user","content":"cat"}],"stream":true,"temperature":0,"max_tokens":24}"#,
     );
-    for (name, value) in want {
-        assert_eq!(request.get(&name), Some(&value), "{name}");
-    }
     let include_usage = options != HIDE_USAGE;
     let expected = Json::Object(RequestMap::from([(
         "include_usage".to_owned(),
         Json::Bool(include_usage),
     )]));
-    assert_eq!(request.get("stream_options"), Some(&expected));
-    assert!(!request.contains_key("prompt"));
-    assert!(!request.contains_key("_router_text_pricing"));
+    want.insert("stream_options".to_owned(), expected.clone());
+    assert_eq!(request, want);
     expected
 }
 
@@ -476,13 +473,9 @@ async fn endpoint_text_stream_chat_params(
     assert!(sent.line.starts_with("POST /v1/chat/completions "));
     let request = arguments(&sent.body);
     let expected = arguments(&format!(
-        r#"{{"messages":{messages},"max_completion_tokens":22,"service_tier":"priority","extension":"test","prompt_cache_retention":"24h","stream_options":{{"include_usage":true,"include_obfuscation":false}}}}"#
+        r#"{{"model":"gpt-4o","stream":true,"messages":{messages},"max_completion_tokens":22,"service_tier":"priority","extension":"test","prompt_cache_retention":"24h","stream_options":{{"include_usage":true,"include_obfuscation":false}}}}"#
     ));
-    for (name, value) in expected {
-        assert_eq!(request.get(&name), Some(&value), "{name}");
-    }
-    assert!(!request.contains_key("extra_body"));
-    assert!(!request.contains_key("allowed_openai_params"));
+    assert_eq!(request, expected);
 }
 
 #[tokio::test]
@@ -542,6 +535,25 @@ async fn endpoint_text_stream_dropped(#[case] options: &str) {
 )]
 #[test]
 fn endpoint_text_stream_plan(#[case] args: &str, #[case] expected: Option<bool>) {
+    let request = text_plan(args).unwrap();
+    assert!(!request.contains_key("_routed_async_text"));
+    let plan = request.get("_router_text_pricing");
+    let chat = plan.map(|value| object_field(value, "chat") == Some(&Json::Bool(true)));
+    assert_eq!(chat, expected);
+}
+
+#[rstest]
+#[case::base(r#""base_model":42"#, "base_model")]
+#[case::metadata(r#""litellm_metadata":"wrong""#, "litellm_metadata")]
+#[test]
+fn endpoint_text_stream_bad_price(#[case] value: &str, #[case] field: &str) {
+    let args = format!(r#"{{"_routed_async_text":true,"stream":true,{value}}}"#);
+    let failure = text_plan(&args).unwrap_err();
+    assert_eq!(failure.class.metadata().status_code, 400);
+    assert!(failure.to_string().contains(field));
+}
+
+fn text_plan(args: &str) -> Result<RequestMap, RouterError> {
     use betterlite_sdk::router_completion::types::Deployment;
     let (assembled, _) = endpoint_assembly(CHAT_MODEL, "http://localhost/v1");
     let deployment = Deployment {
@@ -551,11 +563,8 @@ fn endpoint_text_stream_plan(#[case] args: &str, #[case] expected: Option<bool>)
     };
     let mut request = arguments(args);
     let clients = &assembled.completion.parts.clients;
-    clients.update(&deployment, &mut request).unwrap();
-    assert!(!request.contains_key("_routed_async_text"));
-    let plan = request.get("_router_text_pricing");
-    let chat = plan.map(|value| object_field(value, "chat") == Some(&Json::Bool(true)));
-    assert_eq!(chat, expected);
+    clients.update(&deployment, &mut request)?;
+    Ok(request)
 }
 
 #[test]

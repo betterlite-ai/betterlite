@@ -1,6 +1,8 @@
 use std::sync::{Arc, PoisonError};
 
+use betterlite_core::cost::recording::identity::PreparationError;
 use betterlite_core::cost::recording::identity::metadata::{base_model, uses_custom_pricing};
+use betterlite_error::error::{ErrorClass, details::ResponseDetails};
 use betterlite_logging::datadog_llm_obs::values::as_text;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -16,7 +18,7 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::DeploymentClients;
 use betterlite_sdk::router_completion::types::{Deployment, DeploymentSlot, RouterError};
 
-use super::error_classes::parallel_limit_error;
+use super::error_classes::{context, parallel_limit_error};
 use super::errors::{EXCLUDED_IDS, RETRY_SKIPPED, integer, list, object, text};
 use crate::call_ports::deployments::GenericDeploymentsAdapter;
 use crate::router_source::RouterSource;
@@ -29,14 +31,14 @@ fn text_pricing(
     request: &mut RequestMap,
     effective: &RequestMap,
     registered: &JsonObject,
-) -> Result<(), RouterError> {
+) -> Result<(), PreparationError> {
     let model = text(&deployment.litellm_params, "model").unwrap_or_default();
     let id = text(&deployment.model_info, "id").unwrap_or_default();
     let provider = model.split_once('/').map_or("openai", |(name, _)| name);
     let mut prices = build_custom_pricing_entry(provider, &object(registered, id), None);
     let merged = build_custom_pricing_entry(provider, effective, None);
-    let custom = uses_custom_pricing(effective).map_err(|error| error.to_string())?;
-    let base = base_model(effective).map_err(|error| error.to_string())?;
+    let custom = uses_custom_pricing(effective)?;
+    let base = base_model(effective)?;
     let seconds = ["input_cost_per_second", "output_cost_per_second"];
     if merged.contains_key("input_cost_per_token") && merged.contains_key("output_cost_per_token")
         || merged.contains_key("cost_per_second")
@@ -269,7 +271,11 @@ impl DeploymentClients for ClientsAdapter {
         }
         let guard = router.registry.lock();
         let registry = guard.unwrap_or_else(PoisonError::into_inner);
-        text_pricing(deployment, request, &effective, &registry.model_cost)
+        text_pricing(deployment, request, &effective, &registry.model_cost).map_err(|error| {
+            let details = context(error.to_string(), Some(&deployment.model_name), None);
+            let response = ResponseDetails::<400>::from(details);
+            RouterError::from(ErrorClass::BadRequest(Box::new(response)))
+        })
     }
 
     fn sync_client(&self, deployment: &Deployment, request: &RequestMap) -> Json {
