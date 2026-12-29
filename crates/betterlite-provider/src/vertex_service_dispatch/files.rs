@@ -178,7 +178,7 @@ pub fn file_deployment(
     }
     let field = |key: &str| Some(fields.get(key)?.expose_secret().to_owned());
     let settings = &config.sections.vertex_credential_sources;
-    let mut deployment = VertexServicePrepared::configured(settings, base, &field)?;
+    let mut deployment = VertexServicePrepared::configured(settings, base, &|key| Ok(field(key)))?;
     let legacy = "allow_legacy_cloud_file_ids";
     let account =
         field("vertex_credentials").or_else(|| environment.get("VERTEXAI_CREDENTIALS").cloned());

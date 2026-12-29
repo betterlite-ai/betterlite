@@ -140,12 +140,16 @@ impl Providers<'_> {
         let config = &self.0.config;
         let shared = &self.0.shared;
         let mut snapshot = upload.params.credentials.clone().unwrap_or_default();
-        file_pins(shared, &mut snapshot).map_err(internal)?;
-        let base = upload.api_base.map(str::to_owned);
+        let mut headers = Some(upload.headers.into_iter().collect());
+        let resolved = file_pins(shared, &mut snapshot, &mut headers).map_err(internal)?;
+        let base = upload.api_base.filter(|_| !resolved).map(str::to_owned);
         let mut entry = file_deployment(config, &shared.environment, Some(&snapshot), base)
             .map_err(internal)?;
-        entry.storage.api_key = snapshot.values.get("api_key").or(upload.api_key).cloned();
-        entry.storage.headers = upload.headers.into_iter().collect();
+        entry.storage.api_key = snapshot
+            .values
+            .remove("api_key")
+            .or_else(|| upload.api_key.filter(|_| !resolved).cloned());
+        entry.storage.headers = headers.unwrap_or_default();
         let data = upload.data.file;
         let file = FileData::Tuple3 {
             filename: data.filename,

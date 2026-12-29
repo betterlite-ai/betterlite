@@ -51,12 +51,22 @@ impl Retrieval {
         params: &Params,
         search: bool,
     ) -> Result<VertexServicePrepared, NativeError> {
-        VertexServicePrepared::configured(settings, None, &|key| {
-            let value = params.get(key).filter(|_| search || key == "api_base")?;
+        VertexServicePrepared::configured(settings, None, &|field| {
+            let Some(value) = params.get(field).filter(|_| search || field == "api_base") else {
+                return Ok(None);
+            };
             match value {
-                Text(text) => Some(text.clone()),
-                Object(fields) if key != "api_base" => Some(dumps_object(fields)),
-                Null | Bool(_) | Number(_) | List(_) | Object(_) => None,
+                Null => Ok(None),
+                Text(string) if field != "custom_endpoint" => Ok(Some(string.clone())),
+                Object(document)
+                    if matches!(field, "vertex_credentials" | "vertex_ai_credentials") =>
+                {
+                    Ok(Some(dumps_object(document)))
+                }
+                Bool(flag) if field == "custom_endpoint" => Ok(Some(flag.to_string())),
+                Bool(_) | Number(_) | List(_) | Object(_) | Text(_) => {
+                    Err(NativeError::Setting(field))
+                }
             }
         })
     }

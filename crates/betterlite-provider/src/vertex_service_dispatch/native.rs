@@ -59,6 +59,8 @@ pub struct Generation<'call> {
 pub enum NativeError {
     #[error("a native Vertex service needs a Vertex service request and deployment")]
     Unsupported,
+    #[error("invalid type for Vertex deployment field {0}")]
+    Setting(&'static str),
     Credentials(#[from] CredentialDecodeError),
     Batch(#[from] VertexBatchLifecycleError),
     File(#[from] VertexFilesError),
@@ -149,7 +151,7 @@ impl NativeError {
     #[must_use]
     pub fn status(&self) -> u16 {
         use NativeError::{
-            Agent, Content, Credentials, Encode, Headers, Ingestion, Operation, Transport,
+            Agent, Content, Credentials, Encode, Headers, Ingestion, Operation, Setting, Transport,
             Unsupported, Url,
         };
         match self {
@@ -157,7 +159,7 @@ impl NativeError {
             Self::File(error) => error.status_code().unwrap_or(500),
             Self::Operation(OperationError::Provider { response }) => response.status,
             Credentials(_) | Agent(_) | Ingestion(_) | Content(_) | Headers(_) | Operation(_)
-            | Url(_) | Encode(_) | Transport(_) | Unsupported => 500,
+            | Url(_) | Encode(_) | Transport(_) | Unsupported | Setting(_) => 500,
         }
     }
 }
@@ -192,18 +194,18 @@ impl Deployment {
     pub fn configured(
         settings: &VertexSettings,
         base: Option<String>,
-        field: &dyn Fn(&str) -> Option<String>,
+        field: &dyn Fn(&'static str) -> Result<Option<String>, NativeError>,
     ) -> Result<Self, NativeError> {
-        let pick = |key, alias| field(key).or_else(|| field(alias));
+        let pick = |key, alias| Ok::<_, NativeError>(field(key)?.or(field(alias)?));
         let mut deployment = Self::resolved(
-            field("api_base").or(base),
-            pick("vertex_project", "vertex_ai_project").or_else(|| settings.project.clone()),
-            pick("vertex_location", "vertex_ai_location").or_else(|| settings.location.clone()),
-            pick("vertex_credentials", "vertex_ai_credentials"),
+            field("api_base")?.or(base),
+            pick("vertex_project", "vertex_ai_project")?.or_else(|| settings.project.clone()),
+            pick("vertex_location", "vertex_ai_location")?.or_else(|| settings.location.clone()),
+            pick("vertex_credentials", "vertex_ai_credentials")?,
         )?;
         let fallback = || settings.credentials.clone().map(Arc::new);
         deployment.credentials = deployment.credentials.or_else(fallback);
-        deployment.custom_endpoint = field("custom_endpoint").as_deref() == Some("true");
+        deployment.custom_endpoint = field("custom_endpoint")?.as_deref() == Some("true");
         Ok(deployment)
     }
 }

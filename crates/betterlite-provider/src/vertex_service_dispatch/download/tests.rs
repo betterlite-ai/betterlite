@@ -10,7 +10,7 @@ use std::time::Duration;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
-use betterlite_config::types::ProxyTrust;
+use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_core::api::file_content_stream::target::{
     ContentLogger, ContentMode, ContentOperation, ContentReply, GenericContent, NewLogger,
 };
@@ -46,6 +46,13 @@ fn client() -> ProxiedClient {
     ProxiedClient::outbound(&Arc::new(policy)).unwrap()
 }
 
+fn config() -> Arc<Config> {
+    let loader = ConfigLoader {
+        lookup: BTreeMap::new(),
+    };
+    Arc::new(loader.load("").unwrap())
+}
+
 struct RecordedMint(AtomicUsize);
 
 impl MintAccessToken for RecordedMint {
@@ -66,40 +73,37 @@ impl MintAccessToken for RecordedMint {
 
 #[rstest]
 #[case::cache(None, Some("Bearer cache-token"), 1)]
-#[case::supplied(Some(SecretString::from("provided")), None, 0)]
+#[case::supplied(
+    Some(SecretString::from("provided")),
+    Some("Bearer configured-header"),
+    0
+)]
 #[tokio::test]
 async fn stream_uses_selected_vertex_auth(
     #[case] api_key: Option<SecretString>,
     #[case] authorization: Option<&str>,
     #[case] mints: usize,
 ) {
-    let tokens = RecordedMint(AtomicUsize::new(0));
-    let config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load("")
-    .unwrap();
+    let tokens = Arc::new(RecordedMint(AtomicUsize::new(0)));
     let download = Download {
-        config: &config,
-        environment: &BTreeMap::new(),
-        client: &client(),
-        credentials: &tokens,
-        buffered_auth: &GoogleCloudAuth::default(),
-        now: 10,
+        config: config(),
+        client: client(),
+        environment: Arc::new(BTreeMap::new()),
+        credentials: Arc::<RecordedMint>::clone(&tokens),
+        buffered_auth: GoogleCloudAuth::default(),
+        clock: || 10_u64,
         next_id: Uuid::nil,
     };
-    let entry = VertexServicePrepared::resolved(
-        None,
-        Some("selected".to_owned()),
-        None,
-        Some("selected.json".to_owned()),
-    )
-    .unwrap();
+    let entry = selected_stream_deployment();
     let mut content = content_fixture(None);
     content.params.api_key = api_key;
-    content
-        .headers
-        .insert("x-goog-user-project".to_owned(), "billing".to_owned());
+    content.headers = BTreeMap::from([
+        (
+            "Authorization".to_owned(),
+            "Bearer configured-header".to_owned(),
+        ),
+        ("x-goog-user-project".to_owned(), "billing".to_owned()),
+    ]);
     let headers = download.stream_headers(&entry, &content).await.unwrap();
     assert_eq!(
         headers
@@ -111,9 +115,19 @@ async fn stream_uses_selected_vertex_auth(
     assert_eq!(tokens.0.load(Ordering::Relaxed), mints);
 }
 
+fn selected_stream_deployment() -> VertexServicePrepared {
+    VertexServicePrepared::resolved(
+        None,
+        Some("selected".to_owned()),
+        None,
+        Some("selected.json".to_owned()),
+    )
+    .unwrap()
+}
+
 fn content_fixture(
     trusted: Option<&TrustedCredentials>,
-) -> GenericContent<'_, FileProviderConfig, ()> {
+) -> GenericContent<'_, FileProviderConfig, Download> {
     GenericContent {
         config: FileProviderConfig::VertexAi,
         params: ContentParams::default(),
@@ -175,11 +189,6 @@ async fn downloads_use_the_selected_bucket_and_mock_transport(
 }
 
 async fn mock_download(bucket: &str, streaming: bool) -> Result<ContentReply, DownloadError> {
-    let config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load("")
-    .unwrap();
     let env = BTreeMap::from([
         ("GCS_MOCK".to_owned(), "true".to_owned()),
         ("GCS_MOCK_LATENCY_MS".to_owned(), "0".to_owned()),
@@ -189,7 +198,6 @@ async fn mock_download(bucket: &str, streaming: bool) -> Result<ContentReply, Do
         values: BTreeMap::from([("gcs_bucket_name".to_owned(), SecretString::from("docs"))]),
     };
     let content = content_fixture(Some(&trusted));
-    let http = client();
     let request = FileContentRequest {
         file_id: format!("gs://{bucket}/litellm-vertex-files/f"),
         extra_headers: IndexMap::new(),
@@ -198,14 +206,14 @@ async fn mock_download(bucket: &str, streaming: bool) -> Result<ContentReply, Do
     };
     let operation = read_operation(&request, streaming);
     let download = Download {
-        config: &config,
-        environment: &env,
-        client: &http,
-        credentials: &ProjectOnlyMint {
+        config: config(),
+        client: client(),
+        environment: Arc::new(env),
+        credentials: Arc::new(ProjectOnlyMint {
             project: "mock".to_owned(),
-        },
-        buffered_auth: &GoogleCloudAuth::default(),
-        now: 10,
+        }),
+        buffered_auth: GoogleCloudAuth::default(),
+        clock: || 10_u64,
         next_id: Uuid::nil,
     };
     download.read(&content, operation).await

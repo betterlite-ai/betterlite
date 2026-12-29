@@ -19,7 +19,7 @@ use crate::vertex_service_dispatch::retrieval::{Backend, Retrieval};
 #[rstest]
 #[case::create(false, r#""https://rag.example""#, Some("https://rag.example"))]
 #[case::search(true, r#""https://rag.example""#, Some("https://rag.example"))]
-#[case::object_base(true, r#"{"host":"rag.example"}"#, None)]
+#[case::null_base(true, "null", None)]
 fn retrieval_loads_only_applicable_deployment_fields(
     #[case] search: bool,
     #[case] base: &str,
@@ -35,6 +35,28 @@ fn retrieval_loads_only_applicable_deployment_fields(
     assert_eq!(prepared.project.as_deref(), search.then_some("registered"));
     assert_eq!(prepared.location.as_deref(), search.then_some("us-east4"));
     assert_eq!(prepared.credentials.is_some(), search);
+}
+
+#[rstest]
+#[case::credential_list("vertex_credentials", "[]")]
+#[case::alias_list("vertex_ai_credentials", "[]")]
+#[case::project_object("vertex_project", "{}")]
+#[case::region_bool("vertex_ai_location", "true")]
+#[case::base_object("api_base", "{}")]
+#[case::endpoint_text("custom_endpoint", r#""true""#)]
+fn retrieval_rejects_malformed_deployment_fields(#[case] field: &str, #[case] raw: &str) {
+    let params: Params = serde_json::from_str(&format!(r#"{{"{field}":{raw}}}"#)).unwrap();
+    let error = Retrieval::deployment(&VertexSettings::default(), &params, true).unwrap_err();
+    assert!(error.to_string().contains(field));
+}
+
+#[test]
+fn retrieval_validates_aliases_even_with_a_primary_credential() {
+    let params: Params =
+        serde_json::from_str(r#"{"vertex_credentials":"primary.json","vertex_ai_credentials":[]}"#)
+            .unwrap();
+    let error = Retrieval::deployment(&VertexSettings::default(), &params, true).unwrap_err();
+    assert!(error.to_string().contains("vertex_ai_credentials"));
 }
 
 #[rstest]

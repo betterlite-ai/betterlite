@@ -213,7 +213,7 @@ model_list:
         fields.insert("model".to_owned(), Json::Text(name.to_owned()));
     }
     let mut pins = trusted_snapshot(&fields);
-    file_pins(&server.shared, &mut pins).unwrap();
+    file_pins(&server.shared, &mut pins, &mut None).unwrap();
     assert_eq!(
         pins.values["vertex_credentials"].expose_secret(),
         r#"{"project_id": "team"}"#
@@ -376,6 +376,80 @@ fn named_upload() -> String {
             "  model_list:",
             "  credential_list:\n    - credential_name: account\n      credential_info: {}\n      credential_values: {api_base: \"{{upstream}}\", api_key: named-key, vertex_credentials: absent.json}\n  model_list:",
         )
+}
+
+fn cleared_upload() -> String {
+    named_upload()
+        .replace(
+            "gcs_bucket_name: docs",
+            "gcs_bucket_name: docs\n        api_key: inline-key",
+        )
+        .replace(
+            "api_key: named-key, vertex_credentials: absent.json",
+            "api_key: null, gcs_bucket_name: null, bucket_name: selected-docs",
+        )
+}
+
+#[rstest]
+#[case::cleared(cleared_upload(), "selected-docs", "Bearer ")]
+#[case::headers(
+    named_upload().replace("api_key: named-key", "api_key: named-key, extra_headers: {Authorization: 'Bearer configured-header'}"),
+    "docs",
+    "Bearer configured-header"
+)]
+#[tokio::test]
+async fn upload_uses_named_storage_and_authorization(
+    #[case] scenario: String,
+    #[case] bucket: &str,
+    #[case] authorization: &str,
+) {
+    let response = r#"{"id":"test/litellm-vertex-files/f/1","name":"litellm-vertex-files/f","size":"42","timeCreated":"2024-01-01T00:00:00.000000Z"}"#;
+    let server = serve(reply("200 OK", &[], response), Duration::ZERO).unwrap();
+    let gateway = app(&scenario, &format!("http://{}", server.address));
+    call(gateway, upload_request(Some("north")), StatusCode::OK).await;
+    let captured = upstream(server).await;
+    assert!(
+        captured
+            .line
+            .starts_with(&format!("POST /upload/storage/v1/b/{bucket}/o?"))
+    );
+    assert!(captured.head.contains(authorization));
+}
+
+#[rstest]
+#[case::buffered(false)]
+#[case::streamed(true)]
+#[tokio::test]
+async fn content_uses_the_named_bucket_after_clearing_inline_storage(#[case] stream: bool) {
+    let source = cleared_upload().replace(
+        "env: {}",
+        "env: {GCS_MOCK: 'true', GCS_MOCK_LATENCY_MS: '0'}",
+    );
+    let id = encode_file_id_with_model(
+        "gs://selected-docs/litellm-vertex-files/f",
+        "north",
+        RoutingIdType::File,
+    );
+    let request = Request::get(format!("/v1/files/{id}/content?stream={stream}"))
+        .header("authorization", "Bearer oracle-master")
+        .body(Body::empty())
+        .unwrap();
+    call(app(&source, "http://127.0.0.1:1"), request, StatusCode::OK).await;
+}
+
+#[tokio::test]
+async fn named_custom_endpoint_rejects_batch_upload() {
+    let source = named_upload().replace(
+        "api_key: named-key",
+        "api_key: named-key, custom_endpoint: true",
+    );
+    let body = call(
+        app(&source, "http://127.0.0.1:1"),
+        upload_request(Some("north")),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    assert!(body.contains("batch prediction is not supported"), "{body}");
 }
 
 #[tokio::test]

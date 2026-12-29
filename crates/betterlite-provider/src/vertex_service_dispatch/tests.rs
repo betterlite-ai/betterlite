@@ -338,7 +338,7 @@ fn registered_vertex_aliases_override_global_settings() {
     .unwrap();
     let settings = &config.sections.vertex_credential_sources;
     let entry = VertexServicePrepared::configured(settings, None, &|key| {
-        fields.get(key).map(|value| (*value).to_owned())
+        Ok(fields.get(key).map(|value| (*value).to_owned()))
     })
     .unwrap();
     assert_eq!(entry.project.as_deref(), Some("docs-project"));

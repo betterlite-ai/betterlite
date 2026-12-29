@@ -5,7 +5,7 @@ use crate::api::file_provider_selection::FileProviderConfig;
 use betterlite_config::types::Config;
 use betterlite_core::api::batch_provider_cancel::http::sdk_timeout;
 use betterlite_core::api::file_content_stream::target::{
-    ContentOperation, ContentReply, ContentTarget, FileContentDispatch, GenericContent, NewLogger,
+    ContentOperation, ContentReply, GenericContent,
 };
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::ProxiedClient;
@@ -21,7 +21,6 @@ use betterlite_logging::gcs_mock::auth::VertexAuth;
 use betterlite_logging::gcs_mock::client::{GcsHttpClient, GcsMockClient, GcsMockError};
 use betterlite_logging::gcs_mock::request::{GcsReadRequest, GcsRequest};
 use betterlite_models::decisions::Json;
-use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::batches::sdk::{Timeout, TimeoutError};
 use betterlite_openai::files::error::{FilesError, StatusError};
 use betterlite_openai::files::records::FileContentRequest;
@@ -57,68 +56,31 @@ pub enum DownloadError {
     Files(#[from] FilesError),
 }
 
-pub struct Download<'server> {
-    pub config: &'server Config,
-    pub environment: &'server BTreeMap<String, String>,
-    pub client: &'server ProxiedClient,
-    pub credentials: &'server dyn MintAccessToken,
-    pub buffered_auth: &'server GoogleCloudAuth,
-    pub now: i64,
+pub struct Download {
+    pub config: Arc<Config>,
+    pub client: ProxiedClient,
+    pub environment: Arc<BTreeMap<String, String>>,
+    pub credentials: Arc<dyn MintAccessToken>,
+    pub buffered_auth: GoogleCloudAuth,
+    pub clock: fn() -> u64,
     pub next_id: fn() -> Uuid,
 }
 
-pub struct VertexContent<'server, Base> {
-    pub fallback: Base,
-    pub download: Download<'server>,
-}
-
-impl<Base> FileContentDispatch for VertexContent<'_, Base>
-where
-    Base: FileContentDispatch<Config = FileProviderConfig, Client = ()>,
-    Base::Error: From<DownloadError>,
-{
-    type Config = FileProviderConfig;
-    type Client = ();
-    type Logging = Base::Logging;
-    type Error = Base::Error;
-
-    fn files_config(&self, provider: ProviderId) -> Option<Self::Config> {
-        self.fallback.files_config(provider)
-    }
-
-    fn create_logging(&self, seed: &NewLogger) -> Arc<Self::Logging> {
-        self.fallback.create_logging(seed)
-    }
-
-    async fn content(
-        &self,
-        target: ContentTarget<'_, Self::Config, ()>,
-        operation: ContentOperation<'_>,
-    ) -> Result<ContentReply, Self::Error> {
-        if let ContentTarget::Generic(content) = &target
-            && content.config == FileProviderConfig::VertexAi
-        {
-            return Ok(self.download.read(content, operation).await?);
-        }
-        self.fallback.content(target, operation).await
-    }
-}
-
-impl Download<'_> {
+impl Download {
     pub async fn read(
         &self,
-        content: &GenericContent<'_, FileProviderConfig, ()>,
+        content: &GenericContent<'_, FileProviderConfig, Self>,
         operation: ContentOperation<'_>,
     ) -> Result<ContentReply, DownloadError> {
-        let entry = file_deployment(self.config, self.environment, content.trusted, None)?;
+        let entry = file_deployment(&self.config, &self.environment, content.trusted, None)?;
         let storage = &entry.storage;
         let http = PooledGcsClient {
             client: self.client.clone(),
         };
-        let environment = Arc::new(self.environment.clone());
+        let environment = Arc::clone(&self.environment);
         let base = initialize(environment, None, self.buffered_auth.clone(), http)?;
         let mut conversion = ConversionContext {
-            now: self.now,
+            now: i64::try_from((self.clock)()).unwrap_or(i64::MAX),
             ids: Box::new(self.next_id),
         };
         let settings = &self.config.sections.batch_cost_finalize;
@@ -141,7 +103,7 @@ impl Download<'_> {
             self.stream_headers(&entry, content).await?
         };
         let timeout = sdk_timeout(&content.mode.timeout);
-        let stream = open(self.client, &url, headers, timeout, mock).await?;
+        let stream = open(&self.client, &url, headers, timeout, mock).await?;
         Ok(streamed(stream, &url, disabled, conversion, chunk_size)
             .await
             .map_err(|source| FilesError::Body { source })?)
@@ -150,7 +112,7 @@ impl Download<'_> {
     async fn stream_headers(
         &self,
         entry: &VertexServicePrepared,
-        content: &GenericContent<'_, FileProviderConfig, ()>,
+        content: &GenericContent<'_, FileProviderConfig, Self>,
     ) -> Result<HeaderMap, DownloadError> {
         let auth = EnvironmentRequest {
             headers: content.headers.clone(),
@@ -159,7 +121,7 @@ impl Download<'_> {
             project: entry.project.as_deref(),
         };
         Ok(header_map(
-            &validate_environment(auth, self.credentials).await?,
+            &validate_environment(auth, self.credentials.as_ref()).await?,
         )?)
     }
 }
