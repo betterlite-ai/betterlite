@@ -4,9 +4,9 @@ import inspect
 import json
 import threading
 from collections.abc import Iterator
-from contextlib import closing
+from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import ClassVar, Final, Protocol
+from typing import ClassVar, Final, Protocol, TypeVar
 
 import pytest
 from pydantic import InstanceOf, JsonValue, TypeAdapter
@@ -763,14 +763,25 @@ def policy_server() -> Iterator[TextServer]:
         betterlite.drop_params = original
 
 
+TokenError = TypeVar("TokenError", UnsupportedParamsError, InternalServerError)
+
+
+@contextmanager
+def token_limit_error(
+    server: TextServer, expected: type[TokenError], status: int,
+) -> Iterator[None]:
+    with pytest.raises(expected, match="max_completion_tokens") as raised:
+        yield
+    assert raised.value.status_code == status
+    assert not server.calls
+
+
 def test_text_unsupported(policy_server: TextServer) -> None:
-    with pytest.raises(UnsupportedParamsError, match="max_completion_tokens") as raised:
+    with token_limit_error(policy_server, UnsupportedParamsError, BAD_REQUEST):
         text_completion(
             prompt="hi", model=f"{TEXT_PROVIDER}/{TEXT_MODEL}", max_completion_tokens=2,
             drop_params=False, api_key=GOOD_KEY, api_base=policy_server.url,
         )
-    assert raised.value.status_code == BAD_REQUEST
-    assert not policy_server.calls
 
 
 class ToolMock(TypedDict):
@@ -844,14 +855,12 @@ def test_text_parameter_limits(field: str, count: int, length: int) -> None:
 def test_keyword_after_stream_drop(
     policy_server: TextServer, model: str, allowed: list[str],
 ) -> None:
-    with pytest.raises(InternalServerError, match="max_completion_tokens") as buffered:
+    with token_limit_error(policy_server, InternalServerError, CONNECTION_STATUS):
         text_completion(
             model=model, prompt="hi", stream=True, max_completion_tokens=2,
             additional_drop_params=["stream"], allowed_openai_params=[*allowed],
             api_base=policy_server.url, api_key=GOOD_KEY,
         )
-    assert buffered.value.status_code == CONNECTION_STATUS
-    assert not policy_server.calls
 
 
 @pytest.mark.parametrize("provider", ["fireworks_ai", "text-completion-openai"])
