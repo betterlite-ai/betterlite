@@ -2,6 +2,7 @@ use super::super::{GenericError, Json, convert, error::internal, text_reply};
 use super::pricing::Pricing;
 use super::{Output, TextStream, chat::Chat, duration};
 use crate::router_call::streams::FINISH_USAGE;
+use betterlite_core::cost::usage::tiers::resolve_billable_service_tier;
 use betterlite_logging::payload::response::object_field;
 use betterlite_openai::text_completion_execution::http::PendingStream;
 use betterlite_openai::text_completion_stream::shaped_chunk;
@@ -33,7 +34,7 @@ impl Output {
                 .iter()
                 .rev()
                 .find_map(|row| row.service_tier.as_deref().filter(|tier| !tier.is_empty()));
-            fee.set_served_tier(served);
+            fee.service_tier = resolve_billable_service_tier(fee.service_tier.as_deref(), served);
         }
         let request = Request {
             chunks: Some(rows),

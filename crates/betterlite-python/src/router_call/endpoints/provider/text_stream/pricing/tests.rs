@@ -21,6 +21,7 @@ fn fixed_pricing(model: &str, plan: Plan, elapsed: Duration) -> Pricing {
         catalog: CatalogStore::bundled().load(),
         requested: model.to_owned(),
         provider: "openai".to_owned(),
+        service_tier: None,
         plan,
         clock,
     }

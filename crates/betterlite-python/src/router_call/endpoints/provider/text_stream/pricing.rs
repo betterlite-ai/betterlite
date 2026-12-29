@@ -4,7 +4,6 @@ use super::super::{GenericError, convert};
 use betterlite_core::cost::context::{
     CostResponse, IdentityRequest, ProviderInference, billing_model_name,
 };
-use betterlite_core::cost::usage::tiers::resolve_billable_service_tier;
 use betterlite_logging::datadog_llm_obs::values::as_text;
 use betterlite_logging::logging_state::pricing::takes_custom_pricing;
 use betterlite_models::{
@@ -34,7 +33,6 @@ pub(in super::super) struct Plan {
     pub(in super::super) chat: bool,
     base_model: Option<String>,
     prices: RequestMap,
-    service_tier: Option<String>,
 }
 
 pub(super) struct Clock {
@@ -49,6 +47,7 @@ pub(super) struct Pricing {
     plan: Plan,
     clock: Clock,
     provider: String,
+    pub(super) service_tier: Option<String>,
 }
 
 impl Pricing {
@@ -58,26 +57,21 @@ impl Pricing {
         plan: Option<Plan>,
         clock: Clock,
     ) -> Result<(Option<Self>, bool), GenericError> {
-        let Some(mut plan) = plan else {
+        let Some(plan) = plan else {
             return Ok((None, false));
         };
         let options = &request.optional_params;
-        plan.service_tier = options.get("service_tier").map(convert).transpose()?;
         let chat = plan.chat;
         let provider = plan.prices.get("litellm_provider").and_then(as_text);
         let pricing = Self {
             catalog: store.load(),
             requested: request.model.clone().unwrap_or_default(),
             provider: provider.unwrap_or("openai").to_owned(),
+            service_tier: options.get("service_tier").map(convert).transpose()?,
             plan,
             clock,
         };
         Ok((Some(pricing), chat))
-    }
-
-    pub(super) fn set_served_tier(&mut self, served: Option<&str>) {
-        let requested = self.plan.service_tier.as_deref();
-        self.plan.service_tier = resolve_billable_service_tier(requested, served);
     }
 
     fn selected(&self, input: &CostInput<'_>) -> Option<String> {
@@ -121,7 +115,7 @@ impl Pricing {
             usage: &usage,
             prompt_extras: &extras,
             supplied_pricing: None,
-            service_tier: self.plan.service_tier.as_deref(),
+            service_tier: self.service_tier.as_deref(),
             data_residency: None,
             vertex_location: None,
             moment: (self.clock.moment)(),
