@@ -69,6 +69,7 @@ where
         let mut live = self.registry.write().await;
         self.retire_stale(&live.db_servers, &registered);
         self.tools.apply(sink);
+        self.tools.publish(&self.owners);
         live.db_servers = registered;
         drop(live);
         warn_prefixes(&published);
@@ -113,8 +114,11 @@ where
             .retain(|_tool_name, mapped| !owned.contains(&mapped.replace(' ', "_")));
         if has_spec && !prefix_root.is_empty() {
             let separator = &self.builder.prefixes.separator;
-            self.tools
-                .unregister_prefix(&format!("{prefix_root}{separator}"), &owners);
+            self.tools.unregister_prefix(
+                &format!("{prefix_root}{separator}"),
+                &prefix_root,
+                &mut owners,
+            );
         }
     }
 

@@ -468,6 +468,7 @@ async fn staged_handlers_replace_only_their_owners() {
             .contains_key("foo-bar")
     );
     sink.apply(staged);
+    sink.publish(&registry.owners);
     assert_eq!(
         registry.tools.get_tool("foo-bar").unwrap().description,
         "old"
@@ -476,18 +477,22 @@ async fn staged_handlers_replace_only_their_owners() {
 
     let mut owners = registry.owners.read().unwrap().clone();
     owners.mapping.remove("foo-bar");
-    sink.unregister_prefix("foo-", &owners);
+    sink.unregister_prefix("foo-", "foo", &mut owners);
     assert!(registry.tools.get_tool("foo-bar").is_none());
     let surviving = registry.tools.get_tool("foo-bar-listpets").unwrap();
     assert!(Arc::ptr_eq(&surviving.handler, &config_tool.handler));
 }
 
-async fn config_with_petstore() -> McpRegistry {
-    let registry = registry(&config());
-    let path = format!(
+fn petstore_path() -> String {
+    format!(
         "{}/../betterlite-mcp/fuzz/corpus/openapi_spec/petstore.json",
         env!("CARGO_MANIFEST_DIR")
-    );
+    )
+}
+
+async fn config_with_petstore() -> McpRegistry {
+    let registry = registry(&config());
+    let path = petstore_path();
     let servers =
         json!({"foo-bar":{"transport":"http","url":"https://pets.test","spec_path":path}});
     registry
@@ -495,4 +500,42 @@ async fn config_with_petstore() -> McpRegistry {
         .await
         .unwrap();
     registry
+}
+
+#[tokio::test]
+async fn discovery_cannot_retire_a_longer_alias() {
+    use betterlite_mcp::tool_registry::registry::ToolRegistry;
+    struct Catalog(Arc<ToolRegistry>);
+    impl BoxedToolLister for Catalog {
+        fn list_tools<'call>(&'call self, server: &'call MCPServer) -> ListedTools<'call> {
+            Box::pin(async move {
+                if server.fields.server_id != "short" {
+                    return Ok(Vec::new());
+                }
+                Ok(ToolRegistry::to_sdk_tools(&self.0.list_tools(Some("foo-"))))
+            })
+        }
+    }
+    let registry = config_with_petstore().await;
+    let original = registry.tools.get_tool("foo-bar-listpets").unwrap();
+    let row = serde_json::from_value(json!({
+        "server_id":"short","server_name":"foo","url":"https://short.test",
+        "transport":"http","spec_path":petstore_path()
+    }))
+    .unwrap();
+    registry.add(&row).await.unwrap();
+    let tracker = &registry.parts.tasks;
+    tracker.close();
+    tracker.wait().await;
+    tracker.reopen();
+    registry.install_lister(Arc::new(Catalog(Arc::clone(&registry.tools))));
+    tracker.close();
+    tracker.wait().await;
+    let owner = || registry.owners.read().unwrap().mapping["foo-bar-listpets"].clone();
+    assert_eq!(owner(), "foo");
+    registry.reload_servers_from_database().await.unwrap();
+    assert_eq!(owner(), "foo-bar");
+    assert!(registry.tools.get_tool("foo-listpets").is_none());
+    let current = registry.tools.get_tool("foo-bar-listpets").unwrap();
+    assert!(Arc::ptr_eq(&original.handler, &current.handler));
 }

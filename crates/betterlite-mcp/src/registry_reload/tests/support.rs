@@ -188,7 +188,8 @@ impl ToolRegistrySink for FakeSink {
         state.tools.extend(changes.tools);
         state.owners.extend(changes.owners);
     }
-    fn unregister_prefix(&self, prefix: &str, keep: &ToolOwners) {
+    fn publish(&self, _owners: &SharedToolOwners) {}
+    fn unregister_prefix(&self, prefix: &str, _owner: &str, keep: &mut ToolOwners) {
         let mut state = self.state.lock().unwrap();
         state.unregistered.push(prefix.to_owned());
         state

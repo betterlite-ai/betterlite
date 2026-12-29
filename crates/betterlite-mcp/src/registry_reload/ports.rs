@@ -25,7 +25,8 @@ pub trait ToolRegistrySink: OpenApiToolSink {
     #[must_use]
     fn stage(&self) -> Self;
     fn apply(&self, staged: Self);
-    fn unregister_prefix(&self, prefix: &str, keep: &ToolOwners);
+    fn publish(&self, live: &SharedToolOwners);
+    fn unregister_prefix(&self, prefix: &str, owner: &str, keep: &mut ToolOwners);
 }
 
 pub trait CacheInvalidator: Send + Sync {

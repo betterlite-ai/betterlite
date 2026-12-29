@@ -30,7 +30,7 @@ use betterlite_mcp::registry::servers::SharedRegistry;
 use betterlite_mcp::registry_reload::RegistryMutator;
 use betterlite_mcp::registry_reload::cleanup::ToolRoutingCleanup as _;
 use betterlite_mcp::registry_reload::owners::ToolOwnerInitialization as _;
-use betterlite_mcp::registry_reload::ports::SharedToolOwners;
+use betterlite_mcp::registry_reload::ports::{SharedToolOwners, ToolRegistrySink as _};
 use betterlite_mcp::server_build::ServerBuilder;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
@@ -105,7 +105,7 @@ impl McpRegistry {
             servers: held.servers,
             config_servers: RwLock::default(),
             tools: held.tools,
-            owners: held.owners,
+            owners: Arc::default(),
             oauth_metadata: held.oauth_metadata,
             byok_credentials: Arc::new(ByokCredentialCache {
                 max_size: BYOK_CREDENTIAL_CACHE_MAX_SIZE,
@@ -163,6 +163,7 @@ impl McpRegistry {
             id_jag_gap: parts.id_jag_gap.as_deref(),
         };
         loader.load(&config, mcp_aliases.as_ref()).await?;
+        parts.sink.publish(&self.owners);
         self.snapshot_config_servers().await;
         // load_servers_from_config ends with initialize_tool_name_to_mcp_server_name_mapping
         if self.lister.lister.initialized() {

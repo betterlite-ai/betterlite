@@ -134,7 +134,7 @@ impl MetadataFetcher for HttpMetadataFetcher {
     }
 }
 
-// the registry's OpenAPI tools call out through the shared proxied client, and their owners land in the one tool name map
+// Keep registration ownership separate from the routing names learned during discovery.
 pub struct RegistryToolSink {
     pub tools: Arc<ToolRegistry>,
     pub owners: SharedToolOwners,
@@ -187,16 +187,31 @@ impl ToolPrefixSink for RegistryToolSink {
         owners.mapping.extend(batch.mapping.clone());
     }
 
-    fn unregister_prefix(&self, prefix: &str, keep: &ToolOwners) {
+    fn publish(&self, live: &SharedToolOwners) {
+        let mut routes = live.write().unwrap_or_else(PoisonError::into_inner);
+        let registered = self.owners.read().unwrap_or_else(PoisonError::into_inner);
+        routes.mapping.extend(registered.mapping.clone());
+    }
+
+    fn unregister_prefix(&self, prefix: &str, owner: &str, keep: &mut ToolOwners) {
+        let mut registered = self.owners.write().unwrap_or_else(PoisonError::into_inner);
         let tools = self.tools.list_tools(Some(prefix));
-        for tool in &tools {
-            if !keep.mapping.contains_key(&tool.name) {
-                let _removed = self.tools.unregister_tools_with_prefix(&tool.name);
-            }
+        let (retired, remaining): (Vec<_>, Vec<_>) = tools.into_iter().partition(|tool| {
+            registered
+                .mapping
+                .get(&tool.name)
+                .is_some_and(|id| id.replace(' ', "_") == owner)
+        });
+        registered
+            .mapping
+            .retain(|_, id| id.replace(' ', "_") != owner);
+        keep.mapping.extend(registered.mapping.clone());
+        for tool in retired {
+            let _removed = self.tools.unregister_tools_with_prefix(&tool.name);
         }
         // A retired tool's entire name may itself prefix a live handler.
-        for tool in tools {
-            if keep.mapping.contains_key(&tool.name) && self.tools.get_tool(&tool.name).is_none() {
+        for tool in remaining {
+            if self.tools.get_tool(&tool.name).is_none() {
                 install(&self.tools, tool);
             }
         }
