@@ -12,7 +12,7 @@ use betterlite_redis::redis_connection_settings::error::RedisSettingsError;
 use betterlite_redis::redis_connection_settings::model::nodes::ClusterNodeConfig;
 use betterlite_redis::redis_connection_settings::model::scalars::PassthroughValue;
 use betterlite_redis::redis_connection_settings::model::settings::{ClientKind, RedisOverrides};
-use betterlite_redis::redis_connection_settings::resolve::{read_settings, resolve_redis_kwargs};
+use betterlite_redis::redis_connection_settings::resolve::{ClientMode, resolve_redis_kwargs};
 use betterlite_redis_fixture::server::RedisFixture;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::live::fake::live_with_reader;
@@ -424,7 +424,7 @@ async fn live_recheck_adds_the_tls_url_to_the_new_seeds() {
         (REDIS_CLUSTER_NODES, r#"[{"host":"old","port":6377}]"#),
         (
             "REDIS_URL",
-            "rediss://user:secret@alternate:6379/0?username=query&password=other&ssl_check_hostname=yes&ssl_cert_reqs=required",
+            "rediss://user:secret@alternate:6379/0?username=query&password=other&ssl_check_hostname=yes&ssl_cert_reqs=required&ssl_include_verify_flags=[VERIFY_X509_STRICT,VERIFY_X509_PARTIAL_CHAIN]",
         ),
     ]);
     let mut connection =
@@ -652,6 +652,7 @@ async fn live_cluster_url_query_overrides_path_and_socket_options() {
 #[case::tls("redis://127.0.0.1?ssl_min_version=invalid")]
 #[case::protocol("redis://127.0.0.1?protocol=invalid")]
 #[case::flags("redis://127.0.0.1?ssl_include_verify_flags=invalid")]
+#[case::exclude_flags("redis://127.0.0.1?ssl_exclude_verify_flags=invalid")]
 #[tokio::test]
 async fn live_invalid_constructor_pool_url_stops_further_reads(#[case] invalid: &str) {
     let (mut tasks, port) = working_cluster().await;
@@ -829,8 +830,8 @@ async fn live_async_cluster_validation_does_not_abort_sync_construction() {
 #[test]
 fn live_coordination_without_any_target_still_fails() {
     let env = environment(&[]);
-    let pending = read_settings(RedisOverrides::default(), &env).unwrap();
-    let result = pending.for_coordination(ClientKind::Async);
+    let mode = ClientMode::Coordination(ClientKind::Async);
+    let result = resolve_redis_kwargs(RedisOverrides::default(), mode, &env);
     assert!(matches!(result, Err(RedisSettingsError::MissingTarget)));
 }
 

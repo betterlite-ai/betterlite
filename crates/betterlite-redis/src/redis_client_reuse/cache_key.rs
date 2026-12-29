@@ -186,14 +186,12 @@ fn endpoints(args: &RedisOverrides) -> impl Serialize + '_ {
         &args.port,
         &args.db,
         &args.username,
-        args.password
-            .as_ref()
-            .and_then(Option::as_ref)
-            .map(ExposeSecret::expose_secret),
-        args.url
-            .as_ref()
-            .and_then(Option::as_ref)
-            .map(ExposeSecret::expose_secret),
+        [&args.password, &args.url].map(|input| {
+            input
+                .as_ref()
+                .and_then(Option::as_ref)
+                .map(ExposeSecret::expose_secret)
+        }),
         &args.ssl,
         &args.socket_timeout,
         &args.socket_connect_timeout,

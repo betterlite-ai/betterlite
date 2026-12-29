@@ -1,6 +1,8 @@
 mod lookup;
 mod tests;
 
+use std::mem;
+
 use secrecy::{ExposeSecret, SecretString};
 
 use self::lookup::{Coerce, resolve_nodes, resolve_passthrough};
@@ -18,87 +20,40 @@ use super::os_environ::{ReferenceNames, resolve_overrides_os_environ};
 use super::target::resolve_target;
 use super::url_parts::strip_userinfo;
 
+pub enum ClientMode {
+    Standard(ClientKind),
+    Coordination(ClientKind),
+}
+
+impl From<ClientKind> for ClientMode {
+    fn from(value: ClientKind) -> Self {
+        Self::Standard(value)
+    }
+}
+
+impl ClientMode {
+    fn select(
+        self,
+        resolved: Result<Target, RedisSettingsError>,
+        has_nodes: bool,
+    ) -> Result<(ClientKind, Target), RedisSettingsError> {
+        // Coordination selects the cluster constructor by key presence, even before a seed recheck.
+        match self {
+            Self::Coordination(kind) if has_nodes => Ok((kind, Target::Cluster)),
+            Self::Standard(kind) | Self::Coordination(kind) => Ok((kind, resolved?)),
+        }
+    }
+}
+
 // Mirrors litellm._redis._get_redis_client_logic: resolve os.environ/ references, merge, resolve IAM precedence, resolve the target, coerce.
-pub fn resolve_redis_kwargs<E>(
+pub fn resolve_redis_kwargs<E, C>(
     overrides: RedisOverrides,
-    client: ClientKind,
+    mode: C,
     env: &E,
 ) -> Result<RedisConnectionSettings, RedisSettingsError>
 where
     E: EnvironmentLookup,
-{
-    let pending = read_settings(overrides, env)?;
-    let target = pending.target()?;
-    pending.finish(target, client)
-}
-
-pub struct PendingSettings {
-    settings: RedisConnectionSettings,
-    names: ReferenceNames,
-}
-
-impl PendingSettings {
-    // A coordination cache rechecks cluster seeds after validating settings and skips pools on key presence.
-    pub fn for_coordination(
-        self,
-        client: ClientKind,
-    ) -> Result<RedisConnectionSettings, RedisSettingsError> {
-        let target = match self.target() {
-            Err(RedisSettingsError::MissingTarget) if self.settings.startup_nodes.is_some() => {
-                Target::Cluster
-            }
-            result => result?,
-        };
-        self.finish(target, client)
-    }
-
-    fn target(&self) -> Result<Target, RedisSettingsError> {
-        resolve_target(
-            self.settings.startup_nodes.as_deref(),
-            self.settings.sentinel_nodes.as_deref(),
-            self.settings.url.as_ref().map(ExposeSecret::expose_secret),
-            self.settings.host.as_deref(),
-        )
-    }
-
-    fn finish(
-        self,
-        target: Target,
-        client: ClientKind,
-    ) -> Result<RedisConnectionSettings, RedisSettingsError> {
-        let Self {
-            mut settings,
-            names,
-        } = self;
-        apply_credential_provider(&mut settings)?;
-        if target == Target::Url {
-            settings.host = None;
-            settings.port = None;
-            settings.db = None;
-            settings.password = None;
-        }
-        settings.passthrough = settings
-            .passthrough
-            .into_iter()
-            .filter_map(|(name, mut value)| {
-                match coerce_passthrough(&name, &mut value, target, &names) {
-                    Ok(true) => Some(Ok((name, value))),
-                    Ok(false) => None,
-                    Err(error) => Some(Err(error)),
-                }
-            })
-            .collect::<Result<_, _>>()?;
-        filter_passthrough_for_target(target, client, &mut settings.passthrough)?;
-        Ok(settings)
-    }
-}
-
-pub fn read_settings<E>(
-    overrides: RedisOverrides,
-    env: &E,
-) -> Result<PendingSettings, RedisSettingsError>
-where
-    E: EnvironmentLookup,
+    ClientMode: From<C>,
 {
     let (resolved_overrides, reference_names) = resolve_overrides_os_environ(overrides, env);
 
@@ -124,10 +79,44 @@ where
 
     apply_iam_precedence(&resolved_overrides, &mut settings, env, &reference_names)?;
 
-    Ok(PendingSettings {
-        settings,
-        names: reference_names,
-    })
+    let resolved = resolve_target(
+        settings.startup_nodes.as_deref(),
+        settings.sentinel_nodes.as_deref(),
+        settings.url.as_ref().map(ExposeSecret::expose_secret),
+        settings.host.as_deref(),
+    );
+    let (client, target) =
+        ClientMode::from(mode).select(resolved, settings.startup_nodes.is_some())?;
+    apply_credential_provider(&mut settings)?;
+    if settings.url.is_some() && settings.startup_nodes.as_ref().is_none_or(Vec::is_empty) {
+        settings.host = None;
+        settings.port = None;
+        settings.db = None;
+        settings.password = None;
+    }
+    coerce_settings_passthrough(&mut settings, target, client, &reference_names)?;
+    Ok(settings)
+}
+
+fn coerce_settings_passthrough(
+    settings: &mut RedisConnectionSettings,
+    target: Target,
+    client: ClientKind,
+    names: &ReferenceNames,
+) -> Result<(), RedisSettingsError> {
+    let passthrough = mem::take(&mut settings.passthrough);
+    settings.passthrough = passthrough
+        .into_iter()
+        .filter_map(|(name, mut value)| {
+            match coerce_passthrough(&name, &mut value, target, names) {
+                Ok(true) => Some(Ok((name, value))),
+                Ok(false) => None,
+                Err(error) => Some(Err(error)),
+            }
+        })
+        .collect::<Result<_, _>>()?;
+    filter_passthrough_for_target(target, client, &mut settings.passthrough)?;
+    Ok(())
 }
 
 fn merge_settings<E>(
