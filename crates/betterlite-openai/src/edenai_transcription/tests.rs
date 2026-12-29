@@ -389,7 +389,7 @@ fn transform_response_without_json_content_is_the_body_text(#[case] content_type
 
 #[test]
 fn transform_response_refuses_invalid_utf8_in_the_text_path() {
-    let error = transform_response(b"caf\xe9", Some("text/plain")).unwrap_err();
+    let error = transform_response(b"text\xff", Some("text/plain")).unwrap_err();
     assert!(matches!(&error, EdenAiTranscriptionError::Decode(_)));
     assert_eq!(error.status_code(), 502);
 }

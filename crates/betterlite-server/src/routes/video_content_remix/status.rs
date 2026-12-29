@@ -45,6 +45,8 @@ use betterlite_core::api::videos_http_transport::video_config;
 use betterlite_openai::edenai_common::endpoint_url;
 use betterlite_openai::edenai_videos;
 
+type StatusResult<T> = Result<T, ProviderFailure>;
+
 // AsyncHTTPHandler over the gateway's pooled client
 pub(super) struct PooledStatus(ProxiedClient);
 
@@ -252,13 +254,8 @@ impl VideoStatusConfig for Eden {
         .map_err(eden_error)
     }
 
-    fn get_complete_url(
-        &self,
-        _model: &str,
-        api_base: Option<&str>,
-        _params: &Params,
-    ) -> Result<String, ProviderFailure> {
-        Ok(endpoint_url(api_base, "videos", &self.env))
+    fn get_complete_url(&self, _: &str, base: Option<&str>, _: &Params) -> StatusResult<String> {
+        Ok(endpoint_url(base, "videos", &self.env))
     }
 
     // ast-grep-ignore: no-long-names
@@ -267,8 +264,7 @@ impl VideoStatusConfig for Eden {
         id: &str,
         context: VideoRequestContext<'_>,
     ) -> Result<(String, Params), ProviderFailure> {
-        self.openai
-            .transform_video_status_retrieve_request(id, context)
+        OpenAi::transform_video_status_retrieve_request(&self.openai, id, context)
     }
 
     // ast-grep-ignore: no-long-names

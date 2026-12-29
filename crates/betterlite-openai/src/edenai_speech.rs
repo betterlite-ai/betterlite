@@ -1,4 +1,3 @@
-use betterlite_http::proxy::UpstreamResponse;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use secrecy::SecretString;
@@ -96,20 +95,11 @@ pub struct SpeechReply {
     pub response_cost: Option<Decimal>,
 }
 
-impl SpeechReply {
-    pub fn set_response_cost(&mut self) {
-        let headers = self.content.headers.clone().into_iter().collect();
-        self.response_cost = reported_cost_from_headers(&headers);
-    }
-}
-
 #[must_use]
-pub fn transform_response(raw: UpstreamResponse) -> SpeechReply {
-    let content = BinaryContent::from_response(raw);
-    let mut reply = SpeechReply {
+pub fn transform_response(content: BinaryContent) -> SpeechReply {
+    let headers = content.headers.clone().into_iter().collect();
+    SpeechReply {
         content,
-        response_cost: None,
-    };
-    reply.set_response_cost();
-    reply
+        response_cost: reported_cost_from_headers(&headers),
+    }
 }

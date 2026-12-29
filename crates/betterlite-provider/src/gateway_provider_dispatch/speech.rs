@@ -79,17 +79,11 @@ impl Prepared<'_> {
             supplied: None,
         };
         let response = deps.async_text_to_speech_handler(&self.call, log).await?;
-        let mut reply = SpeechReply {
-            content: response.content,
-            response_cost: None,
-        };
-        reply.set_response_cost();
-        Ok(reply)
+        Ok(edenai_speech::transform_response(response.content))
     }
 }
 
 impl TextToSpeechConfig for SpeechPlan {
-    // The empty mapping is already the default of IndexMap.
     #[cfg_attr(test, mutants::skip)]
     fn class_attributes(&self) -> IndexMap<String, ClassAttribute> {
         IndexMap::new()

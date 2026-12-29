@@ -1,5 +1,3 @@
-use std::str::from_utf8;
-
 use betterlite_models::decisions::{HiddenParams, Json};
 use indexmap::IndexMap;
 use secrecy::SecretString;
@@ -16,7 +14,7 @@ use crate::edenai_common::{
     EdenAiEnv, JSON_CONTENT_TYPE, MissingApiKey, authorized_headers, endpoint_url,
     reported_cost_from_bytes, set_response_cost,
 };
-use crate::openai_base_config::{Headers, Object};
+use crate::openai_base_config::Headers;
 use crate::transcription::config::{self, TranscriptionFamily};
 use crate::transcription::decode::{ReplyFormat, decode_transcription_reply};
 use crate::transcription::error::TranscriptionError;
@@ -121,22 +119,16 @@ pub fn transform_response(
     body: &[u8],
     content_type: Option<&str>,
 ) -> Result<TranscriptionReply, EdenAiTranscriptionError> {
-    if !content_type.is_some_and(|kind| kind.contains(JSON_CONTENT_TYPE)) {
-        let text = from_utf8(body).map_err(|source| {
-            EdenAiTranscriptionError::Decode(TranscriptionError::Utf8 { source })
-        })?;
-        return Ok(TranscriptionReply {
-            response: TranscriptionResponse {
-                text: Some(text.to_owned()),
-                extra: Object::new(),
-            },
-            hidden_params: HiddenParams::new(),
-        });
-    }
-    let decoded =
-        decode_transcription_reply(body, Some(JSON_CONTENT_TYPE), ReplyFormat::Transcription)?;
+    let (kind, format) = if content_type.is_some_and(|kind| kind.contains(JSON_CONTENT_TYPE)) {
+        (Some(JSON_CONTENT_TYPE), ReplyFormat::Transcription)
+    } else {
+        (None, ReplyFormat::Text)
+    };
+    let decoded = decode_transcription_reply(body, kind, format)?;
     let mut hidden_params = HiddenParams::new();
-    set_response_cost(&mut hidden_params, reported_cost_from_bytes(body));
+    if !decoded.textual {
+        set_response_cost(&mut hidden_params, reported_cost_from_bytes(body));
+    }
     Ok(TranscriptionReply {
         response: decoded.response,
         hidden_params,

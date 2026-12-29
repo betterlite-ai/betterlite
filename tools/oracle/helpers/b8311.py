@@ -2,10 +2,10 @@ import json
 import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import ClassVar, Final, Literal, NotRequired, TypedDict
+from typing import ClassVar, Final, Literal, NotRequired, Protocol, TypedDict, runtime_checkable
 
 import litellm
-from pydantic import JsonValue, TypeAdapter
+from pydantic import ConfigDict, JsonValue, TypeAdapter
 
 litellm.suppress_debug_info = True
 
@@ -88,6 +88,11 @@ class RequestRecord(TypedDict):
     url: str
     headers: dict[str, str]
     body: dict[str, JsonValue] | None
+
+
+@runtime_checkable
+class SpeechApi(Protocol):
+    def speech(self, **fields: str | int | None) -> object: ...
 
 
 class AnswerHandler(BaseHTTPRequestHandler):
@@ -210,7 +215,8 @@ def speech(case: Case, server: AnswerServer) -> JsonValue:
     text = case.get("input")
     if text is None:
         raise ValueError("the speech case names no input")
-    litellm.speech(
+    api = TypeAdapter(SpeechApi, config=ConfigDict(arbitrary_types_allowed=True))
+    api.validate_python(litellm).speech(
         model=f"{case['provider']}/{case['model']}",
         input=text,
         voice=case.get("voice"),

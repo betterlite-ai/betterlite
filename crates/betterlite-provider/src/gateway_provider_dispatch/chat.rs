@@ -200,12 +200,14 @@ fn edenai<R: Serialize>(
     log: &mut LogContext<'_, '_>,
 ) -> Result<R, DispatchError> {
     let env = EdenAiEnv::from(context.settings);
-    let mut call = CompletionCall::from_context(context);
-    call.api_base = Some(resolve_api_base(context.api_base, &env));
     let key = first_secret([context.api_key, context.settings.api_key]);
-    call.api_key = resolve_api_key(key.as_ref(), &env);
-    call.custom_llm_provider = PROVIDER.to_owned();
-    call.headers = headers_or_global(call.headers, context.settings.headers);
+    let call = CompletionCall {
+        api_base: Some(resolve_api_base(context.api_base, &env)),
+        api_key: resolve_api_key(key.as_ref(), &env),
+        custom_llm_provider: PROVIDER.to_owned(),
+        headers: headers_or_global(context.headers.cloned(), context.settings.headers),
+        ..CompletionCall::from_context(context)
+    };
     let reply = handler.complete(&call)?;
     let original = serde_json::to_value(&reply)
         .and_then(serde_json::from_value)

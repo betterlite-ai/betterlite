@@ -4,6 +4,7 @@ use super::queue::{Eden, Queue};
 use betterlite_core::api::bfl::edit::media::SuppliedMedia;
 use betterlite_core::api::fal::video_results::content::joined_headers;
 use betterlite_core::api::fal::video_results::error::VideoResultsError;
+use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::runway::video_lifecycle::error::VideoLifecycleError;
 use betterlite_core::api::video_generation_call::providers::{
     VideoGenerationConfig, VideoGenerationProviders, openai_video_params,
@@ -23,6 +24,7 @@ use betterlite_core::api::videos_http_transport::video_config::{
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_openai::hosted_vllm_media::videos::{self, VideoFormRequest};
 use betterlite_openai::openai_video_identifiers::multipart::MediaBody;
+use betterlite_openai::videos::create::VideoCreate;
 
 use super::openai::{Failure, OpenAi, form_parts, params_api_key};
 
@@ -204,7 +206,14 @@ impl VideoHttpConfig for Creator {
                 openai.transform_video_create_request(model, prompt, optional_params, context)
             }
             Self::Queued(queue) => queue.create(model, prompt, optional_params, context.api_base),
-            Self::Eden(eden) => eden.create(model, prompt, optional_params, context.api_base),
+            Self::Eden(eden) => {
+                let options: VideoCreate = transcode(optional_params)?;
+                let upload = eden.openai.upload.as_ref();
+                let media = upload.map(|file| MediaBody::Bytes(&file.bytes));
+                let form =
+                    edenai_videos::create_request(model, prompt, context.api_base, &options, media);
+                form_parts(&form.fields, form.files, form.api_base)
+            }
             Self::Hosted(hosted) => hosted.create_request(model, prompt, optional_params, context),
         }
     }
@@ -255,10 +264,10 @@ impl VideoHttpConfig for Creator {
         raw_response: &UpstreamResponse,
         logging_obj: &mut VideoLogging,
     ) -> Result<Vec<u8>, Failure> {
-        if let Self::Queued(queue) = self {
-            return queue.download(raw_response).await;
-        }
-        self.direct_content(raw_response, logging_obj)
+        let Self::Queued(queue) = self else {
+            return self.direct_content(raw_response, logging_obj);
+        };
+        queue.download(raw_response).await
     }
     fn error_facts(&self, error: &Failure) -> ErrorFacts {
         let mut facts = self.openai().error_facts(error);

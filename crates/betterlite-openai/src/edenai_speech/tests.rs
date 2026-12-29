@@ -12,6 +12,7 @@ use super::{
 };
 use crate::api::speech_provider_contract::SpeechVoice;
 use crate::edenai_common::{EDENAI_API_BASE, EDENAI_COST_HEADER, EdenAiEnv};
+use crate::files::records::BinaryContent;
 use crate::openai_base_config::{Headers, Object};
 
 fn key(text: &str) -> SecretString {
@@ -222,28 +223,27 @@ fn transform_request_returns_only_a_dict_body() {
 
 #[test]
 fn binary_reply_keeps_the_audio_and_replaces_or_clears_the_charge() {
-    let mut headers = HeaderMap::new();
-    headers.insert(EDENAI_COST_HEADER, "0.25".parse().unwrap());
-    let mut reply = transform_response(UpstreamResponse {
-        status: 200,
-        headers,
-        body: vec![0, 255, 1],
-    });
-    assert_eq!(reply.content.body, [0, 255, 1]);
-    assert_eq!(reply.response_cost, Some(Decimal::new(25, 2)));
-    reply
-        .content
-        .headers
-        .insert("Cost".to_owned(), "2".to_owned());
-    reply.set_response_cost();
-    assert_eq!(reply.response_cost, Some(Decimal::from(2_i32)));
-    reply.content.headers.clear();
-    reply.set_response_cost();
-    assert_eq!(reply.response_cost, None);
-    reply
-        .content
-        .headers
-        .insert(EDENAI_COST_HEADER.to_owned(), "free".to_owned());
-    reply.set_response_cost();
-    assert_eq!(reply.response_cost, None);
+    let rows = [
+        (
+            Some((EDENAI_COST_HEADER, "0.25")),
+            Some(Decimal::new(25, 2)),
+        ),
+        (Some(("cost", "2")), Some(Decimal::from(2_i32))),
+        (None, None),
+        (Some((EDENAI_COST_HEADER, "free")), None),
+    ];
+    for (header, expected) in rows {
+        let mut headers = HeaderMap::new();
+        if let Some((name, value)) = header {
+            headers.insert(name, value.parse().unwrap());
+        }
+        let content = BinaryContent::from_response(UpstreamResponse {
+            status: 200,
+            headers,
+            body: vec![0, 255, 1],
+        });
+        let reply = transform_response(content);
+        assert_eq!(reply.content.body, [0, 255, 1]);
+        assert_eq!(reply.response_cost, expected);
+    }
 }

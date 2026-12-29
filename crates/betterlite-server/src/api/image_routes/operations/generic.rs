@@ -29,6 +29,7 @@ use secrecy::ExposeSecret as _;
 use url::Url;
 
 use super::super::success::now_seconds;
+use super::GenerationSetup;
 use super::seam::{
     Kept, RouteImageOperations, SecretNames, config_secrets, looked_up, not_supported, text_param,
 };
@@ -71,11 +72,10 @@ pub(super) async fn send(
 }
 
 async fn eden_env(
-    operations: &RouteImageOperations<'_>,
+    setup: &GenerationSetup,
     request: &GenericRequest<'_>,
+    api_base: Option<&str>,
 ) -> Result<EdenAiEnv, Box<RawException>> {
-    let setup = &operations.calls.generation;
-    let api_base = text_param(request.litellm_params, "api_base");
     let key = request
         .api_key
         .filter(|key| !key.expose_secret().is_empty())
@@ -107,16 +107,16 @@ fn eden_failure(
     ))
 }
 
-async fn eden_post(
-    operations: &RouteImageOperations<'_>,
+fn eden_post(
     request: &GenericRequest<'_>,
+    env: &EdenAiEnv,
+    api_base: Option<&str>,
 ) -> Result<OutboundRequest, Box<RawException>> {
-    let env = eden_env(operations, request).await?;
     let input = PlanInput {
         model: request.model.unwrap_or_default(),
-        api_base: text_param(request.litellm_params, "api_base"),
+        api_base,
         api_key: request.api_key,
-        env: &env,
+        env,
         headers: &Headers::new(),
     };
     let options =
@@ -139,7 +139,9 @@ async fn eden_image(
     operations: &RouteImageOperations<'_>,
     request: &GenericRequest<'_>,
 ) -> Result<BranchAnswer, Box<RawException>> {
-    let post = eden_post(operations, request).await?;
+    let api_base = text_param(request.litellm_params, "api_base");
+    let env = eden_env(&operations.calls.generation, request, api_base).await?;
+    let post = eden_post(request, &env, api_base)?;
     let client = &operations.calls.executor.client;
     let raw = client
         .generate(post)

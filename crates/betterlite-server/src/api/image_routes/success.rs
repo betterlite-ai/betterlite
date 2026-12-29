@@ -136,19 +136,14 @@ pub(super) async fn failure_response(
 
 // Only the internal provider response carries _hidden_params. Remove it before the hooks and public body.
 fn reported_cost(reply: &mut Json) -> Option<JsonValue> {
-    let Json::Object(body) = reply else {
-        return None;
-    };
-    let Json::Object(hidden) = body.shift_remove("_hidden_params")? else {
-        return None;
-    };
-    let Json::Object(headers) = hidden.get("additional_headers")? else {
-        return None;
-    };
-    let Json::Number(cost) = headers.get(RESPONSE_COST_HEADER)? else {
-        return None;
-    };
-    Some(JsonValue::Number(cost.clone()))
+    if let Json::Object(body) = reply
+        && let Some(Json::Object(hidden)) = body.shift_remove("_hidden_params")
+        && let Some(Json::Object(headers)) = hidden.get("additional_headers")
+        && let Some(Json::Number(cost)) = headers.get(RESPONSE_COST_HEADER)
+    {
+        return Some(JsonValue::Number(cost.clone()));
+    }
+    None
 }
 
 // image_endpoints calls get_custom_headers with the deployment's identity as the response's hidden params

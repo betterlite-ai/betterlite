@@ -147,6 +147,7 @@ pub fn list_response(
     provider: Option<&str>,
     headers: &Headers,
 ) -> Result<VideoList, EdenAiVideoError> {
-    check_status(status, body, headers)?;
-    Ok(openai_list_response(body, provider)?)
+    check_status(status, body, headers)
+        .map_err(EdenAiVideoError::from)
+        .and_then(|()| openai_list_response(body, provider).map_err(EdenAiVideoError::from))
 }

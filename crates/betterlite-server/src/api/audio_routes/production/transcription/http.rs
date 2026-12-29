@@ -195,16 +195,14 @@ async fn edenai(
 }
 
 fn eden_failure(error: TranscriptionError) -> DispatchFailure {
-    match error {
-        TranscriptionError::Http(http) => http_failure(http),
-        TranscriptionError::Provider(provider) => DispatchFailure::Provider {
-            status: Some(provider.status_code()),
-            message: provider.to_string(),
-        },
-        TranscriptionError::Url(url) => DispatchFailure::Provider {
-            status: Some(400),
-            message: url.to_string(),
-        },
+    let (status, message) = match error {
+        TranscriptionError::Http(http) => return http_failure(http),
+        TranscriptionError::Provider(provider) => (provider.status_code(), provider.to_string()),
+        TranscriptionError::Url(url) => (400, url.to_string()),
+    };
+    DispatchFailure::Provider {
+        status: Some(status),
+        message,
     }
 }
 

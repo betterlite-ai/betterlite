@@ -3,6 +3,7 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::api::speech_provider_contract::SpeechVoice;
 use betterlite_openai::compatible_wire::header_map;
 use betterlite_openai::edenai_common::RESPONSE_COST_HEADER;
+use betterlite_openai::files::records::BinaryContent;
 use betterlite_openai::openai_base_config::{Headers, Object};
 use betterlite_openai::videos::create::VideoCreate;
 use betterlite_openai::{
@@ -98,11 +99,12 @@ fn step(input: &Step) -> HelperResult {
 }
 
 fn speech_cost(input: &Headers) -> HelperResult {
-    let reply = speech::transform_response(UpstreamResponse {
+    let content = BinaryContent::from_response(UpstreamResponse {
         status: 200,
         headers: header_map(input).or_value_error()?,
         body: Vec::new(),
     });
+    let reply = speech::transform_response(content);
     let cost = reply
         .response_cost
         .map(|amount| Number::from_str(&amount.normalize().to_string()))

@@ -53,12 +53,7 @@ where
     T: ModelsTransport,
 {
     let environment = settings.vercel_environment();
-    let request = ModelsRequest {
-        url: models_url(api_base, &environment),
-    };
-    let response = transport
-        .get(&request)
-        .map_err(|source| ModelsError::Request { source })?;
+    let response = fetch(transport, models_url(api_base, &environment))?;
     Ok(parse_models(response.status, &response.body)?)
 }
 
@@ -67,15 +62,20 @@ pub fn edenai_models<T: ModelsTransport>(
     api_base: Option<&str>,
     settings: DispatchSettings<'_>,
 ) -> Result<Vec<String>, ModelsError<T::Error>> {
-    let request = ModelsRequest {
-        url: edenai_chat::models_url(api_base, &EdenAiEnv::from(settings)),
-    };
-    let reply = transport
-        .get(&request)
-        .map_err(|source| ModelsError::Request { source })?;
+    let url = edenai_chat::models_url(api_base, &EdenAiEnv::from(settings));
+    let reply = fetch(transport, url)?;
     Ok(edenai_chat::get_models(&CatalogReply {
         status: reply.status,
         headers: &Headers::new(),
         text: &decode_replacing_invalid(&reply.body),
     })?)
+}
+
+fn fetch<T: ModelsTransport>(
+    transport: &T,
+    url: String,
+) -> Result<ModelsResponse, ModelsError<T::Error>> {
+    transport
+        .get(&ModelsRequest { url })
+        .map_err(|source| ModelsError::Request { source })
 }

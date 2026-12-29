@@ -94,14 +94,10 @@ def video_errors(status: int) -> list[JsonValue]:
 def speech_request(step: Speech) -> JsonValue:
     speech = SPEECH()
     voice = step["voice"]
-    match voice:
-        case str() | None:
-            mapped, params = speech.map_openai_params("m", {**step["params"]}, voice)
-        case dict():
-            mapped, params = speech.map_openai_params("m", {**step["params"]}, {**voice})
-    request = TypeAdapter(SpeechBody).validate_python(
-        speech.transform_text_to_speech_request("m", "hello", mapped, params, {}, {})
-    )
+    supplied: str | dict[str, object] | None = {**voice} if isinstance(voice, dict) else voice
+    mapped, params = speech.map_openai_params("m", {**step["params"]}, supplied)
+    raw: object = speech.transform_text_to_speech_request("m", "hello", mapped, params, {}, {})
+    request = TypeAdapter(SpeechBody).validate_python(raw)
     return {
         "supported": [*speech.get_supported_openai_params("m")],
         "voice": mapped,
@@ -109,7 +105,7 @@ def speech_request(step: Speech) -> JsonValue:
     }
 
 
-def transform(step: Step) -> JsonValue:
+def media_reply(step: Step) -> JsonValue:
     if "form" in step:
         form = AUDIO().transform_audio_transcription_request("m", b"wav", {**step["form"]}, {})
         return FormData.model_validate(form, from_attributes=True).data
@@ -122,10 +118,6 @@ def transform(step: Step) -> JsonValue:
         hidden = HiddenCarrier.model_validate(reply, from_attributes=True).params
         text = TypeAdapter(TextReply).validate_json(reply.model_dump_json())["text"]
         return {"text": text, "cost": hidden.additional_headers.get(RESPONSE_COST_HEADER)}
-    if "image" in step:
-        return image_request(step["image"])
-    if "speech" in step:
-        return speech_request(step["speech"])
     if "cost" in step:
         raw = httpx.Response(200, headers=step["cost"], content=b"mp3")
         binary = SPEECH().transform_text_to_speech_response(
@@ -141,9 +133,11 @@ def video_reply(step: Step) -> JsonValue:
         fields, files, _url = video.transform_video_create_request(
             "m", "lake", "https://mock/v3/videos", {**step["video"]}, GenericLiteLLMParams(), {}
         )
-        return TypeAdapter(JsonValue).validate_python(
-            {"data": fields, "files": len(files), "multipart": video.use_multipart_form_data()}
-        )
+        return {
+            "data": TypeAdapter(Object).validate_python(fields),
+            "files": len(files),
+            "multipart": video.use_multipart_form_data(),
+        }
     if "usage" in step:
         log = logging_object(CallTypes.video_generation)
         raw = httpx.Response(
@@ -169,10 +163,19 @@ def image_request(step: Image) -> JsonValue:
         {**step["given"]}, {**step["params"]}, "m", step["drop_params"]
     )
     body = image.transform_image_generation_request("m", "lake", mapped, {}, {})
-    return TypeAdapter(JsonValue).validate_python(
-        {"supported": image.get_supported_openai_params("m"), "body": body}
-    )
+    return {
+        "supported": [*image.get_supported_openai_params("m")],
+        "body": TypeAdapter(Object).validate_python(body),
+    }
 
 
 def run(input_value: Case) -> JsonValue:
-    return {"steps": [transform(step) for step in input_value["steps"]]}
+    results: list[JsonValue] = []
+    for step in input_value["steps"]:
+        if "image" in step:
+            results.append(image_request(step["image"]))
+        elif "speech" in step:
+            results.append(speech_request(step["speech"]))
+        else:
+            results.append(media_reply(step))
+    return {"steps": results}
