@@ -10,7 +10,6 @@ use betterlite_logging::finops::metering::clock::SystemClock;
 use betterlite_logging::prometheus_query::clock::SystemClock as QueryClock;
 use betterlite_logging::prometheus_query::http_transport::HttpPrometheusTransport;
 use betterlite_logging::prometheus_query::{PrometheusQuery, PrometheusSettings};
-use betterlite_logging::registry::catalog::{CatalogInputs, LoggerCatalog};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::state::auth_key_lookup::failure_hook::DbFailureAlerts;
 use betterlite_server_management::jobs::ptu::attribution::PtuAttribution;
@@ -23,7 +22,6 @@ use betterlite_server_spend::finops::vantage::export::VantageLogger;
 use betterlite_server_spend::finops::vantage::settings::VantageLoggerParams;
 use futures_util::future::{FutureExt as _, Shared};
 use tokio::sync::Mutex as AsyncMutex;
-use tokio_util::sync::CancellationToken;
 
 use super::Jobs;
 use crate::background_jobs::adapters::capture_rate::{CaptureRate, CaptureRateParts};
@@ -32,9 +30,7 @@ use crate::background_jobs::adapters::prometheus_jobs::PrometheusLoggers;
 use crate::background_jobs::adapters::ptu_rollup::{PtuRollup, RouterDeployments};
 use crate::background_jobs::bodies::error::JobBodyError;
 use crate::background_jobs::bodies::finops::engines::{EngineParts, FocusEngines, MavvrikEngines};
-use crate::background_jobs::bodies::finops::setup::{
-    EngineSetup, EventEngines, InitializeLogger, VantageEvents,
-};
+use crate::background_jobs::bodies::finops::setup::{EngineSetup, EventEngines, VantageEvents};
 use crate::background_jobs::bodies::finops::{
     CallbackNames, ExportCallbacks, FinopsExports, GeneralCapacity, Memberships,
 };
@@ -42,7 +38,6 @@ use crate::background_jobs::bodies::ports::FallbackMetricPort;
 use crate::background_jobs::ports::{
     CaptureRateJobs, ExportJob, PtuRollupJobs, SpendExportKind, SpendExportSetup, SpendExports,
 };
-use crate::deployment_sync::callbacks::initializes;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::job_scheduler::{BoxFuture, Clock};
 use crate::lifespan::ports::Env;
@@ -230,7 +225,6 @@ fn install(jobs: &Jobs<'_>, engines: EngineSetup, config: &Config, env: &Env) ->
     let tasks = jobs.first.tasks.clone();
     let lock = Arc::clone(&jobs.model.spend_leases.manager);
     VantageEvents {
-        initialize: pending_loggers(jobs, config),
         yaml: Memberships::from_yaml(&config.sections.callback_settings, router.as_deref()),
         loggers: Arc::clone(&jobs.assembled.shared.vantage_loggers),
         build: Box::new(move |environment| {
@@ -248,28 +242,6 @@ fn install(jobs: &Jobs<'_>, engines: EngineSetup, config: &Config, env: &Env) ->
         }),
     }
     .install(&jobs.model.deployment_sync, env)
-}
-
-// Before the server installs its resolver, use the same catalog against the deployment snapshot.
-fn pending_loggers(jobs: &Jobs<'_>, settings: &Config) -> InitializeLogger {
-    let config = Arc::new(settings.clone());
-    let http = jobs.assembled.chat.client.clone();
-    let aws = Arc::clone(&jobs.assembled.aws);
-    Box::new(move |name, environment| {
-        let credentials = Arc::clone(&aws);
-        let shutdown = CancellationToken::new();
-        let _guard = shutdown.clone().drop_guard();
-        let catalog = LoggerCatalog::new(CatalogInputs {
-            config: Arc::clone(&config),
-            http: http.clone(),
-            env: Arc::new(environment.clone()),
-            callback_settings: config.sections.callback_settings.callback_settings.clone(),
-            tracker: http.tracker.clone(),
-            shutdown,
-            aws: credentials,
-        });
-        initializes(name, environment, &catalog)
-    })
 }
 
 fn callback_names(jobs: &Jobs<'_>) -> CallbackNames {

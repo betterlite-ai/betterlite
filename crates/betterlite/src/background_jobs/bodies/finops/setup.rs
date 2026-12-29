@@ -98,10 +98,8 @@ type Registry = Arc<dyn CallbackLists>;
 type Binding = (CallbackState, GeneralCapacity);
 type Instance = Arc<dyn VantageExportLogger>;
 type BuildLogger = Box<dyn Fn(&Env) -> Option<Instance> + Send + Sync>;
-pub type InitializeLogger = Box<dyn Fn(CallbackName, &Env) -> bool + Send + Sync>;
 
 pub struct VantageEvents {
-    pub initialize: InitializeLogger,
     pub yaml: Memberships,
     pub loggers: Arc<VantageLoggers>,
     pub build: BuildLogger,
@@ -172,31 +170,25 @@ impl CallbackLists for DeploymentLists {
     }
 
     fn add_from_environment(&self, name: CallbackName, event: CallbackEvent, env: &Env) {
-        let instance = if name == CallbackName::Vantage {
-            let Some(logger) = self.logger(env) else {
-                return;
-            };
-            Some(logger)
-        } else {
+        if name != CallbackName::Vantage {
             self.add_custom_logger(name.as_str(), event);
-            None
+            return;
+        }
+        let Some(logger) = self.logger(env) else {
+            return;
         };
         let mut current = self.current();
         let before = current.entries.clone();
-        current.event(name.as_str(), event, false);
+        current.event(VANTAGE_CALLBACK, event, false);
         let added = missing_from(&current.entries, &before);
-        if let Some(logger) = instance {
-            let loggers = &self.events.loggers;
-            for (list, _) in &added {
-                loggers.register(Arc::clone(&logger), vantage_list(*list));
-            }
-            // The shared resolver may arrive a sync later than the concrete logger.
-            let slots = event_lists(event).map(vantage_list);
-            if slots.iter().any(|&list| loggers.has_registered_in(list)) {
-                self.add_custom_logger(VANTAGE_CALLBACK, event);
-            }
-        } else if added.is_empty() || !(self.events.initialize)(name, env) {
-            return;
+        let loggers = &self.events.loggers;
+        for (list, _) in &added {
+            loggers.register(Arc::clone(&logger), vantage_list(*list));
+        }
+        // The shared resolver may arrive a sync later than the concrete logger.
+        let slots = event_lists(event).map(vantage_list);
+        if slots.iter().any(|&list| loggers.has_registered_in(list)) {
+            self.add_custom_logger(VANTAGE_CALLBACK, event);
         }
         let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         pending.extend(added);

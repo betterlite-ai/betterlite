@@ -41,7 +41,6 @@ litellm_settings:
   success_callback: [vantage]
 ";
 const EMPTY: &str = r#"{"success_callback":[]}"#;
-const COMPETING: &str = r#"{"success_callback":["focus","vantage"]}"#;
 const ALIASES: &str = "callback_settings:
   west:
     callback_type: generic_api
@@ -161,7 +160,6 @@ async fn set_callbacks(store: &PostgresStore, settings: &str) {
 #[case::database_rejected("", "", SUCCESS, "0")]
 #[case::router_full("", "", SUCCESS, "1")]
 #[case::proxy_full("", "", SUCCESS, "14")]
-#[case::earlier_logger("", "", COMPETING, "15")]
 #[case::least_busy(
     "",
     "router_settings:\n  routing_strategy: least-busy\n",
@@ -233,8 +231,6 @@ async fn set_callbacks(store: &PostgresStore, settings: &str) {
     SUCCESS,
     "16"
 )]
-#[case::agent("", "", r#"{"success_callback":["litellm_agent","vantage"]}"#, "15")]
-#[case::prometheus("", "", r#"{"success_callback":["prometheus","vantage"]}"#, "15")]
 #[case::group_and_budget(
     "",
     "router_settings:\n  provider_budget_config: {}\n  model_group_affinity_config: {fast: [encrypted_content_affinity]}\n",
@@ -246,18 +242,6 @@ async fn set_callbacks(store: &PostgresStore, settings: &str) {
     "router_settings:\n  model_group_affinity_config: {fast: [encrypted_content_affinity]}\n",
     SUCCESS,
     "16"
-)]
-#[case::anthropic_hook(
-    "",
-    "",
-    r#"{"success_callback":["anthropic_cache_control_hook","vantage"]}"#,
-    "15"
-)]
-#[case::vector_hook(
-    "",
-    "",
-    r#"{"success_callback":["vector_store_pre_call_hook","vantage"]}"#,
-    "15"
 )]
 #[tokio::test]
 async fn unregistered_cannot_export(
@@ -291,70 +275,20 @@ async fn unregistered_cannot_export(
     targets.server.shutdown().await;
 }
 
-#[tokio::test]
-async fn retry_after_focus_removal() {
-    let mut targets = Destinations::listen().await;
-    let app = targets.events(CONFIG, EMPTY, "15").await;
-    let store = &app.started.database.as_ref().unwrap().store;
-    let sync = &app.started.model_sync.sync_port;
-    set_callbacks(store, COMPETING).await;
-    sync.add_deployment().await;
-    app.request(FIRST, EXPORT_PATH, "{}", StatusCode::NOT_FOUND)
-        .await;
-    assert!(targets.uploads.is_empty());
-    set_callbacks(store, SUCCESS).await;
-    sync.add_deployment().await;
-    targets.export(&app, "stored").await;
-    let loggers = &app.started.vantage_loggers;
-    assert!(loggers.has_registered_in(VantageCallbackList::Success));
-    assert!(loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
-    app.stop().await;
-    targets.server.shutdown().await;
-}
-
 #[rstest]
-#[case::logfire("", r#"{"success_callback":["logfire","vantage"]}"#, "15")]
-#[case::langtrace("", r#"{"success_callback":["langtrace","vantage"]}"#, "15")]
-#[case::aliases(ALIASES, SUCCESS, "16")]
-#[case::zero_budget("      max_budget: 0\n", SUCCESS, "15")]
-#[case::float_timeouts(FLOAT_TIMEOUTS, SUCCESS, "16")]
-#[case::one_affinity(AFFINITY, SUCCESS, "16")]
-#[case::datadog("", r#"{"success_callback":["datadog","vantage"]}"#, "15")]
-#[case::generic("", r#"{"success_callback":["generic_api","vantage"]}"#, "15")]
-#[case::no_usage_cache("", r#"{"success_callback":["dynamic_rate_limiter","vantage"]}"#, "15")]
+#[case::aliases(ALIASES, "16")]
+#[case::zero_budget("      max_budget: 0\n", "15")]
+#[case::float_timeouts(FLOAT_TIMEOUTS, "16")]
+#[case::one_affinity(AFFINITY, "16")]
 #[tokio::test]
-async fn last_slot_accepts_vantage(
-    #[case] extra: &str,
-    #[case] database: &str,
-    #[case] limit: &str,
-) {
+async fn last_slot_accepts_vantage(#[case] extra: &str, #[case] limit: &str) {
     let mut targets = Destinations::listen().await;
     let yaml = format!("{CONFIG}{extra}");
-    let app = targets.events(&yaml, database, limit).await;
+    let app = targets.events(&yaml, SUCCESS, limit).await;
     let loggers = &app.started.vantage_loggers;
     assert!(loggers.has_registered_in(VantageCallbackList::Success));
     assert!(loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
     targets.export(&app, "stored").await;
-    app.stop().await;
-    targets.server.shutdown().await;
-}
-
-#[rstest]
-#[case::datadog("datadog", "LITELLM_DD_AGENT_HOST", "127.0.0.1")]
-#[case::generic("generic_api", "GENERIC_LOGGER_ENDPOINT", "http://127.0.0.1:1/events")]
-#[tokio::test]
-async fn server_logger_fills_slot(#[case] name: &str, #[case] key: &str, #[case] value: &str) {
-    let mut targets = Destinations::listen().await;
-    let (fixture, opened) = open_fixture().await;
-    let settings = format!(r#"{{"success_callback":["{name}","vantage"]}}"#);
-    Destinations::callbacks(&opened.handle.store, &settings).await;
-    close_database(opened).await;
-    let mut variables = targets.variables().to_vec();
-    variables.extend([("LITELLM_MAX_CALLBACKS", "15"), (key, value)]);
-    let app = Gateway::with_database(fixture, CONFIG, &variables).await;
-    app.request(FIRST, EXPORT_PATH, "{}", StatusCode::NOT_FOUND)
-        .await;
-    assert!(targets.uploads.is_empty());
     app.stop().await;
     targets.server.shutdown().await;
 }

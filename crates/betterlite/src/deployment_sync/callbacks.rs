@@ -3,9 +3,6 @@ use std::sync::Arc;
 
 use betterlite_config::sections::callback_settings::names::CallbackName;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_logging::datadog_logging::settings::{DatadogInit, DatadogSettings};
-use betterlite_logging::generic_api_logger::generic_settings::ENDPOINT_VARIABLE;
-use betterlite_logging::registry::catalog::LoggerCatalog;
 use betterlite_logging::registry::identity::CallbackIdentity;
 
 use super::error::DeploymentSyncError;
@@ -226,32 +223,4 @@ fn configured_callbacks(
         }
     }
     Ok(configured)
-}
-
-// _add_custom_logger_callback_to_specific_event passes no usage cache to the server hooks.
-macro_rules! catalog_loggers {
-    ($($adapter:ident),+ $(,)?) => {
-        pub(crate) fn initializes(name: CallbackName, env: &Env, catalog: &LoggerCatalog) -> bool {
-            match name {
-                CallbackName::AnthropicCacheControlHook | CallbackName::VectorStorePreCallHook
-                | CallbackName::LitellmAgent | CallbackName::Prometheus => true,
-                CallbackName::Datadog => DatadogSettings::resolve(&DatadogInit::default(), env).is_ok(),
-                CallbackName::GenericApi => env.get(ENDPOINT_VARIABLE).is_some_and(|url| !url.is_empty()),
-                CallbackName::DynamicRateLimiter | CallbackName::DynamicRateLimiterV3
-                | CallbackName::SampleCallback | CallbackName::Rubrik | CallbackName::Sumologic
-                | CallbackName::QualifireEval | CallbackName::Ramp | CallbackName::CompressionInterception => false,
-                $(CallbackName::$adapter)|+ => matches!(catalog.resolve_logger(name.as_str()), Ok(Some(_))),
-            }
-        }
-    };
-}
-
-catalog_loggers! {
-    Agentops, Argilla, Arize, ArizePhoenix, Athina, AwsSqs, AzureSentinel, AzureStorage,
-    Bitbucket, Braintrust, Clickhouse, Cloudzero, DatadogCostManagement, DatadogLlmObservability,
-    DatadogMetrics, Deepeval, Dotprompt, Dynamodb, Focus, Galileo, GcsBucket, GcsPubsub, Gitlab,
-    Greenscale, Helicone, Humanloop, Lago, Langfuse, LangfuseOtel, Langsmith, Langtrace, Levo,
-    Literalai, Logfire, Lunary, Mavvrik, Mlflow, Newrelic, Openmeter, Opik, Otel, Pagerduty,
-    Pointfive, Posthog, Promptlayer, ResendEmail, S3, S3V2, SendgridEmail, Sentry, Signoz, Slack,
-    SmtpEmail, Supabase, Traceloop, Vantage, Wandb, WeaveOtel, Zerobus,
 }
