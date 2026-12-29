@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::mem::take;
 use std::sync::Arc;
 
+use crate::guardrails::pre_call_hook::record_evaluations;
 use async_trait::async_trait;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_identity::roles::AuthMethod;
@@ -9,6 +10,7 @@ use betterlite_auth::identity_store::principal::{Projection, principal_from_key}
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::opaque::OpaqueParams;
+use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks as Event;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::routes::CallType;
@@ -32,6 +34,7 @@ use crate::guardrails::pipeline_executor::hooks::{PipelineGuardrail, StepGuardra
 use crate::guardrails::unified_guardrail::hooks::{
     CallResponse, GuardrailToRun, HookRequest, InputCall,
 };
+use crate::guardrails::unified_guardrail::other_adapters::mcp::PostCall;
 use crate::proxy_logging::session_hooks::fields::CallerToolCallStore;
 
 const KEY_PROJECTION: Projection<'static> = Projection {
@@ -196,8 +199,14 @@ async fn run_post_call(
         logging_obj: input.target.as_mut(),
         logging_call_type: input.logged,
     };
+    let event = if input.call_type == CallType::CallMcpTool {
+        Event::PostMcpCall
+    } else {
+        Event::PostCall
+    };
+    let output = PostCall(CallResponse { body, kind }, event);
     let checked = hooks
-        .post_call_success(Some(run), request, CallResponse { body, kind })
+        .post_call_success(Some(run), request, output)
         .await
         .map_err(|failure| proxy_error(&failure))?;
     let answer = checked.as_ref().map(convert).transpose()?;
@@ -214,5 +223,7 @@ fn write_request(
     }
     let value = GuardrailValue::Object(take(request));
     *data = convert(&value)?;
+    // Raw scans discard this snapshot, so copy decisions while the request logger is in scope.
+    record_evaluations(data);
     Ok(())
 }

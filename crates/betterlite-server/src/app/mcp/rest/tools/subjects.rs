@@ -46,6 +46,7 @@ where
     E: Display,
 {
     Error {
+        gateway: None,
         detail: error.to_string(),
     }
 }

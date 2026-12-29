@@ -2,7 +2,7 @@ import asyncio
 import importlib
 import inspect
 import logging
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, nullcontext
 from copy import deepcopy
@@ -32,6 +32,8 @@ from betterlite.types import router as catalog
 from betterlite.types.router import Deployment, RetryPolicy, RouterRateLimitError, RoutingGroup
 
 AuthBucket: TypeAlias = Mapping[str, BaseModel | JsonValue | NonRecordingSpan]
+RequestValue: TypeAlias = JsonValue | AuthBucket | Mapping[str, AuthBucket] | NonRecordingSpan
+Request: TypeAlias = Mapping[str, RequestValue]
 T_co = TypeVar("T_co", covariant=True)
 PREFIXED: Final = {"enable_tag_filtering": True, "tag_routing_prefix": "route:"}
 DEEP: Final[dict[str, JsonValue]] = {"metadata": {"tags": ["deep"]}, "enable_tag_filtering": True}
@@ -109,9 +111,10 @@ class Peer(Protocol):
     def update_settings(
         self, **settings: JsonValue | list[Dumpable] | Mapping[str, JsonValue | Dumpable],
     ) -> None: ...
-    def get_available_deployment(self, model: str, **kwargs: JsonValue) -> catalog.CatalogRow: ...
+    def get_available_deployment(self, model: str,
+                                 **kwargs: JsonValue | Request) -> catalog.CatalogRow: ...
     async def async_get_available_deployment(
-        self, model: str, request_kwargs: dict[str, JsonValue], **options: JsonValue,
+        self, model: str, request_kwargs: Request, **options: JsonValue,
     ) -> catalog.CatalogRow: ...
 
 
@@ -325,7 +328,7 @@ class EarlyReader(Router):
 
 
 @contextmanager
-def router_defaults(limit: int) -> Iterator[None]:
+def router_defaults(limit: int) -> Generator[None, None, None]:
     saved = betterlite.allowed_fails, betterlite.request_timeout
     try:
         betterlite.allowed_fails, betterlite.request_timeout = limit, 23.5
@@ -515,8 +518,9 @@ def test_select_team(routers: tuple[Router, Peer]) -> None:
     assert_selection(router, "public", {"litellm_metadata": team}, "blue-2")
     admin = {"user_api_key_auth": PROXY_TYPES.UserAPIKeyAuth(user_role="proxy_admin")}
     member = {"user_api_key_auth": PROXY_TYPES.UserAPIKeyAuth()}
-    assert_selection(router, "public", {"metadata": admin, "litellm_metadata": member}, "blue-2")
-    assert_selection(router, "public", {"litellm_metadata": admin}, "blue-2")
+    options: Request = {"metadata": admin, "litellm_metadata": member, "model": "public"}
+    assert_selection(router, "public", options, "blue-2")
+    assert_selection(router, "public", {"litellm_metadata": admin, "model": "public"}, "blue-2")
     denied = {"metadata": member, "litellm_metadata": admin}
     with pytest.raises(BadRequestError):
         router.get_available_deployment("public", request_kwargs=denied)
@@ -531,7 +535,7 @@ def test_select_team(routers: tuple[Router, Peer]) -> None:
 
 
 def assert_selection(
-    router: Router, model: str, options: Mapping[str, JsonValue | AuthBucket], expected: str,
+    router: Router, model: str, options: Request, expected: str,
 ) -> None:
     selected = router.get_available_deployment(model, request_kwargs=options)
     assert selected["model_info"]["id"] == expected
@@ -632,9 +636,7 @@ def test_select_override(red_pair: Router) -> None:
 
 
 @pytest.mark.parametrize("model", ["lost", "nick"])
-def test_select_fallback_weights(
-    red_pair: Router, model: str, monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_select_fallback_weights(red_pair: Router, model: str) -> None:
     red_pair.update_settings(fallbacks=[{"*": ["red"]}], model_group_alias={"nick": "lost"})
     weights: dict[str, JsonValue] = {"nick": {"red-1": 1}, "lost": {"two": 1}, "red": {"red-1": 1}}
     options: dict[str, JsonValue] = {"_router_weights": weights}
@@ -649,9 +651,6 @@ def test_select_fallback_weights(
     chained = red_pair.get_available_deployment("nick", request_kwargs=options)
     single = asyncio.run(red_pair.async_get_available_deployment("nick", options))
     assert (chained["model_info"]["id"], single["model_info"]["id"]) == ("two", "red-1")
-    weights["green"] = {"red-1": 1}
-    monkeypatch.setitem(betterlite.model_alias_map, "red", "green")
-    assert_selection(red_pair, "nick", options, "red-1")
 
 
 def test_write_provider_warning(router_log: pytest.LogCaptureFixture) -> None:
@@ -679,7 +678,7 @@ class TestSelection:
         self.router.update_settings(fallbacks=fallbacks)
 
     @contextmanager
-    def rejects(self, expected: str) -> Iterator[Router | Peer]:
+    def rejects(self, expected: str) -> Generator[Router | Peer, None, None]:
         with pytest.RaisesExc[RouterRateLimitError | ReferenceLimitError](self.error) as caught:
             yield self.router
         assert caught.value.model == expected

@@ -94,7 +94,8 @@ where
                 None,
             )),
             Err(
-                error @ (GatewayError::UpstreamAuth { .. }
+                error @ (GatewayError::Execution(_)
+                | GatewayError::UpstreamAuth(_)
                 | GatewayError::Guardrail(_)
                 | GatewayError::Other { .. }),
             ) => {
