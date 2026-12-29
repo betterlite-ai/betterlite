@@ -453,6 +453,7 @@ fn cooldown_tier_capacity(#[case] max_entries: usize, #[case] kept: [Option<u32>
     assert_eq!(merged, [Some(37), Some(11)]);
     assert_eq!(tier.batch_get(&keys), kept);
     tier.clock = Arc::new(|| 603.0_f64);
+    assert_eq!(tier.batch_get(&keys), kept);
     assert_eq!(tier.apply(&keys[1..], &[None], &fetched), [Some(11)]);
     tier.clock = Arc::new(|| 604.0_f64);
     assert_eq!(tier.batch_get(&keys), [None, kept[1]]);
