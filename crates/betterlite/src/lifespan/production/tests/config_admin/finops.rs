@@ -430,11 +430,21 @@ async fn assert_admin_rows(app: &Gateway) {
     );
 }
 
+#[rstest]
+#[case::plain("", false)]
+#[case::named_webhook(
+    "environment_variables:
+  SUMOLOGIC_WEBHOOK_URL: http://127.0.0.1:1/events
+litellm_settings:
+  failure_callback: [sumologic]
+",
+    true
+)]
 #[tokio::test]
-async fn plain_name_remains_until_sync() {
+async fn plain_name_remains_until_sync(#[case] yaml: &str, #[case] has_webhook: bool) {
     let mut targets = Destinations::listen().await;
     let settings = r#"{"success_callback":["vantage","GenericAPILogger"]}"#;
-    let app = targets.events(CONFIG, settings).await;
+    let app = targets.events(&format!("{CONFIG}{yaml}"), settings).await;
     let name = String::from("GenericAPILogger");
     let generic = |row: &CallbackRow| row.name == name;
     let initial = admin_callbacks(&app).await;
@@ -445,9 +455,22 @@ async fn plain_name_remains_until_sync() {
     // The admin route reloads settings while the live registry still holds the plain name.
     set_callbacks(&app.started.database.as_ref().unwrap().store, SUCCESS).await;
     let before = admin_callbacks(&app).await;
-    let plain = before.callbacks.into_iter().find(generic).unwrap();
-    assert_eq!(plain.callback_type, "success");
-    assert!(plain.read_only);
+    let plain = before.callbacks.into_iter().find(generic);
+    if has_webhook {
+        let registry = app.started.callbacks.read().unwrap();
+        let failures = registry.loggers(CallbackPhase::Failure);
+        drop(registry);
+        assert!(
+            failures
+                .iter()
+                .any(|logger| logger.callback_name() == "sumologic")
+        );
+        assert!(plain.is_none());
+    } else {
+        let row = plain.unwrap();
+        assert_eq!(row.callback_type, "success");
+        assert!(row.read_only);
+    }
     assert!(listed_callbacks(&app).await.success.contains(&name));
 
     app.started.model_sync.sync_port.add_deployment().await;

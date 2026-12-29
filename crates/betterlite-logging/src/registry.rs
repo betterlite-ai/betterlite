@@ -21,9 +21,9 @@ use phases::{CallbackList, CallbackPhase, CallbackSelection};
 use sink::{CallbackEvent, CallbackSink};
 
 use crate::callback_config::{CallbackVars, FeatureFlags};
-use crate::callback_logger::CallbackLogger;
-use crate::callback_logger::resolver::LoggerResolver;
+use crate::callback_logger::{CallbackLogger, resolver::LoggerResolver};
 use crate::exporter_options::failure_counter::CallbackFailureCounter;
+use crate::generic_api_logger::compat_callbacks::{CompatibleCallbacks, is_callback_compatible};
 
 const GENERIC_API_LOGGER: &str = "GenericAPILogger";
 
@@ -196,9 +196,11 @@ impl CallbackRegistry {
     #[must_use]
     pub fn select(&self) -> CallbackSelection {
         let mut selection = self.select_for_listing();
-        let has_webhook = active::active_loggers(self)
-            .iter()
-            .any(|logger| logger.callback_name() == CallbackName::GenericApi.as_str());
+        let compatible = CompatibleCallbacks::embedded().unwrap_or_default();
+        let has_webhook = active::active_loggers(self).iter().any(|logger| {
+            let name = logger.callback_name();
+            name == CallbackName::GenericApi.as_str() || is_callback_compatible(&compatible, name)
+        });
         let visible = |name: &String| !has_webhook || name != GENERIC_API_LOGGER;
         selection.success.retain(visible);
         selection.failure.retain(visible);
@@ -213,11 +215,9 @@ impl CallbackRegistry {
             let in_success = entry.phases.contains(&CallbackPhase::Success);
             let in_failure = entry.phases.contains(&CallbackPhase::Failure);
             // A webhook can share its configured alias with a different logger.
-            let resolved = match &entry.sink {
-                CallbackSink::Logger(logger) => Some(logger.callback_name()),
-                CallbackSink::Tracing | CallbackSink::Channel(_) => None,
-            };
-            let name = if resolved == Some(CallbackName::GenericApi.as_str()) {
+            let name = if let CallbackSink::Logger(logger) = &entry.sink
+                && logger.callback_name() == CallbackName::GenericApi.as_str()
+            {
                 GENERIC_API_LOGGER.to_owned()
             } else {
                 entry.identity.class_name.clone()
