@@ -27,6 +27,7 @@ use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_server_ops::periodic_reloads::sources::{
     self, ModelCostMapSource as _, catalog_service,
 };
+use futures_util::FutureExt as _;
 use serde_json::Number;
 use uuid::Uuid;
 
@@ -328,7 +329,12 @@ async fn registrations_reach_the_installed_router() {
     let installed = handle.get().unwrap();
     assert!(Arc::ptr_eq(&installed.lookup.model_cost, &store));
     assert!(installed.model_info("gpt-4o", None).is_none());
-    let loaded = reload.refetch_cost_map().await;
+    let sync = handle.reconcile_lock.lock().await;
+    let mut pending = reload.refetch_cost_map();
+    assert!(pending.as_mut().now_or_never().is_none());
+    assert!(store.load().cost_map.entries.is_empty());
+    drop(sync);
+    let loaded = pending.await;
     assert!(matches!(loaded, ReloadOutcome::Reloaded(_)));
     let info = installed.model_info("gpt-4o", None).unwrap();
     assert!(matches!(info["input_cost_per_token"], Json::Number(_)));

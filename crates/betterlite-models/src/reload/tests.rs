@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
+use futures_util::FutureExt as _;
 use rstest::rstest;
 use rust_decimal::Decimal;
 use tokio::runtime::{Builder, Runtime};
@@ -233,6 +234,7 @@ fn runtime_registrations_replay_after_adoption() {
 #[test]
 fn local_mode_never_calls_the_client() {
     let service = local_service();
+    assert!(service.registrations.reconcile_lock().is_none());
     let client = Arc::new(ScriptedClient::new(Vec::new()));
     runtime().block_on(async {
         let startup = start(&service, Arc::clone(&client)).await;
@@ -491,6 +493,27 @@ fn registrations_keep_fixed_and_live_catalog_inputs() {
     store.store(Arc::clone(&next));
     assert!(Arc::ptr_eq(&live.current_catalog(), &next.catalog));
     assert!(Arc::ptr_eq(&Arc::clone(&fixed).current_catalog(), &fixed));
+}
+
+#[test]
+fn registrations_fetch_before_waiting_for_a_sync_to_publish() {
+    let registrations = Arc::new(RecordingRegistrations::default());
+    let shared = Arc::clone(&registrations);
+    let service = registrations_service(shared);
+    let client = ScriptedClient::new(vec![Reply::ok(&catalog_body("fresh", 60))]);
+    let sleeper = RecordingSleeper::default();
+    let initial = service.current.load();
+    let sync = registrations.reconcile.try_lock().unwrap();
+    let mut pending = Box::pin(reload_once(&service, &client, &sleeper));
+    assert!(pending.as_mut().now_or_never().is_none());
+    assert_eq!(client.requests(), 1);
+    assert!(Arc::ptr_eq(&initial, &service.current.load()));
+    assert_eq!(registrations.applied.load(Ordering::SeqCst), 0);
+    drop(sync);
+    let latest = adopted(runtime().block_on(pending));
+    assert!(Arc::ptr_eq(&latest, &service.current.load()));
+    assert_live(&registrations, &["fresh-00", "runtime-override"], &[]);
+    assert_eq!(client.requests(), 1);
 }
 
 #[test]

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
-use tokio::sync::Notify;
+use tokio::sync::{Mutex as AsyncMutex, Notify};
 
 use crate::catalog::{BundledCatalog, CatalogError};
 use crate::fetch_policy::client::{
@@ -312,6 +312,7 @@ impl JitterSource for ScriptedJitter {
 
 #[derive(Default)]
 pub(crate) struct RecordingRegistrations {
+    pub(crate) reconcile: AsyncMutex<()>,
     pub(crate) applied: AtomicUsize,
     pub(crate) snapshot: Mutex<Option<CatalogSnapshot>>,
     pub(crate) live: Mutex<BTreeSet<String>>,
@@ -327,6 +328,10 @@ impl RecordingRegistrations {
 }
 
 impl RuntimeRegistrations for RecordingRegistrations {
+    fn reconcile_lock(&self) -> Option<&AsyncMutex<()>> {
+        Some(&self.reconcile)
+    }
+
     fn reapply(&self, snapshot: &CatalogSnapshot) -> Result<(), AdoptionFailure> {
         *self.snapshot.lock().unwrap_or_else(PoisonError::into_inner) = Some(snapshot.clone());
         self.applied.fetch_add(1, Ordering::SeqCst);

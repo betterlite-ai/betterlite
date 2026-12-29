@@ -6,6 +6,7 @@ use betterlite_models::source::CatalogStore;
 use betterlite_router_ports::proxy_router::error::ProxyRouterError;
 use betterlite_router_ports::proxy_router::model_info::RouterMetadata;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
+use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 
 use super::router::ProxyRouter;
 use crate::routing::routing_budgets::Slot;
@@ -20,6 +21,7 @@ pub struct RouterSlot {
 pub struct RouterHandle {
     pub budgets: Arc<Slot>,
     pub slot: RouterSlot,
+    pub reconcile_lock: ModelReconcileLock,
     model_cost: Mutex<Option<Arc<CatalogStore>>>,
 }
 
@@ -28,6 +30,7 @@ impl From<Arc<CatalogStore>> for RouterHandle {
         Self {
             budgets: Arc::default(),
             slot: RouterSlot::default(),
+            reconcile_lock: ModelReconcileLock::default(),
             model_cost: Mutex::new(Some(model_cost)),
         }
     }
@@ -39,6 +42,7 @@ impl RouterHandle {
         Self {
             budgets: Arc::default(),
             model_cost: Mutex::default(),
+            reconcile_lock: ModelReconcileLock::default(),
             slot: RouterSlot {
                 held: RwLock::new(router.map(Arc::new)),
             },

@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use tokio::sync::{Mutex as AsyncMutex, TryLockError};
 
 use crate::catalog::{BundledCatalog, CatalogError, ModelCatalog};
 use crate::fetch_policy::client::{CatalogClient, CatalogRequest};
@@ -44,6 +45,8 @@ impl CatalogInput for ModelCatalog {
 
 #[derive(Debug, thiserror::Error)]
 pub enum AdoptionFailure {
+    #[error("deployment reconciliation is in progress")]
+    Reconciling(#[from] TryLockError),
     #[error(transparent)]
     Catalog(#[from] CatalogError),
     #[error("could not reapply router registrations")]
@@ -54,6 +57,7 @@ pub enum AdoptionFailure {
 }
 
 pub trait RuntimeRegistrations: Send + Sync {
+    fn reconcile_lock(&self) -> Option<&AsyncMutex<()>>;
     fn reapply(&self, snapshot: &CatalogSnapshot) -> Result<(), AdoptionFailure>;
 }
 
@@ -62,6 +66,10 @@ pub trait RuntimeRegistrations: Send + Sync {
 pub struct NoRuntimeRegistrations;
 
 impl RuntimeRegistrations for NoRuntimeRegistrations {
+    fn reconcile_lock(&self) -> Option<&AsyncMutex<()>> {
+        None
+    }
+
     fn reapply(&self, _snapshot: &CatalogSnapshot) -> Result<(), AdoptionFailure> {
         Ok(())
     }
@@ -146,10 +154,37 @@ impl<F: Fn() -> Result<Vec<u8>, CatalogError> + Send + Sync> CatalogService<F> {
         loaded_at: DateTime<Utc>,
     ) -> Arc<CatalogSnapshot> {
         let snapshot = self.bundled_snapshot(source, loaded_at);
-        self.publish(snapshot).unwrap_or_else(|error| {
+        self.try_publish(snapshot).unwrap_or_else(|error| {
             tracing::error!(%error, "keeping the previous catalog");
             self.current.load()
         })
+    }
+
+    // Startup and its background retry have synchronous adoption ports. Keep the prior map on contention.
+    fn try_publish(
+        &self,
+        snapshot: Arc<CatalogSnapshot>,
+    ) -> Result<Arc<CatalogSnapshot>, AdoptionFailure> {
+        let _sync = self
+            .registrations
+            .reconcile_lock()
+            .map(AsyncMutex::try_lock)
+            .transpose()?;
+        self.publish(snapshot)
+    }
+
+    async fn reload_snapshot(&self, snapshot: Arc<CatalogSnapshot>) -> ReloadOutcome {
+        // Sync releases the registry before publishing its catalog, but holds this lock across both.
+        let _sync = match self.registrations.reconcile_lock() {
+            Some(lock) => Some(lock.lock().await),
+            None => None,
+        };
+        match self.publish(snapshot) {
+            Ok(adopted) => ReloadOutcome::Reloaded(adopted),
+            Err(error) => ReloadOutcome::Unavailable(Unavailable {
+                reason: error.to_string(),
+            }),
+        }
     }
 
     fn publish(
@@ -182,12 +217,7 @@ impl<F: Fn() -> Result<Vec<u8>, CatalogError> + Send + Sync> CatalogService<F> {
     {
         let CatalogSource::Remote { url } = &self.source else {
             let snapshot = self.bundled_snapshot(BundledSource::Local, (self.clock)());
-            return match self.publish(snapshot) {
-                Ok(adopted) => ReloadOutcome::Reloaded(adopted),
-                Err(error) => ReloadOutcome::Unavailable(Unavailable {
-                    reason: error.to_string(),
-                }),
-            };
+            return self.reload_snapshot(snapshot).await;
         };
         let fetch = refresh::ReloadFetch {
             limits,

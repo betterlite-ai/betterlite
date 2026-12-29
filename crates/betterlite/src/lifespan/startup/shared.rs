@@ -231,7 +231,7 @@ pub(super) fn shared(
         shutdown: Arc::new(ShutdownState::new(counter, drain)),
         in_flight,
         gateway_requests: Arc::new(GatewayRequestAccumulator::default()),
-        model_reconcile_lock: ModelReconcileLock::default(),
+        model_reconcile_lock: resolved.legacy_providers.router.reconcile_lock.clone(),
         vantage_loggers: Arc::new(VantageLoggers::default()),
         tool_calls: tool_call_store()?,
         roi: Arc::new(RoiSlot::new()),

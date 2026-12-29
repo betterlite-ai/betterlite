@@ -79,11 +79,11 @@ where
             );
             ReloadOutcome::Unavailable(unavailable)
         }
-        FetchResult::Reloaded(fetched) => adopt_or_keep(service, &request.url, &fetched),
+        FetchResult::Reloaded(fetched) => adopt_or_keep(service, &request.url, &fetched).await,
     }
 }
 
-fn adopt_or_keep<F>(
+async fn adopt_or_keep<F>(
     service: &CatalogService<F>,
     url: &str,
     fetched: &FetchedCatalog,
@@ -91,8 +91,8 @@ fn adopt_or_keep<F>(
 where
     F: Fn() -> Result<Vec<u8>, CatalogError> + Send + Sync,
 {
-    match adopt(service, url, fetched, (service.clock)()) {
-        Ok(snapshot) => ReloadOutcome::Reloaded(snapshot),
+    match prepare(service, url, fetched, (service.clock)()) {
+        Ok(snapshot) => service.reload_snapshot(snapshot).await,
         Err(error) => {
             tracing::warn!(
                 url = %url,
@@ -107,6 +107,24 @@ where
 }
 
 pub(crate) fn adopt<F>(
+    service: &CatalogService<F>,
+    url: &str,
+    fetched: &FetchedCatalog,
+    loaded_at: DateTime<Utc>,
+) -> Result<Arc<CatalogSnapshot>, AdoptionError>
+where
+    F: Fn() -> Result<Vec<u8>, CatalogError> + Send + Sync,
+{
+    let snapshot = prepare(service, url, fetched, loaded_at)?;
+    service
+        .try_publish(snapshot)
+        .map_err(|source| AdoptionError::Load {
+            url: url.to_owned(),
+            source,
+        })
+}
+
+fn prepare<F>(
     service: &CatalogService<F>,
     url: &str,
     fetched: &FetchedCatalog,
@@ -138,17 +156,11 @@ where
             source,
         })?;
     log_unknown_fields(url, &parsed);
-    let snapshot = Arc::new(CatalogSnapshot {
+    Ok(Arc::new(CatalogSnapshot {
         catalog: Arc::new(parsed),
         cost_map: Arc::new(cost_map),
         provenance: remote_provenance(url, fetched, loaded_at),
-    });
-    service
-        .publish(snapshot)
-        .map_err(|source| AdoptionError::Load {
-            url: url.to_owned(),
-            source,
-        })
+    }))
 }
 
 fn remote_provenance(
