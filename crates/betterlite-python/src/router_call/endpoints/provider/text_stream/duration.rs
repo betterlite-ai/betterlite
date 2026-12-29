@@ -1,4 +1,7 @@
-use super::{Errors, GenericError};
+use super::{Errors, GenericError, TextSession, internal, pricing::Clock};
+use betterlite_config::api::responses_stream_primitives::loads_stream_duration_settings;
+use chrono::Utc;
+use jiff::tz::db;
 use std::time::Instant;
 
 pub(super) fn check(errors: &Errors, timer: Option<(Instant, f64)>) -> Result<(), GenericError> {
@@ -13,4 +16,19 @@ pub(super) fn check(errors: &Errors, timer: Option<(Instant, f64)>) -> Result<()
         )));
     }
     Ok(())
+}
+
+pub(super) fn billing_clock() -> Clock {
+    let start = Instant::now();
+    Clock {
+        elapsed: Box::new(move || start.elapsed()),
+        moment: Utc::now,
+        zones: db(),
+    }
+}
+
+pub(super) fn limit(session: &TextSession) -> Result<Option<f64>, GenericError> {
+    loads_stream_duration_settings(&session.environment)
+        .map(|settings| settings.max_streaming_duration_seconds)
+        .map_err(internal)
 }

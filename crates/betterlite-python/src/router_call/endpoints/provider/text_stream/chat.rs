@@ -1,22 +1,25 @@
 use super::super::{convert, error::upstream};
+use super::assembly::Pump;
 use super::{
-    ChatDeployment, GenericError, StreamBudget, TextCompletionRequest, TextSession, internal,
+    Answer, ChatDeployment, Errors, GenericError, GenericOutcome, StreamBudget,
+    TextCompletionRequest, TextSession, TextStream, internal, mid_stream_failure,
 };
 use betterlite_http::proxy::stream::BodyStream;
 use betterlite_openai::{
     chat::{ChatRequest, deployment::Provider, execution::ChatError},
+    chat_choices::stream::extract_error_from_chunk,
     stream::SseParser,
 };
 use betterlite_streaming::provider_chunk_decode::{
-    chunk::ProviderChunk,
+    chunk::{ProviderChunk, as_object},
     wrapper::{StreamSetup, StreamWrapper},
 };
 use betterlite_streaming::stream_chunk_shaping::{
     creation::system_instant,
-    records::{JsonObject, StreamChunk, StreamOptions},
+    records::{JsonObject, JsonValue, StreamChunk, StreamOptions},
 };
 use futures_util::StreamExt as _;
-use std::collections::VecDeque;
+use std::{collections::VecDeque, time::Instant};
 use uuid::Uuid;
 
 pub(super) struct Chat {
@@ -32,7 +35,9 @@ impl Chat {
         session: &TextSession,
         deployment: &ChatDeployment,
         request: TextCompletionRequest,
-    ) -> Result<Self, GenericError> {
+        mut stream: Box<TextStream>,
+        limit: Option<f64>,
+    ) -> Answer {
         let model = request.model.unwrap_or_default();
         let mut selected = deployment.clone();
         selected.provider = Provider::OpenAi {
@@ -42,6 +47,11 @@ impl Chat {
         let mut options = request.optional_params;
         options.remove("max_retries");
         options.insert("messages".to_owned(), convert(&request.messages)?);
+        if let Some(mut extra) = options.remove("extra_body")
+            && let Some(fields) = extra.as_object_mut()
+        {
+            options.append(fields);
+        }
         let chat: ChatRequest = convert(&options)?;
         let executor = session
             .chat_executor(&selected)
@@ -52,7 +62,10 @@ impl Chat {
             }
             internal(error)
         })?;
-        Ok(Self::wrap(model, &chat, response.body_stream()))
+        let source = Self::wrap(model, &chat, response.body_stream());
+        stream.duration = limit.map(|seconds| (Instant::now(), seconds));
+        stream.pump = Some(Pump::Chat(Box::new(source)));
+        Ok(GenericOutcome::Stream(stream))
     }
 
     fn wrap(model: String, request: &ChatRequest, bytes: BodyStream) -> Self {
@@ -80,7 +93,11 @@ impl Chat {
         }
     }
 
-    pub(super) async fn next(&mut self) -> Result<Option<StreamChunk>, GenericError> {
+    pub(super) async fn next(
+        &mut self,
+        errors: &Errors,
+        first: bool,
+    ) -> Result<Option<StreamChunk>, GenericError> {
         while let Some(bytes) = &mut self.bytes {
             if let Some(payload) = self.events.pop_front() {
                 if payload.trim_ascii() == b"[DONE]" {
@@ -88,8 +105,17 @@ impl Chat {
                     break;
                 }
                 self.budget.charge(payload.len()).map_err(internal)?;
-                let chunk =
-                    ProviderChunk::Json(serde_json::from_slice(&payload).map_err(internal)?);
+                let data: JsonValue = serde_json::from_slice(&payload).map_err(internal)?;
+                if let Some(raw) = as_object(&data).and_then(|row| row.get("error"))
+                    && let Some((message, code)) = extract_error_from_chunk(&convert(raw)?)
+                {
+                    let class = errors.classify(message, Some(code), None);
+                    let partial = self.wrapper.decode.complete_response.clone();
+                    let caught =
+                        mid_stream_failure(class, partial, first, &errors.model, Some("openai"));
+                    return Err(GenericError::from(caught.class));
+                }
+                let chunk = ProviderChunk::Json(Box::new(data));
                 if let Some(item) = self.wrapper.push(&chunk).map_err(internal)? {
                     return Ok(Some(item));
                 }

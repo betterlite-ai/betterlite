@@ -4,6 +4,7 @@ use super::super::{GenericError, convert};
 use betterlite_core::cost::context::{
     CostResponse, IdentityRequest, ProviderInference, billing_model_name,
 };
+use betterlite_core::cost::usage::tiers::resolve_billable_service_tier;
 use betterlite_logging::datadog_llm_obs::values::as_text;
 use betterlite_logging::logging_state::pricing::takes_custom_pricing;
 use betterlite_models::{
@@ -20,14 +21,14 @@ use betterlite_router_ports::completion_ports::clients::TEXT_PRICING;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_streaming::stream_usage_assembly::wire::Usage;
 use betterlite_streaming::streamed_response_assembly::cost::{CostError, CostInput, StreamLogging};
-use chrono::Utc;
-use jiff::tz::db;
+use chrono::{DateTime, Utc};
+use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
@@ -40,11 +41,17 @@ struct Plan {
     service_tier: Option<String>,
 }
 
+pub(super) struct Clock {
+    pub(super) elapsed: Box<dyn Fn() -> Duration + Send + Sync>,
+    pub(super) moment: fn() -> DateTime<Utc>,
+    pub(super) zones: &'static TimeZoneDatabase,
+}
+
 pub(super) struct Pricing {
     catalog: Arc<CatalogSnapshot>,
     requested: String,
     plan: Plan,
-    started: Instant,
+    clock: Clock,
     provider: String,
 }
 
@@ -52,6 +59,7 @@ impl Pricing {
     pub(super) fn take(
         store: &CatalogStore,
         request: &mut TextCompletionRequest,
+        clock: Clock,
     ) -> Result<(Option<Self>, bool), GenericError> {
         if !request.acompletion {
             return Ok((None, false));
@@ -78,19 +86,24 @@ impl Pricing {
             .and_then(|tier| tier.as_str())
             .map(str::to_owned);
         let chat = plan.chat;
-        Ok((Some(Self::new(store, model, plan)), chat))
+        Ok((Some(Self::new(store, model, plan, clock)), chat))
     }
 
-    fn new(store: &CatalogStore, model: &str, plan: Plan) -> Self {
+    fn new(store: &CatalogStore, model: &str, plan: Plan, clock: Clock) -> Self {
         let name = plan.prices.get("litellm_provider").and_then(as_text);
         let provider = name.unwrap_or("openai").to_owned();
         Self {
             catalog: store.load(),
             requested: model.to_owned(),
             plan,
-            started: Instant::now(),
+            clock,
             provider,
         }
+    }
+
+    pub(super) fn set_served_tier(&mut self, served: Option<&str>) {
+        let requested = self.plan.service_tier.as_deref();
+        self.plan.service_tier = resolve_billable_service_tier(requested, served);
     }
 
     fn selected(&self, input: &CostInput<'_>) -> Option<String> {
@@ -140,9 +153,9 @@ impl Pricing {
             service_tier: self.plan.service_tier.as_deref(),
             data_residency: None,
             vertex_location: None,
-            moment: Utc::now(),
+            moment: (self.clock.moment)(),
         };
-        let rates = generic_cost_per_token(&request, self, db()).ok()?;
+        let rates = generic_cost_per_token(&request, self, self.clock.zones).ok()?;
         rates.prompt_cost.checked_add(rates.completion_cost)
     }
 
@@ -192,22 +205,19 @@ impl StreamLogging for Pricing {
     }
 
     fn response_cost(&self, input: &CostInput<'_>) -> Result<Option<Decimal>, CostError> {
-        Ok(self.cost(input, self.started.elapsed()))
+        Ok(self.cost(input, (self.clock.elapsed)()))
     }
 }
 
 fn counters(usage: &Usage) -> Result<(CostUsage, PromptExtras), GenericError> {
     let details = usage.prompt_tokens_details.as_ref();
+    let completion = usage.completion_tokens_details.as_ref();
     let tokens = CostUsage {
         prompt_tokens: usage.prompt_tokens,
         completion_tokens: usage.completion_tokens,
         total_tokens: usage.total_tokens,
         prompt_details: details.map(convert).transpose()?,
-        completion_details: usage
-            .completion_tokens_details
-            .as_ref()
-            .map(convert)
-            .transpose()?,
+        completion_details: completion.map(convert).transpose()?,
         cache_read_tokens: details
             .and_then(|data| data.cached_tokens)
             .or(usage.cache_read_input_tokens),

@@ -3,7 +3,6 @@ use super::{Answer, GenericError, GenericOutcome, Json, error::internal, relay::
 use crate::images::error::context;
 use crate::moderation::{session::TextSession, text::StreamBudget};
 use async_trait::async_trait;
-use betterlite_config::api::responses_stream_primitives::loads_stream_duration_settings;
 use betterlite_error::{
     dispatch::{DispatchInput, RawException, RawExceptionBody as ErrorBody, dispatch},
     error::{ErrorClass, class_message},
@@ -30,7 +29,7 @@ use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError::{Inv
 use betterlite_streaming::stream_chunk_shaping::StreamShapeError;
 use betterlite_streaming::streamed_response_assembly::records::Chunk;
 use betterlite_tokenizer::count::request::Message;
-use std::{cell::Cell, sync::Arc, time::Instant};
+use std::{cell::Cell, mem, sync::Arc, time::Instant};
 
 mod assembly;
 mod chat;
@@ -151,22 +150,6 @@ pub(in crate::router_call) fn caller_error(err: GenericError, redactor: &Redacto
     err
 }
 
-fn prepare(
-    session: &TextSession,
-    deployment: &ChatDeployment,
-    request: TextCompletionRequest,
-    errors: &Errors,
-) -> Result<http::PendingStream, GenericError> {
-    let call = CompletionSend {
-        deployment,
-        request,
-        streamed: true,
-        redactor: &session.redactor,
-        logger: &mut TracingCompletionLog,
-    };
-    http::prepare_stream(&session.executor, call).map_err(|error| errors.send(error))
-}
-
 pub(super) async fn open(
     session: &TextSession,
     deployment: &ChatDeployment,
@@ -178,7 +161,15 @@ pub(super) async fn open(
         redactor: session.redactor.clone(),
     };
     let lazy = request.acompletion;
-    let (pricing, chat) = pricing::Pricing::take(&session.model_cost, &mut request)?;
+    let clock = duration::billing_clock();
+    let (pricing, chat) = pricing::Pricing::take(&session.model_cost, &mut request, clock)?;
+    let call = CompletionSend {
+        deployment,
+        request,
+        streamed: true,
+        redactor: &session.redactor,
+        logger: &mut TracingCompletionLog,
+    };
     let mut stream = Box::new(TextStream {
         pricing,
         pending: None,
@@ -193,14 +184,13 @@ pub(super) async fn open(
         terminal: Cell::default(),
     });
     if chat {
-        let response = chat::Chat::open(session, deployment, request).await?;
-        stream.pump = Some(Pump::Chat(Box::new(response)));
-        return Ok(GenericOutcome::Stream(stream));
+        let limit = duration::limit(session)?;
+        return chat::Chat::open(session, deployment, call.request, stream, limit).await;
     }
-    let send = prepare(session, deployment, request, &stream.errors)?;
+    let send =
+        http::prepare_stream(&session.executor, call).map_err(|error| stream.errors.send(error))?;
     if lazy {
-        let settings = loads_stream_duration_settings(&session.environment).map_err(internal)?;
-        stream.pending = Some((send, settings.max_streaming_duration_seconds));
+        stream.pending = Some((send, duration::limit(session)?));
         return Ok(GenericOutcome::Stream(stream));
     }
     stream.start_text(send).await?;
@@ -258,15 +248,10 @@ impl GenericStream for TextStream {
     }
 }
 
-enum Pump {
-    Text(Box<StreamState<TextCompletionError>>),
-    Chat(Box<chat::Chat>),
-}
-
 pub(in crate::router_call::endpoints) struct TextStream {
     pricing: Option<pricing::Pricing>,
     pending: Option<(http::PendingStream, Option<f64>)>,
-    pump: Option<Pump>,
+    pump: Option<assembly::Pump>,
     duration: Option<(Instant, f64)>,
     output: Output,
     errors: Errors,
@@ -275,6 +260,34 @@ pub(in crate::router_call::endpoints) struct TextStream {
     unread: bool,
     exhaustion_pending: bool,
     pub(super) terminal: Cell<Option<Json>>,
+}
+
+impl TextStream {
+    async fn relay_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
+        let Some(mut pump) = self.pump.take() else {
+            if mem::take(&mut self.exhaustion_pending) {
+                duration::check(&self.errors, self.duration)?;
+            }
+            return Ok(None);
+        };
+        let mut finish = None;
+        while let Some(chunk) = self.read_chunk(&mut pump).await? {
+            if self.decoded.is_none() && chunk.usage.is_some() {
+                return assembly::finalize(self, pump, Some(chunk)).await;
+            }
+            // A serialized finish cannot be patched after a late usage frame arrives.
+            if self.decoded.is_none() && chunk.hidden_params.contains_key("usage") {
+                finish = Some(chunk);
+                continue;
+            }
+            let text = assembly::encode(self, chunk)?;
+            if !self.output.complete {
+                self.pump = Some(pump);
+                return serde_json::to_vec(&text).map(Some).map_err(internal);
+            }
+        }
+        assembly::finalize(self, pump, finish).await
+    }
 }
 
 pub(in crate::router_call::endpoints) fn chat_handoff(body: &Json) -> Option<(Json, bool)> {
