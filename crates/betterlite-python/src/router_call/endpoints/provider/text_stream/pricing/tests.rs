@@ -67,3 +67,29 @@ fn duration_only_pricing() {
     let cost = pricing.response_cost(&input).unwrap();
     assert_eq!(cost, Some("0.25".parse().unwrap()));
 }
+
+#[test]
+fn off_peak_requested_model_fallback() {
+    let plan: Plan = serde_json::from_str(
+        r#"{"custom_pricing":true,"router_model_id":"east","prices":{"input_cost_per_token":0.1,"output_cost_per_token":0.2,"off_peak_pricing":{"hours_utc":"00:00-01:00","input_cost_per_token":0.01,"output_cost_per_token":0.02}}}"#,
+    )
+    .unwrap();
+    let mut pricing = fixed_pricing("gpt-3.5-turbo-instruct", plan, Duration::ZERO);
+    let usage: Usage =
+        serde_json::from_str(r#"{"prompt_tokens":3,"completion_tokens":9,"total_tokens":12}"#)
+            .unwrap();
+    let input = CostInput {
+        model: "davinci-002",
+        usage: &usage,
+        hidden_params: &JsonObject::new(),
+    };
+    assert_eq!(
+        pricing.response_cost(&input).unwrap(),
+        Some("0.21".parse().unwrap())
+    );
+    pricing.clock.moment = || DateTime::from_timestamp(3600, 0).unwrap();
+    assert_eq!(
+        pricing.response_cost(&input).unwrap(),
+        Some("2.1".parse().unwrap())
+    );
+}

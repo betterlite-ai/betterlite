@@ -438,7 +438,19 @@ async fn endpoint_text_stream_chat_cost(
     assert!(!request.contains_key("extra_body"));
     assert!(!request.contains_key("_router_text_pricing"));
     let chunks = text_chunks(&fields);
-    let usage = chunks.last().unwrap().usage.as_ref().unwrap();
+    let report = chunks.last().unwrap();
+    if !tier.is_empty() {
+        let expected_tier = arguments(&format!(r#"{{"model":"gpt-4o"{tier}}}"#));
+        let received = report
+            .extra
+            .get("service_tier")
+            .and_then(StreamValue::as_str);
+        assert_eq!(
+            received,
+            expected_tier.get("service_tier").and_then(as_text)
+        );
+    }
+    let usage = report.usage.as_ref().unwrap();
     let Some(StreamValue::Number(number)) = &usage.cost else {
         panic!("missing price")
     };
@@ -586,4 +598,117 @@ fn endpoint_text_stream_first_error() {
     assert!(details.is_pre_first_chunk);
     assert!(details.generated_content.is_empty());
     server.finish().unwrap();
+}
+
+#[tokio::test]
+async fn endpoint_text_stream_off_peak() {
+    let info = r#","off_peak_pricing":{"hours_utc":"00:00-00:00","input_cost_per_token":0.001}"#;
+    let cost = text_cost("", info, "", WIRE_INSTRUCT, "").await;
+    assert_eq!(cost, Some("0.003018".parse().unwrap()));
+}
+
+#[rstest]
+#[case::reasoning(
+    "o3-mini",
+    r#""max_tokens":22,"reasoning_effort":"high""#,
+    r#""max_completion_tokens":22,"reasoning_effort":"high""#
+)]
+#[case::both(
+    "o3-mini",
+    r#""max_tokens":22,"max_completion_tokens":33"#,
+    r#""max_completion_tokens":33"#
+)]
+#[case::audio(
+    "gpt-audio",
+    r#""audio":{"voice":"alloy","format":"wav"},"modalities":["audio"]"#,
+    r#""audio":{"voice":"alloy","format":"wav"},"modalities":["audio"]"#
+)]
+#[case::drop(
+    "gpt-4",
+    r#""response_format":{"type":"json_object"},"drop_params":true"#,
+    ""
+)]
+#[case::global(
+    "gpt-4",
+    r#""response_format":{"type":"json_object"},"_litellm_drop_params":true"#,
+    ""
+)]
+#[case::allow("gpt-4", r#""response_format":{"type":"json_object"},"allowed_openai_params":["response_format","tools"]"#, r#""response_format":{"type":"json_object"}"#)]
+#[case::override_drop("gpt-4", r#""response_format":{"type":"json_object"},"allowed_openai_params":["response_format"],"drop_params":true"#, r#""response_format":{"type":"json_object"}"#)]
+#[tokio::test]
+async fn endpoint_text_stream_policy(
+    #[case] model: &str,
+    #[case] options: &str,
+    #[case] want: &str,
+) {
+    Python::initialize();
+    let server = complete_sse(RELAY_STREAM);
+    let target = format!("openai/{model}");
+    let assembly = endpoint_assembly(&target, &format!("http://{}/v1", server.address));
+    let args = format!(r#"{{"model":"g","prompt":"cat","stream":true,{options}}}"#);
+    let (_, answer) = run_async_text(assembly, &args).await;
+    answer.unwrap();
+    let sent = server.finish().unwrap();
+    assert!(sent.line.starts_with("POST /v1/chat/completions "));
+    let mut expected = arguments(&format!(
+        r#"{{"model":"{model}","messages":[{{"role":"user","content":"cat"}}],"stream":true}}"#
+    ));
+    expected.extend(arguments(&format!("{{{want}}}")));
+    assert_eq!(arguments(&sent.body), expected);
+}
+
+#[tokio::test]
+async fn endpoint_text_stream_unsupported() {
+    Python::initialize();
+    let server = complete_sse(RELAY_STREAM);
+    let assembly = endpoint_assembly("openai/gpt-4", &format!("http://{}/v1", server.address));
+    let args = r#"{"model":"g","prompt":"cat","stream":true,"response_format":{"type":"json_object"},"max_retries":0}"#;
+    let (_, answer) = run_async_text(assembly, args).await;
+    let error = text_error_payload(&answer.unwrap_err(), "response_format");
+    assert_text_error(&error, "UnsupportedParamsError", 400, "");
+    assert!(matches!(server.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[rstest]
+#[case::deployment("", "org-test")]
+#[case::caller(r#","organization":"org-call""#, "org-call")]
+#[tokio::test]
+async fn endpoint_text_stream_org(#[case] caller: &str, #[case] expected: &str) {
+    Python::initialize();
+    let server = complete_sse(RELAY_STREAM);
+    let settings = format!(
+        r#"{{"model_list":[{{"model_name":"g","litellm_params":{{"model":"{CHAT_MODEL}","api_base":"http://{}/v1","api_key":"sk-test","organization":"org-test"}},"model_info":{{"id":"first"}}}}]}}"#,
+        server.address
+    );
+    let args = format!(r#"{{"model":"g","prompt":"cat","stream":true{caller}}}"#);
+    let (_, answer) = run_async_text(assemble_endpoints(&settings), &args).await;
+    answer.unwrap();
+    let sent = server.finish().unwrap();
+    assert!(
+        sent.head
+            .contains(&format!("openai-organization: {expected}"))
+    );
+    assert!(!arguments(&sent.body).contains_key("organization"));
+}
+
+#[rstest]
+#[case::default("", true)]
+#[case::disabled(HIDE_USAGE, false)]
+#[tokio::test]
+async fn endpoint_text_stream_backed(#[case] options: &str, #[case] expected: bool) {
+    use crate::moderation::text::TextAnswer;
+    let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
+    let args = arguments(&format!(
+        r#"{{"model":"gpt-4o","prompt":"cat","stream":true,"api_base":"https://api.openai.com/v1","api_key":"sk-test"{options}}}"#
+    ));
+    let (answer, _) = text_options::routed(args, &session, true).await.unwrap();
+    let TextAnswer::Pending(pending) = answer else {
+        panic!("missing pending chat request")
+    };
+    let params = &pending.1.optional_params;
+    let effective = params.get("stream_options").unwrap();
+    assert_eq!(
+        effective.get("include_usage").unwrap().as_bool(),
+        Some(expected)
+    );
 }

@@ -42,6 +42,7 @@ class ChatUsageHandler(text.TextHandler):
         self.frame(text.chat_frame(None, text.FINISH_REASON))
         report = text.usage_frame()
         report.update(model=text.CHAT_MODEL, object="chat.completion.chunk", id=text.CHAT_ID)
+        report["service_tier"] = "priority"
         self.frame(report)
         self.wfile.write(b"data: [DONE]\n\n")
         self.wfile.flush()
@@ -113,9 +114,14 @@ async def check_extended_options(router: RouterEndpoints, options: dict[str, Jso
     answer = await router.atext_completion("public", "hello", stream=True)
     stream = require_text_stream(answer)
     assert stream.stream_options == options
-    chunks = [chunk async for chunk in stream]
-    assert chunks[-1].usage is not None
-    assert chunks[-1].usage.total_tokens == text.TOTAL_TOKENS
+    chunks = [chunk async for chunk in stream.completion_stream]
+    report = chunks[-1].model_dump()
+    assert report["service_tier"] == "priority"
+    match report["usage"]:
+        case {"total_tokens": total}:
+            assert total == text.TOTAL_TOKENS
+        case _:
+            pytest.fail("missing usage")
 
 
 async def check_stream_options(
