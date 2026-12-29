@@ -969,7 +969,9 @@ async fn bedrock_batch_at_both_limits_reaches_the_provider(
         assert!(sent.body.contains(&inputs));
     } else {
         let options = format!(r#"{{"custom":"{extra}"}}"#);
-        assert_eq!(inputs.len() + items.len() * options.len(), 0x0100_0000);
+        let options_bytes = items.len().checked_mul(options.len()).unwrap();
+        let total = inputs.len().checked_add(options_bytes);
+        assert_eq!(total, Some(0x0100_0000_usize));
         assert!(sent.body.contains(&extra));
     }
 }

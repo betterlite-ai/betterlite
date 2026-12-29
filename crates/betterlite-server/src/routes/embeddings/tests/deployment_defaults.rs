@@ -29,7 +29,7 @@ async fn embedding_reads_a_reloaded_model_alias() {
     let router = state.shared.router.get().unwrap();
     *router.indexes.write().unwrap() = replacement.indexes_snapshot();
     let request = r#"{"model":"public","input":"hello"}"#;
-    assert_mock(adapters::routes(state), request, "second", &[2.0]).await;
+    assert_mock(adapters::routes(state), request, "second", &[2.0_f64]).await;
 }
 
 #[rstest]
@@ -135,8 +135,8 @@ async fn hub_merges_selected_defaults_and_headers(
     assert_eq!(options["inputs"], inputs);
     assert_eq!(options["options"]["wait_for_model"], wait);
     assert_eq!(options["parameters"]["top_k"], top_k);
-    assert_eq!(options["parameters"]["min_length"], 2);
-    assert_eq!(options["parameters"]["max_length"], 10);
+    assert_eq!(options["parameters"]["min_length"], 2_i32);
+    assert_eq!(options["parameters"]["max_length"], 10_i32);
     assert_eq!(options["parameters"]["max_time"], 1.5_f64);
     assert_eq!(options["parameters"]["repetition_penalty"], penalty);
     assert!(options.get("input_type").is_none());

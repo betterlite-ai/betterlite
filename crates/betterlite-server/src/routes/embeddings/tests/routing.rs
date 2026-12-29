@@ -44,7 +44,7 @@ async fn routing_group_excludes_other_teams(#[case] auth: &str) {
         app,
         r#"{"model":"group","input":"hello"}"#,
         "global",
-        &[1.0],
+        &[1.0_f64],
     )
     .await;
 }
@@ -87,7 +87,7 @@ async fn teamless_caller_only_reaches_public_embeddings_in_a_mixed_pool() {
 - {model_name: emb, model_info: {id: private, team_id: blue}, litellm_params: {model: openai/embed, weight: 1, mock_response: [2]}}
 - {model_name: emb, model_info: {id: hub, team_id: blue}, litellm_params: {model: huggingface/org/embed, weight: 0, mock_response: [3]}}";
     let app = catalog_app(rows, "", "{}");
-    assert_mock(app, adapters::TEXT, "public", &[1.0]).await;
+    assert_mock(app, adapters::TEXT, "public", &[1.0_f64]).await;
 }
 
 #[tokio::test]
@@ -106,7 +106,7 @@ async fn routing_group_resolves_a_members_team_public_name() {
         app,
         r#"{"model":"group","input":"hello"}"#,
         "private",
-        &[2.0],
+        &[2.0_f64],
     )
     .await;
 }
@@ -127,7 +127,7 @@ async fn priority_uses_the_team_public_member_name() {
         app,
         r#"{"model":"group","input":"hello"}"#,
         "private",
-        &[2.0],
+        &[2.0_f64],
     )
     .await;
 }
@@ -149,7 +149,7 @@ async fn registered_team_pattern_name_uses_its_literal_deployment() {
     let rows = PRIVATE.replace("blue", "red").replace("served", "emb-*");
     let app = catalog_app(&rows, "", RED);
     let request = SERVED.replace("served", "emb-*");
-    assert_mock(app, &request, "private", &[2.0]).await;
+    assert_mock(app, &request, "private", &[2.0_f64]).await;
 }
 
 #[tokio::test]
@@ -178,7 +178,7 @@ async fn private_id_matching_a_wildcard_requires_authorization(
     let app = catalog_app(&format!("{wildcard}\n{private}"), "", auth);
     let request = r#"{"model":"emb-private","input":"hello"}"#;
     if authorized {
-        assert_mock(app, request, "emb-private", &[2.0]).await;
+        assert_mock(app, request, "emb-private", &[2.0_f64]).await;
         return;
     }
     let answer = post(app, request, StatusCode::BAD_REQUEST).await;
@@ -194,7 +194,7 @@ async fn registered_embedding_name_precedes_a_matching_id() {
     let rows = "- {model_name: emb, model_info: {id: named}, litellm_params: {model: huggingface/org/named, mock_response: [1]}}
 - {model_name: other, model_info: {id: emb}, litellm_params: {model: huggingface/org/pinned, mock_response: [2]}}";
     let app = catalog_app(rows, "", RED);
-    assert_mock(app, adapters::TEXT, "named", &[1.0]).await;
+    assert_mock(app, adapters::TEXT, "named", &[1.0_f64]).await;
 }
 
 #[rstest]
@@ -246,7 +246,7 @@ async fn another_team_cannot_select_an_embedding_id(#[case] info: &str) {
 #[tokio::test]
 async fn proxy_admin_resolves_only_unambiguous_team_public_names() {
     let unique = catalog_app(PRIVATE, "", ADMIN);
-    assert_mock(unique, SERVED, "private", &[2.0]).await;
+    assert_mock(unique, SERVED, "private", &[2.0_f64]).await;
     let other = PRIVATE
         .replace("blue", "red")
         .replace("internal", "other")

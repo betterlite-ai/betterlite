@@ -22,7 +22,7 @@ use rstest::rstest;
 use std::io::{ErrorKind, Write as _};
 use std::sync::{Arc, Mutex};
 use std::{cell::Cell, collections::BTreeMap, ffi::CStr, mem, time::Duration};
-use tempfile::{NamedTempFile, tempdir};
+use tempfile::{NamedTempFile, TempDir, tempdir};
 use tower::ServiceExt as _;
 
 use super::provider_route::embed;
@@ -126,7 +126,7 @@ async fn managed_openai_key_keeps_the_startup_mock_in_a_mixed_group() {
     let catalog = state.shared.router.get().unwrap().catalog_snapshot();
     assert_eq!(state.executor.deployments[0].weight, 0);
     let id = catalog.models[0].id().unwrap();
-    assert_mock(adapters::routes(state), adapters::TEXT, id, &[9.0]).await;
+    assert_mock(adapters::routes(state), adapters::TEXT, id, &[9.0_f64]).await;
     assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
 }
 #[tokio::test]
@@ -172,7 +172,7 @@ async fn primary_precedes_weighted_backup() {
         .replace("main", "main, order: 1")
         .replace("spare", "spare, order: 2");
     let router = adapters::routes(installed(list, &live));
-    assert_mock(router, adapters::TEXT, "main", &[1.0]).await;
+    assert_mock(router, adapters::TEXT, "main", &[1.0_f64]).await;
 }
 #[rstest]
 #[case::alias("public")]
@@ -193,7 +193,7 @@ async fn adapter_keeps_installed_settings(#[case] name: &str) {
     assert_eq!(row.timeout, Duration::from_millis(125));
     assert!(row.global_drop_params);
     let body = format!(r#"{{"model":"{name}","input":"hello"}}"#);
-    assert_mock(adapters::routes(state), &body, &row.model_id, &[1.0]).await;
+    assert_mock(adapters::routes(state), &body, &row.model_id, &[1.0_f64]).await;
 }
 #[rstest]
 #[case::installed("huggingface/a/b")]
@@ -207,7 +207,7 @@ async fn adapter_groups_include_team_names_and_exclude_unrelated_models(#[case] 
     let key = caller_through_key_stage(r#"{"team_id":"red"}"#);
     let router = adapters::routes(Arc::new(state)).layer(Extension(key));
     let body = r#"{"model":"served","input":"hello"}"#;
-    assert_mock(router.clone(), body, "private", &[1.0]).await;
+    assert_mock(router.clone(), body, "private", &[1.0_f64]).await;
     let missing = body.replace("served", "unrelated");
     let _answer = post(router, &missing, StatusCode::BAD_REQUEST).await;
 }
@@ -238,10 +238,10 @@ async fn admitted_openai_keeps_its_mock_and_weight(#[case] info: &str) {
     let catalog = state.shared.router.get().unwrap().catalog_snapshot();
     let id = catalog.models[0].id().unwrap();
     let router = adapters::routes(state);
-    assert_mock(router.clone(), adapters::TEXT, id, &[9.0]).await;
+    assert_mock(router.clone(), adapters::TEXT, id, &[9.0_f64]).await;
     let scoped = catalog.models[1].id().unwrap();
     let saved = router.layer(Extension(weighted("emb", scoped)));
-    assert_mock(saved, adapters::TEXT, scoped, &[1.0]).await;
+    assert_mock(saved, adapters::TEXT, scoped, &[1.0_f64]).await;
 }
 
 const REJECTED_OPENAI: &str =
@@ -262,7 +262,7 @@ async fn only_eligible_embeddings_receive_weight(#[case] denied: &str, #[case] i
     let state = adapters::paired(rows, [info, "id: kept, access_groups: [allowed]"]);
     let key = caller_through_key_stage(r#"{"models":["allowed"],"team_id":"red"}"#);
     let router = adapters::routes(Arc::new(state)).layer(Extension(key));
-    assert_mock(router, adapters::TEXT, "kept", &[1.0]).await;
+    assert_mock(router, adapters::TEXT, "kept", &[1.0_f64]).await;
 }
 fn with_refresh(state: Arc<ServerState>, port: Arc<dyn ModelReadThrough>) -> Router {
     let chat = Arc::clone(&state.executor);
@@ -377,8 +377,7 @@ async fn embedding_reuses_the_startup_client_pool() {
     assert!(state.executor.client.tracker.close());
     assert!(verified.tracker.is_closed());
 }
-fn missing_ca(source: &str) -> Result<ChatExecutor, ChatSetupError> {
-    let folder = tempdir().unwrap();
+fn missing_ca(source: &str, folder: &TempDir) -> Result<ChatExecutor, ChatSetupError> {
     let missing = folder.path().join("missing.pem").display().to_string();
     let environment = BTreeMap::from([("SSL_CERT_FILE".to_owned(), missing)]);
     chat_executor(&config_for(source), &environment, StdRng::seed_from_u64(1))
@@ -386,7 +385,8 @@ fn missing_ca(source: &str) -> Result<ChatExecutor, ChatSetupError> {
 #[test]
 fn unused_ca_does_not_block_chat() {
     let config = "litellm_settings: {ssl_verify: false}\nmodel_list:\n- model_name: chat\n  litellm_params: {model: openai/gpt-4}";
-    missing_ca(config).unwrap();
+    let folder = tempdir().unwrap();
+    missing_ca(config, &folder).unwrap();
 }
 #[tokio::test]
 async fn installed_verification_requires_the_missing_ca_before_dispatch() {
@@ -413,9 +413,12 @@ async fn installed_verification_requires_the_missing_ca_before_dispatch() {
 }
 #[test]
 fn embedding_ca_read_error_stays_typed_at_startup() {
-    assert!(matches!(missing_ca(STRICT), Err(ChatSetupError::Client {
+    let folder = tempdir().unwrap();
+    assert!(
+        matches!(missing_ca(STRICT, &folder), Err(ChatSetupError::Client {
         source: PoolError::Client(TlsError::ReadCa(source))
-    }) if source.kind() == ErrorKind::NotFound));
+    }) if source.kind() == ErrorKind::NotFound)
+    );
 }
 #[derive(serde::Deserialize)]
 struct ErrorFields {
