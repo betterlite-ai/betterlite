@@ -16,6 +16,7 @@ from betterlite.types import router as models
 from betterlite.types.router import CatalogRow, Deployment, RetryPolicy, RoutingStrategy
 from betterlite.types.utils.base import Dumpable, InitValue
 
+
 class _Span(Protocol):
     def is_recording(self) -> bool: ...
 
@@ -179,11 +180,10 @@ class RouterCatalog:
 
     def get_model_names(self, team_id: str | None = None) -> list[str]:
         names: list[str] = []
-        for item in self.get_model_list():
-            info = _ROW.validate_python(item)["model_info"]
-            if not (team := info.get("team_id")):
-                names.append(str(item["model_name"]))
-            elif team == team_id and (public := info.get("team_public_model_name")):
+        for row in (_ROW.validate_python(item) for item in self.get_model_list()):
+            if not (team := row["model_info"].get("team_id")):
+                names.append(row["model_name"])
+            elif team == team_id and (public := row["model_info"].get("team_public_model_name")):
                 names.append(str(public))
         return names
 
