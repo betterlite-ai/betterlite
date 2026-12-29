@@ -1,6 +1,5 @@
 #![cfg(test)]
 
-use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
@@ -12,9 +11,8 @@ use secrecy::ExposeSecret as _;
 use url::Url;
 
 use crate::loader::ConfigLoader;
-use crate::proxy::bypass::{httpx_settings, resolve_httpx};
+use crate::proxy::bypass::{httpx_settings, resolve_httpx, uses_tls};
 use crate::proxy::{ProxyPolicy, ProxyRoute, ProxyWarning};
-use crate::sections::provider_url_destination::pattern::Scheme;
 use crate::types::ProxyTrust;
 
 const PROXY: &str = "http://proxy.local:3128";
@@ -197,11 +195,11 @@ fn shared_env_proxy_trust(#[case] name: &str) {
 }
 
 #[rstest]
-#[case::tls("https://proxy.example:8443", Scheme::Https, 8443)]
-#[case::default_tls("HTTPS://proxy.example", Scheme::Https, 443)]
-#[case::cleartext("http://proxy.example:443", Scheme::Http, 443)]
-#[case::implicit("proxy.example", Scheme::Http, 80)]
-fn httpx_exchange_route(#[case] value: &str, #[case] scheme: Scheme, #[case] port: u16) {
+#[case::tls("https://proxy.example:8443", true, 8443)]
+#[case::default_tls("HTTPS://proxy.example", true, 443)]
+#[case::cleartext("http://proxy.example:443", false, 443)]
+#[case::implicit("proxy.example", false, 80)]
+fn httpx_exchange_route(#[case] value: &str, #[case] secure: bool, #[case] port: u16) {
     let env = BTreeMap::from([
         ("HTTPS_PROXY".to_owned(), value.to_owned()),
         ("NO_PROXY".to_owned(), "api.openai.com".to_owned()),
@@ -216,8 +214,7 @@ fn httpx_exchange_route(#[case] value: &str, #[case] scheme: Scheme, #[case] por
     };
     assert_eq!(server.host, "proxy.example");
     assert_eq!(server.port, port);
-    let (mount, _) = policy.primary.get_key_value("https").unwrap();
-    assert_eq!(mount.scheme, scheme);
+    assert_eq!(uses_tls(&policy, "https"), secure);
     assert_eq!(render(&policy, "http://example.org"), "fallback:81");
     assert!(policy.fallback.is_empty());
 }
@@ -378,6 +375,31 @@ fn httpx_removed_proxy(#[case] no_proxy: &str) {
 )]
 #[case::wide_not_zero("example.org:65536", "https://example.org:0", "proxy.local:3128")]
 #[case::negative_not_zero("example.org:-1", "https://example.org:0", "proxy.local:3128")]
+#[case::unbracketed_ipv6("https://::1:+443", "https://[::1]", "invalid no")]
+#[case::bracketed_signed("https://[::1]:+443", "https://[::1]", "direct")]
+#[case::bad_literal("https://[::1:+443]", "https://[::1:443]", "invalid no")]
+#[case::path_on_ipv6("::1:+443/path", "https://[::1:443]", "invalid no")]
+#[case::signed_tail("2001:db8::1:-0", "https://[2001:db8::1]", "invalid no")]
+#[case::bad_scope("::1%", "https://[::1]", "invalid no")]
+#[case::repeated_scope("::1%lo%lo", "https://[::1]", "invalid no")]
+#[case::unexpanded("0:0:0:0:0:0:0:1", "https://[::1]", "proxy.local:3128")]
+#[case::upper_ipv6("FD00::1", "https://[fd00::1]", "proxy.local:3128")]
+#[case::domain_userinfo("https://u:p@example.org:+443", "https://example.org", "direct")]
+#[case::dot_ipv4("https://012.0.0.1", "https://10.0.0.1", "invalid no")]
+#[case::numeric_host("https://127.1", "https://127.0.0.1", "proxy.local:3128")]
+#[case::empty_entries(" , , ", "https://example.org", "proxy.local:3128")]
+#[case::url_limit(&format!("https://example.org/{}", "a".repeat(65_516)), "https://example.org", "direct")]
+#[case::url_too_long(&format!("https://example.org/{}", "a".repeat(65_517)), "https://example.org", "invalid no")]
+#[case::wildcard_limit(&format!("example.org/{}", "a".repeat(65_517)), "https://example.org", "direct")]
+#[case::wildcard_too_long(&format!("example.org/{}", "a".repeat(65_518)), "https://example.org", "invalid no")]
+#[case::digit_limit(&format!("example.org:{}", "9".repeat(4300)), "https://example.org", "proxy.local:3128")]
+#[case::too_many_digits(&format!("example.org:{}", "9".repeat(4301)), "https://example.org", "invalid no")]
+#[case::uppercase_no_port("HTTPS://example.org", "https://example.org", "direct")]
+#[case::uppercase_other_port("HTTPS://example.org:8443", "https://example.org:8443", "direct")]
+#[case::negative_not_absolute("example.org:-1", "https://example.org:1", "proxy.local:3128")]
+#[case::triple_dot("https://1...1", "https://example.org", "proxy.local:3128")]
+#[case::mapped_ipv6("::ffff:c000:201", "https://[::ffff:c000:201]", "direct")]
+#[case::bracket_in_name("https://[bad", "https://example.org", "proxy.local:3128")]
 fn httpx_exclusion_route(#[case] exclusion: &str, #[case] target: &str, #[case] expected: &str) {
     let policy = resolve_httpx(&BTreeMap::from([
         ("HTTPS_PROXY".to_owned(), PROXY.to_owned()),
@@ -395,16 +417,16 @@ fn mount_order_uses_destination() {
     let policy = resolve_httpx(&BTreeMap::from([
         ("HTTPS_PROXY".to_owned(), "https://proxy.example".to_owned()),
         ("HTTP_PROXY".to_owned(), "http://plain.example".to_owned()),
+        (
+            "ALL_PROXY".to_owned(),
+            "https://fallback.example".to_owned(),
+        ),
     ]));
+    assert!(uses_tls(&policy, "https"));
+    assert!(!uses_tls(&policy, "http"));
+    assert!(uses_tls(&policy, "all"));
+    assert_eq!(render(&policy, "https://example.org"), "proxy.example:443");
+    assert_eq!(render(&policy, "http://example.org"), "plain.example:80");
     let plain = policy_from("", &[("HTTPS_PROXY", PROXY)]);
-    let (secure_target, _) = policy.primary.get_key_value("https").unwrap();
-    let (plain_target, _) = policy.primary.get_key_value("http").unwrap();
-    let (same_target, _) = plain.primary.get_key_value("https").unwrap();
-    assert_eq!(secure_target, same_target);
-    assert_ne!(secure_target, plain_target);
-    assert_eq!(secure_target.cmp(same_target), Ordering::Equal);
-    assert_eq!(
-        plain_target.partial_cmp(secure_target),
-        Some(Ordering::Less)
-    );
+    assert!(!uses_tls(&plain, "https"));
 }

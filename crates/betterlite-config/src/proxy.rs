@@ -13,13 +13,13 @@ use url::Url;
 use crate::types::ProxyTrust;
 
 pub mod bypass;
-use bypass::{Mount, Routes, bypasses_http};
+use bypass::bypasses_http;
 
 #[derive(Debug, Clone)]
 pub struct ProxyPolicy {
     pub no_proxy: String,
-    pub primary: Routes,
-    pub fallback: Routes,
+    pub primary: BTreeMap<String, ProxyRoute>,
+    pub fallback: BTreeMap<String, ProxyRoute>,
     pub warnings: Vec<ProxyWarning>,
 }
 
@@ -76,7 +76,7 @@ impl ProxyPolicy {
                 | ProxyRoute::Unsupported { .. }
                 | ProxyRoute::Invalid { .. }) => other,
             };
-            primary.insert(Mount::from(name.clone()), route);
+            primary.insert(name.clone(), route);
         }
         if trust.disable_aiohttp_trust_env || disable {
             primary.clear();
@@ -117,7 +117,7 @@ impl ProxyPolicy {
         let bypass_target = url
             .port_or_known_default()
             .map(|port| format!("{}:{port}", host.trim_matches(['[', ']'])));
-        let candidates: &[(&Routes, &str)] = if url.scheme() == "wss" {
+        let candidates: &[(&BTreeMap<String, ProxyRoute>, &str)] = if url.scheme() == "wss" {
             &[
                 (&self.primary, "wss"),
                 (&self.primary, "socks"),
@@ -137,7 +137,7 @@ impl ProxyPolicy {
     fn lookup<'policy>(
         &'policy self,
         bypass_target: Option<&str>,
-        candidates: &[(&'policy Routes, &str)],
+        candidates: &[(&'policy BTreeMap<String, ProxyRoute>, &str)],
     ) -> Option<&'policy ProxyRoute> {
         if bypass_target.is_some_and(|target| bypasses(&self.no_proxy, target)) {
             return None;
@@ -184,7 +184,7 @@ fn fallback_routes(
     proxies: &BTreeMap<String, String>,
     environment: &BTreeMap<String, String>,
     warnings: &mut Vec<ProxyWarning>,
-) -> Routes {
+) -> BTreeMap<String, ProxyRoute> {
     let netrc = read_netrc(environment, warnings);
     let mut routes = BTreeMap::new();
     for (name, value) in proxies {
@@ -201,7 +201,7 @@ fn fallback_routes(
             }
             route @ (ProxyRoute::Forward(_)
             | ProxyRoute::Unsupported { .. }
-            | ProxyRoute::Invalid { .. }) => drop(routes.insert(Mount::from(name.clone()), route)),
+            | ProxyRoute::Invalid { .. }) => drop(routes.insert(name.clone(), route)),
         }
     }
     routes

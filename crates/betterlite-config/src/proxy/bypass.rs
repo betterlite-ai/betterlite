@@ -1,5 +1,3 @@
-use std::borrow::Borrow;
-use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
@@ -12,63 +10,18 @@ use url::{Host, Url};
 use super::{
     ProxyCredentials, ProxyPolicy, ProxyRoute, ProxyServer, bypasses, environment_proxies,
 };
-use crate::sections::provider_url_destination::pattern::Scheme;
 
-pub type Routes = BTreeMap<Mount, ProxyRoute>;
-
-// Mount priority and lookup depend on the target scheme alone, regardless of the connection to the proxy.
-#[derive(Clone, Debug, Eq)]
-pub struct Mount {
-    pub target: String,
-    pub scheme: Scheme,
-}
-
-impl Borrow<str> for Mount {
-    fn borrow(&self) -> &str {
-        &self.target
-    }
-}
-
-impl PartialEq for Mount {
-    fn eq(&self, other: &Self) -> bool {
-        self.target == other.target
-    }
-}
-
-impl Ord for Mount {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.target.cmp(&other.target)
-    }
-}
-
-impl PartialOrd for Mount {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl From<String> for Mount {
-    fn from(target: String) -> Self {
-        Self {
-            target,
-            scheme: Scheme::Http,
-        }
-    }
-}
-
-fn httpx_route(mount: &mut Mount, value: &str) -> ProxyRoute {
+fn httpx_route(name: &str, value: &str, secure: &mut Vec<String>) -> ProxyRoute {
     let invalid = || ProxyRoute::Invalid {
-        name: mount.target.clone(),
+        name: name.to_owned(),
     };
-    if value.bytes().any(|byte| byte.is_ascii_control()) {
-        return invalid();
-    }
-    let Ok(url) = Url::parse(value) else {
+    let control = value.bytes().any(|byte| byte.is_ascii_control());
+    let (false, Ok(url)) = (control, Url::parse(value)) else {
         return invalid();
     };
-    mount.scheme = match url.scheme() {
-        "http" => Scheme::Http,
-        "https" => Scheme::Https,
+    match url.scheme() {
+        "http" => {}
+        "https" => secure.push(name.to_owned()),
         other => {
             let scheme = other.to_owned();
             return ProxyRoute::Unsupported { scheme };
@@ -90,12 +43,24 @@ fn httpx_route(mount: &mut Mount, value: &str) -> ProxyRoute {
     }))
 }
 
-// NUL cannot occur in an environment variable. Keep the HTTPX policy tag and trust path separate from the exclusions.
+// Keep the policy's public NO_PROXY field slot while distinguishing URL matching from host matching.
+const HTTPX_NO_PROXY_PREFIX: &str = "\0";
+
+// A NUL separates the trust path and secure mounts because environment variables cannot contain NUL.
 #[must_use]
 pub fn httpx_settings(policy: &ProxyPolicy) -> Option<(Option<&str>, &str)> {
-    let (path, exclusions) = policy.no_proxy.strip_prefix('\0')?.split_once('\0')?;
-    let ca_file = (!path.is_empty()).then_some(path);
-    Some((ca_file, exclusions))
+    let tagged = policy.no_proxy.strip_prefix(HTTPX_NO_PROXY_PREFIX)?;
+    let (_, settings) = tagged.split_once('\0')?;
+    let (path, names) = settings.split_once('\0')?;
+    Some(((!path.is_empty()).then_some(path), names))
+}
+
+#[must_use]
+pub fn uses_tls(policy: &ProxyPolicy, target: &str) -> bool {
+    let Some((_, names)) = httpx_settings(policy) else {
+        return false;
+    };
+    names.split(',').any(|name| name == target)
 }
 
 #[must_use]
@@ -112,25 +77,26 @@ pub fn resolve_httpx(environment: &BTreeMap<String, String>) -> ProxyPolicy {
         if let Some(scheme) = entry.strip_suffix("://") {
             proxies.remove(scheme);
         }
-        if !entry.is_empty() && pattern(entry).is_none() {
+        if !entry.is_empty() && pattern(entry, true).is_none() {
             let name = "no".to_owned();
-            invalid = Some((Mount::from(name.clone()), ProxyRoute::Invalid { name }));
+            invalid = Some((name.clone(), ProxyRoute::Invalid { name }));
         }
     }
+    let mut secure = Vec::new();
     let primary = proxies
         .into_iter()
         .filter(|(name, _)| matches!(name.as_str(), "http" | "https" | "all"))
         .map(|(name, value)| {
             let prefix = if value.contains("://") { "" } else { "http://" };
-            let mut mount = Mount::from(name);
-            let route = httpx_route(&mut mount, &format!("{prefix}{value}"));
-            (mount, route)
+            let route = httpx_route(&name, &format!("{prefix}{value}"), &mut secure);
+            (name, route)
         })
         .chain(invalid)
         .collect();
     let ca = environment.get("SSL_CERT_FILE").map_or("", String::as_str);
+    let names = secure.join(",");
     ProxyPolicy {
-        no_proxy: format!("\0{ca}\0{exclusions}"),
+        no_proxy: format!("{HTTPX_NO_PROXY_PREFIX}{exclusions}\0{ca}\0{names}"),
         primary,
         fallback: BTreeMap::new(),
         warnings: Vec::new(),
@@ -138,101 +104,85 @@ pub fn resolve_httpx(environment: &BTreeMap<String, String>) -> ProxyPolicy {
 }
 
 fn bypasses_url(exclusions: &str, target: &Url, scheme_proxy: bool) -> bool {
-    let mut mounts = exclusions.split(',').map(str::trim).filter_map(pattern);
-    mounts.any(|mount| {
-        let specific = !matches!(mount.scheme.as_str(), "" | "all");
-        if specific && mount.scheme != target.scheme() {
-            return false;
+    let proxy_scheme = if scheme_proxy { target.scheme() } else { "all" };
+    exclusions.split(',').map(str::trim).any(|entry| {
+        // A bare wildcard clears all mounts. An identical mount replaces the proxy.
+        if entry == "*" || entry.strip_suffix("://") == Some(proxy_scheme) {
+            return true;
         }
-        let any_host = matches!(mount.host.as_str(), "" | "*");
-        // A proxy wins ties when HTTPX sorts mounts by port, host, then scheme.
-        match mount.port {
-            Port::OutOfRange => return false,
-            Port::Exact(port) if Some(port) != target.port() => return false,
-            Port::Any if any_host => return specific && !scheme_proxy,
-            Port::Any | Port::Exact(_) => {}
-        }
-        any_host || matches_host(&mount.host, target.host_str().unwrap_or_default())
+        pattern(entry, false).is_some_and(|pattern| {
+            // HTTPX orders mounts by port, host, then scheme. A tie keeps the proxy first.
+            let specific =
+                pattern.port().is_some() || pattern.host_str().is_some_and(|host| host != "*");
+            let preferred =
+                specific || proxy_scheme == "all" && pattern.scheme() == target.scheme();
+            preferred && matches_url(&pattern, target)
+        })
     })
 }
 
-struct Pattern {
-    scheme: String,
-    host: String,
-    port: Port,
-}
-
-enum Port {
-    Any,
-    Exact(u16),
-    OutOfRange,
-}
-
-fn pattern(entry: &str) -> Option<Pattern> {
+fn pattern(entry: &str, validating: bool) -> Option<Url> {
     if entry.is_empty() || entry.bytes().any(|byte| byte.is_ascii_control()) {
         return None;
     }
-    // HTTPX classifies the original entry before parsing the resulting mount authority.
+    if let Some((scheme, suffix)) = entry.split_once("://") {
+        return mount(scheme, suffix, validating);
+    }
     let address = entry.split('/').next()?;
-    let mount = if entry.contains("://") {
-        entry.to_owned()
-    } else if address.parse::<Ipv4Addr>().is_ok() || entry.eq_ignore_ascii_case("localhost") {
-        format!("all://{entry}")
-    } else if ipv6(address) {
-        format!("all://[{entry}]")
-    } else {
-        format!("all://*{entry}")
-    };
-    if mount.chars().count() > 65_536 {
+    if ipv6(address).is_some() {
+        return mount("all", &format!("[{entry}]"), validating);
+    }
+    if entry.eq_ignore_ascii_case("localhost") || address.parse::<Ipv4Addr>().is_ok() {
+        return mount("all", entry, validating);
+    }
+    mount("all", &format!("*{entry}"), validating)
+}
+
+// Parse a bracketed literal or stop at the first colon before touching HTTPX's integer port.
+fn mount(scheme: &str, suffix: &str, validating: bool) -> Option<Url> {
+    let parts = [scheme, "://", suffix];
+    if parts.into_iter().flat_map(str::chars).count() > 65_536 {
         return None;
     }
-    let (scheme, authority) = split_authority(&mount)?;
-    let bracketed = authority
+    let authority = suffix.split(['/', '?', '#']).next()?;
+    let host_port = authority.rsplit('@').next()?;
+    let bracketed = host_port
         .strip_prefix('[')
         .and_then(|rest| rest.rsplit_once(']'));
     let (host, text) = if let Some((literal, tail)) = bracketed {
-        if !ipv6(literal) {
-            return None;
-        }
-        (literal.to_owned(), tail.strip_prefix(':').unwrap_or(tail))
+        ipv6(literal)?;
+        let port = tail.strip_prefix(':').unwrap_or(tail);
+        (format!("[{literal}]"), port)
     } else {
-        let (name, port) = authority.split_once(':').unwrap_or((authority, ""));
-        (hostname(name)?, port)
+        let (name, port) = host_port.split_once(':').unwrap_or((host_port, ""));
+        let domain = if name.is_empty() { "*" } else { name };
+        (hostname(domain)?, port)
     };
-    Some(Pattern {
-        scheme: scheme.to_ascii_lowercase(),
-        host,
-        port: normalize_port(scheme, text)?,
-    })
+    let number = port_number(text, validating)?;
+    let label = if validating { "*" } else { &host };
+    let url = Url::parse(&format!("{scheme}://{label}:{number}")).ok()?;
+    if !validating
+        && (url.host_str()? != host
+            || !text.is_empty() && scheme != url.scheme() && url.port().is_none())
+    {
+        return None;
+    }
+    Some(url)
 }
 
-fn split_authority(mount: &str) -> Option<(&str, &str)> {
-    let (scheme, rest) = mount.split_once(':')?;
-    let mut bytes = scheme.bytes();
-    let valid = bytes.next().is_none_or(|first| first.is_ascii_alphabetic())
-        && bytes.all(|byte| byte.is_ascii_alphanumeric() || b"+.-".contains(&byte));
-    let (name, path) = if valid { (scheme, rest) } else { ("", mount) };
-    let suffix = path.strip_prefix("//").unwrap_or_default();
-    let authority = suffix.split(['/', '?', '#']).next()?;
-    Some((name, authority.rsplit('@').next()?))
-}
-
-fn ipv6(address: &str) -> bool {
+fn ipv6(address: &str) -> Option<Ipv6Addr> {
     let host = match address.split_once('%') {
-        Some((_, scope)) if scope.is_empty() || scope.contains('%') => return false,
+        Some((_, scope)) if scope.is_empty() || scope.contains('%') => return None,
         Some((literal, _)) => literal,
         None => address,
     };
-    host.parse::<Ipv6Addr>().is_ok()
+    host.parse().ok()
 }
 
 fn hostname(name: &str) -> Option<String> {
-    let lower = name.to_ascii_lowercase();
-    if !name.is_ascii() || lower.starts_with("xn--") {
-        if name.contains('*') {
-            return None;
-        }
-        return Some(Host::parse(name).ok()?.to_string());
+    if !name.is_ascii() || name.starts_with("xn--") {
+        let ascii = Host::parse(name).ok()?.to_string();
+        return (!name.contains('*')).then_some(ascii);
     }
     let mut parts = name.split('.');
     if parts.clone().count() == 4
@@ -240,7 +190,7 @@ fn hostname(name: &str) -> Option<String> {
     {
         name.parse::<Ipv4Addr>().ok()?;
     }
-    Some(lower)
+    Some(name.to_ascii_lowercase())
 }
 
 fn decimal(digit: char) -> Option<char> {
@@ -253,9 +203,9 @@ fn decimal(digit: char) -> Option<char> {
     char::from_digit(offset.checked_rem(10)?, 10)
 }
 
-fn normalize_port(scheme: &str, text: &str) -> Option<Port> {
+fn port_number(text: &str, validating: bool) -> Option<String> {
     if text.is_empty() {
-        return Some(Port::Any);
+        return Some(String::new());
     }
     let trimmed = text.trim();
     let digits = trimmed.strip_prefix(['+', '-']).unwrap_or(trimmed);
@@ -267,29 +217,40 @@ fn normalize_port(scheme: &str, text: &str) -> Option<Port> {
     if number.len() > 4300 {
         return None;
     }
-    match (scheme, number.parse::<u16>()) {
-        (_, Err(_)) => Some(Port::OutOfRange),
-        (_, Ok(1..)) if trimmed.starts_with('-') => Some(Port::OutOfRange),
-        ("http" | "ws", Ok(80)) | ("https" | "wss", Ok(443)) | ("ftp", Ok(21)) => Some(Port::Any),
-        (_, Ok(value)) => Some(Port::Exact(value)),
+    match number.parse::<u16>() {
+        Ok(value) if value == 0 || !trimmed.starts_with('-') => Some(value.to_string()),
+        Ok(_) | Err(_) => validating.then(String::new),
     }
 }
 
-fn matches_host(expected: &str, host: &str) -> bool {
-    let actual = host.trim_matches(['[', ']']);
-    let Some(suffix) = expected.strip_prefix('*') else {
-        return actual == expected;
-    };
-    let domain = suffix.strip_prefix('.').unwrap_or(suffix);
-    let prefix = actual
-        .strip_suffix(domain)
-        .and_then(|part| part.strip_suffix('.'));
-    (domain == suffix && actual == domain) || prefix.is_some_and(|part| !part.is_empty())
+fn matches_url(pattern: &Url, target: &Url) -> bool {
+    if (pattern.scheme() != "all" && pattern.scheme() != target.scheme())
+        || pattern
+            .port()
+            .is_some_and(|port| Some(port) != target.port())
+    {
+        return false;
+    }
+    let expected = pattern.host_str().unwrap_or_default().to_ascii_lowercase();
+    let actual = target.host_str().unwrap_or_default().to_ascii_lowercase();
+    match expected.strip_prefix('*') {
+        Some("") => true,
+        Some(suffix) if suffix.starts_with('.') => actual.ends_with(suffix),
+        Some(domain) => {
+            actual == domain
+                || actual
+                    .strip_suffix(domain)
+                    .is_some_and(|subdomain| subdomain.ends_with('.'))
+        }
+        None => actual == expected,
+    }
 }
 
 pub(super) fn bypasses_http(policy: &ProxyPolicy, url: &Url) -> bool {
-    httpx_settings(policy)
-        .map(|(_, exclusions)| exclusions)
+    policy
+        .no_proxy
+        .strip_prefix(HTTPX_NO_PROXY_PREFIX)
+        .and_then(|tag| tag.split('\0').next())
         .map_or_else(
             || {
                 let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']);
