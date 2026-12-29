@@ -2,10 +2,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::{cmp::Reverse, collections::HashMap, mem::replace, time::Duration};
 
 use cookie_store::{Cookie, CookieDomain, CookieExpiration, CookiePath, RawCookie};
-use http::{HeaderMap, HeaderName, HeaderValue, Request as HttpRequest};
+use http::{HeaderMap, HeaderValue, Request as HttpRequest, header::CONTENT_TYPE};
 use indexmap::IndexMap;
 use percent_encoding::percent_encode_byte;
-use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, PROXY_AUTHORIZATION};
 use reqwest::{Body, Client, Method, Request, Url, cookie::CookieStore};
 use url::{Host, Origin};
 
@@ -13,13 +12,6 @@ use crate::interactions::base::transport::response::header_text;
 use crate::proxy::multipart::{MultipartPart, encode};
 use crate::proxy::transport_error::TransportError;
 use crate::proxy::{ProxiedClient, UpstreamResponse, base_builder, policy_builder};
-
-const SECRET_HEADERS: [HeaderName; 4] = [
-    AUTHORIZATION,
-    PROXY_AUTHORIZATION,
-    HeaderName::from_static("x-api-key"),
-    HeaderName::from_static("api-key"),
-];
 
 #[derive(Clone, Debug)]
 pub enum RequestBody {
@@ -76,12 +68,23 @@ fn cookie_port(url: &Url) -> String {
         .unwrap_or(80)
         .to_string()
 }
+
+fn cookie_integer(text: &str) -> Option<i64> {
+    let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let sign = if text.starts_with('-') { -1 } else { 1 };
+    let mut total = 0_i64;
+    for symbol in digits.chars().filter(|ch| *ch != '_') {
+        let digit = i64::from(symbol.to_digit(10)?).saturating_mul(sign);
+        total = total.saturating_mul(10).saturating_add(digit);
+    }
+    (!digits.split('_').any(str::is_empty)).then_some(total)
+}
+
 fn allows_port(ports: Option<&str>, port: &str) -> bool {
-    ports.is_none_or(|list| {
-        list.split(',')
-            .take_while(|item| item.parse::<i64>().is_ok())
-            .any(|item| item == port)
-    })
+    let Some(list) = ports else { return true };
+    list.split(',')
+        .take_while(|item| cookie_integer(item).is_some())
+        .any(|item| item == port)
 }
 
 fn attributes<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = Option<&'a str>> {
@@ -98,13 +101,13 @@ pub fn parse_redirect_cookie(text: &str, url: &Url) -> Option<Stored> {
     raw.unset_domain();
     let mut cookie = Cookie::try_from_raw_cookie(&raw, url).ok()?;
     for age in attributes(text, "max-age") {
-        let seconds = age?.parse::<i64>().ok()?;
+        let seconds = cookie_integer(age?)?;
         cookie.expires = CookieExpiration::from(u64::try_from(seconds).unwrap_or_default());
     }
     let version = attributes(text, "version").next().unwrap_or(Some("0"))?;
     let left = version.strip_prefix('"').unwrap_or(version);
     let unquoted = left.strip_suffix('"').unwrap_or(left);
-    let number = unquoted.trim().parse::<i64>().ok()?;
+    let number = cookie_integer(unquoted.trim())?;
     let path = attributes(text, "path").next().unwrap_or(Some(""))?;
     let scope = match (path, number) {
         ("", 0) => cookie_path(&cookie.path),
@@ -219,9 +222,8 @@ impl OutboundRequest {
         let data = match replace(&mut self.body, RequestBody::Empty) {
             RequestBody::Empty => Vec::new(),
             RequestBody::Json(data) => {
-                headers
-                    .entry(CONTENT_TYPE)
-                    .or_insert(HeaderValue::from_static("application/json"));
+                let json = HeaderValue::from_static("application/json");
+                headers.entry(CONTENT_TYPE).or_insert(json);
                 data
             }
             RequestBody::Bytes { content_type, data } => {
@@ -241,7 +243,10 @@ impl OutboundRequest {
             }
         };
         for (name, value) in headers {
-            if SECRET_HEADERS.contains(name) {
+            if matches!(
+                name.as_str(),
+                "authorization" | "proxy-authorization" | "x-api-key" | "api-key"
+            ) {
                 value.set_sensitive(true);
             }
         }
@@ -250,13 +255,9 @@ impl OutboundRequest {
 
     pub(super) fn build(mut self, client: &Client) -> Result<Request, TransportError> {
         let data = self.encode_body()?;
-        client
-            .request(self.method, self.url)
-            .timeout(self.deadline)
-            .headers(self.headers)
-            .body(data)
-            .build()
-            .map_err(TransportError::Build)
+        let target = client.request(self.method, self.url).timeout(self.deadline);
+        let request = target.headers(self.headers).body(data);
+        request.build().map_err(TransportError::Build)
     }
 
     // the same request for a transport that answers inside this process, so it carries no deadline

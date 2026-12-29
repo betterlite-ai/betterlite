@@ -6,13 +6,15 @@ use std::path::PathBuf;
 use std::str;
 use std::time::Duration;
 
+use cookie_store::CookieExpiration;
 use reqwest::cookie::CookieStore as _;
-use reqwest::header::{HeaderMap, HeaderValue};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Method, Url};
 use rstest::rstest;
 
 use super::{
-    OutboundRequest, RedirectCookies, RequestBody, cookie_path, merge_query, parse_redirect_cookie,
+    OutboundRequest, RedirectCookies, RequestBody, cookie_integer, cookie_path, merge_query,
+    parse_redirect_cookie,
 };
 use crate::proxy::multipart::MultipartPart;
 use crate::proxy::tests::{default_client, kind, reply, serve};
@@ -154,6 +156,30 @@ fn outbound_encoding() {
     );
 }
 
+#[rstest]
+#[case::bearer("Authorization")]
+#[case::proxy("proxy-authorization")]
+#[case::provider("X-API-Key")]
+#[case::key("api-key")]
+fn secret_header_values(#[case] name: &str) {
+    let mut headers = HeaderMap::new();
+    let key = HeaderName::from_bytes(name.as_bytes()).unwrap();
+    headers.append(&key, HeaderValue::from_static("first"));
+    headers.append(&key, HeaderValue::from_static("second"));
+    let outgoing = OutboundRequest {
+        method: Method::GET,
+        url: Url::parse("https://example.org/api").unwrap(),
+        query: Vec::new(),
+        headers,
+        body: RequestBody::Empty,
+        deadline: Duration::from_secs(3),
+    };
+    let local = outgoing.into_http().unwrap();
+    let values = local.headers().get_all(key);
+    assert!(values.iter().eq(["first", "second"]));
+    assert!(values.iter().all(HeaderValue::is_sensitive));
+}
+
 fn redirects(url: &Url, fields: &[&str]) -> RedirectCookies {
     let jar = RedirectCookies::default();
     let values: Vec<_> = fields
@@ -258,6 +284,13 @@ fn expired_before_port_check() {
 #[case::bare("route=bad; Path=/; Max-Age")]
 #[case::quoted_zero("route=bad; Path=/; Max-Age=\"0\"")]
 #[case::mixed_case("route=bad; Path=/; mAx-AgE=abc")]
+#[case::overflow_suffix("route=bad; Path=/; Max-Age=9999999999999999999999999x")]
+#[case::negative_suffix("route=bad; Path=/; Max-Age=-9999999999999999999999999x")]
+#[case::sign_only("route=bad; Path=/; Max-Age=-")]
+#[case::two_signs("route=bad; Path=/; Max-Age=++1")]
+#[case::double_separator("route=bad; Path=/; Max-Age=1__0")]
+#[case::leading_separator("route=bad; Path=/; Max-Age=+_1")]
+#[case::trailing_separator("route=bad; Path=/; Max-Age=1_")]
 fn invalid_max_age(#[case] field: &'static str) {
     let url = Url::parse("http://host:8000/start").unwrap();
     let jar = redirects(&url, &["route=ok; Path=/"]);
@@ -265,6 +298,81 @@ fn invalid_max_age(#[case] field: &'static str) {
     let invalid = HeaderValue::from_static(field);
     jar.set_cookies(&mut once(&invalid), &url);
     assert_eq!(jar.cookies(&next).unwrap(), "route=ok");
+}
+
+#[test]
+fn bare_max_age_siblings() {
+    let url = Url::parse("http://host:8000/start").unwrap();
+    let jar = redirects(
+        &url,
+        &[
+            "route=ok; Path=/",
+            "bad=lost; Max-Age",
+            "region=west; Path=/",
+        ],
+    );
+    let next = url.join("/next").unwrap();
+    assert_eq!(jar.cookies(&next).unwrap(), "route=ok; region=west");
+}
+
+#[test]
+fn max_age_overflow() {
+    let url = Url::parse("http://host:8000/start").unwrap();
+    let jar = redirects(&url, &["route=ok; Path=/"]);
+    let next = url.join("/next").unwrap();
+    let positive = HeaderValue::from_static("route=new; Path=/; Max-Age=9223372036854775808");
+    jar.set_cookies(&mut once(&positive), &url);
+    assert_eq!(jar.cookies(&next).unwrap(), "route=new");
+    let negative = HeaderValue::from_static("route=gone; Path=/; Max-Age=-9223372036854775809");
+    jar.set_cookies(&mut once(&negative), &url);
+    assert_eq!(jar.cookies(&next), None);
+}
+
+#[rstest]
+#[case::padded("00000000000000000000000000000042", 42)]
+#[case::positive("+3_605", 3_605)]
+#[case::negative("-123", -123)]
+#[case::below_max("9223372036854775806", i64::MAX - 1)]
+#[case::above_min("-9223372036854775807", i64::MIN + 1)]
+#[case::positive_overflow("9223372036854775808", i64::MAX)]
+#[case::negative_overflow("-9223372036854775809", i64::MIN)]
+fn cookie_decimal_values(#[case] text: &str, #[case] expected: i64) {
+    assert_eq!(cookie_integer(text), Some(expected));
+}
+
+#[rstest]
+#[case::positive_limit("9223372036854775807", u64::MAX)]
+#[case::positive_overflow("9223372036854775808", u64::MAX)]
+#[case::unsigned_overflow("+18446744073709551616", u64::MAX)]
+#[case::negative_limit("-9223372036854775808", 0)]
+#[case::negative_overflow("-9223372036854775809", 0)]
+#[case::many_digits("-18446744073709551616000000000", 0)]
+#[case::separated("+18_446_744_073_709_551_616", u64::MAX)]
+#[case::padded_zero("00000000000000000000000000000000", 0)]
+fn max_age_clamp(#[case] age: &str, #[case] seconds: u64) {
+    let url = Url::parse("http://host/start").unwrap();
+    let field = format!("route=test; Max-Age={age}");
+    let (cookie, _) = parse_redirect_cookie(&field, &url).unwrap();
+    assert_eq!(cookie.expires, CookieExpiration::from(seconds));
+}
+
+#[test]
+fn large_cookie_attributes() {
+    let url = Url::parse("http://host:8000/v1/start").unwrap();
+    let jar = redirects(
+        &url,
+        &[
+            "route=ok; Version=-9223372036854775809",
+            "port=ok; Port=9223372036854775808,8000",
+            "bad=no; Port=922337203685477580800x,8000",
+            "invalid=no; Version=9223372036854775808",
+        ],
+    );
+    assert_eq!(jar.cookies(&url).unwrap(), "route=ok; port=ok");
+    assert_eq!(jar.cookies(&url.join("/v1").unwrap()).unwrap(), "port=ok");
+    let expired = HeaderValue::from_static("route=gone; Version=9223372036854775808; Max-Age=0");
+    jar.set_cookies(&mut once(&expired), &url);
+    assert_eq!(jar.cookies(&url).unwrap(), "port=ok");
 }
 
 #[test]

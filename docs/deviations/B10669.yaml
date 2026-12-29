@@ -1,5 +1,13 @@
 task: B10669
-deviations: []
+deviations:
+  - what: >-
+      When a Set-Cookie field contains a bare Max-Age, betterlite rejects
+      that cookie and keeps valid cookies from the same response.
+    why: >-
+      HTTPX loses the entire batch when CPython tries to convert the missing
+      value to an integer and raises TypeError. Isolating the malformed field
+      prevents the loss of unrelated routing cookies on the next redirect.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/common_utils.py#L324-L330
 kept_bugs:
   - what: >-
       The OpenAI client's cookie jar compares explicit Port lists with 80
