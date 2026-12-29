@@ -501,11 +501,13 @@ def test_mock_chunk_dictionary() -> None:
 def test_mock_dict_no_model() -> None:
     choices: list[JsonValue] = [{"delta": {"content": "hi"}}]
     data = ModelResponseStream(choices=choices).model_dump()
-    for reply in mock_dict_replies(data, stream=True):
-        assert reply.model is None
-        assert reply.choices[0].get("delta") == {
-            "content": "hi", "role": None, "function_call": None, "tool_calls": None, "audio": None,
-        }
+    assert "model" not in data
+    replies = mock_dict_replies(data, stream=True)
+    assert [reply.model for reply in replies] == [None, None]
+    expected = {
+        "content": "hi", "role": None, "function_call": None, "tool_calls": None, "audio": None,
+    }
+    assert [reply.choices[0].get("delta") for reply in replies] == [expected, expected]
 
 
 def test_mock_dict_nonstream() -> None:
