@@ -21,6 +21,7 @@ mod text_chat_projection;
 mod text_defaults;
 mod unsupported_operation;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{fs, io, iter};
 
 use super::completion;
@@ -364,11 +365,12 @@ async fn supplied_counts_skip_estimation() {
     assert_eq!(billed.pointer("/usage/cost").unwrap().to_string(), "0.2");
 }
 
-struct FailingReasoning;
+struct FailingReasoning(AtomicBool);
 
 #[async_trait]
 impl UsageTokenCounter for FailingReasoning {
     async fn count_text(&self, _: &str) -> Result<i64, CountError> {
+        self.0.store(true, Ordering::Relaxed);
         Err(CountError::MissingInput)
     }
 
@@ -398,7 +400,9 @@ async fn priced_reasoning_recovers_from_token_counter_failure() {
     visible.0.unwrap();
     let stop = event(STOP_CHOICE, "null");
     usage.push(stop.as_bytes(), "up", UsageMode::Typed).unwrap();
-    let closing = usage.finish(&FailingReasoning).await.unwrap();
+    let counter = FailingReasoning(AtomicBool::new(false));
+    let closing = usage.finish(&counter).await.unwrap();
+    assert!(counter.0.load(Ordering::Relaxed));
     let body = serde_json::to_value(closing.last().unwrap()).unwrap();
     assert_eq!(body.pointer("/usage/total_tokens").unwrap(), 7_i64);
     assert_eq!(
