@@ -156,11 +156,11 @@ async fn applied_completion_timeouts_reach_both_targets(
     #[case] applied: &[(&str, &str)],
     #[case] expected: &str,
 ) {
-    let router = two_deployments();
-    let mut walk = cooled_walk(Arc::clone(&router), Arc::new(Services));
-    let timeouts = &mut Arc::get_mut(&mut walk.config).unwrap().timeouts;
-    timeouts.timeout = TimeoutSeconds(12.0_f64);
-    timeouts.stream_timeout = Some(TimeoutSeconds(20.0_f64));
+    let mut router = two_deployments();
+    let walk = configured_walk(
+        &mut router,
+        r#"{"router_settings":{"timeout":12,"stream_timeout":20}}"#,
+    );
     let target = Arc::new(Target::default());
     let mut gateway = completion(
         Arc::clone(&router),
@@ -191,10 +191,12 @@ async fn applied_completion_timeouts_reach_both_targets(
 
 #[test]
 fn completion_timeouts_keep_startup_values_without_a_router() {
-    let mut walk = cooled_walk(two_deployments(), Arc::new(Services));
+    let mut router = two_deployments();
+    let mut walk = configured_walk(
+        &mut router,
+        r#"{"router_settings":{"timeout":600},"litellm_settings":{"request_timeout":4}}"#,
+    );
     walk.source = Arc::new(Absent);
-    let timeouts = &mut Arc::get_mut(&mut walk.config).unwrap().timeouts;
-    timeouts.request_timeout = Some(TimeoutSeconds(4.0_f64));
     let effective = walk.router_timeouts();
     assert_eq!(effective.timeout.to_bits(), 600.0_f64.to_bits());
     assert_eq!(
@@ -236,6 +238,7 @@ async fn only_implicit_package_timeout_is_omitted(
     let mut router = two_deployments();
     let walk = configured_walk(&mut router, config);
     install_applied(&router, applied);
+    let effective = walk.router_timeouts();
     let target = Arc::new(Target::default());
     let gateway = completion(
         router,
@@ -255,6 +258,8 @@ async fn only_implicit_package_timeout_is_omitted(
     assert_eq!(calls.len(), 2);
     assert_eq!(calls[0].get("timeout"), value.as_ref());
     assert_eq!(calls[1].get("timeout"), value.as_ref());
+    assert_eq!(effective.explicit_timeout, expected);
+    assert!(effective.request_timeout.is_none());
 }
 
 #[tokio::test]
