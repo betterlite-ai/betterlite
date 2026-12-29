@@ -30,7 +30,7 @@ use tower::ServiceExt as _;
 
 use super::super::lifespan_cases::close_database;
 use super::super::support::{execute_sql, open_fixture};
-use super::{CONFIG, FIRST, Gateway};
+use super::{CALLBACKS, CONFIG, FIRST, Gateway};
 use crate::background_jobs::BackgroundJobInputs;
 use crate::background_jobs::ports::{ExportJob, SpendExportKind, VantageSetup};
 use crate::lifespan::tests::handoff_support::{Extra, Handoff, HandoffSetup, start_handoff};
@@ -336,6 +336,16 @@ struct ListedCallbacks {
     success_and_failure: Vec<String>,
 }
 
+#[derive(Deserialize)]
+struct AdminCallbacks {
+    callbacks: Vec<CallbackRow>,
+}
+
+#[derive(Deserialize)]
+struct CallbackRow {
+    name: String,
+}
+
 async fn listed_callbacks(app: &Gateway) -> ListedCallbacks {
     let request = Request::get("/callbacks/list")
         .extension(ConnectInfo(SocketAddr::from(([10, 0, 0, 3], 5000))))
@@ -371,6 +381,10 @@ async fn webhook_listing_uses_class() {
     assert!(!listed.failure.contains(&vantage));
     assert!(listed.success_and_failure.contains(&vantage));
     assert!(!listed.success_and_failure.contains(&webhook));
+    let body = app.request(FIRST, CALLBACKS, "", StatusCode::OK).await;
+    let admin: AdminCallbacks = serde_json::from_slice(&body).unwrap();
+    assert!(admin.callbacks.iter().any(|row| row.name == vantage));
+    assert!(!admin.callbacks.iter().any(|row| row.name == webhook));
     app.stop().await;
     targets.server.shutdown().await;
 }

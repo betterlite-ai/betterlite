@@ -39,7 +39,7 @@ async fn list(
     let selected = registry
         .read()
         .unwrap_or_else(PoisonError::into_inner)
-        .select();
+        .select_for_listing();
     Json(Selection {
         success: selected.success,
         failure: selected.failure,

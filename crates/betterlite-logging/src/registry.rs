@@ -21,9 +21,10 @@ use phases::{CallbackList, CallbackPhase, CallbackSelection};
 use sink::{CallbackEvent, CallbackSink};
 
 use crate::callback_config::{CallbackVars, FeatureFlags};
-use crate::callback_logger::CallbackLogger;
-use crate::callback_logger::resolver::LoggerResolver;
+use crate::callback_logger::{CallbackLogger, resolver::LoggerResolver};
 use crate::exporter_options::failure_counter::CallbackFailureCounter;
+
+const GENERIC_API_LOGGER: &str = "GenericAPILogger";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Registration {
@@ -193,24 +194,27 @@ impl CallbackRegistry {
 
     #[must_use]
     pub fn select(&self) -> CallbackSelection {
-        let mut selection = CallbackSelection {
-            success: Vec::new(),
-            failure: Vec::new(),
-            success_and_failure: Vec::new(),
-        };
+        let mut selection = self.select_for_listing();
+        let visible = |name: &String| name != GENERIC_API_LOGGER;
+        selection.success.retain(visible);
+        selection.failure.retain(visible);
+        selection.success_and_failure.retain(visible);
+        selection
+    }
+
+    #[must_use]
+    pub fn select_for_listing(&self) -> CallbackSelection {
+        let mut selection = CallbackSelection::default();
         for entry in &self.entries {
             let in_success = entry.phases.contains(&CallbackPhase::Success);
             let in_failure = entry.phases.contains(&CallbackPhase::Failure);
-            // A webhook can share its configured alias with a different logger. Only the listing uses its resolved class.
-            let name = match &entry.sink {
-                CallbackSink::Logger(logger)
-                    if logger.callback_name() == CallbackName::GenericApi.as_str() =>
-                {
-                    "GenericAPILogger".to_owned()
-                }
-                CallbackSink::Logger(_) | CallbackSink::Channel(_) | CallbackSink::Tracing => {
-                    entry.identity.class_name.clone()
-                }
+            // A webhook can share its configured alias with a different logger.
+            let name = if let CallbackSink::Logger(logger) = &entry.sink
+                && logger.callback_name() == CallbackName::GenericApi.as_str()
+            {
+                GENERIC_API_LOGGER.to_owned()
+            } else {
+                entry.identity.class_name.clone()
             };
             match (in_success, in_failure) {
                 (true, true) => selection.success_and_failure.push(name),
@@ -248,11 +252,8 @@ impl CallbackRegistry {
     // LiteLLM's _handle_callback_failure counts through the first callback that has a failure counter
     #[must_use]
     pub fn failure_counter(&self) -> Option<&dyn CallbackFailureCounter> {
-        let lists = [
-            CallbackList::Callbacks,
-            CallbackList::Success,
-            CallbackList::Failure,
-        ];
+        use CallbackList::{Callbacks, Failure, Success};
+        let lists = [Callbacks, Success, Failure];
         for identity in lists.iter().flat_map(|list| self.list_identities(*list)) {
             let key = identity.key();
             let counting = self
