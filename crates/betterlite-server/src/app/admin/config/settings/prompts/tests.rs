@@ -98,10 +98,11 @@ async fn oneshot_prediction_uses_the_deployment_and_access_view() {
             .overridden_hooks
             .contains(&RequestHook::DeploymentCall)
     }));
-    check_deployment_view(&host, &state);
+    check_host_dependencies(&host, &state);
+    check_deployment_view(&host);
 }
 
-fn check_deployment_view(host: &Host, state: &ServerState) {
+fn check_host_dependencies(host: &Host, state: &ServerState) {
     assert!(host.limiter().is_some());
     assert!(host.access_context().view.is_some());
     let deps = host.access_dependencies();
@@ -112,6 +113,9 @@ fn check_deployment_view(host: &Host, state: &ServerState) {
         host.counter().request_timeout,
         state.shared.client.limits.read_timeout
     );
+}
+
+fn check_deployment_view(host: &Host) {
     let view = host.catalog().unwrap();
     assert_eq!(view.resolve_model_name("absent").unwrap(), None);
     assert_eq!(view.deployment("absent").unwrap(), None);
