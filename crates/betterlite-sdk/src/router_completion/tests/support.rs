@@ -547,7 +547,7 @@ impl FallbackRuns for FakeFallbacks {
     }
 
     fn router_timeouts(&self) -> CompletionTimeouts {
-        lock(&self.timeouts).clone()
+        *lock(&self.timeouts)
     }
 }
 

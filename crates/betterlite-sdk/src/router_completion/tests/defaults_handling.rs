@@ -3,7 +3,6 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_models::decisions::Json;
 use rstest::rstest;
-use serde_json::Number;
 
 use super::TestLookup;
 use super::support::{Harness, chat_request, deployment, json, lock, object, settings, text};
@@ -44,8 +43,8 @@ impl DeploymentClients for TestLookup {
 #[case::alias(r#"{"timeout":5}"#, r#"{"timeout":null,"request_timeout":0}"#, "0")]
 #[case::stream(STREAM, r#"{"stream":true,"timeout":5}"#, "7")]
 #[case::request_stream(STREAM, r#"{"stream":true,"stream_timeout":3}"#, "3")]
-#[case::router_stream(r#"{"timeout":5}"#, r#"{"stream":true}"#, "20")]
-#[case::router_timeout("{}", "{}", "12")]
+#[case::router_stream(r#"{"timeout":5}"#, r#"{"stream":true}"#, "20.0")]
+#[case::router_timeout("{}", "{}", "12.0")]
 #[tokio::test]
 async fn selected_defaults(
     #[case] params: &str,
@@ -62,8 +61,8 @@ async fn selected_defaults(
     let mut harness = Harness::new(options, picked);
     Arc::get_mut(&mut harness.router.parts).unwrap().clients = Arc::new(TestLookup);
     *lock(&harness.fallbacks.timeouts) = CompletionTimeouts {
-        timeout: Some(Number::from(12_u32)),
-        stream_timeout: Some(Number::from(20_u32)),
+        timeout: 12.0_f64,
+        stream_timeout: Some(20.0_f64),
         request_timeout: None,
     };
     let mut call = chat_request("group");
@@ -127,6 +126,8 @@ async fn default_timeout_precedes_param_default(#[case] sync: bool) {
     let mut options = settings();
     options.default_litellm_params = object(&[("timeout", json("30"))]);
     let mut harness = Harness::new(options, deployment("group", "dep-model"));
+    let ordinary = run(&harness, chat_request("group"), sync).await.unwrap();
+    assert_eq!(ordinary["timeout"], json("6000.0"));
     Arc::get_mut(&mut harness.router.parts).unwrap().fallbacks = Arc::new(DirectWalk);
     let args = run(&harness, chat_request("group"), sync).await.unwrap();
     assert_eq!(args["timeout"], json("6000.0"));
@@ -134,14 +135,14 @@ async fn default_timeout_precedes_param_default(#[case] sync: bool) {
 
 #[rstest]
 #[case::default_stream(Json::Bool(true), None, None, "10")]
-#[case::per_attempt_stream(Json::Bool(true), Some(4_u32), None, "4")]
-#[case::router_stream_first(Json::Bool(true), Some(4_u32), Some(20_u32), "20")]
-#[case::per_attempt_ordinary(Json::Bool(false), Some(4_u32), Some(20_u32), "4")]
+#[case::per_attempt_stream(Json::Bool(true), Some(4.0_f64), None, "4.0")]
+#[case::router_stream_first(Json::Bool(true), Some(4.0_f64), Some(20.0_f64), "20.0")]
+#[case::per_attempt_ordinary(Json::Bool(false), Some(4.0_f64), Some(20.0_f64), "4.0")]
 #[tokio::test]
 async fn router_timeout_precedence(
     #[case] stream: Json,
-    #[case] request_timeout: Option<u32>,
-    #[case] stream_timeout: Option<u32>,
+    #[case] request_timeout: Option<f64>,
+    #[case] stream_timeout: Option<f64>,
     #[case] expected: &str,
     #[values(true, false)] sync: bool,
 ) {
@@ -149,9 +150,9 @@ async fn router_timeout_precedence(
     options.default_litellm_params = serde_json::from_str(DEFAULTS).unwrap();
     let harness = Harness::new(options, deployment("group", "dep-model"));
     *lock(&harness.fallbacks.timeouts) = CompletionTimeouts {
-        timeout: Some(Number::from(12_u32)),
-        request_timeout: request_timeout.map(Number::from),
-        stream_timeout: stream_timeout.map(Number::from),
+        timeout: 12.0_f64,
+        request_timeout,
+        stream_timeout,
     };
     let mut call = chat_request("group");
     call.insert(String::from("stream"), stream);
@@ -169,12 +170,29 @@ async fn streaming_falls_back_to_current_ordinary_timeout(#[case] sync: bool) {
     let harness = Harness::new(options, deployment("group", "dep-model"));
     let mut call = chat_request("group");
     call.insert(String::from("stream"), Json::Bool(true));
-    lock(&harness.fallbacks.timeouts).timeout = Some(Number::from(12_u32));
+    lock(&harness.fallbacks.timeouts).timeout = 12.5_f64;
     let first = run(&harness, call.clone(), sync).await.unwrap();
-    assert_eq!(first["timeout"], json("12"));
-    lock(&harness.fallbacks.timeouts).timeout = Some(Number::from(15_u32));
+    assert_eq!(first["timeout"], json("12.5"));
+    lock(&harness.fallbacks.timeouts).timeout = 0.0_f64;
     let second = run(&harness, call, sync).await.unwrap();
-    assert_eq!(second["timeout"], json("15"));
+    assert_eq!(second["timeout"], json("0.0"));
+}
+
+#[rstest]
+#[case::sync(true)]
+#[case::asynchronous(false)]
+#[tokio::test]
+async fn invalid_router_timeout_cannot_select_param_default(#[case] sync: bool) {
+    let mut options = settings();
+    options.default_litellm_params = object(&[("timeout", json("30"))]);
+    let harness = Harness::new(options, deployment("group", "dep-model"));
+    lock(&harness.fallbacks.timeouts).timeout = f64::INFINITY;
+    let error = run(&harness, chat_request("group"), sync)
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "the router timeout must be finite");
+    assert!(lock(&harness.sync_target.seen).is_empty());
+    assert!(lock(&harness.async_target.seen).is_empty());
 }
 
 async fn run(harness: &Harness, call: RequestMap, sync: bool) -> Result<RequestMap, RouterError> {
@@ -194,7 +212,6 @@ async fn run(harness: &Harness, call: RequestMap, sync: bool) -> Result<RequestM
 #[tokio::test]
 async fn empty_and_invalid_defaults(#[case] sync: bool) {
     let plain = Harness::new(settings(), deployment("group", "dep-model"));
-    lock(&plain.fallbacks.timeouts).timeout = Some(Number::from(12_u32));
     let call = chat_request("group");
     let args = run(&plain, call.clone(), sync).await.unwrap();
     assert!(!args.contains_key("metadata"));

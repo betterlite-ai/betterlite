@@ -192,9 +192,12 @@ fn completion_timeouts_keep_startup_values_without_a_router() {
     let timeouts = &mut Arc::get_mut(&mut walk.config).unwrap().timeouts;
     timeouts.request_timeout = Some(TimeoutSeconds(4.0_f64));
     let effective = walk.router_timeouts();
-    assert_eq!(effective.timeout, Number::from_f64(600.0_f64));
-    assert_eq!(effective.request_timeout, Number::from_f64(4.0_f64));
-    assert_eq!(effective.stream_timeout, None);
+    assert_eq!(effective.timeout.to_bits(), 600.0_f64.to_bits());
+    assert_eq!(
+        effective.request_timeout.unwrap().to_bits(),
+        4.0_f64.to_bits()
+    );
+    assert!(effective.stream_timeout.is_none());
 }
 
 #[tokio::test]
