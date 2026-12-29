@@ -80,6 +80,7 @@ fn adapters_keep_the_trait_defaults() {
 #[case::output("post_mcp_call")]
 #[tokio::test]
 async fn mcp_block_keeps_the_decision(#[case] mode: &str) {
+    use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
     let spans = Arc::new(SpanLog::default());
     let service = hooks(&spans, GuardrailSkipDefaults::default());
     let run = to_run(&FakeGuardrail::failing(blocked()), hooked(mode));
@@ -92,7 +93,7 @@ async fn mcp_block_keeps_the_decision(#[case] mode: &str) {
         principal: &principal(),
         tool_calls: Arc::new(cache()),
         logging_obj: None,
-        logging_call_type: Some(CallType::CallMcpTool),
+        logging_call_type: Some(CallType::Completion),
     };
     let failure = if mode == "pre_mcp_call" {
         let input = InputCall {
@@ -107,7 +108,7 @@ async fn mcp_block_keeps_the_decision(#[case] mode: &str) {
             body: value(r#"{"content":[{"type":"text","text":"secret"}]}"#),
         };
         service
-            .post_call_success(Some(&run), request, response)
+            .post_call_for(&run, request, response, GuardrailEventHooks::PostMcpCall)
             .await
             .unwrap_err()
     };

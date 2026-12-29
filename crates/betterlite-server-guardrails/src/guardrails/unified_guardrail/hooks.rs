@@ -67,10 +67,7 @@ pub struct CallResponse {
     pub kind: ResponseKind,
 }
 type Translation<S, A, H> = UnifiedTranslation<S, A, H>;
-pub struct UnifiedGuardrailHooks<S, A, H, R>
-where
-    H: PostCallSuccessHook + Sync,
-{
+pub struct UnifiedGuardrailHooks<S, A, H: PostCallSuccessHook + Sync, R> {
     pub registry: Arc<TranslationRegistry<Translation<S, A, H>>>,
     pub recorder: R,
     pub routes: Arc<RouteCatalog>,
@@ -107,14 +104,11 @@ where
             .await
             .map(|_data| ())
     }
-    async fn rewrite_input<'call, G>(
+    async fn rewrite_input<'call, G: GuardrailContract + Send>(
         &self,
         call: InputCall<'call, G>,
         [plain_event, mcp_event]: [Event; 2],
-    ) -> Result<Option<&'call mut BTreeMap<String, GuardrailValue>>, GuardrailFailure>
-    where
-        G: GuardrailContract + Send + Sync,
-    {
+    ) -> Result<Option<&'call mut BTreeMap<String, GuardrailValue>>, GuardrailFailure> {
         let known_call_type = match call.call_type {
             HookCallType::Known(call_type) => Some(call_type),
             HookCallType::Unlisted(_) => None,
@@ -151,7 +145,7 @@ where
         outcome?;
         Ok(Some(data))
     }
-    pub async fn post_call_success<G: GuardrailContract + Send + Sync>(
+    pub async fn post_call_success<G: GuardrailContract + Send>(
         &self,
         guardrail: Option<&GuardrailToRun<G>>,
         request: HookRequest<'_>,
@@ -160,15 +154,21 @@ where
         let Some(applied) = guardrail else {
             return Ok(None);
         };
-        let event = if request.logging_call_type == Some(CallType::CallMcpTool) {
-            Event::PostMcpCall
-        } else {
-            Event::PostCall
-        };
+        self.post_call_for(applied, request, response, Event::PostCall)
+            .await
+    }
+    pub async fn post_call_for<G: GuardrailContract + Send>(
+        &self,
+        applied: &GuardrailToRun<G>,
+        request: HookRequest<'_>,
+        response: CallResponse,
+        event: Event,
+    ) -> Result<Option<GuardrailValue>, GuardrailFailure> {
         let Some(to_apply) = self.admitted(applied, &request, event)? else {
             return Ok(None);
         };
-        let Some(translation) = self.output_translation(&to_apply, &request, response.kind) else {
+        let Some(translation) = self.output_translation(&to_apply, &request, response.kind, event)
+        else {
             return Ok(Some(response.body));
         };
         let original = response.body.clone();
@@ -198,7 +198,11 @@ where
         to_apply: &GuardrailToApply<RecordedGuardrail<G>>,
         request: &HookRequest<'_>,
         kind: ResponseKind,
+        event: Event,
     ) -> Option<&Translation<S, A, H>> {
+        if event == Event::PostMcpCall {
+            return Some(&self.registry.get(CallType::CallMcpTool)?.translation);
+        }
         let route = match request.user_api_key_dict.get("request_route") {
             Some(GuardrailValue::Text(route)) => Some(route.as_str()),
             Some(_) | None => None,
@@ -227,9 +231,6 @@ where
         kind: ResponseKind,
         logged: Option<CallType>,
     ) -> Option<CallType> {
-        if logged == Some(CallType::CallMcpTool) {
-            return logged;
-        }
         route
             .and_then(|path| self.routes.call_types_for(path).ok().flatten())
             .and_then(|call_types| call_types.first().copied())

@@ -10,6 +10,7 @@ use betterlite_auth::identity_store::principal::{Projection, principal_from_key}
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::opaque::OpaqueParams;
+use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks as Event;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::routes::CallType;
@@ -117,10 +118,7 @@ fn hook_input(
     let params: OpaqueParams = convert(data)?;
     let (key_fields, principal) = caller_parts(context)?;
     let target = request_log_target(&params.0);
-    // Only the dispatcher's call type may select the MCP translator.
-    let logged = (context.call_type == CallType::CallMcpTool)
-        .then_some(CallType::CallMcpTool)
-        .or_else(|| logging_call_type(&params.0).filter(|hint| *hint != CallType::CallMcpTool));
+    let logged = logging_call_type(&params.0);
     Ok(HookInput {
         request: params.0,
         key_fields,
@@ -200,8 +198,13 @@ async fn run_post_call(
         logging_obj: input.target.as_mut(),
         logging_call_type: input.logged,
     };
+    let event = if input.call_type == CallType::CallMcpTool {
+        Event::PostMcpCall
+    } else {
+        Event::PostCall
+    };
     let checked = hooks
-        .post_call_success(Some(run), request, CallResponse { body, kind })
+        .post_call_for(run, request, CallResponse { body, kind }, event)
         .await
         .map_err(|failure| proxy_error(&failure))?;
     let answer = checked.as_ref().map(convert).transpose()?;

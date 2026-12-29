@@ -739,4 +739,49 @@ fn unified_hooks_request_log_target_ignores_missing_and_non_object_params() {
     );
 }
 
+use crate::guardrails::pipeline_executor::step::{StepSetup, run_step};
+use crate::guardrails::unified_guardrail::other_adapters::mcp::McpTranslation;
+use crate::proxy_logging::hook_ports::live::LiveGuardrails;
+use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
+use betterlite_policy::pipeline::StepOutcome;
+
+#[tokio::test]
+async fn pipeline_ignores_mcp_logging_hint() {
+    let state = loaded_state().await;
+    let _filter = filter_callback(&state).await;
+    let production = unified_hooks(&state).unwrap();
+    let unified = production.pipeline_hooks();
+    let lookup = LiveGuardrails {
+        logging: Arc::downgrade(&state.shared.proxy_logging),
+    };
+    let setup = StepSetup::<McpTranslation> {
+        mode: "post_call",
+        principal: &serde_json::from_str(
+            r#"{"principal_type":"human","subject":"user-1","auth_method":"api_key"}"#,
+        )
+        .unwrap(),
+        tool_calls: &Arc::new(DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap()),
+        user_api_key_dict: &guard_map(
+            r#"{"request_route":"/v1/chat/completions","user_id":"user-1"}"#,
+        ),
+        call_type: "acompletion",
+        raw_request_snapshot: None,
+        endpoint_translation: None,
+        lookup: &lookup,
+        unified: unified.as_ref(),
+        own_hooks: state.shared.guardrails.classes.as_ref(),
+        pre_call_token: &PreCallToken("pre".to_owned()),
+        record_applied: |_, _| {},
+    };
+    let step = serde_json::from_str(r#"{"guardrail":"filter"}"#).unwrap();
+    let mut working =
+        guard_map(r#"{"model":"g","litellm_logging_obj":{"call_type":"call_mcp_tool"}}"#);
+    working.insert("response".to_owned(), guard_value(FORBIDDEN_RESPONSE));
+    let answer = Box::pin(run_step(&step, &mut working, None, &setup))
+        .await
+        .unwrap();
+    assert_eq!(answer.outcome, StepOutcome::Fail);
+    assert!(answer.error_detail.unwrap().contains("forbidden"));
+}
+
 mod providerless_records;
