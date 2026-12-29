@@ -1,7 +1,8 @@
 pub mod chunk;
 pub mod event;
 
-use std::error::Error;
+use std::error::Error as StdError;
+use std::iter::successors;
 use std::mem;
 use std::num::NonZeroUsize;
 
@@ -28,8 +29,8 @@ impl SseError {
         };
         // A content decoder can fail on a complete transport. Only the HTTP
         // connection's own read and protocol failures can finish a stopped stream.
-        let mut causes = std::iter::successors(source.source(), |&cause| cause.source());
-        !source.is_timeout() && causes.any(<dyn Error>::is::<hyper::Error>)
+        let mut causes = successors(source.source(), |&cause| cause.source());
+        !source.is_timeout() && causes.any(<dyn StdError>::is::<hyper::Error>)
     }
 }
 

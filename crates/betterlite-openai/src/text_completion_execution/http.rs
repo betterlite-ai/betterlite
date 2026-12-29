@@ -286,9 +286,8 @@ pub fn prepare_stream(
     let mut keyed = deployment.clone();
     keyed.api_key.clone_from(&request.api_key);
     let facts = UpstreamFacts {
-        headers: HeaderMap::new(),
-        elapsed: Duration::ZERO,
         per_read_timeout: request.acompletion,
+        ..UpstreamFacts::default()
     };
     let transport = executor.transport(&keyed, &Arc::new(Mutex::new(Some(facts))));
     let provider = executor.route(deployment).text_provider();

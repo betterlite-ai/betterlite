@@ -156,7 +156,10 @@ impl GenericCallExecutor for Observed<Executor> {
     }
 }
 
-struct Stamped(Box<dyn GenericStream>, Args);
+pub(in crate::router_call) struct Stamped(
+    pub(in crate::router_call) Box<dyn GenericStream>,
+    pub(in crate::router_call) Args,
+);
 #[async_trait]
 impl GenericStream for Stamped {
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {

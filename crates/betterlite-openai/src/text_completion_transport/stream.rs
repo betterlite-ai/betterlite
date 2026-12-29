@@ -104,6 +104,7 @@ fn provider_chunk(
     }
     Ok(ProviderChunk::Json(Box::new(value)))
 }
+
 fn wrapper_error<E>(wrap: fn(PumpError) -> E, error: WrapperError) -> E {
     match error {
         WrapperError::Chunk(chunk) => wrap(PumpError::Chunk(chunk)),
@@ -177,6 +178,7 @@ async fn advance<E>(state: &mut StreamState<E>) -> Advance<E> {
         Err(error) => Advance::Item(Box::new(Err(error))),
     }
 }
+
 pub async fn next_chunk<E>(state: &mut StreamState<E>) -> Option<Item<E>> {
     let wrap = state.wrap;
     loop {
@@ -214,6 +216,7 @@ where
         Some((item, source))
     }))
 }
+
 impl<E> StreamState<E> {
     #[must_use]
     pub fn into_history(self) -> (Vec<StreamChunk>, i64) {
