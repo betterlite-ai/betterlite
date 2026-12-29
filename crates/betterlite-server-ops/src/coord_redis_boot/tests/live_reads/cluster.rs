@@ -411,6 +411,7 @@ async fn live_recheck_adds_the_tls_url_to_the_new_seeds() {
 
 #[rstest]
 #[case::nonzero_database(Some("redis://127.0.0.1:6379/1"))]
+#[case::nonzero_query_database(Some("redis://127.0.0.1:6379/0?db=1"))]
 #[case::unix(Some("redis+unix:///unused.sock"))]
 #[case::direct_only(None)]
 #[tokio::test]
@@ -593,5 +594,46 @@ async fn live_direct_ping_uses_the_fresh_pool_port() {
     assert_eq!(reader.reads.lock().unwrap().as_slice(), ["REDIS_PORT"; 4]);
     assert_eq!(cache.transport.settings.port, Some(i64::from(port)));
     assert!(cache.transport.pool.is_some());
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn live_cluster_url_query_overrides_path_and_socket_options() {
+    let (secrets, _reader) = rotation(REDIS_CLUSTER_NODES, &[Some("[]")]);
+    let env = environment(&[
+        (REDIS_CLUSTER_NODES, "[]"),
+        (
+            "REDIS_URL",
+            "redis://alternate:6390/1?db=0&socket_timeout=0.25&socket_timeout=7&socket_connect_timeout=1.5",
+        ),
+        ("REDIS_SOCKET_TIMEOUT", "3"),
+        ("REDIS_SOCKET_CONNECT_TIMEOUT", "4"),
+    ]);
+    let mut connection =
+        resolve_redis_kwargs(RedisOverrides::default(), ClientKind::Sync, &env).unwrap();
+    recheck_cluster(&mut connection, &secrets).await.unwrap();
+    assert_eq!(connection.startup_nodes.unwrap()[0].port, 6390);
+    assert_eq!(connection.socket_timeout, Some(0.25_f64));
+    assert_eq!(connection.socket_connect_timeout, Some(1.5_f64));
+}
+
+#[tokio::test]
+async fn live_invalid_constructor_pool_url_stops_further_reads() {
+    let (mut tasks, port) = working_cluster().await;
+    let address = format!("redis://127.0.0.1:{port}");
+    let good = Some(address.as_str());
+    let name = "POOL_URL";
+    let (secrets, reader) = rotation(name, &[good, Some("invalid-url"), good, good]);
+    secrets
+        .environment
+        .lock()
+        .await
+        .insert("REDIS_URL".to_owned(), "os.environ/POOL_URL".to_owned());
+    let error = build_from_live_environment(&wiring(), &secrets)
+        .await
+        .err()
+        .expect("the constructor must parse its own pool URL");
+    assert_eq!(reader.reads.lock().unwrap().as_slice(), [name; 2]);
+    assert!(!error.to_string().contains("invalid-url"));
     tasks.shutdown().await;
 }
