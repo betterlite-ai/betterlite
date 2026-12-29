@@ -1,8 +1,7 @@
 use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener as AsyncListener, TcpStream as AsyncSocket};
-use tokio::time::{sleep, timeout};
+use tokio::time::sleep;
 
 const TEXT_MODEL: &str = "openai/gpt-3.5-turbo-instruct";
 const TEXT_DELTA: &str = r#"data: {"id":"cmpl-1","object":"text_completion","model":"gpt-3.5-turbo-instruct","created":1,"choices":[{"text":"h","index":0,"finish_reason":null}]}"#;
