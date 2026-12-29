@@ -118,7 +118,10 @@ fn hook_input(
     let params: OpaqueParams = convert(data)?;
     let (key_fields, principal) = caller_parts(context)?;
     let target = request_log_target(&params.0);
-    let logged = logging_call_type(&params.0);
+    // Only the dispatcher's call type may select the MCP translator.
+    let logged = (context.call_type == CallType::CallMcpTool)
+        .then_some(CallType::CallMcpTool)
+        .or_else(|| logging_call_type(&params.0).filter(|hint| *hint != CallType::CallMcpTool));
     Ok(HookInput {
         request: params.0,
         key_fields,
@@ -196,11 +199,7 @@ async fn run_post_call(
         principal: &input.principal,
         tool_calls: Arc::clone(&input.tool_calls),
         logging_obj: input.target.as_mut(),
-        logging_call_type: if input.call_type == CallType::CallMcpTool {
-            Some(CallType::CallMcpTool)
-        } else {
-            input.logged.filter(|hint| *hint != CallType::CallMcpTool)
-        },
+        logging_call_type: input.logged,
     };
     let checked = hooks
         .post_call_success(Some(run), request, CallResponse { body, kind })

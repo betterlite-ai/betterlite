@@ -46,6 +46,14 @@ pub(super) struct CallBody<'call> {
 
 pub(crate) struct Evaluations(pub Arc<Mutex<Option<LoggingState>>>);
 
+fn logged_request(parts: &Parts) -> (Parts, HookLog, Context) {
+    let mut request = parts.clone();
+    let slot = HookLog::default();
+    request.extensions.insert(slot.clone());
+    let logger: Arc<dyn RequestLogger> = Arc::new(Evaluations(Arc::clone(&slot.0)));
+    (request, slot, Context::current_with_value(Some(logger)))
+}
+
 // The direct path skips guardrails, the virtual one runs them; both time a pre-call failure from the call's start
 pub(super) struct PreCallOptions(pub bool, pub DateTime<FixedOffset>);
 
@@ -61,11 +69,7 @@ where
     P: ToolCallDeps,
     L: ToolCallLogs,
 {
-    let slot = HookLog::default();
-    let mut request = parts.clone();
-    request.extensions.insert(slot.clone());
-    let logger: Arc<dyn RequestLogger> = Arc::new(Evaluations(Arc::clone(&slot.0)));
-    let context = Context::current_with_value(Some(logger));
+    let (request, slot, context) = logged_request(parts);
     let input = PreCallInput {
         data,
         request: &request,
