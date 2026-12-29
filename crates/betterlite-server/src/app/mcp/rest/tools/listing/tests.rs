@@ -590,14 +590,7 @@ async fn authenticated_call_during_discovery() {
     completed.unwrap();
     tasks.shutdown().await;
     registry.reload_servers_from_database().await.unwrap();
-    assert!(
-        !registry
-            .owners
-            .read()
-            .unwrap()
-            .mapping
-            .contains_key("serialize")
-    );
+    assert!(registry.owners.read().unwrap().mapping.is_empty());
 }
 
 #[tokio::test]
@@ -691,10 +684,9 @@ async fn warm_nested(
     };
     let answer = Box::pin(ports.virtual_tool_call(input)).await.unwrap();
     check_session(&nested.0, &answer);
-    assert_eq!(
-        registry.owners.read().unwrap().mapping["serialize"],
-        "toolsrv"
-    );
+    let owners = registry.owners.read().unwrap();
+    assert_eq!(owners.mapping["serialize"], "toolsrv");
+    assert_eq!(owners.mapping["toolsrv-serialize"], "toolsrv");
 }
 
 fn check_session(log: &Details<'_>, answer: &ToolReply) {
