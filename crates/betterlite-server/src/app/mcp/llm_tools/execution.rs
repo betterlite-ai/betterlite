@@ -41,7 +41,10 @@ where
     }
 }
 #[async_trait]
-impl<A: Send + Sync> ExecutionLog for McpLlmTools<A> {
+impl<A> ExecutionLog for McpLlmTools<A>
+where
+    A: Send + Sync,
+{
     fn now(&self) -> DateTime<Utc> {
         (self.now)()
     }
@@ -57,7 +60,10 @@ impl<A: Send + Sync> ExecutionLog for McpLlmTools<A> {
     }
 }
 #[async_trait]
-impl<A: Send + Sync> McpToolExecution for McpLlmTools<A> {
+impl<A> McpToolExecution for McpLlmTools<A>
+where
+    A: Send + Sync,
+{
     async fn get_mcp_server_by_name(&self, name: &str) -> Result<Option<MCPServer>, ExecuteError> {
         let area = self.area().map_err(transport)?;
         let registry = area.core.registry.servers.read().await;

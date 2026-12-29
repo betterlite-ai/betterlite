@@ -28,13 +28,19 @@ where
     UnionError::Failed(error.to_string())
 }
 
-impl<A: Send + Sync> McpServerRegistry for McpLlmTools<A> {
+impl<A> McpServerRegistry for McpLlmTools<A>
+where
+    A: Send + Sync,
+{
     fn registered_servers(&self) -> Vec<MCPServer> {
         self.servers.to_vec()
     }
 }
 #[async_trait]
-impl<A: Send + Sync> ToolsetCatalog for McpLlmTools<A> {
+impl<A> ToolsetCatalog for McpLlmTools<A>
+where
+    A: Send + Sync,
+{
     type Error = UnionError;
     fn has_database(&self) -> bool {
         self.area()
@@ -55,7 +61,10 @@ impl<A: Send + Sync> ToolsetCatalog for McpLlmTools<A> {
     }
 }
 #[async_trait]
-impl<A: Send + Sync> ToolsetPermissionSource for McpLlmTools<A> {
+impl<A> ToolsetPermissionSource for McpLlmTools<A>
+where
+    A: Send + Sync,
+{
     type Error = UnionError;
     async fn resolve_toolset_permissions(
         &self,
@@ -70,7 +79,10 @@ impl<A: Send + Sync> ToolsetPermissionSource for McpLlmTools<A> {
     }
 }
 #[async_trait]
-impl<A: Clone + Send + Sync> McpToolListing for McpLlmTools<A> {
+impl<A> McpToolListing for McpLlmTools<A>
+where
+    A: Clone + Send + Sync,
+{
     type Auth = A;
     type Error = ListingError;
     fn has_database(&self) -> bool {

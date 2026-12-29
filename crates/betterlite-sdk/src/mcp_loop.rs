@@ -86,7 +86,10 @@ pub struct GatewayCaller {
 
 // A gateway already owns the transport, cancellation and session cleanup.
 #[derive(Clone)]
-pub struct PortRunner<P: Listing> {
+pub struct PortRunner<P>
+where
+    P: Listing,
+{
     service: P,
     discovery: DiscoverySettings,
     settings: Settings,
