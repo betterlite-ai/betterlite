@@ -56,6 +56,7 @@ pub fn plan(input: &PlanInput<'_>) -> Result<MediaPlan, EdenAiVideoError> {
     Ok(MediaPlan { url, headers })
 }
 
+#[must_use]
 pub fn create_request<'media>(
     model: &str,
     prompt: &str,
@@ -138,7 +139,6 @@ pub fn list_response(
     provider: Option<&str>,
     headers: &Headers,
 ) -> Result<VideoList, EdenAiVideoError> {
-    check_status(status, body, headers)
-        .map_err(EdenAiVideoError::from)
-        .and_then(|()| openai_list_response(body, provider).map_err(EdenAiVideoError::from))
+    check_status(status, body, headers)?;
+    openai_list_response(body, provider).map_err(EdenAiVideoError::from)
 }

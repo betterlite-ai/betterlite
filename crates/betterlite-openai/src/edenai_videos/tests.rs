@@ -5,6 +5,7 @@ use http::HeaderMap;
 use rstest::rstest;
 use secrecy::SecretString;
 use serde_json::{Map, Value};
+use std::hint::black_box;
 
 use super::{
     EdenAiVideoError, PlanInput, USE_MULTIPART_FORM_DATA, content_response, create_request,
@@ -45,7 +46,7 @@ fn body(text: &str) -> Vec<u8> {
 
 #[test]
 fn multipart_is_off() {
-    assert!(!std::hint::black_box(USE_MULTIPART_FORM_DATA));
+    assert!(!black_box(USE_MULTIPART_FORM_DATA));
 }
 
 #[test]

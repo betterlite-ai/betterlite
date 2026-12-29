@@ -1,8 +1,7 @@
 #![cfg(test)]
 
-use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
+use std::{fs, io, str::from_utf8};
 
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
@@ -455,8 +454,8 @@ fn transform_response_keeps_a_typed_usage_and_drops_an_unknown_one() {
         ))
     );
     let unknown = br#"{"text":"hi","usage":{"type":"images","count":2}}"#;
-    let reply = transform_response(unknown, Some("application/json")).unwrap();
-    assert_eq!(reply.response.extra.get("usage"), None);
+    let other_reply = transform_response(unknown, Some("application/json")).unwrap();
+    assert_eq!(other_reply.response.extra.get("usage"), None);
 }
 
 #[test]
@@ -522,7 +521,7 @@ fn replays_the_edenai_media_reply_corpus(
     let mut parts = data.splitn(2, |byte| *byte == b'\n');
     let header = parts.next().unwrap();
     let body = parts.next().unwrap_or_default();
-    let content_type = std::str::from_utf8(header).ok();
+    let content_type = from_utf8(header).ok();
     let _transcription = transform_response(body, content_type);
     let _usage = usage_with_reported_cost(None, body);
     let _stream = serde_json::from_slice(body).map(|chunk| chunk_parser(&chunk, Uuid::nil, || 0));
