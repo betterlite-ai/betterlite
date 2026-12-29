@@ -1,25 +1,40 @@
-use crate::interactions::base::transport::response::header_text;
-use crate::proxy::limits::body_text::{decode_value as decode, header_encoding};
-use crate::proxy::multipart::{MultipartPart as Part, encode};
-use crate::proxy::transport_error::TransportError;
-use crate::proxy::{ProxiedClient, UpstreamResponse, base_builder, policy_builder};
+use std::collections::HashMap;
+use std::time::Duration;
+
 use cookie_store::{Cookie, CookieDomain, CookiePath, RawCookie};
 use dec_from_char::DecimalExtended as _;
-use http::{HeaderMap, HeaderValue as Value, Request as HttpRequest, header};
-use indexmap::IndexMap;
-use percent_encoding::percent_encode_byte;
-use reqwest::{Body, Client, Method, Request, Url, cookie::CookieStore};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::{cmp::Reverse, collections::HashMap, mem::replace, time::Duration};
+use http::Request as HttpRequest;
+use reqwest::header::{
+    AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, PROXY_AUTHORIZATION,
+};
+use reqwest::{Body, Client, Method, Request, Url};
 use time::{OffsetDateTime, SignedDuration};
-use url::{Host, Origin};
+
+use crate::interactions::base::transport::response::header_text;
+use crate::proxy::multipart::{MultipartPart, encode};
+use crate::proxy::redirect::{RedirectCookies, cookie_path, cookie_port};
+use crate::proxy::transport_error::TransportError;
+use crate::proxy::{Follow, ProxiedClient, UpstreamResponse, base_builder, policy_builder};
+
+const SECRET_HEADERS: [HeaderName; 4] = [
+    AUTHORIZATION,
+    PROXY_AUTHORIZATION,
+    HeaderName::from_static("x-api-key"),
+    HeaderName::from_static("api-key"),
+];
 
 #[derive(Clone, Debug)]
 pub enum RequestBody {
     Empty,
     Json(Vec<u8>),
-    Bytes { content_type: Value, data: Vec<u8> },
-    Multipart { boundary: String, parts: Vec<Part> },
+    Bytes {
+        content_type: HeaderValue,
+        data: Vec<u8>,
+    },
+    Multipart {
+        boundary: String,
+        parts: Vec<MultipartPart>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -32,34 +47,9 @@ pub struct OutboundRequest {
     pub deadline: Duration,
 }
 
-type Stored = (Cookie<'static>, Option<String>, bool);
-type Jar = IndexMap<CookieDomain, IndexMap<(String, String), Stored>>;
-struct RedirectCookies(Mutex<HashMap<Origin, Jar>>, fn() -> OffsetDateTime);
+pub(super) type Stored = (Cookie<'static>, Option<String>, bool);
 
-fn cookie_path(path: &str) -> String {
-    let mut escaped = String::with_capacity(path.len());
-    let mut bytes = path.as_bytes();
-    while let Some((&byte, rest)) = bytes.split_first() {
-        bytes = rest;
-        if let (b'%', Some((digits, tail))) = (byte, rest.split_first_chunk::<2>())
-            && digits.iter().all(u8::is_ascii_hexdigit)
-        {
-            escaped.push('%');
-            escaped.extend(digits.map(|digit| char::from(digit.to_ascii_uppercase())));
-            bytes = tail;
-        } else if byte.is_ascii_alphanumeric() || b"-._~%/;:@&=+$,!*'()".contains(&byte) {
-            escaped.push(char::from(byte));
-        } else {
-            escaped.push_str(percent_encode_byte(byte));
-        }
-    }
-    escaped
-}
-fn cookie_port(url: &Url) -> String {
-    let ipv6 = matches!(url.host(), Some(Host::Ipv6(_)));
-    url.port().filter(|_| !ipv6).unwrap_or(80).to_string()
-}
-fn cookie_integer(text: &str) -> Option<i64> {
+pub(super) fn cookie_integer(text: &str) -> Option<i64> {
     // Unicode 16 added eight decimal blocks after CPython 3.13's Unicode 15.1.
     let newer = [68928, 71376, 71386, 72688, 90416, 93552, 118_000, 124_401];
     let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
@@ -75,22 +65,20 @@ fn cookie_integer(text: &str) -> Option<i64> {
     }
     (symbols.next().is_none() && !digits.split('_').any(str::is_empty)).then_some(total)
 }
-fn allows_port(ports: Option<&str>, port: &str) -> bool {
-    let Some(list) = ports else { return true };
-    list.split(',')
-        .take_while(|item| cookie_integer(item).is_some())
-        .any(|item| item == port)
-}
+
 fn attributes<'raw>(text: &'raw str, name: &'raw str) -> impl Iterator<Item = Option<&'raw str>> {
     text.split(';').skip(1).filter_map(move |field| {
         let mut pair = field.splitn(2, '=').map(str::trim);
         pair.next()?.eq_ignore_ascii_case(name).then(|| pair.next())
     })
 }
+
 fn unquote(value: &str) -> &str {
     let left = value.strip_prefix('"').unwrap_or(value);
-    left.strip_suffix('"').unwrap_or(left).trim()
+    let inner = left.strip_suffix('"').unwrap_or(left);
+    inner.trim()
 }
+
 fn expiry(value: &str) -> Option<OffsetDateTime> {
     let text = unquote(value);
     let (date, tail) = text.split_at_checked(text.rfind(':')?.checked_add(3)?)?;
@@ -110,6 +98,7 @@ fn expiry(value: &str) -> Option<OffsetDateTime> {
     let delta = hours.checked_mul(60)?.checked_add(minutes)?;
     stamp.checked_sub(SignedDuration::minutes(delta))
 }
+
 #[must_use]
 pub fn parse_redirect_cookie(text: &str, url: &Url, now: OffsetDateTime) -> Option<Stored> {
     let mut raw = RawCookie::parse(text.split(';').next()?).ok()?;
@@ -147,71 +136,32 @@ pub fn parse_redirect_cookie(text: &str, url: &Url, now: OffsetDateTime) -> Opti
     Some((cookie.into_owned(), ports, visible))
 }
 
-impl RedirectCookies {
-    fn receive(&self, headers: &HeaderMap, url: &Url) {
-        let mut jars = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let jar = jars.entry(url.origin()).or_default();
-        let port = cookie_port(url);
-        let mut live = Vec::new();
-        let now = (self.1)().truncate_to_second();
-        let codec = header_encoding(headers);
-        let fields = headers.get_all(header::SET_COOKIE);
-        let batch = fields.iter().map(|raw| decode(raw.as_bytes(), codec));
-        let parsed = batch.filter_map(|text| parse_redirect_cookie(&text, url, now));
-        for (cookie, ports, visible) in parsed {
-            let key = (String::from(&cookie.path), cookie.name().to_owned());
-            if cookie.expires_by(&now) {
-                jar.get_mut(&cookie.domain)
-                    .and_then(|group| group.shift_remove(&key));
-                continue;
-            }
-            if allows_port(ports.as_deref(), &port) {
-                live.push((key, cookie, ports, visible));
-            }
-        }
-        for (key, cookie, ports, visible) in live {
-            let group = jar.entry(cookie.domain.clone()).or_default();
-            group.insert(key, (cookie, ports, visible));
+// A key in the URL beats the same key in the explicit params; repeats stay inside their own source.
+pub fn merge_query(url: &mut Url, explicit: &[(String, String)]) {
+    if explicit.is_empty() {
+        return;
+    }
+    let mut merged: Vec<(String, String)> = url.query_pairs().into_owned().collect();
+    let in_url = merged.len();
+    for (key, value) in explicit {
+        let collides = merged
+            .iter()
+            .take(in_url)
+            .any(|(present, _)| present == key);
+        if !collides {
+            merged.push((key.clone(), value.clone()));
         }
     }
-}
-impl CookieStore for RedirectCookies {
-    fn set_cookies(&self, cookie_headers: &mut dyn Iterator<Item = &Value>, url: &Url) {
-        let fields = cookie_headers.map(|value| (header::SET_COOKIE, value.clone()));
-        self.receive(&fields.collect(), url);
-    }
-    fn cookies(&self, url: &Url) -> Option<Value> {
-        let jars = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let jar = jars.get(&url.origin())?;
-        let mut target = url.clone();
-        target.set_path(&cookie_path(url.path()));
-        let port = cookie_port(url);
-        let mut matched = Vec::new();
-        let now = (self.1)();
-        for (cookie, ports, visible) in jar.values().flat_map(IndexMap::values) {
-            let secure = cookie.secure() != Some(true) || url.scheme() == "https";
-            let active = *visible && !cookie.expires_by(&now) && cookie.path.matches(&target);
-            if active && secure && allows_port(ports.as_deref(), &port) {
-                matched.push(cookie);
-            }
-        }
-        matched.sort_by_key(|cookie| Reverse(cookie.path.len()));
-        let pairs = matched.iter().map(|cookie| cookie.stripped().to_string());
-        let mut value = Value::try_from(pairs.collect::<Vec<_>>().join("; ")).ok()?;
-        value.set_sensitive(true);
-        (!value.is_empty()).then_some(value)
-    }
+    url.query_pairs_mut().clear().extend_pairs(&merged);
 }
 
-pub fn merge_query(url: &mut Url, explicit: &[(String, String)]) {
-    if !explicit.is_empty() {
-        let original: Vec<_> = url.query_pairs().into_owned().collect();
-        let extra = explicit
-            .iter()
-            .filter(|pair| !original.iter().any(|item| item.0 == pair.0));
-        let merged = original.iter().chain(extra);
-        url.query_pairs_mut().clear().extend_pairs(merged);
-    }
+// the method, URL, headers and body bytes a request sends once its body is encoded
+struct Encoded {
+    method: Method,
+    url: Url,
+    headers: HeaderMap,
+    data: Vec<u8>,
+    deadline: Duration,
 }
 
 impl OutboundRequest {
@@ -223,56 +173,84 @@ impl OutboundRequest {
         // A pooled jar would carry provider cookies into unrelated requests and retries.
         let mut scoped = client.clone();
         let builder = base_builder().http1_only();
-        let jar = RedirectCookies(Mutex::default(), OffsetDateTime::now_utc);
         scoped.client = policy_builder(builder, &client.policy, client.limits)
-            .cookie_provider(Arc::new(jar))
             .build()
             .map_err(TransportError::Build)?;
-        let response = scoped.send_following(self).await?;
+        let jar = RedirectCookies {
+            origins: HashMap::new(),
+            now: OffsetDateTime::now_utc,
+        };
+        let (built, lease) = scoped.lease(self)?;
+        let response = scoped
+            .exchange(built, lease, Follow::Redirects, Some(jar))
+            .await?;
         response.buffered(body_limit).await
     }
-    fn encode_body(&mut self) -> Result<Vec<u8>, TransportError> {
-        merge_query(&mut self.url, &self.query);
-        for (name, value) in &mut self.headers {
-            let auth = matches!(name.as_str(), "authorization" | "proxy-authorization");
-            if auth || matches!(name.as_str(), "x-api-key" | "api-key") {
-                value.set_sensitive(true);
+
+    fn encoded(self) -> Result<Encoded, TransportError> {
+        let mut url = self.url;
+        merge_query(&mut url, &self.query);
+        let mut headers = self.headers;
+        let data = match self.body {
+            RequestBody::Empty => Vec::new(),
+            RequestBody::Json(data) => {
+                headers
+                    .entry(CONTENT_TYPE)
+                    .or_insert(HeaderValue::from_static("application/json"));
+                data
             }
-        }
-        let (kind, data) = match replace(&mut self.body, RequestBody::Empty) {
-            RequestBody::Empty => return Ok(Vec::new()),
-            RequestBody::Json(data) => (Value::from_static("application/json"), data),
-            RequestBody::Bytes { content_type, data } => (content_type, data),
+            RequestBody::Bytes { content_type, data } => {
+                headers.entry(CONTENT_TYPE).or_insert(content_type);
+                data
+            }
             RequestBody::Multipart { boundary, parts } => {
                 let content_type = format!("multipart/form-data; boundary={boundary}");
-                let value = Value::try_from(content_type).map_err(|source| {
+                let value = HeaderValue::try_from(content_type).map_err(|source| {
                     TransportError::MultipartBoundaryHeader {
                         boundary: boundary.clone(),
                         source,
                     }
                 })?;
-                self.headers.insert(header::CONTENT_TYPE, value);
-                return encode(&boundary, &parts);
+                headers.insert(CONTENT_TYPE, value);
+                encode(&boundary, &parts)?
             }
         };
-        self.headers.entry(header::CONTENT_TYPE).or_insert(kind);
-        Ok(data)
+        for (name, value) in &mut headers {
+            if SECRET_HEADERS.contains(name) {
+                value.set_sensitive(true);
+            }
+        }
+        Ok(Encoded {
+            method: self.method,
+            url,
+            headers,
+            data,
+            deadline: self.deadline,
+        })
     }
-    pub(super) fn build(mut self, client: &Client) -> Result<Request, TransportError> {
-        let data = self.encode_body()?;
-        let target = client.request(self.method, self.url).timeout(self.deadline);
-        let request = target.headers(self.headers).body(data);
-        request.build().map_err(TransportError::Build)
+
+    pub(super) fn build(self, client: &Client) -> Result<Request, TransportError> {
+        let encoded = self.encoded()?;
+        client
+            .request(encoded.method, encoded.url)
+            .timeout(encoded.deadline)
+            .headers(encoded.headers)
+            .body(encoded.data)
+            .build()
+            .map_err(TransportError::Build)
     }
-    pub fn into_http(mut self) -> Result<HttpRequest<Vec<u8>>, TransportError> {
-        let data = self.encode_body()?;
-        let mut request = Request::new(self.method, self.url);
-        *request.headers_mut() = self.headers;
+
+    // the same request for a transport that answers inside this process, so it carries no deadline
+    pub fn into_http(self) -> Result<HttpRequest<Vec<u8>>, TransportError> {
+        let encoded = self.encoded()?;
+        let mut request = Request::new(encoded.method, encoded.url);
+        *request.headers_mut() = encoded.headers;
         let target = HttpRequest::<Body>::try_from(request).map_err(TransportError::Build)?;
-        Ok(target.map(|_empty| data))
+        Ok(target.map(|_empty| encoded.data))
     }
 }
 
+// a provider leaf that keeps its URL and headers as text: one the client cannot carry fails the way its request builder reports it
 pub fn text_request(
     client: &Client,
     method: &Method,
@@ -287,6 +265,7 @@ pub fn text_request(
     Ok((built.url().clone(), built.headers().clone()))
 }
 
+// the way back to text pairs, each value read the way httpx reads it
 #[must_use]
 pub fn text_headers<Pairs>(headers: &HeaderMap) -> Pairs
 where
