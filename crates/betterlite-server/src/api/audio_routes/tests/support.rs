@@ -26,6 +26,7 @@ use betterlite_error::proxy_exception::ProxyException;
 use betterlite_http::error::HttpError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::read_request;
+use betterlite_http_fixture::server::serve;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -36,6 +37,7 @@ use futures_util::Stream;
 use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
 use rcgen::{Certificate, generate_simple_self_signed};
+use rstest::rstest;
 use rustls::{
     ServerConfig,
     crypto::aws_lc_rs,
@@ -46,6 +48,7 @@ use secrecy::SecretString;
 use tokio::fs::write;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_rustls::{LazyConfigAcceptor, TlsAcceptor};
 use tower::ServiceExt as _;
@@ -60,7 +63,7 @@ use crate::api::request_intake::{IntakeCaller, IntakeFailure};
 use crate::api::request_setup::RoutePreparation;
 use crate::auth::auth_identity::AuthContext;
 use crate::routes::tests::router as server_router;
-use crate::routes::tests::state_for;
+use crate::routes::tests::{state_for, state_in};
 
 pub(super) const SPEECH_BODY: &str = r#"{"model":"tts","input":"hello","voice":"alloy"}"#;
 
@@ -901,4 +904,96 @@ pub(super) fn json_list(items: &[&str]) -> Json {
             .map(|item| Json::Text((*item).to_owned()))
             .collect(),
     )
+}
+
+#[rstest]
+#[case::video(
+    "/videos",
+    "pruna/p-video",
+    "input_reference",
+    r#"{"file_id":"file_lake"}"#
+)]
+#[case::image(
+    "/images/generations",
+    "openai/gpt-image-1-mini",
+    "size",
+    r#""1024x1024""#
+)]
+#[tokio::test]
+async fn eden_media_generation(
+    #[case] endpoint: &str,
+    #[case] model: &str,
+    #[case] option: &str,
+    #[case] value: &str,
+) {
+    let video = endpoint == "/videos";
+    let provider_body = if video {
+        r#"{"id":"video_lake","object":"video","status":"queued","cost":0}"#
+    } else {
+        r#"{"created":1,"data":[{"b64_json":"bGFrZQ=="}],"cost":0.125}"#
+    };
+    let response_bytes = reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        provider_body,
+    );
+    let server = serve(response_bytes, Duration::ZERO).unwrap();
+    let app = eden_media_router(model, &format!("http://{}/v3", server.address));
+    let body = format!(r#"{{"model":"media","prompt":"lake","{option}":{value}}}"#);
+    let response = app
+        .oneshot(
+            Request::post(format!("/v1{endpoint}"))
+                .header("authorization", "Bearer sk-test")
+                .header("content-type", "application/json")
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || server.finish());
+    let wire = tasks.join_next().await.unwrap().unwrap().unwrap();
+    assert!(wire.line.starts_with(&format!("POST /v3{endpoint} ")));
+    assert!(
+        wire.head
+            .to_ascii_lowercase()
+            .contains("authorization: bearer sk-eden-test\r\n")
+    );
+    let sent: JsonValue = serde_json::from_str(&wire.body).unwrap();
+    assert_eq!(sent.get("model").and_then(JsonValue::as_str), Some(model));
+    let expected: JsonValue = serde_json::from_str(value).unwrap();
+    assert_eq!(sent.get(option), Some(&expected));
+    assert_eden_generation(response, video).await;
+}
+
+fn eden_media_router(model: &str, base: &str) -> Router {
+    let source = format!(
+        "general_settings: {{master_key: sk-test}}\nenvironment_variables: {{EDENAI_API_BASE: '{base}', EDENAI_API_KEY: sk-eden-test}}\nmodel_list:\n  - model_name: media\n    litellm_params: {{model: edenai/{model}}}\n",
+    );
+    let pairs = [
+        ("EDENAI_API_BASE", base),
+        ("EDENAI_API_KEY", "sk-eden-test"),
+    ];
+    let environment = pairs.map(|(key, value)| (key.to_owned(), value.to_owned()));
+    let state = state_in(&config_with(&source, &pairs), BTreeMap::from(environment));
+    server_router(state, Router::new(), Router::new())
+}
+
+async fn assert_eden_generation(response: Response, video: bool) {
+    assert_eq!(response.status(), StatusCode::OK);
+    let cost_header = header_text(&response, "x-litellm-response-cost");
+    let body = body_json(response).await;
+    if video {
+        assert_eq!(
+            body.pointer("/usage/provider_reported_cost_usd")
+                .and_then(JsonValue::as_u64),
+            Some(0)
+        );
+    } else {
+        assert_eq!(cost_header.as_deref(), Some("0.125"));
+        assert_eq!(
+            body.pointer("/data/0/b64_json").and_then(JsonValue::as_str),
+            Some("bGFrZQ==")
+        );
+    }
 }
