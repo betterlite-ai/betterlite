@@ -511,25 +511,28 @@ def test_mock_dict_no_model() -> None:
     assert [reply.choices[0].get("delta") for reply in replies] == [expected, expected]
 
 
-def test_mock_dict_nonstream() -> None:
+def nonstream_replies(choices: list[JsonValue]) -> tuple[ModelResponse, ModelResponse]:
     data: dict[str, JsonValue] = {
-        "object": "chat.completion.chunk", "model": "custom", "choices": [],
+        "object": "chat.completion.chunk", "model": "custom", "choices": choices,
     }
-    for reply in mock_dict_replies(data, stream=False):
-        assert reply.model == "custom"
-        assert reply.choices == []
-        assert reply.object == "chat.completion"
+    replies = mock_dict_replies(data, stream=False)
+    assert all(reply.model == "custom" for reply in replies)
+    assert all(reply.object == "chat.completion" for reply in replies)
+    return replies
+
+
+def test_mock_dict_nonstream() -> None:
+    sync, asynchronous = nonstream_replies([])
+    assert sync.choices == []
+    assert asynchronous.choices == []
 
 
 def test_mock_dict_native_finish() -> None:
-    data: dict[str, JsonValue] = {
-        "object": "chat.completion.chunk", "model": "custom",
-        "choices": [{
-            "index": 0, "finish_reason": "end_turn",
-            "message": {"role": "assistant", "content": "done"},
-        }],
-    }
-    for reply in mock_dict_replies(data, stream=False):
+    choices: list[JsonValue] = [{
+        "index": 0, "finish_reason": "end_turn",
+        "message": {"role": "assistant", "content": "done"},
+    }]
+    for reply in nonstream_replies(choices):
         (choice,) = reply.choices
         assert choice.message.content == "done"
         assert choice.finish_reason == "stop"
