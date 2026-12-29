@@ -88,6 +88,7 @@ description: |-
   lossy conversion.
 scope:
   paths:
+    - "crates/betterlite-http/src/proxy.rs"
     - crates/betterlite-config/src/proxy/bypass.rs
     - crates/betterlite-config/src/proxy/bypass/**
     - crates/betterlite-config/src/proxy/tests.rs
