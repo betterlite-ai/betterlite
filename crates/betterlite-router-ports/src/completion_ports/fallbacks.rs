@@ -23,7 +23,7 @@ use betterlite_router::routing_timeouts::plan::{
 };
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
-use betterlite_sdk::router_completion::ports::FallbackRuns;
+use betterlite_sdk::router_completion::ports::{CompletionTimeouts, FallbackRuns};
 use betterlite_sdk::router_completion::types::{
     AsyncAnswer, AsyncAttempt, FallbackRun, RouterChains, RouterError, SyncAnswer, SyncAttempt,
 };
@@ -95,10 +95,7 @@ impl FallbacksAdapter {
         }
     }
 
-    pub(crate) fn timeout_plan(
-        &self,
-        applied: &AppliedSettings,
-    ) -> Result<TimeoutPlan, RouterError> {
+    pub(crate) fn timeout_plan(&self, applied: &AppliedSettings) -> WalkResult<TimeoutPlan> {
         TimeoutPlan::new(
             (self.config.calls.clock)().into_std(),
             &applied.router_timeouts(self.config.timeouts),
@@ -274,6 +271,18 @@ impl FallbackRuns for FallbacksAdapter {
         self.execute(*run, AttemptKind::Sync(attempt), None, None)
             .await
             .and_then(into_sync)
+    }
+
+    fn router_timeouts(&self) -> CompletionTimeouts {
+        let current = self.source.current();
+        let applied = current.map_or_else(|_| Arc::default(), |router| router.applied_settings());
+        let live = applied.router_timeouts(self.config.timeouts);
+        CompletionTimeouts {
+            timeout: live.timeout.0,
+            explicit_timeout: live.explicitly_set,
+            stream_timeout: live.stream_timeout.map(|stream| stream.0),
+            request_timeout: live.request_timeout.map(|request| request.0),
+        }
     }
 
     // Router.fallbacks and context_window_fallbacks as update_settings left them; the walk itself reports a missing router

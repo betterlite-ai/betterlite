@@ -5284,6 +5284,7 @@ dependencies = [
  "lru",
  "mutants",
  "num-traits",
+ "opentelemetry",
  "rand 0.10.3",
  "rstest",
  "rust_decimal",

@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::Duration;
 
+use crate::mcp::tool_listing::OwnerStore;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::mcp_env_values::PayloadRules;
@@ -18,7 +19,6 @@ use betterlite_mcp::discovery_slots::error::DiscoveryUnavailable;
 use betterlite_mcp::outbound_credentials::collaborators::BoxFuture;
 use betterlite_mcp::outbound_credentials::resolver::{Collaborators, UpstreamCredentialProvider};
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
-use betterlite_mcp::registry::tool_owner::ToolOwners;
 use betterlite_mcp::request_context::legacy_callbacks::CallerCapture;
 use betterlite_mcp::server_health::instructions::ServerInstructions;
 use betterlite_mcp::server_record::MCPServer;
@@ -426,7 +426,7 @@ pub(crate) fn listing_with_one_server() -> ToolListing<SingleToolFetcher, Cachel
         instructions: CachelessInstructions,
         registry: Arc::new(RwLock::new(registry)),
         local_tools: Arc::new(ToolRegistry::default()),
-        owners: Mutex::new(ToolOwners::default()),
+        owners: OwnerStore::default(),
         prefix_policy: PrefixPolicy::default(),
         timeout: Duration::from_secs(30),
         clock: Arc::new(DemoClock),
