@@ -93,7 +93,10 @@ class TestCatalog:
         with pytest.RaisesExc[BadRequestError | ReferenceBadRequest](
             self.bad_request, match="multiple teams",
         ):
-            asyncio.run(select("public", deepcopy(options)))
+            asyncio.run(select(cases.GPT, deepcopy(options), specific_deployment=True))
+        del options["model"]
+        with pytest.RaisesExc[RouterRateLimitError | ReferenceLimitError](self.error):
+            asyncio.run(select(cases.GPT, deepcopy(options), specific_deployment=True))
         options["metadata"] = {"user_api_key_auth": admin, "user_api_key_team_id": "west"}
         options["model"] = "east"
         assert asyncio.run(select("public", options))["model_info"]["id"] == "west"
