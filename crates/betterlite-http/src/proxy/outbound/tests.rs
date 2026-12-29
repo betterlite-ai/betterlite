@@ -213,20 +213,15 @@ fn redirect_reply(path: &str, route: &str) -> Vec<u8> {
     )
 }
 
+const NEW_VERSION: &str = "new; Path=/; Version=\u{660}";
+const ZERO_AGE: &str = "gone; Path=/; Max-Age=\u{660}";
+
 #[rstest]
-#[case::ascii(b"chosen", "new; Path=/; Version=\u{660}", "route=new; region=west")]
-#[case::utf8(
-    b"chosen\xc3\xa9",
-    "new; Path=/; Version=\u{660}",
-    "route=new; region=west"
-)]
-#[case::latin1(b"chosen\xe9", "new; Path=/; Version=\u{660}", "route=ok; region=west")]
-#[case::age_utf8(b"chosen\xc3\xa9", "gone; Path=/; Max-Age=\u{660}", "region=west")]
-#[case::age_latin1(
-    b"chosen\xe9",
-    "gone; Path=/; Max-Age=\u{660}",
-    "route=ok; region=west"
-)]
+#[case::ascii(b"chosen", NEW_VERSION, "route=new; region=west")]
+#[case::utf8(b"chosen\xc3\xa9", NEW_VERSION, "route=new; region=west")]
+#[case::latin1(b"chosen\xe9", NEW_VERSION, "route=ok; region=west")]
+#[case::age_utf8(b"chosen\xc3\xa9", ZERO_AGE, "region=west")]
+#[case::age_latin1(b"chosen\xe9", ZERO_AGE, "route=ok; region=west")]
 #[tokio::test]
 async fn redirect_cookie_headers(
     #[case] note: &[u8],
@@ -290,13 +285,8 @@ fn replays_the_set_cookie_corpus(#[files("fuzz/corpus/set_cookie/*")] path: Path
 #[test]
 fn redirect_cookie_domains() {
     let url = Url::parse("http://127.0.0.1/start").unwrap();
-    let mut jar = redirects(
-        &url,
-        &[
-            "route=host; Path=/",
-            "route=domain; Domain=127.0.0.1; Path=/",
-        ],
-    );
+    let domain = "route=domain; Domain=127.0.0.1; Path=/";
+    let mut jar = redirects(&url, &["route=host; Path=/", domain]);
     let next = url.join("/next").unwrap();
     let header = jar.cookies(&next).unwrap();
     assert_eq!(header, "route=host; route=domain");
@@ -327,43 +317,126 @@ fn redirect_cookie_domains() {
 #[test]
 fn redirect_cookie_ports() {
     let url = Url::parse("http://127.0.0.1:8000/start").unwrap();
-    let jar = redirects(
-        &url,
-        &[
-            "route=ok; Port=8000; Path=/",
-            "route=one; Port=9000; Path=/",
-        ],
-    );
-    assert_eq!(
-        jar.cookies(&url.join("/next").unwrap()).unwrap(),
-        "route=ok"
-    );
+    let wrong_port = "route=one; Port=9000; Path=/";
+    let jar = redirects(&url, &["route=ok; Port=8000; Path=/", wrong_port]);
+    let next = url.join("/next").unwrap();
+    assert_eq!(jar.cookies(&next).unwrap(), "route=ok");
     let other = Url::parse("http://127.0.0.1:9000/next").unwrap();
     assert_eq!(jar.cookies(&other), None);
 }
 
-#[test]
-fn expired_before_port_check() {
+#[rstest]
+#[case::strict_epoch(2026, "Thu, 01 Jan 1970 00:00:00 GMT", Some(0))]
+#[case::no_clock(2026, "Thu, 01 Jan 1970", Some(0))]
+#[case::no_seconds(2026, "Thu, 01 Jan 1970 00:00 +0000", Some(0))]
+#[case::annotation(2026, "Thu, 01 Jan 1970 00:00:00 +0000 (UTC)", Some(0))]
+#[case::future_seventy(2026, "10-Sep-70 20:00:00 +0000", Some(3_177_604_800))]
+#[case::past_seventy(2019, "10-Sep-70 20:00:00 +0000", Some(21_844_800))]
+#[case::future_tie(2026, "1 Jan 76", Some(3_345_062_400))]
+#[case::shift_back(2026, "1 Jan 77", Some(220_924_800))]
+#[case::past_tie(2050, "1 Jan 00", Some(946_684_800))]
+#[case::shift_forward(2051, "1 Jan 00", Some(4_102_444_800))]
+#[case::strict_year(2026, "Thu, 01 Jan 0070 00:00:00 GMT", None)]
+#[case::loose_year(2026, "01 Jan 0070 00:00:00 GMT", Some(3_155_760_000))]
+#[case::rfc850(2026, "Tuesday, 08-Feb-94 14:15:29 GMT", Some(760_716_929))]
+#[case::colon_clock(2026, "Wednesday 9/fEb/1994:22:23:32", Some(760_832_612))]
+#[case::numeric_month(2026, "2/1/1970 3:04", Some(97_440))]
+#[case::ignored_zone(2026, "1 Jan 1970 1:02:03 (EST)", Some(3_723))]
+#[case::east(2026, "1 Jan 1970 00:00 +0530 (IST)", Some(-19_800))]
+#[case::west(2026, "1 Jan 1970 00:00 -0330", Some(12_600))]
+#[case::short_east(2026, "1 Jan 1970 00:00 +530", Some(-19_800))]
+#[case::unsigned(2026, "1 Jan 1970 00:00 0130", Some(-5_400))]
+#[case::hours_west(2026, "1 Jan 1970 00:00 -01", Some(3_600))]
+#[case::minutes_west(2026, "1 Jan 1970 00:00 -0030", Some(1_800))]
+#[case::ut(2026, "1 Jan 1970 00:00 ut", Some(0))]
+#[case::utc(2026, "1 Jan 1970 00:00 UTC", Some(0))]
+#[case::zulu(2026, "1 Jan 1970 00:00Z", Some(0))]
+#[case::day_rollover(2026, "31 Feb 1970", Some(5_270_400))]
+#[case::clock_rollover(2026, "1 Jan 1970 24:00:61", Some(86_461))]
+#[case::before_epoch(2026, "31 Dec 1969 23:59:59 -0100", None)]
+#[case::year_overflow(2026, "1 Jan 10000", None)]
+#[case::day_overflow(2026, "32 Jan 1970", None)]
+#[case::second_overflow(2026, "1 Jan 1970 00:00:62", None)]
+#[case::unknown_zone(2026, "1 Jan 1970 00:00 PST", None)]
+#[case::short_zone(2026, "1 Jan 1970 00:00 +1", None)]
+#[case::long_zone(2026, "1 Jan 1970 00:00 -12345", None)]
+#[case::mixed_zone(2026, "1 Jan 1970 00:00 03aa", None)]
+#[case::colon_zone(2026, "1 Jan 1970 00:00 +01:00", None)]
+#[case::two_words(2026, "1 Jan 1970 00:00 +01 (two words)", None)]
+#[case::asctime(2026, "Thu Jan  1 00:00:00 1970", None)]
+#[case::iso_day(2026, "1970-01-01", None)]
+#[case::iso_compact(2026, "19700102T030405Z", None)]
+#[case::iso_offset(2026, "1970/01/02 03:04:05 +05:30", None)]
+#[case::quoted(2026, "\" Thu, 01 Jan 0070 00:00:00 GMT \"", Some(3_155_760_000))]
+#[case::double_quotes(2026, "\"\"1 Jan 1970\"\"", None)]
+#[case::three_digits(2026, "1 Jan 999", Some(29_316_470_400))]
+#[case::literal_year(2026, "1 Jan 1000", None)]
+#[case::last_second(2026, "31/12/9999 23:59:59", Some(253_402_300_799))]
+#[case::zero_day(2026, "0 Jan 1970", None)]
+#[case::zero_month(2026, "1/0/1970", None)]
+#[case::month_overflow(2026, "1/13/1970", None)]
+#[case::long_month(2026, "1 January 1970", None)]
+#[case::hour_overflow(2026, "1 Jan 1970 25:00", None)]
+#[case::minute_overflow(2026, "1 Jan 1970 00:60", None)]
+#[case::wide_offset(2026, "1 Jan 1970 +9999", Some(-362_340))]
+#[case::non_ascii(2026, "1 Jan 1970 (\u{e9})", None)]
+#[case::month_separator(2026, "1 1_2 1970", Some(28_857_600))]
+#[case::strict_rollover(2026, "Sun, 01 Jan 1970 23:59:60 GMT", Some(86_400))]
+#[case::short_west(2026, "1 Jan 1970 00:00:00 -530", Some(19_800))]
+#[case::hours_east(2026, "1 Jan 1970 00:00:00 +01", Some(-3_600))]
+#[case::loose_gmt(2026, "Thu, 01 Jan 0070 00:00:00 gMt", Some(3_155_760_000))]
+fn redirect_cookie_dates(#[case] year: i32, #[case] date: &str, #[case] expected: Option<i64>) {
+    let url = Url::parse("http://host/start").unwrap();
+    let now = OffsetDateTime::UNIX_EPOCH.replace_year(year).unwrap();
+    let field = format!("route=test; Expires={date}");
+    let (cookie, ..) = parse_redirect_cookie(&field, &url, now).unwrap();
+    let actual = match cookie.expires {
+        CookieExpiration::AtUtc(time) => Some(time.unix_timestamp()),
+        CookieExpiration::SessionEnd => None,
+    };
+    assert_eq!(actual, expected);
+}
+
+const ROUTE: &str = "route=ok; Path=/";
+
+fn seeded_route() -> (Url, RedirectCookies, Url) {
     let url = Url::parse("http://host:8000/start").unwrap();
-    let mut jar = redirects(&url, &["route=ok; Path=/"]);
+    let jar = redirects(&url, &[ROUTE]);
     let next = url.join("/next").unwrap();
+    (url, jar, next)
+}
+
+#[rstest]
+#[case::expired_before_port_check("Max-Age=0", true)]
+#[case::no_clock("Expires=Thu, 01 Jan 1970", true)]
+#[case::no_seconds("Expires=Thu, 01 Jan 1970 00:00 +0000", true)]
+#[case::annotation("Expires=Thu, 01 Jan 1970 00:00:00 +0000 (UTC)", true)]
+#[case::invalid("Expires=bad", false)]
+#[case::skip_invalid("Expires; Expires=; Expires=bad; eXpIrEs=\"1 Jan 1970\"", true)]
+#[case::past_first("Expires=1 Jan 1970; Expires=1 Jan 9999", true)]
+#[case::future_first("Expires=1 Jan 9999; Expires=1 Jan 1970", false)]
+#[case::age_first("Max-Age=3600; Expires=1 Jan 1970", false)]
+#[case::age_last("Expires=1 Jan 1970; Max-Age=3600", false)]
+#[case::delete_future("Expires=1 Jan 9999; Max-Age=0", true)]
+fn first_valid_expiry(#[case] attributes: &str, #[case] deleted: bool) {
+    let (url, mut jar, next) = seeded_route();
     assert_eq!(jar.cookies(&next).unwrap(), "route=ok");
-    let expired = HeaderValue::from_static("route=gone; Path=/; Max-Age=0; Port=9000");
-    jar.set_cookies(&cookie_fields(&[expired]), &url);
-    assert_eq!(jar.cookies(&next), None);
+    let update =
+        HeaderValue::try_from(format!("route=gone; Path=/; Port=9000; {attributes}")).unwrap();
+    jar.set_cookies(&cookie_fields(&[update]), &url);
+    let expected = (!deleted).then(|| HeaderValue::from_static("route=ok"));
+    assert_eq!(jar.cookies(&next), expected);
 }
 
 #[test]
 fn session_cookie_ports() {
-    let url = Url::parse("http://host:8000/start").unwrap();
-    let mut jar = redirects(&url, &["route=ok; Path=/"]);
+    let (url, mut jar, next) = seeded_route();
     let fields = [
         "route=gone; Path=/; Expires=Thu Jan  1 00:00:00 1970; Port=9000",
         "region=west; Path=/; Expires=Thu Jan  1 00:00:00 1970; Port=8000",
     ]
     .map(HeaderValue::from_static);
     jar.set_cookies(&cookie_fields(&fields), &url);
-    let next = url.join("/next").unwrap();
     assert_eq!(jar.cookies(&next).unwrap(), "route=ok; region=west");
 }
 
@@ -405,8 +478,7 @@ fn unicode_cookie_integers() {
 #[case::latin1(b"other=chosen\xe9", "route=ok; region=west")]
 #[case::utf8(b"other=chosen\xc3\xa9", "route=new; region=west")]
 fn cookie_response_encoding(#[case] note: &[u8], #[case] expected: &str) {
-    let url = Url::parse("http://host:8000/start").unwrap();
-    let mut jar = redirects(&url, &["route=ok; Path=/"]);
+    let (url, mut jar, next) = seeded_route();
     let update = HeaderValue::from_str("route=new; Path=/; Version=\u{660}").unwrap();
     let mut headers = HeaderMap::new();
     headers.append("set-cookie", update);
@@ -416,7 +488,7 @@ fn cookie_response_encoding(#[case] note: &[u8], #[case] expected: &str) {
     );
     headers.insert("x-note", HeaderValue::from_bytes(note).unwrap());
     jar.set_cookies(&headers, &url);
-    assert_eq!(jar.cookies(&url.join("/next").unwrap()).unwrap(), expected);
+    assert_eq!(jar.cookies(&next).unwrap(), expected);
 }
 
 #[rstest]
@@ -427,15 +499,13 @@ fn cookie_response_encoding(#[case] note: &[u8], #[case] expected: &str) {
 )]
 #[case::ascii_last(b"region=west; Path=/; Comment=chosen", "route=new; region=west")]
 fn cookie_batch_encoding(#[case] sibling: &[u8], #[case] expected: &str) {
-    let url = Url::parse("http://host:8000/start").unwrap();
-    let mut jar = redirects(&url, &["route=ok; Path=/"]);
+    let (url, mut jar, next) = seeded_route();
     let update = HeaderValue::from_str("route=new; Path=/; Version=\u{660}").unwrap();
     let region = HeaderValue::from_bytes(sibling).unwrap();
-    let next = url.join("/next").unwrap();
     let mut fields = [update, region];
     jar.set_cookies(&cookie_fields(&fields), &url);
     assert_eq!(jar.cookies(&next).unwrap(), expected);
-    let mut fresh = redirects(&url, &["route=ok; Path=/"]);
+    let mut fresh = redirects(&url, &[ROUTE]);
     fields.reverse();
     fresh.set_cookies(&cookie_fields(&fields), &url);
     assert_eq!(fresh.cookies(&next).unwrap(), expected);
@@ -445,13 +515,11 @@ fn cookie_batch_encoding(#[case] sibling: &[u8], #[case] expected: &str) {
 
 #[test]
 fn latin1_max_age_sibling() {
-    let url = Url::parse("http://host:8000/start").unwrap();
-    let mut jar = redirects(&url, &["route=ok; Path=/"]);
+    let (url, mut jar, next) = seeded_route();
     let fields = [
         HeaderValue::from_str("route=gone; Path=/; Max-Age=\u{660}").unwrap(),
         HeaderValue::from_bytes(b"region=west; Path=/; Comment=chosen\xe9").unwrap(),
     ];
-    let next = url.join("/next").unwrap();
     jar.set_cookies(&cookie_fields(&fields), &url);
     assert_eq!(jar.cookies(&next).unwrap(), "route=ok; region=west");
     jar.set_cookies(&cookie_fields(&fields[..1]), &url);
@@ -499,9 +567,7 @@ fn post_python_decimal_blocks(#[case] digit: &str) {
 #[case::leading_separator("route=bad; Path=/; Max-Age=+_1")]
 #[case::trailing_separator("route=bad; Path=/; Max-Age=1_")]
 fn invalid_max_age(#[case] field: &'static str) {
-    let url = Url::parse("http://host:8000/start").unwrap();
-    let mut jar = redirects(&url, &["route=ok; Path=/"]);
-    let next = url.join("/next").unwrap();
+    let (url, mut jar, next) = seeded_route();
     let invalid = HeaderValue::from_static(field);
     jar.set_cookies(&cookie_fields(&[invalid]), &url);
     assert_eq!(jar.cookies(&next).unwrap(), "route=ok");
@@ -510,23 +576,14 @@ fn invalid_max_age(#[case] field: &'static str) {
 #[test]
 fn bare_max_age_siblings() {
     let url = Url::parse("http://host:8000/start").unwrap();
-    let jar = redirects(
-        &url,
-        &[
-            "route=ok; Path=/",
-            "bad=lost; Max-Age",
-            "region=west; Path=/",
-        ],
-    );
+    let jar = redirects(&url, &[ROUTE, "bad=lost; Max-Age", "region=west; Path=/"]);
     let next = url.join("/next").unwrap();
     assert_eq!(jar.cookies(&next).unwrap(), "route=ok; region=west");
 }
 
 #[test]
 fn max_age_overflow() {
-    let url = Url::parse("http://host:8000/start").unwrap();
-    let mut jar = redirects(&url, &["route=ok; Path=/"]);
-    let next = url.join("/next").unwrap();
+    let (url, mut jar, next) = seeded_route();
     let positive = HeaderValue::from_static("route=new; Path=/; Max-Age=9223372036854775808");
     jar.set_cookies(&cookie_fields(&[positive]), &url);
     assert_eq!(jar.cookies(&next).unwrap(), "route=new");
@@ -537,9 +594,7 @@ fn max_age_overflow() {
 
 #[test]
 fn max_age_digit_limit() {
-    let url = Url::parse("http://host:8000/start").unwrap();
-    let mut jar = redirects(&url, &["route=ok; Path=/"]);
-    let next = url.join("/next").unwrap();
+    let (url, mut jar, next) = seeded_route();
     let padding = "0".repeat(4_296);
     let excess = format!("route=new; Path=/; Max-Age=0{padding}3600");
     let rejected = HeaderValue::from_str(&excess).unwrap();
@@ -555,8 +610,7 @@ fn max_age_digit_limit() {
 #[case::at_limit(4_299, "port=yes; version=yes")]
 #[case::above_limit(4_300, "route=ok")]
 fn signed_cookie_digit_limit(#[case] zeros: usize, #[case] expected: &str) {
-    let url = Url::parse("http://host:8000/start").unwrap();
-    let mut jar = redirects(&url, &["route=ok; Path=/"]);
+    let (url, mut jar, next) = seeded_route();
     let padding = "0_".repeat(zeros);
     let updates = [
         format!("route=gone; Max-Age=-{padding}1"),
@@ -565,7 +619,7 @@ fn signed_cookie_digit_limit(#[case] zeros: usize, #[case] expected: &str) {
     ]
     .map(|field| HeaderValue::try_from(field).unwrap());
     jar.set_cookies(&cookie_fields(&updates), &url);
-    assert_eq!(jar.cookies(&url.join("/next").unwrap()).unwrap(), expected);
+    assert_eq!(jar.cookies(&next).unwrap(), expected);
 }
 
 #[test]
