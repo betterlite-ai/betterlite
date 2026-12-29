@@ -1,6 +1,7 @@
 import asyncio
 from collections.abc import Mapping
-from typing import ClassVar, Final, Literal
+from functools import partial
+from typing import Final, Literal
 from unittest.mock import patch
 
 from litellm.router import Router
@@ -9,11 +10,12 @@ from litellm.router_strategy.complexity_router.complexity_router import (
     ComplexityRouter,
 )
 from litellm.router_strategy.complexity_router.config import ComplexityTier
+from litellm.types.llms.openai import ResponsesAPIResponse
 from litellm.types.utils import StandardLoggingRoutingDecision
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
+from pydantic import Field, JsonValue, TypeAdapter
 from typing_extensions import override
 
-from probes.llm_classifier import RouterFacts, router_facts
+from probes.llm_classifier import CallArgs, FakeResponse, Leg, RouterFacts, router_facts, scripted_response
 from probes.protocol import Operation, Strict
 
 # pyright: strict, reportAny=true, reportExplicitAny=true, reportImplicitOverride=true, reportMissingTypeStubs=false, reportUnknownMemberType=false, reportUnusedCallResult=false
@@ -45,6 +47,7 @@ class Outcome(Strict):
 
 
 class CallOut(Strict):
+    model: str
     metadata: dict[str, JsonValue]
     session_id: str | None = None
     logging_off: bool | None = None
@@ -58,41 +61,15 @@ class Output(Strict):
     decision: dict[str, JsonValue] | None = None
 
 
-class CallArgs(BaseModel):
-    model_config: ClassVar[ConfigDict] = ConfigDict(extra="ignore")
-
-    metadata: dict[str, JsonValue]
-    proxy_server_request: dict[str, JsonValue]
-    turn_off_message_logging: bool | None = None
-    litellm_session_id: str | None = None
-
-
-class FakeMessage:
-    def __init__(self, content: str) -> None:
-        self.content: str = content
-
-
-class FakeChoice:
-    def __init__(self, content: str) -> None:
-        self.message: FakeMessage = FakeMessage(content)
-
-
-class FakeResponse:
-    def __init__(self, content: str, cost: float | None) -> None:
-        self.choices: list[FakeChoice] = [FakeChoice(content)]
-        self._hidden_params: dict[str, JsonValue] = {} if cost is None else {"response_cost": cost}
-
-
 class ScriptedProvider:
     def __init__(self, reply: Reply) -> None:
         self.reply: Reply = reply
         self.calls: list[CallOut] = []
 
-    async def acompletion(self, **kwargs: object) -> FakeResponse:
+    async def answer(self, leg: Leg, **kwargs: object) -> FakeResponse | ResponsesAPIResponse:
         args = CallArgs.model_validate(kwargs)
-        self.calls.append(call_out(args, router_facts("acompletion", kwargs)))
-        cost = None if self.reply.cost is None else float(self.reply.cost)
-        return FakeResponse(self.reply.content, cost)
+        self.calls.append(call_out(args, router_facts(leg, args, sorted(kwargs))))
+        return scripted_response(leg, self.reply.content, self.reply.cost)
 
 
 class ProbeRouter(ComplexityRouter):
@@ -113,6 +90,7 @@ class RedactingRouter(Router):
 
 def call_out(args: CallArgs, router: RouterFacts) -> CallOut:
     return CallOut(
+        model=args.model,
         metadata=args.metadata,
         session_id=args.litellm_session_id,
         logging_off=args.turn_off_message_logging,
@@ -166,7 +144,10 @@ class CapabilityClassifier(Operation):
             litellm_router_instance=litellm_router,
             complexity_router_config=self.probe_config(),
         )
-        with patch.object(litellm_router, "acompletion", provider.acompletion):
+        with (
+            patch.object(litellm_router, "acompletion", partial(provider.answer, "acompletion")),
+            patch.object(litellm_router, "aresponses", partial(provider.answer, "aresponses")),
+        ):
             outcome = asyncio.run(router.classify_outcome(self.prompt, self.call_kwargs()))
         return Output(outcome=outcome_of(outcome), calls=provider.calls)
 

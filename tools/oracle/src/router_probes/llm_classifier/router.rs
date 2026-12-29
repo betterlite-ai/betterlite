@@ -62,6 +62,7 @@ pub(crate) struct RouterRequest {
     max_tokens: Option<u32>,
     max_output_tokens: Option<u32>,
     pub(crate) litellm_session_id: Option<String>,
+    litellm_trace_id: Option<String>,
 }
 
 // the router call itself: its leg, its controls, its output limit and every keyword it carried
@@ -75,6 +76,7 @@ pub(crate) struct RouterFacts {
     max_tokens: Option<u32>,
     max_output_tokens: Option<u32>,
     reasoning_effort: Option<String>,
+    trace_id: Option<String>,
     keys: Vec<String>,
 }
 
@@ -96,6 +98,7 @@ impl RecordedCall {
             max_tokens: request.max_tokens,
             max_output_tokens: request.max_output_tokens,
             reasoning_effort: request.reasoning_effort.clone(),
+            trace_id: request.litellm_trace_id.clone(),
             keys,
         };
         Ok((request, facts))
@@ -202,7 +205,7 @@ impl ClassifierRouter for ScriptedRouter {
     }
 }
 
-// FakeResponse's _hidden_params: the case's price as a number, or no response_cost at all
+// The scripted cost is a string in YAML, but the classifier accepts only a number.
 fn hidden(cost: Option<String>) -> Json {
     let mut hidden = IndexMap::new();
     if let Some(price) = cost.and_then(|text| Number::from_str(&text).ok()) {

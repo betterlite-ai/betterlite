@@ -1,0 +1,102 @@
+id: B10695
+title: Count database success callbacks against each list's limit
+description: |-
+  B10664 decides whether Vantage can register while deployment sync loads
+  database callbacks. In deployment_sync/callbacks.rs, CallbackState::register
+  treats every CallbackName as a custom logger. LiteLLM's compatible set is
+  smaller. Use the pinned set to choose between registering a plain name
+  in its designated list and initializing a logger for the event. In
+  success_callback, athina takes only a synchronous slot.
+
+  Process names in database order. A compatible logger that initializes
+  tries the synchronous and asynchronous success lists independently.
+  Each list has its own LITELLM_MAX_CALLBACKS limit (default 100). A full
+  synchronous list can still leave room for Vantage in the asynchronous
+  list. A logger that fails to initialize takes neither slot.
+
+  Before the server installs its resolver, pending_loggers in
+  lifespan/startup/jobs/reports.rs builds a LoggerCatalog without
+  PointFiveStartup or LoggerRuntime. In callbacks.rs, initializes therefore
+  discounts both PointFive and OpenTelemetry V2 even when they can start.
+  Use the resolved configuration and deployment environment to decide
+  admission. PointFive needs a key from pointfive_params.api_key or
+  POINTFIVE_API_KEY. With LITELLM_OTEL_V2=true, otel starts with the
+  console exporter when no exporter or endpoint is configured.
+
+  Reuse B10664's FinOps gateway fixture with LITELLM_MAX_CALLBACKS=15
+  and one free slot in each success list. Put the names only in the
+  database, supply working Vantage credentials and a mock destination,
+  seed spend data and omit vantage_settings. Exercise POST /vantage/export
+  as an administrator after startup.
+scope:
+  paths:
+    - crates/betterlite/src/deployment_sync/callbacks.rs
+    - crates/betterlite/src/deployment_sync/tests.rs
+    - crates/betterlite/src/lifespan/production/tests/config_admin/finops.rs
+    - crates/betterlite-logging/src/registry/catalog.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/__init__.py#L121-L180
+    why: The compatible names include pointfive, otel and vantage and exclude athina.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7534-L7543
+    why: Database registration sends compatible names through event initialization and other names to the designated list.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L601-L614
+    why: A successfully initialized logger attempts both success lists before removing the strings it replaces.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/logging_callback_manager.py#L68-L82
+    why: Plain success names such as athina go to the synchronous list. The string exceptions are dynamodb and openmeter.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/constants.py#L246-L247
+    why: LITELLM_MAX_CALLBACKS defaults to 100.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/logging_callback_manager.py#L151-L163
+    why: The manager checks the length of the individual destination list against the limit.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/pointfive/logger.py#L57-L59
+    why: The configured PointFive key takes precedence over POINTFIVE_API_KEY.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/pointfive/logger.py#L75-L86
+    why: Creating the upload client requires a resolved key.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/pointfive/logger.py#L94-L110
+    why: PointFive checks that it can create the client during initialization.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L4790-L4813
+    why: Enabling LITELLM_OTEL_V2 selects the V2 logger for otel.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/otel/model/config.py#L156-L173
+    why: The V2 exporter defaults to console and both endpoint fields default to unset.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/vantage_endpoints.py#L479-L509
+    why: Manual export uses a registered logger and returns 404 if both the logger and stored settings are absent.
+dod:
+  - text: >-
+      athina_leaves_async_slot loads success_callback: [athina, vantage]
+      at limit 15. Assert Vantage registers only in AsyncSuccess.
+      POST /vantage/export returns 200 and the mock receives exactly one upload.
+    proof: [athina-async-slot]
+  - text: >-
+      pointfive_fills_both_slots sets POINTFIVE_API_KEY and loads
+      success_callback: [pointfive, vantage] at limit 15. Assert Vantage
+      registers in neither success list. POST /vantage/export returns 404
+      and the mock receives no upload.
+    proof: [pointfive-slots]
+  - text: >-
+      otel_v2_fills_both_slots sets LITELLM_OTEL_V2=true and loads
+      success_callback: [otel, vantage] at limit 15 with the default console
+      exporter. Assert Vantage registers in neither success list.
+      POST /vantage/export returns 404 and the mock receives no upload.
+    proof: [otel-v2-slots]
+checks:
+  optional: []
+  commands:
+    - id: athina-async-slot
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::production::tests::config_admin::finops::athina_leaves_async_slot$/)'
+      why: Checking both lists catches dropping Athina entirely even when the export succeeds.
+    - id: pointfive-slots
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::production::tests::config_admin::finops::pointfive_fills_both_slots$/)'
+      why: A configured key lets PointFive take the last slot in each list before Vantage.
+    - id: otel-v2-slots
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::production::tests::config_admin::finops::otel_v2_fills_both_slots$/)'
+      why: A missing runtime in the pending catalog can incorrectly leave room for Vantage.
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - B10664 owns YAML registration, callback removal and scheduled jobs. Preserve those paths.
+  - B073 owns the export route and stored settings fallback. Leave exporter implementations unchanged.
+pitfalls:
+  - Returning false from initializes for athina loses its synchronous slot unless registration takes the plain name path.
+  - Stored Vantage settings let manual exports succeed even when both lists rejected Vantage.
+budget: {max_changed_lines: 350, max_new_expects: 0}
+review_level: standard
