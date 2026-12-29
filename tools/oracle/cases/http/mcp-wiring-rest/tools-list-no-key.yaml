@@ -1,0 +1,12 @@
+name: mcp-wiring-rest-tools-list-no-key
+config: |-
+  model_list: []
+  general_settings: {master_key: sk-mcp-master}
+env: {ORACLE_CASE_GROUP: mcp-wiring-rest-tools-list-no-key}
+upstream: []
+request:
+  method: GET
+  path: /mcp-rest/tools/list
+  headers: {content-type: application/json}
+  body: null
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: betterlite writes its own authentication message}]}

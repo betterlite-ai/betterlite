@@ -24,6 +24,7 @@ use std::sync::Arc;
 mod agents;
 #[path = "../routes/credentials/admission.rs"]
 mod credential_routes;
+pub(crate) mod file_paths;
 mod inference;
 mod management;
 mod models;
