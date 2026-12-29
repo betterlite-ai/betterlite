@@ -301,12 +301,13 @@ fn failed_yaml_logger_can_retry_on_sync() {
         .unwrap();
     assert!(loggers.has_registered_in(VantageCallbackList::Success));
     assert!(loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
+    let identity = loggers.snapshot()[0].registration_identity();
     assert!(matches!(
         lists.entries().as_slice(),
         [
             (CallbackList::SuccessCallback, CallbackEntry::Logger(first)),
             (CallbackList::AsyncSuccessCallback, CallbackEntry::Logger(second))
-        ] if first == second && first.class_name == "vantage"
+        ] if first == second && first.class_name == "vantage" && first.attributes == identity.attributes
     ));
     state.sync_with_environment(None, &corrected).unwrap();
     assert!(loggers.snapshot().is_empty());

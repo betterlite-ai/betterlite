@@ -5,15 +5,20 @@ use std::time::Duration;
 
 use axum::body::{Body, to_bytes};
 use axum::extract::{ConnectInfo, Path};
-use axum::http::{Request, StatusCode, header};
+use axum::http::{HeaderMap, Request, StatusCode, header};
 use axum::routing::post;
 use axum::{Extension, Router};
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_logging::callback_logger::event::LoggerEvent;
+use betterlite_logging::fields::payload::StandardLoggingPayload;
+use betterlite_logging::registry::phases::CallbackPhase;
+use betterlite_models::decisions::Json;
 use betterlite_server_base::auth_context::testing::master_caller;
 use betterlite_server_spend::finops::vantage::store::{VantageCallbackList, VantageLoggers};
 use betterlite_server_spend::finops::vantage_exports::{self, EXPORT_PATH, ExportState};
 use betterlite_server_spend::finops::vantage_routes::{self, DELETE_PATH, VantageRoutesState};
 use futures_util::FutureExt as _;
+use indexmap::IndexMap;
 use rstest::rstest;
 use serde::Deserialize;
 use tokio::net::TcpListener;
@@ -43,6 +48,11 @@ litellm_settings:
 const EMPTY: &str = r#"{"success_callback":[]}"#;
 const LIMIT: Duration = Duration::from_secs(10);
 
+#[derive(Deserialize)]
+struct WebhookEvent {
+    id: String,
+}
+
 struct Destinations {
     environment: String,
     stored: String,
@@ -55,6 +65,16 @@ impl Destinations {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let (sender, uploads) = mpsc::channel(8);
+        let webhook = sender.clone();
+        let events = post(move |headers: HeaderMap, body: String| {
+            let delivered = webhook.clone();
+            async move {
+                assert_eq!(headers["x-callback"], "generic");
+                let [event]: [WebhookEvent; 1] = serde_json::from_str(&body).unwrap();
+                delivered.try_send(event.id).unwrap();
+                StatusCode::OK
+            }
+        });
         let route = post(move |Path(destination): Path<String>| {
             let sent = sender.clone();
             async move {
@@ -62,7 +82,9 @@ impl Destinations {
                 StatusCode::OK
             }
         });
-        let app = Router::new().route("/{destination}/v2/integrations/local/costs.csv", route);
+        let app = Router::new()
+            .route("/environment/events", events)
+            .route("/{destination}/v2/integrations/local/costs.csv", route);
         let mut server = JoinSet::new();
         server.spawn(async move { axum::serve(listener, app).await.unwrap() });
         Self {
@@ -123,12 +145,87 @@ impl Destinations {
         assert_eq!(self.uploads.try_recv().unwrap(), destination);
         assert!(self.uploads.is_empty());
     }
+
+    async fn webhook(&mut self, app: &Gateway, id: &str) {
+        let callbacks = app
+            .started
+            .callbacks
+            .read()
+            .unwrap()
+            .loggers(CallbackPhase::Success);
+        let mut hooks = callbacks
+            .iter()
+            .filter(|logger| logger.callback_name() == "generic_api");
+        let hook = hooks.next().unwrap();
+        assert!(hooks.next().is_none());
+        let mut payload: StandardLoggingPayload = serde_json::from_str(r#"{
+            "id":"call","trace_id":"trace","session_id":"session","call_type":"completion",
+            "response_cost":0,"status":"success",
+            "status_fields":{"llm_api_status":"success","guardrail_status":"not_run"},
+            "total_tokens":3,"prompt_tokens":2,"completion_tokens":1,
+            "startTime":1,"endTime":2,"completionStartTime":1,"response_time":1,
+            "model_map_information":{},"model":"gpt-4o","api_base":"http://localhost",
+            "metadata":{},"saved_cache_cost":0,"request_tags":[],"model_parameters":{},"hidden_params":{}
+        }"#).unwrap();
+        payload.id = id.to_owned();
+        let event = Arc::new(LoggerEvent {
+            payload: Arc::new(payload),
+            dynamic_params: Arc::new(Json::Object(IndexMap::new())),
+            litellm_metadata: Arc::new(IndexMap::new()),
+            stream: false,
+            guardrail_snapshot: None,
+        });
+        timeout(LIMIT, hook.async_log_success_event(event))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            timeout(LIMIT, self.uploads.recv()).await.unwrap().unwrap(),
+            id
+        );
+        assert!(self.uploads.is_empty());
+    }
 }
 
 async fn set_callbacks(store: &PostgresStore, settings: &str) {
     let sql = r#"UPDATE "LiteLLM_Config" SET param_value = $1::text::jsonb
         WHERE param_name = 'litellm_settings'"#;
     execute_sql(store, sql, &[&settings]).await;
+}
+
+#[rstest]
+#[case::general("callbacks")]
+#[case::success("success_callback")]
+#[tokio::test]
+async fn webhook_and_vantage_coexist(#[case] setting: &str) {
+    let mut targets = Destinations::listen().await;
+    let hook = GENERIC_VANTAGE
+        .replace("http://127.0.0.1:1", &targets.environment)
+        .replace("success_callback", setting);
+    let yaml = format!("{CONFIG}environment_variables:\n  DEFAULT_BATCH_SIZE: '1'\n{hook}");
+    let app = targets.events(&yaml, SUCCESS).await;
+    let store = &app.started.database.as_ref().unwrap().store;
+    let sync = &app.started.model_sync.sync_port;
+    targets.webhook(&app, "startup").await;
+    targets.export(&app, "stored").await;
+    sync.add_deployment().await;
+    targets.webhook(&app, "resync").await;
+    targets.export(&app, "stored").await;
+    set_callbacks(store, EMPTY).await;
+    sync.add_deployment().await;
+    targets.webhook(&app, "removed").await;
+    app.request(FIRST, EXPORT_PATH, "{}", StatusCode::NOT_FOUND)
+        .await;
+    assert!(targets.uploads.is_empty());
+    set_callbacks(store, SUCCESS).await;
+    sync.add_deployment().await;
+    targets.webhook(&app, "restored").await;
+    targets.export(&app, "stored").await;
+    set_callbacks(store, EMPTY).await;
+    sync.add_deployment().await;
+    targets.webhook(&app, "removed-again").await;
+    app.stop().await;
+    targets.server.shutdown().await;
 }
 
 #[rstest]
@@ -415,6 +512,13 @@ async fn yaml_keeps_original_endpoint(
     let app = targets.events(&yaml, database).await;
     let changes = &app.started.environment;
     assert_eq!(changes.lock().await["VANTAGE_BASE_URL"], targets.stored);
+    let listed = listed_callbacks(&app).await;
+    assert_eq!(
+        listed
+            .success_and_failure
+            .contains(&String::from("vantage")),
+        failure
+    );
     let loggers = &app.started.vantage_loggers;
     assert_eq!(
         loggers.has_registered_in(VantageCallbackList::Failure),
@@ -429,13 +533,8 @@ async fn yaml_keeps_original_endpoint(
     let store = &app.started.database.as_ref().unwrap().store;
     set_callbacks(store, "{}").await;
     app.started.model_sync.sync_port.add_deployment().await;
-    assert!(
-        listed_callbacks(&app)
-            .await
-            .success
-            .iter()
-            .any(|name| name == "vantage")
-    );
+    let remaining = listed_callbacks(&app).await;
+    assert!(remaining.success.iter().any(|name| name == "vantage"));
     assert!(loggers.has_registered_in(VantageCallbackList::Success));
     assert!(loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
     assert!(!loggers.has_registered_in(VantageCallbackList::Failure));
