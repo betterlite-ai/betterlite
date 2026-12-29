@@ -68,7 +68,7 @@ async fn finalize(
         let logging = stream
             .pricing
             .as_ref()
-            .map(|price| -> &dyn StreamLogging { price });
+            .map(|fee| -> &dyn StreamLogging { fee });
         stream.output.assemble(&history, now, logging).await?
     };
     let usage = answer.as_ref().and_then(|body| object_field(body, "usage"));
@@ -78,9 +78,8 @@ async fn finalize(
         if chunk.usage.is_some() {
             chunk.usage = usage.map(convert).transpose()?;
         } else if let Some(final_usage) = usage {
-            chunk
-                .hidden_params
-                .insert("usage".to_owned(), convert(final_usage)?);
+            let hidden = &mut chunk.hidden_params;
+            hidden.insert("usage".to_owned(), convert(final_usage)?);
         }
         Some(serde_json::to_vec(&encode(stream, chunk)?))
     } else {

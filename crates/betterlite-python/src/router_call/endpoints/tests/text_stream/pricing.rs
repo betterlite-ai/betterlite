@@ -223,7 +223,7 @@ fn assert_final_usage(usage: &TextUsage) {
 #[tokio::test]
 async fn endpoint_text_stream_chat(#[case] options: &str, #[case] output: TextReply) {
     Python::initialize();
-    let server = complete_sse(RELAY_STREAM);
+    let server = complete_sse(&RELAY_STREAM.replace("stop", "length"));
     let settings = format!(
         r#"{{"model_list":[{{"model_name":"g","litellm_params":{{"model":"{CHAT_MODEL}","api_base":"http://{}/v1","api_key":"sk-test","tpm":100,"stream":true,"temperature":1,"max_tokens":24{SHOW_USAGE}}},"model_info":{{"id":"first"}}}}]}}"#,
         server.address
@@ -241,6 +241,12 @@ async fn endpoint_text_stream_chat(#[case] options: &str, #[case] output: TextRe
             object_field(hidden, "_router_text_stream_options"),
             Some(&expected)
         );
+    } else {
+        let Some(Json::List(choices)) = fields.get("choices") else {
+            panic!("expected assembled choices")
+        };
+        let reason = object_field(choices.first().unwrap(), "finish_reason");
+        assert_eq!(reason.and_then(as_text), Some("length"));
     }
     assert_eq!(
         router.caches.counters.read(&endpoint_keys(CHAT_MODEL).tpm),
@@ -291,13 +297,16 @@ async fn endpoint_text_stream_extra_body() {
     assert!(!sent.contains_key("_router_text_pricing"));
 }
 
+#[rstest]
+#[case::dropped(r#","stream":true,"additional_drop_params":["stream"]"#)]
+#[case::disabled(r#","stream":false"#)]
 #[tokio::test]
-async fn endpoint_text_stream_dropped() {
+async fn endpoint_text_stream_dropped(#[case] options: &str) {
     Python::initialize();
     let upstream = serve(reply("200 OK", &[], TEXT_REPLY), Duration::ZERO).unwrap();
     let assembly = endpoint_assembly(TEXT_MODEL, &format!("http://{}/v1", upstream.address));
-    let args = r#"{"model":"g","prompt":"cat","stream":true,"additional_drop_params":["stream"]}"#;
-    let (_, answer) = run_async_text(assembly, args).await;
+    let args = format!(r#"{{"model":"g","prompt":"cat"{options}}}"#);
+    let (_, answer) = run_async_text(assembly, &args).await;
     assert!(answer.unwrap().contains_key("choices"));
     let sent = arguments(&upstream.finish().unwrap().body);
     assert!(!sent.contains_key("_router_text_pricing"));

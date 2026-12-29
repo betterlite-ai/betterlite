@@ -108,7 +108,12 @@ impl Chat {
     }
 
     pub(super) fn history(self) -> (Vec<StreamChunk>, i64) {
-        let shaper = self.wrapper.shaper;
+        let mut shaper = self.wrapper.shaper;
+        let mut rows = shaper.chunks.iter_mut().rev();
+        let last = rows.find_map(|row| row.choices.first_mut());
+        if let (Some(choice), Some(reason)) = (last, self.wrapper.decode.received_finish_reason) {
+            choice.finish_reason = Some(reason);
+        }
         (shaper.chunks, (shaper.now)().seconds)
     }
 }
