@@ -1,4 +1,5 @@
 mod caller;
+pub(crate) mod discovery;
 mod live;
 mod tests;
 

@@ -28,6 +28,7 @@ use betterlite_server_management::model_visibility::discoverable::undiscoverable
 use super::access::RouteAccess;
 use super::state::RouteState;
 use crate::model_list::Grants;
+use crate::model_list::discovery::Listing;
 use crate::proxy_router::source::model_group_info as router_model_group_info;
 use crate::state::auth_model_lists::deployments::RouterListing;
 
@@ -81,8 +82,9 @@ impl GroupInfoPorts for RoutePorts<'_> {
         };
         let listing = RouterListing::groups(router);
         let deployments: Option<&dyn DeploymentLookup> = Some(&listing);
+        let providers = Listing::from(&self.state.providers);
         let context = ExpansionContext {
-            providers: &*self.state.providers,
+            providers: &providers,
             credentials: &self.state.credentials,
             deployments,
         };
@@ -94,8 +96,13 @@ impl GroupInfoPorts for RoutePorts<'_> {
             model_access_groups: request.model_access_groups,
             flags: request.flags,
         };
-        get_complete_model_list(request.proxy_model_list, &listing_request, &context)
-            .map_err(DependencyError::from)
+        let expand =
+            || get_complete_model_list(request.proxy_model_list, &listing_request, &context);
+        let names = expand()?;
+        if providers.resolve().await {
+            return expand().map_err(DependencyError::from);
+        }
+        Ok(names)
     }
 
     async fn available_models(
@@ -105,17 +112,22 @@ impl GroupInfoPorts for RoutePorts<'_> {
     ) -> Result<Vec<String>, DependencyError> {
         let listing = self.router.as_ref().map(RouterListing::groups);
         let access = RouteAccess { state: self.state };
+        let providers = Listing::from(&self.state.providers);
         let sources = ListingSources {
             router: listing
                 .as_ref()
                 .map(|found| -> &dyn ListingRouter { found }),
             access: &access,
-            providers: &*self.state.providers,
+            providers: &providers,
             credentials: &self.state.credentials,
         };
-        available_models_for_user(auth, request, &sources)
-            .await
-            .map_err(DependencyError::from)
+        let names = available_models_for_user(auth, request, &sources).await?;
+        if providers.resolve().await {
+            return available_models_for_user(auth, request, &sources)
+                .await
+                .map_err(DependencyError::from);
+        }
+        Ok(names)
     }
 
     async fn undiscoverable(
@@ -189,12 +201,18 @@ impl Grants<'_> {
     pub(crate) async fn names(&self) -> Result<Vec<String>, ModelListingError> {
         let state = RouteState::from_state(self.state);
         let access = RouteAccess { state: &state };
+        let providers = Listing::from(&state.providers);
         let sources = ListingSources {
             router: self.router,
             access: &access,
-            providers: state.providers.as_ref(),
+            providers: &providers,
             credentials: &state.credentials,
         };
-        authorized_names(self.auth, &self.request, &sources, self.expanded).await
+        let expand = || authorized_names(self.auth, &self.request, &sources, self.expanded);
+        let names = expand().await?;
+        if providers.resolve().await {
+            return expand().await;
+        }
+        Ok(names)
     }
 }

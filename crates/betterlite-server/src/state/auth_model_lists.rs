@@ -1,16 +1,12 @@
 use std::collections::BTreeMap;
-use std::hash::{BuildHasher as _, RandomState};
-use std::pin::pin;
 use std::slice;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
 
 use betterlite_auth::auth_model_lists::complete_list::ListingRequest;
 use betterlite_auth::auth_model_lists::listing::ListingService;
 use betterlite_auth::auth_model_lists::parameters::ModelParameters;
-use betterlite_auth::auth_model_lists::providers::{ProviderModels, provider_list};
+use betterlite_auth::auth_model_lists::providers::provider_list;
 use betterlite_auth::auth_model_lists::wildcard::{DeploymentLookup, WildcardError};
-use betterlite_auth::spend_reseed::locks::LockRegistry;
 use betterlite_config::types::Config;
 use betterlite_models::available_models::cache::{AvailableModelsCache, CacheError};
 use betterlite_models::available_models::environment::EnvironmentSnapshot;
@@ -18,18 +14,16 @@ use betterlite_models::available_models::listing::{ListingCredentials, ModelList
 use betterlite_models::available_models::parameters::LiteLlmParams;
 use betterlite_models::available_models::{EnumerationRequest, get_valid_models};
 use betterlite_models::identity::provider_id::ProviderId;
-use betterlite_models::provider_metadata_factory::selection::ProviderModelMetadata;
+use betterlite_models::provider_metadata_factory::selection::{ProviderModelMetadata, select};
 use betterlite_models::provider_model_sets::ProviderModelSets;
 use betterlite_models::source::derived::CatalogDerived;
 use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_provider::self_hosted_dispatch::error::LemonadeError;
-use futures_util::FutureExt as _;
-use secrecy::ExposeSecret;
-use tokio::runtime::Handle;
-use tokio::task::block_in_place;
-use tokio::time::error::Elapsed;
-use tokio::time::{Instant, timeout};
+use secrecy::ExposeSecret as _;
+use tokio::sync::TryAcquireError;
+use tokio::time::Instant;
 
+use crate::model_list::discovery::{Fetch, Flights, Listing};
 use crate::proxy_router::handle::RouterHandle;
 use crate::state::shared::Shared;
 
@@ -75,8 +69,19 @@ impl Slot {
         let deployments = listing
             .as_ref()
             .map(|router| -> &dyn DeploymentLookup { router });
-        self.service
-            .authorized_models(request, &*self.providers, deployments)
+        let providers = Listing::from(&self.providers);
+        let expand = || {
+            self.service
+                .authorized_models(request, &providers, deployments)
+        };
+        let names = expand()?;
+        if providers.resolve_now().map_err(|error| {
+            tracing::warn!(%error, "synchronous listing cannot wait for a provider worker");
+            WildcardError::Lookup
+        })? {
+            return expand();
+        }
+        Ok(names)
     }
 }
 
@@ -101,8 +106,7 @@ pub(crate) struct CatalogModels {
     endpoint: ProviderEndpointListing,
     cache: Mutex<AvailableModelsCache>,
     clock: Arc<dyn Fn() -> f64 + Send + Sync>,
-    misses: LockRegistry,
-    hasher: RandomState,
+    pub(crate) flights: Flights,
 }
 impl CatalogModels {
     fn from_config(config: &Config, shared: &Shared, sets: Arc<ProviderSets>) -> Self {
@@ -117,56 +121,50 @@ impl CatalogModels {
             endpoint: ProviderEndpointListing::new(config, shared),
             cache: Mutex::new(AvailableModelsCache::with_clock(Arc::clone(&clock))),
             clock,
-            misses: LockRegistry::from(1_000_i64),
-            hasher: RandomState::new(),
+            flights: Flights::default(),
         }
     }
 
-    fn enumerate(
+    pub(crate) fn fetch(&self, fetch: &Fetch) -> Result<Vec<String>, ListingError> {
+        // Another owner may have populated the cache while this caller waited for a worker.
+        let provider = fetch.provider;
+        let params = &fetch.parameters;
+        if let Some(models) = self.lookup(provider, params)? {
+            return Ok(models);
+        }
+        let adapter = select(None, provider).ok_or(ListingError::MissingAdapter)?;
+        let credentials = ListingCredentials {
+            api_key: params.api_key.as_ref(),
+            api_base: params.api_base.as_deref(),
+        };
+        let endpoint = EndpointCall {
+            endpoint: &self.endpoint,
+            ollama_catalog: &fetch.listings.ollama,
+        };
+        let models = endpoint.get_models(&adapter, credentials)?;
+        self.cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .set(provider, Some(params), &models)?;
+        Ok(models)
+    }
+
+    pub(crate) fn lookup(
         &self,
-        mut request: EnumerationRequest<'_>,
-        endpoint: &EndpointCall<'_>,
-    ) -> Vec<String> {
-        // Enumeration borrows its working cache throughout I/O. Only the endpoint adapter shares answers between requests.
-        let mut local = AvailableModelsCache::with_clock(Arc::clone(&self.clock));
-        if !request.check_provider_endpoint {
-            return get_valid_models(&request, &mut local, endpoint).models;
-        }
-        let mut models = Vec::new();
-        // Some providers share an adapter. Infer eligibility one id at a time so each gets its own cache entry.
-        for provider in request.provider_list {
-            request.provider_list = slice::from_ref(provider);
-            let cached = CachedEndpoint {
-                catalog: self,
-                provider: *provider,
-                parameters: &request.parameters,
-                endpoint,
-            };
-            models.extend(get_valid_models(&request, &mut local, &cached).models);
-        }
-        models
+        provider: ProviderId,
+        params: &LiteLlmParams,
+    ) -> Result<Option<Vec<String>>, CacheError> {
+        self.cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(Some(provider), Some(params), &self.environment)
     }
-}
 
-// LiteLLM's adopt_model_cost_map calls add_known_models over the sets it already has, so a swap never drops a model
-pub(crate) fn grown_listings(
-    snapshot: &CatalogSnapshot,
-    previous: Option<&ProviderListings>,
-) -> ProviderListings {
-    let mut sets = previous.map_or_else(ProviderModelSets::default, |kept| kept.sets.clone());
-    sets.add_known_models(&snapshot.catalog);
-    ProviderListings {
-        models_by_provider: sets.by_provider_id(),
-        sets,
-        ollama: ollama_catalog(&snapshot.catalog),
-    }
-}
-
-impl ProviderModels for CatalogModels {
-    fn valid_models(
+    pub(crate) fn models(
         &self,
         provider: Option<&str>,
         parameters: Option<&ModelParameters>,
+        queue: &Listing<'_>,
     ) -> Option<Vec<String>> {
         let snapshot = self.sets.model_cost.load();
         let listings = self.sets.listings.get(&snapshot, grown_listings);
@@ -191,43 +189,67 @@ impl ProviderModels for CatalogModels {
             models_by_provider: &listings.models_by_provider,
             environment: &self.environment,
         };
-        let endpoint = EndpointCall {
-            endpoint: &self.endpoint,
-            ollama_catalog: &listings.ollama,
-        };
-        Some(self.enumerate(request, &endpoint))
+        Some(self.enumerate(request, &listings, queue))
+    }
+
+    fn enumerate(
+        &self,
+        mut request: EnumerationRequest<'_>,
+        listings: &Arc<ProviderListings>,
+        queue: &Listing<'_>,
+    ) -> Vec<String> {
+        let mut local = AvailableModelsCache::with_clock(Arc::clone(&self.clock));
+        let mut models = Vec::new();
+        // Some providers share an adapter. Infer eligibility one id at a time so each gets its own cache entry.
+        for provider in request.provider_list {
+            request.provider_list = slice::from_ref(provider);
+            let cached = CachedEndpoint {
+                provider: *provider,
+                parameters: &request.parameters,
+                listings,
+                queue,
+            };
+            models.extend(get_valid_models(&request, &mut local, &cached).models);
+        }
+        models
+    }
+}
+
+// LiteLLM's adopt_model_cost_map calls add_known_models over the sets it already has, so a swap never drops a model
+pub(crate) fn grown_listings(
+    snapshot: &CatalogSnapshot,
+    previous: Option<&ProviderListings>,
+) -> ProviderListings {
+    let mut sets = previous.map_or_else(ProviderModelSets::default, |kept| kept.sets.clone());
+    sets.add_known_models(&snapshot.catalog);
+    ProviderListings {
+        models_by_provider: sets.by_provider_id(),
+        sets,
+        ollama: ollama_catalog(&snapshot.catalog),
     }
 }
 
 struct CachedEndpoint<'call> {
-    catalog: &'call CatalogModels,
     provider: ProviderId,
     parameters: &'call LiteLlmParams,
-    endpoint: &'call EndpointCall<'call>,
+    listings: &'call Arc<ProviderListings>,
+    queue: &'call Listing<'call>,
 }
 
 #[derive(Debug, thiserror::Error)]
-enum ListingError {
+pub(crate) enum ListingError {
     #[error(transparent)]
     Cache(#[from] CacheError),
     #[error(transparent)]
     Endpoint(#[from] LemonadeError),
     #[error(transparent)]
-    Timeout(#[from] Elapsed),
-}
-
-impl CachedEndpoint<'_> {
-    fn lookup(&self) -> Result<Option<Vec<String>>, CacheError> {
-        self.catalog
-            .cache
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(
-                Some(self.provider),
-                Some(self.parameters),
-                &self.catalog.environment,
-            )
-    }
+    Key(#[from] serde_json::Error),
+    #[error("the provider has no listing adapter")]
+    MissingAdapter,
+    #[error("provider listing is busy")]
+    Busy,
+    #[error(transparent)]
+    Worker(#[from] TryAcquireError),
 }
 
 impl ModelListing for CachedEndpoint<'_> {
@@ -235,42 +257,16 @@ impl ModelListing for CachedEndpoint<'_> {
 
     fn get_models(
         &self,
-        adapter: &ProviderModelMetadata,
-        credentials: ListingCredentials<'_>,
+        _adapter: &ProviderModelMetadata,
+        _credentials: ListingCredentials<'_>,
     ) -> Result<Vec<String>, Self::Error> {
-        if let Some(models) = self.lookup()? {
-            return Ok(models);
-        }
-        let params = self.parameters;
-        let key = self
-            .catalog
-            .hasher
-            .hash_one((
-                self.provider,
-                &params.model,
-                credentials.api_base,
-                credentials.api_key.map(ExposeSecret::expose_secret),
-                &params.api_version,
-                params.custom_llm_provider,
-            ))
-            .to_string();
-        let mut pending = pin!(self.catalog.misses.hold(&key));
-        let _flight = match pending.as_mut().now_or_never() {
-            Some(guard) => guard,
-            None => block_in_place(|| {
-                Handle::current().block_on(timeout(Duration::from_mins(100), pending))
-            })?,
+        let fetch = Fetch {
+            provider: self.provider,
+            parameters: self.parameters.clone(),
+            listings: Arc::clone(self.listings),
         };
-        if let Some(models) = self.lookup()? {
-            return Ok(models);
-        }
-        let models = self.endpoint.get_models(adapter, credentials)?;
-        self.catalog
-            .cache
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .set(self.provider, Some(params), &models)?;
-        Ok(models)
+        let key = fetch.key()?;
+        self.queue.record(key, fetch).map_err(ListingError::from)
     }
 }
 

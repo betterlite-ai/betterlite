@@ -7,8 +7,11 @@ use std::time::Duration;
 use betterlite_auth::auth_model_lists::complete_list::{ListingFlags, ListingRequest};
 use betterlite_auth::auth_model_lists::parameters::ModelParameters;
 use betterlite_auth::auth_model_lists::providers::ProviderModels as _;
+use betterlite_auth::auth_model_lists::wildcard::WildcardError;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::available_models::parameters::LiteLlmParams;
@@ -16,15 +19,24 @@ use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::source::CatalogStore;
+use betterlite_router_ports::proxy_router::parts::RouterParts;
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
+use betterlite_server_management::model_listing::available::AvailableModelsRequest;
+use futures_util::poll;
 use indexmap::IndexMap;
 use rstest::rstest;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::runtime::Builder;
+use tokio::sync::oneshot;
 use tokio::task::{JoinSet, yield_now};
 use tokio::time::{advance, timeout};
 
 use super::Slot;
+use super::deployments::RouterListing;
 use crate::app::inference::router_completion::tests::install_router;
+use crate::model_list::Grants;
+use crate::model_list::discovery::Listing;
 use crate::routes::tests::{snapshot_over, state_for};
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
@@ -148,10 +160,13 @@ async fn listed(
         Call::Authorized(groups) => slot
             .authorized_models(&request(groups))
             .expect("the listing"),
-        Call::Valid(provider, parameters) => slot
-            .providers
-            .valid_models(provider, Some(parameters))
-            .expect("the ollama listing"),
+        Call::Valid(provider, parameters) => {
+            let listing = Listing::from(&slot.providers);
+            let names = listing.valid_models(provider, Some(parameters)).unwrap();
+            assert!(names.is_empty());
+            assert!(listing.resolve().await);
+            listing.valid_models(provider, Some(parameters)).unwrap()
+        }
     };
     let wire = server
         .join_next()
@@ -263,17 +278,14 @@ async fn deployment_rows_cache_rpm() {
     };
     let mut server = JoinSet::new();
     server.spawn(serve_pair(listener, first, second));
-    let groups = IndexMap::new();
-    let listing = request(&groups);
-    let slot = &state.auth_model_lists;
-    let names = slot.authorized_models(&listing).unwrap();
+    let names = granted(&state, "ollama/*").await;
     assert_eq!(names, ["ollama/llama3", "ollama/llama3", "ollama/qwen"]);
     let (low, high, pending) = server.join_next().await.unwrap().unwrap();
     assert!(low.starts_with("GET /api/tags "));
     assert!(high.starts_with("GET /api/tags "));
     assert_eq!(authorization(&low), ["Bearer sk-same"]);
     assert_eq!(authorization(&high), ["Bearer sk-same"]);
-    assert_eq!(slot.authorized_models(&listing).unwrap(), names);
+    assert_eq!(granted(&state, "ollama/*").await, names);
     timeout(Duration::from_millis(100), pending.accept())
         .await
         .unwrap_err();
@@ -312,57 +324,304 @@ async fn deployment_rows_equal_params() {
     );
 }
 
-fn start_listing(
-    tasks: &mut JoinSet<Vec<String>>,
-    slot: &Slot,
-    provider: &'static str,
-    parameters: ModelParameters,
-) {
-    let providers = Arc::clone(&slot.providers);
-    tasks.spawn_blocking(move || {
-        providers
-            .valid_models(Some(provider), Some(&parameters))
-            .unwrap()
-    });
+async fn granted(state: &Arc<ServerState>, model: &str) -> Vec<String> {
+    let fields = format!(r#"{{"models":["{model}"]}}"#);
+    let auth =
+        UserAPIKeyAuth::construct(AuthInput::Dict(serde_json::from_str(&fields).unwrap())).unwrap();
+    let router = RouterListing::current(&state.shared.router).unwrap();
+    let grants = Grants {
+        state,
+        auth: &auth,
+        router: Some(&router),
+        expanded: false,
+        request: AvailableModelsRequest::default(),
+    };
+    grants.names().await.unwrap()
+}
+
+fn default_rows(base: String) -> Arc<ServerState> {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(&wildcard_source("ollama/*", "ollama/*"))
+    .unwrap();
+    let state = state_for(&config);
+    let mut parts = RouterParts::from_config(&config, false, RouterConstruction::default());
+    let mut first = parts.entries.pop().unwrap();
+    first
+        .litellm_params
+        .insert("api_base".to_owned(), Json::Text(base));
+    first
+        .litellm_params
+        .insert("use_litellm_proxy".to_owned(), Json::Null);
+    first
+        .model_info
+        .insert("id".to_owned(), Json::Text("*".to_owned()));
+    let mut second = first.clone();
+    second
+        .litellm_params
+        .insert("use_litellm_proxy".to_owned(), Json::Bool(false));
+    second
+        .model_info
+        .insert("id".to_owned(), Json::Text("other".to_owned()));
+    parts.entries.extend([first, second]);
+    assert!(
+        state
+            .shared
+            .router
+            .install(ProxyRouter::build(parts).unwrap())
+    );
+    state
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn deployment_rows_concurrent() {
-    let slot = slot(CHECKED, &BTreeMap::new(), CATALOG);
-    let (fast, base) = loopback().await;
-    let cached = litellm_parameters(&base, None);
-    let reply = Reply {
-        status: 200,
-        body: TAGS,
-    };
-    let call = Call::Valid(Some("ollama"), &cached);
-    let (warm, _) = listed(fast, reply, &slot, call).await;
-    assert_eq!(warm, ["ollama/llama3", "ollama/qwen"]);
+async fn deployment_rows_false_default() {
+    let (listener, base) = loopback().await;
+    let state = default_rows(base);
+    let live = RouterListing::current(&state.shared.router).unwrap();
+    let rows = &live.snapshot.models;
+    assert!(!rows[0].litellm_params.contains_key("use_litellm_proxy"));
+    assert_eq!(
+        rows[1].litellm_params["use_litellm_proxy"],
+        Json::Bool(false)
+    );
+    let mut server = JoinSet::new();
+    server.spawn(async move {
+        let wire = serve_once(
+            &listener,
+            Reply {
+                status: 200,
+                body: TAGS,
+            },
+        )
+        .await;
+        (wire, listener)
+    });
+    let names = granted(&state, "ollama/*").await;
+    assert_eq!(
+        names,
+        [
+            "ollama/llama3",
+            "ollama/qwen",
+            "ollama/llama3",
+            "ollama/qwen"
+        ]
+    );
+    let (wire, pending) = server.join_next().await.unwrap().unwrap();
+    assert!(wire.starts_with("GET /api/tags "));
+    assert_eq!(granted(&state, "ollama/*").await, names);
+    timeout(Duration::from_millis(100), pending.accept())
+        .await
+        .unwrap_err();
+}
 
-    let (slow, url) = loopback().await;
-    let parameters = litellm_parameters(&url, None);
-    let mut misses = JoinSet::new();
-    start_listing(&mut misses, &slot, "lemonade", parameters.clone());
+fn start_listing(tasks: &mut JoinSet<Vec<String>>, state: &Arc<ServerState>, model: &'static str) {
+    let shared = Arc::clone(state);
+    tasks.spawn(async move { granted(&shared, model).await });
+}
+
+async fn add_waiter(tasks: &mut JoinSet<Vec<String>>, state: &Arc<ServerState>) {
+    let shared = Arc::clone(state);
+    let (started, ready) = oneshot::channel();
+    tasks.spawn(async move {
+        let mut call = Box::pin(granted(&shared, "lemonade/*"));
+        assert!(poll!(&mut call).is_pending());
+        started.send(()).unwrap();
+        call.await
+    });
+    timeout(Duration::from_secs(2), ready)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+fn paired_state(fast: &str, slow: &str) -> Arc<ServerState> {
+    let source = format!(
+        "{CHECKED}model_list:
+  - model_name: ollama/*
+    litellm_params: {{model: ollama/*, api_base: '{fast}'}}
+    model_info: {{id: '*'}}
+  - model_name: lemonade/*
+    litellm_params: {{model: lemonade/*, api_base: '{slow}'}}
+    model_info: {{id: slow}}
+"
+    );
+    installed(&source, BTreeMap::new())
+}
+
+async fn warm_and_hold(
+    state: &Arc<ServerState>,
+    fast: TcpListener,
+    slow: &TcpListener,
+    tasks: &mut JoinSet<Vec<String>>,
+) -> TcpStream {
+    let mut server = JoinSet::new();
+    server.spawn(async move {
+        serve_once(
+            &fast,
+            Reply {
+                status: 200,
+                body: TAGS,
+            },
+        )
+        .await
+    });
+    assert_eq!(
+        granted(state, "ollama/*").await,
+        ["ollama/llama3", "ollama/qwen"]
+    );
+    assert!(
+        server
+            .join_next()
+            .await
+            .unwrap()
+            .unwrap()
+            .starts_with("GET /api/tags ")
+    );
+    start_listing(tasks, state, "lemonade/*");
     let (socket, _) = timeout(Duration::from_secs(5), slow.accept())
         .await
         .unwrap()
         .unwrap();
-    start_listing(&mut misses, &slot, "lemonade", parameters);
-    let mut hits = JoinSet::new();
-    start_listing(&mut hits, &slot, "ollama", cached);
-    let hit = timeout(Duration::from_secs(2), hits.join_next()).await;
-    let duplicate = timeout(Duration::from_millis(100), slow.accept()).await;
-    drop(slow);
+    socket
+}
+
+async fn release_listing(
+    socket: TcpStream,
+    listener: TcpListener,
+    mut tasks: JoinSet<Vec<String>>,
+) {
+    let duplicate = timeout(Duration::from_millis(100), listener.accept()).await;
+    drop(listener);
     let success = Reply {
         status: 200,
         body: LEMONADE_MODELS,
     };
     assert!(respond(socket, success).await.starts_with("GET /models "));
-    assert_eq!(hit.unwrap().unwrap().unwrap(), warm);
     duplicate.unwrap_err();
-    let first = misses.join_next().await.unwrap().unwrap();
-    assert_eq!(first, ["lemonade/test-model"]);
-    assert_eq!(misses.join_next().await.unwrap().unwrap(), first);
+    while let Some(answer) = tasks.join_next().await {
+        assert_eq!(answer.unwrap(), ["lemonade/test-model"]);
+    }
+}
+
+#[test]
+fn deployment_rows_concurrent() {
+    let runtime = Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let (fast, base) = loopback().await;
+        let (slow, url) = loopback().await;
+        let state = paired_state(&base, &url);
+        let mut misses = JoinSet::new();
+        let socket = warm_and_hold(&state, fast, &slow, &mut misses).await;
+        for _caller in 0..8_usize {
+            add_waiter(&mut misses, &state).await;
+        }
+        let mut hits = JoinSet::new();
+        start_listing(&mut hits, &state, "ollama/*");
+        let hit = timeout(Duration::from_secs(2), hits.join_next()).await;
+        let mut spare = JoinSet::new();
+        spare.spawn_blocking(|| ());
+        let progress = timeout(Duration::from_secs(2), spare.join_next()).await;
+        release_listing(socket, slow, misses).await;
+        progress.unwrap().unwrap().unwrap();
+        assert_eq!(
+            hit.unwrap().unwrap().unwrap(),
+            ["ollama/llama3", "ollama/qwen"]
+        );
+    });
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deployment_rows_wait_failure() {
+    let (fast, base) = loopback().await;
+    let (slow, url) = loopback().await;
+    let state = paired_state(&base, &url);
+    let mut misses = JoinSet::new();
+    let socket = warm_and_hold(&state, fast, &slow, &mut misses).await;
+    add_waiter(&mut misses, &state).await;
+    let failure = Reply {
+        status: 500,
+        body: "{}",
+    };
+    assert!(respond(socket, failure).await.starts_with("GET /models "));
+    while let Some(answer) = timeout(Duration::from_secs(2), misses.join_next())
+        .await
+        .unwrap()
+    {
+        assert!(answer.unwrap().is_empty());
+    }
+    let mut server = JoinSet::new();
+    server.spawn(async move {
+        let success = Reply {
+            status: 200,
+            body: LEMONADE_MODELS,
+        };
+        serve_once(&slow, success).await
+    });
+    assert_eq!(granted(&state, "lemonade/*").await, ["lemonade/test-model"]);
+    assert!(
+        server
+            .join_next()
+            .await
+            .unwrap()
+            .unwrap()
+            .starts_with("GET /models ")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deployment_rows_overflow() {
+    let (fast, base) = loopback().await;
+    let (slow, url) = loopback().await;
+    let state = paired_state(&base, &url);
+    let mut misses = JoinSet::new();
+    let socket = warm_and_hold(&state, fast, &slow, &mut misses).await;
+    // More distinct misses than both the result cache and the old operation registry could retain.
+    let providers = &state.auth_model_lists.providers;
+    for index in 0..1_001_usize {
+        let params = litellm_parameters(&format!("{base}/{index}"), None);
+        let listing = Listing::from(providers);
+        assert_eq!(
+            listing.valid_models(Some("openai"), Some(&params)),
+            Some(Vec::new())
+        );
+        assert!(listing.resolve_now().unwrap());
+    }
+    add_waiter(&mut misses, &state).await;
+    release_listing(socket, slow, misses).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deployment_rows_worker_limit() {
+    let slot = slot(
+        &wildcard_source("openai/*", "openai/*"),
+        &BTreeMap::new(),
+        CATALOG,
+    );
+    let providers = &slot.providers;
+    let mut owners = Vec::new();
+    for index in 0..16_usize {
+        owners.push(providers.flights.try_start(&index.to_string()).unwrap());
+    }
+    let groups = IndexMap::new();
+    assert!(matches!(
+        slot.authorized_models(&request(&groups)),
+        Err(WildcardError::Lookup)
+    ));
+    let pending = Listing::from(providers);
+    assert_eq!(pending.valid_models(Some("openai"), None), Some(Vec::new()));
+    let mut waiting = Box::pin(pending.resolve());
+    assert!(poll!(&mut waiting).is_pending());
+    drop(owners.pop());
+    assert!(timeout(Duration::from_secs(2), waiting).await.unwrap());
+    let cached = Listing::from(providers);
+    assert_eq!(cached.valid_models(Some("openai"), None), Some(Vec::new()));
+    assert!(!cached.resolve().await);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -378,12 +637,12 @@ async fn deployment_rows_inferred_hit() {
     let (names, wire) = listed(listener, reply, &slot, Call::Valid(None, &parameters)).await;
     assert!(wire.starts_with("GET /api/tags "));
     assert_eq!(names, ["ollama/llama3", "ollama/qwen"]);
+    let cached = Listing::from(&slot.providers);
     assert_eq!(
-        slot.providers
-            .valid_models(Some("ollama"), Some(&parameters)),
+        cached.valid_models(Some("ollama"), Some(&parameters)),
         Some(names)
     );
-    assert_eq!(slot.providers.valid_models(Some("unknown"), None), None);
+    assert_eq!(cached.valid_models(Some("unknown"), None), None);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -578,16 +837,14 @@ async fn other_provider() {
 async fn auth_model_lists_follows_a_swapped_cost_map() {
     let first = r#"{"first-listed-model": {"litellm_provider": "openai", "mode": "chat"}}"#;
     let slot = slot("model_list: []\n", &BTreeMap::new(), first);
-    let before = slot
-        .providers
+    let before = Listing::from(&slot.providers)
         .valid_models(Some("openai"), None)
         .expect("openai is a known provider");
     assert_eq!(before, ["first-listed-model"]);
     slot.sets.model_cost.store(snapshot_over(
         r#"{"second-listed-model": {"litellm_provider": "openai", "mode": "chat"}}"#,
     ));
-    let after = slot
-        .providers
+    let after = Listing::from(&slot.providers)
         .valid_models(Some("openai"), None)
         .expect("openai is a known provider");
     assert!(

@@ -5,6 +5,7 @@ use betterlite_auth::auth_model_lists::wildcard::{DeploymentLookup, WildcardErro
 use betterlite_models::available_models::parameters::LiteLlmParams;
 use betterlite_models::decisions::Json;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
+use betterlite_router::deployment_identity::params::litellm_params;
 use betterlite_router::routing_baselines::digest::canonical_sha256;
 use betterlite_router_ports::proxy_router::indexes::RouterIndexes;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
@@ -64,7 +65,9 @@ impl DeploymentLookup for RouterListing {
             .map_err(|_error| WildcardError::Lookup)?;
         let mut rows = Vec::with_capacity(specs.len());
         for spec in specs {
-            let mut fields = spec.litellm_params;
+            // Router storage omits nulls. Reconstruct LiteLLM_Params so missing flags regain their defaults.
+            let mut fields =
+                litellm_params(&spec.litellm_params).map_err(|_error| WildcardError::Lookup)?;
             let fingerprint = canonical_sha256(&Json::Object(fields.clone()));
             fields.insert(ROW_FINGERPRINT.to_owned(), Json::Text(fingerprint));
             rows.push(ModelParameters::parse(&fields)?);
