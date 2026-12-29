@@ -471,18 +471,6 @@ def test_write_timestamps(routers: tuple[Router, Peer], reserved: Deployment) ->
     assert updated.model_info.access_windows == reserved.model_info.access_windows
 
 
-def test_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
-    cooldown_seconds, fails = 17, 8
-    monkeypatch.setenv("DEFAULT_COOLDOWN_TIME_SECONDS", str(cooldown_seconds))
-    monkeypatch.delenv("REQUEST_TIMEOUT", raising=False)
-    with router_defaults(fails):
-        router = Router()
-    assert router.get_settings()["allowed_fails"] == router.allowed_fails == fails
-    assert router.get_settings()["cooldown_time"] == router.cooldown_time == cooldown_seconds
-    router.set_model_list([])
-    assert (router.allowed_fails, router.cooldown_time) == (fails, cooldown_seconds)
-
-
 def test_settings_group_validation(routers: tuple[Router, Peer]) -> None:
     router, _ = routers
     router.update_settings(routing_groups=[POOL])

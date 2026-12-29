@@ -12,7 +12,16 @@ from litellm.types.router import RoutingStrategy as ReferenceStrategy
 from opentelemetry.trace import INVALID_SPAN_CONTEXT, NonRecordingSpan
 from pydantic import BaseModel, Field, InstanceOf, JsonValue, TypeAdapter
 from test_router_calls import PROMPT, hidden
-from test_router_catalog import LATENCY, MODELS, PARAMS, POOL, AuthBucket, Peer, compare_settings
+from test_router_catalog import (
+    LATENCY,
+    MODELS,
+    PARAMS,
+    POOL,
+    AuthBucket,
+    Peer,
+    compare_settings,
+    router_defaults,
+)
 
 import betterlite
 from betterlite import Router
@@ -531,6 +540,18 @@ def test_select_completion_prefix(prefixed: tuple[Router, Peer]) -> None:
     options: dict[str, JsonValue] = {"metadata": {"tags": ["route:deep"]}}
     expected = asyncio.run(reference.async_get_available_deployment("pool", options))
     assert selected == expected["model_info"]["id"] == "deep"
+
+
+def test_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    cooldown_seconds, fails = 17, 8
+    monkeypatch.setenv("DEFAULT_COOLDOWN_TIME_SECONDS", str(cooldown_seconds))
+    monkeypatch.delenv("REQUEST_TIMEOUT", raising=False)
+    with router_defaults(fails):
+        router = Router()
+    assert router.get_settings()["allowed_fails"] == router.allowed_fails == fails
+    assert router.get_settings()["cooldown_time"] == router.cooldown_time == cooldown_seconds
+    router.set_model_list([])
+    assert (router.allowed_fails, router.cooldown_time) == (fails, cooldown_seconds)
 
 
 def check_cache_reset(router: cases.EarlyReader) -> None:
