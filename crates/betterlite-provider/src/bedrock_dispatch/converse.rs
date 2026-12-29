@@ -1,3 +1,4 @@
+use super::credentials;
 use super::gateway::{classified, malformed, unavailable};
 use super::runtime::{call_values, regions};
 use super::transform::{Environment, Inputs};
@@ -129,11 +130,11 @@ impl RerankTransport for Buffered {
 #[rustfmt::skip]
 pub(super) async fn prepare<'env>( input: &Inputs<'_>, shared: &AnthropicRuntime, environment: &mut Environment<'env>, catalogs: &CatalogSources<'env>, settings: ConverseSettings<'_>, ) -> Result<Signed, OperationError> {
     let runtime = input.runtime;
-    let aws = runtime.settings.deployments.get(input.index).ok_or_else(unavailable)?;
+    let aws = credentials::settings(runtime, input.index, input.chat)?;
     let sources=runtime.sources; let now=(sources.now)();
     let gateway = Gateway { client: &runtime.remote.client, signed: Mutex::new(None) }; let betas = shared.beta.matrix().await;
     let deps = ConverseDeps {
-        credentials: &Identity(&runtime.credentials, aws), signer: &gateway, factory: &gateway,
+        credentials: &Identity(&runtime.credentials, &aws), signer: &gateway, factory: &gateway,
         supplied_buffered: None, supplied_stream: None, ids: Arc::new(sources),
         clock: sources.clock,
         redactor: &shared.redactor, betas: &betas, now,
@@ -141,7 +142,7 @@ pub(super) async fn prepare<'env>( input: &Inputs<'_>, shared: &AnthropicRuntime
     let call = input.call;
     let headers: Vec<_> = call.headers.iter().map(|(key, value)| (key.clone(), value.clone())).collect();
     let messages:Vec<_>=convert(&input.chat.request.messages)?;
-    let mut request=call_input(input, settings,&messages,&headers)?;
+    let mut request=call_input(input, &aws, settings,&messages,&headers)?;
     let assembly = ConverseAssembly {
         environment, lookup: shared, catalogs, packaged: &shared.catalog, model_cost: &call.price_map,
         media: ConverseMedia { remote: &runtime.remote, new_id: &|| (sources.clock.next_id)().to_string() },
@@ -172,12 +173,11 @@ pub(super) fn call_settings<'call>( input: &'call Inputs<'_>, shared: &Anthropic
 }
 
 #[rustfmt::skip]
-fn call_input<'request>(input:&'request Inputs<'_>, settings:ConverseSettings<'request>,messages:&'request [Message],headers:&'request [(String,String)])->Result<ConverseCall<'request>,OperationError>{
+fn call_input<'request>(input:&'request Inputs<'_>, aws:&'request AwsSettings, settings:ConverseSettings<'request>,messages:&'request [Message],headers:&'request [(String,String)])->Result<ConverseCall<'request>,OperationError>{
     let call=input.call;
     let runtime=input.runtime;
     let sources=runtime.sources;
     let now=(sources.now)();
-    let aws=runtime.settings.deployments.get(input.index).ok_or_else(unavailable)?;
     let values=call_values(runtime,aws,input.deployment);
     let region_inputs=regions(aws,values);
     let mut params:Object=convert(&call.metadata)?;
@@ -216,7 +216,8 @@ impl ReasoningTokenCounter for Estimate {
 
 #[rustfmt::skip]
 pub(super) fn response(input:&Inputs<'_>,shared:&AnthropicRuntime,plan:&CallPlan,reply:RerankHttpReply,log:LogContext<'_, '_>)->Result<ModelResponse,OperationError>{
-    let call=call_input(input,call_settings(input,shared),&[],&[])?;
+    let aws=credentials::settings(input.runtime,input.index,input.chat)?;
+    let call=call_input(input,&aws,call_settings(input,shared),&[],&[])?;
     let counter=Estimate(CollectedCounter{engine:shared.engine.clone()});
     let tail=BufferedTail{now:call.now,ids:&input.runtime.sources,counter:&counter,log};
     let ConverseOutput::Reply(result)=finish(&call,plan,PendingCall::Reply(reply),tail).map_err(malformed)? else{return Err(unavailable());};

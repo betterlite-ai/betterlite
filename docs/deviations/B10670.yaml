@@ -3,4 +3,7 @@ deviations:
   - what: Routed chat uses the selected deployment's upstream even when the caller supplies api_base or base_url. Caller key and timeout overrides still apply.
     why: B303 requires configuration-only destinations. A request URL could otherwise redirect the selected deployment's credentials to a caller-controlled host.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/clientside_credential_handler.py#L85-L105
+  - what: Bedrock chat uses trusted configuration for the runtime and STS endpoints.
+    why: A request-controlled endpoint could redirect Bedrock credentials or a web identity token to another host.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/base_aws_llm.py#L1474-L1495
 kept_bugs: []

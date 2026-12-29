@@ -1,3 +1,4 @@
+use super::credentials;
 use super::gateway::{rejected, unavailable};
 use super::runtime::{BedrockRuntime, call_values};
 use super::{BedrockChat, Call, Completion, compose, runtime_route, selection};
@@ -25,7 +26,7 @@ pub(super) fn parameters( chat: &ChatOperation, deployment: &Deployment, stream:
         request_params: optional.clone(),
         additional_drop_params: policy.additional_drop_params,
         model_id: optional.get("model_id").map(convert).transpose()?.flatten(),
-        aws_region_name: None,
+        aws_region_name: credentials::setting(chat, "aws_region_name", None)?,
         aws_bedrock_runtime_endpoint: None,
         settings: BedrockAwsSettings::default(),
         price_map: ParamMap::new(),
@@ -87,7 +88,7 @@ pub(super) fn configure( shared: &AnthropicRuntime, runtime: &BedrockRuntime, in
         session_region: values.session_region.map(str::to_owned),
         aws_bedrock_runtime_endpoint: values.runtime_endpoint.map(str::to_owned),
     };
-    input.plan.aws_region_name.clone_from(&aws.region_name);
+    input.plan.aws_region_name = input.plan.aws_region_name.take().or_else(|| aws.region_name.clone());
     if input.prompts.is_empty() {
         input.prompts = convert(runtime.invoke.resolve(index).custom_prompt_dict)?;
     }

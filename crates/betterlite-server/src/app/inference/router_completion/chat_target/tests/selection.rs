@@ -844,21 +844,22 @@ async fn identical_concatenated_parameters_cannot_share_a_mock() {
 }
 
 #[rstest]
-#[case::live(true)]
-#[case::request_override(false)]
+#[case::live(true, "bedrock/chat_completions/test")]
+#[case::request_override(false, "bedrock/chat_completions/test")]
+#[case::mantle_override(false, "bedrock_mantle/test")]
 #[tokio::test]
-async fn bedrock_signs_with_the_effective_aws_settings(#[case] live: bool) {
+async fn bedrock_signs_with_the_effective_aws_settings(#[case] live: bool, #[case] model: &str) {
     let upstream = answering();
     let source = format!("model_list:
   - model_name: chat
     model_info: {{id: shared, db_model: true}}
-    litellm_params: {{model: bedrock/chat_completions/test, api_base: 'http://{}', aws_access_key_id: file-access, aws_secret_access_key: file-secret, aws_region_name: us-east-1}}
+    litellm_params: {{model: {model}, api_base: 'http://{}', aws_access_key_id: file-access, aws_secret_access_key: file-secret, aws_region_name: us-east-1}}
 router_settings: {{num_retries: 0}}", upstream.address);
     let state = state_from(&source, &BTreeMap::new());
     assert!(install_router(&state, false));
     let router = router_completion(&state).unwrap().completion;
     let mut request = chat_request();
-    let settings: RequestMap = serde_json::from_str(r#"{"aws_access_key_id":"chosen-access","aws_secret_access_key":"chosen-secret","aws_session_token":"chosen-token","aws_region_name":"eu-west-1"}"#).unwrap();
+    let settings: RequestMap = serde_json::from_str(r#"{"aws_access_key_id":"chosen-access","aws_secret_access_key":"chosen-secret","aws_session_token":"chosen-token","aws_region_name":"eu-west-1","aws_sts_endpoint":"://untrusted"}"#).unwrap();
     if live {
         let handle = state.shared.router.get().unwrap();
         let mut catalog = (*handle.catalog_snapshot()).clone();
@@ -872,6 +873,37 @@ router_settings: {{num_retries: 0}}", upstream.address);
     assert_selected_signature(&upstream.finish().unwrap());
 }
 
+#[tokio::test]
+async fn converse_signs_with_request_credentials() {
+    let body = r#"{"output":{"message":{"role":"assistant","content":[{"text":"converse answer"}]}},"stopReason":"end_turn","usage":{"inputTokens":3,"outputTokens":2,"totalTokens":5}}"#;
+    let upstream = serve(
+        reply("200 OK", &[("content-type", "application/json")], body),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let source = format!("model_list:
+  - model_name: chat
+    model_info: {{id: shared}}
+    litellm_params: {{model: bedrock/converse/test, api_base: 'http://{}', aws_access_key_id: file-access, aws_secret_access_key: file-secret, aws_region_name: us-east-1}}
+router_settings: {{num_retries: 0}}", upstream.address);
+    let state = state_from(&source, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    let mut request = chat_request();
+    let overrides: RequestMap = serde_json::from_str(r#"{"aws_access_key_id":"chosen-access","aws_secret_access_key":"chosen-secret","aws_session_token":"chosen-token","aws_region_name":"eu-west-1"}"#).unwrap();
+    request.extend(overrides);
+    let AsyncAnswer::Response(answer) = router.acompletion(request, None, None).await.unwrap()
+    else {
+        panic!("expected a buffered Converse reply");
+    };
+    assert!(
+        serde_json::to_string(&answer)
+            .unwrap()
+            .contains("converse answer")
+    );
+    assert_selected_signature(&upstream.finish().unwrap());
+}
+
 fn assert_selected_signature(sent: &Request) {
     let fields = sent
         .head
@@ -880,10 +912,11 @@ fn assert_selected_signature(sent: &Request) {
         .map(|(key, value)| (key.to_ascii_lowercase(), value))
         .collect::<BTreeMap<_, _>>();
     let time = NaiveDateTime::parse_from_str(fields["x-amz-date"], "%Y%m%dT%H%M%SZ").unwrap();
+    let path = sent.line.split_ascii_whitespace().nth(1).unwrap();
     let expected = sign_aws_json_post(JsonPost {
         service_name: "bedrock",
         region: Some("eu-west-1"),
-        url: &format!("http://{}/openai/v1/chat/completions", fields["host"]),
+        url: &format!("http://{}{path}", fields["host"]),
         body: &sent.body,
         headers: &[("content-type".to_owned(), fields["content-type"].to_owned())],
         credentials: &Credentials {

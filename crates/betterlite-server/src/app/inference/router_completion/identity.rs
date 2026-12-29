@@ -1,17 +1,20 @@
 pub(super) mod catalog;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use betterlite_bedrock::aws_settings::AUTHENTICATION_PARAMS;
 use betterlite_config::tls::TlsPolicyError;
 use betterlite_config::types::Config;
+use betterlite_core::operation::chat::ChatFailure;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::pool::PoolError;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_openai::chat::MockSettings;
 use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
+use betterlite_openai::chat::{ChatRequest, MockSettings};
 use betterlite_openai::text_completion_execution::CompletionExecutor;
 use betterlite_provider::provider::Provider;
 use betterlite_redact::secret::Redactor;
@@ -136,17 +139,18 @@ impl ChatTarget {
         {
             return Ok(Arc::clone(shared));
         }
-        let client = if let Some(flag) = changed {
-            self.override_client(root, flag).await?
-        } else if let Some(client) = variant.or(configured) {
-            client.clone()
-        } else {
-            let mut default_client = root.clone();
-            default_client.deployments = Arc::default();
-            default_client
-        };
+        let client = self
+            .attempt_client(root, variant.or(configured), changed)
+            .await?;
         let mock = self.selected_mock(key.as_ref().unwrap_or(id), index);
-        Ok(Arc::new(isolated(shared, client, mock, legacy, key)))
+        let mut calls = isolated(shared, client, mock, legacy, key);
+        if calls.bedrock_key.is_some() {
+            calls.bedrock_params = AUTHENTICATION_PARAMS
+                .into_iter()
+                .filter_map(|name| Some((name.to_owned(), request.get(name)?.clone())))
+                .collect();
+        }
+        Ok(Arc::new(calls))
     }
 
     fn selected_mock(&self, id: &str, index: Option<usize>) -> MockSettings {
@@ -162,11 +166,19 @@ impl ChatTarget {
         mock
     }
 
-    async fn override_client(
+    async fn attempt_client(
         &self,
         root: &ProxiedClient,
-        flag: bool,
+        configured: Option<&ProxiedClient>,
+        changed: Option<bool>,
     ) -> Result<ProxiedClient, TlsOverride> {
+        let Some(flag) = changed else {
+            return Ok(configured.cloned().unwrap_or_else(|| {
+                let mut client = root.clone();
+                client.deployments = Arc::default();
+                client
+            }));
+        };
         if root.network_mock {
             return Ok(root.clone());
         }
@@ -255,11 +267,27 @@ fn isolated(
         anthropic: Arc::clone(&shared.anthropic),
         owns_bedrock: shared.owns_bedrock,
         bedrock_key,
+        bedrock_params: JsonObject::new(),
         regional: Arc::clone(&shared.regional),
         self_hosted: Arc::clone(&shared.self_hosted),
         subscription: Arc::clone(&shared.subscription),
         azure: Arc::clone(&shared.azure),
         legacy: legacy.map_or_else(|| Arc::clone(&shared.legacy), Arc::new),
         system_messages_first: shared.system_messages_first,
+    }
+}
+
+impl ChatCalls {
+    pub(crate) fn with_bedrock_params<'request>(
+        &self,
+        request: &'request ChatRequest,
+    ) -> Result<Cow<'request, ChatRequest>, ChatFailure> {
+        let mut resolved = Cow::Borrowed(request);
+        for (name, value) in &self.bedrock_params {
+            let wire = serde_json::to_value(value)
+                .map_err(|source| ChatFailure::Route(ChatError::Encode { source }))?;
+            resolved.to_mut().passthrough.insert(name.clone(), wire);
+        }
+        Ok(resolved)
     }
 }

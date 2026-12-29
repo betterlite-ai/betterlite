@@ -223,6 +223,10 @@ impl ChatTarget {
         let started = Instant::now();
         let calls = self.bounded_calls(&deployment, &request).await?;
         request.shift_remove(STARTUP_INDEX);
+        // The provider consumes these values, so SDK option mapping and logging must not see them.
+        for name in calls.bedrock_params.keys() {
+            request.shift_remove(name);
+        }
         let usage = calls.executor.mock.usage;
         let bridge = self.client.bridge();
         let deadline = Deadline(deployment.timeout.saturating_sub(started.elapsed()));
