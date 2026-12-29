@@ -1,0 +1,13 @@
+id: B10697
+milestone: R2 bug fixes
+title: "Narrow optional router mappings in the Python defaults test"
+status: todo
+depends_on: []
+file: tasks/B10697-python-router-defaults-mypy.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null
