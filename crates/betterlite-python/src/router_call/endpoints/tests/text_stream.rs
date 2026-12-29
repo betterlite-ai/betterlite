@@ -1,6 +1,7 @@
 use crate::router_call::native::video_usage::Stamped;
 use betterlite_logging::datadog_llm_obs::values::as_text;
 use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
+use pyo3_async_runtimes::tokio::{into_future, run};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener as AsyncListener, TcpStream as AsyncSocket};
 use tokio::time::sleep;
@@ -118,32 +119,25 @@ fn assert_text_reply(fields: &RequestMap, output: TextReply, tokens: i64) {
     let TextReply::Chunks(visible) = output else {
         assert!(fields.contains_key("choices"));
         let usage = fields.get("usage").unwrap();
-        assert_eq!(
-            object_field(usage, "total_tokens"),
-            Some(&Json::Number(Number::from(tokens)))
-        );
+        let total = Json::Number(Number::from(tokens));
+        assert_eq!(object_field(usage, "total_tokens"), Some(&total));
         return;
     };
     assert_eq!(fields.get("kind"), Some(&Json::Text("chunks".to_owned())));
-    let Some(Json::List(items)) = fields.get("chunks") else {
-        panic!("missing text chunks")
-    };
-    let chunks = text_chunks(items);
+    let chunks = text_chunks(fields);
     let reports = chunks.iter().filter_map(|item| item.usage.as_ref());
     assert_eq!(reports.count(), usize::from(visible.is_some()));
     let last = chunks.last().unwrap();
     assert_eq!(last.usage.as_ref().map(|usage| usage.total_tokens), visible);
 }
 
-fn text_chunks(items: &[Json]) -> Vec<StreamChunk> {
+fn text_chunks(fields: &RequestMap) -> Vec<StreamChunk> {
+    let Some(Json::List(items)) = fields.get("chunks") else {
+        panic!("missing text chunks")
+    };
     items
         .iter()
-        .map(|item| {
-            let Json::Text(text) = item else {
-                panic!("expected serialized text chunk")
-            };
-            serde_json::from_str(text).unwrap()
-        })
+        .map(|item| serde_json::from_str(as_text(item).unwrap()).unwrap())
         .collect()
 }
 
@@ -162,10 +156,7 @@ async fn endpoint_text_stream_details(#[case] cost: &str, #[case] expected: &str
     let (router, result) = routed_text_stream(complete_sse(&body)).await;
     let fields = result.unwrap();
     assert_text_reply(&fields, TextReply::Chunks(Some(12)), 12);
-    let Some(Json::List(items)) = fields.get("chunks") else {
-        panic!("missing text chunks")
-    };
-    let chunks = text_chunks(items);
+    let chunks = text_chunks(&fields);
     let report = chunks.last().unwrap().usage.as_ref().unwrap();
     let prompt = report.prompt_tokens_details.as_ref().unwrap();
     let completion = report.completion_tokens_details.as_ref().unwrap();
@@ -227,7 +218,6 @@ fn routed_text_native(address: SocketAddr) -> (NativeRouter, Py<NativeRouterEndp
 }
 
 async fn open_routed_text(native: &Py<NativeRouterEndpoints>) -> PyResult<Py<PyAny>> {
-    use pyo3_async_runtimes::tokio::into_future;
     let args =
         r#"{"model":"g","prompt":"cat","stream":true,"num_retries":1,"max_retries":0,"timeout":1}"#;
     let response = Python::attach(|py| {
@@ -239,7 +229,6 @@ async fn open_routed_text(native: &Py<NativeRouterEndpoints>) -> PyResult<Py<PyA
 }
 
 async fn read_limited_text(address: SocketAddr, count: &AtomicUsize) {
-    use pyo3_async_runtimes::tokio::into_future;
     let (router, native) = routed_text_native(address);
     let unread = open_routed_text(&native).await.unwrap();
     assert_eq!(count.load(Ordering::Relaxed), 0);
@@ -285,7 +274,6 @@ fn assert_text_route(stream: &Py<PyAny>) {
 
 #[test]
 fn endpoint_text_stream_headers() {
-    use pyo3_async_runtimes::tokio::{into_future, run};
     Python::initialize();
     let operation = async {
         let upstream = complete_sse(&text_stream_body(TEXT_USAGE, false));
@@ -302,10 +290,8 @@ fn endpoint_text_stream_headers() {
         let first = read.await?;
         let raw = Python::attach(|py| first.extract::<String>(py))?;
         let chunk: StreamChunk = serde_json::from_str(&raw).unwrap();
-        assert_eq!(
-            chunk.choices.first().unwrap().delta.content.as_deref(),
-            Some("h")
-        );
+        let delta = &chunk.choices.first().unwrap().delta;
+        assert_eq!(delta.content.as_deref(), Some("h"));
         assert_text_route(&stream);
         let close = Python::attach(|py| into_future(stream.bind(py).call_method0("aclose")?))?;
         drop(close.await?);
@@ -345,7 +331,6 @@ where
 
 #[test]
 fn endpoint_text_stream_limited() {
-    use pyo3_async_runtimes::tokio::run;
     Python::initialize();
     let operation = async {
         let limited = reply(
@@ -389,15 +374,11 @@ async fn endpoint_text_stream_error(
 
 fn assert_text_error(payload: &RequestMap, class: &str, status: u16, kind: &str) {
     assert_eq!(payload.get("type"), Some(&Json::Text(class.to_owned())));
-    assert_eq!(
-        payload.get("status_code"),
-        Some(&Json::Number(Number::from(status)))
-    );
+    let code = Json::Number(Number::from(status));
+    assert_eq!(payload.get("status_code"), Some(&code));
     if !kind.is_empty() {
-        assert_eq!(
-            object_field(payload.get("body").unwrap(), "type"),
-            Some(&Json::Text(kind.to_owned()))
-        );
+        let body = payload.get("body").unwrap();
+        assert_eq!(object_field(body, "type").and_then(as_text), Some(kind));
     }
 }
 
@@ -446,10 +427,8 @@ async fn endpoint_text_repetition(
     let (router, payload) = text_policy_failure(&body, "repeating the same chunk").await;
     assert_text_error(&payload, class, status, kind);
     if status == 429 {
-        assert_eq!(
-            object_field(payload.get("body").unwrap(), "code"),
-            Some(&Json::Text("429".to_owned()))
-        );
+        let error = payload.get("body").unwrap();
+        assert_eq!(object_field(error, "code").and_then(as_text), Some("429"));
     }
     assert_endpoint_attempt(&router, TEXT_MODEL, true, AttemptLeg::Async).await;
 }
@@ -479,10 +458,7 @@ async fn assert_completed_text(
 ) {
     let fields = result.unwrap();
     assert_text_reply(&fields, TextReply::Chunks(Some(tokens)), tokens);
-    let Some(Json::List(chunks)) = fields.get("chunks") else {
-        panic!("missing completed text stream");
-    };
-    let parsed = text_chunks(chunks);
+    let parsed = text_chunks(&fields);
     let choices = parsed.iter().flat_map(|chunk| &chunk.choices);
     let text: String = choices
         .clone()
@@ -571,10 +547,7 @@ async fn endpoint_text_stream_empty(
     let args = format!(r#"{{"model":"g","prompt":"cat","stream":true{options}}}"#);
     let (router, result) = run_async_text(assembly, &args).await;
     let fields = result.unwrap();
-    let Some(Json::List(items)) = fields.get("chunks") else {
-        panic!("expected closing chunk")
-    };
-    let parsed = text_chunks(items);
+    let parsed = text_chunks(&fields);
     assert_eq!(parsed.len(), if include_usage { 2 } else { 1 });
     let closing = parsed.first().unwrap().choices.first().unwrap();
     assert_eq!(closing.finish_reason.as_deref(), Some("stop"));
@@ -640,6 +613,39 @@ fn endpoint_text_stream_transform() {
     ));
     let message = failure("atext_completion", args).to_string();
     assert!(message.contains("TogetherAI does not support multiple prompts."));
+}
+
+struct BufferedText;
+#[async_trait]
+impl GenericStream for BufferedText {
+    async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
+        Ok(None)
+    }
+    async fn close(&mut self) {}
+    fn hidden_params(&self) -> RequestMap {
+        RequestMap::new()
+    }
+    fn has_buffered_provider_output(&self) -> bool {
+        true
+    }
+    fn messages(&self) -> Option<Vec<Json>> {
+        Some(vec![Json::Text("cat".to_owned())])
+    }
+    fn model(&self) -> Option<String> {
+        Some(TEXT_MODEL.to_owned())
+    }
+    fn chunks(&self) -> Option<Vec<Json>> {
+        Some(vec![Json::Text("hi".to_owned())])
+    }
+}
+
+#[test]
+fn endpoint_text_stream_buffered() {
+    let stream = Stamped(Box::new(BufferedText), RequestMap::new());
+    assert!(stream.has_buffered_provider_output());
+    assert_eq!(stream.messages(), BufferedText.messages());
+    assert_eq!(stream.model(), BufferedText.model());
+    assert_eq!(stream.chunks(), BufferedText.chunks());
 }
 
 #[test]
@@ -852,9 +858,7 @@ fn endpoint_text_stream_connect(#[case] name: &str, #[case] kind: &str) {
 
 fn collected_text(name: &str, args: RequestMap) -> Result<Box<Json>, GenericError> {
     let GenericOutcome::Stream(stream) = dispatch(name, args)? else {
-        return Err(GenericError::from(plain_error(
-            "expected a live text stream",
-        )));
+        return Err(GenericError::from(plain_error("missing stream")));
     };
     let answer = AsyncAnswer::Stream(Box::new(JsonStream(stream)));
     get_runtime().block_on(JsonStream::collect_text(answer))
@@ -912,10 +916,8 @@ fn text_usage_after_full_buffer() {
     assert!(stream.hidden_params().contains_key("usage"));
     let records = stream.chunks().unwrap();
     let usage = object_field(records.first().unwrap(), "usage").unwrap();
-    assert_eq!(
-        object_field(usage, "total_tokens"),
-        Some(&Json::Number(Number::from(12_i64)))
-    );
+    let total = Json::Number(Number::from(12_i64));
+    assert_eq!(object_field(usage, "total_tokens"), Some(&total));
     server.finish().unwrap();
 }
 
@@ -972,10 +974,8 @@ async fn endpoint_text_stream_http_facts() {
         organization: Some("example".to_owned()),
         http_client: HttpClientSource::AClientSession,
     };
-    let client = constructor
-        .construct(&args, ClientKind::Asynchronous)
-        .unwrap()
-        .unwrap();
+    let sdk = constructor.construct(&args, ClientKind::Asynchronous);
+    let client = sdk.unwrap().unwrap();
     let data =
         serde_json::from_str(r#"{"stream":true,"model":"instruct","prompt":"cat"}"#).unwrap();
     let response = client.create(&data).await.unwrap();
