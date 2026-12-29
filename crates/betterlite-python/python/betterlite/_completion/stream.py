@@ -1,6 +1,8 @@
 from collections.abc import AsyncIterator, Awaitable, Iterator
 from typing import Protocol, TypeAlias
 
+from pydantic import JsonValue
+
 from betterlite._completion.wire import (
     CHUNK,
     WireChoice,
@@ -129,21 +131,36 @@ class CustomStreamWrapper:
         self.source = source
         self.closed = False
         self.sent_first = False
+        self.pending: tuple[dict[str, JsonValue], str, JsonValue] | None = None
 
     def __iter__(self) -> Iterator[ModelResponseStream]:
         return self
 
     def _chunk(self, text: str) -> ModelResponseStream:
-        # only the first chunk carries the assistant role LiteLLM writes
         first = not self.sent_first
         self.sent_first = True
-        return chunk_from_wire(CHUNK.validate_json(text), first=first)
+        wire = CHUNK.validate_json(text)
+        hidden = wire.get("hidden_params")
+        if first and hidden is not None and "response_cost" in hidden:
+            field = "usage" if "initial_usage" in hidden else "response_cost"
+            self.pending = hidden, field, hidden[field]
+            hidden[field] = hidden.pop("initial_usage", None)
+        if "usage" in wire:
+            self._finish()
+        return chunk_from_wire(wire, first=first)
+
+    def _finish(self) -> None:
+        if self.pending is not None:
+            hidden, field, value = self.pending
+            hidden[field] = value
+            self.pending = None
 
     def __next__(self) -> ModelResponseStream:
         if self.closed:
             raise StopIteration
         text = self.source.next_chunk()
         if text is None:
+            self._finish()
             raise StopIteration
         return self._chunk(text)
 
@@ -155,6 +172,7 @@ class CustomStreamWrapper:
             raise StopAsyncIteration
         text = await self.source.anext_chunk()
         if text is None:
+            self._finish()
             raise StopAsyncIteration
         return self._chunk(text)
 
