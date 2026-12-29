@@ -84,10 +84,11 @@ pub fn get_fallback_model_group<'plan>(
                 }
                 let matched = prefixed.as_deref() == Some(name.as_str())
                     || stripped_model_group(model_group, name, names);
-                match (matched, name.as_str()) {
-                    (true, _) => stripped = Some(targets.as_slice()),
-                    (false, "*") => generic = Some(targets.as_slice()),
-                    (false, _) => {}
+                if matched {
+                    stripped = Some(targets.as_slice());
+                }
+                if name == "*" {
+                    generic = Some(targets.as_slice());
                 }
             }
             FallbackChainEntry::Target(target @ FallbackTarget::Model(_)) => {

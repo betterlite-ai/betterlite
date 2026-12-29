@@ -155,11 +155,12 @@ impl NestedChains {
             };
             let (parsed, direct) = self.cached(field, value)?;
             entries.clone_from(parsed);
-            if field == "fallbacks" {
-                chains.client_format = direct.is_some();
-                if let Some(client) = direct {
-                    *targets = Arc::clone(client);
-                }
+            if field != "fallbacks" {
+                continue;
+            }
+            chains.client_format = direct.is_some();
+            if let Some(client) = direct {
+                *targets = Arc::clone(client);
             }
         }
         Ok(())
