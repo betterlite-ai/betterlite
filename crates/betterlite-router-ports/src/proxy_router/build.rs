@@ -140,7 +140,8 @@ fn model_cost_lookup(
 // litellm's inferred_provider behind the wildcard lookup's closure.
 pub(super) fn inferred_names(lookup: Arc<ModelCostLookup>) -> InferredProvider {
     Box::new(move |model: &str| {
-        let resolution = lookup.resolution();
+        let cost_snapshot = lookup.model_cost.load();
+        let resolution = lookup.resolution(&cost_snapshot);
         inferred_provider(model, &resolution).map(|provider| provider.slug().to_owned())
     })
 }
