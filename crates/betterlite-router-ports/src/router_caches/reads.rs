@@ -50,15 +50,10 @@ impl CooldownReads {
     async fn named_minimum(&self, ids: &[String]) -> Option<f64> {
         let mut batch = RoutingReadBatch::default();
         let mut request = RequestReads::default();
-        // A local cooldown can expire while a shared read is pending.
-        let read = self
-            .service
-            .cooldown_debug_info(&mut batch, &mut request, ids);
-        match read.await {
-            Ok(active) => active
-                .into_iter()
-                .map(|entry| entry.record.cooldown_time)
-                .reduce(f64::min),
+        let cache = &self.service.cooldowns;
+        // The named snapshot keeps local hits that expire while Redis answers the other keys.
+        match cache.read(&mut batch, &mut request, ids).await {
+            Ok(records) => Some(cache.minimum_cooldown(&records)),
             Err(error) => {
                 tracing::warn!(%error, "cooldown read failed");
                 None
