@@ -698,8 +698,12 @@ def test_settings_pre_checks(routers: tuple[Router, Peer]) -> None:
 
 def test_settings_metadata(monkeypatch: pytest.MonkeyPatch, routers: tuple[Router, Peer]) -> None:
     monkeypatch.setenv("LITELLM_ENVIRONMENT", "development")
-    info: dict[str, JsonValue] = {"id": "dev", "supported_environments": ["development"]}
-    row: dict[str, JsonValue] = {"model_name": "red", "litellm_params": PARAMS, "model_info": info}
+    info: dict[str, JsonValue] = {
+        "id": "dev", "supported_environments": ["development"], "blocked": False,
+    }
+    row: dict[str, JsonValue] = {
+        "model_name": "red", "litellm_params": PARAMS, "model_info": {**info, "team_id": None},
+    }
     routers[1].set_model_list([deepcopy(row)])
     for target in (Router([row]), routers[1]):
         for action in ("initial", "update", "reset"):
@@ -709,6 +713,7 @@ def test_settings_metadata(monkeypatch: pytest.MonkeyPatch, routers: tuple[Route
                 target.reset()
             assert target.model_names == {"red"}
             assert info.items() <= target.model_list[0]["model_info"].items()
+            assert "team_id" not in target.model_list[0]["model_info"]
         target.set_model_list([])
         assert (target.model_list, target.model_names) == ([], set())
 
