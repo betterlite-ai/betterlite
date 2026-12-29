@@ -191,33 +191,27 @@ async fn hooked_gateway_forwards_scoped_headers_and_text_affinity() {
     assert!(!sent.body.contains("provider_specific_header"));
 }
 
-#[rstest]
-#[case::lower_first(r#"{"x-scope":"first","X-Scope":"second"}"#)]
-#[case::upper_first(r#"{"X-Scope":"first","x-scope":"second"}"#)]
 #[tokio::test]
-async fn hooked_gateway_scoped_header_order(#[case] values: &str) {
-    let response = reply(
-        "200 OK",
-        &[("content-type", "application/json")],
-        HOSTED_TEXT_REPLY,
-    );
+async fn routed_text_ignores_model_info() {
+    let response = reply("200 OK", &[], HOSTED_TEXT_REPLY);
     let upstream = serve_http(response, Duration::ZERO).unwrap();
-    let (app, _state, _test) =
-        hooked_app("openai/gpt-3.5-turbo-instruct", upstream.address, "").await;
-    let body = format!(
-        r#"{{"model":"routed","prompt":"hello","provider_specific_header":[{{"custom_llm_provider":"text-completion-openai","extra_headers":{values}}}]}}"#
+    let (app, _state, _test) = hooked_app("together_ai/other", upstream.address, "").await;
+    let request = posted(
+        "/v1/completions",
+        r#"{"model":"routed","prompt":"hello","model_info":{"base_model":"openai/gpt-oss-20b"},"reasoning_effort":"low"}"#,
     );
-    let request = posted("/v1/completions", &body);
-    assert_eq!(app.oneshot(request).await.unwrap().status(), StatusCode::OK);
-    let sent = upstream.finish().unwrap();
-    let scoped: Vec<_> = sent
-        .head
-        .lines()
-        .filter_map(|line| line.split_once(": "))
-        .filter(|(name, _)| name.eq_ignore_ascii_case("x-scope"))
-        .flat_map(|(_, value)| value.split(',').map(str::trim))
-        .collect();
-    assert_eq!(scoped, ["first", "second"]);
+    let answer = exchanged(app, request, upstream).await;
+    assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{}", answer.body);
+    let body: JsonValue = serde_json::from_str(&answer.body).unwrap();
+    assert_eq!(body["error"]["type"], "None");
+    assert_eq!(body["error"]["code"], "400");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("reasoning_effort")
+    );
+    assert!(answer.sent.is_empty());
 }
 
 #[rstest]

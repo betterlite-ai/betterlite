@@ -53,17 +53,6 @@ struct ProviderHeader {
 }
 
 impl ScopedHeaders {
-    // Hook maps sort keys. Recover the wire order only if the hook kept these headers.
-    pub fn reorder(&mut self, body: Option<&[u8]>) {
-        if self.provider_specific_header.is_some()
-            && let Some(data) = body
-            && let Ok(raw) = serde_json::from_slice::<Self>(data)
-            && self.provider_specific_header == raw.provider_specific_header
-        {
-            self.provider_specific_header = raw.provider_specific_header;
-        }
-    }
-
     pub fn prepare(
         &self,
         extra: Option<&ExtraHeaders>,
