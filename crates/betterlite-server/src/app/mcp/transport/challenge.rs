@@ -1,0 +1,223 @@
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
+use betterlite_mcp::outbound_credentials::adapter::challenge::raise_token_exchange_challenge;
+use betterlite_mcp::registry::lookup::ServerLookups as _;
+use betterlite_mcp::server_record::MCPServer;
+use betterlite_mcp::wire_compat::errors::HttpException;
+use betterlite_server_mcp::mcp::auth_challenge::{
+    ChallengePorts, RequestScope,
+    probe::{ProbeAnswer, probe_request},
+};
+use betterlite_server_mcp::mcp::ops_gateway::backend::{GatewayBackend as _, ScopedCall};
+use betterlite_server_mcp::mcp::ops_scoping::denial::Denial;
+use betterlite_server_mcp::mcp::transport_checks::McpHttpError;
+use betterlite_server_mcp::mcp::upstream_client::{Caller, ClientError};
+use http::{HeaderMap, header};
+use secrecy::SecretString;
+use url::Url;
+
+use super::ports::ProdPorts;
+
+fn exception(response: HttpException) -> McpHttpError {
+    McpHttpError {
+        status: response.status_code,
+        detail: JsonValue::String(response.detail),
+        headers: response.headers.into_iter().collect(),
+    }
+}
+pub(super) fn probe_post(
+    url: &str,
+    authorization: &SecretString,
+    timeout: Duration,
+) -> Option<OutboundRequest> {
+    let target = Url::parse(url)
+        .ok()
+        .filter(|parsed| parsed.username().is_empty() && parsed.password().is_none())?;
+    let (parts, body) = probe_request(url, authorization).ok()?.into_parts();
+    Some(OutboundRequest {
+        method: parts.method,
+        url: target,
+        query: Vec::new(),
+        headers: parts.headers,
+        body: RequestBody::Json(serde_json::to_vec(&body).ok()?),
+        deadline: timeout,
+    })
+}
+
+impl ChallengePorts for ProdPorts {
+    async fn server_by_name(
+        &self,
+        name: &str,
+        client_ip: Option<&str>,
+    ) -> Result<Option<MCPServer>, McpHttpError> {
+        let tools = self.tools()?;
+        let servers = tools.mcp.core.registry.servers.read().await;
+        Ok(servers.server_by_name(name, client_ip).cloned())
+    }
+
+    async fn ensure_discovered(&self, server: MCPServer) -> Result<MCPServer, McpHttpError> {
+        let tools = self.tools()?;
+        tools
+            .mcp
+            .core
+            .registry
+            .slots
+            .ensure_discovered(&server)
+            .await
+            .map_err(|error| exception(ClientError::Discovery(error).response()))
+    }
+
+    async fn has_user_oauth_token(
+        &self,
+        server: &MCPServer,
+        auth: Option<&UserAPIKeyAuth>,
+    ) -> Result<bool, McpHttpError> {
+        let tools = self.tools()?;
+        let caller = Caller {
+            auth,
+            raw_headers: &[],
+            client_ip: None,
+            root_path: &self.root,
+        };
+        tools
+            .upstream
+            .clients
+            .has_user_oauth_token(server, &caller)
+            .await
+            .map_err(|error| exception(error.response()))
+    }
+
+    async fn preflight_token_exchange(
+        &self,
+        server: &MCPServer,
+        oauth2_headers: Option<&BTreeMap<String, SecretString>>,
+        auth: Option<&UserAPIKeyAuth>,
+        raw_headers: Option<&HeaderMap>,
+    ) -> Result<(), McpHttpError> {
+        let tools = self.tools()?;
+        let raw: Vec<_> = raw_headers
+            .into_iter()
+            .flatten()
+            .map(|(name, value)| {
+                let text: String = value.as_bytes().iter().copied().map(char::from).collect();
+                (name.as_str().to_owned(), SecretString::from(text))
+            })
+            .collect();
+        let caller = Caller {
+            auth,
+            raw_headers: &raw,
+            client_ip: None,
+            root_path: &self.root,
+        };
+        Box::pin(
+            tools
+                .upstream
+                .clients
+                .preflight_token_exchange(server, oauth2_headers, &caller),
+        )
+        .await
+        .map_err(|error| exception(error.response()))
+    }
+
+    async fn token_exchange_challenge(&self, server: &MCPServer, root_path: &str) -> McpHttpError {
+        exception(raise_token_exchange_challenge(
+            server, root_path, &self.root, None,
+        ))
+    }
+
+    async fn allowed_servers(
+        &self,
+        scope: &RequestScope<'_>,
+    ) -> Result<Vec<MCPServer>, McpHttpError> {
+        let tools = self.tools()?;
+        let input = ScopedCall {
+            auth: scope.auth,
+            names: scope.mcp_servers,
+            client_ip: scope.client_ip,
+        };
+        tools.request_scope(input).await.map_err(|error| {
+            tracing::error!(%error, "MCP scope resolution failed");
+            McpHttpError {
+                status: 500,
+                detail: JsonValue::String("MCP scope unavailable".to_owned()),
+                headers: Vec::new(),
+            }
+        })
+    }
+
+    async fn refuse_empty_initialize(
+        &self,
+        allowed: &[MCPServer],
+        scope: &RequestScope<'_>,
+    ) -> Result<(), McpHttpError> {
+        let tools = self.tools()?;
+        let call = ScopedCall {
+            names: scope.mcp_servers,
+            client_ip: scope.client_ip,
+            auth: scope.auth,
+        };
+        tools
+            .check_initialize(allowed, call)
+            .await
+            .map_err(|denied| {
+                let status = denied.status().as_u16();
+                let detail = match denied {
+                    Denial::Forbidden { detail } => {
+                        serde_json::to_value(detail).unwrap_or(JsonValue::Null)
+                    }
+                    Denial::Probe(error) => JsonValue::String(error.to_string()),
+                };
+                McpHttpError {
+                    status,
+                    detail,
+                    headers: Vec::new(),
+                }
+            })
+    }
+
+    async fn cache_instructions(&self, server: &MCPServer) -> Result<(), McpHttpError> {
+        let tools = self.tools()?;
+        tools.mcp.instructions.warm(server).await;
+        Ok(())
+    }
+
+    async fn merge_instructions(
+        &self,
+        allowed: &[MCPServer],
+    ) -> Result<Option<String>, McpHttpError> {
+        let tools = self.tools()?;
+        Ok(tools.mcp.instructions.merge(allowed))
+    }
+
+    async fn probe(
+        &self,
+        url: &str,
+        authorization: &SecretString,
+        timeout: Duration,
+    ) -> ProbeAnswer {
+        let fallback = ProbeAnswer {
+            status: 200,
+            www_authenticate: None,
+        };
+        let Some(post) = probe_post(url, authorization, timeout) else {
+            return fallback;
+        };
+        let Ok(stream) = self.http.send(post).await else {
+            return fallback;
+        };
+        let challenge = stream
+            .response
+            .headers()
+            .get(header::WWW_AUTHENTICATE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        ProbeAnswer {
+            status: stream.response.status().as_u16(),
+            www_authenticate: challenge,
+        }
+    }
+}

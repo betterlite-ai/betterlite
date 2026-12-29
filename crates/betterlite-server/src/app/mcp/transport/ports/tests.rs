@@ -1,0 +1,242 @@
+#![cfg(test)]
+
+use axum::{Router, body::Bytes, routing::post};
+use betterlite_server_mcp::mcp::auth_challenge::{ChallengePorts as _, probe::ProbeAnswer};
+use betterlite_server_mcp::mcp::transport_handler::TransportPorts as _;
+use http::{HeaderMap, Request, StatusCode, header};
+use secrecy::SecretString;
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use tokio::{net::TcpListener, task::JoinSet};
+
+use super::ProdPorts;
+use crate::app::mcp::{
+    mount_public,
+    state::McpState,
+    transport::{challenge::probe_post, tests::install},
+};
+use crate::app::tests::master_key_config;
+use crate::routes::tests::state_for;
+use crate::routes::tests::{empty_config, state_in};
+use axum::extract::ConnectInfo;
+use betterlite_auth::auth_key_validation::constructed_identity;
+use betterlite_mcp::wire_compat::capabilities::versions::{HANDSHAKE_VERSIONS, SpecVersion};
+use betterlite_server_mcp::mcp::auth_challenge::RequestScope;
+use betterlite_server_mcp::mcp_path_routes::lookups::McpPathLookups as _;
+use std::net::SocketAddr;
+
+#[tokio::test]
+async fn probe_preserves_challenge() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let app = Router::new().route(
+        "/mcp",
+        post(|headers: HeaderMap, body: Bytes| async move {
+            assert_eq!(headers[header::AUTHORIZATION], "Bearer test");
+            assert_eq!(
+                headers[header::ACCEPT],
+                "application/json, text/event-stream"
+            );
+            assert!(str::from_utf8(&body).unwrap().contains("initialize"));
+            (
+                StatusCode::UNAUTHORIZED,
+                [(header::WWW_AUTHENTICATE, "Bearer realm=test")],
+            )
+        }),
+    );
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let state = state_in(&empty_config(), BTreeMap::new());
+    let ports = ProdPorts::new(&state, Arc::default());
+    let token = SecretString::from("Bearer test");
+    let answer = ports.probe(&url, &token, Duration::from_secs(5)).await;
+    assert_eq!(answer.status, 401);
+    assert_eq!(
+        answer.www_authenticate.as_deref(),
+        Some("Bearer realm=test")
+    );
+    tasks.shutdown().await;
+    let failed = ports.probe(&url, &token, Duration::from_secs(5)).await;
+    assert_eq!(
+        failed,
+        ProbeAnswer {
+            status: 200,
+            www_authenticate: None
+        }
+    );
+}
+
+#[tokio::test]
+async fn origins_and_request_facts() {
+    let state = state_in(
+        &empty_config(),
+        BTreeMap::from([(
+            "LITELLM_CORS_ORIGINS".to_owned(),
+            "https://ui.example".to_owned(),
+        )]),
+    );
+    let ports = ProdPorts::new(&state, Arc::default());
+    assert_eq!(ports.cors_origins(), ["https://ui.example"]);
+    let (parts, ()) = Request::get("/mcp/test?query=1")
+        .header("host", "real.example")
+        .header("x-forwarded-host", "forged.example")
+        .body(())
+        .unwrap()
+        .into_parts();
+    let facts = ports.request_facts(&parts);
+    assert_eq!(facts.base_url, "http://real.example");
+    assert_eq!(facts.route_path, "/mcp/test");
+}
+
+#[test]
+fn rejects_url_credentials() {
+    let token = SecretString::from("Bearer test");
+    for url in [
+        "https://user@host.example/mcp",
+        "https://:password@host.example/mcp",
+        "invalid",
+    ] {
+        assert!(probe_post(url, &token, Duration::from_secs(5)).is_none());
+    }
+    let post = probe_post("https://host.example/mcp", &token, Duration::from_secs(5)).unwrap();
+    assert_eq!(post.deadline, Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn path_lookup_policy() {
+    let state = state_for(&master_key_config());
+    let app = mount_public(Router::new(), &state);
+    let ports = ProdPorts::new(&state, Arc::clone(&McpState::shared(&state).backend));
+    let tools = ports.tools().unwrap();
+    install(&state).await;
+    assert!(tools.server_by_name("test_srv", None).await);
+    assert!(!tools.server_by_name("unknown", None).await);
+    assert_eq!(
+        tools.servers_from_access_groups(&["team".to_owned()]).await,
+        ["inventory"]
+    );
+    assert!(
+        tools
+            .servers_from_access_groups(&["missing".to_owned()])
+            .await
+            .is_empty()
+    );
+    let lifetime = tools.management_object_ttl();
+    assert_eq!(
+        lifetime.to_bits(),
+        state.shared.auth_cache.management_object_ttl().to_bits()
+    );
+    let key = "mcp_access_group:team";
+    assert_eq!(tools.cached_access_group(key).await, None);
+    tools.store_access_group(key, true, lifetime).await;
+    assert_eq!(tools.cached_access_group(key).await, Some(true));
+    tools.store_access_group(key, false, lifetime).await;
+    assert_eq!(tools.cached_access_group(key).await, Some(false));
+    let address = SocketAddr::from(([192, 0, 2, 71], 443));
+    let (parts, ()) = Request::get("/team/mcp")
+        .extension(ConnectInfo(address))
+        .header("x-forwarded-for", "203.0.113.8")
+        .body(())
+        .unwrap()
+        .into_parts();
+    assert_eq!(tools.client_ip(&parts).as_deref(), Some("192.0.2.71"));
+    assert_eq!(ports.client_ip(&parts).as_deref(), Some("192.0.2.71"));
+    drop(app);
+}
+
+#[tokio::test]
+async fn version_policy() {
+    let state = state_for(&empty_config());
+    let ports = ProdPorts::new(&state, Arc::default());
+    assert_eq!(ports.configured_versions(), HANDSHAKE_VERSIONS);
+    let config = &state.shared.general_settings.state.config;
+    let changes = serde_json::from_str(r#"{"mcp_advertised_versions":["2025-06-18"]}"#).unwrap();
+    config.lock().await.general_settings.load_yaml(changes);
+    assert_eq!(ports.configured_versions(), [SpecVersion::Jun2025]);
+    let guard = config.lock().await;
+    assert_eq!(ports.configured_versions(), HANDSHAKE_VERSIONS);
+    drop(guard);
+    for invalid in [
+        r#"{"mcp_advertised_versions":[]}"#,
+        r#"{"mcp_advertised_versions":42}"#,
+    ] {
+        let values = serde_json::from_str(invalid).unwrap();
+        config.lock().await.general_settings.load_yaml(values);
+        assert!(ports.configured_versions().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn challenge_ports() {
+    let state = state_for(&master_key_config());
+    let app = mount_public(Router::new(), &state);
+    let ports = ProdPorts::new(&state, Arc::clone(&McpState::shared(&state).backend));
+    install(&state).await;
+    let server = ports
+        .server_by_name("test_srv", None)
+        .await
+        .unwrap()
+        .unwrap();
+    let discovered = ports.ensure_discovered(server).await.unwrap();
+    assert_eq!(discovered.fields.server_id, "inventory");
+    assert!(!ports.has_user_oauth_token(&discovered, None).await.unwrap());
+    ports
+        .preflight_token_exchange(&discovered, None, None, None)
+        .await
+        .unwrap();
+    let challenge = ports
+        .token_exchange_challenge(&discovered, "/gateway")
+        .await;
+    assert_eq!(challenge.status, 401);
+    assert!(challenge.headers.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case("www-authenticate") && value.contains("resource_metadata")
+    }));
+    drop(app);
+    let failed = ports
+        .has_user_oauth_token(&discovered, None)
+        .await
+        .unwrap_err();
+    assert_eq!(failed.status, 503);
+    assert_eq!(
+        ports
+            .preflight_token_exchange(&discovered, None, None, None)
+            .await
+            .unwrap_err()
+            .status,
+        503
+    );
+}
+
+#[tokio::test]
+async fn empty_initialize() {
+    let state = state_for(&master_key_config());
+    let _app = mount_public(Router::new(), &state);
+    let ports = ProdPorts::new(&state, Arc::clone(&McpState::shared(&state).backend));
+    let key = constructed_identity(Some(&SecretString::from("sk-key")), None, None).unwrap();
+    let names = ["unknown".to_owned()];
+    let mut scope = RequestScope {
+        auth: Some(&key),
+        mcp_servers: Some(&names),
+        client_ip: None,
+    };
+    let denied = ports
+        .refuse_empty_initialize(&[], &scope)
+        .await
+        .unwrap_err();
+    assert_eq!(denied.status, 403);
+    assert!(denied.detail.to_string().contains("unknown"));
+    scope.mcp_servers = None;
+    let aggregate = ports
+        .refuse_empty_initialize(&[], &scope)
+        .await
+        .unwrap_err();
+    assert!(
+        aggregate
+            .detail
+            .to_string()
+            .contains("no MCP servers granted")
+    );
+    scope.auth = None;
+    ports.refuse_empty_initialize(&[], &scope).await.unwrap();
+}

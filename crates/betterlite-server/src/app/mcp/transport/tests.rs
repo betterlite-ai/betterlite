@@ -1,0 +1,392 @@
+#![cfg(test)]
+
+use super::ports::ProdPorts;
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode, header};
+use axum::response::Response;
+use betterlite_auth::auth_cache::WriteOptions;
+use betterlite_auth::source_auth::source_identity;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_mcp::allowed_union::CacheValue;
+use betterlite_mcp::config_loader::ports::InstructionsCache as _;
+use betterlite_mcp::openapi_tools::{
+    output::OpenApiToolOutput, request_headers::OpenApiCallContext,
+};
+use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
+use betterlite_mcp::server_health::instructions::ServerInstructions as _;
+use betterlite_mcp::server_record::MCPServer;
+use betterlite_mcp::tool_registry::handler::{ToolHandler, ToolHandlerError};
+use betterlite_mcp::toolset_cache::{CachedToolset, ToolsetCache as _};
+use betterlite_prompts::arguments::json::Object;
+use betterlite_server_mcp::mcp::auth_challenge::ChallengePorts as _;
+use betterlite_server_mcp::mcp::session_registry::tracking::Tracking as _;
+use betterlite_server_mcp::mcp::transport_handler::TransportPorts as _;
+use futures_util::future::BoxFuture;
+use rmcp::{
+    ServerHandler,
+    model::{ProtocolVersion, ServerCapabilities, ServerConfig},
+    transport::streamable_http_server::{
+        StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
+    },
+};
+use rstest::rstest;
+use std::collections::BTreeMap;
+use std::slice;
+use std::sync::Arc;
+use tokio::{
+    net::TcpListener,
+    task::{JoinSet, yield_now},
+};
+use tower::ServiceExt as _;
+
+use crate::app::mcp::{
+    mount, mount_public, start, state::McpState, toolsets::cache::AuthToolsetCache,
+};
+use crate::app::tests::master_key_config;
+use crate::routes::tests::{ReplicaPair, router, state_for, state_over};
+use crate::state::ServerState;
+
+const INIT: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"tester","version":"1"}}}"#;
+const PROMPTS: &str = r#"{"jsonrpc":"2.0","id":2,"method":"prompts/list","params":{}}"#;
+
+pub(super) async fn install(state: &ServerState) {
+    let server = serde_json::from_str(r#"{"server_id":"inventory","name":"test_srv","transport":"http","url":"https://test.invalid","instructions":"Only read","available_on_public_internet":true,"allow_all_keys":true,"access_groups":["team"]}"#).unwrap();
+    let settings = RegistrySettings {
+        public_mcp_servers: Vec::new(),
+        public_hub_strict: false,
+        internal_ip_ranges: None,
+    };
+    *state.shared.mcp_registry.servers.write().await =
+        ServerRegistry::new(settings, vec![server], Vec::new());
+}
+
+async fn send(app: &Router, path: &str, body: &'static str) -> Response {
+    let request = Request::post(path)
+        .header(header::AUTHORIZATION, "Bearer sk-master")
+        .header(header::HOST, "gateway.example")
+        .header(header::ACCEPT, "application/json, text/event-stream")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-mcp-toolset-id", "forged")
+        .body(Body::from(body))
+        .unwrap();
+    app.clone().oneshot(request).await.unwrap()
+}
+
+async fn text(response: Response) -> String {
+    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+#[tokio::test]
+async fn enabled_outside_key_auth() {
+    let app = router(
+        state_for(&master_key_config()),
+        Router::new(),
+        Router::new(),
+    );
+    let request = Request::get("/mcp/enabled").body(Body::empty()).unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(text(response).await, r#"{"enabled":true}"#);
+}
+
+#[rstest]
+#[case::bare("/mcp")]
+#[case::slash("/mcp/")]
+#[case::scoped("/mcp/test_srv")]
+#[case::named("/test_srv/mcp")]
+#[case::group("/team/mcp")]
+#[tokio::test]
+async fn initialize_shared_session(#[case] path: &str) {
+    let state = state_for(&master_key_config());
+    install(&state).await;
+    let app = mount_public(Router::new(), &state);
+    let response = send(&app, path, INIT).await;
+    verify_session(&state, response, None).await;
+}
+
+async fn verify_session(state: &Arc<ServerState>, response: Response, expected: Option<&str>) {
+    assert_eq!(response.status(), StatusCode::OK);
+    let session = response.headers()["mcp-session-id"].to_str().unwrap();
+    let transport = &McpState::shared(state).transport;
+    let user = transport
+        .registry()
+        .session_auth(session)
+        .unwrap()
+        .snapshot();
+    assert_eq!(
+        source_identity(&user.user_api_key_auth.unwrap()).mcp_toolset_id,
+        expected
+    );
+    assert!(text(response).await.contains("Only read"));
+    transport.stop();
+}
+
+#[tokio::test]
+async fn proxy_refuses_prompts() {
+    let state = state_for(&master_key_config());
+    let app = mount_public(Router::new(), &state);
+    let response = send(&app, "/mcp/proxy", PROMPTS).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = text(response).await;
+    assert!(body.contains("-32601"), "{body}");
+    assert!(body.contains("Operation unavailable on /mcp/proxy"));
+    let normal = send(&app, "/mcp", PROMPTS).await;
+    assert!(text(normal).await.contains("prompts"));
+}
+
+#[rstest]
+#[case::toolset("/toolset/test-set/mcp", StatusCode::SERVICE_UNAVAILABLE)]
+#[case::missing("/unknown/mcp", StatusCode::NOT_FOUND)]
+#[case::sse("/mcp/sse/messages", StatusCode::BAD_REQUEST)]
+#[case::sse_slash("/mcp/sse/messages/", StatusCode::BAD_REQUEST)]
+#[tokio::test]
+async fn path_errors(#[case] path: &str, #[case] status: StatusCode) {
+    let state = state_for(&master_key_config());
+    let app = mount_public(Router::new(), &state);
+    assert_eq!(send(&app, path, INIT).await.status(), status);
+}
+
+#[tokio::test]
+async fn toolset_pins_resolved_id() {
+    let pair = ReplicaPair::open().await;
+    let state = state_over(&master_key_config(), Some(pair.stores.clone()));
+    install(&state).await;
+    seed_toolset(&state).await;
+    let app = mount_public(Router::new(), &state);
+    let ports = ProdPorts::new(&state, Arc::clone(&McpState::shared(&state).backend));
+    let allowed = ports.toolset_server_ids("id-12").await.unwrap();
+    assert_eq!(allowed.into_iter().collect::<Vec<_>>(), ["inventory"]);
+    let response = send(&app, "/toolset/curated/mcp", INIT).await;
+    verify_session(&state, response, Some("id-12")).await;
+    drop(app);
+    drop(state);
+    pair.close().await;
+}
+
+#[tokio::test]
+async fn live_allowlist() {
+    let state = state_for(&master_key_config());
+    let app = mount_public(Router::new(), &state);
+    assert_eq!(
+        send(&app, "/mcp/proxy", PROMPTS).await.status(),
+        StatusCode::OK
+    );
+    let config = &state.shared.general_settings.state.config;
+    let changes = serde_json::from_str(r#"{"mcp_allowed_clients":[{"alias":"app","value":"tool"}],"mcp_client_id_header":"x-client"}"#).unwrap();
+    config.lock().await.general_settings.load_yaml(changes);
+    let denied = send(&app, "/mcp/proxy", PROMPTS).await;
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    config
+        .lock()
+        .await
+        .general_settings
+        .load_yaml(BTreeMap::<String, JsonValue>::new());
+    assert_eq!(
+        send(&app, "/mcp/proxy", PROMPTS).await.status(),
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn cleanup_starts_and_stops() {
+    let state = state_for(&master_key_config());
+    let mcp = McpState::shared(&state);
+    let registry = mcp.transport.registry();
+    let count = Arc::strong_count(&registry);
+    start(&state).await;
+    start(&state).await;
+    yield_now().await;
+    assert_eq!(Arc::strong_count(&registry), count.checked_add(1).unwrap());
+    mcp.transport.stop();
+    yield_now().await;
+    assert_eq!(Arc::strong_count(&registry), count);
+}
+
+struct Reader;
+
+impl ServerHandler for Reader {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_protocol_version(ProtocolVersion::LATEST_WITH_INITIALIZE)
+            .with_instructions("Read upstream")
+    }
+}
+
+#[tokio::test]
+async fn upstream_instructions_survive_until_reload() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let service: StreamableHttpService<Reader, LocalSessionManager> = StreamableHttpService::new(
+        || Ok(Reader),
+        Arc::default(),
+        StreamableHttpServerConfig::default(),
+    );
+    let upstream = Router::new().nest_service("/read", service);
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move {
+        axum::serve(listener, upstream).await.unwrap();
+    });
+    let state = state_for(&master_key_config());
+    let mcp = McpState::shared(&state);
+    let mut server: MCPServer =
+        serde_json::from_str(r#"{"server_id":"inventory","name":"read","transport":"http"}"#)
+            .unwrap();
+    server.fields.url = Some(format!("http://{address}/read"));
+    let _app = mount_public(Router::new(), &state);
+    let ports = ProdPorts::new(&state, Arc::clone(&mcp.backend));
+    ports.cache_instructions(&server).await.unwrap();
+    assert_eq!(
+        mcp.instructions.merge(slice::from_ref(&server)).as_deref(),
+        Some("Read upstream")
+    );
+    tasks.shutdown().await;
+    mcp.instructions.warm(&server).await;
+    assert!(mcp.core.health.instructions_are_ready(&server));
+    assert_eq!(
+        mcp.instructions.merge(slice::from_ref(&server)).unwrap(),
+        "Read upstream"
+    );
+    mcp.core.registry.instructions.clear();
+    assert_eq!(mcp.instructions.merge(slice::from_ref(&server)), None);
+    assert!(!mcp.core.health.instructions_are_ready(&server));
+}
+
+#[tokio::test]
+async fn instruction_probe_skips() {
+    let state = state_for(&master_key_config());
+    let mcp = McpState::shared(&state);
+    for input in [
+        r#"{"server_id":"spec","name":"spec","transport":"http","spec_path":"openapi.json"}"#,
+        r#"{"server_id":"text","name":"text","transport":"http","instructions":"Read"}"#,
+        r#"{"server_id":"oauth","name":"oauth","transport":"http","auth_type":"oauth2","oauth2_flow":"authorization_code"}"#,
+    ] {
+        let server: MCPServer = serde_json::from_str(input).unwrap();
+        mcp.instructions.warm(&server).await;
+        assert!(
+            !mcp.core
+                .health
+                .last_probe_within_cooldown(&server.fields.server_id)
+        );
+    }
+}
+
+#[tokio::test]
+async fn legacy_sse_endpoints() {
+    let state = state_for(&master_key_config());
+    install(&state).await;
+    let app = mount_public(Router::new(), &state);
+    for path in ["/mcp/sse", "/mcp/sse/"] {
+        let request = Request::get(path)
+            .header(header::AUTHORIZATION, "Bearer sk-master")
+            .header(header::ACCEPT, "text/event-stream")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(
+            response.headers()[header::CONTENT_TYPE]
+                .to_str()
+                .unwrap()
+                .starts_with("text/event-stream")
+        );
+    }
+}
+
+#[tokio::test]
+async fn duplicate_authorization() {
+    let state = state_for(&master_key_config());
+    let app = mount_public(Router::new(), &state);
+    let request = Request::post("/mcp/")
+        .header(header::AUTHORIZATION, "Bearer sk-master")
+        .header(header::AUTHORIZATION, "Bearer sk-second")
+        .body(Body::from(INIT))
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        text(response)
+            .await
+            .to_lowercase()
+            .contains("authorization")
+    );
+}
+
+#[tokio::test]
+async fn shared_backend_lifetime() {
+    let state = state_for(&master_key_config());
+    let mcp = McpState::shared(&state);
+    let ports = ProdPorts::new(&state, Arc::clone(&mcp.backend));
+    let keyed = mount(Router::new(), &state);
+    let first = ports.tools().unwrap();
+    let public = mount_public(Router::new(), &state);
+    drop(keyed);
+    assert!(Arc::ptr_eq(&first, &ports.tools().unwrap()));
+    drop(first);
+    let response = send(&public, "/mcp/proxy", PROMPTS).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(text(response).await.contains("-32601"));
+    drop(public);
+    assert!(matches!(ports.tools(), Err(error) if error.status == 503));
+}
+
+async fn seed_toolset(state: &ServerState) {
+    let cache = AuthToolsetCache {
+        cache: Arc::clone(&state.shared.auth_cache),
+    };
+    let toolset = serde_json::from_str(r#"{"toolset_name":"curated","toolset_id":"id-12","tools":[{"server_id":"inventory","tool_name":"read"}]}"#).unwrap();
+    cache
+        .set(
+            "toolset_name:curated",
+            &CachedToolset::Found(toolset),
+            60.0_f64,
+        )
+        .await;
+    let permissions = CacheValue::Permissions(BTreeMap::from([(
+        "inventory".to_owned(),
+        vec!["read".to_owned()],
+    )]));
+    cache
+        .cache
+        .async_set(
+            Some("toolset_perms:id-12"),
+            &permissions,
+            WriteOptions::default(),
+        )
+        .await
+        .unwrap();
+}
+
+struct Orphan;
+
+impl ToolHandler for Orphan {
+    fn call<'call>(
+        &'call self,
+        _arguments: &'call Object,
+        _context: &'call OpenApiCallContext,
+    ) -> BoxFuture<'call, Result<OpenApiToolOutput, ToolHandlerError>> {
+        panic!("Orphaned tools cannot be dispatched")
+    }
+}
+
+#[tokio::test]
+async fn orphan_tool_failure() {
+    let state = state_for(&master_key_config());
+    let app = mount_public(Router::new(), &state);
+    state.shared.mcp_registry.tools.register_tool(
+        "serialize",
+        "Serialize",
+        Object::new(),
+        Arc::new(Orphan),
+    );
+    let body = r#"{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"serialize","arguments":{"obj":{}}}}"#;
+    let response = send(&app, "/mcp/", body).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let payload = text(response).await;
+    assert!(
+        payload.contains("MCP server for tool 'serialize' is not available"),
+        "{payload}"
+    );
+    assert!(payload.contains(r#""isError":true"#), "{payload}");
+}

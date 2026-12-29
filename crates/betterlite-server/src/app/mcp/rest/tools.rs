@@ -32,39 +32,75 @@ use axum::http::{StatusCode, header};
 use axum::middleware::map_response;
 use axum::response::{IntoResponse as _, Response};
 use axum::{Json, Router};
+use betterlite_auth::key_context::view::token_view;
 use betterlite_core::api::mcp_client_resources::settings::ResourceSettings;
 use betterlite_core::skills::search::SkillSearchIndex;
 use betterlite_http::proxy::limits::TransportLimits;
+use betterlite_mcp::access_group_servers::servers_from_access_groups;
 use betterlite_mcp::discovery_slots::clock::TokioClock;
 use betterlite_mcp::rest_access::error::RestAccessError;
+use betterlite_mcp::server_record::MCPServer;
 use betterlite_semantic::SemanticTextIndex;
 use betterlite_server_mcp::mcp::catalog_guard::prefix::PrefixPolicy;
+use betterlite_server_mcp::mcp::ops_auth::initialize::{InitializeAccess, check_access};
+use betterlite_server_mcp::mcp::ops_gateway::backend::ScopedCall;
+use betterlite_server_mcp::mcp::ops_scoping::denial::Denial;
 use betterlite_server_mcp::mcp::tool_call::limits::CallLimits;
 use betterlite_server_mcp::mcp::tool_listing::alerts::CatalogAlerts;
 use betterlite_server_mcp::{
     agent_endpoints::search::index::AgentSearchIndex,
     mcp::upstream_discovery::{Discovery, Lists, client::LiveClients},
 };
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use tokio::runtime::Handle;
 use tokio::sync::Mutex;
 use tokio_util::task::LocalPoolHandle;
 
-pub(super) struct Ports {
+pub(in crate::app::mcp) struct Ports {
     index: Mutex<SemanticTextIndex>,
     agent_index: AgentSearchIndex,
     skill_index: SkillSearchIndex,
     discovery: Discovery<LiveClients>,
-    state: Arc<ServerState>,
-    mcp: Arc<McpState>,
-    upstream: Arc<McpUpstream>,
-    sources: Arc<LiveAccessibleSources>,
+    pub(in crate::app::mcp) state: Arc<ServerState>,
+    pub(in crate::app::mcp) mcp: Arc<McpState>,
+    pub(in crate::app::mcp) upstream: Arc<McpUpstream>,
+    pub(in crate::app::mcp) sources: Arc<LiveAccessibleSources>,
     scan: ScanSettings,
     alerts: CatalogAlerts,
     hooks: Arc<ProxyLoggingHooks>,
     limits: CallLimits,
 }
 impl Ports {
+    pub(in crate::app::mcp) async fn group_members(&self, groups: &[String]) -> Vec<String> {
+        let store = tokens::rows(self)
+            .inspect_err(|error| tracing::warn!(%error, "MCP group database unavailable"))
+            .ok()
+            .flatten();
+        servers_from_access_groups(
+            &self.mcp.core.registry.servers,
+            store.as_ref(),
+            groups,
+            false,
+        )
+        .await
+        .inspect_err(|error| tracing::warn!(%error, "MCP group read failed"))
+        .unwrap_or_default()
+    }
+
+    pub(in crate::app::mcp) async fn check_initialize(
+        &self,
+        allowed: &[MCPServer],
+        call: ScopedCall<'_>,
+    ) -> Result<(), Denial> {
+        let access = InitializeAccess {
+            allowed,
+            has_api_key: call
+                .auth
+                .is_some_and(|auth| token_view(auth).api_key_present),
+            requested: call.names,
+        };
+        Box::pin(check_access(&access, catalog::denial(self, call))).await
+    }
     async fn access_snapshot(&self) -> Result<Snapshot<'_>, RestAccessError> {
         self.sources
             .snapshot()
@@ -81,7 +117,17 @@ impl Ports {
             .collect();
         scan
     }
-    pub(super) fn build(
+    pub(in crate::app::mcp) fn share(self) -> Arc<Self> {
+        let slot = Arc::clone(&self.mcp.backend);
+        let mut current = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(ports) = current.upgrade() {
+            return ports;
+        }
+        let ports = Arc::new(self);
+        *current = Arc::downgrade(&ports);
+        ports
+    }
+    pub(in crate::app::mcp) fn build(
         mcp: &Arc<McpState>,
         state: &Arc<ServerState>,
         upstream: &Arc<McpUpstream>,
@@ -143,7 +189,7 @@ fn scan_settings(state: &ServerState) -> ScanSettings {
     }
 }
 pub(super) fn router(services: Ports) -> Router {
-    let ports = Arc::new(services);
+    let ports = services.share();
     let state = &ports.state;
     let registry = &state.shared.mcp_registry;
     if Handle::try_current().is_ok() {

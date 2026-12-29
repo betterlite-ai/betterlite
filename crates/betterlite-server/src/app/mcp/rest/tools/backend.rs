@@ -8,8 +8,10 @@ use super::{
     pre_call::filter_headers,
     tokens::{Database, rows},
 };
+use crate::api::mcp_rest_tool_execution::failure::ToolCallFailure;
 use crate::api::{request_intake::IntakeCaller, request_setup::prepare};
 use crate::auth::master_database_auth::project;
+use crate::guardrails::callback_caps::errors::ProxyHookError;
 use async_trait::async_trait;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Uri};
 use betterlite_auth::master_database_auth::is_master_record;
@@ -47,6 +49,36 @@ where
     Error::Other {
         error_type: "MCPError".to_owned(),
         message: error.to_string(),
+    }
+}
+fn tool_failure(error: ToolCallFailure) -> Error {
+    match error {
+        ToolCallFailure::Http { status, detail, .. } => Error::Http { status, detail },
+        ToolCallFailure::UpstreamAuth(challenge) => Error::UpstreamAuth {
+            status: challenge.status_code,
+        },
+        ToolCallFailure::Internal {
+            error_type,
+            message,
+        } => Error::Other {
+            error_type,
+            message,
+        },
+        ToolCallFailure::MissingUserEnvVars(details) => Error::Other {
+            error_type: "MCPMissingUserEnvVarsError".to_owned(),
+            message: details.message,
+        },
+        ToolCallFailure::GuardrailRaised(block) => {
+            Error::Guardrail(ProxyHookError::GuardrailRaised {
+                message: block.message,
+                guardrail_name: block.guardrail_name,
+                status: 400,
+                blocked_content: true,
+            })
+        }
+        other @ (ToolCallFailure::BlockedPii(_)
+        | ToolCallFailure::ModifyResponse(_)
+        | ToolCallFailure::Serialization(_)) => failure(other),
     }
 }
 fn take_auth(call: &mut DetailCall<'_>) -> Option<AuthValue> {
@@ -108,7 +140,7 @@ macro_rules! invoke {
             wire_compat: $call.wire_compat,
             start_time: $call.start_time,
         });
-        execute($ports, input).await.map_err(failure)
+        execute($ports, input).await.map_err(tool_failure)
     }};
 }
 type CatalogReply = Result<AggregateToolListing<MCPTool>, Error>;
@@ -223,4 +255,30 @@ impl GatewayBackend for Ports {
             prepare(&self.state, &caller, &body).map_err(|error| failure(error.message))?;
         Ok(callback_data(&result.data))
     }
+}
+
+// GatewayOperations owns its generic backend, while the routes keep one set of indices and hooks.
+macro_rules! borrowed_backend {
+    ($($method:ident($($name:ident: $arg:ty),*) -> $reply:ty;)+) => {
+        #[async_trait]
+        impl GatewayBackend for &Ports {
+            $(async fn $method(&self, $($name: $arg),*) -> $reply {
+                <Ports as GatewayBackend>::$method(*self, $($name),*).await
+            })+
+        }
+    };
+}
+
+borrowed_backend! {
+    list_tools(call: ListingCall<'_>, log: bool) -> CatalogReply;
+    discover(kind: DiscoveryKind, call: ListingCall<'_>) -> DiscoveryItems;
+    call_scope(call: ScopedCall<'_>) -> Result<Vec<MCPServer>, Error>;
+    request_scope(call: ScopedCall<'_>) -> Result<Vec<MCPServer>, Error>;
+    denial(call: ScopedCall<'_>) -> Error;
+    get_prompt(call: DetailCall<'_>, params: GetPromptRequestParams) -> Result<GetPromptResult, Error>;
+    read_resource(call: DetailCall<'_>, url: Url) -> ResourceReply;
+    call_tool(call: ToolCall<'_>, progress: Option<&dyn ProgressSink>) -> Result<ToolCallResult, Error>;
+    execute_tool(call: ExecuteCall<'_>, progress: Option<&dyn ProgressSink>) -> Result<ToolCallResult, Error>;
+    dispatch_virtual(call: VirtualCall<'_>) -> VirtualReply;
+    enrich_logging(call: EnrichCall<'_>) -> Result<RequestData, Error>;
 }

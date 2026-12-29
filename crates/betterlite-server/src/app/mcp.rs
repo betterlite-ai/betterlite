@@ -35,13 +35,14 @@ pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
 }
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
-    drop(McpState::shared(state));
+    let router_with_transport = router.merge(transport::routes(state));
     // the consent page is unauthenticated on the GET and checks the UI cookie itself on the POST, so it sits outside the auth layers
-    router.merge(mcp_byok_consent::routes(state))
+    router_with_transport.merge(mcp_byok_consent::routes(state))
 }
 
 pub async fn start(state: &Arc<ServerState>) {
     let mcp = McpState::shared(state);
+    mcp.transport.start();
     let registry = &mcp.core.registry;
     let servers: Vec<MCPServer> = registry
         .servers
