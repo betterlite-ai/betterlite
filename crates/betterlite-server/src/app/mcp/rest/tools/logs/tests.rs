@@ -378,7 +378,7 @@ impl PreCallKey for Exhausted {
 }
 
 #[async_trait]
-impl PreCallHooks<Exhausted> for Exhausted {
+impl PreCallHooks<Self> for Exhausted {
     async fn pre_call_hook(
         &self,
         _key: &Self,
@@ -386,13 +386,14 @@ impl PreCallHooks<Exhausted> for Exhausted {
         _route_type: RouteType,
         _skip_guardrails: bool,
     ) -> Result<JsonMap, PreCallFailure> {
-        data.insert("metadata".to_owned(), serde_json::json!({"tags":["spent"]}));
+        let metadata = serde_json::from_str(r#"{"tags":["spent"]}"#).unwrap();
+        data.insert("metadata".to_owned(), metadata);
         Ok(data)
     }
 }
 
 #[async_trait]
-impl TagBudgets<Exhausted> for Exhausted {
+impl TagBudgets<Self> for Exhausted {
     async fn skips_budget(&self, _route: &str, _model: &RequestModel) -> bool {
         false
     }

@@ -237,16 +237,15 @@ impl ServerHandler for Catalog {
         .with_protocol_version(ProtocolVersion::LATEST_WITH_INITIALIZE)
     }
 
-    async fn call_tool(
+    fn call_tool(
         &self,
         request: CallToolRequestParams,
         _context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResponse, ErrorData> {
+    ) -> impl Future<Output = Result<CallToolResponse, ErrorData>> {
         assert_eq!(request.name, "serialize");
         let content = ContentBlock::text("serialized by toolsrv");
-        Ok(CallToolResponse::Complete(CallToolResult::success(vec![
-            content,
-        ])))
+        let result = CallToolResult::success(vec![content]);
+        ready(Ok(CallToolResponse::Complete(result)))
     }
     fn list_prompts(
         &self,
