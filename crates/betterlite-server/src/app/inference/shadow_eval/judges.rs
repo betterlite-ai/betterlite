@@ -1,27 +1,42 @@
 use std::sync::{Arc, PoisonError};
+use std::time::Instant;
 
 use async_trait::async_trait;
+use betterlite_logging::logging_state::updates::{CallUpdate, update_environment_variables};
 use betterlite_models::decisions::Json;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
 use betterlite_sdk::call_wrapper::metadata::{MetadataUpdate, update_answer};
-use betterlite_sdk::call_wrapper::ports::CallTimes;
+use betterlite_sdk::call_wrapper::ports::{CallTimes, WrapperClock as _};
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
-use betterlite_sdk::router_completion::{RouterCompletion, RouterCompletionParts};
+use betterlite_sdk::call_wrapper::target::CallTarget as _;
+use betterlite_sdk::completion_call::request::dispatch_model_id;
+use betterlite_sdk::completion_call::target_async::AsyncCompletionTarget;
+use betterlite_sdk::completion_request::ports::{CompletionLogging, EnvironmentUpdate};
+use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_server_inference::judge_targets::call::JudgeCall;
 use betterlite_server_inference::judge_targets::error::JudgeDispatchError;
 use betterlite_server_inference::judge_targets::router::JudgeRouter;
 use betterlite_server_inference::judge_targets::sdk::JudgeSdk;
+use betterlite_server_ops::policy_catalog_routes::sdk::ports::{Deadline, Runtime};
 
 use super::leg_logging::LegLogging;
 use super::router_call::routed_body;
-use super::{ShadowRoutersError, shadow_routers};
+use super::{ShadowRoutersError, build_logging};
+use crate::app::inference::attempt_metadata::AttemptMetadata;
+use crate::app::inference::completion_target::Client;
+use crate::app::inference::completion_target::targets::DeploymentPick as _;
+use crate::app::inference::route_ports::router_metadata;
+use crate::app::inference::router_completion::RouterPortError;
+use crate::app::inference::router_completion::chat_target::{ChatTarget, Leg, record_attempt};
+use crate::server::chat_setup::entry::RowInputs;
 use crate::state::ServerState;
 
 const ROUTER_STREAM: &str = "the judge router call answered a stream";
 const SDK_STREAM: &str = "the judge SDK call answered a stream";
+const ASYNC_CALL: &str = "acompletion";
 
 // the router judge keeps the router it was resolved from, so one judge call never mixes two routers
 pub struct RouterJudge {
@@ -32,8 +47,9 @@ pub struct RouterJudge {
 
 // litellm.acompletion for a public model name no deployment serves
 pub struct SdkJudge {
-    // Calling the shared ChatTarget directly skips deployment selection but keeps its clients and pricing.
-    parts: Arc<RouterCompletionParts>,
+    target: ChatTarget,
+    metadata: AttemptMetadata,
+    runtime: Runtime,
     logging: Arc<LegLogging>,
 }
 
@@ -43,10 +59,26 @@ enum JudgeArm<'arm> {
 }
 
 pub fn judge_sdk(state: &Arc<ServerState>) -> Result<SdkJudge, ShadowRoutersError> {
-    let routers = shadow_routers(state)?;
+    let calls = state.chat_calls().map_err(RouterPortError::Calls)?;
+    let rows = RowInputs::new(
+        &state.config,
+        state.shared.environment.clone(),
+        Arc::clone(&calls.executor.model_cost),
+        Arc::clone(&state.azure_runtime.composition),
+    );
+    let target = ChatTarget {
+        client: Arc::new(Client::over_calls(state, calls)),
+        rows: Arc::new(rows),
+        leg: Leg::Async,
+    };
     Ok(SdkJudge {
-        parts: routers.completion.parts,
-        logging: routers.logging,
+        target,
+        metadata: router_metadata(state)
+            .map_err(|error| ShadowRoutersError::Metadata(Box::new(error)))?,
+        runtime: Runtime {
+            start: Instant::now(),
+        },
+        logging: build_logging(state)?,
     })
 }
 
@@ -96,37 +128,81 @@ impl JudgeSdk for SdkJudge {
     }
 }
 
+// main.py marks the logging object asynchronous only when the provider environment is ready.
+struct JudgeEnvironment<'call>(&'call LoggingHandle);
+
+impl CompletionLogging for JudgeEnvironment<'_> {
+    fn update_environment(&self, update: &EnvironmentUpdate<'_>) {
+        let provider = update
+            .custom_llm_provider
+            .map_or(Json::Null, |name| Json::Text(name.to_owned()));
+        let params = RequestMap::from([
+            (ASYNC_CALL.to_owned(), Json::Bool(true)),
+            ("custom_llm_provider".to_owned(), provider.clone()),
+        ]);
+        let details = CallUpdate {
+            model: Some(update.model.to_owned()),
+            user: update.user.map(str::to_owned),
+            optional_params: update.optional_params.clone(),
+            additional_params: RequestMap::from([("custom_llm_provider".to_owned(), provider)]),
+        };
+        let mut state = self.0.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Err(error) = update_environment_variables(&mut state, &params, details) {
+            tracing::error!(%error, "could not record the judge environment");
+        }
+    }
+}
+
 impl SdkJudge {
+    // ChatTarget's direct path uses a no-op logging port. Bind this leg to the SDK preparation step.
+    async fn call(
+        &self,
+        handle: &LoggingHandle,
+        arguments: &RequestMap,
+    ) -> Result<CallOutcome, CallError> {
+        record_attempt(handle, arguments)?;
+        let mut deployment = self.target.pick(arguments)?;
+        deployment.model_id = dispatch_model_id(arguments, &deployment.model_id);
+        let client = &self.target.client;
+        let bridge = client.bridge();
+        let deadline = Deadline(deployment.timeout);
+        let environment = JudgeEnvironment(handle);
+        let calls = Arc::clone(&client.calls);
+        let mut inner = client.target(deployment, &bridge, &deadline, calls)?;
+        inner.ports.logging = &environment;
+        let completion = AsyncCompletionTarget {
+            inner,
+            callbacks: &[],
+            fake_stream: &self.runtime,
+        };
+        completion.call(arguments.clone(), Some(handle)).await
+    }
+
     async fn dispatch(
         &self,
         handle: &LoggingHandle,
         arguments: &RequestMap,
     ) -> Result<Json, JudgeDispatchError> {
-        let target = &self.parts.async_target;
         let (start, model) = {
-            let mut state = handle.state.lock().unwrap_or_else(PoisonError::into_inner);
-            // Only a routed attempt sets this flag itself. Without it, failure also delivers to sync loggers.
-            state
-                .litellm_params
-                .insert(target.name().to_owned(), Json::Bool(true));
+            let state = handle.state.lock().unwrap_or_else(PoisonError::into_inner);
             (state.start_time, state.model.clone())
         };
-        let outcome = target.call(arguments.clone(), Some(handle)).await;
+        let outcome = self.call(handle, arguments).await;
         let times = CallTimes {
             start,
-            end: self.parts.clock.now(),
+            end: self.runtime.now(),
         };
         let error = match outcome {
             Ok(CallOutcome::Response(mut body)) => {
                 let update = MetadataUpdate {
                     logging: Some(handle),
-                    call_type: target.name(),
+                    call_type: ASYNC_CALL,
                     model: Some(&model),
                     request: arguments,
                     times,
                     answer: None,
                 };
-                update_answer(self.parts.metadata.as_ref(), &mut body, update).await;
+                update_answer(&self.metadata, &mut body, update).await;
                 return Ok(self.logging.served(handle, body, times.end));
             }
             Ok(CallOutcome::ChatStream(_) | CallOutcome::ResponsesStream(_)) => {

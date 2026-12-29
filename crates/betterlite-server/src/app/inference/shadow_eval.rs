@@ -21,6 +21,7 @@ use self::judges::RouterJudge;
 use self::leg_logging::LegLogging;
 use self::router_shadow::RouterShadow;
 use crate::app::inference::failure_logging::FailureExit;
+use crate::app::inference::router_calls::error::RouterCallsError;
 use crate::app::inference::router_completion::{RouterPortError, router_completion};
 use crate::app::inference::success_logging::SuccessExit;
 use crate::server::ServerError;
@@ -30,6 +31,8 @@ use crate::state::ServerState;
 pub enum ShadowRoutersError {
     #[error(transparent)]
     Completion(#[from] RouterPortError),
+    #[error("the judge's response metadata could not be built: {0}")]
+    Metadata(#[source] Box<RouterCallsError>),
     #[error("the logging wiring did not start: {0}")]
     Wiring(#[source] Box<ServerError>),
     #[error("the redaction patterns did not compile: {0}")]
@@ -43,8 +46,7 @@ pub struct ShadowRouters {
     pub(crate) logging: Arc<LegLogging>,
 }
 
-pub fn shadow_routers(state: &Arc<ServerState>) -> Result<ShadowRouters, ShadowRoutersError> {
-    let completion = router_completion(state)?.completion;
+fn build_logging(state: &Arc<ServerState>) -> Result<Arc<LegLogging>, ShadowRoutersError> {
     let logging = LegLogging {
         success: SuccessExit::for_server(state)
             .map_err(|error| ShadowRoutersError::Wiring(Box::new(error)))?,
@@ -54,11 +56,16 @@ pub fn shadow_routers(state: &Arc<ServerState>) -> Result<ShadowRouters, ShadowR
         redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
             .map_err(ShadowRoutersError::Redaction)?,
     };
+    Ok(Arc::new(logging))
+}
+
+pub fn shadow_routers(state: &Arc<ServerState>) -> Result<ShadowRouters, ShadowRoutersError> {
+    let completion = router_completion(state)?.completion;
     let handle = Arc::clone(&state.shared.router);
     Ok(ShadowRouters {
         source: handle,
         completion,
-        logging: Arc::new(logging),
+        logging: build_logging(state)?,
     })
 }
 

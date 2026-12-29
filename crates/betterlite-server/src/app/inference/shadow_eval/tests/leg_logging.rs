@@ -41,14 +41,15 @@ const BILLED: &str = r#"{"id":"answer","model":"gpt-4o","created":1,"object":"ch
 const LIMITED: &str = r#"{"error":{"message":"Rate limit reached","type":"rate_limit_error"}}"#;
 
 #[derive(Debug)]
-struct CallIds {
-    details: Option<Json>,
-    params: Option<Json>,
+struct SuccessDetails {
+    call_id: Option<Json>,
+    parameter_id: Option<Json>,
+    acompletion: Option<Json>,
 }
 
 #[derive(Debug)]
 enum Delivery {
-    Success(Arc<LoggerEvent>, CallIds),
+    Success(Arc<LoggerEvent>, Box<SuccessDetails>),
     Failure(Arc<LoggerEvent>),
     SyncFailure(Arc<LoggerEvent>),
 }
@@ -74,11 +75,15 @@ impl CallbackLogger for Recorder {
         let Some(Json::Object(params)) = call.call_details.get("litellm_params") else {
             panic!("missing callback parameters");
         };
-        let ids = CallIds {
-            details: call.call_details.get("litellm_call_id").cloned(),
-            params: params.get("litellm_call_id").cloned(),
-        };
-        self.0.lock().unwrap().push(Delivery::Success(event, ids));
+        let details = Box::new(SuccessDetails {
+            call_id: call.call_details.get("litellm_call_id").cloned(),
+            parameter_id: params.get("litellm_call_id").cloned(),
+            acompletion: params.get("acompletion").cloned(),
+        });
+        self.0
+            .lock()
+            .unwrap()
+            .push(Delivery::Success(event, details));
         Ok(())
     }
 
@@ -203,7 +208,7 @@ fn assert_forwarded_identity(logged: &LoggerEvent, origin: &str) {
 }
 
 fn assert_billed(events: &[Delivery], origin: &str, body: &Json, dispatch: &str) {
-    let [Delivery::Success(logged, ids)] = events else {
+    let [Delivery::Success(logged, details)] = events else {
         panic!("expected exactly one success, got {events:?}");
     };
     assert_forwarded_identity(logged, origin);
@@ -217,8 +222,9 @@ fn assert_billed(events: &[Delivery], origin: &str, body: &Json, dispatch: &str)
     };
     let id = logged.payload.litellm_call_id.as_deref().unwrap();
     let expected = Json::Text(id.to_owned());
-    assert_eq!(ids.details.as_ref(), Some(&expected));
-    assert_eq!(ids.params.as_ref(), Some(&expected));
+    assert_eq!(details.acompletion, Some(Json::Bool(true)));
+    assert_eq!(details.call_id.as_ref(), Some(&expected));
+    assert_eq!(details.parameter_id.as_ref(), Some(&expected));
     assert_eq!(hidden.get("litellm_call_id"), Some(&expected));
     assert!(
         dispatch
