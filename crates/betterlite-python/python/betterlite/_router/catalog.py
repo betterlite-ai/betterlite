@@ -16,17 +16,16 @@ from betterlite.types import router as models
 from betterlite.types.router import CatalogRow, Deployment, RetryPolicy
 from betterlite.types.utils.base import Dumpable, InitValue
 
-
 class _Attributes(BaseModel):
     num_retries: int
     max_retries: int | None = None
-    timeout: float
+    timeout: int | float
     retry_policy: RetryPolicy | None
-    fallbacks: list[JsonValue] | None
-    context_window_fallbacks: list[JsonValue] | None
+    fallbacks: settings.Fallbacks
+    context_window_fallbacks: settings.Fallbacks
     routing_strategy: str | None
     allowed_fails: int
-    cooldown_time: float
+    cooldown_time: int | float
     retry_after: int
     model_group_alias: dict[str, str | models.RouterModelGroupAliasItem] | None
     model_group_retry_policy: dict[str, RetryPolicy] | None
@@ -35,11 +34,11 @@ class _Attributes(BaseModel):
     enable_weighted_failover: bool
     tag_routing_prefix: str | None
 
-
 class _Span(Protocol):
     def is_recording(self) -> bool: ...
 
-
+_ARGS, _GROUPS, _ALIAS = "routing_strategy_args", "routing_groups", "model_group_alias"
+_Value: TypeAlias = InitValue | models.RoutingStrategy
 _Field: TypeAlias = BaseModel | JsonValue | _Span
 _Bucket: TypeAlias = Mapping[str, _Field | Mapping[str, _Field]]
 _Request: TypeAlias = Mapping[str, JsonValue | _Bucket | models.RoutingStrategy | set[str] | _Span]
@@ -52,12 +51,12 @@ _ACCESS: Final[TypeAdapter[dict[str, list[str]]]] = TypeAdapter(dict[str, list[s
 _CATALOG: Final[TypeAdapter[_Catalog]] = TypeAdapter(_Catalog)
 _ROW: Final[TypeAdapter[CatalogRow]] = TypeAdapter(CatalogRow)
 _INFO: Final[TypeAdapter[dict[str, JsonValue] | None]] = TypeAdapter(dict[str, JsonValue] | None)
+_TEXT: Final[TypeAdapter[str | None]] = TypeAdapter(str | None)
 _NAMES: Final[TypeAdapter[list[str]]] = TypeAdapter(list[str])
 _FOUND: Final[TypeAdapter[bool]] = TypeAdapter(bool)
 _DEPLOYMENT: Final[TypeAdapter[Deployment | None]] = TypeAdapter(Deployment | None)
 _GROUP: Final[TypeAdapter[models.ModelGroupInfo | None]] = TypeAdapter(models.ModelGroupInfo | None)
 _LIMIT: Final[TypeAdapter[_Limit]] = TypeAdapter(_Limit)
-
 
 @contextmanager
 def _selection_errors() -> Generator[None, None, None]:
@@ -72,7 +71,6 @@ def _selection_errors() -> Generator[None, None, None]:
             model, cooldown_time=delay, enable_pre_call_checks=checks,
             cooldown_list=cooling, model_ids=ids,
         ) from error
-
 
 def _selection(model: str, messages: Messages | None, inputs: str | list[JsonValue] | None,
                request: _Request, *, specific: bool | None) -> str:
@@ -102,11 +100,10 @@ def _selection(model: str, messages: Messages | None, inputs: str | list[JsonVal
     exclude = {"request_kwargs": {"litellm_params": {"metadata": {_PARENT}}}}
     return to_json(payload, exclude=exclude).decode()
 
-
 class RouterCatalog:
     _native_router: NativeRouter
     _prefix: str | None = None
-    _ready = False
+    routing_strategy_args: dict[str, JsonValue] | None
 
     @property
     def tag_routing_prefix(self) -> str | None:
@@ -114,12 +111,8 @@ class RouterCatalog:
 
     @tag_routing_prefix.setter
     def tag_routing_prefix(self, value: str | None) -> None:
-        # A catalog refresh writes the already published prefix back through this setter.
-        if (self._ready and self._prefix != value
-                and self.get_settings()["tag_routing_prefix"] != value):
+        if self._prefix != value:
             self.update_settings(tag_routing_prefix=value)
-        else:
-            self._prefix = value
 
     @property
     def retry_policy(self) -> RetryPolicy | None:
@@ -127,49 +120,42 @@ class RouterCatalog:
 
     @retry_policy.setter
     def retry_policy(self, value: RetryPolicy | None) -> None:
-        if self._ready:
-            self.update_settings(retry_policy=value)
-        else:
-            self._retry_policy = value
+        with native_errors():
+            self._publish(to_json([("retry_policy", value)]).decode())
+        self._retry_policy = value
 
-    @property
-    def routing_strategy_args(self) -> dict[str, JsonValue] | None:
-        return self._strategy_args
-
-    @routing_strategy_args.setter
-    def routing_strategy_args(self, value: dict[str, JsonValue] | None) -> None:
-        if self._ready:
-            self.update_settings(routing_strategy_args=value)
-            return
-        # This is the last catalog field set before apply_default_settings can open a reader.
-        self._strategy_args = value
+    def _init_catalog(self) -> None:
         cfg = _Attributes.model_validate(self, from_attributes=True)
-        data = cfg.model_dump_json(exclude_unset=True)
+        data = cfg.model_dump_json(include=cfg.model_fields_set)
         self._catalog = NativeRouterCatalog(self._native_router, data)
-        self._ready = True
+        self._publish = self._catalog.update_settings
 
     @contextmanager
     def _change(self) -> Generator[NativeRouterCatalog, None, None]:
         with native_errors():
-            live = self._catalog
+            yield (live := self._catalog)
+            self.model_list, self.model_names, _ = _CATALOG.validate_json(live.attributes())
+
+    def update_settings(self, **kwargs: _Value) -> None:
+        values: dict[str, _Value] = {**self.get_settings()}
+        with native_errors():
             try:
-                yield live
+                self._apply(values, kwargs)
             finally:
-                self.model_list, self.model_names, cfg = _CATALOG.validate_json(live.attributes())
+                cfg = _Attributes.model_validate(values)
                 self.num_retries, self.allowed_fails = cfg.num_retries, cfg.allowed_fails
                 self.timeout, self.cooldown_time = cfg.timeout, cfg.cooldown_time
                 if "max_retries" in cfg.model_fields_set:
                     self.max_retries = cfg.max_retries
                 self.model_group_alias = cfg.model_group_alias
-                self._strategy_args = cfg.routing_strategy_args
                 self.model_group_retry_policy = cfg.model_group_retry_policy
                 self.enable_tag_filtering = cfg.enable_tag_filtering
                 self.enable_weighted_failover = cfg.enable_weighted_failover
-                self.tag_routing_prefix, self.retry_after = cfg.tag_routing_prefix, cfg.retry_after
-                self.routing_strategy, self._retry_policy = cfg.routing_strategy, cfg.retry_policy
+                self._prefix, self.retry_after = cfg.tag_routing_prefix, cfg.retry_after
+                self._retry_policy = cfg.retry_policy
                 regular, context = cfg.fallbacks, cfg.context_window_fallbacks
-                self.fallbacks = [] if regular is None else regular
-                self.context_window_fallbacks = [] if context is None else context
+                self.fallbacks = settings.Omitted() if regular is None else regular
+                self.context_window_fallbacks = settings.Omitted() if context is None else context
 
     def set_model_list(self, model_list: Sequence[Mapping[str, CallValue]]) -> None:
         text = settings.settings_text(inspect.Signature(), model_list=model_list)
@@ -215,12 +201,14 @@ class RouterCatalog:
 
     def get_model_names(self, team_id: str | None = None) -> list[str]:
         with native_errors():
-            return _NAMES.validate_json(self._catalog.model_names(json.dumps(team_id)))
+            rows = _NAMES.validate_json(self._catalog.model_names(json.dumps(team_id)))
+            return sorted(rows, key=settings.AliasOrder(self.model_group_alias).__getitem__)
 
     def get_model_list(self, model_name: str | None = None, team_id: str | None = None) -> _Rows:
         with native_errors():
             rows = self._catalog.model_list(json.dumps(model_name), json.dumps(team_id))
-            return _ROWS.validate_json(rows)
+            order = settings.AliasOrder(self.model_group_alias)
+            return sorted(_ROWS.validate_json(rows), key=order.rank)
 
     def get_model_access_groups(
         self, model_name: str | None = None, model_access_group: str | None = None,
@@ -232,20 +220,54 @@ class RouterCatalog:
     def get_settings(self) -> dict[str, JsonValue | RetryPolicy]:
         with native_errors():
             raw = JSON_OBJECT.validate_json(self._catalog.get_settings())
-        answer: dict[str, JsonValue | RetryPolicy] = {**raw}
-        if raw["retry_policy"] is not None:
-            answer["retry_policy"] = RetryPolicy.model_validate(raw["retry_policy"])
+        cfg = _Attributes.model_validate(self, from_attributes=True)
+        answer: dict[str, JsonValue | RetryPolicy] = cfg.model_dump(include=cfg.model_fields_set)
+        answer.update(retry_policy=self.retry_policy, routing_groups=raw[_GROUPS])
         match raw["routing_strategy_args"]:
-            case str() as encoded:
+            case str() as encoded if self.routing_strategy == "latency-based-routing":
                 answer["routing_strategy_args"] = JSON_OBJECT.validate_json(encoded)
             case object():
                 pass
         return answer
 
-    def update_settings(self, **kwargs: InitValue | models.RoutingStrategy) -> None:
-        pairs: list[tuple[str, InitValue | models.RoutingStrategy]] = list(kwargs.items())
-        with self._change() as catalog:
-            catalog.update_settings(to_json(pairs).decode())
+    def _strategy(self, strategy: str | None, args: _Value) -> None:
+        # Init reads the first args pair. Repeating the saved value defers reactivation.
+        saved = (_ARGS, self.routing_strategy_args)
+        pairs = [("routing_strategy", strategy), (_ARGS, args), saved, saved]
+        try:
+            self._publish(to_json(pairs).decode())
+        except NativeError:
+            # The native pass also checks the old groups. Validate against final aliases below.
+            current = JSON_OBJECT.validate_json(self._catalog.get_settings())
+            if current["routing_strategy"] != strategy:
+                raise
+        self.routing_strategy = strategy
+
+    def _apply(self, values: dict[str, _Value], kwargs: dict[str, _Value]) -> None:
+        previous = self.routing_strategy_args
+        for name, value in kwargs.items():
+            if name == _ARGS:
+                args = _INFO.validate_python(value)
+                self._publish(to_json([(name, args)] * 2).decode())
+                self.routing_strategy_args = args
+            elif name == "routing_strategy":
+                strategy = _TEXT.validate_json(to_json(value))
+                if self.routing_strategy != strategy:
+                    if JSON_OBJECT.validate_json(self._catalog.get_settings())[name] == strategy:
+                        self._strategy(self.routing_strategy, previous)
+                    self._strategy(strategy, kwargs.get(_ARGS))
+            elif name in _Attributes.model_fields or name == "optional_pre_call_checks":
+                if name in {_ALIAS, "tag_routing_prefix"}:
+                    _Attributes.model_validate({**values, name: value})
+                self._publish(to_json([(name, value)]).decode())
+                raw = JSON_OBJECT.validate_json(self._catalog.get_settings())
+                values[name] = value if name == _ALIAS else raw.get(name)
+        if self.routing_strategy_args != previous:
+            current = (_ARGS, self.routing_strategy_args)
+            self._publish(to_json([current, (_ARGS, previous), current]).decode())
+        if values["routing_strategy"] != self.routing_strategy or _GROUPS in kwargs:
+            groups = kwargs[_GROUPS] if _GROUPS in kwargs else values[_GROUPS]
+            self._publish(to_json([(_ALIAS, values[_ALIAS]), (_GROUPS, groups)]).decode())
 
     def get_available_deployment(
         self, model: str, messages: Messages | None = None,

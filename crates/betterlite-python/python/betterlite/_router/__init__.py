@@ -18,6 +18,7 @@ from betterlite._router.chat import router_chat
 from betterlite._router.endpoint_table import chat_arguments
 from betterlite._router.endpoints import RouterEndpoints
 from betterlite._router_types import RetryPolicy, RouterGeneralSettings, RouterModelGroupAliasItem
+from betterlite._settings.callbacks import _async_failure_callback, _async_success_callback
 from betterlite._settings.env import env_number
 from betterlite._tool_calls import TOOL_CALLS
 from betterlite.types.router import CatalogRow, DeploymentCatalog
@@ -165,7 +166,7 @@ class Router(RouterCalls, RouterEndpoints, RouterCatalog):
         )
         self.chat = router_chat(self.default_litellm_params, self)
         self.num_retries = _DEFAULT_RETRIES if retries is None else retries
-        self.retry_policy = (
+        self._retry_policy = (
             None if retry_policy is None else RetryPolicy.model_validate(retry_policy)
         )
         self.allowed_fails = betterlite.allowed_fails if allowed_fails is None else allowed_fails
@@ -194,6 +195,7 @@ class Router(RouterCalls, RouterEndpoints, RouterCatalog):
             RouterGeneralSettings() if router_general_settings is None
             else router_general_settings.model_copy(deep=True)
         )
+        self._init_catalog()
         self.apply_default_settings()
 
     def _apply_options(self, options: settings.RouterOptions) -> None:
@@ -206,7 +208,7 @@ class Router(RouterCalls, RouterEndpoints, RouterCatalog):
         self.enable_pre_call_checks = options["enable_pre_call_checks"]
         self.enable_tag_filtering = options["enable_tag_filtering"]
         self.tag_filtering_match_any = options["tag_filtering_match_any"]
-        self.tag_routing_prefix = options["tag_routing_prefix"]
+        self._prefix = options["tag_routing_prefix"]
         self.assistants_config = options["assistants_config"]
         tools, guards = deepcopy(options["search_tools"]), deepcopy(options["guardrail_list"])
         plugins = options["plugins"]
@@ -274,9 +276,13 @@ class Router(RouterCalls, RouterEndpoints, RouterCatalog):
         pass
 
     def flush_cache(self) -> None:
-        pass
+        betterlite.cache = None
+        self.cache.flush_cache()
 
     def reset(self) -> None:
+        betterlite.success_callback, betterlite.failure_callback = [], []
+        _async_success_callback.clear()
+        _async_failure_callback.clear()
         self.retry_policy = None
         self.flush_cache()
 

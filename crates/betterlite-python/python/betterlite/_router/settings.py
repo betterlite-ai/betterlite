@@ -3,9 +3,9 @@ import inspect
 import json
 import os
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from copy import deepcopy
-from typing import Final, Literal, TypeAlias
+from typing import Annotated, Final, Literal, TypeAlias
 
 import pydantic
 from pydantic import BaseModel, ConfigDict, InstanceOf, JsonValue, TypeAdapter
@@ -25,8 +25,9 @@ from betterlite.types.utils.base import InitValue
 
 __all__ = [
     "CONTENT_FALLBACKS", "CONTEXT_FALLBACKS", "DEFAULT_GENERAL", "DEFAULT_TIMEOUT", "FALLBACKS",
-    "RouterOptions", "Strategies", "call_defaults", "call_values", "deployment_id", "fallback_list",
-    "native_router", "normalize_strategy", "ptu_pricing", "settings_text", "timeouts",
+    "AliasOrder", "Fallbacks", "Omitted", "RouterOptions", "Strategies", "call_defaults",
+    "call_values", "deployment_id", "fallback_list", "native_router", "normalize_strategy",
+    "ptu_pricing", "settings_text", "timeouts",
 ]
 
 DEFAULT_GENERAL: Final[RouterGeneralSettings] = RouterGeneralSettings()
@@ -42,24 +43,20 @@ _CALLBACKS: Final = frozenset({
     "auto_router_capability_limit", "fallback_access_check", "fallback_budget_check", "plugins",
 })
 
-
 @pydantic.with_config(ConfigDict(extra="allow", hide_input_in_errors=True))
 class _InputRow(TypedDict):
     model_name: str
     litellm_params: dict[str, _Param | type[BaseModel] | InstanceOf[Exception]]
     model_info: NotRequired[InstanceOf[Mapping[str, _Param]] | InstanceOf[models.ModelInfo] | None]
 
-
-_ROWS: Final[TypeAdapter[list[_InputRow]]] = TypeAdapter(
-    list[_InputRow], config=ConfigDict(hide_input_in_errors=True)
-)
+_HIDDEN: Final = ConfigDict(hide_input_in_errors=True)
+_ROWS: Final[TypeAdapter[list[_InputRow]]] = TypeAdapter(list[_InputRow], config=_HIDDEN)
 _Setting: TypeAlias = (
     InitValue | RoutingStrategy | models.AssistantsTypedDict | Sequence[_InputRow]
     | Sequence[models.GuardrailTypedDict] | Sequence[models.SearchToolTypedDict]
     | Sequence[models.RoutingPlugin] | dict[str, str | models.RouterModelGroupAliasItem]
     | models.FallbackAccessCheck | models.FallbackBudgetCheck | models.AutoRouterCapabilityLimit
 )
-
 
 class RouterOptions(TypedDict):
     set_verbose: bool
@@ -86,15 +83,30 @@ class RouterOptions(TypedDict):
     provider_budget_config: dict[str, JsonValue] | None
     alerting_config: models.AlertingConfig | None
 
+class Omitted(list[JsonValue]):
+    @staticmethod
+    def resolve(value: list[JsonValue] | None) -> list[JsonValue] | None:
+        if value is not None and value.__class__ is Omitted and not value:
+            return None
+        return value
+
+Fallbacks: TypeAlias = Annotated[list[JsonValue] | None, pydantic.BeforeValidator(Omitted.resolve)]
+
+class AliasOrder(Counter[str]):
+    def __init__(self, aliases: Collection[str] | None) -> None:
+        # Non-alias rows share the zero rank and keep their native order.
+        super().__init__({key: pos for pos, key in enumerate(aliases, -len(aliases))}
+                         if aliases else {})
+
+    def rank(self, row: dict[str, JsonValue]) -> int:
+        return self[str(row["model_name"])]
 
 def fallback_list(
     default: list[JsonValue], supplied: list[JsonValue], configured: list[JsonValue] | None
 ) -> list[JsonValue]:
     # Only the omitted argument inherits the global list. A caller can explicitly pass [].
-    if configured is not None and supplied is default:
-        return deepcopy(configured)
-    return deepcopy(supplied)
-
+    rows = configured if supplied is default else supplied
+    return Omitted() if rows is None else deepcopy(rows)
 
 def call_defaults(
     supplied: Mapping[str, CallValue] | None, timeout: float | None,
@@ -116,7 +128,6 @@ def call_defaults(
     copied["metadata"] = fields
     return copied
 
-
 def timeouts(timeout: float | None) -> tuple[float, float | None, float | None, float | None]:
     configured: float | None = betterlite.request_timeout
     raw = env_str("REQUEST_TIMEOUT", "")
@@ -130,7 +141,6 @@ def timeouts(timeout: float | None) -> tuple[float, float | None, float | None, 
         return DEFAULT_TIMEOUT if configured is None else configured, None, native, None
     return timeout, configured, native, configured
 
-
 def ptu_pricing(info: dict[str, JsonValue], group: str | None = None) -> bool:
     enabled = env_str("LITELLM_ENABLE_PTU_COST_ATTRIBUTION", "").lower() == "true"
     terms = ("ptu_count", "cost_per_ptu_per_hour", "ptu_effective_from", "team_id")
@@ -139,11 +149,9 @@ def ptu_pricing(info: dict[str, JsonValue], group: str | None = None) -> bool:
         raise ValueError(f"PTU model {group!r} requires {missing}")
     return enabled and missing is None
 
-
 def _stable_name(value: CallValue) -> str:
     kind = type(value)
     return f"{kind.__module__}.{kind.__qualname__}"
-
 
 def deployment_id(group: str, params: Mapping[str, CallValue]) -> str:
     digest = hashlib.sha256(group.encode())
@@ -155,7 +163,6 @@ def deployment_id(group: str, params: Mapping[str, CallValue]) -> str:
             case object():
                 digest.update(str(value).encode())
     return digest.hexdigest()
-
 
 def _deployment_param(key: str, value: CallValue) -> JsonValue:
     if key in ("metadata", "litellm_metadata") and value is not None:
@@ -173,7 +180,6 @@ def _deployment_param(key: str, value: CallValue) -> JsonValue:
         case object():
             bias = key == "logit_bias" and value is not None
             return table.logit_bias_value(value) if bias else JSON.validate_python(value)
-
 
 def _prepare_deployment(row: _InputRow, latencies: dict[str, int] | None) -> str | None:
     params = row["litellm_params"]
@@ -196,7 +202,6 @@ def _prepare_deployment(row: _InputRow, latencies: dict[str, int] | None) -> str
         params[key] = _deployment_param(key, value)
     return hashed
 
-
 def _row_ids(row: _InputRow, ids: Counter[str], times: dict[str, int] | None) -> list[str | None]:
     uid, source, group = _prepare_deployment(row, times), row.get("model_info"), row["model_name"]
     if source is None or row["litellm_params"].get("organization") == []:
@@ -218,12 +223,10 @@ def _row_ids(row: _InputRow, ids: Counter[str], times: dict[str, int] | None) ->
         case object():
             return [uid]
 
-
 def call_values(params: Mapping[str, CallValue]) -> dict[str, JsonValue]:
     converters: dict[str, Callable[[CallValue], JsonValue]] = {
-        "logit_bias": table.logit_bias_value,
+        "logit_bias": table.logit_bias_value, "response_format": response_format_value,
         "metadata": table.metadata_value, "litellm_metadata": table.metadata_value,
-        "response_format": response_format_value,
         "request_timeout": arguments.timeout_value, "timeout": arguments.timeout_value,
     }
     fields: dict[str, JsonValue] = {}
@@ -242,14 +245,12 @@ def call_values(params: Mapping[str, CallValue]) -> dict[str, JsonValue]:
         raise ValueError(f"Unsupported default_litellm_params.{key}") from error
     return fields
 
-
 def normalize_strategy(strategy: RoutingStrategy | str | None) -> str | None:
     match strategy:
         case RoutingStrategy():
             return strategy.value
         case str() | None:
             return strategy
-
 
 def _model_value(value: CallValue) -> JsonValue:
     match value:
@@ -260,7 +261,6 @@ def _model_value(value: CallValue) -> JsonValue:
             return value.model_dump(exclude_none=True)
         case object():
             raise TypeError("Unsupported router setting")
-
 
 def settings_text(
     signature: inspect.Signature, *, model_list: Sequence[Mapping[str, CallValue]] | None = None,
