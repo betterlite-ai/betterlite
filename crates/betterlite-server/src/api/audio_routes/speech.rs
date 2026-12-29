@@ -126,6 +126,8 @@ async fn provider_call(
             input,
             voice,
             api_key,
+            organization: optional_field(data, "organization")?,
+            project: optional_field(data, "project")?,
             custom_llm_provider: optional_field(data, "custom_llm_provider")?,
             headers_supplied,
             response_format: text_field(data, "response_format").map(str::to_owned),
