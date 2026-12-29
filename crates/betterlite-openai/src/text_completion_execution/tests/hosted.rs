@@ -361,9 +361,9 @@ async fn inception_refuses_the_text_params_it_does_not_map() {
     assert_eq!(failure.status, 400);
     assert_eq!(failure.error_type.as_deref(), Some("None"));
     assert_eq!(failure.param, None);
-    for name in ["mercury-coder", "temperature", "seed"] {
-        assert!(failure.message.contains(name), "{}", failure.message);
-    }
+    assert!(failure.message.contains("mercury-coder"));
+    assert!(failure.message.contains("temperature"));
+    assert!(failure.message.contains("seed"));
     assert!(!failure.message.contains("litellm."));
 }
 
@@ -632,6 +632,8 @@ async fn merged_header_limits(#[case] count: usize, #[case] length: usize, #[cas
             panic!("oversized headers")
         };
         assert_eq!(failure.status, 400);
+        assert_eq!(failure.error_type.as_deref(), Some("invalid_request_error"));
+        assert_eq!(failure.param, None);
         assert!(failure.message.contains("extra_headers"));
     }
 }
@@ -819,6 +821,17 @@ fn request_debug_redacts_headers() {
     let debug = format!("{request:?}");
     assert!(debug.contains("CompletionRequest"));
     assert!(!debug.contains("marker"), "{debug}");
+    let wire = serde_json::to_value(&request).unwrap();
+    assert_eq!(
+        wire.pointer("/headers/Authorization")
+            .and_then(Value::as_str),
+        Some("Bearer private-marker")
+    );
+    assert_eq!(
+        wire.pointer("/extra_headers/api-key")
+            .and_then(Value::as_str),
+        Some("extra-marker")
+    );
 }
 
 #[rstest]

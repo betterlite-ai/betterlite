@@ -6,7 +6,8 @@ use betterlite_models::{
 use serde_json::Value;
 
 use super::{
-    CompletionFailure, DropParams, Object, Parameters, PreparationError, convert, invalid, refusal,
+    CompletionFailure, DropParams, INVALID_TYPE, Object, Parameters, PreparationError, convert,
+    refusal,
 };
 use crate::agent_and_diffusion_hosts::inception_fim::{
     InceptionTextCompletionConfig, SUPPORTED_PARAMS as FIM,
@@ -125,7 +126,8 @@ impl Parameters<'_> {
         if let Some(count) = fields.get_mut("logprobs") {
             *count = Value::Bool(true);
         }
-        let chat = serde_json::from_value(Value::Object(fields)).map_err(invalid)?;
+        let chat = serde_json::from_value(Value::Object(fields))
+            .map_err(|error| CompletionFailure::new(400, INVALID_TYPE, error.to_string()))?;
         let call = CallType::ChatCompletion;
         // The gateway uses the config directly. Fireworks additionally resolves router family aliases.
         let use_config = self.supported.is_empty() || self.provider == ProviderId::FireworksAi;

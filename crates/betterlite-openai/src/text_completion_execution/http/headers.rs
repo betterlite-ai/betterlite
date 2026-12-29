@@ -1,11 +1,10 @@
 use super::super::{
     failure::CompletionFailure,
-    request::{convert, invalid},
+    request::{INVALID_TYPE, check_size, convert},
 };
 use crate::openai_base_config::Object;
 use crate::text_completion_transport::sdk::SdkError;
 use betterlite_context::non_default_params::Params;
-use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_models::{
     controls::json_value::JsonValue,
     headers::{
@@ -15,19 +14,18 @@ use betterlite_models::{
 };
 use http::HeaderValue;
 use indexmap::IndexMap;
-use secrecy::{ExposeSecret as _, SecretString};
-use serde::{Deserialize, Serialize, Serializer};
+use secrecy::{ExposeSecret, SecretString};
+use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq as _;
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(transparent)]
-pub struct HeaderSecret(pub SecretString);
+// Borrow the secret for the wire representation without making a plaintext copy.
+#[derive(Serialize)]
+#[serde(remote = "SecretString")]
+struct HeaderText(#[serde(getter = "ExposeSecret::expose_secret")] str);
 
-impl Serialize for HeaderSecret {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.0.expose_secret())
-    }
-}
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(transparent)]
+pub struct HeaderSecret(#[serde(serialize_with = "HeaderText::serialize")] pub SecretString);
 
 impl PartialEq for HeaderSecret {
     fn eq(&self, other: &Self) -> bool {
@@ -53,15 +51,13 @@ pub fn attach(
     };
     headers.extend(provider_specific_headers(Some(&entries), Some(provider)));
     if params.contains_key("provider_affinity_header") {
-        headers = add_provider_affinity_header(&headers, &convert(params)?).map_err(invalid)?;
+        headers = add_provider_affinity_header(&headers, &convert(params)?)
+            .map_err(|error| CompletionFailure::new(400, INVALID_TYPE, error.to_string()))?;
     }
-    let bytes = headers.iter().try_fold(
-        TransportLimits::DEFAULT.header_bytes,
-        |left, (key, value)| left.checked_sub(key.len())?.checked_sub(value.len()),
-    );
-    if headers.len() > 256 || bytes.is_none() {
-        return Err(invalid("extra_headers exceeds 256 fields or 64 KiB"));
-    }
+    let lengths = headers
+        .iter()
+        .map(|(key, value)| key.len().saturating_add(value.len()));
+    check_size("extra_headers", lengths)?;
     if provider != "text-completion-inception" && !headers.is_empty() {
         let pairs = headers.into_iter().collect::<Vec<_>>();
         options.insert("extra_headers".to_owned(), convert(&pairs)?);

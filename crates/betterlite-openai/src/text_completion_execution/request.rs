@@ -23,7 +23,7 @@ use betterlite_paths::paths::{Document, PathLimits, delete::remove};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::collections::BTreeSet;
-use std::fmt::{self, Display};
+use std::fmt;
 
 mod mapping;
 
@@ -42,6 +42,7 @@ const MISSING_PROMPT: &str =
     "Unmapped prompt format. The prompt must be a string, a list of strings or token ids.";
 
 const INVALID_REQUEST_ERROR: &str = "invalid_request_error";
+pub(super) const INVALID_TYPE: Option<&str> = Some(INVALID_REQUEST_ERROR);
 
 // getattr(e, "type", "None") in the completion route: UnsupportedParamsError sets no type, and param keeps APIError's class default None
 const UNSET_TYPE: &str = "None";
@@ -94,16 +95,11 @@ pub(super) fn fim_request(
     })
 }
 
-pub(super) fn invalid<E: Display>(source: E) -> CompletionFailure {
-    let message = format!("invalid text completion parameters: {source}");
-    CompletionFailure::new(400, Some(INVALID_REQUEST_ERROR), message)
-}
-
 // Preserve insertion order inside header dictionaries across both typed boundaries.
 pub(super) fn convert<T: DeserializeOwned, S: Serialize>(data: &S) -> Result<T, CompletionFailure> {
     serde_json::to_vec(data)
         .and_then(|bytes| serde_json::from_slice(&bytes))
-        .map_err(invalid)
+        .map_err(|error| CompletionFailure::new(400, INVALID_TYPE, error.to_string()))
 }
 
 pub struct Parameters<'call> {
@@ -151,7 +147,8 @@ impl CompletionRequest {
             }
         }
         // Only deployment defaults come from chat. Text accepts integer logprobs and token prompts.
-        let empty = serde_json::from_str(r#"{"messages":[]}"#).map_err(invalid)?;
+        let empty = serde_json::from_str(r#"{"messages":[]}"#)
+            .map_err(|error| CompletionFailure::new(400, INVALID_TYPE, error.to_string()))?;
         let mut params: Params = convert(&merged_request(deployment, &empty))?;
         params.remove("stream");
         params.remove("messages");
@@ -182,7 +179,8 @@ pub fn check_size<I: ExactSizeIterator<Item = usize>>(
 ) -> Result<(), CompletionFailure> {
     let max_bytes = TransportLimits::DEFAULT.header_bytes;
     if lengths.len() > 256 || lengths.try_fold(max_bytes, usize::checked_sub).is_none() {
-        return Err(invalid(format!("{name} exceeds 256 entries or 64 KiB")));
+        let message = format!("{name} exceeds 256 entries or 64 KiB");
+        return Err(CompletionFailure::new(400, INVALID_TYPE, message));
     }
     Ok(())
 }
@@ -214,16 +212,16 @@ impl Parameters<'_> {
         let processed = base_pre_process_params(&request, STANDARD, &["messages", "extra_headers"]);
         let allowed = controls.allowed_openai_params.unwrap_or_default();
         check_size("allowed_openai_params", allowed.iter().map(String::len))?;
-        let mapped = self
-            .map(processed.non_default_params, drop_params, &allowed)
-            .await?;
+        let input = processed.non_default_params;
+        let mapped = self.map(input, drop_params, &allowed).await?;
         let specific = ProviderSpecificRequest {
             passed_params: &processed.passed_params,
             custom_llm_provider: provider,
             openai_params: &STANDARD.split_whitespace().collect::<Vec<_>>(),
             additional_drop_params: paths,
         };
-        let options = add_provider_specific_params(mapped, &specific).map_err(invalid)?;
+        let options = add_provider_specific_params(mapped, &specific)
+            .map_err(|error| CompletionFailure::new(400, INVALID_TYPE, error.to_string()))?;
         let mut output = filtered(options, paths)?;
         if self.provider == ProviderId::FireworksAi {
             output = map_extra_body_params(&mut self.capabilities, self.model, &output).await;
@@ -243,15 +241,17 @@ fn filtered(options: Params, paths: &[String]) -> Result<Object, CompletionFailu
         .iter()
         .filter(|path| path.contains(['.', '[']))
         .collect::<BTreeSet<_>>();
+    let invalid =
+        |error: serde_json::Error| CompletionFailure::new(400, INVALID_TYPE, error.to_string());
     let bytes = serde_json::to_vec(&options).map_err(invalid)?;
     if bytes.len().saturating_mul(nested.len()) > TransportLimits::DEFAULT.body_bytes {
-        return Err(invalid(
-            "additional_drop_params exceeds the nested deletion budget",
-        ));
+        let message = "additional_drop_params exceeds the nested deletion budget".to_owned();
+        return Err(CompletionFailure::new(400, INVALID_TYPE, message));
     }
     let mut document: Document = serde_json::from_slice(&bytes).map_err(invalid)?;
     for path in nested {
-        document = remove(&limits, &document, path).map_err(invalid)?;
+        document = remove(&limits, &document, path)
+            .map_err(|error| CompletionFailure::new(400, INVALID_TYPE, error.to_string()))?;
     }
     let mut output: Object = serde_json::from_value(document.json).map_err(invalid)?;
     output.retain(|name, value| {
@@ -270,7 +270,8 @@ fn refusal(error: ParameterError) -> PreparationError {
     if matches!(error, ParameterError::Unsupported { .. }) {
         return PreparationError::Unsupported(error.to_string());
     }
-    PreparationError::Request(invalid(error))
+    let failure = CompletionFailure::new(400, INVALID_TYPE, error.to_string());
+    PreparationError::Request(failure)
 }
 
 impl CompletionExecutor {
