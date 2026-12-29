@@ -10,7 +10,6 @@ use betterlite_error::{
 };
 use betterlite_logging::payload::response::object_field;
 use betterlite_models::decisions::HiddenParams;
-use betterlite_models::price_fields::values::PricingValues;
 use betterlite_openai::{
     chat::deployment::ChatDeployment,
     text_completion_execution::{CompletionSend, http, log::TracingCompletionLog},
@@ -30,23 +29,15 @@ use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError::{Inv
 use betterlite_streaming::stream_chunk_shaping::StreamShapeError;
 use betterlite_streaming::streamed_response_assembly::records::Chunk;
 use betterlite_tokenizer::count::request::Message;
-use std::{cell::Cell, sync::Arc, time::Instant};
+use std::{cell::Cell, mem, sync::Arc, time::Instant};
 
 mod assembly;
-pub(in crate::router_call::endpoints) mod duration;
+mod duration;
 
 pub(super) struct Output {
     pub(super) complete: bool,
     pub(super) prompt: Option<Vec<Message>>,
     pub(super) tokens: Arc<ResponseTokens>,
-    pub(super) pricing: Pricing,
-}
-
-pub(super) struct Pricing {
-    base_model: Option<String>,
-    request_model: Option<String>,
-    prices: PricingValues,
-    started: Instant,
 }
 
 struct Errors {
@@ -185,6 +176,7 @@ pub(super) async fn open(
         budget: StreamBudget::default(),
         decoded: (!lazy).then(Vec::new),
         opened: false,
+        exhaustion_pending: false,
         terminal: Cell::default(),
     });
     if lazy {
@@ -228,7 +220,7 @@ impl GenericStream for TextStream {
     async fn close(&mut self) {
         self.pending = None;
         self.pump = None;
-        self.duration = None;
+        self.exhaustion_pending = false;
     }
     fn chunks(&self) -> Option<Vec<Json>> {
         self.opened
@@ -257,14 +249,15 @@ pub(in crate::router_call::endpoints) struct TextStream {
     budget: StreamBudget,
     decoded: Option<Vec<Chunk>>,
     opened: bool,
+    exhaustion_pending: bool,
     pub(super) terminal: Cell<Option<Json>>,
 }
 
 impl TextStream {
     async fn relay_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
         let Some(mut pump) = self.pump.take() else {
-            if self.terminal.get_mut().is_some() {
-                self.errors.check_duration(self.duration.take())?;
+            if mem::take(&mut self.exhaustion_pending) {
+                self.errors.check_duration(self.duration)?;
             }
             return Ok(None);
         };

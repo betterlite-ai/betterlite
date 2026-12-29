@@ -110,7 +110,6 @@ impl Resources {
     }
     async fn text(&self, mut args: RequestMap, asynchronous: bool) -> Answer {
         let complete_response = text_reply::take_complete_response(&mut args)?;
-        let pricing = text_stream::Pricing::read(&args, asynchronous)?;
         let original_messages = text_options::project_prompt(&mut args)?;
         let wire = text_options::prepare(args, &self.text).await?;
         let globals = GlobalCredentials::default();
@@ -132,7 +131,6 @@ impl Resources {
                     complete: complete_response,
                     prompt,
                     tokens: Arc::clone(&self.tokens),
-                    pricing,
                 };
                 text_stream::open(&self.text, &deployment, request, output).await
             }

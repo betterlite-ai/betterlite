@@ -428,8 +428,6 @@ async def text_parts(router: RouterEndpoints, limits: dict[str, int]) -> list[st
             cache = ("cache_creation_input_tokens", "cache_read_input_tokens")
             for field in (*cache, "inference_geo", "speed"):
                 assert usage[field] == text.USAGE[field]
-            expected_cost = 5e-6
-            assert usage.cost == expected_cost
             return [chunk.choices[0].text for chunk in chunks]
         case object():
             pytest.fail("expected a text stream")

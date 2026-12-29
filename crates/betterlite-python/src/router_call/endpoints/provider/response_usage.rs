@@ -17,7 +17,6 @@ use betterlite_core::api::responses_stream_primitives::decode::{
     JsonShape, decode_responses_stream_value,
 };
 use betterlite_logging::payload::response::object_field;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_streaming::stream_usage_assembly::UsageTokenCounter as _;
@@ -36,7 +35,6 @@ use crate::responses::session::SessionState;
 
 pub(super) struct ResponseTokens {
     pub(super) counter: Counter,
-    pub(super) catalog: Arc<ModelCatalog>,
     tools: Arc<DualLocalCache>,
 }
 
@@ -46,7 +44,6 @@ impl ResponseTokens {
         let counter = runtime_counter(&runtime_config(), &client, &state.catalog)?;
         Ok(Self {
             counter,
-            catalog: Arc::clone(&state.catalog),
             tools: Arc::clone(&state.tool_calls),
         })
     }

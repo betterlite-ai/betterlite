@@ -218,7 +218,6 @@ impl DeploymentClients for ClientsAdapter {
             .or_else(|| deployment.litellm_params.get("stream"));
         let adjusted =
             if text_attempt == Some(Json::Bool(true)) && stream == Some(&Json::Bool(true)) {
-                retain_request_prices(request);
                 GenericDeploymentsAdapter::credential_deployment(deployment, request, key)?
             } else {
                 None
@@ -243,17 +242,4 @@ impl DeploymentClients for ClientsAdapter {
     ) -> Result<Option<Box<dyn DeploymentSlot>>, RouterError> {
         self.acquire_slot(deployment)
     }
-}
-
-fn retain_request_prices(request: &mut RequestMap) {
-    let configured = |key| request.get(key).is_some_and(|value| *value != Json::Null);
-    if (configured("input_cost_per_token") && configured("output_cost_per_token"))
-        || configured("input_cost_per_second")
-        || configured("output_cost_per_second")
-        || configured("cost_per_second")
-    {
-        return;
-    }
-    request.shift_remove("input_cost_per_token");
-    request.shift_remove("output_cost_per_token");
 }

@@ -1,14 +1,7 @@
-#[rstest]
-#[case::calculated("", "0.0000225")]
-#[case::reported(r#","cost":0.001"#, "0.001")]
 #[tokio::test]
-async fn endpoint_text_stream_details(#[case] cost: &str, #[case] expected: &str) {
-    use betterlite_streaming::stream_chunk_shaping::usage_totals::resolve_provider_reported_cost;
-    use rust_decimal::Decimal;
-    let details = format!(
-        r#""total_tokens":12,"prompt_tokens_details":{{"cached_tokens":2}},"completion_tokens_details":{{"reasoning_tokens":4}}{cost}"#
-    );
-    let usage = TEXT_USAGE.replace(r#""total_tokens":12"#, &details);
+async fn endpoint_text_stream_details() {
+    let details = r#""total_tokens":12,"prompt_tokens_details":{"cached_tokens":2},"completion_tokens_details":{"reasoning_tokens":4}"#;
+    let usage = TEXT_USAGE.replace(r#""total_tokens":12"#, details);
     let body = text_stream_body(&format!("{usage}{TEXT_ZERO_USAGE}"), true);
     let (router, result) = routed_text_stream(complete_sse(&body)).await;
     let fields = result.unwrap();
@@ -20,90 +13,9 @@ async fn endpoint_text_stream_details(#[case] cost: &str, #[case] expected: &str
     assert_eq!(prompt.cached_tokens, Some(2));
     let reasoning = completion.extra.get("reasoning_tokens");
     assert_eq!(reasoning.and_then(StreamValue::as_i64), Some(4));
-    let actual = resolve_provider_reported_cost(report.cost.as_ref().unwrap());
-    assert_eq!(actual, Some(expected.parse::<Decimal>().unwrap()));
     assert_endpoint_attempt(&router, TEXT_MODEL, false, AttemptLeg::Async).await;
     let tokens = router.caches.counters.read(&endpoint_keys(TEXT_MODEL).tpm);
     assert_eq!(tokens, Some(12));
-}
-
-#[rstest]
-#[case::tokens(
-    TEXT_MODEL,
-    r#""input_cost_per_token":0.001,"output_cost_per_token":0.002,"cost_per_second":0.001"#,
-    "",
-    Some("0.021")
-)]
-#[case::zero(
-    TEXT_MODEL,
-    r#""input_cost_per_token":0,"output_cost_per_token":0"#,
-    "",
-    None
-)]
-#[case::duration(
-    TEXT_MODEL,
-    r#""input_cost_per_token":0,"output_cost_per_token":0,"cost_per_second":0.001"#,
-    "",
-    Some("positive")
-)]
-#[case::partial(
-    "openai/custom-instruct",
-    r#""input_cost_per_token":0.001"#,
-    "",
-    Some("0.003")
-)]
-#[case::input_only(TEXT_MODEL, r#""input_cost_per_token":0.1"#, "", Some("0.3"))]
-#[case::output_only(TEXT_MODEL, r#""output_cost_per_token":0.2"#, "", Some("1.8"))]
-#[case::caller_only(
-    TEXT_MODEL,
-    r#""stream":true"#,
-    r#","input_cost_per_token":0.1"#,
-    Some("0.0000225")
-)]
-#[case::caller_pair(
-    TEXT_MODEL,
-    r#""stream":true"#,
-    r#","input_cost_per_token":0.1,"output_cost_per_token":0.2"#,
-    Some("2.1")
-)]
-#[case::partial_duration(
-    TEXT_MODEL,
-    r#""input_cost_per_token":0.1,"cost_per_second":0.001"#,
-    "",
-    Some("0.3")
-)]
-#[tokio::test]
-async fn endpoint_text_stream_deployment_price(
-    #[case] model: &str,
-    #[case] prices: &str,
-    #[case] call_prices: &str,
-    #[case] expected: Option<&str>,
-) {
-    use betterlite_streaming::stream_chunk_shaping::usage_totals::resolve_provider_reported_cost;
-    use rust_decimal::Decimal;
-    Python::initialize();
-    let provider_model = model.strip_prefix("openai/").unwrap();
-    let body = text_stream_body(TEXT_USAGE, true).replace("gpt-3.5-turbo-instruct", provider_model);
-    let upstream = complete_sse(&body);
-    let settings = format!(
-        r#"{{"model_list":[{{"model_name":"g","litellm_params":{{"model":"{model}","api_base":"http://{}/v1","api_key":"sk-test",{prices}}},"model_info":{{"id":"first"}}}}]}}"#,
-        upstream.address
-    );
-    let args = format!(r#"{{"model":"g","prompt":"cat","stream":true{SHOW_USAGE}{call_prices}}}"#);
-    let (_router, result) = run_async_text(assemble_endpoints(&settings), &args).await;
-    let chunks = text_chunks(&result.unwrap());
-    let usage = chunks.last().unwrap().usage.as_ref().unwrap();
-    let cost = usage.cost.as_ref().and_then(resolve_provider_reported_cost);
-    if expected == Some("positive") {
-        assert!(cost.unwrap() > Decimal::ZERO);
-    } else {
-        assert_eq!(
-            cost,
-            expected.map(|value| value.parse::<Decimal>().unwrap())
-        );
-    }
-    assert_eq!(usage.total_tokens, 12);
-    upstream.finish().unwrap();
 }
 
 #[tokio::test]
@@ -122,53 +34,6 @@ async fn endpoint_text_stream_hidden_usage() {
         router.caches.counters.read(&endpoint_keys(TEXT_MODEL).tpm),
         Some(9)
     );
-    upstream.finish().unwrap();
-}
-
-#[rstest]
-#[case::catalog("davinci-002", "", "", None, "0.000024")]
-#[case::custom(
-    "davinci-002",
-    r#","input_cost_per_token":0.1"#,
-    r#","base_model":"babbage-002"#,
-    None,
-    "0.3"
-)]
-#[case::deployment_default("babbage-002", r#","base_model":"davinci-002"#, "", None, "0.000024")]
-#[case::override_model("davinci-002", "", r#","base_model":"babbage-002"#, None, "0.0000048")]
-#[case::prefixed("text-completion-openai/davinci-002", "", "", None, "0.000024")]
-#[case::mixed_case("DavinCi-002", "", "", None, "0.000024")]
-#[case::unmapped("unpriced", "", "", Some("davinci-002"), "0.000024")]
-#[case::requested("unpriced", "", "", Some("unpriced-response"), "0.0000225")]
-#[tokio::test]
-async fn endpoint_text_stream_base_price(
-    #[case] base: &str,
-    #[case] params: &str,
-    #[case] call: &str,
-    #[case] reply_model: Option<&str>,
-    #[case] expected: &str,
-) {
-    use betterlite_streaming::stream_chunk_shaping::usage_totals::resolve_provider_reported_cost;
-    use rust_decimal::Decimal;
-
-    Python::initialize();
-    let standard = text_stream_body(TEXT_USAGE, false);
-    let body = match reply_model {
-        Some(name) => standard.replace("gpt-3.5-turbo-instruct", name),
-        None => standard,
-    };
-    let upstream = complete_sse(&body);
-    let settings = format!(
-        r#"{{"model_list":[{{"model_name":"g","litellm_params":{{"model":"{TEXT_MODEL}","api_base":"http://{}/v1","api_key":"sk-test"{params}}},"model_info":{{"id":"first","base_model":"{base}"}}}}]}}"#,
-        upstream.address
-    );
-    let args = format!(r#"{{"model":"g","prompt":"cat","stream":true{SHOW_USAGE}{call}}}"#);
-    let (_router, result) = run_async_text(assemble_endpoints(&settings), &args).await;
-    let chunks = text_chunks(&result.unwrap());
-    let usage = chunks.last().unwrap().usage.as_ref().unwrap();
-    let cost = usage.cost.as_ref().and_then(resolve_provider_reported_cost);
-    assert_eq!(cost, Some(expected.parse::<Decimal>().unwrap()));
-    assert_eq!(usage.total_tokens, 12);
     upstream.finish().unwrap();
 }
 
@@ -252,7 +117,7 @@ async fn endpoint_text_stream_buffered_options() {
     let response = reply("200 OK", &[("content-type", "application/json")], body);
     let upstream = serve(response, Duration::ZERO).unwrap();
     let assembly = endpoint_assembly(TEXT_MODEL, &format!("http://{}/v1", upstream.address));
-    let args = r#"{"model":"g","prompt":"cat","stream":false,"api_key":"sk-override","input_cost_per_token":1e100}"#;
+    let args = r#"{"model":"g","prompt":"cat","stream":false,"api_key":"sk-override"}"#;
     let (router, result) = run_async_text(assembly, args).await;
     let fields = result.unwrap();
     let hidden = fields.get("_hidden_params").unwrap();
@@ -295,16 +160,6 @@ async fn endpoint_text_stream_deployment_options(
         object_field(options, "include_usage"),
         Some(&Json::Bool(call_options != HIDE_USAGE))
     );
-}
-
-#[test]
-fn endpoint_text_stream_duration() {
-    use super::provider::text_stream::duration::cost;
-    use rust_decimal::Decimal;
-
-    let elapsed = Duration::new(1, 250_500_000);
-    let price = cost(Decimal::from(2_u8), elapsed).unwrap();
-    assert_eq!(price, Some(Decimal::new(2501, 3)));
 }
 
 fn duration_assembly(address: SocketAddr, limit: &str) -> (Assembled, RouterCaches) {
@@ -368,11 +223,13 @@ async fn endpoint_text_stream_duration_limit() {
     );
 }
 
-#[test]
-fn endpoint_text_stream_usage_timeout() {
+#[rstest]
+#[case::reported(text_stream_body(TEXT_USAGE, false), Some(12))]
+#[case::done_only("data: [DONE]\n\n".to_owned(), None)]
+fn endpoint_text_stream_usage_timeout(#[case] body: String, #[case] total: Option<i64>) {
     Python::initialize();
-    let operation = async {
-        let upstream = complete_sse(&text_stream_body(TEXT_USAGE, false));
+    let operation = async move {
+        let upstream = complete_sse(&body);
         let (assembled, caches) = duration_assembly(upstream.address, "0.25");
         let router = from_assembled(assembled, caches).unwrap();
         let endpoints = NativeRouterEndpoints::new(&router).unwrap();
@@ -380,27 +237,23 @@ fn endpoint_text_stream_usage_timeout() {
             format!(r#"{{"model":"g","prompt":"cat","stream":true,"timeout":1{SHOW_USAGE}}}"#);
         let request = endpoints.0.parse("atext_completion", &args)?;
         let stream = endpoints.0.run(request).await?;
+        let mut stopped = false;
         loop {
             let item = read_text_chunk(&stream).await?;
             let raw = Python::attach(|py| item.extract::<String>(py))?;
             let chunk: StreamChunk = serde_json::from_str(&raw).unwrap();
-            if let Some(usage) = chunk.usage {
-                assert_eq!(usage.total_tokens, 12);
+            if stopped {
+                assert_eq!(chunk.usage.map(|usage| usage.total_tokens), total);
                 break;
             }
+            let choice = chunk.choices.first().unwrap();
+            stopped = choice.finish_reason.as_deref() == Some("stop");
         }
         sleep(Duration::from_millis(400)).await;
         let error = read_text_chunk(&stream).await.unwrap_err();
         let payload = text_error_payload(&error, "Stream exceeded max streaming duration");
         assert_text_error(&payload, "Timeout", 408, "");
-        assert_eq!(
-            router.caches.counters.read(&endpoint_keys(TEXT_MODEL).rpm),
-            None
-        );
-        assert_eq!(
-            router.caches.counters.read(&endpoint_keys(TEXT_MODEL).tpm),
-            None
-        );
+        assert_failed_text(&router).await;
         upstream.finish().unwrap();
         Ok(())
     };
