@@ -395,7 +395,9 @@ class OversizedMock(ModelResponseStream):
 @pytest.mark.parametrize(("count", "size"), [(1, 16 * 1024 * 1024), (129, 2)])
 def test_streams_mock_limits(live: Live, count: int, size: int) -> None:
     choice: JsonValue = {"delta": {"content": "x" * size}}
-    mock = OversizedMock.model_validate({"choices": [choice] * count})
+    choices: list[JsonValue] = [choice] * count
+    payload: dict[str, JsonValue] = {"choices": choices}
+    mock = OversizedMock.model_validate(payload)
     router = Router(
         model_list=[deployment(CHAT, STREAM_MODEL, live.chat_url, GOOD_KEY)],
         default_litellm_params={"mock_response": mock}, num_retries=0,
