@@ -349,7 +349,7 @@ class TestCatalog:
         assert latency.routing_strategy_args == args
         self.assert_latency(10)
 
-    @pytest.mark.parametrize("size", [-1, 0, 1])
+    @pytest.mark.parametrize("size", [-1, 0, 1, 2**32 - 1, 2**32, 2**32 + 1])
     def test_settings_latency_size(self, latency: Router | Peer, size: int) -> None:
         args: dict[str, JsonValue] = {"ttl": 20, "max_latency_list_size": size}
         latency.update_settings(routing_strategy_args=args)
@@ -357,8 +357,10 @@ class TestCatalog:
         expected = {**args, "lowest_latency_buffer": 0, "ttft_percentile": None}
         assert latency.get_settings()["routing_strategy_args"] == expected
         latency.update_settings(routing_strategy="simple-shuffle")
-        latency.update_settings(routing_strategy=LATENCY, routing_strategy_args=args)
-        assert latency.get_settings()["routing_strategy_args"] == expected
+        fresh: dict[str, JsonValue] = {**args, "ttl": 30}
+        latency.update_settings(routing_strategy=LATENCY, routing_strategy_args=fresh)
+        assert latency.routing_strategy_args == fresh
+        assert latency.get_settings()["routing_strategy_args"] == {**expected, "ttl": 30}
 
     def test_settings_clear_latency(self, latency: Router | Peer) -> None:
         latency.update_settings(routing_strategy_args=None)
@@ -697,6 +699,10 @@ def test_settings_cached_group(routers: tuple[Router, Peer], invalidate: str) ->
     expected = ["pool", "pool", "red", "blue"]
     assert router.get_model_names() == reference.get_model_names() == expected
     assert router.get_model_list() == reference.get_model_list()
+    for target in routers:
+        assert target.delete_deployment("missing") is None
+        assert target.get_model_names() == expected
+    assert router.get_model_list() == reference.get_model_list()
     router.reset()
     reference.reset()
     assert router.get_model_list("pool") == reference.get_model_list("pool")
@@ -708,6 +714,22 @@ def test_settings_cached_group(routers: tuple[Router, Peer], invalidate: str) ->
             target.update_settings(routing_groups=[])
     assert router.get_model_list() == reference.get_model_list()
     assert router.get_model_names().count("pool") == reference.get_model_names().count("pool") == 1
+
+
+def test_settings_group_on_replace(routers: tuple[Router, Peer]) -> None:
+    router, reference = routers
+    rows: list[dict[str, JsonValue]] = [
+        {"model_name": name, "litellm_params": PARAMS.copy(), "model_info": {"id": name}}
+        for name in ("red", "blue")
+    ]
+    for target in routers:
+        target.update_settings(routing_groups=cases.SHUFFLE)
+        target.set_model_list(deepcopy(rows))
+    router.model_group_alias = {"pool": "blue"}
+    reference.model_group_alias = {"pool": "blue"}
+    expected = ["pool", "pool", "red", "blue"]
+    assert router.get_model_names() == reference.get_model_names() == expected
+    assert router.get_model_list() == reference.get_model_list()
 
 
 def test_settings_direct_alias(routers: tuple[Router, Peer]) -> None:
@@ -821,6 +843,35 @@ def test_settings_metadata(monkeypatch: pytest.MonkeyPatch, routers: tuple[Route
                 assert info.items() <= JSON_OBJECT.validate_python(alias["model_info"]).items()
         target.set_model_list([])
         assert (target.model_list, target.model_names) == ([], set())
+
+
+def test_settings_duplicate_metadata(
+    monkeypatch: pytest.MonkeyPatch, routers: tuple[Router, Peer],
+) -> None:
+    monkeypatch.setenv("LITELLM_ENVIRONMENT", "development")
+    key = "supported_environments"
+    environments: list[JsonValue] = [["development"], ["development", "production"]]
+    rows: list[dict[str, JsonValue]] = [
+        {"model_name": "red", "litellm_params": PARAMS.copy(), "model_info": {key: active}}
+        for active in environments
+    ]
+    rows.insert(1, {"model_name": "blue", "litellm_params": PARAMS, "model_info": {"id": "b"}})
+    router, reference = Router(deepcopy(rows)), routers[1]
+    reference.set_model_list(deepcopy(rows))
+    router.model_group_alias = {"nick": "red"}
+    reference.model_group_alias = {"nick": "red"}
+    for target in (router, reference):
+        first, _, last = target.model_list
+        assert first["model_info"]["id"] == last["model_info"]["id"]
+        for action in ("initial", "delete"):
+            if action == "delete":
+                assert target.delete_deployment("b") is not None
+                assert [row["model_info"][key] for row in target.model_list] == environments
+            for name in (None, "nick"):
+                listed = target.get_model_list(name)
+                aliases = [row for row in listed if row["model_name"] == "nick"]
+                metadata = [JSON_OBJECT.validate_python(row["model_info"]) for row in aliases]
+                assert [info[key] for info in metadata] == environments
 
 
 def test_settings_omitted_lists(routers: tuple[Router, Peer]) -> None:
