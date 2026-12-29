@@ -1,3 +1,4 @@
+use betterlite_logging::datadog_llm_obs::values::as_text;
 use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener as AsyncListener, TcpStream as AsyncSocket};
@@ -91,11 +92,7 @@ async fn endpoint_buffered_usage(
 ) {
     Python::initialize();
     let body = text_stream_body(&reports.concat(), separate_stop);
-    let server = serve(
-        reply("200 OK", &[("content-type", "text/event-stream")], &body),
-        Duration::ZERO,
-    )
-    .unwrap();
+    let server = complete_sse(&body);
     let model = "openai/gpt-3.5-turbo-instruct";
     let assembly = endpoint_assembly(model, &format!("http://{}/v1", server.address));
     let complete = matches!(output, TextReply::Complete);
@@ -111,14 +108,8 @@ async fn endpoint_buffered_usage(
         arguments(&args).get("stream_options")
     );
     assert_endpoint_attempt(&router, model, false, AttemptLeg::Async).await;
-    assert_eq!(
-        router
-            .caches
-            .counters
-            .read(&endpoint_keys(model).tpm)
-            .unwrap_or_default(),
-        expected
-    );
+    let tokens = router.caches.counters.read(&endpoint_keys(model).tpm);
+    assert_eq!(tokens.unwrap_or_default(), expected);
 }
 
 fn assert_text_reply(fields: &RequestMap, output: TextReply, tokens: i64) {
@@ -183,20 +174,13 @@ async fn endpoint_text_stream_details(#[case] cost: &str, #[case] expected: &str
     let actual = resolve_provider_reported_cost(report.cost.as_ref().unwrap());
     assert_eq!(actual, Some(expected.parse::<Decimal>().unwrap()));
     assert_endpoint_attempt(&router, TEXT_MODEL, false, AttemptLeg::Async).await;
-    assert_eq!(
-        router.caches.counters.read(&endpoint_keys(TEXT_MODEL).tpm),
-        Some(12)
-    );
+    let tokens = router.caches.counters.read(&endpoint_keys(TEXT_MODEL).tpm);
+    assert_eq!(tokens, Some(12));
 }
 
 #[tokio::test]
 async fn endpoint_direct_text_stream() {
-    let body = text_stream_body(TEXT_USAGE, true);
-    let server = serve(
-        reply("200 OK", &[("content-type", "text/event-stream")], &body),
-        Duration::ZERO,
-    )
-    .unwrap();
+    let server = complete_sse(&text_stream_body(TEXT_USAGE, true));
     let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
     let args = format!(
         r#"{{"arguments":{{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat","api_base":"http://{}/v1","stream":true}},"settings":{{"openai_key":"sk-test"}}}}"#,
@@ -232,7 +216,7 @@ async fn assert_no_text_attempt(router: &NativeRouter) {
 
 fn routed_text_native(address: SocketAddr) -> (NativeRouter, Py<NativeRouterEndpoints>) {
     let settings = format!(
-        r#"{{"num_retries":1,"model_list":[{{"model_name":"g","litellm_params":{{"model":"{TEXT_MODEL}","tpm":100,"rpm":10,"api_base":"http://{address}/v1","api_key":"sk-test"}},"model_info":{{"id":"first"}}}}]}}"#
+        r#"{{"num_retries":1,"model_list":[{{"model_name":"g","litellm_params":{{"model":"{TEXT_MODEL}","tpm":100,"rpm":10,"itpm":2000,"otpm":3000,"api_base":"http://{address}/v1","api_key":"sk-test"}},"model_info":{{"id":"first"}}}}]}}"#
     );
     let (assembled, caches) = assemble_endpoints(&settings);
     let router = from_assembled(assembled, caches).unwrap();
@@ -284,6 +268,14 @@ fn assert_text_route(stream: &Py<PyAny>) {
     let number = |count: i64| Json::Number(Number::from(count));
     assert_eq!(value("x-litellm-model-group"), &Json::Text("g".to_owned()));
     assert_eq!(value("x-litellm-attempted-retries"), &number(0));
+    assert_eq!(value("x-litellm-attempted-fallbacks"), &number(0));
+    assert_eq!(object_field(headers, "x-litellm-fallback-errors"), None);
+    assert_eq!(value("x-ratelimit-limit-input-tokens"), &number(2000));
+    assert_eq!(value("x-ratelimit-remaining-input-tokens"), &number(1993));
+    assert_eq!(value("x-ratelimit-reset-input-tokens"), &number(50));
+    assert_eq!(value("x-ratelimit-limit-output-tokens"), &number(3000));
+    assert_eq!(value("x-ratelimit-remaining-output-tokens"), &number(2989));
+    assert_eq!(value("x-ratelimit-reset-output-tokens"), &number(50));
     assert_eq!(value("x-ratelimit-limit-requests"), &number(10));
     assert_eq!(value("x-ratelimit-remaining-requests"), &number(9));
     assert_eq!(value("x-ratelimit-limit-tokens"), &number(100));
@@ -301,6 +293,8 @@ fn endpoint_text_stream_headers() {
         let counters = &router.caches.counters;
         counters.write(&keys.rpm, 1, None);
         counters.write(&keys.tpm, 15, None);
+        counters.write(&keys.tpm.replace(":tpm:", ":itpm:"), 7, None);
+        counters.write(&keys.tpm.replace(":tpm:", ":otpm:"), 11, None);
         let stream = open_routed_text(&native).await?;
         assert_text_route(&stream);
         let read = Python::attach(|py| into_future(stream.bind(py).call_method0("anext_chunk")?))?;
@@ -408,8 +402,7 @@ fn assert_text_error(payload: &RequestMap, class: &str, status: u16, kind: &str)
 
 async fn text_policy_failure(body: &str, message: &str) -> (NativeRouter, RequestMap) {
     Python::initialize();
-    let headers = [("content-type", "text/event-stream")];
-    let server = serve(reply("200 OK", &headers, body), Duration::ZERO).unwrap();
+    let server = complete_sse(body);
     let settings = format!(
         r#"{{"num_retries":0,"model_list":[{{
             "model_name":"g",
@@ -498,10 +491,8 @@ async fn assert_completed_text(
     let reasons = choices.filter_map(|choice| choice.finish_reason.as_deref());
     assert!(reasons.eq([reason]));
     assert_endpoint_attempt(router, TEXT_MODEL, false, AttemptLeg::Async).await;
-    assert_eq!(
-        router.caches.counters.read(&endpoint_keys(TEXT_MODEL).tpm),
-        Some(tokens)
-    );
+    let charged = router.caches.counters.read(&endpoint_keys(TEXT_MODEL).tpm);
+    assert_eq!(charged, Some(tokens));
 }
 
 #[rstest]
@@ -598,27 +589,45 @@ async fn endpoint_text_stream_close() {
     Python::initialize();
     let port = RefusedPort::bind().unwrap();
     let base = format!("http://{}/v1", port.address);
-    let (built, caches) = endpoint_assembly(TEXT_MODEL, &base);
+    let settings = format!(
+        r#"{{"num_retries":0,"fallbacks":[{{"g":["backup"]}}],"model_list":[
+        {{"model_name":"g","litellm_params":{{"model":"together_ai/model","api_key":"sk-test","api_base":"{base}"}},"model_info":{{"id":"primary"}}}},
+        {{"model_name":"backup","litellm_params":{{"model":"{TEXT_MODEL}","api_key":"sk-test","api_base":"{base}"}},"model_info":{{"id":"first"}}}}
+    ]}}"#
+    );
+    let (built, caches) = assemble_endpoints(&settings);
     let router = from_assembled(built, caches).unwrap();
     let endpoints = NativeRouterEndpoints::new(&router).unwrap().0;
     let call = AsyncCall::TextCompletion("cat");
-    let args = arguments(r#"{"stream":true}"#);
+    let args = arguments(
+        r#"{"stream":true,"litellm_system_prompt":"rules","include_fallback_errors":true}"#,
+    );
     let scope = AttemptScope::default();
-    let answer = endpoints
-        .single
-        .async_call("g", call, args, &scope)
-        .await
-        .unwrap();
-    let AsyncAnswer::Stream(source) = answer else {
+    let answer = endpoints.single.async_call("g", call, args, &scope).await;
+    let AsyncAnswer::Stream(source) = answer.unwrap() else {
         panic!("missing text iterator")
     };
     let mut live = super::Live(source, endpoints.redactor);
-    let hidden = live.hidden_params();
-    let headers = hidden.get("additional_headers").unwrap();
-    assert_eq!(object_field(headers, "x-ratelimit-limit-requests"), None);
+    assert_text_fallback(&live.hidden_params());
     live.close().await;
     assert_eq!(live.next_chunk().await.unwrap(), None);
     assert_no_text_attempt(&router).await;
+}
+
+fn assert_text_fallback(hidden: &RequestMap) {
+    use betterlite_router::fallback_observations::error_info::fallback_errors_from_headers;
+    let Some(Json::Object(headers)) = hidden.get("additional_headers") else {
+        panic!("missing fallback headers")
+    };
+    assert_eq!(hidden.get("model_id").and_then(as_text), Some("first"));
+    assert_eq!(headers.get("x-ratelimit-limit-requests"), None);
+    let count = Json::Number(Number::from(1_i64));
+    assert_eq!(headers.get("x-litellm-attempted-fallbacks"), Some(&count));
+    let failures = fallback_errors_from_headers(headers);
+    assert_eq!(failures.len(), 1);
+    let detail = failures.first().unwrap().get("message");
+    let message = detail.and_then(as_text).unwrap();
+    assert!(message.contains("TogetherAI does not support multiple prompts."));
 }
 
 #[test]
@@ -809,15 +818,10 @@ fn endpoint_text_stream_invalid(#[case] name: &str, #[case] model: &str) {
     let Some(Json::Object(fields)) = payload.body else {
         panic!("missing provider error body")
     };
-    assert_eq!(
-        fields.get("type"),
-        Some(&Json::Text("invalid_request_error".to_owned()))
-    );
-    assert_eq!(fields.get("param"), Some(&Json::Text("prompt".to_owned())));
-    assert_eq!(
-        fields.get("code"),
-        Some(&Json::Text("invalid_value".to_owned()))
-    );
+    let text = |key: &str| fields.get(key).and_then(as_text);
+    assert_eq!(text("type"), Some("invalid_request_error"));
+    assert_eq!(text("param"), Some("prompt"));
+    assert_eq!(text("code"), Some("invalid_value"));
 }
 
 #[rstest]
@@ -856,8 +860,7 @@ fn collected_text(name: &str, args: RequestMap) -> Result<Box<Json>, GenericErro
 }
 
 fn text_source(body: &str) -> (Serving, Box<dyn GenericStream>) {
-    let headers = [("content-type", "text/event-stream")];
-    let server = serve(reply("200 OK", &headers, body), Duration::ZERO).unwrap();
+    let server = complete_sse(body);
     let args = arguments(&format!(
         r#"{{"model":"{TEXT_MODEL}","api_key":"sk-test","prompt":"cat","api_base":"http://{}/v1","stream":true}}"#,
         server.address
@@ -945,14 +948,16 @@ fn text_usage_history_limit(#[case] count: usize, #[case] size: usize, #[case] e
 
 #[tokio::test]
 async fn endpoint_text_stream_http_facts() {
-    use betterlite_http::client_kind::ClientKind;
+    use betterlite_http::{client_kind::ClientKind, error::HttpError};
+    use betterlite_openai::stream::SseError;
     use betterlite_openai::text_completion_execution::http::HttpCompletionConstructor;
     use betterlite_openai::text_completion_transport::sdk::{
-        ClientConstructor as _, HttpClientSource, RawCompletion, SdkArguments,
+        ClientConstructor as _, HttpClientSource, RawCompletion, SdkArguments, SdkError,
         TextCompletionSdk as _,
     };
+    use futures_util::StreamExt as _;
     use secrecy::SecretString;
-    let server = complete_sse("data: [DONE]\n\n");
+    let server = disconnected("");
     let constructor = HttpCompletionConstructor {
         client: outbound_client(&BTreeMap::new()).unwrap(),
         authorization: Some(SecretString::from("Bearer sk-test")),
@@ -973,9 +978,17 @@ async fn endpoint_text_stream_http_facts() {
     let data =
         serde_json::from_str(r#"{"stream":true,"model":"instruct","prompt":"cat"}"#).unwrap();
     let response = client.create(&data).await.unwrap();
+    let RawCompletion::Stream {
+        status, mut body, ..
+    } = response
+    else {
+        panic!("expected HTTP stream")
+    };
+    assert_eq!(status, 200);
+    let error = body.next().await.unwrap().unwrap_err();
     assert!(matches!(
-        response,
-        RawCompletion::Stream { status: 200, .. }
+        error,
+        SdkError::Sse(SseError::Body(HttpError::Request(_)))
     ));
     let head = server.finish().unwrap().head.to_ascii_lowercase();
     assert!(head.contains("authorization: bearer sk-test"));

@@ -414,6 +414,7 @@ async def text_parts(router: RouterEndpoints, limits: dict[str, int]) -> list[st
             headers = JSON_OBJECT.validate_python(hidden["additional_headers"])
             assert headers["x-litellm-model-group"] == "public"
             assert headers["x-litellm-attempted-retries"] == 0
+            assert headers["x-litellm-attempted-fallbacks"] == 0
             assert headers["x-ratelimit-limit-requests"] == limits["rpm"]
             assert headers["x-ratelimit-limit-tokens"] == limits["tpm"]
             chunks = [chunk async for chunk in stream]
