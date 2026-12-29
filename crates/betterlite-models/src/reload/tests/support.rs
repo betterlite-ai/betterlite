@@ -9,7 +9,7 @@ use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use tokio::sync::Notify;
 
-use crate::catalog::{BundledCatalog, CatalogError, ModelCatalog};
+use crate::catalog::{BundledCatalog, CatalogError};
 use crate::fetch_policy::client::{
     CatalogClient, CatalogClientError, CatalogRequest, FetchErrorKind,
 };
@@ -17,7 +17,7 @@ use crate::fetch_policy::response::FetchResponse;
 use crate::fetch_policy::retry::{CatalogSleeper, JitterSource};
 use crate::fetch_policy::revision::git_blob_id;
 use crate::reload::{CatalogService, FetchLimits, NoRuntimeRegistrations, RuntimeRegistrations};
-use crate::source::{CatalogClock, CatalogSource};
+use crate::source::{CatalogClock, CatalogSnapshot, CatalogSource};
 
 pub(crate) const URL: &str = "https://catalog.test/model.json";
 pub(crate) const MOMENT: &str = "2026-01-02T03:04:05Z";
@@ -311,6 +311,7 @@ impl JitterSource for ScriptedJitter {
 #[derive(Default)]
 pub(crate) struct RecordingRegistrations {
     pub(crate) applied: AtomicUsize,
+    pub(crate) snapshot: Mutex<Option<CatalogSnapshot>>,
     pub(crate) live: Mutex<BTreeSet<String>>,
 }
 
@@ -324,11 +325,12 @@ impl RecordingRegistrations {
 }
 
 impl RuntimeRegistrations for RecordingRegistrations {
-    fn reapply(&self, catalog: &ModelCatalog) {
+    fn reapply(&self, snapshot: &CatalogSnapshot) {
+        *self.snapshot.lock().unwrap() = Some(snapshot.clone());
         self.applied.fetch_add(1, Ordering::SeqCst);
         let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
         live.clear();
-        live.extend(catalog.entries.keys().cloned());
+        live.extend(snapshot.catalog.entries.keys().cloned());
         live.insert("runtime-override".to_owned());
     }
 }

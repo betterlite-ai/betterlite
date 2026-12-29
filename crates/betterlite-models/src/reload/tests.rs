@@ -17,7 +17,7 @@ use tracing::subscriber::with_default;
 use tracing_subscriber::fmt;
 
 use crate::reload::{FetchLimits, ReloadOutcome, RetryOutcome, StartupOutcome};
-use crate::source::CatalogSnapshot;
+use crate::source::{CatalogSnapshot, CatalogSource};
 
 use plans::Plan;
 
@@ -454,4 +454,28 @@ fn snapshot_cost_map_remote_adopt_carries_the_raw_map_of_the_fetched_body() {
     assert_eq!(raw, catalog);
     assert_eq!(snapshot.provenance.source_revision, Some(blob(&fetched)));
     assert!(Arc::ptr_eq(&service.current.load(), &snapshot));
+}
+
+#[rstest]
+#[case::local(CatalogSource::Local, "bundled-00")]
+#[case::remote(support::remote_source(), "fresh-00")]
+fn registrations_receive_the_stored_snapshot(#[case] source: CatalogSource, #[case] key: &str) {
+    let registrations = Arc::new(RecordingRegistrations::default());
+    let shared = Arc::clone(&registrations);
+    let service = support::build(
+        source,
+        || Ok(catalog_body("bundled", 60).into_bytes()),
+        shared,
+    );
+    let client = ScriptedClient::new(vec![Reply::ok(&catalog_body("fresh", 60))]);
+    let sleeper = RecordingSleeper::default();
+    let snapshot = adopted(runtime().block_on(reload_once(&service, &client, &sleeper)));
+    let received = registrations.snapshot.lock().unwrap();
+    let applied = received.as_ref().unwrap();
+    assert_eq!(registrations.applied.load(Ordering::SeqCst), 1);
+    assert!(Arc::ptr_eq(&snapshot, &service.current.load()));
+    assert!(Arc::ptr_eq(&snapshot.catalog, &applied.catalog));
+    assert!(Arc::ptr_eq(&snapshot.cost_map, &applied.cost_map));
+    assert!(applied.cost_map.entries.contains_key(key));
+    assert_eq!(applied.provenance, snapshot.provenance);
 }
