@@ -499,3 +499,117 @@ async fn reload_reuses_retired_alias() {
     assert_eq!(owners.mapping["shared-listpets"], "shared");
     assert!(!owners.mapping.contains_key("stale"));
 }
+
+#[tokio::test]
+async fn failed_spec_retires_old_routes() {
+    let fixture = test_fixture();
+    let spec_row = |file: &str| {
+        let path = corpus(file);
+        row(&format!(
+            r#"{{"server_id":"db","transport":"http","alias":"pets","url":"https://api.test","spec_path":"{path}"}}"#
+        ))
+    };
+    fixture.rows.set(vec![spec_row("petstore.json")]);
+    fixture
+        .lister
+        .plan("db", ToolPlan::Tools(strings(&["pets-listpets"])));
+    let builder = fixture.builder();
+    let mutator = fixture.mutator(&builder);
+    mutator.reload_and_cleanup().await.unwrap();
+    fixture.settle().await;
+    assert!(fixture.tools.tools().contains("pets-listpets"));
+    assert_eq!(fixture.owners.read().unwrap().mapping["listpets"], "pets");
+
+    fixture.rows.set(vec![spec_row("invalid.json")]);
+    mutator.reload_and_cleanup().await.unwrap();
+    assert!(fixture.db_ids().await.is_empty());
+    assert!(!fixture.tools.tools().contains("pets-listpets"));
+    let owners = fixture.owners.read().unwrap();
+    assert!(!owners.mapping.contains_key("listpets"));
+    assert!(!owners.mapping.contains_key("pets-listpets"));
+}
+
+#[tokio::test]
+async fn reload_keeps_longer_config_prefix() {
+    let fixture = test_fixture();
+    fixture.put_db_server(server(
+        r#"{"server_id":"db","name":"foo","alias":"foo","transport":"http","spec_path":"db.json"}"#,
+    )).await;
+    fixture.put_config_server(server(
+        r#"{"server_id":"config","name":"foo-bar","alias":"foo-bar","transport":"http","spec_path":"config.json"}"#,
+    )).await;
+    for (name, owner) in [("foo-old", "foo"), ("foo-bar-read", "foo-bar")] {
+        fixture.tools.seed_tools(&[name]);
+        fixture.tools.set_tool_owner(name, owner);
+        fixture
+            .owners
+            .write()
+            .unwrap()
+            .mapping
+            .insert(name.to_owned(), owner.to_owned());
+    }
+    let builder = fixture.builder();
+    fixture
+        .mutator(&builder)
+        .reload_and_cleanup()
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.tools.tools(),
+        BTreeSet::from(["foo-bar-read".to_owned()])
+    );
+    assert_eq!(
+        fixture.owners.read().unwrap().mapping,
+        BTreeMap::from([("foo-bar-read".to_owned(), "foo-bar".to_owned())])
+    );
+}
+
+#[tokio::test]
+async fn alias_visible_during_spec_fetch() {
+    use crate::registry::lookup::ServerLookups as _;
+    use futures_util::future::{Either, select};
+    use tokio::net::TcpListener;
+    use tokio::time::timeout;
+
+    let fixture = test_fixture();
+    fixture.put_db_server(server(
+        r#"{"server_id":"old","name":"pets","alias":"pets","transport":"http","spec_path":"old.json"}"#,
+    )).await;
+    fixture.tools.seed_tools(&["pets-read"]);
+    fixture
+        .owners
+        .write()
+        .unwrap()
+        .mapping
+        .insert("pets-read".to_owned(), "pets".to_owned());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    fixture.rows.set(vec![row(&format!(
+        r#"{{"server_id":"new","transport":"http","alias":"pets","url":"https://api.test","spec_path":"http://{address}/spec"}}"#
+    ))]);
+    let builder = fixture.builder();
+    let mutator = fixture.mutator(&builder);
+    let race = select(
+        Box::pin(listener.accept()),
+        Box::pin(mutator.reload_and_cleanup()),
+    );
+    let Either::Left((connection, pending)) = timeout(Duration::from_secs(5), race).await.unwrap()
+    else {
+        panic!("reload ended before the replacement requested its spec");
+    };
+    let (stream, _) = connection.unwrap();
+    let registry = fixture.registry.try_read().unwrap();
+    assert_eq!(
+        registry
+            .server_by_name("pets", None)
+            .unwrap()
+            .fields
+            .server_id,
+        "old"
+    );
+    assert_eq!(fixture.owners.read().unwrap().mapping["pets-read"], "pets");
+    assert!(fixture.tools.tools().contains("pets-read"));
+    drop(registry);
+    drop(stream);
+    drop(pending);
+}
