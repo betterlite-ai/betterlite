@@ -166,7 +166,6 @@ impl<'list> Found<'list> {
 }
 
 impl Cursor {
-    // Only attempted siblings update the model. Inherited names share storage with the parent.
     pub(crate) fn advance(active: &Mutex<Self>, request: &mut super::JsonMap) -> Arc<Mutex<Self>> {
         let mut cursor = active.lock().unwrap_or_else(PoisonError::into_inner);
         let model = super::text(request, "model").unwrap_or_default();
@@ -216,7 +215,7 @@ impl FallbackSuccessors for Successors {
         R: Rng + Send,
     {
         let active = Cursor::advance(&self.nested.active, failed.request);
-        let decision = if failed.depth >= failed.max_fallbacks {
+        let decision = if self.source.chains.disabled {
             Ok(Next::Stop)
         } else {
             self.next(&mut failed, walk).await

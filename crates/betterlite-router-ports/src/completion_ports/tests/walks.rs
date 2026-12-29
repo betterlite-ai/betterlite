@@ -6,9 +6,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_config::sections::fallback_plans::chains::{FallbackChainEntry, FallbackTarget};
-use betterlite_error::error::details::{RateLimitDetails, ResponseDetails};
-use betterlite_error::error::{ErrorClass, ErrorContext};
-use betterlite_error::rate_limit::RateLimitCategory;
+use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::entries::ModelEntry;
@@ -20,6 +18,7 @@ use betterlite_router::fallback_plans::chains::{
     Candidate, InvalidList, SearchChains, View, bind_target, resolve_for_lookup_groups,
 };
 use betterlite_router::router_core::services::RouteServices;
+use betterlite_router::router_predicates::mock_testing;
 use betterlite_router::router_runtime_settings::applied::AppliedSettings;
 use betterlite_router::routing_timeouts::error::TimeoutError;
 use betterlite_router::routing_timeouts::seconds::Seconds;
@@ -54,27 +53,16 @@ fn json(source: &str) -> Json {
     serde_json::from_str(source).unwrap()
 }
 
-fn context(message: &str) -> ErrorContext {
-    error_classes::context(message.to_owned(), None, None)
-}
-
 fn rate_limited() -> ErrorClass {
-    ErrorClass::RateLimit(Box::new(RateLimitDetails {
-        context: context("the deployment is over its limit"),
-        category: RateLimitCategory::VendorRateLimit,
-        dimension: None,
-        headers: BTreeMap::new(),
-    }))
+    let mut args = RequestMap::new();
+    args.insert("mock_testing_rate_limit_error".to_owned(), Json::Bool(true));
+    mock_testing::raise_mock_rate_limit(&mut args, None, &[]).unwrap_err()
 }
 
-fn too_long() -> ErrorClass {
-    let details = ResponseDetails::<400>::from(context("the prompt is too long"));
-    ErrorClass::ContextWindowExceeded(Box::new(details))
-}
-
-fn filtered() -> ErrorClass {
-    let details = ResponseDetails::<400>::from(context("the content was filtered"));
-    ErrorClass::ContentPolicyViolation(Box::new(details))
+fn dedicated(kind: &str) -> ErrorClass {
+    let key = format!("mock_testing_{kind}_fallbacks");
+    let mut args = RequestMap::from([(key, Json::Bool(true))]);
+    mock_testing::raise_mock_fallback_error(&mut args, None, None, None, None).unwrap_err()
 }
 
 type Failure = fn(&RequestMap) -> Option<ErrorClass>;
@@ -161,9 +149,10 @@ fn models(names: &[&str]) -> Vec<Json> {
     names.iter().map(|name| text(name)).collect()
 }
 
-const TOO_LONG: Failure = |request| (request.get("model") == Some(&text("chat"))).then(too_long);
-const FILTERED: Failure = |request| (request.get("model") == Some(&text("chat"))).then(filtered);
-const DOWN: Failure = |request| (request.get("model") == Some(&text("chat"))).then(server_error);
+const IS_CHAT: fn(&RequestMap) -> bool = |hop| hop.get("model") == Some(&text("chat"));
+const TOO_LONG: Failure = |hop| IS_CHAT(hop).then(|| dedicated("context"));
+const FILTERED: Failure = |hop| IS_CHAT(hop).then(|| dedicated("content_policy"));
+const DOWN: Failure = |hop| IS_CHAT(hop).then(server_error);
 const OTHER: &str = r#"[{"other":["backup"]}]"#;
 const CHAT_TO_BACKUP: &str = r#"[{"chat":["backup"]}]"#;
 
@@ -181,7 +170,8 @@ fn weighted_reply(request: &RequestMap, at: Option<i64>) -> Result<AsyncAnswer, 
     } else if excluded == Some(&json(r#"["dep-a","dep-b"]"#)) {
         (server_error(), "dep-c")
     } else if excluded.is_some() {
-        let error = ErrorClass::BadGateway(Box::new(context("retry failed")));
+        let details = error_classes::context("retry failed".to_owned(), None, None);
+        let error = ErrorClass::BadGateway(Box::new(details));
         (error, "dep-b")
     } else {
         (rate_limited(), "dep-a")
@@ -337,8 +327,7 @@ async fn availability_counts_cooling_deployments(
     ];
     let router = Arc::new(ProxyRouter::build(parts(entries)).unwrap());
     let run = run_of(chat_request("chat"), [CHAT_TO_BACKUP, "null", "null"]);
-    let script =
-        Script::Ordinary(|hop| (hop.get("model") == Some(&text("chat"))).then(rate_limited));
+    let script = Script::Ordinary(|hop| IS_CHAT(hop).then(rate_limited));
     let walked = walk(router, services, run, script).await;
     assert_eq!(walked.models, models(expected));
     walked.answer.unwrap();
@@ -393,7 +382,7 @@ const OVERFLOW_CHAT: Failure = |request| TOO_LONG(request).or_else(|| UNTIL_TIME
 #[case::skipped([r#"[{"model":"backup"},{"model":"chat"},{"timeout":2}]"#, "null", "null"], UNTIL_TIMEOUT)]
 #[case::nested([r#"[{"model":"backup","fallbacks":[{"backup":[{"timeout":2}],"a":[]}]}]"#, "null", "null"], UNTIL_TIMEOUT)]
 #[case::siblings([r#"[{"model":"backup","fallbacks":[]},{"model":"chat"},{"timeout":2}]"#, "null", "null"], UNTIL_TIMEOUT)]
-#[case::window_wildcard([CHAT_TO_BACKUP, RETRY, "null"], |hop: &RequestMap| DOWN(hop).or_else(|| (!hop.contains_key("timeout")).then(too_long)))]
+#[case::window_wildcard([CHAT_TO_BACKUP, RETRY, "null"], |hop: &RequestMap| DOWN(hop).or_else(|| (!hop.contains_key("timeout")).then(|| dedicated("context"))))]
 #[case::ordinary_wildcard([RETRY, CHAT_TO_BACKUP, "null"], OVERFLOW_CHAT)]
 #[case::distinct_identity([r#"[{"model":"backup","timeout":2},{"timeout":2}]"#, "null", "null"], SECOND)]
 #[case::nested_search([r#"[{"a":[],"backup":[{"timeout":2}]}]"#, r#"[{"chat":[{"model":"backup","fallbacks":[{"backup":[{"timeout":2}],"a":[]}]}]}]"#, "null"], OVERFLOW_CHAT)]
@@ -550,25 +539,30 @@ fn nested(inner: &str) -> Json {
     json(&wire)
 }
 
+const HIGHER: &str = r#"[{"primary":["backup","web"]},{}]"#;
 const ORDER: Option<&str> = Some("_target_order");
 const AT_LAST: &str = r#"[{"primary":[{"model":"backup","_target_order":2},"web"]},{}]"#;
 const ELIGIBLE: &str =
     r#"[{"primary":[{"model":"backup","_target_order":2,"fallbacks":[]},"web"]}]"#;
 
 #[rstest]
-#[case::empty_object(nested("[{}]"), None)]
-#[case::miss(nested(OTHER), ORDER)]
-#[case::empty_match(nested(r#"[{"backup":[]},{"primary":[]}]"#), ORDER)]
-#[case::exact_before_empty(nested(r#"[{"backup":[]},{"primary":[]},{}]"#), ORDER)]
-#[case::higher(json(r#"[{"primary":["backup","web"]},{}]"#), None)]
-#[case::exhausted(json(AT_LAST), None)]
-#[case::eligible(json(ELIGIBLE), Some(EXCLUDED_IDS))]
+#[case::empty_object((nested("[{}]"), 5), None)]
+#[case::miss((nested(OTHER), 5), ORDER)]
+#[case::empty_match((nested(r#"[{"backup":[]},{"primary":[]}]"#), 5), ORDER)]
+#[case::exact_before_empty((nested(r#"[{"backup":[]},{"primary":[]},{}]"#), 5), ORDER)]
+#[case::higher((json(HIGHER), 5), None)]
+#[case::exhausted((json(AT_LAST), 5), None)]
+#[case::eligible((json(ELIGIBLE), 5), Some(EXCLUDED_IDS))]
+#[case::depth_limit((json(HIGHER), 1), None)]
 #[tokio::test]
-async fn nested_lookup_before_orders(#[case] list: Json, #[case] retry: Option<&str>) {
+async fn nested_lookup_before_orders(#[case] plan: (Json, u8), #[case] retry: Option<&str>) {
+    let (list, depth) = plan;
     let router = ordered_router("backup", false);
     install_applied(&router, &[("enable_weighted_failover", "true")]);
     let wire = r#"{"model":"primary","num_retries":0,"include_fallback_errors":true}"#;
-    let run = fallback_run(serde_json::from_str(wire).unwrap(), list);
+    let mut args: RequestMap = serde_json::from_str(wire).unwrap();
+    args.insert("max_fallbacks".to_owned(), json_number(depth));
+    let run = fallback_run(args, list);
     let walked = walk(router, Arc::new(Services), run, Script::Ordinary(SECOND)).await;
     let Json::Object(body) = walked.answer.unwrap() else {
         panic!("missing response");
@@ -708,7 +702,10 @@ fn wildcard_groups_share_the_same_target_storage() {
 
 const LEVELS: i64 = 64;
 
-fn matches_suffix<I: IntoIterator<Item = i64>>(hop: &Ordered, model: &str, orders: I) -> bool {
+fn matches_suffix<I>(hop: &Ordered, model: &str, orders: I) -> bool
+where
+    I: IntoIterator<Item = i64>,
+{
     let actual = hop
         .targets()
         .map(|target| serde_json::to_string(&target).unwrap());
@@ -800,7 +797,10 @@ enum Mode {
     Generic,
 }
 
-fn bound<'list, I: Iterator<Item = &'list Candidate>>(targets: I, model: &str) -> Json {
+fn bound<'list, I>(targets: I, model: &str) -> Json
+where
+    I: Iterator<Item = &'list Candidate>,
+{
     let mut current = model.to_owned();
     let items = targets.map(|item| {
         let candidate = item.as_ref().unwrap();
