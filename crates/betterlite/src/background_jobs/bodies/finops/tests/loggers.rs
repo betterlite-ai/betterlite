@@ -70,7 +70,8 @@ async fn bind_yaml(exports: &TestExports) -> CallbackState {
     settings.callbacks = (exports.names)().await.names;
     let factory = exports.focus_factory.clone();
     let events = VantageEvents {
-        yaml: Memberships::from_yaml(&settings, true),
+        initialize: Box::new(|name, _| name == "focus"),
+        yaml: Memberships::from_yaml(&settings, Some(&[])),
         loggers: Arc::clone(&exports.vantage_loggers),
         build: Box::new(move |environment| {
             let deps = focus_deps(factory.clone());
@@ -115,7 +116,8 @@ fn rejected_event_caches_logger() {
     let builds = Arc::clone(&calls);
     let loggers = Arc::new(VantageLoggers::new());
     let events = VantageEvents {
-        yaml: Memberships::from_yaml(&callbacks(1), true),
+        initialize: Box::new(|name, _| name == "focus"),
+        yaml: Memberships::from_yaml(&callbacks(1), Some(&[])),
         loggers: Arc::clone(&loggers),
         build: Box::new(move |environment| {
             assert_eq!(environment["VANTAGE_BASE_URL"], "first");
@@ -146,7 +148,8 @@ fn earlier_database_logger_wins() {
     let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
     let loggers = Arc::new(VantageLoggers::new());
     let events = VantageEvents {
-        yaml: Memberships::from_yaml(&callbacks(15), true),
+        initialize: Box::new(|name, _| name == "focus"),
+        yaml: Memberships::from_yaml(&callbacks(15), Some(&[])),
         loggers: Arc::clone(&loggers),
         build: Box::new(move |_| Some(vantage_logger(exports.focus_factory.clone()))),
     };
@@ -176,6 +179,7 @@ fn sync_restores_displaced_name() {
     let loggers = Arc::new(VantageLoggers::new());
     let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
     let events = VantageEvents {
+        initialize: Box::new(|name, _| name == "focus"),
         yaml: Memberships {
             limit: 1,
             entries: Vec::new(),

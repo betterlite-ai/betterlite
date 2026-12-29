@@ -53,14 +53,14 @@ fn event_specific_lists(
     };
     names.push("vantage".to_owned());
     // The router and the thirteen proxy loggers are already present when the name expands.
-    let accepted = Memberships::from_yaml(&settings, true);
+    let accepted = Memberships::from_yaml(&settings, Some(&[]));
     assert_eq!(accepted.vantage_lists(), [event, asynchronous]);
     assert!(accepted.requested);
     settings.max_callbacks = 15;
-    let full = Memberships::from_yaml(&settings, true);
+    let full = Memberships::from_yaml(&settings, Some(&[]));
     assert_eq!(full.vantage_lists(), [asynchronous]);
     settings.max_callbacks = 0;
-    let zero = Memberships::from_yaml(&settings, true);
+    let zero = Memberships::from_yaml(&settings, Some(&[]));
     assert!(zero.vantage_lists().is_empty());
     assert!(!zero.requested);
 }
@@ -72,7 +72,7 @@ fn both_event_names_convert() {
     settings
         .failure_callback
         .clone_from(&settings.success_callback);
-    let slots = Memberships::from_yaml(&settings, true);
+    let slots = Memberships::from_yaml(&settings, Some(&[]));
     assert_eq!(
         slots.vantage_lists(),
         [
@@ -96,25 +96,25 @@ fn both_event_names_convert() {
 #[case::async_success(CallbackList::AsyncSuccessCallback)]
 #[case::async_failure(CallbackList::AsyncFailureCallback)]
 fn router_fills_last_event_slot(#[case] list: CallbackList) {
-    let bare = Memberships::from_yaml(&callbacks(14), false);
-    let routed = Memberships::from_yaml(&callbacks(14), true);
+    let bare = Memberships::from_yaml(&callbacks(14), None);
+    let routed = Memberships::from_yaml(&callbacks(14), Some(&[]));
     assert!(bare.has_room(list));
     assert!(!routed.has_room(list));
 }
 
 #[test]
 fn router_and_proxy_take_slots() {
-    let routed = Memberships::from_yaml(&callbacks(14), true);
+    let routed = Memberships::from_yaml(&callbacks(14), Some(&[]));
     assert!(routed.has_room(CallbackList::Callbacks));
-    let capped = Memberships::from_yaml(&callbacks(13), true);
+    let capped = Memberships::from_yaml(&callbacks(13), Some(&[]));
     assert!(!capped.has_room(CallbackList::Callbacks));
     let cost = (
         CallbackList::AsyncSuccessCallback,
         logger_entry("_ProxyDBLogger"),
     );
-    let limited = Memberships::from_yaml(&callbacks(1), false);
+    let limited = Memberships::from_yaml(&callbacks(1), None);
     assert!(limited.entries.contains(&cost));
-    let router_only = Memberships::from_yaml(&callbacks(1), true);
+    let router_only = Memberships::from_yaml(&callbacks(1), Some(&[]));
     assert!(!router_only.entries.contains(&cost));
 }
 
@@ -133,7 +133,7 @@ litellm_settings:
     );
     let (raw, _) = Raw::parse(&source).unwrap();
     let settings = raw.convert(&BTreeMap::new()).unwrap();
-    let slots = Memberships::from_yaml(&settings, false);
+    let slots = Memberships::from_yaml(&settings, None);
     assert!(!slots.requested);
     assert!(slots.vantage_lists().is_empty());
     let generic = logger_entry("generic_api/vantage");
@@ -159,7 +159,7 @@ fn async_names_stay_unexpanded() {
     let mut settings = callbacks(100);
     settings.success_callback = vec!["openmeter".to_owned(), "dynamodb".to_owned()];
     settings.failure_callback = vec!["openmeter".to_owned()];
-    let lists = Memberships::from_yaml(&settings, true);
+    let lists = Memberships::from_yaml(&settings, Some(&[]));
     let strings: Vec<_> = lists
         .entries
         .iter()
@@ -196,6 +196,7 @@ fn async_names_stay_unexpanded() {
 #[case::format("log_format: single", false)]
 #[case::retries("max_retries: 1", false)]
 #[case::timeout("timeout: 3", false)]
+#[case::fractional_timeout("timeout: 2.5", true)]
 #[case::endpoint("endpoint: http://127.0.0.1:2", false)]
 fn aliases_share_event_slots(#[case] field: &str, #[case] same: bool) {
     let mut extra = BTreeMap::from([("headers", "{}"), ("endpoint", "http://127.0.0.1:1")]);
@@ -222,7 +223,15 @@ litellm_settings:
     let (raw, _) = Raw::parse(&source).unwrap();
     let env = BTreeMap::from([("LITELLM_MAX_CALLBACKS".to_owned(), "16".to_owned())]);
     let settings = raw.convert(&env).unwrap();
-    let slots = Memberships::from_yaml(&settings, true);
+    let slots = Memberships::from_yaml(&settings, Some(&[]));
+    assert_eq!(
+        slots
+            .entries
+            .iter()
+            .filter(|(list, _)| *list == CallbackList::Callbacks)
+            .count(),
+        15
+    );
     assert_eq!(slots.has_room(CallbackList::SuccessCallback), same);
     assert_eq!(slots.has_room(CallbackList::AsyncSuccessCallback), same);
 }
@@ -249,7 +258,7 @@ fn pending_slots_are_independent() {
 fn rejected_name_never_expands() {
     let mut settings = callbacks(1);
     settings.success_callback = vec!["plain".to_owned(), "vantage".to_owned()];
-    let slots = Memberships::from_yaml(&settings, true);
+    let slots = Memberships::from_yaml(&settings, Some(&[]));
     assert!(slots.vantage_lists().is_empty());
     assert!(!slots.requested);
     assert!(slots.entries.contains(&(
@@ -264,7 +273,7 @@ fn yaml_overlapping_lists() {
     settings.callbacks = vec!["vantage".to_owned(), "vantage".to_owned()];
     settings.success_callback = vec!["vantage".to_owned()];
     settings.failure_callback = vec!["focus".to_owned()];
-    let slots = Memberships::from_yaml(&settings, false);
+    let slots = Memberships::from_yaml(&settings, None);
     assert_eq!(
         slots.vantage_lists(),
         [

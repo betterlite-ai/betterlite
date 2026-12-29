@@ -133,7 +133,7 @@ pub struct Memberships {
 
 impl Memberships {
     #[must_use]
-    pub fn from_yaml(settings: &CallbackSettings, router: bool) -> Self {
+    pub fn from_yaml(settings: &CallbackSettings, router: Option<&[&'static str]>) -> Self {
         let mut lists = Self {
             limit: settings.max_callbacks,
             entries: Vec::new(),
@@ -145,7 +145,7 @@ impl Memberships {
             lists.add(Callbacks, logger_entry(limiter));
             accepted.push((CallbackSetting::Callbacks, limiter));
         }
-        let generic = generic_loggers(settings);
+        let generic = loggers::generic_loggers(settings);
         for (setting, names) in [
             (CallbackSetting::SuccessCallback, &settings.success_callback),
             (CallbackSetting::FailureCallback, &settings.failure_callback),
@@ -155,15 +155,18 @@ impl Memberships {
                 let alias = generic.get(name);
                 let key = alias.map_or(name, String::as_str);
                 let general = setting == CallbackSetting::Callbacks;
-                let entry = if general || alias.is_some() {
-                    logger_entry(key)
-                } else {
-                    CallbackEntry::Name(name.to_owned())
+                let entry = match (general, alias) {
+                    (true, Some(_)) => logger_entry(&format!("generic_api/{name}")),
+                    (false, None) => CallbackEntry::Name(name.to_owned()),
+                    (true, None) | (false, Some(_)) => logger_entry(key),
                 };
-                if !lists.add(setting.existing_list(), entry) {
-                    continue;
-                }
-                if general || CallbackName::from_name(key).is_some() {
+                if setting == CallbackSetting::SuccessCallback
+                    && matches!(name, "openmeter" | "dynamodb")
+                {
+                    lists.add(AsyncSuccessCallback, entry);
+                } else if lists.add(setting.existing_list(), entry)
+                    && (general || CallbackName::from_name(key).is_some())
+                {
                     accepted.push((setting, key));
                     lists.requested |= key == VANTAGE_CALLBACK;
                 }
@@ -173,27 +176,30 @@ impl Memberships {
         lists
     }
 
-    fn expand(&mut self, mut accepted: Vec<(CallbackSetting, &str)>, router: bool) {
+    fn expand(&mut self, mut names: Vec<(CallbackSetting, &str)>, router: Option<&[&'static str]>) {
         // Router construction follows load_config, before cost_tracking and ProxyLogging.startup_event.
-        if router {
+        if router.is_some() {
             self.event(SUCCESS_CALLBACK_NAME, CallbackEvent::Success, true);
             let failure = "deployment_callback_on_failure";
             self.event(failure, CallbackEvent::Failure, true);
         }
         self.add(AsyncSuccessCallback, logger_entry(COST_TRACKER));
-        let builtins = [COST_TRACKER, SHADOW_EVAL_CALLBACK_NAME]
-            .into_iter()
+        let builtins = router
+            .unwrap_or_default()
+            .iter()
+            .copied()
+            .chain([COST_TRACKER, SHADOW_EVAL_CALLBACK_NAME])
             .chain(PROXY_HOOKS.map(|(hook, _)| hook))
             .chain(["ServiceLogging"]);
         for name in builtins {
             if self.has_room(Callbacks) {
                 self.add(Callbacks, logger_entry(name));
-                accepted.push((CallbackSetting::Callbacks, name));
+                names.push((CallbackSetting::Callbacks, name));
             }
         }
         // General loggers fan out before the event names are expanded, regardless of YAML order.
-        accepted.sort_by_key(|(setting, _)| *setting != CallbackSetting::Callbacks);
-        for (setting, name) in accepted {
+        names.sort_by_key(|(setting, _)| *setting != CallbackSetting::Callbacks);
+        for (setting, name) in names {
             for &event in setting.events() {
                 self.event(name, event, setting == CallbackSetting::Callbacks);
             }
@@ -247,20 +253,6 @@ impl Memberships {
             .filter_map(|(list, item)| (item == &logger).then_some(vantage_list(*list)))
             .collect()
     }
-}
-
-// A complete generic API definition has already replaced the string before event expansion.
-fn generic_loggers(settings: &CallbackSettings) -> BTreeMap<String, String> {
-    let mut loggers = BTreeMap::new();
-    for (name, api) in settings.generic_api_entries() {
-        if api.endpoint.is_some() && api.headers.is_some() {
-            let key = format!("generic_api/{name}");
-            loggers.insert(name, key);
-        } else {
-            tracing::warn!(name, "generic_api callback is missing endpoint or headers");
-        }
-    }
-    loggers
 }
 
 fn logger_entry(name: &str) -> CallbackEntry {

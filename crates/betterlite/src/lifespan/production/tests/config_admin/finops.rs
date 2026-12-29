@@ -158,6 +158,20 @@ async fn set_callbacks(store: &PostgresStore, settings: &str) {
     "15"
 )]
 #[case::budget("", "router_settings:\n  provider_budget_config: {}\n", SUCCESS, "15")]
+#[case::tag_budget("", "litellm_settings:\n  tag_budget_config: {}\n", SUCCESS, "15")]
+#[case::deployment_budget("", "      max_budget: 1\n", SUCCESS, "15")]
+#[case::deployment_period("", "      budget_duration: 1h\n", SUCCESS, "15")]
+#[case::routing_group(
+    "",
+    "router_settings:
+  routing_groups:
+    - group_name: pool
+      models: [fast]
+      routing_strategy: least-busy
+",
+    SUCCESS,
+    "15"
+)]
 #[case::explicit_budget(
     "",
     "router_settings:\n  optional_pre_call_checks: [router_budget_limiting]\n",
@@ -234,6 +248,7 @@ async fn retry_after_focus_removal() {
 #[case::logfire("", r#"{"success_callback":["logfire","vantage"]}"#, "15")]
 #[case::langtrace("", r#"{"success_callback":["langtrace","vantage"]}"#, "15")]
 #[case::aliases(ALIASES, SUCCESS, "16")]
+#[case::zero_budget("      max_budget: 0\n", SUCCESS, "15")]
 #[tokio::test]
 async fn last_slot_accepts_vantage(
     #[case] extra: &str,

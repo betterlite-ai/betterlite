@@ -186,37 +186,28 @@ impl CallbackState {
     }
 }
 
+type Slot = (CallbackList, CallbackEntry);
+
 // The first deployment sync precedes server logger resolution. Keep its slots until removal.
 #[derive(Default)]
-pub(crate) struct PendingLoggers {
-    slots: Mutex<Vec<(CallbackList, CallbackEntry)>>,
-}
+pub(crate) struct PendingLoggers(Mutex<Vec<Slot>>);
 
 impl PendingLoggers {
-    pub(crate) fn merged(
-        &self,
-        mut entries: Vec<(CallbackList, CallbackEntry)>,
-    ) -> Vec<(CallbackList, CallbackEntry)> {
-        let slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+    pub(crate) fn merged(&self, mut entries: Vec<Slot>) -> Vec<Slot> {
+        let slots = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let pending = missing_from(&slots, &entries);
         entries.extend(pending);
         entries
     }
 
-    pub(crate) fn record(
-        &self,
-        after: &[(CallbackList, CallbackEntry)],
-        before: &[(CallbackList, CallbackEntry)],
-    ) {
+    pub(crate) fn record(&self, after: &[Slot], before: &[Slot]) {
         let added = missing_from(after, before);
-        self.slots
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend(added);
+        let mut slots = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        slots.extend(added);
     }
 
     pub(crate) fn remove(&self, list: CallbackList, entry: &CallbackEntry) {
-        self.slots
+        self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .retain(|(key, item)| *key != list || item != entry);

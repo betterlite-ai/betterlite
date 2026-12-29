@@ -5,6 +5,7 @@ use betterlite_db::finops::vantage_settings::get_vantage_settings;
 use betterlite_logging::finops::cloudzero::delivery::transport::{BillingTransport, Clock};
 use betterlite_logging::finops::focus::engine::ExportSettings;
 use betterlite_logging::focus_records::destinations::FocusTimeWindow;
+use betterlite_server::proxy_logging::adapters::limiter::legacy::CLASS_NAME;
 use betterlite_server_spend::finops::cloudzero_settings::is_cloudzero_setup;
 use betterlite_server_spend::finops::focus::export::{FocusEngineFactory, FocusExporter};
 use betterlite_server_spend::finops::mavvrik::export::MavvrikEngineFactory;
@@ -97,7 +98,10 @@ type Registry = Arc<dyn CallbackLists>;
 type Instance = Arc<dyn VantageExportLogger>;
 type BuildLogger = Box<dyn Fn(&Env) -> Option<Instance> + Send + Sync>;
 
+pub type InitializeLogger = Box<dyn Fn(&str, &Env) -> bool + Send + Sync>;
+
 pub struct VantageEvents {
+    pub initialize: InitializeLogger,
     pub yaml: Memberships,
     pub loggers: Arc<VantageLoggers>,
     pub build: BuildLogger,
@@ -134,7 +138,10 @@ impl DeploymentLists {
     fn current(&self) -> Memberships {
         let mut current = self.events.yaml.clone();
         for (list, entry) in self.pending.merged(self.original.entries()) {
-            current.add(list, entry);
+            // The proxy hook already occupies the legacy limiter's slot in both event pairs.
+            if !matches!(&entry, CallbackEntry::Logger(id) if id.class_name == CLASS_NAME) {
+                current.add(list, entry);
+            }
         }
         current
     }
@@ -154,12 +161,16 @@ impl DeploymentLists {
         };
         let pair = event_lists(kind);
         let slots = pair.map(vantage_list);
-        if slots.iter().any(|&list| loggers.has_registered_in(list)) {
+        let registered = || slots.iter().any(|&list| loggers.has_registered_in(list));
+        if registered() {
             return;
         }
         let current = self.current();
         for list in pair.into_iter().filter(|&list| current.has_room(list)) {
             loggers.register(Arc::clone(logger), vantage_list(list));
+        }
+        if registered() {
+            self.add_custom_logger(VANTAGE_CALLBACK, kind);
         }
     }
 
@@ -196,7 +207,6 @@ impl CallbackLists for DeploymentLists {
     fn add_from_environment(&self, name: &str, event: CallbackEvent, environment: &Env) {
         if name == VANTAGE_CALLBACK {
             self.publish(Some(event), environment);
-            self.add_custom_logger(name, event);
             return;
         }
         self.add_custom_logger(name, event);
@@ -208,7 +218,9 @@ impl CallbackLists for DeploymentLists {
         }
         let before = current.entries.clone();
         current.event(name, event, false);
-        self.pending.record(&current.entries, &before);
+        if current.entries != before && (self.events.initialize)(name, environment) {
+            self.pending.record(&current.entries, &before);
+        }
     }
 
     fn remove_entry(&self, list: CallbackList, entry: &CallbackEntry) {
