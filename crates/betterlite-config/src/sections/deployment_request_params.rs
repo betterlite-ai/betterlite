@@ -95,6 +95,7 @@ struct RawParams {
     stop: Option<Json>,
     logit_bias: Option<Json>,
     response_format: Option<Json>,
+    guardrails: Option<Json>,
     tools: Option<Json>,
     tool_choice: Option<Json>,
     modalities: Option<RawModalities>,
@@ -135,6 +136,7 @@ pub struct DeploymentRequestParams {
     pub user: Option<String>,
     pub response_format: Option<Json>,
     pub seed: Option<i64>,
+    pub guardrails: Option<Json>,
     pub tools: Option<Json>,
     pub tool_choice: Option<Json>,
     pub parallel_tool_calls: Option<bool>,
@@ -270,17 +272,15 @@ where
         .response_format
         .filter(|value| !matches!(value, Json::Text(_)));
     params.response_format = check_shape(response, &path("response_format"), Shape::Object)?;
+    params.guardrails = check_shape(raw.guardrails, &path("guardrails"), Shape::List)?;
     params.tools = check_shape(raw.tools, &path("tools"), Shape::List)?;
-    params.tool_choice = check_shape(raw.tool_choice, &path("tool_choice"), Shape::TextOrObject)?;
+    let choice = |value, key| check_shape(value, &path(key), Shape::TextOrObject);
+    params.tool_choice = choice(raw.tool_choice, "tool_choice")?;
     params.modalities = modalities(raw.modalities, &path("modalities"))?;
     params.prediction = check_shape(raw.prediction, &path("prediction"), Shape::Object)?;
     params.audio = check_shape(raw.audio, &path("audio"), Shape::Object)?;
     params.functions = check_shape(raw.functions, &path("functions"), Shape::List)?;
-    params.function_call = check_shape(
-        raw.function_call,
-        &path("function_call"),
-        Shape::TextOrObject,
-    )?;
+    params.function_call = choice(raw.function_call, "function_call")?;
     params.thinking = check_shape(raw.thinking, &path("thinking"), Shape::Object)?;
     params.web_search_options = check_shape(
         raw.web_search_options,

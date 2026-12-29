@@ -42,6 +42,7 @@ fn effort(value: &str) -> DeploymentRequestParams {
         user: None,
         response_format: None,
         seed: None,
+        guardrails: None,
         tools: None,
         tool_choice: None,
         parallel_tool_calls: None,
@@ -160,6 +161,7 @@ fn full_params() -> DeploymentRequestParams {
         user: Some("alice".to_owned()),
         response_format: Some(object(&[("type", text("json_object"))])),
         seed: Some(7),
+        guardrails: None,
         tools: Some(Json::List(vec![object(&[
             ("type", text("function")),
             ("function", object(&[("name", text("lookup"))])),
@@ -283,6 +285,7 @@ model_list:
             user: Some("alice".to_owned()),
             response_format: None,
             seed: Some(-1),
+            guardrails: None,
             tools: None,
             tool_choice: None,
             parallel_tool_calls: Some(true),
@@ -348,6 +351,7 @@ model_list:
       user: null
       response_format: null
       seed: null
+      guardrails: null
       tools: null
       tool_choice: null
       parallel_tool_calls: null
@@ -430,6 +434,7 @@ fn an_empty_string_is_kept_as_configured() {
             user: Some(String::new()),
             response_format: None,
             seed: None,
+            guardrails: None,
             tools: None,
             tool_choice: None,
             parallel_tool_calls: None,
@@ -526,6 +531,8 @@ fn error_path(error: &ConfigError) -> &str {
 #[case::store("store", "1")]
 #[case::reasoning("reasoning", "5")]
 #[case::output_config("output_config", "[low]")]
+#[case::guardrails_scalar("guardrails", "name")]
+#[case::guardrails_object("guardrails", "{name: output}")]
 #[case::extra_body("extra_body", "5")]
 #[case::max_tokens_negative("max_tokens", "-1")]
 #[case::seed_fractional("seed", "1.5")]
@@ -597,6 +604,38 @@ model_list:
     );
 }
 
+#[test]
+fn guardrails_follow_deployment() {
+    let source = "\
+model_list:
+  - model_name: plain
+    litellm_params:
+      model: openai/whisper-1
+  - model_name: empty
+    litellm_params:
+      model: openai/whisper-1
+      guardrails: []
+  - model_name: scanned
+    litellm_params:
+      model: openai/whisper-1
+      guardrails: [first, second]
+";
+    let loaded = settings(source, &[]).unwrap();
+    let lists: Vec<_> = loaded
+        .deployments
+        .into_iter()
+        .map(|params| params.guardrails)
+        .collect();
+    assert_eq!(
+        lists,
+        [
+            None,
+            Some(Json::List(vec![])),
+            Some(Json::List(vec![text("first"), text("second")])),
+        ]
+    );
+}
+
 // an unknown deployment param must not ride along with the params this section reads
 #[test]
 fn an_unknown_litellm_param_stays_unsupported() {
@@ -606,6 +645,7 @@ model_list:
     litellm_params:
       model: openai/probe
       reasoning_effort: low
+      guardrails: [transcript-output]
       max_agentic_loop: 5
 ";
     match settings(source, &[]) {
@@ -668,6 +708,7 @@ fn replays_the_config_yaml_corpus(
                         user: None,
                         response_format: None,
                         seed: None,
+                        guardrails: None,
                         tools: None,
                         tool_choice: None,
                         parallel_tool_calls: None,
@@ -705,6 +746,7 @@ fn replays_the_config_yaml_corpus(
                         user: None,
                         response_format: None,
                         seed: None,
+                        guardrails: None,
                         tools: None,
                         tool_choice: None,
                         parallel_tool_calls: None,
