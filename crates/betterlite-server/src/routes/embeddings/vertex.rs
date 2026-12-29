@@ -219,9 +219,8 @@ impl EmbeddingCall for Selected {
             let runtimes = server.embedding_runtimes();
             let providers = &server.shared.legacy_providers;
             // A custom handler uses the selected credentials but never sends through the HTTP client.
-            let custom = !providers.handlers.is_empty()
-                && Provider::from_deployment(&call.deployment, runtimes.azure)
-                    .is_err_and(|missing| providers.custom_handler(missing).is_ok());
+            let custom = Provider::from_deployment(&call.deployment, runtimes.azure)
+                .is_err_and(|missing| providers.custom_handler(missing).is_ok());
             let client = if custom {
                 &chat.client
             } else {
