@@ -70,9 +70,9 @@ impl Script {
         mem::take(&mut *self.requests.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
-    fn answer(&self, request: &OutboundRequest) -> Result<UpstreamResponse, TransportError> {
-        let (json, body) = match &request.body {
-            RequestBody::Json(data) => (true, String::from_utf8(data.clone()).unwrap_or_default()),
+    fn answer(&self, request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
+        let (json, body) = match request.body {
+            RequestBody::Json(data) => (true, String::from_utf8(data).unwrap_or_default()),
             RequestBody::Empty | RequestBody::Bytes { .. } | RequestBody::Multipart { .. } => {
                 (false, String::new())
             }
@@ -83,8 +83,8 @@ impl Script {
             .push(SentRequest {
                 method: request.method.as_str().to_owned(),
                 url: request.url.to_string(),
-                headers: request.headers.clone(),
-                query: request.query.clone(),
+                headers: request.headers,
+                query: request.query,
                 json,
                 body,
                 deadline: request.deadline,
@@ -112,7 +112,7 @@ impl WorkloadIdentityTransport for Script {
         request: OutboundRequest,
     ) -> Result<UpstreamResponse, TransportError> {
         task::yield_now().await;
-        let response = self.answer(&request);
+        let response = self.answer(request);
         let pause = self.pause_next.lock().unwrap().take();
         if let Some(barrier) = pause {
             barrier.wait().await;

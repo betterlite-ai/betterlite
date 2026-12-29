@@ -105,7 +105,7 @@ fn rejected_fields() {
 }
 
 fn rejected_documents() {
-    for body in ["[]", "[1]", r#""text""#, "7"] {
+    for body in ["[]", "[1]", r#" ["abc",3600]"#, r#""text""#, "7"] {
         assert_eq!(
             decoded(body.as_bytes()),
             Decoded::Invalid("access_token"),
@@ -147,7 +147,10 @@ fn request_fields() {
     assert_eq!(request.url.as_str(), "https://auth.openai.com/oauth/token");
     assert_eq!(request.method, Method::POST);
     assert_eq!(request.deadline, Duration::from_secs(10));
-    assert!(request.headers.is_empty());
+    assert_eq!(request.headers["accept"], "*/*");
+    assert_eq!(request.headers["accept-encoding"], "gzip, deflate");
+    assert_eq!(request.headers["connection"], "keep-alive");
+    assert_eq!(request.headers["user-agent"], "python-httpx/0.28.1");
     assert!(request.query.is_empty());
     let invalid = exchange_request("not a url", &subject, "idp", "sa");
     assert!(matches!(

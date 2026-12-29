@@ -15,7 +15,7 @@ use tokio::sync::Barrier;
 use tokio::time::timeout;
 use url::Url;
 
-use self::support::{Fixture, Script, answer, token_reply};
+use self::support::{Fixture, Reply, Script, answer, token_reply};
 use super::error::WorkloadIdentityError;
 use super::exchange::token_from_response;
 
@@ -61,6 +61,7 @@ async fn oauth_exchange_fields(#[case] status: u16, #[case] name: &str) {
     assert_eq!(error.error_type, Some(format!("oauth_{status}")));
     assert_eq!(error.param, Some(format!("subject_{status}")));
     assert_eq!(error.code, Some(format!("revoked_{status}")));
+    assert_eq!(error.request_id, None);
     assert_eq!(
         serde_json::to_string(&error).unwrap(),
         format!(r#""{name}""#)
@@ -141,6 +142,33 @@ fn oauth_response_metadata() {
     assert_eq!(error.param, None);
     assert_eq!(error.code.as_deref(), Some("code-only"));
     assert_eq!(message, "OAuth authentication error.");
+}
+
+#[rstest]
+#[case::repeated(b"first", b"second", "first, second")]
+#[case::utf8(b"caf\xc3\xa9", b"\xc3\xb1", "caf\u{e9}, \u{f1}")]
+#[case::latin1(b"\xc3\xa9", b"\xff", "\u{c3}\u{a9}, \u{ff}")]
+#[case::empty(b"", b"two", ", two")]
+fn oauth_request_ids(#[case] first: &[u8], #[case] second: &[u8], #[case] expected: &str) {
+    let mut headers = HeaderMap::new();
+    headers.append("X-Request-ID", HeaderValue::from_bytes(first).unwrap());
+    headers.append("x-request-id", HeaderValue::from_bytes(second).unwrap());
+    let response = UpstreamResponse {
+        status: 401,
+        headers,
+        body: br#"["invalid_client","denied","oauth","subject","expired"]"#.to_vec(),
+    };
+    let WorkloadIdentityError::OAuth { error, message, .. } =
+        token_from_response(&response).unwrap_err()
+    else {
+        panic!("expected an OAuth failure");
+    };
+    assert_eq!(error.request_id.as_deref(), Some(expected));
+    assert_eq!(message, "OAuth authentication error.");
+    assert_eq!(error.name, None);
+    assert_eq!(error.error_type, None);
+    assert_eq!(error.param, None);
+    assert_eq!(error.code, None);
 }
 
 const PLACEHOLDER: &str = "Bearer workload-identity-auth";
@@ -260,6 +288,30 @@ async fn invalid_bearer_stops_send() {
     assert_eq!(provider.sent(), 0);
 }
 
+async fn challenge_during_refresh<T, U>(
+    barrier: &Barrier,
+    leader: impl Future<Output = T>,
+    followers: impl Future<Output = U>,
+    providers: &[&Script],
+) -> (T, U) {
+    let queue = async {
+        let mut pending = pin!(followers);
+        // The script yields once, so every request has the old bearer before the first 401.
+        assert!(pending.as_mut().now_or_never().is_none());
+        barrier.wait().await;
+        // Deliver the other challenges while the first exchange is still pending.
+        assert!(pending.as_mut().now_or_never().is_none());
+        assert!(providers.iter().all(|provider| provider.sent() == 1));
+        barrier.wait().await;
+        pending.await
+    };
+    timeout(Duration::from_secs(5), async {
+        tokio::join!(leader, queue)
+    })
+    .await
+    .unwrap()
+}
+
 #[tokio::test]
 async fn simultaneous_challenges() {
     let fixture = Fixture::new(vec![token_reply("old", "3600"), token_reply("new", "3600")]);
@@ -274,22 +326,13 @@ async fn simultaneous_challenges() {
             .credentials
             .send_with_auth_retry(Some(&config), provider, moderation())
     };
-    let leader = send(first.as_ref());
-    let follower = async {
-        let mut pending = pin!(send(second.as_ref()));
-        // The script yields before replying, so both calls have the old bearer before either 401.
-        assert!(pending.as_mut().now_or_never().is_none());
-        barrier.wait().await;
-        assert!(pending.as_mut().now_or_never().is_none());
-        assert_eq!(second.sent(), 1);
-        barrier.wait().await;
-        pending.await
-    };
-    let (left, right) = timeout(Duration::from_secs(5), async {
-        tokio::join!(leader, follower)
-    })
-    .await
-    .unwrap();
+    let (left, right) = challenge_during_refresh(
+        &barrier,
+        send(first.as_ref()),
+        send(second.as_ref()),
+        &[&second],
+    )
+    .await;
     assert_eq!(left.unwrap().status, 200);
     assert_eq!(right.unwrap().status, 200);
     let first_sent = first.take();
@@ -300,4 +343,44 @@ async fn simultaneous_challenges() {
     auth.invalidate_token(&rejected);
     assert_eq!(fixture.token(&config).await, "new");
     assert_eq!(fixture.script.sent(), 2);
+}
+
+#[rstest]
+#[case::expired(token_reply("expired", "0"))]
+#[case::denied(answer(401, "{}"))]
+#[tokio::test]
+async fn queued_challenges_recover(#[case] failed: Reply) {
+    let fixture = Fixture::new(vec![
+        token_reply("old", "3600"),
+        failed,
+        token_reply("new", "3600"),
+    ]);
+    let config = fixture.config("one", "subject");
+    assert_eq!(fixture.token(&config).await, "old");
+    let barrier = Arc::new(Barrier::new(2));
+    *fixture.script.pause_next.lock().unwrap() = Some(Arc::clone(&barrier));
+    let first = Script::replying(vec![answer(401, "{}")]);
+    let second = Script::replying(vec![answer(401, "{}"), answer(200, "{}")]);
+    let third = Script::replying(vec![answer(401, "{}"), answer(200, "{}")]);
+    let send = |provider| {
+        fixture
+            .credentials
+            .send_with_auth_retry(Some(&config), provider, moderation())
+    };
+    let waiters = async { tokio::join!(send(second.as_ref()), send(third.as_ref())) };
+    let (leader, (left, right)) =
+        challenge_during_refresh(&barrier, send(first.as_ref()), waiters, &[&second, &third]).await;
+    assert!(matches!(
+        leader,
+        Err(WorkloadIdentityError::TokenUnusable | WorkloadIdentityError::OAuth { .. })
+    ));
+    assert_eq!(left.unwrap().status, 200);
+    assert_eq!(right.unwrap().status, 200);
+    let sent = second.take();
+    assert_eq!(sent, third.take());
+    assert_eq!(first.take()[0].headers[AUTHORIZATION], "Bearer old");
+    assert_eq!(sent[0].headers[AUTHORIZATION], "Bearer old");
+    assert_eq!(sent[1].headers[AUTHORIZATION], "Bearer new");
+    assert_eq!(fixture.token(&config).await, "new");
+    assert_eq!(fixture.script.sent(), 3);
 }

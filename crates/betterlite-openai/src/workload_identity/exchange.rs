@@ -1,8 +1,10 @@
 use std::time::Duration;
 
 use betterlite_http::proxy::UpstreamResponse;
+use betterlite_http::proxy::limits::body_text::{decode_value, header_encoding};
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
-use http::{HeaderMap, Method};
+use http::header::{ACCEPT, ACCEPT_ENCODING, CONNECTION, USER_AGENT};
+use http::{HeaderMap, HeaderValue, Method};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
@@ -82,7 +84,12 @@ pub fn exchange_request(
         method: Method::POST,
         url: Url::parse(exchange_url).map_err(WorkloadIdentityError::ExchangeUrl)?,
         query: Vec::new(),
-        headers: HeaderMap::new(),
+        headers: HeaderMap::from_iter([
+            (ACCEPT, HeaderValue::from_static("*/*")),
+            (ACCEPT_ENCODING, HeaderValue::from_static("gzip, deflate")),
+            (CONNECTION, HeaderValue::from_static("keep-alive")),
+            (USER_AGENT, HeaderValue::from_static("python-httpx/0.28.1")),
+        ]),
         body: RequestBody::Json(serde_json::to_vec(&body).map_err(WorkloadIdentityError::Encode)?),
         deadline: EXCHANGE_DEADLINE,
     })
@@ -90,7 +97,13 @@ pub fn exchange_request(
 
 pub fn decode_token_exchange(bytes: &[u8]) -> Result<TokenExchange, WorkloadIdentityError> {
     let raw = match serde_json::from_slice::<Option<RawExchange>>(bytes) {
-        Ok(Some(raw)) => raw,
+        // Serde also accepts positional arrays for a struct, but the SDK reads named fields.
+        Ok(Some(raw)) if bytes.trim_ascii_start().starts_with(b"{") => raw,
+        Ok(Some(_)) => {
+            return Err(WorkloadIdentityError::InvalidField {
+                field: "access_token",
+            });
+        }
         Ok(None) => return Err(WorkloadIdentityError::EmptyBody),
         Err(error) if error.is_data() => {
             return Err(WorkloadIdentityError::InvalidField {
@@ -120,15 +133,26 @@ pub fn decode_token_exchange(bytes: &[u8]) -> Result<TokenExchange, WorkloadIden
     })
 }
 
+fn request_id(headers: &HeaderMap) -> Option<String> {
+    let encoding = header_encoding(headers);
+    let values: Vec<_> = headers
+        .get_all("x-request-id")
+        .iter()
+        .map(|value| decode_value(value.as_bytes(), encoding))
+        .collect();
+    (!values.is_empty()).then(|| values.join(", "))
+}
+
 pub fn token_from_response(
     response: &UpstreamResponse,
 ) -> Result<TokenExchange, WorkloadIdentityError> {
     let status = response.status;
     if matches!(status, 400 | 401 | 403) {
-        let body = serde_json::from_slice::<Option<RawOAuthError>>(&response.body)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
+        let body = if response.body.trim_ascii_start().starts_with(b"{") {
+            serde_json::from_slice::<RawOAuthError>(&response.body).unwrap_or_default()
+        } else {
+            RawOAuthError::default()
+        };
         let message = body
             .error_description
             .and_then(Lenient::into_value)
@@ -141,11 +165,7 @@ pub fn token_from_response(
                 error_type: body.error_type.and_then(Lenient::into_value),
                 param: body.param.and_then(Lenient::into_value),
                 code: body.code.and_then(Lenient::into_value),
-                request_id: response
-                    .headers
-                    .get("x-request-id")
-                    .and_then(|value| value.to_str().ok())
-                    .map(str::to_owned),
+                request_id: request_id(&response.headers),
             }),
             message,
         });
