@@ -1,5 +1,8 @@
 import asyncio
+import ctypes
 import inspect
+import os
+import struct
 from pathlib import Path
 from typing import Annotated, Final
 
@@ -503,7 +506,13 @@ def test_oauth_status(status: int, body: JsonValue | bytes | None) -> None:
     assert _signature_views(ours) == _signature_views(theirs)
 
 
-def test_exchange_proxy_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(("retries", "attempts"), [("0", 1), ("1", 2)])
+def test_exchange_proxy_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    retries: str,
+    attempts: int,
+) -> None:
     token = tmp_path / "subject"
     token.write_text("mounted", encoding="utf-8")
     monkeypatch.setenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
@@ -511,15 +520,29 @@ def test_exchange_proxy_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setenv("OPENAI_IDENTITY_PROVIDER_ID", "provider")
     monkeypatch.setenv("OPENAI_SERVICE_ACCOUNT_ID", "account")
     monkeypatch.setenv("OPENAI_IDENTITY_TOKEN_FILE", str(token))
-    monkeypatch.setenv("DEFAULT_MAX_RETRIES", "1")
+    monkeypatch.setenv("DEFAULT_MAX_RETRIES", retries)
     monkeypatch.delenv("REQUEST_METHOD", raising=False)
     monkeypatch.delenv("http_proxy", raising=False)
     monkeypatch.setenv("HTTP_PROXY", "https://proxy.example:bad")
     monkeypatch.setenv("https_proxy", "")
     monkeypatch.setenv("all_proxy", "")
     router = RouterEndpoints(NativeRouterEndpoints(NativeRouter("{}", TOOL_CALLS)))
-    with pytest.raises(APIConnectionError) as raised:
-        asyncio.run(router.amoderation(input="hi"))
+    # Each exchange reads the mounted token before constructing its client.
+    # Watch opens and closes together so Linux cannot coalesce consecutive opens.
+    opened, closed = 0x20, 0x10
+    libc = ctypes.CDLL(None)
+    events: int = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+    assert events >= 0
+    try:
+        watch: int = libc.inotify_add_watch(events, os.fsencode(token), opened | closed)
+        assert watch >= 0
+        with pytest.raises(APIConnectionError) as raised:
+            asyncio.run(router.amoderation(input="hi"))
+        record = struct.Struct("iIII")
+        read = record.pack(watch, opened, 0, 0) + record.pack(watch, closed, 0, 0)
+        assert os.read(events, 4096) == read * attempts
+    finally:
+        os.close(events)
     assert raised.value.__class__ is APIConnectionError
     assert raised.value.request is not None
     assert raised.value.request.url == "https://api.openai.com/v1/moderations"
