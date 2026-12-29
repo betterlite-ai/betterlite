@@ -351,8 +351,19 @@ pub(super) async fn assert_direct(ports: &McpLlmTools, key: &UserAPIKeyAuth) {
     ids.sort_unstable();
     assert_eq!(ids, ["beta-id", "other-id"]);
     scoped.key = Some(Arc::new(caller(
-        r#"{"user_id":"member","object_permission":{"object_permission_id":"blocked","mcp_servers":["no-mcp-servers"]}}"#,
+        r#"{"user_id":"member","api_key":"sk-blocked","object_permission":{"object_permission_id":"blocked","mcp_servers":["no-mcp-servers"],"mcp_toolsets":["kit-id"]}}"#,
     )));
+    let lookup = ToolsetLookupRequest {
+        auth: scoped.key.as_deref(),
+        name: "kit",
+    };
+    assert_eq!(
+        scoped.lookup_toolset(&lookup).await.unwrap(),
+        ToolsetLookup::Found {
+            toolset_id: "kit-id".to_owned()
+        }
+    );
+    assert!(selected.applied);
     let denied = AllowedServersRequest {
         auth: scoped.key.as_deref(),
         ..input
