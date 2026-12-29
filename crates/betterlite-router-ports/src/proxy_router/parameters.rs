@@ -36,14 +36,6 @@ const INFERENCE: &[(Set, &str)] = &[
     (Set::GradientAi, "gradient_ai"),
 ];
 
-pub(super) fn plain_cohere(model: &str, history: &Memberships) -> bool {
-    model.strip_prefix("cohere/").is_some_and(|name| {
-        history
-            .get(&Set::CohereChat)
-            .is_none_or(|chat| !chat.contains(name))
-    })
-}
-
 fn hint(catalog: &mut ModelCatalog, name: &str, provider: &str) {
     let entry = catalog
         .entries
@@ -58,55 +50,56 @@ fn hint(catalog: &mut ModelCatalog, name: &str, provider: &str) {
 
 // Prefix classification uses metadata aliases, whereas bare-name inference reads entries directly.
 fn prefix_members(catalog: &mut ModelCatalog, history: &Memberships, set: Set, provider: &str) {
-    let Some(names) = history.get(&set) else {
-        return;
-    };
     let mut key = format!("{provider}/");
     while catalog.entries.contains_key(&key) {
         key.push('/');
     }
     hint(catalog, &key, provider);
     let canonical = Arc::<str>::from(key);
-    for name in names {
-        if catalog
-            .metadata(name)
-            .is_none_or(|row| row.provider != provider)
-        {
+    for name in history.get(&set).into_iter().flatten() {
+        let existing = catalog.metadata(name);
+        if existing.is_none_or(|row| row.provider != provider) {
             catalog.lookup.insert(name.clone(), Arc::clone(&canonical));
         }
     }
 }
 
-pub(super) fn provider_catalog(source: &ModelCatalog, history: &Memberships) -> ModelCatalog {
+pub(super) fn provider_catalog(
+    source: &ModelCatalog,
+    history: &Memberships,
+) -> (ModelCatalog, ModelCatalog) {
+    let defaults = || CatalogGeneralizations::install(source.generalizations.rules.clone()).0;
     let mut catalog = ModelCatalog {
         entries: source.entries.clone(),
         lookup: source.lookup.clone(),
-        generalizations: CatalogGeneralizations::install(source.generalizations.rules.clone()).0,
+        generalizations: defaults(),
         warnings: Vec::new(),
         revision: source.revision.clone(),
         adopted_size: source.adopted_size,
     };
     for &(set, provider) in INFERENCE.iter().rev() {
-        if let Some(names) = history.get(&set) {
-            for name in names {
-                hint(&mut catalog, name, provider);
-            }
+        for name in history.get(&set).into_iter().flatten() {
+            hint(&mut catalog, name, provider);
         }
     }
     prefix_members(&mut catalog, history, Set::MistralChat, "mistral");
     prefix_members(&mut catalog, history, Set::CohereChat, "cohere_chat");
+    let mut overlap = ModelCatalog::default();
     if let (Some(chat), Some(mistral)) = (
         history.get(&Set::CohereChat),
         history.get(&Set::MistralChat),
     ) {
-        // The resolver has one prefix slot per key. Azure also tests the suffix for chat membership.
+        // A shared key is a chat name for Cohere and a prefixed Mistral name only for Azure.
         for key in chat.intersection(mistral) {
-            if let Some(suffix) = key.strip_prefix("mistral/")
-                && let Some(alias) = catalog.lookup.get(key).map(Arc::clone)
-            {
-                catalog.lookup.insert(suffix.to_owned(), alias);
+            if let Some(name) = key.strip_prefix("mistral/") {
+                let model = format!("azure/{name}");
+                hint(&mut overlap, &model, "mistral");
+                overlap.lookup.insert(key.clone(), Arc::from(model));
             }
         }
     }
-    catalog
+    if !overlap.entries.is_empty() {
+        overlap.generalizations = defaults();
+    }
+    (catalog, overlap)
 }

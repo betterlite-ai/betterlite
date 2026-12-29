@@ -30,7 +30,7 @@ use uuid::Uuid;
 
 use super::error::ProxyRouterError;
 use super::model_info::RouterModelInfo;
-use super::parameters::{plain_cohere, provider_catalog};
+use super::parameters::provider_catalog;
 use super::parts::RouterParts;
 use super::{Memberships, memberships};
 
@@ -180,6 +180,7 @@ pub(super) fn build_catalog(
 pub struct RouterCosts {
     pub history: Memberships,
     pub providers: ModelCatalog,
+    pub overlap: ModelCatalog,
     pub snapshot: Arc<CatalogSnapshot>,
     pub map: Arc<ModelCostMap>,
     pub fast_mode: Arc<RawCatalog>,
@@ -193,9 +194,11 @@ impl RouterCosts {
         model: &str,
     ) -> ResolutionContext<'call> {
         let mut context = lookup.resolution(&self.snapshot);
-        if !plain_cohere(model, &self.history) {
-            context.catalog = &self.providers;
-        }
+        context.catalog = if self.overlap.entries.contains_key(model) {
+            &self.overlap
+        } else {
+            &self.providers
+        };
         context
     }
 }
@@ -212,17 +215,13 @@ pub(super) fn registered_cost_map(
     let vertex = VertexModelSets::build(&entries);
     let cost_map = ModelCostMap { entries, vertex };
     let fast_mode: RawCatalog = serde_json::from_slice(&bytes)?;
-    let history = memberships(
-        previous,
-        &registry.provider_sets.sets,
-        &snapshot.catalog,
-        catalog,
-        registry,
-    );
-    let providers = provider_catalog(&snapshot.catalog, &history);
+    let sets = &registry.provider_sets.sets;
+    let history = memberships(previous, sets, &snapshot.catalog, catalog, registry);
+    let (providers, overlap) = provider_catalog(&snapshot.catalog, &history);
     Ok(Arc::new(RouterCosts {
         history,
         providers,
+        overlap,
         snapshot,
         map: Arc::new(cost_map),
         fast_mode: Arc::new(fast_mode),

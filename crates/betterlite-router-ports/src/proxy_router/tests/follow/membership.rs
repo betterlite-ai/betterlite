@@ -286,11 +286,11 @@ fn follow_declared_azure_price() {
     check_cache(&router, Some("azure"), 6);
 }
 
-#[test]
-fn follow_overlapping_prefixes() {
+fn overlapping_router() -> ProxyRouter {
     let router = build(
         r#"[
-        {"model_name":"outer","litellm_params":{"model":"azure/x"}},
+        {"model_name":"outer","litellm_params":{"model":"azure/x"},
+         "model_info":{"id":"outer-id","input_cost_per_token":3}},
         {"model_name":"inner","litellm_params":{"model":"azure/mistral/x"}},
         {"model_name":"chat","litellm_params":{"model":"cohere/mistral/x"}},
         {"model_name":"text","litellm_params":{"model":"cohere/x"},
@@ -311,9 +311,17 @@ fn follow_overlapping_prefixes() {
         "cohere/x":{"litellm_provider":"cohere","mode":"chat","cache_read_input_token_cost":6}
     }"#,
     );
+    router
+}
+
+#[test]
+fn follow_overlapping_prefixes() {
+    let router = overlapping_router();
     assert_eq!(group(&router, "outer").unwrap().providers, ["openai"]);
     assert_eq!(group(&router, "inner").unwrap().providers, ["openai"]);
     assert_eq!(group(&router, "chat").unwrap().providers, ["cohere_chat"]);
+    assert_eq!(group(&router, "text").unwrap().providers, ["cohere"]);
+    assert!(router.costs().providers.metadata("x").is_none());
     assert_eq!(
         (router.inferred)("cohere/mistral/x").as_deref(),
         Some("cohere_chat")
@@ -326,6 +334,44 @@ fn follow_overlapping_prefixes() {
     check_cache(&router, None, 4);
     let nested = router.model_info("azure/mistral/x", None).unwrap();
     assert_eq!(nested[CACHE], Json::Number(Number::from(5_u64)));
+}
+
+#[test]
+fn follow_overlap_preserves_registration() {
+    let router = overlapping_router();
+    assert_eq!(group(&router, "outer").unwrap().providers, ["openai"]);
+    let catalog = router.catalog_snapshot();
+    let params = &catalog.models[catalog.id_index["outer-id"]].litellm_params;
+    assert!(!params.contains_key("custom_llm_provider"));
+    assert_eq!(params["model"], Json::Text("azure/x".to_owned()));
+    assert!(
+        !router
+            .cost_map_snapshot()
+            .entries
+            .contains_key("openai/azure/x")
+    );
+    let row = registered(&router, "outer-id");
+    assert_eq!(row[CACHE], Json::Number(Number::from(4_u64)));
+    assert_eq!(price(&row), Decimal::from(3_u32));
+}
+
+#[test]
+fn follow_overlap_keeps_catalog_defaults() {
+    let router = build(AZURE, MISTRAL);
+    swap(
+        &router,
+        r#"{
+        "mistral/x":{"litellm_provider":"cohere_chat","mode":"chat"},
+        "azure/x":{"litellm_provider":"openai","mode":"chat"},
+        "fallback_generalizations":{"rules":[{"pattern":"^azure/x$",
+            "model_info":{"cache_read_input_token_cost":8},"fill_missing_for_providers":["openai"]}]}
+    }"#,
+    );
+    check_cache(&router, None, 8);
+    assert_eq!(
+        registered(&router, "custom")[CACHE],
+        Json::Number(Number::from(8_u64))
+    );
 }
 
 #[test]
@@ -429,20 +475,20 @@ fn follow_pricing_cache_clear() {
     let router = build(AZURE, MISTRAL);
     let live = router.live_snapshot();
     let costs = router.costs();
-    let lookup = RouterModelInfo {
+    let mut azure = router.lookup.resolution(&costs.snapshot);
+    azure.catalog = &costs.overlap;
+    let prices = RouterModelInfo {
         cost_map: &costs.map,
         resolution: &costs.resolution(&router.lookup, "custom"),
         hf: &router.hf,
         snapshot: &live,
-        metadata: &RouterMetadata::CostMapOnly,
+        metadata: &PriceLookup {
+            azure: &azure,
+            provider: Some("openai"),
+        },
     };
     router.model_info("mistral/x", None).unwrap();
     assert_eq!(live.metadata_caches.full.cache_info().currsize, 1);
-    let prices = PriceLookup {
-        info: &lookup,
-        history: &costs.history,
-        provider: Some("openai"),
-    };
     prices.clear_caches();
     assert_eq!(live.metadata_caches.full.cache_info().currsize, 0);
 }

@@ -5,6 +5,7 @@ use std::sync::{Arc, MutexGuard, PoisonError};
 use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::self_hosted_metadata::{SelfHostedCredentials, SelfHostedMetadata};
+use betterlite_models::decisions::Json;
 use betterlite_models::full_model_metadata::cache::{MetadataCaches, ModelInfoCache};
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_metadata_resolution::MetadataRequest;
@@ -20,11 +21,10 @@ use betterlite_router::deployment_model_info::discovery::CatalogSnapshot;
 use betterlite_router::deployment_model_info::metadata::{
     ModelMetadataSource, RouterMetadata as InstalledRouterMetadata,
 };
+use betterlite_router::model_catalog_lookup::fields::text;
 use futures_util::FutureExt as _;
 
-use super::Memberships;
 use super::construction::RouterCosts;
-use super::parameters::plain_cohere;
 use super::router::ProxyRouter;
 use live_snapshot::LiveCostSnapshot;
 use record::{RecordTables, full_model_info};
@@ -67,45 +67,48 @@ struct ModelInfoTables<'call, 'resolution> {
     known: &'call dyn KnownModelNames,
 }
 // litellm.get_model_info for the deployments being built, over the adopted cost map.
-pub(super) struct RouterModelInfo<'call, 'resolution> {
+pub(super) struct RouterModelInfo<'call, 'resolution, Source = RouterMetadata> {
     pub(super) cost_map: &'call ModelCostMap,
     pub(super) resolution: &'call ResolutionContext<'resolution>,
     pub(super) hf: &'call HfConfigClient<NoHfConfig>,
     pub(super) snapshot: &'call LiveCostSnapshot,
-    pub(super) metadata: &'call RouterMetadata,
+    pub(super) metadata: &'call Source,
 }
 
-pub(super) struct PriceLookup<'call, 'resolution> {
-    pub(super) info: &'call RouterModelInfo<'call, 'resolution>,
-    pub(super) history: &'call Memberships,
+pub(super) trait RegistrationSource: Sync {
+    fn source(&self) -> (&RouterMetadata, Option<&PriceLookup<'_>>);
+}
+
+impl RegistrationSource for RouterMetadata {
+    fn source(&self) -> (&Self, Option<&PriceLookup<'_>>) {
+        (self, None)
+    }
+}
+
+pub(super) struct PriceLookup<'call> {
+    pub(super) azure: &'call ResolutionContext<'call>,
     pub(super) provider: Option<&'call str>,
 }
 
-impl ModelInfoLookup for RouterModelInfo<'_, '_> {
+impl RegistrationSource for PriceLookup<'_> {
+    fn source(&self) -> (&RouterMetadata, Option<&PriceLookup<'_>>) {
+        (&RouterMetadata::CostMapOnly, Some(self))
+    }
+}
+
+impl<Source: RegistrationSource> ModelInfoLookup for RouterModelInfo<'_, '_, Source> {
     async fn get_model_info(
         &self,
         model: &str,
         model_cost: &JsonObject,
         keys: &mut ModelCostKeys,
     ) -> Option<JsonObject> {
-        self.price(model, None, model_cost, keys).await
-    }
-
-    // registration calls this after every deployment so no record looked up before it is served after
-    fn clear_caches(&self) {
-        self.snapshot.clear_caches();
-    }
-}
-
-impl RouterModelInfo<'_, '_> {
-    async fn price(
-        &self,
-        model: &str,
-        provider: Option<&str>,
-        model_cost: &JsonObject,
-        keys: &mut ModelCostKeys,
-    ) -> Option<JsonObject> {
         keys.lowercase_index = None;
+        let (metadata, pricing) = self.metadata.source();
+        let provider = pricing.and_then(|price| price.provider);
+        let resolution = pricing
+            .filter(|price| price.azure.catalog.entries.contains_key(model))
+            .map_or(self.resolution, |price| price.azure);
         let request = MetadataRequest {
             model,
             custom_llm_provider: provider,
@@ -113,15 +116,15 @@ impl RouterModelInfo<'_, '_> {
             api_key: None,
         };
         let static_cost =
-            static_cost_entries(model, provider, self.resolution, self.cost_map, model_cost);
+            static_cost_entries(model, provider, resolution, self.cost_map, model_cost);
         let tables = ModelInfoTables {
             record: RecordTables {
                 cost_map: self.cost_map,
                 model_cost: &static_cost,
-                resolution: self.resolution,
+                resolution,
                 hf: self.hf,
             },
-            metadata: self.metadata,
+            metadata,
             known: model_cost,
         };
         // registration reads keep their own empty caches; each registration clears the router's read caches
@@ -130,23 +133,10 @@ impl RouterModelInfo<'_, '_> {
         keys.lowercase_index = None;
         result
     }
-}
 
-impl ModelInfoLookup for PriceLookup<'_, '_> {
-    async fn get_model_info(
-        &self,
-        model: &str,
-        model_cost: &JsonObject,
-        keys: &mut ModelCostKeys,
-    ) -> Option<JsonObject> {
-        let provider = self
-            .provider
-            .or_else(|| plain_cohere(model, self.history).then_some("cohere"));
-        self.info.price(model, provider, model_cost, keys).await
-    }
-
+    // registration calls this after every deployment so no record looked up before it is served after
     fn clear_caches(&self) {
-        self.info.clear_caches();
+        self.snapshot.clear_caches();
     }
 }
 
@@ -169,10 +159,24 @@ impl<'router, 'view> InstalledRouter<'router, 'view> {
             .registry
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        let costs = router.costs();
+        let mut snapshot = router.catalog_snapshot();
+        // Groups share one resolver. Apply the Azure tie-breaker only to their private deployment view.
+        if !costs.overlap.entries.is_empty() {
+            for row in &mut Arc::make_mut(&mut snapshot).models {
+                let params = &mut row.litellm_params;
+                if let Some(model) = text(params, "model")
+                    && costs.overlap.entries.contains_key(model)
+                {
+                    let openai = Json::Text("openai".to_owned());
+                    params.insert("custom_llm_provider".to_owned(), openai);
+                }
+            }
+        }
         Self {
-            costs: router.costs(),
+            costs,
             context: OnceCell::new(),
-            snapshot: router.catalog_snapshot(),
+            snapshot,
             resolution: router.lookup.resolution(&router.lookup_snapshot),
             discovery: &router.discovery,
             source: RouterModelMetadata { router },
