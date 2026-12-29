@@ -13,6 +13,7 @@ use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::model_registration::{JsonObject, ModelInfoLookup, ModelRegistry};
 use betterlite_models::ollama_model_metadata::KnownModelNames;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_models::source::CatalogSnapshot as CostSnapshot;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_model_info::cache::DiscoveryCache;
 use betterlite_router::deployment_model_info::discovery::CatalogSnapshot;
@@ -133,6 +134,13 @@ impl<'router> InstalledRouter<'router> {
             source: RouterModelMetadata { router },
             registry,
         }
+    }
+
+    #[must_use]
+    pub fn over(router: &'router ProxyRouter, current: &'router CostSnapshot) -> Self {
+        let mut installed = Self::new(router);
+        installed.resolution.catalog = &current.catalog;
+        installed
     }
 
     // the metadata the deployment read and the group aggregation both borrow

@@ -9,12 +9,11 @@ use betterlite_core::cost::completion::lookup::{CatalogLookup as ModelCostLookup
 use betterlite_models::model_metadata_resolution::hf_config::HfConfigClient;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::model_registration::{JsonObject, ModelRegistry};
-use betterlite_models::source::CatalogSnapshot;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_router::catalog_queries::CatalogQueries;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_model_info::cache::DiscoveryCache;
-use betterlite_router::model_catalog_lookup::alias;
 use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
 use betterlite_router::model_group_lookups::access_groups::AccessGroups;
 use betterlite_router::model_group_lookups::group_info::GroupInfoCache;
@@ -22,26 +21,28 @@ use betterlite_router::router_runtime_settings::applied::AppliedSettings;
 use betterlite_router::routing_plugins::{RoutingPlugin, TierPlugins};
 use betterlite_router::search_tool_routing::entry::SearchToolList;
 use indexmap::IndexMap;
+use jiff::tz::TimeZoneDatabase;
 use serde_json::value::RawValue;
 
-use super::build::{
-    BundledTables, CatalogIndexes, hf_client, inferred_names, log_initialized_models,
-};
-use super::construction::{build_catalog, registered_cost_map};
+use super::build::{build_with, log_initialized_models};
+use super::construction::registered_cost_map;
 use super::error::ProxyRouterError;
+use super::follow;
 use super::indexes::RouterIndexes;
 use super::model_info::live_snapshot::LiveCostSnapshot;
-use super::model_info::{RouterMetadata, RouterModelInfo, SelfHostedLookups};
+use super::model_info::{RouterMetadata, SelfHostedLookups};
 use super::parts::RouterParts;
 
 // inferred_provider behind the wildcard lookup, boxed so the router outlives the lookup that answers it
 pub type InferredProvider = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
-// A cached group info entry per named group; DEFAULT_MAX_LRU_CACHE_SIZE in LiteLLM's router.
-const GROUP_INFO_CAPACITY: i64 = 64;
-
 // The same size for the resolved model info behind cached_deployment_model_info, its own lru in LiteLLM.
-const MODEL_INFO_CAPACITY: i64 = 64;
+pub(super) const MODEL_INFO_CAPACITY: i64 = 64;
+
+pub struct RouterCosts {
+    pub map: Arc<ModelCostMap>,
+    pub fast_mode: Arc<RawCatalog>,
+}
 
 // The proxy's one router: the catalog behind one lock, the router settings, the shared search tools, the response-cache flag and the usage Redis.
 pub struct ProxyRouter {
@@ -52,11 +53,15 @@ pub struct ProxyRouter {
     pub discovery: DiscoveryCache,
     pub registry: Mutex<ModelRegistry>,
     // the registry's model_cost with every registration, swapped after a runtime upsert changes it
-    pub cost_map: RwLock<Arc<ModelCostMap>>,
-    pub fast_mode: RawCatalog,
+    pub cost_map: RwLock<Arc<RouterCosts>>,
+    // The SDK's fixed router borrows this initial view directly. Live group reads take costs().
+    pub fast_mode: Arc<RawCatalog>,
+    pub environment: Option<String>,
+    pub timezones: TimeZoneDatabase,
+    pub ptu_cost_attribution: bool,
     pub inferred: InferredProvider,
     pub lookup: Arc<ModelCostLookup>,
-    // Installed router contexts borrow the same fixed snapshot that seeded the private registry.
+    // The fixed SDK and fallback-chain contexts borrow their initial catalog for the router lifetime.
     pub lookup_snapshot: Arc<CatalogSnapshot>,
     pub hf: HfConfigClient<NoHfConfig>,
     // self-hosted reads for the live router, or the cost map only for config copies
@@ -79,7 +84,11 @@ impl ProxyRouter {
     // Router.__init__ over the proxy's values: the catalog and its indexes, the aliases, the routing groups and the shared services behind them.
     pub fn build(parts: RouterParts) -> Result<Self, ProxyRouterError> {
         log_initialized_models(&parts.entries);
-        Self::build_with(parts, RouterMetadata::CostMapOnly)
+        build_with(
+            parts,
+            Arc::new(CatalogStore::bundled()),
+            RouterMetadata::CostMapOnly,
+        )
     }
 
     // The live router asks the self-hosted servers for metadata through the proxy's outbound client.
@@ -88,49 +97,32 @@ impl ProxyRouter {
         lookups: SelfHostedLookups,
     ) -> Result<Self, ProxyRouterError> {
         log_initialized_models(&parts.entries);
-        Self::build_with(parts, RouterMetadata::SelfHosted(Box::new(lookups)))
+        build_with(
+            parts,
+            Arc::new(CatalogStore::bundled()),
+            RouterMetadata::SelfHosted(Box::new(lookups)),
+        )
     }
 
-    fn build_with(parts: RouterParts, metadata: RouterMetadata) -> Result<Self, ProxyRouterError> {
-        let mut bundled = BundledTables::load(&parts)?;
-        let hf = hf_client();
-        let snapshot = LiveCostSnapshot::new(None, MODEL_INFO_CAPACITY);
-        let lookup_snapshot = bundled.lookup.model_cost.load();
-        let model_info = RouterModelInfo {
-            cost_map: &bundled.cost_map,
-            resolution: &bundled.lookup.resolution(&lookup_snapshot),
-            hf: &hf,
-            snapshot: &snapshot,
-            metadata: &metadata,
-        };
-        let (catalog, cost_map) = build_catalog(&parts, &model_info, &mut bundled.registry)?;
-        let indexes = CatalogIndexes::new(&parts, &catalog)?;
-        Ok(Self {
-            catalog: RwLock::new(catalog),
-            indexes: RwLock::new(Arc::new(RouterIndexes {
-                aliases: alias::from_config(&parts.model_group_alias),
-                routing_groups: indexes.routing_groups,
-            })),
-            group_info: GroupInfoCache::new(GROUP_INFO_CAPACITY),
-            access_groups: AccessGroups::default(),
-            discovery: indexes.discovery,
-            registry: Mutex::new(bundled.registry),
-            cost_map: RwLock::new(cost_map),
-            fast_mode: serde_json::from_slice(&bundled.bytes)?,
-            inferred: inferred_names(Arc::clone(&bundled.lookup)),
-            lookup: bundled.lookup,
-            lookup_snapshot,
-            hf,
-            metadata,
-            live_cost: RwLock::new(Arc::new(snapshot)),
-            search_tools: Arc::new(SearchToolList::new(parts.search_tools)),
-            settings: parts.settings,
-            cache_responses: AtomicBool::new(parts.cache_responses),
-            redis: RwLock::new(None),
-            routing_plugins: Vec::new(),
-            tier_plugins: BTreeMap::new(),
-            applied: RwLock::new(Arc::new(AppliedSettings::default())),
-        })
+    pub fn build_over(
+        parts: RouterParts,
+        model_cost: Arc<CatalogStore>,
+    ) -> Result<Self, ProxyRouterError> {
+        log_initialized_models(&parts.entries);
+        build_with(parts, model_cost, RouterMetadata::CostMapOnly)
+    }
+
+    pub fn build_live_over(
+        parts: RouterParts,
+        model_cost: Arc<CatalogStore>,
+        lookups: SelfHostedLookups,
+    ) -> Result<Self, ProxyRouterError> {
+        log_initialized_models(&parts.entries);
+        build_with(
+            parts,
+            model_cost,
+            RouterMetadata::SelfHosted(Box::new(lookups)),
+        )
     }
 
     // switch_on_llm_response_caching: the flag only ever turns on, after the cache it names exists.
@@ -223,6 +215,14 @@ impl ProxyRouter {
     #[must_use]
     pub fn cost_map_snapshot(&self) -> Arc<ModelCostMap> {
         let held = self.cost_map.read().unwrap_or_else(PoisonError::into_inner);
+        let map = Arc::clone(&held.map);
+        drop(held);
+        map
+    }
+
+    #[must_use]
+    pub fn costs(&self) -> Arc<RouterCosts> {
+        let held = self.cost_map.read().unwrap_or_else(PoisonError::into_inner);
         let snapshot = Arc::clone(&held);
         drop(held);
         snapshot
@@ -235,6 +235,13 @@ impl ProxyRouter {
             .cost_map
             .write()
             .unwrap_or_else(PoisonError::into_inner) = rebuilt;
+        Ok(())
+    }
+
+    pub fn follow(&self, snapshot: &CatalogSnapshot) -> Result<(), ProxyRouterError> {
+        let mut registry = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
+        follow::follow(self, &mut registry, snapshot)?;
+        drop(registry);
         Ok(())
     }
 

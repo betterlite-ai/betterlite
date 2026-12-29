@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::future::{Future, ready};
 use std::sync::Arc;
 
+use betterlite_context::anthropic_catalog_lookup::RawCatalog;
 use betterlite_context::bedrock_model::get_bedrock_base_model;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
@@ -27,15 +28,16 @@ use uuid::Uuid;
 use super::error::ProxyRouterError;
 use super::model_info::RouterModelInfo;
 use super::parts::RouterParts;
+use super::router::RouterCosts;
 
-// The only cost map read during construction is the bundled one, so registering a deployment never downloads.
+// Registration must settle without downloading while the registry is locked.
 #[derive(Debug, thiserror::Error)]
 #[error("deployment construction never downloads a cost map")]
 pub struct NoFetchError;
 
 pub(super) struct NoFetch;
 
-static NO_FETCH: NoFetch = NoFetch;
+pub(super) static NO_FETCH: NoFetch = NoFetch;
 
 impl CostMapFetcher for NoFetch {
     type Error = NoFetchError;
@@ -134,7 +136,7 @@ pub(super) fn build_catalog(
     parts: &RouterParts,
     model_info: &RouterModelInfo<'_, '_>,
     registry: &mut ModelRegistry,
-) -> Result<(Arc<DeploymentCatalog>, Arc<ModelCostMap>), ProxyRouterError> {
+) -> Result<Arc<DeploymentCatalog>, ProxyRouterError> {
     let handle = CatalogHandle::default();
     let policy = ConfigPolicy {
         environment: parts.construction.environment.as_deref(),
@@ -174,14 +176,18 @@ pub(super) fn build_catalog(
         return Err(ProxyRouterError::ConstructionPending);
     };
     outcome?;
-    Ok((handle.load_full(), registered_cost_map(registry)?))
+    Ok(handle.load_full())
 }
 
 // The cost map reads use: the registry's model_cost with every registration, parsed the way the bundled asset is.
 pub(super) fn registered_cost_map(
     registry: &ModelRegistry,
-) -> Result<Arc<ModelCostMap>, ProxyRouterError> {
+) -> Result<Arc<RouterCosts>, ProxyRouterError> {
     let bytes = serde_json::to_vec(&registry.model_cost)?;
     let cost_map = ModelCostMap::parse(&bytes)?;
-    Ok(Arc::new(cost_map))
+    let fast_mode: RawCatalog = serde_json::from_slice(&bytes)?;
+    Ok(Arc::new(RouterCosts {
+        map: Arc::new(cost_map),
+        fast_mode: Arc::new(fast_mode),
+    }))
 }
