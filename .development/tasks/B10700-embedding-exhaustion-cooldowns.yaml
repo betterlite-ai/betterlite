@@ -192,6 +192,7 @@ deviations: []
 out_of_scope:
   - B10681 owns team filtering, reservations, explicit IDs, unknown-model handling and provider defaults.
   - Leave successful requests, other routes, Redis transport and shared cache limits unchanged.
+  - "Local routing tier capacity in routing_read_batch/local.rs: LRU order of cached entries and last-read reservations, which record capacity eviction drops, and the clock it uses: B10711. This task keeps main's behavior there."
 pitfalls:
   - CooldownReads.cooling discards durations and min_cooldown reads only the local tier.
   - A 1,024-byte ID exceeds MAX_KEY_BYTES once the prefix and suffix are attached.
