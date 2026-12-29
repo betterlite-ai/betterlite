@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::{collections::BTreeMap, convert::Infallible};
+use std::{collections::BTreeMap, convert::Infallible, slice};
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
@@ -223,6 +223,8 @@ fn gateway(scope: &McpRequestScope) -> Gateway<'static> {
     context.client_ip.clone_from(&scope.client_ip);
     context.mcp_servers.clone_from(&scope.mcp_servers);
     Gateway {
+        root: "/tenant",
+        log: None,
         backend: &Checks,
         context,
         servers: OnceCell::new(),
@@ -461,6 +463,7 @@ async fn live_virtual_denial() {
     let data = RequestData::new();
     let log = ports.failure_log(&data);
     let request = VirtualToolCallRequest {
+        root: None,
         tool_name: "ungranted",
         arguments: &data,
         auth: &auth(),
@@ -490,6 +493,7 @@ async fn live_search(#[case] tool_name: &str, #[case] expected: &str, #[case] is
     let ports = ports();
     let key = auth();
     let request = VirtualSearchCall {
+        root: None,
         tool_name,
         query: "find",
         top_k: Some(&Json::Text("2".to_owned())),
@@ -613,10 +617,16 @@ async fn key_permissions_and_client_checks() {
     let data=serde_json::from_str(r#"{"user_id":"user","object_permission":{"object_permission_id":"perm","mcp_servers":["toolsrv"],"mcp_tool_permissions":{"toolsrv":["serialize"]}}}"#).unwrap();
     let key = UserAPIKeyAuth::construct(AuthInput::Dict(data)).unwrap();
     let bad = RawHeaders::from_pairs(&[(b"bad header", b"x")]).unwrap();
-    ToolListPorts::reject_client(&ports, &bad, &key).unwrap_err();
-    ToolCallPorts::reject_client(&ports, &bad, &key).unwrap_err();
+    ToolListPorts::reject_client(&ports, &bad, &key)
+        .await
+        .unwrap_err();
+    ToolCallPorts::reject_client(&ports, &bad, &key)
+        .await
+        .unwrap_err();
     let valid = RawHeaders::from_pairs(&[(b"trace", b"abc")]).unwrap();
-    ToolCallPorts::reject_client(&ports, &valid, &key).unwrap();
+    ToolCallPorts::reject_client(&ports, &valid, &key)
+        .await
+        .unwrap();
     ports
         .apply_toolset_scope(&key, "missing")
         .await
@@ -755,3 +765,171 @@ async fn check_skill_search(service: &Subjects<'_>, caller: &CallerScope) {
 }
 
 use crate::auth::master_database_auth::project;
+
+#[test]
+fn virtual_challenge_survives_search() {
+    use betterlite_mcp::wire_compat::errors::UpstreamAuthError;
+    use betterlite_server_mcp::mcp::ops_execution::error::ExecutionError;
+    use betterlite_server_mcp::mcp::search_handlers::error::SearchHandlerError;
+    let upstream = UpstreamAuthError {
+        status_code: 401,
+        server_name: "toolsrv".to_owned(),
+        www_authenticate: Some("Bearer realm=scope".to_owned()),
+    };
+    let error = GatewayError::from(ExecutionError::UpstreamAuth(upstream));
+    let handler = SearchHandlerError::Port(super::port_error(error));
+    assert!(
+        matches!(ToolCallFailure::from(handler),ToolCallFailure::UpstreamAuth(challenge)
+        if challenge.status_code==401 && challenge.server_name=="toolsrv" && challenge.www_authenticate.as_deref()==Some("Bearer realm=scope"))
+    );
+}
+
+#[rstest]
+#[case(100, false)]
+#[case(101, true)]
+#[tokio::test]
+async fn configured_search_limit(#[case] limit: u16, #[case] invalid: bool) {
+    let state = configured(&format!(
+        "litellm_settings: {{mcp_tool_search: {{top_k: {limit}}}}}"
+    ));
+    let ports = ports_for(&state);
+    let key = auth();
+    let mcp = McpRequestHeaders {
+        raw_headers: BTreeMap::new(),
+        mcp_auth_header: None,
+        server_auth_headers: BTreeMap::new(),
+    };
+    let oauth = BTreeMap::new();
+    let request = |tool_name| VirtualSearchCall {
+        root: None,
+        tool_name,
+        query: "find",
+        top_k: None,
+        auth: &key,
+        client_ip: None,
+        mcp: &mcp,
+        oauth2_headers: &oauth,
+    };
+    let result = ports
+        .virtual_search(request(MCP_TOOL_SEARCH_TOOL_NAME))
+        .await
+        .unwrap();
+    assert_eq!(result.is_error, invalid);
+    let agent = ports
+        .virtual_search(request(AGENT_SEARCH_TOOL_NAME))
+        .await
+        .unwrap();
+    assert!(
+        matches!(agent.content.as_slice(),[ContentBlock::Text(text)] if text.text.starts_with("agent search needs"))
+    );
+}
+
+use crate::api::mcp_rest_tool_execution::ports::ExecuteToolCall;
+use crate::api::mcp_rest_tools::{error::ToolFetchError, ports::ServerToolsRequest};
+use crate::routes::tests::state_for;
+use betterlite_config::loader::ConfigLoader;
+
+#[rstest]
+#[case::scalar(None, None, "/gateway")]
+#[case::override_root(Some("/tenant"), None, "/tenant")]
+#[case::proxy(
+    Some("/tenant"),
+    Some("https://proxy.example/edge"),
+    "https://proxy.example/edge"
+)]
+#[tokio::test]
+async fn byok_roots(#[case] root: Option<&str>, #[case] proxy: Option<&str>, #[case] base: &str) {
+    use crate::api::mcp_rest_tools::ports::ToolListPorts as _;
+    let mut lookup = BTreeMap::from([("SERVER_ROOT_PATH".to_owned(), "/gateway".to_owned())]);
+    lookup.extend(proxy.map(|url| ("PROXY_BASE_URL".to_owned(), url.to_owned())));
+    let config = ConfigLoader { lookup }
+        .load("general_settings: {}")
+        .unwrap();
+    let ports = ports_for(&state_for(&config));
+    let mut server = tool_server();
+    server.fields.is_byok = true;
+    let registry = &ports.mcp.core.registry;
+    *registry.servers.write().await = registry_with(server.clone(), Vec::new());
+    registry
+        .owners
+        .write()
+        .unwrap()
+        .mapping
+        .insert("serialize".to_owned(), "toolsrv".to_owned());
+    let expected = format!("Bearer resource_metadata=\"{base}/v1/mcp/oauth/protected-resource\"");
+    let caller = auth();
+    let listing = ServerToolsRequest {
+        server: &server,
+        user_auth: Some(&caller),
+        root,
+        raw_headers: &BTreeMap::new(),
+        client_ip: None,
+        server_auth_header: None,
+        extra_headers: None,
+        guardrails: true,
+    };
+    let failed = ports.list_server_tools(listing).await.unwrap_err();
+    assert!(
+        matches!(failed,ToolFetchError::UpstreamAuth(challenge) if challenge.status_code==401 && challenge.www_authenticate.as_ref()==Some(&expected))
+    );
+    byok_calls(&ports, &server, &caller, root, &expected).await;
+}
+
+async fn byok_calls(
+    ports: &Ports,
+    server: &MCPServer,
+    caller: &UserAPIKeyAuth,
+    root: Option<&str>,
+    expected: &str,
+) {
+    let data = RequestData::new();
+    let log = ports.failure_log(&data);
+    let guardrail_context = &GuardrailContext::default();
+    let direct = ExecuteToolCall {
+        name: "serialize",
+        arguments: &data,
+        root,
+        log: log.logging(),
+        client_ip: None,
+        allowed_servers: slice::from_ref(server),
+        requested_server_id: "toolsrv",
+        auth: Some(caller),
+        mcp_auth_header: None,
+        server_auth_headers: &BTreeMap::new(),
+        oauth2_headers: None,
+        raw_headers: &[],
+        guardrail_context,
+        request_data: &data,
+        start_time: Utc::now().fixed_offset(),
+    };
+    let first = Box::pin(ports.execute_mcp_tool(direct)).await.unwrap_err();
+    check_byok_challenge(&first, expected);
+    let nested = VirtualToolCallRequest {
+        tool_name: "toolsrv-serialize",
+        arguments: &data,
+        root,
+        log: log.as_ref(),
+        client_ip: None,
+        auth: caller,
+        mcp: &McpRequestHeaders {
+            raw_headers: BTreeMap::new(),
+            mcp_auth_header: None,
+            server_auth_headers: BTreeMap::new(),
+        },
+        oauth2_headers: &BTreeMap::new(),
+        guardrail_context,
+        request_data: &data,
+    };
+    let second = Box::pin(ports.virtual_tool_call(nested)).await.unwrap_err();
+    check_byok_challenge(&second, expected);
+}
+fn check_byok_challenge(failure: &ToolCallFailure, expected: &str) {
+    let ToolCallFailure::Http {
+        status, headers, ..
+    } = failure
+    else {
+        panic!("expected BYOK challenge")
+    };
+    assert_eq!(*status, 401);
+    assert_eq!(headers["WWW-Authenticate"], expected);
+}

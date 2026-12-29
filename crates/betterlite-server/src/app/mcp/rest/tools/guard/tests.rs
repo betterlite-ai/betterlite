@@ -26,14 +26,12 @@ use crate::{
 async fn catalog_payload() {
     let state = state_for(&empty_config());
     let services = ports_for(&state);
-    let record = serde_json::from_str(r#"{"api_key":"hashed","user_id":"owner","team_id":"team","end_user_id":"end","metadata":{"guardrails":["account"]},"team_metadata":{"guardrails":["team-policy"]}}"#).unwrap();
+    let record = serde_json::from_str(r#"{"api_key":"hashed","user_id":"owner","team_id":"team","end_user_id":"end","metadata":{"guardrails":["account"]},"team_metadata":{"guardrails":["team-policy"]},"project_metadata":{"guardrails":["project-policy"]}}"#).unwrap();
     let key = UserAPIKeyAuth::construct(AuthInput::Dict(record)).unwrap();
     let hook = Guard(Arc::clone(&services.hooks), Some(&key));
     let ordinary = Arc::new(RecordingProxyHooks::default());
-    install_hooks_service(
-        &state.shared.proxy_logging,
-        Arc::<RecordingProxyHooks>::clone(&ordinary),
-    );
+    let service = Arc::clone(&ordinary);
+    install_hooks_service(&state.shared.proxy_logging, service);
     let schema = BTreeMap::from([("type".to_owned(), JsonValue::String("object".to_owned()))]);
     let headers = BTreeMap::from([("x-client".to_owned(), "mcp".to_owned())]);
     let context = GuardrailCallContext {
@@ -56,6 +54,7 @@ async fn catalog_payload() {
     let encoded = serde_json::to_string(metadata.get("guardrails").unwrap()).unwrap();
     assert!(encoded.contains("account"));
     assert!(encoded.contains("team-policy"));
+    assert!(encoded.contains("project-policy"));
     assert_eq!(
         data.get("mcp_tool_name"),
         Some(&JsonValue::String("serialize".to_owned()))

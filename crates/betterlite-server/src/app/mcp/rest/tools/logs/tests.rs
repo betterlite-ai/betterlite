@@ -25,7 +25,7 @@ async fn metadata_and_error_result() {
     let ports = ports();
     let log = Log {
         server: Arc::clone(&ports.state),
-        pending: Mutex::new(Some(log_state())),
+        pending: Arc::new(Mutex::new(Some(log_state()))),
         data: RequestData::new(),
         failed: OnceCell::new(),
     };
@@ -109,4 +109,53 @@ async fn forwards_failure_to_proxy() {
     assert_eq!(event.route.as_deref(), Some(route));
     assert_eq!(event.request_route.as_deref(), Some(route));
     assert!(hooks.failure_logging().is_empty());
+}
+
+#[tokio::test]
+async fn callback_state_keeps_tool_and_block() {
+    use super::super::tests::tool_server;
+    use betterlite_server_mcp::mcp::ops_execution::types::StandardLoggingMcpToolCall;
+    let ports = ports();
+    let log = Log {
+        server: Arc::clone(&ports.state),
+        pending: Arc::new(Mutex::new(Some(log_state()))),
+        data: RequestData::new(),
+        failed: OnceCell::new(),
+    };
+    let mut metadata = StandardLoggingMcpToolCall::with_server(
+        "echo",
+        "toolsrv",
+        &RequestData::new(),
+        Some("session".to_owned()),
+        &tool_server(),
+    );
+    metadata.mcp_server_cost_info = Some(serde_json::from_str(r#"{"cost":4}"#).unwrap());
+    log.set_tool_metadata(&metadata, "MCP: toolsrv-echo");
+    let writer = log.request_logger().unwrap();
+    let data=serde_json::from_str(r#"{"metadata":{"standard_logging_guardrail_information":[{"guardrail_name":"test","guardrail_status":"blocked"}]}}"#).unwrap();
+    writer.sync_records(&data).unwrap();
+    writer.sync_records(&data).unwrap();
+    let snapshot = writer.data().unwrap();
+    assert_eq!(
+        snapshot["litellm_params"]["metadata"]["standard_logging_guardrail_information"],
+        snapshot["model_call_details"]["litellm_params"]["metadata"]["standard_logging_guardrail_information"]
+    );
+    let failure = CallFailure::new("GuardrailRaisedException", "blocked", "");
+    let now = Utc::now().fixed_offset();
+    log.record(CallRecord::Failure(&failure), now, now)
+        .await
+        .unwrap();
+    check_callback_state(&log);
+}
+fn check_callback_state(log: &Log) {
+    let state = log.failed.get().unwrap().lock().unwrap();
+    let details = serde_json::to_value(&state.model_call_details).unwrap();
+    assert_eq!(state.model, "MCP: toolsrv-echo");
+    let tool = &details["mcp_tool_call_metadata"];
+    assert_eq!(tool["mcp_session_id"], "session");
+    assert_eq!(tool["namespaced_tool_name"], "toolsrv/echo");
+    assert_eq!(tool["mcp_server_cost_info"]["cost"], 4);
+    let records = &details["litellm_params"]["metadata"]["standard_logging_guardrail_information"];
+    assert_eq!(records.as_array().unwrap().len(), 1);
+    assert_eq!(records[0]["guardrail_status"], "blocked");
 }

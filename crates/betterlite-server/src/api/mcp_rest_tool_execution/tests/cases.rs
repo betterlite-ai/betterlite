@@ -38,6 +38,7 @@ use super::support::{
 fn facts(base_url: Option<&str>, request_path: &str) -> RequestFacts {
     let raw = RawHeaders::from_pairs(&[]).expect("empty headers");
     RequestFacts {
+        root: None,
         mcp: extract_mcp_headers(&raw),
         raw,
         plain_headers: BTreeMap::new(),

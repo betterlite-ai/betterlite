@@ -22,6 +22,7 @@ use super::reply::ToolListReply;
 use super::single::{SingleRequest, list_single};
 
 pub struct ToolListRequest<'request> {
+    pub extensions: Option<&'request axum::http::Extensions>,
     pub query: Option<&'request str>,
     pub header_pairs: &'request [(&'request [u8], &'request [u8])],
     pub peer: Option<&'request str>,
@@ -48,7 +49,7 @@ where
         Err(error) => return failure_reply(&error, None, true),
     };
     // reject_disallowed_mcp_client sits outside the try block, so its rejection always propagates
-    if let Err(error) = state.ports.reject_client(&facts.raw, auth) {
+    if let Err(error) = state.ports.reject_client(&facts.raw, auth).await {
         return match error {
             RestAccessError::Http { status, detail } => {
                 ToolListReply::json(status, &DetailBody { detail: &detail })

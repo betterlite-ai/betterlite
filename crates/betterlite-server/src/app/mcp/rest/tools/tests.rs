@@ -343,6 +343,8 @@ async fn registered_local_tool() {
 
 #[tokio::test]
 async fn missing_managed_tool() {
+    use super::execution::Managed;
+    use betterlite_server_mcp::mcp::tool_call::error::DispatchError;
     let executor = &ports();
     let call = ManagedCall {
         context: context(),
@@ -352,8 +354,8 @@ async fn missing_managed_tool() {
         guardrail_context: None,
     };
     assert!(matches!(
-        ManagedTools::call(&executor, call).await,
-        Err(ManagedError::Failed(_))
+        ManagedTools::call(&Managed{ports:executor,logger:None}, call).await,
+        Err(ManagedError::Dispatch(cause)) if matches!(*cause,DispatchError::Call(_))
     ));
 }
 
@@ -440,7 +442,10 @@ async fn run_direct(
     allowed: &[MCPServer],
     args: &ToolArguments,
 ) -> Result<ToolCallResult, ToolCallFailure> {
+    use super::direct::Details;
     let request = ExecuteToolCall {
+        root: None,
+        log: &Details::from(args),
         name: "serialize",
         arguments: args,
         allowed_servers: allowed,
@@ -752,4 +757,89 @@ async fn local_oauth_outage_runs_failure_hook() {
             .body
             .contains("grant_type=client_credentials")
     );
+}
+
+#[rstest]
+#[case::list("GET", "/mcp-rest/tools/list")]
+#[case::call("POST", "/mcp-rest/tools/call")]
+#[tokio::test]
+async fn disallowed_client_detail(#[case] method: &str, #[case] path: &str) {
+    let state = state_for(&master_key_config());
+    let settings = serde_json::from_str(r#"{"mcp_allowed_clients":[{"alias":"trusted","value":"abc"}],"mcp_client_id_header":"x-client"}"#).unwrap();
+    state
+        .shared
+        .general_settings
+        .state
+        .config
+        .lock()
+        .await
+        .general_settings
+        .load_yaml(settings);
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::AUTHORIZATION, "Bearer sk-master")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-client", "other")
+        .body(Body::from("{}"))
+        .unwrap();
+    let response = router(state, Router::new(), Router::new())
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let body = json_body(response).await;
+    assert_eq!(body["detail"]["error"], "Forbidden");
+    assert!(
+        body["detail"]["details"]
+            .as_str()
+            .unwrap()
+            .contains("other")
+    );
+}
+
+#[tokio::test]
+async fn virtual_openapi_challenge() {
+    use crate::api::mcp_rest_tool_execution::ports::{ToolCallLogs as _, VirtualToolCallRequest};
+    use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+    use betterlite_mcp::rest_access::headers::McpRequestHeaders;
+    let ports = ports();
+    let server=serde_json::from_str(r#"{"server_id":"toolsrv","name":"toolsrv","transport":"http","url":"https://example.invalid","spec_path":"openapi.json","auth_type":"oauth2","oauth2_flow":"authorization_code","allow_all_keys":true,"available_on_public_internet":true}"#).unwrap();
+    register_local(
+        &ports.mcp.core.registry,
+        server,
+        "get_stock",
+        "toolsrv-get_stock",
+    )
+    .await;
+    let record=serde_json::from_str(r#"{"user_id":"user","object_permission":{"object_permission_id":"perm","mcp_servers":["toolsrv"],"mcp_tool_search_enabled":true}}"#).unwrap();
+    let key = UserAPIKeyAuth::construct(AuthInput::Dict(record)).unwrap();
+    let data = RequestData::new();
+    let log = ports.failure_log(&data);
+    let request = VirtualToolCallRequest {
+        tool_name: "toolsrv-get_stock",
+        arguments: &data,
+        root: None,
+        log: log.as_ref(),
+        client_ip: None,
+        auth: &key,
+        mcp: &McpRequestHeaders {
+            raw_headers: BTreeMap::new(),
+            mcp_auth_header: None,
+            server_auth_headers: BTreeMap::new(),
+        },
+        oauth2_headers: &BTreeMap::new(),
+        guardrail_context: &GuardrailContext::default(),
+        request_data: &data,
+    };
+    let failed = Box::pin(ports.virtual_tool_call(request))
+        .await
+        .unwrap_err();
+    let reply = failed.reply(None);
+    assert_eq!(reply.status, 401);
+    assert!(reply.headers.iter().any(
+        |(name, value)| name.eq_ignore_ascii_case("WWW-Authenticate")
+            && value
+                == "Bearer resource_metadata=\"/.well-known/oauth-protected-resource/mcp/toolsrv\""
+    ));
 }

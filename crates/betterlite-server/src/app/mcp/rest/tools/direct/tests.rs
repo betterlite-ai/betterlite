@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, ptr::addr_eq};
 
 use betterlite_mcp::wire_compat::{errors::UpstreamAuthError, tool_outcome::WireCompat};
 use betterlite_server_mcp::mcp::{
-    hook_payloads::{GuardrailContext, ToolArguments},
+    hook_payloads::GuardrailContext,
     ops_execution::{logging::LogError, types::RequestData},
 };
 use chrono::Utc;
@@ -25,12 +25,13 @@ fn direct_credentials() {
     let headers = BTreeMap::new();
     let oauth = BTreeMap::new();
     let data = RequestData::new();
-    let arguments = ToolArguments::new();
     let guardrail = GuardrailContext::default();
     let call = direct(
         &ExecuteToolCall {
+            root: Some("/tenant"),
+            log: &super::Details::from(&data),
             name: "echo",
-            arguments: &arguments,
+            arguments: &data,
             allowed_servers: &[],
             requested_server_id: "first",
             auth: None,
@@ -45,7 +46,7 @@ fn direct_credentials() {
         },
         "/gateway",
     );
-    assert_eq!(call.root_path, "/gateway");
+    assert_eq!(call.root_path, "/tenant");
     assert_eq!(call.scalar_root_path, "/gateway");
     assert_eq!(call.name, "echo");
     assert_eq!(call.requested_server_id, Some("first"));
@@ -69,15 +70,15 @@ fn keeps_upstream_auth_and_status() {
         www_authenticate: Some("Bearer".to_owned()),
     });
     assert!(
-        matches!(ToolCallFailure::from(error),ToolCallFailure::UpstreamAuth(challenge) if challenge.www_authenticate.as_deref()==Some("Bearer"))
+        matches!(ToolCallFailure::from(&error),ToolCallFailure::UpstreamAuth(challenge) if challenge.www_authenticate.as_deref()==Some("Bearer"))
     );
     let denial = ExecutionError::<RestAccessError>::mismatch("toolsrv", "other", "echo");
     let expected = denial.http_response().unwrap();
     assert!(
-        matches!(ToolCallFailure::from(denial),ToolCallFailure::Http {status,detail,..} if status==expected.status && detail==expected.detail)
+        matches!(ToolCallFailure::from(&denial),ToolCallFailure::Http {status,detail,..} if status==expected.status && detail==expected.detail)
     );
     let cancelled = ExecutionError::<RestAccessError>::Cancelled;
-    let cause = ToolCallFailure::from(cancelled).call_failure();
+    let cause = ToolCallFailure::from(&cancelled).call_failure();
     assert_eq!(
         cause.error_type,
         ToolCallFailure::from_log(LogError::Cancelled)

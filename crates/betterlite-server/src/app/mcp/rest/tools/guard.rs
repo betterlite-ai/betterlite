@@ -28,7 +28,10 @@ use betterlite_server_mcp::mcp::{
     ops_execution::{guardrails::PostCallGuardrails, types::RequestData},
     tool_listing::alerts::{AlertRequest, AlertSender, AlertType as CatalogAlert},
     tool_listing::catalog::Logging,
-    tool_precheck::{data::synthetic_data, hooks::McpGuardrailHooks as _},
+    tool_precheck::{
+        data::synthetic_data,
+        hooks::{AuthGuardrailsInputs, McpGuardrailHooks},
+    },
 };
 use indexmap::IndexMap;
 use std::sync::{Arc, PoisonError};
@@ -194,5 +197,50 @@ impl PostCallGuardrails for &Ports {
         ))
         .await?;
         convert(&guarded)
+    }
+}
+
+use crate::guardrails::pre_call_hook::walk::PreCallWalk;
+use betterlite_openai::openai_base_config::Object;
+
+pub(super) struct CallHooks(pub Arc<ProxyLoggingHooks>);
+#[async_trait]
+impl McpGuardrailHooks for CallHooks {
+    fn auth_guardrails(&self) -> AuthGuardrailsInputs {
+        self.0.auth_guardrails()
+    }
+
+    async fn pre_call(
+        &self,
+        key: Option<&UserAPIKeyAuth>,
+        data: &mut Object,
+    ) -> Result<(), ProxyHookError> {
+        let logging = &self.0.logging;
+        let installed = logging
+            .pre_call
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let Some(hook) = installed else {
+            return self.0.pre_call(key, data).await;
+        };
+        // Keep the mutable request on errors so precheck can copy a blocking evaluation.
+        let walk = PreCallWalk {
+            hook: &hook,
+            user_api_key_dict: key,
+            call_type: HookCallType::Known(CallType::CallMcpTool),
+            mode: PreCallMode::Full,
+            endpoint_type: EndpointType::Generic,
+        };
+        let listed = callbacks(logging).await;
+        Box::pin(walk.walk(&listed, data, None)).await
+    }
+
+    async fn during_call(
+        &self,
+        key: Option<&UserAPIKeyAuth>,
+        data: &mut Object,
+    ) -> Result<(), ProxyHookError> {
+        self.0.during_call(key, data).await
     }
 }

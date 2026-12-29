@@ -1,9 +1,8 @@
 use super::direct::routing;
+use super::guard::CallHooks;
 use super::tokens::{Database, reveal, rows};
 use super::{Ports, ScanSettings};
-use crate::api::mcp_rest_tool_execution::failure::ToolCallFailure;
 use async_trait::async_trait;
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::messages_compaction::convert::prompt_json;
 use betterlite_mcp::client::tools::progress::ProgressHost;
 use betterlite_mcp::client::tools::result::ToolCallResult;
@@ -18,8 +17,8 @@ use betterlite_mcp::tool_registry::handler::ToolHandlerError;
 use betterlite_mcp::wire_compat::errors::{HttpException, UpstreamAuthError};
 use betterlite_mcp::wire_compat::tool_outcome::{JsonResult, TextResult, ToolOutcome, WireCompat};
 use betterlite_server_mcp::mcp::catalog_guard::headers::HeaderSanitizeContext;
-use betterlite_server_mcp::mcp::managed_openapi::ManagedOpenApiError;
 use betterlite_server_mcp::mcp::ops_auth::byok::ByokChecks;
+use betterlite_server_mcp::mcp::ops_execution::error::ExecutionError;
 use betterlite_server_mcp::mcp::ops_execution::local::{LocalCall, LocalToolError, LocalTools};
 use betterlite_server_mcp::mcp::ops_execution::managed::{ManagedCall, ManagedError, ManagedTools};
 use betterlite_server_mcp::mcp::tool_call::credentials::{
@@ -28,6 +27,9 @@ use betterlite_server_mcp::mcp::tool_call::credentials::{
 use betterlite_server_mcp::mcp::tool_call::error::{CallError, DispatchError};
 use betterlite_server_mcp::mcp::tool_call::resolve::Lookup;
 use betterlite_server_mcp::mcp::tool_call::{ToolCall, ToolCalls};
+use betterlite_server_mcp::mcp::tool_precheck::error::PreCheckError;
+use betterlite_server_mcp::mcp::tool_precheck::records::RequestLogger;
+use betterlite_server_mcp::mcp::transport_checks::McpHttpError;
 use betterlite_server_mcp::mcp::upstream_auth::{
     AuthError,
     openapi::{ServerAuth, resolve_openapi_tool_auth},
@@ -79,7 +81,7 @@ async fn local_auth(ports: &Ports, call: &LocalCall<'_>) -> Result<OpenApiCallCo
     Ok(context)
 }
 
-fn local_auth_error(error: CallError) -> ToolCallFailure {
+fn local_auth_error(error: CallError) -> ExecutionError<RestAccessError> {
     let response = if let CallError::Client(client) = error {
         client.response()
     } else if let CallError::Spec(source) | CallError::Auth(AuthError::Spec(source)) = error {
@@ -91,16 +93,12 @@ fn local_auth_error(error: CallError) -> ToolCallFailure {
             headers: BTreeMap::new(),
         }
     };
-    ToolCallFailure::Http {
-        status: response.status_code,
-        detail: JsonValue::String(response.detail),
-        headers: response.headers,
-    }
+    ExecutionError::from_http(McpHttpError::from(response))
 }
 
 pub(super) struct Local<'request> {
     pub(super) ports: &'request Ports,
-    pub(super) failure: OnceCell<ToolCallFailure>,
+    pub(super) failure: OnceCell<ExecutionError<RestAccessError>>,
 }
 
 #[async_trait]
@@ -170,12 +168,12 @@ fn oauth_reader(ports: &Ports) -> Box<OAuthRead> {
 }
 
 fn tool_request<'call>(
-    ports: &Ports,
+    managed: &Managed<'_>,
     call: ManagedCall<'call>,
     headers: &'call HeaderSanitizeContext<'call>,
 ) -> ToolCall<'call, Ports> {
-    let core = &ports.mcp.core;
-    let hooks = Arc::clone(&ports.hooks);
+    let core = &managed.ports.mcp.core;
+    let hooks = Arc::new(CallHooks(Arc::clone(&managed.ports.hooks)));
     ToolCall {
         server_name: call.server_name,
         name: call.name,
@@ -186,7 +184,7 @@ fn tool_request<'call>(
         oauth2_headers: call.context.oauth2_headers,
         raw_headers: call.context.raw_headers,
         hooks: Some(hooks),
-        logging: None,
+        logging: managed.logger.as_ref().map(Arc::clone),
         guardrail_context: call.guardrail_context,
         header_context: headers,
         client_ip: call.context.client_ip,
@@ -196,14 +194,22 @@ fn tool_request<'call>(
         wire_compat: WireCompat::Legacy,
     }
 }
+pub(super) struct Managed<'call> {
+    pub ports: &'call Ports,
+    pub logger: Option<Arc<dyn RequestLogger>>,
+}
 #[async_trait]
-impl ManagedTools for &Ports {
+impl ManagedTools for Managed<'_> {
     async fn call(&self, request: ManagedCall<'_>) -> Result<ToolCallResult, ManagedError> {
-        let ports = *self;
+        let ports = self.ports;
         let core = &ports.mcp.core;
         let registry = &core.registry;
         let (servers, owners) = routing(ports).await;
-        let store = rows(ports).map_err(|error| ManagedError::Failed(error.to_string()))?;
+        let store = rows(ports).map_err(|error| {
+            ManagedError::Dispatch(Box::new(DispatchError::Precheck(PreCheckError::Access(
+                error,
+            ))))
+        })?;
         let cipher = &registry.parts.cipher;
         let db = store.as_ref().map(|rows| Database { rows, cipher });
         let oauth = oauth_reader(ports);
@@ -225,10 +231,10 @@ impl ManagedTools for &Ports {
         };
         let scan = ports.scan().await;
         let headers = HeaderSanitizeContext::from(&scan);
-        let call = tool_request(ports, request, &headers);
+        let call = tool_request(self, request, &headers);
         Box::pin(manager.call_tool(call, ports, &mut McpContext::default()))
             .await
-            .map_err(managed_error)
+            .map_err(|error| ManagedError::Dispatch(Box::new(error)))
     }
 }
 
@@ -254,28 +260,5 @@ pub(super) fn byok<'call, Store>(
         cache: &core.registry.byok_credentials,
         proxy_base_url: core.settings.proxy_base_url.as_deref().unwrap_or_default(),
         root_path,
-    }
-}
-
-fn managed_error(error: DispatchError<RestAccessError>) -> ManagedError {
-    match error {
-        DispatchError::Call(
-            CallError::UpstreamAuth {
-                status,
-                www_authenticate,
-                server,
-            }
-            | CallError::OpenApi(ManagedOpenApiError::UpstreamAuth {
-                status,
-                www_authenticate,
-                server,
-            }),
-        ) => ManagedError::UpstreamAuth(UpstreamAuthError {
-            status_code: status,
-            www_authenticate,
-            server_name: server,
-        }),
-        DispatchError::Call(failure) => ManagedError::Failed(failure.to_string()),
-        DispatchError::Precheck(failure) => ManagedError::Failed(failure.to_string()),
     }
 }

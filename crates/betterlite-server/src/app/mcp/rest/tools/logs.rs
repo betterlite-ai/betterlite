@@ -7,6 +7,8 @@ use crate::app::inference::success_logging::{FullReply, SuccessExit};
 use crate::state::ServerState;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::{guardrail_params::opaque::OpaqueParams, settings::JsonValue};
+use betterlite_guardrails::guardrail_base::inputs::GuardrailLogTarget;
 use betterlite_logging::logging_failure::FailureReport;
 use betterlite_logging::logging_metadata::exception::failure_facts;
 use betterlite_logging::logging_state::LoggingState;
@@ -15,11 +17,17 @@ use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_logging::mcp_tool_hook::dispatch::async_post_mcp_tool_call_hook;
 use betterlite_logging::mcp_tool_hook::types::McpToolResult;
 use betterlite_mcp::client::tools::result::CallToolResult;
+use betterlite_models::decisions::Json;
+use betterlite_openai::openai_base_config::Object;
 use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
 use betterlite_server_guardrails::guardrails::callback_caps::errors::ProxyHookError;
 use betterlite_server_mcp::mcp::ops_execution::logging::{CallRecord, LogError, ToolCallLog};
+use betterlite_server_mcp::mcp::ops_execution::types::StandardLoggingMcpToolCall;
 use betterlite_server_mcp::mcp::ops_execution::types::{
     CallFailure, RequestData, sanitized_request_data,
+};
+use betterlite_server_mcp::mcp::tool_precheck::records::{
+    GuardrailLogWriter, RecordError, RequestLogger,
 };
 use chrono::{DateTime, FixedOffset};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -29,7 +37,7 @@ type Time = DateTime<FixedOffset>;
 
 struct Log {
     server: Arc<ServerState>,
-    pending: Mutex<Option<LoggingState>>,
+    pending: Arc<Mutex<Option<LoggingState>>>,
     data: RequestData,
     failed: OnceCell<Arc<Mutex<LoggingState>>>,
 }
@@ -42,7 +50,7 @@ pub(super) fn callback_data(data: &RequestData) -> RequestData {
 fn call_handle(ports: &Ports, state: Option<LoggingState>, data: &RequestData) -> Box<dyn CallLog> {
     Box::new(Log {
         server: Arc::clone(&ports.state),
-        pending: Mutex::new(state),
+        pending: Arc::new(Mutex::new(state)),
         data: callback_data(data),
         failed: OnceCell::new(),
     })
@@ -72,6 +80,24 @@ impl CallLog for Log {
 }
 #[async_trait]
 impl ToolCallLog for Log {
+    fn request_logger(&self) -> Option<Arc<dyn RequestLogger>> {
+        Some(Arc::new(Evaluations(Arc::clone(&self.pending))))
+    }
+
+    fn set_tool_metadata(&self, metadata: &StandardLoggingMcpToolCall, model: &str) {
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(state) = pending.as_mut()
+            && let Ok(value) = convert(metadata)
+        {
+            model.clone_into(&mut state.model);
+            state
+                .model_call_details
+                .insert("model".to_owned(), Json::Text(model.to_owned()));
+            state
+                .model_call_details
+                .insert("mcp_tool_call_metadata".to_owned(), value);
+        }
+    }
     fn call_details(&self) -> Option<&RequestData> {
         Some(&self.data)
     }
@@ -158,6 +184,58 @@ impl ToolCallLog for Log {
             Some(exit.logging(state))
         });
         let _exception = hook_step(&self.server.shared.proxy_logging, step, logging).await;
+        Ok(())
+    }
+}
+
+struct Evaluations(Arc<Mutex<Option<LoggingState>>>);
+
+fn writer(state: &LoggingState) -> Result<GuardrailLogWriter, RecordError> {
+    let params = |values: &RequestData| {
+        serde_json::to_value(values)
+            .and_then(serde_json::from_value::<OpaqueParams>)
+            .map(|params| Some(params.0))
+            .map_err(RecordError::Target)
+    };
+    let model = if let Some(Json::Object(values)) = state.model_call_details.get("litellm_params") {
+        values
+    } else {
+        &state.litellm_params
+    };
+    Ok(GuardrailLogWriter {
+        target: Mutex::new(GuardrailLogTarget {
+            litellm_params: params(&state.litellm_params)?,
+            model_call_params: params(model)?,
+        }),
+    })
+}
+impl RequestLogger for Evaluations {
+    fn data(&self) -> Result<JsonValue, RecordError> {
+        let pending = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(state) = pending.as_ref() else {
+            return Ok(JsonValue::Null);
+        };
+        writer(state)?.data()
+    }
+    fn sync_records(&self, data: &Object) -> Result<(), RecordError> {
+        let mut pending = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(state) = pending.as_mut() else {
+            return Ok(());
+        };
+        let records = writer(state)?;
+        records.sync_records(data)?;
+        let target = records.snapshot();
+        if let Some(params) = target.litellm_params {
+            state.litellm_params = serde_json::to_value(params)
+                .and_then(serde_json::from_value)
+                .map_err(RecordError::Target)?;
+        }
+        let model = serde_json::to_value(target.model_call_params)
+            .and_then(serde_json::from_value)
+            .map_err(RecordError::Target)?;
+        state
+            .model_call_details
+            .insert("litellm_params".to_owned(), model);
         Ok(())
     }
 }

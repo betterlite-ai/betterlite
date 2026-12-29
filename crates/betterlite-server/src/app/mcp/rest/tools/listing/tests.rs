@@ -6,6 +6,7 @@ use std::{
     io::{Error, ErrorKind},
     mem::take,
     ptr::addr_eq,
+    slice,
     sync::Arc,
 };
 
@@ -57,7 +58,7 @@ use tokio::{net::TcpListener, task::JoinSet};
 use super::{
     super::{
         Ports, startup,
-        tests::{operation, registry_with, tool_server},
+        tests::{operation, ports_for, registry_with, tool_server},
     },
     ServerListing,
 };
@@ -95,6 +96,7 @@ fn listing_keeps_the_caller(#[case] guardrails: bool) {
     let server = tool_server();
     let raw = BTreeMap::from([("test-header".to_owned(), "kept".to_owned())]);
     let listing = ServerListing::from(ServerToolsRequest {
+        root: None,
         server: &server,
         server_auth_header: Some(ServerAuthHeader::Shared(SecretString::from("shared"))),
         extra_headers: Some(BTreeMap::from([(
@@ -110,16 +112,8 @@ fn listing_keeps_the_caller(#[case] guardrails: bool) {
     assert_eq!(request.caller.root_path, "/gateway");
     assert!(addr_eq(request.caller.auth.unwrap(), &raw const caller));
     assert_eq!(request.caller.client_ip, Some("192.0.2.1"));
-    assert_eq!(
-        request
-            .caller
-            .raw_headers
-            .first()
-            .unwrap()
-            .1
-            .expose_secret(),
-        "kept"
-    );
+    let first = request.caller.raw_headers.first().unwrap();
+    assert_eq!(first.1.expose_secret(), "kept");
     assert_eq!(
         request.extra_headers["Authorization"].expose_secret(),
         "Bearer forwarded"
@@ -136,6 +130,7 @@ fn per_server_headers_stay_named() {
     let raw = BTreeMap::new();
     let server = tool_server();
     let listing = ServerListing::from(ServerToolsRequest {
+        root: None,
         server: &server,
         server_auth_header: Some(ServerAuthHeader::PerServer(BTreeMap::from([(
             "X-Key".to_owned(),
@@ -212,6 +207,10 @@ async fn check_session_ids(mut request: Request, next: Next) -> Response {
             "initialize" => assert_eq!(packet.id, Some(1)),
             "tools/list" => assert_eq!(packet.id, Some(2)),
             "prompts/list" => assert!(packet.id.is_some()),
+            "tools/call" => {
+                assert!(packet.id.is_some());
+                assert_eq!(request.headers()["authorization"], "Bearer user-token");
+            }
             _ => assert!(packet.id.is_none()),
         }
         *request.body_mut() = Body::from(bytes);
@@ -232,6 +231,16 @@ impl ServerHandler for Catalog {
         .with_protocol_version(ProtocolVersion::LATEST_WITH_INITIALIZE)
     }
 
+    fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<CallToolResponse, ErrorData>> {
+        assert_eq!(request.name, "serialize");
+        ready(Ok(CallToolResponse::Complete(CallToolResult::success(
+            Vec::new(),
+        ))))
+    }
     fn list_prompts(
         &self,
         _request: Option<PaginatedRequestParams>,
@@ -283,6 +292,7 @@ async fn rest_keeps_unprefixed_names() {
     let (server, mut tasks) = catalog_server().await;
     let raw = BTreeMap::new();
     let input = ServerListing::from(ServerToolsRequest {
+        root: None,
         server: &server,
         server_auth_header: None,
         extra_headers: None,
@@ -322,6 +332,7 @@ async fn check_authorized_catalog(ports: &Ports, server: &MCPServer) {
     let data=serde_json::from_str(r#"{"user_id":"user","object_permission":{"object_permission_id":"perm","mcp_servers":["toolsrv"]}}"#).unwrap();
     let caller = UserAPIKeyAuth::construct(AuthInput::Dict(data)).unwrap();
     let rest = ServerToolsRequest {
+        root: None,
         server,
         server_auth_header: None,
         extra_headers: None,
@@ -419,6 +430,8 @@ use super::super::virtual_tools::Gateway;
 
 async fn check_virtual_listing(ports: &Ports, context: OperationContext) {
     let gateway = Gateway {
+        root: "/tenant",
+        log: None,
         backend: ports,
         context,
         servers: OnceCell::new(),
@@ -482,5 +495,277 @@ fn startup_preserves_causes() {
     });
     assert!(
         matches!(denied, ToolListError::UpstreamAuth(error) if error.status_code==401 && error.www_authenticate.as_deref()==Some("Bearer") && error.server_name=="toolsrv")
+    );
+}
+
+use super::super::direct::Details;
+use crate::api::mcp_rest_tool_execution::ports::{
+    CallLog, ExecuteToolCall, ToolCallMetadata, ToolCallPorts as _, VirtualToolCallRequest,
+};
+use betterlite_db::mcp_stored_contracts::MCPAuth;
+use betterlite_mcp::{
+    client::tools::result::ToolCallResult, rest_access::headers::McpRequestHeaders,
+};
+use betterlite_server_mcp::mcp::{
+    hook_payloads::GuardrailContext, ops_execution::logging::ToolCallLog,
+};
+use betterlite_server_ops::server_registries::mcp::ports::{BoxedToolLister, ListedTools};
+use chrono::Utc;
+use rmcp::model::{CallToolRequestParams, CallToolResponse, CallToolResult};
+use tokio::sync::Notify;
+
+struct Pending(Notify, Notify);
+impl BoxedToolLister for Pending {
+    fn list_tools<'call>(&'call self, server: &'call MCPServer) -> ListedTools<'call> {
+        Box::pin(async move {
+            assert_eq!(server.fields.server_id, "slow");
+            self.0.notify_one();
+            self.1.notified().await;
+            Ok(Vec::new())
+        })
+    }
+}
+struct TestLog(Details<'static>);
+impl CallLog for TestLog {
+    fn logging(&self) -> &dyn ToolCallLog {
+        &self.0
+    }
+    fn stamp_tool_metadata(&self, _metadata: &ToolCallMetadata) {}
+}
+
+#[tokio::test]
+async fn authenticated_call_during_discovery() {
+    use super::super::tests::ports as live_ports;
+    let ports = live_ports();
+    let (mut server, mut tasks) = catalog_server().await;
+    server.fields.auth_type = Some(MCPAuth::Oauth2);
+    server.fields.delegate_auth_to_upstream = true;
+    server.fields.mcp_info = Some(
+        serde_json::from_str(
+            r#"{"server_name":"toolsrv","mcp_server_cost_info":{"input_cost_per_token":0.5}}"#,
+        )
+        .unwrap(),
+    );
+    let slow =
+        serde_json::from_str(r#"{"server_id":"slow","name":"slow","transport":"http"}"#).unwrap();
+    let registry = &ports.mcp.core.registry;
+    *registry.servers.write().await = registry_with(slow, vec![server.clone()]);
+    let blocked = Arc::new(Pending(Notify::new(), Notify::new()));
+    registry.install_lister(Arc::<Pending>::clone(&blocked));
+    timeout(Duration::from_secs(5), blocked.0.notified())
+        .await
+        .unwrap();
+    let data=serde_json::from_str(r#"{"user_id":"user","object_permission":{"object_permission_id":"perm","mcp_servers":["toolsrv"],"mcp_tool_search_enabled":true}}"#).unwrap();
+    let key = UserAPIKeyAuth::construct(AuthInput::Dict(data)).unwrap();
+    list_as_user(&ports, &server, &key).await;
+    let completed = timeout(
+        Duration::from_secs(10),
+        Box::pin(ready_and_warm(&ports, &server, &key)),
+    )
+    .await;
+    blocked.1.notify_one();
+    completed.unwrap();
+    tasks.shutdown().await;
+    registry.reload_servers_from_database().await.unwrap();
+    assert!(
+        !registry
+            .owners
+            .read()
+            .unwrap()
+            .mapping
+            .contains_key("serialize")
+    );
+}
+
+async fn ready_and_warm(ports: &Ports, server: &MCPServer, caller: &UserAPIKeyAuth) {
+    let data = RequestData::new();
+    let raw = [
+        ("mcp-session-id".to_owned(), SecretString::from("session")),
+        (
+            "x-litellm-api-key".to_owned(),
+            SecretString::from("admission"),
+        ),
+        (
+            "authorization".to_owned(),
+            SecretString::from("Bearer user-token"),
+        ),
+    ];
+    let oauth = BTreeMap::from([(
+        "Authorization".to_owned(),
+        SecretString::from("Bearer user-token"),
+    )]);
+    let log = Details::from(&data);
+    let direct = ExecuteToolCall {
+        name: "serialize",
+        arguments: &data,
+        root: Some("/tenant"),
+        log: &log,
+        client_ip: None,
+        allowed_servers: slice::from_ref(server),
+        requested_server_id: "toolsrv",
+        auth: Some(caller),
+        mcp_auth_header: None,
+        server_auth_headers: &BTreeMap::new(),
+        oauth2_headers: Some(&oauth),
+        raw_headers: &raw,
+        guardrail_context: &GuardrailContext::default(),
+        request_data: &data,
+        start_time: Utc::now().fixed_offset(),
+    };
+    let result = Box::pin(ports.execute_mcp_tool(direct)).await.unwrap();
+    assert!(matches!(result,ToolCallResult::Complete(answer) if !answer.is_error));
+    check_session(&log);
+    warm_nested(ports, caller, BTreeMap::from(raw), &oauth).await;
+}
+async fn warm_nested(
+    ports: &Ports,
+    caller: &UserAPIKeyAuth,
+    raw: BTreeMap<String, SecretString>,
+    oauth: &BTreeMap<String, SecretString>,
+) {
+    let data = RequestData::new();
+    let registry = &ports.mcp.core.registry;
+    registry.owners.write().unwrap().mapping.clear();
+    let nested = TestLog(Details::from(&data));
+    let input = VirtualToolCallRequest {
+        tool_name: "toolsrv-serialize",
+        arguments: &data,
+        root: Some("/tenant"),
+        log: &nested,
+        client_ip: None,
+        auth: caller,
+        mcp: &McpRequestHeaders {
+            raw_headers: raw,
+            mcp_auth_header: None,
+            server_auth_headers: BTreeMap::new(),
+        },
+        oauth2_headers: oauth,
+        guardrail_context: &GuardrailContext::default(),
+        request_data: &data,
+    };
+    let answer = Box::pin(ports.virtual_tool_call(input)).await.unwrap();
+    assert!(!answer.is_error);
+    check_session(&nested.0);
+    assert_eq!(
+        registry.owners.read().unwrap().mapping["serialize"],
+        "toolsrv"
+    );
+}
+
+fn check_session(log: &Details<'_>) {
+    let details = serde_json::to_value(log.call_details().unwrap()).unwrap();
+    let tool = &details["mcp_tool_call_metadata"];
+    assert_eq!(tool["mcp_session_id"], "session");
+    assert_eq!(tool["namespaced_tool_name"], "toolsrv/serialize");
+    assert_eq!(
+        tool["mcp_server_cost_info"]["input_cost_per_token"],
+        0.5_f64
+    );
+}
+
+use crate::api::mcp_rest_tool_execution::ports::VirtualSearchCall;
+use crate::app::{callbacks::start, tests::started_state};
+use betterlite_config::loader::ConfigLoader;
+use betterlite_guardrails::guardrail_startup::from_config::start_from_config;
+use betterlite_server_mcp::mcp::tool_search::MCP_TOOL_SEARCH_TOOL_NAME;
+
+#[rstest]
+#[case("metadata")]
+#[case("team_metadata")]
+#[case("project_metadata")]
+#[tokio::test]
+async fn scanned_without_spend_log(#[case] bucket: &str) {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(
+        "guardrails:
+  - guardrail_name: filter
+    litellm_params:
+      guardrail: litellm_content_filter
+      mode: pre_mcp_call
+      default_on: false
+      blocked_words: [{keyword: Return, action: BLOCK}]",
+    )
+    .unwrap();
+    let state = started_state(&config).await;
+    start_from_config(
+        &state.shared.guardrails.runtime,
+        &config.sections.guardrail_params,
+    )
+    .await
+    .unwrap();
+    start(&state).await.unwrap();
+    let ports = ports_for(&state);
+    let (server, mut tasks) = catalog_server().await;
+    *ports.mcp.core.registry.servers.write().await = registry_with(server.clone(), Vec::new());
+    let mut record:BTreeMap<String,JsonData>=serde_json::from_str(r#"{"user_id":"user","object_permission":{"object_permission_id":"perm","mcp_servers":["toolsrv"],"mcp_tool_search_enabled":true}}"#).unwrap();
+    let safe = UserAPIKeyAuth::construct(AuthInput::Dict(record.clone())).unwrap();
+    record.insert(
+        bucket.to_owned(),
+        serde_json::from_str(r#"{"guardrails":["filter"]}"#).unwrap(),
+    );
+    let restricted = UserAPIKeyAuth::construct(AuthInput::Dict(record)).unwrap();
+    Box::pin(check_scan(&ports, &server, &safe, true)).await;
+    Box::pin(check_scan(&ports, &server, &restricted, false)).await;
+    tasks.shutdown().await;
+}
+
+async fn check_scan(ports: &Ports, server: &MCPServer, caller: &UserAPIKeyAuth, visible: bool) {
+    let input = ServerToolsRequest {
+        server,
+        user_auth: Some(caller),
+        root: None,
+        raw_headers: &BTreeMap::new(),
+        client_ip: None,
+        server_auth_header: None,
+        extra_headers: None,
+        guardrails: true,
+    };
+    let catalog = ports.list_server_tools(input).await.unwrap();
+    assert_eq!(catalog.iter().any(|tool| tool.name == "serialize"), visible);
+    let search = VirtualSearchCall {
+        tool_name: MCP_TOOL_SEARCH_TOOL_NAME,
+        query: "serialize",
+        auth: caller,
+        root: None,
+        client_ip: None,
+        top_k: None,
+        mcp: &McpRequestHeaders {
+            raw_headers: BTreeMap::new(),
+            server_auth_headers: BTreeMap::new(),
+            mcp_auth_header: None,
+        },
+        oauth2_headers: &BTreeMap::new(),
+    };
+    let reply = ports.virtual_search(search).await.unwrap();
+    assert!(!reply.is_error);
+    assert_eq!(
+        serde_json::to_string(&reply.content)
+            .unwrap()
+            .contains("serialize"),
+        visible
+    );
+}
+
+async fn list_as_user(ports: &Ports, server: &MCPServer, key: &UserAPIKeyAuth) {
+    let input = ServerToolsRequest {
+        root: Some("/tenant"),
+        server: server,
+        extra_headers: Some(BTreeMap::from([(
+            "Authorization".to_owned(),
+            "Bearer user-token".to_owned(),
+        )])),
+        server_auth_header: None,
+        raw_headers: &BTreeMap::new(),
+        client_ip: None,
+        user_auth: Some(key),
+        guardrails: true,
+    };
+    let tools = ports.list_server_tools(input).await.unwrap();
+    assert_eq!(tools.first().unwrap().name, "serialize");
+    assert_eq!(
+        ports.mcp.core.registry.owners.read().unwrap().mapping["toolsrv-serialize"],
+        "toolsrv"
     );
 }

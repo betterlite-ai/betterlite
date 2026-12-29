@@ -95,6 +95,7 @@ where
         Err(failure) => return failure.reply(None),
     };
     let list_request = ToolListRequest {
+        extensions: Some(&request.parts.extensions),
         query: None,
         header_pairs: request.header_pairs,
         peer: request.peer,
@@ -107,7 +108,7 @@ where
         Err(error) => return facts_failure(error),
     };
     // reject_disallowed_mcp_client sits outside the try block, so its rejection always propagates
-    if let Err(error) = state.ports.reject_client(&facts.raw, auth) {
+    if let Err(error) = state.ports.reject_client(&facts.raw, auth).await {
         return ToolCallFailure::from_access(error).reply(None);
     }
     let acting = match resolve_acting_auth(None, auth, state.ports.as_ref()).await {
