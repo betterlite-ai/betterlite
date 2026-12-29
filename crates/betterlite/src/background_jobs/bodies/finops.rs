@@ -129,7 +129,7 @@ impl ExportCallbacks {
 pub struct Memberships {
     limit: usize,
     entries: Vec<(CallbackList, CallbackEntry)>,
-    requested: bool,
+    requested: Vec<CallbackList>,
 }
 
 impl Memberships {
@@ -138,7 +138,7 @@ impl Memberships {
         let mut lists = Self {
             limit: settings.max_callbacks,
             entries: Vec::new(),
-            requested: false,
+            requested: Vec::new(),
         };
         let mut accepted = Vec::new();
         let limiter = "_PROXY_VirtualKeyModelMaxBudgetLimiter";
@@ -169,7 +169,6 @@ impl Memberships {
                     && (general || CallbackName::from_name(key).is_some())
                 {
                     accepted.push((setting, key));
-                    lists.requested |= key == VANTAGE_CALLBACK;
                 }
             }
         }
@@ -201,6 +200,9 @@ impl Memberships {
         // General loggers fan out before the event names are expanded, regardless of YAML order.
         names.sort_by_key(|(setting, _)| *setting != CallbackSetting::Callbacks);
         for (setting, name) in names {
+            if name == VANTAGE_CALLBACK {
+                self.requested.push(setting.existing_list());
+            }
             for &event in setting.events() {
                 self.event(name, event, setting == CallbackSetting::Callbacks);
             }

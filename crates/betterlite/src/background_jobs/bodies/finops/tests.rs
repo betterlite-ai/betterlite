@@ -55,14 +55,14 @@ fn event_specific_lists(
     // The router and the thirteen proxy loggers are already present when the name expands.
     let accepted = Memberships::from_yaml(&settings, Some(&[]));
     assert_eq!(accepted.vantage_lists(), [event, asynchronous]);
-    assert!(accepted.requested);
+    assert_eq!(accepted.requested.len(), 1);
     settings.max_callbacks = 15;
     let full = Memberships::from_yaml(&settings, Some(&[]));
     assert_eq!(full.vantage_lists(), [asynchronous]);
     settings.max_callbacks = 0;
     let zero = Memberships::from_yaml(&settings, Some(&[]));
     assert!(zero.vantage_lists().is_empty());
-    assert!(!zero.requested);
+    assert!(zero.requested.is_empty());
 }
 
 #[test]
@@ -134,7 +134,7 @@ litellm_settings:
     let (raw, _) = Raw::parse(&source).unwrap();
     let settings = raw.convert(&BTreeMap::new()).unwrap();
     let slots = Memberships::from_yaml(&settings, None);
-    assert!(!slots.requested);
+    assert!(slots.requested.is_empty());
     assert!(slots.vantage_lists().is_empty());
     let generic = logger_entry("generic_api/vantage");
     assert!(
@@ -243,7 +243,7 @@ fn rejected_name_never_expands() {
     settings.success_callback = vec!["plain".to_owned(), "vantage".to_owned()];
     let slots = Memberships::from_yaml(&settings, Some(&[]));
     assert!(slots.vantage_lists().is_empty());
-    assert!(!slots.requested);
+    assert!(slots.requested.is_empty());
     assert!(slots.entries.contains(&(
         CallbackList::SuccessCallback,
         CallbackEntry::Name("plain".to_owned())

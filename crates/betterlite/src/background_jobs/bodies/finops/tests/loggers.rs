@@ -247,7 +247,7 @@ fn sync_restores_displaced_name() {
         yaml: Memberships {
             limit: 1,
             entries: Vec::new(),
-            requested: false,
+            requested: Vec::new(),
         },
         loggers: Arc::clone(&loggers),
         build: Box::new(move |_| Some(vantage_logger(exports.focus_factory.clone()))),

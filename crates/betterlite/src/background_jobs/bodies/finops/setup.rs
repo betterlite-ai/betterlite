@@ -1,3 +1,4 @@
+use std::mem;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -109,24 +110,37 @@ struct DeploymentLists {
     original: Registry,
     events: VantageEvents,
     cached: Mutex<Option<Instance>>,
-    pending: Mutex<Vec<(CallbackList, CallbackEntry)>>,
+    // The shared resolver can arrive after database sync has already published Vantage.
+    database_vantage: Mutex<Vec<(CallbackList, CallbackEntry)>>,
 }
 
 #[must_use]
-pub fn bind(original: Registry, events: VantageEvents, environment: &Env) -> Binding {
+pub fn bind(original: Registry, mut events: VantageEvents, environment: &Env) -> Binding {
+    let requested = mem::take(&mut events.yaml.requested);
+    let mut cached = None;
+    if !requested.is_empty() {
+        cached = (events.build)(environment);
+        if let Some(logger) = &cached {
+            for list in events.yaml.vantage_lists() {
+                events.loggers.register(Arc::clone(logger), list);
+            }
+        } else {
+            // A failed constructor leaves the original names in place for a later sync.
+            let marker = logger_entry(VANTAGE_CALLBACK);
+            events.yaml.entries.retain(|(_, entry)| entry != &marker);
+            for list in requested {
+                events
+                    .yaml
+                    .add(list, CallbackEntry::Name(VANTAGE_CALLBACK.to_owned()));
+            }
+        }
+    }
     let lists = Arc::new(DeploymentLists {
         original,
         events,
-        cached: Mutex::default(),
-        pending: Mutex::default(),
+        cached: Mutex::new(cached),
+        database_vantage: Mutex::default(),
     });
-    if lists.events.yaml.requested
-        && let Some(logger) = lists.logger(environment)
-    {
-        for list in lists.events.yaml.vantage_lists() {
-            lists.events.loggers.register(Arc::clone(&logger), list);
-        }
-    }
     let state = CallbackState::new(Arc::<DeploymentLists>::clone(&lists));
     let room = Arc::new(move || lists.current().has_room(CallbackList::Callbacks));
     (state, room)
@@ -156,8 +170,11 @@ impl DeploymentLists {
 impl CallbackLists for DeploymentLists {
     fn entries(&self) -> Vec<(CallbackList, CallbackEntry)> {
         let mut entries = self.original.entries();
-        let pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        entries.extend(missing_from(&pending, &entries));
+        let owned = self
+            .database_vantage
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        entries.extend(missing_from(&owned, &entries));
         entries
     }
 
@@ -185,22 +202,27 @@ impl CallbackLists for DeploymentLists {
         for (list, _) in &added {
             loggers.register(Arc::clone(&logger), vantage_list(*list));
         }
-        // The shared resolver may arrive a sync later than the concrete logger.
         let slots = event_lists(event).map(vantage_list);
         if slots.iter().any(|&list| loggers.has_registered_in(list)) {
             self.add_custom_logger(VANTAGE_CALLBACK, event);
         }
-        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        pending.extend(added);
+        let mut owned = self
+            .database_vantage
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        owned.extend(added);
     }
 
     fn remove_entry(&self, list: CallbackList, entry: &CallbackEntry) {
-        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        let owned = pending
+        let mut owned = self
+            .database_vantage
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let removed = owned
             .extract_if(.., |(key, item)| *key == list && item == entry)
             .next();
-        drop(pending);
-        if owned.is_some() && *entry == logger_entry(VANTAGE_CALLBACK) {
+        drop(owned);
+        if removed.is_some() {
             let _removed = self.events.loggers.remove_from_list(vantage_list(list));
         }
         self.original.remove_entry(list, entry);
