@@ -476,11 +476,11 @@ mod all_video_entries {
     }
 
     #[rstest]
-    #[case::first(false, false)]
-    #[case::second(true, false)]
-    #[case::provider_reload(true, true)]
+    #[case::first(0, false)]
+    #[case::second(1, false)]
+    #[case::provider_reload(1, true)]
     #[tokio::test]
-    async fn character_declaration(#[case] spare_first: bool, #[case] reload: bool) {
+    async fn character_declaration(#[case] index: usize, #[case] reload: bool) {
         let answer = reply("200 OK", &[("content-type", "application/json")], CHARACTER);
         let server = serve(answer, Duration::ZERO).unwrap();
         let base = format!("http://{}", server.address);
@@ -488,7 +488,6 @@ mod all_video_entries {
         let mut spare = source.model_list.first().unwrap().clone();
         spare.model_info.id = Some("spare".to_owned());
         spare.model_name = "spare".to_owned();
-        let index = usize::from(spare_first);
         source.model_list.insert(1_usize.abs_diff(index), spare);
         let mut providers = vec![None; 2];
         let initial = if reload { "openai" } else { "azure" };

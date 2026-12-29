@@ -7,6 +7,18 @@ use betterlite_http::proxy::UpstreamResponse;
 use http::HeaderMap;
 use serde_json::Number;
 
+use super::{
+    CatalogTables, Field, LogContext, Redactor, ServerState, TransportGenerationHandler,
+    VideoGenerationCaller, VideoGenerationRequest,
+};
+use betterlite_core::api::video_generation_call::ASYNC_CALL;
+use betterlite_core::api::video_generation_call::call::VideoGenerationWork;
+use betterlite_logging::logging_pre_post::env::TracingSink;
+use betterlite_sdk::router_container::stack::{SessionClock, SessionIds, logging_state};
+use betterlite_vertex::genai::session::logging_env;
+use std::sync::Arc;
+use std::time::Duration;
+
 use super::{Failure, Studio};
 use crate::routes::tests::{empty_config, state_for};
 
@@ -38,20 +50,37 @@ async fn content_requires_lookup() {
     assert_eq!(data, reply.body);
 }
 
+fn studio_call(
+    state: &ServerState,
+) -> (
+    VideoGenerationCaller<Studio<'_>, TransportGenerationHandler>,
+    VideoGenerationRequest,
+) {
+    let caller = VideoGenerationCaller {
+        providers: Studio {
+            state,
+            upload: None,
+            headers: Headers::new(),
+            overrides: Params::new(),
+        },
+        handler: TransportGenerationHandler,
+        redactor: Redactor::clone(&state.redactor),
+        request_timeout: Duration::from_secs(30),
+        drop_params: false,
+    };
+    let mut request = VideoGenerationRequest::new("sky".to_owned());
+    request.model = Some("veo-3.1-generate-preview".to_owned());
+    request.custom_llm_provider = Some("gemini".to_owned());
+    request.seconds = Some("8".to_owned());
+    request.size = Some("1280x720".to_owned());
+    request
+        .kwargs
+        .insert(ASYNC_CALL.to_owned(), Field::Bool(true));
+    (caller, request)
+}
+
 #[tokio::test]
 async fn studio_logging() {
-    use super::{
-        CatalogTables, Field, LogContext, Redactor, TransportGenerationHandler,
-        VideoGenerationCaller, VideoGenerationRequest,
-    };
-    use betterlite_core::api::video_generation_call::ASYNC_CALL;
-    use betterlite_core::api::video_generation_call::call::VideoGenerationWork;
-    use betterlite_logging::logging_pre_post::env::TracingSink;
-    use betterlite_sdk::router_container::stack::{SessionClock, SessionIds, logging_state};
-    use betterlite_vertex::genai::session::logging_env;
-    use std::sync::Arc;
-    use std::time::Duration;
-
     let state = state_for(&empty_config());
     let mut log = logging_state(
         "create_video",
@@ -68,28 +97,9 @@ async fn studio_logging() {
         state: &mut log,
         env: &env,
     };
-    let caller = VideoGenerationCaller {
-        providers: Studio {
-            state: &state,
-            upload: None,
-            headers: Headers::new(),
-            overrides: Params::new(),
-        },
-        handler: TransportGenerationHandler,
-        redactor: Redactor::clone(&state.redactor),
-        request_timeout: Duration::from_secs(30),
-        drop_params: false,
-    };
+    let (caller, request) = studio_call(&state);
     let tables = CatalogTables::new(Arc::clone(&state.shared.model_cost));
     let snapshot = tables.model_cost.load();
-    let mut request = VideoGenerationRequest::new("sky".to_owned());
-    request.model = Some("veo-3.1-generate-preview".to_owned());
-    request.custom_llm_provider = Some("gemini".to_owned());
-    request.seconds = Some("8".to_owned());
-    request.size = Some("1280x720".to_owned());
-    request
-        .kwargs
-        .insert(ASYNC_CALL.to_owned(), Field::Bool(true));
     // The SDK updates the request log before returning the provider future.
     assert!(matches!(
         caller.video_generation(request, None, &tables.context(&snapshot), context),
