@@ -6,19 +6,15 @@ use axum::Json;
 use axum::http::request::Parts;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::api::request_destination::destination::{
-    DestinationField, reject_url_valued_destination,
-};
 use betterlite_core::operation::embedding::route_error;
 use betterlite_core::routes::CallType;
-use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
+use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_provider::provider::Provider;
 use betterlite_redact::secret::Redactor;
 use betterlite_router::deployment_catalog::scope::litellm_model;
 use serde::Deserialize as _;
-use url::Url;
 
 use crate::api::request_intake::IntakeCaller;
 use crate::app::inference::pre_call::pre_call_step;
@@ -108,66 +104,6 @@ fn decoded_input(server: &ServerState, data: &JsonMap) -> Option<JsonValue> {
         .iter()
         .map(|ids| runtime.engine.decode(ids).map(JsonValue::String));
     texts.collect::<Result<_, _>>().ok().map(JsonValue::Array)
-}
-
-pub(super) fn bind_model(
-    server: &ServerState,
-    row: &mut ChatDeployment,
-    expanded: &str,
-) -> Option<()> {
-    let (prefix, suffix) = model_bounds(&row.litellm_model)?;
-    let capture = expanded.strip_prefix(prefix)?.strip_suffix(suffix)?;
-    match &mut row.provider {
-        DeploymentProvider::OpenAi { model } => {
-            let (start, end) = model_bounds(model)?;
-            *model = format!("{start}{capture}{end}");
-            expanded.clone_into(&mut row.litellm_model);
-        }
-        DeploymentProvider::Unsupported { model } => {
-            let (provider, pattern) = model.split_once('/')?;
-            let name = model_path(server, pattern, capture, &row.api_base)?;
-            let qualified = format!("{provider}/{name}");
-            row.litellm_model = if row.litellm_model == *model {
-                qualified.clone()
-            } else {
-                name
-            };
-            *model = qualified;
-        }
-    }
-    Some(())
-}
-
-fn model_bounds(pattern: &str) -> Option<(&str, &str)> {
-    let (start, _) = pattern.split_once('*')?;
-    let (_, end) = pattern.rsplit_once('*')?;
-    Some((start, end))
-}
-
-fn model_path(server: &ServerState, pattern: &str, capture: &str, base: &str) -> Option<String> {
-    let (start, end) = model_bounds(pattern)?;
-    let name = format!("{start}{capture}{end}");
-    if reject_url_valued_destination(DestinationField::Model, &name, &[]).is_ok() {
-        return Some(name);
-    }
-    // A URL-valued model takes precedence over api_base in the Hugging Face adapter.
-    let final_url = Url::parse(&name).ok()?;
-    let origin = final_url.origin();
-    if ![pattern, base]
-        .into_iter()
-        .any(|source| Url::parse(source).is_ok_and(|configured| configured.origin() == origin))
-    {
-        return None;
-    }
-    let policy = &server.config.sections.provider_url_destination;
-    let live = server
-        .shared
-        .config_sync
-        .runtime_overrides
-        .provider_url_allowed_hosts();
-    let hosts = live.as_deref().unwrap_or(&policy.allowed_hosts);
-    reject_url_valued_destination(DestinationField::Model, final_url.as_str(), hosts).ok()?;
-    Some(name)
 }
 
 // the typed request read from the step's data, so hook edits reach the provider, routed on the model the step hands back

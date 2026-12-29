@@ -175,17 +175,16 @@ async fn primary_precedes_weighted_backup() {
     assert_mock(router, adapters::TEXT, "main", &[1.0]).await;
 }
 #[rstest]
-#[case::alias("public", "emb")]
-#[case::deployment_id("pinned", "emb")]
-#[case::backend("huggingface/a/b", "emb")]
-#[case::wildcard("huggingface/org/embed", "huggingface/*")]
+#[case::alias("public")]
+#[case::deployment_id("pinned")]
+#[case::backend("huggingface/a/b")]
 #[tokio::test]
-async fn adapter_keeps_installed_settings(#[case] name: &str, #[case] group: &str) {
+async fn adapter_keeps_installed_settings(#[case] name: &str) {
     let list = "- {model_name: emb, litellm_params: {model: huggingface/a/b, mock_response: [1]}}";
-    let live = format!("- model_name: '{group}'
-  model_info: {{id: pinned}}
-  litellm_params: {{model: huggingface/a/b, mock_response: [1], weight: 3, rpm: 30, tpm: 120, timeout: 0.125}}");
-    let state = installed(list, &live);
+    let live = "- model_name: emb
+  model_info: {id: pinned}
+  litellm_params: {model: huggingface/a/b, mock_response: [1], weight: 3, rpm: 30, tpm: 120, timeout: 0.125}";
+    let state = installed(list, live);
     let catalog = state.shared.router.get().unwrap().catalog_snapshot();
     let (row, _) = resolve(&state, &catalog.models[0]).unwrap();
     assert_eq!(row.model_id, catalog.models[0].id().unwrap());
@@ -269,17 +268,12 @@ fn with_refresh(state: Arc<ServerState>, port: Arc<dyn ModelReadThrough>) -> Rou
     let chat = Arc::clone(&state.executor);
     embedding_routes(chat, None, Some(port), state.embedding_runtimes()).layer(Extension(state))
 }
-#[rstest]
-#[case::exact("emb", "emb")]
-#[case::wildcard("huggingface/*", "huggingface/org/embed")]
 #[tokio::test]
-async fn blocked_model_skips_refresh(#[case] group: &str, #[case] model: &str) {
-    let list = format!(
-        "- model_name: '{group}'\n  model_info: {{blocked: true}}\n  litellm_params: {{{HUB}}}"
-    );
-    let request = format!(r#"{{"model":"{model}","input":"hello"}}"#);
+async fn blocked_model_skips_refresh() {
+    let list =
+        format!("- model_name: emb\n  model_info: {{blocked: true}}\n  litellm_params: {{{HUB}}}");
     let state = installed(&list, &list);
-    let (_, error) = alerted_refusal(state, &request, StatusCode::FORBIDDEN).await;
+    let (_, error) = alerted_refusal(state, adapters::TEXT, StatusCode::FORBIDDEN).await;
     assert_eq!(error.error_type, "permission_error");
     assert_eq!(error.code, "403");
 }

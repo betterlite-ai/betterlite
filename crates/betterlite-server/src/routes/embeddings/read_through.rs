@@ -13,7 +13,6 @@ use betterlite_router::access_windows::team::filter_team_based_models;
 use betterlite_router::catalog_queries::CatalogQueries as Queries;
 use betterlite_router::cooldown_state::filter::all_blocked;
 use betterlite_router::deployment_catalog::error::CatalogLookupError as LookupError;
-use betterlite_router::deployment_catalog::scope::litellm_model;
 use betterlite_router::deployment_catalog::types::{
     Authority, Candidates, CatalogMatch, LookupRequest,
 };
@@ -36,7 +35,6 @@ use betterlite_openai::chat::provider_error::ProviderFailure;
 use crate::route_read_through::route_with_read_through;
 use crate::routing::router_weights;
 
-use super::stepped::bind_model;
 use super::vertex::{Selected, Settings, resolve, startup_settings};
 use super::{Dispatch, Hooked, NoRules, TracingCallLog, internal_message};
 use super::{EmbeddingState, render};
@@ -176,11 +174,9 @@ fn admitted(target: Selection, requested: &str, scope: &Scope) -> Option<Pick> {
         authority,
     };
     let query = router.catalog_queries(&view, &indexes);
-    let resolved = router.resolve_candidates(&view, &indexes, &lookup);
-    if let Ok(found) = &resolved
-        && let Candidates::Single(row) = &found.candidates
-        && !proxy_admin
-        && !deployment_usable_by_team(row, authority.team_id)
+    let mut resolved = router.resolve_candidates(&view, &indexes, &lookup);
+    if let Ok(found) = &mut resolved
+        && !retain_eligible(found, authority)
     {
         return None;
     }
@@ -198,6 +194,26 @@ fn admitted(target: Selection, requested: &str, scope: &Scope) -> Option<Pick> {
     let scoped = saved.as_ref().and_then(|all| all.get(&group));
     installed(&server, scoped, (&request, &query))
 }
+
+fn retain_eligible(found: &mut CatalogMatch, authority: Authority<'_>) -> bool {
+    match &mut found.candidates {
+        Candidates::Single(row) => {
+            authority.proxy_admin || deployment_usable_by_team(row, authority.team_id)
+        }
+        // Pattern lookup substitutes request text into the provider model before dispatch.
+        Candidates::Pool(rows) => {
+            let group = found.group.as_str();
+            rows.retain(|row| {
+                let public = text(&row.model_info, "team_public_model_name");
+                row.model_name == group
+                    || (!row.model_name.contains('*')
+                        && public.is_none_or(|name| name == group || !name.contains('*')))
+            });
+            !rows.is_empty()
+        }
+    }
+}
+
 fn candidate_pool(
     query: &Queries<'_>,
     lookup: LookupRequest<'_>,
@@ -257,41 +273,12 @@ fn installed(server: &ServerState, saved: Option<&JsonValue>, pool: Pool<'_>) ->
     let mut random = chat.random.lock().unwrap_or_else(PoisonError::into_inner);
     let index = select(&weighted, &scoped.unwrap_or_default(), &mut *random).ok()?;
     drop(random);
-    let selected = open.get(index)?;
-    let configured = template(query, selected)?;
-    match resolve(server, configured) {
-        Ok((mut row, settings)) => {
-            if litellm_model(selected) != litellm_model(configured) {
-                bind_model(server, &mut row, litellm_model(selected))?;
-            }
-            Some(Ok((row, Some(settings))))
-        }
+    match resolve(server, open.get(index)?) {
+        Ok((row, settings)) => Some(Ok((row, Some(settings)))),
         Err(error) => {
             tracing::warn!(cause = %chat.redactor.redact_internal_details(&error.to_string()));
             let message = "the embedding deployment could not be decoded".to_owned();
             refused(Some(500), message)
         }
     }
-}
-
-// Pattern lookup replaces the model in a copy. Resolve the provider and credentials from its original row.
-fn template<'a>(query: &'a Queries<'_>, selected: &'a Spec) -> Option<&'a Spec> {
-    let public = text(&selected.model_info, "team_public_model_name");
-    if !selected.model_name.contains('*') && !public.is_some_and(|name| name.contains('*')) {
-        return Some(selected);
-    }
-    let catalog = query.lookup.catalog;
-    let indices = catalog.name_index.get(&selected.model_name)?;
-    let mut matching = indices
-        .iter()
-        .filter_map(|index| catalog.models.get(*index))
-        .filter(|row| {
-            row.model_info == selected.model_info
-                && row.litellm_params.len() == selected.litellm_params.len()
-                && row.litellm_params.iter().all(|(key, value)| {
-                    key == "model" || selected.litellm_params.get(key) == Some(value)
-                })
-        });
-    let original = matching.next()?;
-    matching.all(|row| row == original).then_some(original)
 }
