@@ -488,16 +488,23 @@ async fn sdk_judge_logs_a_provider_failure_once(
     assert_eq!(provider.requests().await.len(), 1);
 }
 
+#[rstest]
+#[case::configured(None)]
+#[case::override_base(Some("?token=fixture&region=us"))]
 #[tokio::test]
-async fn sdk_judge_logs_a_resolution_error_before_dispatch() {
+async fn sdk_judge_logs_a_resolution_error_before_dispatch(#[case] suffix: Option<&str>) {
     let provider = upstream(json_reply(StatusCode::OK, ANSWER)).await;
     let state = bare_state(&SDK_BASES, &provider.base);
     let seen = record(&state);
     let judge = judge_sdk(&state).unwrap();
-    let error = judge
-        .acompletion(judge_leg("unresolvable-judge", None))
-        .await
-        .unwrap_err();
+    let mut call = judge_leg("unresolvable-judge", None);
+    if let Some(query) = suffix {
+        call.params.insert(
+            "api_base".to_owned(),
+            Json::Text(format!("{}{query}", provider.base)),
+        );
+    }
+    let error = judge.acompletion(call).await.unwrap_err();
     assert!(!error.message.is_empty());
     let events = seen.drained(&state).await;
     let [Delivery::SyncFailure(sync), Delivery::Failure(failed)] = events.as_slice() else {
@@ -505,6 +512,8 @@ async fn sdk_judge_logs_a_resolution_error_before_dispatch() {
     };
     assert_forwarded_identity(sync, "shadow_eval_judge");
     assert_forwarded_identity(failed, "shadow_eval_judge");
+    assert_eq!(sync.payload.api_base, "");
+    assert_eq!(failed.payload.api_base, "");
     assert_eq!(sync.payload.litellm_call_id, failed.payload.litellm_call_id);
     let info = failed.payload.error_information.as_ref().unwrap();
     assert_eq!(
