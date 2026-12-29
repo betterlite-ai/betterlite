@@ -95,7 +95,7 @@ async fn stream_uses_selected_vertex_auth(
         Some("selected.json".to_owned()),
     )
     .unwrap();
-    let mut content = content(None);
+    let mut content = content_fixture(None);
     content.params.api_key = api_key;
     content
         .headers
@@ -111,7 +111,9 @@ async fn stream_uses_selected_vertex_auth(
     assert_eq!(tokens.0.load(Ordering::Relaxed), mints);
 }
 
-fn content(trusted: Option<&TrustedCredentials>) -> GenericContent<'_, FileProviderConfig, ()> {
+fn content_fixture(
+    trusted: Option<&TrustedCredentials>,
+) -> GenericContent<'_, FileProviderConfig, ()> {
     GenericContent {
         config: FileProviderConfig::VertexAi,
         params: ContentParams::default(),
@@ -141,48 +143,7 @@ async fn downloads_use_the_selected_bucket_and_mock_transport(
     #[case] bucket: &str,
     #[case] streaming: bool,
 ) {
-    let config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load("")
-    .unwrap();
-    let env = BTreeMap::from([
-        ("GCS_MOCK".to_owned(), "true".to_owned()),
-        ("GCS_MOCK_LATENCY_MS".to_owned(), "0".to_owned()),
-        ("GCS_BUCKET_NAME".to_owned(), "other".to_owned()),
-    ]);
-    let trusted = TrustedCredentials {
-        values: BTreeMap::from([("gcs_bucket_name".to_owned(), SecretString::from("docs"))]),
-    };
-    let content = content(Some(&trusted));
-    let http = client();
-    let expected = serde_json::to_vec(&MOCK_LOGGING_PAYLOAD).unwrap();
-    let request = FileContentRequest {
-        file_id: format!("gs://{bucket}/litellm-vertex-files/f"),
-        extra_headers: IndexMap::new(),
-        extra_body: IndexMap::from([("gcs_bucket_name".to_owned(), "other".to_owned())]),
-        timeout: None,
-    };
-    let operation = if streaming {
-        ContentOperation::Streamed {
-            request: &request,
-            chunk_size: NonZeroUsize::new(37),
-        }
-    } else {
-        ContentOperation::Buffered { request: &request }
-    };
-    let download = Download {
-        config: &config,
-        environment: &env,
-        client: &http,
-        credentials: &ProjectOnlyMint {
-            project: "mock".to_owned(),
-        },
-        buffered_auth: &GoogleCloudAuth::default(),
-        now: 10,
-        next_id: Uuid::nil,
-    };
-    let result = download.read(&content, operation).await;
+    let result = mock_download(bucket, streaming).await;
     if bucket == "other" {
         let Err(error @ (DownloadError::Target(_) | DownloadError::Buffered(_))) = result else {
             panic!("expected a bucket mismatch");
@@ -193,6 +154,7 @@ async fn downloads_use_the_selected_bucket_and_mock_transport(
         );
         return;
     }
+    let expected = serde_json::to_vec(&MOCK_LOGGING_PAYLOAD).unwrap();
     match result.unwrap() {
         ContentReply::Buffered(file) => {
             assert!(!streaming);
@@ -209,6 +171,54 @@ async fn downloads_use_the_selected_bucket_and_mock_transport(
             }
             assert_eq!(bytes, expected);
         }
+    }
+}
+
+async fn mock_download(bucket: &str, streaming: bool) -> Result<ContentReply, DownloadError> {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("")
+    .unwrap();
+    let env = BTreeMap::from([
+        ("GCS_MOCK".to_owned(), "true".to_owned()),
+        ("GCS_MOCK_LATENCY_MS".to_owned(), "0".to_owned()),
+        ("GCS_BUCKET_NAME".to_owned(), "other".to_owned()),
+    ]);
+    let trusted = TrustedCredentials {
+        values: BTreeMap::from([("gcs_bucket_name".to_owned(), SecretString::from("docs"))]),
+    };
+    let content = content_fixture(Some(&trusted));
+    let http = client();
+    let request = FileContentRequest {
+        file_id: format!("gs://{bucket}/litellm-vertex-files/f"),
+        extra_headers: IndexMap::new(),
+        extra_body: IndexMap::from([("gcs_bucket_name".to_owned(), "other".to_owned())]),
+        timeout: None,
+    };
+    let operation = read_operation(&request, streaming);
+    let download = Download {
+        config: &config,
+        environment: &env,
+        client: &http,
+        credentials: &ProjectOnlyMint {
+            project: "mock".to_owned(),
+        },
+        buffered_auth: &GoogleCloudAuth::default(),
+        now: 10,
+        next_id: Uuid::nil,
+    };
+    download.read(&content, operation).await
+}
+
+const fn read_operation(request: &FileContentRequest, streaming: bool) -> ContentOperation<'_> {
+    if streaming {
+        ContentOperation::Streamed {
+            request,
+            chunk_size: NonZeroUsize::new(37),
+        }
+    } else {
+        ContentOperation::Buffered { request }
     }
 }
 
@@ -245,6 +255,8 @@ async fn transformed_get_preserves_generation_and_removes_source_length() {
     let text = String::from_utf8(bytes).unwrap();
     assert!(text.contains("choices"));
     assert!(text.contains("answer"));
+    assert!(text.contains(r#""created":10"#));
+    assert!(text.contains("batch_req_00000000-0000-0000-0000-000000000000"));
     assert!(content.stream.next().await.is_none());
     assert_eq!(
         server.finish().unwrap().line,

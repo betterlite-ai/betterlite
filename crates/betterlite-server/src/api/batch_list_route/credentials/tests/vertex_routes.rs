@@ -27,7 +27,7 @@ use tower::ServiceExt as _;
 
 use super::super::RouteCatalog;
 use crate::api::file_content_route::catalog::{ConfigCatalog, file_pins, vertex_fields};
-use crate::routes::tests::{router, state_in};
+use crate::routes::tests::{ReplicaPair, router, state_in, state_over};
 use crate::state::ServerState;
 
 const FILES: &str = include_str!(
@@ -304,31 +304,26 @@ async fn rejects_another_bucket_before_opening_gcs(
 }
 
 #[rstest]
-#[case::inline(FILES.to_owned(), true)]
-#[case::named(named_upload(), false)]
+#[case::inline(FILES.to_owned(), Some("north"), "gemini-2.5-flash", true)]
+#[case::named(named_upload(), Some("north"), "gemini-2.5-flash", false)]
+#[case::wildcard(
+    wildcard_upload(),
+    Some("north/gemini-2.5-flash-lite"),
+    "gemini-2.5-flash-lite",
+    false
+)]
+#[case::provider(named_upload(), None, "gemini-2.5-pro", false)]
 #[tokio::test]
 async fn gateway_posts_converted_jsonl_to_the_selected_bucket(
     #[case] scenario: String,
+    #[case] route_model: Option<&str>,
+    #[case] object_model: &str,
     #[case] minted: bool,
 ) {
     let metadata = r#"{"id":"docs/litellm-vertex-files/f/1","name":"litellm-vertex-files/f","size":"42","timeCreated":"2024-01-01T00:00:00.000000Z"}"#;
     let server = serve(reply("200 OK", &[], metadata), Duration::ZERO).unwrap();
     let gateway = app(&scenario, &format!("http://{}", server.address));
-    let input = r#"{"custom_id":"x","method":"POST","url":"/v1/responses","body":{"model":"gemini-2.5-flash","input":"Explain"}}"#;
-    let parts = [("purpose", "batch"), ("model", "north"), ("file", input)].map(|(name, data)| {
-        MultipartPart {
-            name: name.to_owned(),
-            data: data.as_bytes().to_vec(),
-            file_name: (name == "file").then(|| "input.jsonl".to_owned()),
-            content_type: (name == "file").then(|| "application/jsonl".to_owned()),
-        }
-    });
-    let request = Request::post("/vertex_ai/v1/files")
-        .header("authorization", "Bearer oracle-master")
-        .header("content-type", "multipart/form-data; boundary=example")
-        .body(Body::from(encode("example", &parts).unwrap()))
-        .unwrap();
-    let body = call(gateway, request, StatusCode::OK).await;
+    let body = call(gateway, upload_request(route_model), StatusCode::OK).await;
     assert!(body.contains("uploaded"), "{body}");
     let captured = upstream(server).await;
     assert!(
@@ -336,9 +331,39 @@ async fn gateway_posts_converted_jsonl_to_the_selected_bucket(
             .line
             .starts_with("POST /upload/storage/v1/b/docs/o?")
     );
+    assert!(
+        captured
+            .line
+            .contains(&format!("models%2F{object_model}%2F"))
+    );
     assert!(captured.body.contains("contents"));
     assert!(captured.body.contains("Explain"));
     assert_eq!(captured.head.contains("Bearer "), minted);
+}
+
+fn upload_request(model: Option<&str>) -> Request<Body> {
+    let input = r#"{"custom_id":"x","method":"POST","url":"/v1/responses","body":{"model":"gemini-2.5-pro","input":"Explain"}}"#;
+    let parts: Vec<_> = [("purpose", "batch"), ("file", input)]
+        .into_iter()
+        .chain(model.map(|name| ("model", name)))
+        .map(|(name, data)| MultipartPart {
+            name: name.to_owned(),
+            data: data.as_bytes().to_vec(),
+            file_name: (name == "file").then(|| "input.jsonl".to_owned()),
+            content_type: (name == "file").then(|| "application/jsonl".to_owned()),
+        })
+        .collect();
+    Request::post("/vertex_ai/v1/files")
+        .header("authorization", "Bearer oracle-master")
+        .header("content-type", "multipart/form-data; boundary=example")
+        .body(Body::from(encode("example", &parts).unwrap()))
+        .unwrap()
+}
+
+fn wildcard_upload() -> String {
+    named_upload()
+        .replace("model_name: north", "model_name: 'north/*'")
+        .replace("model: vertex_ai/gemini-2.5-flash", "model: 'vertex_ai/*'")
 }
 
 fn named_upload() -> String {
@@ -351,6 +376,34 @@ fn named_upload() -> String {
             "  model_list:",
             "  credential_list:\n    - credential_name: account\n      credential_info: {}\n      credential_values: {api_base: \"{{upstream}}\", api_key: named-key, vertex_credentials: absent.json}\n  model_list:",
         )
+}
+
+#[tokio::test]
+async fn vertex_upload_preserves_upstream_rejection() {
+    let response = r#"{"error":{"message":"bucket write quota exhausted","code":"quota"}}"#;
+    let server = serve(
+        reply(
+            "429 Too Many Requests",
+            &[("content-type", "application/json")],
+            response,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let gateway = app(&named_upload(), &format!("http://{}", server.address));
+    let body = call(
+        gateway,
+        upload_request(Some("north")),
+        StatusCode::TOO_MANY_REQUESTS,
+    )
+    .await;
+    assert!(body.contains("bucket write quota exhausted"), "{body}");
+    assert!(
+        upstream(server)
+            .await
+            .line
+            .starts_with("POST /upload/storage/")
+    );
 }
 
 #[rstest]
@@ -419,6 +472,82 @@ async fn check_search_backend(source: &str, suffix: &str, result: &str) {
     assert!(captured.body.contains("show notes"));
 }
 
+#[tokio::test]
+async fn database_store_selects_its_vertex_account() {
+    let result = r#"{"contexts":{"contexts":[{"text":"answer","sourceUri":"gs://docs/a"}]}}"#;
+    let server = serve(
+        reply("200 OK", &[("content-type", "application/json")], result),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let pair = ReplicaPair::open().await;
+    let config = ConfigLoader {
+        lookup: BTreeMap::from([
+            (
+                "VERTEXAI_CREDENTIALS".to_owned(),
+                "missing-default.json".to_owned(),
+            ),
+            ("VERTEXAI_PROJECT".to_owned(), "global-project".to_owned()),
+            ("VERTEXAI_LOCATION".to_owned(), "us-central1".to_owned()),
+        ]),
+    }
+    .load("general_settings: {master_key: oracle-master}\nmodel_list: []")
+    .unwrap();
+    let base = format!("http://{}/rag", server.address);
+    seed_vertex_store(&pair, base).await;
+    let state = state_over(&config, Some(pair.stores.clone()));
+    let gateway = router(state, Router::new(), Router::new());
+    let request = Request::post("/v1/vector_stores/db-docs/search")
+        .header("authorization", "Bearer oracle-master")
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"query":"database corpus"}"#))
+        .unwrap();
+    let body = call(gateway, request, StatusCode::OK).await;
+    let captured = upstream(server).await;
+    assert!(body.contains("answer"), "{body}");
+    assert!(captured.line.contains("/rag:retrieveContexts"));
+    assert!(
+        captured
+            .body
+            .contains("projects/row-project/locations/us-east4/ragCorpora/db-docs")
+    );
+    assert!(captured.head.contains("Bearer "));
+    pair.close().await;
+}
+
+async fn seed_vertex_store(pair: &ReplicaPair, base: String) {
+    let (case, _) = parse_view::<Scenario>(DISCOVERY).unwrap();
+    let fixture = ConfigLoader { lookup: case.env }
+        .load(&case.config)
+        .unwrap();
+    let registration = fixture
+        .sections
+        .vector_store_registry
+        .stores
+        .first()
+        .unwrap();
+    let credentials = registration.litellm_params.as_ref().unwrap()["vertex_credentials"].clone();
+    let fields = JsonObject::from([
+        ("api_base".to_owned(), Json::Text(base)),
+        (
+            "vertex_ai_project".to_owned(),
+            Json::Text("row-project".to_owned()),
+        ),
+        (
+            "vertex_ai_location".to_owned(),
+            Json::Text("us-east4".to_owned()),
+        ),
+        ("vertex_ai_credentials".to_owned(), credentials),
+    ]);
+    let params = serde_json::to_string(&fields).unwrap();
+    pair.seed(&format!(
+        r#"INSERT INTO "LiteLLM_ManagedVectorStoresTable"
+           ("vector_store_id", "custom_llm_provider", "vector_store_name", "updated_at", "litellm_params")
+           VALUES ('db-docs', 'vertex_ai', 'Database corpus', CURRENT_TIMESTAMP, $vertex${params}$vertex$::jsonb)"#
+    ))
+    .await;
+}
+
 #[rstest]
 #[case::list("[]")]
 #[case::text("''")]
@@ -437,6 +566,32 @@ async fn empty_search_mock_reaches_vertex(#[case] mock: &str) {
         );
     let result = r#"{"results":[{"chunk":{"id":"a","content":"answer"}}]}"#;
     check_search_backend(&source, ":search", result).await;
+}
+
+#[tokio::test]
+async fn invalid_vertex_search_credentials_keep_the_error() {
+    let source = "
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list: []
+  vector_store_registry:
+    - vector_store_name: docs
+      litellm_params:
+        vector_store_id: docs
+        custom_llm_provider: vertex_ai
+        vertex_credentials: {type: gdch_service_account}
+env: {}
+";
+    let request = Request::post("/vector_stores/docs/search")
+        .header("authorization", "Bearer oracle-master")
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"query":"notes"}"#))
+        .unwrap();
+    let response = app(source, "").oneshot(request).await.unwrap();
+    assert!(response.status().is_server_error());
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
+    let body = String::from_utf8(bytes.to_vec()).unwrap();
+    assert!(body.contains("have no Google auth SDK builder"), "{body}");
 }
 
 #[tokio::test]
