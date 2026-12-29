@@ -15,6 +15,7 @@ cargo-fuzz = true
 betterlite-config = { path = "../../betterlite-config" }
 betterlite-http = { path = ".." }
 libfuzzer-sys = "0.4.9"
+time = "0.3.55"
 url = "2.5.8"
 
 [[bin]]
@@ -34,6 +35,13 @@ bench = false
 [[bin]]
 name = "http_policy"
 path = "fuzz_targets/http_policy.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "set_cookie"
+path = "fuzz_targets/set_cookie.rs"
 test = false
 doc = false
 bench = false
