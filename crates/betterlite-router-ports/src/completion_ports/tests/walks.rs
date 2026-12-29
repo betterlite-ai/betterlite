@@ -693,6 +693,33 @@ fn ordered_hops_share_storage() {
         serde_json::to_string(next).unwrap(),
         r#"{"model":"web","_target_order":4}"#
     );
+    let [_, _, last @ ..] = &levels;
+    let third = cache.remaining(last);
+    assert!(Arc::ptr_eq(&first.targets, &third.targets));
+    assert_eq!(third.offset, 2);
+}
+
+#[test]
+fn changed_order_levels_keep_the_previous_hops_intact() {
+    let mut cache = OrderCache::default();
+    let mut plan = [Some(2), Some(5)].map(|target_order| PolicyTarget {
+        model: "web".to_owned(),
+        target_order,
+        excluded_deployment_ids: Vec::new(),
+    });
+    let original = cache.remaining(&plan);
+    let [_, changed] = &mut plan;
+    changed.target_order = Some(6);
+    let updated = cache.remaining(&plan);
+    assert_eq!(updated.offset, 0);
+    assert_eq!(
+        serde_json::to_string(original.targets.last().unwrap()).unwrap(),
+        r#"{"model":"web","_target_order":5}"#
+    );
+    assert_eq!(
+        serde_json::to_string(updated.targets.last().unwrap()).unwrap(),
+        r#"{"model":"web","_target_order":6}"#
+    );
 }
 
 #[test]
@@ -704,7 +731,7 @@ fn wildcard_groups_share_the_same_target_storage() {
     let source = Arc::new(walk_source(&run));
     let tables = NameTables::new(&source.snapshot);
     let chains = Arc::clone(&source.chains);
-    let mut successors = Successors::new(source, Arc::default(), &AppliedSettings::default());
+    let mut successors = Successors::new(source, Arc::default(), false);
     let mut targets = |group: &str| {
         let state = resolve(
             chains.fallbacks.as_deref(),

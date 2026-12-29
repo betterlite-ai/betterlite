@@ -29,7 +29,7 @@ use betterlite_sdk::router_completion::types::{
 };
 use rand::rngs::StdRng;
 
-use super::chains::ParsedChains;
+use super::chains::{Entries, ParsedChains};
 use super::errors::text;
 use super::fallback_helpers::{Answer, AttemptKind, Resumed, Source, WalkSource};
 use super::fallback_support::{
@@ -82,6 +82,17 @@ impl FallbacksAdapter {
         self.execute(*run, AttemptKind::Async(attempt), resumed, options.errors)
             .await
             .and_then(into_async)
+    }
+
+    fn settings_for(&self, chains: &ParsedChains) -> Settings {
+        let owned = |entries: &Entries| entries.as_deref().unwrap_or_default().to_vec();
+        Settings {
+            fallbacks: owned(&chains.fallbacks),
+            context_window_fallbacks: owned(&chains.context_window),
+            content_policy_fallbacks: owned(&chains.content_policy),
+            max_fallbacks: self.config.max_fallbacks,
+            expose_router_debug_in_errors: false,
+        }
     }
 
     pub(crate) fn timeout_plan(
@@ -141,7 +152,7 @@ impl FallbacksAdapter {
         let snapshot = router.catalog_snapshot();
         let applied = router.applied_settings();
         let chains = Arc::new(ParsedChains::new(&run)?);
-        let settings = chains.settings(self.config.max_fallbacks);
+        let settings = self.settings_for(&chains);
         let plan = self.timeout_plan(&applied)?;
         let policies = applied.retry_policies(&self.config.policies);
         let tables = NameTables::new(&snapshot);
@@ -158,12 +169,15 @@ impl FallbacksAdapter {
             services: Arc::clone(&self.config.services),
             chains,
         });
+        let weighted = applied
+            .enable_weighted_failover
+            .unwrap_or_else(|| source.services.weighted_failover());
         let start = WalkStart {
             random: (self.config.calls.random)(),
             resumed,
         };
         let retain_facts = errors.is_none();
-        let next = Successors::new(source, errors.unwrap_or_default(), &applied);
+        let next = Successors::new(source, errors.unwrap_or_default(), weighted);
         execute_walk(next, run.request, &engine, start, retain_facts).await
     }
 }

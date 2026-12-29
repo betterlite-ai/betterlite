@@ -22,11 +22,10 @@ use betterlite_router::fallback_plans::groups::{
     fallback_lookup_groups, fallbacks_disabled_for_request, get_pre_routing_selection,
 };
 use betterlite_router::router_predicates::JsonMap;
-use betterlite_router::router_runtime_settings::applied::AppliedSettings;
 use betterlite_sdk::router_completion::types::RouterError;
 
 use super::chains::{
-    ChainState, NestedChains, OrderCache, Ordered, ParsedChains, Targets, client_targets, resolve,
+    ChainState, NestedChains, OrderCache, Ordered, ParsedChains, Targets, resolve,
 };
 use super::errors::{EXCLUDED_IDS, integer, text};
 use super::fallback_helpers::Source;
@@ -93,16 +92,9 @@ impl<'chain> Resolved<'chain> {
 }
 
 impl Successors {
-    pub(super) fn new(
-        source: Arc<Source>,
-        errors: Arc<Mutex<WalkErrors>>,
-        applied: &AppliedSettings,
-    ) -> Self {
-        let weighted = applied
-            .enable_weighted_failover
-            .unwrap_or_else(|| source.services.weighted_failover());
-        let targets = if source.chains.client_format {
-            client_targets(source.chains.fallbacks.as_deref())
+    pub(super) fn new(source: Arc<Source>, errors: Arc<Mutex<WalkErrors>>, weighted: bool) -> Self {
+        let client_targets = if source.chains.client_format {
+            ParsedChains::client_targets(source.chains.fallbacks.as_deref())
         } else {
             Arc::default()
         };
@@ -111,7 +103,7 @@ impl Successors {
             errors,
             returned: None,
             weighted,
-            client_targets: targets,
+            client_targets,
             nested: NestedChains::default(),
             groups: BTreeMap::new(),
             orders: OrderCache::default(),

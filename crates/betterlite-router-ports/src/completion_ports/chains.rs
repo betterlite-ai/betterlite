@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::sync::Arc;
 
-use betterlite_config::sections::fallback_plans::Settings;
 use betterlite_config::sections::fallback_plans::chains::{
     FallbackChainEntry, FallbackTarget, ParameterizedTarget,
 };
@@ -29,7 +28,7 @@ use super::error_classes::context;
 use super::fallback_helpers::{AttemptKind, Source};
 
 pub(super) type Targets = Arc<[FallbackTarget]>;
-type Entries = Option<Arc<[FallbackChainEntry]>>;
+pub(super) type Entries = Option<Arc<[FallbackChainEntry]>>;
 
 #[derive(Default)]
 pub(super) struct Ordered {
@@ -52,9 +51,10 @@ impl OrderCache {
         };
         let levels = plan.iter().filter_map(|target| target.target_order);
         let (orders, targets) = self.groups.entry(first.model.clone()).or_default();
-        let offset = orders.partition_point(|level| *level < start);
         // A team or alias change can give the same group a different set of orders.
-        if orders.iter().skip(offset).copied().eq(levels.clone()) {
+        if let Ok(offset) = orders.binary_search(&start)
+            && orders.iter().skip(offset).copied().eq(levels.clone())
+        {
             return Ordered {
                 targets: Arc::clone(targets),
                 offset,
@@ -90,37 +90,29 @@ pub(super) struct ParsedChains {
 }
 
 impl ParsedChains {
-    pub(super) fn settings(&self, max_fallbacks: i64) -> Settings {
-        Settings {
-            fallbacks: self.fallbacks.as_deref().unwrap_or_default().to_vec(),
-            context_window_fallbacks: self.context_window.as_deref().unwrap_or_default().to_vec(),
-            content_policy_fallbacks: self.content_policy.as_deref().unwrap_or_default().to_vec(),
-            max_fallbacks,
-            expose_router_debug_in_errors: false,
-        }
-    }
-
     pub(super) fn new(run: &FallbackRun) -> Result<Self, RouterError> {
-        let fallbacks = parse_chain("fallbacks", &run.fallbacks)?;
         Ok(Self {
-            client_format: matches!(&run.fallbacks, Json::List(items) if has_client_fallback_format(Some(items))),
-            fallbacks,
+            fallbacks: parse_chain("fallbacks", &run.fallbacks)?,
             context_window: parse_chain("context_window_fallbacks", &run.context_window_fallbacks)?,
             content_policy: parse_chain("content_policy_fallbacks", &run.content_policy_fallbacks)?,
+            client_format: matches!(
+                &run.fallbacks,
+                Json::List(entries) if has_client_fallback_format(Some(entries))
+            ),
             disabled: matches!(run.request.get("disable_fallbacks"), Some(Json::Bool(true))),
         })
     }
-}
 
-pub(super) fn client_targets(entries: Option<&[FallbackChainEntry]>) -> Targets {
-    entries
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|entry| match entry {
-            FallbackChainEntry::Target(target) => Some(target.clone()),
-            FallbackChainEntry::Group(_) => None,
-        })
-        .collect()
+    // the client-side fallbacks, run in order as their own targets
+    pub(super) fn client_targets(list: Option<&[FallbackChainEntry]>) -> Targets {
+        let entries = list.unwrap_or_default().iter();
+        entries
+            .filter_map(|entry| match entry {
+                FallbackChainEntry::Target(target) => Some(target.clone()),
+                FallbackChainEntry::Group(_) => None,
+            })
+            .collect()
+    }
 }
 
 #[derive(Default)]
@@ -190,27 +182,28 @@ impl NestedChains {
                 let parsed = decode_chain(slot.key()).map_err(|_error| invalid())?;
                 let direct =
                     matches!(value, Json::List(items) if has_client_fallback_format(Some(items)))
-                        .then(|| client_targets(parsed.as_deref()));
+                        .then(|| ParsedChains::client_targets(parsed.as_deref()));
                 Ok(slot.insert((parsed, direct)))
             }
         }
     }
 }
 
-// a fallback list is typed list | None, so any other value is the caller's error, named by its field
 fn decode_chain(text: &str) -> Result<Entries, serde_json::Error> {
     serde_json::from_str::<Option<Vec<FallbackChainEntry>>>(text)
         .map(|entries| entries.map(Arc::from))
 }
 
+// a fallback list is typed list | None, so any other value is the caller's error, named by its field
 pub(super) fn parse_chain(field: &str, value: &Json) -> Result<Entries, RouterError> {
-    let text = serde_json::to_string(value)?;
-    decode_chain(&text).map_err(|error| {
-        let message = format!("{field} is not a valid fallback list: {error}");
-        RouterError::from(ErrorClass::BadRequest(Box::new(
-            ResponseDetails::<400>::from(context(message, None, Some(""))),
-        )))
-    })
+    serde_json::to_string(value)
+        .and_then(|text| decode_chain(&text))
+        .map_err(|error| {
+            let message = format!("{field} is not a valid fallback list: {error}");
+            RouterError::from(ErrorClass::BadRequest(Box::new(
+                ResponseDetails::<400>::from(context(message, None, Some(""))),
+            )))
+        })
 }
 
 pub(super) struct Found<'chain> {
