@@ -446,7 +446,7 @@ fn follow_exact_ids_and_prefixes() {
     let mut malformed = deployment(AZURE);
     malformed.litellm_params.clear();
     catalog.push(malformed);
-    let active = live_keys(&catalog, &router.costs().history);
+    let active = live_keys(&catalog, [&router.costs().history, &Memberships::new()]);
     assert!(active.contains("keep"));
     assert!(active.contains("responses/keep"));
     assert!(active.contains("openrouter/keep"));

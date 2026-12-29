@@ -78,9 +78,22 @@ fn hint<'view>(
     entry
 }
 
+fn private_key(catalog: &ModelCatalog, index: &mut usize) -> String {
+    // An explicit provider prefix never participates in bare-name inference.
+    loop {
+        let candidate = format!("cohere_chat/{index}");
+        *index = index.saturating_add(1);
+        if catalog.entries.contains_key(&candidate) {
+            continue;
+        }
+        return candidate;
+    }
+}
+
 // Prefix checks use metadata aliases. Keep their targets separate from mutable bare-name inference.
 fn prefix_members(catalog: &mut ModelCatalog, source: &ModelCatalog, history: &Memberships) {
     let chat = history.get(&Set::CohereChat);
+    catalog.lookup.clone_from(&source.lookup);
     let mut targets = BTreeMap::new();
     let mut index = 0_usize;
     for name in source.lookup.keys().chain(chat.into_iter().flatten()) {
@@ -93,15 +106,16 @@ fn prefix_members(catalog: &mut ModelCatalog, source: &ModelCatalog, history: &M
         } else {
             continue;
         };
+        // A later registration can outrank Cohere chat even if the two views agree now.
+        if provider != "cohere_chat"
+            && catalog
+                .metadata(name)
+                .is_some_and(|current| current.provider == provider)
+        {
+            continue;
+        }
         let target = targets.entry((canonical, provider)).or_insert_with(|| {
-            // An explicit provider prefix never participates in bare-name inference.
-            let key = loop {
-                let candidate = format!("cohere_chat/{index}");
-                index = index.saturating_add(1);
-                if !catalog.entries.contains_key(&candidate) {
-                    break candidate;
-                }
-            };
+            let key = private_key(catalog, &mut index);
             let entry = hint(catalog, &key, provider);
             canonical.clone_into(&mut entry.name);
             entry.fields.metadata.mode = row.and_then(|model| model.mode);

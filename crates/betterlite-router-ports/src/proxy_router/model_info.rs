@@ -82,23 +82,18 @@ impl ModelInfoLookup for RouterModelInfo<'_, '_> {
         keys: &mut ModelCostKeys,
     ) -> Option<JsonObject> {
         keys.lowercase_index = None;
-        let custom_llm_provider = match self.metadata {
+        let declared = match self.metadata {
             RouterMetadata::Declared(provider) => Some(provider.as_str()),
             RouterMetadata::SelfHosted(_) | RouterMetadata::CostMapOnly => None,
         };
         let request = MetadataRequest {
             model,
-            custom_llm_provider,
+            custom_llm_provider: declared,
             api_base: None,
             api_key: None,
         };
-        let static_cost = static_cost_entries(
-            model,
-            custom_llm_provider,
-            self.resolution,
-            self.cost_map,
-            model_cost,
-        );
+        let static_cost =
+            static_cost_entries(model, declared, self.resolution, self.cost_map, model_cost);
         let tables = ModelInfoTables {
             record: RecordTables {
                 cost_map: self.cost_map,

@@ -26,9 +26,9 @@ pub type Memberships = BTreeMap<ProviderModelSet, BTreeSet<String>>;
 const MEMBER_LIMIT: usize = 20_000;
 const NAME_BYTES: usize = 0x0200_0000;
 
-fn live_keys(catalog: &DeploymentCatalog, registered: &Memberships) -> BTreeSet<String> {
+fn live_keys(catalog: &DeploymentCatalog, sets: [&Memberships; 2]) -> BTreeSet<String> {
     let mut keys = BTreeSet::new();
-    let openrouter = registered.get(&ProviderModelSet::Openrouter);
+    let openrouter = sets.map(|set| set.get(&ProviderModelSet::Openrouter));
     for spec in &catalog.models {
         let Ok(deployment) = Deployment::read(&spec.litellm_params, &spec.model_info) else {
             continue;
@@ -39,7 +39,10 @@ fn live_keys(catalog: &DeploymentCatalog, registered: &Memberships) -> BTreeSet<
         // Registration records the supplied ID even when a later row overwrites its cost key.
         let inherited = target.model_id.is_some_and(|id| {
             let name = id.split_once('/').map_or(id, |(_, rest)| rest);
-            openrouter.is_some_and(|names| names.contains(name))
+            openrouter
+                .iter()
+                .flatten()
+                .any(|names| names.contains(name))
         });
         if inherited || text(&spec.model_info, "litellm_provider") == Some("openrouter") {
             for key in &registrations {
@@ -102,7 +105,6 @@ fn memberships(
     prior: &Memberships,
     current: &Memberships,
     catalog: &DeploymentCatalog,
-    registered: &Memberships,
 ) -> Memberships {
     let mut combined = History::default();
     let all = || members(prior).chain(members(current));
@@ -111,7 +113,7 @@ fn memberships(
     }
     // A refresh can run before the new deployment is published. Include its new registrations too.
     let mut kept = History::default();
-    let live = live_keys(catalog, registered);
+    let live = live_keys(catalog, [prior, current]);
     for (set, name) in all().filter(|(_, name)| live.contains(*name)) {
         kept.insert(set, name);
     }

@@ -68,7 +68,7 @@ pub(super) fn follow_snapshot(
         .unwrap_or_else(PoisonError::into_inner);
     let prior = &router.costs().history;
     let sets = &next.provider_sets.sets;
-    let history = memberships(prior, sets, &published, &registry.provider_sets.sets);
+    let history = memberships(prior, sets, &published);
     let live = LiveCostSnapshot::new(None, MODEL_INFO_CAPACITY);
     let lookup = RouterModelInfo {
         cost_map: &snapshot.cost_map,
