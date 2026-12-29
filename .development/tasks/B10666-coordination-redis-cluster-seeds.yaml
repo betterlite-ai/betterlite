@@ -117,6 +117,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
+  - "redis-py connection and cluster client internals (multiplexed versus pooled sockets, probe independence, socket invalidation and reconnect after errors or timeouts, health task scheduling, init locks, replica rotation order, COMMAND and HELLO metadata validation): redis-rs owns them and docs/deviations/B10666.yaml records each known difference. This task builds no replacement for them."
   - Leave the handshake timeout, PING permissions and partial slot coverage in docs/deviations/B10514.yaml unchanged.
 pitfalls:
   - A family lookup miss can precede a cluster client. Preserve the original arguments for later reads even when the cache family is Standalone.
