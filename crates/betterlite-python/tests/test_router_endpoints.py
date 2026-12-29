@@ -58,6 +58,7 @@ class Reference(Protocol):
     def __getattr__(self, name: str) -> RouterFactory: ...
 
 LITELLM: Reference = importlib.import_module("litellm")
+policy_server = text.policy_server
 TOGETHER = "together_ai/model"
 RESPONSE_STREAM: TypeAdapter[ResponseStream] = TypeAdapter(InstanceOf[ResponseStream])
 STREAM: TypeAdapter[TextStream] = TypeAdapter(InstanceOf[TextStream])
@@ -69,7 +70,8 @@ def router_for(
     limits: dict[str, int] | None = None, **defaults: JsonValue,
 ) -> RouterEndpoints:
     backend = model if "/" in model or model == text.TEXT_MODEL else f"openai/{model}"
-    params: dict[str, JsonValue] = {"model": backend, "api_key": key, **(limits or {})}
+    params: dict[str, JsonValue] = {} if limits is None else dict(limits)
+    params.update(model=backend, api_key=key)
     if base is not None:
         params["api_base"] = base
     entry: JsonValue = {"model_name": group, "litellm_params": params, "model_info": {"id": "east"}}
@@ -300,12 +302,10 @@ class TextOptions(TypedDict, total=False):
     allowed_openai_params: list[JsonValue]
 
 class TestText:
-    def setup_method(self) -> None:
-        self.server, self.original = text.TextServer(), betterlite.drop_params
-
-    def teardown_method(self) -> None:
-        betterlite.drop_params = self.original
-        self.server.close()
+    @pytest.fixture(autouse=True)
+    def _setup(self, policy_server: text.TextServer) -> None:
+        self.url = policy_server.url
+        self.calls = policy_server.calls
 
     @pytest.mark.parametrize(("model", "options", "want", "drop"), [
         ("text-completion-openai/bar", {}, "done hello", False),
@@ -319,25 +319,25 @@ class TestText:
     def test_calls_text(self, model: str, options: TextOptions, want: str, *, drop: bool) -> None:
         betterlite.drop_params = drop
         target = model if options else "text-completion-openai/foo"
-        router = router_for(self.server.url, target, group=model)
+        router = router_for(self.url, target, group=model)
         sync = router.text_completion(model, "hello", **options)
         replies = sync, asyncio.run(router.atext_completion(model, "hello", **options))
         assert [TEXT_REPLY.validate_python(r).choices[0].text for r in replies] == [want, want]
-        calls = [(call["path"], call["body"]["model"]) for call in self.server.calls]
+        calls = [(call["path"], call["body"]["model"]) for call in self.calls]
         assert calls == ([] if options else [(text.TEXT_PATH, "bar"), (text.TEXT_PATH, "foo")])
 
     @pytest.mark.parametrize("drop", [False, True])
     def test_calls_text_bias(self, *, drop: bool) -> None:
         model = "fireworks_ai/llama-v3p1-8b-instruct"
-        router = router_for(self.server.url, model, group=model)
+        router = router_for(self.url, model, group=model)
         router.text_completion(model, "hello", logit_bias={12: -3}, drop_params=drop)
-        (sent,) = self.server.calls
+        (sent,) = self.calls
         assert sent["body"]["model"] == "accounts/fireworks/models/llama-v3p1-8b-instruct"
         assert sent["body"]["logit_bias"] == {"12": -3}
 
     @pytest.mark.parametrize("model", [TOGETHER, text.TEXT_MODEL])
     def test_calls_text_keyword_stream(self, model: str) -> None:
-        router = router_for(self.server.url, model, group=model)
+        router = router_for(self.url, model, group=model)
         opts: TextOptions = {"max_completion_tokens": 2, "stream": True}
         if model == text.TEXT_MODEL:
             opts["allowed_openai_params"] = ["max_completion_tokens"]
@@ -348,22 +348,22 @@ class TestText:
         with pytest.raises(errors.InternalServerError, match="max_completion_tokens"):
             router.text_completion(model, "hi", complete_response=True, **opts)
         with asyncio.Runner() as runner:
-            routed = router_for(self.server.url, model)
+            routed = router_for(self.url, model)
             reply = runner.run(routed.atext_completion("public", "hi", **opts))
             with pytest.raises(errors.APIConnectionError, match="max_completion_tokens") as exc:
                 runner.run(text.async_texts_of(STREAM.validate_python(reply)))
             assert (exc.value.llm_provider, exc.value.model) == ("openai", model)
-        assert (exc.value.status_code, self.server.calls) == (HTTPStatus.INTERNAL_SERVER_ERROR, [])
+        assert (exc.value.status_code, self.calls) == (HTTPStatus.INTERNAL_SERVER_ERROR, [])
 
     def test_calls_text_timeout(self) -> None:
-        router = router_for(self.server.url, text.TEXT_MODEL, group=text.TEXT_MODEL)
+        router = router_for(self.url, text.TEXT_MODEL, group=text.TEXT_MODEL)
         with pytest.raises(Timeout) as raised:
             router.text_completion(text.TEXT_MODEL, "hello", mock_timeout=True, timeout=0.1)
-        assert (raised.value.status_code, self.server.calls) == (HTTPStatus.REQUEST_TIMEOUT, [])
+        assert (raised.value.status_code, self.calls) == (HTTPStatus.REQUEST_TIMEOUT, [])
 
     @pytest.mark.parametrize("mode", ["buffered", "default", "override"])
     def test_calls_chat_text(self, mode: str) -> None:
-        router = router_for(self.server.url, text.CHAT_MODEL, complete_response=True)
+        router = router_for(self.url, text.CHAT_MODEL, complete_response=True)
         answer = asyncio.run(router.atext_completion("public", "hello",
             stream=mode != "buffered", complete_response=False if mode == "override" else None,
         ))
@@ -372,7 +372,7 @@ class TestText:
         else:
             expected = text.CHAT_ANSWER if mode == "buffered" else "".join(text.STREAM_PARTS)
             assert TEXT_REPLY.validate_python(answer).choices[0].text == expected
-        (request,) = self.server.calls
+        (request,) = self.calls
         assert request["path"] == text.CHAT_PATH
         assert request["body"]["messages"] == [{"role": "user", "content": "hello"}]
 
@@ -390,7 +390,7 @@ class TestText:
             monkeypatch.setitem(text.USAGE, key, value)
         limits = {"rpm": 10, "tpm": 100}
         model = text.TEXT_MODEL
-        router = router_for(self.server.url, model, group=model)
+        router = router_for(self.url, model, group=model)
         expected = [f"hello {part}" for part in text.STREAM_PARTS]
         answer = router.text_completion(model, "hello", stream=True, complete_response=complete)
         if complete:
@@ -398,7 +398,7 @@ class TestText:
         else:
             parts = [part.choices[0].text for part in STREAM.validate_python(answer)]
             assert parts[: len(expected)] == expected
-        routed = router_for(self.server.url, model, limits=limits)
+        routed = router_for(self.url, model, limits=limits)
         assert asyncio.run(text_parts(routed, limits))[: len(expected)] == expected
 
 def test_calls_vector_search() -> None:
