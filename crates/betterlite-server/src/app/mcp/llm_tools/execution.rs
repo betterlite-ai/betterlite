@@ -1,7 +1,6 @@
 use super::{McpLlmTools, Ports, hooks, listing::raw, logging};
 
-use crate::app::inference::failure_logging::{HookStep, hook_step};
-use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::app::inference::failure_logging::{FailureExit, HookStep, hook_step};
 use crate::mcp_proxy_hooks::ProxyLoggingHooks;
 use async_trait::async_trait;
 use betterlite_core::api::{
@@ -29,11 +28,13 @@ use betterlite_server_mcp::mcp::{
     tool_precheck::records::{GuardrailLogWriter, RequestLogger},
 };
 use chrono::{DateTime, Utc};
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::{error::Error, io};
-use uuid::Uuid;
 
-pub(super) fn transport<E: Error + Send + Sync + 'static>(error: E) -> ExecuteError {
+pub(super) fn transport<E>(error: E) -> ExecuteError
+where
+    E: Error + Send + Sync + 'static,
+{
     tracing::warn!(%error, "Gateway MCP call failed");
     ExecuteError::Transport {
         source: io::Error::other(error),
@@ -42,10 +43,10 @@ pub(super) fn transport<E: Error + Send + Sync + 'static>(error: E) -> ExecuteEr
 #[async_trait]
 impl<A: Send + Sync> ExecutionLog for McpLlmTools<A> {
     fn now(&self) -> DateTime<Utc> {
-        Utc::now()
+        (self.now)()
     }
     fn new_call_id(&self) -> String {
-        Uuid::new_v4().to_string()
+        (self.id)().to_string()
     }
     async fn initialize(
         &self,
@@ -140,15 +141,20 @@ impl<A: Send + Sync> McpToolExecution for McpLlmTools<A> {
         failure: &ExecuteError,
         _traceback_limit: i64,
     ) -> Result<(), ExecuteError> {
-        let auth = self.key.as_deref().ok_or(ExecuteError::Logging)?;
         let input = HookStep {
             data: &convert(&call.data).map_err(hooks::rejected)?,
-            error: &ProxyHookError::Other(failure.to_string()),
-            key: auth,
+            error: &hooks::failure_hook(failure),
+            key: self.key.as_deref().ok_or(ExecuteError::Logging)?,
             route: Some(call.route),
         };
         let services = self.services().map_err(transport)?;
-        let _answer = hook_step(&services.hooks.logging, input, None).await;
+        let log = {
+            let pending = self.pending.lock();
+            pending.unwrap_or_else(PoisonError::into_inner).take()
+        };
+        let exit = FailureExit::for_server(&services.state).map_err(transport)?;
+        let logging = log.map(|state| exit.logging(&Arc::new(Mutex::new(state))));
+        let _answer = hook_step(&services.hooks.logging, input, logging).await;
         Ok(())
     }
 }

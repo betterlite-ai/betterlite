@@ -4,6 +4,7 @@ use crate::{
     api::mcp_rest_tool_execution::ports::{CallLog, ToolCallLogs as _},
     app::inference::success_logging::{FullReply, SuccessExit},
 };
+use crate::{api::responses_read_routes::processor::ServerProcessor, state::ServerState};
 use async_trait::async_trait;
 use betterlite_core::api::{
     request_destination::RequestData,
@@ -15,13 +16,12 @@ use betterlite_core::api::{
 use betterlite_logging::{
     logging_pre_post::{
         args::AdditionalArgs,
-        env::{DebugSettings, GlobalFlags, PrePostEnv, TracingSink},
+        env::PrePostEnv,
         post_call::{PostCall, post_call},
         pre_call::{PreCall, pre_call},
     },
-    logging_privacy::request::Decision,
     logging_state::{
-        LoggingInit, LoggingState,
+        LoggingState,
         correlation::{CorrelationContext, CorrelationSettings, CorrelationSetup},
     },
     logging_success::types::SuccessResult,
@@ -56,20 +56,17 @@ async fn record(log: &dyn CallLog, event: CallRecord<'_>, start: Time, end: Time
         .map_err(log_error)
 }
 
-fn state(ports: &Ports, mut data: RequestData, start: Time) -> Result<LoggingState> {
-    let params = Json::Object(data.clone());
-    data.retain(|name, _| {
-        matches!(
-            name.as_str(),
-            "model" | "call_type" | "litellm_call_id" | "litellm_trace_id"
-        )
-    });
-    data.insert("litellm_params".to_owned(), params);
-    data.insert("start_time".to_owned(), Json::Text(start.to_rfc3339()));
-    let function_id = Json::Text(Uuid::new_v4().to_string());
-    data.insert("function_id".to_owned(), function_id);
-    let mut init: LoggingInit = convert(&data).map_err(rejected)?;
-    init.kwargs.clone_from(&init.litellm_params);
+pub(crate) fn state(
+    server: &ServerState,
+    data: &RequestData,
+    start: Time,
+    id: fn() -> Uuid,
+) -> Result<LoggingState> {
+    let init = serde_json::from_value(serde_json::json!({
+        "model":data.get("model"),"call_type":data.get("call_type"),"stream":data.get("stream"),
+        "litellm_call_id":data.get("litellm_call_id"),"litellm_trace_id":data.get("litellm_trace_id"),
+        "function_id":id().to_string(),"start_time":start,"litellm_params":data,"kwargs":data
+    })).map_err(|source| ExecuteError::Metadata { source })?;
     let setup = CorrelationSetup {
         context: &mut CorrelationContext::default(),
         settings: CorrelationSettings::default(),
@@ -77,41 +74,32 @@ fn state(ports: &Ports, mut data: RequestData, start: Time) -> Result<LoggingSta
     let mut active = LoggingState::new(
         init,
         setup,
-        &ports.state.executor.redactor,
-        || Uuid::new_v4().to_string(),
+        &server.executor.redactor,
+        || id().to_string(),
         || Duration::ZERO,
     )
     .map_err(|error| {
         tracing::warn!(%error);
         ExecuteError::Logging
     })?;
-    active
-        .model_call_details
-        .extend(active.litellm_params.clone());
+    let details = &mut active.model_call_details;
+    details.extend(data.clone());
+    details.insert("start_time".to_owned(), Json::Text(start.to_rfc3339()));
     Ok(active)
 }
 
 pub(super) struct Active {
     ports: Ports,
-    pending: Mutex<Option<LoggingState>>,
+    pending: Arc<Mutex<Option<LoggingState>>>,
+    now: fn() -> Time,
     completed: OnceLock<Box<dyn CallLog>>,
     writer: Arc<GuardrailLogWriter>,
 }
 impl Active {
     fn env(&self) -> PrePostEnv<'_> {
         PrePostEnv {
-            debug: DebugSettings::default(),
-            globals: GlobalFlags::default(),
-            decision: Decision {
-                content: false,
-                key_info: false,
-            },
-            redactor: &self.ports.state.executor.redactor,
-            log: &TracingSink,
-            input_callbacks: &[],
-            sentry: None,
-            logger_fn: None,
-            now: Utc::now().fixed_offset(),
+            now: (self.now)().fixed_offset(),
+            ..ServerProcessor::env(&self.ports.state.executor.redactor)
         }
     }
 }
@@ -119,16 +107,19 @@ impl Active {
 pub(super) fn initialize<A>(adapter: &McpLlmTools<A>, request: &LogRequest) -> Result<Active> {
     let ports = adapter.services().map_err(transport)?;
     let start = request.start.ok_or(ExecuteError::Logging)?;
-    let log = state(&ports, request.data.clone(), start)?;
+    let log = state(&ports.state, &request.data, start, adapter.id)?;
     let writer = Arc::clone(&adapter.writer);
     let mut target = writer.target.lock().unwrap_or_else(PoisonError::into_inner);
     let params = convert(&log.litellm_params).map_err(rejected)?;
     target.litellm_params = Some(params);
     target.model_call_params = target.litellm_params.clone();
     drop(target);
+    let pending = Arc::clone(&adapter.pending);
+    *pending.lock().unwrap_or_else(PoisonError::into_inner) = Some(log);
     Ok(Active {
         ports,
-        pending: Mutex::new(Some(log)),
+        pending,
+        now: adapter.now,
         completed: OnceLock::new(),
         writer,
     })
@@ -138,10 +129,10 @@ pub(super) fn initialize<A>(adapter: &McpLlmTools<A>, request: &LogRequest) -> R
 impl ToolLog for Active {
     fn model_call_details(&self) -> RequestData {
         let pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        pending
-            .as_ref()
-            .map(|log| log.model_call_details.clone())
-            .unwrap_or_default()
+        let Some(log) = pending.as_ref() else {
+            return RequestData::new();
+        };
+        log.model_call_details.clone()
     }
     fn set_tool_metadata(&self, metadata: ToolMetadata) {
         let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
@@ -165,9 +156,8 @@ impl ToolLog for Active {
         Ok(())
     }
     async fn post_call(&self, result: &CallToolResult) -> Result<()> {
-        let mut log = self
-            .pending
-            .lock()
+        let pending = self.pending.lock();
+        let mut log = pending
             .unwrap_or_else(PoisonError::into_inner)
             .take()
             .ok_or(ExecuteError::Logging)?;
@@ -215,8 +205,9 @@ fn listing(data: &Listing<'_>) -> Result<RequestData> {
         .or_insert_with(|| Json::Object(RequestData::new()));
     if let Json::Object(values) = metadata {
         let listing = serde_json::json!({
-            "headers":data.headers,"tags":data.tags,"list_tools_log_source":data.source,
-            "requested_servers":data.requested_servers,"operation":data.operation
+            "headers":data.headers,"tags":data.tags,"spend_logs_metadata":{
+                "mcp_operation":data.operation,"source":data.source,"requested_mcp_servers":data.requested_servers
+            }
         });
         values.extend(convert::<_, RequestData>(&listing).map_err(rejected)?);
     }
@@ -233,7 +224,7 @@ impl Sink for &Ports {
     type State = LoggingState;
     type Error = ExecuteError;
     async fn start(&self, data: Listing<'_>) -> Result<LoggingState> {
-        state(self, listing(&data)?, data.started_at)
+        state(&self.state, &listing(&data)?, data.started_at, self.mcp.id)
     }
     async fn success(&self, mut log: LoggingState, counts: Counts<'_>) -> Result<()> {
         let outcome = serde_json::json!({
@@ -242,33 +233,42 @@ impl Sink for &Ports {
             "per_server_tool_counts":counts.per_server_tool_counts,
             "per_server_list_outcomes":counts.per_server_list_outcomes
         });
-        log.model_call_details.insert(
-            "mcp_list_tools_metadata".to_owned(),
-            convert(&outcome).map_err(rejected)?,
-        );
+        let Some(Json::Object(metadata)) = log.litellm_params.get_mut("metadata") else {
+            return Err(ExecuteError::Logging);
+        };
+        let Some(Json::Object(spend)) = metadata.get_mut("spend_logs_metadata") else {
+            return Err(ExecuteError::Logging);
+        };
+        spend.extend(convert::<_, RequestData>(&outcome).map_err(rejected)?);
+        log.model_call_details.extend(log.litellm_params.clone());
         let result = SuccessResult::Typed(convert(&counts.tools).map_err(rejected)?);
         let exit = SuccessExit::for_server(&self.state).map_err(|_| ExecuteError::Logging)?;
+        let answered_at = counts.ended_at.fixed_offset();
         exit.log_full_reply(
             &Arc::new(Mutex::new(log)),
             FullReply {
                 result,
-                answered_at: counts.ended_at.fixed_offset(),
+                answered_at,
             },
         );
         Ok(())
     }
-    async fn failure<P: Error + Send + Sync + 'static>(
+    async fn failure<P>(
         &self,
         data: Listing<'_>,
         error: &OperationsError<P>,
         route: &'static str,
-    ) -> Result<()> {
+    ) -> Result<()>
+    where
+        P: Error + Send + Sync + 'static,
+    {
         let auth = data.auth.ok_or(ExecuteError::Logging)?;
         let fields = listing(&data)?;
-        let log = self.call_log(state(self, fields.clone(), data.started_at)?, &fields);
+        let active = state(&self.state, &fields, data.started_at, self.mcp.id)?;
+        let log = self.call_log(active, &fields);
         let failure = CallFailure::new("MCPError", &error.to_string(), "");
         let event = CallRecord::Failure(&failure);
-        record(log.as_ref(), event, data.started_at, Utc::now()).await?;
+        record(log.as_ref(), event, data.started_at, (self.mcp.now)()).await?;
         log.logging()
             .post_call_failure(&failure, &fields, auth, route)
             .await

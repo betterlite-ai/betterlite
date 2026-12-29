@@ -1,5 +1,5 @@
 use super::execution::transport;
-use crate::guardrails::callback_caps::errors::ProxyHookError as Hook;
+use crate::guardrails::callback_caps::errors::{ProxyHookError as Hook, SensitiveRouteError};
 use betterlite_core::api::responses_mcp_execute::error::ExecuteError as Failure;
 use betterlite_mcp::{
     outbound_credentials::adapter::errors::raise_public, rest_access::error::RestAccessError,
@@ -11,6 +11,7 @@ use betterlite_server_mcp::mcp::{
     tool_precheck::error::{CheckError, PreCheckError},
     upstream_auth::AuthError,
 };
+use std::collections::BTreeMap;
 
 pub(super) fn log_error(error: LogError) -> Failure {
     match error {
@@ -78,4 +79,34 @@ pub(super) fn dispatch_error(error: DispatchError<RestAccessError>) -> Failure {
             Ok(None) | Err(_) => transport(source),
         },
     }
+}
+
+pub(super) fn failure_hook(error: &Failure) -> Hook {
+    let status = match error {
+        Failure::Http { status } => *status,
+        Failure::Timeout { .. } => 504,
+        Failure::ArgumentType => 400,
+        Failure::UnofferedTool => 403,
+        Failure::Pii { guardrail, entity } => {
+            let detected = ("entity_type".to_owned(), serde_json::json!(entity));
+            return Hook::SensitiveDataRoute(Box::new(SensitiveRouteError {
+                guardrail_name: Some(guardrail.clone()),
+                detection_info: BTreeMap::from([detected]),
+                session_id: String::new(),
+                route_to_model: String::new(),
+                sticky_session_routing: false,
+            }));
+        }
+        Failure::Guardrail { guardrail } => {
+            return Hook::GuardrailRaised {
+                message: error.to_string(),
+                guardrail_name: Some(guardrail.clone()),
+                status: 400,
+                blocked_content: true,
+            };
+        }
+        other => return Hook::Other(other.to_string()),
+    };
+    let detail = error.to_string();
+    Hook::Http { status, detail }
 }

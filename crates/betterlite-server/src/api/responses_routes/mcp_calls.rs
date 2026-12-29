@@ -1,5 +1,6 @@
 use super::{chat::BridgedReply, dispatch::Dispatched, handler::placed, provider::Provider};
-use crate::app::mcp::{llm_tools::McpLlmTools, state::McpState};
+use crate::app::mcp::llm_tools::{McpLlmTools, logging::state};
+use crate::app::mcp::state::McpState;
 use async_trait::async_trait;
 use betterlite_core::api::request_principal_metadata::{PrincipalFacts, principal::logged_api_key};
 use betterlite_core::api::{
@@ -16,6 +17,7 @@ use betterlite_core::api::{
         interception::{DispatchInterception, NoFileSearch},
         records::{DispatchCall, DispatchSettings},
     },
+    responses_mcp_execute::error::ExecuteError,
     responses_mcp_stream_round::{
         error::StreamError,
         log::NoLog,
@@ -24,17 +26,10 @@ use betterlite_core::api::{
     responses_provider_selection::ParameterMap,
 };
 use betterlite_core::dispatch::error::DispatchError;
-use betterlite_logging::logging_state::{
-    LoggingState, LoggingStateError,
-    correlation::{CorrelationContext, CorrelationSettings, CorrelationSetup},
-};
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_server_mcp::mcp::ops_scoping::denial::ErrorDetail;
-use chrono::Utc;
 use rust_decimal::Decimal;
-use std::sync::OnceLock;
-use std::{sync::Arc, time::Duration};
-use uuid::Uuid;
+use std::sync::{Arc, OnceLock};
 
 pub(super) type Denied = Arc<OnceLock<ErrorDetail>>;
 
@@ -45,7 +40,7 @@ pub(super) enum RoundError {
     #[error(transparent)]
     Dispatch(#[from] DispatchError),
     #[error(transparent)]
-    Logging(#[from] LoggingStateError),
+    Logging(#[from] ExecuteError),
     #[error("invalid MCP round metadata")]
     Json(#[from] serde_json::Error),
 }
@@ -58,21 +53,11 @@ impl GatewayCreate for Provider {
         let request = placed(create, &self.deployment);
         let mut nested = self.clone();
         nested.bridged = BridgedReply::default();
-        let init = serde_json::from_value(serde_json::json!({
-            "model":call.model,"call_type":"aresponses","start_time":Utc::now(),
-            "litellm_call_id":Uuid::new_v4().to_string(),"function_id":Uuid::new_v4().to_string(),"stream":request.stream
+        let area = McpState::shared(&self.server);
+        let data = serde_json::from_value(serde_json::json!({
+            "model":call.model,"call_type":"aresponses","litellm_call_id":(area.id)().to_string(),"stream":request.stream
         }))?;
-        let setup = CorrelationSetup {
-            context: &mut CorrelationContext::default(),
-            settings: CorrelationSettings::default(),
-        };
-        let log = LoggingState::new(
-            init,
-            setup,
-            &self.server.executor.redactor,
-            || Uuid::new_v4().to_string(),
-            || Duration::ZERO,
-        )?;
+        let log = state(&self.server, &data, (area.now)(), area.id)?;
         Ok(Dispatched::new(nested, log).execute(request).await?)
     }
 }
@@ -127,7 +112,7 @@ impl Provider {
     pub(super) async fn interception(&self, denied: Denied) -> impl CreateInterception<()> {
         let area = McpState::shared(&self.server);
         let mut ports: McpLlmTools = McpLlmTools::from_state(&self.server);
-        ports.denied = denied;
+        ports.denied = Some(denied);
         ports.snapshot(&area).await;
         ports.key = Some(Arc::new(self.auth.clone()));
         let timeout = self.deployment.timeout;
@@ -140,6 +125,8 @@ impl Provider {
             prefixes: area.core.registry.prefixes.clone(),
             timeout,
         };
+        let id = area.id;
+        let now = area.now;
         DispatchInterception {
             create: self.clone(),
             search: None::<(NoFileSearch, NoFileSearch)>,
@@ -153,8 +140,8 @@ impl Provider {
             executor: Arc::new(execution),
             provider: Arc::new(self.clone()),
             round_log: Arc::new(NoLog),
-            ids: Arc::new(|| Uuid::new_v4().simple().to_string()),
-            clock: Arc::new(|| Decimal::from(Utc::now().timestamp())),
+            ids: Arc::new(move || id().simple().to_string()),
+            clock: Arc::new(move || Decimal::from(now().timestamp())),
             settings: DispatchSettings {
                 client_side_auth_header_name: ports.settings.header_name.clone(),
             },

@@ -48,6 +48,17 @@ impl CallbackLogger for Capture {
     }
 
     async fn async_log_success_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
+        if event.payload.call_type == "list_mcp_tools" {
+            let metadata = serde_json::to_value(event.litellm_metadata.as_ref()).unwrap();
+            let spend = &metadata["spend_logs_metadata"];
+            assert_eq!(spend["mcp_operation"], "list_tools");
+            assert_eq!(spend["source"], "responses");
+            assert_eq!(spend["requested_mcp_servers"], json!(["alpha"]));
+            assert_eq!(spend["allowed_server_count"], 1);
+            assert_eq!(spend["tool_count_total"], 1);
+            assert_eq!(spend["per_server_tool_counts"]["alpha"], 1);
+            assert_eq!(spend["per_server_list_outcomes"]["alpha"]["status"], "ok");
+        }
         self.0.lock().unwrap().push(event.payload.call_type.clone());
         Ok(())
     }
@@ -112,4 +123,87 @@ async fn logged_tools() {
     assert_eq!(count("post"), 1, "{events:?}");
     assert_eq!(count("call_mcp_tool"), 1, "{events:?}");
     assert!(count("list_mcp_tools") > 0, "{events:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn logged_challenge() {
+    use super::{
+        McpLlmTools, McpState, RecordingProxyHooks, UserAPIKeyAuth, caller, install_hooks_service,
+        proxy_logging,
+    };
+    use betterlite_core::api::{
+        request_principal_metadata::PrincipalFacts,
+        responses_mcp_execute::{
+            McpToolExecution as _,
+            error::ExecuteError,
+            logging::{ExecutionLog as _, LogRequest},
+            records::CallContext,
+        },
+    };
+    use betterlite_server_guardrails::guardrails::callback_caps::errors::{
+        ProxyHookError, is_client_error,
+    };
+    use chrono::DateTime;
+    use std::collections::BTreeMap;
+    use uuid::Uuid;
+    let record = Arc::default();
+    let mut tasks = JoinSet::new();
+    let (_app, state) = boot(&record, &mut tasks).await;
+    let logged = proxy_logging().unwrap();
+    install_hooks_service(
+        &state.shared.proxy_logging,
+        Arc::<RecordingProxyHooks>::clone(&logged.hooks),
+    );
+    let mut tools = McpLlmTools::<UserAPIKeyAuth>::from_state(&state);
+    tools.snapshot(&McpState::shared(&state)).await;
+    tools.key = Some(Arc::new(caller(r#"{"user_id":"member"}"#)));
+    tools.now = || DateTime::UNIX_EPOCH;
+    tools.id = Uuid::nil;
+    let start = tools.now();
+    let request = LogRequest {
+        start: Some(start),
+        route: "/responses/mcp/call_tool",
+        data: serde_json::from_value(json!({
+            "model":"MCP: alpha-echo","call_type":"call_mcp_tool",
+            "litellm_call_id":tools.new_call_id(),"input":[{"role":"tool","content":"go"}]
+        }))
+        .unwrap(),
+    };
+    let active = tools.initialize(&request).await.unwrap().unwrap();
+    active.pre_call(&request).await.unwrap();
+    let fields = serde_json::to_value(active.model_call_details()).unwrap();
+    assert_eq!(fields["litellm_call_id"], Uuid::nil().to_string());
+    assert_eq!(fields["api_call_start_time"], start.to_rfc3339());
+    drop(active);
+    let context = CallContext {
+        auth: tools.key.as_deref().cloned(),
+        principal: PrincipalFacts::default(),
+        call_id: None,
+        trace_id: None,
+        tags: Vec::new(),
+        guardrail_context: BTreeMap::new(),
+        proxy_logging: true,
+        key_header_name: None,
+        upstream_header_names: Vec::new(),
+    };
+    tools
+        .post_call_failure_hook(&request, &context, &ExecuteError::Http { status: 401 }, 0)
+        .await
+        .unwrap();
+    let errors = logged.hooks.handed_failures();
+    let failure = &errors.first().unwrap().error;
+    assert!(matches!(failure, ProxyHookError::Http { status: 401, .. }));
+    assert!(is_client_error(failure));
+    let details = logged.hooks.failure_logging().first().unwrap().details();
+    assert!(details.start_time.is_some());
+    assert_eq!(
+        details.first_api_call_start_time,
+        Some(json!(start.to_rfc3339()))
+    );
+    logging_wiring::Slot::wiring(&state)
+        .unwrap()
+        .pipeline
+        .stop()
+        .await;
+    tasks.shutdown().await;
 }
