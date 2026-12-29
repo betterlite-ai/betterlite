@@ -31,6 +31,8 @@ use crate::proxy::limits::{HTTP1_PARSER_CEILING, TransportLimits};
 use crate::proxy::outbound::{OutboundRequest, RequestBody};
 use crate::proxy::{JsonPost, ProxiedClient, UpstreamResponse, base_builder};
 
+mod endpoints;
+
 // nothing listens on port 1, so a request that skips its proxy fails at once
 const CLOSED: &str = "http://127.0.0.1:1/v1/models";
 
@@ -505,6 +507,9 @@ fn replays_the_proxy_policy_corpus(#[files("fuzz/corpus/proxy_policy/*")] path: 
     ]);
     let trust = ProxyTrust::default();
     let policy = Arc::new(ProxyPolicy::resolve(&trust, &environment).unwrap());
-    let _route = policy.route(&Url::parse("https://api.example.com/v1").unwrap());
+    let url = Url::parse("https://api.example.com/v1").unwrap();
+    let _route = policy.route(&url);
+    let httpx = resolve_httpx(&environment);
+    let _httpx_route = httpx.route(&url);
     ProxiedClient::build(ClientBuilder::new(), &policy, TransportLimits::DEFAULT).unwrap();
 }
