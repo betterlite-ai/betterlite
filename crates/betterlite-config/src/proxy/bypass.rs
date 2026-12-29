@@ -3,7 +3,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-use unicode_general_category::get_general_category;
+use unicode_general_category::{GeneralCategory, get_general_category};
 use url::Url;
 use url::quirks::{domain_to_ascii, domain_to_unicode};
 
@@ -231,9 +231,7 @@ fn display(host: &str) -> String {
 
 fn idna_label(label: &str) -> Option<String> {
     let decoded = display(label);
-    if decoded.is_empty() || decoded.starts_with('-') || decoded.ends_with('-') {
-        return None;
-    }
+    let malformed = decoded.is_empty() || decoded.starts_with('-') || decoded.ends_with('-');
     let reserved = decoded.chars().skip(2).take(2).eq(['-', '-']);
     let disallowed =
         "\u{640}\u{7fa}\u{302e}\u{302f}\u{3031}\u{3032}\u{3033}\u{3034}\u{3035}\u{303b}";
@@ -244,11 +242,16 @@ fn idna_label(label: &str) -> Option<String> {
             .is_some_and(|tail| tail.starts_with("l\u{b7}l")),
         _ if disallowed.contains(ch) => true,
         _ => !matches!(
-            get_general_category(ch).abbreviation(),
-            "Ll" | "Lo" | "Lm" | "Mn" | "Mc" | "Nd"
+            get_general_category(ch),
+            GeneralCategory::LowercaseLetter
+                | GeneralCategory::OtherLetter
+                | GeneralCategory::ModifierLetter
+                | GeneralCategory::NonspacingMark
+                | GeneralCategory::SpacingMark
+                | GeneralCategory::DecimalNumber
         ),
     });
-    if reserved || invalid {
+    if malformed || reserved || invalid {
         return None;
     }
     if decoded.is_ascii() {
@@ -256,10 +259,8 @@ fn idna_label(label: &str) -> Option<String> {
     }
     // URL processing maps some non-IDNA labels onto a different, valid hostname.
     let ascii = domain_to_ascii(&decoded);
-    if label.starts_with("xn--") && ascii != label || domain_to_unicode(&ascii) != decoded {
-        return None;
-    }
-    Some(ascii)
+    let canonical = !label.starts_with("xn--") || ascii == label;
+    (canonical && domain_to_unicode(&ascii) == decoded).then_some(ascii)
 }
 
 fn matches_url(pattern: &Pattern, target: &Url) -> bool {

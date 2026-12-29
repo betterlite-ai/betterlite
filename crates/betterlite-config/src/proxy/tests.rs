@@ -336,6 +336,7 @@ const ARABIC: &str = "https://auth.openai.com:\u{668}_\u{664}\u{664}\u{663}";
 #[case::valid_tsek("https://a\u{f0b}b.example", "host", VIA_PROXY)]
 #[case::iteration_mark("https://a\u{3031}b.example", "host", "invalid no")]
 #[case::connector("https://a\u{203f}b.example", "host", "invalid no")]
+#[case::decimal_label("https://b\u{fc}cher.v2", "xn--bcher-kva.v2", "direct")]
 fn httpx_exclusion_route(#[case] exclusions: &str, #[case] url: &str, #[case] expected: &str) {
     let policy = resolve_httpx(&BTreeMap::from([
         ("ALL_PROXY".to_owned(), PROXY.to_owned()),
