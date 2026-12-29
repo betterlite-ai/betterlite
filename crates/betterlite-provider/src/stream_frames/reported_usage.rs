@@ -37,6 +37,7 @@ pub enum ClosingError {
 }
 
 pub struct Accumulator {
+    pub closing_fingerprint: Option<String>,
     assembly_model: String,
     chunks: Option<Vec<StreamRecord>>,
     cost: Option<Decimal>,
@@ -69,6 +70,7 @@ impl Accumulator {
     {
         let decoded = serde_json::to_value(messages).and_then(serde_json::from_value);
         Self {
+            closing_fingerprint: None,
             assembly_model: model.to_owned(),
             messages: decoded.ok(),
             chunks: include_usage.then(Vec::new),
@@ -97,9 +99,7 @@ impl Accumulator {
         };
         let show = self.visible(&mut projected)?;
         if !show && incoming.usage.is_none() && self.sent_last_chunk {
-            if let Some(closing) = &mut self.closing {
-                closing.system_fingerprint = projected.chunk.system_fingerprint;
-            }
+            self.closing_fingerprint = projected.chunk.system_fingerprint;
             return Ok((None, None));
         }
         let mut body = projected.render(mode)?;
@@ -174,13 +174,8 @@ impl Accumulator {
         if let Some(previous) = self.closing.take() {
             chunk.service_tier = chunk.service_tier.or(previous.service_tier);
         }
+        self.closing_fingerprint = chunk.system_fingerprint.take();
         self.closing = Some(chunk);
-    }
-
-    #[must_use]
-    pub fn closing_fingerprint(&self) -> Option<&str> {
-        let closing = self.closing.as_ref()?;
-        closing.system_fingerprint.as_deref()
     }
 
     pub async fn finish(
@@ -191,6 +186,7 @@ impl Accumulator {
         let Some(mut body) = finished.closing.take() else {
             return Ok(Vec::new());
         };
+        body.system_fingerprint = finished.closing_fingerprint.take();
         let mut frames = Vec::new();
         let empty = |finish_reason| Choice {
             index: 0,

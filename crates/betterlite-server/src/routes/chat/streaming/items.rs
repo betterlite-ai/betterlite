@@ -188,7 +188,8 @@ impl Reader {
                 let records = &self.billing.records;
                 let mut retained = records.lock().unwrap_or_else(PoisonError::into_inner);
                 if let Some(last) = retained.last_mut() {
-                    last.system_fingerprint = self.usage.closing_fingerprint().map(str::to_owned);
+                    last.system_fingerprint
+                        .clone_from(&self.usage.closing_fingerprint);
                 }
                 return Decoded::Skipped;
             }
