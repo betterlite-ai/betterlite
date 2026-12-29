@@ -1,0 +1,13 @@
+id: B10706
+milestone: R2 bug fixes
+title: Preserve Python Router deployment metadata across listings and upserts
+status: todo
+depends_on: [B10694]
+file: tasks/B10706-python-router-deployment-metadata.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null
