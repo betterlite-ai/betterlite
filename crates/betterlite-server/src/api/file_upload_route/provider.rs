@@ -1,4 +1,5 @@
 use super::{Failure, ServerState, internal};
+use crate::api::managed_file_routes::native::{NativeFiles, SYSTEM, native_name};
 use async_trait::async_trait;
 use betterlite_azure::azure_files::client::{self, ClientSettings, Connection};
 use betterlite_azure::azure_files::{self, Operation, Reply, error::AzureFilesError};
@@ -15,6 +16,8 @@ use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::files::error::FilesError;
 use betterlite_openai::files::records::{FileCreate, FileDeleted, FileObject};
 use betterlite_openai::files::{self, ClientArgs, FilesApi};
+use betterlite_provider::api::file_provider_selection::{self, FileProviderConfig};
+use betterlite_vertex::studio_files::RequestParams;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use std::{collections::BTreeMap, future::ready, time::Duration};
 use uuid::Uuid;
@@ -54,11 +57,12 @@ impl HttpGetter for &Providers<'_> {
 impl FileWriteProviders for Providers<'_> {
     type Logger = ();
     type Client = ();
-    type Config = ProviderId;
+    type Config = FileProviderConfig;
     type Error = Failure;
 
-    fn files_config(&self, _provider: ProviderId) -> Option<ProviderId> {
-        None
+    fn files_config(&self, provider: ProviderId) -> Option<Self::Config> {
+        let selected = file_provider_selection::file_config_selection("", provider);
+        selected.filter(|config| native_name(*config, false).is_some())
     }
 
     async fn upload(&self, target: UploadTarget<'_, Self>) -> Result<FileObject, Failure> {
@@ -67,7 +71,20 @@ impl FileWriteProviders for Providers<'_> {
             UploadTarget::Azure { call, data, .. } => {
                 return self.azure(call, &data).await;
             }
-            UploadTarget::Config(_) => return Err(internal("unsupported file configuration")),
+            UploadTarget::Config(upload) => {
+                let api_key = upload.api_key.cloned();
+                let api_base = upload.api_base.map(str::to_owned);
+                let files = NativeFiles {
+                    runtime: SYSTEM,
+                    config: &self.0.config,
+                    client: &self.0.shared.client,
+                    provider: upload.config,
+                    params: RequestParams { api_key, api_base },
+                    timeout: upload.timeout,
+                };
+                let reply = files.upload(upload.data).await;
+                return reply.map_err(FilesError::from).map_err(files_error);
+            }
         };
         let args = ClientArgs {
             api_base: call.api_base,

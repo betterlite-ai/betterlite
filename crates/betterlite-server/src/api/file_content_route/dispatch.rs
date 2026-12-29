@@ -13,7 +13,7 @@ use betterlite_azure::endpoints::get_client::ClientCache;
 use betterlite_azure::endpoints::projection::{
     ClientIdentity, ClientKind, ClientOutcome, SessionKind,
 };
-use betterlite_config::sections::azure_endpoints::Settings as EndpointSettings;
+use betterlite_config::types::Config;
 use betterlite_core::api::assistant_read_delete::sdk_dispatch::NoSources;
 use betterlite_core::api::file_content_stream::target::{
     AzureContent, CompatibleContent, ContentLogging, ContentOperation, ContentReply, ContentTarget,
@@ -36,6 +36,10 @@ use betterlite_provider::api::file_provider_selection::{
 };
 use chrono::{DateTime, FixedOffset};
 
+use super::open::{NoCache, NoMaterializer};
+use crate::api::managed_file_routes::native::{NativeFiles, SYSTEM, native_name};
+use betterlite_vertex::studio_files::RequestParams;
+
 #[derive(Debug, thiserror::Error)]
 pub(super) enum DispatchError {
     #[error(transparent)]
@@ -52,7 +56,7 @@ pub(super) struct ContentDispatch {
     pub(super) openai: FilesApi<ProxiedClient>,
     pub(super) client: ProxiedClient,
     pub(super) environment: BTreeMap<String, String>,
-    pub(super) endpoints: EndpointSettings,
+    pub(super) config: Arc<Config>,
 }
 
 impl FileContentDispatch for ContentDispatch {
@@ -81,6 +85,19 @@ impl FileContentDispatch for ContentDispatch {
             }
             ContentTarget::Azure(content) => {
                 OpenedClient::Azure(Box::new(open_azure(self, &content)?))
+            }
+            ContentTarget::Generic(content) if native_name(content.config, true).is_some() => {
+                let api_key = content.params.api_key;
+                let api_base = content.params.api_base;
+                let files = NativeFiles {
+                    config: &self.config,
+                    client: &self.client,
+                    runtime: SYSTEM,
+                    provider: content.config,
+                    params: RequestParams { api_key, api_base },
+                    timeout: content.mode.timeout,
+                };
+                return Ok(files.content(operation).await.map_err(FilesError::from)?);
             }
             ContentTarget::Generic(content) => {
                 return Err(DispatchError::Unbuilt {
@@ -189,7 +206,7 @@ fn open_azure(
         provider: None,
         supplied: None,
         is_async: content.mode.is_async,
-        endpoints: &dispatch.endpoints,
+        endpoints: &dispatch.config.sections.azure_endpoints,
         environment: &dispatch.environment,
         sources: &sources,
         session: SessionKind::Dedicated,
@@ -201,8 +218,6 @@ fn open_azure(
     .open()
 }
 
-struct NoCache;
-
 impl ClientCache for NoCache {
     fn get(&self, _identity: &ClientIdentity) -> Option<ClientKind> {
         None
@@ -210,8 +225,6 @@ impl ClientCache for NoCache {
 
     fn set(&mut self, _identity: ClientIdentity, _kind: ClientKind, _owned: bool) {}
 }
-
-struct NoMaterializer;
 
 impl ClientMaterializer for NoMaterializer {
     fn materialize(
