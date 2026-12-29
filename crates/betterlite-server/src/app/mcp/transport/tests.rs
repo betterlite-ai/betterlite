@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use super::ports::ProdPorts;
+use super::responses::{Caller, discover};
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::ConnectInfo;
@@ -50,11 +51,13 @@ use tokio::{
     task::{JoinSet, yield_now},
 };
 use tower::ServiceExt as _;
+use uuid::Uuid;
 
 use crate::app::mcp::{
     mount, mount_public, start, state::McpState, toolsets::cache::AuthToolsetCache,
 };
 use crate::app::tests::master_key_config;
+use crate::auth_context::testing::master_caller;
 use crate::routes::tests::{ReplicaPair, router, state_for, state_over};
 use crate::state::ServerState;
 
@@ -294,6 +297,34 @@ impl ServerHandler for Reader {
     }
 }
 
+const DISCOVER: &str = r#"{"model":"chat","input":"Name a prime","stream":true,"tools":[{"type":"mcp","server_label":"Reader","server_url":"https://gateway.example/mcp/test%5Fsrv","allowed_tools":["lookup"]}]}"#;
+
+#[tokio::test]
+async fn discovery_uses_explicit_caller() {
+    let (address, mut tasks) = serve_instructions().await;
+    let state = state_for(&master_key_config());
+    let _app = mount_public(Router::new(), &state);
+    register_reader(&state, address).await;
+    let request = serde_json::from_str(DISCOVER).unwrap();
+    let mut caller = Caller {
+        auth: master_caller().principal.source_key.0.unwrap(),
+        address: Some("203.0.113.1".to_owned()),
+    };
+    assert!(
+        discover(&state, &request, Some(&caller), Uuid::new_v4)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    caller.address = Some("10.0.0.1".to_owned());
+    let selected = discover(&state, &request, Some(&caller), Uuid::new_v4)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(selected.call.tools.unwrap().len(), 1);
+    tasks.shutdown().await;
+}
+
 #[tokio::test]
 async fn responses_discovery() {
     let (address, mut tasks) = serve_instructions().await;
@@ -310,8 +341,7 @@ async fn responses_discovery() {
     )
     .unwrap();
     let app = responses_app(address, model.address).await;
-    let request = r#"{"model":"chat","input":"Name a prime","stream":true,"tools":[{"type":"mcp","server_label":"Reader","server_url":"https://gateway.example/mcp/test%5Fsrv","allowed_tools":["lookup"]}]}"#;
-    let response = send(&app, "/responses", request).await;
+    let response = send(&app, "/responses", DISCOVER).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert!(
         response.headers()[header::CONTENT_TYPE]
@@ -358,14 +388,18 @@ async fn responses_app(upstream: SocketAddr, model: SocketAddr) -> Router {
     )).unwrap();
     let state = state_for(&config);
     let app = router(Arc::clone(&state), Router::new(), Router::new());
-    let mut server: MCPServer = serde_json::from_str(r#"{"server_id":"test_srv","name":"test_srv","transport":"http","available_on_public_internet":true,"allow_all_keys":true}"#).unwrap();
+    register_reader(&state, upstream).await;
+    app
+}
+
+async fn register_reader(state: &ServerState, upstream: SocketAddr) {
+    let mut server: MCPServer = serde_json::from_str(r#"{"server_id":"test_srv","name":"test_srv","transport":"http","available_on_public_internet":false,"allow_all_keys":true}"#).unwrap();
     server.fields.url = Some(format!("http://{upstream}/read"));
     server.fields.tool_name_to_display_name = Some(BTreeMap::from([
         ("lookup".to_owned(), "test_srv-lookup".to_owned()),
         ("alias".to_owned(), "test_srv-lookup".to_owned()),
     ]));
-    register(&state, server).await;
-    app
+    register(state, server).await;
 }
 
 #[tokio::test]

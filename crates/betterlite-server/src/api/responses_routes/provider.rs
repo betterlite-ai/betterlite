@@ -41,7 +41,7 @@ use uuid::Uuid;
 use self::configs::RouteConfigs;
 use crate::app::inference::sdk_hooks::SdkHooks;
 use crate::app::inference::sdk_hooks::responses::policy_callbacks;
-use crate::app::mcp::transport::responses;
+use crate::app::mcp::transport::responses::{Caller, discover};
 use crate::routes::chat::streaming::ChatCalls;
 use crate::server::error::ChatCallsError;
 use crate::state::ServerState;
@@ -53,6 +53,7 @@ mod volcengine;
 
 #[derive(Clone)]
 pub(super) struct Provider {
+    pub(super) caller: Option<Arc<Caller>>,
     pub(super) server: Arc<ServerState>,
     pub(super) deployment: ChatDeployment,
     pub(super) chat: Result<Arc<ChatCalls>, Arc<ChatCallsError>>,
@@ -122,7 +123,8 @@ impl Provider {
         call: &ResponsesCreateCall,
         log: &mut LogContext<'_, '_>,
     ) -> Result<Created<()>, AsyncCreateError> {
-        let discovery = Box::pin(responses::discover(&self.server, call, Uuid::new_v4))
+        let caller = self.caller.as_deref();
+        let discovery = Box::pin(discover(&self.server, call, caller, Uuid::new_v4))
             .await
             .map_err(|error| AsyncCreateError {
                 cause: Box::new(AsyncCreateCause::Create(error)),

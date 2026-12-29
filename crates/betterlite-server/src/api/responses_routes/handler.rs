@@ -7,6 +7,7 @@ use super::{chat::BridgedReply, failed::CreateExit, stream::StreamCall};
 use crate::app::inference::failure_logging::{FailureExit, FailureSlot, route_exit};
 use crate::app::inference::response_cache::{CacheStepSlot, cache_step};
 use crate::app::inference::{sdk_hooks::SdkHooks, success_logging::SuccessExit};
+use crate::app::mcp::transport::responses::Caller;
 use crate::custom_headers::{custom_headers, input::CustomHeadersInput};
 use crate::sse_data_generator::types::StreamSource;
 use crate::{data_generator_select::AsyncDataGenerator, first_byte_sse::ProducedResponse};
@@ -56,6 +57,7 @@ pub(crate) struct CreateState {
 // what the route read from the request beside the pre-call step's output; the headers are what the headers hook receives
 #[derive(Clone)]
 pub(super) struct CreateCaller {
+    pub(super) address: Option<String>,
     pub(super) context: Option<AuthContext>,
     pub(super) client_model: Option<String>,
     pub(super) counter: Option<Arc<Counter>>,
@@ -170,6 +172,12 @@ fn plan<'state>(
     let sdk = SdkHooks::snapshot(&server.sdk_callbacks, &server.shared.proxy_logging)
         .map_err(|error| Box::new(internal(&error.to_string())))?;
     let provider = Provider {
+        caller: source_key.map(|auth| {
+            Arc::new(Caller {
+                auth: auth.clone(),
+                address: caller.address.clone(),
+            })
+        }),
         server: Arc::clone(server),
         deployment: deployment.clone(),
         chat: state.chat.clone(),

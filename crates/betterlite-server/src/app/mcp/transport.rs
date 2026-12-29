@@ -1,4 +1,4 @@
-mod admission;
+pub(crate) mod admission;
 mod challenge;
 pub(super) mod instructions;
 mod lookups;

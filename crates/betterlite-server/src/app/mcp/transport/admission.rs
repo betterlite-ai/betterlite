@@ -55,7 +55,7 @@ fn peer(parts: &Parts) -> Option<String> {
         .map(|info| info.0.ip().to_string())
 }
 
-pub(super) fn client_ip(parts: &Parts, settings: &TrustedNetworkSettings) -> Option<String> {
+pub(crate) fn client_ip(parts: &Parts, settings: &TrustedNetworkSettings) -> Option<String> {
     let source = peer(parts);
     let incoming = network(parts, source.as_deref());
     get_mcp_client_ip(&incoming, settings)

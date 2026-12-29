@@ -2,13 +2,7 @@ use std::sync::{Arc, PoisonError};
 use std::vec::IntoIter;
 
 use async_trait::async_trait;
-use axum::{
-    extract::{Request, State},
-    middleware::Next,
-    response::Response,
-};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_auth::trusted_network::settings::TrustedNetworkSettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::responses_create::{
@@ -38,49 +32,14 @@ use betterlite_server_mcp::mcp::ops_gateway::backend::{GatewayBackend as _, List
 use betterlite_server_mcp::mcp_path_routes::lookups::McpPathLookups as _;
 use percent_encoding::percent_decode_str;
 use secrecy::SecretString;
-use tokio::task_local;
 use uuid::Uuid;
 
-use super::{McpState, Ports, admission::client_ip};
-use crate::auth::auth_identity::AuthContext;
+use super::{McpState, Ports};
 use crate::state::ServerState;
 
-struct Caller {
-    auth: UserAPIKeyAuth,
-    address: Option<String>,
-}
-
-// Provider receives no request extensions. Keep the key stage's principal out of model kwargs.
-task_local! {
-    static CALLER: Arc<Caller>;
-}
-
-pub(in crate::app::mcp) async fn with_caller(
-    State(network): State<Arc<TrustedNetworkSettings>>,
-    request: Request,
-    next: Next,
-) -> Response {
-    if !matches!(
-        request.uri().path(),
-        "/responses" | "/v1/responses" | "/openai/v1/responses"
-    ) {
-        return next.run(request).await;
-    }
-    let (parts, body) = request.into_parts();
-    let key = parts
-        .extensions
-        .get::<AuthContext>()
-        .and_then(|context| context.principal.source_key.0.clone());
-    let Some(auth) = key else {
-        return next.run(Request::from_parts(parts, body)).await;
-    };
-    let caller = Caller {
-        auth,
-        address: client_ip(&parts, &network),
-    };
-    CALLER
-        .scope(Arc::new(caller), next.run(Request::from_parts(parts, body)))
-        .await
+pub(crate) struct Caller {
+    pub(crate) auth: UserAPIKeyAuth,
+    pub(crate) address: Option<String>,
 }
 
 pub(crate) struct Discovery {
@@ -92,6 +51,7 @@ pub(crate) struct Discovery {
 pub(crate) async fn discover(
     state: &Arc<ServerState>,
     call: &ResponsesCreateCall,
+    caller: Option<&Caller>,
     generate: fn() -> Uuid,
 ) -> Result<Option<Discovery>, CreateError> {
     let (Some(true), Some([tool])) = (call.stream, call.tools.as_deref()) else {
@@ -106,7 +66,7 @@ pub(crate) async fn discover(
     if should_auto_execute_tools(&[transcode(tool)?]) {
         return Ok(None);
     }
-    let Ok(caller) = CALLER.try_with(Arc::clone) else {
+    let Some(principal) = caller else {
         return Ok(None);
     };
     let name = percent_decode_str(path)
@@ -115,11 +75,11 @@ pub(crate) async fn discover(
             field: "tools.server_url",
             expected: "a UTF-8 server name",
         })?;
-    let Some(ports) = backend(state, &name, &caller).await else {
+    let Some(ports) = backend(state, &name, principal).await else {
         return Ok(None);
     };
     let names = [name.into_owned()];
-    let tools = list(&ports, &caller, &names, &config, call).await?;
+    let tools = list(&ports, principal, &names, &config, call).await?;
     let separator = &ports.mcp.core.registry.prefixes.separator;
     let filtered = filter_by_allowed_tools(&tools, &[config], separator);
     let (unique, _servers) = deduplicate_mcp_tools(&filtered, &names, separator);

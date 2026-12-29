@@ -4,6 +4,7 @@ use super::{blocked, polling, processing};
 use crate::api::request_payload::{RequestJson, request_json};
 use crate::api::responses_read_routes::error::{failure_response, internal};
 use crate::api::responses_read_routes::processor::ProviderFailure;
+use crate::app::mcp::transport::admission::client_ip;
 use crate::auth::auth_context_sources::rewrite::Markers;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::body_buffering::{BufferError, max_body_bytes, read_body};
@@ -78,6 +79,7 @@ async fn admitted(
         return response;
     }
     let caller = CreateCaller {
+        address: client_ip(&parts, &state.server.trusted_network.settings),
         context,
         client_model,
         counter: parts.extensions.get::<Arc<Counter>>().cloned(),

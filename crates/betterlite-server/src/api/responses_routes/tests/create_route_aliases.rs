@@ -293,6 +293,7 @@ fn continuation_for(address: SocketAddr) -> Continuation {
         .map_err(Arc::new);
     Continuation {
         provider: Provider {
+            caller: None,
             server,
             deployment,
             chat,
