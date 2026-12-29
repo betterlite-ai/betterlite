@@ -101,9 +101,7 @@ impl SearchSteps {
             teams: Arc::clone(&self.teams),
             client: Arc::clone(&self.client),
         };
-        let completion = user.map_or(self.completion.as_ref(), |owner| {
-            owner.calls.completion.as_ref()
-        });
+        let completion = user.map_or(&self.completion, |owner| &owner.calls.completion);
         let run = Self::fallback_run(completion, request, Arc::clone(&provider.caller));
         let answer = if let Some(owner) = user {
             user::run(owner, provider, run).await?

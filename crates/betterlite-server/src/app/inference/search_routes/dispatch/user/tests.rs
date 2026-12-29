@@ -127,8 +127,9 @@ async fn outer_walk_counts_configured_tools_but_has_no_retries_left() {
     assert_eq!(router.search_tools.matching("web").unwrap().len(), 2);
     assert!(router.search_tools.matching("absent").is_err());
     let random = &source.state.executor.random;
-    let mut expected = StdRng::seed_from_u64(42);
-    *random.lock().unwrap() = expected.clone();
+    let seed = 42_u64;
+    let mut expected = StdRng::seed_from_u64(seed);
+    *random.lock().unwrap() = StdRng::seed_from_u64(seed);
     let (_, attempts) = run_exhausted(&user, r#"{"model":"web","num_retries":2}"#).await;
     assert_eq!(attempts, 1);
     let _fork = StdRng::from_rng(&mut expected);
@@ -177,8 +178,9 @@ async fn search_draws_from_the_server_random_source() {
     let hop = SearchHop::from(&user);
     let caller = Arc::new(master_caller().principal.source_key.0.unwrap());
     let executor = Arc::new(EchoCaller(Arc::clone(&caller)));
-    let mut expected = StdRng::seed_from_u64(42);
-    *state.executor.random.lock().unwrap() = expected.clone();
+    let seed = 42_u64;
+    let mut expected = StdRng::seed_from_u64(seed);
+    *state.executor.random.lock().unwrap() = StdRng::seed_from_u64(seed);
     let args = serde_json::from_str(r#"{"model":"web"}"#).unwrap();
     let AsyncAnswer::Response(body) = hop.run(args, caller, executor).await.unwrap() else {
         panic!("expected a search response");

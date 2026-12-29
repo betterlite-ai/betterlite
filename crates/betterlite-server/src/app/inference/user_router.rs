@@ -57,7 +57,7 @@ pub struct UserRouterSource {
 pub struct UserRouter {
     pub router: Arc<RouterHandle>,
     pub calls: Arc<RouterCalls>,
-    pub(super) search_fallbacks: Arc<dyn FallbackRuns>,
+    pub search_fallbacks: Arc<dyn FallbackRuns>,
 }
 
 // the user's Config with the deployments resolved by the same startup step as the proxy's

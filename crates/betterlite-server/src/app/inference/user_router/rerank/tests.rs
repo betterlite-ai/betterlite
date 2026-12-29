@@ -57,8 +57,9 @@ async fn rerank_forks_the_server_rng() {
         .await
         .unwrap();
     let random = &source.state.executor.random;
-    let mut expected = StdRng::seed_from_u64(83);
-    *random.lock().unwrap() = expected.clone();
+    let seed = 83_u64;
+    let mut expected = StdRng::seed_from_u64(seed);
+    *random.lock().unwrap() = StdRng::seed_from_u64(seed);
     let data = serde_json::from_str(
         r#"{"model":"missing","query":"q","documents":["a"],"num_retries":0}"#,
     )
