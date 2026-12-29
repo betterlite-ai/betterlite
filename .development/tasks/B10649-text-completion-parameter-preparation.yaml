@@ -22,6 +22,7 @@ description: >-
   fixed on the way gets a docs/deviations/B10649.yaml entry with a pinned LiteLLM link.
 scope:
   paths:
+    - "crates/betterlite-server/src/server/chat_setup/entry.rs"
     - "crates/betterlite-server/src/routes/completions/stepped.rs"
     - "crates/betterlite-server/src/routes/completions/tests/hosted.rs"
     - "crates/betterlite-openai/src/text_completion_transport/call.rs"
