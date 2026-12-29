@@ -459,6 +459,24 @@ fn unicode_cookie_integers() {
 }
 
 #[rstest]
+#[case::latin1(b"other=chosen\xe9", "route=ok; region=west")]
+#[case::utf8(b"other=chosen\xc3\xa9", "region=west")]
+fn cookie_response_encoding(#[case] note: &[u8], #[case] expected: &str) {
+    let url = Url::parse("http://host:8000/start").unwrap();
+    let jar = redirects(&url, &["route=ok; Path=/"]);
+    let expired = HeaderValue::from_str("route=gone; Path=/; Max-Age=\u{660}").unwrap();
+    let mut headers = HeaderMap::new();
+    headers.append("set-cookie", expired);
+    headers.append(
+        "set-cookie",
+        HeaderValue::from_static("region=west; Path=/"),
+    );
+    headers.insert("x-note", HeaderValue::from_bytes(note).unwrap());
+    jar.receive(&headers, &url);
+    assert_eq!(jar.cookies(&url.join("/next").unwrap()).unwrap(), expected);
+}
+
+#[rstest]
 #[case::latin_last(b"region=west; Path=/; Comment=chosen\xe9", "route=ok; region=west")]
 #[case::utf8_last(b"region=west; Path=/; Comment=chosen\xc3\xa9", "region=west")]
 #[case::ascii_last(b"region=west; Path=/; Comment=chosen", "region=west")]

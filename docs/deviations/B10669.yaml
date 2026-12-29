@@ -1,21 +1,16 @@
 task: B10669
 deviations:
-  - what: >-
-      When a Set-Cookie field contains a bare Max-Age, betterlite rejects
-      that cookie and keeps valid cookies from the same response.
+  - what: A bare Max-Age invalidates only its own cookie.
     why: >-
-      HTTPX loses the entire batch when CPython tries to convert the missing
-      value to an integer and raises TypeError. Isolating the malformed field
-      prevents the loss of unrelated routing cookies on the next redirect.
+      CPython raises TypeError on the missing value and HTTPX drops the whole
+      batch. Rejecting that field alone preserves valid routing cookies.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/common_utils.py#L324-L330
   - what: >-
-      When a valid positive Max-Age would overflow CPython's floating-point
-      expiry conversion, betterlite clamps the expiry to the latest supported
-      timestamp and retains valid sibling cookies from the same response.
+      Clamp overflowing positive Max-Age values to the latest supported expiry
+      and retain valid sibling cookies.
     why: >-
-      CPython raises OverflowError when converting an expiry such as 309
-      nines to a float. HTTPX then loses the entire cookie batch. Clamping
-      keeps the long-lived cookie and prevents unrelated routing cookie loss.
+      CPython raises OverflowError converting 309 nines to a float. Clamping
+      prevents HTTPX's loss of the entire batch, including the long-lived cookie.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/common_utils.py#L324-L330
 kept_bugs:
   - what: >-

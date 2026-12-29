@@ -57,8 +57,7 @@ fn cookie_path(path: &str) -> String {
 }
 fn cookie_port(url: &Url) -> String {
     let ipv6 = matches!(url.host(), Some(Host::Ipv6(_)));
-    let port = url.port().filter(|_| !ipv6);
-    port.unwrap_or(80).to_string()
+    url.port().filter(|_| !ipv6).unwrap_or(80).to_string()
 }
 fn cookie_integer(text: &str) -> Option<i64> {
     // Unicode 16 added eight decimal blocks after CPython 3.13's Unicode 15.1.
@@ -90,8 +89,7 @@ fn attributes<'raw>(text: &'raw str, name: &'raw str) -> impl Iterator<Item = Op
 }
 fn unquote(value: &str) -> &str {
     let left = value.strip_prefix('"').unwrap_or(value);
-    let inner = left.strip_suffix('"').unwrap_or(left);
-    inner.trim()
+    left.strip_suffix('"').unwrap_or(left).trim()
 }
 fn expiry(value: &str) -> Option<OffsetDateTime> {
     let text = unquote(value);
@@ -149,17 +147,16 @@ pub fn parse_redirect_cookie(text: &str, url: &Url, now: OffsetDateTime) -> Opti
     Some((cookie.into_owned(), ports, visible))
 }
 
-impl CookieStore for RedirectCookies {
-    fn set_cookies(&self, cookie_headers: &mut dyn Iterator<Item = &Value>, url: &Url) {
+impl RedirectCookies {
+    fn receive(&self, headers: &HeaderMap, url: &Url) {
         let mut jars = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let jar = jars.entry(url.origin()).or_default();
         let port = cookie_port(url);
         let mut live = Vec::new();
         let now = (self.1)().truncate_to_second();
-        let fields = cookie_headers.map(|value| (header::SET_COOKIE, value.clone()));
-        let headers: HeaderMap = fields.collect();
-        let codec = header_encoding(&headers);
-        let batch = headers.values().map(|raw| decode(raw.as_bytes(), codec));
+        let codec = header_encoding(headers);
+        let fields = headers.get_all(header::SET_COOKIE);
+        let batch = fields.iter().map(|raw| decode(raw.as_bytes(), codec));
         let parsed = batch.filter_map(|text| parse_redirect_cookie(&text, url, now));
         for (cookie, ports, visible) in parsed {
             let key = (String::from(&cookie.path), cookie.name().to_owned());
@@ -176,6 +173,12 @@ impl CookieStore for RedirectCookies {
             let group = jar.entry(cookie.domain.clone()).or_default();
             group.insert(key, (cookie, ports, visible));
         }
+    }
+}
+impl CookieStore for RedirectCookies {
+    fn set_cookies(&self, cookie_headers: &mut dyn Iterator<Item = &Value>, url: &Url) {
+        let fields = cookie_headers.map(|value| (header::SET_COOKIE, value.clone()));
+        self.receive(&fields.collect(), url);
     }
     fn cookies(&self, url: &Url) -> Option<Value> {
         let jars = self.0.lock().unwrap_or_else(PoisonError::into_inner);
@@ -228,7 +231,6 @@ impl OutboundRequest {
         let response = scoped.send_following(self).await?;
         response.buffered(body_limit).await
     }
-
     fn encode_body(&mut self) -> Result<Vec<u8>, TransportError> {
         merge_query(&mut self.url, &self.query);
         for (name, value) in &mut self.headers {
@@ -256,14 +258,12 @@ impl OutboundRequest {
         self.headers.entry(header::CONTENT_TYPE).or_insert(kind);
         Ok(data)
     }
-
     pub(super) fn build(mut self, client: &Client) -> Result<Request, TransportError> {
         let data = self.encode_body()?;
         let target = client.request(self.method, self.url).timeout(self.deadline);
         let request = target.headers(self.headers).body(data);
         request.build().map_err(TransportError::Build)
     }
-
     pub fn into_http(mut self) -> Result<HttpRequest<Vec<u8>>, TransportError> {
         let data = self.encode_body()?;
         let mut request = Request::new(self.method, self.url);
