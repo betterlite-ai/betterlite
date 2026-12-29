@@ -107,6 +107,22 @@ async fn global_pattern_precedes_the_team_pattern(
     .await;
 }
 
+#[tokio::test]
+async fn inferred_provider_reaches_its_embedding_wildcard() {
+    let rows = "- {model_name: 'bedrock/*', model_info: {id: titan}, litellm_params: {model: 'bedrock/amazon.titan-embed-text-v2:0', mock_response: [1]}}";
+    let app = catalog_app(rows, "", RED);
+    let request = r#"{"model":"amazon.titan-embed-text-v2:0","input":"hello"}"#;
+    assert_mock(app, request, "titan", &[1.0]).await;
+}
+
+#[tokio::test]
+async fn missing_embedding_group_uses_router_default_fallback() {
+    let rows = "- {model_name: spare, model_info: {id: hub}, litellm_params: {model: huggingface/org/embed, mock_response: [1]}}";
+    let settings = "router_settings: {default_fallbacks: [spare]}";
+    let app = catalog_app(rows, settings, RED);
+    assert_mock(app, adapters::TEXT, "hub", &[1.0]).await;
+}
+
 #[rstest]
 #[case::ordinary("{}")]
 #[case::viewer(r#"{"user_role":"proxy_admin_viewer"}"#)]
