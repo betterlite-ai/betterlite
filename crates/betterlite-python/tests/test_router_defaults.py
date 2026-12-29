@@ -235,6 +235,8 @@ class ProbeRouter(Router):
 
 
 class PendingRequest:
+    ready: asyncio.Barrier
+
     def __init__(self) -> None:
         self.arrivals: list[float] = []
 
@@ -262,6 +264,7 @@ class PendingRequest:
                 [entry], num_retries=0, timeout=constructor,
                 default_litellm_params=None if method == "generic" else {"stream_timeout": 4},
             )
+            await self.ready.wait()
             if method == "generic":
                 await router.generic_stream()
             else:
@@ -278,6 +281,8 @@ class PendingRequest:
 
 
 async def stream_deadlines(kind: Literal["chat", "generic"]) -> tuple[float, ...]:
+    # Build all routers before any deadline starts so setup cannot delay server callbacks.
+    PendingRequest.ready = asyncio.Barrier(4 if kind == "chat" else 2)
     async with asyncio.timeout(35):
         if kind == "chat":
             sync, asynchronous, deployment_limit, request_limit = await asyncio.gather(
