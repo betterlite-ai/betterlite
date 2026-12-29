@@ -238,10 +238,10 @@ class RouterCatalog:
         try:
             self._publish(to_json(pairs).decode())
         except NativeError:
-            if update is None and name != "lar1":
-                return
-            current = JSON_OBJECT.validate_json(self._catalog.get_settings())
-            if active == name or current[_STRATEGY] != name:
+            installed = JSON_OBJECT.validate_json(self._catalog.get_settings())[_STRATEGY]
+            if active == name or installed != name:
+                if update is None and name != "lar1":
+                    return
                 raise
         self._selector = selector
         if name == RoutingStrategy.LATENCY_BASED.value:
