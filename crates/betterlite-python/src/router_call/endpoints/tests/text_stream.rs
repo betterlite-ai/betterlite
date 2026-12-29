@@ -59,18 +59,15 @@ async fn run_async_text(
                 return Ok(arguments(&text));
             }
             let mut chunks = Vec::new();
+            let mut finish = None;
             let next = stream.bind(py).getattr("next_chunk")?;
             while let Some(text) = next.call0()?.extract::<Option<String>>()? {
-                chunks.push(Json::Text(text));
+                collect_text_frame(text, &mut chunks, &mut finish);
             }
             let raw = stream
                 .bind(py)
                 .call_method0("hidden_params")?
                 .extract::<String>()?;
-            let finish = stream
-                .bind(py)
-                .call_method0("finish_usage")?
-                .extract::<Option<String>>()?;
             Ok(RequestMap::from([
                 ("chunks".to_owned(), Json::List(chunks)),
                 (

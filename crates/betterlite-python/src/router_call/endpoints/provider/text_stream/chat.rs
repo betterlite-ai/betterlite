@@ -1,13 +1,11 @@
 mod mapping;
 use super::super::fields::{http_headers, opt_text, secret_headers, text_at};
 use super::super::{RequestMap, convert, error::upstream, text_options::names};
-use super::{Answer, ChatDeployment, Errors, GenericError, GenericOutcome, StreamBudget};
-use super::{Json, assembly::Pump, context, loads_stream_duration_settings, object_field};
+use super::{Answer, ChatDeployment, ErrorClass, Errors, GenericError, GenericOutcome};
+use super::{ErrorBody, object_field};
+use super::{Json, StreamBudget, assembly::Pump, context, loads_stream_duration_settings};
 use super::{TextCompletionRequest, TextSession, TextStream, internal, mid_stream_failure};
-use betterlite_context::non_default_params::filters::{
-    apply_openai_param_overrides, provider_rejectable_params,
-};
-use betterlite_error::error::ErrorClass;
+use betterlite_context::non_default_params::filters;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::stream::BodyStream;
 use betterlite_logging::datadog_llm_obs::values::as_text;
@@ -32,7 +30,6 @@ use http::Method;
 use secrecy::SecretString;
 use std::{collections::VecDeque, time::Instant};
 use uuid::Uuid;
-
 type Checked<T> = Result<T, GenericError>;
 
 pub(in crate::router_call::endpoints) struct Policy {
@@ -43,7 +40,6 @@ pub(in crate::router_call::endpoints) struct Policy {
     drop_params: DropParams,
     options: Option<StreamOptions>,
 }
-
 pub(super) fn policy(session: &TextSession, args: &mut RequestMap, model: &str) -> Checked<Policy> {
     let system = if args.get("supports_system_message") == Some(&Json::Bool(false)) {
         String::new()
@@ -51,9 +47,9 @@ pub(super) fn policy(session: &TextSession, args: &mut RequestMap, model: &str) 
         opt_text(args, "litellm_system_prompt")?.unwrap_or_default()
     };
     args.insert("model".to_owned(), Json::Text(model.to_owned()));
-    let requested = args.get("base_model").and_then(as_text);
+    let top = args.get("base_model").and_then(as_text);
     let base =
-        requested.or_else(|| object_field(args.get("model_info")?, "base_model").and_then(as_text));
+        top.or_else(|| object_field(args.get("model_info")?, "base_model").and_then(as_text));
     let params = ChatParams {
         resolution: &session.context(&GlobalCredentials::default()),
         cost_map: &session.model_cost.load().cost_map,
@@ -93,7 +89,7 @@ pub(in crate::router_call::endpoints) async fn configure(
         GenericError::from(ErrorClass::UnsupportedParams(Box::new(details)))
     };
     if !drop_params.global && !drop_params.request {
-        let keys = provider_rejectable_params(&convert(input)?);
+        let keys = filters::provider_rejectable_params(&convert(input)?);
         if let Some(key) = keys.into_iter().find(|key| {
             let default_count = key == "n" && input.get(key).is_some_and(|count| count == 1_i64);
             !(default_count || policy.supported.contains(key) || policy.allowed.contains(key))
@@ -106,7 +102,8 @@ pub(in crate::router_call::endpoints) async fn configure(
         .await
         .map_err(|error| unsupported(error.to_string()))?;
     let mut rest = convert(input)?;
-    let mapped = apply_openai_param_overrides(convert(&output)?, &mut rest, &policy.allowed);
+    let allow = &policy.allowed;
+    let mapped = filters::apply_openai_param_overrides(convert(&output)?, &mut rest, allow);
     let mut options = mapped.into_iter().collect();
     apply_stream_options(&mut options, &deployment.api_base);
     request.optional_params = convert(&options)?;
@@ -134,9 +131,8 @@ fn outbound(
     };
     let transformed = content.transform(Mode::Sync).map_err(internal)?;
     let mut body: Object = convert(&transformed.to_body().map_err(internal)?)?;
-    let raw = body.remove("extra_headers");
-    let pairs: Vec<_> = raw.as_ref().map(convert).transpose()?.unwrap_or_default();
-    let mut headers = secret_headers(pairs.into_iter().collect());
+    let pairs: Option<Vec<_>> = convert(&body.remove("extra_headers"))?;
+    let mut headers = secret_headers(pairs.unwrap_or_default().into_iter().collect());
     let credential = deployment.credential();
     let auth = credential.ok_or_else(|| internal(ChatError::MissingApiKey))?;
     headers.entry("Authorization".to_owned()).or_insert(auth);
@@ -158,6 +154,15 @@ fn outbound(
     })
 }
 
+fn error_body(raw: &mut JsonValue) -> Option<ErrorBody> {
+    if let JsonValue::Object(fields) = raw
+        && let Some(code @ JsonValue::Number(_)) = fields.get_mut("code")
+    {
+        *code = JsonValue::String(code.as_i64()?.to_string());
+    }
+    convert(raw).ok()
+}
+
 pub(super) struct Chat {
     bytes: Option<BodyStream>,
     parser: SseParser,
@@ -165,7 +170,6 @@ pub(super) struct Chat {
     wrapper: StreamWrapper,
     budget: StreamBudget,
 }
-
 impl Chat {
     pub(super) async fn open(
         session: &TextSession,
@@ -208,11 +212,11 @@ impl Chat {
         })));
         Ok(GenericOutcome::Stream(stream))
     }
-
     pub(super) async fn next(&mut self, errors: &Errors, first: bool) -> Checked<Option<Chunk>> {
-        let failure = |message, wrapper: &StreamWrapper| {
-            let class = errors.classify(message, None, None);
-            let partial = wrapper.decode.complete_response.clone();
+        let stream = &mut self.wrapper;
+        let fail = |message, body, state: &StreamWrapper| {
+            let class = errors.classify(message, None, body);
+            let partial = state.decode.complete_response.clone();
             let caught = mid_stream_failure(class, partial, first, &errors.model, Some("openai"));
             GenericError::from(caught.class)
         };
@@ -220,10 +224,9 @@ impl Chat {
             if self.events.is_empty()
                 && let Some(frame) = bytes.next().await
             {
-                let data = frame.map_err(internal)?;
-                let events = self.parser.push(&data);
-                let parsed = events.map_err(|error| failure(error.to_string(), &self.wrapper))?;
-                self.events = VecDeque::from(parsed);
+                let events = self.parser.push(&frame.map_err(internal)?);
+                let parsed = events.map_err(|error| fail(error.to_string(), None, stream))?;
+                self.events.extend(parsed);
                 continue;
             }
             let event = self.events.pop_front();
@@ -232,23 +235,25 @@ impl Chat {
                 break;
             };
             self.budget.charge(payload.len()).map_err(internal)?;
-            let fields = serde_json::from_slice::<JsonObject>(&payload)
-                .map_err(|error| failure(error.to_string(), &self.wrapper))?;
-            if let Some(raw) = fields.get("error")
+            let mut fields = serde_json::from_slice::<JsonObject>(&payload)
+                .map_err(|error| fail(error.to_string(), None, stream))?;
+            if let Some(raw) = fields.get_mut("error")
                 && let Some((message, _)) = extract_error_from_chunk(&convert(raw)?)
             {
-                return Err(failure(message, &self.wrapper));
+                return Err(fail(message, error_body(raw), stream));
             }
             let chunk = ProviderChunk::Json(Box::new(JsonValue::Object(fields)));
-            let shaped = self.wrapper.push(&chunk);
-            if let Some(item) = shaped.map_err(|error| failure(error.to_string(), &self.wrapper))? {
+            let shaped = stream.push(&chunk);
+            if let Some(item) = shaped.map_err(|error| fail(error.to_string(), None, stream))? {
+                let choice = item.choices.first();
+                let content = choice.and_then(|row| row.delta.content.as_deref());
+                stream.decode.complete_response.extend(content);
                 return Ok(Some(item));
             }
         }
-        let end = self.wrapper.finish().transpose();
-        end.map_err(|error| failure(error.to_string(), &self.wrapper))
+        let end = stream.finish().transpose();
+        end.map_err(|error| fail(error.to_string(), None, stream))
     }
-
     pub(super) fn history(self) -> (Vec<Chunk>, i64) {
         let mut shaper = self.wrapper.shaper;
         let mut rows = shaper.chunks.iter_mut().rev();

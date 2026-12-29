@@ -1,4 +1,7 @@
-use super::provider::text_stream::{chat::configure, duration::billing_clock, pricing::Pricing};
+use super::provider::text_stream::{
+    chat::configure,
+    pricing::{Pricing, billing_clock},
+};
 use betterlite_streaming::stream_chunk_shaping::records::Usage as TextUsage;
 use rust_decimal::Decimal as TextCost;
 
@@ -250,6 +253,15 @@ async fn endpoint_text_stream_final(#[case] options: &str) {
     );
 }
 
+fn collect_text_frame(text: String, chunks: &mut Vec<Json>, finish: &mut Option<String>) {
+    assert!(finish.is_none(), "late usage must be the last frame");
+    if let Some(usage) = arguments(&text).get("_router_text_finish_usage") {
+        *finish = Some(serde_json::to_string(usage).unwrap());
+    } else {
+        chunks.push(Json::Text(text));
+    }
+}
+
 fn text_finish(chunks: &[StreamChunk]) -> &StreamChunk {
     let mut finishes = chunks.iter().filter(|chunk| {
         chunk
@@ -317,16 +329,14 @@ fn endpoint_text_stream_late_finish() {
         assert!(chunk.hidden_params.contains_key("usage"));
         assert_eq!(router.caches.counters.successes_for_minute("first"), 0);
         socket.write_all(tail.as_bytes()).await.unwrap();
+        let update = read_text_chunk(&stream).await?;
+        let json = Python::attach(|py| update.extract::<String>(py))?;
+        let mut finish = None;
+        collect_text_frame(json, &mut Vec::new(), &mut finish);
+        let usage: TextUsage = serde_json::from_str(&finish.unwrap()).unwrap();
+        assert_eq!(usage.total_tokens, 12);
         let end = read_text_chunk(&stream).await?;
         assert!(Python::attach(|py| end.is_none(py)));
-        let update = Python::attach(|py| {
-            stream
-                .bind(py)
-                .call_method0("finish_usage")?
-                .extract::<String>()
-        })?;
-        let usage: TextUsage = serde_json::from_str(&update).unwrap();
-        assert_eq!(usage.total_tokens, 12);
         assert_eq!(router.caches.counters.successes_for_minute("first"), 1);
         Ok(())
     };
@@ -593,10 +603,15 @@ async fn endpoint_text_stream_chat_error(#[case] frame: &str, #[case] message: &
     );
 }
 
+#[rstest]
+#[case::text(r#""invalid_value""#, "invalid_value")]
+#[case::numeric("400", "400")]
 #[tokio::test]
-async fn endpoint_text_stream_bad_input() {
+async fn endpoint_text_stream_bad_input(#[case] code: &str, #[case] expected: &str) {
     Python::initialize();
-    let body = r#"data: {"error":{"message":"invalid_request_error","type":"invalid_request_error","param":"max_tokens","code":"invalid_value"}}"#;
+    let body = format!(
+        r#"data: {{"error":{{"message":"invalid_request_error","type":"invalid_request_error","param":"max_tokens","code":{code}}}}}"#
+    );
     let server = complete_sse(&format!("{body}\n\n"));
     let assembly = endpoint_assembly(CHAT_MODEL, &format!("http://{}/v1", server.address));
     let args = r#"{"model":"g","prompt":"cat","stream":true,"max_retries":0}"#;
@@ -610,7 +625,7 @@ async fn endpoint_text_stream_bad_input() {
     );
     assert_eq!(
         object_field(fields, "code").and_then(as_text),
-        Some("invalid_value")
+        Some(expected)
     );
     assert_eq!(router.caches.counters.failures_for_minute("first"), 1);
     server.finish().unwrap();

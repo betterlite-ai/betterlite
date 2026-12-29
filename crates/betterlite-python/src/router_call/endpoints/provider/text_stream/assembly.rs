@@ -1,7 +1,6 @@
 use super::super::{GenericError, Json, convert, error::internal, text_reply};
 use super::{Output, TextStream};
 use super::{chat::Chat, duration, http::PendingStream};
-use crate::router_call::streams::FINISH_USAGE;
 use betterlite_core::cost::usage::tiers::resolve_billable_service_tier;
 use betterlite_logging::payload::response::object_field;
 use betterlite_openai::text_completion_stream::shaped_chunk;
@@ -94,7 +93,8 @@ pub(super) async fn finalize(
         Some(serde_json::to_vec(&encode(stream, chunk)?))
     } else if stream.output.late_usage {
         stream.duration = None;
-        usage.map(|value| serde_json::to_vec(&BTreeMap::from([(FINISH_USAGE, value)])))
+        let key = "_router_text_finish_usage";
+        usage.map(|value| serde_json::to_vec(&BTreeMap::from([(key, value)])))
     } else {
         None
     };

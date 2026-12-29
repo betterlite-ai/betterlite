@@ -1,4 +1,5 @@
-from collections.abc import AsyncIterator, Awaitable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Generator, Iterator
+from contextlib import contextmanager
 from typing import Protocol, TypeAlias
 
 from pydantic import JsonValue
@@ -14,7 +15,8 @@ from betterlite._completion.wire import (
     WireStreamChoice,
     WireUsage,
 )
-from betterlite._native import NativeRouterChatStream
+from betterlite._native import NativeError, NativeRouterChatStream
+from betterlite.exceptions import APIError, MidStreamFallbackError
 from betterlite.types.utils import (
     Choices,
     Delta,
@@ -115,29 +117,47 @@ def chunk_from_wire(wire: WireChunk, *, first: bool) -> ModelResponseStream:
     )
 
 
+@contextmanager
+def _stream_errors() -> Generator[None, None, None]:
+    try:
+        yield
+    except NativeError as error:
+        match JSON_OBJECT.validate_json(str(error)):
+            case {
+                "type": "MidStreamFallbackError", "llm_provider": "openai",
+                "message": str() as msg, "model": str() as model, "status_code": int() as status,
+                "body": {"generated_content": str() as text, "is_pre_first_chunk": bool() as pre},
+            }:
+                original = APIError(status, msg, "openai", model)
+                raise MidStreamFallbackError(
+                    msg, model, "openai", original, generated_content=text, is_pre_first_chunk=pre,
+                ) from error
+            case dict():
+                raise
+
+
 class CustomStreamWrapper:
     source: ChunkSource
     closed: bool
     sent_first: bool
-    _finish: tuple[NativeRouterChatStream, dict[str, JsonValue]] | None
 
     def __init__(self, source: ChunkSource) -> None:
         self.source = source
         self.closed = False
         self.sent_first = False
-        self._finish = None
+        self._finish: dict[str, JsonValue] | None = None
 
     def __iter__(self) -> Iterator[ModelResponseStream]:
         return self
 
-    def _received(self, text: str | None) -> str | None:
-        if text is None and self._finish is not None:
-            source, hidden = self._finish
-            self._finish = None
-            update = source.finish_usage()
-            if update is not None:
-                hidden["usage"] = JSON_OBJECT.validate_json(update)
-        return text
+    def _updated(self, text: str | None) -> bool:
+        if self._finish is not None and text is not None:
+            frame = JSON_OBJECT.validate_json(text)
+            if "_router_text_finish_usage" in frame:
+                self._finish["usage"] = frame["_router_text_finish_usage"]
+                self._finish = None
+                return True
+        return False
 
     def _chunk(self, text: str) -> ModelResponseStream:
         # only the first chunk carries the assistant role LiteLLM writes
@@ -152,15 +172,18 @@ class CustomStreamWrapper:
                     route = JSON_OBJECT.validate_json(source.hidden_params())
                     if "_router_text_stream_options" in route:
                         hidden["usage"] = params["usage"]
-                        self._finish = source, hidden
+                        self._finish = hidden
                 case object(), object():
                     pass
         return chunk
 
+    @_stream_errors()
     def __next__(self) -> ModelResponseStream:
         if self.closed:
             raise StopIteration
-        text = self._received(self.source.next_chunk())
+        text = self.source.next_chunk()
+        if self._updated(text):
+            text = self.source.next_chunk()
         if text is None:
             raise StopIteration
         return self._chunk(text)
@@ -169,12 +192,11 @@ class CustomStreamWrapper:
         return self
 
     async def __anext__(self) -> ModelResponseStream:
-        if self.closed:
-            raise StopAsyncIteration
-        text = self._received(await self.source.anext_chunk())
-        if text is None:
-            raise StopAsyncIteration
-        return self._chunk(text)
+        with _stream_errors():
+            while not self.closed and (text := await self.source.anext_chunk()) is not None:
+                if not self._updated(text):
+                    return self._chunk(text)
+        raise StopAsyncIteration
 
     def close(self) -> None:
         self.closed = True

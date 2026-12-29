@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex as StdMutex};
 
+use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_sdk::router_completion::types::{RouterError, RouterStream, SyncChunkStream};
@@ -13,12 +14,10 @@ use super::error::native;
 
 mod tests;
 
-pub(super) const FINISH_USAGE: &str = "_router_text_finish_usage";
-
+// The two stream shapes B6020 hands back: the wrapped async stream, or the sync fallback wrapper.
 pub(crate) enum ChatSource {
     Async(Box<dyn RouterStream>),
     Sync(Box<dyn SyncChunkStream>),
-    Finished(Box<(JsonObject, Json)>),
 }
 
 impl ChatSource {
@@ -27,7 +26,6 @@ impl ChatSource {
         match self {
             Self::Async(stream) => stream.hidden_params(),
             Self::Sync(stream) => stream.hidden_params(),
-            Self::Finished(saved) => saved.0.clone(),
         }
     }
 }
@@ -37,7 +35,6 @@ async fn next_of(source: &mut ChatSource) -> Result<Option<Json>, RouterError> {
     match source {
         ChatSource::Async(stream) => stream.next_chunk().await,
         ChatSource::Sync(stream) => stream.next_chunk().transpose(),
-        ChatSource::Finished(_) => Ok(None),
     }
 }
 
@@ -46,7 +43,6 @@ async fn close_source(source: &mut ChatSource) {
     match source {
         ChatSource::Async(stream) => stream.close().await,
         ChatSource::Sync(stream) => stream.close(),
-        ChatSource::Finished(_) => {}
     }
 }
 
@@ -72,15 +68,6 @@ impl From<ChatSource> for NativeRouterChatStream {
 
 #[pymethods]
 impl NativeRouterChatStream {
-    fn finish_usage(&self) -> PyResult<Option<String>> {
-        if let Ok(guard) = self.source.try_lock()
-            && let Some(ChatSource::Finished(saved)) = guard.as_ref()
-        {
-            return chunk_text(Ok(Some(saved.1.clone())));
-        }
-        Ok(None)
-    }
-
     // the blocking form: waits for the source with the GIL released, and a close unblocks it
     #[cfg_attr(test, mutants::skip)]
     fn next_chunk(&self, py: Python<'_>) -> PyResult<Option<String>> {
@@ -168,20 +155,7 @@ async fn next_json(
     let Some(outcome) = cancel.run_until_cancelled(next_of(stream)).await else {
         return Ok(None);
     };
-    let route = stream.hidden_params();
-    if route.contains_key("_router_text_stream_options")
-        && let Ok(Some(Json::Object(item))) = &outcome
-        && let Some(usage) = item.get(FINISH_USAGE)
-    {
-        // Consume EOF for the deployment callback before publishing the finish update.
-        let Some(end) = cancel.run_until_cancelled(next_of(stream)).await else {
-            return Ok(None);
-        };
-        let terminal = end?;
-        *stream = ChatSource::Finished(Box::new((route, usage.clone())));
-        return Ok(terminal);
-    }
-    store_hidden(hidden, route);
+    store_hidden(hidden, stream.hidden_params());
     outcome
 }
 
@@ -191,7 +165,19 @@ fn chunk_text(outcome: Result<Option<Json>, RouterError>) -> PyResult<Option<Str
         Ok(None) => return Ok(None),
         Ok(Some(chunk)) => chunk,
         Err(error) => {
-            return Err(native(NativeErrorPayload::from_router_error(&error)));
+            let mut payload = NativeErrorPayload::from_router_error(&error);
+            if let ErrorClass::MidStreamFallback(details) = error.class
+                && error.original.is_none()
+                && payload.llm_provider.as_deref() == Some("openai")
+            {
+                let content = Json::Text(details.generated_content);
+                let first = Json::Bool(details.is_pre_first_chunk);
+                payload.body = Some(Json::Object(JsonObject::from([
+                    ("generated_content".to_owned(), content),
+                    ("is_pre_first_chunk".to_owned(), first),
+                ])));
+            }
+            return Err(native(payload));
         }
     };
     serde_json::to_string(&chunk)
