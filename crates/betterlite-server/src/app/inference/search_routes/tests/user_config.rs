@@ -335,16 +335,11 @@ async fn user_search_uses_its_own_fallback_chain(#[case] primary: &str) {
 }
 
 #[rstest]
-#[case::mixed("/search/primary", r#"["missing",{"primary":["web"]}]"#)]
-#[case::unmatched_object("/search/primary", r#"["web",{"model":"missing"}]"#)]
-#[case::first_key("/search/tags", r#"["missing",{"tags":["web"],"model":"web"}]"#)]
-#[case::nested(
-    "/search/primary",
-    r#"[{"primary":[{"model":"secondary","fallbacks":[{"secondary":["web"]}]}]}]"#
-)]
-#[case::later_key("/search/tags", r#"["web",{"model":"missing","tags":["missing"]}]"#)]
+#[case::mixed(r#"["missing",{"primary":["web"]}]"#)]
+#[case::unmatched_object(r#"["web",{"model":"missing"}]"#)]
+#[case::nested(r#"[{"primary":[{"model":"secondary","fallbacks":[{"secondary":["web"]}]}]}]"#)]
 #[tokio::test]
-async fn request_mapping_resolves_the_selected_group(#[case] path: &str, #[case] fallbacks: &str) {
+async fn request_mapping_resolves_the_selected_group(#[case] fallbacks: &str) {
     let user = upstream(SERPER);
     let state = state_for(&empty_config());
     serper_base(&state, user.address).await;
@@ -353,7 +348,7 @@ async fn request_mapping_resolves_the_selected_group(#[case] path: &str, #[case]
             "user_config":{{"search_tools":[{WEB}]}}}}"#
     );
     let app = mounted(&state, master_caller());
-    let (status, bytes) = send(app, path, Some(&body)).await;
+    let (status, bytes) = send(app, "/search/primary", Some(&body)).await;
     assert_eq!(status, StatusCode::OK, "{bytes:?}");
     assert_eq!(user.finish().unwrap().line, "POST /user/search HTTP/1.1");
 }

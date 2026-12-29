@@ -178,7 +178,7 @@ impl NestedChains {
         match self.by_value.entry(wire) {
             Entry::Occupied(held) => Ok(held.into_mut()),
             Entry::Vacant(slot) => {
-                let parsed = decode_chain(value).map_err(|_error| invalid())?;
+                let parsed = decode_chain(slot.key()).map_err(|_error| invalid())?;
                 let direct =
                     matches!(value, Json::List(items) if has_client_fallback_format(Some(items)))
                         .then(|| ParsedChains::client_targets(parsed.as_deref()));
@@ -188,38 +188,21 @@ impl NestedChains {
     }
 }
 
-fn decode_chain(value: &Json) -> Result<Entries, serde_json::Error> {
-    let Json::List(entries) = value else {
-        let parsed: Option<Vec<FallbackChainEntry>> =
-            serde_json::from_str(&serde_json::to_string(value)?)?;
-        return Ok(parsed.map(Arc::from));
-    };
-    let direct = has_client_fallback_format(Some(entries));
-    let parsed = entries.iter().map(|entry| {
-        // Decoding a parameterized target would pull model out of its wire position.
-        if !direct
-            && let Json::Object(fields) = entry
-            && let Some((name, Json::List(targets))) = fields.first()
-        {
-            let list = serde_json::from_str(&serde_json::to_string(targets)?)?;
-            return Ok(FallbackChainEntry::Group(IndexMap::from([(
-                name.clone(),
-                list,
-            )])));
-        }
-        serde_json::from_str(&serde_json::to_string(entry)?)
-    });
-    parsed.collect::<Result<_, _>>().map(Some)
+fn decode_chain(text: &str) -> Result<Entries, serde_json::Error> {
+    serde_json::from_str::<Option<Vec<FallbackChainEntry>>>(text)
+        .map(|entries| entries.map(Arc::from))
 }
 
 // a fallback list is typed list | None, so any other value is the caller's error, named by its field
 pub(super) fn parse_chain(field: &str, value: &Json) -> Result<Entries, RouterError> {
-    decode_chain(value).map_err(|error| {
-        let message = format!("{field} is not a valid fallback list: {error}");
-        RouterError::from(ErrorClass::BadRequest(Box::new(
-            ResponseDetails::<400>::from(context(message, None, Some(""))),
-        )))
-    })
+    serde_json::to_string(value)
+        .and_then(|text| decode_chain(&text))
+        .map_err(|error| {
+            let message = format!("{field} is not a valid fallback list: {error}");
+            RouterError::from(ErrorClass::BadRequest(Box::new(
+                ResponseDetails::<400>::from(context(message, None, Some(""))),
+            )))
+        })
 }
 
 pub(super) struct Found<'chain> {

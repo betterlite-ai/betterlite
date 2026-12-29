@@ -99,27 +99,18 @@ impl SearchSteps {
             teams: Arc::clone(&self.teams),
             client: Arc::clone(&self.client),
         };
-        self.run_fallbacks(router, request, provider, user).await
-    }
-
-    async fn run_fallbacks(
-        &self,
-        router: &ProxyRouter,
-        request: RequestMap,
-        provider: ToolProvider,
-        user: Option<&UserRouter>,
-    ) -> Result<Json, RouterError> {
-        let caller = Arc::clone(&provider.caller);
+        let completion = user.map_or(self.completion.as_ref(), |owner| {
+            owner.calls.completion.as_ref()
+        });
+        let run = Self::fallback_run(completion, request, Arc::clone(&provider.caller));
         let answer = if let Some(owner) = user {
-            let run = Self::fallback_run(&owner.calls.completion, request, caller);
             user::run(owner, provider, run).await?
         } else {
             let attempt = Arc::new(ToolAttempt {
                 provider,
                 tools: Arc::clone(&router.search_tools),
             });
-            let run = Self::fallback_run(&self.completion, request, caller);
-            let fallbacks = &self.completion.parts.fallbacks;
+            let fallbacks = &completion.parts.fallbacks;
             fallbacks.run(Box::new(run), attempt).await?
         };
         let AsyncAnswer::Response(mut body) = answer else {
