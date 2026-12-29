@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use axum::http::StatusCode;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
-use betterlite_logging::callback_logger::event::LoggerEvent;
+use betterlite_logging::callback_logger::event::{LoggerEvent, SuccessCall};
 use betterlite_logging::logging_privacy::internal::{Forwarding, Origin, forward};
 use betterlite_logging::registry::Registration;
 use betterlite_logging::registry::identity::CallbackIdentity;
@@ -22,6 +22,7 @@ use betterlite_server_inference::shadow_calls::{
 use indexmap::IndexMap;
 use rstest::rstest;
 use rust_decimal::Decimal;
+use tracing::Level;
 use uuid::Uuid;
 
 use super::support::{
@@ -30,6 +31,7 @@ use super::support::{
 };
 use super::{judge_call, judge_sdk, shadow_call};
 use crate::app::inference::shadow_eval::shadow_routers;
+use crate::health_readiness::tests::support::capture_logs;
 use crate::routes::chat::call_hooks::tests::drain_tasks;
 use crate::state::ServerState;
 
@@ -39,10 +41,16 @@ const BILLED: &str = r#"{"id":"answer","model":"gpt-4o","created":1,"object":"ch
 const LIMITED: &str = r#"{"error":{"message":"Rate limit reached","type":"rate_limit_error"}}"#;
 
 #[derive(Debug)]
+struct CallIds {
+    details: Option<Json>,
+    params: Option<Json>,
+}
+
+#[derive(Debug)]
 enum Delivery {
-    Success(Arc<LoggerEvent>),
+    Success(Arc<LoggerEvent>, CallIds),
     Failure(Arc<LoggerEvent>),
-    SyncFailure,
+    SyncFailure(Arc<LoggerEvent>),
 }
 
 #[derive(Default)]
@@ -54,8 +62,23 @@ impl CallbackLogger for Recorder {
         "shadow_events"
     }
 
-    async fn async_log_success_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
-        self.0.lock().unwrap().push(Delivery::Success(event));
+    fn reads_call_details(&self) -> bool {
+        true
+    }
+
+    async fn async_log_success_call(
+        &self,
+        event: Arc<LoggerEvent>,
+        call: Arc<SuccessCall>,
+    ) -> Result<(), LoggerError> {
+        let Some(Json::Object(params)) = call.call_details.get("litellm_params") else {
+            panic!("missing callback parameters");
+        };
+        let ids = CallIds {
+            details: call.call_details.get("litellm_call_id").cloned(),
+            params: params.get("litellm_call_id").cloned(),
+        };
+        self.0.lock().unwrap().push(Delivery::Success(event, ids));
         Ok(())
     }
 
@@ -64,8 +87,11 @@ impl CallbackLogger for Recorder {
         Ok(())
     }
 
-    fn log_failure_event(&self, _: &LoggerEvent) -> Result<(), LoggerError> {
-        self.0.lock().unwrap().push(Delivery::SyncFailure);
+    fn log_failure_event(&self, event: &LoggerEvent) -> Result<(), LoggerError> {
+        self.0
+            .lock()
+            .unwrap()
+            .push(Delivery::SyncFailure(Arc::new(event.clone())));
         Ok(())
     }
 }
@@ -176,8 +202,8 @@ fn assert_forwarded_identity(logged: &LoggerEvent, origin: &str) {
     assert!(!metadata.contains_key(BUDGET_RESERVATION));
 }
 
-fn assert_billed(events: &[Delivery], origin: &str, body: &Json) {
-    let [Delivery::Success(logged)] = events else {
+fn assert_billed(events: &[Delivery], origin: &str, body: &Json, dispatch: &str) {
+    let [Delivery::Success(logged, ids)] = events else {
         panic!("expected exactly one success, got {events:?}");
     };
     assert_forwarded_identity(logged, origin);
@@ -189,9 +215,16 @@ fn assert_billed(events: &[Delivery], origin: &str, body: &Json) {
     let Some(Json::Object(hidden)) = fields.get("_hidden_params") else {
         panic!("the answer must identify the call that was billed");
     };
-    assert_eq!(
-        hidden.get("litellm_call_id"),
-        Some(&Json::Text(logged.payload.litellm_call_id.clone().unwrap()))
+    let id = logged.payload.litellm_call_id.as_deref().unwrap();
+    let expected = Json::Text(id.to_owned());
+    assert_eq!(ids.details.as_ref(), Some(&expected));
+    assert_eq!(ids.params.as_ref(), Some(&expected));
+    assert_eq!(hidden.get("litellm_call_id"), Some(&expected));
+    assert!(
+        dispatch
+            .lines()
+            .any(|line| line.contains("call finished") && line.contains(id)),
+        "the dispatch log must identify the billed call {id}"
     );
 }
 
@@ -208,9 +241,11 @@ async fn leg_logging_served_shadow_leg_logs_once_with_the_forwarded_identity() {
     let provider = upstream(json_reply(StatusCode::OK, BILLED)).await;
     let (state, seen) = recorded_state(&provider.base);
     let shadow = shadow_routers(&state).unwrap().shadow_router().unwrap();
+    let (dispatch, guard) = capture_logs(Level::DEBUG);
     let body = shadow_leg(shadow.as_ref(), "chat").await.unwrap();
+    drop(guard);
     let events = seen.drained(&state).await;
-    assert_billed(&events, "shadow_eval_router", &body);
+    assert_billed(&events, "shadow_eval_router", &body, &dispatch.contents());
     assert_eq!(provider.requests().await.len(), 1);
 }
 
@@ -222,7 +257,7 @@ async fn leg_logging_each_shadow_leg_gets_a_call_id_of_its_own() {
     shadow_leg(shadow.as_ref(), "chat").await.unwrap();
     shadow_leg(shadow.as_ref(), "chat").await.unwrap();
     let events = seen.drained(&state).await;
-    let [Delivery::Success(first), Delivery::Success(second)] = events.as_slice() else {
+    let [Delivery::Success(first, _), Delivery::Success(second, _)] = events.as_slice() else {
         panic!("expected two successes, got {events:?}");
     };
     assert_forwarded_identity(first, "shadow_eval_router");
@@ -243,7 +278,7 @@ async fn leg_logging_router_judge_logs_once_with_its_origin() {
         .await
         .unwrap();
     let events = seen.drained(&state).await;
-    let [Delivery::Success(logged)] = events.as_slice() else {
+    let [Delivery::Success(logged, _)] = events.as_slice() else {
         panic!("expected one judge success, got {events:?}");
     };
     assert_forwarded_identity(logged, "shadow_eval_judge");
@@ -289,16 +324,19 @@ async fn sdk_judge_bills_usage_once_without_an_installed_router() {
     let state = bare_state(&SDK_BASES, &provider.base);
     let seen = record(&state);
     let judge = judge_sdk(&state).unwrap();
+    let (dispatch, guard) = capture_logs(Level::DEBUG);
     let body = judge
         .acompletion(judge_leg(PUBLIC_MODEL, None))
         .await
         .unwrap();
+    drop(guard);
     let events = seen.drained(&state).await;
-    assert_billed(&events, "shadow_eval_judge", &body);
+    assert_billed(&events, "shadow_eval_judge", &body, &dispatch.contents());
     let requests = provider.requests().await;
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].authorization, "Bearer fixture-key");
     assert_eq!(requests[0].body["model"], Json::Text("gpt-4o".to_owned()));
+    assert!(!requests[0].body.contains_key("litellm_call_id"));
 }
 
 #[rstest]
@@ -352,7 +390,12 @@ async fn sdk_judge_logs_a_resolution_error_before_dispatch() {
         .unwrap_err();
     assert!(!error.message.is_empty());
     let events = seen.drained(&state).await;
-    let failed = assert_failed(&events, "shadow_eval_judge");
+    let [Delivery::SyncFailure(sync), Delivery::Failure(failed)] = events.as_slice() else {
+        panic!("expected both failure hooks exactly once, got {events:?}");
+    };
+    assert_forwarded_identity(sync, "shadow_eval_judge");
+    assert_forwarded_identity(failed, "shadow_eval_judge");
+    assert_eq!(sync.payload.litellm_call_id, failed.payload.litellm_call_id);
     let info = failed.payload.error_information.as_ref().unwrap();
     assert_eq!(
         info.error_class.as_ref().unwrap().as_deref(),
