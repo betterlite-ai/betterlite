@@ -147,6 +147,7 @@ oracle_cases: []
 deviations: []
 out_of_scope:
   - "Tool-name prefix selection and reservation across reloads (reuse of a vacated prefix within one load, overlapping loads that choose from separate snapshots) and OAuth2 discovery state across staging and publication (resetting live slots while the replacement is only staged, delayed responses from the previous server, one attempt per accepted definition): B10710. This task keeps main's behavior there."
+  - "Races between overlapping or concurrent reloads: handler publication order against configured-server visibility and owner reconciliation, an older load republishing handlers after a replacement retired them, and DCR hydration write-back racing a replacement: B10712. This task keeps main's behavior there."
   - B10660 owns REST dispatch, discovery, logging and authorization. Keep their contracts and the shared owner store intact.
   - Leave OpenAPI parsing, short prefix hashing and database schemas unchanged.
 pitfalls:
