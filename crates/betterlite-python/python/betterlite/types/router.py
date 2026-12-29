@@ -1,6 +1,7 @@
 import os
 import re
-from collections.abc import Iterator
+from collections import defaultdict, deque
+from collections.abc import Iterator, Sequence
 from copy import deepcopy
 from typing import Final
 
@@ -20,18 +21,15 @@ from betterlite.types.utils.pricing import CustomPricingLiteLLMParams
 __all__: list[str] = ["CustomRoutingStrategyBase"]
 __all__ += _router_types.__all__
 
-
 @with_config(ConfigDict(extra="allow"))
 class CatalogRow(TypedDict):
     model_name: str
     litellm_params: dict[str, JsonValue]
     model_info: dict[str, JsonValue]
 
-
 class _CatalogInput(TypedDict, total=False):
     model_list: list[dict[str, JsonValue]]
     generated_ids: list[str | None] | None
-
 
 _INPUT: Final[TypeAdapter[_CatalogInput]] = TypeAdapter(_CatalogInput)
 _ROW: Final[TypeAdapter[CatalogRow]] = TypeAdapter(CatalogRow)
@@ -75,7 +73,6 @@ _PROVIDERS: Final = {
     "ai21": sets.ai21_models, "nlp_cloud": sets.nlp_cloud_models, "bedrock": sets.bedrock_models,
     "aleph_alpha": sets.aleph_alpha_models, "novita": sets.novita_models,
 }
-
 
 def _lookup(model: str, provider: str | None = None) -> dict[str, JsonValue]:
     try:
@@ -216,16 +213,19 @@ class PatternIndex:
         pattern = re.escape(name).replace(r"\*", "(.*)")
         self.patterns.setdefault(pattern, []).append(deepcopy(row))
 
-class DeploymentCatalog:
-    @staticmethod
-    def restore_env(rows: list[dict[str, JsonValue]], deployments: list[CatalogRow]) -> None:
-        env = "supported_environments"
-        retained = {str(row["model_info"]["id"]): row["model_info"] for row in deployments}
-        for row in rows:
-            info = _FIELDS.validate_python(row["model_info"])
-            if (source := retained.get(str(info["id"]))) and env in source:
-                row["model_info"] = {**info, env: source[env]}
+def restore_env(rows: Sequence[CatalogRow | dict[str, JsonValue]], saved: list[CatalogRow]) -> None:
+    env = "supported_environments"
+    retained: defaultdict[str, deque[JsonValue]] = defaultdict(deque[JsonValue])
+    for info in (deployment["model_info"] for deployment in saved):
+        retained[str(info["id"])].append(info.get(env))
+    for row in rows:
+        info = _FIELDS.validate_python(row["model_info"])
+        if values := retained[str(info["id"])]:
+            if values[0] is not None:
+                row["model_info"] = {**info, env: values[0]}
+            values.rotate(-1)
 
+class DeploymentCatalog:
     def __init__(self, settings: str) -> None:
         self.rows: list[CatalogRow] = []
         self.names: set[str] = set()

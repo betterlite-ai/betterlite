@@ -151,6 +151,11 @@ class Router(RouterCalls, RouterEndpoints, RouterCatalog):
             health_check_staleness_threshold=health_check_staleness_threshold,
             enable_weighted_failover=enable_weighted_failover,
         )
+        with native_errors():
+            native = settings.native_router(text, TOOL_CALLS)
+            RouterCalls.__init__(self, native)
+            RouterEndpoints.__init__(self, NativeRouterEndpoints(native))
+
         self.default_litellm_params = call_defaults(default_litellm_params, timeout, caching_groups)
         self.num_retries = _DEFAULT_RETRIES if retries is None else retries
         self._retry_policy = (
@@ -174,16 +179,17 @@ class Router(RouterCalls, RouterEndpoints, RouterCatalog):
         self.routing_strategy_args = deepcopy(routing_strategy_args)
         self.router_general_settings = (RouterGeneralSettings() if router_general_settings is None
                                         else router_general_settings.model_copy(deep=True))
-        self.set_verbose, self.debug_level = set_verbose, debug_level
-        self.ignore_invalid_deployments = ignore_invalid_deployments
+        self.set_verbose, self.debug_level, self.ignore_invalid_deployments = (
+            set_verbose, debug_level, ignore_invalid_deployments)
         self.auto_router_capability_limit = auto_router_capability_limit
         self.fallback_access_check, self.fallback_budget_check = (
             fallback_access_check, fallback_budget_check)
-        self.enable_pre_call_checks, self.enable_tag_filtering = (
-            enable_pre_call_checks, enable_tag_filtering)
-        self.tag_filtering_match_any, self._prefix = tag_filtering_match_any, tag_routing_prefix
+        (self.enable_pre_call_checks, self.enable_tag_filtering, self.tag_filtering_match_any,
+         self._prefix) = (enable_pre_call_checks, enable_tag_filtering,
+                          tag_filtering_match_any, tag_routing_prefix)
         self.default_max_parallel_requests = default_max_parallel_requests
-        self.assistants_config, self.alerting_config = assistants_config, alerting_config
+        self.assistants_config, self.alerting_config, self.provider_budget_config = (
+            assistants_config, alerting_config, deepcopy(provider_budget_config))
         tools, guards = deepcopy(search_tools), deepcopy(guardrail_list)
         self.search_tools: list[models.SearchToolTypedDict] = [] if tools is None else tools
         self.guardrail_list: list[models.GuardrailTypedDict] = [] if guards is None else guards
@@ -196,16 +202,10 @@ class Router(RouterCalls, RouterEndpoints, RouterCatalog):
         self.health_check_ignore_transient_errors = health_check_ignore_transient_errors
         groups = background_health_check_model_groups  # ast-grep-ignore: no-long-names
         self.background_health_check_model_groups = None if groups is None else frozenset(groups)
-        self.provider_budget_config = deepcopy(provider_budget_config)
-        self._init_state(text)
+        self._init_state(DeploymentCatalog(text))
         self.apply_default_settings()
 
-    def _init_state(self, text: str) -> None:
-        with native_errors():
-            native = settings.native_router(text, TOOL_CALLS)
-            RouterCalls.__init__(self, native)
-            RouterEndpoints.__init__(self, NativeRouterEndpoints(native))
-        catalog = DeploymentCatalog(text)
+    def _init_state(self, catalog: DeploymentCatalog) -> None:
         self.model_list = catalog.rows
         self.model_names = catalog.names
         self.deployment_names = catalog.models
@@ -233,7 +233,7 @@ class Router(RouterCalls, RouterEndpoints, RouterCatalog):
         self.success_calls: defaultdict[str, int] = defaultdict(int)
         self.deployment_stats: dict[str, dict[str, JsonValue]] = {}
         self.chat = router_chat(self.default_litellm_params, self)
-        self._init_catalog(native)
+        self._init_catalog(self._native_router)
 
     @override
     def completion(

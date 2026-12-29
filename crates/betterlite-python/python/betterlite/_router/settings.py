@@ -183,9 +183,9 @@ def _deployment_param(key: str, value: CallValue) -> JsonValue:
 
 def _prepare_deployment(row: _InputRow, latencies: dict[str, int] | None) -> str | None:
     params = row["litellm_params"]
-    for item in params.items():
-        match item:
-            case str() as key, str() as value:
+    for key, value in params.items():
+        match key, value:
+            case str(), str() as value:
                 if key == "model" and latencies is not None:
                     latencies[value] = 0
                 if value.startswith("os.environ/"):
@@ -198,8 +198,8 @@ def _prepare_deployment(row: _InputRow, latencies: dict[str, int] | None) -> str
     info = row.get("model_info")
     # Classes and metadata can have distinct identities but identical JSON.
     hashed = deployment_id(row["model_name"], params) if info is None or "id" not in info else None
-    for key, param in params.items():
-        params[key] = _deployment_param(key, param)
+    for key, value in params.items():
+        params[key] = _deployment_param(key, value)
     return hashed
 
 def _row_ids(row: _InputRow, ids: Counter[str], times: dict[str, int] | None) -> list[str | None]:
