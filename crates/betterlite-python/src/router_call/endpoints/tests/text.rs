@@ -816,7 +816,7 @@ mod text {
         let payload = NativeErrorPayload::from_generic_error(&error);
         assert_eq!(payload.kind, "InternalServerError");
         assert_eq!(payload.status_code, Some(500));
-        assert!(error.to_string().contains("max_completion_tokens"));
+        assert!(payload.message.contains("max_completion_tokens"));
         assert!(matches!(server.finish(), Err(FixtureError::NoRequest)));
     }
 
