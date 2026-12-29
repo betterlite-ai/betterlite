@@ -8,8 +8,8 @@ use betterlite_error::{
     dispatch::{DispatchInput, RawException, RawExceptionBody as ErrorBody, dispatch},
     error::{ErrorClass, class_message},
 };
+use betterlite_logging::payload::response::object_field;
 use betterlite_models::decisions::HiddenParams;
-use betterlite_openai::text_completion_execution::http::ASYNC_CREATE;
 use betterlite_openai::text_completion_execution::request::prepared::PreparedText;
 use betterlite_openai::{
     chat::deployment::ChatDeployment,
@@ -143,12 +143,14 @@ pub(in crate::router_call) fn caller_error(err: GenericError, redactor: &Redacto
         if matches!(class, ErrorClass::InternalServer(_)) {
             return errors.mapped(class.clone(), false);
         }
+        if raw.message.starts_with(http::ASYNC_CREATE) {
+            return GenericError::from(ErrorClass::ApiConnection(raw.clone()));
+        }
         let mapped = errors.classify(raw.message.clone(), None, None);
         return errors.mapped(mapped, false);
     }
     err
 }
-
 pub(super) async fn open(
     session: &TextSession,
     deployment: &ChatDeployment,
@@ -196,12 +198,7 @@ impl RouterStream for Live {
         match self.0.next_chunk().await {
             Ok(Some(Json::Text(text))) => Ok(Some(serde_json::from_str(&text)?)),
             Err(mut error) => {
-                error.class = match error.class {
-                    ErrorClass::Unclassified(raw) if raw.message.starts_with(ASYNC_CREATE) => {
-                        ErrorClass::ApiConnection(raw)
-                    }
-                    class => caller_error(GenericError::from(class), &self.1).class(),
-                };
+                error.class = caller_error(GenericError::from(error.class), &self.1).class();
                 Err(error)
             }
             item => item,
@@ -291,6 +288,11 @@ impl TextStream {
         }
         assembly::finalize(self, pump, None).await
     }
+}
+pub(in crate::router_call::endpoints) fn chat_handoff(body: &Json) -> Option<(Json, bool)> {
+    let messages = object_field(body, "router_chat_messages")?.clone();
+    let complete = object_field(body, "complete_response") == Some(&Json::Bool(true));
+    Some((messages, complete))
 }
 
 pub(in super::super) fn prepare_chat(args: &mut RequestMap, model: String, messages: Json) {

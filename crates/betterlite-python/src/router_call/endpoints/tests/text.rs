@@ -684,13 +684,8 @@ fn endpoint_text_stream_limit(#[case] count: usize, #[case] bytes: usize) {
     let payload = super::NativeErrorPayload::from_generic_error(&error);
     assert_eq!(payload.status_code, Some(500));
     assert!(payload.message.contains("4096 chunks or 16 MiB"));
-    assert!(
-        server
-            .finish()
-            .unwrap()
-            .line
-            .starts_with("POST /v1/completions ")
-    );
+    let sent = server.finish().unwrap();
+    assert!(sent.line.starts_with("POST /v1/completions "));
 }
 
 #[rstest]
@@ -814,7 +809,7 @@ fn endpoint_text_timeout(#[case] options: &str, #[case] seconds: u64) {
 }
 
 mod text {
-    use super::super::{AsyncAnswer, Json, JsonStream, Sync, SyncAnswer};
+    use super::super::{Json, JsonStream, Live, Sync, SyncAnswer};
     use super::{
         Duration, FixtureError, GenericOutcome, NativeRouterEndpoints, Python, SocketAddr,
         TEXT_REPLY, TextSession, arguments, assemble_endpoints, call_server, dispatch, failure,
@@ -823,6 +818,7 @@ mod text {
     use crate::moderation::convert::{NativeTextErrorPayload, TextCallWire, body as text_body};
     use crate::moderation::text::call;
     use crate::router_call::convert::NativeErrorPayload;
+    use betterlite_sdk::router_completion::types::RouterStream as _;
 
     #[rstest]
     #[case::openai("openai/gpt-3.5-turbo-instruct")]
@@ -880,12 +876,9 @@ mod text {
         let GenericOutcome::Stream(source) = dispatch("atext_completion", args).unwrap() else {
             panic!("expected an unopened text stream")
         };
-        let answer = AsyncAnswer::Stream(Box::new(JsonStream(source)));
-        let reply = JsonStream::text_answer(answer, "together_ai/model", false, None);
-        let SyncAnswer::Stream(mut stream) = get_runtime().block_on(reply).unwrap() else {
-            panic!("expected an iterator")
-        };
-        let error = stream.next_chunk().unwrap().unwrap_err();
+        let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
+        let mut live = Live(Box::new(JsonStream(source)), session.redactor);
+        let error = get_runtime().block_on(live.next_chunk()).unwrap_err();
         let payload = NativeErrorPayload::from_router_error(&error);
         assert_eq!(payload.kind, "APIConnectionError");
         assert_eq!(payload.status_code, Some(500));

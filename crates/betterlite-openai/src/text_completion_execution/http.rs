@@ -25,7 +25,6 @@ use crate::text_completion_transport::sdk::{
 };
 use betterlite_http::client_kind::ClientKind;
 use betterlite_models::controls::multipart::{self, DEFAULT_MAX_RECURSE_DEPTH};
-
 pub mod headers;
 use headers::{HeaderSecret, Headers, header_value};
 const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
@@ -120,11 +119,13 @@ impl HttpCompletionSdk {
         if let Some(Value::Object(fields)) = payload.remove("extra_body") {
             payload.extend(fields);
         }
-        let base = self.base_url.trim_end_matches('/');
-        let mut url =
-            Url::parse(&format!("{base}/completions")).map_err(|source| SdkError::Other {
-                message: format!("the completion base URL is not a URL: {source}"),
-            })?;
+        let mut url = Url::parse(&format!(
+            "{}/completions",
+            self.base_url.trim_end_matches('/')
+        ))
+        .map_err(|source| SdkError::Other {
+            message: format!("the completion base URL is not a URL: {source}"),
+        })?;
         if let Some(value) = query {
             let fields = serde_json::from_value(value).map_err(sdk_other)?;
             let pairs = multipart::serialize_multipart_fields(&fields, DEFAULT_MAX_RECURSE_DEPTH);
