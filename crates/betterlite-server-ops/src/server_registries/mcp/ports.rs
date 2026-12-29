@@ -10,7 +10,7 @@ use betterlite_db::mcp::table_access::filter::ServerFilter;
 use betterlite_db::mcp::table_access::store::McpTableStore;
 use betterlite_db::mcp::table_access::types::McpTableError;
 use betterlite_db::mcp::table_access::user_tables::db_find_dcr_client_blob;
-use betterlite_db::mcp::table_access::{db_find_mcp_server_rows, readable_mcp_servers};
+use betterlite_db::mcp::table_access::{McpRows, db_find_mcp_server_rows, readable_mcp_servers};
 use betterlite_db::mcp_stored_contracts::JsonValue;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_http::proxy::ProxiedClient;
@@ -34,6 +34,7 @@ use betterlite_mcp::tool_registry::registry::ToolRegistry;
 use betterlite_mcp::tools::schemas::McpTool;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
+use betterlite_server_mcp::mcp::tool_listing::error::ListingError;
 use betterlite_server_mcp::mcp::upstream_discovery::Lists;
 use http::StatusCode;
 use tokio::sync::OnceCell;
@@ -42,8 +43,8 @@ use tokio::time;
 pub type McpSlots = DiscoverySlots<HttpMetadataFetcher, TokioClock>;
 // startup opens the database after the registry exists, so the database readers share this slot and the lifespan fills it once
 pub type DatabaseSlot = Arc<OnceCell<RoutedStores>>;
-pub type ListedTools<'call> =
-    Pin<Box<dyn Future<Output = Result<Vec<McpTool>, ToolListError>> + Send + 'call>>;
+type ListingResult = Result<Vec<McpTool>, ToolListError<ListingError>>;
+pub type ListedTools<'call> = Pin<Box<dyn Future<Output = ListingResult> + Send + 'call>>;
 
 // reload_servers_from_database reads every loadable row; a proxy without a database has none
 pub struct DbServerRows {
@@ -66,7 +67,7 @@ impl ServerRows for DbServerRows {
                 *groups = JsonData::Array(Vec::new());
             }
         }
-        readable_mcp_servers(rows, &self.cipher)
+        readable_mcp_servers(McpRows::Registry(rows), &self.cipher)
     }
 }
 
@@ -218,7 +219,8 @@ pub struct ToolListerCell {
 }
 
 impl ToolLister for ToolListerCell {
-    async fn list_tools(&self, server: &MCPServer) -> Result<Vec<McpTool>, ToolListError> {
+    type Cause = ListingError;
+    async fn list_tools(&self, server: &MCPServer) -> ListingResult {
         let Some(lister) = self.lister.get() else {
             return Err(ToolListError::Failed(
                 "no MCP tool lister is installed yet".to_owned(),

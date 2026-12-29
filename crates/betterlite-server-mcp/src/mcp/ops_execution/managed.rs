@@ -1,5 +1,7 @@
+use crate::mcp::tool_call::error::DispatchError;
 use async_trait::async_trait;
 use betterlite_mcp::client::tools::result::ToolCallResult;
+use betterlite_mcp::rest_access::error::RestAccessError;
 use betterlite_mcp::wire_compat::errors::UpstreamAuthError;
 
 use crate::mcp::hook_payloads::{GuardrailContext, ToolArguments};
@@ -21,6 +23,8 @@ pub trait ManagedTools: Send + Sync {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ManagedError {
+    #[error(transparent)]
+    Dispatch(#[from] Box<DispatchError<RestAccessError>>),
     #[error(transparent)]
     UpstreamAuth(#[from] UpstreamAuthError),
     #[error("{0}")]

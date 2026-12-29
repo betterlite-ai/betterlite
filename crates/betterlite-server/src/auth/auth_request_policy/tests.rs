@@ -21,7 +21,8 @@ use crate::auth::auth_identity::{
 use crate::routes;
 use crate::routes::tests::state_for;
 
-const MODEL_ROUTE: &str = "/v1/files";
+const MODEL_ROUTE: &str = "/v1/chat/completions";
+const ALLOWED_ROUTES: &str = "  allowed_routes: [/v1/chat/completions]\n";
 const MASTER_KEY: &str = "secret-master-key";
 const DENIED_IP: &str = "203.0.113.9";
 
@@ -149,7 +150,7 @@ async fn allowed_route_reaches_downstream() {
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(r#"{"model":"gpt-4o"}"#))
         .expect("the request builds");
-    let response = application(&config_with("  allowed_routes: [/v1/files]\n"), &reached)
+    let response = application(&config_with(ALLOWED_ROUTES), &reached)
         .oneshot(allowed)
         .await
         .expect("the request reaches the router");
@@ -168,7 +169,7 @@ async fn malformed_body_answers_before_the_allowed_route_bypass() {
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from("x"))
         .expect("the request builds");
-    let response = application(&config_with("  allowed_routes: [/v1/files]\n"), &reached)
+    let response = application(&config_with(ALLOWED_ROUTES), &reached)
         .oneshot(malformed)
         .await
         .expect("the request reaches the router");

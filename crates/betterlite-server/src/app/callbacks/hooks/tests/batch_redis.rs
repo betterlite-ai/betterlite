@@ -17,7 +17,7 @@ use betterlite_redis::redis_connection_settings::model::settings::RedisOverrides
 use betterlite_redis_fixture::server::RedisFixture;
 use redis::cmd;
 
-use super::{configured_hooks, state_with};
+use super::{configured_hooks, start, state_with};
 use crate::app::callbacks::hooks::batch_redis::BatchRedisHook;
 use crate::app::inference::response_cache::Found;
 use crate::app::inference::response_cache::step::{
@@ -141,9 +141,11 @@ async fn configured_builds_one_batch_redis_hook_for_the_name() {
         "litellm_settings:\n  callbacks: [batch_redis_requests, prometheus, batch_redis_requests]\n",
     );
     let hooks = configured_hooks(&state).await.unwrap();
-    let [(first, listed), (second, again)] = hooks.as_slice() else {
+    let [(first, listed), (middle, metrics), (second, again)] = hooks.as_slice() else {
         panic!("both positions of the name get the hook");
     };
+    assert_eq!(middle, "prometheus");
+    assert_eq!(metrics.class_name(), "PrometheusLogger");
     assert_eq!([first, second], ["batch_redis_requests"; 2]);
     assert!(Arc::ptr_eq(listed, again));
     assert_eq!(listed.class_name(), "_PROXY_BatchRedisRequests");
@@ -157,6 +159,7 @@ async fn startup_puts_the_hook_where_its_name_is_listed() {
     .load("litellm_settings:\n  callbacks: [batch_redis_requests]\n")
     .unwrap();
     let state = started_state(&config).await;
+    start(&state).await.unwrap();
     // clippy counts a borrowed named guard as held across the await even after drop()
     let listed = state
         .shared

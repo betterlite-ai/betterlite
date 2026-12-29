@@ -54,7 +54,8 @@ impl RouterFailures {
         // the lookup holds the router's provider closure, which is not Sync, so it ends before the await
         let cooling = {
             let snapshot = router.catalog_snapshot();
-            let queries = router.catalog_queries(&snapshot);
+            let indexes = router.indexes_snapshot();
+            let queries = router.catalog_queries(&snapshot, &indexes);
             self.cooldowns
                 .cool_deployment(&queries.lookup, CooldownSource::Callback(&attempt))
         };

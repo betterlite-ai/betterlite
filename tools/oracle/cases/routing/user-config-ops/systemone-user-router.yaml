@@ -1,0 +1,37 @@
+kind: http_scenario
+name: systemone-user-router
+config: |
+  general_settings: {master_key: sk-test, allow_client_side_credentials: true}
+  model_list:
+    - model_name: decider
+      litellm_params: {model: hosted_vllm/decider, api_base: "{{upstream}}/config"}
+  environment_variables:
+    HOSTED_VLLM_API_BASE: "{{upstream}}/env"
+env: {}
+steps:
+  - name: hosted-user-deployment
+    request:
+      method: POST
+      path: /systemone
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        model: decider
+        state: "Customer wrote: I was charged twice and want one charge refunded today."
+        questions:
+          urgency:
+            type: choice
+            instructions: How urgent is this?
+            criteria: {low: can wait a week, high: needs action today}
+        user_config:
+          model_list:
+            - model_name: decider
+              litellm_params: {model: hosted_vllm/decider}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          model: decider
+          answers:
+            urgency: {type: choice, choice: high, confidence: 0.9, probabilities: {low: 0.1, high: 0.9}}
+          usage: {input_tokens: 12, output_tokens: 1}
+    compare: {headers: [content-type], upstream_headers: [], body: whole}

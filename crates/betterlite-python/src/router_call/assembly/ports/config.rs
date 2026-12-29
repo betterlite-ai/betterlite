@@ -22,6 +22,7 @@ use betterlite_router_ports::call_ports::messages_attempt::MessagesConfig;
 use betterlite_router_ports::completion_ports::clients::ClientsConfig;
 use betterlite_router_ports::completion_ports::fallbacks::FallbacksConfig;
 use betterlite_router_ports::completion_ports::routing::RoutingConfig;
+use betterlite_router_ports::router_source::CallSource;
 use betterlite_sdk::router_completion::RouterSettings;
 
 use super::super::BuildError;
@@ -85,10 +86,12 @@ pub(super) fn fallbacks_config(
     retry_policy: Option<RetryPolicy>,
     services: &Arc<dyn RouteServices>,
     timeouts: RouterTimeouts,
+    calls: CallSource,
 ) -> FallbacksConfig {
     let sections = &config.sections;
     let retry = &sections.retry_policy;
     FallbacksConfig {
+        calls,
         policies: RetryPolicies {
             global: retry_policy,
             model_group: BTreeMap::new(),

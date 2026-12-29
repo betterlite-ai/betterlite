@@ -20,6 +20,7 @@ use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_sdk::router_generic::RouterGenericParts;
 use betterlite_sdk::router_generic::ports::{MessagesCall, MessagesEntry, RefusalChecks};
 
+use super::call_source;
 use super::error::{MessagesSetup, RouterCallsError};
 use crate::app::inference::router_completion::{RouterPortError, RouterSeam};
 use crate::messages_call::cached::routed::CachedMessagesEntry;
@@ -142,6 +143,7 @@ fn fallbacks_config(
     });
     let retries = retry_policy::resolve(&sections.retry_policy);
     Ok(FallbacksConfig {
+        calls: call_source(&state.executor),
         policies: retries.policies,
         num_retries: retries.num_retries,
         backoff: retries.backoff,

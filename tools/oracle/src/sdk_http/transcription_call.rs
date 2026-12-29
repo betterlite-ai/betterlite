@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
+use std::sync::Arc;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::transcription_call::Settings;
@@ -19,8 +20,11 @@ use betterlite_openai::api::audio_file_input::{AudioFile, AudioTuple, TupleConte
 use betterlite_openai::api::transcription_contract::TranscriptionResponse;
 use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
+use tokio::sync::Mutex;
 
 use super::call_kind::CallKind;
 use super::error::SdkHttpError;
@@ -117,6 +121,10 @@ async fn execute(
     let service = Transcriptions {
         dispatch: &dispatch,
         settings: &settings,
+        secrets: &LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::new(Mutex::new(env.clone())),
+        },
         resolution,
         bundled: &catalog,
         files: &files,

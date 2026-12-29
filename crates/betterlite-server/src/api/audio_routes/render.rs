@@ -9,11 +9,18 @@ use betterlite_error::envelope::DetailBody;
 use betterlite_error::envelope::error_body_call_id;
 use betterlite_error::proxy_exception::body::ProxyErrorBody;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use betterlite_redact::structured::Payload;
 use serde::Serialize;
 use std::collections::BTreeMap;
 pub(super) fn exception_response(exception: &ProxyException, include_call_id: bool) -> Response {
     let body = ErrorBody {
-        body: exception.to_body(),
+        body: NullableError {
+            message: &exception.message,
+            error_type: Some(exception.error_type.as_str()).filter(|value| !value.is_empty()),
+            param: exception.param.as_deref(),
+            code: &exception.code,
+            provider_specific_fields: &exception.provider_specific_fields,
+        },
         litellm_call_id: error_body_call_id(
             include_call_id,
             exception.headers.get(CALL_ID_HEADER).map(String::as_str),
@@ -125,13 +132,23 @@ fn copy_headers(target: &mut HeaderMap, headers: &BTreeMap<String, String>) {
     }
 }
 #[derive(Serialize)]
-struct ErrorBody {
+struct NullableError<'error> {
+    message: &'error str,
+    #[serde(rename = "type")]
+    error_type: Option<&'error str>,
+    param: Option<&'error str>,
+    code: &'error str,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    provider_specific_fields: &'error BTreeMap<String, Payload>,
+}
+#[derive(Serialize)]
+struct ErrorBody<B> {
     #[serde(flatten)]
-    body: ProxyErrorBody,
+    body: B,
     #[serde(skip_serializing_if = "Option::is_none")]
     litellm_call_id: Option<String>,
 }
 #[derive(Serialize)]
-struct ErrorEnvelope {
-    error: ErrorBody,
+struct ErrorEnvelope<B> {
+    error: ErrorBody<B>,
 }

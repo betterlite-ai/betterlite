@@ -2,7 +2,6 @@ use std::path::Path;
 use std::sync::{Arc, RwLock};
 
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
-use betterlite_config::ui_settings::HEALTH_DETAILS_SETTING;
 use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
 use betterlite_core::model_catalog_fetch::HttpFetch;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
@@ -12,7 +11,6 @@ use betterlite_models::reload::CatalogService;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_redis::redis_live_client::LiveClientFactory;
-use betterlite_reporting::safe_proxy_config::ConfigValue;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::admission_control::in_flight::InFlightRequests;
@@ -103,7 +101,7 @@ pub(super) async fn resolve(
         &inputs.python_hooks,
     )?;
     let environment =
-        resolve_environment(&inputs.config, &inputs.environment, secrets.as_ref()).await?;
+        resolve_environment(&mut inputs.config, &inputs.environment, secrets.as_ref()).await?;
     let references = inputs.environment.clone();
     inputs.environment = environment.lock().await.clone();
     let executor = seeded_executor(inputs, &secrets).await?;
@@ -112,6 +110,7 @@ pub(super) async fn resolve(
         environment: Arc::clone(&environment),
     };
     let redis_factory = cloud_redis_factory(inputs, &live_secrets, &executor.chat).await?;
+    inputs.startup.configure_timezones(&inputs.config).await?;
     Ok(Resolved {
         secrets,
         environment,
@@ -177,20 +176,6 @@ async fn cloud_redis_factory(
         production_cloud_redis_auth(&inputs.config, &inputs.environment, live_secrets, client)
             .await?;
     Ok(Arc::new(LiveClientFactory::new(redis_auth)))
-}
-
-pub(super) async fn settle_config(runner: &mut Runner<'_>) -> Result<(), LifespanError> {
-    let inputs = &mut *runner.inputs;
-    let general = &inputs.config.document.general_settings;
-    if let Some(ConfigValue::Text(raw)) = general.get(HEALTH_DETAILS_SETTING)
-        && let Some(name) = raw.strip_prefix("os.environ/")
-    {
-        let text = inputs.environment.get(name).map_or("", String::as_str);
-        let details = betterlite_env::flag(name, text)?;
-        inputs.config.sections.health_readiness.allow_public_details = details.unwrap_or(false);
-    }
-    inputs.startup.configure_timezones(&inputs.config).await?;
-    Ok(())
 }
 
 pub(super) fn shared(

@@ -1,0 +1,114 @@
+id: B10654
+title: "The gateway's /v1/embeddings path reaches the Azure AI, Bedrock, SageMaker and Hugging Face embedding adapters"
+description: >-
+  POST /v1/embeddings reaches provider_embedding_with in
+  crates/betterlite-server/src/server/chat_setup/provider_call/embedding.rs:79-119. Provider::from_deployment
+  selects AzureAi and BedrockChat, whose prepare methods refuse embeddings
+  (crates/betterlite-provider/src/foundry_dispatch.rs:60-61 and bedrock_dispatch/gateway.rs:156-163).
+  Provider::from_slug has no embedding path for sagemaker or huggingface (provider.rs:214-253).
+  All four embedding calls already exist.
+
+
+  Add provider/embedding.rs and one module per adapter under provider/embedding/ in betterlite-provider.
+  Route these four slugs there before chat preparation or the legacy handler can take them.
+  For azure_ai use B026's foundry_dispatch/embedding.rs:38-62, where dispatch calls B552's text and image adapter.
+  For bedrock use B029's BedrockOtherOperation::Embedding (bedrock_other_dispatch/execute.rs:69-75).
+  Its embedding function wraps a single string and calls B631's embeddings (bedrock_other_dispatch/execute/embedding.rs:27-54).
+  For sagemaker use B8331's dispatch with EmbeddingConfig::Sagemaker (enterprise_ml_dispatch/embed.rs:50-74).
+  For huggingface use B8332's embed (model_hub_dispatch/embedding.rs:145-172).
+
+
+  Pass the selected deployment's model, credentials, client, timeout and request options to the adapter.
+  Carry the shared AWS runtime through ServerState::embedding_runtimes and EmbeddingCalls::embed
+  (betterlite-server/src/state.rs:288-298 and routes/embeddings/vertex.rs:52-66). Both set anthropic to None
+  today, and state/bedrock_runtime.rs:19-26 installs Bedrock on that runtime. Return the adapter's vectors,
+  usage and provider failures through the existing route. Add the route cases in routes/embeddings/tests/adapters.rs.
+  A LiteLLM bug fixed on the way gets a docs/deviations/B10654.yaml entry with a pinned LiteLLM link.
+scope:
+  paths:
+    - "crates/betterlite-server/src/server/chat_setup/legacy_providers.rs"
+    - "crates/betterlite-server/src/server/chat_setup/legacy_providers/handler.rs"
+    - "crates/betterlite-server/src/server/chat_setup/legacy_providers/handler/tests.rs"
+    - "crates/betterlite/src/lifespan/router_boot.rs"
+    - "crates/betterlite-router-ports/src/proxy_router/router.rs"
+    - "crates/betterlite-config/src/sections/deployment_request_params.rs"
+    - "crates/betterlite-config/src/loader.rs"
+    - "crates/betterlite-router-ports/src/proxy_router/build.rs"
+    - "crates/betterlite-server/src/routes/embeddings/tests/**"
+    - "crates/betterlite-server/src/server/chat_setup/entry.rs"
+    - "crates/betterlite-server/src/routes/embeddings/read_through.rs"
+    - "crates/betterlite-server/src/routes/embeddings.rs"
+    - "crates/betterlite-core/src/dispatch/embedding.rs"
+    - "crates/betterlite-server/src/server/chat_setup.rs"
+    - "crates/betterlite-server/src/routes/embeddings/stepped.rs"
+    - crates/betterlite-server/src/routes/embeddings/vertex.rs
+    - crates/betterlite-server/src/routes/embeddings/tests.rs
+    - crates/betterlite-server/src/routes/embeddings/tests/adapters.rs
+    - crates/betterlite-server/src/server/chat_setup/provider_call/embedding.rs
+    - crates/betterlite-provider/src/provider.rs
+    - crates/betterlite-provider/src/provider/embedding.rs
+    - crates/betterlite-provider/src/provider/embedding/foundry.rs
+    - crates/betterlite-provider/src/provider/embedding/bedrock.rs
+    - crates/betterlite-provider/src/provider/embedding/sagemaker.rs
+    - crates/betterlite-provider/src/provider/embedding/huggingface.rs
+    - crates/betterlite-provider/src/foundry_dispatch.rs
+    - crates/betterlite-provider/src/bedrock_dispatch/gateway.rs
+    - crates/betterlite-provider/src/bedrock_other_dispatch/execute.rs
+    - crates/betterlite-provider/src/bedrock_other_dispatch/execute/embedding.rs
+    - crates/betterlite-provider/src/enterprise_ml_dispatch/embed.rs
+    - crates/betterlite-provider/src/model_hub_dispatch/embedding.rs
+    - crates/betterlite-provider/src/model_hub_dispatch/hub.rs
+    - docs/deviations/B10654.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L7127-L7155
+    why: The Azure AI branch resolves the base and key before it calls the embedding adapter.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6775-L6795
+    why: Bedrock takes a list even for a single string.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6962-L6971
+    why: The SageMaker branch passes the model, input and options to the runtime.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6759-L6774
+    why: The Hugging Face branch selects the embedding key and passes the headers and options.
+dod:
+  - text: POST /v1/embeddings reaches the existing adapter for each of the four providers. A test per provider checks the outbound request and the vectors and usage returned to the caller.
+    proof: [gateway-embeddings, foundry-embedding, bedrock-embedding, sagemaker-embedding, huggingface-embedding]
+  - text: A provider refusal keeps its status. A configured mock still answers before any upstream call.
+    proof: [gateway-embeddings]
+checks:
+  optional: []
+  commands:
+    - id: gateway-embeddings
+      why: the adapters pass in isolation but the gateway rejects the deployment or loses the provider reply
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::embeddings::tests::/) | test(/^server::chat_setup::provider_call::embedding::tests::/)'
+    - id: foundry-embedding
+      why: Azure AI skips the Foundry embedding dispatch
+      run: >-
+        cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^foundry_dispatch::tests::cases::foundry_dispatch_cases::case_[0-9]+_foundry_embedding_dispatch$/)'
+    - id: bedrock-embedding
+      why: Bedrock skips its embedding operation or changes its input
+      run: >-
+        cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^bedrock_other_dispatch::tests::bedrock_other_dispatch_cases::case_[0-9]+_bedrock_embedding_dispatch$/)'
+    - id: sagemaker-embedding
+      why: SageMaker sends the wrong request to the endpoint
+      run: >-
+        cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^enterprise_ml_dispatch::tests::embed::sagemaker_embedding_posts_the_hf_request$/)'
+    - id: huggingface-embedding
+      why: Hugging Face loses the input type or mishandles the embedding reply
+      run: >-
+        cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^model_hub_dispatch::tests::embedding::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Wildcard deployments on the gateway embeddings path (expansion as pattern_match_deployments, per-adapter model encoding such as SageMaker EndpointName and Hugging Face model URLs, and keeping the configured origin and path): B10690, then B10689 for the remaining wildcard cases. This task leaves wildcard rows unexpanded, as main does."
+  - "B10681 owns the remaining embedding selection and option parity: the router exhaustion error (429) when team filtering empties a known pool, explicit deployment ID selection for teamless proxy admins, reservation checks before the paused check for a requested ID, numeric Hugging Face truncate, and native Bedrock options such as Titan embeddingTypes and Nova embeddingPurpose."
+  - "B10658 owns Hugging Face scalar similarity scores and Bedrock image_count and query_count usage on the gateway embedding response; B10659 owns Azure AI Entra token acquisition, AWS region environment precedence and the deployment runtime endpoint override for Bedrock and SageMaker embeddings. B10654 lands plain text embeddings for the four providers with an explicit region, a supplied token or key and api_base."
+  - B026, B029, B8331 and B8332 own the provider transforms. Keep chat, streaming and the other embedding providers unchanged.
+  - B10655 covers OpenAI headers and encoding, optional parameter validation and Vertex deployment ids.
+pitfalls:
+  - A mock_response skips dispatch. Use a mock upstream for the four route tests and check what it received.
+  - BedrockOtherOperation::Embedding takes OperationRequest::BedrockOther. Its dispatch rejects a plain OperationRequest::Embedding.
+review_level: standard
+budget:
+  max_changed_lines: 1900
+  max_new_expects: 0

@@ -4,13 +4,12 @@ mod tests;
 use std::sync::Weak;
 
 use async_trait::async_trait;
-use betterlite_core::routes::CallType;
 use betterlite_router_ports::classifier_ports::ClassifierRouter;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_call_contract::error::GenericError;
-use betterlite_sdk::router_completion::types::{AsyncAnswer, AttemptScope, RouterError};
+use betterlite_sdk::router_completion::types::{AsyncAnswer, RouterError};
 
 use self::error::ClassifierRouterError;
 use super::{RouterCalls, router_calls};
@@ -44,11 +43,6 @@ impl ClassifierRouter for SlotClassifierRouter {
         let calls = self
             .calls()
             .map_err(|error| GenericError::from(plain_error(&error.to_string())))?;
-        // Router.aresponses is the generic call with fallbacks; until its executor is registered the call type is unknown
-        let aresponses = <&str>::from(CallType::Aresponses);
-        calls
-            .generic
-            .dispatch_generic_call_type(aresponses, request, &AttemptScope::default())
-            .await
+        calls.call_types.call("aresponses", request).await
     }
 }

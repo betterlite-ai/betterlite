@@ -1,4 +1,8 @@
-use super::convert::EmbeddingArguments;
+use super::call::{Entry, call};
+use super::convert::{EmbeddingArguments, EmbeddingCallWire};
+use super::error::CallFailure;
+use super::session::{EmbeddingSession, secret_text};
+use crate::completion::setup::global_credentials;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::call_helpers::response_metadata::{
     OVERHEAD_MS, RESPONSE_MS, ResponseStamp, TimingMetrics, stamp_response_metadata,
@@ -23,6 +27,45 @@ pub(crate) struct EmbeddingAnswer {
     pub(crate) hidden_params: HiddenParams,
     pub(crate) response_headers: BTreeMap<String, String>,
     pub(crate) response_ms: f64,
+}
+pub(crate) async fn routed_answer(
+    session: &EmbeddingSession,
+    mut wire: EmbeddingCallWire,
+    asynchronous: bool,
+) -> Result<EmbeddingAnswer, CallFailure> {
+    let arguments = &mut wire.arguments;
+    let mock = arguments.mock_response.as_ref().filter(|_| asynchronous);
+    if matches!(mock, Some(Json::Text(text)) if text == "error") {
+        return call(session, wire, Entry::Async).await;
+    }
+    let stamp_provider = mock.is_some();
+    if !stamp_provider && arguments.headers.as_ref().is_none_or(BTreeMap::is_empty) {
+        return call(session, wire, Entry::Sync).await;
+    }
+    let key = secret_text(arguments.api_key.as_ref());
+    let globals = global_credentials(&wire.settings);
+    let resolved = session.resolve(arguments, key.as_ref(), &globals)?;
+    // Gemini reads the router's validated headers during preparation, before the OpenAI header hook.
+    if resolved.provider.slug() == "gemini"
+        && let Some(headers) = arguments.headers.take()
+    {
+        let fields = headers
+            .into_iter()
+            .map(|(name, value)| (name, Json::Text(value)))
+            .collect();
+        arguments
+            .extra
+            .insert("headers".to_owned(), Json::Object(fields));
+    }
+    // Routed mocks need the wrapped metadata and the async provider stamp.
+    let mut answer = call(session, wire, Entry::Sync).await?;
+    if stamp_provider {
+        let provider = Json::Text(resolved.provider.slug().to_owned());
+        answer
+            .hidden_params
+            .insert("custom_llm_provider".to_owned(), provider);
+    }
+    Ok(answer)
 }
 // The values the logging object keeps beside a response.
 pub(crate) struct HiddenFacts<'facts> {

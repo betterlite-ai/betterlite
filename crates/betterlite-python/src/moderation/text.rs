@@ -6,7 +6,9 @@ use super::error::{
 };
 use super::session::{DeploymentFacts, TextSession, declared, secret_text};
 use crate::completion::setup::global_credentials;
+use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_models::decisions::Json;
+use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::completion_chat_bridge::CompletionEndpoint;
 use betterlite_openai::text_completion_execution::log::TracingCompletionLog;
@@ -21,14 +23,50 @@ use betterlite_openai::text_completion_transport::stream::CompletionStream;
 use betterlite_redact::secret::Redactor;
 use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
 use futures_util::StreamExt as _;
+use secrecy::SecretString;
 use serde::Serialize;
+use std::fmt::Display;
 
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub(crate) enum TextAnswer {
-    Text { response: Box<CompletionResponse> },
-    Chunks { chunks: Vec<String> },
-    Chat { messages: Vec<Json> },
+    Text {
+        response: Box<CompletionResponse>,
+    },
+    Chunks {
+        chunks: Vec<String>,
+    },
+    Chat {
+        messages: Vec<Json>,
+    },
+    #[serde(skip)]
+    Pending(Box<(ChatDeployment, TransportRequest)>),
+}
+
+pub(crate) struct StreamBudget {
+    chunks: usize,
+    bytes: usize,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("the text stream exceeds the buffer limit of 4096 chunks or 16 MiB")]
+pub(crate) struct StreamLimit;
+
+impl Default for StreamBudget {
+    fn default() -> Self {
+        Self {
+            chunks: 4096,
+            bytes: TransportLimits::DEFAULT.body_bytes,
+        }
+    }
+}
+
+impl StreamBudget {
+    pub(crate) fn charge(&mut self, bytes: usize) -> Result<(), StreamLimit> {
+        self.chunks = self.chunks.checked_sub(1).ok_or(StreamLimit)?;
+        self.bytes = self.bytes.checked_sub(bytes).ok_or(StreamLimit)?;
+        Ok(())
+    }
 }
 
 pub(crate) async fn call(
@@ -40,11 +78,21 @@ pub(crate) async fn call(
         settings,
     } = wire;
     let globals = global_credentials(&settings);
-    let api_key = secret_text(arguments.api_key.as_ref())
-        .or_else(|| secret_text(settings.api_key.as_ref()))
+    let default_key = secret_text(settings.api_key.as_ref())
         .or_else(|| secret_text(settings.openai_key.as_ref()));
+    prepare(session, arguments, &globals, default_key, false).await
+}
+
+pub(crate) async fn prepare(
+    session: &TextSession,
+    arguments: TextArguments,
+    globals: &GlobalCredentials,
+    default_key: Option<SecretString>,
+    routed: bool,
+) -> Result<TextAnswer, CallFailure> {
+    let api_key = secret_text(arguments.api_key.as_ref()).or(default_key);
     let requested = arguments.model.clone().unwrap_or_default();
-    let resolved = session.resolve(&requested, &arguments, api_key.as_ref(), &globals)?;
+    let resolved = session.resolve(&requested, &arguments, api_key.as_ref(), globals)?;
     let provider = resolved.provider.slug().to_owned();
     let stripped = resolved.model.strip_prefix(&format!("{provider}/"));
     let model = stripped.map_or_else(|| resolved.model.clone(), str::to_owned);
@@ -64,7 +112,7 @@ pub(crate) async fn call(
         model: &model,
         provider: &provider,
         api_key,
-        globals: &globals,
+        globals,
     };
     let deployment = session.resolved(
         &declared(&declared_facts),
@@ -72,7 +120,7 @@ pub(crate) async fn call(
         declared_facts.provider,
         declared_facts.globals,
     )?;
-    answer_for(session, &deployment, &arguments, &facts).await
+    answer_for(session, &deployment, &arguments, &facts, routed).await
 }
 
 // main.py's completion entry answers a mock itself, and sends everything else to the endpoint the deployment names
@@ -81,6 +129,7 @@ async fn answer_for(
     deployment: &ChatDeployment,
     arguments: &TextArguments,
     facts: &CallFacts<'_>,
+    routed: bool,
 ) -> Result<TextAnswer, CallFailure> {
     // a mock entry answers before any provider runs, and the SDK completion entry on the chat path applies it
     let answered = ["mock_response", "mock_tool_calls", "mock_timeout"]
@@ -92,7 +141,7 @@ async fn answer_for(
             .map(|messages| TextAnswer::Chat { messages })
             .map_err(|error| convert_failure(&error, facts));
     }
-    sent_text(session, deployment, arguments, facts).await
+    sent_text(session, deployment, arguments, facts, routed).await
 }
 
 async fn sent_text(
@@ -100,6 +149,7 @@ async fn sent_text(
     deployment: &ChatDeployment,
     arguments: &TextArguments,
     facts: &CallFacts<'_>,
+    routed: bool,
 ) -> Result<TextAnswer, CallFailure> {
     let executor = &session.executor;
     let redactor = &session.redactor;
@@ -109,7 +159,14 @@ async fn sent_text(
         .text_transport(deployment, &request, streamed, &session.agent_hosts)
         .await
         .map_err(|failure| provider_failure(&RawSource::Completion(&failure), facts, redactor))?;
+    transport
+        .optional_params
+        .extend(arguments.provider_options.clone());
     forward_parameters(&request, &mut transport);
+    if routed && streamed {
+        let pending = Box::new((deployment.clone(), transport));
+        return Ok(TextAnswer::Pending(pending));
+    }
     let mut logger = TracingCompletionLog;
     let answer = executor
         .send(CompletionSend {
@@ -148,9 +205,15 @@ async fn collect_stream(
     redactor: &Redactor,
 ) -> Result<Vec<String>, CallFailure> {
     let mut kept: Vec<StreamChunk> = Vec::new();
+    let mut budget = StreamBudget::default();
     while let Some(item) = stream.next().await {
         let chunk =
             item.map_err(|error| provider_failure(&RawSource::Stream(&error), facts, redactor))?;
+        let bytes =
+            serde_json::to_vec(&chunk).map_err(|source| internal_failure(&source, facts))?;
+        budget
+            .charge(bytes.len())
+            .map_err(|limit| internal_failure(&limit, facts))?;
         if !chunk.choices.is_empty() {
             kept.push(chunk);
             continue;
@@ -164,15 +227,18 @@ async fn collect_stream(
     }
     let mut chunks = Vec::with_capacity(kept.len());
     for chunk in kept {
-        let shaped = shaped_chunk(chunk, "").map_err(|source| encode_failure(&source, facts))?;
+        let shaped = shaped_chunk(chunk, "").map_err(|source| internal_failure(&source, facts))?;
         let text =
-            serde_json::to_string(&shaped).map_err(|source| encode_failure(&source, facts))?;
+            serde_json::to_string(&shaped).map_err(|source| internal_failure(&source, facts))?;
         chunks.push(text);
     }
     Ok(chunks)
 }
 
-fn encode_failure(source: &serde_json::Error, facts: &CallFacts<'_>) -> CallFailure {
+fn internal_failure<Source>(source: &Source, facts: &CallFacts<'_>) -> CallFailure
+where
+    Source: Display,
+{
     raised(
         Raised::InternalServer,
         source.to_string(),

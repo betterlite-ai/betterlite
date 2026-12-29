@@ -2,6 +2,11 @@
 
 use std::io::ErrorKind;
 use std::sync::Arc;
+use std::time::Duration;
+
+use betterlite_http::proxy::base_builder;
+use reqwest::{Certificate, Proxy};
+use tokio::fs;
 
 use rstest::rstest;
 use rustls::crypto::aws_lc_rs;
@@ -12,7 +17,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
-use super::TlsFront;
+use super::{Mode, TlsFront};
 use betterlite_oracle_runner::case::UpstreamAnswer;
 use betterlite_oracle_runner::mock::MockProvider;
 use betterlite_oracle_runner::routing_mock_scripts::MockScript;
@@ -29,7 +34,7 @@ const MODELS_REPLY: &str = r#"{"object":"list","data":[]}"#;
 async fn tls_front_serves_the_mock_to_a_client_that_trusts_its_ca(#[case] trust: bool) {
     let answers: Vec<UpstreamAnswer> = Vec::new();
     let provider = MockProvider::start(MockScript::try_from(answers.as_slice()).unwrap()).unwrap();
-    let front = TlsFront::start(provider.address).unwrap();
+    let front = TlsFront::start(provider.address, Mode::Direct).unwrap();
     let mut roots = RootCertStore::empty();
     if trust {
         let authority = CertificateDer::from_pem_file(front.ca_path().unwrap()).unwrap();
@@ -56,4 +61,45 @@ async fn tls_front_serves_the_mock_to_a_client_that_trusts_its_ca(#[case] trust:
     let text = String::from_utf8(reply).unwrap();
     assert!(text.starts_with("HTTP/1.1 200"), "{text}");
     assert!(text.ends_with(MODELS_REPLY), "{text}");
+}
+
+#[tokio::test]
+async fn runway_tunnel_serves_mock() {
+    let answers: Vec<UpstreamAnswer> = Vec::new();
+    let provider = MockProvider::start(MockScript::try_from(answers.as_slice()).unwrap()).unwrap();
+    let front = TlsFront::start(provider.address, Mode::Runway).unwrap();
+    let pem = fs::read(front.ca_path().unwrap()).await.unwrap();
+    let client = base_builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .proxy(Proxy::https(front.base_url.as_str()).unwrap())
+        .tls_certs_only([Certificate::from_pem(&pem).unwrap()])
+        .build()
+        .unwrap();
+    let response = client
+        .get("https://api.dev.runwayml.com/v1/models")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    assert_eq!(response.text().await.unwrap(), MODELS_REPLY);
+}
+
+#[rstest]
+#[case::unrelated("CONNECT example.test:443")]
+#[case::port("CONNECT api.dev.runwayml.com:444")]
+#[case::method("GET /v1/models")]
+#[tokio::test]
+async fn runway_tunnel_refuses(#[case] target: &str) {
+    let answers: Vec<UpstreamAnswer> = Vec::new();
+    let provider = MockProvider::start(MockScript::try_from(answers.as_slice()).unwrap()).unwrap();
+    let front = TlsFront::start(provider.address, Mode::Runway).unwrap();
+    let address = front.base_url.strip_prefix("http://").unwrap();
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    let request =
+        format!("{target} HTTP/1.1\r\nHost: api.dev.runwayml.com\r\nConnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut status = [0_u8; 12];
+    stream.read_exact(&mut status).await.unwrap();
+    assert_eq!(&status, b"HTTP/1.1 403");
 }

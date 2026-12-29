@@ -60,7 +60,7 @@ pub(super) fn services(state: &Arc<ServerState>) -> Routes {
             };
             let snapshot = router.catalog_snapshot();
             router
-                .catalog_queries(&snapshot)
+                .catalog_queries(&snapshot, &router.indexes_snapshot())
                 .lookup
                 .resolve_model_name(Some(id))
         }),

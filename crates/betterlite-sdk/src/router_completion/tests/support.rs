@@ -27,8 +27,8 @@ use crate::call_wrapper::ports::WrapperClock;
 use crate::call_wrapper::state::LoggingHandle;
 use crate::call_wrapper::target::CallTarget;
 use crate::router_completion::ports::{
-    CallCompaction, Compaction, DeploymentClients, ErrorStamps, FallbackRuns, PromptManagement,
-    ReasoningSteps, RouterMetrics, Routing, Schedulers, StreamWrappers,
+    CallCompaction, Compaction, CompletionTimeouts, DeploymentClients, ErrorStamps, FallbackRuns,
+    PromptManagement, ReasoningSteps, RouterMetrics, Routing, Schedulers, StreamWrappers,
 };
 use crate::router_completion::types::{
     AsyncAnswer, AsyncAttempt, AttemptScope, CallCounts, Deployment, DeploymentSlot, FallbackRun,
@@ -501,6 +501,7 @@ pub(super) struct FakeFallbacks {
     pub sync_answer: Mutex<Option<Result<SyncAnswer, RouterError>>>,
     pub run_gate: Mutex<Option<oneshot::Receiver<()>>>,
     pub chains: Mutex<RouterChains>,
+    pub timeouts: Mutex<CompletionTimeouts>,
 }
 
 #[async_trait]
@@ -543,6 +544,10 @@ impl FallbackRuns for FakeFallbacks {
 
     fn router_chains(&self) -> RouterChains {
         lock(&self.chains).clone()
+    }
+
+    fn router_timeouts(&self) -> CompletionTimeouts {
+        *lock(&self.timeouts)
     }
 }
 
@@ -860,6 +865,7 @@ fn fake_fallbacks() -> Arc<FakeFallbacks> {
         sync_answer: Mutex::new(None),
         run_gate: Mutex::new(None),
         chains: Mutex::new(RouterChains::default()),
+        timeouts: Mutex::new(CompletionTimeouts::PACKAGE_DEFAULT),
     })
 }
 

@@ -17,21 +17,29 @@ mod tests;
 mod vector;
 
 use self::assistants::AssistantAdapter;
+use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_router_ports::call_ports::call_types::vector::VectorAdapter;
 use betterlite_router_ports::call_ports::call_types::{Owners, call_types};
 use betterlite_router_ports::call_ports::fallbacks::BlockingFallbacksAdapter;
 use betterlite_router_ports::call_ports::pre_call::{PreCallChecksAdapter, PreCallConfig};
+use betterlite_router_ports::router_source::{CallSource, draw_random};
 use betterlite_sdk::router_call_types::RouterCallTypes;
+use betterlite_server_ops::semantic_cache::routed::RoutedEmbeddings;
 use std::sync::Arc;
+use tokio::time::Instant;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_models::resolution::CatalogTables;
 use betterlite_sdk::router_batch_calls::RouterBatchCalls;
 use betterlite_sdk::router_call_contract::GenericCallExecutor;
 use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_sdk::router_container::container_executors;
 use betterlite_sdk::router_container::sdk::ContainerSdk;
+use betterlite_sdk::router_container::stack::{SessionClock, SessionIds};
 use betterlite_sdk::router_generic::RouterGeneric;
 use betterlite_sdk::router_single_calls::RouterSingleCalls;
+use betterlite_sdk::router_video::client::{VideoClient, pool::Pool};
+use betterlite_sdk::router_video::executor::video_executors;
 
 use self::batch_calls::batch_calls;
 use self::containers::container_sdk;
@@ -42,15 +50,21 @@ use self::executors::passthrough;
 use self::ports::{CallPorts, call_ports};
 use crate::api::agents::collection_routes::processing::AgentRequestProcessing;
 use crate::api::vector_search_routes::router_port::vector_store_executors;
+use crate::app::inference::completion_target::Client;
 use crate::app::inference::fine_tuning::executors::executors as fine_tuning_executors;
 use crate::app::inference::google_agents::GoogleAgents;
 use crate::app::inference::google_sdk_call::GoogleSdkCall;
 use crate::app::inference::google_sdk_call::executors::genai_executors;
 use crate::app::inference::route_ports::rerank_executor;
+use crate::app::inference::router_completion::chat_target::{ChatTarget, Leg};
 // The batch builders also need the settings and counters kept alongside the shared parts.
 use crate::app::inference::router_completion::{
     AssembledCompletion, RouterSeam, proxy_seam, router_completion as completion_parts,
 };
+use crate::routes::embeddings::vertex::calls as embedding_calls;
+use crate::server::chat_setup::entry::RowInputs;
+use crate::shared_ports::cache::embedding::CacheEmbedding;
+use crate::shared_ports::cache::embedding::direct::DirectEmbedding;
 use crate::state::ServerState;
 
 // The call types a generic or single call can name, in lookup order.
@@ -71,6 +85,9 @@ pub struct RouterCalls {
     pub generic: Arc<RouterGeneric>,
     pub call_types: Arc<RouterCallTypes>,
     pub single: Arc<RouterSingleCalls>,
+    // The cache has a single-text executor and shares the live router's clients and limits.
+    pub semantic: Arc<dyn RoutedEmbeddings>,
+    pub embedding: Arc<dyn GenericCallExecutor>,
 }
 
 // built once per process, so every route shares one router with its counters and scheduler
@@ -80,7 +97,14 @@ pub fn router_calls(state: &Arc<ServerState>) -> Result<RouterCalls, RouterCalls
         return Ok(kept.clone());
     }
     let built = calls_over(state, &proxy_seam(state)?, completion_parts(state)?)?;
-    Ok(slot.get_or_init(|| built).clone())
+    Ok(slot
+        .get_or_init(|| {
+            let deps = &state.shared.cache_reinit.deps;
+            let _executor = deps.embedding.set(Arc::clone(&built.embedding));
+            let _previous = deps.routing.set(Arc::downgrade(&built.semantic));
+            built
+        })
+        .clone())
 }
 
 // one router's calls over its seam: the slot passes config.yaml's router and its shared completion, a user_config build its own
@@ -118,6 +142,7 @@ fn assemble(
     let ports = call_ports(state, seam, &completion)?;
     let containers = container_sdk(state);
     let mut listed = container_executors(&containers);
+    listed.extend(video_executors(video_client(state)?.entries()));
     let decisions = Arc::new(server_decisions(state).map_err(RouterCallsError::Decisions)?);
     listed.extend(decisions_executors(&decisions));
     listed.extend(executors);
@@ -130,6 +155,11 @@ fn assemble(
     summary.bind_generic(&generic);
     let agents = GoogleAgents::new(state, &generic, &state.shared.environment)
         .map_err(RouterCallsError::Agents)?;
+    let embedding = cache_executor(state, seam);
+    let semantic = single_calls(
+        &ports,
+        vec![(String::from("aembedding"), Arc::clone(&embedding))],
+    )?;
     let (single, table) = single_and_table(state, ports, Arc::clone(&generic), listed)?;
     Ok(RouterCalls {
         batch: Arc::new(batch),
@@ -141,15 +171,43 @@ fn assemble(
         generic,
         call_types: table,
         single,
+        semantic,
+        embedding,
     })
 }
 
-fn single_and_table(
-    state: &Arc<ServerState>,
-    ports: CallPorts,
-    generic: Arc<RouterGeneric>,
+fn cache_executor(state: &ServerState, seam: &RouterSeam<'_>) -> Arc<dyn GenericCallExecutor> {
+    let executor = &seam.calls.executor;
+    let runtimes = state.embedding_runtimes();
+    let rows = Arc::new(RowInputs::new(
+        seam.config,
+        state.shared.environment.clone(),
+        Arc::clone(&executor.model_cost),
+        Arc::clone(runtimes.azure),
+    ));
+    let direct = DirectEmbedding::new(state, Arc::clone(&rows));
+    let deployments = Arc::new(ChatTarget {
+        client: Arc::new(Client::over_calls(state, Arc::clone(&seam.calls))),
+        rows,
+        leg: Leg::Async,
+    });
+    let calls = embedding_calls(
+        Arc::clone(executor),
+        state.shared.cache_reinit.deps.vertex.clone(),
+        runtimes,
+    );
+    Arc::new(CacheEmbedding {
+        gateway: calls,
+        deployments,
+        direct,
+        redactor: Arc::clone(&state.redactor),
+    })
+}
+
+fn single_calls(
+    ports: &CallPorts,
     executors: CallExecutors,
-) -> Result<(Arc<RouterSingleCalls>, Arc<RouterCallTypes>), RouterCallsError> {
+) -> Result<Arc<RouterSingleCalls>, RouterCallsError> {
     let calls = RouterSingleCalls::new(
         ports.generic.completion.clone(),
         Arc::new(BlockingFallbacksAdapter {
@@ -160,10 +218,19 @@ fn single_and_table(
             source: Arc::clone(&ports.source),
             config: Arc::new(PreCallConfig::default()),
         }),
-        executors.clone(),
+        executors,
     )
     .map_err(RouterCallsError::Executors)?;
-    let single = Arc::new(calls);
+    Ok(Arc::new(calls))
+}
+
+fn single_and_table(
+    state: &Arc<ServerState>,
+    ports: CallPorts,
+    generic: Arc<RouterGeneric>,
+    executors: CallExecutors,
+) -> Result<(Arc<RouterSingleCalls>, Arc<RouterCallTypes>), RouterCallsError> {
+    let single = single_calls(&ports, executors.clone())?;
     let weak = Arc::downgrade(state);
     let owners = Owners {
         fallbacks: ports.fallbacks,
@@ -177,4 +244,32 @@ fn single_and_table(
     let table = call_types(ports.source, generic, &ports.generic, executors, owners)
         .map_err(RouterCallsError::Executors)?;
     Ok((single, table))
+}
+
+fn video_client(state: &ServerState) -> Result<VideoClient, RouterCallsError> {
+    let sections = &state.config.sections;
+    let shared = &state.shared;
+    let mut catalog = CatalogTables::new(Arc::clone(&shared.model_cost));
+    catalog.environment.clone_from(&shared.environment);
+    let pool = Pool::new(&state.config, &shared.environment, &shared.client, None)
+        .map_err(RouterCallsError::Videos)?;
+    Ok(VideoClient {
+        pool,
+        clock: Box::new(SessionClock::start()),
+        ids: Box::new(SessionIds),
+        catalog,
+        redactor: Arc::clone(&state.redactor),
+        timeout_seconds: sections.routing_timeouts.global.seconds,
+        python_router: false,
+        drop_params: sections.drop_params.policy.global_drop_params,
+        settings: sections.resource_sdk_settings.clone(),
+    })
+}
+
+pub(super) fn call_source(executor: &Arc<ChatExecutor>) -> CallSource {
+    let shared = Arc::clone(executor);
+    CallSource {
+        clock: Box::new(Instant::now),
+        random: Box::new(move || draw_random(&shared)),
+    }
 }

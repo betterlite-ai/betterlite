@@ -9,6 +9,7 @@ mod hooks;
 mod hosted;
 pub(super) mod live_secrets;
 mod model_cost;
+mod user_config;
 mod watsonx_reads;
 
 use std::collections::BTreeMap;
@@ -217,6 +218,8 @@ pub(super) fn harness(answer: Answer, reject: Option<Reject>) -> Harness {
             reject,
         }),
         sdk,
+        user_router: Arc::new(user_config::Users::default()),
+        mock_allowed: false,
         router: None,
         detailed_timing: DetailedTiming::default(),
         limits: ApiLimits::default(),

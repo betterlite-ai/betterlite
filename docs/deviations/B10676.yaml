@@ -1,0 +1,6 @@
+task: B10676
+deviations:
+  - what: betterlite removes URL userinfo and fully masks every sensitive query value case-insensitively. LiteLLM searches for lowercase key= and retains the last four characters.
+    why: Failure logs and callbacks can expose complete credentials, including short keys, to log readers.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L541-L545
+kept_bugs: []

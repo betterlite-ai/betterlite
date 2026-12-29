@@ -34,11 +34,11 @@ use crate::router_caches::reads::CooldownReads;
 use crate::router_source::{NoRouter, RouterSource};
 
 const GROUP: &str = r#"{"model_group":"g","deployment":"original"}"#;
-const FIRST: &str = "dep-1";
-const SECOND: &str = "dep-2";
+pub(super) const FIRST: &str = "dep-1";
+pub(super) const SECOND: &str = "dep-2";
 const BODY: &str = r#"{"id":"chat-one","usage":{"total_tokens":17}}"#;
 
-struct Missing;
+pub(super) struct Missing;
 
 impl RouterSource for Missing {
     fn current(&self) -> Result<Arc<ProxyRouter>, NoRouter> {
@@ -46,7 +46,7 @@ impl RouterSource for Missing {
     }
 }
 
-struct Fixed;
+pub(super) struct Fixed;
 
 impl WrapperClock for Fixed {
     fn now(&self) -> DateTime<FixedOffset> {
@@ -58,11 +58,11 @@ impl WrapperClock for Fixed {
     }
 }
 
-fn keys(id: &str) -> UsageKeys {
+pub(super) fn keys(id: &str) -> UsageKeys {
     usage_keys(id, "original", Fixed.now().to_utc())
 }
 
-fn limited() -> CallError {
+pub(super) fn limited() -> CallError {
     let details = RateLimitDetails {
         context: context("provider busy".to_owned(), Some("gpt-4o"), Some("openai")),
         category: RateLimitCategory::VendorRateLimit,
@@ -118,7 +118,7 @@ impl CallTarget for Provider {
     }
 }
 
-fn request(id: &str) -> RequestMap {
+pub(super) fn request(id: &str) -> RequestMap {
     let mut params = RequestMap::new();
     params.insert("model".to_owned(), Json::Text("chat".to_owned()));
     params.insert("metadata".to_owned(), serde_json::from_str(GROUP).unwrap());
@@ -409,7 +409,7 @@ async fn attempts_cost_poll_skips_cooldown_but_still_counts_rpm() {
     assert!(cooling(&callbacks).await.is_empty());
 }
 
-struct Advancing(AtomicBool);
+pub(super) struct Advancing(pub(super) AtomicBool);
 
 impl WrapperClock for Advancing {
     fn now(&self) -> DateTime<FixedOffset> {
