@@ -570,14 +570,12 @@ fn settings_ptu_ids() {
                  "ptu_effective_from":"2025-01-01T00:00:00Z"}}
         ]
     }"#;
-    let environment = BTreeMap::from([
+    let flag = "LITELLM_ENABLE_PTU_COST_ATTRIBUTION";
+    let env = BTreeMap::from([
         ("LITELLM_ENVIRONMENT".to_owned(), "production".to_owned()),
-        (
-            "LITELLM_ENABLE_PTU_COST_ATTRIBUTION".to_owned(),
-            "True".to_owned(),
-        ),
+        (flag.to_owned(), "True".to_owned()),
     ]);
-    let parts = settings::parse_with_environment(settings, environment)
+    let parts = settings::parse_with_environment(settings, env)
         .unwrap()
         .parts;
     assert!(parts.construction.ptu_cost_attribution);
@@ -597,23 +595,15 @@ fn settings_ptu_ids() {
 
 #[test]
 fn settings_generated_id_shape() {
+    let row = r#""model_list":[{"model_name":"m","litellm_params":{}}]"#;
+    let invalid = format!(r#"{{{row},"generated_ids":[1]}}"#);
+    let missing = format!(r#"{{{row},"generated_ids":[]}}"#);
+    let length = "one value per model_list entry";
     assert_field_errors(&[
         (r#"{"generated_ids":false}"#, "generated_ids", "a list"),
-        (
-            r#"{"model_list":[{"model_name":"m","litellm_params":{}}],"generated_ids":[1]}"#,
-            "generated_ids",
-            "a list of strings or nulls",
-        ),
-        (
-            r#"{"generated_ids":["extra"]}"#,
-            "generated_ids",
-            "one value per model_list entry",
-        ),
-        (
-            r#"{"model_list":[{"model_name":"m","litellm_params":{}}],"generated_ids":[]}"#,
-            "generated_ids",
-            "one value per model_list entry",
-        ),
+        (&invalid, "generated_ids", "a list of strings or nulls"),
+        (r#"{"generated_ids":["extra"]}"#, "generated_ids", length),
+        (&missing, "generated_ids", length),
     ]);
 }
 

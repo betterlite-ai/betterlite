@@ -2,12 +2,13 @@ import asyncio
 import json
 from copy import deepcopy
 from typing import Final
+from uuid import UUID
 
 import pytest
 import test_router_class as checks
 from completion_server import GOOD_KEY, GOOD_MODEL, CompletionServer
 from pydantic import JsonValue, TypeAdapter
-from test_router_calls import PROMPT, reply
+from test_router_calls import PROMPT, hidden, reply
 from test_router_class import REFERENCE, deployment_ids, discarding
 from test_router_defaults import PTU_TERMS
 
@@ -15,6 +16,8 @@ from betterlite import Router
 from betterlite.types.router import DeploymentCatalog
 
 FLAG: Final = "LITELLM_ENABLE_PTU_COST_ATTRIBUTION"
+UUID_VERSION: Final = 4
+INVERTED: Final[dict[str, JsonValue]] = {**PTU_TERMS, "ptu_effective_to": "2024-01-01T00:00:00Z"}
 provider = checks.provider
 recorded = checks.recorded
 restore_router_globals = checks.restore_router_globals
@@ -68,40 +71,63 @@ def reservation(organizations: list[JsonValue] | str | None) -> dict[str, JsonVa
     return {"model_name": "reserved", "litellm_params": params, "model_info": PTU_TERMS.copy()}
 
 
-def check_rejected(entries: list[dict[str, JsonValue]], field: str) -> None:
-    with pytest.raises(ValueError, match=field):
+def check_rejected(entries: list[dict[str, JsonValue]], field: str) -> tuple[str, str]:
+    with pytest.raises(ValueError, match=field) as expected:
         REFERENCE.Router(deepcopy(entries))
-    with pytest.raises(ValueError, match=field):
+    with pytest.raises(ValueError, match=field) as actual:
         Router(entries)
+    return str(expected.value), str(actual.value)
 
 
-def test_ptu_empty_organizations(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("terms", [PTU_TERMS, INVERTED])
+def test_ptu_empty_organizations(
+    monkeypatch: pytest.MonkeyPatch, terms: dict[str, JsonValue],
+) -> None:
     monkeypatch.setenv(FLAG, "True")
     entry = reservation([])
+    entry["model_info"] = terms
     with discarding(REFERENCE.Router([deepcopy(entry)])) as reference:
         router = Router([entry])
-        assert router.model_list == reference.model_list == []
-        assert router.model_id_to_deployment_index_map == {}
-        assert reference.model_id_to_deployment_index_map == {}
+        assert deployment_ids(router) == deployment_ids(reference) == ([], {})
+
+
+def test_ptu_null_id(monkeypatch: pytest.MonkeyPatch, provider: CompletionServer) -> None:
+    monkeypatch.setenv(FLAG, "True")
+    entry: dict[str, JsonValue] = {
+        "model_name": "chat", "model_info": {**PTU_TERMS, "id": None, "db_model": True},
+        "litellm_params": {
+            "model": f"openai/{GOOD_MODEL}", "api_base": provider.url, "api_key": GOOD_KEY,
+            "organization": ["east", "west"],
+        },
+    }
+    router = Router([entry], num_retries=0)
+    with discarding(REFERENCE.Router([deepcopy(entry)])) as reference:
+        catalogs: list[Router | checks.ReferenceRouter] = [reference, router]
+        for catalog in catalogs:
+            ids, index = deployment_ids(catalog)
+            east, west = TypeAdapter(list[str]).validate_python(ids)
+            assert UUID(east).version == UUID(west).version == UUID_VERSION
+            assert east != west
+            assert index == {east: 0, west: 1}
+    for key in router.model_id_to_deployment_index_map:
+        assert hidden(reply(router.completion(key, PROMPT)), "model_id") == key
 
 
 @pytest.mark.parametrize("organizations", [None, ["one"], "single"])
+@pytest.mark.parametrize("rate", [0, PTU_TERMS["cost_per_ptu_per_hour"]])
 def test_ptu_missing_id(
-    monkeypatch: pytest.MonkeyPatch, organizations: list[JsonValue] | str | None,
+    monkeypatch: pytest.MonkeyPatch, organizations: list[JsonValue] | str | None, rate: JsonValue,
 ) -> None:
-    monkeypatch.setenv(FLAG, "True")
+    monkeypatch.setenv(FLAG, "True" if rate else " true ")
     entry = reservation(organizations)
-    with pytest.raises(ValueError, match=r"model_info\.id") as expected:
-        REFERENCE.Router([deepcopy(entry)])
-    with pytest.raises(ValueError, match=r"model_info\.id") as actual:
-        Router([entry])
+    entry["model_info"] = {**PTU_TERMS, "cost_per_ptu_per_hour": rate}
+    errors = check_rejected([entry], r"model_info\.id")
     entry["model_info"] = {**PTU_TERMS, "id": "unique"}
     assert reference_id(entry) == "unique"
     assert deployment_ids(Router([entry])) == (["unique"], {"unique": 0})
     entry["model_info"] = {**PTU_TERMS, "db_model": True}
     generated = reference_id(entry)
-    assert generated in str(actual.value)
-    assert generated in str(expected.value)
+    assert all(generated in message for message in errors)
     assert deployment_ids(Router([entry])) == ([generated], {generated: 0})
     monkeypatch.setenv(FLAG, "False")
     entry["model_info"] = PTU_TERMS.copy()
@@ -117,7 +143,7 @@ def test_ptu_duplicate_id(monkeypatch: pytest.MonkeyPatch) -> None:
         router = Router([entry])
         assert deployment_ids(router) == deployment_ids(reference) == (["42", "42"], {"42": 1})
     other = reservation([])
-    other["model_info"] = {"id": 42}
+    other["model_info"] = {**INVERTED, "id": 42}
     check_rejected([entry, other], r"model_info\.id.*42")
 
 
@@ -130,7 +156,7 @@ def test_ptu_unusable_id(monkeypatch: pytest.MonkeyPatch, identifier: str | None
     check_rejected([entry], r"model_info\.id")
 
 
-@pytest.mark.parametrize("flag", [None, "", "1"])
+@pytest.mark.parametrize("flag", [None, "", "1", "False"])
 def test_ptu_default_off(monkeypatch: pytest.MonkeyPatch, flag: str | None) -> None:
     if flag is None:
         monkeypatch.delenv(FLAG, raising=False)
@@ -141,9 +167,7 @@ def test_ptu_default_off(monkeypatch: pytest.MonkeyPatch, flag: str | None) -> N
     assert deployment_ids(Router([entry])) == ([generated], {generated: 0})
 
 
-@pytest.mark.parametrize("field", [
-    "ptu_count", "cost_per_ptu_per_hour", "team_id", "ptu_effective_from",
-])
+@pytest.mark.parametrize("field", list(PTU_TERMS))
 def test_ptu_terms_before_id(monkeypatch: pytest.MonkeyPatch, field: str) -> None:
     monkeypatch.setenv(FLAG, "True")
     entry = reservation(None)
@@ -151,13 +175,6 @@ def test_ptu_terms_before_id(monkeypatch: pytest.MonkeyPatch, field: str) -> Non
     del terms[field]
     entry["model_info"] = terms
     check_rejected([entry], field)
-
-
-def test_ptu_zero_rate(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv(FLAG, " true ")
-    entry = reservation(None)
-    entry["model_info"] = {**PTU_TERMS, "cost_per_ptu_per_hour": 0}
-    check_rejected([entry], r"model_info\.id")
 
 
 def test_ptu_partial_database(monkeypatch: pytest.MonkeyPatch) -> None:
