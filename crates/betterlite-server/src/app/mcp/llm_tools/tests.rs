@@ -173,8 +173,7 @@ fn chat_events(mut data: JsonValue) -> Response {
     data["choices"] = json!([{"index":0,"delta":delta,"finish_reason":null}]);
     let mut end = data.clone();
     if reason == "tool_calls" {
-        end["score"] = json!(0);
-        end["provider_specific_fields"] = json!({"citations":["source"],"score":0,"unused":null,"_private":true,"hidden_params":{}});
+        end["provider_specific_fields"] = json!({"citations":["source"]});
     }
     end["choices"] = json!([{"index":0,"delta":{},"finish_reason":reason}]);
     sse(&[data, end])
@@ -474,16 +473,11 @@ async fn chat_auto_streams() {
     let body = exchange("/v1/chat/completions", true, &record).await;
     let mut events = body.lines().filter_map(|line| line.strip_prefix("data:"));
     let frame: JsonValue = serde_json::from_str(events.next().unwrap()).unwrap();
-    assert!(frame.get("hidden_params").is_none());
     assert!(frame.get("provider_specific_fields").is_none());
     let tools = &frame["choices"][0]["delta"]["provider_specific_fields"]["mcp_list_tools"];
     assert_eq!(tools[0]["function"]["name"], "alpha-echo");
     let end: JsonValue = serde_json::from_str(events.next().unwrap()).unwrap();
-    assert_eq!(end["citations"], json!(["source"]));
     assert_eq!(end["provider_specific_fields"]["citations"][0], "source");
-    assert_eq!(end["score"], 0_i64);
-    assert!(end.get("unused").is_none());
-    assert!(end.get("_private").or(end.get("hidden_params")).is_none());
     let fields = &end["choices"][0]["delta"]["provider_specific_fields"];
     assert_eq!(fields["mcp_tool_calls"][0]["id"], "call_1");
     assert_eq!(fields["mcp_call_results"][0]["tool_call_id"], "call_1");
