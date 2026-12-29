@@ -1,6 +1,7 @@
 mod tests;
 use super::{Ports, ProxyLoggingHooks, ScanSettings};
 use crate::alerting::runtime::error::AlertRuntimeError;
+use crate::api::mcp_rest_tool_execution::flow::hook_context;
 use crate::api::mcp_rest_tools::facts::CallerFacts;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::post_call_hooks::PostCallServices;
@@ -28,9 +29,14 @@ use betterlite_server_mcp::mcp::{
     ops_execution::{guardrails::PostCallGuardrails, types::RequestData},
     tool_listing::alerts::{AlertRequest, AlertSender, AlertType as CatalogAlert},
     tool_listing::catalog::Logging,
-    tool_precheck::{data::synthetic_data, hooks::McpGuardrailHooks as _},
+    tool_precheck::{
+        data::synthetic_data,
+        hooks::{AuthGuardrailsInputs, McpGuardrailHooks},
+        records::{RequestLogger, record_guardrail_evals},
+    },
 };
 use indexmap::IndexMap;
+use opentelemetry::context::FutureExt as _;
 use std::sync::{Arc, PoisonError};
 use std::{collections::BTreeMap, fmt::Display};
 impl AlertSender for Ports {
@@ -169,21 +175,22 @@ fn post_services(ports: &Ports) -> Result<PostCallServices, ProxyHookError> {
         stream_translation: Arc::new(translations),
     })
 }
+pub(super) struct Post<'call>(pub &'call Ports, pub Option<&'call dyn RequestLogger>);
 #[async_trait]
-impl PostCallGuardrails for &Ports {
+impl PostCallGuardrails for Post<'_> {
     async fn post_mcp_call(
         &self,
         result: CallToolResult,
         request_data: &RequestData,
         auth: Option<&UserAPIKeyAuth>,
     ) -> Result<CallToolResult, ProxyHookError> {
-        let logging = &self.hooks.logging;
+        let logging = &self.0.hooks.logging;
         let listed = callbacks(logging).await;
         let capabilities = logging.core.capability_cache.capabilities(&listed);
         if !capabilities.guardrails.has_guardrail {
             return Ok(result);
         }
-        let services = post_services(self)?;
+        let services = post_services(self.0)?;
         let mut request = convert(request_data)?;
         let guarded = Box::pin(post_mcp_call_hook(
             &services,
@@ -192,7 +199,38 @@ impl PostCallGuardrails for &Ports {
             auth,
             &capabilities,
         ))
-        .await?;
-        convert(&guarded)
+        .await;
+        record_guardrail_evals(&request, self.1);
+        convert(&guarded?)
+    }
+}
+
+use betterlite_openai::openai_base_config::Object;
+
+pub(super) struct CallHooks {
+    pub proxy: Arc<ProxyLoggingHooks>,
+    pub logger: Option<Arc<dyn RequestLogger>>,
+}
+#[async_trait]
+impl McpGuardrailHooks for CallHooks {
+    fn auth_guardrails(&self) -> AuthGuardrailsInputs {
+        self.proxy.auth_guardrails()
+    }
+
+    async fn pre_call(
+        &self,
+        key: Option<&UserAPIKeyAuth>,
+        data: &mut Object,
+    ) -> Result<(), ProxyHookError> {
+        let context = hook_context(self.logger.as_ref().map(Arc::clone));
+        self.proxy.pre_call(key, data).with_context(context).await
+    }
+
+    async fn during_call(
+        &self,
+        key: Option<&UserAPIKeyAuth>,
+        data: &mut Object,
+    ) -> Result<(), ProxyHookError> {
+        self.proxy.during_call(key, data).await
     }
 }
