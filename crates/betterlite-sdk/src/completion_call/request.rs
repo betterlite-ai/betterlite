@@ -8,8 +8,9 @@ use betterlite_config::sections::mock_response::failure::MockError;
 use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_core::cost::call_price::CallPriceInput;
 use betterlite_core::cost::call_price::usage::{UsageView, usage_view};
+use betterlite_core::cost::completion::usage::pricing::pricing_usage;
 use betterlite_core::dispatch::Dispatch;
-use betterlite_core::mock::chat::{MAX_MOCK_CHOICES, pricing_counts};
+use betterlite_core::mock::chat::MAX_MOCK_CHOICES;
 use betterlite_core::model_catalog_fetch::header_pairs;
 use betterlite_core::operation::chat::first_message::first_message_has_content;
 use betterlite_core::operation::chat::{
@@ -19,6 +20,7 @@ use betterlite_core::operation::chat::{
 use betterlite_core::operation::{CallResult, Operation};
 use betterlite_core::routes::CallType;
 use betterlite_http::error::HttpError;
+use betterlite_logging::fields::usage::parse::usage_from_mapping;
 use betterlite_models::call_helpers::headers::{
     AdditionalHeaders, HeaderSource, process_response_headers,
 };
@@ -237,7 +239,9 @@ fn append_payloads(
 }
 
 pub(super) fn mock_usage(usage: &Usage) -> Option<UsageView> {
-    let counts = pricing_counts(usage)?;
+    let fields = serde_json::from_value(serde_json::to_value(usage).ok()?).ok()?;
+    let logged = usage_from_mapping(&fields).ok()?;
+    let counts = pricing_usage(&logged).ok()?;
     let mut view = usage_view(&CallPriceInput {
         model: None,
         prompt_tokens: usage.prompt_tokens,

@@ -1,6 +1,5 @@
 use crate::cost::call_price::usage::UsageView;
 use crate::cost::completion::lookup::{CatalogLookup, LookupSettings};
-use crate::cost::completion::usage::pricing::pricing_usage;
 use crate::cost::usage::tiers::resolve_billable_service_tier;
 use betterlite_config::sections::mock_response::failure::MockError;
 use betterlite_config::sections::mock_response::selection::MockPlan;
@@ -9,7 +8,6 @@ use betterlite_config::sections::mock_response::{
     UsageDefaults,
 };
 use betterlite_context::bedrock_model::regions::AmazonBedrockGlobalConfig;
-use betterlite_logging::fields::usage::parse::usage_from_mapping;
 use betterlite_models::billed_tokens::BilledTokenError;
 use betterlite_models::model_metadata_resolution::names::NameNormalizers;
 use betterlite_models::price_lookup::PriceLookup as _;
@@ -17,7 +15,6 @@ use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::source::{CatalogSnapshot as Catalog, CatalogStore as Store};
 use betterlite_models::token_cost::{GenericCostRequest, generic_cost_per_token};
-use betterlite_models::usage_sum::Usage as PricingUsage;
 use betterlite_openai::chat::response::{
     AssistantMessage, ChatChoice, ChatResponse, ChatUsage, MessageProviderFields,
 };
@@ -63,11 +60,6 @@ fn mock_prices(store: Store) -> CatalogLookup {
         },
     };
     CatalogLookup::live(Arc::new(store), settings)
-}
-#[must_use]
-pub fn pricing_counts(usage: &Usage) -> Option<PricingUsage> {
-    let fields = to_value(usage).and_then(from_value).ok()?;
-    pricing_usage(&usage_from_mapping(&fields).ok()?).ok()
 }
 type Cost = Result<Option<Decimal>, BilledTokenError>;
 pub fn stream_cost(first: &Chunk, view: &UsageView, store: Store, tier: Option<&str>) -> Cost {

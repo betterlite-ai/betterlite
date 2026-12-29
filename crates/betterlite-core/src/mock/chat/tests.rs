@@ -6,6 +6,7 @@ use betterlite_config::sections::mock_response::{
     MockChatChoice, MockChatMessage, MockChatObject, MockFunctionCall, MockResponse, MockToolCall,
     MockUsage, UsageDefaults,
 };
+use betterlite_logging::fields::usage::parse::usage_from_mapping;
 use betterlite_models::billed_tokens::BilledTokenError;
 use betterlite_models::cost_usage::CostUsage;
 use betterlite_models::source::CatalogStore;
@@ -22,10 +23,9 @@ use rstest::rstest;
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
-use super::{
-    Cost, DEFAULT_CONTENT, MAX_MOCK_CHOICES, assembled_usage, pricing_counts, response, stream_cost,
-};
+use super::{Cost, DEFAULT_CONTENT, MAX_MOCK_CHOICES, assembled_usage, response, stream_cost};
 use crate::cost::call_price::usage::UsageView;
+use crate::cost::completion::usage::pricing::pricing_usage;
 
 fn catalog_cost(
     first: &StreamChunk,
@@ -33,8 +33,10 @@ fn catalog_cost(
     catalog: CatalogStore,
     tier: Option<&str>,
 ) -> Cost {
+    let fields = serde_json::from_value(serde_json::to_value(usage).unwrap()).unwrap();
+    let logged = usage_from_mapping(&fields).unwrap();
     let view = UsageView {
-        cost: CostUsage::from(&pricing_counts(usage).unwrap()),
+        cost: CostUsage::from(&pricing_usage(&logged).unwrap()),
         extras: PromptExtras::default(),
     };
     stream_cost(first, &view, catalog, tier)
