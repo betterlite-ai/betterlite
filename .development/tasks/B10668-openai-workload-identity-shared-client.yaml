@@ -145,7 +145,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
-  - "Rejecting malformed NO_PROXY hosts the way HTTPX 0.28.1 does at client construction (IDNA labels such as XN--BAD, fullwidth characters, other invalid hostnames): B10679."
+  - "Every NO_PROXY entry shape beyond a plain host, host:port, a leading dot or wildcard and an IP or CIDR (scheme-less :://host, IDNA labels such as XN--BAD, fullwidth or other Unicode characters, other invalid hostnames), accepted or rejected as HTTPX 0.28.1 does: B10679."
   - B10646 owns the moderation adapter, ordinary retry loop and video list behavior. Exercise its existing endpoint tests unchanged.
 pitfalls:
   - The exchange host is auth.openai.com. Apply NO_PROXY separately to each URL and preserve the existing aiohttp fallback and WebSocket rules.
