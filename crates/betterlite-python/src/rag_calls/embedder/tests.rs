@@ -1,6 +1,15 @@
 #![cfg(test)]
 
-use super::*;
+use super::{EmbedError, EmbeddingRecord, EmbeddingSettingsWire, WheelEmbedder, floats};
+
+#[test]
+fn embedder_rejects_a_similarity_score() {
+    let record: EmbeddingRecord =
+        serde_json::from_str(r#"{"object":"embedding","index":0,"embedding":0.5}"#).unwrap();
+    let EmbedError::Failed { model, message } = floats(&record, "similarity").unwrap_err();
+    assert_eq!(model, "similarity");
+    assert_eq!(message, "the provider answered a scalar embedding");
+}
 
 #[test]
 fn request_embedder_takes_the_session_drop_params() {

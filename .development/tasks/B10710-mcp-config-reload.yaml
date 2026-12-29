@@ -1,0 +1,92 @@
+id: B10710
+title: Reuse vacated MCP tool prefixes and start OAuth2 discovery once on config reload
+description: |-
+  B10693 stages MCP configuration in a private registry and rechecks short
+  prefixes against the live registry at publication. With
+  LITELLM_USE_SHORT_MCP_TOOL_PREFIX enabled (off by default), install_config
+  in registry_reload/cleanup.rs adds each new prefix to used but keeps the
+  replaced definition's old reservation. LiteLLM installs each definition
+  before assigning the next prefix.
+
+  Process accepted definitions in load order. As each replaces its live
+  predecessor, release the old prefix only if no other registration owns
+  it. Keep reservations for servers still awaiting replacement and for
+  concurrent publications. Keep the published server prefix, handler
+  names and tool routes in sync.
+
+  With LITELLM_MCP_OAUTH_DISCOVERY_ON_STARTUP off (the default),
+  McpRegistry::stage_config in server_registries/mcp.rs passes the real
+  HTTP fetcher to private discovery slots. ConfigLoader::load primes them
+  before publish_config can cancel them. A provider can receive a second
+  request when install_config primes the live slot. Keep deferred discovery
+  passive during staging. Start it once at publication for each accepted
+  definition that needs it, after checking the load revision and database
+  shadowing. A superseded load must leave live discovery state alone.
+scope:
+  paths:
+    - crates/betterlite-mcp/src/registry_reload/cleanup.rs
+    - crates/betterlite-mcp/src/registry_reload/tests/**
+    - crates/betterlite-server-ops/src/server_registries/mcp.rs
+    - crates/betterlite-server-ops/src/server_registries/mcp/tests.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/utils.py#L90-L97
+    why: Short tool prefixes require an explicit opt-in.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/utils.py#L116-L118
+    why: The first retry for config-129 hashes the same seed as the initial attempt for config-129#1.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2377-L2381
+    why: The combined registry overlays database rows on configured servers by ID.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L6853-L6860
+    why: A database reload drops departed rows from the registry used by the next config load.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2415-L2416
+    why: The manager visits configuration entries in mapping order.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2679-L2697
+    why: Each new server replaces its predecessor before tool registration and the next collision check.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L5455-L5467
+    why: Only prefixes held by other servers in the current registry force a rehash.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2510-L2519
+    why: Deferred discovery skips the inline metadata fetch during config loading.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2703-L2707
+    why: The manager primes discovery after installing the configured servers and hydrating clients.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2205-L2240
+    why: Callers share the discovery task for a slot while it runs, during backoff and after success.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L4968-L4980
+    why: Discovery probes the server URL once per attempt before looking up well-known documents.
+dod:
+  - text: >-
+      config_reuses_vacated_prefix enables short prefixes. Start with
+      database server config-2 holding HwV and configured server config-129
+      holding o5V. Remove config-2, then call install_config once with
+      config-129 followed by the literal ID config-129#1, both exposing
+      read. Assert config-129 moves to HwV and config-129#1 takes o5V.
+      Verify HwV-read and o5V-read have the respective handlers and routes,
+      with no handler or route for kzJ-read.
+    proof: [vacated-prefix]
+  - text: >-
+      config_discovers_once stages one OAuth2 server with unresolved
+      endpoints and deferred discovery. Use a mock provider that counts
+      GETs to the configured server URL. After stage_config returns,
+      drain tracked work before publication and assert zero requests.
+      Reopen the tracker, call publish_config on that load and drain again.
+      Assert exactly one request in total using the same counter.
+    proof: [discovery-once]
+checks:
+  optional: []
+  commands:
+    - id: vacated-prefix
+      run: cargo nextest run --locked -p betterlite-mcp --no-tests=fail -E 'test(/^registry_reload::tests::config_reuses_vacated_prefix$/)'
+      why: Separate loads rebuild the reservation map and hide the stale prefix.
+    - id: discovery-once
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^server_registries::mcp::tests::config_discovers_once$/)'
+      why: A live slot assertion alone misses requests sent by the private registry.
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - Preserve B10693's handler ownership, route precedence and database reload behavior.
+  - Leave prefix hashing, explicit startup discovery, metadata validation and retry policy unchanged.
+pitfalls:
+  - Dropping all replaced IDs from used up front can give an earlier definition a prefix that a later server still holds.
+  - Reuse the upstream fixture in mcp/tests.rs with /tool as the server URL path so well-known probes do not inflate the count.
+  - Waiting for tracked tasks between phases exposes early requests even when cancellation usually wins the race.
+budget: {max_changed_lines: 300, max_new_expects: 0}
+review_level: security
