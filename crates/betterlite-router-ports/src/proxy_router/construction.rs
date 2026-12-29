@@ -180,7 +180,6 @@ pub(super) fn build_catalog(
 pub struct RouterCosts {
     pub history: Memberships,
     pub providers: ModelCatalog,
-    pub overlap: ModelCatalog,
     pub snapshot: Arc<CatalogSnapshot>,
     pub map: Arc<ModelCostMap>,
     pub fast_mode: Arc<RawCatalog>,
@@ -191,14 +190,9 @@ impl RouterCosts {
     pub fn resolution<'call>(
         &'call self,
         lookup: &'call CatalogLookup,
-        model: &str,
     ) -> ResolutionContext<'call> {
         let mut context = lookup.resolution(&self.snapshot);
-        context.catalog = if self.overlap.entries.contains_key(model) {
-            &self.overlap
-        } else {
-            &self.providers
-        };
+        context.catalog = &self.providers;
         context
     }
 }
@@ -217,11 +211,10 @@ pub(super) fn registered_cost_map(
     let fast_mode: RawCatalog = serde_json::from_slice(&bytes)?;
     let sets = &registry.provider_sets.sets;
     let history = memberships(previous, sets, catalog, sets);
-    let (providers, overlap) = provider_catalog(&snapshot.catalog, &history);
+    let providers = provider_catalog(&snapshot.catalog, &history);
     Ok(Arc::new(RouterCosts {
         history,
         providers,
-        overlap,
         snapshot,
         map: Arc::new(cost_map),
         fast_mode: Arc::new(fast_mode),

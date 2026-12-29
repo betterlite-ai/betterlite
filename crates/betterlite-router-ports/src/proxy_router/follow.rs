@@ -37,10 +37,23 @@ use super::model_info::{RouterMetadata, RouterModelInfo, live_snapshot::LiveCost
 use super::parameters::{provider_catalog, refresh_name};
 use super::router::ProxyRouter;
 
-type Replay = (ModelCatalog, Arc<ModelCatalog>);
 type UpdateError = CatalogError<NoFetchError>;
 type Environment<'call, 'resolution> =
     RegistrationEnvironment<'call, RouterModelInfo<'call, 'resolution>, NoFetch>;
+
+struct Replay<'call> {
+    router: &'call ProxyRouter,
+    snapshot: &'call CatalogSnapshot,
+    providers: ModelCatalog,
+}
+
+impl Replay<'_> {
+    fn resolution(&self) -> ResolutionContext<'_> {
+        let mut context = self.router.lookup.resolution(self.snapshot);
+        context.catalog = &self.providers;
+        context
+    }
+}
 
 // Stage the rebuild beside the installed registry so a failed read cannot leave a partial replay.
 pub(super) fn follow_snapshot(
@@ -56,7 +69,6 @@ pub(super) fn follow_snapshot(
     let prior = &router.costs().history;
     let sets = &next.provider_sets.sets;
     let history = memberships(prior, sets, &published, &registry.provider_sets.sets);
-    let (providers, overlap) = provider_catalog(&snapshot.catalog, &history);
     let live = LiveCostSnapshot::new(None, MODEL_INFO_CAPACITY);
     let lookup = RouterModelInfo {
         cost_map: &snapshot.cost_map,
@@ -67,8 +79,12 @@ pub(super) fn follow_snapshot(
         metadata: &RouterMetadata::CostMapOnly,
     };
     let mut catalog = Arc::clone(&published);
-    let views = (providers, Arc::new(overlap));
-    let replay = rebuild(router, &mut next, &mut catalog, &lookup, views);
+    let view = Replay {
+        router,
+        snapshot,
+        providers: provider_catalog(&snapshot.catalog, &history),
+    };
+    let replay = rebuild(view, &mut next, &mut catalog, &lookup);
     replay
         .now_or_never()
         .ok_or(ProxyRouterError::ConstructionPending)??;
@@ -112,12 +128,12 @@ fn update_indexes(router: &ProxyRouter, catalog: &DeploymentCatalog) {
 }
 
 async fn rebuild(
-    router: &ProxyRouter,
+    mut view: Replay<'_>,
     registry: &mut ModelRegistry,
     catalog: &mut Arc<DeploymentCatalog>,
     lookup: &RouterModelInfo<'_, '_>,
-    mut views: Replay,
 ) -> Result<(), UpdateError> {
+    let router = view.router;
     let environment = RegistrationEnvironment {
         lookup,
         fetcher: &NO_FETCH,
@@ -132,7 +148,7 @@ async fn rebuild(
         let policy = ConfigPolicy {
             environment: router.environment.as_deref(),
             timezones: router.timezones.clone(),
-            resolution: &project(lookup.resolution, &views.0, None),
+            resolution: &view.resolution(),
         };
         let mut construction = Construction {
             registry,
@@ -144,22 +160,7 @@ async fn rebuild(
         };
         retry(Arc::make_mut(catalog), &mut construction).await?;
     }
-    reapply(registry, &environment, catalog, &pricing, &mut views).await
-}
-
-pub(super) fn project<'call>(
-    base: &'call ResolutionContext<'_>,
-    catalog: &'call ModelCatalog,
-    model: Option<&str>,
-) -> ResolutionContext<'call> {
-    let use_catalog = model.is_none_or(|key| catalog.entries.contains_key(key));
-    ResolutionContext {
-        catalog: if use_catalog { catalog } else { base.catalog },
-        registry: base.registry.clone(),
-        globals: base.globals.clone(),
-        policies: base.policies.clone(),
-        ..*base
-    }
+    reapply(registry, &environment, catalog, &pricing, &mut view).await
 }
 
 async fn replay_price(
@@ -167,19 +168,21 @@ async fn replay_price(
     environment: &Environment<'_, '_>,
     pricing: &PricingInputs,
     spec: &DeploymentSpec,
-    views: &mut Replay,
+    view: &mut Replay<'_>,
 ) -> Result<(), DeploymentPricingError<NoFetchError>> {
-    let (providers, overlap) = views;
     let target = Deployment::read(&spec.litellm_params, &spec.model_info)?.target;
     // Consult registrations made by preceding rows for both names this payload can price.
     let tier = cost_map_backend_model(&spec.litellm_params, &spec.model_info);
     for model in [Some(target.model), tier].into_iter().flatten() {
-        refresh_name(providers, &registry.provider_sets.sets, model);
+        refresh_name(&mut view.providers, &registry.provider_sets.sets, model);
     }
-    let provider = target.custom_llm_provider.map(str::to_owned);
+    let metadata = match target.custom_llm_provider {
+        Some(provider) => RouterMetadata::Declared(provider.to_owned()),
+        None => RouterMetadata::CostMapOnly,
+    };
     let lookup = RouterModelInfo {
-        resolution: &project(environment.lookup.resolution, providers, None),
-        metadata: &RouterMetadata::Replay(provider, Arc::clone(overlap)),
+        resolution: &view.resolution(),
+        metadata: &metadata,
         ..*environment.lookup
     };
     // BackendSource otherwise folds the declaration into both backend names before lookup.
@@ -197,11 +200,11 @@ async fn reapply(
     environment: &Environment<'_, '_>,
     catalog: &DeploymentCatalog,
     pricing: &PricingInputs,
-    views: &mut Replay,
+    view: &mut Replay<'_>,
 ) -> Result<(), UpdateError> {
     // An ID can itself be another deployment's backend key. Keep each pair in catalog order.
     for spec in &catalog.models {
-        let registered = replay_price(registry, environment, pricing, spec, views).await;
+        let registered = replay_price(registry, environment, pricing, spec, view).await;
         match registered {
             Ok(()) => {}
             Err(DeploymentPricingError::Read(error)) => {

@@ -484,10 +484,10 @@ fn follow_pricing_cache_clear() {
     let costs = router.costs();
     let prices = RouterModelInfo {
         cost_map: &costs.map,
-        resolution: &costs.resolution(&router.lookup, "custom"),
+        resolution: &costs.resolution(&router.lookup),
         hf: &router.hf,
         snapshot: &live,
-        metadata: &RouterMetadata::Replay(Some("openai".to_owned()), Arc::default()),
+        metadata: &RouterMetadata::Declared("openai".to_owned()),
     };
     router.model_info("mistral/x", None).unwrap();
     assert_eq!(live.metadata_caches.full.cache_info().currsize, 1);

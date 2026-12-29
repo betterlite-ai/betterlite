@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, PoisonError};
 
 use betterlite_config::sections::routing_groups::RoutingGroupSettings;
 use betterlite_core::cost::completion::lookup::{
@@ -40,7 +40,7 @@ use super::indexes::RouterIndexes;
 use super::model_info::{RouterMetadata, RouterModelInfo, live_snapshot::LiveCostSnapshot};
 use super::parameters::expanded;
 use super::parts::RouterParts;
-use super::router::{InferredProvider, ProxyRouter, RouterSources};
+use super::router::{InferredProvider, LiveCosts, ProxyRouter, RouterSources};
 
 impl fmt::Debug for ProxyRouter {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -178,13 +178,10 @@ fn model_cost_lookup(sources: RouterSources, parts: &RouterParts) -> ModelCostLo
 }
 
 // litellm's inferred_provider behind the wildcard lookup's closure.
-pub(super) fn inferred_names(
-    lookup: Arc<ModelCostLookup>,
-    costs: Arc<RwLock<Arc<RouterCosts>>>,
-) -> InferredProvider {
+pub(super) fn inferred_names(lookup: Arc<ModelCostLookup>, costs: LiveCosts) -> InferredProvider {
     Box::new(move |model: &str| {
         let installed = Arc::clone(&costs.read().unwrap_or_else(PoisonError::into_inner));
-        let resolution = installed.resolution(&lookup, model);
+        let resolution = installed.resolution(&lookup);
         inferred_provider(model, &resolution).map(|provider| provider.slug().to_owned())
     })
 }

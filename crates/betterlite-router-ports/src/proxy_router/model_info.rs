@@ -5,8 +5,6 @@ use std::sync::{Arc, MutexGuard, PoisonError};
 use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::self_hosted_metadata::{SelfHostedCredentials, SelfHostedMetadata};
-use betterlite_models::catalog::ModelCatalog;
-use betterlite_models::decisions::Json;
 use betterlite_models::full_model_metadata::cache::{MetadataCaches, ModelInfoCache};
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_metadata_resolution::MetadataRequest;
@@ -22,11 +20,9 @@ use betterlite_router::deployment_model_info::discovery::CatalogSnapshot;
 use betterlite_router::deployment_model_info::metadata::{
     ModelMetadataSource, RouterMetadata as InstalledRouterMetadata,
 };
-use betterlite_router::model_catalog_lookup::fields::text;
 use futures_util::FutureExt as _;
 
 use super::construction::RouterCosts;
-use super::follow::project;
 use super::router::ProxyRouter;
 use live_snapshot::LiveCostSnapshot;
 use record::{RecordTables, full_model_info};
@@ -51,7 +47,7 @@ pub enum RouterMetadata {
     // boxed to satisfy the denied clippy::large_enum_variant lint
     SelfHosted(Box<SelfHostedLookups>),
     CostMapOnly,
-    Replay(Option<String>, Arc<ModelCatalog>),
+    Declared(String),
 }
 
 // The full and helper metadata caches, both sized to one capacity.
@@ -86,27 +82,28 @@ impl ModelInfoLookup for RouterModelInfo<'_, '_> {
         keys: &mut ModelCostKeys,
     ) -> Option<JsonObject> {
         keys.lowercase_index = None;
-        let alternate;
-        let (resolution, provider) =
-            if let RouterMetadata::Replay(declared, overlap) = self.metadata {
-                alternate = project(self.resolution, overlap, Some(model));
-                (&alternate, declared.as_deref())
-            } else {
-                (self.resolution, None)
-            };
+        let custom_llm_provider = match self.metadata {
+            RouterMetadata::Declared(provider) => Some(provider.as_str()),
+            RouterMetadata::SelfHosted(_) | RouterMetadata::CostMapOnly => None,
+        };
         let request = MetadataRequest {
             model,
-            custom_llm_provider: provider,
+            custom_llm_provider,
             api_base: None,
             api_key: None,
         };
-        let static_cost =
-            static_cost_entries(model, provider, resolution, self.cost_map, model_cost);
+        let static_cost = static_cost_entries(
+            model,
+            custom_llm_provider,
+            self.resolution,
+            self.cost_map,
+            model_cost,
+        );
         let tables = ModelInfoTables {
             record: RecordTables {
                 cost_map: self.cost_map,
                 model_cost: &static_cost,
-                resolution,
+                resolution: self.resolution,
                 hf: self.hf,
             },
             metadata: self.metadata,
@@ -144,24 +141,10 @@ impl<'router, 'view> InstalledRouter<'router, 'view> {
             .registry
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let costs = router.costs();
-        let mut snapshot = router.catalog_snapshot();
-        // Groups share one resolver. Apply the Azure tie-breaker only to their private deployment view.
-        if !costs.overlap.entries.is_empty() {
-            for row in &mut Arc::make_mut(&mut snapshot).models {
-                let params = &mut row.litellm_params;
-                if let Some(model) = text(params, "model")
-                    && costs.overlap.entries.contains_key(model)
-                {
-                    let openai = Json::Text("openai".to_owned());
-                    params.insert("custom_llm_provider".to_owned(), openai);
-                }
-            }
-        }
         Self {
-            costs,
+            costs: router.costs(),
             context: OnceCell::new(),
-            snapshot,
+            snapshot: router.catalog_snapshot(),
             resolution: router.lookup.resolution(&router.lookup_snapshot),
             discovery: &router.discovery,
             source: RouterModelMetadata { router },
@@ -180,7 +163,7 @@ impl<'router, 'view> InstalledRouter<'router, 'view> {
     {
         let resolution = self
             .context
-            .get_or_init(|| self.costs.resolution(&self.source.router.lookup, ""));
+            .get_or_init(|| self.costs.resolution(&self.source.router.lookup));
         InstalledRouterMetadata {
             snapshot: catalog,
             discovery: self.discovery,
@@ -204,13 +187,7 @@ impl ModelMetadataSource for RouterModelMetadata<'_> {
         model: &str,
         keys: &mut ModelCostKeys,
     ) -> Result<Option<JsonObject>, Infallible> {
-        // Supplied deployments bypass the group rows and need the provider-prefixed metadata key.
-        let overlap = &self.router.costs().overlap;
-        let key = overlap
-            .entries
-            .contains_key(model)
-            .then(|| format!("openai/{model}"));
-        Ok(router_model_info(self.router, key.as_deref().unwrap_or(model), None, keys).await)
+        Ok(router_model_info(self.router, model, None, keys).await)
     }
 }
 
@@ -246,7 +223,7 @@ async fn router_model_info(
         api_base: None,
         api_key: None,
     };
-    let resolution = costs.resolution(&router.lookup, model);
+    let resolution = costs.resolution(&router.lookup);
     let static_cost = snapshot.entries.as_deref().unwrap_or(&costs.map.entries);
     let tables = ModelInfoTables {
         record: RecordTables {
@@ -277,7 +254,7 @@ async fn model_info_from_tables(
             };
             full_model_info(&tables.record, &dynamic, request, keys, caches).await
         }
-        RouterMetadata::CostMapOnly | RouterMetadata::Replay(..) => {
+        RouterMetadata::CostMapOnly | RouterMetadata::Declared(_) => {
             full_model_info(&tables.record, &NoDynamicMetadata, request, keys, caches).await
         }
     }
