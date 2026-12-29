@@ -3,8 +3,11 @@ use std::mem;
 use std::sync::{Arc, PoisonError};
 
 use betterlite_context::bedrock_model::get_bedrock_base_model;
+use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::lookup::cost_map_keys::cost_map_backend_model;
 use betterlite_models::model_registration::error::RegistrationWarning;
 use betterlite_models::model_registration::{ModelRegistry, RegistrationEnvironment};
+use betterlite_models::resolution::ResolutionContext;
 use betterlite_models::source::CatalogSnapshot;
 use betterlite_router::catalog_updates::admission::{admit_provider, normalize};
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
@@ -30,13 +33,14 @@ use super::construction::{
 };
 use super::error::ProxyRouterError;
 use super::memberships;
-use super::model_info::{PriceLookup, RouterModelInfo, live_snapshot::LiveCostSnapshot};
-use super::parameters::provider_catalog;
+use super::model_info::{RouterMetadata, RouterModelInfo, live_snapshot::LiveCostSnapshot};
+use super::parameters::{provider_catalog, refresh_name};
 use super::router::ProxyRouter;
 
+type Replay = (ModelCatalog, Arc<ModelCatalog>);
 type UpdateError = CatalogError<NoFetchError>;
-type Lookup<'call, 'view> = RouterModelInfo<'call, 'view, PriceLookup<'call>>;
-type Environment<'call, 'view> = RegistrationEnvironment<'call, Lookup<'call, 'view>, NoFetch>;
+type Environment<'call, 'resolution> =
+    RegistrationEnvironment<'call, RouterModelInfo<'call, 'resolution>, NoFetch>;
 
 // Stage the rebuild beside the installed registry so a failed read cannot leave a partial replay.
 pub(super) fn follow_snapshot(
@@ -51,26 +55,20 @@ pub(super) fn follow_snapshot(
         .unwrap_or_else(PoisonError::into_inner);
     let prior = &router.costs().history;
     let sets = &next.provider_sets.sets;
-    let history = memberships(prior, sets, &snapshot.catalog, &published, registry);
+    let history = memberships(prior, sets, &published, &registry.provider_sets.sets);
     let (providers, overlap) = provider_catalog(&snapshot.catalog, &history);
-    let mut resolution = router.lookup.resolution(snapshot);
-    resolution.catalog = &providers;
-    let mut azure = router.lookup.resolution(snapshot);
-    azure.catalog = &overlap;
     let live = LiveCostSnapshot::new(None, MODEL_INFO_CAPACITY);
     let lookup = RouterModelInfo {
         cost_map: &snapshot.cost_map,
-        resolution: &resolution,
+        resolution: &router.lookup.resolution(snapshot),
         hf: &router.hf,
         snapshot: &live,
         // A reload cannot wait on a self-hosted metadata request while it holds the registry lock.
-        metadata: &PriceLookup {
-            azure: &azure,
-            provider: None,
-        },
+        metadata: &RouterMetadata::CostMapOnly,
     };
     let mut catalog = Arc::clone(&published);
-    let replay = rebuild(router, &mut next, &mut catalog, &lookup);
+    let views = (providers, Arc::new(overlap));
+    let replay = rebuild(router, &mut next, &mut catalog, &lookup, views);
     replay
         .now_or_never()
         .ok_or(ProxyRouterError::ConstructionPending)??;
@@ -117,7 +115,8 @@ async fn rebuild(
     router: &ProxyRouter,
     registry: &mut ModelRegistry,
     catalog: &mut Arc<DeploymentCatalog>,
-    lookup: &Lookup<'_, '_>,
+    lookup: &RouterModelInfo<'_, '_>,
+    mut views: Replay,
 ) -> Result<(), UpdateError> {
     let environment = RegistrationEnvironment {
         lookup,
@@ -133,7 +132,7 @@ async fn rebuild(
         let policy = ConfigPolicy {
             environment: router.environment.as_deref(),
             timezones: router.timezones.clone(),
-            resolution: lookup.resolution,
+            resolution: &project(lookup.resolution, &views.0, None),
         };
         let mut construction = Construction {
             registry,
@@ -145,7 +144,22 @@ async fn rebuild(
         };
         retry(Arc::make_mut(catalog), &mut construction).await?;
     }
-    reapply(registry, &environment, catalog, &pricing).await
+    reapply(registry, &environment, catalog, &pricing, &mut views).await
+}
+
+pub(super) fn project<'call>(
+    base: &'call ResolutionContext<'_>,
+    catalog: &'call ModelCatalog,
+    model: Option<&str>,
+) -> ResolutionContext<'call> {
+    let use_catalog = model.is_none_or(|key| catalog.entries.contains_key(key));
+    ResolutionContext {
+        catalog: if use_catalog { catalog } else { base.catalog },
+        registry: base.registry.clone(),
+        globals: base.globals.clone(),
+        policies: base.policies.clone(),
+        ..*base
+    }
 }
 
 async fn replay_price(
@@ -153,13 +167,19 @@ async fn replay_price(
     environment: &Environment<'_, '_>,
     pricing: &PricingInputs,
     spec: &DeploymentSpec,
+    views: &mut Replay,
 ) -> Result<(), DeploymentPricingError<NoFetchError>> {
+    let (providers, overlap) = views;
     let target = Deployment::read(&spec.litellm_params, &spec.model_info)?.target;
+    // Consult registrations made by preceding rows for both names this payload can price.
+    let tier = cost_map_backend_model(&spec.litellm_params, &spec.model_info);
+    for model in [Some(target.model), tier].into_iter().flatten() {
+        refresh_name(providers, &registry.provider_sets.sets, model);
+    }
+    let provider = target.custom_llm_provider.map(str::to_owned);
     let lookup = RouterModelInfo {
-        metadata: &PriceLookup {
-            provider: target.custom_llm_provider,
-            azure: environment.lookup.metadata.azure,
-        },
+        resolution: &project(environment.lookup.resolution, providers, None),
+        metadata: &RouterMetadata::Replay(provider, Arc::clone(overlap)),
         ..*environment.lookup
     };
     // BackendSource otherwise folds the declaration into both backend names before lookup.
@@ -177,10 +197,11 @@ async fn reapply(
     environment: &Environment<'_, '_>,
     catalog: &DeploymentCatalog,
     pricing: &PricingInputs,
+    views: &mut Replay,
 ) -> Result<(), UpdateError> {
     // An ID can itself be another deployment's backend key. Keep each pair in catalog order.
     for spec in &catalog.models {
-        let registered = replay_price(registry, environment, pricing, spec).await;
+        let registered = replay_price(registry, environment, pricing, spec, views).await;
         match registered {
             Ok(()) => {}
             Err(DeploymentPricingError::Read(error)) => {
@@ -204,7 +225,7 @@ async fn reapply(
 
 async fn retry(
     catalog: &mut DeploymentCatalog,
-    construction: &mut Construction<'_, Lookup<'_, '_>, NoFetch, ConfigPolicy<'_, '_>>,
+    construction: &mut Construction<'_, RouterModelInfo<'_, '_>, NoFetch, ConfigPolicy<'_, '_>>,
 ) -> Result<(), UpdateError> {
     let resolution = construction.policy.resolution;
     for input in mem::take(&mut catalog.provider_unresolved) {

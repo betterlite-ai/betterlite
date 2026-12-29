@@ -5,6 +5,7 @@ use std::sync::{Arc, MutexGuard, PoisonError};
 use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::self_hosted_metadata::{SelfHostedCredentials, SelfHostedMetadata};
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::full_model_metadata::cache::{MetadataCaches, ModelInfoCache};
 use betterlite_models::model_catalog_keys::ModelCostKeys;
@@ -25,6 +26,7 @@ use betterlite_router::model_catalog_lookup::fields::text;
 use futures_util::FutureExt as _;
 
 use super::construction::RouterCosts;
+use super::follow::project;
 use super::router::ProxyRouter;
 use live_snapshot::LiveCostSnapshot;
 use record::{RecordTables, full_model_info};
@@ -49,6 +51,7 @@ pub enum RouterMetadata {
     // boxed to satisfy the denied clippy::large_enum_variant lint
     SelfHosted(Box<SelfHostedLookups>),
     CostMapOnly,
+    Replay(Option<String>, Arc<ModelCatalog>),
 }
 
 // The full and helper metadata caches, both sized to one capacity.
@@ -67,36 +70,15 @@ struct ModelInfoTables<'call, 'resolution> {
     known: &'call dyn KnownModelNames,
 }
 // litellm.get_model_info for the deployments being built, over the adopted cost map.
-pub(super) struct RouterModelInfo<'call, 'resolution, Source = RouterMetadata> {
+pub(super) struct RouterModelInfo<'call, 'resolution> {
     pub(super) cost_map: &'call ModelCostMap,
     pub(super) resolution: &'call ResolutionContext<'resolution>,
     pub(super) hf: &'call HfConfigClient<NoHfConfig>,
     pub(super) snapshot: &'call LiveCostSnapshot,
-    pub(super) metadata: &'call Source,
+    pub(super) metadata: &'call RouterMetadata,
 }
 
-pub(super) trait RegistrationSource: Sync {
-    fn source(&self) -> (&RouterMetadata, Option<&PriceLookup<'_>>);
-}
-
-impl RegistrationSource for RouterMetadata {
-    fn source(&self) -> (&Self, Option<&PriceLookup<'_>>) {
-        (self, None)
-    }
-}
-
-pub(super) struct PriceLookup<'call> {
-    pub(super) azure: &'call ResolutionContext<'call>,
-    pub(super) provider: Option<&'call str>,
-}
-
-impl RegistrationSource for PriceLookup<'_> {
-    fn source(&self) -> (&RouterMetadata, Option<&PriceLookup<'_>>) {
-        (&RouterMetadata::CostMapOnly, Some(self))
-    }
-}
-
-impl<Source: RegistrationSource> ModelInfoLookup for RouterModelInfo<'_, '_, Source> {
+impl ModelInfoLookup for RouterModelInfo<'_, '_> {
     async fn get_model_info(
         &self,
         model: &str,
@@ -104,11 +86,14 @@ impl<Source: RegistrationSource> ModelInfoLookup for RouterModelInfo<'_, '_, Sou
         keys: &mut ModelCostKeys,
     ) -> Option<JsonObject> {
         keys.lowercase_index = None;
-        let (metadata, pricing) = self.metadata.source();
-        let provider = pricing.and_then(|price| price.provider);
-        let resolution = pricing
-            .filter(|price| price.azure.catalog.entries.contains_key(model))
-            .map_or(self.resolution, |price| price.azure);
+        let alternate;
+        let (resolution, provider) =
+            if let RouterMetadata::Replay(declared, overlap) = self.metadata {
+                alternate = project(self.resolution, overlap, Some(model));
+                (&alternate, declared.as_deref())
+            } else {
+                (self.resolution, None)
+            };
         let request = MetadataRequest {
             model,
             custom_llm_provider: provider,
@@ -124,7 +109,7 @@ impl<Source: RegistrationSource> ModelInfoLookup for RouterModelInfo<'_, '_, Sou
                 resolution,
                 hf: self.hf,
             },
-            metadata,
+            metadata: self.metadata,
             known: model_cost,
         };
         // registration reads keep their own empty caches; each registration clears the router's read caches
@@ -219,7 +204,13 @@ impl ModelMetadataSource for RouterModelMetadata<'_> {
         model: &str,
         keys: &mut ModelCostKeys,
     ) -> Result<Option<JsonObject>, Infallible> {
-        Ok(router_model_info(self.router, model, None, keys).await)
+        // Supplied deployments bypass the group rows and need the provider-prefixed metadata key.
+        let overlap = &self.router.costs().overlap;
+        let key = overlap
+            .entries
+            .contains_key(model)
+            .then(|| format!("openai/{model}"));
+        Ok(router_model_info(self.router, key.as_deref().unwrap_or(model), None, keys).await)
     }
 }
 
@@ -286,7 +277,7 @@ async fn model_info_from_tables(
             };
             full_model_info(&tables.record, &dynamic, request, keys, caches).await
         }
-        RouterMetadata::CostMapOnly => {
+        RouterMetadata::CostMapOnly | RouterMetadata::Replay(..) => {
             full_model_info(&tables.record, &NoDynamicMetadata, request, keys, caches).await
         }
     }

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use betterlite_context::bedrock_model::get_bedrock_base_model;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::{
-    JsonObject, ModelInfoLookup as _, ModelRegistry, RegistrationEnvironment,
+    JsonObject, ModelInfoLookup as _, RegistrationEnvironment,
 };
 use betterlite_models::provider_model_sets::ProviderModelSet;
 use betterlite_models::source::CatalogStore;
@@ -21,7 +21,7 @@ use serde_json::Number;
 use super::{candidates, group, parts, price, snapshot, swap};
 use crate::proxy_router::construction::NO_FETCH;
 use crate::proxy_router::model_info::{
-    PriceLookup, RouterMetadata, RouterModelInfo, RouterModelInfoLookup as _,
+    RouterMetadata, RouterModelInfo, RouterModelInfoLookup as _,
 };
 use crate::proxy_router::pre_call_inputs::RouterTokenLimits;
 use crate::proxy_router::router::ProxyRouter;
@@ -415,16 +415,13 @@ fn follow_alias_and_bare_order() {
 
 #[test]
 fn follow_exact_ids_and_prefixes() {
-    let mut registry = ModelRegistry::default();
-    let rows: JsonObject = serde_json::from_str(
+    let router = build(
+        "[]",
         r#"{
         "id":{"litellm_provider":"openrouter"},
-        "ID":{"litellm_provider":"anthropic"},
-        "broken":null
+        "ID":{"litellm_provider":"anthropic"}
     }"#,
-    )
-    .unwrap();
-    registry.model_cost.extend(rows);
+    );
     let mut catalog = DeploymentCatalog::default();
     catalog.push(deployment(
         r#"[{"model_name":"yes","litellm_params":{"model":"openrouter/responses/keep"},
@@ -441,7 +438,7 @@ fn follow_exact_ids_and_prefixes() {
     let mut malformed = deployment(AZURE);
     malformed.litellm_params.clear();
     catalog.push(malformed);
-    let active = live_keys(&catalog, &registry);
+    let active = live_keys(&catalog, &router.costs().history);
     assert!(active.contains("keep"));
     assert!(active.contains("responses/keep"));
     assert!(active.contains("openrouter/keep"));
@@ -477,17 +474,12 @@ fn follow_pricing_cache_clear() {
     let router = build(AZURE, MISTRAL);
     let live = router.live_snapshot();
     let costs = router.costs();
-    let mut azure = router.lookup.resolution(&costs.snapshot);
-    azure.catalog = &costs.overlap;
     let prices = RouterModelInfo {
         cost_map: &costs.map,
         resolution: &costs.resolution(&router.lookup, "custom"),
         hf: &router.hf,
         snapshot: &live,
-        metadata: &PriceLookup {
-            azure: &azure,
-            provider: Some("openai"),
-        },
+        metadata: &RouterMetadata::Replay(Some("openai".to_owned()), Arc::default()),
     };
     router.model_info("mistral/x", None).unwrap();
     assert_eq!(live.metadata_caches.full.cache_info().currsize, 1);

@@ -1,11 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use betterlite_models::catalog::ModelCatalog;
-use betterlite_models::decisions::Json;
 use betterlite_models::lookup::cost_map_keys::{backend_cost_map_keys, cost_map_backend_model};
-use betterlite_models::model_catalog_keys::ModelCostKeys;
-use betterlite_models::model_registration::ModelRegistry;
-use betterlite_models::provider_model_sets::{ProviderModelSet, ProviderModelSets};
+use betterlite_models::provider_model_sets::ProviderModelSet;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_pricing::deployment::Deployment;
 use betterlite_router::model_catalog_lookup::fields::text;
@@ -30,23 +26,9 @@ pub type Memberships = BTreeMap<ProviderModelSet, BTreeSet<String>>;
 const MEMBER_LIMIT: usize = 20_000;
 const NAME_BYTES: usize = 0x0200_0000;
 
-fn known_models(catalog: &ModelCatalog) -> ProviderModelSets {
-    let mut known = ProviderModelSets::default();
-    known.add_known_models(catalog);
-    for set in [ProviderModelSet::MistralChat, ProviderModelSet::CohereChat] {
-        let names = known.sets.entry(set).or_default();
-        for (alias, key) in &catalog.lookup {
-            if alias != key.as_ref() && names.contains(key.as_ref()) {
-                names.insert(alias.clone());
-            }
-        }
-    }
-    known
-}
-
-fn live_keys(catalog: &DeploymentCatalog, registry: &ModelRegistry) -> BTreeSet<String> {
+fn live_keys(catalog: &DeploymentCatalog, registered: &Memberships) -> BTreeSet<String> {
     let mut keys = BTreeSet::new();
-    let mut index = ModelCostKeys::default();
+    let openrouter = registered.get(&ProviderModelSet::Openrouter);
     for spec in &catalog.models {
         let Ok(deployment) = Deployment::read(&spec.litellm_params, &spec.model_info) else {
             continue;
@@ -54,26 +36,20 @@ fn live_keys(catalog: &DeploymentCatalog, registry: &ModelRegistry) -> BTreeSet<
         let target = deployment.target;
         let mut registrations = backend_cost_map_keys(target.model, target.custom_llm_provider);
         registrations.extend(target.model_id.map(str::to_owned));
-        let provider = text(&spec.model_info, "litellm_provider").or_else(|| {
-            // An off-peak schedule can inherit its provider into a differently cased ID row.
-            let id = index.get_model_cost_key(&registry.model_cost, target.model_id?)?;
-            let Json::Object(row) = registry.model_cost.get(&id)? else {
-                return None;
-            };
-            text(row, "litellm_provider")
+        // Registration records the supplied ID even when a later row overwrites its cost key.
+        let inherited = target.model_id.is_some_and(|id| {
+            let name = id.split_once('/').map_or(id, |(_, rest)| rest);
+            openrouter.is_some_and(|names| names.contains(name))
         });
-        if provider == Some("openrouter") {
-            keys.extend(
-                registrations
-                    .iter()
-                    .filter_map(|key| key.split_once('/').map(|(_, rest)| rest.to_owned())),
-            );
+        if inherited || text(&spec.model_info, "litellm_provider") == Some("openrouter") {
+            for key in &registrations {
+                keys.extend(key.split_once('/').map(|(_, rest)| rest.to_owned()));
+            }
         }
         keys.extend(registrations);
         keys.insert(target.model.to_owned());
-        keys.extend(
-            cost_map_backend_model(&spec.litellm_params, &spec.model_info).map(str::to_owned),
-        );
+        let tier = cost_map_backend_model(&spec.litellm_params, &spec.model_info);
+        keys.extend(tier.map(str::to_owned));
     }
     keys.extend(prefix_keys(&keys));
     keys
@@ -125,9 +101,8 @@ fn members(sets: &Memberships) -> impl Iterator<Item = (ProviderModelSet, &str)>
 fn memberships(
     prior: &Memberships,
     current: &Memberships,
-    adopted: &ModelCatalog,
     catalog: &DeploymentCatalog,
-    registry: &ModelRegistry,
+    registered: &Memberships,
 ) -> Memberships {
     let mut combined = History::default();
     let all = || members(prior).chain(members(current));
@@ -136,14 +111,11 @@ fn memberships(
     }
     // A refresh can run before the new deployment is published. Include its new registrations too.
     let mut kept = History::default();
-    let live = live_keys(catalog, registry);
-    let known = known_models(adopted);
+    let live = live_keys(catalog, registered);
     for (set, name) in all().filter(|(_, name)| live.contains(*name)) {
         kept.insert(set, name);
     }
-    let added = members(current)
-        .filter(|(set, name)| prior.get(set).is_none_or(|names| !names.contains(*name)));
-    for (set, name) in members(&known.sets).chain(added) {
+    for (set, name) in members(current) {
         kept.insert(set, name);
     }
     kept.sets

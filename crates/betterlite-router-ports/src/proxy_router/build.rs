@@ -12,6 +12,7 @@ use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL
 use betterlite_models::model_registration::{JsonObject, ModelCostEntries, ModelRegistry};
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
+use betterlite_models::provider_model_sets::ProviderModelSets;
 use betterlite_models::resolution::inferred::inferred_provider;
 use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
@@ -36,8 +37,8 @@ use betterlite_bedrock::model_name_normalizers::name_normalizers;
 use super::construction::{RouterCosts, build_catalog, registered_cost_map};
 use super::error::ProxyRouterError;
 use super::indexes::RouterIndexes;
-use super::known_models;
 use super::model_info::{RouterMetadata, RouterModelInfo, live_snapshot::LiveCostSnapshot};
+use super::parameters::expanded;
 use super::parts::RouterParts;
 use super::router::{InferredProvider, ProxyRouter, RouterSources};
 
@@ -148,10 +149,12 @@ pub(super) fn seeded_registry(
         .iter()
         .map(|(key, entry)| Ok((key.clone(), serde_json::from_str(entry.get())?)))
         .collect::<Result<JsonObject, serde_json::Error>>()?;
+    let mut provider_sets = ProviderModelSets::default();
+    provider_sets.add_known_models(&expanded(&snapshot.catalog));
     Ok(ModelRegistry {
         model_cost,
         runtime_registered,
-        provider_sets: known_models(&snapshot.catalog),
+        provider_sets,
         keys: ModelCostKeys::default(),
         live_replay: None,
     })

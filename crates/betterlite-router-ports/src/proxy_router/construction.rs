@@ -216,7 +216,7 @@ pub(super) fn registered_cost_map(
     let cost_map = ModelCostMap { entries, vertex };
     let fast_mode: RawCatalog = serde_json::from_slice(&bytes)?;
     let sets = &registry.provider_sets.sets;
-    let history = memberships(previous, sets, &snapshot.catalog, catalog, registry);
+    let history = memberships(previous, sets, catalog, sets);
     let (providers, overlap) = provider_catalog(&snapshot.catalog, &history);
     Ok(Arc::new(RouterCosts {
         history,
