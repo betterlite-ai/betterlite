@@ -249,6 +249,49 @@ fn expired_before_port_check() {
 }
 
 #[test]
+fn invalid_max_age() {
+    let url = Url::parse("http://host:8000/start").unwrap();
+    let jar = redirects(&url, &["route=ok; Path=/"]);
+    let next = url.join("/next").unwrap();
+    for field in [
+        "route=gone; Path=/; Port=9000; Max-Age=bad; Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+        "route=gone; Path=/; Max-Age=0; Max-Age=bad",
+        "route=gone; Path=/; Max-Age=bad; Max-Age=0",
+        "route=bad; Path=/; Max-Age=",
+        "route=bad; Path=/; Max-Age",
+        "route=bad; Path=/; Max-Age=\"0\"",
+        "route=bad; Path=/; mAx-AgE=abc",
+    ] {
+        let invalid = HeaderValue::from_static(field);
+        jar.set_cookies(&mut once(&invalid), &url);
+        assert_eq!(jar.cookies(&next).unwrap(), "route=ok", "{field}");
+    }
+}
+
+#[test]
+fn max_age_precedence() {
+    let url = Url::parse("http://host:8000/start").unwrap();
+    let jar = redirects(
+        &url,
+        &[
+            "first=ok; Max-Age=+3600; Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+            "second=ok; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=3600",
+            "last=ok; Max-Age=0; Max-Age=3600",
+        ],
+    );
+    let next = url.join("/next").unwrap();
+    assert_eq!(jar.cookies(&next).unwrap(), "first=ok; second=ok; last=ok");
+    let changes = [
+        "first=gone; Max-Age=-1",
+        "second=gone; Max-Age=+0",
+        "last=gone; Max-Age=3600; Max-Age=0",
+    ]
+    .map(HeaderValue::from_static);
+    jar.set_cookies(&mut changes.iter(), &url);
+    assert_eq!(jar.cookies(&next), None);
+}
+
+#[test]
 fn response_deletions_run_first() {
     let url = Url::parse("http://api.example.org/v1/start").unwrap();
     let jar = redirects(
@@ -414,6 +457,28 @@ fn first_cookie_version() {
         jar.cookies(&url.join("/a%2Fb/next").unwrap()).unwrap(),
         "dir=ok; plain=ok; explicit=ok"
     );
+}
+
+#[test]
+fn quoted_cookie_versions() {
+    let url = Url::parse("http://host/v1/start").unwrap();
+    let jar = redirects(&url, &["route=first; Path=/v1/"]);
+    let next = url.join("/v1/next").unwrap();
+    let doubled = HeaderValue::from_static("route=bad; Version=\"\"1\"\"");
+    jar.set_cookies(&mut once(&doubled), &url);
+    assert_eq!(jar.cookies(&next).unwrap(), "route=first");
+    let valid = [
+        "route=spaced; Version=\" 1 \"",
+        "left=yes; Version=\"1",
+        "right=yes; Version=1\"",
+    ]
+    .map(HeaderValue::from_static);
+    jar.set_cookies(&mut valid.iter(), &url);
+    assert_eq!(
+        jar.cookies(&next).unwrap(),
+        "route=spaced; left=yes; right=yes"
+    );
+    assert_eq!(jar.cookies(&url.join("/v1").unwrap()), None);
 }
 
 #[test]

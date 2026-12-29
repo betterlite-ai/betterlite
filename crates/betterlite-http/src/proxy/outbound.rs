@@ -1,18 +1,12 @@
-use std::cmp::Reverse;
-use std::collections::HashMap;
-use std::mem::replace;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::{cmp::Reverse, collections::HashMap, mem::replace, time::Duration};
 
-use cookie_store::{Cookie, CookieDomain, CookiePath, RawCookie};
-use http::Request as HttpRequest;
+use cookie_store::{Cookie, CookieDomain, CookieExpiration, CookiePath, RawCookie};
+use http::{HeaderMap, HeaderName, HeaderValue, Request as HttpRequest};
 use indexmap::IndexMap;
 use percent_encoding::percent_encode_byte;
-use reqwest::cookie::CookieStore;
-use reqwest::header::{
-    AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, PROXY_AUTHORIZATION,
-};
-use reqwest::{Body, Client, Method, Request, Url};
+use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, PROXY_AUTHORIZATION};
+use reqwest::{Body, Client, Method, Request, Url, cookie::CookieStore};
 use url::{Host, Origin};
 
 use crate::interactions::base::transport::response::header_text;
@@ -90,21 +84,28 @@ fn allows_port(ports: Option<&str>, port: &str) -> bool {
     })
 }
 
+fn attributes<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = Option<&'a str>> {
+    text.split(';').skip(1).filter_map(move |field| {
+        let mut pair = field.splitn(2, '=').map(str::trim);
+        pair.next()?.eq_ignore_ascii_case(name).then(|| pair.next())
+    })
+}
+
 #[must_use]
 pub fn parse_redirect_cookie(text: &str, url: &Url) -> Option<Stored> {
     let mut raw = RawCookie::parse(text).ok()?;
     raw.unset_path();
     raw.unset_domain();
     let mut cookie = Cookie::try_from_raw_cookie(&raw, url).ok()?;
-    let attribute = |name: &str| {
-        text.split(';').skip(1).find_map(|field| {
-            let mut pair = field.splitn(2, '=').map(str::trim);
-            pair.next()?.eq_ignore_ascii_case(name).then(|| pair.next())
-        })
-    };
-    let version = attribute("version").unwrap_or(Some("0"))?;
-    let number = version.trim_matches('"').parse::<i64>().ok()?;
-    let path = attribute("path").unwrap_or(Some(""))?;
+    for age in attributes(text, "max-age") {
+        let seconds = age?.parse::<i64>().ok()?;
+        cookie.expires = CookieExpiration::from(u64::try_from(seconds).unwrap_or_default());
+    }
+    let version = attributes(text, "version").next().unwrap_or(Some("0"))?;
+    let left = version.strip_prefix('"').unwrap_or(version);
+    let unquoted = left.strip_suffix('"').unwrap_or(left);
+    let number = unquoted.trim().parse::<i64>().ok()?;
+    let path = attributes(text, "path").next().unwrap_or(Some(""))?;
     let scope = match (path, number) {
         ("", 0) => cookie_path(&cookie.path),
         (_, 2..) if !cookie.is_expired() => return None,
@@ -116,7 +117,7 @@ pub fn parse_redirect_cookie(text: &str, url: &Url) -> Option<Stored> {
     let local = if host.contains('.') { "" } else { ".local" };
     let effective = format!("{host}{local}");
     // The jar is origin-bound, so a suffix that cannot replay here can never match.
-    cookie.domain = if let Some(domain) = attribute("domain") {
+    cookie.domain = if let Some(domain) = attributes(text, "domain").next() {
         let name = domain?;
         let suffix = name.strip_prefix('.').unwrap_or(name).to_ascii_lowercase();
         let matches = format!(".{effective}").ends_with(&format!(".{suffix}"));
@@ -128,18 +129,18 @@ pub fn parse_redirect_cookie(text: &str, url: &Url) -> Option<Stored> {
         CookieDomain::HostOnly(effective)
     };
     let port = cookie_port(url);
-    let ports = attribute("port").map(|list| list.unwrap_or(&port).split_whitespace().collect());
+    let specified = attributes(text, "port").next();
+    let ports = specified.map(|list| list.unwrap_or(&port).split_whitespace().collect());
     Some((cookie.into_owned(), ports))
 }
 
 impl CookieStore for RedirectCookies {
-    fn set_cookies(&self, cookie_headers: &mut dyn Iterator<Item = &HeaderValue>, url: &Url) {
+    fn set_cookies(&self, headers: &mut dyn Iterator<Item = &HeaderValue>, url: &Url) {
         let mut jars = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let jar = jars.entry(url.origin()).or_default();
         let port = cookie_port(url);
         let mut live = Vec::new();
-        let incoming =
-            cookie_headers.filter_map(|line| parse_redirect_cookie(&header_text(line), url));
+        let incoming = headers.filter_map(|line| parse_redirect_cookie(&header_text(line), url));
         for (parsed, ports) in incoming {
             let key = (String::from(&parsed.path), parsed.name().to_owned());
             if parsed.is_expired() {
@@ -191,9 +192,8 @@ pub fn merge_query(url: &mut Url, explicit: &[(String, String)]) {
     let extra = explicit
         .iter()
         .filter(|(key, _)| !original.iter().any(|(name, _)| name == key));
-    url.query_pairs_mut()
-        .clear()
-        .extend_pairs(original.iter().chain(extra));
+    let merged = original.iter().chain(extra);
+    url.query_pairs_mut().clear().extend_pairs(merged);
 }
 
 impl OutboundRequest {
