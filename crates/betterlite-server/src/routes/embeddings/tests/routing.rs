@@ -118,7 +118,7 @@ async fn inferred_provider_reaches_its_embedding_wildcard() {
 #[tokio::test]
 async fn missing_embedding_group_uses_router_default_fallback() {
     let rows = "- {model_name: spare, model_info: {id: hub}, litellm_params: {model: huggingface/org/embed, mock_response: [1]}}";
-    let settings = "router_settings: {default_fallbacks: [spare]}";
+    let settings = "router_settings: {fallbacks: [{'*': [spare]}]}";
     let app = catalog_app(rows, settings, RED);
     assert_mock(app, adapters::TEXT, "hub", &[1.0]).await;
 }
