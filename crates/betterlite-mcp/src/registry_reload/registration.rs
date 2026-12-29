@@ -251,7 +251,6 @@ impl Visible {
 
     pub(super) fn select_handlers(&mut self, owners: &mut ToolOwners) {
         // A full name can also be the bare spelling of another local operation.
-        // If that operation won the route, dispatch its handler under this spelling.
         for (name, direct) in &mut self.exact {
             if let Some(owner) = owners.mapping.get(name)
                 && let Some(alias) = self.aliases.get(&(name.clone(), owner.clone()))

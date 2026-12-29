@@ -1,13 +1,13 @@
 use std::collections::BTreeSet;
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
 use betterlite_http::user_url::validate::Resolve;
 use chrono::{DateTime, NaiveDateTime, Utc};
 use indexmap::IndexMap;
 
-use super::cleanup::{reserve_reload, server_names, superseded};
+use super::cleanup::{reserve_reload, server_names};
 use super::error::MutationError;
 use super::hydrate::hydrate_config_servers;
 use super::owners::ToolOwnerInitialization as _;
@@ -91,9 +91,8 @@ where
         let rows = self.rows.find_active().await?;
         tracing::info!("Found {} MCP servers in database", rows.len());
         let mut staged = self.stage_rows(&rows, &previous).await;
-        let (registered, openapi_tools) = self.register_staged(&mut staged).await;
-        self.publish(revision, previous, registered, openapi_tools)
-            .await;
+        let (registered, tools) = self.register_staged(&mut staged).await;
+        self.publish(revision, previous, registered, tools).await;
         Ok(())
     }
 
@@ -198,17 +197,19 @@ where
         openapi_tools: StagedTools,
     ) {
         let mut held = self.registry.write().await;
-        // A newer reload takes precedence even if its own spec fetch is still pending.
-        if superseded(self.tools.registrations(), &revision) || held.db_servers != previous {
-            return;
+        {
+            let store = self.tools.registrations();
+            let latest = store.lock().unwrap_or_else(PoisonError::into_inner);
+            if !Arc::ptr_eq(&revision, &latest.revision) || held.db_servers != previous {
+                return;
+            }
         }
         for (server_id, server) in &previous {
             if !registered.contains_key(server_id) {
                 self.slots.invalidate_state(&server.fields.server_id);
             }
         }
-        let mut ids: BTreeSet<&String> = previous.keys().collect();
-        ids.extend(registered.keys());
+        let ids: BTreeSet<_> = previous.keys().chain(registered.keys()).collect();
         for server_id in ids {
             if previous.get(server_id) != registered.get(server_id) {
                 self.caches.invalidate_server(server_id);

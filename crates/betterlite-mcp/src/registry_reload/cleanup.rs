@@ -135,11 +135,6 @@ pub(super) fn reserve_reload(store: &SharedRegistrations) -> Arc<()> {
     Arc::clone(&held.revision)
 }
 
-pub(super) fn superseded(store: &SharedRegistrations, revision: &Arc<()>) -> bool {
-    let held = store.lock().unwrap_or_else(PoisonError::into_inner);
-    !Arc::ptr_eq(revision, &held.revision)
-}
-
 #[derive(Default)]
 pub struct Registrations {
     pub revision: Arc<()>,

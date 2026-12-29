@@ -364,13 +364,13 @@ async fn relabel_preserves_discovery() {
 #[tokio::test]
 async fn restored_full_name_wins() {
     let fixture = test_fixture();
+    let primary =
+        server(r#"{"server_id":"first","name":"shared","alias":"shared","transport":"http"}"#);
+    let mut secondary = primary.clone();
+    secondary.fields.server_id = "second".to_owned();
+    fixture.put_config_server(primary).await;
+    fixture.put_config_server(secondary).await;
     let mut live = fixture.registry.write().await;
-    for id in ["first", "second"] {
-        let mut record =
-            server(r#"{"server_id":"id","name":"shared","alias":"shared","transport":"http"}"#);
-        record.fields.server_id = id.to_owned();
-        live.config_servers.insert(id.to_owned(), record);
-    }
     let mut registrations = Registrations::default();
     let tools = ToolRegistry::default();
     let mut owners = ToolOwners::default();
