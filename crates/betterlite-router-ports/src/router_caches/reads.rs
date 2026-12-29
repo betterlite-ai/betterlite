@@ -66,9 +66,7 @@ impl CooldownReads {
         sections: &Sections,
     ) -> NoDeployment {
         let named = catalog_ids(catalog, Some(group));
-        let mut minimum = None;
-        let mut cooling = Vec::new();
-        if let Some(reader) = reads {
+        let (minimum, cooling) = if let Some(reader) = reads {
             let valid = |id: &str| {
                 RouteKey::parse(&format!("{KEY_PREFIX}{id}{KEY_SUFFIX}"))
                     .inspect_err(|error| tracing::warn!(%error, "skipping oversized cooldown key"))
@@ -79,9 +77,11 @@ impl CooldownReads {
             // The error handler reads again after the router has reserved misses and backfilled the catalog.
             drop(reader.cooling(&all).await);
             let group_ids: Vec<_> = named.iter().filter(|id| valid(id)).cloned().collect();
-            minimum = reader.named_minimum(&group_ids).await;
-            cooling = reader.cooling(&all).await;
-        }
+            let delay = reader.named_minimum(&group_ids).await;
+            (delay, reader.cooling(&all).await)
+        } else {
+            (None, Vec::new())
+        };
         NoDeployment::new(
             group.to_owned(),
             minimum.unwrap_or(sections.cooldown_decisions.cooldown_time),
