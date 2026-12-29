@@ -507,6 +507,9 @@ fn replays_the_proxy_policy_corpus(#[files("fuzz/corpus/proxy_policy/*")] path: 
     ]);
     let trust = ProxyTrust::default();
     let policy = Arc::new(ProxyPolicy::resolve(&trust, &environment).unwrap());
-    let _route = policy.route(&Url::parse("https://api.example.com/v1").unwrap());
+    let url = Url::parse("https://api.example.com/v1").unwrap();
+    let _route = policy.route(&url);
+    let httpx = resolve_httpx(&environment);
+    let _httpx_route = httpx.route(&url);
     ProxiedClient::build(ClientBuilder::new(), &policy, TransportLimits::DEFAULT).unwrap();
 }
