@@ -179,15 +179,15 @@ impl ToolListPorts for FakeDeps {
         }
     }
 
-    async fn reject_client(
+    fn reject_client(
         &self,
         _headers: &RawHeaders,
         _auth: &UserAPIKeyAuth,
-    ) -> Result<(), RestAccessError> {
-        if let Some(error) = &self.reject {
-            return Err(error.clone());
+    ) -> impl Future<Output = Result<(), RestAccessError>> + Send {
+        match &self.reject {
+            None => ready(Ok(())),
+            Some(error) => ready(Err(error.clone())),
         }
-        Ok(())
     }
 
     fn virtual_tool_definitions(&self) -> Vec<VirtualToolDefinition> {

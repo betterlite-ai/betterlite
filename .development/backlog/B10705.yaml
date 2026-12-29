@@ -1,13 +1,13 @@
 id: B10705
 milestone: R2 bug fixes
 title: "Fix six Clippy errors in the MCP REST tool tests"
-status: todo
+status: done
 depends_on: []
 file: tasks/B10705-mcp-rest-test-clippy.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4913
