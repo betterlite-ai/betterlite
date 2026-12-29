@@ -1,5 +1,5 @@
 use betterlite_config::sections::batch_provider_cancel::Settings;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::SecretString;
 use serde::Deserialize;
 
 use crate::api::resource_sdk_settings::timeout::{
@@ -78,21 +78,6 @@ impl From<&CancelParams> for ResourceSdkRequestOptions {
             vertex_credentials: params.vertex_credentials.clone(),
         }
     }
-}
-
-// cancel_batch's only fallback the shared settings lack: the AD token get_azure_ad_token reads
-#[must_use]
-pub fn azure_ad_token<'settings>(
-    params: &'settings CancelParams,
-    settings: &'settings ResourceSdkSettings,
-) -> Option<&'settings SecretString> {
-    [
-        params.azure_ad_token.as_ref(),
-        settings.azure_ad_token.as_ref(),
-    ]
-    .into_iter()
-    .flatten()
-    .find(|token| !token.expose_secret().is_empty())
 }
 
 pub fn resolve_timeout(call: &CancelBatchCall) -> Result<FineTuningTimeout, TimeoutError> {
