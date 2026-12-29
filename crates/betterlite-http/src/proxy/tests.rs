@@ -12,6 +12,7 @@ use std::thread;
 use std::time::Duration;
 
 use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::proxy::bypass::resolve_httpx;
 use betterlite_config::types::ProxyTrust;
 use betterlite_test_ports::full_listener::FullListener;
 use futures_util::{StreamExt as _, stream};
@@ -28,7 +29,7 @@ use tracing::subscriber::set_default;
 use crate::error::HttpError;
 use crate::proxy::limits::{HTTP1_PARSER_CEILING, TransportLimits};
 use crate::proxy::outbound::{OutboundRequest, RequestBody};
-use crate::proxy::{JsonPost, ProxiedClient, base_builder};
+use crate::proxy::{JsonPost, ProxiedClient, UpstreamResponse, base_builder};
 
 // nothing listens on port 1, so a request that skips its proxy fails at once
 const CLOSED: &str = "http://127.0.0.1:1/v1/models";
@@ -106,6 +107,41 @@ async fn http_proxies_proxy_policy_tests_behavior(
         .filter(|leak| written.contains(leak) || debug.contains(leak))
         .collect();
     assert_eq!(leaked, Vec::<&str>::new());
+}
+
+#[rstest]
+#[case::forwarded("", &["Basic dXMlNDBlcjpwJTJGc3M="])]
+#[case::bypassed("127.0.0.1", &[])]
+#[tokio::test]
+async fn exchange_proxy_credentials(#[case] exclusions: &str, #[case] expected: &[&str]) {
+    let server = serve(reply(&["200 OK", "content-length: 0"], b""), Duration::ZERO).await;
+    let proxy = format!("http://us%2540er:p%252Fss@{}", server.base.authority());
+    let policy = resolve_httpx(&BTreeMap::from([
+        ("HTTP_PROXY".to_owned(), proxy),
+        ("NO_PROXY".to_owned(), exclusions.to_owned()),
+    ]));
+    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let request = OutboundRequest {
+        method: Method::POST,
+        url: server.base.join("oauth/token").unwrap(),
+        query: Vec::new(),
+        headers: HeaderMap::new(),
+        body: RequestBody::Json(b"{}".to_vec()),
+        deadline: Duration::from_secs(5),
+    };
+    let response = UpstreamResponse::from_exchange(&client, base_builder(), request)
+        .await
+        .unwrap();
+    assert_eq!(response.status, 200);
+    let heads = server.heads.lock().unwrap();
+    let [post] = heads.as_slice() else {
+        panic!("expected exactly one exchange");
+    };
+    let credentials: Vec<_> = post
+        .lines()
+        .filter_map(|line| line.strip_prefix("proxy-authorization: "))
+        .collect();
+    assert_eq!(credentials, expected);
 }
 
 async fn reply_after(listener: TcpListener, delay: Duration) -> String {
