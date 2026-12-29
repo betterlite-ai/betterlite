@@ -133,7 +133,11 @@ fn success(
     let cost = if deployed {
         response.classifier_cost
     } else {
-        super::cost::jev_classifier_cost(response, &service.settings.model, &service.catalog)
+        super::cost::jev_classifier_cost(
+            response,
+            &service.settings.model,
+            &service.model_cost.load().catalog,
+        )
     };
     let verdict = JevVerdict {
         label: answer.choice.clone(),
