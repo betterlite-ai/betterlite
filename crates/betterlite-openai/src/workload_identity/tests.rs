@@ -205,9 +205,9 @@ async fn refresh_through_tls_proxy(#[case] trusted: bool) {
         .unwrap();
     let auth = WorkloadIdentityAuth::new(identity, Arc::new(client), fixture.clock.monotonic());
     let serve = capture_tunnel(listener, tls, Destination::Exchange);
-    let (token, head) = timeout(Duration::from_secs(5), async {
+    let (token, head) = Box::pin(timeout(Duration::from_secs(5), async {
         tokio::join!(auth.get_token(), serve)
-    })
+    }))
     .await
     .unwrap();
     if trusted {
@@ -240,9 +240,11 @@ async fn provider_keeps_client(#[case] identity: bool) {
         moderation(),
     );
     let serve = capture_tunnel(listener, tls, Destination::Provider);
-    let (result, captured) = timeout(Duration::from_secs(5), async { tokio::join!(send, serve) })
-        .await
-        .unwrap();
+    let (result, captured) = Box::pin(timeout(Duration::from_secs(5), async {
+        tokio::join!(send, serve)
+    }))
+    .await
+    .unwrap();
     assert_eq!(result.unwrap().status, 200);
     let head = captured.unwrap();
     assert!(head.starts_with("post /v1/moderations?trace=on http/1.1"));
@@ -339,9 +341,9 @@ async fn expired_token_needs_retry() {
     assert_eq!(fixture.script.sent(), 1);
     assert_eq!(provider.sent(), 0);
     assert_eq!(send().await.unwrap().status, 200);
-    let sent = provider.take();
-    assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].headers[AUTHORIZATION], "Bearer new");
+    let requests = provider.take();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].headers[AUTHORIZATION], "Bearer new");
     assert_eq!(fixture.script.sent(), 2);
 }
 
@@ -554,12 +556,12 @@ async fn simultaneous_challenges() {
             .credentials
             .send_with_auth_retry(Some(&config), provider, moderation())
     };
-    let (left, right) = challenge_during_refresh(
+    let (left, right) = Box::pin(challenge_during_refresh(
         &barrier,
         send(first.as_ref()),
         send(second.as_ref()),
         &[&second],
-    )
+    ))
     .await;
     assert_eq!(left.unwrap().status, 200);
     assert_eq!(right.unwrap().status, 200);
@@ -596,19 +598,24 @@ async fn queued_challenges_recover(#[case] failed: Reply) {
             .send_with_auth_retry(Some(&config), provider, moderation())
     };
     let waiters = async { tokio::join!(send(second.as_ref()), send(third.as_ref())) };
-    let (leader, (left, right)) =
-        challenge_during_refresh(&barrier, send(first.as_ref()), waiters, &[&second, &third]).await;
+    let (leader, (left, right)) = Box::pin(challenge_during_refresh(
+        &barrier,
+        send(first.as_ref()),
+        waiters,
+        &[&second, &third],
+    ))
+    .await;
     assert!(matches!(
         leader,
         Err(WorkloadIdentityError::TokenUnusable | WorkloadIdentityError::OAuth { .. })
     ));
     assert_eq!(left.unwrap().status, 200);
     assert_eq!(right.unwrap().status, 200);
-    let sent = second.take();
-    assert_eq!(sent, third.take());
+    let requests = second.take();
+    assert_eq!(requests, third.take());
     assert_eq!(first.take()[0].headers[AUTHORIZATION], "Bearer old");
-    assert_eq!(sent[0].headers[AUTHORIZATION], "Bearer old");
-    assert_eq!(sent[1].headers[AUTHORIZATION], "Bearer new");
+    assert_eq!(requests[0].headers[AUTHORIZATION], "Bearer old");
+    assert_eq!(requests[1].headers[AUTHORIZATION], "Bearer new");
     assert_eq!(fixture.token(&config).await, "new");
     assert_eq!(fixture.script.sent(), 3);
 }

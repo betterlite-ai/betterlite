@@ -125,10 +125,8 @@ fn rejected_documents() {
     assert_eq!(decoded(&[0xff, 0xfe]), Decoded::Empty);
 }
 
-fn request_fields() {
-    let subject = SecretString::from("jwt".to_owned());
-    let request = exchange_request(TOKEN_EXCHANGE_URL, &subject, "idp", "sa").unwrap();
-    let RequestBody::Json(bytes) = &request.body else {
+fn assert_grant(payload: &RequestBody) {
+    let RequestBody::Json(bytes) = payload else {
         panic!("the exchange body is JSON");
     };
     let body: Body = serde_json::from_slice(bytes).unwrap();
@@ -144,6 +142,12 @@ fn request_fields() {
     assert_eq!(body.identity_provider_id, "idp");
     assert_eq!(body.service_account_id, "sa");
     assert!(body.rest.is_empty(), "{:?}", body.rest);
+}
+
+fn request_fields() {
+    let subject = SecretString::from("jwt".to_owned());
+    let request = exchange_request(TOKEN_EXCHANGE_URL, &subject, "idp", "sa").unwrap();
+    assert_grant(&request.body);
     assert_eq!(request.url.as_str(), "https://auth.openai.com/oauth/token");
     assert_eq!(request.method, Method::POST);
     assert_eq!(request.deadline, Duration::from_secs(10));
