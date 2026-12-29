@@ -800,3 +800,71 @@ fn endpoint_text_timeout(#[case] options: &str, #[case] seconds: u64) {
     assert!(wire.arguments.extra.is_empty());
     assert!(wire.arguments.provider_options.is_empty());
 }
+
+mod text {
+    use super::{
+        Duration, FixtureError, GenericOutcome, TEXT_REPLY, arguments, call_server, dispatch,
+        failure, get_runtime, reply, rstest, serve,
+    };
+    use crate::router_call::convert::NativeErrorPayload;
+
+    #[rstest]
+    #[case::openai("openai/gpt-3.5-turbo-instruct")]
+    #[case::together("together_ai/model")]
+    #[case::inception("text-completion-inception/mercury-coder")]
+    #[case::fireworks("fireworks_ai/llama-v3p1-8b-instruct")]
+    fn stream_options_reach_provider(
+        #[case] model: &str,
+        #[values(false, true)] drop_params: bool,
+        #[values("text_completion", "atext_completion")] name: &str,
+    ) {
+        let options =
+            arguments(r#"{"stream_options":{"include_usage":false,"include_obfuscation":true}}"#);
+        let mut args = arguments(&format!(
+            r#"{{"model":"{model}","prompt":"cat","drop_params":{drop_params}}}"#
+        ));
+        args.extend(options.clone());
+        let (result, _line, _head, body) = call_server(name, args, TEXT_REPLY);
+        result.unwrap();
+        assert_eq!(
+            arguments(&body).get("stream_options"),
+            options.get("stream_options")
+        );
+    }
+
+    #[rstest]
+    #[case::inception("text-completion-inception/mercury-coder")]
+    #[case::openai("openai/gpt-3.5-turbo-instruct")]
+    #[case::fireworks("fireworks_ai/llama-v3p1-8b-instruct")]
+    fn restored_limit_reaches_sdk(#[case] model: &str, #[values(false, true)] drop_params: bool) {
+        let server = serve(reply("200 OK", &[], TEXT_REPLY), Duration::ZERO).unwrap();
+        let args = arguments(&format!(
+            r#"{{"model":"{model}","prompt":"cat","api_key":"sk-test","api_base":"http://{}/v1","drop_params":{drop_params},"max_completion_tokens":5,"allowed_openai_params":["max_completion_tokens"]}}"#,
+            server.address
+        ));
+        let error = failure("text_completion", args);
+        assert!(matches!(server.finish(), Err(FixtureError::NoRequest)));
+        let payload = NativeErrorPayload::from_generic_error(&error);
+        assert_eq!(payload.kind, "InternalServerError");
+        assert_eq!(payload.status_code, Some(500));
+        assert!(payload.message.contains("max_completion_tokens"));
+    }
+
+    #[test]
+    fn blocking_keyword_on_first_read() {
+        let server = serve(reply("200 OK", &[], TEXT_REPLY), Duration::ZERO).unwrap();
+        let args = arguments(&format!(
+            r#"{{"model":"together_ai/model","prompt":"cat","api_key":"sk-test","api_base":"http://{}/v1","stream":true,"max_completion_tokens":2}}"#,
+            server.address
+        ));
+        let GenericOutcome::Stream(mut stream) = dispatch("text_completion", args).unwrap() else {
+            panic!("expected an unopened text stream")
+        };
+        let error = get_runtime().block_on(stream.next_chunk()).unwrap_err();
+        let payload = NativeErrorPayload::from_generic_error(&error);
+        assert_eq!(payload.kind, "InternalServerError");
+        assert_eq!(payload.status_code, Some(500));
+        assert!(payload.message.contains("max_completion_tokens"));
+        assert!(matches!(server.finish(), Err(FixtureError::NoRequest)));
+    }
+}

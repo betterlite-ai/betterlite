@@ -332,9 +332,9 @@ def test_calls_text(model: str, options: TextMocks, want: str, *, drop: bool) ->
     try:
         betterlite.drop_params = drop
         with closing(EndpointServer()) as server:
-            router = router_for(f"{server.url}/v1", model)
-            sync = router.text_completion("public", "hello", **options)
-            asynchronous = asyncio.run(router.atext_completion("public", "hello", **options))
+            router = router_for(f"{server.url}/v1", model, group=model)
+            sync = router.text_completion(model, "hello", **options)
+            asynchronous = asyncio.run(router.atext_completion(model, "hello", **options))
     finally:
         betterlite.drop_params = original
     choices = [TEXT_REPLY.validate_python(reply).choices[0].text for reply in (sync, asynchronous)]
@@ -344,17 +344,20 @@ def test_calls_text(model: str, options: TextMocks, want: str, *, drop: bool) ->
 
 @pytest.mark.parametrize("drop", [False, True])
 def test_calls_text_bias(*, drop: bool) -> None:
+    model = "fireworks_ai/llama-v3p1-8b-instruct"
     with closing(text.TextServer()) as server:
-        router = router_for(server.url, "fireworks_ai/llama-v3p1-8b-instruct")
-        router.text_completion("public", "hello", logit_bias={12: -3}, drop_params=drop)
-        assert [sent["body"]["logit_bias"] for sent in server.calls] == [{"12": -3}]
+        router = router_for(server.url, model, group=model)
+        router.text_completion(model, "hello", logit_bias={12: -3}, drop_params=drop)
+        (sent,) = server.calls
+        assert sent["body"]["model"] == "accounts/fireworks/models/llama-v3p1-8b-instruct"
+        assert sent["body"]["logit_bias"] == {"12": -3}
 
 
 def test_calls_text_timeout() -> None:
     with closing(text.TextServer()) as server:
-        router = router_for(server.url, text.TEXT_MODEL)
+        router = router_for(server.url, text.TEXT_MODEL, group=text.TEXT_MODEL)
         with pytest.raises(Timeout) as raised:
-            router.text_completion("public", "hello", mock_timeout=True, timeout=0.1)
+            router.text_completion(text.TEXT_MODEL, "hello", mock_timeout=True, timeout=0.1)
         assert raised.value.status_code == HTTPStatus.REQUEST_TIMEOUT
         assert not server.calls
 

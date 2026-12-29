@@ -458,3 +458,128 @@ async fn the_resolved_inception_key_reaches_the_fim_endpoint() {
         "{head}"
     );
 }
+
+#[rstest]
+#[case::openai("text-completion-openai/gpt-3.5-turbo-instruct")]
+#[case::together(TOGETHER_MODEL)]
+#[case::inception(INCEPTION_MODEL)]
+#[case::fireworks(FIREWORKS_MODEL)]
+#[tokio::test]
+async fn complete_stream_options(#[case] model: &str, #[values(false, true)] drop_params: bool) {
+    let options = r#"{"include_usage":true,"include_obfuscation":false,"custom":0}"#;
+    let input =
+        format!(r#"{{"prompt":"hello","stream_options":{options},"drop_params":{drop_params}}}"#);
+    let request = CompletionRequest::parse(input.as_bytes()).unwrap();
+    assert_eq!(
+        request.stream_options.as_ref().unwrap().include_usage,
+        Some(true)
+    );
+    let built = executor()
+        .text_transport(&unsupported(model), &request, true, &Settings::default())
+        .await
+        .unwrap();
+    let expected = serde_json::from_str::<Value>(options).unwrap();
+    assert_eq!(built.optional_params.get("stream_options"), Some(&expected));
+    assert_eq!(
+        built.optional_params.get("stream"),
+        Some(&Value::Bool(true))
+    );
+}
+
+#[rstest]
+#[case::call(false, Some(false), "true", true)]
+#[case::global(true, Some(false), "false", true)]
+#[case::deployment(false, Some(true), "null", true)]
+#[case::override_default(false, Some(true), "false", false)]
+#[case::neither(false, None, "null", false)]
+#[tokio::test]
+async fn drop_precedence(
+    #[case] global: bool,
+    #[case] default: Option<bool>,
+    #[case] call: &str,
+    #[case] dropped: bool,
+) {
+    let mut deployment = unsupported("text-completion-openai/gpt-3.5-turbo-instruct");
+    deployment.global_drop_params = global;
+    deployment.drop_policy.drop_params = default;
+    let input = format!(
+        r#"{{"prompt":"cat","max_completion_tokens":5,"drop_params":{call},"logprobs":3}}"#
+    );
+    let request = CompletionRequest::parse(input.as_bytes()).unwrap();
+    let result = executor()
+        .text_transport(&deployment, &request, false, &Settings::default())
+        .await;
+    if dropped {
+        let options = result.unwrap().optional_params;
+        assert_eq!(options.len(), 1);
+        assert_eq!(options.get("logprobs"), Some(&Value::from(3_i64)));
+    } else {
+        let failure = result.err().unwrap();
+        assert_eq!(failure.status, 400);
+        assert_eq!(failure.error_type.as_deref(), Some("None"));
+        assert_eq!(failure.param, None);
+        assert!(failure.message.contains("max_completion_tokens"));
+    }
+}
+
+#[rstest]
+#[case::zero(0)]
+#[case::many(2)]
+#[tokio::test]
+async fn only_default_count_is_exempt(#[case] count: i64) {
+    let input = format!(r#"{{"prompt":"cat","n":{count}}}"#);
+    let failure = inception_transport(&inception_deployment("", None), &input)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(failure.status, 400);
+    assert!(failure.message.contains("['n']"));
+}
+
+#[rstest]
+#[case::inception(
+    INCEPTION_MODEL,
+    r#"{"max_tokens":5,"max_completion_tokens":5,"temperature":0}"#
+)]
+#[case::fireworks(
+    FIREWORKS_MODEL,
+    r#"{"max_tokens":5,"max_completion_tokens":5,"temperature":0}"#
+)]
+#[case::together(
+    TOGETHER_MODEL,
+    r#"{"max_tokens":3,"max_completion_tokens":5,"temperature":0}"#
+)]
+#[tokio::test]
+async fn limits_and_allowed_parameters(#[case] model: &str, #[case] expected: &str) {
+    let request = CompletionRequest::parse(
+        br#"{"prompt":"cat","max_completion_tokens":5,"max_tokens":3,"temperature":0,"allowed_openai_params":["temperature","max_completion_tokens"],"drop_params":true}"#,
+    ).unwrap();
+    let built = executor()
+        .text_transport(&unsupported(model), &request, false, &Settings::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        built.optional_params,
+        serde_json::from_str::<Map<String, Value>>(expected).unwrap()
+    );
+}
+
+#[rstest]
+#[case::openai("text-completion-openai/gpt-3.5-turbo-instruct")]
+#[case::fireworks(FIREWORKS_MODEL)]
+#[case::together(TOGETHER_MODEL)]
+#[tokio::test]
+async fn headers_and_body_options(#[case] model: &str) {
+    let request = CompletionRequest::parse(
+        br#"{"prompt":"cat","headers":{"x-demo":"base"},"extra_headers":{"X-Demo":"extra"},"provider_affinity_header":"x-session","session_id":"abc","extra_query":{"foo":"bar"},"additional_drop_params":["seed","extra_body.foo.hidden"],"seed":3,"extra_body":{"foo":{"hidden":3,"kept":4}}}"#,
+    ).unwrap();
+    let built = executor()
+        .text_transport(&unsupported(model), &request, false, &Settings::default())
+        .await
+        .unwrap();
+    let expected = r#"{"extra_headers":[["x-demo","base"],["X-Demo","extra"],["x-session","abc"]],"extra_body":{"session_id":"abc","extra_query":{"foo":"bar"},"foo":{"kept":4}}}"#;
+    assert_eq!(
+        built.optional_params,
+        serde_json::from_str::<Map<String, Value>>(expected).unwrap()
+    );
+}
