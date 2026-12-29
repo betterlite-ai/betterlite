@@ -1,4 +1,5 @@
-use super::{McpLlmTools, Ports, execution::transport, hooks::rejected};
+use super::hooks::{log_error, rejected};
+use super::{McpLlmTools, Ports, execution::transport};
 use crate::{
     api::mcp_rest_tool_execution::ports::{CallLog, ToolCallLogs as _},
     app::inference::success_logging::{FullReply, SuccessExit},
@@ -58,10 +59,8 @@ fn state(
     });
     data.insert("litellm_params".to_owned(), params);
     data.insert("start_time".to_owned(), Json::Text(start.to_rfc3339()));
-    data.insert(
-        "function_id".to_owned(),
-        Json::Text(Uuid::new_v4().to_string()),
-    );
+    let function_id = Json::Text(Uuid::new_v4().to_string());
+    data.insert("function_id".to_owned(), function_id);
     let mut init: LoggingInit = convert(&data).map_err(rejected)?;
     init.kwargs.clone_from(&init.litellm_params);
     let setup = CorrelationSetup {
@@ -152,13 +151,9 @@ impl ToolLog for Active {
     async fn pre_call(&self, request: &LogRequest) -> Result<(), ExecuteError> {
         let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         let log = pending.as_mut().ok_or(ExecuteError::Logging)?;
-        let input = request
-            .data
-            .get("input")
-            .cloned()
-            .ok_or(ExecuteError::Logging)?;
+        let input = request.data.get("input").ok_or(ExecuteError::Logging)?;
         let call = PreCall {
-            input,
+            input: input.clone(),
             model: Some(log.model.clone()),
             additional_args: AdditionalArgs::default(),
         };
@@ -197,11 +192,14 @@ impl ToolLog for Active {
         start: DateTime<Utc>,
         end: DateTime<Utc>,
     ) -> Result<CallToolResult, ExecuteError> {
-        let log = self.completed.get().ok_or(ExecuteError::Logging)?;
-        log.logging()
-            .post_mcp_tool_call_hook(result, start.fixed_offset(), end.fixed_offset())
-            .await
-            .map_err(|_| ExecuteError::Logging)
+        match self.completed.get() {
+            Some(log) => log
+                .logging()
+                .post_mcp_tool_call_hook(result, start.fixed_offset(), end.fixed_offset())
+                .await
+                .map_err(log_error),
+            None => Err(ExecuteError::Logging),
+        }
     }
     async fn success(
         &self,
@@ -209,15 +207,14 @@ impl ToolLog for Active {
         start: DateTime<Utc>,
         end: DateTime<Utc>,
     ) -> Result<(), ExecuteError> {
-        let log = self.completed.get().ok_or(ExecuteError::Logging)?;
-        log.logging()
-            .record(
-                CallRecord::Success(result),
-                start.fixed_offset(),
-                end.fixed_offset(),
-            )
+        let event = CallRecord::Success(result);
+        self.completed
+            .get()
+            .ok_or(ExecuteError::Logging)?
+            .logging()
+            .record(event, start.fixed_offset(), end.fixed_offset())
             .await
-            .map_err(|_| ExecuteError::Logging)
+            .map_err(log_error)
     }
 }
 
@@ -280,17 +277,15 @@ impl Sink for &Ports {
         let fields = listing(&data)?;
         let log = self.call_log(state(self, fields.clone(), data.started_at)?, &fields);
         let failure = CallFailure::new("MCPError", &error.to_string(), "");
+        let event = CallRecord::Failure(&failure);
+        let start = data.started_at.fixed_offset();
         log.logging()
-            .record(
-                CallRecord::Failure(&failure),
-                data.started_at.fixed_offset(),
-                Utc::now().fixed_offset(),
-            )
+            .record(event, start, Utc::now().fixed_offset())
             .await
-            .map_err(|_| ExecuteError::Logging)?;
+            .map_err(log_error)?;
         log.logging()
             .post_call_failure(&failure, &fields, auth, route)
             .await
-            .map_err(|_| ExecuteError::Logging)
+            .map_err(log_error)
     }
 }

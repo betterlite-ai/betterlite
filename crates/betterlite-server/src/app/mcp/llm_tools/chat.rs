@@ -239,23 +239,24 @@ impl ChatCall for ChatMcpCall {
         let first = CompletionTransport::complete(self, &self.plan.initial);
         let reply = first.await.map_err(loop_failure)?;
         let pending = self.runner.run_loop(&self.plan, reply, self, &self.context);
-        let Reply::Completion(mut response) = pending.await.map_err(|error| match error {
-            CompletionCallError::McpLoop(source) => loop_failure(*source),
-            other => failure(other),
-        })?
-        else {
-            return Err(ChatFailure::Mismatched);
-        };
-        add_listing(&self.plan, &mut response);
-        Ok(ChatCompletionAnswer {
-            body: serde_json::to_vec(&response).map_err(failure)?,
-            upstream_time: self.start.elapsed(),
-            upstream_headers: self.headers.load().as_ref().clone(),
-        })
+        match pending.await {
+            Ok(Reply::Completion(mut response)) => {
+                add_listing(&self.plan, &mut response);
+                Ok(ChatCompletionAnswer {
+                    body: serde_json::to_vec(&response).map_err(failure)?,
+                    upstream_time: self.start.elapsed(),
+                    upstream_headers: self.headers.load().as_ref().clone(),
+                })
+            }
+            Ok(Reply::Stream(_) | Reply::Other(_)) => Err(ChatFailure::Mismatched),
+            Err(CompletionCallError::McpLoop(source)) => Err(loop_failure(*source)),
+            Err(error) => Err(failure(error)),
+        }
     }
     async fn stream(&self, _: ChatCallInput<'_>, _: ControlOptions) -> Answer<ChatStreamAnswer> {
-        let initial = CompletionTransport::complete(self, &self.plan.initial);
-        let first = initial.await.map_err(loop_failure)?;
+        let first = CompletionTransport::complete(self, &self.plan.initial)
+            .await
+            .map_err(loop_failure)?;
         let upstream_headers = self.headers.load().as_ref().clone();
         let transport = self.clone();
         let upstream_time = self.start.elapsed();

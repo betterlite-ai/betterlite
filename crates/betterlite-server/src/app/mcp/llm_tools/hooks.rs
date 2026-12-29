@@ -6,11 +6,18 @@ use betterlite_mcp::{
 };
 use betterlite_server_mcp::mcp::{
     managed_openapi::ManagedOpenApiError,
+    ops_execution::logging::LogError,
     tool_call::error::{CallError, DispatchError},
     tool_precheck::error::{CheckError, PreCheckError},
     upstream_auth::AuthError,
 };
 
+pub(super) fn log_error(error: LogError) -> Failure {
+    match error {
+        LogError::Guardrail(cause) => rejected(cause),
+        LogError::Failed(_) | LogError::Cancelled => Failure::Logging,
+    }
+}
 pub(super) fn rejected(error: Hook) -> Failure {
     let name = |value: Option<String>| value.unwrap_or_else(|| "MCP".to_owned());
     match error {

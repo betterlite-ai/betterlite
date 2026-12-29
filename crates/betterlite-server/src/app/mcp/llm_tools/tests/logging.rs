@@ -14,6 +14,33 @@ use tokio::task::JoinSet;
 #[derive(Default)]
 struct Capture(Mutex<Vec<String>>);
 
+#[test]
+fn typed_callback_errors() {
+    use super::super::hooks::log_error;
+    use betterlite_core::api::responses_mcp_execute::error::ExecuteError;
+    use betterlite_server_guardrails::guardrails::callback_caps::errors::ProxyHookError;
+    use betterlite_server_mcp::mcp::ops_execution::logging::LogError;
+
+    let blocked = ProxyHookError::GuardrailRaised {
+        message: "tool blocked".to_owned(),
+        guardrail_name: Some("review".to_owned()),
+        status: 403,
+        blocked_content: true,
+    };
+    assert!(matches!(
+        log_error(LogError::Guardrail(blocked)),
+        ExecuteError::Guardrail {guardrail} if guardrail == "review"
+    ));
+    assert!(matches!(
+        log_error(LogError::Cancelled),
+        ExecuteError::Logging
+    ));
+    assert!(matches!(
+        log_error(LogError::Failed("unavailable".to_owned())),
+        ExecuteError::Logging
+    ));
+}
+
 #[async_trait]
 impl CallbackLogger for Capture {
     fn callback_name(&self) -> &'static str {
