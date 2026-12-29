@@ -97,12 +97,10 @@ fn encode_eden(
     operation: &SpeechOperation<'_>,
     plan: &SpeechPlan,
 ) -> Result<OutboundRequest, SpeechCallError> {
-    let mut headers = extra_headers(operation.extra_headers.as_ref())?;
-    headers.extend(
-        header_map(&plan.headers).map_err(|error| SpeechCallError::Internal {
-            message: error.to_string(),
-        })?,
-    );
+    let mut headers = header_map(&plan.headers).map_err(|error| SpeechCallError::Internal {
+        message: error.to_string(),
+    })?;
+    headers.extend(extra_headers(operation.extra_headers.as_ref())?);
     let voice = match &operation.voice {
         Some(SpeechVoice::Name(name)) => Some(name.as_str()),
         Some(SpeechVoice::Options(_)) | None => None,

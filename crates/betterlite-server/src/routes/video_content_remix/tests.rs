@@ -687,6 +687,11 @@ async fn eden_video_routes(#[case] read: EdenRead, #[case] missing: bool) {
     match read {
         EdenRead::Status => {
             let json: JsonValue = serde_json::from_slice(&body).unwrap();
+            let id = encode_video_id_with_provider("video_lake", "edenai", None);
+            assert_eq!(
+                json.get("id").and_then(JsonValue::as_str),
+                Some(id.as_str())
+            );
             let cost: JsonValue = serde_json::from_str("0.125").unwrap();
             assert_eq!(
                 json.pointer("/usage/provider_reported_cost_usd"),

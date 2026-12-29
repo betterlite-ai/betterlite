@@ -104,7 +104,7 @@ pub fn create_response(
 }
 
 fn check_status(status: u16, body: &[u8], headers: &Headers) -> Result<(), EdenAiError> {
-    if !(400..600).contains(&status) {
+    if (200..300).contains(&status) {
         return Ok(());
     }
     let message = from_utf8(body).map_or_else(

@@ -50,6 +50,7 @@ steps:
           model: pruna/p-video
           usage: {duration_seconds: 4, extra: null}
           cost: 0.125
+    capture: [{name: completed_job, pointer: /body/id}]
     compare:
       headers: [content-type]
       headers_present: []
@@ -80,7 +81,7 @@ steps:
   - name: content
     request: &content
       method: GET
-      path: "/videos/{{capture:job:query}}/content"
+      path: "/videos/{{capture:completed_job:query}}/content"
       headers: {authorization: Bearer sk-test}
       body: null
     upstream:

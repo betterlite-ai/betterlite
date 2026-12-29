@@ -30,6 +30,7 @@ impl Transport {
             reply: Ok(ModelsResponse {
                 status,
                 body: body.as_bytes().to_vec(),
+                headers: Default::default(),
             }),
         }
     }
@@ -262,7 +263,13 @@ fn edenai_models_uses_public_listing_and_prefixes_ids() {
         ["edenai/openai/gpt-4o"]
     );
     assert_eq!(transport.only_url(), "https://eden/v3/models");
-    let failed = Transport::replying(429, "slow down");
+    let mut failed = Transport::replying(429, "slow down");
+    failed
+        .reply
+        .as_mut()
+        .unwrap()
+        .headers
+        .insert("Retry-After".to_owned(), "3".to_owned());
     let Err(ModelsError::Eden(error)) = get_models(
         &failed,
         ModelsCatalog::EdenAi,
@@ -274,4 +281,5 @@ fn edenai_models_uses_public_listing_and_prefixes_ids() {
     assert_eq!(failed.only_url(), "https://other/models");
     assert_eq!(error.status_code, 429);
     assert_eq!(error.message, "slow down");
+    assert_eq!(error.headers["Retry-After"], "3");
 }

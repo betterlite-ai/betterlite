@@ -18,6 +18,7 @@ pub struct ModelsRequest {
 pub struct ModelsResponse {
     pub status: u16,
     pub body: Vec<u8>,
+    pub headers: Headers,
 }
 
 // the HTTP client the listing runs on, injected so a test can record the request
@@ -68,7 +69,7 @@ where
         ModelsCatalog::Vercel => Ok(parse_models(reply.status, &reply.body)?),
         ModelsCatalog::EdenAi => Ok(edenai_chat::get_models(&CatalogReply {
             status: reply.status,
-            headers: &Headers::new(),
+            headers: &reply.headers,
             text: &decode_replacing_invalid(&reply.body),
         })?),
     }

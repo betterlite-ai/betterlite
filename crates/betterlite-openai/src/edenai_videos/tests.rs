@@ -2,6 +2,7 @@
 
 use betterlite_http::proxy::UpstreamResponse;
 use http::HeaderMap;
+use rstest::rstest;
 use secrecy::SecretString;
 use serde_json::{Map, Value};
 
@@ -323,11 +324,28 @@ fn status_response_without_usage_or_cost_still_writes_the_usage() {
     assert_eq!(video.usage, Some(Map::new()));
 }
 
-#[test]
-fn status_response_accepts_a_redirect_status() {
-    let raw = body(r#"{"id": "video_1", "object": "video", "status": "queued"}"#);
-    let video = status_response(302, &raw, None, &Headers::new()).unwrap();
-    assert_eq!(video.id, "video_1");
+#[rstest]
+#[case::status("status")]
+#[case::content("content")]
+#[case::list("list")]
+fn video_get_rejects_redirect(#[case] endpoint: &str) {
+    let raw = UpstreamResponse {
+        status: 302,
+        headers: HeaderMap::new(),
+        body: b"redirected".to_vec(),
+    };
+    let headers = Headers::new();
+    let error = match endpoint {
+        "status" => status_response(raw.status, &raw.body, None, &headers).unwrap_err(),
+        "content" => content_response(&raw).unwrap_err(),
+        "list" => list_response(raw.status, &raw.body, None, &headers).unwrap_err(),
+        _ => panic!("unexpected fixture endpoint"),
+    };
+    let EdenAiVideoError::EdenAi(failure) = error else {
+        panic!("expected an Eden AI status error");
+    };
+    assert_eq!(failure.status_code, 302);
+    assert_eq!(failure.message, "redirected");
 }
 
 #[test]
