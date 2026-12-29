@@ -982,3 +982,5 @@ async fn removal_keeps_longer_name() {
     assert!(Arc::ptr_eq(&original.handler, &kept.handler));
     assert_routes(&live, "long", "shared", "reader").await;
 }
+
+include!("tests/config_load.rs");
