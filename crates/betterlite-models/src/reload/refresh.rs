@@ -76,7 +76,7 @@ where
         };
 
         match service.reload_snapshot(snapshot).await {
-            ReloadOutcome::Reloaded(snapshot) => RetryOutcome::Adopted(snapshot),
+            ReloadOutcome::Reloaded(published) => RetryOutcome::Adopted(published),
             ReloadOutcome::Unavailable(failure) => {
                 tracing::warn!(reason = %failure.reason, "could not publish the retried catalog");
                 RetryOutcome::Kept
