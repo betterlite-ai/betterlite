@@ -185,13 +185,11 @@ const THINKING: ThinkingSettings = ThinkingSettings {
     default_thinking_level_low: false,
 };
 
-async fn prepare_jsonl<'call>(
-    fixture: &Fixture,
-    entry: &'call VertexServicePrepared,
+fn upload_rows<'call>(
+    fixture: &'call Fixture,
+    cache: &'call DualLocalCache,
     limits: ApiLimits,
-    passthrough: bool,
-) -> Result<FileOperation<'call>, PreparationError> {
-    let cache = &DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap();
+) -> BatchRows<'call> {
     let projection = BatchProjection { limits, cache };
     let rows = BatchRows {
         projection,
@@ -201,6 +199,17 @@ async fn prepare_jsonl<'call>(
         }),
     };
     assert!(rows.gcs_deps().is_some());
+    rows
+}
+
+async fn prepare_jsonl<'call>(
+    fixture: &Fixture,
+    entry: &'call VertexServicePrepared,
+    limits: ApiLimits,
+    passthrough: bool,
+) -> Result<FileOperation<'call>, PreparationError> {
+    let cache = &DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap();
+    let rows = upload_rows(fixture, cache, limits);
     let context = RowContext {
         mappers: &rows,
         fetcher: &TextModel,

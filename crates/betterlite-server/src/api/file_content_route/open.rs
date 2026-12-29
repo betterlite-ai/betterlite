@@ -4,12 +4,14 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_azure::azure_files::error::AzureFilesError;
 use betterlite_config::sections::resource_sdk_settings::Settings as ResourceSettings;
+use betterlite_config::types::Config;
 use betterlite_core::api::file_content_stream::error::FileContentError;
 use betterlite_core::api::file_content_stream::target::{CallerClient, FileContentDispatch};
 use betterlite_core::api::file_content_stream::{
     ContentCall, ContentContext, ContentEntry, ContentKwargs, FileContentStream,
 };
 use betterlite_http::client_kind::{ClientKind, SuppliedClient};
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::controls::call_params::TrustedCredentials;
 use betterlite_models::decisions::Json;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
@@ -43,8 +45,10 @@ pub(in crate::api) struct NoCache;
 pub(in crate::api) struct NoMaterializer;
 
 pub(crate) struct ProductionOpener {
+    client: ProxiedClient,
     shared: Arc<Shared>,
     environment: BTreeMap<String, String>,
+    config: Arc<Config>,
     settings: ResourceSettings,
     // each open resolves the provider over the map this store holds when the call starts
     pub(super) model_cost: Arc<CatalogStore>,
@@ -57,12 +61,15 @@ pub(crate) struct ProductionOpener {
 impl ProductionOpener {
     pub(crate) fn new(state: &Arc<ServerState>) -> Self {
         let settings = resource_settings(&state.config);
+        let download = download(state);
         Self {
+            client: state.shared.client.clone(),
             environment: environment_variables(state),
+            config: Arc::clone(&download.config),
             api_key: settings.api_key.clone(),
             api_base: settings.api_base.clone(),
             shared: Arc::clone(&state.shared),
-            download: download(state),
+            download,
             settings,
             model_cost: Arc::clone(&state.shared.model_cost),
             secrets: state.shared.live_secrets.clone(),
@@ -93,23 +100,14 @@ impl ProductionOpener {
     fn dispatch(&self) -> ContentDispatch {
         ContentDispatch {
             openai: FilesApi {
-                transport: self.download.client.clone(),
+                transport: self.client.clone(),
                 boundaries: self.download.next_id,
             },
-            client: self.download.client.clone(),
+            client: self.client.clone(),
             environment: self.environment.clone(),
-            config: Arc::clone(&self.download.config),
+            config: Arc::clone(&self.config),
         }
     }
-}
-
-#[async_trait]
-impl ContentOpener for ProductionOpener {
-    async fn open(&self, call: OpenCall) -> Result<OpenedContent, OpenFailure> {
-        self.open_with(call, self.dispatch()).await
-    }
-}
-impl ProductionOpener {
     pub(crate) async fn open_with<D>(&self, mut call: OpenCall, dispatch: D) -> OpenResult
     where
         D: FileContentDispatch<Client = Download, Logging = SilentLogging, Error = DispatchError>,
@@ -144,18 +142,19 @@ impl ProductionOpener {
             call_ids: self.download.next_id,
             secrets: self.secrets.clone(),
         };
-        self.run(&call, content_call, service).await
+        let context = self.context(&call);
+        let answer = service
+            .run(ContentEntry::Async, &content_call, context)
+            .await;
+        answer
+            .map(|content| opened(&call.data, content))
+            .map_err(failure)
     }
-    async fn run<D>(
-        &self,
-        call: &OpenCall,
-        content_call: ContentCall<'_>,
-        service: FileContentStream<'_, D>,
-    ) -> OpenResult
-    where
-        D: FileContentDispatch<Client = Download, Logging = SilentLogging, Error = DispatchError>,
-    {
-        let context = ContentContext {
+    fn context<'call>(
+        &'call self,
+        call: &'call OpenCall,
+    ) -> ContentContext<'call, Download, SilentLogging> {
+        ContentContext {
             trusted: call.trusted.as_ref(),
             client: Some(CallerClient::Http(SuppliedClient {
                 kind: ClientKind::Asynchronous,
@@ -163,13 +162,13 @@ impl ProductionOpener {
             })),
             logger: None,
             logging: None,
-        };
-        let answer = service
-            .run(ContentEntry::Async, &content_call, context)
-            .await;
-        answer
-            .map(|content| opened(&call.data, content))
-            .map_err(failure)
+        }
+    }
+}
+#[async_trait]
+impl ContentOpener for ProductionOpener {
+    async fn open(&self, call: OpenCall) -> Result<OpenedContent, OpenFailure> {
+        self.open_with(call, self.dispatch()).await
     }
 }
 

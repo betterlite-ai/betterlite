@@ -75,13 +75,15 @@ pub enum PreparationError {
     #[error("the translated file exceeds the configured request limit of {0} bytes")]
     TooLarge(usize),
 }
-
-pub async fn prepare_upload<'call, Fetch: RemoteMediaFetcher + Sync>(
+pub async fn prepare_upload<'call, Fetch>(
     mut request: FileRequest<'_>,
     deployment: &'call VertexServicePrepared,
     id: Uuid,
     context: &RowContext<'_, BatchRows<'_>, Fetch>,
-) -> Result<FileOperation<'call>, PreparationError> {
+) -> Result<FileOperation<'call>, PreparationError>
+where
+    Fetch: RemoteMediaFetcher + Sync,
+{
     request.custom_endpoint = deployment.custom_endpoint;
     let base = deployment.api_base.as_deref();
     let url = upload_url(&request, base, &deployment.storage.buckets, id)?;
@@ -110,11 +112,9 @@ pub async fn prepare_upload<'call, Fetch: RemoteMediaFetcher + Sync>(
     let body = RequestBody::Bytes { content_type, data };
     Ok(FileOperation::Upload(PreparedUpload(deployment, url, body)))
 }
+type FileTarget = (Method, String, RequestBody);
 impl FileOperation<'_> {
-    fn target(
-        self,
-        deployment: &VertexServicePrepared,
-    ) -> Result<(Method, String, RequestBody), NativeError> {
+    fn target(self, deployment: &VertexServicePrepared) -> Result<FileTarget, NativeError> {
         let storage = &deployment.storage;
         let metadata = |id| read_url(id, &storage.buckets, &storage.trusted, ReadTarget::Metadata);
         match self {
@@ -127,13 +127,16 @@ impl FileOperation<'_> {
         }
     }
 }
-
-pub async fn run_file<Transport: CacheTransport, Fetch: Sync>(
+pub async fn run_file<Transport, Fetch>(
     deployment: &VertexServicePrepared,
     operation: FileOperation<'_>,
     deadline: Duration,
     services: &Services<'_, Transport, Fetch>,
-) -> Result<VertexServiceResult, NativeError> {
+) -> Result<VertexServiceResult, NativeError>
+where
+    Transport: CacheTransport,
+    Fetch: Sync,
+{
     let (method, url, body) = operation.target(deployment)?;
     let storage = &deployment.storage;
     let api_key = storage.api_key.as_ref();
@@ -174,7 +177,6 @@ pub async fn file_headers(
     };
     Ok(header_map(&validate_environment(request, tokens).await?)?)
 }
-
 pub fn file_deployment(
     config: &Config,
     environment: &BTreeMap<String, String>,
@@ -214,7 +216,6 @@ impl MinimalEffortSupport for CatalogLookup {
         reasoning.and_then(|settings| settings.supports_min_reasoning_effort) == Some(false)
     }
 }
-
 #[must_use]
 pub const fn thinking(settings: GeminiThinkingSettings) -> ThinkingSettings {
     let [minimum, flash, pro, lite, low, medium, high, disable] = settings.budgets;
