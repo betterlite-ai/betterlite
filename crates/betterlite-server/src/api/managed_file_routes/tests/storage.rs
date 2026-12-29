@@ -11,8 +11,8 @@ use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
 use super::{
-    BTreeMap, OK, answer_of, delete, deployment, gateway, gateway_in, install_router, router,
-    seen_lines, upstream,
+    BTreeMap, GENERAL_SETTINGS, OK, answer_of, delete, deployment, gateway, gateway_in,
+    install_router, load_gateway, router, seen_lines, upstream,
 };
 
 #[rstest]
@@ -196,26 +196,32 @@ async fn assume_role_session_tags(#[case] tags: &str, #[case] expected: &str) {
 #[tokio::test]
 async fn inactive_first_deployment() {
     let (base, seen, _tasks) = upstream(StatusCode::OK, OK).await;
-    let first = deployment("m", "inactive", "http://127.0.0.1:1/v1")
-        .replace(
-            "openai/gpt-4o",
-            "openai/gpt-4o\n      litellm_credential_name: production",
-        )
-        .replace(
-            "id: inactive",
-            "id: inactive\n      supported_environments: [production]",
-        );
+    let first = deployment("m", "inactive", "http://127.0.0.1:1/v1").replace(
+        "openai/gpt-4o",
+        "openai/gpt-4o\n      litellm_credential_name: production",
+    );
     let active = deployment("m", "active", &base);
     let second = active.trim_start_matches("model_list:\n");
-    let state = gateway_in(
-        "credential_list:
+    let credentials = "credential_list:
   - credential_name: production
     credential_info: {}
     credential_values: {api_base: 'http://127.0.0.1:2/v1', api_key: sk-production}
-",
+";
+    let source = format!("{GENERAL_SETTINGS}{first}{second}{credentials}");
+    let state = load_gateway(
+        &source,
         BTreeMap::from([("LITELLM_ENVIRONMENT".to_owned(), "development".to_owned())]),
     );
-    install_router(&state, &format!("{first}{second}"));
+    let configured = &state.config.sections.model_info_v1.deployments;
+    assert_eq!(configured.len(), 2);
+    let inactive = configured.first().unwrap();
+    let name = inactive.litellm_credential_name.as_deref();
+    assert_eq!(name, Some("production"));
+    let rows = source.replace(
+        "id: inactive",
+        "id: inactive\n      supported_environments: [production]",
+    );
+    install_router(&state, rows);
     let live = state.shared.router.get().unwrap().catalog_snapshot();
     assert_eq!(live.models.len(), 1);
     assert_eq!(live.models.first().unwrap().id(), Some("active"));

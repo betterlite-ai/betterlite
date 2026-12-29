@@ -54,6 +54,7 @@ mod studio;
 
 pub(super) const OK: &str = r#"{"id":"f","object":"file","deleted":true}"#;
 const MASTER: &str = "Bearer sk-test";
+const GENERAL_SETTINGS: &str = "general_settings: {master_key: sk-test}\n";
 const LEGACY: &str = "bGl0ZWxsbV9wcm94eTpm";
 
 #[derive(Deserialize)]
@@ -62,20 +63,24 @@ struct Deployments {
 }
 
 fn gateway_in(settings: &str, environment: BTreeMap<String, String>) -> Arc<ServerState> {
-    let source = format!("general_settings: {{master_key: sk-test}}\n{settings}");
-    let config = ConfigLoader {
-        lookup: environment.clone(),
-    }
-    .load(&source)
-    .unwrap();
-    let state = state_in(&config, environment);
-    if !config.model_list.is_empty() {
-        install_router(&state, &source);
+    let source = format!("{GENERAL_SETTINGS}{settings}");
+    let state = load_gateway(&source, environment);
+    if !state.config.model_list.is_empty() {
+        install_router(&state, source);
     }
     state
 }
 
-fn install_router(state: &ServerState, source: &str) {
+fn load_gateway(source: &str, environment: BTreeMap<String, String>) -> Arc<ServerState> {
+    let config = ConfigLoader {
+        lookup: environment.clone(),
+    }
+    .load(source)
+    .unwrap();
+    state_in(&config, environment)
+}
+
+fn install_router(state: &ServerState, source: String) {
     let shared = &state.shared;
     let construction = RouterConstruction::read(&shared.live_secrets.lookup, &shared.environment);
     let mut parts = RouterParts::from_config(&state.config, false, construction);
@@ -83,7 +88,7 @@ fn install_router(state: &ServerState, source: &str) {
     let resolved = shared
         .environment
         .iter()
-        .fold(source.to_owned(), |yaml, (key, value)| {
+        .fold(source, |yaml, (key, value)| {
             yaml.replace(&format!("os.environ/{key}"), value)
         });
     let deployments: Deployments = serde_saphyr::from_str(&resolved).unwrap();
