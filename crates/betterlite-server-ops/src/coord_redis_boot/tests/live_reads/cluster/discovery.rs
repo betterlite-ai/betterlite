@@ -20,7 +20,6 @@ use crate::coord_redis_boot::init::buffer_redis;
 use crate::coord_redis_boot::tests::live_reads::node::answer_slots;
 use crate::coord_redis_boot::tests::support::{environment, params, settings, wiring};
 
-#[derive(Default)]
 struct Owner {
     commands: AtomicUsize,
     health: AtomicUsize,
@@ -85,14 +84,18 @@ async fn owners(tasks: &mut JoinSet<()>, denied: bool) -> (String, Arc<Owner>, A
     let second = low.local_addr().unwrap().port();
     let denial = "-NOPERM COMMAND denied\r\n";
     let default = Arc::new(Owner {
+        commands: AtomicUsize::new(0),
+        health: AtomicUsize::new(0),
+        extra_pings: AtomicUsize::new(0),
         command_reply: if denied { denial } else { "*0\r\n" },
         version: 8,
-        ..Owner::default()
     });
     let other = Arc::new(Owner {
+        commands: AtomicUsize::new(0),
+        health: AtomicUsize::new(0),
+        extra_pings: AtomicUsize::new(0),
         command_reply: denial,
         version: 6,
-        ..Owner::default()
     });
     default.listen(high, tasks);
     other.listen(low, tasks);

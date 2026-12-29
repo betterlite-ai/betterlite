@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_redis::redis_client_factories::dispatch::build_client;
+use betterlite_redis::redis_connection_settings::model::scalars::PassthroughValue;
 use betterlite_redis::redis_connection_settings::model::settings::{ClientKind, RedisOverrides};
 use betterlite_redis::redis_connection_settings::resolve::{ClientMode, resolve_redis_kwargs};
 use betterlite_secret_managers::secret_lookup::live::fake::live_with_reader;
@@ -175,6 +176,31 @@ async fn warm_probe(reply: Option<&str>, reconnect: bool) {
     assert_eq!(reader.reads.lock().unwrap().as_slice(), ["REDIS_PORT"; 6]);
     tasks.shutdown().await;
     assert_ping_failure(&failures, reply);
+}
+
+#[rstest]
+#[case::short_false("f", false)]
+#[case::short_no("N", false)]
+#[case::short_true("T", true)]
+#[case::short_yes("y", true)]
+#[case::negative("FaLsE", false)]
+#[case::positive("yEs", true)]
+#[case::zero("0", false)]
+#[case::one("1", true)]
+#[case::switch("off", false)]
+#[tokio::test]
+async fn live_cluster_url_flags(#[case] input: &str, #[case] enabled: bool) {
+    let url = format!("rediss://cache?socket_keepalive={input}&ssl_check_hostname={input}");
+    let env = environment(&[("REDIS_URL", &url), (REDIS_CLUSTER_NODES, "[]")]);
+    let mode = ClientMode::Coordination(ClientKind::Sync);
+    let mut settings = resolve_redis_kwargs(RedisOverrides::default(), mode, &env).unwrap();
+    let secrets = live_with_reader(manager(&[]), None, Arc::default());
+    recheck_cluster(&mut settings, &secrets).await.unwrap();
+    assert_eq!(settings.socket_keepalive, Some(enabled));
+    assert_eq!(
+        settings.passthrough["ssl_check_hostname"],
+        PassthroughValue::Bool(enabled)
+    );
 }
 
 #[rstest]

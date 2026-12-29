@@ -152,7 +152,7 @@ fn number<T>(name: &str, value: &str) -> Result<T, EnvError>
 where
     T: FromStr,
 {
-    value.trim().parse().map_err(|_source| EnvError::Number {
+    betterlite_env::number(name, value)?.ok_or_else(|| EnvError::Number {
         name: name.to_owned(),
     })
 }
@@ -162,7 +162,7 @@ fn query_option(
     key: &str,
     value: &str,
 ) -> Result<(), CoordRedisError> {
-    let flag = || !["0", "F", "FALSE", "N", "NO"].contains(&value.to_ascii_uppercase().as_str());
+    let flag = || betterlite_env::flag(key, url_switch(value));
     let mut carry = |option| {
         settings.passthrough.insert(key.to_owned(), option);
     };
@@ -172,10 +172,10 @@ fn query_option(
         "password" => settings.password = Some(SecretString::from(value)),
         "socket_timeout" => settings.socket_timeout = Some(number(key, value)?),
         "socket_connect_timeout" => settings.socket_connect_timeout = Some(number(key, value)?),
-        "socket_keepalive" => settings.socket_keepalive = Some(flag()),
+        "socket_keepalive" => settings.socket_keepalive = flag()?,
         "max_connections" => settings.max_connections = Some(number(key, value)?),
         "health_check_interval" => settings.health_check_interval = Some(number(key, value)?),
-        "ssl_check_hostname" => carry(PassthroughValue::Bool(flag())),
+        "ssl_check_hostname" => carry(PassthroughValue::Bool(flag()?.unwrap_or(true))),
         "ssl_cert_reqs" | "ssl_ca_certs" | "ssl_keyfile" | "ssl_certfile" => carry(text()),
         "socket_read_size" | "ssl_min_version" => {
             let parsed = number::<i64>(key, value)?;
@@ -250,4 +250,12 @@ pub(super) async fn discover(
     probe.host = Some(node.host().to_owned());
     probe.port = Some(i64::from(node.port()));
     Ok((RedisClient::Direct(probe), Some(opened)))
+}
+
+fn url_switch(value: &str) -> &str {
+    match value {
+        "N" | "n" | "F" | "f" => "0",
+        "Y" | "y" | "T" | "t" => "1",
+        _ => value,
+    }
 }
