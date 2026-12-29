@@ -37,6 +37,11 @@ pub struct SdkJudge {
     logging: Arc<LegLogging>,
 }
 
+enum JudgeArm<'arm> {
+    Router(&'arm RouterJudge),
+    Sdk(&'arm SdkJudge),
+}
+
 pub fn judge_sdk(state: &Arc<ServerState>) -> Result<SdkJudge, ShadowRoutersError> {
     let routers = shadow_routers(state)?;
     Ok(SdkJudge {
@@ -45,10 +50,23 @@ pub fn judge_sdk(state: &Arc<ServerState>) -> Result<SdkJudge, ShadowRoutersErro
     })
 }
 
-fn judge_arguments(call: JudgeCall) -> Result<RequestMap, JudgeDispatchError> {
-    call.arguments().map_err(|error| JudgeDispatchError {
+async fn judge_dispatch(arm: JudgeArm<'_>, call: JudgeCall) -> Result<Json, JudgeDispatchError> {
+    let arguments = call.arguments().map_err(|error| JudgeDispatchError {
         message: error.to_string(),
-    })
+    })?;
+    let message = match arm {
+        JudgeArm::Router(judge) => {
+            match routed_body(&judge.completion, &judge.logging, arguments, ROUTER_STREAM).await {
+                Ok(body) => return Ok(body),
+                Err(error) => error.to_string(),
+            }
+        }
+        JudgeArm::Sdk(judge) => match judge.logging.start(&arguments) {
+            Ok(handle) => return judge.dispatch(&handle, &arguments).await,
+            Err(error) => error.to_string(),
+        },
+    };
+    Err(JudgeDispatchError { message })
 }
 
 #[async_trait]
@@ -67,26 +85,14 @@ impl JudgeRouter for RouterJudge {
     }
 
     async fn acompletion(&self, call: JudgeCall) -> Result<Json, JudgeDispatchError> {
-        let arguments = judge_arguments(call)?;
-        routed_body(&self.completion, &self.logging, arguments, ROUTER_STREAM)
-            .await
-            .map_err(|error| JudgeDispatchError {
-                message: error.to_string(),
-            })
+        judge_dispatch(JudgeArm::Router(self), call).await
     }
 }
 
 #[async_trait]
 impl JudgeSdk for SdkJudge {
     async fn acompletion(&self, call: JudgeCall) -> Result<Json, JudgeDispatchError> {
-        let arguments = judge_arguments(call)?;
-        let handle = self
-            .logging
-            .start(&arguments)
-            .map_err(|error| JudgeDispatchError {
-                message: error.to_string(),
-            })?;
-        self.dispatch(&handle, &arguments).await
+        judge_dispatch(JudgeArm::Sdk(self), call).await
     }
 }
 
