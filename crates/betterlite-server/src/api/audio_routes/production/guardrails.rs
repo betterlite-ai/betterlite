@@ -1,0 +1,168 @@
+use std::collections::BTreeSet;
+use std::future::{Future, ready};
+
+use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_core::guardrails::streaming_rewrite::traits::PostCallHook;
+use betterlite_core::routes::CallType;
+use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
+use betterlite_guardrails::guardrail_base::inputs::GuardrailLogTarget;
+use betterlite_guardrails::guardrail_deployment::hook_target::{
+    DeploymentHookTarget, HookTarget, PreCallOutcome, StampedKeyFields,
+};
+use betterlite_guardrails::guardrail_deployment::hooks::{
+    DeploymentHookError, DeploymentHooks as _,
+};
+use betterlite_guardrails::guardrail_message_scope::Object;
+use betterlite_guardrails::streaming_rewrite::callback::StepCallback as _;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::api::transcription_contract::TranscriptionResponse;
+use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
+use thiserror::Error;
+
+use super::super::calls::{AudioFailure, generic_failure};
+use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::guardrails::pipeline_executor::hooks::StepGuardrail;
+use crate::guardrails::transcription_translation::{
+    TranscriptionTranslationError, process_output_response,
+};
+use crate::state::ServerState;
+
+#[derive(Debug, Error)]
+pub(super) enum ScanError {
+    #[error("invalid transcription guardrail data")]
+    Invalid(#[from] ProxyHookError),
+    #[error(transparent)]
+    Hook(#[from] DeploymentHookError),
+}
+
+pub(super) async fn scan(
+    state: &ServerState,
+    list: &Json,
+    request: &JsonObject,
+    response: &TranscriptionResponse,
+) -> Result<TranscriptionResponse, ScanError> {
+    let mut data: Object = convert(request)?;
+    data.insert("guardrails".to_owned(), convert(list)?);
+    let mut body: GuardrailValue = convert(response)?;
+    let classes = state.shared.guardrails.classes.as_ref();
+    let suppressed = BTreeSet::new();
+    for entry in classes.pipeline().await.0 {
+        let handle = entry.0.as_ref();
+        let hooks = Transcript(StepGuardrail {
+            handle,
+            own_hooks: classes,
+            name: handle.guardrail_name().unwrap_or_default(),
+        });
+        if let Some(replacement) = handle
+            .guardrail_base()
+            .post_call_deployment_hook(&hooks, &suppressed, &mut data, body.clone())
+            .await?
+        {
+            body = replacement;
+        }
+    }
+    Ok(convert(&body)?)
+}
+
+struct Transcript<'hook>(StepGuardrail<'hook>);
+
+impl DeploymentHookTarget for Transcript<'_> {
+    fn pre_call(
+        &self,
+        _target: HookTarget,
+        _key: &StampedKeyFields,
+        _data: &mut Object,
+        _call_type: CallType,
+    ) -> impl Future<Output = Result<PreCallOutcome, GuardrailFailure>> + Send {
+        ready(Ok(PreCallOutcome::Unchanged))
+    }
+
+    fn post_call_success(
+        &self,
+        target: HookTarget,
+        key: &StampedKeyFields,
+        data: &mut Object,
+        response: GuardrailValue,
+    ) -> impl Future<Output = Result<Option<GuardrailValue>, GuardrailFailure>> + Send {
+        let step = self.0;
+        let fields = [
+            ("user_id", &key.user_id),
+            ("team_id", &key.team_id),
+            ("end_user_id", &key.end_user_id),
+            ("api_key", &key.api_key_hash),
+            ("request_route", &key.request_route),
+        ]
+        .into_iter()
+        .filter_map(|(name, value)| Some((name.to_owned(), GuardrailValue::Text(value.clone()?))))
+        .collect();
+        async move {
+            match target {
+                HookTarget::Own => {
+                    let mut stored = Some(response);
+                    let replacement = step
+                        .async_post_call_success_hook(PostCallHook {
+                            data,
+                            user_api_key_dict: &fields,
+                            response: &mut stored,
+                        })
+                        .await?;
+                    Ok(replacement.or(stored))
+                }
+                HookTarget::Unified => translate(&step, data, &fields, response).await.map(Some),
+            }
+        }
+    }
+}
+
+async fn translate(
+    step: &StepGuardrail<'_>,
+    data: &mut Object,
+    fields: &Object,
+    mut response: GuardrailValue,
+) -> Result<GuardrailValue, GuardrailFailure> {
+    // The SDK logging object carries the ids stamped on the proxy request.
+    let ids = ["litellm_call_id", "litellm_trace_id"]
+        .into_iter()
+        .filter_map(|name| data.get(name).map(|value| (name.to_owned(), value.clone())))
+        .collect();
+    let mut log = GuardrailLogTarget {
+        litellm_params: Some(ids),
+        model_call_params: None,
+    };
+    process_output_response(
+        &mut response,
+        step,
+        Some(&mut log),
+        Some(fields),
+        Some(data),
+    )
+    .await
+    .map_err(|TranscriptionTranslationError::Guardrail(failure)| failure)?;
+    Ok(response)
+}
+
+impl From<ScanError> for AudioFailure {
+    fn from(error: ScanError) -> Self {
+        let status = match &error {
+            ScanError::Invalid(_) | ScanError::Hook(DeploymentHookError::Selection(_)) => None,
+            ScanError::Hook(DeploymentHookError::Hook(failure)) => match failure.as_ref() {
+                GuardrailFailure::GuardrailRaised { status_code, .. }
+                | GuardrailFailure::BlockedPii { status_code, .. }
+                | GuardrailFailure::Http {
+                    status: status_code,
+                    ..
+                }
+                | GuardrailFailure::HttpObject {
+                    status: status_code,
+                    ..
+                } => Some(*status_code),
+                GuardrailFailure::ModifyResponse(_)
+                | GuardrailFailure::SensitiveDataRoute(_)
+                | GuardrailFailure::Undeliverable(_)
+                | GuardrailFailure::Other(_) => None,
+            },
+        };
+        Self::Other(generic_failure(error.to_string(), None, None, status, None))
+    }
+}

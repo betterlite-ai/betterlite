@@ -1,4 +1,5 @@
 mod cached;
+mod guardrails;
 mod openai;
 pub(crate) mod provider_error;
 mod speech;
@@ -125,9 +126,14 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
             Lookup::Hit(served) => return Ok(*served),
             Lookup::Call(attempt) => attempt,
         };
-        let served = self
+        let data = call.data;
+        let mut served = self
             .provider_transcription(deployment, call, key.as_ref())
             .await?;
+        if let Some(list) = &deployment.request_params.guardrails {
+            let server = state.ok_or_else(|| unsupported(deployment))?;
+            served.response = guardrails::scan(server, list, data, &served.response).await?;
+        }
         cached::store(attempt.as_deref(), &served);
         Ok(served)
     }
