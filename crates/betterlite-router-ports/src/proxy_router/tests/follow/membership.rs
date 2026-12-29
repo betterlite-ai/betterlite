@@ -12,6 +12,7 @@ use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::deployment_pricing::PricingInputs;
 use betterlite_router::deployment_pricing::register::register_deployment_pricing;
+use betterlite_router::static_eligibility::tokens::TokenLimits as _;
 use futures_util::FutureExt as _;
 use rstest::rstest;
 use rust_decimal::Decimal;
@@ -22,6 +23,7 @@ use crate::proxy_router::construction::NO_FETCH;
 use crate::proxy_router::model_info::{
     PriceLookup, RouterMetadata, RouterModelInfo, RouterModelInfoLookup as _,
 };
+use crate::proxy_router::pre_call_inputs::RouterTokenLimits;
 use crate::proxy_router::router::ProxyRouter;
 use crate::proxy_router::{History, Memberships, live_keys};
 
@@ -528,4 +530,155 @@ fn follow_prefix_preserves_canonical_names() {
     assert_eq!(costs.providers.metadata("mistral/x").unwrap().model, "real");
     swap(&router, "{}");
     assert_eq!(group(&router, "service").unwrap().providers, ["openai"]);
+}
+
+const WILDCARD: &str = r#"[{"model_name":"openrouter/*","litellm_params":{"model":"openrouter/*"},
+    "model_info":{"id":"wild"}}]"#;
+const FRESH: &str = r#"{"openrouter/fresh":{"litellm_provider":"openrouter","mode":"chat",
+    "input_cost_per_token":2}}"#;
+const NIGHT: &str = r#"[{"model_name":"night","litellm_params":{"model":"openrouter/fresh"},
+    "model_info":{"id":"night-id","off_peak_pricing":{"input_cost_per_token":1}}}]"#;
+
+#[test]
+fn follow_replay_updates_provider_order() {
+    let source = r#"{"model_name":"night","litellm_params":{"model":"openrouter/fresh"},
+        "model_info":{"id":"night-id","off_peak_pricing":{"input_cost_per_token":1}}}"#;
+    let priced = r#"{"model_name":"priced","litellm_params":{"model":"azure/other"},
+        "model_info":{"id":"custom","base_model":"fresh","input_cost_per_token":4}}"#;
+    let prices = r#"{
+        "openrouter/fresh":{"litellm_provider":"openrouter","mode":"chat","input_cost_per_token":2},
+        "fresh":{"litellm_provider":"vertex_ai-chat-models","mode":"chat","input_cost_per_token_priority":7}
+    }"#;
+    let later = build(&format!("[{source},{priced}]"), "{}");
+    swap(&later, prices);
+    assert_eq!(price(&registered(&later, "night-id")), Decimal::from(2_u32));
+    assert_eq!((later.inferred)("fresh").as_deref(), Some("openrouter"));
+    let row = registered(&later, "custom");
+    assert_eq!(price(&row), Decimal::from(4_u32));
+    assert!(!row.contains_key(TIER));
+
+    let earlier = build(&format!("[{priced},{source}]"), "{}");
+    swap(&earlier, prices);
+    assert_eq!(
+        registered(&earlier, "custom")[TIER],
+        Json::Number(Number::from(7_u64))
+    );
+}
+
+#[test]
+fn follow_inherited_before_case_collision() {
+    let router = build(WILDCARD, FRESH);
+    upsert(&router, NIGHT);
+    assert_eq!(
+        registered(&router, "night-id")["litellm_provider"],
+        Json::Text("openrouter".to_owned())
+    );
+    upsert(
+        &router,
+        r#"[{"model_name":"other","litellm_params":{"model":"openai/other"},
+        "model_info":{"id":"NIGHT-ID","litellm_provider":"openai"}}]"#,
+    );
+    assert_eq!(
+        registered(&router, "night-id")["litellm_provider"],
+        Json::Text("openai".to_owned())
+    );
+    fill_history(&router);
+    swap(
+        &router,
+        r#"{"extra":{"litellm_provider":"anthropic","mode":"chat"}}"#,
+    );
+    assert_eq!(
+        candidates(&router, "fresh"),
+        BTreeSet::from(["wild".to_owned()])
+    );
+    assert!(router.costs().history[&ProviderModelSet::Openrouter].contains("night-id"));
+    assert!(router.costs().history[&ProviderModelSet::OpenAiChatCompletion].contains("NIGHT-ID"));
+}
+
+#[test]
+fn follow_upsert_reactivates_history() {
+    let router = build(
+        WILDCARD,
+        r#"{"fresh":{"litellm_provider":"openrouter","mode":"chat"}}"#,
+    );
+    swap(&router, FRESH);
+    fill_history(&router);
+    upsert(&router, NIGHT);
+    let costs = router.costs();
+    assert!(!costs.history.contains_key(&ProviderModelSet::Groq));
+    assert!(costs.history[&ProviderModelSet::Openrouter].contains("fresh"));
+    assert_eq!(
+        candidates(&router, "fresh"),
+        BTreeSet::from(["wild".to_owned()])
+    );
+}
+
+#[test]
+fn follow_alias_uses_current_provider() {
+    let router = build(
+        r#"[{"model_name":"alias","litellm_params":{"model":"azure/y"},
+        "model_info":{"id":"priced","input_cost_per_token":4}}]"#,
+        r#"{"x":{"litellm_provider":"cohere_chat","mode":"chat"}}"#,
+    );
+    swap(
+        &router,
+        r#"{
+        "x":{"litellm_provider":"groq","mode":"chat","aliases":["y"]},
+        "azure/y":{"litellm_provider":"azure","mode":"chat","cache_read_input_token_cost":6}
+    }"#,
+    );
+    assert_eq!((router.inferred)("x").as_deref(), Some("cohere_chat"));
+    assert_eq!((router.inferred)("cohere/y").as_deref(), Some("cohere"));
+    assert_eq!(group(&router, "alias").unwrap().providers, ["azure"]);
+    assert_eq!(
+        registered(&router, "priced")[CACHE],
+        Json::Number(Number::from(6_u64))
+    );
+    assert_eq!(
+        router.model_info("azure/y", None).unwrap()[CACHE],
+        Json::Number(Number::from(6_u64))
+    );
+}
+
+#[test]
+fn follow_alias_routes_across_swap() {
+    let router = build(
+        WILDCARD,
+        r#"{
+        "openrouter/fresh":{"litellm_provider":"openrouter","mode":"chat","aliases":["new-alias","taken"]},
+        "taken":{"litellm_provider":"anthropic","mode":"chat"},
+        "video":{"litellm_provider":"vertex_ai-video-models","aliases":["vertex_ai/clip"]}
+    }"#,
+    );
+    let expected = BTreeSet::from(["wild".to_owned()]);
+    assert_eq!(candidates(&router, "new-alias"), expected);
+    assert!(!router.costs().history[&ProviderModelSet::Openrouter].contains("taken"));
+    swap(&router, "{}");
+    assert_eq!(candidates(&router, "new-alias"), expected);
+    assert_eq!((router.inferred)("clip").as_deref(), Some("vertex_ai"));
+    assert_eq!((router.inferred)("taken").as_deref(), Some("anthropic"));
+}
+
+#[test]
+fn follow_overlap_token_limits() {
+    let router = Arc::new(build(AZURE, MISTRAL));
+    let active = router.catalog_snapshot();
+    let spec = &active.models[active.id_index["custom"]];
+    swap(
+        &router,
+        r#"{
+        "mistral/x":{"litellm_provider":"cohere_chat","mode":"chat"},
+        "azure/x":{"litellm_provider":"openai","mode":"chat","max_input_tokens":11},
+        "openai/azure/x":{"litellm_provider":"openai","mode":"chat","max_input_tokens":22}
+    }"#,
+    );
+    let limits = RouterTokenLimits {
+        source: Arc::new(Arc::clone(&router)),
+    };
+    assert_eq!(limits.max_input_tokens(spec, "service"), Some(22));
+    assert_eq!(group(&router, "service").unwrap().providers, ["openai"]);
+    assert_eq!(
+        router.model_info("azure/x", None).unwrap()["max_input_tokens"],
+        Json::Number(Number::from(11_u64))
+    );
 }
