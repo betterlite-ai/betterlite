@@ -6,7 +6,6 @@ use std::sync::Arc;
 
 use betterlite_env::EnvError;
 use netrc_rs::Netrc;
-use percent_encoding::percent_decode_str;
 use secrecy::SecretString;
 use url::Url;
 
@@ -14,7 +13,7 @@ use crate::types::ProxyTrust;
 
 pub mod bypass;
 use crate::sections::provider_url_destination::pattern::Scheme;
-use bypass::{Mount, bypasses, bypasses_http};
+use bypass::{Mount, bypasses, bypasses_http, credentials_from_url};
 
 type Routes = BTreeMap<Mount, ProxyRoute>;
 
@@ -216,12 +215,13 @@ fn parse_route(name: &str, value: &str, netrc: Option<&Netrc>, httpx: bool) -> (
     let mut mount = Mount {
         target: name.to_owned(),
         scheme: Scheme::Http,
+        httpx,
     };
     let route = match Url::parse(value) {
-        Ok(url) if url.scheme() == "http" => forward(name, &url, netrc),
+        Ok(url) if url.scheme() == "http" => forward(name, &url, netrc, httpx),
         Ok(url) if httpx && url.scheme() == "https" => {
             mount.scheme = Scheme::Https;
-            forward(name, &url, netrc)
+            forward(name, &url, netrc, httpx)
         }
         Ok(url) => ProxyRoute::Unsupported {
             scheme: url.scheme().to_owned(),
@@ -233,7 +233,7 @@ fn parse_route(name: &str, value: &str, netrc: Option<&Netrc>, httpx: bool) -> (
     (mount, route)
 }
 
-fn forward(name: &str, url: &Url, netrc: Option<&Netrc>) -> ProxyRoute {
+fn forward(name: &str, url: &Url, netrc: Option<&Netrc>, httpx: bool) -> ProxyRoute {
     let invalid = || ProxyRoute::Invalid {
         name: name.to_owned(),
     };
@@ -243,15 +243,10 @@ fn forward(name: &str, url: &Url, netrc: Option<&Netrc>) -> ProxyRoute {
     let credentials = if url.username().is_empty() && url.password().is_none() {
         netrc.and_then(|found| netrc_credentials(found, host))
     } else {
-        let decoded_username = percent_decode_str(url.username()).decode_utf8();
-        let decoded_password = percent_decode_str(url.password().unwrap_or_default()).decode_utf8();
-        let (Ok(username), Ok(password)) = (decoded_username, decoded_password) else {
+        let Some(decoded) = credentials_from_url(url, httpx) else {
             return invalid();
         };
-        Some(ProxyCredentials {
-            username: username.into_owned(),
-            password: SecretString::from(password.into_owned()),
-        })
+        Some(decoded)
     };
     ProxyRoute::Forward(Arc::new(ProxyServer {
         host: host.to_owned(),

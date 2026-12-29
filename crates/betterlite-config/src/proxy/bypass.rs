@@ -1,11 +1,13 @@
-use std::borrow::Borrow;
+use std::borrow::{Borrow, Cow};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
+use percent_encoding::percent_decode_str;
+use secrecy::SecretString;
 use url::Url;
 
-use super::{ProxyPolicy, environment_proxies, parse_route};
+use super::{ProxyCredentials, ProxyPolicy, environment_proxies, parse_route};
 use crate::sections::provider_url_destination::pattern::Scheme;
 
 // Mount priority and lookup depend on the target scheme alone, regardless of the connection to the proxy.
@@ -13,6 +15,7 @@ use crate::sections::provider_url_destination::pattern::Scheme;
 pub struct Mount {
     pub(super) target: String,
     pub scheme: Scheme,
+    pub httpx: bool,
 }
 
 impl Borrow<str> for Mount {
@@ -37,6 +40,21 @@ impl PartialOrd for Mount {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
+}
+
+pub(super) fn credentials_from_url(url: &Url, httpx: bool) -> Option<ProxyCredentials> {
+    let decode = |value: &str| {
+        let bytes = percent_decode_str(value);
+        if httpx {
+            Some(bytes.decode_utf8_lossy().into_owned())
+        } else {
+            bytes.decode_utf8().ok().map(Cow::into_owned)
+        }
+    };
+    Some(ProxyCredentials {
+        username: decode(url.username())?,
+        password: SecretString::from(decode(url.password().unwrap_or_default())?),
+    })
 }
 
 pub(super) fn bypasses(no_proxy: &str, host: &str) -> bool {
@@ -67,6 +85,14 @@ const HTTPX_NO_PROXY_PREFIX: &str = "\0";
 pub fn resolve_httpx(environment: &BTreeMap<String, String>) -> ProxyPolicy {
     let mut proxies = environment_proxies(environment);
     let exclusions = proxies.remove("no").unwrap_or_default();
+    // HTTPX drops replaced mounts before it constructs and validates the proxy URLs.
+    for entry in exclusions.split(',').map(str::trim) {
+        if entry == "*" {
+            proxies.clear();
+        } else if let Some(scheme) = entry.strip_suffix("://") {
+            proxies.remove(scheme);
+        }
+    }
     let primary = proxies
         .into_iter()
         .filter(|(name, _)| matches!(name.as_str(), "http" | "https" | "all"))

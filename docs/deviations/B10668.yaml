@@ -3,4 +3,10 @@ deviations:
   - what: A late provider 401 leaves a newer cached bearer intact when the rejected bearer has already been replaced.
     why: The SDK clears the current token unconditionally. Checking the rejected bearer prevents a delayed response from discarding a successful concurrent refresh and starting a redundant exchange.
     link: https://github.com/openai/openai-python/blob/v2.54.0/src/openai/auth/_workload.py#L225-L229
+  - what: The exchange uses a ten-second total deadline instead of a separate ten-second timeout for each HTTPX operation.
+    why: The shared buffered transport bounds the lifetime of each request, including the TLS handshake and response body. This also prevents a proxy sending occasional bytes from holding the refresh lock indefinitely.
+    link: https://github.com/openai/openai-python/blob/v2.54.0/src/openai/auth/_workload.py#L251-L263
+  - what: Exchange requests advertise gzip and deflate. HTTPX can also advertise optional Brotli and Zstandard decoders.
+    why: The shared transport enables gzip and deflate. Advertising an unavailable decoder could cause an otherwise valid token response to reach the JSON parser still compressed.
+    link: https://github.com/encode/httpx/blob/0.28.1/httpx/_client.py#L305-L313
 kept_bugs: []

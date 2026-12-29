@@ -225,12 +225,27 @@ fn httpx_exchange_route(#[case] value: &str, #[case] scheme: Scheme, #[case] por
 #[rstest]
 #[case::socks("socks5://proxy.example", "unsupported socks5")]
 #[case::bad_port("https://proxy.example:99999", "invalid all")]
-#[case::bad_escape("https://user:%FF@proxy.example", "invalid all")]
+#[case::bad_escape("https://user:%FF@proxy.example", "user:\u{fffd}@proxy.example:443")]
+#[case::bad_user("http://%FF:pass@proxy.example", "\u{fffd}:pass@proxy.example:80")]
 #[case::credentials("https://user:p%40ss@proxy.example", "user:p@ss@proxy.example:443")]
 fn httpx_all_proxy(#[case] value: &str, #[case] expected: &str) {
     let env = BTreeMap::from([("ALL_PROXY".to_owned(), value.to_owned())]);
     let policy = resolve_httpx(&env);
     assert_eq!(render(&policy, "https://auth.openai.com"), expected);
+}
+
+#[rstest]
+#[case::wildcard("api.openai.com, *")]
+#[case::mount("https://")]
+fn httpx_removed_proxy(#[case] no_proxy: &str) {
+    let policy = resolve_httpx(&BTreeMap::from([
+        (
+            "HTTPS_PROXY".to_owned(),
+            "https://proxy.example:bad".to_owned(),
+        ),
+        ("NO_PROXY".to_owned(), no_proxy.to_owned()),
+    ]));
+    assert!(policy.primary.is_empty());
 }
 
 #[test]

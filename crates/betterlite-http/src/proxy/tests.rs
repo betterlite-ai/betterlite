@@ -27,8 +27,8 @@ use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use secrecy::SecretString;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream as Connection};
-use tokio::task::JoinSet;
-use tokio::time::{sleep, timeout};
+use tokio::task::{JoinSet, yield_now};
+use tokio::time::{advance, sleep, timeout};
 use tokio_rustls::TlsAcceptor;
 use tracing::subscriber::set_default;
 
@@ -79,7 +79,7 @@ async fn proxy_tunnel(listener: &TcpListener, tls: TlsAcceptor) -> Option<String
     Some(String::from_utf8(head).unwrap())
 }
 
-fn exchange_client(address: SocketAddr, root: Certificate) -> ProxiedClient {
+fn exchange_client(address: SocketAddr, roots: Vec<Certificate>) -> ProxiedClient {
     let environment = BTreeMap::from([
         (
             "HTTPS_PROXY".to_owned(),
@@ -88,7 +88,7 @@ fn exchange_client(address: SocketAddr, root: Certificate) -> ProxiedClient {
         ("NO_PROXY".to_owned(), "api.openai.com".to_owned()),
     ]);
     let policy = Arc::new(resolve_httpx(&environment));
-    let builder = base_builder().http1_only().tls_certs_only([root]);
+    let builder = base_builder().http1_only().tls_certs_only(roots);
     ProxiedClient::build(builder, &policy, TransportLimits::DEFAULT).unwrap()
 }
 
@@ -109,7 +109,7 @@ async fn exchange_proxy_tls(
     } else {
         proxy_certificate(host).1
     };
-    let client = exchange_client(listener.local_addr().unwrap(), root);
+    let client = exchange_client(listener.local_addr().unwrap(), vec![root]);
     let request = OutboundRequest {
         method: Method::POST,
         url: Url::parse("https://auth.openai.com/oauth/token").unwrap(),
@@ -133,10 +133,80 @@ async fn exchange_proxy_tls(
     );
     if let Some(head) = observed {
         assert!(
+            head.lines()
+                .any(|line| line.eq_ignore_ascii_case("Accept: */*"))
+        );
+        assert!(
             head.lines().any(
                 |line| line.eq_ignore_ascii_case("Proxy-Authorization: Basic dXNlcjpzZWNyZXQ=")
             )
         );
+    }
+}
+
+async fn delayed_tunnel(
+    listener: &TcpListener,
+    proxy: TlsAcceptor,
+    origin: TlsAcceptor,
+    delay: Duration,
+) {
+    let (socket, _) = listener.accept().await.unwrap();
+    yield_now().await;
+    advance(Duration::from_secs(6)).await;
+    let mut tunnel = proxy.accept(socket).await.unwrap();
+    let mut connect = Vec::new();
+    while !connect.ends_with(b"\r\n\r\n") {
+        assert!(connect.len() < 8192);
+        connect.push(tunnel.read_u8().await.unwrap());
+    }
+    tunnel
+        .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+        .await
+        .unwrap();
+    let mut stream = origin.accept(tunnel).await.unwrap();
+    let mut post = Vec::new();
+    while !post.ends_with(b"\r\n\r\n{}") {
+        assert!(post.len() < 8192);
+        post.push(stream.read_u8().await.unwrap());
+    }
+    assert!(post.starts_with(b"POST /oauth/token HTTP/1.1\r\n"));
+    advance(delay).await;
+    let _written = stream
+        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+        .await;
+}
+
+#[rstest]
+#[case::inside(3, false)]
+#[case::combined(6, true)]
+#[tokio::test(start_paused = true)]
+async fn exchange_proxy_deadline(#[case] seconds: u64, #[case] expired: bool) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (proxy, proxy_root) = proxy_certificate("127.0.0.1");
+    let (origin, origin_root) = proxy_certificate("auth.openai.com");
+    let client = exchange_client(
+        listener.local_addr().unwrap(),
+        vec![proxy_root, origin_root],
+    );
+    let request = OutboundRequest {
+        method: Method::POST,
+        url: Url::parse("https://auth.openai.com/oauth/token").unwrap(),
+        query: Vec::new(),
+        headers: HeaderMap::new(),
+        body: RequestBody::Json(b"{}".to_vec()),
+        deadline: Duration::from_secs(10),
+    };
+    let (result, ()) = tokio::join!(
+        client.send_buffered(request),
+        delayed_tunnel(&listener, proxy, origin, Duration::from_secs(seconds))
+    );
+    if expired {
+        assert!(
+            matches!(result, Err(TransportError::Deadline(_))),
+            "{result:?}"
+        );
+    } else {
+        assert_eq!(result.unwrap().status, 200);
     }
 }
 

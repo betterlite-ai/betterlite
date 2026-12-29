@@ -1,23 +1,29 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use betterlite_http::proxy::UpstreamResponse;
+use betterlite_config::proxy::bypass::resolve_httpx;
+use betterlite_http::error::HttpError;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use futures_util::FutureExt as _;
 use http::header::AUTHORIZATION;
 use http::{HeaderMap, HeaderValue, Method};
 use rstest::rstest;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpListener;
 use tokio::sync::Barrier;
 use tokio::time::timeout;
 use url::Url;
 
-use self::support::{Fixture, Reply, Script, answer, token_reply};
+use self::support::{Fixture, Reply, Script, answer, secret, token_reply};
 use super::error::WorkloadIdentityError;
-use super::exchange::token_from_response;
+use super::exchange::{exchange_request, token_from_response};
+use super::transport::WorkloadIdentityTransport;
 
 mod support;
 
@@ -30,6 +36,86 @@ mod flows;
 mod registry;
 mod resolution;
 mod secrets;
+
+#[rstest]
+#[case::malformed("https://proxy.example:bad", "https")]
+#[case::unsupported("ftp://proxy.example", "ftp")]
+#[tokio::test]
+async fn invalid_exchange_proxy(#[case] proxy: &str, #[case] expected: &str) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("https://{}/oauth/token", listener.local_addr().unwrap());
+    let env = BTreeMap::from([("HTTPS_PROXY".to_owned(), proxy.to_owned())]);
+    let client = ProxiedClient::outbound(&Arc::new(resolve_httpx(&env))).unwrap();
+    let request = exchange_request(&url, &secret("subject"), "idp", "sa").unwrap();
+    let result = timeout(
+        Duration::from_secs(2),
+        WorkloadIdentityTransport::send_buffered(&client, request),
+    )
+    .await
+    .unwrap();
+    assert!(listener.accept().now_or_never().is_none());
+    let Err(TransportError::Rejected(
+        HttpError::InvalidProxyUrl { name: field }
+        | HttpError::UnsupportedProxyScheme { scheme: field },
+    )) = result
+    else {
+        panic!("proxy configuration must fail before connecting");
+    };
+    assert_eq!(field, expected);
+}
+
+async fn capture_post(listener: &TcpListener) -> String {
+    let (mut socket, _) = listener.accept().await.unwrap();
+    let mut bytes = Vec::new();
+    while !bytes.ends_with(b"\r\n\r\n") {
+        assert!(bytes.len() < 8192);
+        bytes.push(socket.read_u8().await.unwrap());
+    }
+    let head = String::from_utf8(bytes).unwrap().to_ascii_lowercase();
+    let size = head
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length: "))
+        .unwrap();
+    let mut body = vec![0_u8; size.parse().unwrap()];
+    socket.read_exact(&mut body).await.unwrap();
+    socket
+        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+        .await
+        .unwrap();
+    head
+}
+
+#[tokio::test]
+async fn exchange_post_headers() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/oauth/token", listener.local_addr().unwrap());
+    let client = ProxiedClient::outbound(&Arc::new(resolve_httpx(&BTreeMap::new()))).unwrap();
+    let request = exchange_request(&url, &secret("subject"), "idp", "sa").unwrap();
+    let (result, head) = timeout(Duration::from_secs(5), async {
+        tokio::join!(
+            WorkloadIdentityTransport::send_buffered(&client, request),
+            capture_post(&listener)
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(result.unwrap().status, 200);
+    assert!(head.starts_with("post /oauth/token http/1.1\r\n"));
+    assert!(head.lines().any(|line| line == "accept: */*"));
+    assert!(head.lines().any(|line| line == "connection: keep-alive"));
+    assert!(
+        head.lines()
+            .any(|line| line == "accept-encoding: gzip, deflate")
+    );
+    assert!(
+        head.lines()
+            .any(|line| line == "user-agent: python-httpx/0.28.1")
+    );
+    assert!(
+        head.lines()
+            .any(|line| line == "content-type: application/json")
+    );
+}
 
 #[rstest]
 #[case::grant(400, "invalid_grant")]
@@ -288,12 +374,12 @@ async fn invalid_bearer_stops_send() {
     assert_eq!(provider.sent(), 0);
 }
 
-async fn challenge_during_refresh<T, U>(
+async fn challenge_during_refresh<L: Future, W: Future>(
     barrier: &Barrier,
-    leader: impl Future<Output = T>,
-    followers: impl Future<Output = U>,
+    leader: L,
+    followers: W,
     providers: &[&Script],
-) -> (T, U) {
+) -> (L::Output, W::Output) {
     let queue = async {
         let mut pending = pin!(followers);
         // The script yields once, so every request has the old bearer before the first 401.
