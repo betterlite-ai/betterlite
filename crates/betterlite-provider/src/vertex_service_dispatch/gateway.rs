@@ -17,7 +17,7 @@ use betterlite_core::api::batch_provider_list::call::{
 };
 use betterlite_core::api::batch_provider_read::{
     BatchReadDispatch,
-    call::{BatchProviderReadCall as Read, VertexReadCredentials},
+    call::{BatchProviderReadCall as Read, VertexBatchReadCall, VertexReadCredentials},
     http::DispatchFailure as ReadFailure,
 };
 use betterlite_core::genai_setup::params::VertexCredentials as ListCredentials;
@@ -138,26 +138,26 @@ impl BatchReadDispatch for Gateway {
             status: error.status(),
             message: error.to_string(),
         };
-        let account = match &input.vertex_credentials {
-            Some(VertexReadCredentials::Path(path)) => Some(path.expose_secret().to_owned()),
-            Some(VertexReadCredentials::ServiceAccount(fields)) => Some(
-                serde_json::to_string(fields)
-                    .map_err(|error| failure(NativeError::Encode(error)))?,
-            ),
-            None => None,
-        };
-        let entry = Deployment::resolved(
-            Some(input.api_base.clone()),
-            input.vertex_project.clone(),
-            input.vertex_location.clone(),
-            account,
-        )
-        .map_err(failure)?;
+        let entry = read_deployment(input).map_err(failure)?;
         let job = Job::Retrieve {
             batch_id: &input.batch_id,
         };
         single(self.job(entry, job, None).await).map_err(failure)
     }
+}
+fn read_deployment(input: &VertexBatchReadCall) -> Result<Deployment, NativeError> {
+    use VertexReadCredentials::{Path, ServiceAccount};
+    let account = match &input.vertex_credentials {
+        Some(Path(path)) => Some(path.expose_secret().to_owned()),
+        Some(ServiceAccount(fields)) => Some(serde_json::to_string(fields)?),
+        None => None,
+    };
+    Deployment::resolved(
+        Some(input.api_base.clone()),
+        input.vertex_project.clone(),
+        input.vertex_location.clone(),
+        account,
+    )
 }
 impl BatchCancelDispatch for Gateway {
     type Error = CancelFailure;

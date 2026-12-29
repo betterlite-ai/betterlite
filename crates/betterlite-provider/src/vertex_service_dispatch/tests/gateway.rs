@@ -121,6 +121,25 @@ async fn gateway_posts_the_resolved_model_then_reads_with_a_separate_account() {
 }
 
 #[tokio::test]
+async fn retrieval_rejects_an_unsupported_inline_account_before_fetching() {
+    let fields = serde_json::from_str(r#"{"type":"gdch_service_account"}"#).unwrap();
+    let read = VertexBatchReadCall {
+        batch_id: "777".to_owned(),
+        api_base: "http://127.0.0.1:0/v1".to_owned(),
+        vertex_project: Some("proj-a".to_owned()),
+        vertex_location: Some("us-central1".to_owned()),
+        vertex_credentials: Some(VertexReadCredentials::ServiceAccount(fields)),
+        timeout: Timeout::Seconds(10.0),
+        max_retries: None,
+        is_async: true,
+    };
+    let call = BatchProviderReadCall::VertexAi(Box::new(read));
+    let failure = gateway().retrieve(&call).await.unwrap_err();
+    assert_eq!(failure.status(), Some(500));
+    assert!(failure.to_string().contains("gdch_service_account"));
+}
+
+#[tokio::test]
 async fn gateway_lists_and_returns_the_job_after_cancellation() {
     let answers = [PAGE, "{}", CANCELLING].map(|body| reply("200 OK", &[], body));
     let server = serve_each(Vec::from(answers)).unwrap();
