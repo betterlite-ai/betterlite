@@ -1,5 +1,6 @@
 use super::{Endpoints, NativeRouter, NativeRouterEndpoints, Services};
 use crate::responses::session::SessionState;
+use crate::router_call::native::video_usage::install_text;
 use async_trait::async_trait;
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_core::api::api_boundaries::ApiLimits;
@@ -85,7 +86,11 @@ impl Services {
         router: &NativeRouter,
     ) -> Result<NativeRouterEndpoints, DuplicateCallType> {
         let caches = &router.caches;
-        let entries = self.observed(caches, |_| AttemptLeg::Async);
+        let mut entries = self.observed(caches, |_| AttemptLeg::Async);
+        if let Ok(current) = self.source.current() {
+            let clock = &self.parts.completion.parts.clock;
+            install_text(&mut entries, &current, caches, clock);
+        }
         let single = Arc::new(self.single(entries.clone())?);
         let blocking = self.single(self.observed(caches, |_| AttemptLeg::Sync))?;
         let batch = Arc::new(RouterBatchCalls::new(

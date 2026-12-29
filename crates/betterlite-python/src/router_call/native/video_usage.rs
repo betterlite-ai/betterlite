@@ -15,12 +15,13 @@ use betterlite_router::model_group_usage::metadata::GroupMetadata;
 use betterlite_router::model_group_usage::response_headers as usage_headers;
 use betterlite_router::router_core::headers::Response;
 use betterlite_router::router_observations::counter::CounterSink as _;
+use betterlite_router::router_observations::logged::request_facts;
 use betterlite_router::routing_state::metadata::COUNTED_TOKENS_KEY;
 use betterlite_router_ports::proxy_router::model_info::InstalledRouter;
 use betterlite_sdk::call_setup::RequestMap as Args;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::error::GenericError;
-use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericRequest};
+use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericRequest, GenericStream};
 use betterlite_sdk::router_call_types::ports::{Answer, Executor};
 use betterlite_sdk::router_completion::types::{FallbackRun, RouterError as Error};
 use betterlite_sdk::router_generic::RouterGenericParts;
@@ -83,6 +84,19 @@ impl GenericAttempt for Observed<Arc<dyn GenericAttempt>> {
         let GenericOutcome::Json(Json::Object(page)) = result else {
             return Ok(result);
         };
+        let response = Response::Object(page);
+        let body = self.stamp(response, model_group, &request).await?;
+        Ok(GenericOutcome::Json(Json::Object(body)))
+    }
+}
+
+impl<T: Sync> Observed<T> {
+    async fn stamp(
+        &self,
+        response: Response,
+        model_group: Option<&str>,
+        request: &Args,
+    ) -> Result<Args, GenericError> {
         let usage @ Usage(router, _, clock) = self.1.as_ref();
         let snapshot = router.catalog_snapshot();
         let rows = router
@@ -91,19 +105,82 @@ impl GenericAttempt for Observed<Arc<dyn GenericAttempt>> {
             .get_model_list(model_group, None)
             .map_err(|error| plain_error(&error.to_string()))?;
         let headers = usage_headers::ResponseHeadersRequest {
-            response: Response::Object(page),
+            response,
             model_group,
-            request_kwargs: Some(&request),
+            request_kwargs: Some(request),
             model_list: Some(&rows),
             metadata: usage,
             cache: usage,
             now: SystemTime::from(clock.now()),
         };
         let stamped = usage_headers::set_response_headers(headers).await;
-        let Response::Object(body) = stamped.map_err(|err| plain_error(&err.to_string()))? else {
-            return Err(GenericError::from(plain_error("expected a video page")));
+        match stamped.map_err(|err| plain_error(&err.to_string()))? {
+            Response::Object(body) | Response::Attributed(body) => Ok(body),
+            Response::Absent | Response::Stream | Response::Opaque => {
+                Err(GenericError::from(plain_error("missing routed response")))
+            }
+        }
+    }
+}
+
+pub(in crate::router_call) fn install_text(
+    entries: &mut [(String, Executor)],
+    router: &Arc<ProxyRouter>,
+    caches: &RouterCaches,
+    clock: &Arc<dyn WrapperClock>,
+) {
+    for (name, executor) in entries {
+        if name == "atext_completion" {
+            let usage = Usage(Arc::clone(router), caches.clone(), Arc::clone(clock));
+            *executor = Arc::new(Observed(Arc::clone(executor), Arc::new(usage)));
+        }
+    }
+}
+
+#[async_trait]
+impl GenericCallExecutor for Observed<Executor> {
+    async fn call(&self, request: GenericRequest) -> Answer {
+        let args = request.args.clone();
+        let reply = self.0.call(request).await?;
+        let GenericOutcome::Stream(inner) = reply else {
+            return Ok(reply);
         };
-        Ok(GenericOutcome::Json(Json::Object(body)))
+        let facts = request_facts(&args);
+        let mut hidden = inner.hidden_params();
+        if let Some(id) = facts.deployment_id {
+            hidden.insert("model_id".to_owned(), Json::Text(id.to_owned()));
+        }
+        let response = Response::Attributed(hidden);
+        let route = self.stamp(response, facts.model_group, &args).await?;
+        Ok(GenericOutcome::Stream(Box::new(Stamped(inner, route))))
+    }
+}
+
+struct Stamped(Box<dyn GenericStream>, Args);
+#[async_trait]
+impl GenericStream for Stamped {
+    async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
+        self.0.next_chunk().await
+    }
+    async fn close(&mut self) {
+        self.0.close().await;
+    }
+    fn hidden_params(&self) -> Args {
+        let mut fields = self.0.hidden_params();
+        fields.extend(self.1.clone());
+        fields
+    }
+    fn has_buffered_provider_output(&self) -> bool {
+        self.0.has_buffered_provider_output()
+    }
+    fn chunks(&self) -> Option<Vec<Json>> {
+        self.0.chunks()
+    }
+    fn messages(&self) -> Option<Vec<Json>> {
+        self.0.messages()
+    }
+    fn model(&self) -> Option<String> {
+        self.0.model()
     }
 }
 #[async_trait]
