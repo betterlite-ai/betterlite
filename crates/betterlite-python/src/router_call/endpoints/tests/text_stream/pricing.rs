@@ -611,6 +611,38 @@ async fn endpoint_text_stream_off_peak() {
 }
 
 #[rstest]
+#[case::default_count("gpt-5-search-api", r#""n":1"#, "")]
+#[case::drop_count("gpt-5-search-api", r#""n":2,"drop_params":true"#, "")]
+#[case::standard_count("gpt-4o", r#""n":1"#, r#""n":1"#)]
+#[case::hint(
+    "gpt-4",
+    r#""base_model":"gpt-4o","response_format":{"type":"json_object"}"#,
+    ""
+)]
+#[case::hint_override(
+    "gpt-4",
+    r#""base_model":"gpt-4o","response_format":{"type":"json_object"},"allowed_openai_params":["response_format"]"#,
+    r#""response_format":{"type":"json_object"}"#
+)]
+#[case::drop_temperature("o3-mini", r#""temperature":0,"drop_params":true"#, "")]
+#[case::unit_temperature("o3-mini", r#""temperature":1"#, r#""temperature":1"#)]
+#[case::drop_effort("gpt-5", r#""reasoning_effort":"xhigh","drop_params":true"#, "")]
+#[case::global_effort(
+    "gpt-5",
+    r#""reasoning_effort":"xhigh","_litellm_drop_params":true"#,
+    ""
+)]
+#[case::normalized(
+    "gpt-5.2",
+    r#""reasoning_effort":{"effort":"xhigh"}"#,
+    r#""reasoning_effort":"xhigh""#
+)]
+#[case::inactive("gpt-5.2", r#""temperature":0"#, r#""temperature":0"#)]
+#[case::schema(
+    "o3-mini",
+    r#""response_format":{"type":"json_object"}"#,
+    r#""response_format":{"type":"json_object"}"#
+)]
 #[case::reasoning(
     "o3-mini",
     r#""max_tokens":22,"reasoning_effort":"high""#,
@@ -665,16 +697,62 @@ async fn endpoint_text_stream_policy(
     assert_eq!(arguments(&sent.body), expected);
 }
 
+#[rstest]
+#[case::unsupported(
+    "gpt-4",
+    r#""response_format":{"type":"json_object"}"#,
+    "response_format"
+)]
+#[case::temperature("o3-mini", r#""temperature":0"#, "temperature=0")]
+#[case::effort("gpt-5", r#""reasoning_effort":"xhigh""#, "reasoning_effort=xhigh")]
+#[case::disabled(
+    "gpt-5.2",
+    r#""reasoning_effort":"minimal""#,
+    "reasoning_effort=minimal"
+)]
+#[case::count("gpt-5-search-api", r#""n":2"#, "parameter n")]
 #[tokio::test]
-async fn endpoint_text_stream_unsupported() {
+async fn endpoint_text_stream_unsupported(
+    #[case] model: &str,
+    #[case] options: &str,
+    #[case] message: &str,
+) {
     Python::initialize();
     let server = complete_sse(RELAY_STREAM);
-    let assembly = endpoint_assembly("openai/gpt-4", &format!("http://{}/v1", server.address));
-    let args = r#"{"model":"g","prompt":"cat","stream":true,"response_format":{"type":"json_object"},"max_retries":0}"#;
-    let (_, answer) = run_async_text(assembly, args).await;
-    let error = text_error_payload(&answer.unwrap_err(), "response_format");
+    let target = format!("openai/{model}");
+    let assembly = endpoint_assembly(&target, &format!("http://{}/v1", server.address));
+    let args = format!(r#"{{"model":"g","prompt":"cat","stream":true,{options},"max_retries":0}}"#);
+    let (_, answer) = run_async_text(assembly, &args).await;
+    let error = text_error_payload(&answer.unwrap_err(), message);
     assert_text_error(&error, "UnsupportedParamsError", 400, "");
     assert!(matches!(server.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[rstest]
+#[case::deployment("", true)]
+#[case::caller(r#","base_model":"gpt-4""#, false)]
+#[tokio::test]
+async fn endpoint_text_stream_hint(#[case] caller: &str, #[case] accepts: bool) {
+    Python::initialize();
+    let server = complete_sse(RELAY_STREAM);
+    let settings = format!(
+        r#"{{"model_list":[{{"model_name":"g","litellm_params":{{"model":"openai/gpt-4","api_base":"http://{}/v1","api_key":"sk-test"}},"model_info":{{"id":"first","base_model":"gpt-4o"}}}}]}}"#,
+        server.address
+    );
+    let args = format!(
+        r#"{{"model":"g","prompt":"cat","stream":true,"response_format":{{"type":"json_object"}},"max_retries":0{caller}}}"#
+    );
+    let (_, answer) = run_async_text(assemble_endpoints(&settings), &args).await;
+    if accepts {
+        answer.unwrap();
+        let body = arguments(&server.finish().unwrap().body);
+        assert_eq!(body.get("model"), Some(&Json::Text("gpt-4".to_owned())));
+        assert!(!body.contains_key("response_format"));
+    } else {
+        let error = text_error_payload(&answer.unwrap_err(), "response_format");
+        assert_text_error(&error, "UnsupportedParamsError", 400, "");
+        assert!(matches!(server.finish(), Err(FixtureError::NoRequest)));
+    }
 }
 
 #[rstest]
