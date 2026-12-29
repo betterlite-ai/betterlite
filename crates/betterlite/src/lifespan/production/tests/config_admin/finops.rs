@@ -21,6 +21,7 @@ use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 use rstest::rstest;
 use serde::Deserialize;
+use tokio::fs;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio::task::{JoinSet, yield_now};
@@ -212,6 +213,13 @@ async fn webhook_and_vantage_coexist(#[case] setting: &str) {
     targets.webhook(&app, "resync").await;
     targets.export(&app, "stored").await;
     set_callbacks(store, EMPTY).await;
+    sync.add_deployment().await;
+    targets.export(&app, "stored").await;
+    // Sync reads names from both sources, while the webhook keeps its startup settings.
+    let (without_names, _) = yaml.split_once("litellm_settings:").unwrap();
+    fs::write(app.directory.path().join("config.yaml"), without_names)
+        .await
+        .unwrap();
     sync.add_deployment().await;
     targets.webhook(&app, "removed").await;
     app.request(FIRST, EXPORT_PATH, "{}", StatusCode::NOT_FOUND)
