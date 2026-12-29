@@ -310,7 +310,7 @@ class TestCatalog:
         return self.router
 
     def test_settings_restore_args(self, latency: Router | Peer) -> None:
-        with pytest.raises(ValueError, match="bogus"):
+        with pytest.raises(ValueError, match="Invalid routing_strategy: 'bogus'. Valid options"):
             latency.update_settings(routing_strategy_args={"ttl": 42}, routing_strategy="bogus")
         assert latency.routing_strategy_args == {"ttl": 42}
         self.assert_latency(10)
