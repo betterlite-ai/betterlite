@@ -49,33 +49,34 @@ pub(super) fn register(catalog: &mut Mounted) {
 
 fn mcp_app(catalog: &Mounted) -> Vec<Route> {
     let mut routes = Vec::new();
+    let legacy = "_LegacySseEndpoint";
     for (method, path, name) in [
         ("GET", subapp::ENABLED_PATH, "get_mcp_server_enabled"),
-        ("GET", subapp::SSE_PATH, "_LegacySseEndpoint"),
-        ("GET", subapp::SSE_SLASH_PATH, "_LegacySseEndpoint"),
-        ("POST", subapp::SSE_MESSAGES_PATH, "_LegacySseEndpoint"),
-        (
-            "POST",
-            subapp::SSE_MESSAGES_SLASH_PATH,
-            "_LegacySseEndpoint",
-        ),
+        ("GET", subapp::SSE_PATH, legacy),
+        ("GET", subapp::SSE_SLASH_PATH, legacy),
+        ("POST", subapp::SSE_MESSAGES_PATH, legacy),
+        ("POST", subapp::SSE_MESSAGES_SLASH_PATH, legacy),
     ] {
         if catalog.matches(method, path) {
+            let mut methods = vec![method.to_owned()];
+            if matches!(path, subapp::SSE_PATH | subapp::SSE_SLASH_PATH) {
+                methods.push("HEAD".to_owned());
+            }
             routes.push(Route {
                 path: Some(path.trim_start_matches(MCP_PATH).to_owned()),
-                methods: Some(Some(vec![method.to_owned()])),
+                methods: Some(Some(methods)),
                 name: Some(name.to_owned()),
                 endpoint: Some(name.to_owned()),
                 app: None,
             });
         }
     }
-    for path in [subapp::MCP_ROOT_PATH, subapp::MCP_WILDCARD_PATH] {
-        if catalog.matches("POST", path) {
+    if catalog.matches("POST", subapp::MCP_WILDCARD_PATH) {
+        for path in ["", MCP_PATH, NAMED_MCP_PATH] {
             routes.push(Route {
-                path: Some(path.trim_start_matches(MCP_PATH).to_owned()),
+                path: Some(path.to_owned()),
                 methods: None,
-                name: Some("handle_streamable_http_mcp".to_owned()),
+                name: None,
                 endpoint: Some("handle_streamable_http_mcp".to_owned()),
                 app: None,
             });

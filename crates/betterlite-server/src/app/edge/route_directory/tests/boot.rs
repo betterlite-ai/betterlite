@@ -20,7 +20,7 @@ use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use super::super::{RouteCatalog, router};
-use super::catalog::check_inventory;
+use super::catalog::{assert_mcp_app, check_inventory};
 use crate::auth::route_match::admit;
 use crate::routes;
 use crate::routes::tests::{empty_config, state_for};
@@ -42,7 +42,7 @@ struct Directory {
 pub(super) struct Entry {
     pub(super) path: String,
     pub(super) methods: Vec<String>,
-    pub(super) name: String,
+    pub(super) name: Option<String>,
     pub(super) endpoint: String,
     pub(super) mounted_app: Option<bool>,
 }
@@ -74,7 +74,7 @@ async fn directory_includes_itself() {
         .filter(|entry| entry.path == "/routes")
         .collect();
     assert_eq!(matching.len(), 1);
-    assert_eq!(matching[0].name, "get_routes");
+    assert_eq!(matching[0].name.as_deref(), Some("get_routes"));
     assert_eq!(matching[0].endpoint, "get_routes");
     assert_eq!(matching[0].methods, ["GET"]);
     assert!(
@@ -242,7 +242,7 @@ async fn snapshot_replacement() {
         [Entry {
             path: "/updated".to_owned(),
             methods: vec!["PUT".to_owned()],
-            name: "changed".to_owned(),
+            name: Some("changed".to_owned()),
             endpoint: "replacement".to_owned(),
             mounted_app: None,
         }]
@@ -311,13 +311,18 @@ async fn mcp_mount_has_mounted_app() {
     );
     let app = routes::tests::router(state_for(&empty_config()), Router::new(), Router::new());
     let entries = read(&app).await;
-    let enabled = entries
+    let first = entries
         .iter()
-        .find(|entry| entry.path == "/mcp/enabled")
+        .position(|entry| entry.mounted_app == Some(true))
         .unwrap();
-    assert_eq!(enabled.mounted_app, Some(true));
-    assert_eq!(enabled.endpoint, "get_mcp_server_enabled");
-    assert_eq!(enabled.methods, ["GET"]);
+    assert_mcp_app(&mut entries[first..].iter());
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|entry| entry.mounted_app == Some(true))
+            .count(),
+        8
+    );
     assert!(entries.iter().any(|entry| entry.path == "/mcp"
         && entry.endpoint == "aggregate_mcp_route"
         && entry.mounted_app.is_none()));

@@ -34,7 +34,7 @@ pub(super) fn check_inventory(entries: &[Entry]) {
     for _report in &reports {
         let entry = remaining.next().unwrap();
         assert_eq!(entry.methods, ["GET"]);
-        assert!(entry.name.starts_with("get_"));
+        assert!(entry.name.as_deref().unwrap().starts_with("get_"));
         assert!(!entry.endpoint.is_empty());
         assert!(paths.insert(entry.path.as_str()));
     }
@@ -68,7 +68,7 @@ fn assert_group(entries: &mut Iter<'_, Entry>, registrations: &[(&str, &str, &st
         let entry = entries.next().unwrap();
         assert_eq!(entry.path, path);
         assert_eq!(entry.methods, [method], "{path}");
-        assert_eq!(entry.name, endpoint, "{path}");
+        assert_eq!(entry.name.as_deref(), Some(endpoint), "{path}");
         assert_eq!(entry.endpoint, endpoint, "{path}");
     }
 }
@@ -89,20 +89,31 @@ fn assert_mcp(entries: &mut Iter<'_, Entry>) {
         assert_eq!(entry.endpoint, name);
         assert_eq!(entry.mounted_app, None);
     }
-    assert_group(
-        entries,
-        &[
-            ("GET", "/mcp/enabled", "get_mcp_server_enabled"),
-            ("GET", "/mcp/sse", "_LegacySseEndpoint"),
-            ("GET", "/mcp/sse/", "_LegacySseEndpoint"),
-            ("POST", "/mcp/sse/messages", "_LegacySseEndpoint"),
-            ("POST", "/mcp/sse/messages/", "_LegacySseEndpoint"),
-        ],
-    );
-    for path in ["/mcp/", "/mcp/{*rest}"] {
+    assert_mcp_app(entries);
+}
+
+pub(super) fn assert_mcp_app(entries: &mut Iter<'_, Entry>) {
+    let legacy = "_LegacySseEndpoint";
+    for (path, methods, name) in [
+        ("/mcp/enabled", &["GET"][..], "get_mcp_server_enabled"),
+        ("/mcp/sse", &["GET", "HEAD"][..], legacy),
+        ("/mcp/sse/", &["GET", "HEAD"][..], legacy),
+        ("/mcp/sse/messages", &["POST"][..], legacy),
+        ("/mcp/sse/messages/", &["POST"][..], legacy),
+    ] {
+        let entry = entries.next().unwrap();
+        assert_eq!(entry.path, path);
+        assert_eq!(entry.methods, methods, "{path}");
+        assert_eq!(entry.name.as_deref(), Some(name));
+        assert_eq!(entry.endpoint, name);
+        assert_eq!(entry.mounted_app, Some(true));
+    }
+    for path in ["/mcp", "/mcp/mcp", "/mcp/{mcp_server_name}/mcp"] {
         let route = entries.next().unwrap();
         assert_eq!(route.path, path);
         assert_eq!(route.methods, ["GET", "POST"]);
+        assert_eq!(route.name, None);
+        assert_eq!(route.endpoint, "handle_streamable_http_mcp");
         assert_eq!(route.mounted_app, Some(true));
     }
 }
