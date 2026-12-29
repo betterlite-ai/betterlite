@@ -145,10 +145,8 @@ async fn live_rotation_reuses_the_shared_client_until_eviction() {
     let last = Some(dead.as_str());
     let config = params(r#"{"host":"127.0.0.1"}"#);
     let wire = wiring();
-    let (before, _initial) = rotation(
-        REDIS_CLUSTER_NODES,
-        &[None, first, first, first, first, first],
-    );
+    let replies = [None, first, first, first, first, first];
+    let (before, _initial) = rotation(REDIS_CLUSTER_NODES, &replies);
     let previous = build_usage_redis(&config, &wire, &before).await.unwrap();
     assert!(previous.admin.ping(None).await.unwrap());
     let alternate = seeds(redis_node(&mut tasks, Duration::ZERO, Duration::ZERO).await);
@@ -158,6 +156,7 @@ async fn live_rotation_reuses_the_shared_client_until_eviction() {
         &[None, next, next, next, first, last, last, first],
     );
     let current = build_usage_redis(&config, &wire, &after).await.unwrap();
+    let reads = || rotated.reads.lock().unwrap().clone();
     let key = &current.transport.cache_key;
     assert_eq!(previous.transport.cache_key, *key);
     assert_eq!(
@@ -165,27 +164,18 @@ async fn live_rotation_reuses_the_shared_client_until_eviction() {
         current.transport.settings.startup_nodes
     );
     assert!(current.admin.ping(None).await.unwrap());
-    assert_eq!(
-        rotated.reads.lock().unwrap().as_slice(),
-        [REDIS_CLUSTER_NODES; 4]
-    );
+    assert_eq!(reads(), [REDIS_CLUSTER_NODES; 4]);
 
     wire.store.remove(key);
     current.admin.ping(None).await.unwrap_err();
-    assert_eq!(
-        rotated.reads.lock().unwrap().as_slice(),
-        [REDIS_CLUSTER_NODES; 6]
-    );
+    assert_eq!(reads(), [REDIS_CLUSTER_NODES; 6]);
     wire.store.remove(key);
     let ping = || current.admin.ping(None);
     let (left, right) = join(ping(), ping()).await;
     assert!(left.unwrap());
     assert!(right.unwrap());
     current.transport.pubsub_client().await.unwrap();
-    assert_eq!(
-        rotated.reads.lock().unwrap().as_slice(),
-        [REDIS_CLUSTER_NODES; 8]
-    );
+    assert_eq!(reads(), [REDIS_CLUSTER_NODES; 8]);
     tasks.shutdown().await;
 }
 
@@ -426,7 +416,10 @@ async fn live_recheck_adds_the_tls_url_to_the_new_seeds() {
     );
     let env = environment(&[
         (REDIS_CLUSTER_NODES, r#"[{"host":"old","port":6377}]"#),
-        ("REDIS_URL", "rediss://user:secret@alternate:6379/0"),
+        (
+            "REDIS_URL",
+            "rediss://user:secret@alternate:6379/0?username=query&password=other",
+        ),
     ]);
     let mut connection =
         resolve_redis_kwargs(RedisOverrides::default(), ClientKind::Sync, &env).unwrap();
@@ -628,7 +621,7 @@ async fn live_cluster_url_query_overrides_path_and_socket_options() {
         (REDIS_CLUSTER_NODES, "[]"),
         (
             "REDIS_URL",
-            "redis://alternate:6390/1?db=0&socket_timeout=0.25&socket_timeout=7&socket_connect_timeout=1.5&socket_keepalive=N&health_check_interval=27&max_connections=44",
+            "redis://alternate:6390/1?db=0&socket_timeout=0.25&socket_timeout=7&socket_connect_timeout=1.5&socket_keepalive=N&health_check_interval=27&max_connections=44&username=tester&password=a%2520b",
         ),
         ("REDIS_SOCKET_TIMEOUT", "3"),
         ("REDIS_SOCKET_CONNECT_TIMEOUT", "4"),
@@ -637,6 +630,8 @@ async fn live_cluster_url_query_overrides_path_and_socket_options() {
         resolve_redis_kwargs(RedisOverrides::default(), ClientKind::Sync, &env).unwrap();
     recheck_cluster(&mut connection, &secrets).await.unwrap();
     assert_eq!(connection.startup_nodes.unwrap()[0].port, 6390);
+    assert_eq!(connection.username.as_deref(), Some("tester"));
+    assert_eq!(connection.password.unwrap().expose_secret(), "a%20b");
     assert_eq!(connection.socket_timeout, Some(0.25_f64));
     assert_eq!(connection.socket_connect_timeout, Some(1.5_f64));
     assert_eq!(connection.socket_keepalive, Some(false));
@@ -846,4 +841,18 @@ fn live_constructor_cache_key_tracks_node_arguments_and_reference_names() {
         assert!(!key.contains("private-value"));
         assert!(distinct.insert(key));
     }
+}
+
+#[tokio::test]
+async fn live_invalid_sync_url_stops_before_constructor_pool() {
+    let name = "CACHE_URL";
+    let (secrets, reader) = rotation(name, &[Some("bad-url"), Some("redis://127.0.0.1:6379")]);
+    secrets
+        .environment
+        .lock()
+        .await
+        .insert("REDIS_URL".to_owned(), "os.environ/CACHE_URL".to_owned());
+    let result = build_from_live_environment(&wiring(), &secrets).await;
+    assert!(matches!(result, Err(CoordRedisError::MissingTarget)));
+    assert_eq!(reader.reads.lock().unwrap().as_slice(), [name]);
 }
