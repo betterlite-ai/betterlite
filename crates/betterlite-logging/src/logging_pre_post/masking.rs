@@ -119,9 +119,10 @@ fn append_credential(masked: &mut String, field: &str, value: &str) {
 
 fn append_bare_credential(masked: &mut String, suffix: &str, classifier: &SensitiveDataMasker) {
     // A bare credential can precede a query, but its own suffix must stay hidden.
-    if let Some((name, value)) = suffix.split_once('=')
-        && sensitive_name(name, classifier)
-    {
+    let Some((name, value)) = suffix.split_once('=') else {
+        return;
+    };
+    if sensitive_name(name, classifier) {
         masked.push('?');
         append_credential(masked, suffix, value);
     }
