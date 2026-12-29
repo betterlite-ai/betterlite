@@ -13,6 +13,7 @@ from betterlite._completion.arguments import CallValue
 from betterlite._native import NativeRouterEndpoints
 from betterlite._router import settings
 from betterlite._router.calls import Messages, RouterCalls, RouterStream, native_errors
+from betterlite._router.catalog import RouterCatalog
 from betterlite._router.chat import router_chat
 from betterlite._router.endpoint_table import chat_arguments
 from betterlite._router.endpoints import RouterEndpoints
@@ -29,7 +30,7 @@ _Deployment = TypeVar("_Deployment", models.DeploymentTypedDict, CatalogRow)
 _KEY: Final[TypeAdapter[str]] = TypeAdapter(str)
 
 
-class Router(RouterCalls, RouterEndpoints):
+class Router(RouterCalls, RouterEndpoints, RouterCatalog):
     _normalize_strategy = staticmethod(settings.normalize_strategy)
 
     def __init__(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L772

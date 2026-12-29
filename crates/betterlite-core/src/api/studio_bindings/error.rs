@@ -2,10 +2,8 @@ use std::error::Error;
 
 use thiserror::Error;
 
-// The Gemini operations whose leaf tasks have not shipped yet: B087 owns files and B1067 File Search.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnbuiltOperation {
-    Files,
     FileSearch,
 }
 
@@ -13,7 +11,6 @@ impl UnbuiltOperation {
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
-            Self::Files => "files",
             Self::FileSearch => "file search",
         }
     }
