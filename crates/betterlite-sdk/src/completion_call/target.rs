@@ -2,8 +2,7 @@ use super::error::{CompletionCallError, into_call_error};
 use super::ports::{McpLoopRunner, Sleeper};
 use super::request;
 use super::retry;
-use super::target_async::mock_input::{self, Input};
-use super::target_async::{chunk_mock, mock_stream};
+use super::target_async::{MockInput, chunk_mock, mock_stream};
 use crate::call_setup::RequestMap;
 use crate::call_setup::correlation::CallOutcome;
 use crate::call_wrapper::error::CallError;
@@ -63,13 +62,13 @@ impl CompletionTarget<'_> {
             PreparedCompletion::ResponsesBridge(call) => Self::bridge_call(&call),
             PreparedCompletion::McpLoop(call) => self.mcp.run(&call, target, acompletion).await,
             PreparedCompletion::Mock(call) => {
-                let tagged = mock_input::select(&call.call.kwargs, self.stream_bytes)?;
+                let tagged = MockInput::select(&call.call.kwargs, self.stream_bytes)?;
                 match tagged.filter(|_| call.call.stream) {
-                    Some(Input::Chunk(raw)) => {
+                    Some(MockInput::Chunk(raw)) => {
                         let wrapper = self.mock_wrapper(&call.call)?;
                         chunk_mock(wrapper, &call, raw, acompletion).await
                     }
-                    Some(Input::Response(body)) => Ok(CallOutcome::Response(body.clone())),
+                    Some(MockInput::Response(body)) => Ok(CallOutcome::Response(body.clone())),
                     None => self.mock_call(&call),
                 }
             }
@@ -226,7 +225,7 @@ impl CallTarget for CompletionTarget<'_> {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        let args: CompletionArgs = mock_input::parse(&request, self.stream_bytes)
+        let args: CompletionArgs = MockInput::parse(&request, self.stream_bytes)
             .map_err(|error| into_call_error(&error, "", "", &self.redactor))?;
         let model = args.model.clone().unwrap_or_default();
         let prepared = prepare_completion(&args, &self.settings, &self.ports)

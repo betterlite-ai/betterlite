@@ -143,20 +143,12 @@ fn supplied_delta_bypasses_text_errors() {
         },
     );
     wrapper.shaper.created = Some(21);
-    let chunk = wrapper
-        .push(&ProviderChunk::Json(Box::new(input)))
-        .unwrap()
-        .unwrap();
+    let supplied = ProviderChunk::Json(Box::new(input));
+    let chunk = wrapper.push(&supplied).unwrap().unwrap();
     assert_eq!(chunk.id, "given");
     assert_eq!(chunk.model, "gpt-4o");
-    assert_eq!(
-        wrapper.shaper.chunks[0]
-            .usage
-            .as_ref()
-            .unwrap()
-            .prompt_tokens,
-        2
-    );
+    let usage = wrapper.shaper.chunks[0].usage.as_ref().unwrap();
+    assert_eq!(usage.prompt_tokens, 2);
     assert_eq!(chunk.created, 21);
     assert_eq!(chunk.choices.len(), 1);
     let choice = &chunk.choices[0];

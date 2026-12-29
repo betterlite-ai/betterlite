@@ -11,9 +11,11 @@ use crate::completion_request::call::{FallbackCall, MockCall, PreparedCompletion
 use crate::completion_request::prepare_acompletion;
 use crate::mcp_loop::enrich_prepared;
 use async_trait::async_trait;
+use betterlite_config::sections::mock_response::failure::MockError;
 use betterlite_context::agentic_callback::AgenticCallback;
 use betterlite_core::api::chat_agentic_loop::fake_stream::FakeStreamPort;
 use betterlite_core::mock;
+use betterlite_core::mock::chat::MAX_MOCK_CHOICES;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_openai::completion_chat_bridge::answer::chat_completion_body;
@@ -21,6 +23,7 @@ use betterlite_openai::text_completion_response::CompletionResponse;
 use betterlite_streaming::provider_chunk_decode::wrapper::StreamWrapper;
 use betterlite_streaming::stream_chunk_shaping::creation;
 use betterlite_streaming::stream_chunk_shaping::records::JsonValue;
+use bytes::BufMut as _;
 use serde_json::from_value as decode;
 use std::iter::from_fn;
 use std::{sync::Arc, time::Duration};
@@ -134,7 +137,7 @@ impl CallTarget for AsyncCompletionTarget<'_> {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        let args: CompletionArgs = mock_input::parse(&request, self.inner.stream_bytes)
+        let args: CompletionArgs = MockInput::parse(&request, self.inner.stream_bytes)
             .map_err(|error| self.async_error(&error, "", None))?;
         let model = args.model.clone().unwrap_or_default();
         let preparing = prepare_acompletion(&args, &self.inner.settings, &self.inner.ports);
@@ -256,28 +259,24 @@ pub(super) async fn chunk_mock(
     }
     Ok(mock_stream(decode(serde_json::to_value(chunks)?)?))
 }
-pub(super) mod mock_input {
-    use super::{CompletionArgs, CompletionCallError, Json, RequestMap};
-    use betterlite_config::sections::mock_response::failure::MockError;
-    use betterlite_core::mock::chat::MAX_MOCK_CHOICES;
-    use bytes::BufMut as _;
-    type CallResult<T> = Result<T, CompletionCallError>;
-    pub(crate) fn parse(request: &RequestMap, limit: usize) -> CallResult<CompletionArgs> {
-        let _mock = select(request, limit)?;
-        serde_json::from_value(serde_json::to_value(request)?).map_err(CompletionCallError::from)
+type CallResult<T> = Result<T, CompletionCallError>;
+pub(super) enum MockInput<'input> {
+    Chunk(&'input Json),
+    Response(&'input Json),
+}
+impl<'input> MockInput<'input> {
+    pub(super) fn parse(request: &'input RequestMap, limit: usize) -> CallResult<CompletionArgs> {
+        let _mock = Self::select(request, limit)?;
+        decode(serde_json::to_value(request)?).map_err(CompletionCallError::from)
     }
-    pub(crate) enum Input<'input> {
-        Chunk(&'input Json),
-        Response(&'input Json),
-    }
-    pub(crate) fn select(request: &RequestMap, limit: usize) -> CallResult<Option<Input<'_>>> {
+    pub(super) fn select(request: &'input RequestMap, limit: usize) -> CallResult<Option<Self>> {
         let Some(body @ Json::Object(fields)) = request.get("mock_response") else {
             return Ok(None);
         };
         let stream = fields.get("model_response_stream");
         let object = fields.get("object");
         let mapping = matches!(object, Some(Json::Text(name)) if name == "chat.completion.chunk");
-        let Some(chunk) = stream.or(mapping.then_some(body)) else {
+        let Some(chunk) = stream.or_else(|| mapping.then_some(body)) else {
             return Ok(None);
         };
         if let Json::Object(data) = chunk
@@ -293,6 +292,6 @@ pub(super) mod mock_input {
         }
         serde_json::to_writer(Vec::new().limit(limit).writer(), chunk)
             .map_err(|source| CompletionCallError::MockChunkBytes(limit, source))?;
-        Ok(Some(stream.map_or(Input::Response(chunk), Input::Chunk)))
+        Ok(Some(stream.map_or(Self::Response(chunk), Self::Chunk)))
     }
 }
