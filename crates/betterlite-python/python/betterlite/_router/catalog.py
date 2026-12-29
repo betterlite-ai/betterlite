@@ -163,8 +163,7 @@ class RouterCatalog:
         with native_errors():
             if _ARGS in kwargs:
                 args = _INFO.validate_python(kwargs[_ARGS])
-                current = self.routing_strategy_args
-                seed = args if args == current else current
+                seed = args if args == self.routing_strategy_args else self.routing_strategy_args
                 self._catalog.update_settings(to_json(((_ARGS, seed),) * 2).decode())  # No rebuild.
             try:
                 self._catalog.update_settings(to_json(pairs).decode())
@@ -174,24 +173,26 @@ class RouterCatalog:
                 if "routing_strategy" in kwargs and stored.routing_strategy != strategy:
                     keys = keys[:keys.index("routing_strategy")]
                 raw: dict[str, JsonValue] = stored.model_dump(mode="json", include=set(keys))
-                cfg = _Attributes.model_validate(values | raw)
-                self.num_retries, self.allowed_fails = cfg.num_retries, cfg.allowed_fails
-                self.timeout, self.cooldown_time = cfg.timeout, cfg.cooldown_time
-                if "max_retries" in cfg.model_fields_set:
-                    self.max_retries = cfg.max_retries
-                names = cfg.model_group_alias
-                self.model_group_alias = None if names is None else dict(names)
-                self.routing_strategy_args = cfg.routing_strategy_args
-                self.model_group_retry_policy = cfg.model_group_retry_policy
-                self.enable_tag_filtering = cfg.enable_tag_filtering
-                self.enable_weighted_failover = cfg.enable_weighted_failover
-                self._prefix, self.retry_after = cfg.tag_routing_prefix, cfg.retry_after
-                self.routing_strategy, self._retry_policy = cfg.routing_strategy, cfg.retry_policy
-                if "fallbacks" in keys:
-                    self.fallbacks = [] if cfg.fallbacks is None else cfg.fallbacks
-                if "context_window_fallbacks" in keys:
-                    context = cfg.context_window_fallbacks
-                    self.context_window_fallbacks = [] if context is None else context
+                values.update(raw)
+                self._apply_settings(_Attributes.model_validate(values), keys)
+
+    def _apply_settings(self, cfg: _Attributes, keys: list[str]) -> None:
+        self.num_retries, self.allowed_fails = cfg.num_retries, cfg.allowed_fails
+        self.timeout, self.cooldown_time = cfg.timeout, cfg.cooldown_time
+        if "max_retries" in cfg.model_fields_set:
+            self.max_retries = cfg.max_retries
+        self.model_group_alias = None if (names := cfg.model_group_alias) is None else dict(names)
+        self.routing_strategy_args = cfg.routing_strategy_args
+        self.model_group_retry_policy = cfg.model_group_retry_policy
+        self.enable_tag_filtering = cfg.enable_tag_filtering
+        self.enable_weighted_failover = cfg.enable_weighted_failover
+        self._prefix, self.retry_after = cfg.tag_routing_prefix, cfg.retry_after
+        self.routing_strategy, self._retry_policy = cfg.routing_strategy, cfg.retry_policy
+        if "fallbacks" in keys:
+            self.fallbacks = [] if cfg.fallbacks is None else cfg.fallbacks
+        if "context_window_fallbacks" in keys:
+            context = cfg.context_window_fallbacks
+            self.context_window_fallbacks = [] if context is None else context
 
     def set_model_list(self, model_list: Sequence[Mapping[str, CallValue]]) -> None:
         text = settings.settings_text(inspect.Signature(), model_list=model_list)
@@ -259,8 +260,7 @@ class RouterCatalog:
         answer.update(retry_policy=self.retry_policy, routing_groups=raw["routing_groups"])
         if self.fallbacks is self._default_fallbacks and not self.fallbacks:
             answer["fallbacks"] = None
-        context = self.context_window_fallbacks
-        if context is self._default_context and not context:
+        if (context := self.context_window_fallbacks) is self._default_context and not context:
             answer["context_window_fallbacks"] = None
         match raw["routing_strategy_args"]:
             case str() as encoded if self.routing_strategy == "latency-based-routing":
