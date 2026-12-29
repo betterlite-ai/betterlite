@@ -140,6 +140,33 @@ fn rejected_event_caches_logger() {
 }
 
 #[test]
+fn earlier_database_logger_wins() {
+    // The first sync runs before the server installs the shared registry's logger resolver.
+    let registry = Arc::new(RwLock::new(CallbackRegistry::new(15)));
+    let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
+    let loggers = Arc::new(VantageLoggers::new());
+    let events = VantageEvents {
+        yaml: Memberships::from_yaml(&callbacks(15), true),
+        loggers: Arc::clone(&loggers),
+        build: Box::new(move |_| Some(vantage_logger(exports.focus_factory.clone()))),
+    };
+    let original = Arc::new(RegistryCallbackLists::new(registry));
+    let (mut state, _) = bind(original, events, &BTreeMap::new());
+    let both = serde_json::from_str(r#"{"success_callback":["focus","vantage"]}"#).unwrap();
+    state.sync(Some(&both)).unwrap();
+    assert!(loggers.snapshot().is_empty());
+    let swapped = serde_json::from_str(r#"{"success_callback":["vantage","focus"]}"#).unwrap();
+    state.sync(Some(&swapped)).unwrap();
+    assert!(loggers.snapshot().is_empty());
+    let single = serde_json::from_str(r#"{"success_callback":["vantage"]}"#).unwrap();
+    state.sync(Some(&single)).unwrap();
+    assert!(loggers.has_registered_in(VantageCallbackList::Success));
+    assert!(loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
+    state.sync(None).unwrap();
+    assert!(loggers.snapshot().is_empty());
+}
+
+#[test]
 fn sync_restores_displaced_name() {
     let registry = CallbackRegistry::new(1).with_resolver(Arc::new(TestVantage));
     let original: Arc<dyn CallbackLists> =

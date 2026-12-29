@@ -137,6 +137,7 @@ async fn set_callbacks(store: &PostgresStore, settings: &str) {
 #[case::database_rejected("", "", SUCCESS, "0")]
 #[case::router_full("", "", SUCCESS, "1")]
 #[case::proxy_full("", "", SUCCESS, "14")]
+#[case::earlier_logger("", "", r#"{"success_callback":["focus","vantage"]}"#, "15")]
 #[case::generic_override("  supported_db_objects: [mcp]\n", GENERIC_VANTAGE, "{}", "100")]
 #[tokio::test]
 async fn unregistered_cannot_export(
@@ -157,10 +158,10 @@ async fn unregistered_cannot_export(
         .reload_config()
         .await
         .unwrap();
-    assert_eq!(
-        loaded.values["litellm_settings"]["success_callback"][0],
-        "vantage"
-    );
+    let names = loaded.values["litellm_settings"]["success_callback"]
+        .as_array()
+        .unwrap();
+    assert!(names.iter().any(|name| name == "vantage"));
     assert!(app.started.vantage_loggers.snapshot().is_empty());
     assert_events(&app.started.vantage_loggers, false);
     app.request(FIRST, EXPORT_PATH, "{}", StatusCode::NOT_FOUND)
