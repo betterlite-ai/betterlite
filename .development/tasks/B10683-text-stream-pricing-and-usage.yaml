@@ -214,5 +214,5 @@ pitfalls:
   - B10662 includes tests/text_stream/options.rs in the parent endpoint test module through tests/text_stream.rs.
 review_level: standard
 budget:
-  max_changed_lines: 650
+  max_changed_lines: 800
   max_new_expects: 0
