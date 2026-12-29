@@ -6,7 +6,6 @@ use betterlite_config::env_integer::timeout::RequestTimeout;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use chrono::{DateTime, FixedOffset};
-use serde_json::Number;
 
 use super::types::{
     AsyncAnswer, AsyncAttempt, Deployment, DeploymentSlot, FallbackRun, Picked, PreparedHidden,
@@ -45,11 +44,19 @@ pub trait ErrorStamps: Send + Sync {
 }
 
 // The router's effective settings before default_litellm_params, in seconds.
-#[derive(Clone, Default)]
+#[derive(Clone, Copy)]
 pub struct CompletionTimeouts {
-    pub timeout: Option<Number>,
-    pub stream_timeout: Option<Number>,
-    pub request_timeout: Option<Number>,
+    pub timeout: f64,
+    pub stream_timeout: Option<f64>,
+    pub request_timeout: Option<f64>,
+}
+
+impl CompletionTimeouts {
+    pub const PACKAGE_DEFAULT: Self = Self {
+        timeout: RequestTimeout::DEFAULT_SECONDS,
+        stream_timeout: None,
+        request_timeout: None,
+    };
 }
 
 // B310's fallback walk, which runs each hop through B017's retry loop before moving on.
@@ -72,11 +79,7 @@ pub trait FallbackRuns: Send + Sync {
     }
 
     fn router_timeouts(&self) -> CompletionTimeouts {
-        CompletionTimeouts {
-            timeout: Number::from_f64(RequestTimeout::DEFAULT_SECONDS),
-            stream_timeout: None,
-            request_timeout: None,
-        }
+        CompletionTimeouts::PACKAGE_DEFAULT
     }
 }
 

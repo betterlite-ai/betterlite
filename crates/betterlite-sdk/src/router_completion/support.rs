@@ -4,6 +4,7 @@ use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use serde_json::Number;
 
 use super::ports::ApiBaseLookup;
 use super::types::{AttemptScope, Deployment, DeploymentSlot, RouterError};
@@ -52,7 +53,7 @@ pub(crate) fn finish_arguments(
     clients.update(&context.deployment, &mut context.request)?;
     let group = context.request.shift_remove_entry("model");
     // Without defaults only the provider arguments need the stream deadline.
-    let mut timeout = resolve_timeout(router, context);
+    let mut timeout = resolve_timeout(router, context)?;
     if !router.settings.default_litellm_params.is_empty() {
         if let Some(value) = timeout.take() {
             context.request.insert(String::from("timeout"), value);
@@ -78,7 +79,10 @@ pub(crate) fn finish_arguments(
     Ok(take(params))
 }
 
-fn resolve_timeout(router: &RouterCompletion, context: &AttemptContext) -> Option<Json> {
+fn resolve_timeout(
+    router: &RouterCompletion,
+    context: &AttemptContext,
+) -> Result<Option<Json>, RouterError> {
     let request = &context.request;
     let sources = [request, &context.deployment.litellm_params];
     let streaming = matches!(request.get("stream"), Some(Json::Bool(true)));
@@ -89,31 +93,29 @@ fn resolve_timeout(router: &RouterCompletion, context: &AttemptContext) -> Optio
         .find(|value| !matches!(value, Json::Null));
     let defaults = &router.settings.default_litellm_params;
     if deadline.is_some() || defaults.is_empty() {
-        return deadline.cloned();
+        return Ok(deadline.cloned());
     }
     let timeouts = router.parts.fallbacks.router_timeouts();
-    let stream_timeout = timeouts.stream_timeout.map(Json::Number);
-    let per_attempt = timeouts.request_timeout.map(Json::Number);
-    let timeout = timeouts.timeout.map(Json::Number);
-    let stream = [
-        stream_timeout.as_ref(),
-        per_attempt.as_ref(),
-        defaults.get("stream_timeout"),
-    ];
-    let ordinary = sources.map(|source| [source.get("timeout"), source.get("request_timeout")]);
-    let fallback = [
-        per_attempt.as_ref(),
-        timeout.as_ref(),
-        defaults.get("timeout"),
-    ];
-    stream
+    let as_json = |seconds| {
+        Number::from_f64(seconds)
+            .map(Json::Number)
+            .ok_or_else(|| RouterError::from("the router timeout must be finite"))
+    };
+    let stream = timeouts.stream_timeout.or(timeouts.request_timeout);
+    if let Some(seconds) = stream.filter(|_| streaming) {
+        return as_json(seconds).map(Some);
+    }
+    let ordinary = sources
         .into_iter()
-        .filter(|_| streaming)
-        .chain(ordinary.into_iter().flatten())
-        .chain(fallback)
-        .flatten()
+        .flat_map(|source| [source.get("timeout"), source.get("request_timeout")]);
+    let stream_default = defaults.get("stream_timeout").filter(|_| streaming);
+    let selected = stream_default
+        .into_iter()
+        .chain(ordinary.flatten())
         .find(|value| !matches!(value, Json::Null))
-        .cloned()
+        .cloned();
+    let seconds = timeouts.request_timeout.unwrap_or(timeouts.timeout);
+    selected.map_or_else(|| as_json(seconds), Ok).map(Some)
 }
 
 pub(crate) fn text_field<'request>(
@@ -292,8 +294,6 @@ pub(crate) fn merge_metadata(
             "the {metadata_key} value must be an object"
         )));
     };
-    for (name, value) in defaults {
-        fields.insert(name, value);
-    }
+    fields.extend(defaults);
     Ok(())
 }

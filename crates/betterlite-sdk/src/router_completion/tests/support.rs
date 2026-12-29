@@ -865,7 +865,7 @@ fn fake_fallbacks() -> Arc<FakeFallbacks> {
         sync_answer: Mutex::new(None),
         run_gate: Mutex::new(None),
         chains: Mutex::new(RouterChains::default()),
-        timeouts: Mutex::new(CompletionTimeouts::default()),
+        timeouts: Mutex::new(CompletionTimeouts::PACKAGE_DEFAULT),
     })
 }
 

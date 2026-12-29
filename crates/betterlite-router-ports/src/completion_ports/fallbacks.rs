@@ -21,7 +21,6 @@ use betterlite_router::router_runtime_settings::applied::AppliedSettings;
 use betterlite_router::routing_timeouts::plan::{
     DeploymentTimeouts, RequestTimeouts, RouterTimeouts, TimeoutPlan,
 };
-use betterlite_router::routing_timeouts::seconds::Seconds;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
 use betterlite_sdk::router_completion::ports::{CompletionTimeouts, FallbackRuns};
@@ -29,7 +28,6 @@ use betterlite_sdk::router_completion::types::{
     AsyncAnswer, AsyncAttempt, FallbackRun, RouterChains, RouterError, SyncAnswer, SyncAttempt,
 };
 use rand::rngs::StdRng;
-use serde_json::Number;
 
 use super::chains::{Entries, ParsedChains};
 use super::errors::text;
@@ -221,13 +219,16 @@ async fn walk_hops(
     engine_run: &EngineRun<'_>,
     start: WalkStart,
 ) -> Result<Response, RouterError> {
-    let mut random = start.random;
-    let mut state = attempt_state(request, start.resumed.is_some());
+    let WalkStart {
+        mut random,
+        resumed,
+    } = start;
+    let mut state = attempt_state(request, resumed.is_some());
     let mut walk = Walk {
         state: &mut state,
         run: engine_run,
     };
-    let Some(known) = start.resumed else {
+    let Some(known) = resumed else {
         let outcome =
             async_function_with_fallbacks(dispatch, successors, request, &mut walk, &mut random);
         return outcome
@@ -277,11 +278,10 @@ impl FallbackRuns for FallbacksAdapter {
         let live = self.source.current().map_or(startup, |router| {
             router.applied_settings().router_timeouts(startup)
         });
-        let number = |seconds: Seconds| Number::from_f64(seconds.0);
         CompletionTimeouts {
-            timeout: number(live.timeout),
-            stream_timeout: live.stream_timeout.and_then(number),
-            request_timeout: live.request_timeout.and_then(number),
+            timeout: live.timeout.0,
+            stream_timeout: live.stream_timeout.map(|stream| stream.0),
+            request_timeout: live.request_timeout.map(|request| request.0),
         }
     }
 
