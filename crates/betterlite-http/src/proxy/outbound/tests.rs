@@ -7,6 +7,7 @@ use std::str;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use betterlite_http_fixture::server::serve_each;
 use cookie_store::CookieExpiration;
 use reqwest::cookie::CookieStore as _;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
@@ -190,6 +191,50 @@ fn redirects(url: &Url, fields: &[&str]) -> RedirectCookies {
         .collect();
     jar.set_cookies(&mut values.iter(), url);
     jar
+}
+
+fn redirect_reply(path: &str, route: &str) -> Vec<u8> {
+    reply(
+        &[
+            "302 Found",
+            &format!("location: {path}"),
+            &format!("set-cookie: route={route}"),
+            "set-cookie: region=west; Path=/",
+            "connection: close",
+            "content-length: 0",
+        ],
+        b"",
+    )
+}
+
+#[tokio::test]
+async fn redirect_cookie_headers() {
+    let first = redirect_reply("/v1/second", "ok; Version=\u{ff10}");
+    let second = redirect_reply("/v1/next", "gone; Max-Age=\u{660}");
+    let last = reply(&["200 OK", "content-length: 2"], b"ok");
+    let server = serve_each(vec![first, second, last]).unwrap();
+    let request = OutboundRequest {
+        method: Method::GET,
+        url: Url::parse(&format!("http://{}/v1/start", server.address)).unwrap(),
+        query: Vec::new(),
+        headers: HeaderMap::new(),
+        body: RequestBody::Empty,
+        deadline: Duration::from_secs(5),
+    };
+    let client = default_client();
+    let response = request
+        .send_with_redirect_cookies(&client, 16)
+        .await
+        .unwrap();
+    assert_eq!(response.status, 200);
+    assert_eq!(response.body.as_slice(), b"ok");
+    let requests = server.finish().unwrap();
+    let mut hops = requests.iter();
+    assert!(!hops.next().unwrap().head.contains("cookie:"));
+    let middle = &hops.next().unwrap().head;
+    assert!(middle.contains("\r\ncookie: route=ok; region=west\r\n"));
+    let end = &hops.next().unwrap().head;
+    assert!(end.contains("\r\ncookie: region=west\r\n"));
 }
 
 #[rstest]
