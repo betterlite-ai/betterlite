@@ -45,6 +45,7 @@ use tokio::task::JoinError;
 use tokio::time::error::Elapsed;
 pub(super) mod studio;
 pub(super) mod transport;
+mod vertex;
 use self::transport::Clients;
 
 use super::registry::Stores;
@@ -187,8 +188,16 @@ impl QueryEmbeddingExecutor for Runtime<'_> {
 }
 
 #[rustfmt::skip]
-pub(super) async fn execute(server: &ServerState, stores: &Stores, route: RouteType, data: Arguments, log: &mut LogContext<'_, '_>) -> Result<Json, InvokeError> {
+pub(super) async fn execute(server: &ServerState, stores: &Stores, route: RouteType, mut data: Arguments, log: &mut LogContext<'_, '_>) -> Result<Json, InvokeError> {
     let failure = OnceCell::new();
+    let mut registry = Some(&stores.registry);
+    if matches!(route, RouteType::VectorStoreSearch)
+        && let Ok(provider) = resolve_provider("search", data.custom_llm_provider.as_deref())
+        && matches!(provider.tag, Tag::Vertex | Tag::VertexSearchAPI)
+    {
+        data.search_credentials(stores)?;
+        registry = None;
+    }
     let payload = data.studio_payload(route)?;
     let runtime = Runtime {
         transport: Pending { server, pool: &stores.clients, failure: &failure, studio_create: payload.as_deref(), verify: None },
@@ -197,7 +206,7 @@ pub(super) async fn execute(server: &ServerState, stores: &Stores, route: RouteT
     let settings = Settings { request_timeout_seconds: server.config.sections.routing_timeouts.global.seconds };
     let deps = SdkDeps {
         configs: &runtime, filters: &runtime, executors: &runtime, signing: &runtime,
-        registry: Some(&stores.registry), source: &runtime, supplied: None, settings,
+        registry, source: &runtime, supplied: None, settings,
     };
     let result = data.run(&deps, route, log).await.map_err(InvokeError::Sdk);
     failure.into_inner().map_or(result, Err)
