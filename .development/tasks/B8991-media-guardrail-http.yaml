@@ -55,6 +55,10 @@ description: >-
   capture decoders; no parser, fuzz target or helper adapter is introduced.
 scope:
   paths:
+    - "crates/betterlite-config/src/sections/deployment_request_params.rs"
+    - "crates/betterlite-config/src/sections/deployment_request_params/tests.rs"
+    - "crates/betterlite-server/src/api/audio_routes/production.rs"
+    - "crates/betterlite-server/src/api/audio_routes/production/guardrails.rs"
     - tools/oracle/cases/guardrails/media-http/**
     - tools/oracle/fixtures/guardrail-media/**
   lint_tables: false
