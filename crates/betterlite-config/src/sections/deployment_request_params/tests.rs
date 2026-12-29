@@ -220,6 +220,7 @@ fn an_openai_deployment_with_every_request_param_loads() {
 #[case::nova_camel("embeddingDimension: 384", json!({"embeddingDimension":384}))]
 #[case::nova_large("embeddingDimension: 3072", json!({"embeddingDimension":3072}))]
 #[case::nova_environment("embedding_dimension: os.environ/DIM", json!({"embedding_dimension":1024}))]
+#[case::empty_environment("embeddingPurpose: os.environ/EMPTY, embeddingDimension: os.environ/EMPTY", json!({}))]
 #[case::dimensions_only("dimensions: 512", json!({"dimensions":512}))]
 #[case::purpose("embeddingPurpose: os.environ/PURPOSE", json!({"embeddingPurpose":"TEXT_RETRIEVAL"}))]
 #[case::index("embeddingPurpose: GENERIC_INDEX", json!({"embeddingPurpose":"GENERIC_INDEX"}))]
@@ -241,12 +242,23 @@ fn embedding_default_wire_types(#[case] options: &str, #[case] expected: JsonVal
             ("MODE", "START"),
             ("PURPOSE", "TEXT_RETRIEVAL"),
             ("DIM", "1024"),
+            ("EMPTY", ""),
         ],
     )
     .unwrap();
     assert_eq!(
         serde_json::to_value(&loaded.embeddings[0]).unwrap(),
         expected
+    );
+}
+
+#[test]
+fn unsupported_native_environment_value_names_the_field() {
+    let source = "model_list:\n- model_name: emb\n  litellm_params: {model: bedrock/amazon.nova-2-multimodal-embed-v1, embeddingPurpose: os.environ/PURPOSE}";
+    let error = settings(source, &[("PURPOSE", "OTHER")]).unwrap_err();
+    assert_eq!(
+        error_path(&error),
+        "model_list.0.litellm_params.embeddingPurpose"
     );
 }
 
@@ -582,7 +594,9 @@ fn error_path(error: &ConfigError) -> &str {
 #[case::nova_purpose("embeddingPurpose", "4")]
 #[case::nova_unknown("embeddingPurpose", "SEMANTIC_SEARCH")]
 #[case::nova_case("embeddingPurpose", "text_retrieval")]
+#[case::nova_empty("embeddingPurpose", "''")]
 #[case::nova_dimension("embeddingDimension", "true")]
+#[case::nova_decimal("embeddingDimension", "256.0")]
 #[case::nova_unsupported("embeddingDimension", "512")]
 #[case::nova_alias("embedding_dimension", "255")]
 fn a_wrong_type_names_its_path(#[case] key: &str, #[case] value: &str) {
