@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
+use betterlite_http::proxy::self_hosted_metadata::SelfHostedCredentials;
 use betterlite_models::call_helpers::generic_params::normalize_generic_params;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -12,20 +13,25 @@ use betterlite_router::adaptive_selection::snapshot::snapshot_cells;
 use betterlite_router::bandit_math::BanditCell;
 use betterlite_router::catalog_updates::updater::CatalogEffects as _;
 use betterlite_router::strategy_registration::declarations::{Marker, declarations};
+use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
 use betterlite_server::routing::strategy_registration::catalog::catalog_declarations;
 use betterlite_server::routing::strategy_registration::start;
 use betterlite_server::server::chat_setup::chat_executor;
 use betterlite_server::server::shared_state::shared_from_process;
 use betterlite_server::state::ServerState;
 use betterlite_server_management::python_hooks::PythonHooks;
+use jiff::tz::TimeZoneDatabase;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
 use rust_decimal::Decimal;
 use tokio::time::timeout;
 
-use super::{HandleRouter, LiveRuntime, backend_deployment, build, deployment, router, set_info};
+use super::{
+    HandleRouter, LiveRuntime, RouterSlots, backend_deployment, build, deployment, router, set_info,
+};
 use crate::deployment_sync::ports::DeploymentRouter as _;
+use crate::lifespan::router_boot::tests::support::test_client;
 
 const ADAPTIVE: &str = "auto_router/adaptive_router";
 const TIERED: &str = "auto_router/complexity_router";
@@ -124,9 +130,20 @@ async fn installed() -> (Arc<ServerState>, HandleRouter) {
     let executor = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).unwrap();
     let shared = shared_from_process(&config, &executor, Arc::new(PythonHooks::new(None))).unwrap();
     let state = Arc::new(ServerState::new(&config, Arc::new(executor), shared));
-    let (_handle, mut port) = router();
-    port.handle = Arc::clone(&state.shared.router);
-    port.strategies = Arc::clone(&state.shared.strategies);
+    let slots = RouterSlots {
+        handle: &state.shared.router,
+        strategies: &state.shared.strategies,
+    };
+    let port = HandleRouter::new(
+        slots,
+        Arc::clone(&state.shared.live_secrets.environment),
+        state.shared.secrets.as_ref().clone(),
+        TimeZoneDatabase::from_env(),
+        SelfHostedLookups {
+            client: test_client(),
+            credentials: SelfHostedCredentials::default(),
+        },
+    );
     port.build(build(vec![
         deployment("small", "base"),
         deployment("middle", "other"),

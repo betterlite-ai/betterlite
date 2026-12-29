@@ -23,9 +23,16 @@ mod catalog;
 mod settings;
 mod tests;
 
+// Boot installs the catalog before the server can build strategies over it.
+#[derive(Clone, Copy)]
+pub struct RouterSlots<'slots> {
+    pub handle: &'slots Arc<RouterHandle>,
+    pub strategies: &'slots StrategiesSlot,
+}
+
 pub struct HandleRouter {
     handle: Arc<RouterHandle>,
-    pub(crate) strategies: StrategiesSlot,
+    strategies: StrategiesSlot,
     // Database overrides can change between syncs, so each operation needs a fresh snapshot.
     environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
     secrets: SecretLookup,
@@ -36,15 +43,15 @@ pub struct HandleRouter {
 impl HandleRouter {
     #[must_use]
     pub fn new(
-        handle: Arc<RouterHandle>,
+        slots: RouterSlots<'_>,
         environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
         secrets: SecretLookup,
         timezones: TimeZoneDatabase,
         lookups: SelfHostedLookups,
     ) -> Self {
         Self {
-            handle,
-            strategies: Arc::default(),
+            handle: Arc::clone(slots.handle),
+            strategies: Arc::clone(slots.strategies),
             environment,
             secrets,
             timezones,

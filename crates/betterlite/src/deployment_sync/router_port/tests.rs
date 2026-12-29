@@ -47,7 +47,7 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use super::catalog::{LiveLookup, LiveRuntime};
-use super::{HandleRouter, split_deployment};
+use super::{HandleRouter, RouterSlots, split_deployment};
 use crate::db_config_overlay::route_installer::tests::capture_logs;
 use crate::db_object_sync::search_tools::config::{ConfigSearchTool, ConfigSearchToolParams};
 use crate::deployment_sync::ports::{DeploymentRouter as _, RouterBuild};
@@ -101,10 +101,12 @@ pub(super) fn port_with_lookups(
     lookups: SelfHostedLookups,
 ) -> (Arc<RouterHandle>, HandleRouter) {
     let handle = Arc::new(RouterHandle::from(Arc::new(CatalogStore::bundled())));
-    let environment = Arc::new(Mutex::new(variables));
     let port = HandleRouter::new(
-        Arc::clone(&handle),
-        environment,
+        RouterSlots {
+            handle: &handle,
+            strategies: &Arc::default(),
+        },
+        Arc::new(Mutex::new(variables)),
         SecretLookup::environment_only(),
         TimeZoneDatabase::from_env(),
         lookups,
