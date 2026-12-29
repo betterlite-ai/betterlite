@@ -43,6 +43,20 @@ description: >-
   and prepared.rs as they are.
 scope:
   paths:
+    - "crates/betterlite-logging/src/gcs_mock/client.rs"
+    - "crates/betterlite-server/src/api/batch_create_route/provider.rs"
+    - "crates/betterlite-server/src/api/batch_list_route/dispatch.rs"
+    - "crates/betterlite-server/src/api/batch_list_route/transport.rs"
+    - "crates/betterlite-server/src/api/batch_read_routes/provider.rs"
+    - "crates/betterlite-server/src/api/batch_routes/provider.rs"
+    - "crates/betterlite-server/src/api/file_content_route/dispatch.rs"
+    - "crates/betterlite-server/src/api/file_content_route/open.rs"
+    - "crates/betterlite-server/src/api/file_read_route/production.rs"
+    - "crates/betterlite-server/src/api/file_upload_route/provider.rs"
+    - "crates/betterlite-server/src/api/managed_file_routes/native.rs"
+    - "crates/betterlite-server/src/api/vector_search_routes/sdk.rs"
+    - "crates/betterlite-vertex/src/vertex_files/targets.rs"
+    - "crates/betterlite-vertex/src/vertex_fine_tuning/execution/create.rs"
     - "crates/betterlite-server/src/routes/managed_file.rs"
     - crates/betterlite-provider/Cargo.toml
     - crates/betterlite-provider/src/vertex_service_dispatch.rs
