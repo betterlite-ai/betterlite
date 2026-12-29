@@ -1,8 +1,8 @@
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use betterlite_config::env_integer::get_env_int;
 use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
+use betterlite_config::sections::callback_settings::Settings as CallbackSettings;
 use betterlite_db::database_failures::metrics::SystemWallClock;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_http::proxy::ProxiedClient;
@@ -138,7 +138,12 @@ pub(super) fn capture(
     }))
 }
 
-pub(super) fn exports(jobs: &Jobs<'_>, database: &DatabaseHandle) -> Arc<dyn SpendExports> {
+pub(super) fn exports(
+    jobs: &Jobs<'_>,
+    database: &DatabaseHandle,
+    settings: &CallbackSettings,
+    startup: &Env,
+) -> Arc<dyn SpendExports> {
     let client = Arc::new(jobs.assembled.chat.client.clone());
     let manager = &jobs.model.spend_leases.manager;
     let lock = Arc::clone(manager);
@@ -149,7 +154,7 @@ pub(super) fn exports(jobs: &Jobs<'_>, database: &DatabaseHandle) -> Arc<dyn Spe
     let tasks = jobs.first.tasks.clone();
     let timezone_database = jobs.model.job_settings.timezones.clone();
     let engine_setup = engines(jobs, database, Arc::clone(&client)).shared();
-    let general_has_room = install_callbacks(jobs, engine_setup.clone());
+    let general_has_room = install_callbacks(jobs, engine_setup.clone(), settings, startup);
     let handle = database.clone();
     let build = async move {
         let (focus_factory, environment) = engine_setup.await;
@@ -211,26 +216,23 @@ fn engines(
     })
 }
 
-fn install_callbacks(jobs: &Jobs<'_>, engines: EngineSetup) -> GeneralCapacity {
+fn install_callbacks(
+    jobs: &Jobs<'_>,
+    engines: EngineSetup,
+    settings: &CallbackSettings,
+    startup: &Env,
+) -> GeneralCapacity {
     let factory = EventEngines {
         environment: Arc::clone(&jobs.assembled.shared.environment),
         engines,
     };
-    let process = &jobs.assembled.process_environment;
-    let raw = process.get("LITELLM_MAX_CALLBACKS").map(String::as_str);
-    let limit = usize::try_from(get_env_int(raw, 100)).unwrap_or_default();
-    let settings = &jobs.assembled.loaded.proxy_config.litellm_settings;
     let router = jobs.assembled.shared.router.get().is_some();
     let tasks = jobs.first.tasks.clone();
     let lock = Arc::clone(&jobs.model.spend_leases.manager);
     VantageEvents {
-        yaml: Memberships::from_yaml(limit, settings, router),
+        yaml: Memberships::from_yaml(settings, router),
         loggers: Arc::clone(&jobs.assembled.shared.vantage_loggers),
-        build: Box::new(move || {
-            let Ok(guard) = factory.environment.try_lock() else {
-                tracing::error!("the environment is busy, skipping Vantage registration");
-                return None;
-            };
+        build: Box::new(move |environment| {
             let pod_lock = Arc::clone(&lock);
             let deps = FocusLoggerDeps {
                 factory: factory.clone(),
@@ -238,13 +240,13 @@ fn install_callbacks(jobs: &Jobs<'_>, engines: EngineSetup) -> GeneralCapacity {
                 pod_lock: Some(pod_lock),
                 tasks: tasks.clone(),
             };
-            let logger = VantageLogger::new(&*guard, VantageLoggerParams::default(), deps)
+            let logger = VantageLogger::new(environment, VantageLoggerParams::default(), deps)
                 .inspect_err(|error| tracing::error!(%error, "Vantage registration failed"))
                 .ok()?;
             Some(Arc::new(logger))
         }),
     }
-    .install(&jobs.model.deployment_sync)
+    .install(&jobs.model.deployment_sync, startup)
 }
 
 fn callback_names(jobs: &Jobs<'_>) -> CallbackNames {

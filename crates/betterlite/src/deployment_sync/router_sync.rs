@@ -22,6 +22,7 @@ use crate::background_jobs::bodies::finops::GeneralCapacity;
 use crate::background_jobs::bodies::finops::setup::{VantageEvents, bind};
 use crate::db_object_sync::search_tools::config::ConfigSearchTool;
 use crate::db_object_sync::search_tools::parse::parse_search_tools;
+use crate::lifespan::ports::Env;
 
 const MODEL_LIST: &str = "model_list";
 const MODEL_NAME: &str = "model_name";
@@ -29,9 +30,9 @@ const LITELLM_PARAMS: &str = "litellm_params";
 const MODEL_INFO: &str = "model_info";
 
 impl VantageEvents {
-    pub(crate) fn install(self, sync: &DeploymentSync) -> GeneralCapacity {
+    pub(crate) fn install(self, sync: &DeploymentSync, environment: &Env) -> GeneralCapacity {
         // Job inputs are assembled once, before the first add_deployment can own any entries.
-        let (callbacks, available) = bind(Arc::clone(&sync.ports.callbacks), self);
+        let (callbacks, available) = bind(Arc::clone(&sync.ports.callbacks), self, environment);
         *lock(&sync.callbacks) = callbacks;
         available
     }
@@ -74,7 +75,7 @@ pub(super) async fn update_llm_router(
     *still_desired = change_router(sync, found, search_tools, &environment).await;
     if let Some(loaded) = config {
         let mut callbacks = lock(&sync.callbacks);
-        callbacks.sync(loaded.values.get("litellm_settings"))?;
+        callbacks.sync_with_environment(loaded.values.get("litellm_settings"), environment)?;
     }
     router_settings::add_router_settings_from_db(sync, db).await
 }

@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use betterlite_config::sections::callback_settings::Settings as CallbackSettings;
 use betterlite_config::sections::callback_settings::names::CallbackName;
 use betterlite_config::sections::settings::{JsonValue, SettingsStore};
 use betterlite_db::stored_cipher::DbCipher;
@@ -132,9 +133,9 @@ pub struct Memberships {
 
 impl Memberships {
     #[must_use]
-    pub fn from_yaml(limit: usize, settings: &SettingsStore, router: bool) -> Self {
+    pub fn from_yaml(settings: &CallbackSettings, router: bool) -> Self {
         let mut lists = Self {
-            limit,
+            limit: settings.max_callbacks,
             entries: Vec::new(),
             requested: false,
         };
@@ -144,20 +145,27 @@ impl Memberships {
             lists.add(Callbacks, logger_entry(limiter));
             accepted.push((CallbackSetting::Callbacks, limiter));
         }
-        for setting in CallbackSetting::ALL {
-            let Some(JsonValue::Array(names)) = settings.get(setting.name()) else {
-                continue;
-            };
-            for name in names.iter().filter_map(JsonValue::as_str) {
-                let known = CallbackName::from_name(name).is_some();
-                let entry = if known && setting == CallbackSetting::Callbacks {
-                    logger_entry(name)
+        let generic = generic_loggers(settings);
+        for (setting, names) in [
+            (CallbackSetting::SuccessCallback, &settings.success_callback),
+            (CallbackSetting::FailureCallback, &settings.failure_callback),
+            (CallbackSetting::Callbacks, &settings.callbacks),
+        ] {
+            for name in names.iter().map(String::as_str) {
+                let alias = generic.get(name);
+                let key = alias.map_or(name, String::as_str);
+                let general = setting == CallbackSetting::Callbacks;
+                let entry = if general || alias.is_some() {
+                    logger_entry(key)
                 } else {
                     CallbackEntry::Name(name.to_owned())
                 };
-                if lists.add(setting.existing_list(), entry) && known {
-                    accepted.push((setting, name));
-                    lists.requested |= name == VANTAGE_CALLBACK;
+                if !lists.add(setting.existing_list(), entry) {
+                    continue;
+                }
+                if general || CallbackName::from_name(key).is_some() {
+                    accepted.push((setting, key));
+                    lists.requested |= key == VANTAGE_CALLBACK;
                 }
             }
         }
@@ -239,6 +247,20 @@ impl Memberships {
             .filter_map(|(list, item)| (item == &logger).then_some(vantage_list(*list)))
             .collect()
     }
+}
+
+// A complete generic API definition has already replaced the string before event expansion.
+fn generic_loggers(settings: &CallbackSettings) -> BTreeMap<String, String> {
+    let mut loggers = BTreeMap::new();
+    for (name, api) in settings.generic_api_entries() {
+        if api.endpoint.is_some() && api.headers.is_some() {
+            let key = format!("generic_api/{name}");
+            loggers.insert(name, key);
+        } else {
+            tracing::warn!(name, "generic_api callback is missing endpoint or headers");
+        }
+    }
+    loggers
 }
 
 fn logger_entry(name: &str) -> CallbackEntry {

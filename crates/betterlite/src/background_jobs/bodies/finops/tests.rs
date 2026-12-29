@@ -6,7 +6,8 @@ mod support;
 
 use std::collections::BTreeMap;
 
-use betterlite_config::sections::callback_settings::Settings;
+use betterlite_config::sections::Section as _;
+use betterlite_config::sections::callback_settings::{Raw, Settings};
 use betterlite_config::sections::settings::{JsonValue, Section, SettingsStore};
 use betterlite_server_spend::finops::vantage::store::VantageCallbackList;
 use rstest::rstest;
@@ -111,6 +112,42 @@ fn router_and_proxy_take_slots() {
         limited
             .entries
             .contains(&(CallbackList::AsyncSuccessCallback, cost))
+    );
+}
+
+#[rstest]
+#[case::general("callbacks", true)]
+#[case::event("success_callback", false)]
+fn generic_takes_its_own_slot(#[case] key: &str, #[case] general: bool) {
+    let source = format!(
+        "callback_settings:
+  vantage:
+    callback_type: generic_api
+    endpoint: http://127.0.0.1:1/events
+    headers: {{}}
+litellm_settings:
+  {key}: [vantage]"
+    );
+    let (raw, _) = Raw::parse(&source).unwrap();
+    let settings = raw.convert(&BTreeMap::new()).unwrap();
+    let slots = Memberships::from_yaml(&settings, false);
+    assert!(!slots.requested);
+    assert!(slots.vantage_lists().is_empty());
+    let generic = logger_entry("generic_api/vantage");
+    assert!(
+        slots
+            .entries
+            .contains(&(CallbackList::SuccessCallback, generic.clone()))
+    );
+    assert_eq!(
+        slots
+            .entries
+            .contains(&(CallbackList::AsyncSuccessCallback, generic.clone())),
+        general
+    );
+    assert_eq!(
+        slots.entries.contains(&(CallbackList::Callbacks, generic)),
+        general
     );
 }
 

@@ -93,11 +93,12 @@ where
 
 type Registry = Arc<dyn CallbackLists>;
 type Instance = Arc<dyn VantageExportLogger>;
+type BuildLogger = Box<dyn Fn(&Env) -> Option<Instance> + Send + Sync>;
 
 pub struct VantageEvents {
     pub yaml: Memberships,
     pub loggers: Arc<VantageLoggers>,
-    pub build: Box<dyn Fn() -> Option<Instance> + Send + Sync>,
+    pub build: BuildLogger,
 }
 
 struct DeploymentLists {
@@ -107,14 +108,18 @@ struct DeploymentLists {
 }
 
 #[must_use]
-pub fn bind(original: Registry, events: VantageEvents) -> (CallbackState, GeneralCapacity) {
+pub fn bind(
+    original: Registry,
+    events: VantageEvents,
+    environment: &Env,
+) -> (CallbackState, GeneralCapacity) {
     let lists = Arc::new(DeploymentLists {
         original,
         events,
         cached: Mutex::default(),
     });
     if lists.events.yaml.requested {
-        lists.publish(None);
+        lists.publish(None, environment);
     }
     let state = CallbackState::new(Arc::<DeploymentLists>::clone(&lists));
     let room = Arc::new(move || lists.current().has_room(CallbackList::Callbacks));
@@ -130,10 +135,10 @@ impl DeploymentLists {
         current
     }
 
-    fn publish(&self, event: Option<CallbackEvent>) {
+    fn publish(&self, event: Option<CallbackEvent>, environment: &Env) {
         let mut cache = self.cached.lock().unwrap_or_else(PoisonError::into_inner);
         if cache.is_none() {
-            *cache = (self.events.build)();
+            *cache = (self.events.build)(environment);
         }
         let Some(logger) = cache.as_ref() else { return };
         let loggers = &self.events.loggers;
@@ -181,10 +186,14 @@ impl CallbackLists for DeploymentLists {
     }
 
     fn add_custom_logger(&self, name: &str, event: CallbackEvent) {
-        if name == VANTAGE_CALLBACK {
-            self.publish(Some(event));
-        }
         self.original.add_custom_logger(name, event);
+    }
+
+    fn add_from_environment(&self, name: &str, event: CallbackEvent, environment: &Env) {
+        if name == VANTAGE_CALLBACK {
+            self.publish(Some(event), environment);
+        }
+        self.add_custom_logger(name, event);
     }
 
     fn remove_entry(&self, list: CallbackList, entry: &CallbackEntry) {

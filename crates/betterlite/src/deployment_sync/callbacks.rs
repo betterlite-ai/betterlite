@@ -6,6 +6,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_logging::registry::identity::CallbackIdentity;
 
 use super::error::DeploymentSyncError;
+use crate::lifespan::ports::Env;
 
 // _DB_CONFIG_CALLBACK_EVENT_TYPES: the three litellm_settings keys and the events each one feeds
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -84,6 +85,10 @@ pub trait CallbackLists: Send + Sync {
     // _add_custom_logger_callback_to_specific_event: build the class for this event and remove the string it replaces
     fn add_custom_logger(&self, name: &str, event: CallbackEvent);
 
+    fn add_from_environment(&self, name: &str, event: CallbackEvent, _environment: &Env) {
+        self.add_custom_logger(name, event);
+    }
+
     // remove_callback_from_list_by_object(require_self=False)
     fn remove_entry(&self, list: CallbackList, entry: &CallbackEntry);
 
@@ -99,6 +104,7 @@ struct Registration {
 
 pub struct CallbackState {
     lists: Arc<dyn CallbackLists>,
+    environment: Env,
     registrations: BTreeMap<(CallbackSetting, String), Registration>,
 }
 
@@ -107,8 +113,21 @@ impl CallbackState {
     pub fn new(lists: Arc<dyn CallbackLists>) -> Self {
         Self {
             lists,
+            environment: Env::new(),
             registrations: BTreeMap::new(),
         }
+    }
+
+    // Use the reload snapshot only while registering. A later sync must never inherit its secrets.
+    pub(crate) fn sync_with_environment(
+        &mut self,
+        litellm_settings: Option<&JsonValue>,
+        environment: Env,
+    ) -> Result<(), DeploymentSyncError> {
+        self.environment = environment;
+        let result = self.sync(litellm_settings);
+        self.environment.clear();
+        result
     }
 
     // _add_callbacks_from_db_config: stale entries are undone first, then every configured callback is registered again
@@ -152,7 +171,8 @@ impl CallbackState {
         let before = self.lists.entries();
         if CallbackName::from_name(callback).is_some() {
             for event in setting.events() {
-                self.lists.add_custom_logger(callback, *event);
+                self.lists
+                    .add_from_environment(callback, *event, &self.environment);
             }
         } else {
             self.lists.add_name(setting.existing_list(), callback);
