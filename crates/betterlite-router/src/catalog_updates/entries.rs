@@ -47,12 +47,14 @@ pub fn deployment_inputs(
 ) -> Vec<DeploymentInput> {
     let duplicate_ids = declared_twice(entries);
     let mut inputs = Vec::new();
-    for (index, entry) in entries.iter().enumerate() {
+    let mut ids = generated_ids.iter();
+    for entry in entries {
         let mut model_info = entry.model_info.clone();
         let declared_id = id_text(&model_info);
+        // The SDK supplies extra UUIDs for null IDs. Gateway IDs always align with source rows.
+        let many = generated_ids.len() > entries.len() && model_info.get("id") == Some(&Json::Null);
         // the builder hashed the row's params before it converted their numbers, as LiteLLM does
-        let handed = generated_ids.get(index).cloned().flatten();
-        let filled = match (handed, model_info.get("id")) {
+        let filled = match (ids.next().cloned().flatten(), model_info.get("id")) {
             (Some(id), None | Some(Json::Null)) => Some(id),
             (_, None) => Some(generate_model_id(&entry.model_name, &entry.litellm_params)),
             _ => None,
@@ -72,8 +74,12 @@ pub fn deployment_inputs(
             inputs.push(input);
             continue;
         };
-        for organization in organizations {
+        for (index, organization) in organizations.iter().enumerate() {
             let mut per_organization = input.clone();
+            if many && index != 0 {
+                let id = ids.next().cloned().flatten().map_or(Json::Null, Json::Text);
+                per_organization.model_info.insert("id".to_owned(), id);
+            }
             per_organization
                 .litellm_params
                 .insert("organization".to_owned(), organization.clone());

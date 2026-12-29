@@ -1,6 +1,8 @@
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::entries::ModelEntry;
+use betterlite_router::static_eligibility::environment::active_in_environment;
+use betterlite_router_ports::proxy_router::parts::RouterParts;
 
 use super::super::convert::{ConvertError, ListValue, ObjectValue, TextValue, field};
 
@@ -13,6 +15,38 @@ pub(super) fn model_entries(fields: &JsonObject) -> Result<Vec<ModelEntry>, Conv
         entries.push(entry_of(item)?);
     }
     Ok(entries)
+}
+
+pub(super) fn resolve(parts: &mut RouterParts, fields: &JsonObject) -> Result<(), ConvertError> {
+    let current = parts.construction.environment.as_deref();
+    let mut keys = field::<ListValue>(fields, "generated_ids")?.map(Vec::into_iter);
+    let invalid = ConvertError::Field {
+        field: "generated_ids",
+        expected: "one string or null per native model_list entry",
+    };
+    // SDK requests have no environment. Only consume selectors already matched on the native copy.
+    for entry in &mut parts.entries {
+        if matches!(active_in_environment(&entry.model_info, current), Ok(true)) {
+            entry.model_info.shift_remove("supported_environments");
+        }
+        let Some(pending) = &mut keys else { continue };
+        let orgs = entry.litellm_params.get("organization");
+        let slots = match (entry.model_info.get("id"), orgs) {
+            (Some(Json::Null), Some(Json::List(names))) => names.len().max(1),
+            _ => 1,
+        };
+        for _slot in 0..slots {
+            parts.generated_ids.push(match pending.next() {
+                Some(Json::Null) => None,
+                Some(Json::Text(id)) => Some(id),
+                _ => return Err(invalid),
+            });
+        }
+    }
+    match keys.and_then(|mut rest| rest.next()) {
+        None => Ok(()),
+        Some(_) => Err(invalid),
+    }
 }
 
 fn entry_of(item: Json) -> Result<ModelEntry, ConvertError> {
