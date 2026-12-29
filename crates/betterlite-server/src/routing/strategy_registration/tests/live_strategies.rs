@@ -21,7 +21,7 @@ use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::task::{JoinSet, yield_now};
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 use tokio_postgres::NoTls;
 
 use super::config;
@@ -456,6 +456,47 @@ async fn stalled_load_is_bounded() {
     drained(slot).await;
     assert!(slot.persistence.entries.lock().unwrap().is_empty());
     transaction.rollback().await.unwrap();
+    drop(client);
+    drop(state);
+    database.close().await;
+}
+
+#[tokio::test]
+async fn timeout_keeps_flusher() {
+    let database = Database::start().await;
+    let state = started(&database.settings()).await;
+    let mut client = database.pool.get().await.unwrap();
+    let transaction = client.transaction().await.unwrap();
+    transaction
+        .batch_execute(r#"LOCK TABLE "LiteLLM_AdaptiveRouterState" IN ACCESS EXCLUSIVE MODE"#)
+        .await
+        .unwrap();
+    let slot = state.shared.strategies.get().unwrap();
+    let mut catalog = DeploymentCatalog::default();
+    catalog.push(bandit("late", &["small"]));
+    Admission::default().finalize(slot, &catalog).unwrap();
+    wait_for_reader(&database.pool).await;
+    drained(slot).await;
+    transaction.rollback().await.unwrap();
+    let service = {
+        let entries = slot.persistence.entries.lock().unwrap();
+        Arc::clone(entries.values().next().unwrap().service.as_ref().unwrap())
+    };
+    service
+        .add_state_delta(RequestType::General, "small", 2.0_f64, 1.0_f64)
+        .await
+        .unwrap();
+    let flushed = async {
+        let query = r#"SELECT 1 FROM "LiteLLM_AdaptiveRouterState" WHERE router_name='late' AND alpha=2 AND beta=1"#;
+        while client.query_opt(query, &[]).await.unwrap().is_none() {
+            sleep(Duration::from_millis(100)).await;
+        }
+    };
+    timeout(Duration::from_secs(15), flushed).await.unwrap();
+    assert_eq!(snapshots(&state)[0][0].router_name, "late");
+    release(slot, &catalog.models[0]);
+    drained(slot).await;
+    drop(service);
     drop(client);
     drop(state);
     database.close().await;

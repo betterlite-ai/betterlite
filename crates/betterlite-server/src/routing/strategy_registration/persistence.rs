@@ -3,14 +3,17 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use betterlite_cache::write_completion::tracker::CACHE_WRITE_FLUSH_TIMEOUT;
 use betterlite_router::adaptive_persistence::error::AdaptivePersistenceError;
-use betterlite_router::adaptive_persistence::lifecycle::shutdown;
-use betterlite_router::adaptive_persistence::load::cells_snapshot;
+use betterlite_router::adaptive_persistence::lifecycle::{shutdown, start};
+use betterlite_router::adaptive_persistence::load::{cells_snapshot, load_state_from_db};
+use betterlite_router::adaptive_persistence::service::AdaptivePersistence;
 use betterlite_router::strategy_registration::registry::{AdaptiveEntry, StrategyKey};
 use tokio::time::timeout;
 
 use super::LiveStrategies;
+use crate::app::spend::cli_writer_store;
+use crate::routing::adaptive_persistence::PostgresAdaptiveStore;
 use crate::state::ServerState;
-use crate::state::adaptive_persistence::{Installed, Slot};
+use crate::state::adaptive_persistence::Installed;
 
 // Startup owns the first pass before the slot is published. Later edits need at most one more pass.
 #[derive(Default)]
@@ -130,18 +133,21 @@ impl LiveStrategies {
         let Some(parts) = strategy.persistence_parts(sampler) else {
             return Ok(());
         };
-        // Slot caches by name, so each instance needs its own slot to keep its own models and priors.
-        let slot = Slot::new(&state.config, &state.shared);
-        let service = match timeout(CACHE_WRITE_FLUSH_TIMEOUT, slot.service(state, parts)).await {
-            Ok(loaded) => loaded?,
-            Err(error) => {
-                tracing::warn!(%error, router = %key.model_name, "adaptive state load timed out");
-                None
+        let service = if let Some(store) = cli_writer_store(state) {
+            let adapter = Arc::new(PostgresAdaptiveStore { store });
+            let installed = Arc::new(AdaptivePersistence::new(adapter, parts)?);
+            // A missed initial read must leave the router able to flush subsequent observations.
+            match timeout(CACHE_WRITE_FLUSH_TIMEOUT, load_state_from_db(&installed)).await {
+                Ok(_) => strategy.adopt_cells(&cells_snapshot(&installed)),
+                Err(error) => {
+                    tracing::warn!(%error, router = %key.model_name, "adaptive state load timed out");
+                }
             }
+            start(&installed);
+            Some(installed)
+        } else {
+            None
         };
-        if let Some(loaded) = &service {
-            strategy.adopt_cells(&cells_snapshot(loaded));
-        }
         let binding = Binding {
             instance: Arc::downgrade(strategy),
             service,
