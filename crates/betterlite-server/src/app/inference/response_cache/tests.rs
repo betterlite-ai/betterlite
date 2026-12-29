@@ -26,7 +26,7 @@ use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_openai::embedding::{
-    EmbeddingRecord, EmbeddingResponse, EmbeddingUsage, EmbeddingVector,
+    EmbeddingRecord, EmbeddingResponse, EmbeddingUsage, EmbeddingVector, PromptTokensDetails,
 };
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
@@ -409,7 +409,9 @@ fn partial_hit_sums_zero_token_details_once(
     ).unwrap();
     let merged = merged_answer(cached, &fresh, Utc::now()).unwrap();
     assert_eq!(merged.usage.total_tokens, 0);
-    let details = merged.usage.prompt_tokens_details.unwrap();
+    let Some(PromptTokensDetails::Billed(details)) = merged.usage.prompt_tokens_details else {
+        panic!("merged usage must include billed units");
+    };
     assert_eq!(details.image_count, Some(images));
     assert_eq!(details.query_count, Some(queries));
     assert_eq!(details.cached_tokens, Some(1));
