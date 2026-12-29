@@ -222,6 +222,7 @@ const WWW_BOOKS: &str = "www.xn--bcher-kva.example";
 const VIA_PROXY: &str = "proxy.local:3128";
 const GARAY: &str = "https://auth.openai.com:\u{10d44}\u{10d44}\u{10d43}";
 const ARABIC: &str = "https://auth.openai.com:\u{668}_\u{664}\u{664}\u{663}";
+const SEPARATOR_STAR: &str = "\u{1c}*\u{1d}\u{1e}\u{1f}";
 
 #[rstest]
 #[case::uppercase("https://AUTH.OPENAI.COM", AUTH, "direct")]
@@ -337,6 +338,64 @@ const ARABIC: &str = "https://auth.openai.com:\u{668}_\u{664}\u{664}\u{663}";
 #[case::iteration_mark("https://a\u{3031}b.example", "host", "invalid no")]
 #[case::connector("https://a\u{203f}b.example", "host", "invalid no")]
 #[case::decimal_label("https://b\u{fc}cher.v2", "xn--bcher-kva.v2", "direct")]
+#[case::ipv4_exact("127.0.0.1/8", "custom://sub.127.0.0.1", VIA_PROXY)]
+#[case::relative_query("//auth.openai.com/?next=https://other", AUTH, "direct")]
+#[case::relative_path("//auth.openai.com/path?url=https://example.org", AUTH, "direct")]
+#[case::fragment_host("//auth.openai.com#https://other", "other", VIA_PROXY)]
+#[case::relative_colon(":://other", AUTH, "invalid no")]
+#[case::relative_slashes(":////foo", AUTH, "invalid no")]
+#[case::relative_no_authority(":////auth.openai.com", AUTH, "invalid no")]
+#[case::empty_userinfo("://@//host", AUTH, "invalid no")]
+#[case::empty_port_slashes("://://host", AUTH, "invalid no")]
+#[case::userinfo_slashes("://user@//host", AUTH, VIA_PROXY)]
+#[case::port_slashes("://:0//host", "host:0", "direct")]
+#[case::host_slashes("://auth.openai.com//host", AUTH, "direct")]
+#[case::scheme_slashes("https:////host", AUTH, VIA_PROXY)]
+#[case::path_scheme("https:path?url=http://other:bad", AUTH, VIA_PROXY)]
+#[case::invalid_scheme("1notascheme://host:bad", AUTH, VIA_PROXY)]
+#[case::custom_scheme("a+1.b-c://host", "a+1.b-c://host", "direct")]
+#[case::separator_url("\u{1c}https://auth.openai.com\u{1f}", AUTH, "direct")]
+#[case::separator_list("other, \u{1d}\u{1e}auth.openai.com\u{1c} ", AUTH, "direct")]
+#[case::separator_star(SEPARATOR_STAR, AUTH, "direct")]
+#[case::separator_inside("https://ho\u{1c}st", "host", "invalid no")]
+#[case::before_separator("\u{1b}*", AUTH, "invalid no")]
+#[case::katakana_dot("https://\u{30ab}\u{30fb}\u{30ca}.jp", "xn--lck2c6g.jp", "direct")]
+#[case::katakana_alabel("https://xn--lck2c6g.example", "xn--lck2c6g.example", "direct")]
+#[case::hiragana_dot("https://\u{30fb}\u{3042}.jp", "xn--l8j3u.jp", "direct")]
+#[case::han_dot("https://\u{30fb}\u{5c71}.jp", "xn--vek712k.jp", "direct")]
+#[case::katakana_missing("https://a\u{30fb}b.jp", "host", "invalid no")]
+#[case::katakana_bad_alabel("https://xn--ab-3n4a.jp", "host", "invalid no")]
+#[case::dot_other_label("https://\u{30fb}.\u{30ab}", "host", "invalid no")]
+#[case::greek_sign("https://\u{375}\u{3b1}.gr", "xn--wva4j.gr", "direct")]
+#[case::greek_alabel("https://xn--wva4j.gr", "xn--wva4j.gr", "direct")]
+#[case::greek_last("https://\u{3b1}\u{375}.gr", "host", "invalid no")]
+#[case::greek_bad_alabel("https://xn--wva3j.gr", "host", "invalid no")]
+#[case::greek_wrong_script("https://\u{375}a.gr", "host", "invalid no")]
+#[case::hebrew_single("https://\u{5d0}\u{5f3}.il", "xn--4db4e.il", "direct")]
+#[case::hebrew_single_alabel("https://xn--4db4e.il", "xn--4db4e.il", "direct")]
+#[case::hebrew_double("https://\u{5d0}\u{5f4}.il", "xn--4db6e.il", "direct")]
+#[case::hebrew_double_alabel("https://xn--4db6e.il", "xn--4db6e.il", "direct")]
+#[case::hebrew_first("https://\u{5f3}\u{5d0}.il", "host", "invalid no")]
+#[case::hebrew_bad_single("https://xn--4db3e.il", "host", "invalid no")]
+#[case::hebrew_wrong_script("https://a\u{5f4}.il", "host", "invalid no")]
+#[case::hebrew_bad_double("https://xn--4db5e.il", "host", "invalid no")]
+#[case::old_jamo("https://\u{1100}.example", "host", "invalid no")]
+#[case::old_jamo_alabel("https://xn--ypd.example", "host", "invalid no")]
+#[case::jamo_extension_a("https://\u{a960}.example", "host", "invalid no")]
+#[case::jamo_extension_b("https://xn--z88b.example", "host", "invalid no")]
+#[case::hangul_syllable("https://\u{ac00}.example", "xn--o39a.example", "direct")]
+#[case::unknown_bidi("https://\u{1c8a}.example", "host", "invalid no")]
+#[case::unknown_bidi_alabel("https://xn--d4f.example", "host", "invalid no")]
+#[case::unicode_15_1("https://\u{2ebf0}.example", "xn--8g0n.example", "direct")]
+#[case::mixed_digits("https://\u{627}\u{661}\u{6f0}.example", "host", "invalid no")]
+#[case::mixed_digits_alabel("https://xn--mgb0j2q.example", "host", "invalid no")]
+#[case::arabic_digits("https://\u{627}\u{661}.example", "xn--mgb0j.example", "direct")]
+#[case::extended_digits("https://\u{627}\u{6f0}.example", "xn--mgb61b.example", "direct")]
+#[case::reversed_digits("https://\u{627}\u{6f0}\u{661}.example", "host", "invalid no")]
+#[case::middle_dot_left("https://a\u{b7}l.example", "host", "invalid no")]
+#[case::middle_dot_right("https://l\u{b7}a.example", "host", "invalid no")]
+#[case::musical_mark("https://a\u{1d167}.example", "host", "invalid no")]
+#[case::symbol_mark("https://a\u{20d0}.example", "host", "invalid no")]
 fn httpx_exclusion_route(#[case] exclusions: &str, #[case] url: &str, #[case] expected: &str) {
     let policy = resolve_httpx(&BTreeMap::from([
         ("ALL_PROXY".to_owned(), PROXY.to_owned()),
@@ -351,7 +410,7 @@ fn httpx_exclusion_route(#[case] exclusions: &str, #[case] url: &str, #[case] ex
     } else {
         assert!(!policy.primary.contains_key("no"));
     }
-    if exclusions.split(',').any(|entry| entry.trim() == "*") {
+    if exclusions == SEPARATOR_STAR || exclusions.split(',').any(|entry| entry.trim() == "*") {
         assert!(policy.primary.is_empty());
     }
     let prefix = if url.contains("://") { "" } else { "https://" };
