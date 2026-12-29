@@ -41,8 +41,7 @@ pub(super) fn configure_url(settings: &mut RedisConnectionSettings) -> Result<()
     let endpoint = parse_redis_url(raw);
     let absent = endpoint.is_none();
     let mut parsed = endpoint
-        .or_else(|| parse_redis_url(&raw.replacen("@/", "@localhost/", 1)))
-        .or_else(|| parse_redis_url(&raw.replacen("://:", "://localhost:", 1)))
+        .or_else(|| hostless_url(raw))
         .ok_or(MissingTarget)?;
     let mut query = BTreeMap::new();
     for (name, mut value) in parsed.query_pairs().into_owned() {
@@ -74,6 +73,26 @@ pub(super) fn configure_url(settings: &mut RedisConnectionSettings) -> Result<()
     uri.into_connection_info().map_err(|_error| MissingTarget)?;
     settings.url = standalone.then(|| SecretString::from(uri));
     Ok(())
+}
+
+fn hostless_url(raw: &str) -> Option<Url> {
+    let (prefix, tail) = raw.split_once("://")?;
+    let scheme = prefix.to_ascii_lowercase();
+    if !matches!(scheme.as_str(), "redis" | "rediss") {
+        return None;
+    }
+    let authority = tail.split(['/', '?', '#']).next()?;
+    let suffix = tail.strip_prefix(authority)?;
+    let host_port = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, address)| address);
+    if !host_port.is_empty() && !host_port.starts_with(':') {
+        return None;
+    }
+    let userinfo = authority.strip_suffix(host_port)?;
+    parse_redis_url(&format!(
+        "{scheme}://{userinfo}localhost{host_port}{suffix}"
+    ))
 }
 
 fn tcp_url(

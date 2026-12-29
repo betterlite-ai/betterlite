@@ -58,6 +58,8 @@ async fn live_url_cluster_discovery_uses_the_effective_endpoint(#[case] address:
 #[case::localhost("127.0.0.1:0", "/?port=PORT")]
 #[case::bare_port("127.0.0.1:0", ":PORT")]
 #[case::user_query_host("127.0.0.2:0", "alice:secret@/?host=127.0.0.2&port=PORT")]
+#[case::user_and_port("127.0.0.2:0", "alice:secret@:PORT/0?host=127.0.0.2")]
+#[case::user_and_query("127.0.0.2:0", "alice:secret@?host=127.0.0.2&port=PORT")]
 #[case::ipv6("[::1]:0", "/?port=PORT&host=%3A%3A1")]
 #[tokio::test]
 async fn live_hostless_tcp_url_uses_loopback(#[case] bind: &str, #[case] host: &str) {
@@ -77,6 +79,12 @@ async fn live_hostless_tcp_url_uses_loopback(#[case] bind: &str, #[case] host: &
             .await
             .unwrap();
         assert!(cache.admin.ping(None).await.unwrap());
+        if bind == "127.0.0.2:0" {
+            let resolved = target(&cache).settings;
+            assert_eq!(resolved.username.as_deref(), Some("alice"));
+            let password = resolved.password.unwrap();
+            assert!(matches!(password.expose_secret(), "secret"));
+        }
     };
     assert!(matches!(
         select(pin!(probe), pin!(forwarding)).await,
