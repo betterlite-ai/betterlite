@@ -35,7 +35,7 @@ use indexmap::IndexMap;
 enum Backend<'call> {
     OpenAi(Option<&'call SecretString>),
     Hosted(SecretString),
-    Azure(azure::Prepared, Option<&'call str>),
+    Azure(Box<azure::Prepared>, Option<&'call str>),
 }
 
 pub(super) struct Provider<'call> {
@@ -71,7 +71,7 @@ impl<'call> Provider<'call> {
                     .map(|row| &row.litellm_params);
                 let version = params.and_then(|row| row.api_version.as_deref());
                 let prepared = azure::prepare(server, index, params, &args.extra).await?;
-                Backend::Azure(prepared, version)
+                Backend::Azure(Box::new(prepared), version)
             }
             Ok(Some(Tag::Gemini | Tag::VertexAi | Tag::RunwayMl | Tag::FalAi) | None) => {
                 let source = VideoSelectionError::Unavailable {
