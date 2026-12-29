@@ -225,16 +225,12 @@ fn catalog_settings() {
 #[case::bad_policy("update_settings", r#"[["retry_policy",{"DefaultRetries":"bad"}]]"#)]
 fn catalog_bad_input(#[case] method: &str, #[case] input: &str) {
     Python::initialize();
-    Python::attach(|py| {
+    let payload = Python::attach(|py| {
         let catalog = Bound::new(py, fixture(py)).unwrap();
         let error = catalog.call_method1(method, (input,)).unwrap_err();
-        assert!(error.is_instance_of::<NativeError>(py));
-        let payload = error.value(py).str().unwrap().to_string();
-        assert_eq!(
-            values(&payload).get("type"),
-            Some(&parse(r#""ValueError""#))
-        );
+        support::native_failure(py, &error)
     });
+    assert_eq!(payload.get("type"), Some(&parse(r#""ValueError""#)));
 }
 
 #[test]
@@ -914,21 +910,13 @@ fn catalog_async_cooldown() {
 #[case::paused("a", "ServiceUnavailableError", "503")]
 #[case::exhausted("red", "RouterRateLimitError", "null")]
 fn catalog_route_errors(#[case] model: &str, #[case] kind: &str, #[case] status: &str) {
-    Python::initialize();
-    Python::attach(|py| {
-        let mut catalog = fixture(py);
-        let paused = r#"[{"model_name":"red","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"id":"a","blocked":true}}]"#;
-        catalog.set_model_list(paused).unwrap();
-        let input = format!(r#"{{"model":"{model}"}}"#);
-        let failure = catalog.available_deployment(py, &input).unwrap_err();
-        assert!(failure.is_instance_of::<NativeError>(py));
-        let payload = values(&failure.value(py).str().unwrap().to_string());
-        assert_eq!(payload.get("type"), Some(&Json::Text(kind.to_owned())));
-        assert_eq!(payload.get("status_code"), Some(&parse(status)));
-        if model == "a" {
-            assert_eq!(payload.get("model"), Some(&parse(r#""openai/gpt-4o""#)));
-        }
-    });
+    let paused = r#"[{"model_name":"red","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"id":"a","blocked":true}}]"#;
+    let payload = support::selection_failure(paused, model);
+    assert_eq!(payload.get("type"), Some(&Json::Text(kind.to_owned())));
+    assert_eq!(payload.get("status_code"), Some(&parse(status)));
+    if model == "a" {
+        assert_eq!(payload.get("model"), Some(&parse(r#""openai/gpt-4o""#)));
+    }
 }
 
 #[test]
@@ -982,18 +970,9 @@ fn catalog_dependencies() {
 #[case::group("red", "red")]
 #[case::id("a", "openai/gpt-4o")]
 fn catalog_reservation(#[case] id: &str, #[case] expected: &str) {
-    Python::initialize();
-    Python::attach(|py| {
-        let mut catalog = fixture(py);
-        let rows = r#"[{"model_name":"red","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"id":"key","access_windows":[{"start":"00:00","end":"12:00","timezone":"UTC","team_ids":["team"]},{"start":"12:00","end":"00:00","timezone":"UTC","team_ids":["team"]}]}}]"#;
-        catalog.set_model_list(&rows.replace("key", id)).unwrap();
-        let body = format!(r#"{{"model":"{id}"}}"#);
-        let direct = catalog.available_deployment(py, &body).unwrap_err();
-        let awaited = select_async(&catalog, &body).unwrap_err();
-        let payload = values(&direct.value(py).str().unwrap().to_string());
-        let other = values(&awaited.value(py).str().unwrap().to_string());
-        assert_eq!(payload.get("model"), other.get("model"));
-        assert_eq!(payload.get("type"), Some(&parse(r#""BadRequestError""#)));
-        assert_eq!(payload.get("model"), Some(&Json::Text(expected.to_owned())));
-    });
+    let rows = r#"[{"model_name":"red","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"id":"key","access_windows":[{"start":"00:00","end":"12:00","timezone":"UTC","team_ids":["team"]},{"start":"12:00","end":"00:00","timezone":"UTC","team_ids":["team"]}]}}]"#;
+    let denied = support::selection_failure(&rows.replace("key", id), id);
+    assert_eq!(denied.get("model"), Some(&Json::Text(expected.to_owned())));
+    assert_eq!(denied.get("type"), Some(&parse(r#""BadRequestError""#)));
+    assert_eq!(denied.get("status_code"), Some(&parse("400")));
 }

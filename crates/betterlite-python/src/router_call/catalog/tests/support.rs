@@ -15,6 +15,7 @@ use tokio::{task::yield_now, time::advance};
 
 use super::super::request::{Options, run_count};
 use super::{INITIAL, NativeRouterCatalog, Picker, build, count, decode};
+use crate::completion::error::NativeError;
 use crate::responses::tool_calls::NativeToolCalls;
 use crate::router_call::{native::NativeRouter, register};
 
@@ -138,10 +139,33 @@ pub(super) fn select_async(catalog: &NativeRouterCatalog, input: &str) -> PyResu
     get_runtime().block_on(picker.select(false)?)
 }
 
+pub(super) fn native_failure(py: Python<'_>, error: &PyErr) -> JsonObject {
+    assert!(error.is_instance_of::<NativeError>(py));
+    let payload = error.value(py).str().unwrap().to_string();
+    values(&payload)
+}
+
+pub(super) fn selection_failure(rows: &str, model: &str) -> JsonObject {
+    let request = format!(r#"{{"model":"{model}"}}"#);
+    Python::initialize();
+    Python::attach(|py| {
+        let mut catalog = fixture(py);
+        catalog.set_model_list(rows).unwrap();
+        let direct = catalog.available_deployment(py, &request);
+        let awaited = select_async(&catalog, &request);
+        let [sync, asynchronous] =
+            [direct, awaited].map(|result| native_failure(py, &result.unwrap_err()));
+        assert_eq!(sync.get("type"), asynchronous.get("type"));
+        assert_eq!(sync.get("status_code"), asynchronous.get("status_code"));
+        assert_eq!(sync.get("model"), asynchronous.get("model"));
+        sync
+    })
+}
+
 pub(super) type LimitDetails = (String, f64, bool, Vec<String>, Vec<String>);
 
 pub(super) fn rate_limit_message(py: Python<'_>, error: &PyErr) -> String {
-    let mut payload = values(&error.value(py).str().unwrap().to_string());
+    let mut payload = native_failure(py, error);
     assert_eq!(
         payload.get("type"),
         Some(&parse(r#""RouterRateLimitError""#))
