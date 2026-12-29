@@ -48,6 +48,7 @@ pub struct ServerTools {
 
 pub(super) struct Names {
     pub(super) prefixes: Vec<String>,
+    pub(super) tool_prefix: String,
     pub(super) name: String,
 }
 

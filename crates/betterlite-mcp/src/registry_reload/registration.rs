@@ -175,45 +175,93 @@ pub(super) enum Source {
 #[derive(Default)]
 pub(super) struct Visible {
     pub(super) tools: IndexMap<String, Arc<LocalTool>>,
+    pub(super) exact: BTreeMap<String, String>,
+    aliases: BTreeMap<(String, String), Arc<LocalTool>>,
     routes: BTreeMap<String, (Source, String)>,
-    claims: BTreeSet<(String, Source, String)>,
+    claims: BTreeMap<(String, Source), String>,
     pub(super) known: BTreeSet<String>,
 }
 
 impl Visible {
-    pub(super) fn include(&mut self, server: &ServerTools, source: &Source, owner: &str) {
+    pub(super) fn include(
+        &mut self,
+        server: &ServerTools,
+        source: &Source,
+        owner: &str,
+        prefix: &str,
+    ) {
         for (name, tool) in &server.tools {
             self.tools.insert(name.clone(), Arc::clone(tool));
+            self.exact.insert(name.clone(), owner.to_owned());
         }
         for name in &server.routes {
+            if let Some(tool) = server.tools.get(&format!("{prefix}{name}")) {
+                self.aliases
+                    .insert((name.clone(), owner.to_owned()), Arc::clone(tool));
+            }
             self.claims
-                .insert((name.clone(), source.clone(), owner.to_owned()));
+                .insert((name.clone(), source.clone()), owner.to_owned());
             self.routes
                 .insert(name.clone(), (source.clone(), owner.to_owned()));
         }
     }
 
-    pub(super) fn update_routes(self, previous: &Self, owners: &mut ToolOwners, configuring: bool) {
+    pub(super) fn update_routes(
+        &self,
+        previous: &Self,
+        owners: &mut ToolOwners,
+        configuring: bool,
+    ) {
         let stale: BTreeSet<_> = previous.known.difference(&self.known).collect();
         owners
             .mapping
             .retain(|_, owner| !stale.contains(&owner.replace(' ', "_")));
-        for (name, _, prefix) in previous.claims.difference(&self.claims) {
-            if owners.mapping.get(name) == Some(prefix) {
+        // Change labels together so a label swap cannot move the same mapping twice.
+        let mut relabeled = BTreeMap::new();
+        for (key, prefix) in &previous.claims {
+            let name = &key.0;
+            if owners.mapping.get(name) != Some(prefix) {
+                continue;
+            }
+            if let Some(current) = self.claims.get(key) {
+                relabeled.insert(name.clone(), current.clone());
+            } else {
                 owners.mapping.remove(name);
             }
         }
-        // Revealing an existing config server only fills gaps left by the override.
-        for (name, (source, prefix)) in self.routes {
-            let new_claim = (configuring || matches!(source, Source::Database(_)))
-                && !previous
-                    .claims
-                    .contains(&(name.clone(), source, prefix.clone()));
-            if new_claim {
-                owners.mapping.insert(name, prefix);
+        owners.mapping.extend(relabeled);
+        for (name, (source, prefix)) in &self.routes {
+            let prior_local = previous
+                .routes
+                .get(name)
+                .is_some_and(|(_, old)| owners.mapping.get(name) == Some(old));
+            let fresh = !previous
+                .claims
+                .contains_key(&(name.clone(), source.clone()));
+            if fresh && (configuring || matches!(source, Source::Database(_)) || prior_local) {
+                owners.mapping.insert(name.clone(), prefix.clone());
             } else {
-                owners.mapping.entry(name).or_insert(prefix);
+                owners
+                    .mapping
+                    .entry(name.clone())
+                    .or_insert_with(|| prefix.clone());
             }
+        }
+    }
+
+    pub(super) fn select_handlers(&mut self, owners: &mut ToolOwners) {
+        // A full name can also be the bare spelling of another local operation.
+        // If that operation won the route, dispatch its handler under this spelling.
+        for (name, direct) in &mut self.exact {
+            if let Some(owner) = owners.mapping.get(name)
+                && let Some(alias) = self.aliases.get(&(name.clone(), owner.clone()))
+            {
+                let mut tool = alias.as_ref().clone();
+                tool.name.clone_from(name);
+                self.tools.insert(name.clone(), Arc::new(tool));
+                direct.clone_from(owner);
+            }
+            owners.mapping.insert(name.clone(), direct.clone());
         }
     }
 }

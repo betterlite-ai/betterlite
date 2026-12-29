@@ -20,7 +20,10 @@ deviations:
       When a prefix resolves to another server, each spelling of a local tool
       uses the first known identifier that resolves to its owner. If all of
       them are ambiguous, the handler stays unpublished. A shared-prefix
-      listing cannot overwrite the registered owner.
+      listing cannot overwrite the registered owner. When discovery writes
+      a local handler's exact name, initialization restores its registered
+      owner. When two local operations claim that name, execution uses the
+      handler that won the route.
     why: >-
       An ambiguous alias can cause the permission check to use a different
       server from the one that handles the call.
@@ -33,8 +36,8 @@ deviations:
       the former server.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L3265-L3275
   - what: >-
-      A reload discards staged handlers and server records when a newer
-      registry change has already been published.
+      A reload discards staged handlers and server records once a newer
+      database reload begins or an admin changes the registry.
     why: >-
       A pending specification fetch could otherwise restore an upstream
       after an admin deleted it.

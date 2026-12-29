@@ -20,7 +20,9 @@ use crate::registry::servers::ServerRegistry;
 use crate::registry::tool_owner::ToolOwners;
 use crate::server_build::{Decryptor, DeferredSlots, StdioPolicy};
 use crate::server_record::MCPServer;
-use crate::server_utils::prefixes::{PrefixPolicy, iter_known_server_prefixes};
+use crate::server_utils::names::add_server_prefix_to_name;
+use crate::server_utils::prefixes::{PrefixPolicy, get_server_prefix, iter_known_server_prefixes};
+use crate::tool_registry::handler::LocalTool;
 use crate::tool_registry::registry::ToolRegistry;
 
 // LiteLLM's _cleanup_server_tool_routing_artifacts and _owned_mapping_values, on a trait because the workspace denies multiple_inherent_impl
@@ -98,7 +100,16 @@ pub fn server_names(servers: &ServerRegistry, policy: &PrefixPolicy) -> ServerNa
     let names = |(id, server): (&String, &MCPServer)| {
         let prefixes = iter_known_server_prefixes(server, policy);
         let name = server.fields.name.replace(' ', "_");
-        (id.clone(), Names { prefixes, name })
+        let tool_prefix =
+            add_server_prefix_to_name("", &get_server_prefix(server, policy), &policy.separator);
+        (
+            id.clone(),
+            Names {
+                prefixes,
+                tool_prefix,
+                name,
+            },
+        )
     };
     ServerNames {
         config: servers.config_servers.iter().map(names).collect(),
@@ -139,6 +150,8 @@ pub(super) fn superseded(store: &SharedRegistrations, revision: &Arc<()>) -> boo
 #[derive(Default)]
 pub struct Registrations {
     pub revision: Arc<()>,
+    pub exact: BTreeMap<String, String>,
+    pub installed: IndexMap<String, Arc<LocalTool>>,
     pub configured: StagedTools,
     pub database: StagedTools,
     pub names: ServerNames,
@@ -175,9 +188,12 @@ impl Registrations {
                 self.names.database.shift_remove(&id);
             }
         }
-        let current = self.visible();
-        registry.reconcile_tools(&previous.tools, &current.tools);
+        let mut current = self.visible();
         current.update_routes(&previous, owners, configuring);
+        current.select_handlers(owners);
+        registry.reconcile_tools(&self.installed, &current.tools);
+        self.installed = current.tools;
+        self.exact = current.exact;
     }
 
     fn visible(&self) -> Visible {
@@ -185,14 +201,14 @@ impl Registrations {
         let resolved = self.names.resolve(&mut visible.known);
         for (id, tools) in &self.configured {
             if !self.names.database.contains_key(id)
-                && let Some(prefix) = resolved.get(id)
+                && let Some((owner, prefix)) = resolved.get(id)
             {
-                visible.include(tools, &Source::Config(id.clone()), prefix);
+                visible.include(tools, &Source::Config(id.clone()), owner, prefix);
             }
         }
         for (id, tools) in &self.database {
-            if let Some(prefix) = resolved.get(id) {
-                visible.include(tools, &Source::Database(id.clone()), prefix);
+            if let Some((owner, prefix)) = resolved.get(id) {
+                visible.include(tools, &Source::Database(id.clone()), owner, prefix);
             }
         }
         visible
@@ -200,7 +216,7 @@ impl Registrations {
 }
 
 impl ServerNames {
-    fn resolve(&self, known: &mut BTreeSet<String>) -> BTreeMap<String, String> {
+    fn resolve(&self, known: &mut BTreeSet<String>) -> BTreeMap<String, (&str, &str)> {
         // ServerRegistry overlays rows by ID, then lookup gives each prefix to its first server.
         let mut live: IndexMap<_, _> = self.config.iter().collect();
         live.extend(&self.database);
@@ -212,7 +228,7 @@ impl ServerNames {
                 .iter()
                 .find(|value| !claimed.contains(&value.replace(' ', "_")));
             if let Some(prefix) = free {
-                resolved.insert(id.clone(), prefix.clone());
+                resolved.insert(id.clone(), (prefix.as_str(), names.tool_prefix.as_str()));
             } else {
                 tracing::warn!("No unambiguous MCP tool owner for {id}");
             }
