@@ -1,5 +1,5 @@
 #![cfg(test)]
-use super::live::{Live, Sources};
+use super::live::Sources;
 use super::model_routes;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{
@@ -7,16 +7,17 @@ use crate::guardrails::callback_caps::traits::{
     StreamingHooks,
 };
 use crate::proxy_logging::state::CallbackEntry;
-use crate::routes::tests::router;
-use crate::routes::tests::state_for;
+use crate::routes::tests::{empty_config, router, state_for};
 use crate::routing::routing_value_store::wall_clock;
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::tests::{config as database_config, database};
+use crate::state::auth_model_lists::deployments::RouterListing;
 use crate::state::shared::routed_stores;
 use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
 use axum::http::Request;
-use axum::{Extension, Router};
+use axum::routing::get;
+use axum::{Extension, Router, serve};
 use betterlite_auth::auth_context_sources::claude::RouterNames as _;
 use betterlite_auth::auth_model_lists::wildcard::DeploymentLookup as _;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
@@ -38,6 +39,11 @@ use rstest::rstest;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::net::TcpListener;
+use tokio::sync::Notify;
+use tokio::task::JoinSet;
+use tokio::time::timeout;
 use tower::ServiceExt as _;
 const CONFIG: &str = "model_list:
   - {model_name: oracle-shared, litellm_params: {model: openai/oracle-first}}
@@ -201,6 +207,28 @@ async fn lists_openai_catalog(#[case] path: &str, #[case] literal: bool) {
             format!("openai/{model}")
         }
     }));
+    assert_eq!(ids(body.as_bytes()), expected);
+}
+
+#[rstest]
+#[case::ordinary("/models", &["azure/Azure-LLM"])]
+#[case::expanded("/v1/models?scope=expand&return_wildcard_routes=true", &["*", "azure/Azure-LLM"])]
+#[tokio::test]
+async fn lists_bare_wildcard_rows(#[case] path: &str, #[case] expected: &[&str]) {
+    let state = state_for(&empty_config());
+    let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
+    parts
+        .entries
+        .push(stored("*", "azure/*", r#"{"id":"wildcard"}"#));
+    assert!(
+        state
+            .shared
+            .router
+            .install(ProxyRouter::build(parts).unwrap())
+    );
+    let call = request(path, r#"{"user_role":"proxy_admin"}"#);
+    let (status, body) = answer(state, call).await;
+    assert_eq!(status, 200);
     assert_eq!(ids(body.as_bytes()), expected);
 }
 
@@ -484,7 +512,7 @@ async fn full_listing_no_router() {
 #[tokio::test]
 async fn full_listing_configured_mode_overrides_base_model() {
     let state = live_state();
-    let live = Live::current(&state).unwrap();
+    let live = RouterListing::current(&state.shared.router).unwrap();
     let info = live.listing_info("stored").unwrap();
     assert_eq!(info.cost_map_keys, ["gpt-4o-mini"]);
     let sources = Sources {
@@ -623,6 +651,117 @@ async fn full_listing_team_admin() {
     fixture.close_async().await.unwrap();
 }
 
+fn team_listing_state(config: &mut Config, base: &str) -> Arc<ServerState> {
+    config.sections.available_models.check_provider_endpoint = true;
+    let state = state_for(config);
+    let mut parts = RouterParts::from_config(config, false, RouterConstruction::default());
+    for (name, info) in [
+        ("ollama/*", r#"{"id":"*"}"#),
+        ("lemonade/*", r#"{"id":"second"}"#),
+    ] {
+        let mut row = stored(name, name, info);
+        row.litellm_params
+            .insert("api_base".to_owned(), Json::Text(base.to_owned()));
+        parts.entries.push(row);
+    }
+    assert!(
+        state
+            .shared
+            .router
+            .install(ProxyRouter::build(parts).unwrap())
+    );
+    state
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn full_listing_team_snapshot() {
+    let seed = r#"
+        INSERT INTO "LiteLLM_UserTable" (user_id,user_role,teams) VALUES ('member','internal_user',ARRAY['red']);
+        INSERT INTO "LiteLLM_TeamTable" (team_id,models,members_with_roles) VALUES ('red',ARRAY['ollama/*'],'[]');
+    "#;
+    let change = r#"UPDATE "LiteLLM_TeamTable" SET models=ARRAY['lemonade/*'] WHERE team_id='red'"#;
+    let call = request("/models?team_id=red", r#"{"user_id":"member"}"#);
+    assert_eq!(
+        change_while_pending(seed, call, change).await,
+        ["ollama/llama3.1"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn full_listing_agent_revocation() {
+    let seed = r#"
+        INSERT INTO "LiteLLM_AccessGroupTable" (access_group_id,access_group_name,access_model_names)
+        VALUES ('readers','Readers',ARRAY['seeded-model','ollama/llama3.1']);
+        INSERT INTO "LiteLLM_AgentsTable" (agent_id,agent_name,agent_card_params,created_by,updated_by,access_group_ids)
+        VALUES ('bot','bot','{}'::jsonb,'creator','creator',ARRAY['readers']);
+    "#;
+    let change = r#"UPDATE "LiteLLM_AccessGroupTable" SET access_model_names=ARRAY['seeded-model'] WHERE access_group_id='readers'"#;
+    let call = request(
+        "/models",
+        r#"{"agent_id":"bot","models":["seeded-model","ollama/*"]}"#,
+    );
+    assert_eq!(
+        change_while_pending(seed, call, change).await,
+        ["seeded-model"]
+    );
+}
+
+async fn change_while_pending(seed: &str, call: Request<Body>, change: &str) -> Vec<String> {
+    let fixture = database().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let mut config = database_config(Some(&fixture.options.url));
+    let state = team_listing_state(&mut config, &base);
+    let stores = routed_stores(&state).unwrap();
+    stores
+        .writer
+        .session()
+        .await
+        .unwrap()
+        .batch_execute(seed)
+        .await
+        .unwrap();
+    let (observed, release, mut server) = hold_tags(listener);
+    let mut calls = JoinSet::new();
+    calls.spawn(answer(state, call));
+    timeout(Duration::from_secs(5), observed.notified())
+        .await
+        .unwrap();
+    stores
+        .writer
+        .session()
+        .await
+        .unwrap()
+        .batch_execute(change)
+        .await
+        .unwrap();
+    release.notify_one();
+    let (status, body) = calls.join_next().await.unwrap().unwrap();
+    assert_eq!(status, 200);
+    server.shutdown().await;
+    drop(stores);
+    fixture.close_async().await.unwrap();
+    ids(body.as_bytes())
+}
+
+fn hold_tags(listener: TcpListener) -> (Arc<Notify>, Arc<Notify>, JoinSet<()>) {
+    let arrived = Arc::new(Notify::new());
+    let resume = Arc::new(Notify::new());
+    let observed = Arc::clone(&arrived);
+    let release = Arc::clone(&resume);
+    let app = Router::new().route(
+        "/api/tags",
+        get(move || async move {
+            arrived.notify_one();
+            resume.notified().await;
+            r#"{"models":[{"name":"llama3.1"}]}"#
+        }),
+    );
+    let mut server = JoinSet::new();
+    server.spawn(async move { serve(listener, app).await.unwrap() });
+    (observed, release, server)
+}
+
 #[tokio::test]
 async fn full_listing_live_catalog() {
     let source =
@@ -630,11 +769,11 @@ async fn full_listing_live_catalog() {
     let lookup = BTreeMap::<String, String>::new();
     let config = ConfigLoader { lookup }.load(&source).unwrap();
     let state = installed(&config);
-    let live = Live::current(&state).unwrap();
-    let groups = Live::groups(&live.router);
+    let live = RouterListing::current(&state.shared.router).unwrap();
+    let groups = RouterListing::groups(&live.router);
     let deployments = groups.model_rows("oracle-shared", None).unwrap();
     assert_eq!(deployments.len(), 2);
-    assert!(live.model_rows("oracle-shared", None).unwrap().is_empty());
+    assert_eq!(live.model_rows("oracle-shared", None).unwrap(), deployments);
     assert_eq!(
         live.model_group_alias("shortcut").as_deref(),
         Some("oracle-bare")
@@ -665,7 +804,11 @@ async fn full_listing_live_catalog() {
 #[tokio::test]
 async fn full_listing_routing_names() {
     let state = live_state();
-    let live = Live::current(&state).unwrap();
+    let live = RouterListing::current(&state.shared.router).unwrap();
+    let rows = live.model_rows("chat", Some("red")).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].model(), "azure/chat");
+    assert!(live.model_rows("chat", Some("blue")).unwrap().is_empty());
     assert!(live.has_model_id("five"));
     assert!(!live.has_model_id("absent"));
     assert_eq!(live.candidate_model_ids_for_route("stored", None), ["four"]);

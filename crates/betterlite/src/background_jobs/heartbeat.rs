@@ -15,7 +15,7 @@ use tokio_postgres::IsolationLevel;
 use crate::background_jobs::ports::WorkerHeartbeat;
 use crate::deployment_sync::ports::DatabaseHandle;
 
-const IO_LIMIT: Duration = Duration::from_secs(5);
+pub(crate) const IO_LIMIT: Duration = Duration::from_secs(5);
 // The waiting client allows PostgreSQL's ten-second statement deadline to expire first.
 const COMMIT_WAIT: Duration = Duration::from_secs(11);
 const WORKER_LOCK: &str =

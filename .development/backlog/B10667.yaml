@@ -1,13 +1,13 @@
 id: B10667
 milestone: R2 bug fixes
 title: "Main's config admin startup and Python router callback tests pass again"
-status: todo
+status: done
 depends_on: []
 file: tasks/B10667-main-test-failures-config-and-callbacks.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4873
