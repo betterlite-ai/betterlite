@@ -23,6 +23,7 @@ betterlite-secret-managers = { path = "../betterlite-secret-managers" }
 betterlite-secrets = { path = "../betterlite-secrets" }
 betterlite-sigv4 = { path = "../betterlite-sigv4" }
 chrono.workspace = true
+dec_from_char = "0.2.1"
 derive_more = { version = "2.1.1", default-features = false, features = ["into"] }
 fancy-regex = "0.19.2"
 idna = "1.1.0"

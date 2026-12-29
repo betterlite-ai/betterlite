@@ -82,10 +82,7 @@ pub(crate) fn with_forward_routes(
     for (mount, route) in policy.primary.iter().chain(&policy.fallback) {
         if let ProxyRoute::Forward(server) = route {
             // Reqwest also sends proxy headers on forwarded HTTP requests, so split ALL_PROXY by destination.
-            for scheme in ["http", "https"]
-                .into_iter()
-                .filter(|&destination| mount == destination || mount == "all")
-            {
+            for scheme in ["http", "https"] {
                 configured = configured.proxy(forward_proxy(policy, server, mount, scheme));
             }
         }
@@ -94,22 +91,16 @@ pub(crate) fn with_forward_routes(
 }
 
 #[derive(Debug, thiserror::Error)]
+#[error(transparent)]
 enum TunnelError {
-    #[error(transparent)]
     Proxy(#[from] HttpError),
-    #[error(transparent)]
     Transport(#[from] TransportError),
-    #[error(transparent)]
     Tls(#[from] TlsError),
-    #[error(transparent)]
     Task(#[from] JoinError),
     #[error("the tunnel socket failed")]
     Io(#[from] io::Error),
-    #[error(transparent)]
     Http(#[from] hyper::Error),
-    #[error(transparent)]
     Request(#[from] http::Error),
-    #[error(transparent)]
     Host(#[from] InvalidDnsNameError),
     #[error("the proxy rejected CONNECT with HTTP {0}")]
     Rejected(StatusCode),
@@ -128,18 +119,23 @@ fn exchange_route<'policy>(
         if !active && deferred.split(',').any(|name| name == mount) {
             continue;
         }
+        let invalid = || HttpError::InvalidProxyUrl {
+            name: mount.clone(),
+        };
         let server = match route {
             ProxyRoute::Forward(server) => server,
-            ProxyRoute::Invalid { name } => {
-                return Err(HttpError::InvalidProxyUrl { name: name.clone() });
-            }
+            ProxyRoute::Invalid { .. } => return Err(invalid()),
             ProxyRoute::Unsupported { scheme } => {
-                return Err(HttpError::UnsupportedProxyScheme {
-                    scheme: scheme.clone(),
-                });
+                let protocol = scheme.clone();
+                return Err(HttpError::UnsupportedProxyScheme { scheme: protocol });
             }
         };
         if active {
+            let host = server.host.as_str();
+            let parsed = Url::parse(&format!("http://{host}")).ok();
+            if url.scheme() == "http" && parsed.as_ref().and_then(Url::host_str) != Some(host) {
+                return Err(invalid());
+            }
             tunnel = Some((uses_tls(policy, mount), server.as_ref()));
         }
     }
@@ -151,19 +147,18 @@ impl UpstreamResponse {
         client: &ProxiedClient,
         request: OutboundRequest,
     ) -> Result<Self, TransportError> {
-        let Some(settings) = httpx_settings(&client.policy) else {
+        let Some((ca_file, _, deferred)) = httpx_settings(&client.policy) else {
             return client.send_buffered(request).await;
         };
         let deadline = request.deadline;
         let exchange = async move {
-            let route = exchange_route(&client.policy, &request.url, settings.deferred)?;
+            let route = exchange_route(&client.policy, &request.url, deferred)?;
             if client.network_mock || request.url.scheme() != "https" {
                 return Ok(client.send_buffered(request).await?);
             }
-            https_exchange(client, request, route, settings.ca_file).await
+            https_exchange(client, request, route, ca_file).await
         };
-        let result = timeout(deadline, Box::pin(exchange)).await;
-        let source = match result {
+        let source = match timeout(deadline, Box::pin(exchange)).await {
             Ok(Ok(response)) => return Ok(response),
             Ok(Err(TunnelError::Transport(error))) => return Err(error),
             Ok(Err(error)) => error,
@@ -182,7 +177,7 @@ impl UpstreamResponse {
 fn exchange_http1() -> http1::Builder {
     let mut builder = http1::Builder::new();
     // Even an empty HTTP/1 field takes four wire bytes in a 64 KiB head.
-    builder.max_headers(16_384);
+    builder.max_headers(0x4000);
     builder
 }
 
@@ -243,7 +238,7 @@ async fn open_tunnel(
     let host = server.host.trim_matches(['[', ']']);
     let tcp = TcpStream::connect((host, server.port)).await?;
     let socket = if secure {
-        let name = ServerName::try_from(host.to_owned())?;
+        let name = ServerName::try_from(host.split('%').next().unwrap_or_default().to_owned())?;
         MaybeTlsStream::Rustls(tls.connect(name, tcp).await?)
     } else {
         MaybeTlsStream::Plain(tcp)

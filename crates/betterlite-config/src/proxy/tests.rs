@@ -267,6 +267,22 @@ fn httpx_exchange_route(#[case] value: &str, #[case] secure: bool, #[case] port:
 #[case::extra_port("https://example.org:1:443", "invalid all")]
 #[case::misplaced_bracket("https://proxy.example]", "invalid all")]
 #[case::sign_only("https://proxy.example:+", "invalid all")]
+#[case::root_dot("https://b\u{fc}cher.example.", "xn--bcher-kva.example.:443")]
+#[case::mixed_labels(
+    "https://xn--bcher-kva.\u{4f8b}\u{5b50}",
+    "xn--bcher-kva.xn--fsqu00a:443"
+)]
+#[case::middle_dot("https://l\u{b7}l.example", "xn--ll-0ea.example:443")]
+#[case::misplaced_dot("https://a\u{b7}b.example", "invalid all")]
+#[case::scope("http://[fe80::1%eth0]:3128", "[fe80::1%eth0]:3128")]
+#[case::empty_scope("http://[fe80::1%]", "invalid all")]
+#[case::extra_scope("http://[fe80::1%eth0%zone]", "invalid all")]
+#[case::greek("\u{375}\u{3b1}.example", "xn--wva4j.example:80")]
+#[case::bad_greek("\u{375}a.example", "invalid all")]
+#[case::hebrew("\u{5d0}\u{5f3}.example", "xn--4db4e.example:80")]
+#[case::bad_hebrew("a\u{5f3}.example", "invalid all")]
+#[case::japanese("\u{30fb}\u{65e5}.example", "xn--vek260n.example:80")]
+#[case::bad_japanese("a\u{30fb}b.example", "invalid all")]
 fn httpx_all_proxy(#[case] value: &str, #[case] expected: &str) {
     let env = BTreeMap::from([("ALL_PROXY".to_owned(), value.to_owned())]);
     let policy = resolve_httpx(&env);
@@ -274,14 +290,37 @@ fn httpx_all_proxy(#[case] value: &str, #[case] expected: &str) {
 }
 
 #[rstest]
-#[case::boundary(65_536, "proxy.example:443")]
-#[case::too_long(65_537, "invalid https")]
+#[case::boundary(0x0001_0000, "proxy.example:443")]
+#[case::too_long(0x0001_0001, "invalid https")]
 fn proxy_url_character_limit(#[case] length: usize, #[case] expected: &str) {
     let prefix = "https://proxy.example/";
     let path = "\u{3bb}".repeat(length.saturating_sub(prefix.len()));
     let value = format!("{prefix}{path}");
     let policy = resolve_httpx(&BTreeMap::from([("HTTPS_PROXY".to_owned(), value)]));
     assert_eq!(render(&policy, "https://auth.openai.com"), expected);
+}
+
+#[rstest]
+#[case::plain("", "/", 12_000, "proxy.example:443")]
+#[case::path("u:p@", "/", 12_000, "invalid https")]
+#[case::query("u:p@", "?", 12_000, "invalid https")]
+#[case::fragment("u:p@", "#", 12_000, "invalid https")]
+#[case::empty_user(":@", "/", 12_000, "proxy.example:443")]
+#[case::exact("u:p@", "/abc", 10_922, "u:p@proxy.example:443")]
+#[case::over("u:p@", "/abcd", 10_922, "invalid https")]
+fn encoded_proxy_component(
+    #[case] user: &str,
+    #[case] delimiter: &str,
+    #[case] count: usize,
+    #[case] expected: &str,
+) {
+    let text = "\u{3bb}".repeat(count);
+    let value = format!("https://{user}proxy.example{delimiter}{text}");
+    let env = BTreeMap::from([("HTTPS_PROXY".to_owned(), value)]);
+    assert_eq!(
+        render(&resolve_httpx(&env), "https://auth.openai.com"),
+        expected
+    );
 }
 
 #[rstest]
@@ -304,7 +343,7 @@ fn exchange_trust_bundle(#[case] path: Option<&str>, #[case] expected: Option<&s
         env.insert("SSL_CERT_FILE".to_owned(), value.to_owned());
     }
     let policy = resolve_httpx(&env);
-    let ca_file = httpx_settings(&policy).unwrap().ca_file;
+    let (ca_file, _, _) = httpx_settings(&policy).unwrap();
     assert_eq!(ca_file, expected);
 }
 

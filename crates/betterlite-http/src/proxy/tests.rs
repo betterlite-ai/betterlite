@@ -289,7 +289,10 @@ fn direct_exchange(
     bypass: bool,
 ) -> (ProxiedClient, OutboundRequest) {
     let path = roots.path().to_str().unwrap().to_owned();
-    let mut env = BTreeMap::from([("SSL_CERT_FILE".to_owned(), path)]);
+    let mut env = BTreeMap::from([
+        ("SSL_CERT_FILE".to_owned(), path),
+        ("HTTP_PROXY".to_owned(), "http://:8080".to_owned()),
+    ]);
     if bypass {
         env.insert("HTTPS_PROXY".to_owned(), "https://127.0.0.1:1".to_owned());
         env.insert("NO_PROXY".to_owned(), address.to_string());

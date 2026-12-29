@@ -1,23 +1,28 @@
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
+use std::num::ParseIntError;
 use std::sync::Arc;
 
+use dec_from_char::normalize_decimals;
+use idna::uts46::{AsciiDenyList, DnsLength::VerifyAllowRootDot, Hyphens::Check, Uts46};
 use percent_encoding::percent_decode_str;
-use regex_syntax::hir::{Class, HirKind};
+use regex::Regex;
 use secrecy::SecretString;
-use unicode_ident::is_xid_continue;
 use url::Url;
 
 use super::{
     ProxyCredentials, ProxyPolicy, ProxyRoute, ProxyServer, bypasses, environment_proxies,
 };
 
+const MAX_URL: usize = 0x0001_0000;
+
 fn proxy_host(raw: &str) -> Option<String> {
-    if raw.is_empty() {
-        return None;
-    }
     if let Some(inner) = raw.strip_prefix('[') {
-        inner.strip_suffix(']')?.parse::<Ipv6Addr>().ok()?;
+        let mut parts = inner.strip_suffix(']')?.split('%');
+        parts.next()?.parse::<Ipv6Addr>().ok()?;
+        if parts.next() == Some("") || parts.next().is_some() {
+            return None;
+        }
         return Some(raw.to_owned());
     }
     if raw.contains([':', '[', ']']) {
@@ -30,14 +35,28 @@ fn proxy_host(raw: &str) -> Option<String> {
     if raw.is_ascii() {
         return Some(raw.to_ascii_lowercase());
     }
-    // HTTPX uses IDNA2008, so reject compatibility mappings that silently change a label.
-    let host = raw
-        .to_lowercase()
-        .replace(['\u{3002}', '\u{ff0e}', '\u{ff61}'], ".");
-    let encoded = idna::domain_to_ascii_strict(&host).ok()?;
+    let dots = ['\u{3002}', '\u{ff0e}', '\u{ff61}'];
+    idna_host(&raw.to_lowercase().replace(dots, "."))
+}
+
+fn idna_host(host: &str) -> Option<String> {
+    let bytes = host.as_bytes();
+    let encoded = Uts46::new()
+        .to_ascii(bytes, AsciiDenyList::STD3, Check, VerifyAllowRootDot)
+        .ok()?;
+    // UTS 46 checks joiners and bidi. HTTPX also enforces RFC 5892 ContextO per label.
+    let invalid = Regex::new(concat!(
+        r"[^\pL\pM\d\-\u00b7\u0375\u05f3\u05f4\u30fb\u200c\u200d]|",
+        r"(^|[^l])\u00b7|\u00b7($|[^l])|\u0375($|\P{sc=Greek})|(^|\P{sc=Hebrew})[\u05f3\u05f4]|",
+        r"^[^\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}]*\u30fb[^\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}]*$"
+    )).ok()?;
     let (decoded, _) = idna::domain_to_unicode(&encoded);
-    let valid = host.chars().all(|ch| ch.is_ascii() || is_xid_continue(ch));
-    (valid && decoded == host).then_some(encoded)
+    for (source, label) in host.split('.').zip(decoded.split('.')) {
+        if invalid.is_match(label) || (!source.is_ascii() && source != label) {
+            return None;
+        }
+    }
+    Some(encoded.into_owned())
 }
 
 #[derive(Default)]
@@ -46,48 +65,38 @@ struct Mounts {
     deferred: Vec<String>,
 }
 
-fn proxy_port(text: &str, default: u16, name: &str, mounts: &mut Mounts) -> Option<u16> {
+fn proxy_port(text: &str, default: u16) -> Option<Result<u16, ParseIntError>> {
     if text.is_empty() {
-        return Some(default);
+        return Some(Ok(default));
     }
     let signed = text.trim();
     let digits = signed.strip_prefix(['+', '-']).unwrap_or(signed);
-    if digits.split('_').any(str::is_empty) {
+    let valid = Regex::new(r"^[\d&&\p{age=15.1}](?:_?[\d&&\p{age=15.1}])*$").ok()?;
+    let number = normalize_decimals(&digits.replace('_', ""));
+    if number.len() > 4300 || !valid.is_match(digits) {
         return None;
     }
-    let mut number = digits.replace('_', "");
-    if !number.is_ascii() {
-        // Python 3.13 uses Unicode 15.1 decimal blocks, including consecutive sets of ten digits.
-        let pattern = regex_syntax::parse(r"[\p{Decimal_Number}&&\p{age:15.1}]").ok()?;
-        let HirKind::Class(Class::Unicode(set)) = pattern.kind() else {
-            return None;
-        };
-        let decimal = |ch: char| {
-            let range = set
-                .iter()
-                .find(|block| (block.start()..=block.end()).contains(&ch))?;
-            let offset = u32::from(ch).checked_sub(u32::from(range.start()))?;
-            char::from_digit(offset.checked_rem(10)?, 10)
-        };
-        number = number.chars().map(decimal).collect::<Option<_>>()?;
-    }
-    if number.len() > 4300 || !number.bytes().all(|byte| byte.is_ascii_digit()) {
+    let negative = signed.starts_with('-') && !number.trim_matches('0').is_empty();
+    let port = if negative { signed } else { &number };
+    Some(port.parse())
+}
+
+fn proxy_credentials(user: &str, suffix: &str) -> Option<ProxyCredentials> {
+    let url = Url::parse(&format!("proxy://host{suffix}")).ok()?;
+    let parts = [Some(url.path()), url.query(), url.fragment()];
+    if parts.into_iter().flatten().any(|part| part.len() > MAX_URL) {
         return None;
     }
-    let port = number
-        .parse::<u16>()
-        .ok()
-        .filter(|value| *value == 0 || !signed.starts_with('-'));
-    // HTTPX accepts numeric ports outside the TCP range until it tries to connect.
-    if port.is_none() {
-        mounts.deferred.push(name.to_owned());
-    }
-    port
+    let (username, password) = user.split_once(':').unwrap_or((user, ""));
+    let decode = |text: &str| percent_decode_str(text).decode_utf8_lossy().into_owned();
+    Some(ProxyCredentials {
+        username: decode(username),
+        password: SecretString::from(decode(password)),
+    })
 }
 
 fn httpx_route(name: &str, value: &str, mounts: &mut Mounts) -> Option<ProxyRoute> {
-    let control = value.bytes().any(|byte| byte.is_ascii_control());
-    if control || value.chars().count() > 65_536 {
+    if value.chars().count() > MAX_URL || value.bytes().any(|byte| byte.is_ascii_control()) {
         return None;
     }
     let (scheme, rest) = value.split_once("://")?;
@@ -108,13 +117,17 @@ fn httpx_route(name: &str, value: &str, mounts: &mut Mounts) -> Option<ProxyRout
         .filter(|_| !address.ends_with(']'))
         .unwrap_or((address, ""));
     let host = proxy_host(raw)?;
-    let port = proxy_port(port_text, default, name, mounts)?;
-    let (username, password) = user.split_once(':').unwrap_or((user, ""));
-    let decode = |text: &str| percent_decode_str(text).decode_utf8_lossy().into_owned();
-    let credentials = (!username.is_empty() || !password.is_empty()).then(|| ProxyCredentials {
-        username: decode(username),
-        password: SecretString::from(decode(password)),
-    });
+    let credentials = if matches!(user, "" | ":") {
+        None
+    } else {
+        Some(proxy_credentials(user, rest.strip_prefix(authority)?)?)
+    };
+    let parsed = proxy_port(port_text, default)?;
+    // Empty hosts and out-of-range numeric ports fail only when selected.
+    let Some(port) = parsed.ok().filter(|_| !host.is_empty()) else {
+        mounts.deferred.push(name.to_owned());
+        return None;
+    };
     Some(ProxyRoute::Forward(Arc::new(ProxyServer {
         host,
         port,
@@ -125,32 +138,20 @@ fn httpx_route(name: &str, value: &str, mounts: &mut Mounts) -> Option<ProxyRout
 // Keep the policy's public NO_PROXY field slot while distinguishing URL matching from host matching.
 const HTTPX_NO_PROXY_PREFIX: &str = "\0";
 
-pub struct HttpxSettings<'policy> {
-    pub ca_file: Option<&'policy str>,
-    pub secure: &'policy str,
-    pub deferred: &'policy str,
-}
-
-// Environment variables cannot contain NUL, so the separator preserves every path and exclusion.
+// NUL cannot occur in an environment variable. Keep CA path, TLS and deferred mounts separate.
 #[must_use]
-pub fn httpx_settings(policy: &ProxyPolicy) -> Option<HttpxSettings<'_>> {
+pub fn httpx_settings(policy: &ProxyPolicy) -> Option<(Option<&str>, &str, &str)> {
     let tagged = policy.no_proxy.strip_prefix(HTTPX_NO_PROXY_PREFIX)?;
     let (_, settings) = tagged.split_once('\0')?;
     let (path, names) = settings.split_once('\0')?;
     let (secure, deferred) = names.split_once('\0')?;
-    Some(HttpxSettings {
-        ca_file: (!path.is_empty()).then_some(path),
-        secure,
-        deferred,
-    })
+    Some(((!path.is_empty()).then_some(path), secure, deferred))
 }
 
 #[must_use]
 pub fn uses_tls(policy: &ProxyPolicy, target: &str) -> bool {
-    let Some(settings) = httpx_settings(policy) else {
-        return false;
-    };
-    settings.secure.split(',').any(|name| name == target)
+    httpx_settings(policy)
+        .is_some_and(|(_, secure, _)| secure.split(',').any(|name| name == target))
 }
 
 #[must_use]
@@ -170,9 +171,9 @@ pub fn resolve_httpx(environment: &BTreeMap<String, String>) -> ProxyPolicy {
         .collect();
     let ca = environment.get("SSL_CERT_FILE").map_or("", String::as_str);
     let names = mounts.secure.join(",");
-    let wide = mounts.deferred.join(",");
+    let deferred = mounts.deferred.join(",");
     ProxyPolicy {
-        no_proxy: format!("{HTTPX_NO_PROXY_PREFIX}{exclusions}\0{ca}\0{names}\0{wide}"),
+        no_proxy: format!("{HTTPX_NO_PROXY_PREFIX}{exclusions}\0{ca}\0{names}\0{deferred}"),
         primary,
         fallback: BTreeMap::new(),
         warnings: Vec::new(),

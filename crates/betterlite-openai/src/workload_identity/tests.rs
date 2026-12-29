@@ -47,17 +47,42 @@ mod resolution;
 mod secrets;
 
 #[rstest]
-#[case::malformed("HTTPS_PROXY", "https://proxy.example:bad", "InvalidProxyUrl")]
-#[case::unsupported("HTTPS_PROXY", "ftp://proxy.example", "UnsupportedProxyScheme")]
-#[case::control("HTTPS_PROXY", "https://127.0.\t0.1:PORT", "InvalidProxyUrl")]
-#[case::unused("HTTP_PROXY", "https://proxy.example:bad", "InvalidProxyUrl")]
-#[case::wide("HTTPS_PROXY", "https://proxy.example:99999", "InvalidProxyUrl")]
-#[case::leading_zero("HTTPS_PROXY", "https://127.0.0.01:PORT", "InvalidProxyUrl")]
-#[case::idna("HTTPS_PROXY", "https://\u{ff50}roxy.example:PORT", "InvalidProxyUrl")]
+#[case::malformed("https", "HTTPS_PROXY", "https://proxy.example:bad", "InvalidProxyUrl")]
+#[case::unsupported(
+    "https",
+    "HTTPS_PROXY",
+    "ftp://proxy.example",
+    "UnsupportedProxyScheme"
+)]
+#[case::control("https", "HTTPS_PROXY", "https://127.0.\t0.1:PORT", "InvalidProxyUrl")]
+#[case::unused("https", "HTTP_PROXY", "https://proxy.example:bad", "InvalidProxyUrl")]
+#[case::wide(
+    "https",
+    "HTTPS_PROXY",
+    "https://proxy.example:99999",
+    "InvalidProxyUrl"
+)]
+#[case::leading_zero("https", "HTTPS_PROXY", "https://127.0.0.01:PORT", "InvalidProxyUrl")]
+#[case::idna(
+    "https",
+    "HTTPS_PROXY",
+    "https://\u{ff50}roxy.example:PORT",
+    "InvalidProxyUrl"
+)]
+#[case::context("https", "HTTP_PROXY", "http://a\u{b7}b.example", "InvalidProxyUrl")]
+#[case::bad_empty("https", "HTTP_PROXY", "http://:bad", "InvalidProxyUrl")]
+#[case::space("http", "HTTP_PROXY", "http://proxy host:8080", "InvalidProxyUrl")]
+#[case::rewritten("http", "HTTP_PROXY", "http://127.1:8080", "InvalidProxyUrl")]
+#[case::empty("http", "HTTP_PROXY", "http://:8080", "InvalidProxyUrl")]
 #[tokio::test]
-async fn invalid_exchange_proxy(#[case] key: &str, #[case] proxy: &str, #[case] expected: &str) {
+async fn invalid_exchange_proxy(
+    #[case] scheme: &str,
+    #[case] key: &str,
+    #[case] proxy: &str,
+    #[case] expected: &str,
+) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("https://{}/oauth/token", listener.local_addr().unwrap());
+    let url = format!("{scheme}://{}/oauth/token", listener.local_addr().unwrap());
     let port = listener.local_addr().unwrap().port();
     let env = BTreeMap::from([(key.to_owned(), proxy.replace("PORT", &port.to_string()))]);
     let client = ProxiedClient::outbound(&Arc::new(resolve_httpx(&env))).unwrap();
@@ -106,11 +131,21 @@ where
     head
 }
 
+#[rstest]
+#[case::direct(false)]
+#[case::proxy(true)]
 #[tokio::test]
-async fn exchange_post_headers() {
+async fn exchange_post_headers(#[case] proxied: bool) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/oauth/token", listener.local_addr().unwrap());
-    let policy = resolve_httpx(&BTreeMap::new());
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let mut env = BTreeMap::new();
+    let url = if proxied {
+        env.insert("HTTP_PROXY".to_owned(), address);
+        "http://127.0.0.1:1/oauth/token".to_owned()
+    } else {
+        format!("{address}/oauth/token")
+    };
+    let policy = resolve_httpx(&env);
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
     let request = exchange_request(&url, &secret("subject"), "idp", "sa").unwrap();
     let (result, head) = timeout(Duration::from_secs(5), async {
@@ -122,7 +157,10 @@ async fn exchange_post_headers() {
     .await
     .unwrap();
     assert_eq!(result.unwrap().status, 200);
-    assert_exchange_headers(&head);
+    if proxied {
+        assert!(head.starts_with("post http://127.0.0.1:1/oauth/token "));
+    }
+    assert_exchange_headers(&head.replace("http://127.0.0.1:1", ""));
 }
 
 fn assert_exchange_headers(head: &str) {

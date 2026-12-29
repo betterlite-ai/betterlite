@@ -1641,6 +1641,7 @@ dependencies = [
  "betterlite-sigv4",
  "chrono",
  "deadpool-postgres",
+ "dec_from_char",
  "derive_more",
  "fancy-regex 0.19.2",
  "idna",
@@ -7155,6 +7156,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2657f61fb1dd8bf37a8d51093cc7cee4e77125b22f7753f49b289f831bec2bae"
 dependencies = [
  "tokio",
+]
+
+[[package]]
+name = "dec_from_char"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "729c53dce1cd783626d143649ad07cf92a34b5f1a0a166d9414c14c7e9a7a382"
+dependencies = [
+ "dec_from_char_gen",
+]
+
+[[package]]
+name = "dec_from_char_gen"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f3463fe2669207f76579e034bab3be0a26b7e21e3a92b59f0939bdc8c101d277"
+dependencies = [
+ "csv",
+ "quote",
+ "serde",
 ]
 
 [[package]]
