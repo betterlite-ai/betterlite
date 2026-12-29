@@ -223,6 +223,8 @@ fn gateway(scope: &McpRequestScope) -> Gateway<'static> {
     context.client_ip.clone_from(&scope.client_ip);
     context.mcp_servers.clone_from(&scope.mcp_servers);
     Gateway {
+        root: "/tenant",
+        log: None,
         backend: &Checks,
         context,
         servers: OnceCell::new(),
@@ -251,10 +253,7 @@ async fn scoped_denial_and_missing_grant() {
     assert!(error.detail.contains("not allowed"));
 }
 
-fn auth() -> UserAPIKeyAuth {
-    let data=serde_json::from_str(r#"{"user_id":"user","object_permission":{"object_permission_id":"perm","mcp_servers":["toolsrv"],"mcp_tool_search_enabled":true}}"#).unwrap();
-    UserAPIKeyAuth::construct(AuthInput::Dict(data)).unwrap()
-}
+use super::super::tests::authorized_user as auth;
 
 fn local_scope(server: Option<&str>) -> McpRequestScope {
     McpRequestScope {
@@ -461,6 +460,7 @@ async fn live_virtual_denial() {
     let data = RequestData::new();
     let log = ports.failure_log(&data);
     let request = VirtualToolCallRequest {
+        root: None,
         tool_name: "ungranted",
         arguments: &data,
         auth: &auth(),
@@ -490,6 +490,7 @@ async fn live_search(#[case] tool_name: &str, #[case] expected: &str, #[case] is
     let ports = ports();
     let key = auth();
     let request = VirtualSearchCall {
+        root: None,
         tool_name,
         query: "find",
         top_k: Some(&Json::Text("2".to_owned())),
@@ -613,10 +614,16 @@ async fn key_permissions_and_client_checks() {
     let data=serde_json::from_str(r#"{"user_id":"user","object_permission":{"object_permission_id":"perm","mcp_servers":["toolsrv"],"mcp_tool_permissions":{"toolsrv":["serialize"]}}}"#).unwrap();
     let key = UserAPIKeyAuth::construct(AuthInput::Dict(data)).unwrap();
     let bad = RawHeaders::from_pairs(&[(b"bad header", b"x")]).unwrap();
-    ToolListPorts::reject_client(&ports, &bad, &key).unwrap_err();
-    ToolCallPorts::reject_client(&ports, &bad, &key).unwrap_err();
+    ToolListPorts::reject_client(&ports, &bad, &key)
+        .await
+        .unwrap_err();
+    ToolCallPorts::reject_client(&ports, &bad, &key)
+        .await
+        .unwrap_err();
     let valid = RawHeaders::from_pairs(&[(b"trace", b"abc")]).unwrap();
-    ToolCallPorts::reject_client(&ports, &valid, &key).unwrap();
+    ToolCallPorts::reject_client(&ports, &valid, &key)
+        .await
+        .unwrap();
     ports
         .apply_toolset_scope(&key, "missing")
         .await
@@ -755,3 +762,186 @@ async fn check_skill_search(service: &Subjects<'_>, caller: &CallerScope) {
 }
 
 use crate::auth::master_database_auth::project;
+
+#[test]
+fn virtual_challenge_survives_search() {
+    use betterlite_mcp::wire_compat::errors::UpstreamAuthError;
+    use betterlite_server_mcp::mcp::ops_execution::error::ExecutionError;
+    use betterlite_server_mcp::mcp::search_handlers::error::SearchHandlerError;
+    let upstream = UpstreamAuthError {
+        status_code: 401,
+        server_name: "toolsrv".to_owned(),
+        www_authenticate: Some("Bearer realm=scope".to_owned()),
+    };
+    let error = GatewayError::from(ExecutionError::UpstreamAuth(upstream));
+    let handler = SearchHandlerError::Port(super::port_error(error));
+    assert!(
+        matches!(ToolCallFailure::from(handler),ToolCallFailure::UpstreamAuth(challenge)
+        if challenge.status_code==401 && challenge.server_name=="toolsrv" && challenge.www_authenticate.as_deref()==Some("Bearer realm=scope"))
+    );
+}
+
+#[rstest]
+#[case::at_limit(100_u16, false)]
+#[case::above_limit(101_u16, true)]
+#[tokio::test]
+async fn configured_search_limit(#[case] limit: u16, #[case] invalid: bool) {
+    let state = configured(&format!(
+        "litellm_settings: {{mcp_tool_search: {{top_k: {limit}}}}}"
+    ));
+    let ports = ports_for(&state);
+    let key = auth();
+    let mcp = McpRequestHeaders {
+        raw_headers: BTreeMap::new(),
+        mcp_auth_header: None,
+        server_auth_headers: BTreeMap::new(),
+    };
+    let oauth = BTreeMap::new();
+    let request = |tool_name| VirtualSearchCall {
+        root: None,
+        tool_name,
+        query: "find",
+        top_k: None,
+        auth: &key,
+        client_ip: None,
+        mcp: &mcp,
+        oauth2_headers: &oauth,
+    };
+    let result = ports
+        .virtual_search(request(MCP_TOOL_SEARCH_TOOL_NAME))
+        .await
+        .unwrap();
+    assert_eq!(result.is_error, invalid);
+    let agent = ports
+        .virtual_search(request(AGENT_SEARCH_TOOL_NAME))
+        .await
+        .unwrap();
+    assert!(
+        matches!(agent.content.as_slice(),[ContentBlock::Text(text)] if text.text.starts_with("agent search needs"))
+    );
+}
+
+use super::super::tests::{ManagedProbe, install_managed};
+use crate::routes::tests::state_for;
+use betterlite_config::loader::ConfigLoader;
+
+#[rstest]
+#[case::scalar_direct(None, None, "/gateway", false)]
+#[case::scalar_virtual(None, None, "/gateway", true)]
+#[case::override_direct(Some("/tenant"), None, "/tenant", false)]
+#[case::override_virtual(Some("/tenant"), None, "/tenant", true)]
+#[case::proxy_direct(
+    Some("/tenant"),
+    Some("https://proxy.example/edge"),
+    "https://proxy.example/edge",
+    false
+)]
+#[case::proxy_virtual(
+    Some("/tenant"),
+    Some("https://proxy.example/edge"),
+    "https://proxy.example/edge",
+    true
+)]
+#[tokio::test]
+async fn byok_roots(
+    #[case] root: Option<&str>,
+    #[case] proxy: Option<&str>,
+    #[case] base: &str,
+    #[case] nested: bool,
+) {
+    let mut lookup = BTreeMap::from([("SERVER_ROOT_PATH".to_owned(), "/gateway".to_owned())]);
+    lookup.extend(proxy.map(|url| ("PROXY_BASE_URL".to_owned(), url.to_owned())));
+    let config = ConfigLoader { lookup }
+        .load("general_settings: {}")
+        .unwrap();
+    let ports = ports_for(&state_for(&config));
+    let mut server = tool_server();
+    server.fields.is_byok = true;
+    install_managed(&ports, &server).await;
+    let expected = format!("Bearer resource_metadata=\"{base}/v1/mcp/oauth/protected-resource\"");
+    let caller = auth();
+    let probe = ManagedProbe {
+        ports: &ports,
+        server: &server,
+        caller: &caller,
+        root,
+        arguments: &RequestData::new(),
+    };
+    let failure = probe
+        .reject(nested, ports.failure_log(&RequestData::new()).as_ref())
+        .await;
+    check_byok_challenge(&failure, &expected);
+}
+
+fn check_byok_challenge(failure: &ToolCallFailure, expected: &str) {
+    let ToolCallFailure::Http {
+        status, headers, ..
+    } = failure
+    else {
+        panic!("expected BYOK challenge")
+    };
+    assert_eq!(*status, 401);
+    assert_eq!(headers["WWW-Authenticate"], expected);
+}
+
+#[rstest]
+#[case::direct(false)]
+#[case::virtual_call(true)]
+#[tokio::test]
+async fn missing_user_environment(#[case] nested: bool) {
+    let services = ports();
+    let server = serde_json::from_str::<MCPServer>(r#"{"server_id":"toolsrv","name":"toolsrv","transport":"http","url":"http://127.0.0.1:1","static_headers":{"x-token":"${TOKEN}"},"env_vars":[{"name":"TOKEN","scope":"user"}]}"#).unwrap();
+    let fields = serde_json::from_str(r#"{"object_permission":{"object_permission_id":"perm","mcp_servers":["toolsrv"],"mcp_tool_search_enabled":true}}"#).unwrap();
+    let caller = UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap();
+    install_managed(&services, &server).await;
+    let data = RequestData::new();
+    let probe = ManagedProbe {
+        ports: &services,
+        server: &server,
+        caller: &caller,
+        root: None,
+        arguments: &data,
+    };
+    let failure = probe
+        .reject(nested, services.failure_log(&data).as_ref())
+        .await;
+    assert_eq!(failure.reply(None).status, 412);
+    let ToolCallFailure::MissingUserEnvVars(detail) = failure else {
+        panic!("expected missing env vars");
+    };
+    assert_eq!(detail.error, "missing_user_env_vars");
+    assert_eq!(detail.server_id, "toolsrv");
+    assert_eq!(detail.server_name.as_deref(), Some("toolsrv"));
+    assert_eq!(detail.missing, ["TOKEN"]);
+    assert_eq!(detail.setup_url, "/ui/mcp-servers?fill_env_vars=toolsrv");
+}
+
+#[rstest]
+#[case::direct(false)]
+#[case::virtual_call(true)]
+#[tokio::test]
+async fn deep_arguments_keep_object(#[case] virtual_call: bool) {
+    use super::super::tests::filtered_ports;
+    let services = filtered_ports("pre_mcp_call", false).await;
+    let server = tool_server();
+    install_managed(&services, &server).await;
+    let nested = (0..101_usize).fold(Json::Text("safe".to_owned()), |child, _level| {
+        Json::List(vec![child])
+    });
+    let args = RequestData::from([("nested".to_owned(), nested)]);
+    let probe = ManagedProbe {
+        ports: &services,
+        server: &server,
+        caller: &auth(),
+        root: None,
+        arguments: &args,
+    };
+    let failure = probe
+        .reject(virtual_call, services.failure_log(&args).as_ref())
+        .await;
+    let ToolCallFailure::Http { status, detail, .. } = failure else {
+        panic!("expected guardrail rejection");
+    };
+    assert_eq!(status, 400);
+    assert!(detail["error"].as_str().unwrap().contains("nests deeper"));
+}
