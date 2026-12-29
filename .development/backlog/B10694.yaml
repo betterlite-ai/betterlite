@@ -1,0 +1,13 @@
+id: B10694
+milestone: R2 bug fixes
+title: Match Python Router state after failed settings updates and fallback clears
+status: todo
+depends_on: [B10677]
+file: tasks/B10694-python-router-settings-state.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null
