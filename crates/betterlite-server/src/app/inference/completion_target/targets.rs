@@ -26,16 +26,14 @@ pub(in crate::app::inference) fn for_tools(
     request: &RequestMap,
     caller: Option<&UserAPIKeyAuth>,
 ) -> Result<Option<ChatTarget>, CallError> {
-    let (Some(key), Some(Json::List(tools))) = (caller, request.get("tools")) else {
+    let skip = matches!(request.get("_skip_mcp_handler"), Some(Json::Bool(true)));
+    let (false, Some(key), Some(Json::List(tools))) = (skip, caller, request.get("tools")) else {
         return Ok(None);
     };
-    let skip = matches!(request.get("_skip_mcp_handler"), Some(Json::Bool(true)));
-    if skip
-        || !tools.iter().any(|tool| {
-            matches!(tool, Json::Object(fields) if fields.contains_key("server_url"))
-                && transcode(tool).is_ok_and(|config| should_use_mcp_gateway(&[config]))
-        })
-    {
+    if !tools.iter().any(|tool| {
+        matches!(tool, Json::Object(fields) if fields.contains_key("server_url"))
+            && transcode(tool).is_ok_and(|config| should_use_mcp_gateway(&[config]))
+    }) {
         return Ok(None);
     }
     let mcp = picker.client.mcp.area();
@@ -45,8 +43,7 @@ pub(in crate::app::inference) fn for_tools(
     let mut scoped = Client::over_calls(&state, Arc::clone(&picker.client.calls));
     scoped.mcp.key = Some(Arc::new(key.clone()));
     let client = Arc::new(scoped);
-    let rows = Arc::clone(&picker.rows);
-    let leg = picker.leg;
+    let (rows, leg) = (Arc::clone(&picker.rows), picker.leg);
     Ok(Some(ChatTarget { client, rows, leg }))
 }
 

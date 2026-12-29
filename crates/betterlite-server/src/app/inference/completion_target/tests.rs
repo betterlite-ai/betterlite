@@ -95,8 +95,14 @@ fn scoped_target() -> (Arc<ServerState>, ChatTarget, UserAPIKeyAuth) {
 }
 
 #[rstest]
+#[case::absent("{}")]
+#[case::empty(r#"{"tools":[]}"#)]
 #[case::function(r#"{"tools":[{"type":"function"}]}"#)]
 #[case::external_mcp(r#"{"tools":[{"type":"mcp","server_url":"https://tools.example/v1"}]}"#)]
+#[case::nested_path(
+    r#"{"tools":[{"type":"mcp","server_url":"https://tools.example/mcp/alpha/v1"}]}"#
+)]
+#[case::other_type(r#"{"tools":[{"type":"function","server_url":"litellm_proxy"}]}"#)]
 #[case::skipped_gateway(
     r#"{"tools":[{"type":"mcp","server_url":"litellm_proxy"}],"_skip_mcp_handler":true}"#
 )]
@@ -107,12 +113,16 @@ async fn reuses_sdk_target(#[case] body: &str) {
     assert!(for_tools(&picker, &request, Some(&key)).unwrap().is_none());
 }
 
+#[rstest]
+#[case::all_servers(r#"{"tools":[{"type":"mcp","server_url":"litellm_proxy"}]}"#)]
+#[case::mixed(
+    r#"{"tools":[{"type":"mcp","server_url":"https://tools.example/v1"},{"type":"mcp","server_url":"https://gateway.example/mcp/alpha"}],"_skip_mcp_handler":false}"#
+)]
 #[tokio::test]
-async fn scoped_mcp_deployment_timeout() {
+async fn scoped_mcp_deployment_timeout(#[case] body: &str) {
     let (state, picker, key) = scoped_target();
     let shared = &picker.client;
-    let request =
-        serde_json::from_str(r#"{"tools":[{"type":"mcp","server_url":"litellm_proxy"}]}"#).unwrap();
+    let request = serde_json::from_str(body).unwrap();
     let scoped = for_tools(&picker, &request, Some(&key)).unwrap().unwrap();
     assert!(scoped.client.mcp.key.is_some());
     assert!(shared.mcp.key.is_none());
