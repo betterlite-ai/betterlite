@@ -19,6 +19,7 @@ use betterlite_streaming::streamed_response_assembly::{
 use betterlite_tokenizer::count::request::Message;
 use rust_decimal::Decimal;
 use serde::{Serialize, de::Error as _};
+use serde_json::Result as JsonResult;
 use thiserror::Error;
 
 use super::{Json, JsonObject, Projected, StreamRecord, nonempty};
@@ -96,6 +97,9 @@ impl Accumulator {
         };
         let show = self.visible(&mut projected)?;
         if !show && incoming.usage.is_none() && self.sent_last_chunk {
+            if let Some(closing) = &mut self.closing {
+                closing.system_fingerprint = projected.chunk.system_fingerprint;
+            }
             return Ok((None, None));
         }
         let mut body = projected.render(mode)?;
@@ -168,12 +172,17 @@ impl Accumulator {
             alias.clone_into(&mut chunk.model);
             body.insert("model".to_owned(), Json::Text(chunk.model.clone()));
         }
-        chunk.service_tier = chunk.service_tier.or_else(|| {
-            self.closing
-                .take()
-                .and_then(|previous| previous.service_tier)
-        });
+        if let Some(previous) = self.closing.take() {
+            chunk.service_tier = chunk.service_tier.or(previous.service_tier);
+        }
         self.closing = Some(chunk);
+    }
+
+    #[must_use]
+    pub fn closing_fingerprint(&self) -> Option<&str> {
+        self.closing
+            .as_ref()
+            .and_then(|closing| closing.system_fingerprint.as_deref())
     }
 
     pub async fn finish(
@@ -268,11 +277,7 @@ pub fn reported_totals(chunks: &[StreamRecord]) -> serde_json::Result<Usage> {
     Ok(usage)
 }
 
-fn log_frame(
-    event: &[u8],
-    visible: Option<&JsonObject>,
-    model: &str,
-) -> serde_json::Result<JsonObject> {
+fn log_frame(event: &[u8], visible: Option<&JsonObject>, model: &str) -> JsonResult<JsonObject> {
     let mut raw: JsonObject = serde_json::from_slice(event)?;
     if let Some(fields) = visible {
         raw.extend(fields.clone());

@@ -524,6 +524,79 @@ async fn bare_closing_usage_takes_metadata_from_content_and_stop() {
     assert_eq!(parsed.usage.cost, Some(Decimal::ZERO));
 }
 
+fn repeated_stop_input(fingerprint: Option<&str>) -> Vec<u8> {
+    let first = STOP.replace(
+        r#""created":7"#,
+        r#""created":7,"system_fingerprint":"first""#,
+    );
+    let repeated = fingerprint.map_or_else(
+        || STOP.to_owned(),
+        |value| {
+            STOP.replace(
+                r#""created":7"#,
+                &format!(r#""created":7,"system_fingerprint":"{value}""#),
+            )
+        },
+    );
+    format!("{EARLY}{first}{repeated}{DONE}").into_bytes()
+}
+
+#[rstest]
+#[case::omitted(None)]
+#[case::replaced(Some("second"))]
+#[tokio::test]
+async fn repeated_stop_updates_bare_closing_fingerprint(#[case] fingerprint: Option<&str>) {
+    let (_app, server) = booted(&config("127.0.0.1:1", "")).await;
+    let request = ChatRequest::parse(ASK.as_bytes()).unwrap();
+    let upstream = stream::iter([Ok(repeated_stop_input(fingerprint))]).boxed();
+    let frames: Vec<_> = direct(&server, upstream, &request, "openai")
+        .try_collect()
+        .await
+        .unwrap();
+    assert_eq!(frames.len(), 4);
+    assert_eq!(frames[3].as_ref(), DONE.as_bytes());
+    let visible = frames[..3]
+        .iter()
+        .map(|frame| str::from_utf8(frame).unwrap().to_owned())
+        .collect::<Vec<_>>();
+    assert_visible(&visible, Some("0.0125"));
+    assert!(visible[1].contains(r#""system_fingerprint":"first""#));
+    let closing: JsonObject = serde_json::from_slice(&frames[2][6..]).unwrap();
+    let expected = fingerprint.map(|value| Json::Text(value.to_owned()));
+    assert_eq!(closing.get("system_fingerprint"), expected.as_ref());
+}
+
+#[rstest]
+#[case::omitted(None)]
+#[case::replaced(Some("second"))]
+#[tokio::test]
+async fn repeated_stop_updates_billed_closing_fingerprint(#[case] fingerprint: Option<&str>) {
+    let (_app, server) = booted(&config("127.0.0.1:1", "")).await;
+    let (end, _) = logged_end(&server);
+    let source = source_for(&server, end, vec![Ok(repeated_stop_input(fingerprint))]);
+    let request = ChatRequest::parse(ASK.as_bytes()).unwrap();
+    let selected = Some((0, Arc::clone(&source.counter), SystemTime::now()));
+    let deployment = server.executor.deployments.first().unwrap();
+    let (items, _) = priced_items(source, deployment, Arc::clone(&server), &request, selected);
+    let priced: Vec<_> = items.try_collect().await.unwrap();
+    let visible = priced
+        .iter()
+        .map(|item| {
+            let StreamItem::Chunk(chunk) = item else {
+                panic!("expected a chat chunk");
+            };
+            serde_json::to_string(&chunk.body).unwrap()
+        })
+        .collect::<Vec<_>>();
+    assert_visible(&visible, Some("0.0125"));
+    assert!(visible[1].contains(r#""system_fingerprint":"first""#));
+    let expected = fingerprint.map(|value| Json::Text(value.to_owned()));
+    assert_eq!(
+        last_chunk(&priced).body.get("system_fingerprint"),
+        expected.as_ref()
+    );
+}
+
 #[tokio::test]
 async fn priced_annotation_reaches_the_client() {
     let (_app, server) = booted(&config("127.0.0.1:1", "")).await;

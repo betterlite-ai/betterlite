@@ -116,9 +116,10 @@ where
                 Ok(written) => written,
                 Err(error) => Err(failed(&frames, &error, "shaped"))?,
             };
-            if let Some(written) = shaped
-                && let Some(bytes) = frame(&frames, &written, "written")?
-            {
+            let Some(written) = shaped else {
+                continue;
+            };
+            if let Some(bytes) = frame(&frames, &written, "written")? {
                 yield bytes;
             }
         }

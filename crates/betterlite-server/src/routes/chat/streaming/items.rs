@@ -184,7 +184,14 @@ impl Reader {
         };
         let (visible, record) = match client_frame(&sanitized, "", &mut self.usage, &self.origin) {
             Ok((client, Some(logged))) => (client, logged),
-            Ok((_, None)) => return Decoded::Skipped,
+            Ok((_, None)) => {
+                let records = &self.billing.records;
+                let mut retained = records.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(last) = retained.last_mut() {
+                    last.system_fingerprint = self.usage.closing_fingerprint().map(str::to_owned);
+                }
+                return Decoded::Skipped;
+            }
             Err(error) => return Decoded::Failed(relay_failure(&error)),
         };
         if self.billing.pricing.is_some()
