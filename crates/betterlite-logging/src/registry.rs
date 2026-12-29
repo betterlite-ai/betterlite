@@ -195,12 +195,7 @@ impl CallbackRegistry {
 
     #[must_use]
     pub fn select(&self) -> CallbackSelection {
-        let mut selection = self.select_for_listing();
-        let compatible = CompatibleCallbacks::embedded().unwrap_or_default();
-        let has_webhook = active::active_loggers(self).iter().any(|logger| {
-            let name = logger.callback_name();
-            name == CallbackName::GenericApi.as_str() || is_callback_compatible(&compatible, name)
-        });
+        let (mut selection, has_webhook) = self.callback_groups();
         let visible = |name: &String| !has_webhook || name != GENERIC_API_LOGGER;
         selection.success.retain(visible);
         selection.failure.retain(visible);
@@ -209,24 +204,28 @@ impl CallbackRegistry {
     }
 
     #[must_use]
-    pub fn select_for_listing(&self) -> CallbackSelection {
+    pub fn callback_groups(&self) -> (CallbackSelection, bool) {
+        let compatible = CompatibleCallbacks::embedded().unwrap_or_default();
         let mut selection = CallbackSelection::default();
+        let mut has_webhook = false;
         for entry in &self.entries {
             let in_success = entry.phases.contains(&CallbackPhase::Success);
             let in_failure = entry.phases.contains(&CallbackPhase::Failure);
-            // A webhook can share its configured alias with a different logger.
-            let name = if let CallbackSink::Logger(logger) = &entry.sink
-                && logger.callback_name() == CallbackName::GenericApi.as_str()
-            {
-                GENERIC_API_LOGGER.to_owned()
-            } else {
-                entry.identity.class_name.clone()
+            let group = match (in_success, in_failure) {
+                (true, true) => &mut selection.success_and_failure,
+                (true, false) => &mut selection.success,
+                (false, true) => &mut selection.failure,
+                (false, false) => continue,
             };
-            match (in_success, in_failure) {
-                (true, true) => selection.success_and_failure.push(name),
-                (true, false) => selection.success.push(name),
-                (false, true) => selection.failure.push(name),
-                (false, false) => {}
+            // Only a resolved webhook hides the class name in the admin view.
+            if let CallbackSink::Logger(logger) = &entry.sink
+                && (logger.callback_name() == CallbackName::GenericApi.as_str()
+                    || is_callback_compatible(&compatible, logger.callback_name()))
+            {
+                has_webhook = true;
+                group.push(GENERIC_API_LOGGER.to_owned());
+            } else {
+                group.push(entry.identity.class_name.clone());
             }
         }
         for names in [
@@ -237,7 +236,7 @@ impl CallbackRegistry {
             names.sort();
             names.dedup();
         }
-        selection
+        (selection, has_webhook)
     }
 
     pub fn deliver(&self, event: &CallbackEvent) {

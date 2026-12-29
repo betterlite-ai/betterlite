@@ -431,17 +431,26 @@ async fn assert_admin_rows(app: &Gateway) {
 }
 
 #[rstest]
-#[case::plain("", false)]
+#[case::plain("", None)]
 #[case::named_webhook(
     "environment_variables:
   SUMOLOGIC_WEBHOOK_URL: http://127.0.0.1:1/events
 litellm_settings:
   failure_callback: [sumologic]
 ",
-    true
+    Some("sumologic")
+)]
+#[case::rubrik(
+    "environment_variables:
+  RUBRIK_WEBHOOK_URL: http://127.0.0.1:1/events
+  RUBRIK_API_KEY: fixture
+litellm_settings:
+  failure_callback: [rubrik]
+",
+    Some("rubrik")
 )]
 #[tokio::test]
-async fn plain_name_remains_until_sync(#[case] yaml: &str, #[case] has_webhook: bool) {
+async fn plain_name_remains_until_sync(#[case] yaml: &str, #[case] webhook: Option<&str>) {
     let mut targets = Destinations::listen().await;
     let settings = r#"{"success_callback":["vantage","GenericAPILogger"]}"#;
     let app = targets.events(&format!("{CONFIG}{yaml}"), settings).await;
@@ -455,30 +464,44 @@ async fn plain_name_remains_until_sync(#[case] yaml: &str, #[case] has_webhook: 
     // The admin route reloads settings while the live registry still holds the plain name.
     set_callbacks(&app.started.database.as_ref().unwrap().store, SUCCESS).await;
     let before = admin_callbacks(&app).await;
-    let plain = before.callbacks.into_iter().find(generic);
-    if has_webhook {
-        let registry = app.started.callbacks.read().unwrap();
-        let failures = registry.loggers(CallbackPhase::Failure);
-        drop(registry);
-        assert!(
-            failures
-                .iter()
-                .any(|logger| logger.callback_name() == "sumologic")
-        );
-        assert!(plain.is_none());
+    if let Some(alias) = webhook {
+        assert_named_webhook(&app, &before, alias);
+        assert!(!before.callbacks.iter().any(generic));
     } else {
-        let row = plain.unwrap();
+        let row = before.callbacks.into_iter().find(generic).unwrap();
         assert_eq!(row.callback_type, "success");
         assert!(row.read_only);
     }
-    assert!(listed_callbacks(&app).await.success.contains(&name));
+    let pending = listed_callbacks(&app).await;
+    assert!(pending.success.contains(&name));
+    assert_eq!(pending.failure.contains(&name), webhook.is_some());
 
     app.started.model_sync.sync_port.add_deployment().await;
     let after = admin_callbacks(&app).await;
     assert!(!after.callbacks.iter().any(generic));
-    assert!(!listed_callbacks(&app).await.success.contains(&name));
+    let synced = listed_callbacks(&app).await;
+    assert!(!synced.success.contains(&name));
+    assert_eq!(synced.failure.contains(&name), webhook.is_some());
     app.stop().await;
     targets.server.shutdown().await;
+}
+
+fn assert_named_webhook(app: &Gateway, admin: &AdminCallbacks, alias: &str) {
+    let registry = app.started.callbacks.read().unwrap();
+    let failures = registry.loggers(CallbackPhase::Failure);
+    drop(registry);
+    assert!(
+        failures
+            .iter()
+            .any(|logger| logger.callback_name() == alias)
+    );
+    let configured = admin
+        .callbacks
+        .iter()
+        .find(|row| row.name == alias)
+        .unwrap();
+    assert_eq!(configured.callback_type, "failure");
+    assert!(!configured.read_only);
 }
 
 #[tokio::test]
