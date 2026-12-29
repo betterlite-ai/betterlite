@@ -29,6 +29,46 @@ pub fn resolve_redis_kwargs<E>(
 where
     E: EnvironmentLookup,
 {
+    let (settings, names) = read_settings(overrides, env)?;
+    let target = selected_target(&settings)?;
+    finish(settings, target, client, &names)
+}
+
+// A coordination cache rechecks cluster seeds after validating settings and skips pools on key presence.
+pub fn resolve_coordination_kwargs<E>(
+    overrides: RedisOverrides,
+    client: ClientKind,
+    env: &E,
+) -> Result<RedisConnectionSettings, RedisSettingsError>
+where
+    E: EnvironmentLookup,
+{
+    let (settings, names) = read_settings(overrides, env)?;
+    let target = match selected_target(&settings) {
+        Err(RedisSettingsError::MissingTarget) if settings.startup_nodes.is_some() => {
+            Target::Cluster
+        }
+        result => result?,
+    };
+    finish(settings, target, client, &names)
+}
+
+fn selected_target(settings: &RedisConnectionSettings) -> Result<Target, RedisSettingsError> {
+    resolve_target(
+        settings.startup_nodes.as_deref(),
+        settings.sentinel_nodes.as_deref(),
+        settings.url.as_ref().map(ExposeSecret::expose_secret),
+        settings.host.as_deref(),
+    )
+}
+
+fn read_settings<E>(
+    overrides: RedisOverrides,
+    env: &E,
+) -> Result<(RedisConnectionSettings, ReferenceNames), RedisSettingsError>
+where
+    E: EnvironmentLookup,
+{
     let (resolved_overrides, reference_names) = resolve_overrides_os_environ(overrides, env);
 
     // init_redis_cluster reads REDIS_CLUSTER_NODES again on the cluster path, so it is read whatever the overrides name
@@ -53,12 +93,15 @@ where
 
     apply_iam_precedence(&resolved_overrides, &mut settings, env, &reference_names)?;
 
-    let target = resolve_target(
-        settings.startup_nodes.as_deref(),
-        settings.sentinel_nodes.as_deref(),
-        settings.url.as_ref().map(ExposeSecret::expose_secret),
-        settings.host.as_deref(),
-    )?;
+    Ok((settings, reference_names))
+}
+
+fn finish(
+    mut settings: RedisConnectionSettings,
+    target: Target,
+    client: ClientKind,
+    names: &ReferenceNames,
+) -> Result<RedisConnectionSettings, RedisSettingsError> {
     apply_credential_provider(&mut settings)?;
     if target == Target::Url {
         settings.host = None;
@@ -66,7 +109,7 @@ where
         settings.db = None;
         settings.password = None;
     }
-    coerce_settings_passthrough(&mut settings, target, client, &reference_names)?;
+    coerce_settings_passthrough(&mut settings, target, client, names)?;
     Ok(settings)
 }
 

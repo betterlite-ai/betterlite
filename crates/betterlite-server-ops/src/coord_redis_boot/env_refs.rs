@@ -264,7 +264,7 @@ pub(super) fn parse_url(
     url: &SecretString,
 ) -> Result<ConnectionInfo, CoordRedisError> {
     let mut parsed = parse_redis_url(url.expose_secret()).ok_or(CoordRedisError::MissingTarget)?;
-    if !matches!(parsed.scheme(), "redis" | "rediss" | "unix") {
+    if !matches!(parsed.scheme(), "redis" | "rediss" | "unix" | "redis+unix") {
         return Err(CoordRedisError::MissingTarget);
     }
     let mut seen = BTreeSet::new();

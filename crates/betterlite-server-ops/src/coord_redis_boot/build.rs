@@ -14,7 +14,7 @@ use betterlite_redis::redis_connection_settings::model::scalars::FloatOrText;
 use betterlite_redis::redis_connection_settings::model::settings::{
     ClientKind, RedisConnectionSettings, RedisOverrides,
 };
-use betterlite_redis::redis_connection_settings::resolve::resolve_redis_kwargs;
+use betterlite_redis::redis_connection_settings::resolve::resolve_coordination_kwargs;
 use betterlite_redis::redis_connection_settings::secret_reads::{ReadProbe, read_through_manager};
 use betterlite_redis::redis_connection_settings::target::resolve_target;
 use betterlite_redis::redis_live_client::LiveClientError;
@@ -123,7 +123,7 @@ pub(super) async fn client_environment(
     }
     let (mut copy, resolved) = read_through_manager(secrets, |probe| {
         let reads = Reads(probe, &answers);
-        resolve_redis_kwargs(request.overrides.clone(), kind, &reads)
+        resolve_coordination_kwargs(request.overrides.clone(), kind, &reads)
     })
     .await?;
     let settings = resolved.map_err(RedisCacheError::from)?;
