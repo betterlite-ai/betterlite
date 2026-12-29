@@ -30,7 +30,7 @@ use uuid::Uuid;
 
 use super::{
     EmbeddingError, EmbeddingInput, EmbeddingRecord, EmbeddingRequest, EmbeddingResponse,
-    EmbeddingUsage, EmbeddingVector, EncodingFormat, PromptTokensDetails, ResponseRow, servable,
+    EmbeddingUsage, EmbeddingVector, EncodingFormat, PromptTokensDetails, ResponseRow, post,
 };
 
 #[rstest::rstest]
@@ -57,10 +57,7 @@ fn similarity_ids_are_independent_of_batch_positions() {
         panic!("expected both rows");
     };
     assert_eq!(vector.index, 2);
-    let EmbeddingVector::Score(number) = &score.embedding else {
-        panic!("expected a numeric score");
-    };
-    assert_eq!(number.provider_index, Some(u64::MAX));
+    assert_eq!(score.wire().index, u64::MAX);
     let wide: ResponseRow<u64> = serde_json::from_str(last).unwrap();
     assert_eq!(serde_json::to_string(&wide).unwrap(), last);
     let single = EmbeddingRecord::try_from(wide).unwrap();
@@ -72,10 +69,22 @@ fn similarity_ids_are_independent_of_batch_positions() {
     })
     .unwrap();
     assert_eq!(next.index, 3);
-    let EmbeddingVector::Score(reindexed) = next.embedding else {
-        panic!("expected a numeric score");
-    };
-    assert_eq!(reindexed.provider_index, None);
+    assert_eq!(next.wire().index, 3);
+}
+
+#[rstest::rstest]
+#[case::above_u32(4_294_967_296)]
+#[case::with_low_bits(4_294_967_305)]
+#[case::maximum(u64::MAX)]
+fn embedding_response_round_trips_wide_indices(#[case] index: u64) {
+    let wire = format!(
+        r#"{{"object":"list","data":[{{"object":"embedding","index":{index},"embedding":0.25}}],"model":"m","usage":{{"prompt_tokens":0,"total_tokens":0}}}}"#
+    );
+    let response: EmbeddingResponse = serde_json::from_str(&wire).unwrap();
+    let round_trip = serde_json::to_string(&response).unwrap();
+    let decoded: EmbeddingResponse = serde_json::from_str(&round_trip).unwrap();
+    assert_eq!(decoded.data[0].wire().index, index);
+    assert_eq!(decoded, response);
 }
 
 #[test]
@@ -173,12 +182,13 @@ fn rejects_embedding_deployments_without_openai_support_or_keys() {
             ChatDeployment::resolve(entry, &OpenAiDefaults::default()).expect("deployment")
         })
         .collect();
+    let request = EmbeddingRequest::parse(br#"{"input":"hello"}"#).unwrap();
     assert!(matches!(
-        servable(&deployments[0]),
+        post(&deployments[0], &request),
         Err(EmbeddingError::UnsupportedProvider { .. })
     ));
     assert!(matches!(
-        servable(&deployments[1]),
+        post(&deployments[1], &request),
         Err(EmbeddingError::MissingApiKey)
     ));
 }
@@ -197,8 +207,10 @@ fn accepts_embedding_openai_deployment_with_key() {
         &OpenAiDefaults::default(),
     )
     .expect("deployment");
-    let (model, _) = servable(&deployment).expect("servable embedding");
-    assert_eq!(model, "embed");
+    let request = EmbeddingRequest::parse(br#"{"input":"hello"}"#).unwrap();
+    let outgoing = post(&deployment, &request).expect("servable embedding");
+    let body: EmbeddingRequest = serde_json::from_slice(&outgoing.body).unwrap();
+    assert_eq!(body.model.as_deref(), Some("embed"));
     assert!(matches!(deployment.provider, Provider::OpenAi { .. }));
 }
 
@@ -367,9 +379,9 @@ fn embedding_post_preserves_fields() {
         br#"{"model":"alias","input":[1,2],"dimensions":2,"user":"reader","encoding_format":"float"}"#,
     )
     .expect("request");
-    let post = super::post(&deployment, &request).expect("post");
-    assert_eq!(post.url.as_str(), "https://provider.test/v1/embeddings");
-    let body: EmbeddingRequest = serde_json::from_slice(&post.body).expect("upstream body");
+    let outgoing = post(&deployment, &request).expect("post");
+    assert_eq!(outgoing.url.as_str(), "https://provider.test/v1/embeddings");
+    let body: EmbeddingRequest = serde_json::from_slice(&outgoing.body).expect("upstream body");
     assert_eq!(body.model.as_deref(), Some("embed"));
     assert_eq!(body.input, request.input);
     assert_eq!(body.dimensions, Some(2));

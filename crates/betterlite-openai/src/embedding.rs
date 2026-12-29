@@ -1,27 +1,21 @@
-use std::io;
-use std::num::TryFromIntError;
-use std::time::{Duration, Instant};
-
-use betterlite_config::sections::mock_response::failure::MockError;
-use betterlite_config::sections::mock_response::selection::resolve_mock;
-use betterlite_http::error::HttpError;
-use betterlite_http::proxy::{JsonPost, UpstreamResponse};
-use http::HeaderMap;
-use indexmap::IndexMap;
-use secrecy::SecretString;
-use serde::{Deserialize, Serialize};
-use serde_json::{Number, Value};
-use serde_with::{As, TryFromInto};
-use thiserror::Error;
-
 use crate::chat::deployment::{ChatDeployment, DeploymentError, Provider};
 use crate::chat::execution::ChatExecutor;
 use crate::chat::{client_mock, mock_model};
+use crate::openai_base_config::Object;
+use betterlite_config::sections::mock_response::{failure::MockError, selection::resolve_mock};
+use betterlite_http::{error::HttpError, proxy::JsonPost, proxy::UpstreamResponse};
+use http::HeaderMap;
+use indexmap::IndexMap;
+use serde::{Deserialize, Serialize};
+use serde_json::value::{RawValue, to_raw_value};
+use serde_json::{Number, Value};
+use serde_with::{As, TryFromInto, TryFromIntoRef};
+use std::num::TryFromIntError;
+use std::time::{Duration, Instant};
+use thiserror::Error;
 
 pub mod reply_error;
 mod tests;
-// LiteLLM's raise_if_mock_testing_params_disallowed rejects these before a request is routed
-const GATED_MOCK_PARAMS: [&str; 2] = ["mock_delay", "mock_timeout"];
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(untagged)]
 pub enum EmbeddingInput {
@@ -47,11 +41,13 @@ pub enum EncodingFormat {
     Float,
     Base64,
 }
-
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct EmbeddingResponse {
     pub object: String,
-    #[serde(deserialize_with = "As::<Vec<TryFromInto<ResponseRow<u64>>>>::deserialize")]
+    #[serde(
+        deserialize_with = "As::<Vec<TryFromInto<ResponseRow<u64>>>>::deserialize",
+        serialize_with = "As::<Vec<TryFromIntoRef<Box<RawValue>>>>::serialize"
+    )]
     pub data: Vec<EmbeddingRecord>,
     pub model: String,
     pub usage: EmbeddingUsage,
@@ -66,18 +62,35 @@ pub type EmbeddingRecord = ResponseRow<u32>;
 impl TryFrom<ResponseRow<u64>> for EmbeddingRecord {
     type Error = TryFromIntError;
     fn try_from(mut row: ResponseRow<u64>) -> Result<Self, Self::Error> {
-        let batch_index = u32::try_from(row.index);
-        let slot = if let EmbeddingVector::Score(score) = &mut row.embedding {
-            score.provider_index = batch_index.is_err().then_some(row.index);
-            batch_index.unwrap_or_default()
-        } else {
-            batch_index?
-        };
+        if let EmbeddingVector::Score(score) = &mut row.embedding {
+            score.index_high = u32::try_from(row.index >> u32::BITS)?;
+            row.index &= u64::from(u32::MAX);
+        }
         Ok(Self {
             object: row.object,
             embedding: row.embedding,
-            index: slot,
+            index: u32::try_from(row.index)?,
         })
+    }
+}
+impl EmbeddingRecord {
+    #[must_use]
+    pub fn wire(&self) -> ResponseRow<u64, &str, &EmbeddingVector> {
+        let low = u64::from(self.index);
+        ResponseRow {
+            object: &self.object,
+            embedding: &self.embedding,
+            index: match &self.embedding {
+                EmbeddingVector::Score(score) => (u64::from(score.index_high) << u32::BITS) | low,
+                EmbeddingVector::Base64(_) | EmbeddingVector::Floats(_) => low,
+            },
+        }
+    }
+}
+impl TryFrom<&EmbeddingRecord> for Box<RawValue> {
+    type Error = serde_json::Error;
+    fn try_from(record: &EmbeddingRecord) -> Result<Self, Self::Error> {
+        to_raw_value(&record.wire())
     }
 }
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -91,9 +104,9 @@ pub enum EmbeddingVector {
 #[serde(transparent)]
 pub struct SimilarityScore {
     pub value: Number,
-    // Wide score IDs need their own storage when the adapter record uses a u32 index.
+    // The adapter record holds the low bits of a score index.
     #[serde(skip)]
-    pub provider_index: Option<u64>,
+    pub index_high: u32,
 }
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct EmbeddingUsage {
@@ -143,7 +156,6 @@ impl From<BilledTokens> for PromptTokensDetails {
         }
     }
 }
-
 #[derive(Debug, Error)]
 pub enum EmbeddingError {
     #[error("the request body is not a valid embeddings request: {source}")]
@@ -185,17 +197,15 @@ impl EmbeddingRequest {
     pub fn parse(bytes: &[u8]) -> Result<Self, EmbeddingError> {
         let request: Self =
             serde_json::from_slice(bytes).map_err(|source| EmbeddingError::Body { source })?;
-        if let Some(name) = request
-            .passthrough
-            .keys()
-            .find(|name| GATED_MOCK_PARAMS.contains(&name.as_str()))
-        {
-            return Err(EmbeddingError::Unsupported { name: name.clone() });
+        // LiteLLM rejects these mock controls before routing.
+        for name in request.passthrough.keys() {
+            if matches!(name.as_str(), "mock_delay" | "mock_timeout") {
+                return Err(EmbeddingError::Unsupported { name: name.clone() });
+            }
         }
         Ok(request)
     }
 }
-
 pub async fn send(
     executor: &ChatExecutor,
     deployment: &ChatDeployment,
@@ -229,7 +239,6 @@ pub async fn send(
     }
     Ok(outcome)
 }
-
 fn mocked_embedding(
     executor: &ChatExecutor,
     deployment: &ChatDeployment,
@@ -257,20 +266,24 @@ fn mocked_embedding(
         upstream_time: Duration::ZERO,
     }))
 }
-
 fn post(
     deployment: &ChatDeployment,
     request: &EmbeddingRequest,
 ) -> Result<JsonPost, EmbeddingError> {
-    let (model, authorization) = servable(deployment)?;
-    let body = serde_json::to_value(request).map_err(|source| EmbeddingError::Body { source })?;
-    let Value::Object(mut object) = body else {
-        return Err(EmbeddingError::Encode {
-            source: serde_json::Error::io(io::Error::other(
-                "embedding request did not serialize as an object",
-            )),
-        });
+    let model = match &deployment.provider {
+        Provider::OpenAi { model } => model,
+        Provider::Unsupported { model } => {
+            return Err(EmbeddingError::UnsupportedProvider {
+                model: model.clone(),
+            });
+        }
     };
+    let authorization = deployment
+        .credential()
+        .ok_or(EmbeddingError::MissingApiKey)?;
+    let mut object = serde_json::to_value(request)
+        .and_then(serde_json::from_value::<Object>)
+        .map_err(|source| EmbeddingError::Body { source })?;
     object.insert(String::from("model"), Value::String(model.to_owned()));
     // the mock control fields are read before the call and never reach the provider
     object.remove("mock_response");
@@ -286,15 +299,4 @@ fn post(
         timeout: deployment.timeout,
         body_limit: 0x0200_0000,
     })
-}
-fn servable(deployment: &ChatDeployment) -> Result<(&str, SecretString), EmbeddingError> {
-    match &deployment.provider {
-        Provider::OpenAi { model } => deployment
-            .credential()
-            .map(|authorization| (model.as_str(), authorization))
-            .ok_or(EmbeddingError::MissingApiKey),
-        Provider::Unsupported { model } => Err(EmbeddingError::UnsupportedProvider {
-            model: model.clone(),
-        }),
-    }
 }

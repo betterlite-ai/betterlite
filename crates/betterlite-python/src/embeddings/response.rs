@@ -3,7 +3,6 @@ use super::convert::{EmbeddingArguments, EmbeddingCallWire};
 use super::error::CallFailure;
 use super::session::{EmbeddingSession, secret_text};
 use crate::completion::setup::global_credentials;
-use betterlite_core::operation::embedding::provider_index;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::call_helpers::response_metadata::{
     OVERHEAD_MS, RESPONSE_MS, ResponseStamp, TimingMetrics, stamp_response_metadata,
@@ -172,7 +171,7 @@ pub(crate) fn record_json(record: &EmbeddingRecord) -> Json {
     fields.insert(String::from("object"), Json::Text(record.object.clone()));
     fields.insert(
         String::from("index"),
-        Json::Number(Number::from(provider_index(record))),
+        Json::Number(Number::from(record.wire().index)),
     );
     let vector = match &record.embedding {
         EmbeddingVector::Base64(text) => Json::Text(text.clone()),

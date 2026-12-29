@@ -8,7 +8,7 @@ use betterlite_cache::embedding_merge::response::{
 use betterlite_cache::embedding_merge::usage::Usage;
 use betterlite_cache::types::embedding::EmbeddingPayload;
 use betterlite_cache::write_completion::result::CacheableResult;
-use betterlite_core::operation::embedding::{WireResponse, provider_index};
+use betterlite_core::operation::embedding::WireResponse;
 use betterlite_openai::embedding::{
     EmbeddingRecord, EmbeddingResponse, EmbeddingUsage, EmbeddingVector, PromptTokensDetails,
     ResponseRow, SimilarityScore,
@@ -62,7 +62,7 @@ pub(crate) fn merged_answer(
     for record in &fresh.data {
         data.push(Embedding {
             embedding: payload(&record.embedding),
-            index: i64::try_from(provider_index(record))?,
+            index: i64::try_from(record.wire().index)?,
         });
     }
     let counts = &fresh.usage;
@@ -104,7 +104,7 @@ pub(crate) fn client_answer(
             EmbeddingPayload::Text(text) => EmbeddingVector::Base64(text),
             EmbeddingPayload::Score(value) => EmbeddingVector::Score(SimilarityScore {
                 value,
-                provider_index: None,
+                index_high: 0,
             }),
         };
         records.push(EmbeddingRecord::try_from(ResponseRow {

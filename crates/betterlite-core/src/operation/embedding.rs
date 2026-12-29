@@ -80,24 +80,11 @@ pub struct WireResponse<'reply> {
     usage: &'reply EmbeddingUsage,
 }
 
-#[must_use]
-pub fn provider_index(record: &EmbeddingRecord) -> u64 {
-    match &record.embedding {
-        EmbeddingVector::Score(score) => score.provider_index.unwrap_or(u64::from(record.index)),
-        EmbeddingVector::Base64(_) | EmbeddingVector::Floats(_) => u64::from(record.index),
-    }
-}
-
 impl<'reply> From<&'reply EmbeddingResponse> for WireResponse<'reply> {
     fn from(response: &'reply EmbeddingResponse) -> Self {
-        let data = response.data.iter().map(|record| ResponseRow {
-            object: record.object.as_str(),
-            embedding: &record.embedding,
-            index: provider_index(record),
-        });
         Self {
             object: &response.object,
-            data: data.collect(),
+            data: response.data.iter().map(EmbeddingRecord::wire).collect(),
             model: &response.model,
             usage: &response.usage,
         }
