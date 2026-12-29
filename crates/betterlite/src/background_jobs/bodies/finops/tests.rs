@@ -155,6 +155,79 @@ litellm_settings:
 }
 
 #[test]
+fn async_names_stay_unexpanded() {
+    let mut settings = callbacks(100);
+    settings.success_callback = vec!["openmeter".to_owned(), "dynamodb".to_owned()];
+    settings.failure_callback = vec!["openmeter".to_owned()];
+    let lists = Memberships::from_yaml(&settings, true);
+    let strings: Vec<_> = lists
+        .entries
+        .iter()
+        .filter_map(|(list, entry)| match entry {
+            CallbackEntry::Name(name) => Some((*list, name.as_str())),
+            CallbackEntry::Logger(_) => None,
+        })
+        .collect();
+    assert_eq!(
+        strings,
+        [
+            (CallbackList::AsyncSuccessCallback, "openmeter"),
+            (CallbackList::AsyncSuccessCallback, "dynamodb"),
+        ]
+    );
+    assert!(
+        lists
+            .entries
+            .contains(&(CallbackList::FailureCallback, logger_entry("openmeter")))
+    );
+    assert!(
+        !lists
+            .entries
+            .contains(&(CallbackList::SuccessCallback, logger_entry("openmeter")))
+    );
+}
+
+#[rstest]
+#[case::same("", true)]
+#[case::headers("headers: {X-Token: different}", true)]
+#[case::event_types("event_types: [llm_api_success]", true)]
+#[case::delay("retry_delay: 2.5", true)]
+#[case::format_default("log_format: json_array", true)]
+#[case::format("log_format: single", false)]
+#[case::retries("max_retries: 1", false)]
+#[case::timeout("timeout: 3", false)]
+#[case::endpoint("endpoint: http://127.0.0.1:2", false)]
+fn aliases_share_event_slots(#[case] field: &str, #[case] same: bool) {
+    let mut extra = BTreeMap::from([("headers", "{}"), ("endpoint", "http://127.0.0.1:1")]);
+    if let Some((key, value)) = field.split_once(": ") {
+        extra.insert(key, value);
+    }
+    let fields = extra
+        .iter()
+        .map(|(key, value)| format!("    {key}: {value}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let source = format!(
+        "callback_settings:
+  west:
+    callback_type: generic_api
+    endpoint: http://127.0.0.1:1
+    headers: {{}}
+  east:
+    callback_type: generic_api
+{fields}
+litellm_settings:
+  callbacks: [west, east]"
+    );
+    let (raw, _) = Raw::parse(&source).unwrap();
+    let env = BTreeMap::from([("LITELLM_MAX_CALLBACKS".to_owned(), "16".to_owned())]);
+    let settings = raw.convert(&env).unwrap();
+    let slots = Memberships::from_yaml(&settings, true);
+    assert_eq!(slots.has_room(CallbackList::SuccessCallback), same);
+    assert_eq!(slots.has_room(CallbackList::AsyncSuccessCallback), same);
+}
+
+#[test]
 fn pending_slots_are_independent() {
     let focus = logger_entry("focus");
     let other = logger_entry("mavvrik");

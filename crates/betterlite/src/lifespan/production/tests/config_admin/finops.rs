@@ -39,6 +39,19 @@ litellm_settings:
   success_callback: [vantage]
 ";
 const EMPTY: &str = r#"{"success_callback":[]}"#;
+const COMPETING: &str = r#"{"success_callback":["focus","vantage"]}"#;
+const ALIASES: &str = "callback_settings:
+  west:
+    callback_type: generic_api
+    endpoint: http://127.0.0.1:1/events
+    headers: {}
+  east:
+    callback_type: generic_api
+    endpoint: http://127.0.0.1:1/events
+    headers: {}
+litellm_settings:
+  callbacks: [west, east]
+";
 const LIMIT: Duration = Duration::from_secs(10);
 
 struct Destinations {
@@ -137,7 +150,32 @@ async fn set_callbacks(store: &PostgresStore, settings: &str) {
 #[case::database_rejected("", "", SUCCESS, "0")]
 #[case::router_full("", "", SUCCESS, "1")]
 #[case::proxy_full("", "", SUCCESS, "14")]
-#[case::earlier_logger("", "", r#"{"success_callback":["focus","vantage"]}"#, "15")]
+#[case::earlier_logger("", "", COMPETING, "15")]
+#[case::least_busy(
+    "",
+    "router_settings:\n  routing_strategy: least-busy\n",
+    SUCCESS,
+    "15"
+)]
+#[case::budget("", "router_settings:\n  provider_budget_config: {}\n", SUCCESS, "15")]
+#[case::explicit_budget(
+    "",
+    "router_settings:\n  optional_pre_call_checks: [router_budget_limiting]\n",
+    SUCCESS,
+    "15"
+)]
+#[case::openmeter(
+    "  supported_db_objects: [mcp]\n",
+    "litellm_settings:\n  success_callback: [vantage, openmeter]\n",
+    "{}",
+    "15"
+)]
+#[case::dynamodb(
+    "  supported_db_objects: [mcp]\n",
+    "litellm_settings:\n  success_callback: [dynamodb, vantage]\n",
+    "{}",
+    "15"
+)]
 #[case::generic_override("  supported_db_objects: [mcp]\n", GENERIC_VANTAGE, "{}", "100")]
 #[tokio::test]
 async fn unregistered_cannot_export(
@@ -167,6 +205,48 @@ async fn unregistered_cannot_export(
     app.request(FIRST, EXPORT_PATH, "{}", StatusCode::NOT_FOUND)
         .await;
     assert!(targets.uploads.is_empty());
+    app.stop().await;
+    targets.server.shutdown().await;
+}
+
+#[tokio::test]
+async fn retry_after_focus_removal() {
+    let mut targets = Destinations::listen().await;
+    let app = targets.events(CONFIG, EMPTY, "15").await;
+    let store = &app.started.database.as_ref().unwrap().store;
+    let sync = &app.started.model_sync.sync_port;
+    set_callbacks(store, COMPETING).await;
+    sync.add_deployment().await;
+    app.request(FIRST, EXPORT_PATH, "{}", StatusCode::NOT_FOUND)
+        .await;
+    assert!(targets.uploads.is_empty());
+    set_callbacks(store, SUCCESS).await;
+    sync.add_deployment().await;
+    targets.export(&app, "stored").await;
+    let loggers = &app.started.vantage_loggers;
+    assert!(loggers.has_registered_in(VantageCallbackList::Success));
+    assert!(loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
+    app.stop().await;
+    targets.server.shutdown().await;
+}
+
+#[rstest]
+#[case::logfire("", r#"{"success_callback":["logfire","vantage"]}"#, "15")]
+#[case::langtrace("", r#"{"success_callback":["langtrace","vantage"]}"#, "15")]
+#[case::aliases(ALIASES, SUCCESS, "16")]
+#[tokio::test]
+async fn last_slot_accepts_vantage(
+    #[case] extra: &str,
+    #[case] database: &str,
+    #[case] limit: &str,
+) {
+    let mut targets = Destinations::listen().await;
+    let yaml = format!("{CONFIG}{extra}");
+    let app = targets.events(&yaml, database, limit).await;
+    let loggers = &app.started.vantage_loggers;
+    assert!(loggers.has_registered_in(VantageCallbackList::Success));
+    assert!(loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
+    targets.export(&app, "stored").await;
     app.stop().await;
     targets.server.shutdown().await;
 }
