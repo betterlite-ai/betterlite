@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 use std::collections::BTreeMap;
 
-use super::lookup::CatalogLookup;
+use super::lookup::{CatalogLookup, LoadedLookup};
 use crate::cost::call_price::model_names::PrefetchTarget;
 use crate::cost::context::{IdentityRequest, ProviderInference, billing_model_name};
 use crate::cost::prepare::{
@@ -110,7 +110,7 @@ pub enum MetadataCacheKind {
     Full,
     Tool,
 }
-impl<Client: ModelInfoClient> ModelResolver for CatalogLookup<Client> {
+impl<Client: ModelInfoClient> ModelResolver for LoadedLookup<'_, Client> {
     type Failure = ResolutionError;
 
     fn resolve_model(&self, model: &str) -> Result<ResolvedModel, ResolutionError> {
@@ -120,19 +120,19 @@ impl<Client: ModelInfoClient> ModelResolver for CatalogLookup<Client> {
             api_base: None,
             api_key: None,
         };
-        resolve(&request, &self.resolution())
+        resolve(&request, &self.lookup.resolution(&self.snapshot))
     }
 }
 
-impl<Client: ModelInfoClient> ProviderInference for CatalogLookup<Client> {
+impl<Client: ModelInfoClient> ProviderInference for LoadedLookup<'_, Client> {
     type Failure = NoProvider;
 
     fn inferred_provider(&self, model: &str) -> Result<ProviderIdentity, NoProvider> {
-        inferred_provider(model, &self.resolution()).ok_or(NoProvider)
+        inferred_provider(model, &self.lookup.resolution(&self.snapshot)).ok_or(NoProvider)
     }
 }
 fn request_target(
-    lookup: &CatalogLookup,
+    lookup: &LoadedLookup<'_>,
     billing: &CompletionBillingInput<'_>,
 ) -> Option<PrefetchTarget> {
     let identity = IdentityRequest {
@@ -154,7 +154,7 @@ fn request_target(
 }
 // Preparing a bare prompt here would invoke the endpoint's token counter twice.
 pub async fn prefetch_target(
-    lookup: &CatalogLookup,
+    lookup: &LoadedLookup<'_>,
     billing: &CompletionBillingInput<'_>,
     counter: &dyn BillingTokenCounter,
 ) -> Option<PrefetchTarget> {
@@ -188,7 +188,7 @@ pub async fn prefetch_target(
     }
 }
 fn resolved_target(
-    lookup: &CatalogLookup,
+    lookup: &LoadedLookup<'_>,
     billing: &CompletionBillingInput<'_>,
     mut target: PrefetchTarget,
 ) -> Option<PrefetchTarget> {
@@ -201,4 +201,20 @@ fn resolved_target(
         target.region = None;
     }
     Some(target)
+}
+
+impl<Client: ModelInfoClient> ModelResolver for CatalogLookup<Client> {
+    type Failure = ResolutionError;
+
+    fn resolve_model(&self, model: &str) -> Result<ResolvedModel, ResolutionError> {
+        self.load().resolve_model(model)
+    }
+}
+
+impl<Client: ModelInfoClient> ProviderInference for CatalogLookup<Client> {
+    type Failure = NoProvider;
+
+    fn inferred_provider(&self, model: &str) -> Result<ProviderIdentity, NoProvider> {
+        self.load().inferred_provider(model)
+    }
 }
