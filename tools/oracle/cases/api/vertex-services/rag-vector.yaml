@@ -23,8 +23,8 @@ steps:
       method: POST
       path: /vector_stores
       headers: &headers {authorization: Bearer oracle-master, content-type: application/json}
-      body: {name: notes, custom_llm_provider: vertex_ai, litellm_credential_name: corpus, metadata: {team: readers}}
-    upstream:
+      body: &create {name: notes, custom_llm_provider: vertex_ai, litellm_credential_name: corpus, metadata: {team: readers}}
+    upstream: &corpus
       - status: 200
         headers: &type {content-type: application/json}
         body: {name: projects/oracle-project/locations/us-central1/ragCorpora/docs, display_name: notes, labels: {team: readers}, createTime: "2024-01-01T00:00:00Z"}
@@ -44,4 +44,12 @@ steps:
       - status: 200
         headers: *type
         body: {contexts: {contexts: [{text: answer, sourceUri: gs://docs/source.pdf, sourceDisplayName: source.pdf, score: 0.75}]}}
+    compare: *compare
+  - name: versioned-create
+    request:
+      method: POST
+      path: /v1/vector_stores
+      headers: *headers
+      body: *create
+    upstream: *corpus
     compare: *compare

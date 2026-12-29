@@ -20,21 +20,39 @@ steps:
       path: /vertex_ai/v1/files?model=north
       headers: {authorization: Bearer oracle-master}
       body_kind: multipart
-      body:
+      body: &upload
         parts:
           - {name: purpose, text: batch}
           - name: file
             filename: jobs.jsonl
             content_type: application/jsonl
             text: '{"custom_id":"row1","method":"POST","url":"/v1/responses","body":{"model":"gemini-2.5-flash","input":"Explain"}}'
-    upstream:
+    upstream: &uploaded
       - status: 200
         headers: {content-type: application/json}
         body: {id: docs/litellm-vertex-files/f/1, name: litellm-vertex-files/f, size: "91", timeCreated: "2024-01-01T00:00:00.000000Z"}
-    compare:
+    compare: &wire
       headers: [content-type]
       body: whole
       upstream_headers: [authorization, content-type]
       ignore:
         - {pointer: /upstream/0/headers/authorization, why: The service account signs a fresh token for each child.}
         - {pointer: /upstream/0/path, why: The upload URI includes a new object UUID. The provider test checks the target bucket and media upload path.}
+  - name: versioned-jsonl
+    request:
+      method: POST
+      path: /v1/files?model=north
+      headers: {authorization: Bearer oracle-master}
+      body_kind: multipart
+      body: *upload
+    upstream: *uploaded
+    compare: *wire
+  - name: short-jsonl
+    request:
+      method: POST
+      path: /files?model=north
+      headers: {authorization: Bearer oracle-master}
+      body_kind: multipart
+      body: *upload
+    upstream: *uploaded
+    compare: *wire

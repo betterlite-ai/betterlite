@@ -32,3 +32,45 @@ steps:
       headers: {authorization: Bearer oracle-master, custom-llm-provider: vertex_ai}
     upstream: []
     compare: *missing
+  - name: provider-unified-metadata
+    request:
+      method: GET
+      path: /vertex_ai/v1/files/bGl0ZWxsbV9wcm94eTpm
+      headers: {authorization: Bearer oracle-master, custom-llm-provider: vertex_ai}
+    upstream: []
+    compare: *missing
+  - name: short-unified-metadata
+    request:
+      method: GET
+      path: /files/bGl0ZWxsbV9wcm94eTpm
+      headers: {authorization: Bearer oracle-master, custom-llm-provider: vertex_ai}
+    upstream: []
+    compare: *missing
+  - name: versioned-unified-delete
+    request:
+      method: DELETE
+      path: /v1/files/bGl0ZWxsbV9wcm94eTpm
+      headers: {authorization: Bearer oracle-master, custom-llm-provider: vertex_ai}
+    upstream: []
+    compare: *missing
+  - name: short-unified-delete
+    request:
+      method: DELETE
+      path: /files/bGl0ZWxsbV9wcm94eTpm
+      headers: {authorization: Bearer oracle-master, custom-llm-provider: vertex_ai}
+    upstream: []
+    compare: *missing
+  - name: provider-unified-content
+    request:
+      method: GET
+      path: /vertex_ai/v1/files/bGl0ZWxsbV9wcm94eTpm/content
+      headers: {authorization: Bearer oracle-master, custom-llm-provider: vertex_ai}
+    upstream: []
+    compare: *missing
+  - name: versioned-unified-content
+    request:
+      method: GET
+      path: /v1/files/bGl0ZWxsbV9wcm94eTpm/content
+      headers: {authorization: Bearer oracle-master, custom-llm-provider: vertex_ai}
+    upstream: []
+    compare: *missing

@@ -19,12 +19,12 @@ steps:
       method: POST
       path: /vertex_ai/v1/batches
       headers: &json {authorization: Bearer oracle-master, content-type: application/json}
-      body:
+      body: &submit
         model: north
         input_file_id: gs://docs/litellm-vertex-files/endpoints/222/inputs.jsonl
         completion_window: 24h
         endpoint: /v1/chat/completions
-    upstream:
+    upstream: &created
       - status: 200
         headers: &type {content-type: application/json}
         body: {deployedModels: [{model: projects/oracle-project/locations/us-central1/models/9}]}
@@ -35,7 +35,7 @@ steps:
           state: JOB_STATE_PENDING
           createTime: "2024-01-01T00:00:00.000000Z"
           inputConfig: {gcsSource: {uris: [gs://docs/litellm-vertex-files/endpoints/222/inputs.jsonl]}}
-    compare:
+    compare: &creation
       headers: [content-type]
       body: whole
       upstream_headers: [authorization, content-type]
@@ -48,7 +48,7 @@ steps:
       method: GET
       path: /batches/batch_bGl0ZWxsbTo3Nzc7bW9kZWwsbm9ydGg
       headers: &auth {authorization: Bearer oracle-master}
-    upstream:
+    upstream: &retrieved
       - {status: 200, headers: *type, body: *job}
     compare: &read
       headers: [content-type]
@@ -60,7 +60,7 @@ steps:
       method: GET
       path: /v1/batches?model=north&limit=2
       headers: *auth
-    upstream:
+    upstream: &listed
       - status: 200
         headers: *type
         body: {batchPredictionJobs: [*job], nextPageToken: next}
@@ -71,7 +71,7 @@ steps:
       path: /vertex_ai/v1/batches/batch_bGl0ZWxsbTo3Nzc7bW9kZWwsbm9ydGg/cancel
       headers: *json
       body: {}
-    upstream:
+    upstream: &cancelled
       - {status: 200, headers: *type, body: {}}
       - status: 200
         headers: *type
@@ -79,8 +79,68 @@ steps:
           name: projects/oracle-project/locations/us-central1/batchPredictionJobs/777
           state: JOB_STATE_CANCELLING
           createTime: "2024-01-01T00:00:00.000000Z"
-    compare:
+    compare: &cancellation
       headers: [content-type]
       body: whole
       upstream_headers: [authorization]
       ignore: [*token, *next-token]
+  - name: provider-retrieved
+    request:
+      method: GET
+      path: /vertex_ai/v1/batches/batch_bGl0ZWxsbTo3Nzc7bW9kZWwsbm9ydGg
+      headers: *auth
+    upstream: *retrieved
+    compare: *read
+  - name: provider-listed
+    request:
+      method: GET
+      path: /vertex_ai/v1/batches?model=north&limit=2
+      headers: *auth
+    upstream: *listed
+    compare: *read
+  - name: versioned-created
+    request:
+      method: POST
+      path: /v1/batches
+      headers: *json
+      body: *submit
+    upstream: *created
+    compare: *creation
+  - name: versioned-retrieved
+    request:
+      method: GET
+      path: /v1/batches/batch_bGl0ZWxsbTo3Nzc7bW9kZWwsbm9ydGg
+      headers: *auth
+    upstream: *retrieved
+    compare: *read
+  - name: versioned-cancelled
+    request:
+      method: POST
+      path: /v1/batches/batch_bGl0ZWxsbTo3Nzc7bW9kZWwsbm9ydGg/cancel
+      headers: *json
+      body: {}
+    upstream: *cancelled
+    compare: *cancellation
+  - name: short-created
+    request:
+      method: POST
+      path: /batches
+      headers: *json
+      body: *submit
+    upstream: *created
+    compare: *creation
+  - name: short-listed
+    request:
+      method: GET
+      path: /batches?model=north&limit=2
+      headers: *auth
+    upstream: *listed
+    compare: *read
+  - name: short-cancelled
+    request:
+      method: POST
+      path: /batches/batch_bGl0ZWxsbTo3Nzc7bW9kZWwsbm9ydGg/cancel
+      headers: *json
+      body: {}
+    upstream: *cancelled
+    compare: *cancellation
