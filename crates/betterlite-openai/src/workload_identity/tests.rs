@@ -48,6 +48,7 @@ mod secrets;
 #[case::unsupported("HTTPS_PROXY", "ftp://proxy.example", "ftp")]
 #[case::control("HTTPS_PROXY", "https://127.0.\t0.1:PORT", "https")]
 #[case::exclusion("NO_PROXY", "example.org:bad", "no")]
+#[case::control_exclusion("NO_PROXY", "example.\torg", "no")]
 #[tokio::test]
 async fn invalid_exchange_proxy(#[case] key: &str, #[case] proxy: &str, #[case] expected: &str) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

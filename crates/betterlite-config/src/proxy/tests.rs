@@ -230,6 +230,8 @@ fn httpx_exchange_route(#[case] value: &str, #[case] scheme: Scheme, #[case] por
 #[case::credentials("https://user:p%40ss@proxy.example", "user:p@ss@proxy.example:443")]
 #[case::tab("https://127.0.\t0.1", "invalid all")]
 #[case::newline("http://proxy.\nexample", "invalid all")]
+#[case::username("https://user@proxy.example", "user:@proxy.example:443")]
+#[case::password("https://:secret@proxy.example", ":secret@proxy.example:443")]
 fn httpx_all_proxy(#[case] value: &str, #[case] expected: &str) {
     let env = BTreeMap::from([("ALL_PROXY".to_owned(), value.to_owned())]);
     let policy = resolve_httpx(&env);
