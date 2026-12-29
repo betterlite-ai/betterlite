@@ -22,13 +22,9 @@ pub(in crate::text_completion_execution) fn attach(
     provider: &str,
     options: &mut Object,
 ) -> Result<(), CompletionFailure> {
-    let values =
-        |value: Option<&JsonValue>| -> Result<IndexMap<String, String>, CompletionFailure> {
-            match value {
-                None | Some(JsonValue::Null) => Ok(IndexMap::new()),
-                Some(fields) => convert(fields),
-            }
-        };
+    let values = |value: Option<&JsonValue>| {
+        convert::<Option<IndexMap<String, String>>, _>(&value).map(Option::unwrap_or_default)
+    };
     let mut headers = values(params.get("headers"))?;
     headers.extend(values(extra)?);
     let entries: Vec<ProviderSpecificHeader> = match params.get("provider_specific_header") {

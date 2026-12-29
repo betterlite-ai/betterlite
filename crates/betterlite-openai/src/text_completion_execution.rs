@@ -17,7 +17,7 @@ use uuid::Uuid;
 use crate::chat::deployment::ChatDeployment;
 use crate::completion_chat_bridge::CompletionEndpoint;
 use crate::fireworks_ai_text_completion::request::project_completion_request;
-use crate::openai_base_config::{CatalogCapabilities, Object};
+use crate::openai_base_config::CatalogCapabilities;
 use crate::text_completion_policy::transform_completion_request;
 use crate::text_completion_request::{CONTROL_PARAMS, CUSTOM_PROMPT_PARAMS, CompletionRequest};
 use crate::text_completion_response::CompletionResponse;
@@ -122,6 +122,14 @@ impl CompletionExecutor {
         let CompletionRoute::Text { model, provider } = &route else {
             return Err(CompletionFailure::route(&route));
         };
+        let mut built = transport_request(deployment, request, model)?;
+        if *provider == ProviderId::TextCompletionInception {
+            fim_request(&mut built, request, agent_hosts)?;
+        }
+        if let Some(options) = &request.prepared {
+            built.optional_params.clone_from(options);
+            return Ok(built);
+        }
         let mut params: Params = convert(request)?;
         for key in CONTROL_PARAMS.into_iter().chain(CUSTOM_PROMPT_PARAMS) {
             params.remove(key);
@@ -141,26 +149,7 @@ impl CompletionExecutor {
             defaults: deployment.drop_policy.clone(),
             global_drop_params: deployment.global_drop_params,
         };
-        let options = preparation.prepare(params).await?;
-        self.prepared_transport(deployment, request, options, agent_hosts)
-    }
-
-    pub fn prepared_transport(
-        &self,
-        deployment: &ChatDeployment,
-        request: &CompletionRequest,
-        options: Object,
-        agent_hosts: &Settings,
-    ) -> Result<TransportRequest, CompletionFailure> {
-        let route = self.route(deployment);
-        let CompletionRoute::Text { model, provider } = &route else {
-            return Err(CompletionFailure::route(&route));
-        };
-        let mut built = transport_request(deployment, request, model)?;
-        if *provider == ProviderId::TextCompletionInception {
-            fim_request(&mut built, request, agent_hosts)?;
-        }
-        built.optional_params = options;
+        built.optional_params = preparation.prepare(params).await?;
         Ok(built)
     }
 

@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::io;
 
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -236,6 +237,8 @@ pub struct CompletionRequest {
     pub max_retries: Option<i64>,
     // the completion call's own deadline, which replaces the deployment's timeout
     pub timeout: Option<f64>,
+    #[serde(skip)]
+    pub prepared: Option<Map<String, Value>>,
     pub headers: Option<IndexMap<String, String>>,
     pub extra_headers: Option<IndexMap<String, String>>,
     #[serde(flatten)]
@@ -249,41 +252,41 @@ pub enum FunctionCallChoice {
     Named(FunctionName),
 }
 
-#[derive(Deserialize)]
-struct Usage {
-    include_usage: Option<bool>,
-}
-
 impl CompletionRequest {
     pub fn parse(bytes: &[u8]) -> Result<Self, CompletionRequestError> {
         let mut request: Self = serde_json::from_slice(bytes)
             .map_err(|source| CompletionRequestError::Body { source })?;
         // a client api_key is never used; taking it out here keeps the plaintext out of every log and Debug print
         request.passthrough.retain(|name, _| name != "api_key");
-        let options = request.passthrough.get("stream_options");
-        if let Some(value) = options.filter(|entry| !entry.is_null()) {
-            let usage = Usage::deserialize(value)
-                .map_err(|source| CompletionRequestError::Body { source })?;
-            request.stream_options = Some(StreamOptions {
-                include_usage: usage.include_usage,
-            });
-        }
-        for name in request.passthrough.keys() {
+        request.check_params()?;
+        request.read_usage()?;
+        Ok(request)
+    }
+
+    // every key the provider request would carry must be one the text config supports; controls never reach it
+    fn check_params(&self) -> Result<(), CompletionRequestError> {
+        for name in self.passthrough.keys() {
             if CONTROL_PARAMS.contains(&name.as_str())
-                || CUSTOM_PROMPT_PARAMS.contains(&name.as_str())
                 || Self::accepts(name)
+                || CUSTOM_PROMPT_PARAMS.contains(&name.as_str())
             {
                 continue;
             }
             return Err(CompletionRequestError::Unsupported { name: name.clone() });
         }
-        Ok(request)
+        Ok(())
     }
 
     pub fn optional_params(&self) -> Result<Map<String, Value>, CompletionRequestError> {
-        let mut params: Map<String, Value> = serde_json::to_value(self)
-            .and_then(serde_json::from_value)
-            .map_err(|source| CompletionRequestError::Encode { source })?;
+        let Value::Object(mut params) = serde_json::to_value(self)
+            .map_err(|source| CompletionRequestError::Encode { source })?
+        else {
+            return Err(CompletionRequestError::Encode {
+                source: serde_json::Error::io(io::Error::other(
+                    "the completion request did not serialize as an object",
+                )),
+            });
+        };
         params.remove("model");
         if self.stream == Some(true) {
             params.remove("stream");

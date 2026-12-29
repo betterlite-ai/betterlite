@@ -1,14 +1,11 @@
 use betterlite_context::non_default_params::{Params, filters::apply_openai_param_overrides};
 use betterlite_models::{
     fireworks_catalog_metadata::{Catalog, MODEL_COST_KEY_PREFIX},
-    params::{
-        CallType, ParameterError, ParameterPolicy, classification::CHAT_STANDARD_PARAMETER_NAMES,
-        map_listed_parameters,
-    },
+    params::{CallType, ParameterPolicy, map_listed_parameters},
 };
 use serde_json::Value;
 
-use super::{CompletionFailure, DropParams, Object, Parameters, UNSET_TYPE, convert, invalid};
+use super::{CompletionFailure, DropParams, Object, Parameters, convert, invalid, refusal};
 use crate::agent_and_diffusion_hosts::inception_fim::{
     InceptionTextCompletionConfig, SUPPORTED_PARAMS as FIM,
 };
@@ -134,20 +131,4 @@ impl Parameters<'_> {
         }
         Ok(())
     }
-}
-
-fn refusal(error: ParameterError, provider: &str) -> CompletionFailure {
-    let ParameterError::Unsupported { model, mut names } = error else {
-        return invalid(error);
-    };
-    let order = CHAT_STANDARD_PARAMETER_NAMES;
-    names.sort_by_key(|name| order.iter().position(|key| *key == name));
-    let listed = format!("'{}'", names.join("', '"));
-    CompletionFailure::new(
-        400,
-        Some(UNSET_TYPE),
-        format!(
-            "litellm.UnsupportedParamsError: {provider} does not support parameters: [{listed}], for model={model}. To drop these, set `litellm.drop_params=True` or for proxy:\n\n`litellm_settings:\n drop_params: true`\n. \n If you want to use these params dynamically send allowed_openai_params=[{listed}] in your request."
-        ),
-    )
 }

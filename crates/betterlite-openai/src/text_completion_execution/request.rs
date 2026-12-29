@@ -2,17 +2,16 @@ use super::http::headers::attach;
 use crate::fireworks_ai_text_completion::extra_body::map_extra_body_params;
 use crate::openai_base_config::{CatalogCapabilities, Object};
 use crate::reasoning_models::DropParams;
-use crate::text_completion_request::extra_body::EXTRA_BODY_PARAMS;
 use betterlite_config::sections::agent_host_settings::Settings;
 use betterlite_config::sections::drop_params::DeploymentDropPolicy;
 use betterlite_context::non_default_params::{
     Params,
     extra_body::{ProviderSpecificRequest, add_provider_specific_params},
-    filters::{Endpoint, get_standard_openai_params, non_default_kwargs},
+    filters::{Endpoint, get_non_default_params, get_standard_openai_params, non_default_kwargs},
     names::DEFAULT_CHAT_COMPLETION_PARAMS as STANDARD,
     pre_process::{PreProcessRequest, base_pre_process_params},
 };
-use betterlite_models::params::classification::CHAT_STANDARD_PARAMETER_NAMES;
+use betterlite_models::params::{ParameterError, classification::CHAT_STANDARD_PARAMETER_NAMES};
 use betterlite_models::{
     call_helpers::drop_params::normalize_drop_params, catalog::ModelCatalog, decisions::Json,
 };
@@ -24,8 +23,12 @@ mod mapping;
 
 use super::failure::{CompletionFailure, INTERNAL_ERROR};
 use crate::agent_and_diffusion_hosts::inception_fim::resolve;
+use crate::chat::StreamOptions;
 use crate::chat::deployment::ChatDeployment;
-use crate::text_completion_request::{CompletionPrompt, CompletionRequest, PromptRefusal};
+use crate::text_completion_request::extra_body::EXTRA_BODY_PARAMS;
+use crate::text_completion_request::{
+    CompletionPrompt, CompletionRequest, CompletionRequestError, PromptRefusal,
+};
 use crate::text_completion_transport::call::TextCompletionRequest as TransportRequest;
 
 const MISSING_PROMPT: &str =
@@ -79,7 +82,9 @@ pub(super) fn fim_request(
         let message = String::from(MISSING_PROMPT);
         return Err(CompletionFailure::new(500, None, message));
     }
-    resolve(built, agent_hosts).map_err(invalid)
+    resolve(built, agent_hosts).map_err(|error| {
+        CompletionFailure::new(400, Some(INVALID_REQUEST_ERROR), error.to_string())
+    })
 }
 
 pub(super) fn invalid<E: Display>(source: E) -> CompletionFailure {
@@ -117,6 +122,22 @@ struct Controls {
 }
 
 impl CompletionRequest {
+    pub(crate) fn read_usage(&mut self) -> Result<(), CompletionRequestError> {
+        #[derive(Deserialize)]
+        struct Usage {
+            include_usage: Option<bool>,
+        }
+        let options = self.passthrough.get("stream_options");
+        if let Some(value) = options.filter(|entry| !entry.is_null()) {
+            let usage = Usage::deserialize(value)
+                .map_err(|source| CompletionRequestError::Body { source })?;
+            self.stream_options = Some(StreamOptions {
+                include_usage: usage.include_usage,
+            });
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub fn accepts(name: &str) -> bool {
         const OPTIONS: &str = "suffix max_retries additional_drop_params allowed_openai_params \
@@ -145,7 +166,7 @@ impl Parameters<'_> {
         params.remove("engine");
         params.remove("prompt_cache_retention");
         let request = PreProcessRequest {
-            passed_params: &get_standard_openai_params(&params),
+            passed_params: &get_non_default_params(&get_standard_openai_params(&params)),
             special_params: &non_default_kwargs(&params, Endpoint::Completion),
             custom_llm_provider: self.provider,
             additional_drop_params: paths,
@@ -193,4 +214,20 @@ fn filtered(
         name != "extra_body" || value.as_object().is_none_or(|body| !body.is_empty())
     });
     Ok(output)
+}
+
+fn refusal(error: ParameterError, provider: &str) -> CompletionFailure {
+    let ParameterError::Unsupported { model, mut names } = error else {
+        return invalid(error);
+    };
+    let order = CHAT_STANDARD_PARAMETER_NAMES;
+    names.sort_by_key(|name| order.iter().position(|key| *key == name));
+    let listed = format!("'{}'", names.join("', '"));
+    CompletionFailure::new(
+        400,
+        Some(UNSET_TYPE),
+        format!(
+            "litellm.UnsupportedParamsError: {provider} does not support parameters: [{listed}], for model={model}. To drop these, set `litellm.drop_params=True` or for proxy:\n\n`litellm_settings:\n drop_params: true`\n. \n If you want to use these params dynamically send allowed_openai_params=[{listed}] in your request."
+        ),
+    )
 }

@@ -678,3 +678,48 @@ async fn named_drop_before_validation() {
         Some(&Value::from(3_i64))
     );
 }
+
+#[tokio::test]
+async fn transport_only_controls() {
+    let request = CompletionRequest::parse(
+        br#"{"model":"hosted","prompt":"cat","api_base":"https://unused.test","timeout":8,"max_tokens":3,"roles":{"user":"me"}}"#,
+    )
+    .unwrap();
+    let built = executor()
+        .text_transport(
+            &unsupported(TOGETHER_MODEL),
+            &request,
+            false,
+            &Settings::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(built.optional_params.len(), 1);
+    assert_eq!(
+        built.optional_params.get("max_tokens"),
+        Some(&Value::from(3_i64))
+    );
+}
+
+#[test]
+fn prepared_options_are_internal() {
+    let result = CompletionRequest::parse(br#"{"prompt":"cat","prepared":{"model":"other"}}"#);
+    assert!(result.unwrap_err().to_string().contains("prepared"));
+}
+
+#[tokio::test]
+async fn prepared_options_are_final() {
+    let mut request = completion(r#""hello""#);
+    let options = Map::from_iter([("max_completion_tokens".to_owned(), Value::from(2_i64))]);
+    request.prepared = Some(options.clone());
+    let built = executor()
+        .text_transport(
+            &unsupported("text-completion-openai/gpt-3.5-turbo-instruct"),
+            &request,
+            true,
+            &Settings::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(built.optional_params, options);
+}

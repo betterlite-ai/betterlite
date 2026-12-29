@@ -68,11 +68,7 @@ pub(in crate::router_call::endpoints) async fn prepare(
     };
     let fields = &mut arguments.extra;
     arguments.timeout = deadline(requested.as_ref(), fields, provider)?;
-    set_retries(fields);
-    let preparation = parameters(session, provider, bare, fields);
-    if let Some(stream) = arguments.stream {
-        fields.insert("stream".to_owned(), Json::Bool(stream));
-    }
+    let preparation = parameters(session, provider, bare, fields, arguments.stream);
     let result = preparation.prepare(convert(fields)?).await;
     arguments.provider_options = result.map_err(|failure| match failure.error_type.as_deref() {
         Some("None") => {
@@ -84,17 +80,16 @@ pub(in crate::router_call::endpoints) async fn prepare(
     if !arguments.provider_options.contains_key("stream") {
         arguments.stream = None;
     }
-    retain_mock(fields);
+    let mut filtered = RequestMap::new();
+    let [response, tools, timeout] = MOCK_OPTIONS.map(|key| fields.get(key).unwrap_or(&Json::Null));
+    if should_run_mock_completion(response, tools, timeout) {
+        filtered.extend(fields.extract_if(.., |key, _| MOCK_OPTIONS.contains(&key.as_str())));
+    }
+    arguments.extra = filtered;
     Ok(TextCallWire {
         arguments,
         settings: SettingsWire::default(),
     })
-}
-
-fn retain_mock(fields: &mut RequestMap) {
-    let [response, tools, timeout] = MOCK_OPTIONS.map(|key| fields.get(key).unwrap_or(&Json::Null));
-    let mocked = should_run_mock_completion(response, tools, timeout);
-    fields.retain(|key, _| mocked && MOCK_OPTIONS.contains(&key.as_str()));
 }
 
 fn deadline(
@@ -127,7 +122,12 @@ fn parameters<'call>(
     provider: &'call str,
     model: &'call str,
     fields: &mut RequestMap,
+    streamed: Option<bool>,
 ) -> Parameters<'call> {
+    set_retries(fields);
+    if let Some(stream) = streamed {
+        fields.insert("stream".to_owned(), Json::Bool(stream));
+    }
     let setting = fields.shift_remove("_litellm_drop_params");
     let global_drop_params = normalize_drop_params(setting.as_ref()).unwrap_or_else(|| {
         let global = session.environment.get("LITELLM_DROP_PARAMS");

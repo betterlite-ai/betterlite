@@ -118,14 +118,14 @@ pub(crate) async fn prepare(
         declared_facts.provider,
         declared_facts.globals,
     )?;
-    answer_for(session, &deployment, &arguments, &facts, routed).await
+    answer_for(session, &deployment, arguments, &facts, routed).await
 }
 
 // main.py's completion entry answers a mock itself, and sends everything else to the endpoint the deployment names
 async fn answer_for(
     session: &TextSession,
     deployment: &ChatDeployment,
-    arguments: &TextArguments,
+    arguments: TextArguments,
     facts: &CallFacts<'_>,
     routed: bool,
 ) -> Result<TextAnswer, CallFailure> {
@@ -135,7 +135,7 @@ async fn answer_for(
         .filter_map(|name| arguments.extra.get(*name))
         .any(|value| !matches!(value, Json::Null));
     if answered || session.executor.endpoint(deployment) == CompletionEndpoint::Chat {
-        return chat_messages(arguments, answered, facts.provider)
+        return chat_messages(&arguments, answered, facts.provider)
             .map(|messages| TextAnswer::Chat { messages })
             .map_err(|error| convert_failure(&error, facts));
     }
@@ -145,24 +145,22 @@ async fn answer_for(
 async fn sent_text(
     session: &TextSession,
     deployment: &ChatDeployment,
-    arguments: &TextArguments,
+    arguments: TextArguments,
     facts: &CallFacts<'_>,
     routed: bool,
 ) -> Result<TextAnswer, CallFailure> {
     let executor = &session.executor;
     let redactor = &session.redactor;
-    let request = completion_request(arguments).map_err(|error| convert_failure(&error, facts))?;
-    let streamed = arguments.stream == Some(true);
-    let hosts = &session.agent_hosts;
-    let transport = if routed {
-        let options = arguments.provider_options.clone();
-        executor.prepared_transport(deployment, &request, options, hosts)
-    } else {
-        executor
-            .text_transport(deployment, &request, streamed, hosts)
-            .await
+    let mut request =
+        completion_request(&arguments).map_err(|error| convert_failure(&error, facts))?;
+    if routed {
+        request.prepared = Some(arguments.provider_options);
     }
-    .map_err(|failure| provider_failure(&RawSource::Completion(&failure), facts, redactor))?;
+    let streamed = arguments.stream == Some(true);
+    let transport = executor
+        .text_transport(deployment, &request, streamed, &session.agent_hosts)
+        .await
+        .map_err(|failure| provider_failure(&RawSource::Completion(&failure), facts, redactor))?;
     if routed && streamed {
         let pending = Box::new((deployment.clone(), transport));
         return Ok(TextAnswer::Pending(pending));
