@@ -839,21 +839,101 @@ async fn byok_forwards_supplied_header() {
     tasks.shutdown().await;
 }
 
+use super::super::tests::register_local;
+
 #[tokio::test]
-async fn oauth_listing_defers_to_oauth() {
-    let mut server = tool_server();
-    server.fields.is_byok = true;
-    server.fields.auth_type = Some(MCPAuth::Oauth2);
-    let mut listing = ServerListing::from(ServerToolsRequest {
+async fn byok_openapi_catalog_without_credentials() {
+    let ports = live_ports();
+    let server: MCPServer = serde_json::from_str(r#"{"server_id":"toolsrv","name":"toolsrv","transport":"http","is_byok":true,"url":"https://upstream.test","spec_path":"tools.json"}"#).unwrap();
+    let registry = &ports.mcp.core.registry;
+    register_local(registry, server.clone(), "serialize", "toolsrv-serialize").await;
+    registry
+        .byok_credentials
+        .cache_byok_credential("user", "toolsrv", None);
+    let caller = authorized_user();
+    let request = ServerToolsRequest {
         server: &server,
-        root: None,
+        root: Some("/tenant"),
         server_auth_header: None,
         extra_headers: None,
         raw_headers: &BTreeMap::new(),
         client_ip: None,
-        user_auth: None,
+        user_auth: Some(&caller),
+        guardrails: true,
+    };
+    let tools = ports.list_server_tools(request).await.unwrap();
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools.first().unwrap().name, "serialize");
+}
+
+#[rstest]
+#[case::stored(None, None, "cached")]
+#[case::supplied(None, Some("supplied"), "supplied")]
+#[case::oauth(Some(MCPAuth::Oauth2), None, "")]
+#[tokio::test]
+async fn listing_credential_precedence(
+    #[case] kind: Option<MCPAuth>,
+    #[case] supplied: Option<&str>,
+    #[case] expected: &str,
+) {
+    let ports = live_ports();
+    ports
+        .mcp
+        .core
+        .registry
+        .byok_credentials
+        .cache_byok_credential("user", "toolsrv", Some(SecretString::from("cached")));
+    let mut server = tool_server();
+    server.fields.is_byok = true;
+    server.fields.auth_type = kind;
+    let caller = authorized_user();
+    let raw = BTreeMap::new();
+    let mut listing = ServerListing::from(ServerToolsRequest {
+        server: &server,
+        root: Some("/tenant"),
+        server_auth_header: supplied
+            .map(|token| ServerAuthHeader::Shared(SecretString::from(token.to_owned()))),
+        extra_headers: None,
+        raw_headers: &raw,
+        client_ip: None,
+        user_auth: Some(&caller),
         guardrails: true,
     });
-    listing.resolve_byok(&live_ports()).await.unwrap();
-    assert!(listing.auth.is_none());
+    listing.resolve_byok(&ports).await.unwrap();
+    let request = listing.request(&Logging, "/gateway");
+    assert_eq!(request.caller.root_path, "/tenant");
+    let actual = match request.mcp_auth_header {
+        Some(AuthValue::Text(token)) => token.expose_secret(),
+        None => "",
+        Some(AuthValue::Headers(_)) => panic!("unexpected named headers"),
+    };
+    assert_eq!(actual, expected);
+}
+
+#[tokio::test]
+async fn listing_challenge_keeps_effective_root() {
+    let ports = live_ports();
+    let server = serde_json::from_str(r#"{"server_id":"toolsrv","name":"toolsrv","transport":"http","url":"https://upstream.test","spec_path":"tools.json","auth_type":"oauth2","oauth2_flow":"authorization_code"}"#).unwrap();
+    let caller = authorized_user();
+    let request = ServerToolsRequest {
+        server: &server,
+        root: Some("/tenant"),
+        server_auth_header: None,
+        extra_headers: None,
+        raw_headers: &BTreeMap::new(),
+        client_ip: None,
+        user_auth: Some(&caller),
+        guardrails: true,
+    };
+    let failure = ports.list_server_tools(request).await.unwrap_err();
+    let ToolFetchError::UpstreamAuth(challenge) = failure else {
+        panic!("missing authorization challenge")
+    };
+    assert_eq!(challenge.status_code, 401);
+    assert_eq!(
+        challenge.www_authenticate.as_deref(),
+        Some(
+            "Bearer resource_metadata=\"/tenant/.well-known/oauth-protected-resource/mcp/toolsrv\""
+        )
+    );
 }

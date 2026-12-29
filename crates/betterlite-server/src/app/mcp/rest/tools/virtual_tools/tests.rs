@@ -822,7 +822,6 @@ async fn configured_search_limit(#[case] limit: u16, #[case] invalid: bool) {
 }
 
 use super::super::tests::{ManagedProbe, install_managed};
-use crate::api::mcp_rest_tools::{error::ToolFetchError, ports::ServerToolsRequest};
 use crate::routes::tests::state_for;
 use betterlite_config::loader::ConfigLoader;
 
@@ -850,7 +849,6 @@ async fn byok_roots(
     #[case] base: &str,
     #[case] nested: bool,
 ) {
-    use crate::api::mcp_rest_tools::ports::ToolListPorts as _;
     let mut lookup = BTreeMap::from([("SERVER_ROOT_PATH".to_owned(), "/gateway".to_owned())]);
     lookup.extend(proxy.map(|url| ("PROXY_BASE_URL".to_owned(), url.to_owned())));
     let config = ConfigLoader { lookup }
@@ -862,20 +860,6 @@ async fn byok_roots(
     install_managed(&ports, &server).await;
     let expected = format!("Bearer resource_metadata=\"{base}/v1/mcp/oauth/protected-resource\"");
     let caller = auth();
-    let listing = ServerToolsRequest {
-        server: &server,
-        user_auth: Some(&caller),
-        root,
-        raw_headers: &BTreeMap::new(),
-        client_ip: None,
-        server_auth_header: None,
-        extra_headers: None,
-        guardrails: true,
-    };
-    let failed = ports.list_server_tools(listing).await.unwrap_err();
-    assert!(
-        matches!(failed,ToolFetchError::UpstreamAuth(challenge) if challenge.status_code==401 && challenge.www_authenticate.as_ref()==Some(&expected))
-    );
     let probe = ManagedProbe {
         ports: &ports,
         server: &server,

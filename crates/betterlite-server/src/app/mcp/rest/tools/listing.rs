@@ -15,8 +15,7 @@ use betterlite_mcp::request_context::McpContext;
 use betterlite_mcp::rest_access::headers::ServerAuthHeader;
 use betterlite_mcp::wire_compat::errors::{ServerListError, UpstreamAuthError};
 use betterlite_server_mcp::mcp::catalog_guard::types::MCPTool;
-use betterlite_server_mcp::mcp::ops_auth::byok::ByokError;
-use betterlite_server_mcp::mcp::tool_call::{credentials::byok_header, error::CallError};
+use betterlite_server_mcp::mcp::ops_auth::byok::Lookup;
 use betterlite_server_mcp::mcp::tool_listing::error::{Failure, ListingError, map_failure};
 use betterlite_server_mcp::mcp::tool_listing::{
     ListingRequest as Request, catalog::CatalogLogging as Log,
@@ -53,8 +52,16 @@ impl ServerListing<'_> {
         {
             return Ok(());
         }
-        let fail = |error| listing_error(&server.fields.name, error);
-        let store = rows(ports).map_err(|_error| fail(None))?;
+        let fail = || {
+            ToolFetchError::Listed(ServerListError {
+                server_name: server.fields.name.clone(),
+                fault: ListFault {
+                    tag: FaultTag::Internal,
+                    status_code: None,
+                },
+            })
+        };
+        let store = rows(ports).map_err(|_error| fail())?;
         let cipher = &ports.mcp.core.registry.parts.cipher;
         let db = store.as_ref().map(|rows| Database { rows, cipher });
         let root = self
@@ -66,10 +73,11 @@ impl ServerListing<'_> {
             .input
             .user_auth
             .and_then(|key| key_identity(key).user_id);
-        let token = byok_header(&checks, server, user.as_deref(), None)
-            .await
-            .map_err(|error| fail(Some(error)))?;
-        self.auth = token.map(AuthValue::Text);
+        if let Lookup::Credential(Some(token)) =
+            checks.lookup(server, user).await.map_err(|_error| fail())?
+        {
+            self.auth = Some(AuthValue::Text(token));
+        }
         Ok(())
     }
 
@@ -140,29 +148,5 @@ impl From<Category> for FaultTag {
             Category::UpstreamError => Self::UpstreamError,
             Category::Internal => Self::Internal,
         }
-    }
-}
-
-fn listing_error(server: &str, error: Option<CallError>) -> ToolFetchError {
-    let server_name = server.to_owned();
-    if let Some(CallError::Byok(ByokError::Challenge {
-        status,
-        www_authenticate,
-        ..
-    })) = error
-    {
-        ToolFetchError::UpstreamAuth(UpstreamAuthError {
-            status_code: status,
-            www_authenticate,
-            server_name,
-        })
-    } else {
-        ToolFetchError::Listed(ServerListError {
-            server_name,
-            fault: ListFault {
-                tag: FaultTag::Internal,
-                status_code: None,
-            },
-        })
     }
 }

@@ -385,7 +385,12 @@ pub(super) fn registry_with(server: MCPServer, rows: Vec<MCPServer>) -> ServerRe
     ServerRegistry::new(settings, vec![server], rows)
 }
 
-async fn register_local(registry: &McpRegistry, server: MCPServer, name: &str, registered: &str) {
+pub(super) async fn register_local(
+    registry: &McpRegistry,
+    server: MCPServer,
+    name: &str,
+    registered: &str,
+) {
     let owner = server.fields.name.clone();
     *registry.servers.write().await = registry_with(server, Vec::new());
     registry
