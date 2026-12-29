@@ -1,10 +1,11 @@
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::collections::HashSet;
+use std::fmt::Display;
+use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
-use std::{collections::HashSet, error::Error, fmt::Display, future::Future};
-use tokio::time::timeout as with_timeout;
 
 use super::{ChatDeployment, CompletionExecutor, TransportRequest, log::TracingCompletionLog};
+use crate::stream::SseError;
 use crate::text_completion_transport::{
     error::{TextCompletionError, TextCompletionFailure},
     stream::{StreamState, tracked_stream},
@@ -17,6 +18,7 @@ use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::{Map, Value};
+use tokio::time::timeout as with_timeout;
 use url::Url;
 
 use crate::speech::result::read_error_body;
@@ -34,7 +36,7 @@ const KEYWORDS: &str = "model prompt best_of echo frequency_penalty logit_bias l
 pub struct UpstreamFacts {
     pub headers: HeaderMap,
     pub elapsed: Duration,
-    pub disconnected: Option<Arc<AtomicBool>>,
+    pub per_read_timeout: bool,
 }
 // The OpenAI SDK over betterlite's pooled outbound client; max_retries is not applied because the pool never retries
 pub struct HttpCompletionConstructor {
@@ -211,10 +213,11 @@ async fn streamed_completion(
     mut request: OutboundRequest,
     facts: &Mutex<Option<UpstreamFacts>>,
 ) -> Result<RawCompletion, SdkError> {
-    let held = facts.lock().unwrap_or_else(PoisonError::into_inner).take();
-    let signal = held.and_then(|state| state.disconnected);
     let limit = request.deadline;
-    request.deadline = signal.as_ref().map_or(limit, |_| Duration::MAX);
+    let settings = facts.lock().unwrap_or_else(PoisonError::into_inner).take();
+    if settings.is_some_and(|options| options.per_read_timeout) {
+        request.deadline = Duration::MAX;
+    }
     let started = Instant::now();
     let response = match with_timeout(limit, client.send(request)).await {
         Ok(Ok(response)) => response,
@@ -234,16 +237,9 @@ async fn streamed_completion(
         let body = read_error_body(errors.boxed()).await;
         return Err(status_error(status, headers, &body));
     }
-    let body = reads.map(move |read| {
-        let part = read.map_err(sdk_other)?;
-        if let Err(HttpError::Request(source)) = &part
-            && let Some(flag) = &signal
-            && !source.is_timeout()
-        {
-            let mut causes = std::iter::successors(source.source(), |&cause| cause.source());
-            flag.store(causes.any(<dyn Error>::is::<hyper::Error>), Relaxed);
-        }
-        part.map_err(sdk_other)
+    let body = reads.map(|read| {
+        let bytes = read.map_err(SseError::Timeout)?;
+        bytes.map_err(|error| SdkError::Sse(SseError::Body(error)))
     });
     Ok(RawCompletion::Stream {
         status,
@@ -270,9 +266,10 @@ fn record_facts(facts: &Mutex<Option<UpstreamFacts>>, headers: &HeaderMap, elaps
     *facts.lock().unwrap_or_else(PoisonError::into_inner) = Some(UpstreamFacts {
         headers: headers.clone(),
         elapsed,
-        disconnected: None,
+        per_read_timeout: false,
     });
 }
+
 fn sdk_other<E: Display>(source: E) -> SdkError {
     SdkError::Other {
         message: source.to_string(),
@@ -287,14 +284,16 @@ pub fn prepare_stream(
 ) -> Result<PendingStream, TextCompletionFailure> {
     let mut keyed = deployment.clone();
     keyed.api_key.clone_from(&request.api_key);
-    let disconnected = request.acompletion.then(Arc::default);
-    let mut facts = UpstreamFacts::default();
-    facts.disconnected.clone_from(&disconnected);
+    let facts = UpstreamFacts {
+        headers: HeaderMap::new(),
+        elapsed: Duration::ZERO,
+        per_read_timeout: request.acompletion,
+    };
     let transport = executor.transport(&keyed, &Arc::new(Mutex::new(Some(facts))));
     let provider = executor.route(deployment).text_provider();
     let begun = transport.begin(request, provider, &mut TracingCompletionLog)?;
     Ok(Box::pin(async move {
         let sent = transport.send(&begun, None).await?;
-        tracked_stream(&begun, sent, &TracingCompletionLog, disconnected)
+        tracked_stream(&begun, sent, &TracingCompletionLog)
     }))
 }

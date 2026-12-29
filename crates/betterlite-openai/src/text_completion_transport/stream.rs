@@ -1,7 +1,5 @@
 use std::collections::VecDeque;
 use std::pin::Pin;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
@@ -44,7 +42,7 @@ pub enum PumpError {
 
 pub struct StreamState<E> {
     reports: Option<Reports>,
-    disconnected: Option<Arc<AtomicBool>>,
+    routed_async: bool,
     bytes: ByteStream,
     parser: SseParser,
     pending: VecDeque<Vec<u8>>,
@@ -126,7 +124,7 @@ fn process_payload<E>(state: &mut StreamState<E>, payload: &[u8]) -> Option<Item
         .map_err(|error| wrapper_error(wrap, error))
         .transpose();
     // The text decoder keeps only totals, but assembly also reads token details and cost.
-    if state.disconnected.is_some()
+    if state.routed_async
         && let Some(record) = state.wrapper.shaper.chunks.get_mut(index)
         && record.usage.is_some()
     {
@@ -166,10 +164,10 @@ async fn advance<E>(state: &mut StreamState<E>) -> Advance<E> {
             .map_or(Advance::Next, |item| Advance::Item(Box::new(item)));
     }
     let input = state.bytes.next().await;
-    let disconnect = state.disconnected.as_deref();
-    let stopped = state.wrapper.decode.received_finish_reason.is_some();
-    let lost = disconnect.is_some_and(|flag| flag.load(Ordering::Relaxed));
-    let Some(read) = input.filter(|_| !(stopped && lost)) else {
+    let stopped = state.routed_async && state.wrapper.decode.received_finish_reason.is_some();
+    let Some(read) = input.filter(
+        |part| !matches!(part, Err(SdkError::Sse(error)) if stopped && error.is_disconnect()),
+    ) else {
         // The SDK only delivers blank-line-delimited events. Discard any partial frame.
         state.phase = Phase::Done;
         return Advance::Closing;
@@ -248,7 +246,7 @@ fn pump<E>(
 ) -> StreamState<E> {
     StreamState {
         reports: None,
-        disconnected: None,
+        routed_async: false,
         bytes,
         parser: SseParser::default(),
         pending: VecDeque::new(),
@@ -261,7 +259,6 @@ pub(crate) fn tracked_stream(
     call: &TextCompletionCall,
     sent: SentCompletion,
     logger: &dyn CompletionLogger,
-    disconnected: Option<Arc<AtomicBool>>,
 ) -> Result<StreamState<TextCompletionError>, TextCompletionFailure> {
     let SentCompletion::Stream(bytes) = sent else {
         return Err(TextCompletionFailure::invalid(
@@ -271,7 +268,7 @@ pub(crate) fn tracked_stream(
     let setup = stream_setup(&call.context, logger, system_instant, Uuid::new_v4);
     let provider = TEXT_COMPLETION_PROVIDER;
     let mut state = pump(provider, bytes, setup, text_completion_error);
-    state.disconnected = disconnected;
+    state.routed_async = call.context.acompletion;
     state.reports = Some(Reports {
         counts: UsageCounts::default(),
         remaining: 4096,

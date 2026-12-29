@@ -1,10 +1,13 @@
 pub mod chunk;
 pub mod event;
 
+use std::error::Error;
 use std::mem;
 use std::num::NonZeroUsize;
 
+use betterlite_http::error::HttpError;
 use thiserror::Error;
+use tokio::time::error::Elapsed;
 
 const MAX_BUFFER_BYTES: usize = 0x0010_0000;
 
@@ -12,6 +15,22 @@ const MAX_BUFFER_BYTES: usize = 0x0010_0000;
 pub enum SseError {
     #[error("the provider SSE event exceeds the byte limit")]
     TooLarge,
+    #[error("{0}")]
+    Body(#[source] HttpError),
+    #[error("{0}")]
+    Timeout(#[source] Elapsed),
+}
+
+impl SseError {
+    pub(crate) fn is_disconnect(&self) -> bool {
+        let Self::Body(HttpError::Request(source)) = self else {
+            return false;
+        };
+        // A content decoder can fail on a complete transport. Only the HTTP
+        // connection's own read and protocol failures can finish a stopped stream.
+        let mut causes = std::iter::successors(source.source(), |&cause| cause.source());
+        !source.is_timeout() && causes.any(<dyn Error>::is::<hyper::Error>)
+    }
 }
 
 #[derive(Debug, Default)]
