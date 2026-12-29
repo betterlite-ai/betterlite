@@ -1,22 +1,20 @@
-use std::cmp::Reverse;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use cookie_store::Cookie;
+use cookie_store::{Cookie, CookieDomain, CookieExpiration, CookiePath, RawCookie};
+use dec_from_char::DecimalExtended as _;
 use http::Request as HttpRequest;
-use indexmap::IndexMap;
-use reqwest::cookie::CookieStore;
 use reqwest::header::{
     AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, PROXY_AUTHORIZATION,
 };
 use reqwest::{Body, Client, Method, Request, Url};
-use url::Origin;
+use time::{OffsetDateTime, SignedDuration};
 
 use crate::interactions::base::transport::response::header_text;
 use crate::proxy::multipart::{MultipartPart, encode};
+use crate::proxy::redirect::{RedirectCookies, cookie_path, cookie_port};
 use crate::proxy::transport_error::TransportError;
-use crate::proxy::{ProxiedClient, UpstreamResponse, base_builder, policy_builder};
+use crate::proxy::{Follow, ProxiedClient, UpstreamResponse, base_builder, policy_builder};
 
 const SECRET_HEADERS: [HeaderName; 4] = [
     AUTHORIZATION,
@@ -49,55 +47,72 @@ pub struct OutboundRequest {
     pub deadline: Duration,
 }
 
-type Jar = IndexMap<(String, String, String), Cookie<'static>>;
+pub(super) type Stored = (Cookie<'static>, Option<String>, bool);
 
-#[derive(Default)]
-struct RedirectCookies(Mutex<HashMap<Origin, Jar>>);
-
-impl CookieStore for RedirectCookies {
-    fn set_cookies(&self, cookie_headers: &mut dyn Iterator<Item = &HeaderValue>, url: &Url) {
-        let mut jars = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let jar = jars.entry(url.origin()).or_default();
-        for parsed in
-            cookie_headers.filter_map(|header| Cookie::parse(header.to_str().ok()?, url).ok())
-        {
-            let key = (
-                String::from(&parsed.domain),
-                String::from(&parsed.path),
-                parsed.name().to_owned(),
-            );
-            if parsed.is_expired() {
-                jar.shift_remove(&key);
-            } else {
-                jar.insert(key, parsed.into_owned());
-            }
-        }
+pub(super) fn cookie_integer(text: &str) -> Option<i64> {
+    // Unicode 16 added eight decimal blocks after CPython 3.13's Unicode 15.1.
+    let newer = [68928, 71376, 71386, 72688, 90416, 93552, 118_000, 124_401];
+    let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let sign = if text.starts_with('-') { -1 } else { 1 };
+    let mut total = 0_i64;
+    let mut symbols = digits.chars().filter(|ch| *ch != '_');
+    for symbol in symbols.by_ref().take(4_300) {
+        let value = symbol.to_decimal_utf8()?;
+        let zero = u32::from(symbol).checked_sub(u32::from(value))?;
+        (!newer.contains(&zero)).then_some(())?;
+        let digit = i64::from(value).saturating_mul(sign);
+        total = total.saturating_mul(10).saturating_add(digit);
     }
+    (symbols.next().is_none() && !digits.split('_').any(str::is_empty)).then_some(total)
+}
 
-    fn cookies(&self, url: &Url) -> Option<HeaderValue> {
-        let jars = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut matched: Vec<_> = jars
-            .get(&url.origin())?
-            .values()
-            .filter(|cookie| {
-                !cookie.is_expired()
-                    && cookie.matches(url)
-                    && (cookie.secure() != Some(true) || url.scheme() == "https")
-            })
-            .collect();
-        // A stable sort retains cookie creation order for equal paths.
-        matched.sort_by_key(|cookie| Reverse(cookie.path.len()));
-        if matched.is_empty() {
-            return None;
-        }
-        let pairs: Vec<_> = matched
-            .iter()
-            .map(|cookie| format!("{}={}", cookie.name(), cookie.value()))
-            .collect();
-        let mut value = HeaderValue::from_str(&pairs.join("; ")).ok()?;
-        value.set_sensitive(true);
-        Some(value)
+fn attributes<'raw>(text: &'raw str, name: &'raw str) -> impl Iterator<Item = Option<&'raw str>> {
+    text.split(';').skip(1).filter_map(move |field| {
+        let mut pair = field.splitn(2, '=').map(str::trim);
+        pair.next()?.eq_ignore_ascii_case(name).then(|| pair.next())
+    })
+}
+
+fn unquote(value: &str) -> &str {
+    let left = value.strip_prefix('"').unwrap_or(value);
+    let inner = left.strip_suffix('"').unwrap_or(left);
+    inner.trim()
+}
+
+#[must_use]
+pub fn parse_redirect_cookie(text: &str, url: &Url, now: OffsetDateTime) -> Option<Stored> {
+    let mut raw = RawCookie::parse(text.split(';').next()?).ok()?;
+    let first = |name| attributes(text, name).next();
+    raw.set_secure(first("secure").is_some());
+    let mut cookie = Cookie::try_from_raw_cookie(&raw, url).ok()?;
+    for age in attributes(text, "max-age") {
+        let duration = SignedDuration::seconds(cookie_integer(age?)?.max(0));
+        cookie.expires = CookieExpiration::from(now.saturating_add(duration));
     }
+    let number = cookie_integer(unquote(first("version").unwrap_or(Some("0"))?))?;
+    let path = first("path").unwrap_or(Some(""))?;
+    let scope = match (path, number) {
+        ("", 0) => cookie_path(&cookie.path),
+        (_, 2..) if !cookie.expires_by(&now) => return None,
+        ("", _) => cookie_path(&format!("{}/", url.path().rsplit_once('/')?.0)),
+        _ => cookie_path(path),
+    };
+    cookie.path = CookiePath::parse(&scope)?;
+    let host = url.host_str()?;
+    let local = if host.contains('.') { "" } else { ".local" };
+    let mut visible = true;
+    if let Some(domain) = first("domain") {
+        let name = domain?;
+        let suffix = name.strip_prefix('.').unwrap_or(name).to_ascii_lowercase();
+        let matches = format!(".{host}{local}").ends_with(&format!(".{suffix}"));
+        let allowed = matches && (suffix.contains('.') || suffix == "local");
+        (host == suffix || allowed).then_some(())?;
+        visible = matches || number.is_negative();
+        cookie.domain = CookieDomain::Suffix(suffix);
+    }
+    let port = cookie_port(url);
+    let ports = first("port").map(|list| list.unwrap_or(&port).split_whitespace().collect());
+    Some((cookie.into_owned(), ports, visible))
 }
 
 // A key in the URL beats the same key in the explicit params; repeats stay inside their own source.
@@ -138,10 +153,16 @@ impl OutboundRequest {
         let mut scoped = client.clone();
         let builder = base_builder().http1_only();
         scoped.client = policy_builder(builder, &client.policy, client.limits)
-            .cookie_provider(Arc::new(RedirectCookies::default()))
             .build()
             .map_err(TransportError::Build)?;
-        let response = scoped.send_following(self).await?;
+        let jar = RedirectCookies {
+            origins: HashMap::new(),
+            now: OffsetDateTime::now_utc,
+        };
+        let (built, lease) = scoped.lease(self)?;
+        let response = scoped
+            .exchange(built, lease, Follow::Redirects, Some(jar))
+            .await?;
         response.buffered(body_limit).await
     }
 

@@ -15,7 +15,10 @@ use betterlite_http::proxy::multipart::{MultipartPart, encode};
 use betterlite_http::proxy::outbound::RequestBody;
 use betterlite_models::controls::multipart::{self, DEFAULT_MAX_RECURSE_DEPTH as DEPTH};
 use betterlite_sdk::call_wrapper::error::plain_error;
-use http::{HeaderName, HeaderValue, header::AUTHORIZATION};
+use http::{
+    HeaderName, HeaderValue,
+    header::{AUTHORIZATION, CONTENT_TYPE, Entry},
+};
 use indexmap::IndexMap;
 use rand::{RngExt as _, rngs::StdRng};
 use secrecy::ExposeSecret;
@@ -30,12 +33,23 @@ const CUSTOM: &str = "OPENAI_CUSTOM_HEADERS";
 const LIMIT: usize = TransportLimits::DEFAULT.header_bytes;
 const JSON: &str = "application/json";
 const DEFAULTS: [(&str, &str); 2] = [("Accept", JSON), ("Content-Type", JSON)];
+
+fn joined_content_type(head: &HeaderMap) -> Checked<String> {
+    let fields = head
+        .get_all(CONTENT_TYPE)
+        .iter()
+        .map(HeaderValue::to_str)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_error| argument(CUSTOM, "ASCII Content-Type values"))?;
+    Ok(fields.join(", "))
+}
+
 pub(super) fn body(input: &Input, head: &mut HeaderMap, state: &Session) -> Checked<RequestBody> {
-    let kind = head.get_mut("content-type");
-    let Some(header) = kind.filter(|val| val.as_bytes().starts_with(b"multipart/form-data")) else {
+    let value = joined_content_type(head)?;
+    if !value.starts_with("multipart/form-data") {
         let json = serde_json::to_vec(input).map_err(Invalid)?;
         return Ok(RequestBody::Json(json));
-    };
+    }
     let parts: Vec<_> = multipart::serialize_multipart_fields(&convert(input)?, DEPTH)
         .map_err(Invalid)?
         .into_iter()
@@ -46,25 +60,28 @@ pub(super) fn body(input: &Input, head: &mut HeaderMap, state: &Session) -> Chec
             content_type: None,
         })
         .collect();
-    let value = header.to_str().map_err(Invalid)?;
+    let generate = || (state.executor.next_id)().simple().to_string();
     // The SDK checks the literal before HTTPX parses parameter names case-insensitively.
     if value.contains("boundary")
-        && let Some((_, boundary)) = value
+        && let Entry::Occupied(fields) = head.entry(CONTENT_TYPE)
+    {
+        let content_type = fields.get().clone();
+        for field in fields {
+            field.set_sensitive(false);
+        }
+        let boundary = value
             .split(';')
             .filter_map(|parameter| parameter.trim_ascii().split_once('='))
             .find(|(key, _)| key.eq_ignore_ascii_case("boundary"))
-    {
-        let data = encode(boundary.trim_matches('"'), &parts).map_err(transport)?;
-        header.set_sensitive(false);
-        let content_type = header.clone();
+            .map_or_else(generate, |(_, text)| text.trim_matches('"').to_owned());
+        let data = encode(&boundary, &parts).map_err(transport)?;
         return Ok(RequestBody::Bytes { content_type, data });
     }
-    let boundary = (state.executor.next_id)().simple().to_string();
-    let declared = format!("multipart/form-data; boundary={boundary}");
-    let content_type = HeaderValue::try_from(declared).map_err(Invalid)?;
-    head.insert("content-type", content_type.clone());
-    let data = encode(&boundary, &parts).map_err(transport)?;
-    Ok(RequestBody::Bytes { content_type, data })
+    head.remove(CONTENT_TYPE);
+    Ok(RequestBody::Multipart {
+        boundary: generate(),
+        parts,
+    })
 }
 pub(super) async fn send_attempt<T>(
     calls: &Calls<T>,
@@ -210,3 +227,5 @@ pub(in crate::router_call::endpoints) fn moderation_delay(
     let mut random = rng.lock().unwrap_or_else(PoisonError::into_inner);
     Some(backoff.mul_f64(random.random::<f64>().mul_add(-0.25, 1.0)))
 }
+
+mod tests;
