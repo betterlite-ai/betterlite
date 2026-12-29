@@ -230,16 +230,13 @@ impl Visible {
                 .routes
                 .get(name)
                 .is_some_and(|(_, old)| owners.mapping.get(name) == Some(old));
-            let fresh = !previous
-                .claims
-                .contains_key(&(name.clone(), source.clone()));
+            let key = (name.clone(), source.clone());
+            let fresh = !previous.claims.contains_key(&key);
+            let entry = owners.mapping.entry(key.0);
             if fresh && (configuring || matches!(source, Source::Database(_)) || prior_local) {
-                owners.mapping.insert(name.clone(), prefix.clone());
+                entry.insert_entry(prefix.clone());
             } else {
-                owners
-                    .mapping
-                    .entry(name.clone())
-                    .or_insert_with(|| prefix.clone());
+                entry.or_insert_with(|| prefix.clone());
             }
         }
     }

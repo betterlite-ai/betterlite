@@ -1,19 +1,12 @@
 task: B10693
 deviations:
-  - what: >-
-      Retire only the departing server's handlers and routes. Keep surviving
-      owners and replay missing mappings in registration order.
-    why: >-
-      Prefix removal can erase unrelated handlers or leave a deleted upstream
-      callable after alias reuse.
+  - what: Retire only the departing server's handlers and replay missing routes in registration order.
+    why: Prefix removal can erase surviving tools or leave a deleted upstream callable after alias reuse.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2886-L2906
   - what: Hide configured handlers while a database row overrides their ID.
     why: A configured handler could otherwise run under the database server's identity.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L6831-L6860
-  - what: >-
-      Publish a local handler with the identifier that resolves to its owner.
-      Withhold it if all identifiers are ambiguous. Reconcile exact handler
-      names after discovery, including shared prefixes and bare name collisions.
+  - what: Prefer the selected owner's exact operation after reload or discovery. Withhold ambiguous handlers.
     why: Authorization and execution must select the same upstream.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2852-L2864
   - what: Discard an admin specification fetch if its server was removed or replaced.
@@ -22,9 +15,7 @@ deviations:
   - what: Discard staged rows when a newer database reload starts or an admin changes the registry.
     why: An older reload could republish a deleted server.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L6831-L6860
-  - what: >-
-      Stage each configuration load separately and finish publishing before
-      returning. A newer definition supersedes a pending fetch for the same ID.
+  - what: Publish each configured definition with its handlers before returning and discard superseded definitions.
     why: Concurrent loads could lose operations or publish them under another server.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2682-L2697
 kept_bugs: []

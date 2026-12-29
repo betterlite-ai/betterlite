@@ -25,6 +25,7 @@ use betterlite_mcp::oauth_discovery::fetch::{FetchError, FetchedDocument, Metada
 use betterlite_mcp::oauth_metadata_cache::OAuthMetadataCache;
 use betterlite_mcp::openapi_tools::tool::{OpenApiTool, OpenApiToolConfig};
 use betterlite_mcp::openapi_tools::transport::{OpenApiTransport, ProxiedTransport};
+use betterlite_mcp::registry::servers::SharedRegistry;
 use betterlite_mcp::registry_reload::ports::{
     CacheInvalidator, ServerRows, ServerTools, SharedRegistrations, SharedToolOwners, StagedTools,
     ToolChange, ToolListError, ToolLister, ToolRegistrySink,
@@ -140,6 +141,7 @@ pub struct RegistryToolSink {
 
 pub(super) struct ConfigLoad<'load> {
     pub(super) parts: &'load Collaborators,
+    pub(super) servers: SharedRegistry,
     pub(super) staged: Mutex<StagedTools>,
     pub(super) revision: Arc<()>,
 }
