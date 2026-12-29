@@ -1,16 +1,14 @@
-use betterlite_context::non_default_params::{Params, filters::apply_openai_param_overrides};
-use betterlite_models::fireworks_catalog_metadata::{Catalog, MODEL_COST_KEY_PREFIX};
-use betterlite_models::params::{CallType, ParameterPolicy, map_listed_parameters};
-
-use super::super::Value;
 use super::{CompletionFailure, DropParams, Error, INVALID_TYPE, JsonValue, Object, Parameters};
-use super::{FIM_PARAMS, ProviderId, TEXT_PARAMS, check_size, convert, refusal};
+use super::{FIM_PARAMS, Params, ProviderId, TEXT_PARAMS, Value, check_size, convert, refusal};
 use crate::agent_and_diffusion_hosts::inception_fim::InceptionTextCompletionConfig;
 use crate::fireworks_ai_chat_params::mapping::map_openai_params;
 use crate::fireworks_ai_chat_params::supported::supported_openai_params;
 use crate::openai_base_config::{ConfigFamily, Headers, OpenAiConfig, OpenAiSettings};
 use crate::text_completion_policy::{TextCompletionProviderTag as Tag, select_completion_provider};
 use crate::together_ai_chat::{OptionMapping, TogetherAiChatConfig};
+use betterlite_context::non_default_params::filters::apply_openai_param_overrides as overrides;
+use betterlite_models::fireworks_catalog_metadata::{Catalog, MODEL_COST_KEY_PREFIX};
+use betterlite_models::params::{CallType::ChatCompletion, ParameterPolicy, map_listed_parameters};
 
 mod tests;
 
@@ -56,8 +54,7 @@ impl Parameters<'_> {
                 return Ok(input);
             }
         }
-        let options = convert(&mapped)?;
-        Ok(apply_openai_param_overrides(options, &mut input, allowed))
+        Ok(overrides(convert(&mapped)?, &mut input, allowed))
     }
 
     fn together(
@@ -74,22 +71,20 @@ impl Parameters<'_> {
                 settings: OpenAiSettings::default(),
             },
         };
-        let model = self.model;
-        let reader = self.capabilities;
-        let mut names = config.supported_params(model, self.catalog, reader);
+        let mut names = config.supported_params(self.model, self.catalog, self.capabilities);
         if let Some(base) = self.base_model {
-            names.extend(config.supported_params(base, self.catalog, reader));
+            names.extend(config.supported_params(base, self.catalog, self.capabilities));
         }
         self.validate(input, &names, policy)?;
         let mut mapped = Object::new();
         let mapping = OptionMapping {
-            model,
+            model: self.model,
             non_default_params: &convert(input)?,
             optional_params: &mut mapped,
             catalog: self.catalog,
             drop_params,
         };
-        config.map_openai_params(mapping, reader)?;
+        config.map_openai_params(mapping, self.capabilities)?;
         Ok(mapped)
     }
 
@@ -118,9 +113,8 @@ impl Parameters<'_> {
             .map_err(|error| CompletionFailure::new(400, INVALID_TYPE, error.to_string()))?;
         let use_config = self.supported.is_empty() || self.provider == ProviderId::FireworksAi;
         let listed = if use_config { names } else { &[] };
-        let call = CallType::ChatCompletion;
-        let result =
-            map_listed_parameters(listed, self.model, call, &chat, policy).map_err(refusal)?;
+        let result = map_listed_parameters(listed, self.model, ChatCompletion, &chat, policy)
+            .map_err(refusal)?;
         for key in result.dropped_fields {
             input.remove(&key);
         }

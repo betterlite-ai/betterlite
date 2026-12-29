@@ -188,11 +188,9 @@ impl Endpoints {
                 return Python::attach(|py| async_answer(py, AsyncAnswer::Response(body)));
             }
         } else {
-            let answer = self
-                .blocking
-                .blocking_call(&model, Sync::TextCompletion(prompt), args.clone())
-                .await
-                .map_err(failed)?;
+            let call = Sync::TextCompletion(prompt);
+            let send = self.blocking.blocking_call(&model, call, args.clone());
+            let answer = send.await.map_err(failed)?;
             if let SyncAnswer::Response(body) = &answer
                 && let Some(handoff) = chat_handoff(body)
             {

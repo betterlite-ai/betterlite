@@ -264,7 +264,6 @@ impl CompletionRequest {
         Ok(request)
     }
 
-    // every key the provider request would carry must be one the text config supports; controls never reach it
     fn check_params(&self) -> Result<(), CompletionRequestError> {
         for name in self.passthrough.keys() {
             if CONTROL_PARAMS.contains(&name.as_str())
@@ -291,7 +290,6 @@ impl CompletionRequest {
                 )),
             });
         };
-        params.remove("model");
         if self.stream == Some(true) {
             params.remove("stream");
         }
