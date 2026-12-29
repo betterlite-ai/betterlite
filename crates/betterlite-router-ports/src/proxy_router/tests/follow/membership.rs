@@ -1,11 +1,11 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use betterlite_context::bedrock_model::get_bedrock_base_model;
 use betterlite_models::decisions::Json;
 use betterlite_models::identity::azure::is_non_openai_azure_model;
 use betterlite_models::model_registration::{
-    JsonObject, ModelInfoLookup as _, RegistrationEnvironment,
+    JsonObject, ModelInfoLookup as _, ModelRegistry, RegistrationEnvironment,
 };
 use betterlite_models::provider_model_sets::ProviderModelSet;
 use betterlite_models::source::CatalogStore;
@@ -26,7 +26,7 @@ use crate::proxy_router::model_info::{
 };
 use crate::proxy_router::pre_call_inputs::RouterTokenLimits;
 use crate::proxy_router::router::ProxyRouter;
-use crate::proxy_router::{History, Memberships, Retained, live_keys};
+use crate::proxy_router::{History, Memberships, live_keys};
 
 const CACHE: &str = "cache_read_input_token_cost";
 const TIER: &str = "input_cost_per_token_priority";
@@ -110,7 +110,7 @@ fn fill_history(router: &ProxyRouter) {
         .costs()
         .history
         .values()
-        .map(BTreeMap::len)
+        .map(BTreeSet::len)
         .sum::<usize>();
     let mut registry = router.registry.lock().unwrap();
     let filler = (count..20_000)
@@ -123,10 +123,10 @@ fn fill_history(router: &ProxyRouter) {
     drop(registry);
     let full = router.costs();
     assert_eq!(
-        full.history.values().map(BTreeMap::len).sum::<usize>(),
+        full.history.values().map(BTreeSet::len).sum::<usize>(),
         20_000
     );
-    assert!(full.history[&set].contains_key("old-19999"));
+    assert!(full.history[&set].contains("old-19999"));
 }
 
 fn deployment(entries: &str) -> DeploymentSpec {
@@ -211,10 +211,10 @@ fn follow_case_variant_ids() {
     assert_eq!((router.inferred)("extra-id").as_deref(), Some("openai"));
     assert_eq!((router.inferred)("old-openai").as_deref(), Some("openai"));
     let active = &costs.history[&ProviderModelSet::Openrouter];
-    assert!(active.contains_key("stable"));
-    assert!(active.contains_key("fresh"));
-    assert!(active.contains_key("NIGHT-ID"));
-    assert!(active.contains_key("night-id"));
+    assert!(active.contains("stable"));
+    assert!(active.contains("fresh"));
+    assert!(active.contains("NIGHT-ID"));
+    assert!(active.contains("night-id"));
     assert_eq!((router.inferred)("fresh").as_deref(), Some("openrouter"));
     assert_eq!(
         candidates(&router, "fresh"),
@@ -257,7 +257,7 @@ fn follow_base_model_tier(#[case] entries: &str) {
             .costs()
             .history
             .values()
-            .any(|names| names.contains_key("old-19999"))
+            .any(|names| names.contains("old-19999"))
     );
     check_tier(&router, 8);
 }
@@ -311,6 +311,7 @@ fn overlapping_router() -> ProxyRouter {
         r#"{
         "azure/x":{"litellm_provider":"openai","mode":"chat","cache_read_input_token_cost":4},
         "azure/mistral/x":{"litellm_provider":"openai","mode":"chat","cache_read_input_token_cost":5},
+        "cohere/mistral/x":{"litellm_provider":"cohere_chat","mode":"chat","cache_read_input_token_cost":7},
         "cohere/x":{"litellm_provider":"cohere","mode":"chat","cache_read_input_token_cost":6}
     }"#,
     );
@@ -337,6 +338,8 @@ fn follow_overlapping_prefixes() {
     check_cache(&router, None, 4);
     let nested = router.model_info("azure/mistral/x", None).unwrap();
     assert_eq!(nested[CACHE], Json::Number(Number::from(5_u64)));
+    let chat = router.model_info("cohere/mistral/x", None).unwrap();
+    assert_eq!(chat[CACHE], Json::Number(Number::from(7_u64)));
 }
 
 #[test]
@@ -446,7 +449,13 @@ fn follow_exact_ids_and_prefixes() {
     let mut malformed = deployment(AZURE);
     malformed.litellm_params.clear();
     catalog.push(malformed);
-    let active = live_keys(&catalog, &router.costs().history, &Memberships::new());
+    let costs = router.costs();
+    let active = live_keys(
+        &catalog,
+        &costs.history,
+        &ModelRegistry::default(),
+        &costs.map.vertex,
+    );
     assert!(active.contains("keep"));
     assert!(active.contains("responses/keep"));
     assert!(active.contains("openrouter/keep"));
@@ -458,23 +467,23 @@ fn follow_exact_ids_and_prefixes() {
 #[test]
 fn follow_history_bounds() {
     let mut history = History {
-        sets: Retained::new(),
+        sets: Memberships::new(),
         count: 19_998,
         bytes: 0x01FF_FFFD,
     };
     let provider = ProviderModelSet::Openrouter;
-    assert!(history.insert(provider, "\u{e9}", true));
-    assert!(history.insert(provider, "\u{e9}", true));
+    assert!(history.insert(provider, "\u{e9}"));
+    assert!(history.insert(provider, "\u{e9}"));
     assert_eq!(history.bytes, 0x01FF_FFFF);
-    assert!(!history.insert(ProviderModelSet::Cohere, "\u{e9}", true));
-    assert!(history.insert(provider, "a", true));
+    assert!(!history.insert(ProviderModelSet::Cohere, "\u{e9}"));
+    assert!(history.insert(provider, "a"));
     assert_eq!(history.count, 20_000);
     assert_eq!(history.bytes, 0x0200_0000);
-    assert!(history.insert(provider, "a", true));
-    assert!(!history.insert(provider, "", true));
+    assert!(history.insert(provider, "a"));
+    assert!(!history.insert(provider, ""));
     assert_eq!(history.sets[&provider].len(), 2);
     history.count = 20_001;
-    assert!(!history.insert(provider, "", true));
+    assert!(!history.insert(provider, ""));
 }
 
 #[test]
@@ -642,10 +651,8 @@ fn follow_inherited_id_collision() {
         candidates(&router, "fresh"),
         BTreeSet::from(["wild".to_owned()])
     );
-    assert!(router.costs().history[&ProviderModelSet::Openrouter].contains_key("night-id"));
-    assert!(
-        router.costs().history[&ProviderModelSet::OpenAiChatCompletion].contains_key("NIGHT-ID")
-    );
+    assert!(router.costs().history[&ProviderModelSet::Openrouter].contains("night-id"));
+    assert!(router.costs().history[&ProviderModelSet::OpenAiChatCompletion].contains("NIGHT-ID"));
     fill_history(&router);
     swap(&router, r#"{"next":{"litellm_provider":"openai"}}"#);
     assert_eq!(
@@ -665,7 +672,7 @@ fn follow_reactivated_history() {
     upsert(&router, NIGHT);
     let costs = router.costs();
     assert!(!costs.history.contains_key(&ProviderModelSet::Groq));
-    assert!(costs.history[&ProviderModelSet::Openrouter].contains_key("fresh"));
+    assert!(costs.history[&ProviderModelSet::Openrouter].contains("fresh"));
     assert_eq!(
         candidates(&router, "fresh"),
         BTreeSet::from(["wild".to_owned()])
@@ -715,7 +722,7 @@ fn follow_alias_routes() {
     );
     let expected = BTreeSet::from(["wild".to_owned()]);
     assert_eq!(candidates(&router, "new-alias"), expected);
-    assert!(!router.costs().history[&ProviderModelSet::Openrouter].contains_key("taken"));
+    assert!(!router.costs().history[&ProviderModelSet::Openrouter].contains("taken"));
     swap(&router, "{}");
     assert_eq!(candidates(&router, "new-alias"), expected);
     assert_eq!((router.inferred)("clip").as_deref(), Some("vertex_ai"));
@@ -826,15 +833,15 @@ fn follow_full_registry(#[case] catalog: &str) {
             .costs()
             .history
             .values()
-            .map(BTreeMap::len)
+            .map(BTreeSet::len)
             .sum::<usize>(),
         20_000
     );
     upsert(&router, &NIGHT.replace("fresh", "zebra"));
     let costs = router.costs();
     let active = &costs.history[&ProviderModelSet::Openrouter];
-    assert!(active.contains_key("zebra"));
-    assert!(active.contains_key("night-id"));
+    assert!(active.contains("zebra"));
+    assert!(active.contains("night-id"));
     let expected = BTreeSet::from(["wild".to_owned()]);
     assert_eq!(candidates(&router, "zebra"), expected);
     swap(&router, "{}");

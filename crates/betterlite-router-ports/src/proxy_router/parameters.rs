@@ -8,7 +8,7 @@ use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::price_fields::PriceFields;
 use betterlite_models::provider_model_sets::ProviderModelSet as Set;
 
-use super::{Memberships, Retained};
+use super::Memberships;
 
 // The bare-name branches of get_llm_provider run in this order even across catalog generations.
 const INFERENCE: &[(Set, &str)] = &[
@@ -38,19 +38,19 @@ const INFERENCE: &[(Set, &str)] = &[
     (Set::GradientAi, "gradient_ai"),
 ];
 
+pub(super) fn explicit(model: &str) -> bool {
+    model
+        .split_once('/')
+        .is_some_and(|(prefix, _)| prefix.parse::<ProviderId>().is_ok())
+}
+
 pub(super) fn refresh_name(catalog: &mut ModelCatalog, sets: &Memberships, model: &str) {
-    // Explicit prefixes resolve before bare names, including the Mistral entries Azure checks.
-    if let Some((prefix, _)) = model.split_once('/')
-        && prefix.parse::<ProviderId>().is_ok()
-    {
+    if explicit(model) {
         return;
     }
-    let current = catalog
-        .entries
-        .get(model)
-        .map(|row| row.fields.metadata.litellm_provider.as_str());
+    let current = catalog.entries.get(model);
     for &(set, provider) in INFERENCE {
-        if current == Some(provider) {
+        if current.is_some_and(|row| row.fields.metadata.litellm_provider == provider) {
             break;
         }
         if sets.get(&set).is_some_and(|names| names.contains(model)) {
@@ -60,50 +60,37 @@ pub(super) fn refresh_name(catalog: &mut ModelCatalog, sets: &Memberships, model
     }
 }
 
-fn hint<'view>(
-    catalog: &'view mut ModelCatalog,
-    name: &str,
-    provider: &str,
-) -> &'view mut CatalogEntry {
-    let entry = catalog
-        .entries
-        .entry(name.to_owned())
-        .or_insert_with(|| CatalogEntry {
-            name: name.to_owned(),
-            fields: ModelFields::default(),
-            prices: PriceFields::default(),
-        });
+fn hint<'map>(map: &'map mut ModelCatalog, name: &str, provider: &str) -> &'map mut CatalogEntry {
+    let slot = map.entries.entry(name.to_owned());
+    let entry = slot.or_insert_with(|| CatalogEntry {
+        name: name.to_owned(),
+        fields: ModelFields::default(),
+        prices: PriceFields::default(),
+    });
     provider.clone_into(&mut entry.fields.metadata.litellm_provider);
     entry
 }
 
-fn private_key(catalog: &ModelCatalog, index: &mut usize) -> String {
-    // An explicit provider prefix never participates in bare-name inference.
-    loop {
-        let candidate = format!("cohere_chat/{index}");
-        *index = index.saturating_add(1);
-        if !catalog.entries.contains_key(&candidate) {
-            return candidate;
-        }
-    }
-}
-
 // Prefix checks use metadata aliases. Keep their targets separate from mutable bare-name inference.
-fn prefix_members(catalog: &mut ModelCatalog, source: &ModelCatalog, history: &Retained) {
+fn prefix_members(catalog: &mut ModelCatalog, source: &ModelCatalog, history: &Memberships) {
     let chat = history.get(&Set::CohereChat);
     catalog.lookup.clone_from(&source.lookup);
     let mut targets = BTreeMap::new();
     let mut index = 0_usize;
-    let aliases = chat.into_iter().flat_map(BTreeMap::keys);
+    let aliases = chat.into_iter().flatten();
     for name in source.lookup.keys().chain(aliases) {
         let row = source.metadata(name);
-        let cohere = chat.is_some_and(|names| names.contains_key(name));
+        let cohere = chat.is_some_and(|names| names.contains(name));
         if !cohere && catalog.metadata(name) == row {
             continue;
         }
         let canonical = row.map_or(name.as_str(), |model| model.model);
         let target = targets.entry((canonical, cohere)).or_insert_with(|| {
-            let key = private_key(catalog, &mut index);
+            let mut key = format!("cohere_chat/{index}");
+            while catalog.entries.contains_key(&key) {
+                index = index.saturating_add(1);
+                key = format!("cohere_chat/{index}");
+            }
             if let Some(original) = source.entries.get(canonical) {
                 catalog.entries.insert(key.clone(), original.clone());
             }
@@ -131,17 +118,17 @@ pub(super) fn expanded(source: &ModelCatalog) -> ModelCatalog {
     catalog
 }
 
-pub(super) fn provider_catalog(source: &ModelCatalog, history: &Retained) -> ModelCatalog {
+pub(super) fn provider_catalog(source: &ModelCatalog, history: &Memberships) -> ModelCatalog {
     let mut catalog = expanded(source);
     catalog.generalizations =
         CatalogGeneralizations::install(source.generalizations.rules.clone()).0;
     for &(set, provider) in INFERENCE.iter().rev() {
-        for name in history.get(&set).into_iter().flat_map(BTreeMap::keys) {
+        for name in history.get(&set).into_iter().flatten() {
             hint(&mut catalog, name, provider);
         }
     }
     if let Some(keys) = history.get(&Set::MistralChat) {
-        for key in keys.keys().filter(|key| key.starts_with("mistral/")) {
+        for key in keys.iter().filter(|key| key.starts_with("mistral/")) {
             hint(&mut catalog, key, "mistral");
         }
     }

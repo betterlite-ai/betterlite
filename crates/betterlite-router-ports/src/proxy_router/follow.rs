@@ -4,8 +4,6 @@ use std::sync::{Arc, PoisonError};
 
 use betterlite_context::bedrock_model::get_bedrock_base_model;
 use betterlite_models::catalog::ModelCatalog;
-use betterlite_models::lookup::cost_map_keys::cost_map_backend_model;
-use betterlite_models::model_metadata_resolution::names::apply_aliases;
 use betterlite_models::model_registration::error::RegistrationWarning;
 use betterlite_models::model_registration::{ModelRegistry, RegistrationEnvironment};
 use betterlite_models::resolution::ResolutionContext;
@@ -33,10 +31,10 @@ use super::construction::{
     ConfigPolicy, NO_FETCH, NoFetch, NoFetchError, RouterCosts, registered_cost_map,
 };
 use super::error::ProxyRouterError;
-use super::memberships;
 use super::model_info::{RouterMetadata, RouterModelInfo, live_snapshot::LiveCostSnapshot};
 use super::parameters::{provider_catalog, refresh_name};
 use super::router::ProxyRouter;
+use super::{lookup_names, memberships};
 
 type UpdateError = CatalogError<NoFetchError>;
 type Environment<'call, 'resolution> =
@@ -68,8 +66,7 @@ pub(super) fn follow_snapshot(
         .write()
         .unwrap_or_else(PoisonError::into_inner);
     let prior = &router.costs().history;
-    let sets = &next.provider_sets.sets;
-    let history = memberships(prior, sets, &published);
+    let history = memberships(prior, &next, &published, &snapshot.cost_map.vertex);
     let live = LiveCostSnapshot::new(None, MODEL_INFO_CAPACITY);
     let lookup = RouterModelInfo {
         cost_map: &snapshot.cost_map,
@@ -171,37 +168,31 @@ async fn replay_price(
     spec: &DeploymentSpec,
     view: &mut Replay<'_>,
 ) -> Result<(), DeploymentPricingError<NoFetchError>> {
-    let target = Deployment::read(&spec.litellm_params, &spec.model_info)?.target;
-    let tier = cost_map_backend_model(&spec.litellm_params, &spec.model_info);
-    let candidates = [Some(target.model), tier, target.model_id];
-    for model in candidates.into_iter().flatten() {
-        let mut name = model.to_owned();
-        let mut provider = target.custom_llm_provider.map(str::to_owned);
-        apply_aliases(&mut name, &mut provider, &view.snapshot.cost_map.vertex);
+    let deployment = Deployment::read(&spec.litellm_params, &spec.model_info)?;
+    for name in lookup_names(&deployment, &view.snapshot.cost_map.vertex) {
         refresh_name(&mut view.providers, &registry.provider_sets.sets, &name);
     }
-    let registration = RouterModelInfo {
-        resolution: &view.resolution(),
-        ..*environment.lookup
-    };
-    let active = RegistrationEnvironment {
-        lookup: &registration,
-        ..*environment
-    };
     // BackendSource otherwise folds the declaration into both backend names before lookup.
     let mut params = Cow::Borrowed(&spec.litellm_params);
-    let metadata = if let Some(provider) = target.custom_llm_provider {
-        params.to_mut().shift_remove("custom_llm_provider");
-        RouterMetadata::Declared(provider.to_owned())
-    } else {
-        RouterMetadata::CostMapOnly
-    };
-    let lookup = RouterModelInfo {
+    let target = deployment.target;
+    let metadata = target
+        .custom_llm_provider
+        .map_or(RouterMetadata::CostMapOnly, |provider| {
+            params.to_mut().shift_remove("custom_llm_provider");
+            RouterMetadata::Declared(provider.to_owned())
+        });
+    let mut lookup = RouterModelInfo {
+        resolution: &view.resolution(),
         metadata: &metadata,
-        ..registration
+        ..*environment.lookup
     };
     let payload =
         deployment_cost_payload(&params, &spec.model_info, registry, &lookup, pricing).await?;
+    lookup.metadata = environment.lookup.metadata;
+    let active = RegistrationEnvironment {
+        lookup: &lookup,
+        ..*environment
+    };
     register_in_cost_map(registry, &active, pricing, &target, &payload).await
 }
 

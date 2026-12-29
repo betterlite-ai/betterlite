@@ -23,6 +23,7 @@ use betterlite_router::deployment_model_info::metadata::{
 use futures_util::FutureExt as _;
 
 use super::construction::RouterCosts;
+use super::parameters::explicit;
 use super::router::ProxyRouter;
 use live_snapshot::LiveCostSnapshot;
 use record::{RecordTables, full_model_info};
@@ -218,7 +219,13 @@ async fn router_model_info(
         api_base: None,
         api_key: None,
     };
-    let resolution = costs.resolution(&router.lookup);
+    let mut resolution = costs.resolution(&router.lookup);
+    // A provider-qualified capability lookup reads current metadata, independent of historical hints.
+    if custom_llm_provider.is_some()
+        || (explicit(model) && !model.starts_with("azure/") && !model.starts_with("cohere/"))
+    {
+        resolution.catalog = &costs.snapshot.catalog;
+    }
     let static_cost = snapshot.entries.as_deref().unwrap_or(&costs.map.entries);
     let tables = ModelInfoTables {
         record: RecordTables {

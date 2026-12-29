@@ -32,7 +32,7 @@ use super::error::ProxyRouterError;
 use super::model_info::RouterModelInfo;
 use super::parameters::provider_catalog;
 use super::parts::RouterParts;
-use super::{Retained, memberships};
+use super::{Memberships, memberships};
 
 // Registration must settle without downloading while the registry is locked.
 #[derive(Debug, thiserror::Error)]
@@ -178,7 +178,7 @@ pub(super) fn build_catalog(
 }
 
 pub struct RouterCosts {
-    pub history: Retained,
+    pub history: Memberships,
     pub providers: ModelCatalog,
     pub snapshot: Arc<CatalogSnapshot>,
     pub map: Arc<ModelCostMap>,
@@ -201,7 +201,7 @@ impl RouterCosts {
 pub(super) fn registered_cost_map(
     registry: &ModelRegistry,
     snapshot: Arc<CatalogSnapshot>,
-    previous: &Retained,
+    previous: &Memberships,
     catalog: &DeploymentCatalog,
 ) -> Result<Arc<RouterCosts>, ProxyRouterError> {
     let bytes = serde_json::to_vec(&registry.model_cost)?;
@@ -209,8 +209,7 @@ pub(super) fn registered_cost_map(
     let vertex = VertexModelSets::build(&entries);
     let cost_map = ModelCostMap { entries, vertex };
     let fast_mode: RawCatalog = serde_json::from_slice(&bytes)?;
-    let sets = &registry.provider_sets.sets;
-    let history = memberships(previous, sets, catalog);
+    let history = memberships(previous, registry, catalog, &cost_map.vertex);
     let providers = provider_catalog(&snapshot.catalog, &history);
     Ok(Arc::new(RouterCosts {
         history,
