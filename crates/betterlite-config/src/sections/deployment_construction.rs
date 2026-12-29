@@ -240,22 +240,22 @@ fn parameter_flags(
     params: RawParams,
     lookup: &dyn EnvironmentLookup,
 ) -> Result<ParameterFlags, ConfigError> {
-    let flag = |value, key: &str| {
-        resolve_flag(
-            value,
-            &format!("model_list.{index}.litellm_params.{key}"),
-            lookup,
-        )
-    };
+    let prefix = format!("model_list.{index}.litellm_params");
     Ok(ParameterFlags {
-        allow_keepalive_override: flag(
+        allow_keepalive_override: resolve_flag(
             params.allow_keepalive_override,
-            "allow_client_keepalive_override",
+            &format!("{prefix}.allow_client_keepalive_override"),
+            lookup,
         )?,
-        use_in_pass_through: flag(params.use_in_pass_through, "use_in_pass_through")?,
-        merge_reasoning_content: flag(
+        use_in_pass_through: resolve_flag(
+            params.use_in_pass_through,
+            &format!("{prefix}.use_in_pass_through"),
+            lookup,
+        )?,
+        merge_reasoning_content: resolve_flag(
             params.merge_reasoning_content,
-            "merge_reasoning_content_in_choices",
+            &format!("{prefix}.merge_reasoning_content_in_choices"),
+            lookup,
         )?,
     })
 }
