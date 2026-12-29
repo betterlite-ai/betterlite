@@ -11,6 +11,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::fallback_attempts::hops::HopSource as _;
+use betterlite_router::fallback_categories::contracts::FallbackTarget as PolicyTarget;
 use betterlite_router::fallback_plans::attempts::AttemptedTargets;
 use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::router_runtime_settings::applied::AppliedSettings;
@@ -31,7 +32,7 @@ use super::support::{
     Cooling, Services, chat_request, cooled_walk, entry, lock, parts, server_error, text,
     two_deployments, with_backup,
 };
-use crate::completion_ports::chains::{ParsedChains, resolve};
+use crate::completion_ports::chains::{OrderCache, ParsedChains, resolve};
 use crate::completion_ports::errors::{EXCLUDED_IDS, integer, object};
 use crate::completion_ports::fallback_helpers::{AttemptKind, Source};
 use crate::completion_ports::fallback_support::NameTables;
@@ -639,6 +640,17 @@ async fn malformed_chains_are_bad_requests(#[case] chains: [&str; 3], #[case] fi
 }
 
 #[tokio::test(start_paused = true)]
+async fn deadline_uses_injected_start() {
+    let mut adapter = cooled_walk(two_deployments(), Arc::new(Services));
+    let start = Instant::now();
+    Arc::get_mut(&mut adapter.config).unwrap().calls.clock = Box::new(move || start);
+    advance(Duration::from_secs(30)).await;
+    let plan = adapter.timeout_plan(&AppliedSettings::default()).unwrap();
+    let remaining = plan.remaining(Instant::now().into_std()).unwrap();
+    assert_eq!(remaining, Duration::from_secs(570));
+}
+
+#[tokio::test(start_paused = true)]
 async fn fallback_deadline_uses_the_retry_clock() {
     let adapter = cooled_walk(two_deployments(), Arc::new(Services));
     advance(Duration::from_secs(3600)).await;
@@ -659,6 +671,28 @@ fn fallback_deadline_preserves_the_typed_timeout_cause() {
         error.routing_timeout.as_deref(),
         Some(TimeoutError::OutOfRange { .. })
     ));
+}
+
+#[test]
+fn ordered_hops_share_storage() {
+    let mut cache = OrderCache::default();
+    let levels = [Some(2), Some(4), Some(7), None].map(|target_order| PolicyTarget {
+        model: "web".to_owned(),
+        target_order,
+        excluded_deployment_ids: Vec::new(),
+    });
+    let first = cache.remaining(&levels);
+    let [_, tail @ ..] = &levels;
+    let second = cache.remaining(tail);
+    assert!(Arc::ptr_eq(&first.targets, &second.targets));
+    assert_eq!(first.targets.len(), 3);
+    assert_eq!(first.offset, 0);
+    assert_eq!(second.offset, 1);
+    let next = second.targets.get(second.offset).unwrap();
+    assert_eq!(
+        serde_json::to_string(next).unwrap(),
+        r#"{"model":"web","_target_order":4}"#
+    );
 }
 
 #[test]

@@ -20,10 +20,11 @@ use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_sdk::router_generic::RouterGenericParts;
 use betterlite_sdk::router_generic::ports::{MessagesCall, MessagesEntry, RefusalChecks};
 
-use super::CallSource;
+use super::call_source;
 use super::error::{MessagesSetup, RouterCallsError};
 use crate::app::inference::router_completion::{RouterPortError, RouterSeam};
 use crate::messages_call::cached::routed::CachedMessagesEntry;
+use crate::proxy_router::handle::RouterHandle;
 use crate::routes::anthropic_messages::gateway::GatewayRouterMessages;
 use crate::routing::fallback_attempts::{FallbackAccess, FallbackBudget};
 use crate::routing::retry_policy;
@@ -50,10 +51,7 @@ pub(super) fn call_ports(
     seam: &RouterSeam<'_>,
     completion: &RouterCompletion,
 ) -> Result<CallPorts, RouterCallsError> {
-    let source: Arc<dyn RouterSource> = Arc::new(CallSource {
-        router: Arc::clone(&seam.router),
-        executor: Arc::clone(&state.executor),
-    });
+    let source: Arc<dyn RouterSource> = Arc::<RouterHandle>::clone(&seam.router);
     let fallbacks = Arc::new(fallbacks_config(state, seam)?);
     let ports = messages_ports(state, seam, &source, Arc::clone(&fallbacks))?;
     let generic = RouterGenericParts {
@@ -141,6 +139,7 @@ fn fallbacks_config(
     });
     let retries = retry_policy::resolve(&sections.retry_policy);
     Ok(FallbacksConfig {
+        calls: call_source(&state.executor),
         policies: retries.policies,
         num_retries: retries.num_retries,
         backoff: retries.backoff,

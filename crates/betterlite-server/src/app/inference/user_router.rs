@@ -27,13 +27,14 @@ use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::search_tool_routing::entry::{SearchToolEntry, search_tools_from_value};
 use betterlite_router_ports::completion_ports::fallbacks::{FallbacksAdapter, FallbacksConfig};
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
+use betterlite_router_ports::router_source::draw_random;
 use betterlite_sdk::router_completion::ports::FallbackRuns;
 use rand::rngs::StdRng;
 use tokio::task::JoinSet;
 
 use self::admission::{load_config, router_parts};
 use self::error::UserRouterError;
-use crate::app::inference::router_calls::{CallSource, RouterCalls, calls_over, draw_random};
+use crate::app::inference::router_calls::{RouterCalls, call_source, calls_over};
 use crate::app::inference::router_completion::{RouterPortError, RouterSeam, assemble_completion};
 use crate::health_access_and_connections::credential_scope::reject_os_environ_references;
 use crate::proxy_router::handle::RouterHandle;
@@ -217,6 +218,7 @@ fn search_fallbacks(
         model_group: BTreeMap::new(),
     };
     let config = FallbacksConfig {
+        calls: call_source(&state.executor),
         policies,
         num_retries: 0,
         backoff: retry_policy::resolve(&sections.retry_policy).backoff,
@@ -231,10 +233,7 @@ fn search_fallbacks(
         services,
     };
     Ok(FallbacksAdapter {
-        source: Arc::new(CallSource {
-            router: Arc::clone(&seam.router),
-            executor: Arc::clone(&state.executor),
-        }),
+        source: Arc::<RouterHandle>::clone(&seam.router),
         config: Arc::new(config),
     })
 }

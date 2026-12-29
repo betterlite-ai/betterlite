@@ -10,6 +10,8 @@ use betterlite_core::api::user_router_ports::UserRouterPorts as _;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
+use rand::rngs::StdRng;
+use rand::{Rng as _, SeedableRng as _};
 
 use crate::api::rerank_routes::UserRerank;
 use crate::api::rerank_routes::handler::rerank_args;
@@ -43,6 +45,30 @@ async fn source_for(proxy: SocketAddr, user: SocketAddr) -> UserRouterSource {
         .await
         .insert("COHERE_API_BASE".to_owned(), format!("http://{user}"));
     UserRouterSource { state }
+}
+
+#[tokio::test]
+async fn rerank_forks_the_server_rng() {
+    let source = UserRouterSource {
+        state: state_from("model_list: []", &BTreeMap::new()),
+    };
+    let user = source
+        .build_for_call(serde_json::from_str("{}").unwrap())
+        .await
+        .unwrap();
+    let random = &source.state.executor.random;
+    let mut expected = StdRng::seed_from_u64(83);
+    *random.lock().unwrap() = expected.clone();
+    let data = serde_json::from_str(
+        r#"{"model":"missing","query":"q","documents":["a"],"num_retries":0}"#,
+    )
+    .unwrap();
+    let caller = master_caller().principal.source_key.0.unwrap();
+    user.arerank(rerank_args(&data).unwrap(), &caller)
+        .await
+        .unwrap_err();
+    let _fork = StdRng::from_rng(&mut expected);
+    assert_eq!(random.lock().unwrap().next_u64(), expected.next_u64());
 }
 
 #[tokio::test]

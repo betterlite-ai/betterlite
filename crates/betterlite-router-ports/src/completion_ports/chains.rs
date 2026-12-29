@@ -3,7 +3,10 @@ use std::collections::btree_map::Entry;
 use std::sync::Arc;
 
 use betterlite_config::sections::fallback_plans::Settings;
-use betterlite_config::sections::fallback_plans::chains::{FallbackChainEntry, FallbackTarget};
+use betterlite_config::sections::fallback_plans::chains::{
+    FallbackChainEntry, FallbackTarget, ParameterizedTarget,
+};
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
 use betterlite_models::decisions::Json;
@@ -20,12 +23,60 @@ use betterlite_router::fallback_plans::chains::ProviderNames;
 use betterlite_router::fallback_plans::plan::resolve_chain;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::types::{FallbackRun, RouterError};
+use indexmap::IndexMap;
 
 use super::error_classes::context;
 use super::fallback_helpers::{AttemptKind, Source};
 
 pub(super) type Targets = Arc<[FallbackTarget]>;
 type Entries = Option<Arc<[FallbackChainEntry]>>;
+
+#[derive(Default)]
+pub(super) struct Ordered {
+    pub(super) targets: Targets,
+    pub(super) offset: usize,
+}
+
+#[derive(Default)]
+pub(super) struct OrderCache {
+    groups: BTreeMap<String, (Vec<i64>, Targets)>,
+}
+
+impl OrderCache {
+    pub(super) fn remaining(&mut self, plan: &[PolicyTarget]) -> Ordered {
+        let Some(first) = plan.first() else {
+            return Ordered::default();
+        };
+        let Some(start) = first.target_order else {
+            return Ordered::default();
+        };
+        let levels = plan.iter().filter_map(|target| target.target_order);
+        let (orders, targets) = self.groups.entry(first.model.clone()).or_default();
+        let offset = orders.partition_point(|level| *level < start);
+        // A team or alias change can give the same group a different set of orders.
+        if orders.iter().skip(offset).copied().eq(levels.clone()) {
+            return Ordered {
+                targets: Arc::clone(targets),
+                offset,
+            };
+        }
+        *orders = levels.collect();
+        *targets = orders
+            .iter()
+            .map(|level| {
+                let order = (String::from("_target_order"), JsonValue::from(*level));
+                FallbackTarget::Parameters(ParameterizedTarget {
+                    model: first.model.clone(),
+                    parameters: IndexMap::from([order]),
+                })
+            })
+            .collect();
+        Ordered {
+            targets: Arc::clone(targets),
+            offset: 0,
+        }
+    }
+}
 
 // The three chains one request walks; None is a chain the request and the router both leave unset.
 #[derive(Clone)]

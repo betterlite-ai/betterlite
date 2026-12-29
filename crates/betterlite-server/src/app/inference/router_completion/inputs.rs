@@ -29,6 +29,7 @@ use betterlite_tokenizer::count::Counter;
 use super::settings::chains_json;
 use super::tool_calls::CallerToolCalls;
 use super::{RouterPortError, RouterSeam};
+use crate::app::inference::router_calls::call_source;
 use crate::proxy_router::handle::RouterHandle;
 use crate::routing::fallback_attempts::{FallbackAccess, FallbackBudget};
 use crate::routing::io_token_limits::Runtime as RoutingRuntime;
@@ -167,6 +168,7 @@ impl Inputs {
             state: Arc::downgrade(state),
         }));
         FallbacksConfig {
+            calls: call_source(&state.executor),
             policies: retries.policies,
             num_retries: retries.num_retries,
             backoff: retries.backoff,

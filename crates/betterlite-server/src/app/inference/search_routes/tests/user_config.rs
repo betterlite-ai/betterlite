@@ -336,6 +336,7 @@ async fn user_search_uses_its_own_fallback_chain(#[case] primary: &str) {
 
 #[rstest]
 #[case::mixed(r#"["missing",{"primary":["web"]}]"#)]
+#[case::unmatched_object(r#"["web",{"model":"missing"}]"#)]
 #[case::nested(r#"[{"primary":[{"model":"secondary","fallbacks":[{"secondary":["web"]}]}]}]"#)]
 #[tokio::test]
 async fn request_mapping_resolves_the_selected_group(#[case] fallbacks: &str) {

@@ -28,7 +28,6 @@ use betterlite_sdk::router_completion::types::{
     AsyncAnswer, AsyncAttempt, FallbackRun, RouterChains, RouterError, SyncAnswer, SyncAttempt,
 };
 use rand::rngs::StdRng;
-use tokio::time::Instant;
 
 use super::chains::ParsedChains;
 use super::errors::text;
@@ -40,10 +39,11 @@ use super::routing_helpers::stamped_attempts;
 use super::successors::Successors;
 use crate::call_ports::chains::chain_json;
 use crate::call_ports::fallbacks::WalkErrors;
-use crate::router_source::RouterSource;
+use crate::router_source::{CallSource, RouterSource};
 
 // B310's retry and fallback walk settings, the access and budget gates, and the router timeouts.
 pub struct FallbacksConfig {
+    pub calls: CallSource,
     pub policies: RetryPolicies,
     pub num_retries: i64,
     pub backoff: BackoffSettings,
@@ -89,7 +89,7 @@ impl FallbacksAdapter {
         applied: &AppliedSettings,
     ) -> Result<TimeoutPlan, RouterError> {
         TimeoutPlan::new(
-            Instant::now().into_std(),
+            (self.config.calls.clock)().into_std(),
             &applied.router_timeouts(self.config.timeouts),
             &RequestTimeouts::default(),
             &DeploymentTimeouts::default(),
@@ -159,7 +159,7 @@ impl FallbacksAdapter {
             chains,
         });
         let start = WalkStart {
-            random: self.source.fallback_random()?,
+            random: (self.config.calls.random)(),
             resumed,
         };
         let retain_facts = errors.is_none();

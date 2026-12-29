@@ -17,20 +17,16 @@ mod tests;
 mod vector;
 
 use self::assistants::AssistantAdapter;
-use crate::proxy_router::handle::RouterHandle;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_router_ports::call_ports::call_types::vector::VectorAdapter;
 use betterlite_router_ports::call_ports::call_types::{Owners, call_types};
 use betterlite_router_ports::call_ports::fallbacks::BlockingFallbacksAdapter;
 use betterlite_router_ports::call_ports::pre_call::{PreCallChecksAdapter, PreCallConfig};
-use betterlite_router_ports::proxy_router::router::ProxyRouter;
-use betterlite_router_ports::router_source::{NoRouter, RouterSource};
+use betterlite_router_ports::router_source::{CallSource, draw_random};
 use betterlite_sdk::router_call_types::RouterCallTypes;
-use betterlite_sdk::router_completion::types::RouterError;
 use betterlite_server_ops::semantic_cache::routed::RoutedEmbeddings;
-use rand::SeedableRng as _;
-use rand::rngs::StdRng;
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
+use tokio::time::Instant;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_models::resolution::CatalogTables;
@@ -263,26 +259,10 @@ fn video_client(state: &ServerState) -> Result<VideoClient, RouterCallsError> {
     })
 }
 
-pub(super) struct CallSource {
-    pub(super) router: Arc<RouterHandle>,
-    pub(super) executor: Arc<ChatExecutor>,
-}
-
-impl RouterSource for CallSource {
-    fn current(&self) -> Result<Arc<ProxyRouter>, NoRouter> {
-        self.router.current()
+pub(super) fn call_source(executor: &Arc<ChatExecutor>) -> CallSource {
+    let shared = Arc::clone(executor);
+    CallSource {
+        clock: Box::new(Instant::now),
+        random: Box::new(move || draw_random(&shared)),
     }
-
-    fn fallback_random(&self) -> Result<StdRng, RouterError> {
-        Ok(draw_random(&self.executor))
-    }
-}
-
-// Fork the server RNG before awaiting a provider, so concurrent calls never hold its lock.
-pub(super) fn draw_random(executor: &ChatExecutor) -> StdRng {
-    let mut rng = executor
-        .random
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    StdRng::from_rng(&mut *rng)
 }

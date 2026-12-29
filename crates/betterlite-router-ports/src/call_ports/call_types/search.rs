@@ -13,7 +13,9 @@ use betterlite_router::fallback_attempts::engine::{
 use betterlite_router::fallback_attempts::error::FallbackError;
 use betterlite_router::fallback_attempts::hops::HopSource;
 use betterlite_router::fallback_attempts::metadata::request_metadata;
-use betterlite_router::fallback_attempts::targets::update_kwargs_before_fallbacks;
+use betterlite_router::fallback_attempts::targets::{
+    has_client_fallback_format, update_kwargs_before_fallbacks,
+};
 use betterlite_router::fallback_plans::chains::{ProviderNames, resolve_for_lookup_groups};
 use betterlite_router::fallback_plans::groups::{
     fallback_lookup_groups, fallbacks_disabled_for_request,
@@ -45,6 +47,7 @@ pub(super) struct SearchAdapter {
 type Chain = Option<Vec<FallbackChainEntry>>;
 struct Successors {
     ordinary: Chain,
+    client_format: bool,
     window: Chain,
     policy: Chain,
 }
@@ -56,7 +59,7 @@ impl Successors {
         names: &ProviderNames<'_>,
     ) -> Option<Vec<&FallbackTarget>> {
         let entries = self.ordinary.as_deref().unwrap_or_default();
-        if matches!(entries.first(), Some(FallbackChainEntry::Target(_))) {
+        if self.client_format {
             let targets = entries.iter().filter_map(|entry| match entry {
                 FallbackChainEntry::Target(target) => Some(target),
                 FallbackChainEntry::Group(_) => None,
@@ -92,8 +95,10 @@ impl SearchAdapter {
                     fallback_error(FallbackError::InvalidField { field, expected }).class
                 })
         };
+        let fallbacks = args.get("fallbacks").unwrap_or(&ordinary);
         let plans = Successors {
             ordinary: chain("fallbacks", &ordinary)?,
+            client_format: matches!(fallbacks, Json::List(items) if has_client_fallback_format(Some(items))),
             window: chain("context_window_fallbacks", &window)?,
             policy: chain("content_policy_fallbacks", &base.content_policy_fallbacks)?,
         };
@@ -134,7 +139,7 @@ impl Search for SearchAdapter {
         let names = tables.provider_names();
         let mut run = walk.engine_run(&settings, &names, retry);
         run.caller = request.caller.as_deref();
-        let mut random = walk.source.fallback_random().map_err(|error| error.class)?;
+        let mut random = (walk.config.calls.random)();
         let mut next = &plans;
         let mut args = request.args;
         let name = tool_name(&args).map_err(|reason| plain_error(&reason.to_string()))?;
