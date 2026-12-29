@@ -141,6 +141,7 @@ oracle_cases:
   - tools/oracle/cases/ui/playground/chat-mcp-tools.yaml
 deviations: []
 out_of_scope:
+  - "Copying provider_specific_fields keys onto the streamed chunk root (citations, hidden_params, id and created overrides, the reset of root fields on nonempty chunks, LiteLLM streaming_handler.py 814-816 and 983-992): B10699. This task keeps nested provider_specific_fields in the relayed delta and main's root fields."
   - "Keeping the status and fields of in-band provider errors on follow-up calls through the shared streaming error path (ChatStreamAnswer, chat/streaming/items.rs, completions/streaming/chunks.rs, server/error.rs, http error.rs, core operation/chat.rs): B10682."
   - "litellm/responses/mcp/chat_completions_handler.py: B956 owns _add_mcp_metadata_to_response L24-L82 and acompletion_with_mcp L85-L327, B957 owns L328-L651."
   - "litellm/responses/mcp/litellm_proxy_mcp_handler.py and request_context.py: B948, B949, B950, B951, B10121, B10122, B10123 and B10124. litellm/responses/mcp/mcp_streaming_iterator.py: B952, B953 and B954. responses/main.py's MCP dispatch: B955."
