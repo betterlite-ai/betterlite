@@ -80,13 +80,12 @@ oracle_cases:
   - tools/oracle/cases/ui/tool-search-settings/semantic-editor-save-read.yaml
   - tools/oracle/cases/ui/tool-search-settings/tool-search-normalized-core-tools.yaml
   - tools/oracle/cases/ui/tool-search-settings/websearch-null-fields-and-activation.yaml
-  - tools/oracle/cases/ui/tool-search-settings/test-panel-filter-headers.yaml
-  - tools/oracle/cases/ui/tool-search-settings/test-panel-disabled-filter.yaml
   - tools/oracle/cases/ui/tool-search-settings/non-admin-and-missing-key.yaml
   - tools/oracle/cases/ui/management-selectors/model-groups-for-router-fallbacks.yaml
   - tools/oracle/cases/ui/management-selectors/search-and-skill-options.yaml
 deviations: []
 out_of_scope:
+  - "test-panel-filter-headers.yaml and test-panel-disabled-filter.yaml are written here and run in B10621: they need its semantic filter router and B140's MCP interception on the Responses route."
   - B9090 retains the three editors, form converters and test-result parser; B1663 keeps every settings handler and schema.
   - B080/B955/B8201/B8383 own Responses composition, dispatch, filtering and initialization; B4685 owns the semantic index underneath them.
   - B060/B3275/B8673 implement the catalogs, B9735 supplies their exact selector acceptance, and B9943 supplies the MCP mock's id correlation.
