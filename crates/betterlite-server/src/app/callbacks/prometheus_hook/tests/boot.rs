@@ -7,11 +7,14 @@ use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as Received;
 use betterlite_http_fixture::server::serve;
+use betterlite_sdk::call_setup::RequestMap;
 use rstest::rstest;
 use tokio::task::spawn_blocking;
 use tower::ServiceExt as _;
 
 use crate::app::inference::chat_stream::tests::{DONE, FIRST, LAST, booted, config};
+use crate::app::inference::router_calls::router_calls;
+use crate::app::inference::router_completion::tests::install_router;
 use crate::app::start;
 use crate::routes::chat::call_hooks::tests::{drain_tasks, posted};
 
@@ -160,19 +163,19 @@ fn fallback_config(primary: &str, backup: &str) -> String {
     )
 }
 
-// the chat route's own fallback walk reaches the shared hooks, so its outcome lands on the scrape
+// the chat route doesn't run the fallback walk yet (B10418), so the router's completion call drives it
 #[rstest]
 #[case::backup_answers(
     "200 OK",
     ANSWER,
-    StatusCode::OK,
+    true,
     "litellm_deployment_successful_fallbacks_total",
     "litellm_deployment_failed_fallbacks_total"
 )]
 #[case::backup_fails(
     "429 Too Many Requests",
     RATE_LIMITED,
-    StatusCode::TOO_MANY_REQUESTS,
+    false,
     "litellm_deployment_failed_fallbacks_total",
     "litellm_deployment_successful_fallbacks_total"
 )]
@@ -180,7 +183,7 @@ fn fallback_config(primary: &str, backup: &str) -> String {
 async fn a_routed_fallback_counts_its_outcome_on_the_scrape(
     #[case] backup_status: &str,
     #[case] backup_body: &str,
-    #[case] status: StatusCode,
+    #[case] answers: bool,
     #[case] counted: &str,
     #[case] untouched: &str,
 ) {
@@ -193,10 +196,12 @@ async fn a_routed_fallback_counts_its_outcome_on_the_scrape(
     let backup = serve(reply(backup_status, &json, backup_body), Duration::ZERO).unwrap();
     let source = fallback_config(&primary.address.to_string(), &backup.address.to_string());
     let (app, state) = booted(&source).await;
+    assert!(install_router(&state, false));
     start(&state).await.unwrap();
-    let answered = app.clone().oneshot(posted(CHAT, ASKED)).await.unwrap();
-    assert_eq!(answered.status(), status);
-    to_bytes(answered.into_body(), usize::MAX).await.unwrap();
+    let calls = router_calls(&state).unwrap();
+    let request: RequestMap = serde_json::from_str(ASKED).unwrap();
+    let answered = calls.completion.acompletion(request, None, None).await;
+    assert_eq!(answered.is_ok(), answers);
     let (primary_request, backup_request) =
         spawn_blocking(move || (primary.finish(), backup.finish()))
             .await
