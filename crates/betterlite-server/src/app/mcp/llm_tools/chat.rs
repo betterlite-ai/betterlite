@@ -213,8 +213,8 @@ fn add_listing(plan: &ChatMcpPlansResult<Json>, response: &mut Completion) -> An
     for choice in &mut response.choices {
         let extra = &mut choice.message.passthrough;
         let fields = extra.entry("provider_specific_fields".to_owned());
-        if let JsonValue::Object(map) = fields.or_insert_with(|| JsonValue::Object(JsonMap::new()))
-        {
+        let current = fields.or_insert_with(|| JsonValue::Object(JsonMap::new()));
+        if let JsonValue::Object(map) = current {
             map.insert("mcp_list_tools".to_owned(), tools.clone());
         }
     }
@@ -227,8 +227,11 @@ impl ChatCall for ChatMcpCall {
     }
     async fn complete(&self, _: ChatCallInput<'_>, _: ControlOptions) -> Answer<Buffered> {
         let reply = self.initial().await?;
-        let pending = self.runner.run_loop(&self.plan, reply, self, &self.context);
-        match pending.await {
+        match self
+            .runner
+            .run_loop(&self.plan, reply, self, &self.context)
+            .await
+        {
             Ok(Reply::Completion(mut response)) => {
                 add_listing(&self.plan, &mut response)?;
                 Ok(Buffered {

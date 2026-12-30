@@ -202,17 +202,16 @@ pub(super) fn spend_data(data: &Listing<'_>) -> Result<RequestData, ExecuteError
         "operation".to_owned() => Json::Text(data.input.operation.to_owned()),
         "requested_servers".to_owned() => log_value(&data.input.requested_servers)?,
     };
-    let input = indexmap! {
-        "role".to_owned() => Json::Text(data.input.role.to_owned()),
-        "content".to_owned() => Json::Object(content),
-    };
     fields.extend(indexmap! {
         "model".to_owned() => Json::Text(data.model.to_owned()),
         "call_type".to_owned() => Json::Text(data.call_type.to_owned()),
         "litellm_call_id".to_owned() => Json::Text(data.call_id.to_string()),
         "litellm_trace_id".to_owned() => log_value(&data.trace_id)?,
         "user".to_owned() => log_value(&data.user)?,
-        "input".to_owned() => Json::List(vec![Json::Object(input)]),
+        "input".to_owned() => Json::List(vec![Json::Object(indexmap! {
+            "role".to_owned() => Json::Text(data.input.role.to_owned()),
+            "content".to_owned() => Json::Object(content),
+        })]),
     });
     Ok(fields)
 }

@@ -53,18 +53,16 @@ use super::{GatewayCreate, RefetchTools};
 
 pub trait DispatchPolicy<Port>: Send + Sync {
     fn dispatch_settings(&self) -> DispatchSettings;
-    fn forbidden(error: &Port) -> Option<String>;
-    fn principal(&self, facts: &mut PrincipalFacts) -> Result<(), ResponseRewriteError>;
-}
-impl<Port> DispatchPolicy<Port> for DispatchSettings {
-    fn dispatch_settings(&self) -> DispatchSettings {
-        self.clone()
-    }
     fn forbidden(_: &Port) -> Option<String> {
         None
     }
     fn principal(&self, _: &mut PrincipalFacts) -> Result<(), ResponseRewriteError> {
         Ok(())
+    }
+}
+impl<Port> DispatchPolicy<Port> for DispatchSettings {
+    fn dispatch_settings(&self) -> DispatchSettings {
+        self.clone()
     }
 }
 
@@ -225,10 +223,7 @@ pub struct NoFileSearch;
 impl ResponsesFollowUp for NoFileSearch {
     type Error = InterceptionError;
 
-    async fn call(
-        &self,
-        _request: FollowUpRequest<'_>,
-    ) -> Result<ResponsesApiResponse, InterceptionError> {
+    async fn call(&self, _: FollowUpRequest<'_>) -> Result<ResponsesApiResponse, Self::Error> {
         Err(InterceptionError {
             message: String::from(FILE_SEARCH_ENTRY),
             source: None,

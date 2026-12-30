@@ -86,9 +86,13 @@ where
         args: &DispatchArgs<'_>,
     ) -> Result<ResponsesMcpDispatchInput, InterceptionError> {
         let configs = input::tool_configs(args.tools);
-        let settings = &self.discovery.settings;
-        let guardrails =
-            input::guardrail_context(args.kwargs, &configs, args.metadata, args.model, settings)?;
+        let guardrails = input::guardrail_context(
+            args.kwargs,
+            &configs,
+            args.metadata,
+            args.model,
+            &self.discovery.settings,
+        )?;
         let served = self.served_names(&configs).await;
         let split = split_mcp_tools(&configs, &served);
         let auth = input::discovery_auth(args.kwargs)?;

@@ -18,7 +18,8 @@ use betterlite_sdk::call_setup::{RequestMap, correlation::CallOutcome};
 use betterlite_sdk::call_wrapper::error::{
     CallError, class_name, class_status, field_error, plain_error,
 };
-use betterlite_sdk::call_wrapper::{state::LoggingHandle, target::CallTarget};
+use betterlite_sdk::call_wrapper::state::LoggingHandle;
+use betterlite_sdk::call_wrapper::target::CallTarget;
 use secrecy::SecretString;
 
 use super::identity::{STARTUP_INDEX, position};

@@ -5,6 +5,7 @@ use crate::api::mcp_rest_tool_execution::ports::{CallLog, ToolCallLogs as _};
 use crate::api::responses_read_routes::processor::ServerProcessor;
 use crate::app::inference::success_logging::{FullReply, SuccessExit};
 use async_trait::async_trait;
+use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_core::api::request_destination::RequestData as Data;
 use betterlite_core::api::responses_mcp_execute::error::ExecuteError;
 use betterlite_core::api::responses_mcp_execute::logging::{
@@ -40,7 +41,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use std::future::{Future, ready};
 use std::result::Result as StdResult;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::{error::Error, fmt::Display, time::Duration};
+use std::{collections::BTreeMap, error::Error, fmt::Display, time::Duration};
 use tokio::sync::OnceCell;
 
 type Time = DateTime<Utc>;
@@ -98,7 +99,7 @@ pub(crate) fn state(server: &Server, data: &Data, start: Time, id: fn() -> Uuid)
     };
     let redactor = &server.executor.redactor;
     let mut active =
-        Log::new(init, setup, redactor, next, || Duration::ZERO).map_err(logging_failed)?;
+        Log::new(init, setup, redactor, next, Duration::default).map_err(logging_failed)?;
     let details = &mut active.model_call_details;
     details.extend(data.clone());
     details.insert("start_time".to_owned(), Json::Text(start.to_rfc3339()));
@@ -135,7 +136,8 @@ impl<A> ExecutionLog for McpLlmTools<A> {
         let log = state(&ports.state, &request.data, start, self.id)?;
         let writer = &self.writer.target;
         let mut target = writer.lock().unwrap_or_else(PoisonError::into_inner);
-        let params = convert(&log.litellm_params).map_err(rejected)?;
+        let params: BTreeMap<String, GuardrailValue> =
+            convert(&log.litellm_params).map_err(rejected)?;
         target.model_call_params = Some(params.clone());
         target.litellm_params = Some(params);
         drop(target);

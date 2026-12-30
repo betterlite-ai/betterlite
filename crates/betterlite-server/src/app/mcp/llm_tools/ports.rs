@@ -45,9 +45,7 @@ impl<A> ToolsetCatalog for McpLlmTools<A> {
         let Some(store) = data.tools.as_ref() else {
             return Ok(None);
         };
-        let models = data.models();
-        let view = data.view(&models);
-        toolset_by_name_cached(&union(&view).cache, store, name)
+        toolset_by_name_cached(&union(&data.view(&data.models())).cache, store, name)
             .await
             .map_err(failed)
     }
@@ -62,9 +60,7 @@ impl<A> ToolsetPermissionSource for McpLlmTools<A> {
         let area = (self.lookup_area)()?;
         let callers = area.identity.callers.as_ref().map_err(failed)?;
         let data = callers.sources.snapshot().await?;
-        let models = data.models();
-        let view = data.view(&models);
-        union(&view)
+        union(&data.view(&data.models()))
             .resolve_toolset_permissions(toolset_ids, false)
             .await
     }

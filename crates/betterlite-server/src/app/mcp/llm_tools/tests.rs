@@ -45,7 +45,7 @@ use axum::{
     Json, Router,
     body::{Body, to_bytes},
     http::{Request, StatusCode},
-    response::{IntoResponse as _, Response},
+    response::IntoResponse as _,
     routing::post,
 };
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
