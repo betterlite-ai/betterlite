@@ -39,6 +39,12 @@ description: |-
   chunk. Explicit false requests neither form of projection.
 scope:
   paths:
+    - "crates/betterlite-python/src/router_call/endpoints/provider/resources.rs"
+    - "crates/betterlite-python/src/router_call/endpoints/provider/text_options.rs"
+    - "crates/betterlite-python/python/betterlite/_completion/wire.py"
+    - "crates/betterlite-python/python/betterlite/_completion/stream.py"
+    - "crates/betterlite-python/python/betterlite/_native_router_call.pyi"
+    - "crates/betterlite-python/src/router_call/streams.rs"
     - crates/betterlite-python/src/router_call/endpoints/provider/text_stream.rs
     - crates/betterlite-python/src/router_call/endpoints/provider/text_stream/**
     - crates/betterlite-python/src/router_call/endpoints/provider/response_usage.rs
@@ -205,13 +211,15 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
+  - "B10714 owns five more routed text stream cases the last review found: the deployment provider for billing over the transport's hidden custom_llm_provider, configured cost discounts and margins in the shared engine, the mapped stream exception with status and generated content at the Python boundary, an error body with a numeric code, and the cache-only custom price test."
   - B10662 owns stream opening, disconnect handling and empty histories.
   - Leave blocking text_completion, direct calls and unrelated routed endpoints unchanged.
+  - "Streamed text completion price cases the shared cost path does not cover yet (deployment IDs that start with a provider prefix, off-peak inheritance with cost_per_second, raw versus effective catalog lookup, tiered output-rate inheritance, base_model candidate order) and provider error codes on routed text streams (the original cause code, codes that start with sse:): B10714. This task keeps main's behavior there."
 pitfalls:
   - A tier's explicit zero reasoning rate wins over the output rate.
   - The text wrapper reads its own stream_options even when the chat provider received the right options.
   - B10662 includes tests/text_stream/options.rs in the parent endpoint test module through tests/text_stream.rs.
 review_level: standard
 budget:
-  max_changed_lines: 650
+  max_changed_lines: 800
   max_new_expects: 0
