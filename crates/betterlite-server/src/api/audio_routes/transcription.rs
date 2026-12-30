@@ -125,7 +125,7 @@ async fn hooked_call(
     Ok(served)
 }
 async fn successful_response(
-    served: ServedTranscription,
+    mut served: ServedTranscription,
     call: &AudioCall<'_>,
     data: &JsonObject,
 ) -> Response {
@@ -144,6 +144,14 @@ async fn successful_response(
         data,
         additional,
     );
+    // LiteLLM's duration model serializes even whole seconds as a float.
+    if let Some(usage) = served.response.extra.get_mut("usage")
+        && usage.get("type").and_then(JsonValue::as_str) == Some("duration")
+        && let Some(seconds) = usage.get_mut("seconds")
+        && let Some(value) = seconds.as_f64()
+    {
+        *seconds = JsonValue::from(value);
+    }
     let answer = serde_json::to_value(&served.response).unwrap_or_default();
     call.served(data, &answer, &mut response_headers).await;
     let mut response = (StatusCode::OK, AxumJson(served.response)).into_response();
