@@ -19,6 +19,13 @@ description: >-
   Keep the later environment for loggers created from the database.
 scope:
   paths:
+    - "crates/betterlite-server/src/app/mcp/rest/tools/tests.rs"
+    - "crates/betterlite-server/src/routes/embeddings/read_through.rs"
+    - "crates/betterlite-logging/src/registry.rs"
+    - "crates/betterlite-server-ops/src/callback_metadata_routes.rs"
+    - "crates/betterlite-server/src/server/logging_start.rs"
+    - "crates/betterlite/src/lifespan/startup/jobs.rs"
+    - "crates/betterlite/src/deployment_sync/callbacks.rs"
     - crates/betterlite/src/lifespan/startup/jobs/reports.rs
     - crates/betterlite/src/lifespan/startup/jobs/tests.rs
     - crates/betterlite/src/background_jobs/bodies/finops.rs
@@ -128,11 +135,12 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
+  - "Callback limit slot accounting and admission at the limit for every callback list (database and YAML success and failure callbacks, which names LiteLLM treats as custom-logger compatible, loggers whose startup dependencies or runtime decide admission such as pointfive and OpenTelemetry V2, the Vantage failure marker and displaced YAML names across syncs, failure callbacks registered before the shared resolver is installed): B10695. This task keeps main's classification and only adds the FinOps callback."
   - B073 owns the HTTP routes and stored settings fallback. Leave other exporters and job schedules unchanged.
 pitfalls:
   - B073's Destinations::seed inserts vantage_settings. Omit that row for the callback tests and keep the spend row so uploads are observable.
   - A config read alone can change the settings store. Only a successful callback sync changes database event memberships.
 review_level: standard
 budget:
-  max_changed_lines: 450
+  max_changed_lines: 650
   max_new_expects: 0
