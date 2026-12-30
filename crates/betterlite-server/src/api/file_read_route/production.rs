@@ -52,24 +52,20 @@ pub(crate) mod catalog;
 pub(crate) type ProductionState = FileReadState<ConfigCatalog, ConfigGrants>;
 
 #[cfg_attr(test, mutants::skip)]
-pub(crate) fn state(
-    config: &Config,
-    shared: &Arc<Shared>,
-    redactor: Arc<Redactor>,
-) -> ProductionState {
+pub(crate) fn state(config: &Config, live: &Arc<Shared>, redact: Arc<Redactor>) -> ProductionState {
     // LiteLLM leaves llm_router None when the model list is empty, and every router-based branch answers for that
     let catalog = (!config.model_list.is_empty()).then(|| {
         Arc::new(ConfigCatalog {
             config: config.clone(),
-            shared: Arc::clone(shared),
+            shared: Arc::clone(live),
         })
     });
     FileReadState {
         pre_call: Arc::new(PreCallStep::<ReadKey>::standalone(
             PreCallSettings::default(),
-            redactor,
+            redact,
         )),
-        sdk: Arc::new(server_sdk(config, shared)),
+        sdk: Arc::new(server_sdk(config, live)),
         catalog,
         grants: Arc::new(ConfigGrants {
             max_recurse_depth: config.sections.database_reencryption.max_recurse_depth,
@@ -120,11 +116,10 @@ pub(super) enum ServerReadError {
     #[error("the {config} file call is not implemented in this build")]
     Unbuilt { config: &'static str },
     #[error("{0}")]
-    Catalog(Box<ProxyException>),
+    Pins(#[from] Box<ProxyException>),
 }
 
 pub(super) struct ServerReadDispatch {
-    // the route's tests swap in a recording token source to see which account a call signs with
     pub(super) vertex: CredentialCache,
     environment: BTreeMap<String, String>,
     config: Config,
@@ -175,10 +170,9 @@ impl FileReadDispatch for ServerReadDispatch {
                 if read.config == FileProviderConfig::VertexAi
                     && let ReadOperation::Retrieve { file_id } = operation =>
             {
-                let env = &self.environment;
                 let mut pins = read.trusted.cloned().unwrap_or_default();
-                file_pins(&self.shared, &mut pins).map_err(ServerReadError::Catalog)?;
-                let mut entry = file_deployment(&self.config, env, Some(&pins), None)
+                file_pins(&self.shared, &mut pins)?;
+                let mut entry = file_deployment(&self.config, &self.environment, Some(&pins), None)
                     .map_err(AdapterError::from)?;
                 entry.storage.api_key = pins.values.get("api_key").cloned().or(read.api_key);
                 entry.storage.headers = read.headers;
@@ -219,16 +213,11 @@ impl ServerReadDispatch {
                 self.files.retrieve_file(&client, file_id).await?,
             ))),
             ReadOperation::List { purpose } => {
-                Ok(ReadAnswer::Listing(FileListing::Page(Box::new(
-                    self.files
-                        .list_files(
-                            &client,
-                            &FileQuery {
-                                purpose: purpose.map(str::to_owned),
-                            },
-                        )
-                        .await?,
-                ))))
+                let query = FileQuery {
+                    purpose: purpose.map(str::to_owned),
+                };
+                let page = self.files.list_files(&client, &query).await?;
+                Ok(ReadAnswer::Listing(FileListing::Page(Box::new(page))))
             }
         }
     }
@@ -286,9 +275,7 @@ fn dispatch_error(error: FileReadError<ServerReadError>) -> FileReadFailure {
         FileReadError::Dispatch(ServerReadError::Unbuilt { config }) => FileReadFailure::Raised(
             format!("the {config} file call is not implemented in this build"),
         ),
-        FileReadError::Dispatch(ServerReadError::Catalog(exception)) => {
-            FileReadFailure::Proxy(exception)
-        }
+        FileReadError::Dispatch(ServerReadError::Pins(error)) => FileReadFailure::Proxy(error),
     }
 }
 
