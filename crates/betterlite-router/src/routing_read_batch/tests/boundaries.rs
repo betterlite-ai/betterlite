@@ -614,8 +614,8 @@ fn reservation_renewal() {
         1
     );
     clock.set(10.0_f64);
-    let renewed = [first.clone(), third.clone()];
-    assert_eq!(reads.prepare(&renewed).reservation.due, renewed);
+    let due_again = [first.clone(), third.clone()];
+    assert_eq!(reads.prepare(&due_again).reservation.due, due_again);
     clock.set(11.0_f64);
     let renewal = reads.prepare(slice::from_ref(&second));
     assert_eq!(renewal.reservation.due, [second.clone()]);
