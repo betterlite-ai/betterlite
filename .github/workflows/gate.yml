@@ -352,7 +352,10 @@ jobs:
         if: steps.affected.outputs.run == 'true'
         env:
           DASHBOARD_BUILDKIT_CACHE: ${{ github.ref == 'refs/heads/main' && 'read-write' || 'read' }}
-        run: bash tools/dashboard/browser-check.sh
+        run: |
+          # as in gate-part.yml, rust-cache's CARGO_INCREMENTAL=0 would override the profile that builds betterlite-server incrementally
+          unset CARGO_INCREMENTAL
+          bash tools/dashboard/browser-check.sh
 
       - name: Save the Playwright browsers
         if: steps.affected.outputs.run == 'true' && github.ref == 'refs/heads/main'
