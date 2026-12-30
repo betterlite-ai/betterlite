@@ -21,6 +21,7 @@ _Rows: TypeAlias = list[dict[str, JsonValue]]
 _Catalog: TypeAlias = tuple[list[CatalogRow], set[str], dict[str, JsonValue]]
 _Aliases: TypeAlias = dict[str, str | RouterModelGroupAliasItem]
 _Sources: TypeAlias = dict[str, list[CatalogRow]]
+_TagQueues: TypeAlias = defaultdict[tuple[str, tuple[str, ...] | None], deque[JsonValue]]
 _ROWS: Final[TypeAdapter[_Rows]] = TypeAdapter(_Rows)
 _CATALOG: Final[TypeAdapter[_Catalog]] = TypeAdapter(_Catalog)
 _GROUPS: Final[TypeAdapter[list[RoutingGroup]]] = TypeAdapter(list[RoutingGroup])
@@ -50,14 +51,9 @@ def _virtual_rows(concrete: _Sources, groups: list[RoutingGroup], aliases: _Alia
         group.group_name: [row for key in group.models if key in concrete for row in concrete[key]]
         for group in groups if group.group_name not in concrete and group.group_name not in aliases
     }
-    virtual = group_rows.copy()
-    for alias, item in aliases.items():
-        target = _alias_target(item)
-        if target in group_rows:
-            virtual[alias] = group_rows[target]
-        elif target in concrete:
-            virtual[alias] = concrete[target]
-    return virtual
+    targets = concrete | group_rows
+    return group_rows | {alias: targets[name] for alias, item in aliases.items()
+                         if (name := _alias_target(item)) in targets}
 
 def _rank(pattern: str) -> tuple[int, int]:
     # Rank the escaped expression, with registration order breaking ties.
@@ -96,6 +92,34 @@ def _restore(rows: _Rows, sources: list[CatalogRow]) -> None:
         if (tags := source["litellm_params"].get(_TAGS)) is not None:
             params = JSON_OBJECT.validate_python(row["litellm_params"])
             row["litellm_params"] = {**params, _TAGS: deepcopy(tags)}
+
+def _list_payload(entries: list[Mapping[str, CallValue]]) -> tuple[str, _TagQueues]:
+    tags: _TagQueues = defaultdict(deque)
+    tagged: dict[int, tuple[str, CallValue]] = {}
+    for position, entry in enumerate(entries):
+        params = (source := _ListRow.model_validate(entry)).litellm_params
+        if (value := params.get(_TAGS)) is None:
+            continue
+        tagged[position] = source.model_name, value
+        field: dict[str, CallValue] = {_TAGS: value}
+        creds = CredentialLiteLLMParams.model_validate(field)
+        saved = tags[source.model_name, source.environments]
+        match source.organization:
+            case list() as names:
+                saved.extend(creds.model_dump()[_TAGS] for _name in names)
+            case str() | None:
+                saved.append(creds.model_dump()[_TAGS])
+        wire: dict[str, CallValue] = {**params, _TAGS: creds.model_dump(mode="json")[_TAGS]}
+        entries[position] = {**entry, "litellm_params": wire}
+    text = settings.settings_text(inspect.Signature(), model_list=entries)
+    incoming = _ROWS.validate_python(JSON_OBJECT.validate_json(text)["model_list"])
+    for position, (name, value) in tagged.items():
+        raw = (item := incoming[position]).get("model_info")
+        info: dict[str, JsonValue] = {} if raw is None else JSON_OBJECT.validate_python(raw)
+        if "id" not in info:
+            resolved = {**JSON_OBJECT.validate_python(item["litellm_params"]), _TAGS: value}
+            item["model_info"] = {**info, "id": settings.deployment_id(name, resolved)}
+    return json.dumps(incoming), tags
 
 class RouterDeployments:
     model_list: list[CatalogRow]
@@ -172,33 +196,9 @@ class RouterDeployments:
         return changed
 
     def set_model_list(self, model_list: Sequence[Mapping[str, CallValue]]) -> None:
-        tags: defaultdict[tuple[str, tuple[str, ...] | None], deque[JsonValue]] = defaultdict(deque)
-        tagged: dict[int, tuple[str, CallValue]] = {}
-        entries = list(model_list)
-        for position, entry in enumerate(entries):
-            params = (source := _ListRow.model_validate(entry)).litellm_params
-            if (value := params.get(_TAGS)) is None:
-                continue
-            tagged[position] = source.model_name, value
-            creds = CredentialLiteLLMParams.model_validate({_TAGS: value})
-            saved = tags[source.model_name, source.environments]
-            match source.organization:
-                case list() as names:
-                    saved.extend(creds.model_dump()[_TAGS] for _name in names)
-                case str() | None:
-                    saved.append(creds.model_dump()[_TAGS])
-            wire: dict[str, CallValue] = {**params, _TAGS: creds.model_dump(mode="json")[_TAGS]}
-            entries[position] = {**entry, "litellm_params": wire}
-        text = settings.settings_text(inspect.Signature(), model_list=entries)
-        incoming = _ROWS.validate_python(JSON_OBJECT.validate_json(text)["model_list"])
-        for position, (name, value) in tagged.items():
-            raw = (item := incoming[position]).get("model_info")
-            info: dict[str, JsonValue] = {} if raw is None else JSON_OBJECT.validate_python(raw)
-            if "id" not in info:
-                resolved = {**JSON_OBJECT.validate_python(item["litellm_params"]), _TAGS: value}
-                item["model_info"] = {**info, "id": settings.deployment_id(name, resolved)}
+        payload, tags = _list_payload(list(model_list))
         with native_errors():
-            self._catalog.set_model_list(json.dumps(incoming))
+            self._catalog.set_model_list(payload)
             rows, self.model_names, _ = _CATALOG.validate_json(self._catalog.attributes())
             self._retained = bool(tags)
             self.model_id_to_deployment_index_map: dict[str, int] = {}
