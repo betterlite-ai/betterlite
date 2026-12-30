@@ -303,6 +303,7 @@ const SEARCH_USAGE: &str = r#""server_tool_use":{"web_search_requests":2}"#;
 #[case::prompt_defaults("gemini-2.5-computer-use-preview-10-2025", BOTH, 60_135, 6)]
 #[case::maps_query_default("gemini-robotics-er-2-preview", BOTH, 56_105, 6)]
 #[case::per_query("gemini-3-flash-preview", BOTH, 56_053, 6)]
+#[case::unpriced_search("gpt-4o", SEARCH_USAGE, 26, 5)]
 #[tokio::test]
 async fn supplied_cache_breakdown(
     #[case] model: &str,
@@ -312,14 +313,15 @@ async fn supplied_cache_breakdown(
 ) {
     let mut harness = Harness::new();
     harness.metadata = FakeMetadata::resolving(model);
-    harness.metadata.resolved_provider = [("claude", "anthropic"), ("gemini", "gemini")]
-        .into_iter()
-        .find_map(|(prefix, provider)| model.starts_with(prefix).then_some(provider));
+    harness.metadata.resolved_provider = match model.split('-').next() {
+        Some("claude") => Some("anthropic"),
+        Some("gemini") if model == "gemini-2.5-flash" => Some("vertex_ai"),
+        Some("gemini") => Some("gemini"),
+        Some(_) | None => None,
+    };
     let mut chunk = request(r#"{"id":"sample","choices":[{"delta":{"content":"hi"}}]}"#);
-    let usage = json(&format!(
-        r#"{{"prompt_tokens":100,"completion_tokens":1,{details}}}"#
-    ));
-    chunk.insert("usage".to_owned(), usage);
+    let usage = format!(r#"{{"prompt_tokens":100,"completion_tokens":1,{details}}}"#);
+    chunk.insert("usage".to_owned(), json(&usage));
     let mut call = supplied_request(Json::Object(chunk));
     include_usage(&mut call);
     let chunks = mock_chunks(harness.target().call(call, None).await.unwrap());
