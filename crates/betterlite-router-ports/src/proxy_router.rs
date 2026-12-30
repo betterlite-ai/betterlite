@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{LockResult, Mutex, MutexGuard, TryLockResult};
 
 use betterlite_models::lookup::cost_map_keys::{backend_cost_map_keys, cost_map_backend_model};
 use betterlite_models::model_metadata_resolution::names::{VertexModelSets, apply_aliases};
@@ -25,6 +26,36 @@ mod tests;
 
 pub type Memberships = BTreeMap<Set, BTreeSet<String>>;
 
+// Each live edit holds the registry lock from registration through refresh. Start its
+// OpenRouter set empty so even an unchanged ID gets recorded again by register_model.
+pub struct LiveRegistry(Mutex<ModelRegistry>);
+
+impl LiveRegistry {
+    pub fn lock(&self) -> LockResult<MutexGuard<'_, ModelRegistry>> {
+        let mut result = self.0.lock();
+        let held = match &mut result {
+            Ok(guard) => guard,
+            Err(error) => error.get_mut(),
+        };
+        Self::begin(held);
+        result
+    }
+
+    pub fn try_lock(&self) -> TryLockResult<MutexGuard<'_, ModelRegistry>> {
+        let mut guard = self.0.try_lock()?;
+        Self::begin(&mut guard);
+        Ok(guard)
+    }
+
+    fn begin(registry: &mut ModelRegistry) {
+        let providers = &mut registry.provider_sets;
+        if let Some(keys) = providers.sets.remove(&Set::Openrouter) {
+            let committed = providers.models_by_provider.entry("openrouter".to_owned());
+            committed.or_default().extend(keys);
+        }
+    }
+}
+
 fn lookup_names(deployment: &Deployment<'_>, vertex: &VertexModelSets) -> Vec<String> {
     let target = deployment.target;
     let provider = target.custom_llm_provider;
@@ -50,7 +81,11 @@ fn live_keys(
     vertex: &VertexModelSets,
 ) -> BTreeSet<String> {
     let mut keys = BTreeSet::new();
-    let known = [prior, &registry.provider_sets.sets].map(|sets| sets.get(&Set::Openrouter));
+    let known = [
+        prior.get(&Set::Openrouter),
+        registry.provider_sets.sets.get(&Set::Openrouter),
+        registry.provider_sets.models_by_provider.get("openrouter"),
+    ];
     let served = catalog.models.iter();
     let specs = served.map(|spec| (&spec.litellm_params, &spec.model_info));
     let waiting = catalog.provider_unresolved.iter();
@@ -113,9 +148,14 @@ fn memberships(
     registry: &ModelRegistry,
     catalog: &DeploymentCatalog,
     vertex: &VertexModelSets,
-    pending: Option<&History>,
 ) -> Memberships {
-    let now = members(&registry.provider_sets.sets);
+    let providers = &registry.provider_sets;
+    let committed = providers.models_by_provider.get("openrouter");
+    let earlier = committed
+        .into_iter()
+        .flatten()
+        .map(|name| (Set::Openrouter, name.as_str()));
+    let now = members(&providers.sets).chain(earlier);
     let all = now.clone().chain(members(prior));
     let mut kept = History::default();
     if all.clone().all(|(set, name)| kept.insert(set, name)) {
@@ -125,11 +165,7 @@ fn memberships(
     let live = live_keys(catalog, prior, registry, vertex);
     let active = all.filter(|(_, name)| live.contains(*name));
     let renewed = now.clone().filter(|(set, _)| *set == Set::Openrouter);
-    let reserved = pending.and_then(|keys| keys.sets.get(&Set::Openrouter));
-    let incoming = renewed
-        .clone()
-        .filter(|(_, name)| reserved.is_some_and(|names| names.contains(*name)));
-    for (set, name) in active.chain(incoming).chain(renewed).chain(now) {
+    for (set, name) in active.chain(renewed).chain(now) {
         kept.insert(set, name);
     }
     kept.sets

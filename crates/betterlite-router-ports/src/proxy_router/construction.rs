@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
-use std::mem::take;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use betterlite_context::anthropic_catalog_lookup::RawCatalog;
 use betterlite_context::bedrock_model::get_bedrock_base_model;
@@ -34,7 +33,7 @@ use super::follow::Replay;
 use super::model_info::RouterModelInfo;
 use super::parameters::provider_catalog;
 use super::parts::RouterParts;
-use super::{History, Memberships, memberships, text};
+use super::{Memberships, memberships, text};
 
 // Registration must settle without downloading while the registry is locked.
 #[derive(Debug, thiserror::Error)]
@@ -229,15 +228,13 @@ pub(super) fn registered_cost_map(
     snapshot: Arc<CatalogSnapshot>,
     previous: &Memberships,
     catalog: &DeploymentCatalog,
-    pending: Option<&Mutex<History>>,
 ) -> Result<Arc<RouterCosts>, ProxyRouterError> {
     let bytes = serde_json::to_vec(&registry.model_cost)?;
     let entries = serde_json::from_slice(&bytes)?;
     let vertex = VertexModelSets::build(&entries);
     let cost_map = ModelCostMap { entries, vertex };
     let fast_mode: RawCatalog = serde_json::from_slice(&bytes)?;
-    let keys = pending.map(|lock| take(&mut *lock.lock().unwrap_or_else(PoisonError::into_inner)));
-    let history = memberships(previous, registry, catalog, &cost_map.vertex, keys.as_ref());
+    let history = memberships(previous, registry, catalog, &cost_map.vertex);
     let providers = CatalogSnapshot {
         catalog: Arc::new(provider_catalog(&snapshot.catalog, &history)),
         ..snapshot.as_ref().clone()

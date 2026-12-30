@@ -1,6 +1,6 @@
 use std::cell::OnceCell;
 use std::convert::Infallible;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, MutexGuard, PoisonError};
 
 use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_http::proxy::ProxiedClient;
@@ -25,7 +25,6 @@ use futures_util::FutureExt as _;
 use super::construction::RouterCosts;
 use super::parameters::{hosted, parameter_catalog};
 use super::router::ProxyRouter;
-use super::{History, Set};
 use live_snapshot::LiveCostSnapshot;
 use record::{RecordTables, full_model_info};
 use tables::static_cost_entries;
@@ -68,42 +67,15 @@ struct ModelInfoTables<'call, 'resolution> {
     known: &'call dyn KnownModelNames,
 }
 // litellm.get_model_info for the deployments being built, over the adopted cost map.
-pub(super) struct RouterModelInfo<'call, 'resolution, Metadata = RouterMetadata> {
+pub(super) struct RouterModelInfo<'call, 'resolution> {
     pub(super) cost_map: &'call ModelCostMap,
     pub(super) resolution: &'call ResolutionContext<'resolution>,
     pub(super) hf: &'call HfConfigClient<NoHfConfig>,
     pub(super) snapshot: &'call LiveCostSnapshot,
-    pub(super) metadata: &'call Metadata,
+    pub(super) metadata: &'call RouterMetadata,
 }
 
-pub struct LiveMetadata {
-    pub(super) source: RouterMetadata,
-    pub(super) pending: Mutex<History>,
-}
-
-trait RegistrationMetadata: Sync {
-    fn for_model(&self, model: &str) -> &RouterMetadata;
-}
-
-impl RegistrationMetadata for RouterMetadata {
-    fn for_model(&self, _model: &str) -> &Self {
-        self
-    }
-}
-
-impl RegistrationMetadata for LiveMetadata {
-    fn for_model(&self, model: &str) -> &RouterMetadata {
-        // Live registration looks up the literal ID and each backend key before merging into a possibly differently cased price.
-        let name = model.split_once('/').map_or(model, |(_, rest)| rest);
-        self.pending
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(Set::Openrouter, name);
-        &self.source
-    }
-}
-
-impl<Metadata: RegistrationMetadata> ModelInfoLookup for RouterModelInfo<'_, '_, Metadata> {
+impl ModelInfoLookup for RouterModelInfo<'_, '_> {
     async fn get_model_info(
         &self,
         model: &str,
@@ -111,8 +83,7 @@ impl<Metadata: RegistrationMetadata> ModelInfoLookup for RouterModelInfo<'_, '_,
         keys: &mut ModelCostKeys,
     ) -> Option<JsonObject> {
         keys.lowercase_index = None;
-        let metadata = self.metadata.for_model(model);
-        let declared = match metadata {
+        let declared = match self.metadata {
             RouterMetadata::Declared(provider) => Some(provider.as_str()),
             RouterMetadata::SelfHosted(_) | RouterMetadata::CostMapOnly => None,
         };
@@ -131,7 +102,7 @@ impl<Metadata: RegistrationMetadata> ModelInfoLookup for RouterModelInfo<'_, '_,
                 resolution: self.resolution,
                 hf: self.hf,
             },
-            metadata,
+            metadata: self.metadata,
             known: model_cost,
         };
         // registration reads keep their own empty caches; each registration clears the router's read caches
@@ -262,7 +233,7 @@ async fn router_model_info(
             resolution: &resolution,
             hf: &router.hf,
         },
-        metadata: &router.metadata.source,
+        metadata: &router.metadata,
         known: static_cost,
     };
     model_info_from_tables(&tables, &request, keys, &snapshot.metadata_caches).await

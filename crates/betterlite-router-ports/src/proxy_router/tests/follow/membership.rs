@@ -430,13 +430,11 @@ fn follow_mismatched_combined() {
 
 #[test]
 fn follow_canonical_alias() {
-    let router = build(
-        AZURE,
-        r#"{"mistral/":{"litellm_provider":"openai","mode":"chat"},
+    let raw = r#"{"mistral/":{"litellm_provider":"openai","mode":"chat"},
         "cohere_chat/0":{"litellm_provider":"anthropic","mode":"chat"},
         "conversation":{"litellm_provider":"cohere_chat","mode":"chat"},
-        "real":{"litellm_provider":"mistral","mode":"chat","aliases":["mistral/x"]}}"#,
-    );
+        "real":{"litellm_provider":"mistral","mode":"chat","aliases":["mistral/x"]}}"#;
+    let router = build(AZURE, raw);
     let costs = router.costs();
     let source = &costs.snapshot.catalog;
     assert!(is_non_openai_azure_model("azure/x", source));
@@ -558,12 +556,10 @@ fn follow_alias_provider() {
 
 #[test]
 fn follow_alias_routes() {
-    let router = build(
-        WILDCARD,
-        r#"{"openrouter/fresh":{"litellm_provider":"openrouter","mode":"chat","aliases":["new-alias","taken"]},
+    let raw = r#"{"openrouter/fresh":{"litellm_provider":"openrouter","mode":"chat","aliases":["new-alias","taken"]},
         "taken":{"litellm_provider":"anthropic","mode":"chat"},
-        "video":{"litellm_provider":"vertex_ai-video-models","aliases":["vertex_ai/clip"]}}"#,
-    );
+        "video":{"litellm_provider":"vertex_ai-video-models","aliases":["vertex_ai/clip"]}}"#;
+    let router = build(WILDCARD, raw);
     routes_wild(&router, "new-alias");
     assert!(!router.costs().history[&Set::Openrouter].contains("taken"));
     swap(&router, "{}");
@@ -646,7 +642,11 @@ fn fill_registry(router: &ProxyRouter, set: Set, count: usize, catalog: &str, kn
     if deleted {
         remove_zebra(router);
     }
-    let mut registry = router.registry.lock().unwrap();
+    let mut registry = router.registry.try_lock().unwrap();
+    if deleted {
+        assert!(registry.provider_sets.models_by_provider["openrouter"].contains("zebra"));
+        assert!(!registry.provider_sets.sets.contains_key(&Set::Openrouter));
+    }
     let mut names: Vec<String> = (0..count).map(|index| format!("a-{index}")).collect();
     if known_id {
         names.push("night-id".to_owned());

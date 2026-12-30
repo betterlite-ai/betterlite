@@ -30,11 +30,10 @@ use super::build::{
 };
 use super::construction::{RouterCosts, registered_cost_map};
 use super::error::ProxyRouterError;
-use super::follow;
 use super::indexes::RouterIndexes;
-use super::model_info::LiveMetadata;
 use super::model_info::{RouterMetadata, SelfHostedLookups, live_snapshot::LiveCostSnapshot};
 use super::parts::RouterParts;
+use super::{LiveRegistry, follow};
 
 pub type LiveCosts = Arc<RwLock<Arc<RouterCosts>>>;
 pub type InferredProvider = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
@@ -50,7 +49,7 @@ pub struct ProxyRouter {
     pub group_info: GroupInfoCache,
     pub access_groups: AccessGroups,
     pub discovery: DiscoveryCache,
-    pub registry: Mutex<ModelRegistry>,
+    pub registry: LiveRegistry,
     pub cost_map: LiveCosts,
     // The SDK's fixed router borrows this initial view directly. Live group reads take costs().
     pub fast_mode: Arc<RawCatalog>,
@@ -61,7 +60,7 @@ pub struct ProxyRouter {
     pub lookup: Arc<ModelCostLookup>,
     pub lookup_snapshot: Arc<CatalogSnapshot>,
     pub hf: HfConfigClient<NoHfConfig>,
-    pub metadata: LiveMetadata,
+    pub metadata: RouterMetadata,
     pub live_cost: RwLock<Arc<LiveCostSnapshot>>,
     pub search_tools: Arc<SearchToolList>,
     pub settings: RouterSettings,
@@ -116,8 +115,7 @@ impl ProxyRouter {
     {
         let tables = Tables::load(&parts, RouterSources::from(sources), &metadata)?;
         let map = Arc::clone(&tables.snapshot);
-        let prior = BTreeMap::new();
-        let costs = registered_cost_map(&tables.registry, map, &prior, &tables.catalog, None)?;
+        let costs = registered_cost_map(&tables.registry, map, &BTreeMap::new(), &tables.catalog)?;
         let cost_map = Arc::new(RwLock::new(Arc::clone(&costs)));
         Ok(Self {
             catalog: RwLock::new(tables.catalog),
@@ -125,7 +123,7 @@ impl ProxyRouter {
             group_info: GroupInfoCache::new(GROUP_INFO_CAPACITY),
             access_groups: AccessGroups::default(),
             discovery: tables.discovery,
-            registry: Mutex::new(tables.registry),
+            registry: LiveRegistry(Mutex::new(tables.registry)),
             fast_mode: Arc::clone(&costs.fast_mode),
             timezones: parts.timezones,
             environment: parts.construction.environment,
@@ -135,10 +133,7 @@ impl ProxyRouter {
             lookup: tables.lookup,
             lookup_snapshot: tables.snapshot,
             hf: tables.hf,
-            metadata: LiveMetadata {
-                source: metadata,
-                pending: Mutex::default(),
-            },
+            metadata,
             live_cost: RwLock::new(Arc::new(tables.live)),
             search_tools: Arc::new(SearchToolList::new(parts.search_tools)),
             settings: parts.settings,
@@ -261,11 +256,11 @@ impl ProxyRouter {
     pub fn refresh_cost_map(&self, registry: &ModelRegistry) -> Result<(), ProxyRouterError> {
         let old = self.costs();
         let map = Arc::clone(&old.snapshot);
-        let catalog = self.catalog_snapshot();
-        let pending = Some(&self.metadata.pending);
-        let rebuilt = registered_cost_map(registry, map, &old.history, &catalog, pending)?;
-        let costs = self.cost_map.write();
-        *costs.unwrap_or_else(PoisonError::into_inner) = rebuilt;
+        let rebuilt = registered_cost_map(registry, map, &old.history, &self.catalog_snapshot())?;
+        *self
+            .cost_map
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = rebuilt;
         Ok(())
     }
 
@@ -281,7 +276,9 @@ impl ProxyRouter {
             .live_cost
             .read()
             .unwrap_or_else(PoisonError::into_inner);
-        Arc::clone(&held)
+        let snapshot = Arc::clone(&held);
+        drop(held);
+        snapshot
     }
 
     pub fn store_live_cost(&self, model_cost: &JsonObject) {
@@ -294,7 +291,10 @@ impl ProxyRouter {
             return;
         };
         let snapshot = LiveCostSnapshot::new(Some(Arc::new(entries)), MODEL_INFO_CAPACITY);
-        let live = self.live_cost.write();
-        *live.unwrap_or_else(PoisonError::into_inner) = Arc::new(snapshot);
+        let mut live = self
+            .live_cost
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        *live = Arc::new(snapshot);
     }
 }

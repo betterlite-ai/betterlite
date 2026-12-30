@@ -96,7 +96,7 @@ pub(super) fn follow_snapshot(
         .write()
         .unwrap_or_else(PoisonError::into_inner);
     let prior = &router.costs().history;
-    let history = memberships(prior, &next, &published, &snapshot.cost_map.vertex, None);
+    let history = memberships(prior, &next, &published, &snapshot.cost_map.vertex);
     let live = LiveCostSnapshot::new(None, MODEL_INFO_CAPACITY);
     let lookup = RouterModelInfo {
         cost_map: &snapshot.cost_map,
@@ -116,7 +116,7 @@ pub(super) fn follow_snapshot(
     replay
         .now_or_never()
         .ok_or(ProxyRouterError::ConstructionPending)??;
-    let costs = registered_cost_map(&next, Arc::new(snapshot.clone()), prior, &catalog, None)?;
+    let costs = registered_cost_map(&next, Arc::new(snapshot.clone()), prior, &catalog)?;
     publish_costs(router, costs, live);
     if !Arc::ptr_eq(&catalog, &published) {
         update_indexes(router, &catalog);
@@ -264,7 +264,7 @@ fn admit_retry(
 ) -> Result<bool, DeploymentError<NoFetchError>> {
     let prior = &view.router.costs().history;
     let vertex = &view.snapshot.cost_map.vertex;
-    let history = memberships(prior, registry, catalog, vertex, None);
+    let history = memberships(prior, registry, catalog, vertex);
     view.providers = provider_catalog(&view.snapshot.catalog, &history);
     let Some(mut spec) = created.deployment else {
         return Ok(created.provider_unresolved);
