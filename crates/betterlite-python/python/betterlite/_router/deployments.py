@@ -172,17 +172,15 @@ class RouterDeployments:
         return changed
 
     def set_model_list(self, model_list: Sequence[Mapping[str, CallValue]]) -> None:
-        # Native construction can skip environments or expand one input per organization.
         tags: defaultdict[tuple[str, tuple[str, ...] | None], deque[JsonValue]] = defaultdict(deque)
-        generated: dict[int, str] = {}
+        tagged: dict[int, tuple[str, CallValue]] = {}
         entries = list(model_list)
         for position, entry in enumerate(entries):
             params = (source := _ListRow.model_validate(entry)).litellm_params
             if (value := params.get(_TAGS)) is None:
                 continue
-            generated[position] = settings.deployment_id(source.model_name, params)
-            field: dict[str, CallValue] = {_TAGS: value}
-            creds = CredentialLiteLLMParams.model_validate(field)
+            tagged[position] = source.model_name, value
+            creds = CredentialLiteLLMParams.model_validate({_TAGS: value})
             saved = tags[source.model_name, source.environments]
             match source.organization:
                 case list() as names:
@@ -193,10 +191,12 @@ class RouterDeployments:
             entries[position] = {**entry, "litellm_params": wire}
         text = settings.settings_text(inspect.Signature(), model_list=entries)
         incoming = _ROWS.validate_python(JSON_OBJECT.validate_json(text)["model_list"])
-        for position, identifier in generated.items():
-            raw = incoming[position].get("model_info")
+        for position, (name, value) in tagged.items():
+            raw = (item := incoming[position]).get("model_info")
             info: dict[str, JsonValue] = {} if raw is None else JSON_OBJECT.validate_python(raw)
-            incoming[position]["model_info"] = {"id": identifier, **info}
+            if "id" not in info:
+                resolved = {**JSON_OBJECT.validate_python(item["litellm_params"]), _TAGS: value}
+                item["model_info"] = {**info, "id": settings.deployment_id(name, resolved)}
         with native_errors():
             self._catalog.set_model_list(json.dumps(incoming))
             rows, self.model_names, _ = _CATALOG.validate_json(self._catalog.attributes())

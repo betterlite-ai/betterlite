@@ -714,16 +714,18 @@ class TestMetadata:
         assert self.listed()[:2] == self.listed("nick") == [first, last]
         assert self.indexed(str(last["id"]))[0].model_info.model_dump(exclude_none=True) == last
 
-    def test_settings_tag_ids(self) -> None:
+    def test_settings_tag_ids(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("ROUTER_MODEL", cases.MINI)
         params = catalog.LiteLLM_Params.model_validate(PARAMS)
         params.aws_session_tags = ({"Key": "env", "Value": "dev"},)
+        rows = (("json", cases.MINI), ("python", cases.MINI), ("python", "os.environ/ROUTER_MODEL"))
         for target in self.load(self.blue):
-            target.set_model_list([Row(model_name="blue", litellm_params=params.model_dump(
-                mode=mode, exclude_none=True)) for mode in ("json", "python")])
-        first, last = self.listed()
-        assert first["id"] != last["id"]
-        self.indexed(str(first["id"]))
-        self.indexed(str(last["id"]))
+            target.set_model_list([Row(model_name="blue", litellm_params={**params.model_dump(
+                mode=mode, exclude_none=True), "model": model}) for mode, model in rows])
+        as_list, direct, indirect = self.listed()
+        assert as_list["id"] != direct["id"] == indirect["id"]
+        self.indexed(str(as_list["id"]))
+        self.indexed(str(direct["id"]))
 
     @pytest.mark.parametrize("lookup", ["nick", "team", "group"])
     def test_settings_shared_id(self, lookup: str) -> None:
@@ -733,8 +735,7 @@ class TestMetadata:
             assert first["id"] == last["id"]
             assert self.listed("blue", "west") == [last]
         else:
-            group = lookup == "group"
-            alias: JsonValue = {"model": "pool", "hidden": False} if group else "blue"
+            alias = Row(model="pool", hidden=False) if (group := lookup == "group") else "blue"
             groups: JsonValue = [{**POOL.model_dump(), "models": ["blue"]}] if group else []
             aliases: Row = {"nick": alias, "hide": {"model": "blue", "hidden": True}}
             self.load(self.red, self.shared, routing_groups=groups, model_group_alias=aliases)
@@ -907,8 +908,7 @@ class TestMetadata:
 
     @pytest.mark.parametrize("name", ["red", "red-*"])
     def test_settings_delete_metadata(self, name: str) -> None:
-        row = entry(name, id="dev")
-        stored = self.load(row, self.blue)[0].model_list[0]
+        stored = self.load(row := entry(name, id="dev"), self.blue)[0].model_list[0]
         for target in (self.router, self.peer):
             before = deepcopy(public := target.model_list)
             assert target.delete_deployment("missing") is None
