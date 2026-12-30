@@ -1,6 +1,7 @@
 use betterlite_db::mcp::table_access::types::McpTableError;
 use betterlite_mcp::registry_reload::RegistryMutator;
 use betterlite_mcp::registry_reload::cleanup::ToolRoutingCleanup as _;
+use betterlite_mcp::registry_reload::error::MutationError;
 use betterlite_mcp::registry_reload::ports::ServerRows;
 
 struct OrderedRows(Vec<McpServerTable>);
@@ -28,6 +29,34 @@ fn aliased_row(id: &str, url: &str, spec: &str) -> McpServerTable {
     row.alias = Some("foo".to_owned());
     row.spec_path = Some(spec.to_owned());
     row
+}
+
+#[tokio::test]
+async fn failed_update_retires_handler() {
+    let mut live = registry(&config());
+    live.parts.spec_fetcher.validation = false;
+    let mut tasks = JoinSet::new();
+    let (old, _) = upstream(&mut tasks, "original").await;
+    let (new, _) = upstream(&mut tasks, "replacement").await;
+    let dir = TempDir::new().unwrap();
+    let spec = operation_spec(&dir, "read").await;
+    live.add(&aliased_row("foo-id", &old, &spec)).await.unwrap();
+    assert_routes(&live, "foo-id", "foo", "read").await;
+    assert_eq!(invoke(&live, "foo-read").await, "original");
+
+    let missing = format!("{new}/missing.json");
+    let replacement = aliased_row("foo-id", &new, &missing);
+    let error = live.update(&replacement).await.unwrap_err();
+    assert!(matches!(error, MutationError::Register(_)));
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "Failed to register OpenAPI tools for server foo: the OpenAPI spec at {missing} answered with status 404"
+        )
+    );
+    assert_eq!(registered_urls(&live).await, [Some(new)]);
+    assert_retired(&live, "foo", "read");
+    tasks.shutdown().await;
 }
 
 async fn relabeled_db_claim_retires() {

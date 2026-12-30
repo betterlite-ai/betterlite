@@ -97,19 +97,24 @@ where
 {
     // true when a spec was registered
     async fn register_openapi_tools(&self, server: &MCPServer) -> Result<bool, MutationError> {
-        let staged = self.stage_spec(server).await?;
-        let has_spec = staged.is_some();
+        let staged = self.stage_spec(server).await;
         let held = self.registry.read().await;
         // An admin update or removal can win while the old spec is being fetched.
         if held.db_servers.get(&server.fields.server_id) != Some(server) {
-            return Ok(false);
+            return staged.map(|_| false);
         }
+        // The replacement is already live, so a failed fetch must retire the old upstream.
+        let (tools, result) = match staged {
+            Ok(Some(handlers)) => (handlers, Ok(true)),
+            Ok(None) => (ServerTools::new(), Ok(false)),
+            Err(error) => (ServerTools::new(), Err(error)),
+        };
         let names = server_names(&held, &self.builder.prefixes);
         let id = server.fields.server_id.clone();
-        let change = ToolChange::Install(id, staged.unwrap_or_default(), names);
+        let change = ToolChange::Install(id, tools, names);
         self.tools.publish_tools(change, &self.owners);
         drop(held);
-        Ok(has_spec)
+        result
     }
 
     async fn stage_spec(&self, server: &MCPServer) -> Result<Option<ServerTools>, MutationError> {
