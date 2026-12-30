@@ -1,7 +1,12 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::ffi::CStr;
+use std::io::ErrorKind;
 use std::iter::once;
+use std::net::TcpListener as ProxyListener;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -10,14 +15,19 @@ use betterlite_error::error::details::ResponseDetails;
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
+use betterlite_logging::payload::response::object_field;
 use betterlite_sdk::router_call_contract::executors::GenericExecutors;
 use betterlite_sdk::router_generic::ANTHROPIC_MESSAGES;
+use pyo3::types::{PyDict, PyDictMethods as _};
+use pyo3::{Python, wrap_pymodule};
+use pyo3_async_runtimes::tokio::get_runtime;
 use rstest::rstest;
 use std::fs;
 use std::time::Duration;
 use tempfile::{Builder, NamedTempFile};
 
 use super::{generic_executors, payload_bytes, video_entries};
+use crate::_native as native_module;
 use crate::completion::setup::outbound_client;
 use crate::messages::session::MessagesCore;
 use crate::responses::tool_calls::NativeToolCalls;
@@ -251,7 +261,11 @@ fn configured_video(
     let settings = format!(
         r#"{{"num_retries":0,"model_list":[{{"model_name":"public","litellm_params":{{"model":"openai/sora-2","api_key":"test","api_base":"{base}","ssl_verify":{verify}}}}}]{options}}}"#
     );
-    let config = parse_with_environment(&settings, environment).unwrap();
+    configured_router(&settings, environment)
+}
+
+fn configured_router(settings: &str, environment: BTreeMap<String, String>) -> Assembled {
+    let config = parse_with_environment(settings, environment).unwrap();
     let input = AssemblyInput {
         caches: RouterCaches::new(&config.config, None, Arc::new(|| 0.0_f64)).unwrap(),
         scheduler: request_scheduler(&config.config, None, Arc::new(|| 0.0_f64)).unwrap(),
@@ -262,6 +276,201 @@ fn configured_video(
         tool_calls: Arc::new(NativeToolCalls::new().unwrap()),
     };
     assemble(input).unwrap()
+}
+
+#[tokio::test]
+async fn api_key_router_bad_proxy() {
+    let environment = BTreeMap::from([("HTTP_PROXY".to_owned(), "http://proxy:bad".to_owned())]);
+    let router = configured_video("https://api.openai.com/v1", None, "", environment);
+    let request = generic_request(
+        r#"{"call_type":"avideo_list","args":{"model":"public","custom_llm_provider":"openai","mock_response":[]}}"#,
+    )
+    .unwrap();
+    let answer = router.generic.generic_call(request).await.unwrap();
+    assert!(matches!(answer, GenericOutcome::Json(Json::List(items)) if items.is_empty()));
+}
+
+fn identity_environment(
+    token: &NamedTempFile,
+    mut environment: BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    environment.extend([
+        ("DEFAULT_MAX_RETRIES".to_owned(), "0".to_owned()),
+        (
+            "OPENAI_IDENTITY_PROVIDER_ID".to_owned(),
+            "provider".to_owned(),
+        ),
+        ("OPENAI_SERVICE_ACCOUNT_ID".to_owned(), "account".to_owned()),
+        (
+            "OPENAI_IDENTITY_TOKEN_FILE".to_owned(),
+            token.path().to_str().unwrap().to_owned(),
+        ),
+    ]);
+    environment
+}
+
+fn exchange_failure(subject: &str, proxies: BTreeMap<String, String>) -> NativeErrorPayload {
+    let token = NamedTempFile::new().unwrap();
+    fs::write(token.path(), subject).unwrap();
+    let environment = identity_environment(&token, proxies);
+    get_runtime().block_on(async {
+        let router = configured_router(r#"{"num_retries":0}"#, environment);
+        let entries = GenericExecutors::new(router.endpoints.entries).unwrap();
+        let request =
+            generic_request(r#"{"call_type":"moderation","args":{"input":"hi"}}"#).unwrap();
+        let executor = entries.executor(&request.call_type).unwrap();
+        let result = timeout(Duration::from_secs(5), executor.call(request))
+            .await
+            .unwrap();
+        let Err(error) = result else {
+            panic!("moderation accepted an invalid exchange proxy")
+        };
+        NativeErrorPayload::from_sdk_error(&error)
+    })
+}
+
+fn assert_proxy_failure(error: &NativeErrorPayload) {
+    assert_eq!(error.kind, "APIConnectionError");
+    assert_eq!(error.message, "https://api.openai.com/v1/moderations");
+    assert!(error.response_headers.is_none());
+}
+
+#[test]
+fn exchange_rejects_bad_proxy() {
+    let listener = ProxyListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let proxy = format!("http://{}", listener.local_addr().unwrap());
+    let bad_http = BTreeMap::from([
+        ("HTTP_PROXY".to_owned(), "http://proxy:bad".to_owned()),
+        ("HTTPS_PROXY".to_owned(), proxy),
+    ]);
+    let error = exchange_failure("mounted", bad_http);
+    assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+    assert_proxy_failure(&error);
+    check_python_proxy_errors();
+}
+
+const PYTHON_PROXY_ERRORS: &CStr = c"import asyncio
+import os
+import sys
+from pathlib import Path
+from unittest import TestCase
+from unittest.mock import patch
+
+with (
+    patch.object(sys, 'path', [source, packages, *sys.path]),
+    patch.dict(sys.modules, {'betterlite._native': native}),
+    patch.dict(os.environ, {'LITELLM_MODE': 'PRODUCTION'}, clear=True),
+):
+    from betterlite import Router
+    from betterlite.exceptions._openai_base import APIConnectionError, SubjectTokenProviderError
+
+    # The unrelated budget client reads proxy settings during package import.
+    os.environ.update(settings)
+    router = Router(num_retries=0)
+    check = TestCase()
+    with check.assertRaises(SubjectTokenProviderError) as raised:
+        asyncio.run(asyncio.wait_for(router.amoderation(input='hi'), timeout=5))
+    check.assertIsNone(raised.exception.response)
+
+    Path(settings['OPENAI_IDENTITY_TOKEN_FILE']).write_text('mounted', encoding='utf-8')
+    with check.assertRaises(APIConnectionError) as rejected:
+        asyncio.run(asyncio.wait_for(router.amoderation(input='hi'), timeout=5))
+    check.assertEqual(rejected.exception.request.url, 'https://api.openai.com/v1/moderations')
+";
+
+fn check_python_proxy_errors() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("python");
+    let packages = python_packages();
+    let token = NamedTempFile::new().unwrap();
+    let proxy = BTreeMap::from([("HTTPS_PROXY".to_owned(), "http://proxy:bad".to_owned())]);
+    let settings = identity_environment(&token, proxy);
+    Python::initialize();
+    Python::attach(|py| {
+        let globals = PyDict::new(py);
+        globals
+            .set_item("source", source.to_str().unwrap())
+            .unwrap();
+        globals
+            .set_item("packages", packages.to_str().unwrap())
+            .unwrap();
+        globals.set_item("settings", settings).unwrap();
+        let native = wrap_pymodule!(native_module)(py);
+        globals.set_item("native", native).unwrap();
+        py.run(PYTHON_PROXY_ERRORS, Some(&globals), None).unwrap();
+    });
+}
+
+fn python_packages() -> PathBuf {
+    let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/oracle/litellm");
+    let version = fs::read_to_string(project.join(".python-version")).unwrap();
+    let packages = project.join(format!(".venv/lib/python{}/site-packages", version.trim()));
+    // The guardrail tests use the same lock when nextest starts with no oracle environment.
+    let lock = fs::File::open(project.join("uv.lock")).unwrap();
+    lock.lock().unwrap();
+    if !packages.join("pydantic_core").is_dir() {
+        #[cfg(target_os = "linux")]
+        let mut sync = {
+            let mut owned = Command::new("setpriv");
+            owned.args(["--pdeathsig", "KILL", "--", "uv"]);
+            owned
+        };
+        #[cfg(not(target_os = "linux"))]
+        let mut sync = Command::new("uv");
+        let status = sync
+            .current_dir(project)
+            .args(["sync", "--locked", "--inexact"])
+            .status()
+            .unwrap();
+        assert!(status.success(), "oracle dependency sync failed: {status}");
+    }
+    packages
+}
+
+#[rstest]
+#[case::https("HTTPS_PROXY")]
+#[case::all("ALL_PROXY")]
+fn exchange_rejects_selected_proxy(#[case] mount: &str) {
+    let environment = BTreeMap::from([(mount.to_owned(), "http://proxy:bad".to_owned())]);
+    let error = exchange_failure("mounted", environment);
+    assert_proxy_failure(&error);
+}
+
+fn assert_empty_token(error: &NativeErrorPayload) {
+    assert_eq!(
+        object_field(error.body.as_ref().unwrap(), "type"),
+        Some(&Json::Text("SubjectTokenProviderError".to_owned()))
+    );
+    assert!(error.message.contains("token file"), "{}", error.message);
+    assert!(error.message.contains("is empty"), "{}", error.message);
+    assert!(error.status_code.is_none());
+    assert!(error.response_headers.is_none());
+}
+
+#[test]
+fn empty_token_before_bad_proxy() {
+    let bad_https = BTreeMap::from([("HTTPS_PROXY".to_owned(), "http://proxy:bad".to_owned())]);
+    let error = exchange_failure("", bad_https);
+    assert_empty_token(&error);
+}
+
+#[rstest]
+#[case::readable("ftp", "mounted")]
+#[case::empty("ftp", "")]
+#[case::socks("socks5", "mounted")]
+#[case::empty_socks("socks5", "")]
+fn unsupported_exchange_proxy(#[case] scheme: &str, #[case] subject: &str) {
+    let listener = ProxyListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let proxy = format!("{scheme}://{}", listener.local_addr().unwrap());
+    let environment = BTreeMap::from([("HTTPS_PROXY".to_owned(), proxy)]);
+    let error = exchange_failure(subject, environment);
+    assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+    if subject.is_empty() {
+        assert_empty_token(&error);
+    } else {
+        assert_proxy_failure(&error);
+    }
 }
 
 #[rstest]

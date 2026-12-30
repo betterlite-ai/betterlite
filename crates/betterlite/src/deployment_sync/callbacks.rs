@@ -4,8 +4,11 @@ use std::sync::Arc;
 use betterlite_config::sections::callback_settings::names::CallbackName;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_logging::registry::identity::CallbackIdentity;
+use betterlite_server_spend::finops::vantage_settings::VANTAGE_CALLBACK;
 
 use super::error::DeploymentSyncError;
+use crate::background_jobs::bodies::finops::setup::VantageRegistration;
+use crate::lifespan::ports::Env;
 
 // _DB_CONFIG_CALLBACK_EVENT_TYPES: the three litellm_settings keys and the events each one feeds
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -99,6 +102,7 @@ struct Registration {
 
 pub struct CallbackState {
     lists: Arc<dyn CallbackLists>,
+    pub(crate) vantage: Option<VantageRegistration>,
     registrations: BTreeMap<(CallbackSetting, String), Registration>,
 }
 
@@ -107,16 +111,42 @@ impl CallbackState {
     pub fn new(lists: Arc<dyn CallbackLists>) -> Self {
         Self {
             lists,
+            vantage: None,
             registrations: BTreeMap::new(),
         }
     }
 
-    // _add_callbacks_from_db_config: stale entries are undone first, then every configured callback is registered again
+    pub(crate) fn sync_with_environment(
+        &mut self,
+        litellm_settings: Option<&JsonValue>,
+        environment: &Env,
+    ) -> Result<(), DeploymentSyncError> {
+        let mut configured = configured_callbacks(litellm_settings)?;
+        if let Some(vantage) = &mut self.vantage {
+            let events = configured
+                .iter()
+                .filter(|(_, name)| name == VANTAGE_CALLBACK)
+                .flat_map(|(setting, _)| setting.events().iter().copied())
+                .collect();
+            if !vantage.sync(&events, environment) {
+                configured.retain(|(_, name)| name != VANTAGE_CALLBACK);
+            }
+        }
+        self.sync_registry(configured);
+        Ok(())
+    }
+
     pub fn sync(
         &mut self,
         litellm_settings: Option<&JsonValue>,
     ) -> Result<(), DeploymentSyncError> {
         let configured = configured_callbacks(litellm_settings)?;
+        self.sync_registry(configured);
+        Ok(())
+    }
+
+    // _add_callbacks_from_db_config: stale entries are undone first, then every configured callback is registered again
+    fn sync_registry(&mut self, configured: Vec<(CallbackSetting, String)>) {
         let still_configured: BTreeSet<(CallbackSetting, String)> =
             configured.iter().cloned().collect();
         let stale: Vec<(CallbackSetting, String)> = self
@@ -141,16 +171,30 @@ impl CallbackState {
             next.insert(key, registration);
         }
         self.registrations = next;
-        Ok(())
     }
 
     fn register(
         &self,
         (setting, callback): &(CallbackSetting, String),
-        previous: Registration,
+        mut previous: Registration,
     ) -> Registration {
+        let name = CallbackName::from_name(callback);
+        if let (Some(CallbackName::Vantage), Some(vantage)) = (name, &self.vantage) {
+            // Name-based snapshots can mistake a same-name webhook for a displaced callback.
+            for &event in setting.events() {
+                let Some(identity) = vantage.publish(event) else {
+                    continue;
+                };
+                let list = match event {
+                    CallbackEvent::Success => CallbackList::SuccessCallback,
+                    CallbackEvent::Failure => CallbackList::FailureCallback,
+                };
+                previous.added.push((list, CallbackEntry::Logger(identity)));
+            }
+            return previous;
+        }
         let before = self.lists.entries();
-        if CallbackName::from_name(callback).is_some() {
+        if name.is_some() {
             for event in setting.events() {
                 self.lists.add_custom_logger(callback, *event);
             }
