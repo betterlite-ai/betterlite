@@ -1,7 +1,6 @@
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
-use crate::env_integer::get_env_int_in_range;
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::raw::RawNumber;
 use crate::resolve::{parse_float, resolve_number};
@@ -94,21 +93,18 @@ impl Section for Raw {
             &lookup.lookup(READ_INTERVAL_VARIABLE).unwrap_or_default(),
         )?
         .unwrap_or(DEFAULT_READ_INTERVAL_SECONDS);
-        // DualCacheSettings::from_environment resolves the same variable with the same range
-        let batch_size = get_env_int_in_range(
+        let batch_size = betterlite_env::number::<usize>(
             BATCH_CACHE_SIZE_VARIABLE,
-            lookup.lookup(BATCH_CACHE_SIZE_VARIABLE).as_deref(),
-            1000,
-            1,
-            i64::MAX,
-        );
+            &lookup.lookup(BATCH_CACHE_SIZE_VARIABLE).unwrap_or_default(),
+        )?
+        .unwrap_or(DEFAULT_BATCH_CACHE_SIZE);
         Ok(Box::new(CooldownStateSettings {
             enable_health_check_routing: enable,
             staleness_threshold: configured
                 .unwrap_or_else(|| interval.mul_add(STALENESS_MULTIPLIER, 0.0)),
             ignore_transient_errors: ignore,
             read_interval_seconds: read_interval,
-            read_batch_capacity: usize::try_from(batch_size).unwrap_or(DEFAULT_BATCH_CACHE_SIZE),
+            read_batch_capacity: batch_size,
         }))
     }
 }

@@ -608,19 +608,11 @@ fn reservation_renewal() {
     let clock = TestClock::new();
     let reads = tier_capped(&clock, DEFAULT_MAX_LOCAL_ENTRIES, 3);
     let [first, second, third] = [key("z"), key("b"), key("a")];
-    assert_eq!(
-        reads.prepare(slice::from_ref(&first)).reservation.due.len(),
-        1
-    );
+    let held = reads.prepare(slice::from_ref(&first)).reservation.due;
+    assert_eq!(held.as_slice(), slice::from_ref(&first));
     clock.set(1.0_f64);
-    assert_eq!(
-        reads
-            .prepare(slice::from_ref(&second))
-            .reservation
-            .due
-            .len(),
-        1
-    );
+    let next = reads.prepare(slice::from_ref(&second)).reservation.due;
+    assert_eq!(next.as_slice(), slice::from_ref(&second));
     clock.set(10.0_f64);
     let due_again = [first.clone(), third.clone()];
     assert_eq!(reads.prepare(&due_again).reservation.due, due_again);
@@ -629,10 +621,8 @@ fn reservation_renewal() {
     assert_eq!(renewal.reservation.due, [second.clone()]);
     let dropped = [second.clone(), third.clone()];
     assert!(reads.state.lock().unwrap().last_reads.keys().eq(&dropped));
-    assert_eq!(
-        reads.prepare(slice::from_ref(&first)).reservation.due.len(),
-        1
-    );
+    let refill = reads.prepare(slice::from_ref(&first)).reservation.due;
+    assert_eq!(refill.as_slice(), slice::from_ref(&first));
     reads.release(&renewal.reservation);
     let state = reads.state.lock().unwrap();
     assert!(state.last_reads.keys().eq(&[third, first, second.clone()]));
@@ -681,9 +671,9 @@ fn zero_capacities_keep_nothing() {
     seed(&memory, &missing, counter(1));
     assert_eq!(memory.batch_get(slice::from_ref(&missing)), [None]);
     let first = memory.prepare(slice::from_ref(&missing)).reservation.due;
-    assert_eq!(first, [missing.clone()]);
+    assert_eq!(first.as_slice(), slice::from_ref(&missing));
     let second = memory.prepare(slice::from_ref(&missing)).reservation.due;
-    assert_eq!(second, [missing]);
+    assert_eq!(second.as_slice(), slice::from_ref(&missing));
     assert!(memory.state.lock().unwrap().last_reads.is_empty());
 }
 
@@ -930,20 +920,8 @@ fn prefetched_promotion_follows_request_order() {
 
 #[tokio::test]
 async fn configured_reservation_capacity_spans_requests() {
-    let size = ("DEFAULT_MAX_REDIS_BATCH_CACHE_SIZE", "2");
-    let interval = ("DEFAULT_COOLDOWN_REDIS_READ_INTERVAL_SECONDS", "10");
-    let lookup =
-        BTreeMap::from([size, interval].map(|(name, value)| (name.to_owned(), value.to_owned())));
-    let config = ConfigLoader { lookup }.load("{}").unwrap();
-    let settings = cooldown_settings(&config.sections.cooldown_state, 5.0_f64);
-    let server = FakeRedis::try_start().await.unwrap();
-    let breaker_clock = BreakerTestClock::new();
-    let store = real_store(&server, 100, 60_000, &breaker_clock);
-    let shared = Arc::new(StoreCooldowns {
-        store: Some(Arc::new(store)),
-    });
     let clock = TestClock::new();
-    let cache = CooldownCache::new(&settings, shared, clock.handle());
+    let (server, cache) = configured_cooldowns("2", &clock).await;
     assert_eq!(cooldown_read(&cache, &clock, 0.0_f64, &["a"]).await, [None]);
     assert_eq!(cooldown_read(&cache, &clock, 1.0_f64, &["b"]).await, [None]);
     assert_eq!(cooldown_read(&cache, &clock, 2.0_f64, &["c"]).await, [None]);
@@ -953,6 +931,36 @@ async fn configured_reservation_capacity_spans_requests() {
     server.seed(&format!("{KEY_PREFIX}b{KEY_SUFFIX}"), &stored, -1);
     let reread = cooldown_read(&cache, &clock, 3.0_f64, &["b", "a"]).await;
     assert_eq!(reread, [None, Some(record)]);
+}
+
+#[tokio::test]
+async fn zero_reservation_capacity_reads_every_miss() {
+    let clock = TestClock::new();
+    let (server, cache) = configured_cooldowns("0", &clock).await;
+    assert_eq!(cooldown_read(&cache, &clock, 0.0_f64, &["a"]).await, [None]);
+    let record = record_at(0.0_f64, 30.0_f64);
+    let stored = serde_json::to_vec(&record).unwrap();
+    server.seed(&format!("{KEY_PREFIX}a{KEY_SUFFIX}"), &stored, -1);
+    let reread = cooldown_read(&cache, &clock, 1.0_f64, &["a"]).await;
+    assert_eq!(reread, [Some(record)]);
+}
+
+// a cooldown cache over FakeRedis, loaded with this batch cache size and a ten-second read interval
+async fn configured_cooldowns(size: &str, clock: &TestClock) -> (FakeRedis, CooldownCache) {
+    let capacity = ("DEFAULT_MAX_REDIS_BATCH_CACHE_SIZE", size);
+    let interval = ("DEFAULT_COOLDOWN_REDIS_READ_INTERVAL_SECONDS", "10");
+    let lookup = BTreeMap::from(
+        [capacity, interval].map(|(name, value)| (name.to_owned(), value.to_owned())),
+    );
+    let config = ConfigLoader { lookup }.load("{}").unwrap();
+    let settings = cooldown_settings(&config.sections.cooldown_state, 5.0_f64);
+    let server = FakeRedis::try_start().await.unwrap();
+    let store = real_store(&server, 100, 60_000, &BreakerTestClock::new());
+    let shared = Arc::new(StoreCooldowns {
+        store: Some(Arc::new(store)),
+    });
+    let cache = CooldownCache::new(&settings, shared, clock.handle());
+    (server, cache)
 }
 
 // one request's cooldown read at the given time, through a fresh batch

@@ -168,14 +168,28 @@ fn a_batch_cache_size_of_two_is_read() {
 
 #[rstest]
 #[case::unset(&[], 1000)]
-#[case::the_smallest_size(&[("DEFAULT_MAX_REDIS_BATCH_CACHE_SIZE", "1")], 1)]
-#[case::zero_is_out_of_range(&[("DEFAULT_MAX_REDIS_BATCH_CACHE_SIZE", "0")], 1000)]
-#[case::not_a_number(&[("DEFAULT_MAX_REDIS_BATCH_CACHE_SIZE", "abc")], 1000)]
+#[case::zero_keeps_no_reservations(&[("DEFAULT_MAX_REDIS_BATCH_CACHE_SIZE", "0")], 0)]
+#[case::empty_is_unset(&[("DEFAULT_MAX_REDIS_BATCH_CACHE_SIZE", "")], 1000)]
+#[case::blank_is_unset(&[("DEFAULT_MAX_REDIS_BATCH_CACHE_SIZE", "  ")], 1000)]
 fn the_read_batch_capacity_defaults_to_a_thousand(
     #[case] environment: &[(&str, &str)],
     #[case] expected: usize,
 ) {
     assert_eq!(loaded("{}", environment).read_batch_capacity, expected);
+}
+
+#[rstest]
+#[case::not_a_number("abc")]
+#[case::negative("-1")]
+#[case::fractional("2.5")]
+fn a_malformed_batch_cache_size_names_the_variable(#[case] value: &str) {
+    let error = load("{}", &[("DEFAULT_MAX_REDIS_BATCH_CACHE_SIZE", value)]).unwrap_err();
+    assert_eq!(error.category(), "environment");
+    assert!(
+        error
+            .to_string()
+            .contains("DEFAULT_MAX_REDIS_BATCH_CACHE_SIZE")
+    );
 }
 
 #[rstest]
