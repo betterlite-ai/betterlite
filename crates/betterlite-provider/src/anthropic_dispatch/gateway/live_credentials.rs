@@ -144,7 +144,7 @@ pub(crate) fn caller_headers(entries: HeaderEntries) -> Result<Headers, CallerHe
     let Some((bearer, true)) = first else {
         return Err(CallerHeaderError::RepeatedAuthorization);
     };
-    let headers: Headers = entries
+    let headers = entries
         .into_iter()
         .enumerate()
         .filter_map(|(position, (name, value))| {
