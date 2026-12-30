@@ -28,6 +28,8 @@ scope:
     - crates/betterlite-provider/src/bedrock_dispatch/tests.rs
     - crates/betterlite-provider/src/bedrock_dispatch/tests/**
     - crates/betterlite-server/src/app/inference/router_completion/identity.rs
+    - crates/betterlite-server/src/app/inference/router_completion/identity/aws.rs
+    - crates/betterlite-config/src/sections/bedrock_settings.rs
     - crates/betterlite-server/src/app/inference/router_completion/identity/tests.rs
     - crates/betterlite-server/src/app/inference/router_completion/identity/tests/**
     - crates/betterlite-server/src/app/inference/router_completion/chat_target/tests.rs
