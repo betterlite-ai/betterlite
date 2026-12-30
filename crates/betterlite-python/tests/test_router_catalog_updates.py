@@ -27,9 +27,7 @@ from betterlite.types.router import Deployment, RetryPolicy, RouterRateLimitErro
 Pair = tuple[Router, Peer]
 Row = dict[str, JsonValue]
 Snapshot = tuple[list[JsonValue], set[str], Row]
-routers = cases.routers
-red_pair = cases.red_pair
-provider = cases.provider
+routers, red_pair, provider = cases.routers, cases.red_pair, cases.provider
 SPAN: Final = "litellm_parent_otel_span"
 REFERENCE_BAD_REQUEST: Final[type[ReferenceBadRequest]] = ReferenceBadRequest
 STRATEGIES: Final[cases.Module[Enum]] = importlib.import_module("litellm.types.router")
@@ -365,8 +363,7 @@ class TestCatalog:
         assert latency.routing_strategy_args == {"ttl": 20}
         self.assert_latency(20)
         view = latency.get_settings()
-        assert view["model_group_alias"] == {"pool": "red"}
-        assert view["routing_groups"] == groups
+        assert (view["model_group_alias"], view["routing_groups"]) == ({"pool": "red"}, groups)
         with pytest.raises(ValueError, match="Priority"):
             latency.update_settings(routing_groups=groups)
         self.assert_latency(20)
@@ -386,10 +383,9 @@ class TestCatalog:
         latency.update_settings(timeout=5)
         latency.routing_strategy = "simple-shuffle"
         before = latency.get_settings()
+        cfg: Row = {"ttft_percentile": percentile}
         with pytest.raises(ValueError, match="ttft_percentile"):
-            latency.update_settings(routing_strategy=LATENCY,
-                                    routing_strategy_args={"ttft_percentile": percentile},
-                                    timeout=20)
+            latency.update_settings(routing_strategy=LATENCY, routing_strategy_args=cfg, timeout=20)
         assert latency.get_settings() == before
         assert latency.routing_strategy == "simple-shuffle"
         assert latency.routing_strategy_args == {"ttl": 10}
@@ -471,8 +467,7 @@ class TestCatalog:
         for value in (None, list[JsonValue]()):
             self.router.update_settings(**{field: value})
             view = self.router.get_settings()
-            assert view[field] == value
-            assert view[other] == CHAIN
+            assert (view[field], view[other]) == (value, CHAIN)
 
     @pytest.mark.parametrize("field", LISTS)
     def test_settings_direct_lists(self, router: Router | Peer, field: str) -> None:
@@ -519,6 +514,12 @@ def test_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     router.set_model_list([])
     assert (router.allowed_fails, router.cooldown_time) == (fails, cooldown_seconds)
 
+def check_cache_reset(router: cases.EarlyReader) -> None:
+    assert betterlite.success_callback == betterlite.failure_callback == []
+    assert betterlite.cache is None
+    assert JSON_OBJECT.validate_json(router.reader.get_settings())["retry_policy"] is None
+    assert router.cache.get_cache("saved") is None
+
 @pytest.mark.parametrize("direct", [13.5, None])
 def test_settings_reset(routers: Pair, direct: float | None) -> None:
     router = cases.EarlyReader(timeout=5, retry_policy=RetryPolicy(DefaultRetries=1))
@@ -532,10 +533,7 @@ def test_settings_reset(routers: Pair, direct: float | None) -> None:
     for target in (router, reference):
         target.timeout, target.routing_strategy_args = direct, {"ttl": 42}
         target.reset()
-    assert betterlite.success_callback == betterlite.failure_callback == []
-    assert betterlite.cache is None
-    assert JSON_OBJECT.validate_json(router.reader.get_settings())["retry_policy"] is None
-    assert router.cache.get_cache("saved") is None
+    check_cache_reset(router)
     for edit in (False, True):
         if edit:
             router.set_model_list([])
@@ -597,7 +595,8 @@ def test_settings_models(routers: Pair) -> None:
 
 def listings(pair: Pair) -> list[str]:
     assert pair[0].get_model_list() == pair[1].get_model_list()
-    assert (names := pair[0].get_model_names()) == pair[1].get_model_names()
+    names = pair[0].get_model_names()
+    assert names == pair[1].get_model_names()
     return names
 
 def test_settings_alias_order(routers: Pair) -> None:
@@ -802,7 +801,7 @@ class TestMetadata:
     @pytest.mark.parametrize("reverse", [False, True])
     @pytest.mark.parametrize("group", [POOL, cases.PRIORITY])
     def test_group_member_order(self, group: catalog.RoutingGroup, *, reverse: bool) -> None:
-        outer = {**POOL.model_dump(), "group_name": "outer", "models": ["pool"]}
+        outer: Row = {**POOL.model_dump(), "group_name": "outer", "models": ["pool"]}
         groups: list[JsonValue] = [outer, group.model_dump()]
         self.load(entry("red", id="dev", access_groups=["staff"]),
                   routing_groups=groups[::-1] if reverse else groups,
@@ -864,8 +863,9 @@ class TestMetadata:
         assert self.listed() == [red] * 4
 
     def indexed(self, key: str) -> tuple[Deployment, cases.Dumpable]:
-        assert (current := self.router.get_deployment(key)) is not None
-        assert (expected := self.peer.get_deployment(key)) is not None
+        current, expected = self.router.get_deployment(key), self.peer.get_deployment(key)
+        assert current is not None
+        assert expected is not None
         assert current.model_dump() == expected.model_dump()
         return current, expected
 
@@ -924,7 +924,8 @@ class TestMetadata:
             for target in (router, reference):
                 target.set_model_list([new.model_dump(exclude_none=True)])
         else:
-            assert (removed := router.delete_deployment("dev")) is not None
+            removed = router.delete_deployment("dev")
+            assert removed is not None
             assert removed.model_dump(exclude_none=True) == reference.delete_deployment("dev")
             assert router.add_deployment(new) is not None
             peer = MODELS.Deployment(**new.model_dump(exclude_none=True))
@@ -982,10 +983,9 @@ def test_settings_omitted_lists(routers: Pair) -> None:
         assert target.get_settings() == {**initial, "timeout": 5}
         target.reset()
         assert target.get_settings() == {**initial, "timeout": 5}
-    regular = Router(fallbacks=[]).get_settings()
-    context = Router(context_window_fallbacks=[]).get_settings()
-    assert [regular[key] for key in LISTS] == [[], None]
-    assert [context[key] for key in LISTS] == [None, []]
+    regular, context = Router(fallbacks=[]), Router(context_window_fallbacks=[])
+    assert [regular.get_settings()[key] for key in LISTS] == [[], None]
+    assert [context.get_settings()[key] for key in LISTS] == [None, []]
 
 @pytest.mark.usefixtures("provider")
 def test_settings_direct_prefix(prefixed: Pair) -> None:
