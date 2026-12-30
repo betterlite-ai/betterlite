@@ -17,17 +17,14 @@ use crate::passthrough_route_factory::sse::FirstByteSse;
 use crate::passthrough_route_helpers::routes::HandlerRoutes;
 use crate::state::ServerState;
 
+type Failure = Box<ProxyException>;
+
 const NO_ADAPTER: &str = "pass-through adapter targets are not supported; the target must be a URL";
 
-// get_instance_fn imports a Python callable, and betterlite has none, so every target takes the URL branch.
 pub struct UrlTargets;
 
 impl Adapters for UrlTargets {
-    fn resolve(
-        &self,
-        _value: &str,
-        _config_file_path: Option<&str>,
-    ) -> Option<Arc<dyn CompletionAdapter>> {
+    fn resolve(&self, _value: &str, _path: Option<&str>) -> Option<Arc<dyn CompletionAdapter>> {
         None
     }
 
@@ -36,10 +33,7 @@ impl Adapters for UrlTargets {
 
 #[async_trait]
 impl CompletionRuntime for UrlTargets {
-    async fn add_litellm_data(
-        &self,
-        _call: EnrichCall<'_>,
-    ) -> Result<JsonMap, Box<ProxyException>> {
+    async fn add_litellm_data(&self, _call: EnrichCall<'_>) -> Result<JsonMap, Failure> {
         Err(no_adapter())
     }
 
@@ -48,7 +42,7 @@ impl CompletionRuntime for UrlTargets {
         _key: &UserAPIKeyAuth,
         _data: JsonMap,
         _call_type: &str,
-    ) -> Result<JsonMap, Box<ProxyException>> {
+    ) -> Result<JsonMap, Failure> {
         Err(no_adapter())
     }
 
@@ -70,22 +64,16 @@ impl CompletionRuntime for UrlTargets {
         false
     }
 
-    async fn adapter_completion(
-        &self,
-        _call: AdapterCall<'_>,
-    ) -> Result<AdapterAnswer, Box<ProxyException>> {
+    async fn adapter_completion(&self, _call: AdapterCall<'_>) -> Result<AdapterAnswer, Failure> {
         Err(no_adapter())
     }
 
-    fn custom_headers(
-        &self,
-        _call: CustomHeaderCall<'_>,
-    ) -> Result<HeaderMap, Box<ProxyException>> {
+    fn custom_headers(&self, _call: CustomHeaderCall<'_>) -> Result<HeaderMap, Failure> {
         Err(no_adapter())
     }
 }
 
-fn no_adapter() -> Box<ProxyException> {
+fn no_adapter() -> Failure {
     Box::new(ProxyException::new(ProxyExceptionInit {
         message: NO_ADAPTER.to_owned(),
         error_type: "internal_server_error".to_owned(),

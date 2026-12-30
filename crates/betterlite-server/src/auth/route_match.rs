@@ -120,7 +120,6 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     dispatch_admitted(request, next, &route, &method, deadline).await
 }
 
-// Starlette answers a configured path's other methods before any dependency runs; a hit reaches key auth under the intake deadline
 async fn admit_configured(
     found: RouteMatch,
     mut request: Request,

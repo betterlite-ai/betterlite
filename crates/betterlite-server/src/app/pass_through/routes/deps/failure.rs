@@ -56,7 +56,6 @@ impl Drop for Restore {
     }
 }
 
-// the handlers block on async callbacks, so the stream's state leaves its slot for them and no lock is held while they run
 async fn dispatch(
     runtime: Arc<FailureRuntime>,
     logging_obj: Arc<StreamLoggingObject>,

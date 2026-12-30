@@ -52,9 +52,7 @@ use crate::state::ServerState;
 
 #[derive(Debug, Error)]
 pub enum DepsError {
-    #[error(
-        "the cost service slot holds its build error, so nothing can price a pass-through call"
-    )]
+    #[error("the cost service did not build, so nothing can price a pass-through call")]
     CostService,
     #[error("the logging pipeline did not start")]
     Logging(#[source] Box<ServerError>),
@@ -83,7 +81,6 @@ pub struct PassThroughState {
     pub routes: Arc<RequestRoutes>,
     pub ports: PassThroughPorts,
     pub sockets: Arc<AxumSocketServe>,
-    // B3602's credential router, B1302's Vertex tokens and B3614's route table, one per process
     pub registries: Arc<Registries>,
     pub pipeline: LlmPipelinePorts,
     pub config: Arc<Config>,
@@ -145,7 +142,6 @@ impl RequestRoutes {
 
 #[async_trait]
 impl PassThroughRoutes for RequestRoutes {
-    // a call is a whole upstream exchange; what this adds is bound() and attach(), and each has its own test
     #[cfg_attr(test, mutants::skip)]
     async fn call_route(
         &self,
@@ -165,7 +161,6 @@ pub struct HeldReservation {
 }
 
 impl HeldReservation {
-    // out of the release layer's slot, so it settles when the reply or the socket ends rather than at the headers
     #[must_use]
     pub fn take(extensions: &Extensions, server: &ServerState) -> Self {
         let slot = extensions.get::<ReservationSlot<ReservationHandle>>();

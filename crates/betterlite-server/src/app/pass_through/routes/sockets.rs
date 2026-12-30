@@ -21,7 +21,6 @@ pub struct AxumSocketServe;
 impl SocketServePort for AxumSocketServe {
     async fn serve(&self, request: Request, auth: SocketAuth, route: SocketRoute) -> Response {
         let (mut parts, _body) = request.into_parts();
-        // the socket keeps key auth's reservation until it closes, not just until the 101 goes out
         let server = parts.extensions.get::<Arc<ServerState>>();
         let held = server.map(|found| HeldReservation::take(&parts.extensions, found));
         let upgrade = match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {

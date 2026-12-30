@@ -44,24 +44,16 @@ use crate::state::shared::Shared;
 pub struct ServicePrices(pub Arc<CostService<ProviderFormulas>>);
 
 impl PriceLookup for ServicePrices {
-    fn effective_model_info(
-        &self,
-        model: &str,
-        custom_llm_provider: Option<&str>,
-    ) -> Option<PriceRecord> {
-        PriceLookup::effective_model_info(&self.0.lookup, model, custom_llm_provider)
+    fn effective_model_info(&self, model: &str, provider: Option<&str>) -> Option<PriceRecord> {
+        PriceLookup::effective_model_info(&self.0.lookup, model, provider)
     }
 
     fn raw_cost_map_entry(&self, key: &str) -> Option<PriceRecord> {
         self.0.lookup.raw_cost_map_entry(key)
     }
 
-    fn effective_priced_model(
-        &self,
-        model: &str,
-        custom_llm_provider: Option<&str>,
-    ) -> Option<PricedModel> {
-        PriceLookup::effective_priced_model(&self.0.lookup, model, custom_llm_provider)
+    fn effective_priced_model(&self, model: &str, provider: Option<&str>) -> Option<PricedModel> {
+        PriceLookup::effective_priced_model(&self.0.lookup, model, provider)
     }
 }
 
@@ -101,7 +93,6 @@ pub fn shared_runtime(state: &Arc<ServerState>) -> Result<Arc<PassThroughRuntime
     let inputs = runtime_inputs(&state.shared, &state.config.sections, parts);
     let assembled = Arc::new(PassThroughRuntime::new(inputs));
     let stored = slot.get_or_init(|| Arc::clone(&assembled));
-    // a lost build stops its worker at once; shutdown waits for the stored one before outbound and the pipeline stop
     let owner = if Arc::ptr_eq(stored, &assembled) {
         Arc::downgrade(state)
     } else {
@@ -113,7 +104,6 @@ pub fn shared_runtime(state: &Arc<ServerState>) -> Result<Arc<PassThroughRuntime
     Ok(Arc::clone(stored))
 }
 
-// ShutdownState exposes only a flag, so one tracked waiter stops the worker once its tracker closes or its server is gone
 pub fn stop_worker<Owner: Send + Sync + 'static>(
     tracker: &TaskTracker,
     worker: Arc<LoggingWorker<StreamLoggingJob>>,
@@ -149,7 +139,6 @@ pub fn worker_settings(
         None => DEFAULT_CLEAR_QUEUE,
         Some(text) => {
             let seconds = text.trim().parse::<f64>().map_err(DepsError::ClearQueue)?;
-            // LiteLLM's float comparison: below zero stops at once, inf or nan never stops
             if seconds.is_sign_negative() {
                 Duration::ZERO
             } else {
@@ -176,7 +165,6 @@ fn built(state: &Arc<ServerState>) -> Result<Built, DepsError> {
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
         .map_err(|error| DepsError::Redaction(Box::new(error)))?;
     let settings = worker_settings(wiring.worker_settings, &shared.environment)?;
-    // the worker starts its tasks, so it starts only once nothing after it can fail
     let worker = LoggingWorker::start(settings)
         .map(Arc::new)
         .map_err(|error| DepsError::Worker(Box::new(error)))?;
