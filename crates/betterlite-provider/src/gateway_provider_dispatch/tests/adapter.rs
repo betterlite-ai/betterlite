@@ -334,7 +334,7 @@ async fn eden_stream_projects_usage_cost() {
         &[("content-type", "text/event-stream")],
         concat!(
             "data: {\"id\":\"chat-1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n",
-            "data: {\"id\":\"chat-1\",\"choices\":[],\"usage\":{\"total_tokens\":3},\"cost\":0.125,\"x-edenai-cost\":\"0.25\"}\n\n",
+            "data: {\"id\":\"chat-1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"!\"},\"finish_reason\":\"stop\"}],\"usage\":{\"total_tokens\":3},\"cost\":0.125,\"x-edenai-cost\":\"0.25\"}\n\n",
             "data: [DONE]\n\n"
         ),
     );
@@ -358,6 +358,8 @@ async fn eden_stream_projects_usage_cost() {
     let message: Object = serde_json::from_slice(message).unwrap();
     let usage: Object = serde_json::from_slice(usage).unwrap();
     assert_eq!(message["choices"][0]["delta"]["content"], "hi");
+    assert_eq!(usage["choices"][0]["delta"]["content"], "!");
+    assert_eq!(usage["choices"][0]["finish_reason"], "stop");
     assert_eq!(usage["usage"]["cost"], serde_json::json!(0.125_f64));
     assert_eq!(usage["usage"]["total_tokens"], 3_u64);
     assert!(!usage.contains_key("cost"));
