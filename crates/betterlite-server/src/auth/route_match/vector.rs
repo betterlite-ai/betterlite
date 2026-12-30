@@ -27,11 +27,11 @@ pub(super) async fn checked(
     path: &str,
     server: &ServerState,
 ) -> Response {
-    let search = search_id(path).is_some();
-    let create = matches!(path, "/v1/vector_stores" | "/vector_stores");
-    if request.method() != Method::POST || !(search || create) {
-        return next.run(request).await;
-    }
+    let search = match (request.method(), path) {
+        (&Method::POST, "/v1/vector_stores" | "/vector_stores") => false,
+        (&Method::POST, candidate) if search_id(candidate).is_some() => true,
+        _ => return next.run(request).await,
+    };
     let limit = max_body_bytes(&request);
     let (parts, stream) = request.into_parts();
     let Ok(bytes) = to_bytes(stream, limit).await else {
@@ -49,7 +49,7 @@ pub(super) async fn checked(
             if let Err(error) = scan_object(&server.request_body_safety, &fields) {
                 return denial_response(&error);
             }
-            if create
+            if !search
                 && let Some(field) = ACCOUNT_FIELDS
                     .into_iter()
                     .find(|field| data.contains_key(*field))

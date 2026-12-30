@@ -175,12 +175,8 @@ async fn vector_auth(mut request: Request, next: Next, path: &str, method: &str)
     let Some(master) = server.config.general_settings.master_key.clone() else {
         return vector::checked(request, next, path, &server).await;
     };
-    let auth = authorize(
-        Arc::clone(&server),
-        Some(master),
-        request,
-        stage_failure_response,
-    );
+    let state = Arc::clone(&server);
+    let auth = authorize(state, Some(master), request, stage_failure_response);
     match Box::pin(auth).await {
         Ok(authorized) => vector::checked(authorized, next, path, &server).await,
         Err(denial) => {
