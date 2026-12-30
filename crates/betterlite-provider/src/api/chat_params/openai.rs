@@ -15,7 +15,7 @@ use betterlite_models::params::capabilities::{
     CapabilityQuery, ModelProjection, OpenAiCapability, OpenAiConfigTag, ParameterCapabilities,
     supported_parameters,
 };
-use betterlite_models::resolution::ResolutionContext;
+use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, resolve};
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_openai::text_completion_execution::catalog::CompletionCatalog;
 use indexmap::IndexMap;
@@ -39,7 +39,7 @@ pub(super) fn parameters(
     config: OpenAiConfigTag,
     model: &str,
 ) -> Option<Vec<&'static str>> {
-    let capabilities = capabilities(resolution, cost_map, model, catalog);
+    let capabilities = capabilities(resolution, cost_map, model, catalog, config);
     let query = CapabilityQuery {
         provider: ProviderId::Openai,
         call_type: CallType::ChatCompletion,
@@ -62,23 +62,34 @@ fn capabilities(
     cost_map: &ModelCostMap,
     model: &str,
     listed: &CatalogCapabilities,
+    config: OpenAiConfigTag,
 ) -> BTreeSet<OpenAiCapability> {
     let mut capabilities = BTreeSet::new();
     if listed.is_catalog_model(model) {
         capabilities.insert(OpenAiCapability::CatalogModel);
     }
+    // O-series asks get_llm_provider again without the config's declared provider.
+    let resolved = if config == OpenAiConfigTag::OSeries {
+        let request = ResolutionRequest {
+            model,
+            custom_llm_provider: None,
+            api_base: None,
+            api_key: None,
+        };
+        resolve(&request, resolution).ok()
+    } else {
+        None
+    };
+    let (name, provider) = resolved.as_ref().map_or((model, OPENAI), |target| {
+        (target.model.as_str(), target.provider.slug())
+    });
     let names = potential_model_names(&PotentialNamesInput {
-        model,
-        custom_llm_provider: Some(OPENAI),
+        model: name,
+        custom_llm_provider: Some(provider),
         resolution,
         normalizers: name_normalizers(),
     });
-    let (matched, bare) = capability_entries(
-        &cost_map.entries,
-        model,
-        &names,
-        names.custom_llm_provider.as_deref(),
-    );
+    let (matched, bare) = capability_entries(&cost_map.entries, name, &names, Some(provider));
     capabilities.extend(entry_capabilities(matched.as_ref(), bare.as_ref()));
     capabilities
 }

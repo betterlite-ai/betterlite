@@ -30,10 +30,10 @@ use super::build::{
 };
 use super::construction::{RouterCosts, registered_cost_map};
 use super::error::ProxyRouterError;
-use super::follow;
 use super::indexes::RouterIndexes;
 use super::model_info::{RouterMetadata, SelfHostedLookups, live_snapshot::LiveCostSnapshot};
 use super::parts::RouterParts;
+use super::{LiveRegistry, follow};
 
 pub type LiveCosts = Arc<RwLock<Arc<RouterCosts>>>;
 pub type InferredProvider = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
@@ -49,7 +49,7 @@ pub struct ProxyRouter {
     pub group_info: GroupInfoCache,
     pub access_groups: AccessGroups,
     pub discovery: DiscoveryCache,
-    pub registry: Mutex<ModelRegistry>,
+    pub registry: LiveRegistry,
     pub cost_map: LiveCosts,
     // The SDK's fixed router borrows this initial view directly. Live group reads take costs().
     pub fast_mode: Arc<RawCatalog>,
@@ -123,7 +123,7 @@ impl ProxyRouter {
             group_info: GroupInfoCache::new(GROUP_INFO_CAPACITY),
             access_groups: AccessGroups::default(),
             discovery: tables.discovery,
-            registry: Mutex::new(tables.registry),
+            registry: LiveRegistry(Mutex::new(tables.registry)),
             fast_mode: Arc::clone(&costs.fast_mode),
             timezones: parts.timezones,
             environment: parts.construction.environment,
