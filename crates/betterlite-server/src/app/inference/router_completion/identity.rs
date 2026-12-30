@@ -100,7 +100,7 @@ impl ChatTarget {
         }
         let index = position(request);
         let root = &shared.executor.client;
-        let configured = index.and(root.deployments.get(id));
+        let configured = index.and_then(|_| root.deployments.get(id));
         let verification = index.and_then(|row| *self.rows.verification.get(row)?);
         let changed = if let Some(Json::Bool(value)) = request.get("ssl_verify") {
             (Some(*value) != verification).then_some(*value)
