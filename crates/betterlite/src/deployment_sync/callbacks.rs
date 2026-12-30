@@ -7,7 +7,8 @@ use betterlite_router::prompt_dispatch::known_callbacks::KNOWN_CALLBACKS;
 use betterlite_server_spend::finops::vantage_settings::VANTAGE_CALLBACK;
 
 use super::error::DeploymentSyncError;
-use crate::background_jobs::bodies::finops::setup::{Pending, VantageRegistration, pointfive_key};
+use crate::background_jobs::bodies::finops::setup::VantageRegistration;
+use crate::background_jobs::bodies::finops::setup::admission::{Pending, pointfive_key};
 use crate::lifespan::ports::Env;
 
 // _DB_CONFIG_CALLBACK_EVENT_TYPES: the three litellm_settings keys and the events each one feeds

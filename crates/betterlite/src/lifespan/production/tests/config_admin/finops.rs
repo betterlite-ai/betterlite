@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::future::poll_fn;
 use std::net::SocketAddr;
 use std::sync::{Arc, RwLock};
@@ -36,9 +37,10 @@ use super::super::lifespan_cases::close_database;
 use super::super::support::{execute_sql, open_fixture};
 use super::{CALLBACKS, CONFIG, FIRST, Gateway};
 use crate::background_jobs::BackgroundJobInputs;
+use crate::background_jobs::bodies::finops::setup::admission::occupied;
 use crate::background_jobs::ports::{ExportJob, SpendExportKind, VantageSetup};
 use crate::deployment_sync::callback_lists::RegistryCallbackLists;
-use crate::deployment_sync::callbacks::{CallbackList, CallbackLists as _, CallbackSetting};
+use crate::deployment_sync::callbacks::{CallbackEvent, CallbackLists as _, CallbackSetting};
 use crate::lifespan::tests::handoff_support::{Extra, Handoff, HandoffSetup, start_handoff};
 
 const LIST: &str = r#"{"callbacks":["vantage"]}"#;
@@ -878,11 +880,16 @@ impl CallbackLogger for Filler {
     }
 }
 
-// Loggers that hold a synchronous and an asynchronous slot fill each event list to `taken`.
+// Loggers that hold a synchronous and an asynchronous slot raise each event list to `taken`, on top of the general loggers that fan into every list.
 fn crowd(registry: &Arc<RwLock<CallbackRegistry>>, taken: usize) {
-    for mapped in [RegistryList::Success, RegistryList::Failure] {
-        let listed = registry.read().unwrap().list_identities(mapped).len();
-        for slot in listed..taken {
+    let lists = RegistryCallbackLists::new(Arc::clone(registry));
+    let count = |event| occupied(&lists.entries(), event, usize::MAX, 0, &BTreeSet::new());
+    for (mapped, event) in [
+        (RegistryList::Success, CallbackEvent::Success),
+        (RegistryList::Failure, CallbackEvent::Failure),
+    ] {
+        let [sync, asynchronous] = count(event);
+        for slot in sync.min(asynchronous)..taken {
             let number = Attribute::Integer(i64::try_from(slot).unwrap());
             let attributes = IndexMap::from([("slot".to_owned(), number)]);
             let identity = CallbackIdentity {
@@ -893,12 +900,8 @@ fn crowd(registry: &Arc<RwLock<CallbackRegistry>>, taken: usize) {
             let registered = registry.write().unwrap().register(identity, sink, mapped);
             assert_eq!(registered, Registration::Registered);
         }
+        assert!(count(event).iter().all(|&held| held >= taken));
     }
-    let entries = RegistryCallbackLists::new(Arc::clone(registry)).entries();
-    let events = entries
-        .iter()
-        .filter(|(list, _)| *list != CallbackList::Callbacks);
-    assert_eq!(events.count(), taken.saturating_mul(4_usize));
 }
 
 async fn crowded_out(yaml: &str, db: &str, env: &[(&str, &str)], taken: usize) {
@@ -936,10 +939,9 @@ async fn otel_v2_fills_both_slots() {
 #[tokio::test]
 async fn failed_yaml_leaves_cost_slots() {
     let yaml = format!("{CONFIG}{SOON}litellm_settings:\n  callbacks: [vantage]\n");
-    crowded_out(&yaml, LIST, &[("LITELLM_MAX_CALLBACKS", "3")], 3).await;
+    crowded_out(&yaml, LIST, &[("LITELLM_MAX_CALLBACKS", "3")], 0).await;
 }
 
-// logging_callback_manager.py:151-163 refuses even the first YAML name when the limit is zero.
 #[tokio::test]
 async fn zero_limit_refuses_yaml() {
     let targets = Destinations::listen().await;
@@ -957,8 +959,8 @@ async fn failure_name_frees_next_sync() {
     let yaml = format!("{CONFIG}{SOON}litellm_settings:\n  failure_callback: [vantage]\n");
     let db = r#"{"failure_callback":["vantage"]}"#;
     let env = [("LITELLM_MAX_CALLBACKS", "1")];
-    let app = targets.crowded(&yaml, db, &env, 1).await;
-    // Both lists rejected Vantage, and the YAML name it replaces still left the synchronous list.
+    // The YAML name and the budget limiter fill both lists, and the YAML name Vantage replaces still leaves the synchronous list.
+    let app = targets.crowded(&yaml, db, &env, 0).await;
     let registry = app.started.callbacks.read().unwrap();
     assert!(registry.list_identities(RegistryList::Failure).is_empty());
     drop(registry);

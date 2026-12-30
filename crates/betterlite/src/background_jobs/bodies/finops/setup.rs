@@ -1,32 +1,25 @@
-use std::collections::BTreeSet;
+pub(crate) mod admission;
+
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use betterlite_config::sections::callback_settings::Settings as CallbackSettings;
-use betterlite_config::sections::callback_settings::names::CallbackName;
-use betterlite_config::sections::focus_export_schedule::Settings as FocusSchedule;
-use betterlite_config::sections::pointfive_params::PointFiveInitParams;
-use betterlite_config::sections::settings::JsonValue;
+use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::finops::focus::engine::ExportSettings;
-use betterlite_logging::finops::pointfive::logger::client::{
-    ENV_REFERENCE_PREFIX, POINTFIVE_API_KEY_VARIABLE,
-};
 use betterlite_logging::focus_records::destinations::FocusTimeWindow;
 use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_logging::registry::{CallbackRegistry, Registration};
-use betterlite_router::prompt_dispatch::known_callbacks::KNOWN_CALLBACKS;
 use betterlite_server_spend::finops::focus::export::{FocusEngineFactory, FocusExporter};
 use betterlite_server_spend::finops::vantage::export::VantageExportLogger;
 use betterlite_server_spend::finops::vantage_settings::VANTAGE_CALLBACK;
 use futures_util::future::Shared;
 use indexmap::IndexMap;
-use secrecy::{ExposeSecret as _, SecretString};
-use serde::Deserialize as _;
 use tokio::sync::{Mutex as AsyncMutex, OnceCell};
 
+use self::admission::{Pending, listed_within, occupied, yaml_fits};
 use super::engines::{FocusEngines, ProductionEngine, ProductionError};
-use super::loggers::VantageCallback;
 use super::{VantageLoggers, event_lists, vantage_lists};
 use crate::deployment_sync::callbacks::{
     CallbackEntry, CallbackEvent, CallbackLists, DatabaseRegistration, missing_from,
@@ -49,7 +42,10 @@ pub(crate) struct VantageRegistration {
     identity: CallbackIdentity,
     database: BTreeSet<CallbackEvent>,
     capacity: usize,
+    yaml_names: BTreeMap<CallbackEvent, usize>,
+    // A YAML name whose logger failed to build holds its synchronous slot until a database logger is tried in its place.
     stranded: BTreeSet<CallbackEvent>,
+    yielded: BTreeSet<CallbackEvent>,
 }
 
 #[must_use]
@@ -64,7 +60,10 @@ pub(crate) fn bind(
     if !lists.is_empty() {
         cached = (events.build)(env);
         if let Some(logger) = &cached {
-            for list in lists.into_iter().filter(|_| settings.max_callbacks > 0) {
+            for list in lists
+                .into_iter()
+                .filter(|&candidate| yaml_fits(settings, candidate))
+            {
                 events.loggers.register(Arc::clone(logger), list);
             }
         } else {
@@ -72,7 +71,7 @@ pub(crate) fn bind(
                 (CallbackEvent::Success, &settings.success_callback),
                 (CallbackEvent::Failure, &settings.failure_callback),
             ] {
-                if names.iter().any(|name| name == VANTAGE_CALLBACK) {
+                if listed_within(names, settings.max_callbacks) {
                     stranded.insert(event);
                 }
             }
@@ -81,53 +80,29 @@ pub(crate) fn bind(
     VantageRegistration {
         events,
         cached,
+        // A YAML Vantage logger shares the name-only key used by server startup.
         identity: CallbackIdentity {
             class_name: VANTAGE_CALLBACK.to_owned(),
             attributes: IndexMap::new(),
         },
         database: BTreeSet::new(),
         capacity: settings.max_callbacks,
+        yaml_names: BTreeMap::from([
+            (CallbackEvent::Success, settings.success_callback.len()),
+            (CallbackEvent::Failure, settings.failure_callback.len()),
+        ]),
         stranded,
+        yielded: BTreeSet::new(),
     }
 }
 
-pub(crate) struct Pending<'env> {
-    pub(crate) environment: &'env Env,
-    pub(crate) pointfive_key: bool,
-    pub(crate) slots: BTreeSet<(CallbackEvent, String)>,
-}
+// Like the catalog's Vantage logger, this callback exports spend rows and handles no request events.
+struct VantageCallback;
 
-impl Pending<'_> {
-    pub(crate) fn initializes(&self, name: &str) -> bool {
-        let named = CallbackName::from_name(name);
-        if named == Some(CallbackName::Focus) {
-            return FocusSchedule::from_environment(self.environment).is_ok();
-        }
-        if named == Some(CallbackName::Openmeter) {
-            let key = self.environment.get("OPENMETER_API_KEY");
-            return key.is_some_and(|value| !value.is_empty());
-        }
-        // CloudZero falls back to its defaults, and either OTel logger starts with the console exporter.
-        (named == Some(CallbackName::Pointfive) && self.pointfive_key)
-            || matches!(named, Some(CallbackName::Cloudzero | CallbackName::Otel))
+impl CallbackLogger for VantageCallback {
+    fn callback_name(&self) -> &str {
+        VANTAGE_CALLBACK
     }
-}
-
-pub(crate) fn pointfive_key(litellm_settings: Option<&JsonValue>, environment: &Env) -> bool {
-    let params = litellm_settings.and_then(|settings| settings.get("pointfive_params"));
-    let typed = params.and_then(|value| PointFiveInitParams::deserialize(value).ok());
-    let configured = typed.and_then(|parsed| parsed.api_key).map(|key| {
-        let reference = key.expose_secret().strip_prefix(ENV_REFERENCE_PREFIX);
-        let variable = reference.map(str::to_owned);
-        variable.map_or(key, |name| {
-            SecretString::from(environment.get(&name).map_or("", String::as_str))
-        })
-    });
-    let present = |key: &SecretString| !key.expose_secret().is_empty();
-    let variable_key = environment.get(POINTFIVE_API_KEY_VARIABLE);
-    let fallback = variable_key.map(|key| SecretString::from(key.as_str()));
-    let chosen = configured.filter(present).or(fallback);
-    chosen.is_some_and(|key| present(&key))
 }
 
 impl VantageRegistration {
@@ -141,24 +116,10 @@ impl VantageRegistration {
     ) {
         let before = lists.entries();
         let [sync, _] = event.lists();
-        let reserved = pending.slots.iter().filter(|(slot, _)| *slot == event);
-        let waiting = reserved.count();
-        let taken = event.lists().map(|list| {
-            let listed = before.iter().filter(|(entry_list, entry)| {
-                // LiteLLM keeps a name outside its compatible set as a string in one list, the asynchronous one for a dynamodb success
-                let named = CallbackName::from_name(entry.class());
-                let plain = named.is_some_and(|name| !KNOWN_CALLBACKS.contains(&name.as_str()));
-                let asynchronous =
-                    event == CallbackEvent::Success && named == Some(CallbackName::Dynamodb);
-                let held = if plain {
-                    *entry_list == sync && (list == sync) != asynchronous
-                } else {
-                    *entry_list == list
-                };
-                held && !pending.slots.contains(&(event, entry.class().to_owned()))
-            });
-            listed.count().saturating_add(waiting)
-        });
+        let names = self.yaml_names.get(&event).copied().unwrap_or_default();
+        let [listed, other] = occupied(&before, event, self.capacity, names, &pending.slots);
+        let held = self.stranded.contains(&event) && !self.yielded.contains(&event);
+        let taken = [listed.saturating_add(usize::from(held)), other];
         if self.admit(event, taken, pending.environment) {
             for (list, entry) in &before {
                 if *list == sync && entry.class() == VANTAGE_CALLBACK {
@@ -174,10 +135,13 @@ impl VantageRegistration {
         }
     }
 
+    // _add_custom_logger_callback_to_specific_event: each list of the event checks its own length against the limit
     pub(crate) fn admit(&mut self, event: CallbackEvent, taken: [usize; 2], env: &Env) -> bool {
         let loggers = &self.events.loggers;
         let lists = event_lists(event);
-        if lists.iter().any(|&list| loggers.has_registered_in(list)) {
+        // The stale database setting is undone before the sync, so an event it held decides again, while a YAML logger keeps its lists.
+        let owned = self.database.contains(&event);
+        if !owned && lists.iter().any(|&list| loggers.has_registered_in(list)) {
             return false;
         }
         let logger = if let Some(existing) = &self.cached {
@@ -190,18 +154,28 @@ impl VantageRegistration {
             self.identity.attributes = created.registration_identity().attributes;
             self.cached.insert(created)
         };
-        for (list, count) in lists.into_iter().zip(taken) {
-            if count < self.capacity {
+        let room = taken.map(|count| count < self.capacity);
+        for (list, fits) in lists.into_iter().zip(room) {
+            if fits {
                 loggers.register(Arc::clone(logger), list);
-                self.database.insert(event);
+            } else {
+                let _removed = loggers.remove_from_list(list);
             }
         }
-        self.stranded.contains(&event)
+        let admitted = room.contains(&true);
+        if admitted {
+            self.database.insert(event);
+        } else {
+            self.database.remove(&event);
+        }
+        self.stranded.contains(&event) && self.yielded.insert(event)
     }
 
     // Replacements are published before this runs, so a manual export can always select the logger during a transfer.
     pub(crate) fn retain(&mut self, requested: &BTreeSet<CallbackEvent>) {
         let loggers = &self.events.loggers;
+        // Only removing the database registration gives the displaced YAML name its slot back.
+        self.yielded.retain(|event| requested.contains(event));
         self.database.retain(|event| {
             if requested.contains(event) {
                 return true;

@@ -64,6 +64,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::sections::callback_settings::{CallbackEntry, names::CallbackName};
+use betterlite_config::sections::focus_export_schedule::Settings as FocusSchedule;
 use betterlite_config::{loader::EnvironmentLookup, types::Config};
 use betterlite_http::proxy::ProxiedClient;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -171,6 +172,13 @@ impl LoggerCatalog {
         };
         if let Some(logger) = self.existing(name) {
             return Ok(Some(logger));
+        }
+        // FocusLogger and VantageLogger parse FOCUS_CRON_OFFSET in __init__, so a bad offset builds neither
+        if matches!(callback, CallbackName::Focus | CallbackName::Vantage)
+            && let Err(error) = FocusSchedule::from_environment(self.inputs.env.as_ref())
+        {
+            let message = error.to_string();
+            return self.resolve_built(callback, Err(CatalogError::Init { message }));
         }
         let shared = self.shared();
         let mut in_memory = self

@@ -4,7 +4,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use async_trait::async_trait;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::finops::vantage_settings::get_vantage_settings;
-use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::finops::cloudzero::delivery::transport::{BillingTransport, Clock};
 use betterlite_server_spend::finops::cloudzero::schedule::background::init_cloudzero_background_job;
 use betterlite_server_spend::finops::cloudzero::schedule::{
@@ -23,7 +22,7 @@ use betterlite_server_spend::finops::vantage::export::{VantageExportLogger, Vant
 use betterlite_server_spend::finops::vantage::export_schedule::init_vantage_background_job;
 use betterlite_server_spend::finops::vantage::settings::VantageLoggerParams;
 use betterlite_server_spend::finops::vantage::store::VantageCallbackList;
-use betterlite_server_spend::finops::vantage_settings::{VANTAGE_CALLBACK, is_vantage_setup_in_db};
+use betterlite_server_spend::finops::vantage_settings::is_vantage_setup_in_db;
 
 use super::super::super::ports::{
     ExportJob, SpendExportKind, SpendExportSetup, SpendExports, VantageSetup,
@@ -37,15 +36,6 @@ use crate::job_scheduler::{BoxFuture, JobFn};
 
 const FOCUS_CALLBACK: &str = "focus";
 const MAVVRIK_CALLBACK: &str = "mavvrik";
-
-// Like the catalog's Vantage logger, this callback exports spend rows and handles no request events.
-pub(super) struct VantageCallback;
-
-impl CallbackLogger for VantageCallback {
-    fn callback_name(&self) -> &str {
-        VANTAGE_CALLBACK
-    }
-}
 
 impl<FocusF, MavvrikF, Sender, Time> FinopsExports<FocusF, MavvrikF, Sender, Time>
 where

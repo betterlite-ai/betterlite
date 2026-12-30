@@ -23,18 +23,29 @@ deviations:
       string dispatch. The name is listed and counted where LiteLLM puts it.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7537-L7543
   - what: >-
-      General callbacks are not expanded into the event lists, so a general
-      logger takes no success or failure slot. A YAML success_callback or
-      failure_callback Vantage name whose logger failed to construct is a
-      registry logger entry that holds both slots of its event until a
-      database Vantage registration removes it. A YAML Vantage logger that
-      builds joins every list it names when LITELLM_MAX_CALLBACKS is above
-      zero, without checking its position in each list.
+      The startup fan-out of general loggers is modelled, not replayed. For
+      the database Vantage logger every logger in the registry's general list
+      counts in all four event lists, limited in the synchronous list by the
+      room the YAML event names of that event leave. For a YAML general
+      Vantage logger the budget limiter and every callbacks entry before it
+      count as loggers. A YAML plain dynamodb or openmeter success name counts
+      toward the synchronous list's room although LiteLLM routes it to the
+      asynchronous one.
     why: >-
       betterlite's registry keeps the general list apart from the event lists
       and merges each event's synchronous and asynchronous list into one entry
-      list, so the five LiteLLM lists are a projection of three.
+      list, so the five LiteLLM lists are a projection of three, and the
+      first sync runs before server startup fills the registry.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L1388-L1417
+  - what: >-
+      A pending database otel logger reserves its slots with LITELLM_OTEL_V2
+      on even when otel_settings names an unknown mapper, where LiteLLM's
+      OpenTelemetryV2 constructor raises and the logger takes no slot.
+    why: >-
+      The resolved otel_settings reach the server's logger runtime but not the
+      deployment sync, and the wiring that would pass them is outside this
+      task.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/otel/mappers/__init__.py#L41-L47
   - what: >-
       When the merged registry list of an event is full, the database Vantage
       logger can be admitted to one of LiteLLM's lists for exports while the
