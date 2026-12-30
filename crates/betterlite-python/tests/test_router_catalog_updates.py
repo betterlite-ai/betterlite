@@ -665,9 +665,8 @@ class TestMetadata:
             assert self.router.model_list == self.peer.model_list
             info = self.router.model_list[0]["model_info"]
             assert self.listed() == self.listed("red") * 2 == self.listed("nick") * 2 == [info] * 2
-            assert (info["id"], info[ENV]) == ("dev", ["development"])
+            assert (info["id"], info[ENV], "team_id" in info) == ("dev", ["development"], False)
             assert info["blocked"] is False
-            assert "team_id" not in info
         for target in pair:
             target.set_model_list([])
             assert (target.model_list, target.model_names) == ([], set())
@@ -760,9 +759,8 @@ class TestMetadata:
         before = deepcopy(self.router.model_list)
         assert self.listed("blue-chat") == [before[1]["model_info"]]
         (row,) = self.router.get_model_list("blue-chat")
-        assert row["model_name"] == "blue-chat"
+        assert (row["model_name"], self.router.model_list) == ("blue-chat", before)
         assert JSON_OBJECT.validate_python(row["litellm_params"])["model"] == result
-        assert self.router.model_list == before
 
     @pytest.mark.parametrize("early", ["*", "*-chat", "*at*at"])
     @pytest.mark.parametrize("late", ["blue-*", "bl**"])
@@ -798,7 +796,11 @@ class TestMetadata:
         assert all(target.delete_deployment("dev") is not None for target in self.pair)
         assert router.provider_default_deployment_ids == ["b"]
         assert self.listed("gpt-4o") == self.listed() == self.listed(f"openai/{base}")
+        submit(self.pair, entry("internal", PROD, id="local", team_id="west",
+                                team_public_model_name="openai/gpt-*"))
+        assert self.listed("gpt-4o", "west") == self.listed("gpt-4o") + self.listed("internal")
         router.set_model_list([entry("*", id="dev")])
+        assert router.provider_default_deployment_ids == ["dev"]
         for revision in range(10):
             assert router.upsert_deployment(cases.deployment(f"{revision}*", "dev", {})) is not None
         assert router.provider_default_deployment_ids == ["dev"]
@@ -813,8 +815,7 @@ class TestMetadata:
         self.load(entry("red", id="dev", access_groups=["staff"]), routing_groups=(
             groups[::-1] if reverse else groups), model_group_alias={"nick": "pool"})
         nick, pool, red = self.listed()
-        assert self.listed("outer") == []
-        assert red.pop("access_groups") == ["staff"]
+        assert (self.listed("outer"), red.pop("access_groups")) == ([], ["staff"])
         assert self.listed("pool") == self.listed("nick") == [nick] == [pool] == [red]
 
     def cache_group(self, *, replace: bool) -> tuple[Pair, list[Row]]:
@@ -939,8 +940,7 @@ class TestMetadata:
             assert removed.model_dump(exclude_none=True) == reference.delete_deployment("dev")
             submit(self.pair, data, action="add")
         cases.compare_catalog(router, reference)
-        assert ENV not in router.model_list[-1]["model_info"]
-        self.listed()
+        assert ENV not in router.model_list[-1]["model_info"].keys() | self.listed()[-1].keys()
 
     @pytest.mark.parametrize("field", ["restriction", "name", "params"])
     def test_settings_upsert_metadata(self, field: str) -> None:
