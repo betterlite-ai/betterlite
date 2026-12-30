@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use axum::Json;
 use axum::response::{IntoResponse, Response};
 use betterlite_core::agents::AgentMakePublicResponse;
@@ -38,7 +40,7 @@ async fn appended_groups(
     };
     let appended = state
         .config
-        .append_public_group(&append, state.public_groups.as_ref())
+        .append_public_group(append, Arc::clone(&state.public_groups))
         .await;
     match appended {
         Ok(Some(updated)) => Ok(updated),
@@ -58,8 +60,11 @@ pub(super) async fn make_bulk(
         return error.into_response();
     }
     let groups = agent_ids.to_vec();
-    state.public_groups.set_groups(groups.clone());
-    if let Err(error) = state.config.save_public_groups(&groups).await {
+    if let Err(error) = state
+        .config
+        .save_public_groups(&groups, Arc::clone(&state.public_groups))
+        .await
+    {
         return save_failure(error);
     }
     Json(make_public_response(groups, caller)).into_response()

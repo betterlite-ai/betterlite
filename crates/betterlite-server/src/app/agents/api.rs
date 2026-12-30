@@ -187,8 +187,8 @@ fn admin_state(mounted: &MountedAgents<'_>) -> AgentAdminState {
         registry: Arc::<AgentRegistry>::clone(&mounted.services.agents.registry),
         public_groups: Arc::new(mounted.groups.clone()),
         config: Arc::new(SettingsGroupWriter {
-            policy: Arc::clone(&mounted.state.settings.policy),
-            turns: Arc::default(),
+            shared: Arc::clone(shared),
+            pending: Arc::default(),
         }),
         kill_switch: Arc::new(DeliveringTrigger {
             client: ServerKillSwitchClient {

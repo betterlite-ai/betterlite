@@ -19,12 +19,12 @@ deviations:
     why: Both requests answer success, so a lost list is silent data loss. The lock is only ever tried, never waited on in a blocking call, so a request dropped while it waits never writes the file later and never holds up shutdown. It also orders betterlite processes that share the file.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L1194-L1209
   - what: Without store_model_in_db, a single-agent make_public checks the agent against the list the config file holds under its lock, and the running list takes that file list after the append. An agent the file lists since startup answers 400 already public, where LiteLLM checks only the running litellm.public_agent_groups and answers 200.
-    why: The append has to read the list it writes back, or a save another process made in between is lost. With a database the check stays on the running list, refreshed only from a database row as LiteLLM does.
+    why: The append has to read the list it writes back, or a save another process made in between is lost. For a database save, a row containing the key refreshes the running list from its effective value.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L1194-L1204
-  - what: Two make_public calls on one proxy take turns from the reload to the save, so the second appends to the list the first saved. LiteLLM runs them interleaved and the later save drops the earlier agent.
+  - what: A worker on each proxy orders single and bulk make_public calls from reload through publication, with room for 32 waiting requests. A full queue returns 500. LiteLLM runs them interleaved and the later save drops the earlier agent.
     why: Both requests answer success, so the dropped agent is silent data loss.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L1194-L1211
-kept_bugs:
-  - what: With store_model_in_db on, two replicas that make different agents public at the same moment can still lose one, since each reads the list on its reload and writes the whole list back in a later statement.
-    why: The database merge writes public_agent_groups as one value, and an append inside its transaction needs a list merge in the shared section saver, which this task does not own. Within one proxy the turns above already keep both agents.
+  - what: With store_model_in_db enabled, a single-agent publication checks duplicates and appends against the current database row. A conflicting insert or row version change retries the transaction up to four attempts in total.
+    why: Two replicas can read the same list and both report success while one agent disappears. A conditional write preserves both appends or reports a conflict if contention persists.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L1194-L1209
+kept_bugs: []

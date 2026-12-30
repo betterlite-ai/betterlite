@@ -1,4 +1,4 @@
-mod tests;
+pub(crate) mod tests;
 
 use std::fs::{self, File, TryLockError};
 use std::io::{self, ErrorKind};
@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use betterlite_server_mcp::proxy_config_state::error::ConfigStateError;
-use tokio::fs::OpenOptions;
+use tokio::fs::File as AsyncFile;
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 
@@ -37,7 +37,8 @@ where
             source,
         })
     };
-    let opened = OpenOptions::new().read(true).write(true).open(&path).await;
+    // A duplicate needs only a readable handle. Defer write access until the edit produces text.
+    let opened = AsyncFile::open(&path).await;
     let file = opened.map_err(failed)?.into_std().await;
     // the lock is only ever tried, so a request dropped while it waits never writes the file
     match timeout(wait, locked(&file)).await {

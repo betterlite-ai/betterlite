@@ -1,21 +1,20 @@
+mod database;
+pub(crate) mod worker;
+
 use std::error::Error as StdError;
 use std::iter;
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use betterlite_config::sections::includes::{
     ConfigMap, IncludeError, MAX_CONFIG_BYTES, read_config, resolve_includes,
 };
 use betterlite_config::sections::settings::settings_store::Resolution;
-use betterlite_config::sections::settings::{
-    ConfigOwnedKeyError, JsonValue, Section, SettingsStore,
-};
+use betterlite_config::sections::settings::{DbRow, JsonValue, Section, SettingsStore};
 use betterlite_server_mcp::agent_endpoints::admin_actions::ports::{
-    GroupAppend, PortFailure, PublicGroupConfigWriter, PublicGroupStore,
+    GroupAppend, PortFailure, PublicGroupStore,
 };
-use betterlite_server_mcp::proxy_config_state::database::ConfigStateDatabase;
 use betterlite_server_mcp::proxy_config_state::error::ConfigStateError;
-use betterlite_server_mcp::proxy_config_state::save::save_config;
 use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::config_fields::error::ConfigFieldError;
@@ -23,10 +22,10 @@ use betterlite_server_ops::config_fields::ports::object_entries;
 use betterlite_server_ops::config_overlay_port::ConfigOverlayPortError;
 use betterlite_server_ops::signup_defaults_routes::state::SettingsSource as _;
 use thiserror::Error;
-use tokio::sync::Mutex;
+use tokio::sync::oneshot::error::RecvError;
 
 use super::config_file::{FileEdit, LOCK_WAIT, edit_config_file};
-use crate::state::auth_request_policy::LivePolicy;
+use crate::state::shared::Shared;
 
 const PUBLIC_AGENT_GROUPS: &str = "public_agent_groups";
 
@@ -45,153 +44,138 @@ pub enum GroupWriteError {
     TooLarge { size: u64 },
     #[error("public_agent_groups is not a list of strings: {0}")]
     Groups(#[from] serde_json::Error),
-    #[error(transparent)]
-    Owned(#[from] ConfigOwnedKeyError),
+    #[error("the settings row changed on every publication attempt")]
+    Conflict,
+    #[error("the public agent group queue is full")]
+    Busy,
+    #[error("the public agent group worker stopped")]
+    Stopped(#[from] RecvError),
 }
 
-// proxy_config.get_config and save_config for public_agent_groups, through the live config the settings routes save
-pub struct SettingsGroupWriter {
-    pub policy: Arc<LivePolicy>,
-    // every make_public on this proxy runs its reload, check and save in turn, so two appends both land
-    pub turns: Arc<Mutex<()>>,
+pub(crate) struct SettingsGroupWriter {
+    pub(crate) shared: Arc<Shared>,
+    pub(crate) pending: Arc<worker::Queue>,
 }
 
-impl SettingsGroupWriter {
-    async fn write(&self, groups: &[String]) -> Result<(), GroupWriteError> {
-        let _turn = self.turns.lock().await;
-        let store = &self.policy.store;
-        let Some(database) = store.state.database.as_ref() else {
-            return self.write_file(groups).await;
-        };
-        // get_config reloads first, so YAML ownership and a store_model_in_db set since startup decide the save
-        let loaded = store.overlay.reload_config().await?;
-        let staged = store.state.config.settings_snapshot().await;
-        if !staged.store_model_in_db_enabled() {
-            return self.write_file(groups).await;
+enum Edit {
+    Replace(Vec<String>),
+    Append(GroupAppend),
+}
+
+async fn publish(
+    shared: &Shared,
+    edit: Edit,
+    running: &dyn PublicGroupStore,
+) -> Result<Option<Vec<String>>, GroupWriteError> {
+    // Bulk replacement is visible even on save failure, but only once its turn starts.
+    if let Edit::Replace(list) = &edit {
+        running.set_groups(list.clone());
+        return persist(shared, edit, running).await;
+    }
+    let appended = persist(shared, edit, running).await?;
+    if let Some(list) = &appended {
+        running.set_groups(list.clone());
+    }
+    Ok(appended)
+}
+
+async fn persist(
+    shared: &Shared,
+    edit: Edit,
+    running: &dyn PublicGroupStore,
+) -> Result<Option<Vec<String>>, GroupWriteError> {
+    let store = &shared.general_settings;
+    let Some(backing) = store.state.database.as_ref() else {
+        let path = store.state.config.lock().await.config_file_path.clone();
+        return save_file(path, edit, running).await;
+    };
+    let loaded = store.overlay.reload_config().await?;
+    let mut staged = store.state.config.settings_snapshot().await;
+    if !staged.store_model_in_db_enabled() {
+        let settings = &staged.litellm_settings;
+        if matches!(edit, Edit::Append(_)) && stored_row(settings).contains_key(PUBLIC_AGENT_GROUPS)
+        {
+            refresh_groups(settings, running)?;
         }
-        self.save_database(database.store.as_ref(), loaded, staged, groups)
-            .await
+        return save_file(staged.config_file_path, edit, running).await;
     }
-
-    // make_agent_public: get_config, then the duplicate check and the append against the list this save writes
-    async fn append(
-        &self,
-        append: &GroupAppend,
-        groups: &dyn PublicGroupStore,
-    ) -> Result<Option<Vec<String>>, GroupWriteError> {
-        let _turn = self.turns.lock().await;
-        let store = &self.policy.store;
-        let Some(database) = store.state.database.as_ref() else {
-            return self.append_to_file(append, groups).await;
-        };
-        let loaded = store.overlay.reload_config().await?;
-        let staged = store.state.config.settings_snapshot().await;
-        if let Some(listed) = database_groups(&staged.litellm_settings)? {
-            groups.set_groups(listed);
+    let before = staged.litellm_settings.clone();
+    let groups = match edit {
+        Edit::Replace(list) => {
+            database::replace(&mut staged, loaded, &list, backing.store.as_ref()).await?;
+            list
         }
-        if !staged.store_model_in_db_enabled() {
-            return self.append_to_file(append, groups).await;
-        }
-        let Some(updated) = append.appended(groups.groups().unwrap_or_default()) else {
-            return Ok(None);
-        };
-        self.save_database(database.store.as_ref(), loaded, staged, &updated)
-            .await?;
-        groups.set_groups(updated.clone());
-        Ok(Some(updated))
-    }
-
-    async fn save_database(
-        &self,
-        database: &dyn ConfigStateDatabase,
-        loaded: ConfigWithBaseline,
-        mut staged: ProxyConfigState,
-        groups: &[String],
-    ) -> Result<(), GroupWriteError> {
-        let before = staged.litellm_settings.clone();
-        let mut saved = database_edit(loaded, groups)?;
-        save_config(&mut staged, &mut saved, false, Some(database)).await?;
-        let mut live = self.policy.store.state.config.lock().await;
-        settle_groups(
-            &mut live.litellm_settings,
-            &before,
-            staged.litellm_settings,
-            groups,
-        )?;
-        live.snapshot = with_groups(live.snapshot(), groups)?;
-        Ok(())
-    }
-
-    // the file as written, so os.environ references stay unresolved: docs/deviations/B8647.yaml
-    async fn write_file(&self, groups: &[String]) -> Result<(), GroupWriteError> {
-        let root = self
-            .policy
-            .store
-            .state
-            .config
-            .lock()
-            .await
-            .config_file_path
-            .clone();
-        let listed = groups.to_vec();
-        edit_config_file::<GroupWriteError, _, _>(root, LOCK_WAIT, move |path| {
-            let file = resolve_includes(read_config(path)?, path)?;
-            let yaml = checked_yaml(&with_groups(file, &listed)?)?;
-            Ok(FileEdit {
-                yaml: Some(yaml),
-                outcome: (),
-            })
-        })
-        .await
-    }
-
-    // the list the file holds once its lock is held, or the running one when the file sets none
-    async fn append_to_file(
-        &self,
-        append: &GroupAppend,
-        groups: &dyn PublicGroupStore,
-    ) -> Result<Option<Vec<String>>, GroupWriteError> {
-        let root = self
-            .policy
-            .store
-            .state
-            .config
-            .lock()
-            .await
-            .config_file_path
-            .clone();
-        let running = groups.groups().unwrap_or_default();
-        let adding = append.clone();
-        let appended = edit_config_file::<GroupWriteError, _, _>(root, LOCK_WAIT, move |path| {
-            let file = resolve_includes(read_config(path)?, path)?;
-            let current = listed_groups(&file)?.unwrap_or(running);
-            let Some(listed) = adding.appended(current) else {
-                return Ok(FileEdit {
-                    yaml: None,
-                    outcome: None,
-                });
+        Edit::Append(adding) => {
+            let Some(list) = append_database(shared, &mut staged, &adding, running).await? else {
+                return Ok(None);
             };
-            let yaml = checked_yaml(&with_groups(file, &listed)?)?;
-            Ok(FileEdit {
-                yaml: Some(yaml),
-                outcome: Some(listed),
-            })
-        })
-        .await?;
-        if let Some(listed) = &appended {
-            groups.set_groups(listed.clone());
+            list
         }
-        Ok(appended)
-    }
+    };
+    let mut live = store.state.config.lock().await;
+    settle_groups(&mut live.litellm_settings, &before, staged.litellm_settings);
+    live.snapshot = with_groups(live.snapshot(), &groups)?;
+    Ok(Some(groups))
 }
 
-// _apply_litellm_settings_db_values sets litellm.public_agent_groups only when the database row supplies the key
-fn database_groups(settings: &SettingsStore) -> Result<Option<Vec<String>>, GroupWriteError> {
-    if !matches!(settings.resolution(PUBLIC_AGENT_GROUPS), Resolution::Db(_)) {
-        return Ok(None);
+async fn append_database(
+    shared: &Shared,
+    staged: &mut ProxyConfigState,
+    adding: &GroupAppend,
+    running: &dyn PublicGroupStore,
+) -> Result<Option<Vec<String>>, GroupWriteError> {
+    let store = shared
+        .db
+        .as_deref()
+        .ok_or(ConfigOverlayPortError::DatabaseUnavailable)?;
+    let mut client = store
+        .session()
+        .await
+        .map_err(|source| ConfigStateError::Database { source })?;
+    let result = database::append(&mut client, staged, adding, running).await?;
+    drop(client);
+    if result.is_some()
+        && matches!(
+            staged.litellm_settings.resolution(PUBLIC_AGENT_GROUPS),
+            Resolution::Db(_)
+        )
+    {
+        database::invalidate(shared).await;
     }
-    let listed = settings.get(PUBLIC_AGENT_GROUPS).cloned();
-    Ok(listed.map(serde_json::from_value).transpose()?)
+    Ok(result)
+}
+
+async fn save_file(
+    path: PathBuf,
+    edit: Edit,
+    groups: &dyn PublicGroupStore,
+) -> Result<Option<Vec<String>>, GroupWriteError> {
+    let running = match &edit {
+        Edit::Append(_) => groups.groups().unwrap_or_default(),
+        Edit::Replace(_) => Vec::new(),
+    };
+    edit_config_file::<GroupWriteError, _, _>(path, LOCK_WAIT, move |root| {
+        let file = resolve_includes(read_config(root)?, root)?;
+        let listed = match edit {
+            Edit::Replace(list) => list,
+            Edit::Append(adding) => {
+                let current = listed_groups(&file)?.unwrap_or(running);
+                let Some(updated) = adding.appended(current) else {
+                    return Ok(FileEdit {
+                        yaml: None,
+                        outcome: None,
+                    });
+                };
+                updated
+            }
+        };
+        let yaml = checked_yaml(&with_groups(file, &listed)?)?;
+        Ok(FileEdit {
+            yaml: Some(yaml),
+            outcome: Some(listed),
+        })
+    })
+    .await
 }
 
 fn listed_groups(values: &ConfigMap) -> Result<Option<Vec<String>>, GroupWriteError> {
@@ -202,19 +186,39 @@ fn listed_groups(values: &ConfigMap) -> Result<Option<Vec<String>>, GroupWriteEr
     }
 }
 
-// an untouched live store takes the saved one; one another save changed meanwhile keeps its keys and gets this list
+fn refresh_groups(
+    settings: &SettingsStore,
+    running: &dyn PublicGroupStore,
+) -> Result<(), GroupWriteError> {
+    if let Some(value) = settings
+        .get(PUBLIC_AGENT_GROUPS)
+        .filter(|value| !value.is_null())
+    {
+        running.set_groups(serde_json::from_value(value.clone())?);
+    }
+    Ok(())
+}
+
+fn stored_row(settings: &SettingsStore) -> ConfigMap {
+    // Strip overlays on a copy so YAML and runtime values never become stored settings.
+    let mut stored = settings.clone();
+    stored.load_yaml(ConfigMap::new());
+    stored.resolved()
+}
+
+// Only replay this publication's key if another settings save committed during I/O.
 pub(super) fn settle_groups(
     live: &mut SettingsStore,
     before: &SettingsStore,
     saved: SettingsStore,
-    groups: &[String],
-) -> Result<(), GroupWriteError> {
+) {
     if *live == *before {
         *live = saved;
-        return Ok(());
+    } else if let Resolution::Db(value) = saved.resolution(PUBLIC_AGENT_GROUPS) {
+        let mut row = stored_row(live);
+        row.insert(PUBLIC_AGENT_GROUPS.to_owned(), value.clone());
+        live.apply_db_row(DbRow::LitellmSettings, row);
     }
-    let listed = groups.iter().cloned().map(JsonValue::String).collect();
-    Ok(live.insert(PUBLIC_AGENT_GROUPS, JsonValue::Array(listed))?)
 }
 
 // the reloaded config with the new list, diffed against what the reload read so a settings save in between survives
@@ -256,21 +260,6 @@ pub(super) fn checked_yaml(values: &ConfigMap) -> Result<String, GroupWriteError
     Ok(yaml)
 }
 
-#[async_trait]
-impl PublicGroupConfigWriter for SettingsGroupWriter {
-    async fn append_public_group(
-        &self,
-        append: &GroupAppend,
-        groups: &dyn PublicGroupStore,
-    ) -> Result<Option<Vec<String>>, PortFailure> {
-        self.append(append, groups).await.map_err(port_failure)
-    }
-
-    async fn save_public_groups(&self, groups: &[String]) -> Result<(), PortFailure> {
-        self.write(groups).await.map_err(port_failure)
-    }
-}
-
 // a save error stays the ConfigStateError itself, so the route can find ConfigOwned by downcasting
 fn port_failure(error: GroupWriteError) -> PortFailure {
     let source: Box<dyn StdError + Send + Sync> = match error {
@@ -280,7 +269,9 @@ fn port_failure(error: GroupWriteError) -> PortFailure {
         | GroupWriteError::Reload(_)
         | GroupWriteError::TooLarge { .. }
         | GroupWriteError::Groups(_)
-        | GroupWriteError::Owned(_)) => Box::new(other),
+        | GroupWriteError::Busy
+        | GroupWriteError::Conflict
+        | GroupWriteError::Stopped(_)) => Box::new(other),
     };
     PortFailure { source }
 }

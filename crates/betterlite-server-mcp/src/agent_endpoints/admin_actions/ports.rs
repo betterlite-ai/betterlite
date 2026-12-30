@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error as StdError;
 use std::fmt;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_auth::agent_policy::{
@@ -62,20 +63,27 @@ pub trait PublicGroupStore: Send + Sync {
 }
 
 // make_agent_public's duplicate check: the agent and every id the registry knows it by
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct GroupAppend {
     pub agent_id: String,
     pub known_ids: BTreeSet<String>,
 }
 
 impl GroupAppend {
+    #[must_use]
+    pub fn already_public(&self, current: &[String]) -> bool {
+        current
+            .iter()
+            .any(|listed_id| self.known_ids.contains(listed_id))
+    }
+
     // the list with the agent appended, or None when one of its ids is listed already
     #[must_use]
-    pub fn appended(&self, mut current: Vec<String>) -> Option<Vec<String>> {
-        if current.iter().any(|listed| self.known_ids.contains(listed)) {
+    pub fn appended(self, mut current: Vec<String>) -> Option<Vec<String>> {
+        if self.already_public(&current) {
             return None;
         }
-        current.push(self.agent_id.clone());
+        current.push(self.agent_id);
         Some(current)
     }
 }
@@ -85,10 +93,14 @@ impl GroupAppend {
 pub trait PublicGroupConfigWriter: Send + Sync {
     async fn append_public_group(
         &self,
-        append: &GroupAppend,
-        groups: &dyn PublicGroupStore,
+        append: GroupAppend,
+        groups: Arc<dyn PublicGroupStore>,
     ) -> Result<Option<Vec<String>>, PortFailure>;
-    async fn save_public_groups(&self, groups: &[String]) -> Result<(), PortFailure>;
+    async fn save_public_groups(
+        &self,
+        groups: &[String],
+        running: Arc<dyn PublicGroupStore>,
+    ) -> Result<(), PortFailure>;
 }
 
 // fire_kill_switch: the mount supplies the client and the route callers get whatever came back

@@ -256,28 +256,8 @@ impl FakeConfig {
     pub(super) fn saved(&self) -> Option<Vec<String>> {
         lock(&self.saved).clone()
     }
-}
 
-#[async_trait]
-impl PublicGroupConfigWriter for FakeConfig {
-    async fn append_public_group(
-        &self,
-        append: &GroupAppend,
-        groups: &dyn PublicGroupStore,
-    ) -> Result<Option<Vec<String>>, PortFailure> {
-        let refreshed = lock(&self.refreshed).clone();
-        if let Some(listed) = refreshed {
-            groups.set_groups(listed);
-        }
-        let Some(updated) = append.appended(groups.groups().unwrap_or_default()) else {
-            return Ok(None);
-        };
-        self.save_public_groups(&updated).await?;
-        groups.set_groups(updated.clone());
-        Ok(Some(updated))
-    }
-
-    async fn save_public_groups(&self, groups: &[String]) -> Result<(), PortFailure> {
+    fn save(&self, groups: &[String]) -> Result<(), PortFailure> {
         log_step(&self.steps, "config");
         let failure = lock(&self.failure).clone();
         if let Some(message) = failure {
@@ -287,6 +267,35 @@ impl PublicGroupConfigWriter for FakeConfig {
         }
         *lock(&self.saved) = Some(groups.to_vec());
         Ok(())
+    }
+}
+
+#[async_trait]
+impl PublicGroupConfigWriter for FakeConfig {
+    async fn append_public_group(
+        &self,
+        append: GroupAppend,
+        groups: Arc<dyn PublicGroupStore>,
+    ) -> Result<Option<Vec<String>>, PortFailure> {
+        let refreshed = lock(&self.refreshed).clone();
+        if let Some(listed) = refreshed {
+            groups.set_groups(listed);
+        }
+        let Some(updated) = append.appended(groups.groups().unwrap_or_default()) else {
+            return Ok(None);
+        };
+        self.save(&updated)?;
+        groups.set_groups(updated.clone());
+        Ok(Some(updated))
+    }
+
+    async fn save_public_groups(
+        &self,
+        groups: &[String],
+        running: Arc<dyn PublicGroupStore>,
+    ) -> Result<(), PortFailure> {
+        running.set_groups(groups.to_vec());
+        self.save(groups)
     }
 }
 

@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error as _;
-use std::fs::File;
 use std::future::pending;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -45,6 +44,7 @@ use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 
 use super::{ProxyConfig, check_file_size, read_values, stage};
+use crate::app::agents::api::config_file::tests::held;
 use crate::app::agents::api::group_writer::SettingsGroupWriter;
 use crate::app::agents::api::public_groups::PublicAgentGroups;
 use crate::app::mcp::server_admin::tests::{CREATE, PUBLIC, SERVER, config, send};
@@ -672,20 +672,23 @@ async fn agent_and_mcp_publications_at_once_keep_both_lists_in_the_file() {
         database: None,
     };
     let agents = SettingsGroupWriter {
-        policy: Arc::clone(&state.settings.policy),
-        turns: Arc::default(),
+        shared: Arc::clone(&state.shared),
+        pending: Arc::default(),
     };
     port.get_config().await.unwrap();
     let first = names_listed(&["docs", "docs"]);
     let groups = vec![String::from("agent-1")];
-    let (published, made_public) =
-        join(port.save_config(first), agents.save_public_groups(&groups)).await;
+    let (published, made_public) = join(
+        port.save_config(first),
+        agents.save_public_groups(&groups, Arc::new(PublicAgentGroups::default())),
+    )
+    .await;
     published.unwrap();
     made_public.unwrap();
     assert_lists(&path, &["docs", "docs"], &["agent-1"]).await;
     let regrouped = vec![String::from("agent-2")];
     let (regrouped_saved, cleared) = join(
-        agents.save_public_groups(&regrouped),
+        agents.save_public_groups(&regrouped, Arc::new(PublicAgentGroups::default())),
         port.save_config(names_listed(&[])),
     )
     .await;
@@ -715,7 +718,7 @@ async fn a_save_waiting_on_the_file_lock_leaves_the_live_config_free() {
     sleep(Duration::from_millis(50)).await;
     assert!(saving.as_mut().now_or_never().is_none());
     drop(live.try_lock().unwrap());
-    drop(holder);
+    holder.release().await;
     timeout(Duration::from_secs(10), saving)
         .await
         .unwrap()
@@ -735,18 +738,6 @@ async fn values_at(path: &Path) -> Result<StoredConfig, ConfigStateError> {
     tasks.join_next().await.unwrap().unwrap()
 }
 
-// another writer's lock on the config file, taken on a blocking worker the way a second process holds it
-async fn held(path: &Path) -> File {
-    let target = path.to_path_buf();
-    let mut tasks = JoinSet::new();
-    tasks.spawn_blocking(move || {
-        let file = File::open(target).unwrap();
-        file.lock().unwrap();
-        file
-    });
-    tasks.join_next().await.unwrap().unwrap()
-}
-
 // two proxies on one file, each with its own running list, append at once and the file keeps both agents
 #[tokio::test]
 async fn two_single_agent_publications_at_once_keep_both_agents_in_the_file() {
@@ -755,26 +746,22 @@ async fn two_single_agent_publications_at_once_keep_both_agents_in_the_file() {
     fs::write(&path, FILE_CONFIG).await.unwrap();
     let state = publication_file_state(path.clone());
     let first = SettingsGroupWriter {
-        policy: Arc::clone(&state.settings.policy),
-        turns: Arc::default(),
+        shared: Arc::clone(&state.shared),
+        pending: Arc::default(),
     };
     let second = SettingsGroupWriter {
-        policy: Arc::clone(&state.settings.policy),
-        turns: Arc::default(),
+        shared: Arc::clone(&state.shared),
+        pending: Arc::default(),
     };
     let (first_groups, second_groups) =
         (PublicAgentGroups::default(), PublicAgentGroups::default());
-    let one = GroupAppend {
-        agent_id: String::from("agent-1"),
-        known_ids: BTreeSet::from([String::from("agent-1")]),
-    };
-    let two = GroupAppend {
-        agent_id: String::from("agent-2"),
-        known_ids: BTreeSet::from([String::from("agent-2")]),
+    let appending = |id: &str| GroupAppend {
+        agent_id: id.to_owned(),
+        known_ids: BTreeSet::from([id.to_owned()]),
     };
     let (appended_one, appended_two) = join(
-        first.append_public_group(&one, &first_groups),
-        second.append_public_group(&two, &second_groups),
+        first.append_public_group(appending("agent-1"), Arc::new(first_groups.clone())),
+        second.append_public_group(appending("agent-2"), Arc::new(second_groups)),
     )
     .await;
     appended_one.unwrap().unwrap();
@@ -785,7 +772,7 @@ async fn two_single_agent_publications_at_once_keep_both_agents_in_the_file() {
     names.sort();
     assert_eq!(names, ["agent-1", "agent-2"]);
     let again = first
-        .append_public_group(&two, &first_groups)
+        .append_public_group(appending("agent-2"), Arc::new(first_groups))
         .await
         .unwrap();
     assert_eq!(again, None);
