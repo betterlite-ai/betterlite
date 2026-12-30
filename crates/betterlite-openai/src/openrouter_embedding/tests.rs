@@ -11,7 +11,7 @@ use super::{
     EmbeddingDecodeError, SUPPORTED_OPENAI_PARAMS, get_complete_url, map_openai_params,
     transform_embedding_request, transform_embedding_response, validate_environment,
 };
-use crate::embedding::{EmbeddingInput, EmbeddingResponse};
+use crate::embedding::{EmbeddingInput, EmbeddingResponse, EmbeddingVector};
 use crate::openai_base_config::Headers;
 
 fn key(value: &str) -> SecretString {
@@ -202,13 +202,23 @@ fn transform_embedding_response_reads_the_standard_reply() {
     assert_eq!(response.usage.total_tokens, 2);
 }
 
+#[test]
+fn transform_embedding_response_keeps_a_scalar_score() {
+    let raw = br#"{"object":"list","data":[{"object":"embedding","embedding":1,"index":0}],"model":"m","usage":{"prompt_tokens":1,"total_tokens":1}}"#;
+    let response = decode(raw).unwrap();
+    let EmbeddingVector::Score(score) = &response.data[0].embedding else {
+        panic!("expected a scalar score");
+    };
+    assert_eq!(score.value, serde_json::Number::from(1_u8));
+}
+
 #[rstest::rstest]
 #[case::invalid_json("{", true)]
 #[case::empty("", true)]
 #[case::array("[]", false)]
 #[case::missing_usage(r#"{"object":"list","data":[],"model":"m"}"#, false)]
 #[case::wrong_vector(
-    r#"{"object":"list","data":[{"object":"embedding","embedding":1,"index":0}],"model":"m","usage":{"prompt_tokens":1,"total_tokens":1}}"#,
+    r#"{"object":"list","data":[{"object":"embedding","embedding":{},"index":0}],"model":"m","usage":{"prompt_tokens":1,"total_tokens":1}}"#,
     false
 )]
 fn transform_embedding_response_reports_the_failure_kind(#[case] raw: &str, #[case] json: bool) {

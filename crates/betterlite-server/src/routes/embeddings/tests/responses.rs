@@ -35,7 +35,10 @@ fn gateway(address: SocketAddr, model: &str) -> Router {
     adapters::routes(state_for(&config_for(&source)))
 }
 
-async fn finish<Reply: Send + 'static>(upstream: Serving<Reply>) -> Result<Reply, FixtureError> {
+async fn finish<Reply>(upstream: Serving<Reply>) -> Result<Reply, FixtureError>
+where
+    Reply: Send + 'static,
+{
     let mut tasks = JoinSet::new();
     tasks.spawn_blocking(move || upstream.finish());
     tasks.join_next().await.unwrap().unwrap()
@@ -49,7 +52,7 @@ async fn answer(router: Router, body: &str) -> JsonValue {
 #[rstest]
 #[case::plain("similarity", "[0,-0.375]", [0,1])]
 #[case::indexed("sentence-similarity", r#"{"similarities":[[9,0],[2,-0.375]]}"#, [9,2])]
-#[case::wide("sentence-similarity", r#"{"similarities":[[4294967296,0],[4294967295,-0.375]]}"#, [4_294_967_296,4_294_967_295])]
+#[case::wide("sentence-similarity", r#"{"similarities":[[4294967296,0],[4294967295,-0.375]]}"#, [0x0001_0000_0000,0xFFFF_FFFF])]
 #[tokio::test]
 async fn hub_returns_scores_in_provider_order(
     #[case] tag: &str,

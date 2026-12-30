@@ -208,8 +208,9 @@ pub fn bind_target(decoded: &FallbackTarget, current: &str) -> FallbackTarget {
 #[error("invalid fallback entry in {}", .0.unwrap_or("empty lookup object"))]
 pub struct InvalidList(pub Option<&'static str>);
 
+const CHAINS: &str = "fallbacks context_window_fallbacks content_policy_fallbacks";
 pub type Candidate = Result<(FallbackTarget, Json), InvalidList>;
-pub type Pending = (Option<Json>, OnceCell<Vec<Candidate>>);
+pub type Pending = (Option<Json>, OnceCell<Arc<[Candidate]>>);
 
 pub fn decode_target(item: &Json, field: &'static str) -> Candidate {
     let mut value = item.clone();
@@ -223,7 +224,12 @@ pub fn decode_target(item: &Json, field: &'static str) -> Candidate {
         // attempt_key sees an absent model as null. apply_target writes the execution model last.
         params.parameters.entry("model".to_owned()).or_default();
     }
-    Ok((target, item.clone()))
+    if let Json::Object(fields) = &mut value {
+        fields.retain(|key, _| {
+            key == "router_settings_override" || CHAINS.split(' ').any(|name| name == key)
+        });
+    }
+    Ok((target, value))
 }
 
 #[derive(Clone, Copy)]
@@ -278,7 +284,7 @@ impl SearchChains {
 
 // Hooks use sorted JSON maps. Keep their changes and restore the order of untouched chains.
 pub fn restore_chains(original: &mut JsonObject, updated: &mut JsonObject) {
-    for key in "fallbacks context_window_fallbacks content_policy_fallbacks".split(' ') {
+    for key in CHAINS.split(' ') {
         if let (Some(left), Some(right)) = (original.get_mut(key), updated.get_mut(key))
             && left == right
         {
