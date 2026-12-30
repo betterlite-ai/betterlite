@@ -1,6 +1,5 @@
 use std::collections::BTreeSet;
 use std::future::Future;
-use std::mem::replace;
 use std::sync::{Arc, PoisonError};
 
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
@@ -92,8 +91,9 @@ where
         let rows = self.rows.find_active().await?;
         tracing::info!("Found {} MCP servers in database", rows.len());
         let mut staged = self.stage_rows(&rows, &previous).await;
-        let (registered, tools) = self.register_staged(&mut staged).await;
-        self.publish(revision, previous, registered, tools).await;
+        let (registered, openapi_tools) = self.register_staged(&mut staged).await;
+        self.publish(revision, previous, registered, openapi_tools)
+            .await;
         Ok(())
     }
 
@@ -194,22 +194,20 @@ where
         openapi_tools: StagedTools,
     ) {
         let mut held = self.registry.write().await;
-        drop({
+        {
             let store = self.tools.registrations();
             let mut latest = store.lock().unwrap_or_else(PoisonError::into_inner);
             if !Arc::ptr_eq(&revision, &latest.revision) || held.db_servers != previous {
                 return;
             }
-            let origins = ConfigOrigin::collect_db(&registered);
-            replace(&mut latest.origins, origins)
-        });
+            latest.origins = ConfigOrigin::collect_db(&registered);
+        }
         for (server_id, server) in &previous {
             if !registered.contains_key(server_id) {
                 self.slots.invalidate_state(&server.fields.server_id);
             }
         }
-        let mut ids: BTreeSet<&String> = previous.keys().collect();
-        ids.extend(registered.keys());
+        let ids = BTreeSet::from_iter(previous.keys().chain(registered.keys()));
         for server_id in ids {
             if previous.get(server_id) != registered.get(server_id) {
                 self.caches.invalidate_server(server_id);
