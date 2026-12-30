@@ -1,0 +1,13 @@
+id: B10718
+milestone: R2 bug fixes
+title: Chat deployments resolve azure_ai and ai21 against the cost map's model sets
+status: todo
+depends_on: [B10702]
+file: tasks/B10718-model-set-resolution.yaml
+covers: []
+parent: null
+split_from: B10702
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null
