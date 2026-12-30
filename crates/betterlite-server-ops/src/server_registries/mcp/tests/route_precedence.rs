@@ -1,5 +1,4 @@
 use betterlite_db::mcp::table_access::types::McpTableError;
-use betterlite_mcp::registry_reload::RegistryMutator;
 use betterlite_mcp::registry_reload::cleanup::ToolRoutingCleanup as _;
 use betterlite_mcp::registry_reload::error::MutationError;
 use betterlite_mcp::registry_reload::ports::ServerRows;
@@ -15,10 +14,7 @@ impl ServerRows for OrderedRows {
 async fn reload_ordered(live: &McpRegistry, rows: Vec<McpServerTable>) {
     let ordered = OrderedRows(rows);
     let builder = live.builder();
-    let mutator = RegistryMutator {
-        rows: &ordered,
-        ..live.mutator(&builder)
-    };
+    let mutator = live.mutator(&builder, &ordered);
     mutator.reload_and_prune_owners().await.unwrap();
 }
 

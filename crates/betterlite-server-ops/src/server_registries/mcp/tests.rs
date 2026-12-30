@@ -470,7 +470,9 @@ fn start_discovery(registry: &McpRegistry, lister: Arc<dyn BoxedToolLister>) {
     use betterlite_mcp::registry_reload::owners::ToolOwnerInitialization as _;
     if registry.lister.lister.set(lister).is_ok() {
         let builder = registry.builder();
-        registry.mutator(&builder).initialize_tool_owners();
+        registry
+            .mutator(&builder, &registry.parts.rows)
+            .initialize_tool_owners();
     }
 }
 

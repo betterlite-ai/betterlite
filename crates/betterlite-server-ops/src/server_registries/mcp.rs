@@ -35,7 +35,7 @@ use betterlite_mcp::registry_reload::cleanup::{
 };
 use betterlite_mcp::registry_reload::owners::ToolOwnerInitialization as _;
 use betterlite_mcp::registry_reload::ports::{
-    ServerTools, SharedToolOwners, ToolChange, ToolRegistrySink as _,
+    ServerRows, ServerTools, SharedToolOwners, ToolChange, ToolRegistrySink as _,
 };
 use betterlite_mcp::server_build::ServerBuilder;
 use betterlite_mcp::server_record::MCPServer;
@@ -48,20 +48,20 @@ use tokio_util::task::TaskTracker;
 use self::error::McpRegistryError;
 use self::parts::{Collaborators, collaborators, prefix_policy, readers};
 use self::ports::{
-    DbClientStore, DbServerRows, DiscoveryInvalidator, HttpMetadataFetcher, InstructionsCacheCell,
-    McpSlots, RegistryToolSink, ToolListerCell,
+    DbClientStore, DiscoveryInvalidator, HttpMetadataFetcher, InstructionsCacheCell, McpSlots,
+    RegistryToolSink, ToolListerCell,
 };
 
 type McpBuilder<'registry> =
     ServerBuilder<'registry, DbCipher, HttpMetadataFetcher, ConfigStdioPolicy, McpSlots>;
-type McpMutator<'registry> = RegistryMutator<
+type McpMutator<'registry, Rows> = RegistryMutator<
     'registry,
     DbCipher,
     HttpMetadataFetcher,
     ConfigStdioPolicy,
     McpSlots,
     TokioClock,
-    DbServerRows,
+    Rows,
     DcrHydration<DbClientStore>,
     ToolListerCell,
     RegistryToolSink,
@@ -149,7 +149,9 @@ impl McpRegistry {
     // reload_servers_from_database, the startup sync and the periodic job's one entry point
     pub async fn reload_servers_from_database(&self) -> Result<(), McpRegistryError> {
         let builder = self.builder();
-        self.mutator(&builder).reload_and_prune_owners().await?;
+        self.mutator(&builder, &self.parts.rows)
+            .reload_and_prune_owners()
+            .await?;
         Ok(())
     }
 
@@ -192,7 +194,7 @@ impl McpRegistry {
         self.snapshot_config_servers().await;
         // load_servers_from_config ends with initialize_tool_name_to_mcp_server_name_mapping
         if self.lister.lister.initialized() {
-            self.mutator(&builder).initialize_tool_owners();
+            self.mutator(&builder, &parts.rows).initialize_tool_owners();
         }
         Ok(())
     }
@@ -225,16 +227,20 @@ impl McpRegistry {
         }
     }
 
-    fn mutator<'registry>(
+    fn mutator<'registry, Rows>(
         &'registry self,
         builder: &'registry McpBuilder<'registry>,
-    ) -> McpMutator<'registry> {
+        rows: &'registry Rows,
+    ) -> McpMutator<'registry, Rows>
+    where
+        Rows: ServerRows,
+    {
         let parts = &self.parts;
         RegistryMutator {
             builder,
             registry: Arc::clone(&self.servers),
             slots: Arc::clone(&self.slots),
-            rows: &parts.rows,
+            rows,
             tools: &parts.sink,
             owners: Arc::clone(&self.owners),
             instructions: self.instructions.as_ref(),
