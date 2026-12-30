@@ -3,7 +3,7 @@ use crate::dispatch::error::DispatchError as RouteError;
 use betterlite_auth::resolved_key::auth::AuthError;
 use betterlite_mcp::{
     allowed_union::UnionError, auth::object_permission_hydration::record::AuthDecodeError,
-    rest_access::error::RestAccessError,
+    faults::list_outcomes::ListCarrier, rest_access::error::RestAccessError,
 };
 use std::error::Error as StdError;
 
@@ -88,7 +88,7 @@ pub enum ListingFailure {
     #[error("MCP credential resolution failed")]
     Credential,
     #[error("MCP upstream listing failed")]
-    Upstream(betterlite_mcp::faults::list_outcomes::ListCarrier),
+    Upstream(ListCarrier),
     #[error("the session denied access to {0}")]
     SessionDenied(String),
 }
@@ -102,10 +102,10 @@ impl InterceptionError {
         let source = Some(Box::new(cause));
         Self { message, source }
     }
-    pub(crate) fn discovery<E: StdError + Send + Sync + 'static>(
-        error: DiscoveryError<E>,
-        port: fn(E) -> ListingFailure,
-    ) -> Self {
+    pub(crate) fn discovery<E>(error: DiscoveryError<E>, port: fn(E) -> ListingFailure) -> Self
+    where
+        E: StdError + Send + Sync + 'static,
+    {
         Self::caused_by(match error {
             DiscoveryError::Listing(source) => DiscoveryError::Listing(port(source)),
             DiscoveryError::AllowedServers(source) => DiscoveryError::AllowedServers(port(source)),

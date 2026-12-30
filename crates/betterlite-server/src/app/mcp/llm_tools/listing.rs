@@ -117,8 +117,10 @@ pub(super) fn request<'call>(
     }
 }
 
-type ToolsList = Listed<Vec<McpTool>>;
-pub(super) async fn list<A: Sync>(ports: &McpLlmTools<A>, input: &Tools<'_, A>) -> ToolsList {
+pub(super) async fn list<A>(ports: &McpLlmTools<A>, input: &Tools<'_, A>) -> Listed<Vec<McpTool>>
+where
+    A: Sync,
+{
     let services = ports.services()?;
     let key = effective(&services, ports.key.as_deref(), input.permissions).await?;
     let mut request = request(&services, key.as_ref(), input.servers);

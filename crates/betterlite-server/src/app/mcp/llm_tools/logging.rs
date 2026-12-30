@@ -54,12 +54,19 @@ async fn record(log: &dyn CallLog, event: CallRecord<'_>, start: Time, end: Time
         .map_err(log_error)
 }
 
-fn logging_failed<E: Display>(error: E) -> ExecuteError {
+fn logging_failed<E>(error: E) -> ExecuteError
+where
+    E: Display,
+{
     tracing::warn!(%error, "MCP logging failed");
     ExecuteError::Logging
 }
 
-pub(super) fn log_value<T: Serialize, U: DeserializeOwned>(value: &T) -> Result<U> {
+pub(super) fn log_value<T, U>(value: &T) -> Result<U>
+where
+    T: Serialize,
+    U: DeserializeOwned,
+{
     serde_json::to_value(value)
         .and_then(serde_json::from_value)
         .map_err(|source| ExecuteError::Metadata { source })
@@ -242,12 +249,15 @@ impl Sink for &Ports {
             Ok(())
         })
     }
-    async fn failure<P: Error + Send + Sync + 'static>(
+    async fn failure<P>(
         &self,
         data: Listing<'_>,
         error: &OperationsError<P>,
         route: &'static str,
-    ) -> Result<()> {
+    ) -> Result<()>
+    where
+        P: Error + Send + Sync + 'static,
+    {
         let auth = data.auth.ok_or(ExecuteError::Logging)?;
         let fields = spend_data(&data)?;
         let active = state(&self.state, &fields, data.started_at, self.mcp.id)?;

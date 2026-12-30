@@ -121,7 +121,7 @@ pub struct PortRunner<P: Listing> {
 }
 impl GatewayRuntime {
     #[must_use]
-    pub fn with_ports<P: Listing>(
+    pub fn with_ports<P>(
         &self,
         service: P,
         discovery: DiscoverySettings,
@@ -129,6 +129,7 @@ impl GatewayRuntime {
         timeout: Duration,
     ) -> PortRunner<P>
     where
+        P: Listing,
         CompletionCallError: From<P::Error>,
     {
         PortRunner {

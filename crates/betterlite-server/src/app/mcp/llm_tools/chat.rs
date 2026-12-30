@@ -45,7 +45,10 @@ pub(crate) struct ChatMcpCall {
     request: ChatRequest,
     start: Instant,
 }
-pub(crate) fn failure<E: Display>(error: E) -> ChatFailure {
+pub(crate) fn failure<E>(error: E) -> ChatFailure
+where
+    E: Display,
+{
     tracing::warn!(%error, "MCP chat request failed");
     ChatFailure::Internal {
         message: error.to_string(),
@@ -250,31 +253,28 @@ impl ChatCall for ChatMcpCall {
 fn stream_answer(transport: ChatMcpCall, first: Reply<'static>) -> ChatStreamAnswer {
     let upstream_headers = transport.headers.load().as_ref().clone();
     let upstream_time = transport.start.elapsed();
-    let body = async_stream::stream! {
-        let reply = match transport.runner.run_loop(&transport.plan, first, &transport, &transport.context).await {
-            Ok(reply) => reply,
-            Err(error) => { yield Err(stream_error(error)); return; }
-        };
+    let body = async_stream::try_stream! {
+        let reply = transport.runner.run_loop(&transport.plan, first, &transport, &transport.context)
+            .await.map_err(stream_error)?;
         if let Reply::Stream(mut chunks) = reply {
             while let Some(item) = chunks.next().await {
-                let framed = item.map_err(stream_error).and_then(|mut chunk| {
-                    if transport.plan.follow_up.is_none() && !transport.plan.openai_tools.is_empty() {
-                        for choice in chunk.choices.iter_mut().filter(|choice| choice.finish_reason.is_some()) {
-                            let tools = serde_json::to_value(&transport.plan.openai_tools).and_then(serde_json::from_value).map_err(stream_error)?;
-                            choice.delta.provider_specific_fields.get_or_insert_default().insert("mcp_list_tools".to_owned(), tools);
-                        }
+                let mut chunk = item.map_err(stream_error)?;
+                if transport.plan.follow_up.is_none() && !transport.plan.openai_tools.is_empty() {
+                    for choice in chunk.choices.iter_mut().filter(|choice| choice.finish_reason.is_some()) {
+                        let tools = serde_json::to_value(&transport.plan.openai_tools)
+                            .and_then(serde_json::from_value).map_err(stream_error)?;
+                        choice.delta.provider_specific_fields.get_or_insert_default()
+                            .insert("mcp_list_tools".to_owned(), tools);
                     }
-                    let mut frame: JsonMap = serde_json::from_value(serde_json::to_value(&chunk).map_err(stream_error)?).map_err(stream_error)?;
-                    frame.retain(|name, value| name != "hidden_params" && (name != "provider_specific_fields" || !value.is_null()));
-                    let json = serde_json::to_string(&frame).map_err(stream_error)?;
-                    Ok(format!("data: {json}\n\n").into_bytes())
-                });
-                let failed = framed.is_err();
-                yield framed;
-                if failed { return; }
+                }
+                let mut frame: JsonMap = serde_json::from_value(serde_json::to_value(&chunk).map_err(stream_error)?)
+                    .map_err(stream_error)?;
+                frame.retain(|name, value| name != "hidden_params" && (name != "provider_specific_fields" || !value.is_null()));
+                let json = serde_json::to_string(&frame).map_err(stream_error)?;
+                yield format!("data: {json}\n\n").into_bytes();
             }
         }
-        yield Ok(b"data: [DONE]\n\n".to_vec());
+        yield b"data: [DONE]\n\n".to_vec();
     };
     ChatStreamAnswer {
         body: body.boxed(),
@@ -282,7 +282,10 @@ fn stream_answer(transport: ChatMcpCall, first: Reply<'static>) -> ChatStreamAns
         upstream_time,
     }
 }
-fn stream_error<E: Display>(error: E) -> HttpError {
+fn stream_error<E>(error: E) -> HttpError
+where
+    E: Display,
+{
     tracing::warn!(%error,"MCP stream stopped");
     HttpError::Timeout
 }

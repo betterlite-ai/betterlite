@@ -20,8 +20,9 @@ use betterlite_openai::api::vector_store_records::records::vector::VectorStoreSe
 use crate::api::api_boundaries::ApiLimits;
 use crate::api::response_id_traversal::response_id::ResponseRewriteError;
 use crate::api::responses_create::bridge::Created;
-use crate::api::responses_create::error::{InterceptionCause, InterceptionError};
-use crate::api::responses_create::error::{ListingFailure, RoundError};
+use crate::api::responses_create::error::{
+    InterceptionCause, InterceptionError, ListingFailure, RoundError,
+};
 use crate::api::responses_create::interception::{
     CreateInterception, DispatchArgs, FileSearchArgs, Interception, InterceptionResult,
 };
@@ -48,7 +49,7 @@ use crate::api::responses_mcp_selection::tools::{
 use crate::api::responses_mcp_stream_loop::records::ToolExecutor;
 use crate::api::responses_mcp_stream_round::log::RoundLog;
 use crate::api::responses_mcp_stream_round::provider::InitialProvider;
-use crate::api::responses_routes::interception::FILE_SEARCH_ENTRY;
+use crate::api::responses_routes::interception::{FILE_SEARCH_ENTRY, refusal};
 
 use self::answer::file_search_answer;
 
@@ -129,16 +130,10 @@ where
 
     async fn mcp(&self, args: &DispatchArgs<'_>, _context: ()) -> InterceptionResult<()> {
         let prepared = Box::pin(self.prepare(args)).await?;
-        let follow_up = NoFileSearch;
-        let searches = NoFileSearch;
-        let service = self.service((&follow_up, &searches));
-        let result = service
-            .run(&prepared)
-            .await
-            .map_err(|error| InterceptionError {
-                message: error.to_string(),
-                source: Some(Box::new(adapt(error, Listing::CREATE, RoundError::from))),
-            })?;
+        let service = self.service((&NoFileSearch, &NoFileSearch));
+        let result = service.run(&prepared).await.map_err(|error| {
+            InterceptionError::caused_by(adapt(error, Listing::CREATE, RoundError::Search))
+        })?;
         match result {
             ResponsesMcpDispatchResult::Direct => Ok(Interception::Continue(())),
             ResponsesMcpDispatchResult::Handled(handled) => match handled.answer {
@@ -241,11 +236,8 @@ impl ResponsesFollowUp for NoFileSearch {
     async fn call(
         &self,
         _request: FollowUpRequest<'_>,
-    ) -> Result<ResponsesApiResponse, InterceptionError> {
-        Err(InterceptionError {
-            message: String::from(FILE_SEARCH_ENTRY),
-            source: None,
-        })
+    ) -> Result<ResponsesApiResponse, Self::Error> {
+        Err(refusal(FILE_SEARCH_ENTRY))
     }
 }
 
@@ -256,10 +248,7 @@ impl VectorStoreSearches for NoFileSearch {
     async fn asearch(
         &self,
         _request: SearchRequest<'_>,
-    ) -> Result<VectorStoreSearchResponse, InterceptionError> {
-        Err(InterceptionError {
-            message: String::from(FILE_SEARCH_ENTRY),
-            source: None,
-        })
+    ) -> Result<VectorStoreSearchResponse, Self::Error> {
+        Err(refusal(FILE_SEARCH_ENTRY))
     }
 }

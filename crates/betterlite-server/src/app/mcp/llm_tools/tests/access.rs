@@ -384,6 +384,21 @@ fn listing_source_survives() {
 }
 
 #[test]
+fn responses_listing_keeps_source() {
+    use betterlite_core::api::responses_create::error::ListingFailure;
+    use betterlite_core::api::responses_mcp_dispatch::interception::DispatchPolicy as _;
+    use betterlite_mcp::rest_access::error::RestAccessError;
+
+    let port_error = ListingError::from(OperationsError::Service(RestAccessError::Port(
+        "catalog".to_owned(),
+    )));
+    assert!(matches!(
+        McpLlmTools::<UserAPIKeyAuth>::listing(port_error),
+        ListingFailure::Read(RestAccessError::Port(message)) if message == "catalog"
+    ));
+}
+
+#[test]
 fn caller_facts_error() {
     use crate::api::mcp_rest_tools::error::ToolListError;
     use std::error::Error as _;
