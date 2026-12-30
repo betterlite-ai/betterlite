@@ -216,7 +216,7 @@ impl Tables {
     }
 }
 
-type PatternRows = Vec<(Candidate, Option<Spec>)>;
+pub(super) type PatternRows = Vec<(Candidate, Option<Spec>)>;
 type Screened = Result<Vec<Spec>, LookupError>;
 
 struct EmbeddingView<'router> {
@@ -266,35 +266,22 @@ impl CandidateView for EmbeddingView<'_> {
     }
 }
 pub(super) fn resolve_embedding_candidates(
-    router: &ProxyRouter,
-    catalog: &DeploymentCatalog,
-    indexes: &RouterIndexes,
+    source @ (_, catalog, indexes): CatalogView<'_>,
     request: &LookupRequest<'_>,
     admitted: bool,
-) -> Result<CatalogMatch, LookupError> {
-    ProxyRouter::resolve_with_patterns((router, catalog, indexes), request, admitted)
-        .map(|(found, _)| found)
-}
-
-impl ProxyRouter {
-    pub fn resolve_with_patterns(
-        source @ (_, catalog, indexes): CatalogView<'_>,
-        request: &LookupRequest<'_>,
-        admitted: bool,
-    ) -> Result<(CatalogMatch, Option<PatternRows>), LookupError> {
-        let view = EmbeddingView {
-            source,
-            admitted,
-            team: request.authority.team_id.filter(|team| !team.is_empty()),
-            patterns: Cell::new(None),
-        };
-        let found = CatalogResolver {
-            catalog,
-            model_group_alias: &indexes.alias_targets(),
-            model_alias_map: &BTreeMap::new(),
-            view: &view,
-        }
-        .resolve(request)?;
-        Ok((found, view.patterns.into_inner()))
+) -> Result<(CatalogMatch, Option<PatternRows>), LookupError> {
+    let view = EmbeddingView {
+        source,
+        admitted,
+        team: request.authority.team_id.filter(|team| !team.is_empty()),
+        patterns: Cell::new(None),
+    };
+    let found = CatalogResolver {
+        catalog,
+        model_group_alias: &indexes.alias_targets(),
+        model_alias_map: &BTreeMap::new(),
+        view: &view,
     }
+    .resolve(request)?;
+    Ok((found, view.patterns.into_inner()))
 }

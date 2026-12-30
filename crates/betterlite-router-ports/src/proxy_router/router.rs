@@ -26,14 +26,13 @@ use jiff::tz::TimeZoneDatabase;
 use serde_json::value::RawValue;
 
 use super::build::{
-    GROUP_INFO_CAPACITY, MODEL_INFO_CAPACITY, Tables, inferred_names, resolve_embedding_candidates,
+    GROUP_INFO_CAPACITY, MODEL_INFO_CAPACITY, PatternRows, Tables, inferred_names,
+    resolve_embedding_candidates,
 };
 use super::construction::{RouterCosts, registered_cost_map};
-use super::error::ProxyRouterError;
-use super::follow;
-use super::indexes::RouterIndexes;
 use super::model_info::{RouterMetadata, SelfHostedLookups, live_snapshot::LiveCostSnapshot};
 use super::parts::RouterParts;
+use super::{error::ProxyRouterError, follow, indexes::RouterIndexes};
 
 pub type LiveCosts = Arc<RwLock<Arc<RouterCosts>>>;
 pub type InferredProvider = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
@@ -217,11 +216,11 @@ impl ProxyRouter {
         snapshot: &DeploymentCatalog,
         indexes: &RouterIndexes,
         request: &LookupRequest<'_>,
-    ) -> Result<CatalogMatch, CatalogLookupError> {
+    ) -> Result<(CatalogMatch, Option<PatternRows>), CatalogLookupError> {
         let queries = self.catalog_queries(snapshot, indexes);
         let admitted = queries.is_recognized_model(request.model)
             || snapshot.model_names.iter().any(|name| name.contains('*'));
-        resolve_embedding_candidates(self, snapshot, indexes, request, admitted)
+        resolve_embedding_candidates((self, snapshot, indexes), request, admitted)
     }
 
     #[must_use]

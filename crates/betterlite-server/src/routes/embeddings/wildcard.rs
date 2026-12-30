@@ -10,7 +10,6 @@ use betterlite_router::deployment_catalog::types::{Candidates, CatalogMatch, Loo
 use betterlite_router::deployment_credentials::selection::SelectedDeployment;
 use betterlite_router::deployment_identity::spec::DeploymentSpec as Spec;
 use betterlite_router::wildcard_catalog::Candidate;
-use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_router_ports::router_caches::reads::CatalogView;
 use thiserror::Error;
 
@@ -44,14 +43,11 @@ pub(super) enum Source {
 }
 
 pub(super) fn candidates(
-    catalog @ (router, view, indexes): CatalogView<'_>,
+    (router, view, indexes): CatalogView<'_>,
     lookup: &LookupRequest<'_>,
     server: &ServerState,
 ) -> Result<(CatalogMatch, Source), LookupError> {
-    let queries = router.catalog_queries(view, indexes);
-    let admitted = queries.is_recognized_model(lookup.model)
-        || view.model_names.iter().any(|name| name.contains('*'));
-    let (mut found, pattern) = ProxyRouter::resolve_with_patterns(catalog, lookup, admitted)?;
+    let (mut found, pattern) = router.resolve_candidates(view, indexes, lookup)?;
     let Some(matches) = pattern else {
         return Ok((found, Source::Direct));
     };
