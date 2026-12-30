@@ -6,17 +6,13 @@ use betterlite_models::catalog::{CatalogEntry, ModelCatalog};
 use betterlite_models::catalog_generalizations::CatalogGeneralizations;
 use betterlite_models::decisions::Json;
 use betterlite_models::entry::ModelFields;
-use betterlite_models::model_registration::{JsonObject, ModelRegistry};
+use betterlite_models::model_registration::JsonObject;
 use betterlite_models::price_fields::PriceFields;
 use betterlite_models::provider_model_sets::ProviderModelSet as Set;
-use betterlite_models::resolution::ResolutionContext;
 use betterlite_models::resolution::inference::is_finetune_key;
-use betterlite_models::source::CatalogSnapshot;
-use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 
+use super::Memberships;
 use super::model_info::RouterMetadata;
-use super::router::ProxyRouter;
-use super::{Memberships, memberships};
 
 // Inference order matters across reloads. Only marked providers also learn from register_model.
 const INFERENCE: &[(Set, &str, bool)] = &[
@@ -50,44 +46,6 @@ pub(super) fn hosted(model: &str, declared: Option<&str>) -> bool {
     let provider = declared.or_else(|| model.split_once('/').map(|(prefix, _)| prefix));
     let platforms = ["perplexity", "groq", "fireworks_ai", "together_ai"];
     provider.is_some_and(|name| platforms.contains(&name))
-}
-
-// A replay resolves hosted models over the new snapshot and every other model over its learned memberships.
-pub(super) struct Replay<'call> {
-    pub(super) router: &'call ProxyRouter,
-    pub(super) snapshot: &'call CatalogSnapshot,
-    pub(super) providers: ModelCatalog,
-}
-
-impl<'call> Replay<'call> {
-    pub(super) fn new(
-        router: &'call ProxyRouter,
-        snapshot: &'call CatalogSnapshot,
-        registry: &ModelRegistry,
-        catalog: &DeploymentCatalog,
-    ) -> Self {
-        let mut view = Self {
-            router,
-            snapshot,
-            providers: ModelCatalog::default(),
-        };
-        view.learn(registry, catalog);
-        view
-    }
-
-    pub(super) fn resolution(&self, model: &str, declared: Option<&str>) -> ResolutionContext<'_> {
-        let mut context = self.router.lookup.resolution(self.snapshot);
-        if !hosted(model, declared) {
-            context.catalog = &self.providers;
-        }
-        context
-    }
-
-    pub(super) fn learn(&mut self, registry: &ModelRegistry, catalog: &DeploymentCatalog) {
-        let vertex = &self.snapshot.cost_map.vertex;
-        let history = memberships(&self.router.costs().history, registry, catalog, vertex);
-        self.providers = provider_catalog(&self.snapshot.catalog, &history);
-    }
 }
 
 pub(super) fn refresh_name(catalog: &mut ModelCatalog, key: &str, incoming: Option<&str>) {
@@ -214,18 +172,20 @@ pub(super) fn provider_catalog(source: &ModelCatalog, history: &Memberships) -> 
 }
 
 // CompletionCatalog reads entry names, so a separate row can supply membership without changing any provider.
-pub(super) fn hosted_catalog(
+pub(super) fn parameter_catalog(
     source: &ModelCatalog,
     history: &Memberships,
     model: &str,
+    platform: bool,
 ) -> Option<ModelCatalog> {
     let name = model
         .split_once("responses/")
         .map_or(model, |(_, rest)| rest);
     let sets = [Set::OpenAiChatCompletion, Set::OpenAiTextCompletion];
-    let retained = sets
-        .iter()
-        .any(|set| history.get(set).is_some_and(|names| names.contains(name)));
+    let retained = (platform || is_finetune_key(name))
+        && sets
+            .iter()
+            .any(|set| history.get(set).is_some_and(|names| names.contains(name)));
     if !retained {
         return None;
     }

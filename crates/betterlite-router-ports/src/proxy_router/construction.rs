@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
-use std::sync::Arc;
+use std::mem::take;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_context::anthropic_catalog_lookup::RawCatalog;
 use betterlite_context::bedrock_model::get_bedrock_base_model;
@@ -16,8 +17,10 @@ use betterlite_router::catalog_updates::admission::admit_provider;
 use betterlite_router::catalog_updates::catalog::{CatalogHandle, DeploymentCatalog};
 use betterlite_router::catalog_updates::updater::{CatalogEffects, CatalogUpdater};
 use betterlite_router::deployment_clients::mismatch::credential_mismatch_warning;
-use betterlite_router::deployment_identity::construct::{Construction, ConstructionPolicy};
-use betterlite_router::deployment_identity::error::InvalidDeployment;
+use betterlite_router::deployment_identity::construct::{
+    Construction, ConstructionPolicy, Created, DeploymentInput, create_deployment,
+};
+use betterlite_router::deployment_identity::error::{DeploymentError, InvalidDeployment};
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::deployment_pricing::PricingInputs;
 use betterlite_router::static_eligibility::environment::active_in_environment;
@@ -27,10 +30,11 @@ use jiff::tz::TimeZoneDatabase;
 use uuid::Uuid;
 
 use super::error::ProxyRouterError;
+use super::follow::Replay;
 use super::model_info::RouterModelInfo;
 use super::parameters::provider_catalog;
 use super::parts::RouterParts;
-use super::{Memberships, memberships};
+use super::{History, Memberships, memberships, text};
 
 // Registration must settle without downloading while the registry is locked.
 #[derive(Debug, thiserror::Error)]
@@ -175,6 +179,42 @@ pub(super) fn build_catalog(
     Ok(handle.load_full())
 }
 
+pub(super) type Environment<'call, 'resolution> =
+    RegistrationEnvironment<'call, RouterModelInfo<'call, 'resolution>, NoFetch>;
+
+pub(super) async fn attempt(
+    view: &Replay<'_>,
+    registry: &mut ModelRegistry,
+    shared: &Environment<'_, '_>,
+    input: &DeploymentInput,
+    pricing: &PricingInputs,
+) -> Result<Created, DeploymentError<NoFetchError>> {
+    let model = text(&input.litellm_params, "model").unwrap_or_default();
+    let declared = text(&input.litellm_params, "custom_llm_provider");
+    let priced = RouterModelInfo {
+        resolution: &view.resolution(model, declared),
+        ..*shared.lookup
+    };
+    let environment = RegistrationEnvironment {
+        lookup: &priced,
+        ..*shared
+    };
+    let policy = ConfigPolicy {
+        environment: view.router.environment.as_deref(),
+        timezones: view.router.timezones.clone(),
+        resolution: &view.resolution("", None),
+    };
+    let mut construction = Construction {
+        registry,
+        environment: &environment,
+        pricing,
+        policy: &policy,
+        new_id: || Uuid::new_v4().to_string(),
+        ignore_invalid_deployments: true,
+    };
+    create_deployment(&mut construction, input).await
+}
+
 pub struct RouterCosts {
     pub history: Memberships,
     pub providers: CatalogSnapshot,
@@ -189,13 +229,15 @@ pub(super) fn registered_cost_map(
     snapshot: Arc<CatalogSnapshot>,
     previous: &Memberships,
     catalog: &DeploymentCatalog,
+    pending: Option<&Mutex<History>>,
 ) -> Result<Arc<RouterCosts>, ProxyRouterError> {
     let bytes = serde_json::to_vec(&registry.model_cost)?;
     let entries = serde_json::from_slice(&bytes)?;
     let vertex = VertexModelSets::build(&entries);
     let cost_map = ModelCostMap { entries, vertex };
     let fast_mode: RawCatalog = serde_json::from_slice(&bytes)?;
-    let history = memberships(previous, registry, catalog, &cost_map.vertex);
+    let keys = pending.map(|lock| take(&mut *lock.lock().unwrap_or_else(PoisonError::into_inner)));
+    let history = memberships(previous, registry, catalog, &cost_map.vertex, keys.as_ref());
     let providers = CatalogSnapshot {
         catalog: Arc::new(provider_catalog(&snapshot.catalog, &history)),
         ..snapshot.as_ref().clone()

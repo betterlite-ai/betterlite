@@ -1,6 +1,6 @@
 task: B10715
 deviations:
-  - what: "When the bounded membership history is full, a refresh keeps first the names that served and waiting deployments use. Then come the OpenRouter names the published history lacks, then the OpenRouter names an openrouter-priced registry row explains under any casing (the part after the first slash, or the whole unslashed ID), then the other OpenRouter names, then everything else until the limit of 20,000 names or 32 MiB. A pending registration whose names were all published before ties with the rows that deleted deployments left, and the names sort that tie, so an upsert can lose such a name to inactive rows that sort first."
-    why: "LiteLLM's sets grow without a limit across refreshes. betterlite bounds them, and an upsert refreshes before its deployment reaches the published catalog, so its registration names must outrank inactive OpenRouter names or wildcard routing loses the new model. refresh_cost_map only receives the registry, and the payload rows carry prices but no backend name, so a name that is new since the last publication is the only sign of the pending registration that memberships can see."
+  - what: Provider history holds up to 20,000 memberships and 32 MiB of names. When it fills, served and waiting deployments take priority, followed by incoming OpenRouter names, then the remaining OpenRouter and other current names.
+    why: LiteLLM's sets grow without a limit across swaps. The router caps history and reserves the names used during a live registration because its deployment is published after pricing.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L3442-L3445
 kept_bugs: []

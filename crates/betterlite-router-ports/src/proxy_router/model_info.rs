@@ -1,6 +1,6 @@
 use std::cell::OnceCell;
 use std::convert::Infallible;
-use std::sync::{Arc, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_http::proxy::ProxiedClient;
@@ -23,8 +23,9 @@ use betterlite_router::deployment_model_info::metadata::{
 use futures_util::FutureExt as _;
 
 use super::construction::RouterCosts;
-use super::parameters::{hosted, hosted_catalog};
+use super::parameters::{hosted, parameter_catalog};
 use super::router::ProxyRouter;
+use super::{History, Set};
 use live_snapshot::LiveCostSnapshot;
 use record::{RecordTables, full_model_info};
 use tables::static_cost_entries;
@@ -67,12 +68,46 @@ struct ModelInfoTables<'call, 'resolution> {
     known: &'call dyn KnownModelNames,
 }
 // litellm.get_model_info for the deployments being built, over the adopted cost map.
-pub(super) struct RouterModelInfo<'call, 'resolution> {
+pub(super) struct RouterModelInfo<'call, 'resolution, Metadata = RouterMetadata> {
     pub(super) cost_map: &'call ModelCostMap,
     pub(super) resolution: &'call ResolutionContext<'resolution>,
     pub(super) hf: &'call HfConfigClient<NoHfConfig>,
     pub(super) snapshot: &'call LiveCostSnapshot,
-    pub(super) metadata: &'call RouterMetadata,
+    pub(super) metadata: &'call Metadata,
+}
+
+pub struct LiveMetadata {
+    pub(super) source: RouterMetadata,
+    pub(super) pending: Mutex<History>,
+}
+
+impl ModelInfoLookup for RouterModelInfo<'_, '_, LiveMetadata> {
+    async fn get_model_info(
+        &self,
+        model: &str,
+        model_cost: &JsonObject,
+        keys: &mut ModelCostKeys,
+    ) -> Option<JsonObject> {
+        // Live registration looks up the literal ID and each backend key before merging into a possibly differently cased price.
+        let name = model.split_once('/').map_or(model, |(_, rest)| rest);
+        self.metadata
+            .pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(Set::Openrouter, name);
+        let lookup = RouterModelInfo {
+            cost_map: self.cost_map,
+            resolution: self.resolution,
+            hf: self.hf,
+            snapshot: self.snapshot,
+            metadata: &self.metadata.source,
+        };
+        lookup.get_model_info(model, model_cost, keys).await
+    }
+
+    fn clear_caches(&self) {
+        self.snapshot.clear_caches();
+    }
 }
 
 impl ModelInfoLookup for RouterModelInfo<'_, '_> {
@@ -219,12 +254,13 @@ async fn router_model_info(
         api_base: None,
         api_key: None,
     };
-    let retained;
     let mut resolution = router.lookup.resolution(&costs.providers);
-    if hosted(model, custom_llm_provider) {
-        retained = hosted_catalog(&costs.snapshot.catalog, &costs.history, model);
-        resolution.catalog = retained.as_ref().unwrap_or(&costs.snapshot.catalog);
+    let platform = hosted(model, custom_llm_provider);
+    if platform {
+        resolution.catalog = &costs.snapshot.catalog;
     }
+    let retained = parameter_catalog(resolution.catalog, &costs.history, model, platform);
+    resolution.catalog = retained.as_ref().unwrap_or(resolution.catalog);
     let static_cost = snapshot.entries.as_deref().unwrap_or(&costs.map.entries);
     let tables = ModelInfoTables {
         record: RecordTables {
@@ -233,7 +269,7 @@ async fn router_model_info(
             resolution: &resolution,
             hf: &router.hf,
         },
-        metadata: &router.metadata,
+        metadata: &router.metadata.source,
         known: static_cost,
     };
     model_info_from_tables(&tables, &request, keys, &snapshot.metadata_caches).await

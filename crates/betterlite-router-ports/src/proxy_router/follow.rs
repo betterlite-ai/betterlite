@@ -2,18 +2,17 @@ use std::future::{Future, ready};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_context::bedrock_model::get_bedrock_base_model;
-use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_registration::error::RegistrationWarning;
 use betterlite_models::model_registration::{
     JsonObject, ModelInfoLookup, ModelRegistry, RegistrationEnvironment,
 };
+use betterlite_models::resolution::ResolutionContext;
 use betterlite_models::source::CatalogSnapshot;
+use betterlite_models::{catalog::ModelCatalog, model_catalog_keys::ModelCostKeys};
 use betterlite_router::catalog_updates::admission::{admit_provider, normalize};
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::catalog_updates::error::CatalogError;
-use betterlite_router::deployment_identity::construct::{
-    Construction, Created, DeploymentInput, create_deployment, ignore_or_raise,
-};
+use betterlite_router::deployment_identity::construct::ignore_or_raise;
 use betterlite_router::deployment_identity::error::DeploymentError;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::deployment_pricing::PricingInputs;
@@ -23,21 +22,34 @@ use betterlite_router::deployment_pricing::register::register_in_cost_map;
 use betterlite_router::model_catalog_lookup::cache::CacheClear as _;
 use betterlite_router::strategy_router_kind::classify_strategy_router_model;
 use futures_util::FutureExt as _;
-use uuid::Uuid;
 
 use super::build::{MODEL_INFO_CAPACITY, seeded_registry};
 use super::construction::{
-    ConfigPolicy, NO_FETCH, NoFetch, NoFetchError, RouterCosts, registered_cost_map,
+    Environment, NO_FETCH, NoFetchError, RouterCosts, attempt, registered_cost_map,
 };
 use super::error::ProxyRouterError;
 use super::model_info::{RouterMetadata, RouterModelInfo, live_snapshot::LiveCostSnapshot};
-use super::parameters::{Replay, pricing_input, refresh_name};
+use super::parameters::{hosted, pricing_input, provider_catalog, refresh_name};
 use super::router::ProxyRouter;
-use super::{Deployment, backend_cost_map_keys, text};
+use super::{Deployment, backend_cost_map_keys, memberships, text};
 
 type UpdateError = CatalogError<NoFetchError>;
-type Environment<'call, 'resolution> =
-    RegistrationEnvironment<'call, RouterModelInfo<'call, 'resolution>, NoFetch>;
+
+pub(super) struct Replay<'call> {
+    pub(super) router: &'call ProxyRouter,
+    snapshot: &'call CatalogSnapshot,
+    providers: ModelCatalog,
+}
+
+impl Replay<'_> {
+    pub(super) fn resolution(&self, model: &str, declared: Option<&str>) -> ResolutionContext<'_> {
+        let mut context = self.router.lookup.resolution(self.snapshot);
+        if !hosted(model, declared) {
+            context.catalog = &self.providers;
+        }
+        context
+    }
+}
 
 struct Registration<'call, 'router> {
     state: Mutex<(&'call mut Replay<'router>, Vec<String>)>,
@@ -83,6 +95,8 @@ pub(super) fn follow_snapshot(
         .catalog
         .write()
         .unwrap_or_else(PoisonError::into_inner);
+    let prior = &router.costs().history;
+    let history = memberships(prior, &next, &published, &snapshot.cost_map.vertex, None);
     let live = LiveCostSnapshot::new(None, MODEL_INFO_CAPACITY);
     let lookup = RouterModelInfo {
         cost_map: &snapshot.cost_map,
@@ -93,13 +107,16 @@ pub(super) fn follow_snapshot(
         metadata: &RouterMetadata::CostMapOnly,
     };
     let mut catalog = Arc::clone(&published);
-    let view = Replay::new(router, snapshot, &next, &published);
+    let view = Replay {
+        router,
+        snapshot,
+        providers: provider_catalog(&snapshot.catalog, &history),
+    };
     let replay = rebuild(view, &mut next, &mut catalog, &lookup);
     replay
         .now_or_never()
         .ok_or(ProxyRouterError::ConstructionPending)??;
-    let prior = &router.costs().history;
-    let costs = registered_cost_map(&next, Arc::new(snapshot.clone()), prior, &catalog)?;
+    let costs = registered_cost_map(&next, Arc::new(snapshot.clone()), prior, &catalog, None)?;
     publish_costs(router, costs, live);
     if !Arc::ptr_eq(&catalog, &published) {
         update_indexes(router, &catalog);
@@ -163,39 +180,6 @@ async fn rebuild(
         queue.retain(|_| kept.next() == Some(true));
     }
     reapply(registry, &environment, catalog, &pricing, &mut view).await
-}
-
-async fn attempt(
-    view: &Replay<'_>,
-    registry: &mut ModelRegistry,
-    shared: &Environment<'_, '_>,
-    input: &DeploymentInput,
-    pricing: &PricingInputs,
-) -> Result<Created, DeploymentError<NoFetchError>> {
-    let model = text(&input.litellm_params, "model").unwrap_or_default();
-    let declared = text(&input.litellm_params, "custom_llm_provider");
-    let priced = RouterModelInfo {
-        resolution: &view.resolution(model, declared),
-        ..*shared.lookup
-    };
-    let environment = RegistrationEnvironment {
-        lookup: &priced,
-        ..*shared
-    };
-    let policy = ConfigPolicy {
-        environment: view.router.environment.as_deref(),
-        timezones: view.router.timezones.clone(),
-        resolution: &view.resolution("", None),
-    };
-    let mut construction = Construction {
-        registry,
-        environment: &environment,
-        pricing,
-        policy: &policy,
-        new_id: || Uuid::new_v4().to_string(),
-        ignore_invalid_deployments: true,
-    };
-    create_deployment(&mut construction, input).await
 }
 
 async fn replay_price(
@@ -278,13 +262,17 @@ async fn retry(
     // Every attempt records one verdict, so the verdict count is the next queue index.
     while let Some(input) = catalog.provider_unresolved.get(waiting.len()) {
         let created = attempt(view, registry, shared, input, pricing).await?;
-        view.learn(registry, catalog);
+        let prior = &view.router.costs().history;
+        let vertex = &view.snapshot.cost_map.vertex;
+        let history = memberships(prior, registry, catalog, vertex, None);
+        view.providers = provider_catalog(&view.snapshot.catalog, &history);
         let Some(mut spec) = created.deployment else {
             waiting.push(created.provider_unresolved);
             continue;
         };
-        normalize(&mut spec, view.resolution("", None).environment);
-        if let Err(error) = admit_provider(&spec, &view.resolution("", None)) {
+        let resolution = &view.resolution("", None);
+        normalize(&mut spec, resolution.environment);
+        if let Err(error) = admit_provider(&spec, resolution) {
             let raised = ignore_or_raise::<NoFetchError>(true, DeploymentError::Invalid(error))?;
             waiting.push(raised);
             continue;
