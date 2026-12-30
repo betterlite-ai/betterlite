@@ -1,6 +1,8 @@
+use std::collections::HashSet;
+use std::fmt::Display;
+use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
-use std::{collections::HashSet, fmt::Display, future::Future};
 
 use super::{CompletionExecutor, CompletionSend, log::TracingCompletionLog};
 use crate::text_completion_transport::{
@@ -9,7 +11,6 @@ use crate::text_completion_transport::{
 };
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
-use betterlite_http::proxy::transport_error::TransportError;
 use futures_util::future::BoxFuture;
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
@@ -263,16 +264,10 @@ fn record_facts(facts: &Mutex<Option<UpstreamFacts>>, headers: &HeaderMap, elaps
     });
 }
 
-impl From<TransportError> for SdkError {
-    fn from(source: TransportError) -> Self {
-        if let TransportError::Deadline(_) | TransportError::ConnectTimeout(_) = source {
-            return status_error(408, HeaderMap::new(), b"Request timed out.");
-        }
-        sdk_other(source)
-    }
-}
-
-fn sdk_other<E: Display>(source: E) -> SdkError {
+fn sdk_other<E>(source: E) -> SdkError
+where
+    E: Display,
+{
     SdkError::Other {
         message: source.to_string(),
     }
