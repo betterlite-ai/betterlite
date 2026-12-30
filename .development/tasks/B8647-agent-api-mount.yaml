@@ -44,6 +44,15 @@ scope:
     - tools/oracle/cases/management/model-management/exact-group-filter-and-agent-append.yaml
     - tools/oracle/cases/management/model-info-v2/agents-appended-after-search-sort.yaml
     - tools/oracle/cases/management/model-info-v2/final-filters-apply-to-agents.yaml
+    - crates/betterlite-server-mcp/src/agent_endpoints/admin_actions/ports.rs
+    - crates/betterlite-server-mcp/src/agent_endpoints/admin_actions/kill_switch.rs
+    - crates/betterlite-server-mcp/src/agent_endpoints/admin_actions/error.rs
+    - crates/betterlite-server-mcp/src/agent_endpoints/admin_actions/public_groups.rs
+    - crates/betterlite-server-mcp/src/agent_endpoints/admin_actions/tests.rs
+    - crates/betterlite-server-mcp/src/agent_endpoints/admin_actions/tests/**
+    - crates/betterlite-server/src/app/mcp/server_admin/config.rs
+    - crates/betterlite-server/src/app/mcp/server_admin/config/**
+    - crates/betterlite-server/src/app/mcp/server_admin/tests.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_lazy_features.py#L91-L108
