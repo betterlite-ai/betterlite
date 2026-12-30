@@ -66,7 +66,7 @@ pub enum CompletionRequestError {
     Affinity(#[from] AffinityError),
     #[error(transparent)]
     Pricing(#[from] PricingFailure),
-    #[error(transparent)]
+    #[error("mock stream pricing failed: {0}")]
     ToolSignal(#[from] ToolSignalError),
     #[error("the model list entry has no {field} field")]
     ModelListEntry { field: &'static str },

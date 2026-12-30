@@ -4,7 +4,6 @@ use crate::call_setup::correlation::{CallOutcome, ChatStream};
 use crate::call_wrapper::ports::IdSource;
 use crate::completion_request::args::CompletionArgs;
 use crate::completion_request::call::{PreparedCall, PreparedTimeout};
-use betterlite_config::sections::mock_response::MockResponse;
 use betterlite_config::sections::mock_response::failure::MockError::TooManyChoices;
 use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_core::api::chat_response_stream_tools::fields::{list, object};
@@ -88,39 +87,6 @@ pub(super) fn pricing_tiers(tiers: &Json) -> Json {
         }
     }
     kept
-}
-// SDK responses can carry reasoning and a reported cost beyond the operator's mock configuration.
-#[derive(Default)]
-pub(super) struct FinishedMock {
-    pub(super) response: Option<MockResponse>,
-    pub(super) reasoning: Vec<Option<String>>,
-    pub(super) cost: Option<rust_decimal::Decimal>,
-}
-pub(super) fn finished_mock(call: &PreparedCall) -> serde_json::Result<FinishedMock> {
-    let mut supplied = call.kwargs.get("mock_response").cloned();
-    let mut finished = FinishedMock::default();
-    if let Some(Json::Object(fields)) = &mut supplied {
-        if let Some(Json::Object(usage)) = fields.get_mut("usage") {
-            let cost = usage.shift_remove("cost");
-            finished.cost = serde_json::from_value(serde_json::to_value(cost)?)?;
-        }
-        if let Some(Json::List(choices)) = fields.get_mut("choices") {
-            for choice in choices {
-                let value = serde_json::to_value(take_reasoning(choice))?;
-                finished.reasoning.push(serde_json::from_value(value)?);
-            }
-        }
-    }
-    finished.response = serde_json::from_value(serde_json::to_value(supplied)?)?;
-    Ok(finished)
-}
-fn take_reasoning(choice: &mut Json) -> Option<Json> {
-    if let Json::Object(fields) = choice
-        && let Json::Object(message) = fields.get_mut("message")?
-    {
-        return message.shift_remove("reasoning_content");
-    }
-    None
 }
 pub fn args_to_map(args: &CompletionArgs) -> Result<RequestMap, CompletionCallError> {
     let encoded = serde_json::to_value(args)?;

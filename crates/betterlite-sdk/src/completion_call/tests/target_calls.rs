@@ -5,13 +5,14 @@ use crate::call_wrapper::error::{CallError, class_name, class_status};
 use crate::call_wrapper::target::CallTarget as _;
 use crate::completion_call::error::{CompletionCallError, into_call_error};
 use crate::completion_call::target::MAX_MODEL_LIST_DEPLOYMENTS;
-use crate::completion_call::{mock_pricing, request};
+use crate::completion_call::{mock_pricing, request, target_async::bill_usage};
 use crate::completion_request::args::JsonObject;
 use crate::completion_request::call::{
     MockCall, ModelListCall, PreparedCall, PreparedCompletion, PreparedTimeout,
     PreparedTimeoutPhases,
 };
 use crate::completion_request::error::PricingFailure::{Full, TooLarge};
+use crate::completion_request::error::{CompletionRequestError, PricingFailure};
 use crate::completion_request::ports::{MAX_REGISTERED_BYTES, MAX_REGISTERED_PRICES};
 use crate::completion_request::ports::{PricingRegistration as _, RetainedPricing};
 use betterlite_core::dispatch::error::DispatchError;
@@ -19,6 +20,7 @@ use betterlite_core::mock::chat::Rates;
 use betterlite_error::error::class_message;
 use betterlite_http::error::HttpError;
 use betterlite_models::request_pricing::register::CustomPricingRequest;
+use betterlite_models::tool_signals::error::ToolSignalError;
 use betterlite_models::tool_signals::kwargs::get_web_search_options;
 use betterlite_models::{billed_tokens::BilledTokenError, decisions::Json};
 use betterlite_models::{price_fields::PriceFields, source::CatalogStore};
@@ -43,9 +45,7 @@ async fn target_dispatch_returns_the_finished_response() {
     let target = harness.target();
     let call = request(&format!(r#"{{"model":"gpt-4o","messages":[{USER}]}}"#));
     let outcome = target.call(call, None).await.unwrap();
-    let Some(answer) = body_text(&outcome) else {
-        panic!("a plain call answers a finished response");
-    };
+    let answer = body_text(&outcome).unwrap();
     let choices = answer_choices(answer);
     let content = dig(&choices[0], &["message", "content"]);
     assert_eq!(content, Some(&Json::Text(String::from("hello"))));
@@ -53,6 +53,16 @@ async fn target_dispatch_returns_the_finished_response() {
     assert_eq!(seen.len(), 1);
     assert!(!seen[0].stream);
     assert_eq!(seen[0].model.as_deref(), Some("gpt-4o"));
+}
+fn provider_chunks(outcome: CallOutcome) -> Vec<Json> {
+    let CallOutcome::ChatStream(stream) = outcome else {
+        panic!("a streaming call answers a chat stream");
+    };
+    assert!(!stream.converted_from_mock);
+    let Json::List(chunks) = stream.model_response else {
+        panic!("the stream holds its chunks");
+    };
+    chunks
 }
 #[tokio::test]
 async fn target_stream_call_returns_the_chat_stream() {
@@ -66,13 +76,7 @@ async fn target_stream_call_returns_the_chat_stream() {
     let text = format!(r#"{{"model":"gpt-4o","messages":[{USER}],"stream":true}}"#);
     let call = request(&text);
     let outcome = target.call(call, None).await.unwrap();
-    let CallOutcome::ChatStream(stream) = outcome else {
-        panic!("a streaming call answers a chat stream");
-    };
-    assert!(!stream.converted_from_mock);
-    let Json::List(chunks) = &stream.model_response else {
-        panic!("the stream holds its chunks");
-    };
+    let chunks = provider_chunks(outcome);
     assert_eq!(chunks.len(), 2);
     assert!(dig(&chunks[1], &["choices"]).is_some());
     assert!(harness.chat.seen()[0].stream);
@@ -87,52 +91,41 @@ async fn target_unknown_model_fails_as_a_bad_request() {
     assert_eq!(class_name(&error.class), "BadRequestError");
     assert_eq!(class_status(&error.class), Some(400));
 }
-#[tokio::test]
-async fn target_model_list_skips_a_failed_deployment() {
-    let harness = Harness::new();
+async fn run_models(
+    harness: &Harness,
+    models: &[&str],
+) -> Result<CallOutcome, CompletionCallError> {
     let target = harness.target();
-    let deployments = vec![
-        JsonObject::from([(String::from("model"), json(r#""missing-model""#))]),
-        JsonObject::from([(String::from("model"), json(r#""gpt-4o""#))]),
-    ];
+    let deployments = models
+        .iter()
+        .map(|name| request(&format!(r#"{{"model":"{name}"}}"#)))
+        .collect();
     let call = ModelListCall {
         deployments,
         args: args_from(&format!(r#"{{"model":"gpt-4o","messages":[{USER}]}}"#)),
     };
-    let run = Box::pin(target.run(PreparedCompletion::ModelList(call), &target, false, None));
-    let outcome = run.await.unwrap();
-    let Some(answer) = body_text(&outcome) else {
-        panic!("the second deployment answers");
-    };
+    Box::pin(target.run(PreparedCompletion::ModelList(call), &target, false, None)).await
+}
+#[tokio::test]
+async fn target_model_list_skips_a_failed_deployment() {
+    let outcome = run_models(&Harness::new(), &["missing-model", "gpt-4o"])
+        .await
+        .unwrap();
+    let answer = body_text(&outcome).unwrap();
     assert_eq!(dig(answer, &["id"]), Some(&json(r#""chatcmpl-1""#)));
 }
 #[tokio::test]
 async fn target_model_list_without_an_answer_names_the_failure() {
-    let harness = Harness::new();
-    let target = harness.target();
-    let deployment = JsonObject::from([(String::from("model"), json(r#""missing-model""#))]);
-    let deployments = vec![deployment];
-    let call = ModelListCall {
-        deployments,
-        args: args_from(&format!(r#"{{"model":"gpt-4o","messages":[{USER}]}}"#)),
-    };
-    let run = Box::pin(target.run(PreparedCompletion::ModelList(call), &target, false, None));
-    let error = run.await.unwrap_err();
+    let error = run_models(&Harness::new(), &["missing-model"])
+        .await
+        .unwrap_err();
     assert!(matches!(&error, CompletionCallError::Call(_)));
     assert!(error.to_string().contains("missing-model"));
 }
 #[tokio::test]
 async fn target_model_list_at_the_deployment_cap_runs_the_race() {
-    let harness = Harness::new();
-    let target = harness.target();
-    let deployment = JsonObject::from([(String::from("model"), json(r#""gpt-4o""#))]);
-    let deployments = vec![deployment; MAX_MODEL_LIST_DEPLOYMENTS];
-    let call = ModelListCall {
-        deployments,
-        args: args_from(&format!(r#"{{"model":"gpt-4o","messages":[{USER}]}}"#)),
-    };
-    let run = Box::pin(target.run(PreparedCompletion::ModelList(call), &target, false, None));
-    let outcome = run.await.unwrap();
+    let models = ["gpt-4o"; MAX_MODEL_LIST_DEPLOYMENTS];
+    let outcome = run_models(&Harness::new(), &models).await.unwrap();
     assert!(body_text(&outcome).is_some());
 }
 #[tokio::test]
@@ -140,14 +133,8 @@ async fn target_model_list_over_the_deployment_cap_is_refused() {
     let harness = Harness::new();
     let target = harness.target();
     let too_many = MAX_MODEL_LIST_DEPLOYMENTS.saturating_add(1);
-    let deployment = JsonObject::from([(String::from("model"), json(r#""gpt-4o""#))]);
-    let deployments = vec![deployment; too_many];
-    let call = ModelListCall {
-        deployments,
-        args: args_from(&format!(r#"{{"model":"gpt-4o","messages":[{USER}]}}"#)),
-    };
-    let run = Box::pin(target.run(PreparedCompletion::ModelList(call), &target, false, None));
-    let error = run.await.unwrap_err();
+    let models = vec!["gpt-4o"; too_many];
+    let error = run_models(&harness, &models).await.unwrap_err();
     assert!(matches!(
         &error,
         CompletionCallError::TooManyDeployments { count, maximum }
@@ -321,10 +308,10 @@ fn supplied_tool_fees(
     #[case] model: &str,
     #[case] tools: &str,
     #[case] delta: &str,
-    #[case] given: (&str, &str),
+    #[case] inputs: (&str, &str),
     #[case] cost: Option<i64>,
 ) {
-    let (rates, search) = given;
+    let (rates, search) = inputs;
     let chunk = format!(r#"{{"model":"{model}","choices":[{{"index":0,"delta":{delta}}}]}}"#);
     let first = serde_json::from_str(&chunk).unwrap();
     let mut usage = serde_json::from_str(&format!("{{{tools}}}")).unwrap();
@@ -409,6 +396,9 @@ async fn finished_mock_has_no_second_finish() {
 }
 #[test]
 fn pricing_error_keeps_its_source() {
+    let signal = CompletionRequestError::from(ToolSignalError::OptionsNotMapping);
+    let invalid = CompletionCallError::from(signal);
+    assert!(invalid.source().unwrap().is::<ToolSignalError>());
     let error = CompletionCallError::from(BilledTokenError::Overflow);
     assert!(error.source().unwrap().is::<BilledTokenError>());
     let failure = map_error(&error);
@@ -512,6 +502,8 @@ const TIER: &str = r#""tiered_pricing":[{"range":[0,100],"input_cost_per_token":
 #[rstest]
 #[case::direct(&[PAIR], &[], 56, 1)]
 #[case::router_isolated(&[PAIR, EAST], &[], 175, 6)]
+#[case::unknown_reported(&[PAIR], &[r#""base_model":"custom""#], 56, 1)]
+#[case::unknown_with_tiers(&[PAIR, TIER], &[r#""base_model":"custom""#], 259, 1)]
 #[case::router_unpriced_call(&[PAIR, EAST], &[EAST, r#""model_info":{"mode":"chat"}"#], 175, 6)]
 #[case::router_retained(&[PAIR, EAST], &[EAST, r#""model_info":{"input_cost_per_token":0.2}"#], 56, 1)]
 #[case::unpriced_deployment(&[PAIR], &[EAST, r#""model_info":{"search_context_cost_per_query":{"search_context_size_medium":0.5}}"#], 56, 1)]
@@ -533,15 +525,12 @@ async fn retained_prices_follow_the_billed_entry(
 ) {
     let object = |parts: &[&str]| request(&format!("{{{}}}", parts.join(",")));
     let (pricing, kwargs) = (RetainedPricing::default(), object(earlier));
-    let entry = CustomPricingRequest {
-        model: "gpt-4o",
-        custom_llm_provider: "openai",
-        kwargs: &kwargs,
-        model_info: None,
-    };
-    pricing.register_custom_pricing(&entry).await.unwrap();
+    register(&pricing, "gpt-4o", &kwargs).await.unwrap();
     let mut call = prepared_call("gpt-4o");
     call.kwargs = object(billed);
+    if let Some(Json::Text(model)) = call.kwargs.get("base_model") {
+        call.base_model = Some(model.clone());
+    }
     let mock = MockCall {
         call,
         acompletion: false,
@@ -549,40 +538,69 @@ async fn retained_prices_follow_the_billed_entry(
         prompt_tokens: Some(42),
     };
     let first = serde_json::from_str(r#"{"id":"sample","model":"gpt-4o","choices":[{"index":0,"delta":{"content":"litellm.RateLimitError"}}]}"#).unwrap();
-    let billing = mock_pricing::bill_usage(vec![first], &mock, false, &pricing);
+    let billing = bill_usage(vec![first], &mock, false, &pricing);
     let usage = billing.await.unwrap().unwrap();
     let cost = resolve_provider_reported_cost(usage.cost.as_ref().unwrap());
     assert_eq!(cost, Some(Decimal::new(amount, scale)));
 }
-#[rstest]
-#[case::below_the_limit((MAX_REGISTERED_PRICES.saturating_sub(1), "gpt-4o", 0, true))]
-#[case::new_key_when_full((MAX_REGISTERED_PRICES, "gpt-4o", 0, false))]
-#[case::known_key_when_full((MAX_REGISTERED_PRICES, "filler-0", 0, true))]
-#[case::growth_to_the_bytes((0, "gpt-4o", MAX_REGISTERED_BYTES, true))]
-#[case::growth_past_the_bytes((0, "gpt-4o", MAX_REGISTERED_BYTES.saturating_add(1), false))]
-#[tokio::test]
-async fn full_registry_refuses_only_a_new_key(#[case] case: (usize, &str, usize, bool)) {
-    let (filled, model, size, kept) = case;
-    let (pricing, kwargs) = (RetainedPricing::default(), request(&format!("{{{PAIR}}}")));
-    let fillers = (0..filled).map(|index| (format!("openai/filler-{index}"), JsonObject::new()));
-    let text = format!(r#"{{{PAIR},"litellm_provider":"openai","note":""}}"#);
-    let padding = size.saturating_sub(serde_json::to_vec(&request(&text)).unwrap().len());
-    let note = JsonObject::from([(String::from("note"), Json::Text("x".repeat(padding)))]);
-    let grown = (size > 0).then(|| (format!("openai/{model}"), note));
-    pricing.entries.lock().unwrap().extend(fillers.chain(grown));
+async fn register(
+    table: &RetainedPricing,
+    model: &str,
+    kwargs: &JsonObject,
+) -> Result<(), PricingFailure> {
     let entry = CustomPricingRequest {
         model,
         custom_llm_provider: "openai",
-        kwargs: &kwargs,
+        kwargs,
         model_info: None,
     };
-    let refused = pricing.register_custom_pricing(&entry).await.err();
-    let full = matches!(&refused, Some(Full { limit: 4096 }));
-    let large = matches!(&refused, Some(TooLarge { limit: 0x0100_0000 }));
-    assert_eq!((refused.is_none(), full || large), (kept, !kept));
-    let registered = pricing.registered_pricing(&format!("openai/{model}"));
-    let held = registered.contains_key("input_cost_per_token");
-    assert_eq!((held, pricing.bytes.into_inner() > 0), (kept, kept));
+    table.register_custom_pricing(&entry).await
+}
+#[tokio::test]
+async fn full_registry_refuses_only_a_new_key() {
+    let (pricing, fields) = (RetainedPricing::default(), request(&format!("{{{PAIR}}}")));
+    for index in 0..MAX_REGISTERED_PRICES {
+        let key = index.to_string();
+        register(&pricing, &key, &fields).await.unwrap();
+    }
+    let refused = register(&pricing, "extra", &fields).await;
+    assert!(matches!(refused, Err(Full { limit: 4096 })));
+    assert!(pricing.registered_pricing("openai/extra").is_empty());
+    register(&pricing, "0", &fields).await.unwrap();
+}
+#[tokio::test]
+async fn retained_bytes_cover_keys_and_nested_updates() {
+    let pricing = RetainedPricing::default();
+    let large = "0".repeat(MAX_REGISTERED_BYTES);
+    let input = "input_cost_per_token".to_owned();
+    let number = JsonObject::from([(input, Json::Text(large.clone()))]);
+    let scalar = register(&pricing, "gpt-4o", &number).await;
+    assert!(matches!(scalar, Err(TooLarge { .. })));
+    let mut fields = request(&format!("{{{PAIR}}}"));
+    let direct = register(&pricing, &large, &fields).await;
+    assert!(matches!(direct, Err(TooLarge { limit: 0x0100_0000 })));
+    let metadata = request(&format!(r#"{{"model_info":{{"id":"{large}"}}}}"#));
+    fields.insert("metadata".to_owned(), Json::Object(metadata));
+    let routed = register(&pricing, "gpt-4o", &fields).await;
+    assert!(matches!(routed, Err(TooLarge { .. })));
+    let key = "openai/gpt-4o";
+    let search = "search_context_cost_per_query";
+    let empty = format!(r#"{{"litellm_provider":"openai","{search}":{{"a":"","b":1}}}}"#);
+    let overhead = key.len().saturating_add(empty.len());
+    let padding = MAX_REGISTERED_BYTES.saturating_sub(overhead);
+    let first = Json::Text("x".repeat(padding));
+    for (name, value) in [("a", first), ("b", json("1")), ("c", json("0"))] {
+        let nested = Json::Object(JsonObject::from([(name.to_owned(), value)]));
+        let update = JsonObject::from([(search.to_owned(), nested)]);
+        let result = register(&pricing, "gpt-4o", &update).await;
+        assert_eq!(matches!(result, Err(TooLarge { .. })), name == "c");
+    }
+    let extra = register(&pricing, "other", &request(r#"{"cost_per_second":1}"#)).await;
+    assert!(matches!(extra, Err(TooLarge { .. })));
+    let original = Json::Object(pricing.registered_pricing(key));
+    assert_eq!(dig(&original, &[search, "b"]), Some(&json("1")));
+    assert_eq!(dig(&original, &[search, "c"]), None);
+    assert_eq!(pricing.bytes.into_inner(), MAX_REGISTERED_BYTES);
 }
 const MODEL_RATES: &str = r#"{"model_info":{"input_cost_per_token":1,"output_cost_per_token":2}}"#;
 #[rstest]
@@ -836,15 +854,6 @@ async fn oversized_mock_precedes_preparation(
     assert_eq!(class_status(&error.class), Some(400));
     assert!(class_message(&error.class).contains(message));
 }
-#[tokio::test]
-async fn mapping_mock_returns_the_finished_mapping() {
-    let harness = Harness::new();
-    let mut call = sentinel_request();
-    let mock = json(r#"{"model_response_stream":{"choices":[]},"id":"sample","model":"custom"}"#);
-    call.insert("mock_response".to_owned(), mock.clone());
-    let result = harness.target().call(call, None).await.unwrap();
-    assert_eq!(body_text(&result), Some(&mock));
-}
 #[rstest]
 #[tokio::test]
 async fn nonstream_mapping_uses_the_mock_decoder(#[values(true, false)] sync: bool) {
@@ -860,20 +869,17 @@ async fn nonstream_mapping_uses_the_mock_decoder(#[values(true, false)] sync: bo
     assert_eq!(dig(answer, &["object"]), Some(&object));
     assert!(answer_choices(answer).is_empty());
 }
+#[rstest]
+#[case::marker(r#"{"model_response_stream":{"choices":[]},"id":"sample","model":"custom"}"#)]
+#[case::ordinary(r#"{"usage":{"cost":0.25,"prompt_tokens_details":{"cached_tokens":3}},"choices":[{"message":{"content":"done","reasoning_content":"think","annotations":[{"type":"url_citation"}]}}]}"#)]
 #[tokio::test]
-async fn finished_dictionary_streams_as_a_response() {
+async fn finished_dictionary_streams_as_a_response(#[case] input: &str) {
     let harness = Harness::new();
     let mut call = sentinel_request();
-    let data = json(
-        r#"{"object":"chat.completion","id":"sample","usage":{"cost":0.25},"choices":[{"message":{"content":"done","reasoning_content":"think"}}]}"#,
-    );
-    call.insert("mock_response".to_owned(), data);
+    let data = json(input);
+    call.insert("mock_response".to_owned(), data.clone());
     let result = harness.target().call(call, None).await.unwrap();
-    let body = body_text(&result).unwrap();
-    let reason = dig(&answer_choices(body)[0], &["message", "reasoning_content"]);
-    assert_eq!(dig(body, &["object"]), Some(&json(r#""chat.completion""#)));
-    assert_eq!(dig(body, &["usage", "cost"]), Some(&json("0.25")));
-    assert_eq!(reason, Some(&json(r#""think""#)));
+    assert_eq!(body_text(&result), Some(&data));
 }
 #[tokio::test]
 async fn streaming_text_sentinel_is_still_rate_limited() {
@@ -968,21 +974,15 @@ async fn target_stream_over_the_body_limit_fails_typed() {
     let prepared = PreparedCompletion::Dispatch(streaming_call());
     let run = Box::pin(fitting.run(prepared, &fitting, false, None));
     let outcome = run.await.unwrap();
-    let CallOutcome::ChatStream(stream) = outcome else {
-        panic!("a stream within the limit answers a chat stream");
-    };
-    let Json::List(chunks) = &stream.model_response else {
-        panic!("the stream holds its chunks");
-    };
-    assert_eq!(chunks.len(), 1);
+    assert_eq!(provider_chunks(outcome).len(), 1);
     let mut over = Harness::new();
     over.chat.streams(&[frame]);
     let room = frame.len().saturating_sub(1);
     over.stream_bytes = room;
     let bounded = over.target();
-    let prepared = PreparedCompletion::Dispatch(streaming_call());
-    let run = Box::pin(bounded.run(prepared, &bounded, false, None));
-    let error = run.await.unwrap_err();
+    let oversized = PreparedCompletion::Dispatch(streaming_call());
+    let attempt = Box::pin(bounded.run(oversized, &bounded, false, None));
+    let error = attempt.await.unwrap_err();
     assert!(matches!(
         error,
         CompletionCallError::Http(HttpError::TooLarge { limit }) if limit == room

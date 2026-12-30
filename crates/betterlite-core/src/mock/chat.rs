@@ -36,7 +36,8 @@ use uuid::Uuid;
 pub const DEFAULT_CONTENT: &str = "This is a mock request";
 // LiteLLM builds one choice per n before it answers, so a mock caps n instead of allocating billions
 pub const MAX_MOCK_CHOICES: u32 = 128;
-fn mock_prices(store: Store) -> CatalogLookup {
+#[must_use]
+pub fn mock_prices(store: Store) -> CatalogLookup {
     let settings = LookupSettings {
         known_model_names: BTreeSet::new(),
         custom_providers: BTreeSet::new(),
@@ -67,27 +68,23 @@ pub struct Rates<'tier> {
     pub tiers: Option<Vec<Tier>>,
 }
 pub fn stream_cost(first: &Chunk, view: &UsageView, store: &Store, rates: Rates<'_>) -> Cost {
-    let field = |key: &str| first.hidden_params.get(key).and_then(JsonValue::as_str);
-    let provider = field("custom_llm_provider");
+    let origin = first.hidden_params.get("custom_llm_provider");
+    let provider = origin.and_then(JsonValue::as_str);
     let prices = mock_prices(Store::from(store.load()));
     let lookup = |model: &str| prices.effective_priced_model(model, provider);
     let chosen = rates.reported.and_then(lookup);
-    // register_model makes a reported model known; one neither registered nor in the catalog falls back to the requested one
-    let registered_only =
-        chosen.is_none() && rates.reported.is_some() && !rates.registered.is_empty();
-    let matched = chosen.is_some() == rates.reported.is_some() || registered_only;
-    let fallback = || lookup(&first.model).filter(|_| !registered_only);
-    let mut pricing = chosen.or_else(fallback).unwrap_or_default();
+    let fallback = rates.reported.is_none() || rates.registered.is_empty();
+    let mut pricing = chosen
+        .or_else(|| lookup(&first.model).filter(|_| fallback))
+        .unwrap_or_default();
     let has = |key: &str| rates.request.contains_key(key);
     let tokens = has("input_cost_per_token") && has("output_cost_per_token");
     let seconds = has("input_cost_per_second") || has("output_cost_per_second");
-    let registered = rates.registered.into_iter().filter(|_| matched);
-    pricing.record.extend(registered);
+    pricing.record.extend(rates.registered);
     if tokens || seconds || has("cost_per_second") {
         pricing.record.extend(rates.request);
     }
-    let tiers = rates.tiers.filter(|_| matched);
-    pricing.tiered_pricing = tiers.unwrap_or(pricing.tiered_pricing);
+    pricing.tiered_pricing = rates.tiers.unwrap_or(pricing.tiered_pricing);
     let served = first.extra.get("service_tier").and_then(JsonValue::as_str);
     let billable = resolve_billable_service_tier(rates.service_tier, served);
     let request = GenericCostRequest {
@@ -226,10 +223,13 @@ fn content_choices(content: &str, plan: &MockPlan<'_>) -> Result<Vec<MockChatCho
 }
 // ChatCompletionMessageToolCall fills a uuid id and the function type, and a missing argument list is empty
 fn wire_tool_call(call: &MockToolCall) -> ToolCall {
-    let given = call.id.clone();
+    let id = call
+        .id
+        .clone()
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
     let kind = call.kind.clone().unwrap_or_else(|| "function".to_owned());
     ToolCall {
-        id: given.unwrap_or_else(|| Uuid::new_v4().to_string()),
+        id,
         kind,
         function: FunctionCall {
             name: Some(call.function.name.clone()),

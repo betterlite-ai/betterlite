@@ -15,8 +15,9 @@ use crate::completion_request::ports::CompletionPorts;
 use crate::completion_request::prepare_completion;
 use crate::mcp_loop::enrich_prepared;
 use async_trait::async_trait;
-use betterlite_config::sections::mock_response::MockToolCall;
+use betterlite_config::sections::mock_response::failure::MockError;
 use betterlite_config::sections::mock_response::selection::resolve_mock;
+use betterlite_config::sections::mock_response::{MockResponse, MockToolCall};
 use betterlite_core::api::chat_response_stream_tools::fields::list;
 use betterlite_core::dispatch::Dispatch;
 use betterlite_core::dispatch::error::DispatchError;
@@ -24,7 +25,7 @@ use betterlite_core::mock;
 use betterlite_core::operation::chat::ChatCall;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
-use betterlite_openai::chat::{MockSettings, response::ChatResponse};
+use betterlite_openai::chat::MockSettings;
 use betterlite_redact::secret::Redactor;
 use betterlite_streaming::provider_chunk_decode::wrapper::{StreamSetup, StreamWrapper};
 use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
@@ -36,10 +37,6 @@ use std::sync::Arc;
 use uuid::Uuid;
 pub(crate) const MAX_MODEL_LIST_DEPLOYMENTS: usize = 100;
 const MODEL_LIST_CONCURRENCY: usize = 10;
-#[derive(serde::Serialize)]
-struct ReportedCost(
-    #[serde(with = "rust_decimal::serde::arbitrary_precision")] rust_decimal::Decimal,
-);
 pub struct CompletionTarget<'ports> {
     pub settings: CompletionSettings,
     pub ports: CompletionPorts<'ports>,
@@ -70,12 +67,6 @@ impl CompletionTarget<'_> {
                 if let Some([raw @ Json::Object(_)]) = mock.and_then(list) {
                     let wrapper = self.mock_wrapper(&call.call)?;
                     return chunk_mock(wrapper, self.ports.pricing, &call, raw, acompletion).await;
-                }
-                if let Some(data @ Json::Object(fields)) = mock
-                    && (fields.contains_key("model_response_stream")
-                        || matches!(fields.get("object"), Some(Json::Text(name)) if name == "chat.completion.chunk"))
-                {
-                    return Ok(CallOutcome::Response(data.clone()));
                 }
                 self.mock_call(&call)
             }
@@ -114,8 +105,14 @@ impl CompletionTarget<'_> {
         }))
     }
     fn mock_call(&self, call: &MockCall) -> Result<CallOutcome, CompletionCallError> {
-        let finished = request::finished_mock(&call.call)
-            .map_err(|source| CompletionCallError::MockArgument("mock_response", source))?;
+        // A streamed dictionary and a finished ModelResponse use the SDK's open response schema.
+        if let Some(data @ Json::Object(fields)) = call.call.kwargs.get("mock_response")
+            && (call.call.stream
+                || matches!(fields.get("object"), Some(Json::Text(name)) if name == "chat.completion"))
+        {
+            return Ok(CallOutcome::Response(data.clone()));
+        }
+        let mock_response: Option<MockResponse> = optional_kwarg(&call.call, "mock_response")?;
         let tool_calls: Option<Vec<MockToolCall>> = optional_kwarg(&call.call, "mock_tool_calls")?;
         let choice_count = call
             .call
@@ -123,7 +120,7 @@ impl CompletionTarget<'_> {
             .and_then(|count| u32::try_from(count).ok());
         let Some(mut plan) = resolve_mock(
             None,
-            finished.response.as_ref(),
+            mock_response.as_ref(),
             tool_calls.as_deref(),
             choice_count,
         ) else {
@@ -132,10 +129,10 @@ impl CompletionTarget<'_> {
         plan.prompt_tokens = call.prompt_tokens.map(u64::try_from).and_then(Result::ok);
         let id = format!("chatcmpl-{}", self.ids.next_call_id());
         let created = u64::try_from(self.clock.now().timestamp()).unwrap_or(0);
-        // mock_completion returns a dictionary as a ModelResponse before it looks at stream
-        if call.call.stream
-            && let mock::chat::ChatAnswer::Content(content) = mock::chat::answer(&plan)?
-        {
+        if call.call.stream {
+            let mock::chat::ChatAnswer::Content(content) = mock::chat::answer(&plan)? else {
+                return Err(CompletionCallError::from(MockError::ObjectStream));
+            };
             let spec = mock::stream::StreamSpec {
                 content,
                 choice_count: plan.choice_count,
@@ -153,7 +150,8 @@ impl CompletionTarget<'_> {
         }
         let response =
             mock::chat::response(&plan, self.mock.usage, &call.call.model, &id, created)?;
-        finish_object(response, finished)
+        let encoded = serde_json::to_value(&response)?;
+        Ok(CallOutcome::Response(serde_json::from_value(encoded)?))
     }
     fn mock_wrapper(&self, request: &PreparedCall) -> Result<StreamWrapper, CompletionCallError> {
         let created = self.clock.now().timestamp();
@@ -266,20 +264,6 @@ impl CallTarget for CompletionTarget<'_> {
     ) -> Result<CallOutcome, CallError> {
         retry::with_retries(self, request, logging, self.sleeper).await
     }
-}
-fn finish_object(
-    response: ChatResponse,
-    fields: request::FinishedMock,
-) -> Result<CallOutcome, CompletionCallError> {
-    let mut reply = response.with_reasoning(fields.reasoning);
-    if let Some(cost) = fields.cost {
-        reply
-            .usage
-            .passthrough
-            .insert("cost".to_owned(), serde_json::to_value(ReportedCost(cost))?);
-    }
-    let encoded = serde_json::to_value(reply)?;
-    Ok(CallOutcome::Response(serde_json::from_value(encoded)?))
 }
 fn optional_kwarg<T>(
     call: &PreparedCall,
