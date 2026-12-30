@@ -1,0 +1,12 @@
+task: B10691
+deviations: []
+kept_bugs:
+  - what: >-
+      Listing batches by target_model_names keeps each Vertex row's own litellm_params and lets its
+      litellm_credential_name fill only the keys the row left unset, while listing by model lets the
+      named credential override the row's inline values.
+    why: >-
+      Router.alist_batches hands the row's litellm_params straight to litellm.alist_batches, whose
+      load_credentials_from_list skips every key already present; a target group whose rows set a
+      location or account inline gets those values from LiteLLM today.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L699-L716
