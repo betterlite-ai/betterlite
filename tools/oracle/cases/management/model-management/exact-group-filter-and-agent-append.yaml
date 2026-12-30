@@ -1,0 +1,60 @@
+# /model_group/info appends an a2a/<name> group for each agent a key is restricted to, after the model_group
+# filter ran, so the agent row survives an exact filter on another group. The master key has no agent
+# restriction and gets no agent rows.
+# 66f62d18... is sha256("research"), the config agent's id.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L16556-L16566
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/model_list_helpers.py#L14-L48
+kind: http_scenario
+name: exact-group-filter-and-agent-append
+config: |-
+  model_list:
+    - model_name: gpt-4o
+      litellm_params:
+        model: openai/gpt-4o
+        api_key: sk-openai
+    - model_name: text-embedding-3-small
+      litellm_params:
+        model: openai/text-embedding-3-small
+        api_key: sk-openai
+  general_settings:
+    master_key: oracle-master
+  agents:
+    - agent_name: research
+      agent_card_params:
+        protocolVersion: "1.0"
+        name: research
+        description: Finds papers
+        url: http://127.0.0.1:9/research
+        version: "1.0.0"
+        defaultInputModes: [text]
+        defaultOutputModes: [text]
+        capabilities: {streaming: false}
+        skills: []
+env: {ORACLE_CASE_GROUP: exact-group-filter-and-agent-append}
+database: {seed: {}}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /key/generate
+      headers: &admin {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        models: [gpt-4o, text-embedding-3-small]
+        object_permission: {agents: [66f62d1807d3821a3865f2573b69c74be033f1341240ac861fefc6d430bff5e0]}
+    captures: [{name: agent-key, source: {body: {pointer: /key}}, secret: true}]
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: "", why: setup step; each peer mints its own key and timestamps}
+  - request:
+      method: GET
+      path: /model_group/info?model_group=gpt-4o
+      headers: &agent_key {authorization: "Bearer {{capture:agent-key:raw}}"}
+      body: null
+    compare: &plain {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /model_group/info, headers: *agent_key, body: null}
+    compare: *plain
+  - request: {method: GET, path: /model_group/info?model_group=gpt-4o, headers: *admin, body: null}
+    compare: *plain

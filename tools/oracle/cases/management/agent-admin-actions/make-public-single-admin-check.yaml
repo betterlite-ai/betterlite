@@ -1,0 +1,32 @@
+# Once a database is connected, a caller who is not a proxy admin gets the 403 that names their role.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L1162-L1182
+kind: http_scenario
+name: agent-admin-make-public-single-admin-check
+config: |
+  general_settings:
+    master_key: oracle-master
+  agents:
+    - agent_name: research
+      agent_card_params:
+        protocolVersion: "1.0"
+        name: research
+        description: Finds papers
+        url: http://127.0.0.1:9/research
+        version: "1.0.0"
+        defaultInputModes: [text]
+        defaultOutputModes: [text]
+        capabilities: {streaming: false}
+        skills: []
+env: {ORACLE_CASE_GROUP: agent-admin-make-public-single-admin-check}
+database:
+  seed:
+    users: [{user_id: member, user_email: member@example.com}]
+    keys: [{token: sk-member, user_id: member, role: internal_user}]
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /v1/agents/66f62d1807d3821a3865f2573b69c74be033f1341240ac861fefc6d430bff5e0/make_public
+      headers: {authorization: Bearer sk-member, content-type: application/json}
+      body: null
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

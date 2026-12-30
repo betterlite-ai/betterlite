@@ -1,0 +1,17 @@
+# An id neither the registry nor the agents table knows answers 404.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L1184-L1192
+kind: http_scenario
+name: agent-admin-make-public-single-missing-agent
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: agent-admin-make-public-single-missing-agent}
+database: {seed: {}}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /v1/agents/not-an-agent/make_public
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: null
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

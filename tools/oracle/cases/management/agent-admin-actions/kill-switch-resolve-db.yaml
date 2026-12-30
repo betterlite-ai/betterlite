@@ -1,0 +1,53 @@
+# An agent made through the API has a row, so the trigger reads its kill switch from the database. The webhook
+# here has nothing listening, so the transport failure comes back as a 502 with no status code.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L1109-L1123
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/kill_switch.py#L196-L216
+kind: http_scenario
+name: agent-admin-kill-switch-resolve-db
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: agent-admin-kill-switch-resolve-db}
+database: {seed: {}}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /v1/agents
+      headers: &admin {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        agent_name: stoppable
+        agent_card_params:
+          protocolVersion: "1.0"
+          name: stoppable
+          description: Can be stopped
+          url: ""
+          version: "1.0.0"
+          defaultInputModes: [text]
+          defaultOutputModes: [text]
+          capabilities: {streaming: false}
+          skills: []
+        kill_switch: {url: "http://127.0.0.1:9/stop", method: DELETE}
+    captures: [{name: agent-id, source: {body: {pointer: /agent_id}}}]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /agent_id, why: &id each peer generates its own agent uuid4}
+        - {pointer: /agent_card_params/supportedInterfaces/0/url, why: &base the card names each peer's own base URL}
+        - {pointer: /agent_card_params/provider/url, why: *base}
+        - {pointer: /created_at, why: &clock each peer stamps the row with its own database clock}
+        - {pointer: /updated_at, why: *clock}
+  - request:
+      method: POST
+      path: "/v1/agents/{{capture:agent-id:query}}/kill_switch"
+      headers: *admin
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /detail/agent_id, why: *id}
+        - {pointer: /detail/error, why: LiteLLM names the httpx exception class and betterlite words the transport failure itself}

@@ -1,0 +1,15 @@
+task: B8647
+deviations:
+  - what: The agents routes are registered at startup, not on the first request under a matching prefix.
+    why: betterlite has no lazy import cost. LiteLLM's OpenAPI document omits them until warmed; the answers to requests are the same.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_lazy_features.py#L91-L108
+  - what: Without store_model_in_db, make_public keeps the new public_agent_groups in the running proxy and does not rewrite the config.yaml file.
+    why: betterlite never writes the operator's config file. The change is live for every later request, as in LiteLLM, and with store_model_in_db on it is saved to the database the same way LiteLLM saves it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5587-L5588
+  - what: The kill switch webhook's answer is read as UTF-8 whatever charset its Content-Type names; bytes that are not UTF-8 become U+FFFD.
+    why: httpx decodes with the declared charset and falls back to UTF-8. betterlite keeps only the UTF-8 decoder, so an answer declared in another charset reads differently; the answer is shown to the admin and nothing branches on it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/kill_switch.py#L226-L239
+  - what: GET, PUT, PATCH and DELETE on /v1/agents/make_public answer 405, where LiteLLM reads make_public as an agent_id and runs the single-agent read, update or delete.
+    why: The router gives the literal make_public path priority over /v1/agents/{agent_id}. Agent ids are uuid4 or sha256 values, so no agent is named make_public.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L1229-L1235
+kept_bugs: []
