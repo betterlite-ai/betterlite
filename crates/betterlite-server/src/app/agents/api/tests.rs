@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::atomic::Ordering;
+use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
 use axum::Router;
@@ -23,16 +23,23 @@ use betterlite_server_base::auth_context::testing::master_caller;
 use betterlite_server_base::management_admins::scope::AdminCaller;
 use betterlite_server_base::management_rbac::guard::AdminPrivileges as _;
 use betterlite_server_mcp::agent_endpoints::admin_actions::ports::AgentRowLookup as _;
+use betterlite_server_mcp::agent_endpoints::admin_actions::ports::PortFailure;
 use betterlite_server_mcp::agent_endpoints::admin_actions::ports::PublicGroupConfigWriter as _;
 use betterlite_server_mcp::agent_endpoints::admin_actions::ports::PublicGroupStore as _;
 use betterlite_server_mcp::agent_endpoints::agent_reads::AgentListSettings as _;
 use betterlite_server_mcp::agent_endpoints::agent_reads::postgres::PgAgentReads;
 use betterlite_server_mcp::agent_endpoints::identity_admin::routes::IdentityStatusReads as _;
 use betterlite_server_mcp::agent_endpoints::search::AgentEmbedders as _;
+use betterlite_server_mcp::proxy_config_state::error::ConfigStateError;
+use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
+use betterlite_server_ops::callback_config::ports::ConfigSaver;
+use betterlite_server_ops::signup_defaults_routes::state::SettingsSource as _;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
+use tempfile::tempdir;
+use tokio::fs;
 use tokio_postgres::NoTls;
 use tower::ServiceExt as _;
 
@@ -40,7 +47,9 @@ use super::ActivityPrivileges;
 use super::embedder::InferenceAgentEmbedders;
 use super::public_groups::{PublicAgentGroups, ServerAgentListSettings};
 use super::settings::{identity_settings, jwt_agent_settings};
-use super::stores::{DatabaseAgentRows, SettingsGroupWriter, StoreIdentityStatus};
+use super::stores::{
+    DatabaseAgentRows, GroupWriteError, SettingsGroupWriter, StoreIdentityStatus, database_edit,
+};
 use crate::app::inference::router_calls::embedder::router_embedder;
 use crate::proxy_logging::ports::ProxyHooks;
 use crate::proxy_logging::state::callbacks::install_hooks_service;
@@ -270,8 +279,8 @@ async fn database() -> (PostgresFixture, Pool) {
     (fixture, pool)
 }
 
-// the booted keyed and public routes over a state whose registry holds agent-1, as boot loads a config.yaml agent
-fn gateway(settings: &str, pool: Option<Pool>) -> Router {
+// a state whose registry holds agent-1, as boot loads a config.yaml agent
+fn gateway_state(settings: &str, pool: Option<Pool>) -> Arc<ServerState> {
     let loaded = config(&format!("{MASTER}{settings}"), &[]);
     let stores = pool.map(|connection| {
         RoutedStores::writer_only(Arc::new(PostgresStore {
@@ -281,7 +290,12 @@ fn gateway(settings: &str, pool: Option<Pool>) -> Router {
     let state = state_over(&loaded, stores);
     let agent: PolicyAgent = serde_json::from_str(POLICY_AGENT).unwrap();
     state.shared.agents.registry.register_agent(agent);
-    router(state, Router::new(), Router::new())
+    state
+}
+
+// the booted keyed and public routes over that state
+fn gateway(settings: &str, pool: Option<Pool>) -> Router {
+    router(gateway_state(settings, pool), Router::new(), Router::new())
 }
 
 async fn call(
@@ -420,17 +434,97 @@ async fn a_make_public_call_is_seen_by_the_next_list() {
     fixture.close_async().await.unwrap();
 }
 
-#[tokio::test]
-async fn the_config_writer_keeps_the_change_in_memory_without_store_model_in_db() {
-    let state = state_for(&config(MASTER, &[]));
-    let writer = SettingsGroupWriter {
+const FILE_CONFIG: &str = "general_settings:\n  master_key: os.environ/PROXY_KEY\nlitellm_settings:\n  drop_params: true\n";
+
+fn writer_over(state: &Arc<ServerState>) -> SettingsGroupWriter {
+    SettingsGroupWriter {
         policy: Arc::clone(&state.settings.policy),
-    };
-    writer
-        .save_public_groups(&[String::from("agent-1")])
+    }
+}
+
+// the live proxy config the writer and the config saver both read, pointed at a file and with storage set
+async fn point_config(state: &Arc<ServerState>, path: PathBuf, storage: bool) {
+    let mut live = state.settings.policy.store.state.config.lock().await;
+    live.config_file_path = path;
+    live.store_model_in_db = storage;
+}
+
+fn write_error(failure: &PortFailure) -> &GroupWriteError {
+    failure.source.downcast_ref::<GroupWriteError>().unwrap()
+}
+
+#[tokio::test]
+async fn without_store_model_in_db_the_groups_are_written_to_the_config_file() {
+    let folder = tempdir().unwrap();
+    let path = folder.path().join("proxy.yaml");
+    fs::write(&path, FILE_CONFIG).await.unwrap();
+    let state = state_for(&config(MASTER, &[]));
+    point_config(&state, path.clone(), false).await;
+    let groups = names(&["agent-1"]);
+    writer_over(&state)
+        .save_public_groups(&groups)
         .await
         .unwrap();
-    let live = state
+    let written = fs::read_to_string(&path).await.unwrap();
+    assert!(written.contains("os.environ/PROXY_KEY"));
+    let reloaded = config(&written, &[("PROXY_KEY", "sk-file")]);
+    assert_eq!(
+        reloaded.sections.agent_routes.public_agent_groups,
+        Some(groups)
+    );
+    assert_eq!(
+        reloaded
+            .general_settings
+            .master_key
+            .as_ref()
+            .map(|key| key.expose_secret().to_owned()),
+        Some(String::from("sk-file"))
+    );
+}
+
+#[tokio::test]
+async fn a_config_file_that_cannot_be_read_fails_the_save() {
+    let folder = tempdir().unwrap();
+    let state = state_for(&config(MASTER, &[]));
+    point_config(&state, folder.path().join("missing.yaml"), false).await;
+    let failure = writer_over(&state)
+        .save_public_groups(&names(&["agent-1"]))
+        .await
+        .unwrap_err();
+    assert!(matches!(write_error(&failure), GroupWriteError::Read(_)));
+}
+
+#[tokio::test]
+async fn a_settings_save_between_the_edit_and_the_save_survives() {
+    let (fixture, pool) = database().await;
+    let state = gateway_state("", Some(pool.clone()));
+    point_config(&state, PathBuf::from("proxy.yaml"), true).await;
+    let policy = state.settings.policy.as_ref();
+    let staged = policy.store.state.config.settings_snapshot().await;
+    let edit = database_edit(&staged, &names(&["agent-1"])).unwrap();
+    let other = serde_json::from_str(r#"{"litellm_settings":{"drop_params":true}}"#).unwrap();
+    ConfigSaver::save_config(policy, ConfigWithBaseline::from_values(other))
+        .await
+        .unwrap();
+    ConfigSaver::save_config(policy, edit).await.unwrap();
+    let live = policy.store.state.config.lock().await.snapshot();
+    assert_eq!(live["litellm_settings"]["drop_params"], true);
+    assert_eq!(
+        live["litellm_settings"]["public_agent_groups"][0],
+        "agent-1"
+    );
+    drop(state);
+    pool.close();
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_list_the_config_file_owns_is_refused_as_config_owned() {
+    let (fixture, pool) = database().await;
+    let state = gateway_state("", Some(pool.clone()));
+    point_config(&state, PathBuf::from("proxy.yaml"), true).await;
+    let owned = serde_json::from_str(r#"{"public_agent_groups":["agent-1"]}"#).unwrap();
+    state
         .settings
         .policy
         .store
@@ -438,28 +532,19 @@ async fn the_config_writer_keeps_the_change_in_memory_without_store_model_in_db(
         .config
         .lock()
         .await
-        .snapshot();
-    let settings = live.get("litellm_settings");
-    assert!(settings.is_none_or(|section| section.get("public_agent_groups").is_none()));
-}
-
-#[tokio::test]
-async fn with_store_model_in_db_the_config_writer_saves_through_the_config_saver() {
-    let state = state_for(&config(MASTER, &[]));
-    state
-        .settings
-        .policy
-        .snapshot
-        .storage
-        .store(true, Ordering::Release);
-    let writer = SettingsGroupWriter {
-        policy: Arc::clone(&state.settings.policy),
-    };
-    // the staged proxy config still has storage off, so the saver refuses the database write
-    writer
-        .save_public_groups(&[String::from("agent-1")])
+        .litellm_settings
+        .load_yaml(owned);
+    let failure = writer_over(&state)
+        .save_public_groups(&names(&["agent-1", "agent-2"]))
         .await
         .unwrap_err();
+    let GroupWriteError::Save(ConfigStateError::ConfigOwned(detail)) = write_error(&failure) else {
+        panic!("expected a config-owned refusal");
+    };
+    assert_eq!(detail.keys, names(&["public_agent_groups"]));
+    drop(state);
+    pool.close();
+    fixture.close_async().await.unwrap();
 }
 
 #[tokio::test]
@@ -519,6 +604,31 @@ async fn a_row_without_a_kill_switch_answers_400() {
     assert_eq!(body["detail"], expected.as_str());
     drop(application);
     drop(rows);
+    pool.close();
+    fixture.close_async().await.unwrap();
+}
+
+// the row wins over this replica's registry, so a registry switch never fires for an agent whose row has none
+#[tokio::test]
+async fn the_database_row_wins_over_the_registry_for_the_kill_switch() {
+    let (fixture, pool) = database().await;
+    let state = gateway_state("", Some(pool.clone()));
+    let application = router(Arc::clone(&state), Router::new(), Router::new());
+    let (_created, agent) = call(&application, Method::POST, "/v1/agents", Some(PLAIN)).await;
+    let agent_id = agent["agent_id"].as_str().unwrap().to_owned();
+    let registry = &state.shared.agents.registry;
+    registry.deregister_agent("plain");
+    let switched = format!(
+        r#"{{"agent_id":"{agent_id}","agent_name":"plain","agent_card_params":{{}},"kill_switch":{{"url":"http://127.0.0.1:9/stop","method":"DELETE"}}}}"#
+    );
+    registry.register_agent(serde_json::from_str(&switched).unwrap());
+    let path = format!("/v1/agents/{agent_id}/kill_switch");
+    let (refused, body) = call(&application, Method::POST, &path, None).await;
+    assert_eq!(refused, StatusCode::BAD_REQUEST);
+    let expected = format!("Agent with ID {agent_id} has no kill_switch configured");
+    assert_eq!(body["detail"], expected.as_str());
+    drop(application);
+    drop(state);
     pool.close();
     fixture.close_async().await.unwrap();
 }

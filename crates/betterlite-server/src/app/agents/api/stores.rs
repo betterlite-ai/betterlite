@@ -5,6 +5,9 @@ use betterlite_auth::agent_policy::AgentResponse as PolicyAgent;
 use betterlite_auth::agent_store::AgentIdentityStore;
 use betterlite_auth::agent_store::agent::load;
 use betterlite_auth::identity::{AgentIdentityFailure, FailureCode};
+use betterlite_config::sections::includes::{
+    ConfigMap, IncludeError, read_config, resolve_includes,
+};
 use betterlite_config::sections::settings::{JsonValue, Section};
 use betterlite_core::agents::json::AgentJson;
 use betterlite_server_mcp::agent_credentials::kill_switch::serialize_agent_kill_switch;
@@ -14,10 +17,16 @@ use betterlite_server_mcp::agent_endpoints::admin_actions::ports::{
 use betterlite_server_mcp::agent_endpoints::agent_reads::AgentReads as _;
 use betterlite_server_mcp::agent_endpoints::agent_reads::postgres::PgAgentReads;
 use betterlite_server_mcp::agent_endpoints::identity_admin::routes::IdentityStatusReads;
+use betterlite_server_mcp::proxy_config_state::error::ConfigStateError;
+use betterlite_server_mcp::proxy_config_state::save::save_config;
 use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
-use betterlite_server_ops::cache_settings_update::route::StoreModelInDbSettings as _;
+use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::callback_config::ports::ConfigSaver;
+use betterlite_server_ops::config_fields::error::ConfigFieldError;
 use betterlite_server_ops::config_fields::ports::object_entries;
+use betterlite_server_ops::signup_defaults_routes::state::SettingsSource as _;
+use thiserror::Error;
+use tokio::task::{JoinError, JoinSet};
 
 use crate::state::auth_request_policy::LivePolicy;
 
@@ -77,34 +86,71 @@ impl AgentRowLookup for DatabaseAgentRows {
     }
 }
 
+// why a public_agent_groups save failed; ConfigOwned stays its own ConfigStateError inside Save
+#[derive(Debug, Error)]
+pub enum GroupWriteError {
+    #[error(transparent)]
+    Save(#[from] ConfigStateError),
+    #[error("litellm_settings is not a mapping: {0}")]
+    Settings(#[from] ConfigFieldError),
+    #[error("the config file could not be read: {0}")]
+    Read(#[from] IncludeError),
+    #[error("the config file read did not finish: {0}")]
+    Join(#[from] JoinError),
+    #[error("the config file read never ran")]
+    NotRun,
+}
+
 // proxy_config.save_config with litellm_settings.public_agent_groups set, through the live config the settings routes save
 pub struct SettingsGroupWriter {
     pub policy: Arc<LivePolicy>,
 }
 
+impl SettingsGroupWriter {
+    async fn write(&self, groups: &[String]) -> Result<(), GroupWriteError> {
+        let state = &self.policy.store.state;
+        let mut staged = state.config.settings_snapshot().await;
+        if state.database.is_some() && staged.store_model_in_db_enabled() {
+            let saved = database_edit(&staged, groups)?;
+            return Ok(ConfigSaver::save_config(self.policy.as_ref(), saved).await?);
+        }
+        // LiteLLM's save_config rewrites the YAML file: includes merged in, environment references left as written
+        let root = staged.config_file_path.clone();
+        let mut tasks = JoinSet::new();
+        tasks.spawn_blocking(move || resolve_includes(read_config(&root)?, &root));
+        let file = tasks.join_next().await.ok_or(GroupWriteError::NotRun)???;
+        let mut saved = ConfigWithBaseline::from_values(with_groups(file, groups)?);
+        Ok(save_config(&mut staged, &mut saved, false, None).await?)
+    }
+}
+
+// the snapshot the list was edited against stays the baseline, so a settings save in between survives
+pub(super) fn database_edit(
+    staged: &ProxyConfigState,
+    groups: &[String],
+) -> Result<ConfigWithBaseline, GroupWriteError> {
+    let baseline = staged.snapshot();
+    let values = with_groups(baseline.clone(), groups)?;
+    Ok(ConfigWithBaseline::with_baseline(values, baseline))
+}
+
 #[async_trait]
 impl PublicGroupConfigWriter for SettingsGroupWriter {
     async fn save_public_groups(&self, groups: &[String]) -> Result<(), PortFailure> {
-        // LiteLLM rewrites the YAML file without store_model_in_db; betterlite keeps that change in memory only
-        if !self.policy.store_model_in_db() {
-            return Ok(());
-        }
-        let mut values = self.policy.store.state.config.lock().await.snapshot();
-        let section = Section::LitellmSettings.name();
-        let mut settings = object_entries(values.get(section)).map_err(|error| PortFailure {
+        self.write(groups).await.map_err(|error| PortFailure {
             source: Box::new(error),
-        })?;
-        let listed = groups.iter().cloned().map(JsonValue::String).collect();
-        settings.insert(PUBLIC_AGENT_GROUPS.to_owned(), JsonValue::Array(listed));
-        values.insert(
-            section.to_owned(),
-            JsonValue::Object(settings.into_iter().collect()),
-        );
-        let saved = ConfigWithBaseline::from_values(values);
-        ConfigSaver::save_config(self.policy.as_ref(), saved)
-            .await
-            .map_err(|error| PortFailure {
-                source: Box::new(error),
-            })
+        })
     }
+}
+
+fn with_groups(mut values: ConfigMap, groups: &[String]) -> Result<ConfigMap, GroupWriteError> {
+    let section = Section::LitellmSettings.name();
+    let mut settings = object_entries(values.get(section))?;
+    let listed = groups.iter().cloned().map(JsonValue::String).collect();
+    settings.insert(PUBLIC_AGENT_GROUPS.to_owned(), JsonValue::Array(listed));
+    values.insert(
+        section.to_owned(),
+        JsonValue::Object(settings.into_iter().collect()),
+    );
+    Ok(values)
 }
