@@ -1,0 +1,6 @@
+task: B10663
+deviations:
+  - what: An oversized streaming mock payload or a supplied chunk with more than 128 choices is rejected before stream assembly.
+    why: The mock path enforces the request byte limit and bounds the number of choices it serializes and assembles.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L7425-L7427
+kept_bugs: []
