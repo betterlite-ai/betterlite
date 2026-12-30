@@ -1,14 +1,16 @@
 use super::{
     Calls, ChatDeployment as Route, Duration, Exchange, GenericError, HeaderMap, Identity,
     IdentityError, Invalid, ModerationError, ModerationRequest as Input, ModerationResponse,
-    OutboundRequest, ResponseHeaders, SessionState as Session, Timestamp, TransportError,
-    UpstreamResponse, argument, authorized, convert, moderation_failure, transport,
+    OutboundRequest, ProxiedClient, ResponseHeaders, SdkExchange, SessionState as Session,
+    Timestamp, TransportError, UpstreamResponse, argument, authorized, convert, moderation_failure,
+    transport,
 };
 use crate::images::error::context as error_context;
 use IdentityError::{TokenUnusable, Transport as Network};
 use TransportError::{
     Body, Connect, ConnectTimeout, Deadline, Rejected, Request, TooManyRedirects,
 };
+use betterlite_config::proxy::ProxyRoute;
 use betterlite_core::{email_date, retry_after::should_retry};
 use betterlite_error::error::ErrorClass::{ApiConnection, Timeout, Unclassified};
 use betterlite_error::error::details::{TimeoutDetails, TimeoutStatus};
@@ -17,6 +19,7 @@ use betterlite_http::proxy::limits::{TransportLimits, check_headers};
 use betterlite_http::proxy::multipart::{MultipartPart, encode};
 use betterlite_http::proxy::outbound::RequestBody;
 use betterlite_models::controls::multipart::{self, DEFAULT_MAX_RECURSE_DEPTH as DEPTH};
+use betterlite_openai::workload_identity::transport::WorkloadIdentityTransport;
 use http::{
     HeaderName, HeaderValue,
     header::{AUTHORIZATION, CONTENT_TYPE, Entry},
@@ -35,6 +38,45 @@ const CUSTOM: &str = "OPENAI_CUSTOM_HEADERS";
 const LIMIT: usize = TransportLimits::DEFAULT.header_bytes;
 const JSON: &str = "application/json";
 const DEFAULTS: [(&str, &str); 2] = [("Accept", JSON), ("Content-Type", JSON)];
+
+impl Exchange for SdkExchange {
+    async fn dispatch(
+        &self,
+        client: &ProxiedClient,
+        request: OutboundRequest,
+    ) -> Result<UpstreamResponse, TransportError> {
+        client.send_exchange(request).await
+    }
+
+    fn message(url: Url, _: &IdentityError) -> String {
+        // The SDK reconstructs its failed moderation POST from this URL.
+        String::from(url)
+    }
+}
+
+impl<T: WorkloadIdentityTransport> Exchange for T {
+    async fn dispatch(
+        &self,
+        client: &ProxiedClient,
+        request: OutboundRequest,
+    ) -> Result<UpstreamResponse, TransportError> {
+        // A supplied transport must still respect the session's proxy rejections.
+        if matches!(
+            client.policy.route(&request.url),
+            Some(ProxyRoute::Unsupported { .. } | ProxyRoute::Invalid { .. })
+        ) {
+            return client.send_exchange(request).await;
+        }
+        self.send_exchange(request).await
+    }
+
+    fn message(url: Url, error: &IdentityError) -> String {
+        if let Network(Rejected(cause)) = error {
+            return cause.to_string();
+        }
+        String::from(url)
+    }
+}
 
 fn joined_content_type(head: &HeaderMap) -> Checked<String> {
     let fields = head
@@ -123,11 +165,16 @@ const fn connection_failure(error: &IdentityError) -> bool {
             )
     )
 }
-pub(super) fn finish(result: Reply, model: &str, state: &Session, mut url: Url) -> Parsed {
+pub(super) fn finish<T: Exchange>(
+    result: Reply,
+    model: &str,
+    state: &Session,
+    mut url: Url,
+) -> Parsed {
     url.set_query(None);
     url.set_fragment(None);
     let response = result.map_err(|error| {
-        let context = error_context(String::from(url), None, None);
+        let context = error_context(T::message(url, &error), None, None);
         let class = if let Network(Deadline(_) | ConnectTimeout(_)) = error {
             Timeout(Box::new(TimeoutDetails {
                 context,

@@ -7,7 +7,7 @@ use super::{
     error::{provider_status, status},
     fields::{opt_text, reject_remaining},
 };
-use super::{Auth, Exchange, Identity, IdentityError};
+use super::{Auth, Identity, IdentityError};
 use crate::completion::ports::TokioSleeper;
 use crate::embeddings::error::CallFailure;
 use crate::embeddings::session::header_map;
@@ -43,6 +43,7 @@ use secrecy::ExposeSecret as _;
 use serde_json::Number;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
+use url::Url;
 pub(super) fn embedding_error(error: CallFailure) -> GenericError {
     match error {
         CallFailure::Class(class) => GenericError::from(*class),
@@ -208,6 +209,20 @@ impl ImageTransport<'_> {
     }
 }
 
+pub(in crate::router_call::endpoints) trait Exchange:
+    Send + Sync
+{
+    fn dispatch(
+        &self,
+        client: &ProxiedClient,
+        request: OutboundRequest,
+    ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send;
+
+    fn message(url: Url, error: &IdentityError) -> String;
+}
+
+pub(in crate::router_call::endpoints) struct SdkExchange;
+
 // The shared moderation executor would add a model the caller omitted.
 pub(in crate::router_call::endpoints) async fn model_free<T>(
     calls: &Calls<T>,
@@ -249,7 +264,7 @@ where
             backoff = backoff.saturating_mul(2).min(Duration::from_secs(8));
             continue;
         }
-        return client::finish(result, &deployment.litellm_model, state, url);
+        return client::finish::<T>(result, &deployment.litellm_model, state, url);
     }
     Err(argument("DEFAULT_MAX_RETRIES", "a nonnegative integer"))
 }

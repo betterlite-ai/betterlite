@@ -12,6 +12,7 @@ pub(in crate::router_call) mod text_stream;
 mod vector;
 mod video;
 use self::error::{EndpointError, internal};
+use self::media::{Exchange, SdkExchange};
 use self::resources::Resources;
 use crate::responses::session::SessionState;
 use crate::router_call::native::video_usage::List;
@@ -30,10 +31,10 @@ use betterlite_logging::datadog_llm_obs::values::as_text;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::workload_identity::{
-    auth::WorkloadIdentityAuth as Auth,
+    auth::WorkloadIdentityAuth,
     config::{self as identity, SdkCapability, SdkWorkloadIdentity as Identity, resolve_config},
     error::WorkloadIdentityError as IdentityError,
-    transport::WorkloadIdentityTransport as Exchange,
+    transport::WorkloadIdentityTransport,
 };
 use betterlite_router_ports::completion_ports::api_base::RuntimeApiBase;
 use betterlite_sdk::call_setup::RequestMap;
@@ -52,8 +53,9 @@ struct Provider {
     resources: Resources,
     api_base: Arc<RuntimeApiBase>,
 }
-pub(super) struct TokenExchange(Arc<SessionState>);
-impl Exchange for TokenExchange {
+type Auth<T> = WorkloadIdentityAuth<TokenExchange<T>>;
+pub(super) struct TokenExchange<T>(Arc<SessionState>, Arc<T>);
+impl<T: Exchange> WorkloadIdentityTransport for TokenExchange<T> {
     async fn send_buffered(
         &self,
         request: OutboundRequest,
@@ -61,10 +63,10 @@ impl Exchange for TokenExchange {
         // Only a token refresh needs HTTPX to validate all the exchange proxy mounts.
         let policy = Arc::new(resolve_httpx(&self.0.environment));
         let client = ProxiedClient::outbound(&policy).map_err(TransportError::Rejected)?;
-        client.send_exchange(request).await
+        self.1.dispatch(&client, request).await
     }
 }
-pub(super) struct Calls<T = TokenExchange>(
+pub(super) struct Calls<T = SdkExchange>(
     pub(super) Arc<SessionState>,
     pub(super) Arc<dyn WrapperClock>,
     pub(super) Arc<T>,
@@ -91,7 +93,8 @@ impl<T: Exchange> Calls<T> {
         Arc::clone(slot.get_or_insert_with(|| {
             let clock = Arc::clone(&self.1);
             let timer = Arc::new(move || clock.monotonic());
-            Arc::new(Auth::new(config.clone(), Arc::clone(&self.2), timer))
+            let exchange = TokenExchange(Arc::clone(&self.0), Arc::clone(&self.2));
+            Arc::new(Auth::new(config.clone(), Arc::new(exchange), timer))
         }))
     }
 }
@@ -121,10 +124,10 @@ pub(in crate::router_call) fn entries(
     let state = Arc::new(session);
     let resources = Resources::build(&settings, &state)?;
     let api_base = Arc::new(RuntimeApiBase::bundled());
-    let exchange = TokenExchange(Arc::clone(&state));
+    let exchange = Arc::new(SdkExchange);
     let timer = Arc::clone(&clock);
     let credentials = Mutex::default();
-    let calls = Calls(Arc::clone(&state), timer, Arc::new(exchange), credentials);
+    let calls = Calls(Arc::clone(&state), timer, exchange, credentials);
     let executor: Executor = Arc::new(Provider {
         calls: Arc::new(calls),
         resources,
