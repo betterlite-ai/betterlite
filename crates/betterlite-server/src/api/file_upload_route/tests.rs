@@ -2,6 +2,7 @@
 mod lifecycle;
 mod vertex;
 use crate::api::batch_create_route::tests::routed_state;
+use crate::health_readiness::tests::support::capture_logs;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -977,15 +978,19 @@ model_list:
     litellm_params:
       model: openai/gpt-4o
       api_base: http://{}/v1
+      extra_headers: {{x-upload-source: inline}}
       litellm_credential_name: backup",
         named.address, inline.address
     );
     let app = vertex::balanced(&source, BTreeMap::new());
+    let (logs, _guard) = capture_logs(tracing::Level::WARN);
     let (_, file) = Upload::batch(ROW.as_bytes()).send(app, 200).await;
+    assert!(!logs.contents().contains("backup"));
     assert_eq!(file["id"], "file_a");
     let sent = vertex::finish(inline).await.unwrap();
     assert_eq!(sent.line, "POST /v1/files HTTP/1.1");
     assert!(sent.head.contains("Bearer sk-named"));
+    assert!(sent.head.contains("x-upload-source: inline"));
     assert!(sent.body.contains(ROW));
     assert!(matches!(
         vertex::finish(named).await,

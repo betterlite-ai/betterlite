@@ -8,7 +8,6 @@ use betterlite_core::api::batch_route_support::fallback::check_fallback_unservab
 use betterlite_core::api::file_credentials::routing::{
     authorize_model_for_key, authorized_credentials,
 };
-use betterlite_core::api::file_upload_routing::route::FILE_UPLOAD_CONTEXT;
 use betterlite_core::api::model_credentials::{
     CredentialSource as _, apply_team_trusted, prepare_data_with_credentials,
 };
@@ -35,6 +34,7 @@ const VERTEX_TARGET: [&str; 4] = [
     "vertex_credentials",
 ];
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::api) enum CredentialUse {
     Upload,
     Batch,
@@ -94,7 +94,7 @@ impl ModelAccess {
             operation_context,
         );
         let mut credentials = Box::pin(authorized).await.map_err(credentials_error)?;
-        if let CredentialUse::Upload = usage {
+        if usage == CredentialUse::Upload {
             return Ok(credentials);
         }
         if let Some(Json::Text(id)) = credentials.shift_remove(SLOT) {
@@ -114,37 +114,51 @@ impl ModelAccess {
         principal: &Principal,
         model: &str,
     ) -> Result<JsonObject, TuningError> {
-        let authorized = self
-            .credentials_for(principal, model, FILE_UPLOAD_CONTEXT, CredentialUse::Upload)
-            .await?;
+        let installed = self.catalog.current();
+        authorize_model_for_key(installed.as_deref(), &self.grants, model, principal)
+            .await
+            .map_err(|error| TuningError::Proxy(Box::new(error)))?;
         let missing = || raised(&"Upload deployment no longer active", None);
-        let router = self.shared.router.get().ok_or_else(missing)?;
-        let catalog = router.catalog_snapshot();
-        let name = if let Some(Json::Text(id)) = authorized.get(SLOT) {
-            catalog.id_index.get(id).ok_or_else(missing)?;
-            id.as_str()
-        } else {
-            model
-        };
-        let row = credential_deployment(&catalog, name, None)
+        let catalog = installed.ok_or_else(missing)?.router.catalog_snapshot();
+        let row = credential_deployment(&catalog, model, None)
             .map_err(|error| raised(&error, None))?
             .ok_or_else(missing)?;
         let mut params = row.deployment.litellm_params;
-        // The authorized model includes any wildcard substitution.
-        for key in ["model", "custom_llm_provider"] {
-            if let Some(value) = authorized.get(key) {
-                params.insert(key.to_owned(), value.clone());
-            }
-        }
-        if let Some(Json::Text(credential)) = params.shift_remove("litellm_credential_name") {
-            let entries = request_setup::snapshot(&self.shared.credentials.credential_list());
-            for (key, value) in entries.values(&credential) {
-                params.entry(key).or_insert(value);
-            }
-        }
+        self.fill_missing(&mut params)?;
+        let provider = row
+            .model
+            .split_once('/')
+            .map_or("openai", |(prefix, _)| prefix);
+        params
+            .entry("custom_llm_provider".to_owned())
+            .or_insert_with(|| Json::Text(provider.to_owned()));
+        params.insert("model".to_owned(), Json::Text(row.model));
         params.shift_remove(SLOT);
         CredentialParams::project(&params).map_err(|error| raised(&error, None))?;
         Ok(params)
+    }
+
+    fn fill_missing(&self, params: &mut JsonObject) -> Result<(), TuningError> {
+        let name = match params.shift_remove("litellm_credential_name") {
+            None | Some(Json::Null) => return Ok(()),
+            Some(Json::Text(name)) => name,
+            Some(Json::Bool(_) | Json::Object(_) | Json::List(_) | Json::Number(_)) => {
+                return Err(raised(&"litellm_credential_name must be a string", None));
+            }
+        };
+        let list = self.shared.credentials.credential_list();
+        let entries = request_setup::snapshot(&list);
+        if let Some(entry) = entries.find(&name) {
+            for (field, value) in &entry.credential_values {
+                params.entry(field.clone()).or_insert_with(|| value.clone());
+            }
+        } else {
+            tracing::warn!(
+                "litellm_credential_name={name} matched none of the {} loaded credentials; the request runs without it",
+                list.len()
+            );
+        }
+        Ok(())
     }
 
     // a unified id's deployment: Router.resolve_model_name_from_model_id, falling back to the id, then authorize_model_for_key

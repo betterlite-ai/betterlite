@@ -15,7 +15,9 @@ use betterlite_core::api::executed_batch_input::provider::HttpFilesApiProbe;
 use betterlite_core::api::file_azure_storage::AzureFileStorageDeps;
 use betterlite_core::api::file_credentials::routing::AuthorizedCredentialsError;
 use betterlite_core::api::file_provider_write::service::FileWrite;
-use betterlite_core::api::file_provider_write::{FileWriteError, UploadInput, WriteParams};
+use betterlite_core::api::file_provider_write::{
+    FileWriteError, UploadInput, WriteParams, WriteTimeout,
+};
 use betterlite_core::api::file_storage_service::error::StorageServiceError;
 use betterlite_core::api::file_storage_service::factory::StorageBackendDeps;
 use betterlite_core::api::file_storage_service::service::StorageUploadDeps;
@@ -31,6 +33,7 @@ use betterlite_core::api::file_upload_routing::route::{
 };
 use betterlite_core::api::model_credentials::trusted_snapshot;
 use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings;
+use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_db::auxiliary_repository::file_content::ManagedFileContentRepository;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_http::client_kind::ClientKind;
@@ -205,27 +208,43 @@ impl RouterFileCreate<(), ()> for Balance<'_> {
                 .map_err(|error| Failure::Proxy(error.exception()))?;
             upload.custom_llm_provider = Some(Some(name.clone()));
         }
-        apply_kwargs(&mut upload.params, &credentials);
-        // The private snapshot takes text only, and apply_kwargs omits Vertex fields.
-        for field in [
-            "vertex_credentials",
-            "vertex_ai_credentials",
-            "extra_headers",
-        ] {
-            if let Some(value @ Json::Object(_)) = credentials.get_mut(field) {
-                *value = Json::Text(serde_json::to_string(value).map_err(internal)?);
-            }
-        }
-        if let Some(Json::Bool(flag)) = credentials.get("custom_endpoint") {
-            credentials.insert("custom_endpoint".to_owned(), Json::Text(flag.to_string()));
-        }
-        upload.params.credentials = Some(trusted_snapshot(&credentials));
+        upload_options(&mut upload, &mut credentials)?;
         self.1
             .create_file(ClientKind::Asynchronous, &upload)
             .boxed()
             .await
             .map_err(|error| route_error(RouteError::Write(error)))
     }
+}
+
+fn upload_options(
+    upload: &mut UploadInput<(), ()>,
+    credentials: &mut JsonObject,
+) -> Result<(), Failure> {
+    apply_kwargs(&mut upload.params, credentials);
+    if let Some(headers) = credentials.shift_remove("extra_headers") {
+        upload.extra_headers = transcode(&headers).map_err(internal)?;
+    }
+    upload.params.timeout = match credentials.get("timeout") {
+        None | Some(Json::Null) => None,
+        Some(value @ Json::Object(_)) => Some(WriteTimeout::Structured(
+            transcode(value).map_err(internal)?,
+        )),
+        Some(value) => Some(WriteTimeout::Value(transcode(value).map_err(internal)?)),
+    };
+    upload.params.request_timeout =
+        transcode(&credentials.get("request_timeout")).map_err(internal)?;
+    // The private snapshot takes text only, and apply_kwargs omits Vertex fields.
+    for field in ["vertex_credentials", "vertex_ai_credentials"] {
+        if let Some(value @ Json::Object(_)) = credentials.get_mut(field) {
+            *value = Json::Text(serde_json::to_string(value).map_err(internal)?);
+        }
+    }
+    if let Some(Json::Bool(flag)) = credentials.get("custom_endpoint") {
+        credentials.insert("custom_endpoint".to_owned(), Json::Text(flag.to_string()));
+    }
+    upload.params.credentials = Some(trusted_snapshot(credentials));
+    Ok(())
 }
 
 fn storage(
