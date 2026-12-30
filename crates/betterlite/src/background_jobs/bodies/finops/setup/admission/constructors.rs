@@ -54,7 +54,10 @@ macro_rules! constructors {
                     DatadogLlmObsSettings::resolve(&DatadogLlmObsInit::default(), env).is_ok()
                 }
                 CallbackName::Zerobus => zerobus_configured(env),
-                CallbackName::Clickhouse => http_endpoint(env, "CLICKHOUSE_URL").is_some(),
+                CallbackName::Clickhouse => env
+                    .get("CLICKHOUSE_URL")
+                    .and_then(|url| url.parse::<Uri>().ok())
+                    .is_some_and(|endpoint| matches!(endpoint.scheme_str(), Some("http" | "https"))),
             }
         }
     };
@@ -80,13 +83,11 @@ constructors! {
     }
 }
 
-fn http_endpoint(env: &Env, name: &str) -> Option<Uri> {
-    let endpoint = env.get(name)?.parse::<Uri>().ok()?;
-    matches!(endpoint.scheme_str(), Some("http" | "https")).then_some(endpoint)
-}
-
 fn zerobus_configured(env: &Env) -> bool {
-    let server = http_endpoint(env, "ZEROBUS_SERVER_ENDPOINT");
+    let server = env
+        .get("ZEROBUS_SERVER_ENDPOINT")
+        .and_then(|url| url.parse::<Uri>().ok())
+        .filter(|endpoint| matches!(endpoint.scheme_str(), Some("http" | "https")));
     let workspace = server
         .as_ref()
         .and_then(Uri::host)
