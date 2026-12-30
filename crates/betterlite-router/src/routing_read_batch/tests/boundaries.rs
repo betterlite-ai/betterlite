@@ -2,6 +2,9 @@ use std::collections::BTreeMap;
 use std::slice;
 use std::sync::Mutex;
 
+use opentelemetry::Context;
+use rstest::rstest;
+
 use super::support::{
     BreakerTestClock, MemoryStore, TestClock, counter, key, keys, read_keys, read_once, real_store,
     seed, seed_remote, tier, tier_capped, tiers, usage, values,
@@ -9,13 +12,14 @@ use super::support::{
 use crate::cooldown_state::health::HealthSnapshot;
 use crate::cooldown_state::record::CooldownRecord;
 use crate::routing_read_batch::local::{
-    DEFAULT_LOCAL_TTL_SECONDS, DEFAULT_MAX_LAST_READS, DEFAULT_MAX_LOCAL_ENTRIES,
+    BackfillLimit, DEFAULT_LOCAL_TTL_SECONDS, DEFAULT_MAX_LAST_READS, DEFAULT_MAX_LOCAL_ENTRIES,
     DEFAULT_READ_EXPIRY_SECONDS, LocalEntry, LocalTier, ReadTierSettings, TierState,
 };
 use crate::routing_read_batch::read::apply_prefetched;
 use crate::routing_read_batch::store::ReadWarning;
 use crate::routing_read_batch::{RequestReads, RoutingPrefetch, RoutingReadBatch};
 use crate::routing_state_store::test_support::FakeRedis;
+use crate::routing_value_store::RouteKey;
 
 pub(crate) async fn run(name: &str) {
     match name {
@@ -728,10 +732,9 @@ fn cool(memory: &LocalTier<CooldownRecord>, raw: &str, record: CooldownRecord, e
     memory.state.lock().unwrap().entries.insert(key(raw), entry);
 }
 
-// 200 cooldowns promoted at second 3 and corrected as active_from_results does: z0 ends at 11, the rest at 37
-fn promoted(clock: &TestClock) -> LocalTier<CooldownRecord> {
+fn cooldown_tier(clock: &TestClock) -> LocalTier<CooldownRecord> {
     clock.set(3.0_f64);
-    let memory = LocalTier {
+    LocalTier {
         settings: ReadTierSettings {
             backfill_ttl_seconds: DEFAULT_LOCAL_TTL_SECONDS,
             read_expiry_seconds: 1.0_f64,
@@ -740,10 +743,17 @@ fn promoted(clock: &TestClock) -> LocalTier<CooldownRecord> {
         },
         clock: clock.handle(),
         state: Mutex::new(TierState::default()),
-    };
-    let ids: Vec<_> = (0..200_u16)
-        .map(|index| key(&format!("z{index}")))
-        .collect();
+    }
+}
+
+fn catalog_ids(count: u16) -> Vec<RouteKey> {
+    (0..count).map(|index| key(&format!("z{index}"))).collect()
+}
+
+// 200 cooldowns promoted at second 3 and corrected as active_from_results does: z0 ends at 11, the rest at 37
+fn promoted(clock: &TestClock) -> LocalTier<CooldownRecord> {
+    let memory = cooldown_tier(clock);
+    let ids = catalog_ids(200);
     let fetched: BTreeMap<_, _> = ids
         .iter()
         .map(|id| {
@@ -807,5 +817,82 @@ fn overwrite_at_capacity() {
     assert_eq!(resident.value, record_at(3.0_f64, 41.0_f64));
     assert_eq!(resident.expires_at.to_bits(), 37.0_f64.to_bits());
     assert_eq!(state.entries.ordered.len(), 199);
+    drop(state);
+}
+
+#[test]
+fn evicted_overwrite_starts_fresh() {
+    let clock = TestClock::new();
+    let memory = promoted(&clock);
+    cool(&memory, "z0", record_at(3.0_f64, 41.0_f64), 11.0_f64);
+    let state = memory.state.lock().unwrap();
+    let rewritten = state.entries.get(&key("z0")).unwrap();
+    assert_eq!(rewritten.value, record_at(3.0_f64, 41.0_f64));
+    assert_eq!(rewritten.expires_at.to_bits(), 44.0_f64.to_bits());
+    assert_eq!(state.entries.ordered.len(), 200);
+    drop(state);
+}
+
+#[rstest]
+#[case::second_key("z1", 2.0_f64, 5.0_f64, None)]
+#[case::penultimate_key("z199", 4.0_f64, 7.0_f64, Some(603.0_f64))]
+fn catalog_reply_after_local_write(
+    #[case] raw: &str,
+    #[case] seconds: f64,
+    #[case] written: f64,
+    #[case] expiry: Option<f64>,
+) {
+    let clock = TestClock::new();
+    let memory = cooldown_tier(&clock);
+    let ids = catalog_ids(201);
+    let pending = memory.prepare(&ids);
+    cool(&memory, raw, record_at(3.0_f64, seconds), written);
+    let fetched: BTreeMap<_, _> = ids
+        .iter()
+        .map(|id| (id.clone(), record_at(0.0_f64, 37.0_f64)))
+        .collect();
+    let scope = Context::current_with_value(BackfillLimit(DEFAULT_MAX_LOCAL_ENTRIES)).attach();
+    let merged = memory.apply(&ids, &pending.local, &fetched);
+    drop(scope);
+    assert_eq!(merged.len(), 201);
+    let state = memory.state.lock().unwrap();
+    let kept = state.entries.get(&key(raw)).map(|entry| entry.expires_at);
+    assert_eq!(kept, expiry);
+    assert_eq!(state.entries.ordered.len(), 200);
+    drop(state);
+}
+
+#[test]
+fn backfill_reads_hits_before_writing() {
+    let clock = TestClock::new();
+    let mut memory = tier_capped(&clock, 2, DEFAULT_MAX_LAST_READS);
+    memory.settings.backfill_ttl_seconds = 10.0_f64;
+    seed(&memory, &key("b"), counter(1));
+    memory.settings.backfill_ttl_seconds = 20.0_f64;
+    seed(&memory, &key("x"), counter(2));
+    memory.settings.backfill_ttl_seconds = DEFAULT_LOCAL_TTL_SECONDS;
+    let fetched = values(&[("a", 3), ("b", 4), ("c", 5)]);
+    memory.backfill(&keys(&["a", "b", "c"]), &fetched);
+    assert_eq!(
+        memory.batch_get(&keys(&["a", "b", "c", "x"])),
+        [Some(counter(3)), None, Some(counter(5)), None]
+    );
+}
+
+#[test]
+fn release_restores_in_reservation_order() {
+    let clock = TestClock::new();
+    let reads = tier_capped(&clock, DEFAULT_MAX_LOCAL_ENTRIES, 2);
+    let held = keys(&["z", "a"]);
+    assert_eq!(reads.prepare(&held[..1]).reservation.due.len(), 1);
+    clock.set(1.0_f64);
+    assert_eq!(reads.prepare(&held[1..]).reservation.due.len(), 1);
+    clock.set(11.0_f64);
+    let renewal = reads.prepare(&held);
+    assert_eq!(renewal.reservation.due, held);
+    reads.release(&renewal.reservation);
+    let state = reads.state.lock().unwrap();
+    let restored: Vec<_> = state.last_reads.iter().collect();
+    assert_eq!(restored, [(&held[0], &0.0_f64), (&held[1], &1.0_f64)]);
     drop(state);
 }

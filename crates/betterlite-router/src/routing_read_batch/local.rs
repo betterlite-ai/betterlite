@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use indexmap::IndexMap;
-use opentelemetry::Context;
 
 use crate::cooldown_state::health::HealthSnapshot;
 use crate::cooldown_state::record::CooldownRecord;
@@ -13,7 +12,7 @@ pub const DEFAULT_READ_EXPIRY_SECONDS: f64 = 10.0;
 pub const DEFAULT_MAX_LOCAL_ENTRIES: usize = 200;
 pub const DEFAULT_MAX_LAST_READS: usize = 1_000;
 
-// A catalog read can return more values than it needs to promote into memory.
+// The exhausted-pool reads still scope this limit, but every promotion is written and each write evicts for itself.
 pub struct BackfillLimit(pub usize);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -140,43 +139,40 @@ where
         local: &[Option<V>],
         fetched: &BTreeMap<RouteKey, V>,
     ) -> Vec<Option<V>> {
-        let skip = Context::map_current(|context| {
-            context
-                .get::<BackfillLimit>()
-                .map_or(0, |limit| fetched.len().saturating_sub(limit.0))
-        });
         let mut merged = Vec::with_capacity(keys.len());
-        let mut promoted = Vec::new();
+        let mut promoted = IndexMap::new();
         for (key, stored) in keys.iter().zip(local) {
             match fetched.get(key) {
                 Some(value) => {
-                    push_unique(&mut promoted, key);
+                    promoted.insert(key, value);
                     merged.push(Some(value.clone()));
                 }
                 None => merged.push(stored.clone()),
             }
         }
-        let now = (self.clock)();
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        for key in promoted.iter().skip(skip) {
-            if let Some(value) = fetched.get(key) {
-                insert(&mut state, key, value, now, self.settings);
-            }
-        }
-        drop(state);
+        self.promote(&promoted);
         merged
     }
 
+    // _backfill_prefetched_cache: every local hit is read before the first write can evict one
     pub fn backfill(&self, keys: &[RouteKey], values: &BTreeMap<RouteKey, V>) {
+        let local = self.batch_get(keys);
+        let mut missed = IndexMap::new();
+        for (key, stored) in keys.iter().zip(&local) {
+            if stored.is_none()
+                && let Some(value) = values.get(key)
+            {
+                missed.insert(key, value);
+            }
+        }
+        self.promote(&missed);
+    }
+
+    fn promote(&self, promoted: &IndexMap<&RouteKey, &V>) {
         let now = (self.clock)();
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        for key in keys {
-            let Some(value) = values.get(key) else {
-                continue;
-            };
-            if read(&mut state, key, now).is_none() {
-                insert(&mut state, key, value, now, self.settings);
-            }
+        for (key, value) in promoted {
+            insert(&mut state, key, value, now, self.settings);
         }
     }
 }
