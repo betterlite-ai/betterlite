@@ -1,0 +1,637 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use betterlite_config::sections::Section as _;
+use betterlite_config::sections::callback_settings::{Raw, Settings};
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_logging::registry::CallbackRegistry;
+use betterlite_logging::registry::identity::{Attribute, CallbackIdentity};
+use betterlite_logging::registry::phases::CallbackList as RegistryList;
+use betterlite_logging::registry::sink::CallbackSink;
+use betterlite_server_spend::finops::vantage::store::VantageCallbackList;
+use indexmap::IndexMap;
+
+use super::super::setup::admission::{Pending, pointfive_key};
+use super::super::setup::bind;
+use super::loggers::events;
+use super::support::{
+    NameList, TestExports, TestLogger, TestResolver, base_exports, environment_from,
+    handle_without_database,
+};
+use crate::deployment_sync::callback_lists::RegistryCallbackLists;
+use crate::deployment_sync::callbacks::{
+    CallbackEntry, CallbackList, CallbackLists, CallbackState,
+};
+
+fn limited_state(limit: usize, exports: &TestExports, registry: CallbackRegistry) -> CallbackState {
+    let mut settings = Settings::default();
+    settings.max_callbacks = limit;
+    let source = events(exports, registry);
+    let lists = Arc::new(RegistryCallbackLists::new(Arc::clone(&source.registry)));
+    let mut state = CallbackState::new(lists);
+    state.vantage = Some(bind(source, &settings, &exports.environment));
+    state
+}
+
+fn admitted_at(limit: usize, names: &str, registry: CallbackRegistry) -> [bool; 2] {
+    admitted_with(limit, names, registry, &[])
+}
+
+fn admitted_with(
+    limit: usize,
+    names: &str,
+    registry: CallbackRegistry,
+    env: &[(&str, &str)],
+) -> [bool; 2] {
+    let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
+    let mut state = limited_state(limit, &exports, registry);
+    let config = serde_json::from_str(names).unwrap();
+    let environment = environment_from(env);
+    state
+        .sync_with_environment(Some(&config), &environment)
+        .unwrap();
+    let loggers = &exports.vantage_loggers;
+    [
+        VantageCallbackList::Success,
+        VantageCallbackList::AsyncSuccess,
+    ]
+    .map(|list| loggers.has_registered_in(list))
+}
+
+// LiteLLM keeps athina as a synchronous string and dynamodb as an asynchronous one, while a compatible logger takes both
+#[test]
+fn plain_success_names_hold_one_slot() {
+    // At a limit of five the router, the budget limiter, the cost logger and the shadow eval logger take four slots of each list.
+    let resolved = || CallbackRegistry::new(100).with_resolver(Arc::new(TestResolver));
+    let athina = r#"{"success_callback":["athina","vantage"]}"#;
+    assert_eq!(admitted_at(5, athina, resolved()), [false, true]);
+    assert_eq!(
+        admitted_at(5, athina, CallbackRegistry::new(100)),
+        [false, true]
+    );
+    let dynamodb = r#"{"success_callback":["dynamodb","vantage"]}"#;
+    assert_eq!(admitted_at(5, dynamodb, resolved()), [true, false]);
+    assert_eq!(
+        admitted_at(5, dynamodb, CallbackRegistry::new(100)),
+        [true, false]
+    );
+    // A general name outside the compatible set stays in litellm.callbacks and takes no event slot.
+    let general = r#"{"callbacks":["athina","vantage"]}"#;
+    assert_eq!(admitted_at(5, general, resolved()), [true, true]);
+    let langfuse = r#"{"success_callback":["langfuse","vantage"]}"#;
+    assert_eq!(admitted_at(5, langfuse, resolved()), [false, false]);
+    // Before the resolver is installed a logger takes its slots only when LiteLLM would initialize it.
+    assert_eq!(
+        admitted_at(5, langfuse, CallbackRegistry::new(100)),
+        [true, true]
+    );
+    let focus = r#"{"success_callback":["focus","vantage"]}"#;
+    assert_eq!(
+        admitted_at(5, focus, CallbackRegistry::new(100)),
+        [false, false]
+    );
+    let mavvrik = r#"{"success_callback":["mavvrik","vantage"]}"#;
+    assert_eq!(
+        admitted_at(5, mavvrik, CallbackRegistry::new(100)),
+        [false, false]
+    );
+    // An earlier plain name in the event lists does not count as the pending logger being built.
+    let behind = r#"{"success_callback":["athina","focus","vantage"]}"#;
+    assert_eq!(
+        admitted_at(5, behind, CallbackRegistry::new(100)),
+        [false, false]
+    );
+    let alone = r#"{"success_callback":["vantage"]}"#;
+    assert_eq!(admitted_at(5, alone, resolved()), [true, true]);
+    assert_eq!(admitted_at(4, alone, resolved()), [false, false]);
+}
+
+// Trying the database logger removes the stranded YAML name from its synchronous list alone, and the undo restores it
+#[test]
+fn stranded_yaml_name_leaves_its_list() {
+    let mut settings = Settings::default();
+    settings.success_callback.push("vantage".to_owned());
+    settings.max_callbacks = 5;
+    let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
+    let source = events(&exports, CallbackRegistry::new(100));
+    let registry = Arc::clone(&source.registry);
+    let lists: Arc<dyn CallbackLists> = Arc::new(RegistryCallbackLists::new(registry));
+    lists.add_name(CallbackList::SuccessCallback, "vantage");
+    let mut state = CallbackState::new(Arc::clone(&lists));
+    let invalid = environment_from(&[("FOCUS_CRON_OFFSET", "soon")]);
+    state.vantage = Some(bind(source, &settings, &invalid));
+    let config = serde_json::from_str(r#"{"success_callback":["my_handler","vantage"]}"#).unwrap();
+    let corrected = environment_from(&[("FOCUS_CRON_OFFSET", "5")]);
+    state
+        .sync_with_environment(Some(&config), &corrected)
+        .unwrap();
+    let loggers = &exports.vantage_loggers;
+    assert!(!loggers.has_registered_in(VantageCallbackList::Success));
+    assert!(loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
+    let entries = lists.entries();
+    let handler = CallbackEntry::Name("my_handler".to_owned());
+    assert!(entries.contains(&(CallbackList::SuccessCallback, handler)));
+    let synchronous = entries
+        .iter()
+        .filter(|(list, _)| *list == CallbackList::SuccessCallback);
+    assert_eq!(synchronous.count(), 2);
+    assert!(entries.iter().any(|(list, entry)| {
+        *list == CallbackList::AsyncSuccessCallback && entry.class() == "vantage"
+    }));
+    state.sync_with_environment(None, &corrected).unwrap();
+    let plain = CallbackEntry::Name("vantage".to_owned());
+    assert_eq!(lists.entries(), [(CallbackList::SuccessCallback, plain)]);
+}
+
+// A database logger the registry cannot build yet still takes its slots when LiteLLM would initialize it
+#[test]
+fn pending_loggers_follow_the_environment() {
+    let defaults = environment_from(&[]);
+    let keyed = Pending {
+        environment: &defaults,
+        pointfive_key: true,
+        slots: BTreeSet::new(),
+        removed: BTreeSet::new(),
+        admitted: BTreeSet::new(),
+    };
+    assert!(keyed.initializes("focus"));
+    assert!(keyed.initializes("anthropic_cache_control_hook"));
+    assert!(keyed.initializes("vector_store_pre_call_hook"));
+    assert!(keyed.initializes("litellm_agent"));
+    assert!(keyed.initializes("pointfive"));
+    assert!(keyed.initializes("otel"));
+    assert!(keyed.initializes("cloudzero"));
+    assert!(keyed.initializes("mavvrik"));
+    assert!(!keyed.initializes("openmeter"));
+    assert!(!keyed.initializes("langfuse"));
+    let changed = environment_from(&[
+        ("LITELLM_OTEL_V2", "true"),
+        ("FOCUS_CRON_OFFSET", "soon"),
+        ("OPENMETER_API_KEY", "fixture"),
+    ]);
+    let unkeyed = Pending::kept(&changed, false, &BTreeMap::new());
+    assert!(unkeyed.initializes("otel"));
+    assert!(unkeyed.initializes("openmeter"));
+    assert!(!unkeyed.initializes("focus"));
+    assert!(!unkeyed.initializes("mavvrik"));
+    assert!(!unkeyed.initializes("pointfive"));
+    assert!(!unkeyed.initializes("langfuse"));
+    assert!(!unkeyed.initializes("logfire"));
+    let blank = environment_from(&[
+        ("OPENMETER_API_KEY", ""),
+        ("MAVVRIK_FOCUS_FREQUENCY", ""),
+        ("MAVVRIK_FOCUS_MAX_ROWS", ""),
+    ]);
+    let empty = Pending::kept(&blank, false, &BTreeMap::new());
+    assert!(!empty.initializes("openmeter"));
+    assert!(empty.initializes("mavvrik"));
+}
+
+// MavvrikFocusLogger accepts only a daily frequency in any case and an integer row limit
+#[test]
+fn mavvrik_settings_decide_its_slots() {
+    let daily = [
+        ("MAVVRIK_FOCUS_FREQUENCY", "DAILY"),
+        ("MAVVRIK_FOCUS_MAX_ROWS", "10"),
+    ];
+    let accepted = environment_from(&daily);
+    assert!(Pending::kept(&accepted, false, &BTreeMap::new()).initializes("mavvrik"));
+    let weekly = environment_from(&[("MAVVRIK_FOCUS_FREQUENCY", "weekly")]);
+    assert!(!Pending::kept(&weekly, false, &BTreeMap::new()).initializes("mavvrik"));
+    let rows = environment_from(&[("MAVVRIK_FOCUS_MAX_ROWS", "many")]);
+    assert!(!Pending::kept(&rows, false, &BTreeMap::new()).initializes("mavvrik"));
+}
+
+// Two settings naming one pending logger reserve its slots once, and a kept registration holds them across syncs until it goes
+#[test]
+fn pending_reservations_follow_registrations() {
+    let overlap = base_exports(handle_without_database(), NameList::holding(&[]).reader());
+    let keyed = environment_from(&[("POINTFIVE_API_KEY", "fixture")]);
+    let shared_loggers = &overlap.vantage_loggers;
+    let mut shared = limited_state(6, &overlap, CallbackRegistry::new(100));
+    let overlapping = serde_json::from_str(
+        r#"{"success_callback":["pointfive"],"callbacks":["pointfive","vantage"]}"#,
+    )
+    .unwrap();
+    shared
+        .sync_with_environment(Some(&overlapping), &keyed)
+        .unwrap();
+    assert!(shared_loggers.has_registered_in(VantageCallbackList::Success));
+    assert!(shared_loggers.has_registered_in(VantageCallbackList::AsyncFailure));
+    let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
+    let loggers = &exports.vantage_loggers;
+    let mut state = limited_state(5, &exports, CallbackRegistry::new(100));
+    let first = serde_json::from_str(r#"{"success_callback":["pointfive","vantage"]}"#).unwrap();
+    state.sync_with_environment(Some(&first), &keyed).unwrap();
+    assert!(loggers.snapshot().is_empty());
+    let reordered =
+        serde_json::from_str(r#"{"success_callback":["vantage","pointfive"]}"#).unwrap();
+    state
+        .sync_with_environment(Some(&reordered), &keyed)
+        .unwrap();
+    assert!(loggers.snapshot().is_empty());
+    let alone = serde_json::from_str(r#"{"success_callback":["vantage"]}"#).unwrap();
+    state.sync_with_environment(Some(&alone), &keyed).unwrap();
+    assert!(loggers.has_registered_in(VantageCallbackList::Success));
+    assert!(loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
+}
+
+// A pending logger reserves only the lists that had room for it, so a later Vantage logger can take the other one
+#[test]
+fn pending_slots_follow_list_room() {
+    let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
+    let mut state = limited_state(5, &exports, CallbackRegistry::new(100));
+    let env = &exports.environment;
+    let crowded = serde_json::from_str(r#"{"success_callback":["athina","focus"]}"#).unwrap();
+    state.sync_with_environment(Some(&crowded), env).unwrap();
+    let ahead = serde_json::from_str(r#"{"success_callback":["vantage","focus"]}"#).unwrap();
+    state.sync_with_environment(Some(&ahead), env).unwrap();
+    let loggers = &exports.vantage_loggers;
+    assert!(loggers.has_registered_in(VantageCallbackList::Success));
+    assert!(!loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
+}
+
+// pointfive_params.api_key wins over POINTFIVE_API_KEY, and an empty value counts as unset
+#[test]
+fn pointfive_key_reads_params_then_environment() {
+    let none = environment_from(&[]);
+    let fallback = environment_from(&[("POINTFIVE_API_KEY", "fallback")]);
+    let secret = environment_from(&[("SECRET", "key"), ("POINTFIVE_API_KEY", "")]);
+    let literal: JsonValue =
+        serde_json::from_str(r#"{"pointfive_params":{"api_key":"key"}}"#).unwrap();
+    let empty: JsonValue = serde_json::from_str(r#"{"pointfive_params":{"api_key":""}}"#).unwrap();
+    let reference: JsonValue =
+        serde_json::from_str(r#"{"pointfive_params":{"api_key":"os.environ/SECRET"}}"#).unwrap();
+    assert!(!pointfive_key(None, &none));
+    assert!(pointfive_key(None, &fallback));
+    assert!(!pointfive_key(None, &secret));
+    assert!(pointfive_key(Some(&literal), &none));
+    assert!(pointfive_key(Some(&empty), &fallback));
+    assert!(!pointfive_key(Some(&empty), &none));
+    assert!(pointfive_key(Some(&reference), &secret));
+    assert!(!pointfive_key(Some(&reference), &none));
+    assert!(pointfive_key(Some(&reference), &fallback));
+}
+
+// logging_callback_manager.py:151-163 refuses the YAML logger once the name, the router and the general loggers fill the list
+#[test]
+fn zero_limit_refuses_yaml_logger() {
+    let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
+    let mut settings = Settings::default();
+    settings.success_callback.push("vantage".to_owned());
+    let env = &exports.environment;
+    let _refused = bind(events(&exports, CallbackRegistry::new(0)), &settings, env);
+    settings.max_callbacks = 1;
+    let _crowded = bind(events(&exports, CallbackRegistry::new(1)), &settings, env);
+    assert!(exports.vantage_loggers.snapshot().is_empty());
+    settings.max_callbacks = 5;
+    let _asynchronous = bind(events(&exports, CallbackRegistry::new(5)), &settings, env);
+    let loggers = &exports.vantage_loggers;
+    assert!(!loggers.has_registered_in(VantageCallbackList::Success));
+    assert!(loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
+    settings.max_callbacks = 6;
+    let _admitted = bind(events(&exports, CallbackRegistry::new(6)), &settings, env);
+    assert!(loggers.has_registered_in(VantageCallbackList::Success));
+}
+
+fn register_logger(registry: &mut CallbackRegistry, name: &'static str, list: RegistryList) {
+    let identity = CallbackIdentity {
+        class_name: name.to_owned(),
+        attributes: IndexMap::new(),
+    };
+    let sink = CallbackSink::Logger(Arc::new(TestLogger(name)));
+    let _registered = registry.register(identity, sink, list);
+}
+
+// Like _ProxyDBLogger, the general logger also sits in the success list, and a general Vantage logger is the one being placed
+fn general_registry() -> CallbackRegistry {
+    let mut registry = CallbackRegistry::new(100);
+    register_logger(&mut registry, "langfuse", RegistryList::Callbacks);
+    register_logger(&mut registry, "langfuse", RegistryList::Success);
+    register_logger(&mut registry, "vantage", RegistryList::Callbacks);
+    registry
+}
+
+// Every general logger fans into all four event lists and counts once in each, the budget limiter before server startup registers it too
+#[test]
+fn general_loggers_fill_event_slots() {
+    let alone = r#"{"success_callback":["vantage"]}"#;
+    assert_eq!(admitted_at(5, alone, general_registry()), [false, false]);
+    assert_eq!(admitted_at(6, alone, general_registry()), [true, true]);
+    let mut limited = general_registry();
+    let limiter = "_PROXY_VirtualKeyModelMaxBudgetLimiter";
+    register_logger(&mut limited, limiter, RegistryList::Callbacks);
+    assert_eq!(admitted_at(6, alone, limited), [true, true]);
+}
+
+fn webhook() -> CallbackIdentity {
+    let endpoint = Attribute::Text("https://webhook.test".to_owned());
+    CallbackIdentity {
+        class_name: "vantage".to_owned(),
+        attributes: IndexMap::from([("endpoint".to_owned(), endpoint)]),
+    }
+}
+
+fn webhook_registry() -> CallbackRegistry {
+    let mut registry = CallbackRegistry::new(100);
+    let sink = CallbackSink::Logger(Arc::new(TestLogger("vantage")));
+    let _registered = registry.register(webhook(), sink, RegistryList::Success);
+    registry
+}
+
+// A YAML generic API webhook named vantage is another logger: it takes the slots it holds and stays listed beside Vantage
+#[test]
+fn vantage_webhook_takes_its_slots() {
+    let alone = r#"{"success_callback":["vantage"]}"#;
+    assert_eq!(admitted_at(5, alone, webhook_registry()), [false, false]);
+    let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
+    let mut settings = Settings::default();
+    settings.max_callbacks = 6;
+    let source = events(&exports, webhook_registry());
+    let registry = Arc::clone(&source.registry);
+    let lists: Arc<dyn CallbackLists> = Arc::new(RegistryCallbackLists::new(registry));
+    let mut state = CallbackState::new(Arc::clone(&lists));
+    state.vantage = Some(bind(source, &settings, &exports.environment));
+    let config = serde_json::from_str(alone).unwrap();
+    let env = &exports.environment;
+    state.sync_with_environment(Some(&config), env).unwrap();
+    let loggers = &exports.vantage_loggers;
+    assert!(loggers.has_registered_in(VantageCallbackList::Success));
+    let listed = (
+        CallbackList::SuccessCallback,
+        CallbackEntry::Logger(webhook()),
+    );
+    assert!(lists.entries().contains(&listed));
+}
+
+fn bound_lists(callbacks: &[&str], success: &[&str], failure: &[&str], limit: usize) -> [bool; 5] {
+    let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
+    let owned = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+    let mut settings = Settings::default();
+    settings.max_callbacks = limit;
+    settings.callbacks = owned(callbacks);
+    settings.success_callback = owned(success);
+    settings.failure_callback = owned(failure);
+    let source = events(&exports, CallbackRegistry::new(100));
+    let _registration = bind(source, &settings, &exports.environment);
+    let loggers = &exports.vantage_loggers;
+    [
+        VantageCallbackList::Callbacks,
+        VantageCallbackList::Success,
+        VantageCallbackList::AsyncSuccess,
+        VantageCallbackList::Failure,
+        VantageCallbackList::AsyncFailure,
+    ]
+    .map(|list| loggers.has_registered_in(list))
+}
+
+// A YAML event logger joins a list after the general loggers only while the event names or earlier loggers leave room, and a general one fans into what the limiter, earlier loggers and event names leave
+#[test]
+fn yaml_lists_follow_their_room() {
+    let late = bound_lists(&[], &["my_handler", "vantage"], &["vantage"], 6);
+    assert_eq!(late, [false, false, true, true, true]);
+    let behind = bound_lists(&["my_handler"], &["vantage"], &[], 6);
+    assert_eq!(behind, [false, false, true, false, false]);
+    let general = bound_lists(&["vantage"], &[], &[], 1);
+    assert_eq!(general, [true, false, false, false, false]);
+    assert!(!bound_lists(&["vantage"], &[], &[], 3)[2]);
+    assert_eq!(bound_lists(&["vantage"], &[], &[], 4), [true; 5]);
+    let crowded = bound_lists(&["my_handler", "vantage"], &["a", "b"], &[], 5);
+    assert_eq!(crowded, [true, false, true, true, true]);
+}
+
+// A stranded YAML name holds its synchronous slot until the first database try removes it, and general loggers fill only the room it leaves
+#[test]
+fn stranded_name_holds_its_slot_once() {
+    let mut settings = Settings::default();
+    settings.failure_callback.push("vantage".to_owned());
+    settings.max_callbacks = 1;
+    let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
+    let source = events(&exports, general_registry());
+    let lists = Arc::new(RegistryCallbackLists::new(Arc::clone(&source.registry)));
+    let mut state = CallbackState::new(lists);
+    let invalid = environment_from(&[("FOCUS_CRON_OFFSET", "soon")]);
+    state.vantage = Some(bind(source, &settings, &invalid));
+    let config = serde_json::from_str(r#"{"failure_callback":["vantage"]}"#).unwrap();
+    let corrected = environment_from(&[("FOCUS_CRON_OFFSET", "5")]);
+    state
+        .sync_with_environment(Some(&config), &corrected)
+        .unwrap();
+    let loggers = &exports.vantage_loggers;
+    assert!(loggers.snapshot().is_empty());
+    state
+        .sync_with_environment(Some(&config), &corrected)
+        .unwrap();
+    assert!(loggers.has_registered_in(VantageCallbackList::Failure));
+    assert!(!loggers.has_registered_in(VantageCallbackList::AsyncFailure));
+}
+
+// The stranded name counts once, as the held slot, even while the callback lists still show it
+#[test]
+fn listed_stranded_name_counts_once() {
+    let mut settings = Settings::default();
+    settings.success_callback.push("vantage".to_owned());
+    settings.max_callbacks = 6;
+    let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
+    let source = events(&exports, CallbackRegistry::new(100));
+    let registry = Arc::clone(&source.registry);
+    let lists: Arc<dyn CallbackLists> = Arc::new(RegistryCallbackLists::new(registry));
+    lists.add_name(CallbackList::SuccessCallback, "vantage");
+    let mut state = CallbackState::new(Arc::clone(&lists));
+    let invalid = environment_from(&[("FOCUS_CRON_OFFSET", "soon")]);
+    state.vantage = Some(bind(source, &settings, &invalid));
+    let config = serde_json::from_str(r#"{"success_callback":["vantage"]}"#).unwrap();
+    let env = &exports.environment;
+    state.sync_with_environment(Some(&config), env).unwrap();
+    let loggers = &exports.vantage_loggers;
+    assert!(loggers.has_registered_in(VantageCallbackList::Success));
+}
+
+// Only the registration that removed the stranded name gave its slot away, so the next one counts the restored name again
+#[test]
+fn yielded_slot_follows_its_registration() {
+    let mut settings = Settings::default();
+    settings.failure_callback.push("vantage".to_owned());
+    settings.max_callbacks = 5;
+    let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
+    let source = events(&exports, CallbackRegistry::new(100));
+    let lists = Arc::new(RegistryCallbackLists::new(Arc::clone(&source.registry)));
+    let mut state = CallbackState::new(lists);
+    let invalid = environment_from(&[("FOCUS_CRON_OFFSET", "soon")]);
+    state.vantage = Some(bind(source, &settings, &invalid));
+    let env = &exports.environment;
+    let general = serde_json::from_str(r#"{"callbacks":["vantage"]}"#).unwrap();
+    state.sync_with_environment(Some(&general), env).unwrap();
+    let loggers = &exports.vantage_loggers;
+    assert!(!loggers.has_registered_in(VantageCallbackList::Failure));
+    assert!(loggers.has_registered_in(VantageCallbackList::AsyncFailure));
+    let failure = serde_json::from_str(r#"{"failure_callback":["vantage"]}"#).unwrap();
+    state.sync_with_environment(Some(&failure), env).unwrap();
+    assert!(!loggers.has_registered_in(VantageCallbackList::Failure));
+    assert!(loggers.has_registered_in(VantageCallbackList::AsyncFailure));
+}
+
+// A kept database Vantage logger keeps its lists when later general loggers fill them, as LiteLLM skips a class an event lists
+#[test]
+fn kept_registration_keeps_its_lists() {
+    let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
+    let mut settings = Settings::default();
+    settings.max_callbacks = 5;
+    let source = events(&exports, CallbackRegistry::new(100));
+    let registry = Arc::clone(&source.registry);
+    let lists = Arc::new(RegistryCallbackLists::new(Arc::clone(&registry)));
+    let mut state = CallbackState::new(lists);
+    state.vantage = Some(bind(source, &settings, &exports.environment));
+    let config = serde_json::from_str(r#"{"success_callback":["vantage"]}"#).unwrap();
+    let env = &exports.environment;
+    state.sync_with_environment(Some(&config), env).unwrap();
+    let loggers = &exports.vantage_loggers;
+    assert!(loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
+    register_logger(
+        &mut registry.write().unwrap(),
+        "langfuse",
+        RegistryList::Callbacks,
+    );
+    state.sync_with_environment(Some(&config), env).unwrap();
+    assert!(loggers.has_registered_in(VantageCallbackList::Success));
+    assert!(loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
+}
+
+// A database Vantage logger decides its lists again when its setting changes, and leaves the lists that lost their room
+#[test]
+fn owned_events_decide_again() {
+    let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
+    let mut state = limited_state(5, &exports, CallbackRegistry::new(100));
+    let env = &exports.environment;
+    let general = serde_json::from_str(r#"{"callbacks":["vantage"]}"#).unwrap();
+    state.sync_with_environment(Some(&general), env).unwrap();
+    let loggers = &exports.vantage_loggers;
+    assert!(loggers.has_registered_in(VantageCallbackList::Failure));
+    assert!(loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
+    let behind = serde_json::from_str(r#"{"failure_callback":["focus","vantage"]}"#).unwrap();
+    state.sync_with_environment(Some(&behind), env).unwrap();
+    assert!(loggers.snapshot().is_empty());
+}
+
+// The first database sync runs before the server registers anything, against the lists startup left
+fn first_sync(settings: &Settings, bind_env: &[(&str, &str)], names: &str) -> [bool; 2] {
+    let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
+    let source = events(&exports, CallbackRegistry::new(100));
+    let lists = Arc::new(RegistryCallbackLists::new(Arc::clone(&source.registry)));
+    let mut state = CallbackState::new(lists);
+    state.vantage = Some(bind(source, settings, &environment_from(bind_env)));
+    let config = serde_json::from_str(names).unwrap();
+    let env = &exports.environment;
+    state.sync_with_environment(Some(&config), env).unwrap();
+    let loggers = &exports.vantage_loggers;
+    [
+        VantageCallbackList::Success,
+        VantageCallbackList::AsyncSuccess,
+    ]
+    .map(|list| loggers.has_registered_in(list))
+}
+
+// utils.py:1388-1417 fans a YAML general logger that builds into the event lists before the first database sync, and one that fails holds no event slot
+#[test]
+fn first_sync_counts_yaml_general_loggers() {
+    let mut settings = Settings::default();
+    settings.max_callbacks = 5;
+    settings.callbacks.push("focus".to_owned());
+    let success = r#"{"success_callback":["vantage"]}"#;
+    assert_eq!(first_sync(&settings, &[], success), [false, false]);
+    let invalid = [("FOCUS_CRON_OFFSET", "soon")];
+    assert_eq!(first_sync(&settings, &invalid, success), [true, true]);
+    settings.max_callbacks = 6;
+    assert_eq!(first_sync(&settings, &[], success), [true, true]);
+}
+
+// logging_callback_manager.py:165-212 keeps a webhook named vantage as a GenericAPILogger in the synchronous list, so the database logger counts it there and never removes it
+#[test]
+fn webhook_keeps_its_slot() {
+    let source = "callback_settings:
+  vantage:
+    callback_type: generic_api
+    endpoint: https://webhook.test
+    headers: {X-Callback: generic}
+litellm_settings:
+  success_callback: [vantage]
+";
+    let (raw, _) = Raw::parse(source).unwrap();
+    let mut settings = raw.convert(&BTreeMap::new()).unwrap();
+    settings.max_callbacks = 5;
+    let success = r#"{"success_callback":["vantage"]}"#;
+    assert_eq!(first_sync(&settings, &[], success), [false, true]);
+    settings.max_callbacks = 6;
+    assert_eq!(first_sync(&settings, &[], success), [true, true]);
+}
+
+// Repeated YAML names are one string in the list, so 99 of them leave Vantage room at the default limit
+#[test]
+fn repeated_yaml_names_count_once() {
+    let mut names = vec!["athina"; 99];
+    names.push("vantage");
+    let lists = bound_lists(&[], &names, &[], 100);
+    assert_eq!(lists, [false, true, true, false, false]);
+}
+
+// litellm_logging.py:4582-4588 and 5058-5074 build the agent, cache control and vector store hooks without settings, so they take their slots before the resolver
+#[test]
+fn credential_free_hooks_take_first_sync_slots() {
+    let hook = r#"{"success_callback":["anthropic_cache_control_hook","vantage"]}"#;
+    assert_eq!(
+        admitted_at(5, hook, CallbackRegistry::new(100)),
+        [false, false]
+    );
+    let logfire = r#"{"success_callback":["logfire","vantage"]}"#;
+    assert_eq!(
+        admitted_at(5, logfire, CallbackRegistry::new(100)),
+        [true, true]
+    );
+}
+
+// mavvrik_focus_logger.py:87-108 raises on a frequency other than daily, so a logger the resolver built anyway takes no slot
+#[test]
+fn mavvrik_settings_apply_after_resolver() {
+    let resolved = || CallbackRegistry::new(100).with_resolver(Arc::new(TestResolver));
+    let mavvrik = r#"{"success_callback":["mavvrik","vantage"]}"#;
+    let weekly = [("MAVVRIK_FOCUS_FREQUENCY", "weekly")];
+    assert_eq!(admitted_with(5, mavvrik, resolved(), &weekly), [true, true]);
+    assert_eq!(admitted_with(5, mavvrik, resolved(), &[]), [false, false]);
+}
+
+// utils.py:603-606 skips a class the event lists, so a kept pending logger keeps its lists and a list freed later goes to Vantage
+#[test]
+fn kept_pending_logger_keeps_its_lists() {
+    let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
+    let keyed = environment_from(&[("POINTFIVE_API_KEY", "fixture")]);
+    let mut state = limited_state(5, &exports, CallbackRegistry::new(100));
+    let crowded =
+        serde_json::from_str(r#"{"success_callback":["athina","pointfive","vantage"]}"#).unwrap();
+    state.sync_with_environment(Some(&crowded), &keyed).unwrap();
+    let loggers = &exports.vantage_loggers;
+    assert!(loggers.snapshot().is_empty());
+    let freed = serde_json::from_str(r#"{"success_callback":["pointfive","vantage"]}"#).unwrap();
+    state.sync_with_environment(Some(&freed), &keyed).unwrap();
+    assert!(loggers.has_registered_in(VantageCallbackList::Success));
+    assert!(!loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
+}
+
+// The registration that admitted an event owns it, so removing that registration lets the next one decide the event again
+#[test]
+fn owner_removal_frees_kept_events() {
+    let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
+    let keyed = environment_from(&[("POINTFIVE_API_KEY", "fixture")]);
+    let mut state = limited_state(5, &exports, CallbackRegistry::new(100));
+    let both = serde_json::from_str(r#"{"success_callback":["vantage"],"callbacks":["vantage"]}"#)
+        .unwrap();
+    state.sync_with_environment(Some(&both), &keyed).unwrap();
+    let loggers = &exports.vantage_loggers;
+    assert!(loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
+    assert!(loggers.has_registered_in(VantageCallbackList::Failure));
+    let general = serde_json::from_str(r#"{"callbacks":["pointfive","vantage"]}"#).unwrap();
+    state.sync_with_environment(Some(&general), &keyed).unwrap();
+    assert!(!loggers.has_registered_in(VantageCallbackList::Success));
+    assert!(!loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
+    assert!(loggers.has_registered_in(VantageCallbackList::Failure));
+    assert!(loggers.has_registered_in(VantageCallbackList::AsyncFailure));
+}

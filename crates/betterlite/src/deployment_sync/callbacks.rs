@@ -8,9 +8,7 @@ use betterlite_server_spend::finops::vantage_settings::VANTAGE_CALLBACK;
 
 use super::error::DeploymentSyncError;
 use crate::background_jobs::bodies::finops::setup::VantageRegistration;
-use crate::background_jobs::bodies::finops::setup::admission::{
-    Marks, Pending, pointfive_key, room_left,
-};
+use crate::background_jobs::bodies::finops::setup::admission::{Marks, Pending, pointfive_key};
 use crate::lifespan::ports::Env;
 
 // _DB_CONFIG_CALLBACK_EVENT_TYPES: the three litellm_settings keys and the events each one feeds
@@ -221,16 +219,10 @@ impl CallbackState {
         let before = self.lists.entries();
         if KNOWN_CALLBACKS.contains(&callback.as_str()) {
             for &event in setting.events() {
-                self.lists.add_custom_logger(callback, event);
-                let entries = self.lists.entries();
-                let built = entries.iter().any(|(list, entry)| {
-                    event.lists().contains(list)
-                        && matches!(entry, CallbackEntry::Logger(found) if found.class_name == *callback)
-                });
-                let vantage = self.vantage.as_ref().filter(|_| !built);
-                let room = vantage.map(|own| room_left(own, &entries, event, pending, callback));
-                let fits = room.unwrap_or_default();
-                pending.hold(callback, event, fits, &mut registration.marks);
+                let marks = &mut registration.marks;
+                let vantage = self.vantage.as_ref();
+                let named = (callback.as_str(), event);
+                pending.attempt(vantage, self.lists.as_ref(), named, marks);
             }
         } else {
             self.lists.add_name(setting.existing_list(), callback);

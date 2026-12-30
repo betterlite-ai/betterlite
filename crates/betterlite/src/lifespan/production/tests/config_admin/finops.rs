@@ -1,7 +1,8 @@
-use std::collections::BTreeSet;
+mod slots;
+
 use std::future::poll_fn;
 use std::net::SocketAddr;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::{Body, to_bytes};
@@ -9,16 +10,13 @@ use axum::extract::{ConnectInfo, Path};
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use axum::routing::post;
 use axum::{Extension, Router};
+use betterlite_config::sections::callback_settings::Settings as CallbackSettings;
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_logging::callback_logger::CallbackLogger;
+use betterlite_logging::callback_logger::CallbackLogger as _;
 use betterlite_logging::callback_logger::event::LoggerEvent;
 use betterlite_logging::fields::payload::StandardLoggingPayload;
-use betterlite_logging::registry::identity::{Attribute, CallbackIdentity};
 use betterlite_logging::registry::phases::{CallbackList as RegistryList, CallbackPhase};
-use betterlite_logging::registry::sink::CallbackSink;
-use betterlite_logging::registry::{CallbackRegistry, Registration};
 use betterlite_models::decisions::Json;
-use betterlite_server::spend::callbacks::logger::CALLBACK_NAME as COST_LOGGER;
 use betterlite_server_base::auth_context::testing::master_caller;
 use betterlite_server_spend::finops::vantage::store::{VantageCallbackList, VantageLoggers};
 use betterlite_server_spend::finops::vantage_exports::{self, EXPORT_PATH, ExportState};
@@ -34,16 +32,13 @@ use tokio::task::{JoinSet, yield_now};
 use tokio::time::timeout;
 use tower::ServiceExt as _;
 
+use self::slots::{crowd, held, start_spend};
 use super::super::lifespan_cases::close_database;
 use super::super::support::{execute_sql, open_fixture};
 use super::{CALLBACKS, CONFIG, FIRST, Gateway};
 use crate::background_jobs::BackgroundJobInputs;
-use crate::background_jobs::bodies::finops::setup::admission::occupied;
 use crate::background_jobs::ports::{ExportJob, SpendExportKind, VantageSetup};
-use crate::deployment_sync::callback_lists::RegistryCallbackLists;
-use crate::deployment_sync::callbacks::{
-    CallbackEntry, CallbackEvent, CallbackList, CallbackLists as _, CallbackSetting,
-};
+use crate::deployment_sync::callbacks::{CallbackEvent, CallbackSetting};
 use crate::lifespan::tests::handoff_support::{Extra, Handoff, HandoffSetup, start_handoff};
 
 const LIST: &str = r#"{"callbacks":["vantage"]}"#;
@@ -161,7 +156,9 @@ impl Destinations {
     // The database names sync after the server starts, with FOCUS_CRON_OFFSET=5 from the database.
     async fn crowded(&self, yaml: &str, db: &str, env: &[(&str, &str)], taken: usize) -> Gateway {
         let app = self.events(yaml, "{}", env).await;
-        crowd(&app.started.callbacks, taken);
+        start_spend(&app).await;
+        let settings = &app.launch.config.sections.callback_settings;
+        crowd(&app.started.callbacks, settings, taken);
         let store = &app.started.database.as_ref().unwrap().store;
         set_callbacks(store, db).await;
         execute_sql(store, OFFSET, &[&"5"]).await;
@@ -846,51 +843,6 @@ async fn register_across_reload(handoff: &Handoff, inputs: &BackgroundJobInputs)
     exports.job(SpendExportKind::Vantage).await.unwrap()
 }
 
-struct Filler(&'static str);
-
-impl CallbackLogger for Filler {
-    fn callback_name(&self) -> &str {
-        self.0
-    }
-}
-
-// A logger standing in for one of class `class` in a registry list
-fn stand_in(
-    registry: &Arc<RwLock<CallbackRegistry>>,
-    class: &'static str,
-    attributes: IndexMap<String, Attribute>,
-    list: RegistryList,
-) -> Registration {
-    let identity = CallbackIdentity {
-        class_name: class.to_owned(),
-        attributes,
-    };
-    let sink = CallbackSink::Logger(Arc::new(Filler(class)));
-    registry.write().unwrap().register(identity, sink, list)
-}
-
-// app::start skips spend::start here, so _ProxyDBLogger joins the general and success lists as spend startup registers it, then fillers holding a synchronous and an asynchronous slot raise each event list to `taken`.
-fn crowd(registry: &Arc<RwLock<CallbackRegistry>>, taken: usize) {
-    for list in [RegistryList::Callbacks, RegistryList::Success] {
-        let _registered = stand_in(registry, COST_LOGGER, IndexMap::new(), list);
-    }
-    let lists = RegistryCallbackLists::new(Arc::clone(registry));
-    let count = |event| occupied(&lists.entries(), event, usize::MAX, 0, &BTreeSet::new());
-    for (mapped, event) in [
-        (RegistryList::Success, CallbackEvent::Success),
-        (RegistryList::Failure, CallbackEvent::Failure),
-    ] {
-        let [sync, asynchronous] = count(event);
-        for slot in sync.min(asynchronous)..taken {
-            let number = Attribute::Integer(i64::try_from(slot).unwrap());
-            let attributes = IndexMap::from([("slot".to_owned(), number)]);
-            let registered = stand_in(registry, "filler", attributes, mapped);
-            assert_eq!(registered, Registration::Registered);
-        }
-        assert!(count(event).iter().all(|&held| held >= taken));
-    }
-}
-
 async fn crowded_out(yaml: &str, db: &str, env: &[(&str, &str)], taken: usize) {
     let targets = Destinations::listen().await;
     let app = targets.crowded(yaml, db, env, taken).await;
@@ -929,15 +881,11 @@ async fn failed_yaml_leaves_cost_slots() {
     let yaml = format!("{CONFIG}{SOON}litellm_settings:\n  callbacks: [vantage]\n");
     let env = [("LITELLM_MAX_CALLBACKS", "3")];
     let app = targets.crowded(&yaml, LIST, &env, 0).await;
-    // Vantage took no slot, so the lists still hold what the sync counted, the cost logger among them.
-    let entries = RegistryCallbackLists::new(Arc::clone(&app.started.callbacks)).entries();
-    let cost = |(list, entry): &(CallbackList, CallbackEntry)| {
-        *list == CallbackList::AsyncSuccessCallback && entry.class() == COST_LOGGER
-    };
-    assert!(entries.iter().any(cost));
-    let held = |event| occupied(&entries, event, 3, 0, &BTreeSet::new());
-    let [success, failure] = [CallbackEvent::Success, CallbackEvent::Failure].map(held);
-    assert!(success.iter().chain(&failure).all(|&count| count >= 3));
+    // Vantage took no slot, so the lists still hold what the sync counted: the router, the limiter and the cost logger.
+    let settings = &app.launch.config.sections.callback_settings;
+    let count = |event| held(&app.started.callbacks, settings, event);
+    let [success, failure] = [CallbackEvent::Success, CallbackEvent::Failure].map(count);
+    assert!(success.iter().chain(&failure).all(|&taken| taken >= 3));
     assert!(app.started.vantage_loggers.snapshot().is_empty());
     targets.refused(&app).await;
     targets.close(app).await;
@@ -985,7 +933,11 @@ async fn focus_fills_failure_slots() {
     })
     .await;
     let inputs = handoff.take_job_inputs().unwrap();
-    crowd(&handoff.started().callbacks, 14);
+    let settings = CallbackSettings {
+        max_callbacks: 15,
+        ..CallbackSettings::default()
+    };
+    crowd(&handoff.started().callbacks, &settings, 14);
     let db = r#"{"failure_callback":["focus","vantage"]}"#;
     Destinations::callbacks(&inputs.database.store, db).await;
     // The shared resolver is not installed yet, so Focus cannot build but still takes both slots.
