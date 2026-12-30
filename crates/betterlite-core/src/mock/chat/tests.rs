@@ -310,8 +310,11 @@ fn registered_tiers_skip_the_reported_model() {
     let usage = serde_json::from_str(r#"{"prompt_tokens":8,"completion_tokens":1}"#).unwrap();
     let tiers = r#"[{"range":[0,100],"input_cost_per_token":0.5,"output_cost_per_token":0.7}]"#;
     let rates = Rates {
+        service_tier: None,
+        base_model: None,
+        request: PriceRecord::new(),
+        registered: PriceRecord::new(),
         tiers: Some(serde_json::from_str(tiers).unwrap()),
-        ..Rates::default()
     };
     let catalog = CatalogStore::bundled();
     let (price, _) = stream_cost(&first, &reported_usage(&usage), &catalog, rates).unwrap();

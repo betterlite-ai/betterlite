@@ -16,6 +16,6 @@ deviations:
     why: The stream usage type comes from B10663's chunk assembly and keeps only the fields it declares, so the count LiteLLM's xAI calculator reads never reaches pricing.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/xai/cost_calculator.py#L124-L144
   - what: A mock stream on a model the bundled catalog lacks bills tokens at its registered rates but no built-in tool fee, even when the call or an earlier registration gives search or maps rates.
-    why: The tool fee step reads the provider and fee rates from the catalog entry the token price resolved to, and an uncatalogued model has none; building one from the registered table did not fit the file's size limit.
+    why: The tool fee step reads the provider and fee rates from the catalog entry the token price resolved to, and a model missing from the catalog has none; building one from the registered table did not fit the file's size limit.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_cost_calc/tool_call_cost_tracking.py#L160-L190
 kept_bugs: []

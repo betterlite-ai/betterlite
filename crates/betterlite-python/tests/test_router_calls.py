@@ -373,7 +373,7 @@ def test_streams_mock_default(*, finished: bool) -> None:
             completion(STREAM_MODEL, PROMPT, stream=True, mock_response=default)
 
 # the SDK counts a tier table as compact UTF-8 JSON, so PAD more name bytes reach exactly 64 KiB
-PAD: Final = 64 * 1024 - len(json.dumps([{**TIER, "name": ""}], separators=(",", ":")))
+PAD: Final = 64 * 1024 - len(json.dumps([TIER | {"name": ""}], separators=(",", ":")))
 
 @pytest.mark.parametrize("entry", [None, ROUTED])
 @pytest.mark.parametrize("nested", [False, True])
@@ -670,10 +670,9 @@ def test_streams_deployment_rates(info: dict[str, JsonValue], cost: float | None
 def test_streams_direct_info() -> None:
     info: dict[str, JsonValue] = {"input_cost_per_token": 0.1, "output_cost_per_token": 0.2}
     options: dict[str, CallArgument] = {"model": STREAM_MODEL, "model_info": info}
-    direct = asyncio.run(final_usage("betterlite", None, HI, options))
     entry: dict[str, JsonValue] = {**ROUTED, "model_info": {**info, "id": "info"}}
-    routed = asyncio.run(final_usage("betterlite", entry, HI, {}))
-    costs = [usage["cost"] for usage in direct + routed]
+    runs = [final_usage("betterlite", None, HI, options), final_usage("betterlite", entry, HI, {})]
+    costs = [usage["cost"] for run in runs for usage in asyncio.run(run)]
     assert costs == pytest.approx((0.00003, 0.00003, 1.0, 1.0))
 
 def test_streams_custom_grounding() -> None:
@@ -695,14 +694,11 @@ def test_streams_search_preview() -> None:
     counts: dict[str, JsonValue] = {"prompt_tokens": 8, "completion_tokens": 1}
     searched: dict[str, JsonValue] = {**counts, "server_tool_use": {"web_search_requests": 2}}
     cited: list[JsonValue] = [{"delta": {"annotations": [{"type": "url_citation"}]}}]
-    plain: list[JsonValue] = [{"delta": {"content": "hi"}}]
+    calls: list[dict[str, JsonValue]] = [
+        {**HI, "usage": counts}, {**HI, "usage": searched}, {"choices": cited, "usage": counts}]
     options: dict[str, CallArgument] = {"model": "openai/gpt-4o-search-preview"}
-    costs: list[float] = []
-    for choices, usage in ((plain, counts), (plain, searched), (cited, counts)):
-        data: dict[str, JsonValue] = {"choices": choices, "usage": usage}
-        billed = asyncio.run(final_usage("betterlite", None, data, options))
-        costs += [row["cost"] for row in billed]
-    fees = [cost - (8 * 2.5e-6 + 1e-5) for cost in costs]
+    billed = [asyncio.run(final_usage("betterlite", None, data, options)) for data in calls]
+    fees = [row["cost"] - (8 * 2.5e-6 + 1e-5) for rows in billed for row in rows]
     assert fees == pytest.approx((0.0, 0.0, 0.025, 0.025, 0.025, 0.025), abs=1e-12)
 
 class OversizedMock(ModelResponseStream):

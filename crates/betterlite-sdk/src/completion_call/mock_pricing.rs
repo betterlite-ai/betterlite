@@ -22,14 +22,6 @@ use rust_decimal::Decimal;
 use serde::de::Error as _;
 use serde_json::{Number, from_value, to_value};
 use tokio::task::JoinSet;
-// _cost_map_entry_prices_anything counts these and any per-token rate as a priced deployment entry
-const NON_TOKEN_RATES: [&str; 5] = [
-    "cost_per_second",
-    "input_cost_per_second",
-    "output_cost_per_second",
-    "input_cost_per_query",
-    "tiered_pricing",
-];
 const TIMED_RATES: [&str; 3] = [
     "input_cost_per_second",
     "output_cost_per_second",
@@ -77,8 +69,10 @@ fn billed_entries(
         }
         let custom = request.keys().any(|key| key != "litellm_provider");
         deployment.extend(pricing.registered_pricing(&id));
+        // _cost_map_entry_prices_anything counts these and any per-token rate as a priced deployment entry
+        let other = |name: &str| matches!(name, "input_cost_per_query" | "tiered_pricing");
         let rated = |name: &str| name.contains("cost_per") && name.contains("token");
-        let priced = |name: &str| NON_TOKEN_RATES.contains(&name) || rated(name);
+        let priced = |name: &str| TIMED_RATES.contains(&name) || other(name) || rated(name);
         if custom
             && deployment
                 .iter()
@@ -183,6 +177,7 @@ fn mock_usage(usage: &Usage) -> Option<UsageView> {
     Some(UsageView { cost, extras })
 }
 type Charge<T = ()> = Result<T, CostError>;
+type Pick = fn(&Sizes) -> Option<Decimal>;
 pub(super) fn price(
     usage: &mut Usage,
     first: &Chunk,
@@ -221,16 +216,17 @@ fn tool_charges(
 ) -> Charge<Decimal> {
     let meta = &entry.fields.metadata;
     let name = meta.litellm_provider.as_str();
-    let (given, catalog) = (
-        tools.search_context.as_ref(),
-        entry.prices.search_context.as_ref(),
-    );
+    let given = tools.search_context.as_ref();
+    let catalog = entry.prices.search_context.as_ref();
     // register_model merges a given search table into the catalog's one size at a time
-    let size = |pick: fn(&Sizes) -> Option<Decimal>| {
-        given.and_then(pick).or_else(|| catalog.and_then(pick))
+    let size = |pick: Pick| given.and_then(pick).or_else(|| catalog.and_then(pick));
+    let sizes = Sizes {
+        search_context_size_low: size(|costs| costs.search_context_size_low),
+        search_context_size_medium: size(|costs| costs.search_context_size_medium),
+        search_context_size_high: size(|costs| costs.search_context_size_high),
     };
-    let rate = |pick: fn(&Sizes) -> Option<Decimal>| size(pick).map_or(Rate::Absent, Rate::Value);
-    let medium = size(|costs| costs.search_context_size_medium);
+    let rate = |value: Option<Decimal>| value.map_or(Rate::Absent, Rate::Value);
+    let medium = sizes.search_context_size_medium;
     let details = usage.prompt_tokens_details.as_ref();
     let search = details.and_then(|data| data.web_search_requests);
     let server = Option::as_ref(&usage.server_tool_use).and_then(|op| op.web_search_requests);
@@ -241,12 +237,8 @@ fn tool_charges(
             web_search_requests: server.and_then(count),
             browser_open_requests: tool.browser_open_requests.and_then(count),
         });
-        let medium_only = Sizes {
-            search_context_size_medium: medium,
-            ..Sizes::default()
-        };
-        let fee = web_search_cost(calls.as_ref(), Some(&medium_only))
-            .map_err(|_error| CostError::Overflow)?;
+        let fee =
+            web_search_cost(calls.as_ref(), Some(&sizes)).map_err(|_error| CostError::Overflow)?;
         return amount.checked_add(fee).ok_or(CostError::Overflow);
     }
     let maps = name == "gemini" || name.starts_with("vertex_ai");
@@ -265,18 +257,23 @@ fn tool_charges(
     let given_maps = tools.values.other.google_maps_query;
     let maps_rate = given_maps.or(entry.prices.values.other.google_maps_query);
     let web_price = if generic {
-        let search_context = SearchContextRates {
-            low: rate(|costs| costs.search_context_size_low),
-            medium: rate(|costs| costs.search_context_size_medium),
-            high: rate(|costs| costs.search_context_size_high),
-        };
         let info = ToolModelInfo {
-            search_context,
-            ..ToolModelInfo::default()
+            litellm_provider: None,
+            search_context: SearchContextRates {
+                low: rate(sizes.search_context_size_low),
+                medium: rate(medium),
+                high: rate(sizes.search_context_size_high),
+            },
+            file_search_per_gb_per_day: Rate::Absent,
+            file_search_per_1k_calls: Rate::Absent,
+            vector_store_per_gb_per_day: Rate::Absent,
+            computer_input_per_1k: Rate::Absent,
+            computer_output_per_1k: Rate::Absent,
+            code_interpreter_per_session: Rate::Absent,
         };
         web_search_rate(options, Some(&info)).map_err(|_error| CostError::Overflow)?
     } else if name == "perplexity" {
-        size(|costs| costs.search_context_size_low).unwrap_or_default()
+        sizes.search_context_size_low.unwrap_or_default()
     } else {
         medium.unwrap_or_else(|| Decimal::new(if google { 35 } else { 0 }, 3))
     };
