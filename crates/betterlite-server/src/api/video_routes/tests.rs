@@ -19,6 +19,7 @@ use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as Captured;
 use betterlite_http_fixture::server::serve_each;
+use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::openai_video_identifiers::ids::encode_video_id_with_provider;
 use betterlite_openai::videos::VideoOptions;
 use betterlite_router::model_catalog_lookup::error::LookupError;
@@ -28,13 +29,21 @@ use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use super::mount;
+use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::video_content_remix_routes::tests::{
     VIDEO, captured, error_fields, fixture, request, send, state,
 };
-use crate::api::video_content_remix_routes::{Resolver, Routes, Startup};
+use crate::api::video_content_remix_routes::{Endpoint, Resolver, Routes, Startup, processing};
 use crate::app::callbacks::start;
 use crate::app::inference::pre_call::pre_call_step;
+use crate::app::inference::route_pre_call::tests::standalone::Admission;
 use crate::app::tests::started_state;
+use crate::guardrails::pre_call_hook::record_evaluations;
+use crate::management_effects::wrapper::default_management_auth;
+use crate::pre_call::failure::PreCallFailure;
+use crate::pre_call::ports::PreCallHooks;
+use crate::pre_call::route_type::RouteType;
+use crate::pre_call_step::{PreCallSettings, PreCallStep};
 use crate::routes::key_auth::with_key_auth;
 use crate::routes::tests::router;
 
@@ -161,11 +170,64 @@ async fn block_keeps_prisma_scan(#[case] body: &str) {
     assert_eq!(prisma["contents"][0_usize]["prompt"], "new");
     assert_eq!(generic["texts"][0_usize], "new");
     assert_eq!(headers["x-litellm-applied-guardrails"], "prisma,first");
+    assert_prisma_scan(&headers);
+}
+
+const PRISMA_SCAN: &str = r#"[{"guardrail":"prisma","stage":"pre_call","provider":"panw_prisma_airs","scan_id":"video-1"}]"#;
+
+fn assert_prisma_scan(headers: &HeaderMap) {
     assert_eq!(headers["x-litellm-guardrail-scan-id"], "video-1");
-    assert_eq!(
-        headers["x-litellm-guardrail-scan-metadata"],
-        r#"[{"guardrail":"prisma","stage":"pre_call","provider":"panw_prisma_airs","scan_id":"video-1"}]"#
-    );
+    assert_eq!(headers["x-litellm-guardrail-scan-metadata"], PRISMA_SCAN);
+}
+
+struct BlockAfterScan(&'static str);
+
+#[async_trait]
+impl PreCallHooks<MessagesKey> for BlockAfterScan {
+    async fn pre_call_hook(
+        &self,
+        _key: &MessagesKey,
+        _data: Object,
+        _route_type: RouteType,
+        _skip_guardrails: bool,
+    ) -> Result<Object, PreCallFailure> {
+        let scan = JsonValue::from_iter([
+            ("guardrail_scan_ids", JsonValue::from(["video-1"])),
+            (
+                "guardrail_scan_metadata",
+                serde_json::from_str(PRISMA_SCAN).unwrap(),
+            ),
+        ]);
+        record_evaluations(&Object::from_iter([(self.0.to_owned(), scan)]));
+        Err(PreCallFailure::Http {
+            status: 400,
+            detail: JsonValue::from("restricted prompt"),
+        })
+    }
+}
+
+#[rstest]
+#[case::metadata("metadata")]
+#[case::litellm_metadata("litellm_metadata")]
+#[tokio::test]
+async fn failure_keeps_prisma_scan(#[case] bucket: &'static str) {
+    let server = state("http://127.0.0.1:9", "");
+    let mut step =
+        PreCallStep::standalone(PreCallSettings::default(), Arc::clone(&server.redactor));
+    step.ports.hooks = Arc::new(BlockAfterScan(bucket));
+    let routes = Routes {
+        server,
+        step: Arc::new(Admission(Arc::new(step))),
+        resolve: Arc::new(|_| panic!("generation needs no video lookup")),
+        bind: Arc::new(|_, _| panic!("blocked requests never reach the provider")),
+    };
+    let key = default_management_auth(None).unwrap();
+    let (parts, _) = request(Method::POST, "/v1/videos", "").into_parts();
+    let data = serde_json::from_str(r#"{"model":"cinema","prompt":"new"}"#).unwrap();
+    let call = (Endpoint::Call(Job::Generation), "", Vec::new());
+    let response = Box::pin(processing::run(&routes, &parts, &key, data, call)).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_prisma_scan(response.headers());
 }
 
 fn video_reference() -> String {
