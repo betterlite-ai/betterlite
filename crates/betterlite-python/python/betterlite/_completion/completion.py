@@ -95,7 +95,6 @@ def mock_errors(mock: CallValue) -> tuple[type[Exception], ...]:
             return (ProviderError,)
 
 def mock_value(value: CallValue, model: str, provider: str, *, stream: bool) -> JsonValue:
-    # mock_completion streams a ModelResponse as convert_model_response_to_streaming builds it
     match value:
         case ModelResponse() if stream:
             if len(value.choices) > MAX_MOCK_CHOICES:
@@ -172,9 +171,7 @@ def dispatch_completion(
 ) -> CompletionOutcome | Awaitable[CompletionOutcome]:
     failure: Exception | None = None
     try:
-        if mock_timeout is not None:
-            raise_mock_timeout(mock_timeout, model)
-        if mock is not None:
+        if mock_timeout is None and mock is not None:
             provider = provider_name(fields.get("custom_llm_provider"))
             stream = fields.get("stream") is True
             fields["mock_response"] = mock_value(mock, model, provider, stream=stream)
@@ -185,8 +182,11 @@ def dispatch_completion(
     if asynchronous:
         return call_async(text, mock, failure)
     with priced_session() as session:
-        if failure is not None:
+        if mock_timeout is not None or failure is not None:
             session.register_prices(text)
+        if mock_timeout is not None:
+            raise_mock_timeout(mock_timeout, model)
+        if failure is not None:
             raise failure
         return outcome_from_native(session.completion(text), mock)
 

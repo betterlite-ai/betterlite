@@ -231,7 +231,10 @@ def mock_replies(router: Router | None, mock: CallValue, *, stream: bool) -> lis
         return [sync, model_response(asyncio.run(call))]
     routed = router.acompletion(CHAT, PROMPT, stream=stream, mock_response=mock)
     first = reply(router.completion(CHAT, PROMPT, stream=stream, mock_response=mock))
-    return [first, reply(asyncio.run(routed))]
+    responses = [first, reply(asyncio.run(routed))]
+    assert all(hidden(answer, "model_id") == "east" for answer in responses)
+    assert all("_hidden_params" not in answer.model_dump() for answer in responses)
+    return responses
 
 @pytest.mark.parametrize("routed", [False, True])
 def test_streams_mock_response(*, routed: bool) -> None:

@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from typing import Final, Protocol, TypedDict, runtime_checkable
 
+import httpx
 import pytest
 from completion_server import OPENAI, CallArgument, LiteLLMSync, stream_response
 from pydantic import InstanceOf, JsonValue, TypeAdapter
@@ -61,7 +62,6 @@ class RouterFactory(Protocol):
 class Reference(Protocol):
     def __getattr__(self, name: str) -> RouterFactory: ...
 
-
 class Billed(TypedDict):
     prompt_tokens: int
     completion_tokens: int
@@ -107,7 +107,6 @@ async def final_usage(
     dumps = [chunks[-1].model_dump_json(exclude_none=True) for chunks in runs]
     return [CLOSING.validate_json(text)["usage"] for text in dumps]
 
-
 class Check(Protocol):
     def __call__(self, value: CallValue, /, **options: CallValue) -> JsonValue: ...
 
@@ -148,22 +147,20 @@ def guarded(target: CallValue) -> Iterator[None]:
     finally:
         encoder.dumps, validator.validate_python = dumps, validate
 
-
 # fixed counts, so the registered pair bills 0.1 * 8 + 0.2 * 1
 COUNTS: Final[dict[str, JsonValue]] = {"prompt_tokens": 8, "completion_tokens": 1}
 COUNTED: Final[dict[str, JsonValue]] = {**HI, "usage": COUNTS}
-
 
 def billed(library: str, model: str) -> list[float]:
     # a later mock stream without rates, on a fresh session of the same interpreter
     options: dict[str, CallArgument] = {"model": model}
     return [row["cost"] for row in asyncio.run(final_usage(library, None, COUNTED, options))]
 
-
 @pytest.mark.parametrize(
     ("model", "mock", "raised"),
     [
         ("openai/priced-before-timeout", None, Timeout),
+        ("openai/priced-before-sleep", None, ValueError),
         ("openai/priced-before-text", "litellm.RateLimitError", RateLimitError),
         ("openai/priced-before-error", RatelimitedError("slow down"), RateLimitError),
         (
@@ -177,13 +174,14 @@ def test_raised_mock_keeps_prices(
     model: str, mock: str | Exception | None, raised: type[Exception]
 ) -> None:
     # Python raises each of these itself, after completion() has registered the call's prices
+    # A negative delay makes time.sleep fail, after the rates are visible to the next call.
+    delay = httpx.Timeout(0.0, connect=-1.0) if raised is ValueError else NO_TIMEOUT
     with pytest.raises(raised):
         completion(
-            model, MESSAGES, timeout=NO_TIMEOUT, mock_timeout=mock is None, mock_response=mock,
+            model, MESSAGES, timeout=delay, mock_timeout=mock is None, mock_response=mock,
             input_cost_per_token=0.1, output_cost_per_token=0.2,
         )
     assert billed("betterlite", model) == pytest.approx((1.0, 1.0))
-
 
 @pytest.mark.parametrize(
     ("model", "mock", "raised"),
@@ -208,16 +206,18 @@ def test_async_raised_mock_prices(
     expected = billed("litellm", model) if raised is Timeout else [1.0, 1.0]
     assert billed("betterlite", model) == pytest.approx(expected)
 
-
-@pytest.mark.parametrize("base", ["priced-base", "openai/priced-base"])
-def test_base_model_registration(base: str) -> None:
+@pytest.mark.parametrize("base", ["priced-base", "openai/priced-base", None])
+def test_base_model_registration(base: str | None) -> None:
     # the cost calculator prefixes base_model with its provider and bills the earlier registration
     rates: dict[str, CallArgument] = {"input_cost_per_token": 0.1, "output_cost_per_token": 0.2}
     costs: list[float] = []
     for library in ("litellm", "betterlite"):
         asyncio.run(final_usage(library, None, COUNTED, {"model": "openai/priced-base", **rates}))
         options: dict[str, CallArgument] = {"model": "openai/gpt-4o", "base_model": base}
-        rows = asyncio.run(final_usage(library, None, COUNTED, options))
+        data: dict[str, JsonValue] = dict(COUNTED)
+        if base is None:
+            data["model"] = "alias/priced-base"
+        rows = asyncio.run(final_usage(library, None, data, options))
         costs += [row["cost"] for row in rows]
     assert costs == pytest.approx((1.0, 1.0, 1.0, 1.0))
 

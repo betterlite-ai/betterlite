@@ -167,8 +167,8 @@ class MessagesStream(AsyncIterator[bytes]):
         await self._source.aclose()
 
 def model_response(reply: RouterReply, mock: CallValue = None) -> ModelResponse:
+    hidden = reply.pop("_hidden_params", None)
     response = mock_reply(reply, mock)
-    hidden = reply.get("_hidden_params")
     if hidden is not None:
         response._hidden_params = hidden  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L2088-L2094
     return response

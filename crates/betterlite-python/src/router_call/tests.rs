@@ -21,6 +21,7 @@ fn register_adds_the_router_classes() {
     });
 }
 
+const REQUEST: &str = r#"{"model":"openai/gpt-4o","messages":[{"role":"user","content":"Hi"}],"mock_response":"ok","input_cost_per_token":0.1,"output_cost_per_token":0.2}"#;
 const EAST: &str = r#"{"model_list":[{"model_name":"primary","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"id":"east"}}]}"#;
 
 fn pricing_calls<'py>(py: Python<'py>, settings: &str) -> Bound<'py, PyDict> {
@@ -55,14 +56,13 @@ fn routed_registration_uses_only_the_picked_id() {
         let registry = prices.cast::<RegisteredPrices>().unwrap();
         let retained = &registry.get().registry;
         let direct = calls.get_item("direct").unwrap().unwrap();
-        let request = r#"{"model":"openai/gpt-4o","messages":[{"role":"user","content":"Hi"}],"mock_response":"ok","input_cost_per_token":0.1,"output_cost_per_token":0.2}"#;
-        let wire = format!(r#"{{"arguments":{request},"settings":{{}}}}"#);
+        let wire = format!(r#"{{"arguments":{REQUEST},"settings":{{}}}}"#);
         direct.call_method1("register_prices", (wire,)).unwrap();
         let shared = retained.registered_pricing("openai/gpt-4o");
         assert!(shared.contains_key("input_cost_per_token"));
         let router = calls.get_item("router").unwrap().unwrap();
         let register_call = router.getattr("registration").unwrap();
-        let routed = request
+        let routed = REQUEST
             .replace("openai/gpt-4o", "primary")
             .replace("0.1", "0.5");
         register_call
@@ -74,27 +74,47 @@ fn routed_registration_uses_only_the_picked_id() {
             east.get("input_cost_per_token"),
             shared.get("input_cost_per_token")
         );
-        let settings = EAST.replace(
-            r#""id":"east""#,
-            r#""id":"east","input_cost_per_token":0.1"#,
-        );
-        let tools = Bound::new(py, NativeToolCalls::new().unwrap()).unwrap();
-        router.get_type().call1((settings, tools, &prices)).unwrap();
-        let rebuilt = retained.registered_pricing("east");
-        assert_eq!(
-            rebuilt.get("input_cost_per_token"),
-            shared.get("input_cost_per_token")
-        );
-        assert_eq!(
-            rebuilt.get("output_cost_per_token"),
-            east.get("output_cost_per_token")
-        );
-        let missing = request.replace("openai/gpt-4o", "no-such-group");
+        let missing = REQUEST.replace("openai/gpt-4o", "no-such-group");
         let failure = register_call
             .call_method1("register_prices", (missing,))
             .unwrap_err();
         assert!(failure.to_string().contains("BadRequestError"));
         assert_eq!(retained.registered_pricing("openai/gpt-4o"), shared);
+    });
+}
+
+#[test]
+fn rebuilding_router_reapplies_only_configured_rates() {
+    Python::initialize();
+    Python::attach(|py| {
+        let calls = pricing_calls(py, EAST);
+        let prices = calls.get_item("prices").unwrap().unwrap();
+        let registry = prices.cast::<RegisteredPrices>().unwrap();
+        let retained = &registry.get().registry;
+        let router = calls.get_item("router").unwrap().unwrap();
+        let request = REQUEST.replace("openai/gpt-4o", "primary");
+        router
+            .getattr("registration")
+            .unwrap()
+            .call_method1("register_prices", (request,))
+            .unwrap();
+        let east = retained.registered_pricing("east");
+        assert!(east.contains_key("output_cost_per_token"));
+        let settings = EAST.replace(
+            r#""id":"east""#,
+            r#""id":"east","input_cost_per_token":0.5"#,
+        );
+        let tools = Bound::new(py, NativeToolCalls::new().unwrap()).unwrap();
+        router.get_type().call1((settings, tools, &prices)).unwrap();
+        let rebuilt = retained.registered_pricing("east");
+        assert_ne!(
+            rebuilt.get("input_cost_per_token"),
+            east.get("input_cost_per_token")
+        );
+        assert_eq!(
+            rebuilt.get("output_cost_per_token"),
+            east.get("output_cost_per_token")
+        );
     });
 }
 
