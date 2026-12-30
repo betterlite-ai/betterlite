@@ -8,6 +8,7 @@ use betterlite_core::api::batch_enqueued_refund::record::ReservationRecord;
 use betterlite_core::api::batch_enqueued_reserve::BatchEnqueuedTokenReservation;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_logging::fields::payload::records::StandardLoggingMetadata;
+use betterlite_logging::logging_metadata::metadata::get_standard_logging_metadata;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_redis::cache_primitives::pipeline_increment::IncrementOperation;
@@ -245,52 +246,31 @@ pub(crate) fn metadata_map(entries: &[(&str, JsonData)]) -> BTreeMap<String, Jso
         .collect()
 }
 
-fn priority_entries(priority: Option<&str>) -> IndexMap<String, Json> {
-    let mut entries = IndexMap::new();
+fn auth_metadata(priority: Option<&str>) -> IndexMap<String, Json> {
+    let mut entries = IndexMap::from([("max_iterations".to_owned(), number(0))]);
     if let Some(name) = priority {
         entries.insert("priority".to_owned(), text(name));
     }
     entries
 }
 
+// the record the logging path decodes, so a key's numeric metadata rides along with its priority
 pub(crate) fn logging_metadata(priority: Option<&str>) -> StandardLoggingMetadata {
-    StandardLoggingMetadata {
-        user_api_key_hash: None,
-        user_api_key_alias: None,
-        user_api_key_spend: None,
-        user_api_key_max_budget: None,
-        user_api_key_budget_reset_at: None,
-        user_api_key_user_spend: None,
-        user_api_key_user_max_budget: None,
-        user_api_key_team_spend: None,
-        user_api_key_team_max_budget: None,
-        user_api_key_org_id: None,
-        user_api_key_org_alias: None,
-        user_api_key_team_id: None,
-        user_api_key_project_id: None,
-        user_api_key_project_alias: None,
-        user_api_key_user_id: None,
-        user_api_key_user_email: None,
-        user_api_key_team_alias: None,
-        user_api_key_end_user_id: None,
-        user_api_key_request_route: None,
-        user_api_key_auth_metadata: Some(priority_entries(priority)),
-        spend_logs_metadata: None,
-        requester_ip_address: None,
-        user_agent: None,
-        requester_metadata: None,
-        requester_custom_headers: None,
-        prompt_management_metadata: None,
-        mcp_tool_call_metadata: None,
-        vector_store_request_metadata: None,
-        routing_decision: None,
-        applied_guardrails: None,
-        usage_object: None,
-        cold_storage_object_key: None,
-        team_alias: None,
-        team_id: None,
-        used_client_oauth_token: None,
-    }
+    let metadata = IndexMap::from([(
+        "user_api_key_auth_metadata".to_owned(),
+        Json::Object(auth_metadata(priority)),
+    )]);
+    get_standard_logging_metadata(Some(&metadata)).unwrap()
+}
+
+#[test]
+fn decoded_auth_metadata_keeps_json_values() {
+    let decoded = logging_metadata(Some("high")).user_api_key_auth_metadata;
+    let expected = IndexMap::from([
+        ("max_iterations".to_owned(), number(0)),
+        ("priority".to_owned(), text("high")),
+    ]);
+    assert_eq!(decoded, Some(expected));
 }
 
 pub(crate) fn policy(entries: &[(&str, f64)]) -> PriorityPolicy {
