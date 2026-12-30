@@ -247,6 +247,11 @@ async fn team_pattern_takes_the_provider_override() {
 #[rstest]
 #[case::fixed_row_with_its_provider("chat", "openai/gpt-4o", r#","custom_llm_provider":"openai""#)]
 #[case::wildcard_row_without_a_provider("openai/*", "openai/*", "")]
+#[case::wildcard_row_with_its_own_provider(
+    "openai/*",
+    "openai/*', custom_llm_provider: 'openai",
+    r#","custom_llm_provider":"openai""#
+)]
 #[tokio::test]
 async fn startup_row_serves_unless_a_wildcard_meets_a_provider(
     #[case] group: &str,
@@ -264,6 +269,67 @@ async fn startup_row_serves_unless_a_wildcard_meets_a_provider(
     let picked = target(&state).picker.pick(&request).unwrap();
     assert_eq!(picked.rpm, 7);
     assert_eq!(picked.litellm_model, "openai/gpt-4o");
+}
+
+#[tokio::test]
+async fn configured_provider_keeps_the_startup_wildcard() {
+    let upstream = answering();
+    let source = format!("model_list:
+  - model_name: 'openai/*'
+    model_info: {{id: wildcard}}
+    litellm_params: {{model: openai/*, custom_llm_provider: openai, ssl_verify: false, api_base: 'http://{}/v1', api_key: trusted, rpm: 7}}", upstream.address);
+    let state = state_from(&source, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    let mut request = named_request("openai/gpt-4o");
+    let user = Json::Text("os.environ/UNSET_USER".to_owned());
+    request.insert("user".to_owned(), user);
+    let assembled_request = request.clone();
+    let messages = &request["messages"];
+    let selection = Selection("openai/gpt-4o", messages, None, &request, None, None);
+    let selected = router.parts.routing.select(&selection).await.unwrap();
+    router
+        .parts
+        .clients
+        .update(&selected, &mut request)
+        .unwrap();
+    assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(0_u32)));
+    assert_eq!(target(&state).picker.pick(&request).unwrap().rpm, 7);
+    let handle = logging(0.0);
+    let answer = router
+        .acompletion(assembled_request, Some(&handle), None)
+        .await
+        .unwrap();
+    assert_provider_reply(answer, "wildcard");
+    let sent = upstream.finish().unwrap();
+    assert_eq!(sent.line, "POST /v1/chat/completions HTTP/1.1");
+    assert!(sent.body.contains(r#""user":"os.environ/UNSET_USER""#));
+}
+
+#[rstest]
+#[case::flag(r#","azure":true"#, "gpt-4o")]
+#[case::deployment_id(r#","deployment_id":"production""#, "production")]
+#[tokio::test]
+async fn azure_switch_overrides_the_wildcard_provider(
+    #[case] extra: &str,
+    #[case] deployment: &str,
+) {
+    let source = "model_list:
+  - model_name: 'openai/*'
+    model_info: {id: pattern}
+    litellm_params: {model: 'openai/*', api_base: 'https://example.openai.azure.com', api_key: trusted, drop_params: true}";
+    let state = state_from(source, &BTreeMap::new());
+    let mut request = attempt(&format!(
+        r#","model_info":{{"id":"pattern"}},"custom_llm_provider":"anthropic","api_base":"https://example.openai.azure.com","user":"os.environ/UNSET_USER"{extra}"#
+    ));
+    request.insert("model".to_owned(), Json::Text("gpt-4o".to_owned()));
+    let picked = target(&state).picker.pick(&request).unwrap();
+    assert_eq!(picked.drop_policy.drop_params, Some(true));
+    let Provider::Unsupported { model } = picked.provider else {
+        panic!("Azure leaves the OpenAI adapter");
+    };
+    assert_eq!(model, format!("azure/{deployment}"));
+    assert_eq!(picked.litellm_model, deployment);
 }
 
 #[tokio::test]

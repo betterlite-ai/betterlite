@@ -14,7 +14,6 @@ use betterlite_logging::logging_metadata::exception::{ExceptionFacts, failure_fa
 use betterlite_logging::logging_state::updates::update_environment_variables;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError, Provider};
-use betterlite_router::deployment_affinity::json::request_model_info;
 use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_router::router_observations::logged::model_info_id;
 use betterlite_sdk::call_setup::RequestMap;
@@ -27,6 +26,7 @@ use betterlite_sdk::call_wrapper::target::CallTarget;
 use secrecy::SecretString;
 use tokio::task::JoinError;
 
+use super::identity::r#override::overrides;
 use super::identity::{STARTUP_INDEX, position};
 use crate::app::inference::completion_target::targets::{Attempt, DeploymentPick};
 use crate::app::inference::completion_target::{Client, CompletionError};
@@ -168,18 +168,11 @@ impl DeploymentPick for ChatTarget {
         } else {
             wanted.and_then(|id| startup.iter().find(|row| row.model_id == id))
         };
-        // The merged kwargs carry the caller's custom_llm_provider over a wildcard row's, so the expanded model resolves again.
-        let team =
-            request_model_info(request).and_then(|info| text(info, "team_public_model_name"));
-        let mut picked = if let Some(found) = matching.filter(|row| {
-            let names = [row.model_group.as_str(), row.litellm_model.as_str()];
-            let wildcard = names.iter().chain(&team).any(|name| name.contains('*'));
-            text(request, "custom_llm_provider").is_none() || !wildcard
-        }) {
+        let mut picked = if let Some(found) = matching.filter(|row| !overrides(row, request)) {
             for_attempt(found, request)
         } else {
             let mut row = row_of(request, wanted);
-            let copy = self.renamed(request, &mut row.litellm_params.model);
+            let copy = self.resolution_kwargs(request, &mut row.litellm_params, matching);
             // An object without an id leaves generation to ChatDeployment, even when it is empty.
             if !matches!(request.get("model_info"), Some(Json::Object(_))) {
                 row.model_info.id = Some(self.direct_key(request, &row.litellm_params)?);
@@ -188,6 +181,11 @@ impl DeploymentPick for ChatTarget {
                 .resolve(&row, copy.as_ref().unwrap_or(request))
                 .map_err(|flaw| row_error(&self.client, &row.model_name, flaw, wanted.is_some()))?
         };
+        // A startup wildcard resolved again keeps the drop and request params of its config row.
+        if let Some(found) = matching {
+            picked.drop_policy.clone_from(&found.drop_policy);
+            picked.request_params.clone_from(&found.request_params);
+        }
         if wanted.is_some() {
             sdk::apply_timeout(request, &mut picked)?;
         }

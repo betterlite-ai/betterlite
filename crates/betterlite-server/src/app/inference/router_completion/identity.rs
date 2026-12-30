@@ -1,4 +1,5 @@
 pub(super) mod catalog;
+pub(super) mod r#override;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -10,7 +11,6 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::ptu_pricing::zeroed::{PtuZero, zeroed_ptu_pricing};
 use betterlite_models::ptu_pricing::{PtuInstantSource, PtuModelInfo};
-use betterlite_models::resolution::{ResolutionRequest, resolve};
 use betterlite_models::tiered_pricing::Scalar;
 use betterlite_openai::chat::MockSettings;
 use betterlite_openai::chat::deployment::ChatDeployment;
@@ -123,32 +123,6 @@ pub(super) fn position(request: &JsonObject) -> Option<usize> {
 }
 
 impl ChatTarget {
-    // get_llm_provider can rename the provider (claude-2 to anthropic_text) and strip a model prefix (cohere/x to x); only a rename copies the kwargs.
-    pub(super) fn renamed(&self, kw: &JsonObject, name: &mut Option<String>) -> Option<JsonObject> {
-        let asked = ResolutionRequest {
-            model: text(kw, "model").unwrap_or_default(),
-            custom_llm_provider: text(kw, "custom_llm_provider"),
-            api_base: None,
-            api_key: None,
-        };
-        if let Some(literal) = asked.custom_llm_provider
-            && let Ok(resolved) = self.rows.with_context(|context| resolve(&asked, context))
-        {
-            let slug = resolved.provider.slug();
-            let qualified = format!("{slug}/{}", resolved.model);
-            if ![qualified.as_str(), resolved.model.as_str()].contains(&asked.model) {
-                *name = Some(resolved.model);
-            }
-            if slug != literal {
-                let mut renamed = kw.clone();
-                let provider = Json::Text(slug.to_owned());
-                renamed.insert("custom_llm_provider".to_owned(), provider);
-                return Some(renamed);
-            }
-        }
-        None
-    }
-
     pub(super) async fn attempt_calls(
         &self,
         deployment: &ChatDeployment,
