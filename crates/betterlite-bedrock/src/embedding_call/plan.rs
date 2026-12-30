@@ -1,4 +1,5 @@
-use betterlite_http::url_path::quote_segment;
+use betterlite_error::error::{ErrorClass, details::ResponseDetails};
+use betterlite_http::url_path::{encode_segment, quote_segment};
 use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 
@@ -12,6 +13,7 @@ use crate::aws_settings::{AUTHENTICATION_PARAMS, bedrock_bearer_token};
 use crate::bedrock_embedding_io::credentials::{
     CredentialRequest, LoadedCredentials, ManagedRegionWorker, load_credentials,
 };
+use crate::bedrock_embedding_io::error::EmbeddingIoError;
 use crate::credentials::CredentialSource;
 use crate::image_models::params::Params;
 use crate::marengo_embeddings::request::{TransformRequest, transform_request as marengo_request};
@@ -109,7 +111,15 @@ fn select(
     let unencoded_id = optional_string(&mut call.optional_params, "model_id")?
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| call.model.to_owned());
-    let model_id = quote_segment(&unencoded_id);
+    let asynchronous = call.model.contains("async_invoke/");
+    let model_id = if asynchronous {
+        quote_segment(&unencoded_id)
+    } else {
+        encode_segment(&unencoded_id, "model_id").map_err(|error| {
+            let details = ResponseDetails::for_provider(error.to_string(), None, "bedrock");
+            EmbeddingIoError::Handler(ErrorClass::BadRequest(Box::new(details)))
+        })?
+    };
     // the loaded region is the explicit one LiteLLM hands to its region resolver
     let region = llm_region_name(LlmRegion {
         explicit: Some(&loaded.region),
@@ -119,12 +129,7 @@ fn select(
         environment_region: None,
         session_region: None,
     })?;
-    let asynchronous = call.model.contains("async_invoke/");
-    let model = if asynchronous {
-        call.model.replacen("async_invoke/", "", 1)
-    } else {
-        call.model.to_owned()
-    };
+    let model = call.model.replacen("async_invoke/", "", 1);
     let provider = embedding_provider(&model).ok_or_else(|| EmbeddingCallError::Provider {
         model: model.clone(),
     })?;
