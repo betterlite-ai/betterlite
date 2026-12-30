@@ -16,7 +16,7 @@ use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::edenai_common::RESPONSE_COST_HEADER;
 use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Object};
-use betterlite_openai::stream::SseParser;
+use betterlite_openai::stream::{SseError, SseParser};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use futures_util::{TryStreamExt as _, stream};
@@ -452,4 +452,14 @@ async fn eden_stream_relays_a_near_limit_event_that_grows_when_normalized() {
     assert_eq!(usage["cost"].as_f64(), Some(0.5_f64));
     assert_eq!(decoded["choices"][0]["delta"]["content"], padding.as_str());
     assert_eq!(done.as_slice(), b"[DONE]");
+}
+
+#[test]
+fn eden_stream_parser_keeps_the_provider_cap() {
+    let at_cap = vec![b'a'; 0x0010_0000];
+    SseParser::provider().push(&at_cap).unwrap();
+    let over = vec![b'a'; 0x0010_0001];
+    let refused = SseParser::provider().push(&over);
+    assert!(matches!(refused, Err(SseError::TooLarge)));
+    SseParser::default().push(&over).unwrap();
 }
