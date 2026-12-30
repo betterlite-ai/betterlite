@@ -1,0 +1,115 @@
+id: B10712
+title: Keep MCP tool routes, handlers and DCR credentials consistent across overlapping config loads
+description: |-
+  McpRegistry::load_servers_from_config exposes each configured server
+  before fetching its OpenAPI spec. B10693's publish_config_tools waits
+  for the whole load. A new docs prefix can redirect lookup of docs-read
+  to a configured server while the handler still calls a database server.
+  Reconcile existing owners against the combined registry as each
+  definition becomes visible. Before loading the next entry, publish
+  each successful spec's handlers together with both spellings of each
+  route (bare and prefixed).
+
+  ConfigLoad::invalidate records the latest origin before the registry
+  write. An older load can still match the installed definition and
+  restore handlers in that gap. Assign the registration generation at
+  the actual write and retire the previous upstream's handlers in the
+  same critical section. Publish a spec only while its generation is
+  current for that server ID, even if a later definition looks identical.
+
+  LiteLLM hydrates the original server object after looking up a stored
+  dynamic client registration (DCR). Both config loading and database
+  reload can write a stale server clone back by ID. Discard the result
+  if the registration changed or now has an explicit client_id. Otherwise
+  update only client_id, client_secret and token_endpoint_auth_method.
+scope:
+  paths:
+    - crates/betterlite-server-ops/src/server_registries/mcp.rs
+    - crates/betterlite-server-ops/src/server_registries/mcp/ports.rs
+    - crates/betterlite-server-ops/src/server_registries/mcp/parts.rs
+    - crates/betterlite-server-ops/src/server_registries/mcp/tests.rs
+    - crates/betterlite-server-ops/src/server_registries/mcp/tests/**
+    - crates/betterlite-mcp/src/tool_registry/registry.rs
+    - crates/betterlite-mcp/src/tool_registry/tests.rs
+    - crates/betterlite-mcp/src/tool_registry/tests/**
+    - crates/betterlite-mcp/src/registry_reload/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2377-L2381
+    why: Database rows overlay configured servers with the same ID in the lookup registry.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2415-L2416
+    why: The manager visits configured servers in mapping order.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2682-L2697
+    why: The manager replaces the definition immediately after invalidation and awaits its spec before advancing.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2758-L2768
+    why: The fetch can suspend before registration uses the supplied server's prefix and base URL.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2837-L2862
+    why: Each handler captures its upstream URL and registers alongside both tool name mappings.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/tool_registry.py#L37-L49
+    why: Registration replaces the handler returned for that exact tool name.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L6726-L6737
+    why: Dispatch resolves the mapped name against the current prefix index.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2703-L2719
+    why: Config hydration passes each server object directly to the asynchronous lookup.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L6901
+    why: Database reload also hydrates configured servers.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/discoverable_endpoints.py#L1450-L1461
+    why: An explicit client_id skips the lookup and the result applies to the original object.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/discoverable_endpoints.py#L1412-L1419
+    why: A usable stored client updates just the client ID, secret and endpoint authentication method.
+dod:
+  - text: >-
+      config_publishes_each_spec starts with a database server serving
+      docs-read. Load a different ID under docs with read and search,
+      followed by a second entry. Pause each spec in turn. During the
+      first fetch confirm the configured server is visible, read and
+      docs-read still resolve to the database ID and docs-read calls
+      that upstream. During the second fetch verify
+      search and docs-search already resolve to the configured ID and
+      docs-search calls its upstream. Check both read spellings resolve
+      to the same ID and docs-read calls exactly that server.
+    proof: [per-spec]
+  - text: >-
+      config_generation_guards_tools lets an older load attempt to
+      publish docs-read after a replacement invalidates the same ID
+      but before it writes the new URL. Delay the replacement spec.
+      Once the new URL is visible, verify the old handler and both
+      routes are gone. Retry the older publication and verify a call
+      to docs-read cannot reach the old upstream while the fetch waits.
+      Release the spec and check both routes and a call to docs-read
+      reach the replacement with zero calls to the old URL.
+    proof: [installed-generation]
+  - text: >-
+      dcr_respects_replacement pauses a stored-client lookup during
+      config load. Complete another load for that ID with a new URL,
+      explicit client_id and different operation. Return valid stored
+      credentials and finish the first load. Verify the replacement's
+      URL, credentials, routes and callable handler survive and the old
+      operation stays retired. For a matching registration, change an
+      unrelated field during lookup and verify it survives while all
+      three credential fields hydrate.
+    proof: [dcr-replacement]
+checks:
+  optional: []
+  commands:
+    - id: per-spec
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^server_registries::mcp::tests::config_publishes_each_spec$/)'
+      why: Checking after the final spec returns misses dispatch through a stale handler during the load.
+    - id: installed-generation
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^server_registries::mcp::tests::config_generation_guards_tools$/)'
+      why: A stale publication can land between retirement and the replacement write even when the final handler is correct.
+    - id: dcr-replacement
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^server_registries::mcp::tests::dcr_respects_replacement$/)'
+      why: A lookup that completes immediately cannot expose a stale write over a replacement.
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - Preserve B10693's database shadowing, routing precedence and handling of failed spec refreshes.
+  - B10710 owns prefix reservations and OAuth discovery across reloads.
+  - Leave OpenAPI parsing, DCR persistence and credential decryption unchanged.
+pitfalls:
+  - Reuse delayed_document and the counted upstream fixture in server_registries/mcp/tests. Synchronize on requests instead of sleeps.
+  - Two loads can invalidate in the opposite order from their writes. Comparing URLs alone also misses a refreshed spec at the same URL.
+  - Keep registry guards out of network and store awaits. Routing a live load through ConfigLoader's whole-server hydration can bypass a guarded merge in registry_reload/hydrate.rs.
+budget: {max_changed_lines: 350, max_new_expects: 0}
+review_level: security

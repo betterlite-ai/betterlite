@@ -9,7 +9,7 @@ config: |
       litellm_params: {model: openai/route-fast-upstream, api_base: "{{upstream}}", api_key: oracle-key}
     - model_name: route-smart
       litellm_params: {model: openai/route-smart-upstream, api_base: "{{upstream}}", api_key: oracle-key}
-env: {}
+env: {ORACLE_CASE_GROUP: ui-routing-settings-non-admin-writes-denied}
 upstream: []
 database:
   seed:

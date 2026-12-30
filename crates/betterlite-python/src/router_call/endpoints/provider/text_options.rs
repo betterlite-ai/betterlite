@@ -1,6 +1,6 @@
 pub(in crate::router_call::endpoints) mod bounds;
 mod mapping;
-use super::fields::{argument, header_values, opt_text, take_map};
+use super::fields::{argument, header_values, opt_text, take_map, text_at};
 use super::{EndpointError, GenericError, Json, RequestMap, convert};
 use crate::completion::ports::SessionTimeouts;
 use crate::moderation::convert::{SettingsWire, TextArguments, TextCallWire};
@@ -20,6 +20,8 @@ use betterlite_openai::agent_and_diffusion_hosts::inception_fim::SUPPORTED_PARAM
 use betterlite_openai::fireworks_ai_text_completion::extra_body::map_extra_body_params;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::text_completion_policy::SUPPORTED_PARAMS;
+use betterlite_openai::text_completion_transport::stream::TEXT_COMPLETION_PROVIDER;
+use betterlite_router_ports::completion_ports::clients::TEXT_PRICING;
 use betterlite_sdk::completion_request::{
     call::PreparedTimeout,
     ports::{CompletionTimeout as _, TimeoutRequest},
@@ -52,6 +54,40 @@ pub(super) fn project_prompt(args: &mut RequestMap) -> Result<Option<Vec<Json>>,
     Ok(Some(vec![original]))
 }
 
+pub(super) fn target<'model>(
+    model: &'model str,
+    custom: Option<&'model str>,
+    session: &TextSession,
+) -> (&'model str, &'model str) {
+    let (prefix, suffix) = model.split_once('/').unwrap_or(("openai", model));
+    let selected = custom.unwrap_or(prefix);
+    let bare = if prefix == selected { suffix } else { model };
+    let provider = match selected {
+        "openai" if !session.capabilities.chat_models.contains(bare) => TEXT_COMPLETION_PROVIDER,
+        other => other,
+    };
+    (provider, bare)
+}
+
+pub(super) fn stream_billing(
+    args: &mut RequestMap,
+) -> Result<Option<(RequestMap, RequestMap)>, GenericError> {
+    let Some(prices) = take_map(args, TEXT_PRICING)? else {
+        return Ok(None);
+    };
+    let drops = names(args, "additional_drop_params")?;
+    if drops.iter().any(|key| key == "stream") {
+        return Ok(None);
+    }
+    let mut options = RequestMap::new();
+    if !drops.iter().any(|key| key == "service_tier")
+        && let Some(tier) = text_at(args, "service_tier")?
+    {
+        options.insert("service_tier".to_owned(), Json::Text(tier));
+    }
+    Ok(Some((prices, options)))
+}
+
 pub(in crate::router_call::endpoints) async fn prepare(
     mut args: RequestMap,
     session: &TextSession,
@@ -64,13 +100,7 @@ pub(in crate::router_call::endpoints) async fn prepare(
     if !model.contains('/') {
         custom.get_or_insert_with(|| "openai".to_owned());
     }
-    let (prefix, suffix) = model.split_once('/').unwrap_or(("openai", model));
-    let selected = custom.as_deref().unwrap_or(prefix);
-    let bare = if prefix == selected { suffix } else { model };
-    let provider = match selected {
-        "openai" if !session.capabilities.chat_models.contains(bare) => "text-completion-openai",
-        other => other,
-    };
+    let (provider, bare) = target(model, custom.as_deref(), session);
     let fields = &mut arguments.extra;
     arguments.timeout = deadline(requested.as_ref(), fields, provider)?;
     let (mut filtered, mut options) =
@@ -149,7 +179,9 @@ async fn filter(
     stream: &mut Option<bool>,
 ) -> Result<(RequestMap, Object), GenericError> {
     fields.shift_remove("engine");
-    fields.shift_remove("prompt_cache_retention");
+    if provider != "openai" {
+        fields.shift_remove("prompt_cache_retention");
+    }
     let paths = names(fields, "additional_drop_params")?;
     if paths.iter().any(|name| name == "stream") {
         *stream = None;
@@ -186,7 +218,8 @@ async fn split_options(
     model: &str,
     session: &TextSession,
 ) -> Result<(RequestMap, Object), GenericError> {
-    let typed = match provider {
+    let typed: &[&str] = match provider {
+        "openai" => &[],
         "text-completion-inception" => FIM,
         _ => &SUPPORTED_PARAMS,
     };
@@ -208,7 +241,7 @@ async fn split_options(
     Ok((convert(&filtered)?, passthrough))
 }
 
-fn names(fields: &RequestMap, key: &str) -> Result<Vec<String>, GenericError> {
+pub(super) fn names(fields: &RequestMap, key: &str) -> Result<Vec<String>, GenericError> {
     match fields.get(key) {
         None | Some(Json::Null) => Ok(Vec::new()),
         Some(value) => convert(value),

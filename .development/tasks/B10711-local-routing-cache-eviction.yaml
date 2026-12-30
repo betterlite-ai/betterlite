@@ -1,0 +1,168 @@
+id: B10711
+title: Match local routing cache eviction and preserve cooldowns across replica clock skew
+description: |-
+  B10700 reads the catalog, the named group's minimum and the catalog
+  again on embedding exhaustion. A lost local entry can change both
+  Retry-After and the error type while its Redis read is still reserved.
+  Fix LocalTier in routing_read_batch/local.rs. Use B10700's local.rs
+  through 32f05512f0e as a starting point for the two bounded collections.
+
+  Keep the default 200 entries. Before each write, including an overwrite,
+  prune deadlines at or before the reader's current time. If still full,
+  evict the resident with the earliest expiry. Preserve promotion order
+  when a batch shares one deadline. A hit leaves the deadline alone.
+  Replace a surviving key's value without extending its expiry. A key
+  evicted before its own write gets a fresh expiry. Apply this order to
+  backfill, apply and local cooldown writes. Return the whole merged
+  batch even when only part fits. Stay bounded on an empty shared reply.
+
+  Cap Redis read reservations at 1,000 by default. In prepare,
+  reserve each due miss in request order. At capacity drop the oldest
+  insertion before each assignment, including renewals. A surviving key
+  keeps its position. The next miss in the same batch sees that eviction.
+  Restore prior times in reservation order on release. Respect both
+  configured capacities, including zero, and the existing read interval.
+
+  A promoted cooldown's timestamp determines its own deadline. Use the
+  reader's clock for eviction. Correcting a resident's TTL can replace
+  its own slot without pruning other keys. Keep the existing cooldown
+  correction threshold and cap. Change Cargo.toml and Cargo.lock only
+  if the ordered storage needs a dependency.
+
+  Add individual Rust tests in routing_read_batch/tests/boundaries.rs.
+  Use the injected clock and interleave writes between prepare and apply
+  to reproduce a pending read without sleeps. Put the HTTP test in
+  routes/embeddings/tests/routing.rs using B10700's FakeRedis replicas.
+scope:
+  paths:
+    - crates/betterlite-router/src/routing_read_batch/local.rs
+    - crates/betterlite-router/src/routing_read_batch/tests/boundaries.rs
+    - crates/betterlite-router/Cargo.toml
+    - Cargo.lock
+    - crates/betterlite-server/src/routes/embeddings/tests/routing.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/in_memory_cache.py#L28-L38
+    why: The memory tier defaults to 200 entries and a 600-second TTL.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/in_memory_cache.py#L93-L97
+    why: A read at the exact deadline can still return the entry.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/in_memory_cache.py#L119-L141
+    why: The cache clock drives pruning before the earliest live expiry is evicted for space.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/in_memory_cache.py#L148-L177
+    why: Each set evicts first and assigns a deadline only if the key needs one.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/in_memory_cache.py#L211-L221
+    why: Reading a live value leaves its place in the expiry heap intact.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/dual_cache.py#L40-L49
+    why: The bounded ordered dictionary pops its first key before assignment.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/dual_cache.py#L312-L325
+    why: Each due miss immediately updates the reservations seen by later keys.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/dual_cache.py#L341-L347
+    why: Rollback removes new reservations and restores prior times in order.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/dual_cache.py#L370-L383
+    why: The merged result survives the sequence of individual memory writes.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13056-L13065
+    why: The router consults cooldowns before handling an exhausted pool.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/cooldown_handlers.py#L499-L503
+    why: The initial read includes deployments outside the requested group.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/cooldown_cache.py#L147-L166
+    why: A short promotion replaces its own cache entry using the remaining lifetime.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/cooldown_cache.py#L177-L185
+    why: The reader supplies one current time for all records in the result.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/handle_error.py#L78-L97
+    why: The error handler reads the named minimum before collecting cooling IDs again.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/cooldown_cache.py#L206-L223
+    why: The minimum uses the stored duration even when only one second remains.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L977-L982
+    why: Every named ID must still be cooling for all_deployments_in_cooldown.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L3621-L3623
+    why: The positive delay supplies the Retry-After header.
+dod:
+  - text: >-
+      entry_promotion_order promotes z, b, a in one batch at a fixed
+      time with capacity two. Assert apply returns all three values in
+      request order and only b and a remain. On a fresh tier backfill
+      z and b, read z, then backfill a. Assert the same survivors.
+    proof: [entry-order, routing-reads]
+  - text: >-
+      reservation_order reserves z and b at one instant with room for
+      two. Within the interval prepare a, z, b together. Assert all
+      three are due in that order and only z and b remain reserved.
+    proof: [reservation-order, routing-reads]
+  - text: >-
+      reservation_renewal reserves z then b with room for three. Renew
+      z when due, add a, then renew b at capacity. Assert z was dropped
+      and b still precedes a. Refill with z and release the pending b
+      renewal. Assert the order is a, z, b and b has its original time.
+    proof: [reservation-renewal]
+  - text: >-
+      earliest_resident_expires fills two slots with deadlines 40 then
+      14. At time 3 insert a third entry expiring at 7. Assert the
+      resident expiring at 14 alone was evicted and the new entry stays.
+    proof: [expiry-victim]
+  - text: >-
+      write_during_shared_miss starts at time 3 with 200 promoted
+      cooldowns, z0 expiring at 11 and z1 through z199 at 37. Prepare
+      a shared read for missing key a, write a locally for 20 seconds
+      while the read is pending, then apply an empty reply.
+      Assert z0 is gone, a remains and exactly 200 entries survive.
+    proof: [shared-miss, router-caches]
+  - text: >-
+      overwrite_at_capacity repeats the pending miss with a four-second
+      write for a. Assert z0 is already gone. Overwrite z1 for 41 seconds
+      before the reply. Assert a is now gone, z1 has the new value and
+      still expires at 37, and the empty reply leaves 199 entries.
+    proof: [capacity-overwrite]
+  - text: >-
+      skewed_cooldown_clocks puts the requested group's only private
+      deployment first in catalog order. Write its shared four-second
+      cooldown at time 0, then an unrelated group's 37-second cooldown
+      at time 5. Hold the cold reader at time 3. As a teamless caller,
+      POST /v1/embeddings twice within the one-second read interval.
+      Assert HTTP 429, Retry-After 4 and all_deployments_in_cooldown
+      both times. Check the named entry still expires locally at 4.
+    proof: [reader-clock, gateway-embeddings, router-caches]
+checks:
+  optional: []
+  commands:
+    - id: entry-order
+      run: cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^routing_read_batch::tests::boundaries::entry_promotion_order$/)'
+      why: Sorting the keys would evict a even though it was promoted last.
+    - id: reservation-order
+      run: cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^routing_read_batch::tests::boundaries::reservation_order$/)'
+      why: Trimming only after prepare suppresses both newly eligible reads.
+    - id: reservation-renewal
+      run: cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^routing_read_batch::tests::boundaries::reservation_renewal$/)'
+      why: Refreshing insertion order on assignment changes the next victim.
+    - id: expiry-victim
+      run: cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^routing_read_batch::tests::boundaries::earliest_resident_expires$/)'
+      why: The oldest resident and the incoming value both differ from the correct victim.
+    - id: shared-miss
+      run: cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^routing_read_batch::tests::boundaries::write_during_shared_miss$/)'
+      why: No shared value arrives to trigger another insertion that could hide an overflow.
+    - id: capacity-overwrite
+      run: cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^routing_read_batch::tests::boundaries::overwrite_at_capacity$/)'
+      why: A single trim after both writes loses only a and incorrectly retains z0.
+    - id: reader-clock
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::embeddings::tests::routing::skewed_cooldown_clocks$/)'
+      why: Pruning at time 5 loses the named cooldown and returns 5 and rate_limit_error.
+    - id: routing-reads
+      run: cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^routing_read_batch::tests::/) | test(/^cooldown_state::tests::/)'
+      why: Keep read throttling, cancellation, local hits and TTL correction intact.
+    - id: gateway-embeddings
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::embeddings::tests::/) | test(/^server::chat_setup::provider_call::embedding::tests::/)'
+      why: Preserve B10700's exhaustion responses and the existing embedding routes.
+    - id: router-caches
+      run: cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^router_caches::tests::services::/)'
+      why: Check the shared cooldown service used by other router callers.
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - B10700 owns catalog selection, the sequence of cooldown reads and the HTTP error mapping.
+  - Leave Redis transport, shared storage limits, health checks and routing policy unchanged.
+pitfalls:
+  - A BTreeMap breaks equal-time ties by key and hides the order of writes within a batch.
+  - An LRU cache that moves a key on every hit changes the next victim even though its deadline stayed fixed.
+  - Read expiry uses a strict comparison while writes prune at the deadline.
+  - Using the incoming CooldownRecord.timestamp as now during TTL correction lets a fast writer expire another deployment.
+budget: {max_changed_lines: 250, max_new_expects: 0}
+review_level: standard
