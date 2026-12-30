@@ -3,18 +3,16 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use betterlite_anthropic::credentials::AnthropicSettings;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
+use rstest::rstest;
 use secrecy::ExposeSecret;
 
-use super::{
-    AnthropicBases, environment, legacy_defaults, option_defaults, request_flags, settings,
-};
+use super::{AnthropicBases, environment, legacy_defaults, option_defaults, request_flags};
 use crate::anthropic_dispatch::tests::gateway::support::{environment_secrets, live_runtime};
 
 fn config(lookup: &[(&str, &str)], yaml: &str) -> Config {
@@ -29,26 +27,13 @@ fn config(lookup: &[(&str, &str)], yaml: &str) -> Config {
     .expect("the test config loads")
 }
 
-// validate_environment's ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN reads happen per call, never at load
-#[test]
-fn the_settings_hold_no_load_time_key_or_token() {
-    let config = config(
-        &[
-            ("ANTHROPIC_API_KEY", "sk-anthropic"),
-            ("ANTHROPIC_AUTH_TOKEN", "auth-token"),
-            ("ANTHROPIC_BASE_URL", "https://anthropic.example"),
-        ],
-        "litellm_settings:\n  use_bearer_for_custom_base: true\n",
-    );
-    let settings = settings(&config);
-    assert!(settings.api_key.is_none());
-    assert!(settings.auth_token.is_none());
-    assert_eq!(settings.api_base, "https://anthropic.example");
-    assert!(settings.use_bearer_for_custom_base);
-    assert_eq!(
-        settings.anthropic_version,
-        AnthropicSettings::default().anthropic_version
-    );
+// the key, the token and the base are read per call, so only the bearer opt-in is kept from load
+#[rstest]
+#[case::opted_in("litellm_settings:\n  use_bearer_for_custom_base: true\n", true)]
+#[case::default("litellm_settings: {}\n", false)]
+fn the_bases_keep_the_bearer_opt_in(#[case] yaml: &str, #[case] expected: bool) {
+    let bases = AnthropicBases::new(&config(&[], yaml));
+    assert_eq!(bases.use_bearer_for_custom_base, expected);
 }
 
 #[test]

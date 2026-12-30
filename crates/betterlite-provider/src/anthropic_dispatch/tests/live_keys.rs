@@ -21,6 +21,8 @@ const API_BASE: &str = "ANTHROPIC_API_BASE";
 const BASE_URL: &str = "ANTHROPIC_BASE_URL";
 const DISABLE_SUFFIX: &str = "LITELLM_ANTHROPIC_DISABLE_URL_SUFFIX";
 const AUTH_TOKEN: &str = "ANTHROPIC_AUTH_TOKEN";
+const OAUTH: &str = "Bearer sk-ant-oat01-live";
+const PLAIN: &str = "Bearer plain-token";
 
 type Map = Arc<AsyncMutex<BTreeMap<String, String>>>;
 
@@ -315,5 +317,39 @@ async fn live_caller_authorization_decides_the_manager_read(
         .await
         .unwrap();
     live.harness.requests().await;
+    assert_eq!(*live.reader.reads.lock().unwrap(), reads);
+}
+
+// headers then extra_headers, in the order LiteLLM merges them; the first authorization in any casing decides
+#[rstest]
+#[case::oauth_first(OAUTH, PLAIN, &[], None)]
+#[case::plain_first(PLAIN, OAUTH, &[API_KEY], Some("vault-key"))]
+#[tokio::test]
+async fn live_first_authorization_in_any_casing_decides(
+    #[case] first: &str,
+    #[case] second: &str,
+    #[case] reads: &[&str],
+    #[case] api_key: Option<&str>,
+) {
+    let mut live = live_harness(&[API_KEY], 1).await;
+    live.reader
+        .answers
+        .lock()
+        .unwrap()
+        .insert(API_KEY.to_owned(), "vault-key".to_owned());
+    let base = live.harness.base.clone();
+    live.environment
+        .lock()
+        .await
+        .insert(API_BASE.to_owned(), base);
+    let body = format!(
+        r#"{{"model":"claude-3-haiku-20240307","messages":[{{"role":"user","content":"hi"}}],"headers":{{"authorization":"{first}"}},"extra_headers":{{"Authorization":"{second}"}}}}"#
+    );
+    support::complete(&live.harness, support::chat(&body))
+        .await
+        .unwrap();
+    let requests = live.harness.requests().await;
+    assert_eq!(requests[0].header("authorization"), Some(first));
+    assert_eq!(requests[0].header("x-api-key"), api_key);
     assert_eq!(*live.reader.reads.lock().unwrap(), reads);
 }
