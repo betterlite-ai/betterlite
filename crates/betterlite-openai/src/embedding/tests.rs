@@ -73,8 +73,8 @@ fn similarity_ids_are_independent_of_batch_positions() {
 }
 
 #[rstest::rstest]
-#[case::above_u32(0x1_0000_0000)]
-#[case::with_low_bits(0x1_0000_0009)]
+#[case::above_u32(0x0001_0000_0000)]
+#[case::with_low_bits(0x0001_0000_0009)]
 #[case::maximum(u64::MAX)]
 fn embedding_response_round_trips_wide_indices(#[case] index: u64) {
     let wire = format!(

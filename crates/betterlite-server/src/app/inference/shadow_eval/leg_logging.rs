@@ -73,8 +73,8 @@ impl LegLogging {
             state
                 .litellm_params
                 .insert("litellm_call_id".to_owned(), call_id.clone());
-            arguments.insert("litellm_call_id".to_owned(), call_id);
-        }
+            arguments.insert("litellm_call_id".to_owned(), call_id)
+        };
         Ok(handle)
     }
 
