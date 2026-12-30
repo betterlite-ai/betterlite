@@ -3,7 +3,8 @@ use super::retry;
 use super::target::CompletionTarget;
 use super::{mock_pricing, request};
 use crate::call_setup::RequestMap;
-use crate::call_setup::correlation::{CallOutcome, ChatStream};
+use crate::call_setup::correlation::CallOutcome;
+use crate::call_setup::correlation::ChatStream;
 use crate::call_wrapper::error::CallError;
 use crate::call_wrapper::state::LoggingHandle;
 use crate::call_wrapper::target::CallTarget;
@@ -15,14 +16,12 @@ use async_trait::async_trait;
 use betterlite_context::agentic_callback::AgenticCallback;
 use betterlite_core::api::chat_agentic_loop::fake_stream::FakeStreamPort;
 use betterlite_core::mock::chat::assembled_usage as assemble;
-use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_models::request_pricing::entry::{build_custom_pricing_entry, router_deployment_id};
-use betterlite_models::source::CatalogStore;
+use betterlite_models::{call_helpers::headers::AdditionalHeaders, source::CatalogStore};
 use betterlite_openai::completion_chat_bridge::answer::chat_completion_body;
 use betterlite_openai::text_completion_response::CompletionResponse;
-use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
-use betterlite_streaming::provider_chunk_decode::wrapper::StreamWrapper as Wrap;
+use betterlite_streaming::provider_chunk_decode::{chunk, wrapper::StreamWrapper as Wrap};
 use betterlite_streaming::stream_chunk_shaping::records::{self, JsonValue, StreamChunk as Chunk};
 use betterlite_streaming::stream_chunk_shaping::{creation, usage_totals::calculate_total_usage};
 use std::iter::from_fn;
@@ -211,11 +210,11 @@ pub(crate) fn provider_of(prepared: &PreparedCompletion) -> Option<&str> {
         PreparedCompletion::Fallbacks(_) | PreparedCompletion::ModelList(_) => None,
     }
 }
-type Chat = Result<CallOutcome, CompletionCallError>;
+type Chat<T = CallOutcome> = Result<T, CompletionCallError>;
 pub(super) async fn chunk_mock(mut api: Wrap, call: &MockCall, raw: &Json, is_async: bool) -> Chat {
     let provider = call.call.custom_llm_provider.as_deref().unwrap_or("openai");
     let source = serde_json::from_value(serde_json::to_value(raw)?)?;
-    let delta = supplied_chunk(&mut api, source, provider, is_async)?;
+    let delta = shape(&mut api, source, provider, is_async)?;
     let hidden = api.shaper.progress.sent_last_chunk && !api.has_stream_options;
     let stream = delta.map(Ok).into_iter().chain(from_fn(|| api.finish()));
     let mut chunks = stream.collect::<Result<Vec<_>, _>>()?;
@@ -249,9 +248,8 @@ pub(super) async fn chunk_mock(mut api: Wrap, call: &MockCall, raw: &Json, is_as
         additional_headers: AdditionalHeaders::new(),
     }))
 }
-type Visible = Result<Option<Chunk>, CompletionCallError>;
-fn supplied_chunk(state: &mut Wrap, raw: JsonValue, provider: &str, is_async: bool) -> Visible {
-    let mut visible = state.push(&ProviderChunk::Json(Box::new(raw)))?;
+fn shape(state: &mut Wrap, raw: JsonValue, provider: &str, is_async: bool) -> Chat<Option<Chunk>> {
+    let mut visible = state.push(&chunk::ProviderChunk::Json(Box::new(raw)))?;
     if provider != "openai" {
         state.shaper.model = format!("{provider}/{}", state.shaper.model);
     }
@@ -293,8 +291,6 @@ async fn bill_usage(history: Vec<Chunk>, call: &MockCall, hidden: bool, provider
         }
         Ok(Some(serde_json::from_value(serde_json::to_value(usage)?)?))
     });
-    jobs.join_next()
-        .await
-        .and_then(Result::ok)
-        .unwrap_or(Ok(None))
+    let result = jobs.join_next().await.and_then(Result::ok);
+    result.unwrap_or(Ok(None))
 }

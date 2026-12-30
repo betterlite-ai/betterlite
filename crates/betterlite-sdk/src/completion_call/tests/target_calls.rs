@@ -6,6 +6,8 @@ use betterlite_error::error::class_message;
 use betterlite_http::error::HttpError;
 use betterlite_models::billed_tokens::BilledTokenError;
 use betterlite_models::decisions::Json;
+use betterlite_models::price_lookup::PriceRecord;
+use betterlite_models::source::CatalogStore;
 use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError;
 use betterlite_streaming::provider_chunk_decode::wrapper::WrapperError;
 use betterlite_streaming::stream_chunk_shaping::records::{
@@ -22,8 +24,8 @@ use crate::call_setup::correlation::CallOutcome;
 use crate::call_wrapper::error::{CallError, class_name, class_status};
 use crate::call_wrapper::target::CallTarget as _;
 use crate::completion_call::error::{CompletionCallError, into_call_error};
-use crate::completion_call::request;
 use crate::completion_call::target::MAX_MODEL_LIST_DEPLOYMENTS;
+use crate::completion_call::{mock_pricing, request};
 use crate::completion_request::args::JsonObject;
 use crate::completion_request::call::{
     MockCall, ModelListCall, PreparedCall, PreparedCompletion, PreparedTimeout,
@@ -329,11 +331,19 @@ async fn supplied_cache_breakdown(
 }
 
 fn check_cost(chunk: &StreamChunk, amount: i64, scale: u32) {
-    let cost = chunk.usage.as_ref().unwrap().cost.as_ref().unwrap();
-    assert_eq!(
-        resolve_provider_reported_cost(cost),
-        Some(Decimal::new(amount, scale))
-    );
+    let usage = chunk.usage.as_ref().unwrap();
+    let cost = resolve_provider_reported_cost(usage.cost.as_ref().unwrap());
+    assert_eq!(cost, Some(Decimal::new(amount, scale)));
+}
+
+#[test]
+fn groq_searches_and_opens() {
+    let first = serde_json::from_str(r#"{"model":"groq/openai/gpt-oss-120b"}"#).unwrap();
+    let tools = r#"{"server_tool_use":{"web_search_requests":2,"browser_open_requests":3}}"#;
+    let mut usage = serde_json::from_str(tools).unwrap();
+    let rates = (None, PriceRecord::new(), None);
+    mock_pricing::price(&mut usage, &first, &CatalogStore::bundled(), rates).unwrap();
+    assert_eq!(usage.cost, Some(Decimal::new(13, 3)));
 }
 
 #[tokio::test]
@@ -462,17 +472,20 @@ async fn empty_delta_still_closes_without_usage(#[values(true, false)] sync: boo
     assert!(chunks[1].usage.is_none());
 }
 
+fn usage_request(choices: &str) -> RequestMap {
+    let mut chunk = request(r#"{"object":"chat.completion.chunk","id":"sample"}"#);
+    let usage = json(r#"{"prompt_tokens":21,"completion_tokens":13,"total_tokens":34}"#);
+    chunk.insert("usage".to_owned(), usage);
+    chunk.insert("choices".to_owned(), json(choices));
+    let mut call = supplied_request(Json::Object(chunk));
+    include_usage(&mut call);
+    call
+}
+
 #[tokio::test]
 async fn supplied_usage_moves_to_the_last_chunk() {
     let harness = Harness::new();
-    let mut call = supplied_request(json(
-        r#"{
-        "object":"chat.completion.chunk","id":"sample",
-        "usage":{"prompt_tokens":21,"completion_tokens":13,"total_tokens":34},
-        "choices":[{"index":0,"delta":{"content":"part"}}]
-    }"#,
-    ));
-    include_usage(&mut call);
+    let call = usage_request(r#"[{"index":0,"delta":{"content":"part"}}]"#);
     let chunks = mock_chunks(harness.target().call(call.clone(), None).await.unwrap());
     assert_eq!(chunks.len(), 3);
     assert_eq!(chunks[0].choices[0].delta.content.as_deref(), Some("part"));
@@ -509,13 +522,7 @@ async fn supplied_finish_error_names_the_cause() {
 #[tokio::test]
 async fn usage_alone_is_suppressed_until_the_end() {
     let harness = Harness::new();
-    let mut call = supplied_request(json(
-        r#"{
-        "object":"chat.completion.chunk","id":"sample","choices":[],
-        "usage":{"prompt_tokens":21,"completion_tokens":13,"total_tokens":34}
-    }"#,
-    ));
-    include_usage(&mut call);
+    let call = usage_request("[]");
     let chunks = mock_chunks(harness.target().call(call, None).await.unwrap());
     assert_eq!(chunks.len(), 2);
     assert_eq!(chunks[0].choices[0].finish_reason.as_deref(), Some("stop"));
@@ -604,19 +611,12 @@ async fn usage_rebuilds_the_delta_with_provider(#[values(true, false)] sync: boo
     harness.metadata = FakeMetadata::resolving("claude-3-5-sonnet-20241022");
     harness.metadata.resolved_provider = Some("anthropic");
     let model = "anthropic/claude-3-5-sonnet-20241022";
-    let mut call = supplied_request(json(
-        r#"{
-        "object":"chat.completion.chunk","id":"sample",
-        "usage":{"prompt_tokens":21,"completion_tokens":13,"total_tokens":34},
-        "choices":[{"index":0,"delta":{"content":"hi"}}]
-    }"#,
-    ));
+    let mut call = usage_request(r#"[{"index":0,"delta":{"content":"hi"}}]"#);
     call.insert(String::from("model"), Json::Text(model.to_owned()));
     call.insert(
         String::from("model_info"),
         json(r#"{"id":"east","model_response":{"id":"unrelated"}}"#),
     );
-    include_usage(&mut call);
     let chunks = mock_chunks(call_mock(&harness, call, sync).await.unwrap());
     assert_eq!(chunks.len(), 3);
     assert_eq!(chunks[0].choices[0].delta.content.as_deref(), Some("hi"));
