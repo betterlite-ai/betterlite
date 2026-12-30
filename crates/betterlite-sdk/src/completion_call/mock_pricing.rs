@@ -44,20 +44,19 @@ fn billed_entries(
     call: &MockCall,
     provider: &str,
     pricing: &dyn PricingRegistration,
-) -> (JsonObject, JsonObject) {
+) -> (JsonObject, JsonObject, bool) {
     let kwargs = &call.call.kwargs;
-    let mut request = build_custom_pricing_entry(provider, kwargs, None);
+    let request = build_custom_pricing_entry(provider, kwargs, None);
     let mut registered = pricing.registered_pricing(&format!("{provider}/{}", call.call.model));
+    let mut info_priced = false;
     if let Ok(Some(id)) = router_deployment_id(kwargs) {
         let mut deployment = JsonObject::new();
         if let Some(Json::Object(info)) = kwargs.get("model_info") {
             deployment.extend(build_custom_pricing_entry(provider, info, None));
         }
-        // the call's own rates are registered over the deployment's, so they win a shared key
-        for (key, value) in &deployment {
-            request.entry(key.clone()).or_insert_with(|| value.clone());
-        }
-        let custom = request.keys().any(|key| key != "litellm_provider");
+        // model_info rates mark custom pricing, but only the call's own pair registers over the deployment entry
+        info_priced = deployment.keys().any(|key| key != "litellm_provider");
+        let custom = info_priced || request.keys().any(|key| key != "litellm_provider");
         deployment.extend(pricing.registered_pricing(&id));
         // _cost_map_entry_prices_anything counts these and any per-token rate as a priced deployment entry
         let other = |name: &str| matches!(name, "input_cost_per_query" | "tiered_pricing");
@@ -72,7 +71,7 @@ fn billed_entries(
             registered = deployment;
         }
     }
-    (request, registered)
+    (request, registered, info_priced)
 }
 // the deployment's own entry bills a missing rate at 0, but a tier table without an output rate keeps the backend's
 fn fill_missing_rates(deployment: &mut JsonObject) {
@@ -114,7 +113,7 @@ pub(super) async fn bill_usage(
     let messages: Vec<_> = from_value(to_value(&call.call.messages)?)?;
     let requested = call.call.non_default_params.get("service_tier");
     let tier: Option<String> = from_value(to_value(requested)?)?;
-    let (request, registered) = billed_entries(call, provider, pricing);
+    let (request, registered, info_priced) = billed_entries(call, provider, pricing);
     let (tiers, applied) = applied_rates(&request, &registered);
     let search = get_web_search_options(&call.call.non_default_params);
     let options = search.map_err(CompletionRequestError::from)?;
@@ -132,6 +131,7 @@ pub(super) async fn bill_usage(
                 request: from_value(to_value(request)?)?,
                 registered: from_value(to_value(registered)?)?,
                 tiers: from_value(to_value(tiers)?)?,
+                info_priced,
             };
             let tools = from_value(to_value(applied)?)?;
             price(&mut usage, first, &store, rates, (&tools, options.as_ref()))?;

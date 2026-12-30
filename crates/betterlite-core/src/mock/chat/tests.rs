@@ -54,6 +54,7 @@ fn catalog_cost(
             request: PriceRecord::new(),
             registered: PriceRecord::new(),
             tiers: None,
+            info_priced: false,
         },
     )
     .map(|(amount, _)| amount)
@@ -269,6 +270,7 @@ fn timed_registration_applies_custom_token_costs(#[case] time_key: &str) {
             request: rates,
             registered: PriceRecord::new(),
             tiers: None,
+            info_priced: false,
         },
     )
     .unwrap();
@@ -294,6 +296,7 @@ fn supplied_model_selects_the_provider_price_entry() {
             request: PriceRecord::new(),
             registered: PriceRecord::new(),
             tiers: None,
+            info_priced: false,
         },
     )
     .unwrap();
@@ -315,6 +318,7 @@ fn registered_tiers_skip_the_reported_model() {
         request: PriceRecord::new(),
         registered: PriceRecord::new(),
         tiers: Some(serde_json::from_str(tiers).unwrap()),
+        info_priced: false,
     };
     let catalog = CatalogStore::bundled();
     let (price, _) = stream_cost(&first, &reported_usage(&usage), &catalog, rates).unwrap();
@@ -323,42 +327,44 @@ fn registered_tiers_skip_the_reported_model() {
 
 const PAIR: &str = r#"{"input_cost_per_token":0.1,"output_cost_per_token":0.2}"#;
 #[rstest]
-#[case::no_rates("{}", "{}", None, Decimal::new(18, 7), "gpt-4o-mini")]
+#[case::no_rates("{}", "{}", (None, false), Decimal::new(18, 7), "gpt-4o-mini")]
 #[case::partial(
     r#"{"input_cost_per_token":0.1}"#,
     "{}",
-    None,
+    (None, false),
     Decimal::new(3, 5),
     "gpt-4o"
 )]
-#[case::complete(PAIR, "{}", None, Decimal::ONE, "gpt-4o")]
-#[case::base_model("{}", "{}", Some("gpt-4.1"), Decimal::new(24, 6), "gpt-4.1")]
-#[case::custom_skips_base_model(PAIR, "{}", Some("gpt-4.1"), Decimal::ONE, "gpt-4o")]
+#[case::complete(PAIR, "{}", (None, false), Decimal::ONE, "gpt-4o")]
+#[case::base_model("{}", "{}", (Some("gpt-4.1"), false), Decimal::new(24, 6), "gpt-4.1")]
+#[case::custom_skips_base_model(PAIR, "{}", (Some("gpt-4.1"), false), Decimal::ONE, "gpt-4o")]
 #[case::registered(
     r#"{"input_cost_per_token":0.3}"#,
     r#"{"input_cost_per_token":0.1}"#,
-    None,
+    (None, false),
     Decimal::new(80_001, 5),
     "gpt-4o"
 )]
 #[case::registered_skips_reported(
     "{}",
     r#"{"input_cost_per_token":0.1}"#,
-    None,
+    (None, false),
     Decimal::new(18, 7),
     "gpt-4o-mini"
 )]
 #[case::provider_only(
     r#"{"litellm_provider":"openai"}"#,
     "{}",
-    None,
+    (None, false),
     Decimal::new(18, 7),
     "gpt-4o-mini"
 )]
+#[case::info_skips_base_model("{}", "{}", (Some("gpt-4.1"), true), Decimal::new(3, 5), "gpt-4o")]
+#[case::info_skips_reported("{}", "{}", (None, true), Decimal::new(3, 5), "gpt-4o")]
 fn request_rates_select_the_requested_model(
     #[case] rates: &str,
     #[case] registered: &str,
-    #[case] base: Option<&str>,
+    #[case] named: (Option<&str>, bool),
     #[case] expected: Decimal,
     #[case] selected: &str,
 ) {
@@ -373,10 +379,11 @@ fn request_rates_select_the_requested_model(
         &CatalogStore::bundled(),
         Rates {
             service_tier: None,
-            base_model: base,
+            base_model: named.0,
             request: serde_json::from_str(rates).unwrap(),
             registered: serde_json::from_str(registered).unwrap(),
             tiers: None,
+            info_priced: named.1,
         },
     )
     .unwrap();

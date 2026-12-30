@@ -57,7 +57,7 @@ fn mock_prices(store: Store) -> CatalogLookup {
     CatalogLookup::live(Arc::new(store), settings)
 }
 type Cost = Result<(rust_decimal::Decimal, PriceRecord), BilledTokenError>;
-// request rates count only as the pair LiteLLM registers; a registered entry prices the requested model as stored
+// request rates apply only as the pair LiteLLM registers, but model_info rates also mark custom pricing; a registered entry prices the requested model
 #[derive(Debug, Default)]
 pub struct Rates<'tier> {
     pub service_tier: Option<&'tier str>,
@@ -65,11 +65,12 @@ pub struct Rates<'tier> {
     pub request: PriceRecord,
     pub registered: PriceRecord,
     pub tiers: Option<Vec<Tier>>,
+    pub info_priced: bool,
 }
 pub fn stream_cost(first: &Chunk, view: &UsageView, store: &Store, rates: Rates<'_>) -> Cost {
     let field = |key: &str| first.hidden_params.get(key).and_then(JsonValue::as_str);
     let provider = field("custom_llm_provider");
-    let custom = rates.request.keys().any(|key| key != "litellm_provider");
+    let custom = rates.info_priced || rates.request.keys().any(|key| key != "litellm_provider");
     let response = field("provider_response_model");
     let named = rates.base_model.or(response);
     let reported = named.filter(|name| !custom && *name != first.model);

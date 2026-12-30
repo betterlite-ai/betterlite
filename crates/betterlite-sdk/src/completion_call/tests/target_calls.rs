@@ -34,7 +34,6 @@ use rstest::rstest;
 use rust_decimal::Decimal;
 use std::error::Error as _;
 use std::time::Duration;
-
 fn streaming_call() -> PreparedCall {
     let mut call = prepared_call("gpt-4o");
     call.stream = true;
@@ -515,16 +514,17 @@ const TIER: &str = r#""tiered_pricing":[{"range":[0,100],"input_cost_per_token":
 #[rstest]
 #[case::direct(&[PAIR], &[], 56, 1)]
 #[case::router_isolated(&[PAIR, EAST], &[], 175, 6)]
-#[case::router_unpriced_call(&[PAIR, EAST], &[EAST], 175, 6)]
+#[case::router_unpriced_call(&[PAIR, EAST], &[EAST, r#""model_info":{"mode":"chat"}"#], 175, 6)]
 #[case::router_retained(&[PAIR, EAST], &[EAST, r#""model_info":{"input_cost_per_token":0.2}"#], 56, 1)]
 #[case::unpriced_deployment(&[PAIR], &[EAST, r#""model_info":{"search_context_cost_per_query":{"search_context_size_medium":0.5}}"#], 56, 1)]
 #[case::deployment_tier(&[], &[EAST, r#""model_info":{"tiered_pricing":[{"range":[0,100],"input_cost_per_token":0.5,"output_cost_per_token":0.7}]}"#], 259, 1)]
 #[case::request_over_deployment(&[], &[PAIR, EAST, r#""model_info":{"input_cost_per_token":0.5}"#], 56, 1)]
-#[case::deployment_input(&[], &[EAST, r#""model_info":{"input_cost_per_token":0.1}"#], 42, 1)]
 #[case::deployment_output(&[], &[EAST, r#""model_info":{"output_cost_per_token":0.2}"#], 14, 1)]
 #[case::open_tier(&[], &[EAST, r#""model_info":{"tiered_pricing":[{"range":[0,100],"input_cost_per_token":0.5}]}"#], 2_100_007, 5)]
 #[case::lone_rate_tier(&[], &[r#""input_cost_per_token":0.1"#, TIER], 175, 6)]
 #[case::pair_tier(&[], &[PAIR, TIER], 259, 1)]
+#[case::lone_output_on_deployment(&[], &[EAST, r#""model_info":{"input_cost_per_token":0.1}"#, r#""output_cost_per_token":0.4"#], 42, 1)]
+#[case::lone_output_after_pair(&[PAIR, EAST], &[EAST, r#""model_info":{"input_cost_per_token":0.3}"#, r#""output_cost_per_token":0.4"#], 56, 1)]
 #[case::open_search(&[], &[PAIR, r#""search_context_cost_per_query":{"search_context_size_medium":0.5,"note":"open"}"#], 56, 1)]
 #[tokio::test]
 async fn retained_prices_follow_the_billed_entry(
