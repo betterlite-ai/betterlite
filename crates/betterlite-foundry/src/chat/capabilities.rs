@@ -41,7 +41,8 @@ pub fn model_map_lookup_name(model: &str, cost_map: &dyn CostMap) -> String {
     }
 }
 
-fn gpt_reasoning_name(model: &str) -> bool {
+#[must_use]
+pub fn gpt_reasoning_name(model: &str) -> bool {
     let empty = CatalogCapabilities {
         chat_models: BTreeSet::new(),
         text_models: BTreeSet::new(),
@@ -131,13 +132,23 @@ where
         }
         .supported_params(model, catalog)
     };
+    filter_params(capabilities, model, &mut params).await;
+    params
+}
+
+pub async fn filter_params<Capabilities>(
+    capabilities: &mut Capabilities,
+    model: &str,
+    params: &mut Vec<&'static str>,
+) where
+    Capabilities: ReasoningCapabilities + Send,
+{
     if !supports_tool_choice(capabilities, model).await {
         params.retain(|param| *param != "tool_choice");
     }
     if !supports_stop_reason(model) {
         params.retain(|param| *param != "stop");
     }
-    params
 }
 
 pub async fn map_params<Capabilities>(
