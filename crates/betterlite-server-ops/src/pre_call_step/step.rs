@@ -133,6 +133,19 @@ impl<K: PreCallKey> PreCallStep<K> {
         stream_usage(self, &mut data, input.route_type, input.key.team_id());
         let wall_clock = DateTime::<Utc>::from(started).fixed_offset();
         let logging = build_logging(self, &mut data, input, &call_id, wall_clock)?;
+        if matches!(
+            input.route_type,
+            RouteType::VideoGeneration
+                | RouteType::VideoRemix
+                | RouteType::VideoEdit
+                | RouteType::VideoExtension
+        ) {
+            // Video translations read correlation IDs from the request when the hook has no logging object.
+            data.insert(
+                String::from("litellm_trace_id"),
+                JsonValue::String(logging.litellm_trace_id.clone()),
+            );
+        }
         Ok((data, logging))
     }
 }

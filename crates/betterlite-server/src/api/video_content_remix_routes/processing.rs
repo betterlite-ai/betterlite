@@ -20,7 +20,6 @@ use betterlite_core::operation::video_remix::VideoRemixRequest;
 use betterlite_error::envelope::allowed_response_headers;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_openai::openai_base_config::Object;
-use opentelemetry::{Context, context::FutureExt as _};
 use uuid::Uuid;
 
 use super::{Endpoint, Routes};
@@ -37,7 +36,6 @@ use crate::custom_headers::input::KeyHeaderView;
 use crate::messages_call::steps::mock_params_disallowed;
 use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
 use crate::pre_call::{failure::PreCallError, route_type::RouteType};
-use crate::pre_call_step::step::HookLog;
 use crate::state::ServerState;
 
 pub(crate) async fn run(
@@ -173,22 +171,7 @@ async fn run_step(
     endpoint: Endpoint,
 ) -> Result<PreCallOutput, Box<Response>> {
     let key = input.key;
-    let mut parts = input.request.clone();
-    let mut context = Context::current();
-    if matches!(endpoint, Endpoint::Remix | Endpoint::Call(Job::Generation)) {
-        let slot = HookLog::default();
-        parts.extensions.insert(slot.clone());
-        context = context.with_value(slot);
-    }
-    match routes
-        .step
-        .pre_call(PreCallInput {
-            request: &parts,
-            ..input
-        })
-        .with_context(context)
-        .await
-    {
+    match routes.step.pre_call(input).await {
         Ok(prepared) => Ok(prepared),
         Err(error) => match endpoint {
             Endpoint::Remix | Endpoint::Call(Job::Generation) => {
