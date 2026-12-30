@@ -37,7 +37,7 @@ pub fn register_fallback_observer(state: &ServerState, observations: &mut Fallba
     }
 }
 
-// the loggers every FallbacksConfig the server builds hands its fallback walk
+// a second PrometheusHooks would register its collectors twice, so every fallback walk shares the slot's one
 pub fn fallback_observers(state: &ServerState) -> Vec<Arc<dyn FallbackObserver>> {
     let mut observations = FallbackObservations {
         redactor: Arc::clone(&state.redactor),

@@ -42,7 +42,6 @@ use crate::call_ports::chains::chain_json;
 use crate::call_ports::fallbacks::WalkErrors;
 use crate::router_source::{CallSource, RouterSource};
 
-// B310's retry and fallback walk settings, the access and budget gates, the router timeouts and the loggers each fallback outcome reaches.
 pub struct FallbacksConfig {
     pub calls: CallSource,
     pub policies: RetryPolicies,

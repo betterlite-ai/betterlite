@@ -8,6 +8,7 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as Received;
 use betterlite_http_fixture::server::serve;
 use rstest::rstest;
+use tokio::task::spawn_blocking;
 use tower::ServiceExt as _;
 
 use crate::app::inference::chat_stream::tests::{DONE, FIRST, LAST, booted, config};
@@ -52,7 +53,7 @@ async fn scraped(upstream_answer: Vec<u8>, call: Call) -> (String, Result<Receiv
     let answered = app.clone().oneshot(call.request).await.unwrap();
     assert_eq!(answered.status(), call.status);
     to_bytes(answered.into_body(), usize::MAX).await.unwrap();
-    let received = upstream.finish();
+    let received = spawn_blocking(move || upstream.finish()).await.unwrap();
     drain_tasks(&state).await;
     (metrics(app).await, received)
 }
@@ -196,8 +197,12 @@ async fn a_routed_fallback_counts_its_outcome_on_the_scrape(
     let answered = app.clone().oneshot(posted(CHAT, ASKED)).await.unwrap();
     assert_eq!(answered.status(), status);
     to_bytes(answered.into_body(), usize::MAX).await.unwrap();
-    primary.finish().unwrap();
-    backup.finish().unwrap();
+    let (primary_request, backup_request) =
+        spawn_blocking(move || (primary.finish(), backup.finish()))
+            .await
+            .unwrap();
+    primary_request.unwrap();
+    backup_request.unwrap();
     drain_tasks(&state).await;
     let scrape = metrics(app).await;
     let labels = [("requested_model", "chat"), ("fallback_model", "backup")];
