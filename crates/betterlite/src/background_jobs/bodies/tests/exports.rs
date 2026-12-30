@@ -293,6 +293,8 @@ async fn seed_vantage(handle: &DatabaseHandle) {
 async fn export_setup_vantage_in_config_needs_no_database() {
     let mut exports = base_exports(handle_without_database());
     exports.names = callback_names(&["vantage"]);
+    assert_eq!(exports.setup().await.vantage, VantageSetup::Absent);
+    vantage_logger(exports.focus_factory.clone(), &exports.vantage_loggers);
     let setup = exports.setup().await;
     assert_eq!(setup.vantage, VantageSetup::InConfig);
     assert!(!setup.cloudzero);
@@ -311,6 +313,7 @@ async fn export_setup_vantage_states_from_database() {
     assert_eq!(in_database.vantage, VantageSetup::InDatabase);
     let mut both = base_exports(case.handle());
     both.names = callback_names(&["vantage"]);
+    vantage_logger(both.focus_factory.clone(), &both.vantage_loggers);
     let in_both = both.setup().await;
     assert_eq!(in_both.vantage, VantageSetup::InConfigAndDatabase);
     case.close().await;

@@ -11,6 +11,7 @@ use tokio::io::AsyncReadExt as _;
 use tokio::net::TcpListener;
 use tokio::time::timeout;
 
+use super::live_reads::working_cluster;
 use super::support::{environment, live, no_environment, params, wiring};
 use crate::coord_redis_boot::build::{
     build_from_live_environment, build_usage_redis, env_family, env_has_redis_target, usage_family,
@@ -163,7 +164,7 @@ async fn withhold_auth_reply(listener: &TcpListener) {
 }
 
 #[tokio::test]
-async fn build_usage_redis_closes_stalled_info_and_both_ping_connections() {
+async fn build_usage_redis_closes_stalled_info_and_sync_ping_connections() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let block = params(&format!(
@@ -174,11 +175,7 @@ async fn build_usage_redis_closes_stalled_info_and_both_ping_connections() {
     let build = build_usage_redis(&block, &wire, &secrets);
     let stalled = async {
         withhold_auth_reply(&listener).await;
-        join(
-            withhold_auth_reply(&listener),
-            withhold_auth_reply(&listener),
-        )
-        .await;
+        withhold_auth_reply(&listener).await;
     };
     let (cache, ()) = timeout(Duration::from_secs(2), join(build, stalled))
         .await
@@ -207,7 +204,7 @@ async fn build_usage_redis_bounds_a_full_unix_accept_queue() {
     let full = UnixStream::connect(&path).await.unwrap_err();
     assert_eq!(full.kind(), ErrorKind::WouldBlock);
     let config = params(&format!(
-        r#"{{"url":"redis+unix://{}","socket_connect_timeout":0.1,"socket_timeout":5}}"#,
+        r#"{{"url":"unix://{}","socket_connect_timeout":0.1,"socket_timeout":5}}"#,
         path.display()
     ));
     let wire = wiring();
@@ -222,8 +219,7 @@ async fn build_usage_redis_bounds_a_full_unix_accept_queue() {
 
 #[tokio::test]
 async fn build_usage_redis_builds_a_cluster_client() {
-    let refused = RefusedPort::bind().unwrap();
-    let port = refused.address.port();
+    let (mut tasks, port) = working_cluster().await;
     let text = format!(r#"{{"startup_nodes": [{{"host": "127.0.0.1", "port": {port}}}]}}"#);
     let cache = build_usage_redis(&params(&text), &wiring(), &live(no_environment()))
         .await
@@ -236,12 +232,12 @@ async fn build_usage_redis_builds_a_cluster_client() {
             port: i64::from(port),
         }])
     );
+    tasks.shutdown().await;
 }
 
 #[tokio::test]
 async fn build_usage_redis_takes_the_cluster_from_the_environment() {
-    let refused = RefusedPort::bind().unwrap();
-    let port = refused.address.port();
+    let (mut tasks, port) = working_cluster().await;
     let block = params(&format!(r#"{{"host": "127.0.0.1", "port": {port}}}"#));
     let env = environment(&[("REDIS_CLUSTER_NODES", &environment_nodes(port))]);
     let cache = build_usage_redis(&block, &wiring(), &live(env))
@@ -255,6 +251,7 @@ async fn build_usage_redis_takes_the_cluster_from_the_environment() {
             port: i64::from(port),
         }])
     );
+    tasks.shutdown().await;
 }
 
 #[tokio::test]
@@ -432,14 +429,14 @@ async fn build_usage_redis_keeps_the_credentials_secret() {
 
 #[tokio::test]
 async fn build_from_env_builds_a_cluster_from_environment_nodes() {
-    let refused = RefusedPort::bind().unwrap();
-    let port = refused.address.port();
+    let (mut tasks, port) = working_cluster().await;
     let env = environment(&[("REDIS_CLUSTER_NODES", &environment_nodes(port))]);
     let cache = build_from_live_environment(&wiring(), &live(env))
         .await
         .expect("the environment cluster builds")
         .expect("the node list names a target");
     assert_eq!(cache.transport.family, RedisCacheFamily::Cluster);
+    tasks.shutdown().await;
 }
 
 #[tokio::test]

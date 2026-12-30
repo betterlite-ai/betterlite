@@ -1,10 +1,5 @@
-use crate::api::llm_api_exception::{self as api, convert::Raised};
-use crate::api::request_intake::IntakeCaller;
-use crate::app::inference::failure_logging::route_exit;
-use crate::route_read_through::route_with_read_through;
-use crate::routing::router_weights;
-use crate::routing::{router_weights::Scope, routing_budgets::period_inputs};
-use crate::state::ServerState;
+use std::sync::{Arc, PoisonError};
+
 use axum::response::Response;
 use betterlite_auth::model_grant_intersection::token::GrantToken;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
@@ -28,11 +23,16 @@ use betterlite_router::model_group_usage::access_filter as access;
 use betterlite_router::router_core::candidates;
 use betterlite_router::simple_shuffle::scoped::select;
 use betterlite_router_ports::router_caches::reads::{CatalogView, CooldownReads};
-use std::sync::{Arc, PoisonError};
 
 use super::cached::selected_input_type;
 use super::vertex::{Selected, Settings, resolve, startup_settings};
 use super::{Dispatch, EmbeddingState, Hooked, NoRules, TracingCallLog, internal_message, render};
+use crate::api::llm_api_exception::{self as api, convert::Raised};
+use crate::api::request_intake::IntakeCaller;
+use crate::app::inference::failure_logging::route_exit;
+use crate::route_read_through::route_with_read_through;
+use crate::routing::{router_weights, routing_budgets::period_inputs};
+use crate::state::ServerState;
 
 pub(super) struct NotFound(String);
 pub(super) type SelectedRoute = (ChatDeployment, Option<String>);
@@ -171,7 +171,7 @@ type Pick = Result<(ChatDeployment, Option<Settings>), Rejection>;
 type Principal = (Option<String>, bool, access::KeyGrants);
 type Selection = (Arc<ServerState>, Principal, Option<JsonValue>);
 
-async fn admitted(target: Selection, requested: &str, scope: &Scope) -> Option<Pick> {
+async fn admitted(target: Selection, name: &str, scope: &router_weights::Scope) -> Option<Pick> {
     let (server, (owner, proxy_admin, grants), saved) = target;
     let Some(router) = server.shared.router.get() else {
         let row = scope.pick(&server.executor).ok()?;
@@ -183,7 +183,7 @@ async fn admitted(target: Selection, requested: &str, scope: &Scope) -> Option<P
     };
     let (view, indexes) = (router.catalog_snapshot(), router.indexes_snapshot());
     let lookup = LookupRequest {
-        model: requested,
+        model: name,
         specific_deployment: false,
         authority,
     };
@@ -192,11 +192,9 @@ async fn admitted(target: Selection, requested: &str, scope: &Scope) -> Option<P
     let allowed = resolved.as_mut().map_or(Some(Vec::new()), |found| {
         grant(found, (lookup, grants), &query())
     })?;
-    let listed = query()
-        .lookup
-        .get_model_list(Some(requested), authority.team_id);
+    let listed = query().lookup.get_model_list(Some(name), authority.team_id);
     if listed.is_ok_and(|rows| all_blocked(&rows)) {
-        let (model, status) = (requested.to_owned(), Blocked::STATUS.as_u16());
+        let (model, status) = (name.to_owned(), Blocked::STATUS.as_u16());
         return Some(Err(rejected(status, Blocked { model }.to_string())));
     }
     let found = match resolved {

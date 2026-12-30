@@ -252,9 +252,18 @@ fn outbound_client(
         }
     };
     let mut by_deployment = BTreeMap::new();
-    for (resolved, entry) in deployments.iter().zip(&config.model_list) {
+    let mut variants = BTreeMap::<_, BTreeMap<_, _>>::new();
+    for (index, (resolved, entry)) in deployments.iter().zip(&config.model_list).enumerate() {
         let tls = TlsPolicy::resolve(config, environment, entry.litellm_params.ssl_verify)?;
-        by_deployment.insert(resolved.model_id.clone(), pool.client(&tls, &policy)?);
+        let pooled = pool.client(&tls, &policy)?;
+        let rows = variants.entry(&resolved.model_id).or_default();
+        rows.insert(index.to_string(), pooled.clone());
+        by_deployment.insert(resolved.model_id.clone(), pooled);
+    }
+    for (id, rows) in variants.into_iter().filter(|(_, rows)| rows.len() > 1) {
+        if let Some(last) = by_deployment.get_mut(id) {
+            last.deployments = Arc::new(rows);
+        }
     }
     client.deployments = Arc::new(by_deployment);
     Ok(client)
