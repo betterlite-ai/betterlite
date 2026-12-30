@@ -342,6 +342,9 @@ async fn unadapted_wildcards_stay_unrouted() {
 #[case::global_beside_team(
     "\n- {model_name: 'tm-*', litellm_params: {model: huggingface/*, api_key: own}}"
 )]
+#[case::starred_member(
+    "\n- {model_name: 'tm-*', model_info: {team_id: red, team_public_model_name: served}, litellm_params: {model: huggingface/*, api_key: own}}"
+)]
 #[tokio::test]
 async fn team_patterns_are_checked(#[case] global: &str) {
     let list = format!(

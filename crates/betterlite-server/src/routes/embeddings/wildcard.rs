@@ -64,10 +64,14 @@ fn registration(
         })
 }
 
-// the lookups before the pattern stage return a row under the requested public name, any row with a fixed public name, or a configured row by its backend model, all unchanged
+// the lookups before the pattern stage return a row under a requested name, a row with no starred name, or a configured row by its backend model, all unchanged; a starred model_name registers a global pattern even beside a fixed team public name
 fn expansion(group: &str, row: &Spec, (_, view, _): CatalogView<'_>) -> bool {
-    let public = text(&row.model_info, "team_public_model_name").unwrap_or(&row.model_name);
-    let named = public == group || !public.contains('*');
+    let names = [
+        Some(row.model_name.as_str()),
+        text(&row.model_info, "team_public_model_name"),
+    ];
+    let named =
+        names.contains(&Some(group)) || names.iter().flatten().all(|name| !name.contains('*'));
     let backend = litellm_model(row) == group && view.models.contains(row);
     !named && !backend
 }
