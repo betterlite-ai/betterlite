@@ -3,6 +3,110 @@
 mod deps {
     include!("tests/deps.rs");
 
+    mod lifetimes {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Mutex};
+        use std::time::Duration;
+
+        use axum::http::Extensions;
+        use betterlite_auth::reservation_settlement::handle::ReservationHandle;
+        use betterlite_logging::passthrough_stream_lifecycle::ports::{
+            StreamJobKind, StreamLoggingJob, StreamLoggingQueue as _,
+        };
+        use betterlite_logging::worker::{Admission, LoggingWorker, Rejection, WorkerSettings};
+        use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
+        use indexmap::IndexMap;
+        use rust_decimal::Decimal;
+        use tokio::time::{sleep, timeout};
+        use tokio_util::task::TaskTracker;
+
+        use super::server_state;
+        use crate::app::pass_through::routes::deps::PassThroughState;
+        use crate::app::pass_through::routes::deps::handler::websocket;
+        use crate::app::pass_through::routes::deps::runtime::stop_worker;
+
+        fn job(ran: &Arc<AtomicBool>) -> StreamLoggingJob {
+            let flag = Arc::clone(ran);
+            StreamLoggingJob {
+                kind: StreamJobKind::Success,
+                work: Box::pin(async move { flag.store(true, Ordering::SeqCst) }),
+            }
+        }
+
+        fn bound(handle: &ReservationHandle) -> bool {
+            let held = handle.0.lock().unwrap();
+            held.callback_bound
+        }
+
+        fn unbind(handle: &ReservationHandle) {
+            handle.0.lock().unwrap().callback_bound = false;
+        }
+
+        #[tokio::test]
+        async fn the_runtime_worker_drains_when_the_outbound_tracker_closes() {
+            let state = server_state();
+            let built = PassThroughState::new(&state).unwrap();
+            let ran = Arc::new(AtomicBool::new(false));
+            let queue = &built.runtime.streaming.queue;
+            assert!(matches!(queue.submit(job(&ran)), Admission::Accepted));
+            state.shared.shutdown.start_shutdown();
+            let tracker = &state.shared.http.tracker;
+            tracker.close();
+            timeout(Duration::from_secs(5), tracker.wait())
+                .await
+                .unwrap();
+            assert!(ran.load(Ordering::SeqCst));
+            let late = queue.submit(job(&Arc::new(AtomicBool::new(false))));
+            assert!(matches!(late, Admission::Rejected(Rejection::Closed)));
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_kept_worker_waits_for_the_close_and_a_losing_one_stops_at_once() {
+            let tracker = TaskTracker::new();
+            let kept = Arc::new(LoggingWorker::start(WorkerSettings::default()).unwrap());
+            let lost = Arc::new(LoggingWorker::start(WorkerSettings::default()).unwrap());
+            stop_worker(&tracker, Arc::clone(&kept), true);
+            stop_worker(&tracker, Arc::clone(&lost), false);
+            sleep(Duration::from_secs(1)).await;
+            let ran = Arc::new(AtomicBool::new(false));
+            assert!(matches!(kept.submit(job(&ran)), Admission::Accepted));
+            let refused = lost.submit(job(&ran));
+            assert!(matches!(refused, Admission::Rejected(Rejection::Closed)));
+            tracker.close();
+            timeout(Duration::from_secs(5), tracker.wait())
+                .await
+                .unwrap();
+            let closed = kept.submit(job(&ran));
+            assert!(matches!(closed, Admission::Rejected(Rejection::Closed)));
+        }
+
+        #[tokio::test]
+        async fn a_request_handler_binds_the_reservation_key_auth_stamped() {
+            let state = server_state();
+            let built = PassThroughState::new(&state).unwrap();
+            let handle = ReservationHandle::new(Decimal::ONE, Vec::new(), Decimal::ZERO);
+            let mut extensions = Extensions::new();
+            let slot = ReservationSlot(Arc::new(Mutex::new(Some(handle.clone()))));
+            extensions.insert(slot);
+            let handler = built.request_handler(&extensions);
+            let mut params = IndexMap::new();
+            handler.deps.binder.bind(&mut params);
+            assert!(bound(&handle));
+            unbind(&handle);
+            handler.deps.streaming.binder.bind(&mut params);
+            assert!(bound(&handle));
+            unbind(&handle);
+            built
+                .request_handler(&Extensions::new())
+                .deps
+                .binder
+                .bind(&mut params);
+            assert!(!bound(&handle));
+            let relay_handler = built.request_handler(&extensions);
+            let _relay = websocket(&built.server, &relay_handler, &built.parts);
+        }
+    }
+
     mod shared {
         use std::sync::Arc;
 
