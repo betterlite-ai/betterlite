@@ -95,7 +95,7 @@ fn plan_input(
 }
 impl McpLlmTools<Json> {
     async fn runner(mut self, timeout: Duration) -> Result<(Runner, GatewayCaller), DispatchError> {
-        let area = self.area().map_err(failure)?;
+        let area = (self.lookup_area)().map_err(failure)?;
         self.snapshot(&area).await;
         let caller = GatewayCaller {
             key: self.key.as_deref().cloned(),

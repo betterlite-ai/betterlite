@@ -37,11 +37,10 @@ impl<A> McpServerRegistry for McpLlmTools<A> {
 impl<A> ToolsetCatalog for McpLlmTools<A> {
     type Error = UnionError;
     fn has_database(&self) -> bool {
-        self.area()
-            .is_ok_and(|area| area.tokens.credentials.stores.is_some())
+        (self.lookup_area)().is_ok_and(|area| area.tokens.credentials.stores.is_some())
     }
     async fn toolset_by_name_cached(&self, name: &str) -> Result<Option<MCPToolset>, UnionError> {
-        let area = self.area()?;
+        let area = (self.lookup_area)()?;
         let callers = area.identity.callers.as_ref().map_err(failed)?;
         let data = callers.sources.snapshot().await?;
         let Some(store) = data.tools.as_ref() else {
@@ -61,7 +60,7 @@ impl<A> ToolsetPermissionSource for McpLlmTools<A> {
         &self,
         toolset_ids: &[String],
     ) -> Result<BTreeMap<String, Vec<String>>, UnionError> {
-        let area = self.area()?;
+        let area = (self.lookup_area)()?;
         let callers = area.identity.callers.as_ref().map_err(failed)?;
         let data = callers.sources.snapshot().await?;
         let models = data.models();
@@ -107,7 +106,7 @@ where
         let Some(key) = self.key.as_deref() else {
             return Ok(ToolsetLookup::Denied);
         };
-        let area = self.area()?;
+        let area = (self.lookup_area)()?;
         let callers = area.identity.callers.as_ref().map_err(failed)?;
         let data = callers.sources.snapshot().await?;
         let models = data.models();

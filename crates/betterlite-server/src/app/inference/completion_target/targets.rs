@@ -36,8 +36,8 @@ pub(in crate::app::inference) fn for_tools(
     }) {
         return Ok(None);
     }
-    let mcp = picker.client.mcp.area();
-    let area = mcp.map_err(|error| plain_error(&error.to_string()))?;
+    let area =
+        (picker.client.mcp.lookup_area)().map_err(|error| plain_error(&error.to_string()))?;
     let server = area.oauth.route_auth.state.get().and_then(Weak::upgrade);
     let state = server.ok_or_else(|| plain_error("MCP server unavailable"))?;
     let mut scoped = Client::over_calls(&state, Arc::clone(&picker.client.calls));

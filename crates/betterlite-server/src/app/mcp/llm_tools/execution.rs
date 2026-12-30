@@ -42,7 +42,7 @@ where
 #[async_trait]
 impl<A> McpToolExecution for McpLlmTools<A> {
     async fn get_mcp_server_by_name(&self, name: &str) -> Result<Option<MCPServer>, ExecuteError> {
-        let area = self.area().map_err(transport)?;
+        let area = (self.lookup_area)().map_err(transport)?;
         let registry = area.core.registry.servers.read().await;
         Ok(registry.server_by_name(name, None).cloned())
     }
@@ -50,7 +50,7 @@ impl<A> McpToolExecution for McpLlmTools<A> {
         &self,
         name: &str,
     ) -> Result<Option<MCPServer>, ExecuteError> {
-        let area = self.area().map_err(transport)?;
+        let area = (self.lookup_area)().map_err(transport)?;
         let registry = &area.core.registry;
         let servers = registry.servers.read().await;
         let owners = registry
@@ -66,7 +66,7 @@ impl<A> McpToolExecution for McpLlmTools<A> {
         name: &str,
         server: &MCPServer,
     ) -> Result<String, ExecuteError> {
-        let area = self.area().map_err(transport)?;
+        let area = (self.lookup_area)().map_err(transport)?;
         Ok(resolve_display_name(
             name,
             from_ref(server),

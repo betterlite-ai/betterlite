@@ -35,7 +35,7 @@ use uuid::Uuid;
 // The SDK uses opaque JSON for discovery. Only the key captured at admission grants access.
 #[derive(Clone)]
 pub(crate) struct McpLlmTools<A = UserAPIKeyAuth> {
-    lookup_area: Arc<dyn Fn() -> Option<Arc<McpState>> + Send + Sync>,
+    pub(crate) lookup_area: AreaLookup,
     servers: Arc<[MCPServer]>,
     pub(crate) execution: Settings,
     writer: Arc<GuardrailLogWriter>,
@@ -57,9 +57,13 @@ impl<A> McpLlmTools<A> {
             disable_user_agent_tags: false,
             extra_spend_tag_headers: Vec::new(),
         };
-        let shared = Arc::downgrade(&state.shared);
+        // Completion targets can be installed before the MCP area mounts. Avoid keeping Shared alive through its router.
+        let weak = Arc::downgrade(&state.shared);
         Self {
-            lookup_area: Arc::new(move || shared.upgrade()?.mcp_area.get().cloned()),
+            lookup_area: Arc::new(move || {
+                let area = weak.upgrade().and_then(|live| live.mcp_area.get().cloned());
+                area.ok_or_else(|| UnionError::Failed("MCP is unavailable".to_owned()))
+            }),
             servers: Arc::default(),
             execution: sections.responses_mcp_execute,
             writer: Arc::new(GuardrailLogWriter {
@@ -78,12 +82,8 @@ impl<A> McpLlmTools<A> {
             scan: scan_settings(state),
         }
     }
-    // Completion targets can be installed before the MCP area mounts. Avoid keeping Shared alive through its router.
-    pub(crate) fn area(&self) -> Result<Arc<McpState>, UnionError> {
-        (self.lookup_area)().ok_or_else(|| UnionError::Failed("MCP is unavailable".to_owned()))
-    }
     fn services(&self) -> Result<Ports, UnionError> {
-        let area = self.area()?;
+        let area = (self.lookup_area)()?;
         let upstream = area.upstream.as_ref().map_err(ports::failed)?;
         let server = area.oauth.route_auth.state.get().and_then(Weak::upgrade);
         server
@@ -108,3 +108,4 @@ impl<A> McpLlmTools<A> {
             .collect();
     }
 }
+pub(crate) type AreaLookup = Arc<dyn Fn() -> Result<Arc<McpState>, UnionError> + Send + Sync>;
