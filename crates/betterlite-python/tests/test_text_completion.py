@@ -940,7 +940,7 @@ def test_async_text_open_body(
 
 @pytest.mark.parametrize(("status", "expected", "body"), [
     (BAD_REQUEST, ContextWindowExceededError, b'{"error":{"message":"exceed context limit"}}'),
-    (429, RateLimitError, b"caf\xe9"),
+    (429, RateLimitError, b"price: \xa3"),
 ])
 def test_async_text_response(
     policy_server: TextServer,
@@ -960,7 +960,7 @@ def test_async_text_response(
     assert error.response.content == body
     assert error.response.headers["X-Request-ID"] == error.request_id == "req-42"
     if status != BAD_REQUEST:
-        assert error.body == error.response.text == "café"
+        assert error.body == error.response.text == "price: £"
 
 def test_router_text_before_error() -> None:
     with closing(TextServer("stream failed", "hello")) as server:

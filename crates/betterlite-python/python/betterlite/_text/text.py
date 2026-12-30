@@ -94,7 +94,8 @@ def text_completion(
     temperature: float | None = None, top_p: float | None = None, user: str | None = None,
     api_base: str | None = None, api_version: str | None = None, api_key: str | None = None,
     model_list: JsonValue = None, custom_llm_provider: str | None = None,
-    *args: JsonValue, **kwargs: CallValue,
+    *args: JsonValue,
+    **kwargs: CallValue,
 ) -> TextCompletionResponse | TextCompletionStreamWrapper:
     engine = TEXT.validate_python(kwargs.pop("engine", None))
     if engine is not None and model is None:

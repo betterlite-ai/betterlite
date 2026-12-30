@@ -483,9 +483,14 @@ fn stream_diagnostic() {
 
 #[rstest]
 #[case::redirect(302, "redirect")]
+#[case::last_redirect(399, "redirect")]
 #[case::deadline(408, "Request timed out.")]
 fn sdk_diagnostic(#[case] status: u16, #[case] message: &str) {
-    let error = sdk::status_error(status, HeaderMap::new(), message.as_bytes());
+    let error = if status == 408 {
+        sdk::status_error(status, HeaderMap::new(), message.as_bytes())
+    } else {
+        sdk::stream_error(status, HeaderMap::new(), message.as_bytes())
+    };
     let SdkError::Status(details) = error else {
         panic!("expected an SDK status error")
     };
@@ -539,9 +544,9 @@ fn iteration_status_traceback(#[case] asynchronous: bool) {
 }
 
 #[rstest]
-#[case::latin1("text/plain; charset=iso-8859-1", b"caf\xe9", "café")]
-#[case::invalid_utf8("text/plain", b"caf\xff", "caf\u{fffd}")]
-#[case::utf8("text/plain", "café".as_bytes(), "café")]
+#[case::latin1("text/plain; charset=iso-8859-1", b"price: \xa3", "price: \u{a3}")]
+#[case::invalid_utf8("text/plain", b"price: \xff", "price: \u{fffd}")]
+#[case::utf8("text/plain", "price: \u{a3}".as_bytes(), "price: \u{a3}")]
 fn iteration_status_content(#[case] mime: &str, #[case] bytes: &[u8], #[case] expected: &str) {
     let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
     let headers = once((CONTENT_TYPE, HeaderValue::from_str(mime).unwrap())).collect();
@@ -551,6 +556,18 @@ fn iteration_status_content(#[case] mime: &str, #[case] bytes: &[u8], #[case] ex
     assert!(payload.message.contains(expected));
     assert_eq!(payload.body, Some(Json::Text(expected.to_owned())));
     assert_eq!(payload.response_content.as_deref(), Some(bytes));
+}
+
+#[test]
+fn iteration_status_plaintext() {
+    let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
+    let bytes = b"Authorization: Bearer abcdefghij1234567890==";
+    let failure = TextCompletionFailure::Raw(sdk::stream_error(429, HeaderMap::new(), bytes));
+    let payload = refused(failure, &NAMED, &session.redactor).1;
+    let safe = "Authorization: REDACTED";
+    assert_eq!(payload.body, Some(Json::Text(safe.to_owned())));
+    assert_eq!(payload.response_content.as_deref(), Some(safe.as_bytes()));
+    assert!(!payload.message.contains("abcdefghij"));
 }
 
 #[rstest]
