@@ -57,7 +57,7 @@ const SEARCH_SIZES: [&str; 3] = [
     "search_context_size_high",
 ];
 type Priced = Result<Option<records::Usage>, CompletionCallError>;
-// a Router call bills its deployment entry when that entry prices anything, else the shared model key
+// a Router call carrying prices bills its deployment entry when that entry prices anything, else the shared model key
 fn billed_entries(
     call: &MockCall,
     provider: &str,
@@ -72,12 +72,14 @@ fn billed_entries(
             deployment.extend(build_custom_pricing_entry(provider, info, None));
         }
         request.extend(deployment.clone());
+        let custom = request.keys().any(|key| key != "litellm_provider");
         deployment.extend(pricing.registered_pricing(&id));
         let rated = |name: &str| name.contains("cost_per") && name.contains("token");
         let priced = |name: &str| NON_TOKEN_RATES.contains(&name) || rated(name);
-        if deployment
-            .iter()
-            .any(|(name, value)| priced(name.as_str()) && !matches!(value, Json::Null))
+        if custom
+            && deployment
+                .iter()
+                .any(|(name, value)| priced(name.as_str()) && !matches!(value, Json::Null))
         {
             fill_missing_rates(&mut deployment);
             registered = deployment;
