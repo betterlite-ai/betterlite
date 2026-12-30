@@ -112,6 +112,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
+  - "B10716 owns three adaptive registration cases the last review found: an invalid quality router is rejected before adaptive preferences resolve against the catalog, admission validates adaptive slots only when the incoming or replaced deployment takes part in adaptive routing, and deferred malformed adaptive sections keep their unsupported nested keys."
   - "The live registration, its start step and the adaptive snapshots: B10634. The budget side of registered and released: B10442. The cost map side of upserts: B10606."
 pitfalls:
   - The first database load runs before server start sets the slot; registering only in the effects misses every deployment that load installed.
