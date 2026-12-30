@@ -1,6 +1,8 @@
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, SystemTime};
 
+use axum::http::StatusCode;
+use betterlite_http_fixture::{reply::reply, server::serve};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::ChatRequest;
@@ -20,6 +22,7 @@ use super::relay_fixture::{
 use super::{
     ChunkLog, DONE, FIRST, LAST, WITH_USAGE, booted, config, item_source, priced_items, sse,
 };
+use crate::routes::chat::call_hooks::tests::{exchanged, posted};
 use crate::routes::chat::streaming::items::upstream_items;
 use crate::sse_data_generator::types::StreamSnapshot as _;
 use crate::stream_chunks::StreamItem;
@@ -72,9 +75,35 @@ async fn deployment_assembly_runs_on_the_tracker() {
 
 #[derive(Deserialize)]
 struct Closing {
+    model: String,
     usage: Usage,
     system_fingerprint: Option<String>,
     service_tier: Option<String>,
+}
+
+#[tokio::test]
+async fn router_path_keeps_served_model() {
+    let frames = format!("{EARLY}{STOP}{DONE}");
+    let answer = reply("200 OK", &[("content-type", "text/event-stream")], &frames);
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let yaml = config(&upstream.address.to_string(), "")
+        .replace("model_name: chat", "model_name: model-router");
+    let (app, _state) = booted(&yaml).await;
+    let request = posted(
+        "/openai/deployments/model-router/chat/completions",
+        r#"{"messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"#,
+    );
+    let response = exchanged(app, request, upstream).await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.body);
+    let data = response.body.strip_suffix(DONE).unwrap();
+    let closing = data
+        .lines()
+        .rev()
+        .find_map(|line| line.strip_prefix("data: "))
+        .unwrap();
+    let report: Closing = serde_json::from_str(closing).unwrap();
+    assert_eq!(report.model, "gpt-4o-mini");
+    assert_eq!(report.usage.cost, Some(Decimal::new(125, 4)));
 }
 
 async fn billed_usage(frames: &[&str]) -> Closing {

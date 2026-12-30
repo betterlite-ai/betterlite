@@ -39,6 +39,7 @@ use uuid::Uuid;
 
 use super::completion_failure;
 use super::relay::{RelaySource, TextSource, answered_result, relay_bytes};
+use super::render::RelayModel;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routes::chat::{CallContext, ErrorLayer, chat_routes_with_call_id, dispatch_failure};
 use crate::routes::completions::streaming::chunks::{Origin, ProviderOrigin};
@@ -172,28 +173,30 @@ struct FrameHeader {
     model: String,
 }
 
+#[rstest]
+#[case::alias("text", "text")]
+#[case::router("model-router", "gpt-4o")]
 #[tokio::test]
-async fn a_mock_stream_answers_with_the_path_model() {
-    let source = "model_list:\n  - {model_name: text, litellm_params: {model: openai/gpt-4o, api_base: 'http://127.0.0.1:1', api_key: k, mock_response: hi}}\n";
-    let (status, body) = mock_call_at(
-        "/openai/deployments/text/chat/completions",
-        source,
-        r#"{"messages":[],"stream":true}"#,
-    )
-    .await;
+async fn a_mock_stream_answers_with_the_path_model(#[case] group: &str, #[case] expected: &str) {
+    let source = format!(
+        "model_list:\n  - model_name: {group}\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://127.0.0.1:1', api_key: k, mock_response: hi}}\n"
+    );
+    let path = format!("/openai/deployments/{group}/chat/completions");
+    let request = r#"{"messages":[],"stream":true,"stream_options":{"include_usage":true}}"#;
+    let (status, body) = mock_call_at(&path, &source, request).await;
     assert_eq!(status, StatusCode::OK);
     let text = String::from_utf8(body).expect("utf-8 SSE");
-    let first = text
-        .split("\n\n")
-        .next()
-        .expect("first frame")
-        .trim_start_matches("data: ");
-    let frame: FrameHeader = serde_json::from_str(first).expect("frame");
-    assert_eq!(frame.model, "text");
+    let mut frames = text.lines().filter_map(|line| line.strip_prefix("data: "));
+    let first: FrameHeader = serde_json::from_str(frames.next().unwrap()).unwrap();
+    assert_eq!(first.model, expected);
+    assert_eq!(frames.next_back(), Some("[DONE]"));
+    let closing: UsageFrame = serde_json::from_str(frames.next_back().unwrap()).unwrap();
+    assert_eq!(closing.model, expected);
 }
 
 #[derive(serde::Deserialize)]
 struct UsageFrame {
+    model: String,
     choices: Vec<FrameChoice>,
     usage: UsageCounts,
 }
@@ -356,7 +359,7 @@ fn empty_relay() -> RelaySource {
         counter: Arc::new(counter),
         upstream: stream::empty().boxed(),
         parser: SseParser::default(),
-        model: String::from("group"),
+        model: RelayModel::default(),
         executor,
     }
 }

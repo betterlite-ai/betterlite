@@ -31,7 +31,7 @@ use betterlite_tokenizer::count::Counter;
 use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
 
-use super::render::{assembly_model, close, next_batch};
+use super::render::{RelayModel, assembly_model, close, next_batch};
 use crate::app::inference::chat_stream::hidden_params;
 // ast-grep-ignore: no-long-names
 use crate::model_listing::response::model_dump_with_preserved_fields;
@@ -43,7 +43,7 @@ use crate::stream_chunks::{ChunkKind, StreamChunk};
 pub(super) struct RelaySource {
     pub(super) upstream: BoxStream<'static, Result<Vec<u8>, HttpError>>,
     pub(super) parser: SseParser,
-    pub(super) model: String,
+    pub(super) model: RelayModel,
     pub(super) origin: Origin,
     pub(super) usage: Accumulator,
     pub(super) counter: Arc<Counter>,
@@ -61,15 +61,14 @@ impl FrameSource<io::Error> for RelaySource {
             if event == b"[DONE]" {
                 let tracker = &self.executor.client.tracker;
                 for frame in close(&mut self.usage, &self.counter, tracker).await? {
-                    let text = serde_json::to_string(&frame)?;
-                    pending.push_back(Bytes::from(format!("data: {text}\n\n")));
+                    pending.push_back(self.model.frame(frame)?);
                 }
                 pending.push_back(Bytes::from_static(b"data: [DONE]\n\n"));
                 return Ok(true);
             }
             let redactor = &self.executor.redactor;
-            let sanitized = match Event::decode(&event, &self.model, &self.origin, Some(redactor))?
-            {
+            let model = &self.model.requested;
+            let sanitized = match Event::decode(&event, model, &self.origin, Some(redactor))? {
                 Event::Failed(error) => {
                     let text = String::from_utf8(error).map_err(io::Error::other)?;
                     pending.push_back(Bytes::from(format!("data: {text}\n\n")));
@@ -77,11 +76,8 @@ impl FrameSource<io::Error> for RelaySource {
                 }
                 Event::Chunk(bytes) => bytes,
             };
-            if let (Some(chunk), _) =
-                client_frame(&sanitized, &self.model, &mut self.usage, &self.origin)?
-            {
-                let text = serde_json::to_string(&chunk).map_err(io::Error::other)?;
-                pending.push_back(Bytes::from(format!("data: {text}\n\n")));
+            if let (Some(chunk), _) = client_frame(&sanitized, "", &mut self.usage, &self.origin)? {
+                pending.push_back(self.model.frame(chunk)?);
             }
         }
         Ok(false)
@@ -143,7 +139,7 @@ pub(super) fn relay_bytes(
         counter,
         executor,
         parser: SseParser::default(),
-        model: request.model.clone().unwrap_or_default(),
+        model: RelayModel::new(request, deployment, &hidden),
         usage: Accumulator::new(include, &request.messages, header, limit, model),
     };
     stream::unfold(Pump::new(source), next_frame)
