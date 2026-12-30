@@ -21,4 +21,7 @@ deviations:
   - what: A mock stream on a model the bundled catalog lacks bills tokens at its registered rates but no built-in tool fee, even when the call or an earlier registration gives search or maps rates.
     why: The tool fee step reads the provider and fee rates from the catalog entry the token price resolved to, and a model missing from the catalog has none; building one from the registered table did not fit the file's size limit.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_cost_calc/tool_call_cost_tracking.py#L160-L190
+  - what: On a mock stream, model_info rates count as custom pricing (so base_model and the reported model are skipped) only on a Router call, one whose metadata carries a deployment id, and off_peak_pricing alone in model_info does not count.
+    why: The mock path reads the deployment's model_info from the call's model_info argument, which the Router sets together with the deployment id, and mock billing prices no off-peak window, so an off_peak_pricing table alone has no rate to apply.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L5584-L5594
 kept_bugs: []
