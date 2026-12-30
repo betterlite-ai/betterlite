@@ -35,26 +35,31 @@ class AliasSettings(BaseModel):
     model_group_alias: _Aliases | None = None
 
 
+def _alias_target(item: str | RouterModelGroupAliasItem) -> str:
+    match item:
+        case str():
+            return item
+        case object():
+            return item["model"]
+
+
 def _virtual_rows(
     concrete: _Sources, groups: list[RoutingGroup], aliases: _Aliases,
 ) -> _Sources:
     # Group members only ever name concrete deployments, even when another group has that name.
-    virtual = {
+    group_rows = {
         group.group_name: [
             row for member in group.models if member in concrete for row in concrete[member]
         ]
         for group in groups if group.group_name not in concrete and group.group_name not in aliases
     }
+    virtual = group_rows.copy()
     for alias, item in aliases.items():
-        match item:
-            case str():
-                target = item
-            case dict():
-                target = item["model"]
+        target = _alias_target(item)
         if target in concrete:
             virtual[alias] = concrete[target]
-        elif target not in aliases and target in virtual:
-            virtual[alias] = virtual[target]
+        elif target in group_rows:
+            virtual[alias] = group_rows[target]
     return virtual
 
 
