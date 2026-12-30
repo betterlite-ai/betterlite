@@ -37,10 +37,11 @@ use betterlite_server_mcp::mcp::{
     tool_precheck::records::GuardrailLogWriter,
 };
 use chrono::{DateTime, Utc};
+use futures_util::FutureExt as _;
 use std::{
     error::Error,
     fmt::Display,
-    future::Future,
+    future::{Future, ready},
     result::Result as StdResult,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
@@ -218,21 +219,17 @@ impl Sink for &Ports {
     type State = LoggingState;
     type Error = ExecuteError;
     fn start(&self, data: Listing<'_>) -> impl Future<Output = Result<LoggingState>> + Send {
-        async move {
-            state(
-                &self.state,
-                &spend_data(&data)?,
-                data.started_at,
-                self.mcp.id,
-            )
-        }
+        ready(data).map(|data| {
+            let fields = spend_data(&data)?;
+            state(&self.state, &fields, data.started_at, self.mcp.id)
+        })
     }
     fn success(
         &self,
-        mut state: LoggingState,
+        state: LoggingState,
         counts: Counts<'_>,
     ) -> impl Future<Output = Result<()>> + Send {
-        async move {
+        ready(state).map(move |mut state| {
             let outcome = wire_fields! { RequestData, Json;
                 "allowed_server_count":counts.allowed_server_count,
                 "tool_count_total":counts.tool_count_total,
@@ -260,7 +257,7 @@ impl Sink for &Ports {
                 },
             );
             Ok(())
-        }
+        })
     }
     async fn failure<P>(
         &self,
