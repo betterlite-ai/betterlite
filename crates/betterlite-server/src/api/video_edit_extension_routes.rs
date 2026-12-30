@@ -15,6 +15,7 @@ use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
 use crate::proxy_logging::adapters::rate_limited_exception;
 use crate::proxy_logging::state::route_hooks::{during_call_hook, post_call_success_hook};
 use crate::state::ServerState;
+use async_trait::async_trait;
 use axum::{
     Extension, Router,
     body::Bytes,
@@ -108,21 +109,20 @@ struct Call<'request> {
     parts: &'request Parts,
 }
 
-#[derive(Clone)]
-pub(crate) struct EditSession(Arc<Session>);
+#[async_trait]
+pub(crate) trait EditSession: Send + Sync {
+    async fn invoke(&self, job: Job, args: VideoCallArgs) -> Result<VideoReply, VideoRouterError>;
+}
 
-impl EditSession {
-    pub(crate) async fn invoke(
-        &self,
-        job: Job,
-        args: VideoCallArgs,
-    ) -> Result<VideoReply, VideoRouterError> {
+#[async_trait]
+impl EditSession for Session {
+    async fn invoke(&self, job: Job, args: VideoCallArgs) -> Result<VideoReply, VideoRouterError> {
         let session = Session {
-            server: Arc::clone(&self.0.server),
-            logging: Arc::clone(&self.0.logging),
-            filename: self.0.filename.clone(),
-            deployment: Some(selected(&args.fields, &self.0.server).map_err(|error| {
-                invalid(self.0.server.redactor.redact_string(&error.to_string()))
+            server: Arc::clone(&self.server),
+            logging: Arc::clone(&self.logging),
+            filename: self.filename.clone(),
+            deployment: Some(selected(&args.fields, &self.server).map_err(|error| {
+                invalid(self.server.redactor.redact_string(&error.to_string()))
             })?),
         };
         job.direct(&session, args).await
@@ -244,7 +244,7 @@ impl Call<'_> {
         });
         let team = team_id(self.key);
         let routing = self.source.map(|runtime| {
-            let sdk = VideoSession::Edits(EditSession(Arc::clone(&session)));
+            let sdk = VideoSession::Edits(Arc::<Session>::clone(&session));
             Routing {
                 view: Arc::<RouteViews>::clone(&runtime.view),
                 calls: runtime.bind(sdk, &args.fields, self.key),

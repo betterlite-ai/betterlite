@@ -243,33 +243,66 @@ fn deployment_source() {
     assert!(error.to_string().contains("timeout"));
 }
 
+#[rstest]
+#[case::unowned(None, "{}", false)]
+#[case::keyless(None, r#"{"team_id":"owner"}"#, true)]
+#[case::owner(Some(r#"{"team_id":"owner"}"#), r#"{"team_id":"owner"}"#, false)]
+#[case::outsider(Some(r#"{"team_id":"elsewhere"}"#), r#"{"team_id":"owner"}"#, true)]
+#[case::admin(
+    Some(r#"{"user_role":"proxy_admin"}"#),
+    r#"{"team_id":"owner"}"#,
+    false
+)]
+#[case::scoped_admin(
+    Some(r#"{"user_role":"proxy_admin","team_id":"elsewhere"}"#),
+    r#"{"team_id":"owner"}"#,
+    true
+)]
 #[tokio::test]
-async fn session_mismatch() {
-    use crate::app::inference::video_runtime::{Access, CharacterCalls, Entry, VideoSession};
+async fn session_mismatch(#[case] auth: Option<&str>, #[case] info: &str, #[case] denied: bool) {
+    use crate::api::video_character_routes::sdk::{Calls, CharacterSession};
+    use crate::app::inference::video_runtime::{Entry, VideoSession};
+    use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
     use betterlite_core::api::video_router_calls::types::VideoCallArgs;
+    use betterlite_error::error::ErrorClass;
     use betterlite_openai::videos::VideoOptions;
     use betterlite_sdk::call_wrapper::error::plain_error;
     use betterlite_sdk::router_video::executor::VideoEntry as _;
     use std::sync::Mutex;
 
     let source = config("https://example.test", Deployment::OpenAi("cinema"), "");
-    let calls = CharacterCalls {
+    let calls: Arc<dyn CharacterSession> = Arc::new(Calls {
         server: state_for(&source),
         logging: Mutex::new(None),
-    };
+    });
+    let caller = auth.map(|value| {
+        let fields = serde_json::from_str(value).unwrap();
+        Arc::new(UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap())
+    });
     let entry = Entry {
-        access: Access::Unscoped,
+        caller,
         kind: VideoCallKind::Generation,
-        session: VideoSession::Characters(Arc::new(calls)),
+        session: VideoSession::Characters(calls),
     };
+    let mut selected: VideoOptions = serde_json::from_str(info).unwrap();
+    selected.insert("id".to_owned(), JsonValue::from("cinema"));
     let args = VideoCallArgs {
-        fields: VideoOptions::new(),
+        fields: VideoOptions::from_iter([("model_info".to_owned(), JsonValue::Object(selected))]),
         uploads: Vec::new(),
         specific_deployment: false,
     };
     let failure = entry.call(args).await.unwrap_err();
-    assert_eq!(
-        failure,
-        plain_error("video call has no matching request session")
-    );
+    // The attempt must enforce the selected team's boundary even if the router delivered a foreign row.
+    if denied {
+        let ErrorClass::Api(details) = failure else {
+            panic!("a foreign deployment reached the SDK");
+        };
+        assert_eq!(details.status, 403);
+        assert_eq!(details.context.model.as_deref(), Some("cinema"));
+    } else {
+        assert_eq!(
+            failure,
+            plain_error("video call has no matching request session")
+        );
+    }
 }

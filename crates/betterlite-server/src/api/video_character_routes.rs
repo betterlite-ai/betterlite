@@ -165,7 +165,7 @@ fn operation(call: &Call<'_>, data: &Object, file: Option<VideoUpload>, log: Log
         logging: Mutex::new(Some(Box::new(log))),
     });
     let routing = call.runtime.map(|runtime| {
-        let sdk = VideoSession::Characters(Arc::clone(&adapter));
+        let sdk = VideoSession::Characters(Arc::<Calls>::clone(&adapter));
         Routing {
             view: Arc::<RouteViews>::clone(&runtime.view),
             calls: runtime.bind(sdk, data, call.key),

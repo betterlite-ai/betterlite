@@ -8,7 +8,6 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::{UserAPIKeyAuth, readers::team_id};
-use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_core::api::video_router_calls::calls::VideoRouterCalls;
 use betterlite_core::api::video_router_calls::route::VideoRouteView as _;
 use betterlite_core::api::video_router_calls::types::VideoCallKind;
@@ -32,7 +31,7 @@ use thiserror::Error;
 use self::entries::Entry;
 use super::router_calls::error::RouterCallsError;
 use super::router_calls::router_calls;
-use crate::api::video_character_routes::sdk::Calls as CharacterCalls;
+use crate::api::video_character_routes::sdk::CharacterSession;
 use crate::api::video_edit_extension_routes::EditSession;
 use crate::app::pass_through::llm_pipeline::views::RouteViews;
 use crate::state::ServerState;
@@ -85,7 +84,6 @@ impl VideoRuntime {
     ) -> Arc<dyn VideoRouterCalls> {
         let bound = Bound {
             runtime: self.clone(),
-            team: team_id(key).map(str::to_owned),
             credentials: has_api_key_or_base(fields),
             sdk,
         };
@@ -105,11 +103,12 @@ impl VideoRuntime {
     }
 }
 
+// Check the server-backed sessions' Send and Sync bounds once, before entering the generic router.
 #[derive(Clone)]
 pub(crate) enum VideoSession {
     Jobs(Arc<dyn Direct>),
-    Characters(Arc<CharacterCalls>),
-    Edits(EditSession),
+    Characters(Arc<dyn CharacterSession>),
+    Edits(Arc<dyn EditSession>),
 }
 
 // The SDK carries request logging state, which must stay outside the generic call's JSON arguments.
@@ -117,14 +116,13 @@ struct Bound {
     runtime: VideoRuntime,
     sdk: VideoSession,
     credentials: bool,
-    team: Option<String>,
 }
 
 impl Bound {
     // The proxy rejects fully paused groups before selection, except on its credential shortcut.
-    fn admission(&self, model: &str) -> Result<(), GenericError> {
+    fn admission(&self, model: &str, team: Option<&str>) -> Result<(), GenericError> {
         let view = &self.runtime.view;
-        let status = if !self.credentials && view.all_blocked(model, self.team.as_deref()) {
+        let status = if !self.credentials && view.all_blocked(model, team) {
             403
         } else {
             if view.model_names_has(model) {
@@ -146,12 +144,6 @@ impl Bound {
         };
         Err(unavailable(model, status))
     }
-}
-
-enum Access {
-    Team(String),
-    Admin,
-    Unscoped,
 }
 
 fn unavailable(model: &str, status: u16) -> GenericError {
@@ -176,18 +168,13 @@ impl GenericDispatch for Bound {
         request: RequestMap,
         scope: &AttemptScope,
     ) -> Result<GenericOutcome, GenericError> {
-        let access = match &self.team {
-            Some(team) => Access::Team(team.clone()),
-            None if scope.caller.as_deref().is_some_and(auth_is_proxy_admin) => Access::Admin,
-            None => Access::Unscoped,
-        };
         if let Some(Json::Text(model)) = request.get("model") {
-            self.admission(model)?;
+            self.admission(model, scope.caller.as_deref().and_then(team_id))?;
         }
         let executor = VideoCallExecutor {
             kind,
             entry: Arc::new(Entry {
-                access,
+                caller: scope.caller.clone(),
                 kind,
                 session: self.sdk.clone(),
             }),

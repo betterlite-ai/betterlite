@@ -65,8 +65,14 @@ pub(super) fn invalid(message: &str) -> VideoRouterError {
     }
 }
 
-impl Calls {
-    pub(crate) async fn invoke(&self, mut args: VideoCallArgs, deployment: Option<&str>) -> Answer {
+#[async_trait]
+pub(crate) trait CharacterSession: Send + Sync {
+    async fn invoke(&self, args: VideoCallArgs, deployment: Option<&str>) -> Answer;
+}
+
+#[async_trait]
+impl CharacterSession for Calls {
+    async fn invoke(&self, mut args: VideoCallArgs, deployment: Option<&str>) -> Answer {
         let values = JsonValue::Object(args.fields);
         let mut fields: Arguments = serde_path_to_error::deserialize(values)
             .map_err(|error| invalid(&format!("invalid {}", error.path())))?;
@@ -87,7 +93,9 @@ impl Calls {
         let character = self.send(&provider, &name, fields, bytes).await?;
         response(&character, deployment, provider.base.as_deref())
     }
+}
 
+impl Calls {
     async fn send(
         &self,
         provider: &Provider<'_>,

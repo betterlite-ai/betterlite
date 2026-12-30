@@ -1,4 +1,8 @@
+use std::sync::Arc;
+
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::{UserAPIKeyAuth, readers::team_id};
+use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::video_router_calls::calls::VideoRouterError;
 use betterlite_core::api::video_router_calls::types::VideoCallKind::{
@@ -14,10 +18,10 @@ use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_video::executor::VideoEntry;
 
 use super::VideoSession::{self, Characters, Edits, Jobs};
-use super::{Access, unavailable};
+use super::unavailable;
 
 pub(super) struct Entry {
-    pub(super) access: Access,
+    pub(super) caller: Option<Arc<UserAPIKeyAuth>>,
     pub(super) kind: VideoCallKind,
     pub(super) session: VideoSession,
 }
@@ -55,12 +59,15 @@ impl Entry {
             .and_then(|item| item.get("team_id"))
             .and_then(JsonValue::as_str)
         {
-            match &self.access {
-                Access::Admin => {}
-                Access::Team(team) if team == owner => {}
-                Access::Team(_) | Access::Unscoped => {
-                    return Err(unavailable(model_id.unwrap_or_default(), 403));
-                }
+            let allowed = self
+                .caller
+                .as_deref()
+                .is_some_and(|key| match team_id(key) {
+                    Some(team) => team == owner,
+                    None => auth_is_proxy_admin(key),
+                });
+            if !allowed {
+                return Err(unavailable(model_id.unwrap_or_default(), 403));
             }
         }
         Ok(model_id.map(str::to_owned))
