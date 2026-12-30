@@ -1,6 +1,5 @@
 import inspect
 import json
-import re
 from collections import defaultdict, deque
 from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
@@ -22,7 +21,6 @@ from betterlite.types.router import CatalogRow, GenericLiteLLMParams, PatternInd
 _Rows: TypeAlias = list[dict[str, JsonValue]]
 _Catalog: TypeAlias = tuple[list[CatalogRow], set[str], dict[str, JsonValue]]
 _Aliases: TypeAlias = dict[str, str | RouterModelGroupAliasItem]
-_Sources: TypeAlias = dict[str, list[CatalogRow]]
 _QueueKey: TypeAlias = tuple[str, tuple[str, ...] | None]
 _ParamQueues: TypeAlias = defaultdict[_QueueKey, deque[dict[str, JsonValue]]]
 _ROWS: Final[TypeAdapter[_Rows]] = TypeAdapter(_Rows)
@@ -51,28 +49,35 @@ def _alias_target(item: str | RouterModelGroupAliasItem) -> str:
             return item["model"]
 
 def _rank(pattern: str) -> tuple[int, int]:
-    # Rank the escaped expression, with registration order breaking ties.
     complexity = sum(character in "*+?\\^$|()" for character in pattern)
     return len(pattern), complexity
 
 def _team(row: CatalogRow) -> tuple[str, str] | None:
-    info = row["model_info"]
-    team, public = info.get("team_id"), info.get("team_public_model_name")
+    team, public = (info := row["model_info"]).get("team_id"), info.get("team_public_model_name")
     return None if team is None or public is None else (str(team), str(public))
 
-def _winning_rows(index: PatternIndex, name: str) -> list[CatalogRow]:
-    for pattern, rows in index.patterns.items():
-        if re.match(pattern, name):
-            return rows
-    if index.patterns and (provider := inferred_provider(name)) is not None:
-        for pattern, rows in index.patterns.items():
-            if re.match(pattern, f"{provider}/{name}"):
-                return rows
-    return []
+def _matches(row: CatalogRow, name: str, *, team: bool) -> bool:
+    pattern = str(row["model_info"]["team_public_model_name"]) if team else row["model_name"]
+    prefix, *parts = pattern.split("*")
+    if not name.startswith(prefix):
+        return False
+    start = len(prefix)
+    # The earliest literal leaves the most room for later parts. A wildcard cannot cross LF.
+    for part in parts:
+        if (found := name.find(part, start)) < 0 or name.find("\n", start, found) >= 0:
+            return False
+        start = found + len(part)
+    return True
 
-def _drop_patterns(index: PatternIndex, key: str) -> None:
-    index.patterns = {pattern: kept for pattern, rows in index.patterns.items()
-                      if (kept := [row for row in rows if row["model_info"]["id"] != key])}
+def _winning_rows(index: PatternIndex, name: str, *, team: bool = False) -> list[CatalogRow]:
+    groups = index.patterns.values()
+    for rows in groups:
+        if _matches(rows[0], name, team=team):
+            return rows
+    if not groups or (provider := inferred_provider(name)) is None:
+        return []
+    full = f"{provider}/{name}"
+    return next((rows for rows in groups if _matches(rows[0], full, team=team)), list[CatalogRow]())
 
 def _restore(rows: _Rows, sources: list[CatalogRow]) -> None:
     for row, source in zip(rows, sources, strict=True):
@@ -119,7 +124,6 @@ def _list_payload(entries: list[Mapping[str, CallValue]]) -> tuple[str, _ParamQu
     return json.dumps(incoming), queues
 
 class RouterDeployments:
-    model_list: list[CatalogRow]
     pattern_router: PatternIndex
     team_pattern_routers: dict[str, PatternIndex]
     _catalog: NativeRouterCatalog
@@ -151,8 +155,7 @@ class RouterDeployments:
                 self.pattern_router.add(row["model_name"], row)
                 self.provider_default_deployment_ids.append(str(row["model_info"]["id"]))
             if (key := _team(row)) is not None and "*" in key[1]:
-                team, public = key
-                self.team_pattern_routers.setdefault(team, PatternIndex()).add(public, row)
+                self.team_pattern_routers.setdefault(key[0], PatternIndex()).add(key[1], row)
         for index in (self.pattern_router, *self.team_pattern_routers.values()):
             ordered = sorted(index.patterns, key=_rank, reverse=True)
             index.patterns = {key: index.patterns[key] for key in ordered}
@@ -168,10 +171,12 @@ class RouterDeployments:
             for other, position in ids.items():
                 if position > removed:
                     ids[other] = position - 1
-            _drop_patterns(self.pattern_router, key)
-            for team, index in tuple(self.team_pattern_routers.items()):
-                _drop_patterns(index, key)
-                if not index.patterns:
+            defaults = self.provider_default_deployment_ids
+            defaults[:] = [item for item in defaults if item != key]
+            for team, index in ((None, self.pattern_router), *self.team_pattern_routers.items()):
+                index.patterns = {pattern: kept for pattern, entries in index.patterns.items()
+                    if (kept := [row for row in entries if row["model_info"]["id"] != key])}
+                if team is not None and not index.patterns:
                     del self.team_pattern_routers[team]
             if submitted is None:
                 changed = Deployment.model_validate(previous)
@@ -205,6 +210,7 @@ class RouterDeployments:
                     params.update(queues[source.model_name, source.environments].popleft())
             self._index_rows(rows)
             self.pattern_router, self.team_pattern_routers = PatternIndex(), {}
+            self.provider_default_deployment_ids.clear()
             self._register_patterns(rows)
         self.get_model_list()
 
@@ -235,50 +241,44 @@ class RouterDeployments:
             self._publish(to_json((("model_group_alias", aliases),)).decode())
         return _Aliases() if aliases is None else aliases
 
-    def _listing_sources(self, aliases: _Aliases) -> tuple[_Sources, _Sources]:
+    def _listing_sources(self, aliases: _Aliases, name: str | None, team: str | None,
+                         leading: _Rows) -> list[CatalogRow]:
         named = {key: [self.model_list[index] for index in indices]
                  for key, indices in self.model_name_to_deployment_indices.items()}
         settings_view = JSON_OBJECT.validate_json(self._snapshot())
         groups = _GROUPS.validate_python(settings_view["routing_groups"])
-        group_rows = {
+        virtual = {
             group.group_name: [row for key in group.models if key in named for row in named[key]]
             for group in groups if group.group_name not in named and group.group_name not in aliases
         }
-        targets = named | group_rows
-        return named, group_rows | {alias: targets[name] for alias, item in aliases.items()
-                                    if (name := _alias_target(item)) in targets}
-
-    def _named_sources(self, name: str, team: str | None, concrete: _Sources,
-                       virtual: _Sources) -> list[CatalogRow]:
+        targets = named | virtual
+        virtual.update({alias: targets[key] for alias, item in aliases.items()
+                        if (key := _alias_target(item)) in targets})
+        if name is None:
+            sources = {key: iter(items) for key, items in virtual.items()}
+            return [next(sources[str(row["model_name"])]) for row in leading] + self.model_list
         teams = self.team_model_to_deployment_indices
         indices = teams.get((team, name)) if team is not None else None
         public: list[CatalogRow] = [self.model_list[index] for index in indices] if indices else []
-        if not public and name in concrete:
-            public = [row for row in concrete[name]
+        if not public and name in named:
+            public = [row for row in named[name]
                       if team is None or row["model_info"].get("team_id") in (None, team)]
         if name in virtual:
             public.extend(virtual[name])
         if public:
             return public
         matched = _winning_rows(self.pattern_router, name)
-        if team is not None and team in self.team_pattern_routers:
-            return matched + _winning_rows(self.team_pattern_routers[team], name)
-        return matched
+        local = self.team_pattern_routers.get(team) if team is not None else None
+        return matched if local is None else matched + _winning_rows(local, name, team=True)
 
     def get_model_list(self, model_name: str | None = None, team_id: str | None = None) -> _Rows:
         with native_errors():
             aliases = self._sync_aliases()
             data = self._catalog.model_list(json.dumps(model_name), json.dumps(team_id))
             rows = _ROWS.validate_json(data)
-            end = len(rows) - len(self.model_list)
+            end = len(rows) - len(self.model_list) if model_name is None else 0
             if rows and self._retained:
-                concrete, virtual = self._listing_sources(aliases)
-                if model_name is not None:
-                    _restore(rows, self._named_sources(model_name, team_id, concrete, virtual))
-                else:
-                    sources = {key: iter(items) for key, items in virtual.items()}
-                    shown = [next(sources[str(row["model_name"])]) for row in rows[:end]]
-                    _restore(rows, shown + self.model_list)
+                _restore(rows, self._listing_sources(aliases, model_name, team_id, rows[:end]))
         return rows if model_name is not None else self._full_list(rows[:end], rows[end:], aliases)
 
     def _full_list(self, virtual: _Rows, concrete: _Rows, aliases: _Aliases) -> _Rows:
