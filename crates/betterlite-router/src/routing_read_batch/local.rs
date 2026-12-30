@@ -1,12 +1,17 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use opentelemetry::Context;
+
 use crate::routing_value_store::RouteKey;
 
 pub const DEFAULT_LOCAL_TTL_SECONDS: f64 = 600.0;
 pub const DEFAULT_READ_EXPIRY_SECONDS: f64 = 10.0;
 pub const DEFAULT_MAX_LOCAL_ENTRIES: usize = 200;
 pub const DEFAULT_MAX_LAST_READS: usize = 1_000;
+
+// A catalog read can return more values than it needs to promote into memory.
+pub struct BackfillLimit(pub usize);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ReadTierSettings {
@@ -117,23 +122,31 @@ where
         local: &[Option<V>],
         fetched: &BTreeMap<RouteKey, V>,
     ) -> Vec<Option<V>> {
+        let mut skip = Context::map_current(|context| {
+            context
+                .get::<BackfillLimit>()
+                .map_or(0, |limit| fetched.len().saturating_sub(limit.0))
+        });
         let now = (self.clock)();
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let mut merged = Vec::with_capacity(keys.len());
         for (key, stored) in keys.iter().zip(local) {
-            match fetched.get(key) {
-                Some(value) => {
-                    insert(
-                        &mut state,
-                        key,
-                        value,
-                        now,
-                        self.settings.backfill_ttl_seconds,
-                    );
-                    merged.push(Some(value.clone()));
-                }
-                None => merged.push(stored.clone()),
+            let Some(value) = fetched.get(key) else {
+                merged.push(stored.clone());
+                continue;
+            };
+            merged.push(Some(value.clone()));
+            if skip > 0 {
+                skip = skip.saturating_sub(1);
+                continue;
             }
+            insert(
+                &mut state,
+                key,
+                value,
+                now,
+                self.settings.backfill_ttl_seconds,
+            );
         }
         enforce_entry_capacity(&mut state, now, self.settings.max_entries);
         merged
