@@ -94,7 +94,10 @@ impl CredentialSource for ConfigCatalog {
         let vertex = |fields: &JsonObject| matches!(fields.get("custom_llm_provider"), Some(Json::Text(name)) if name == "vertex_ai");
         let live = match self.shared.router.get() {
             Some(router) => {
-                RouterCatalog { router }.credentials_with_provider(model_id, team_id)?
+                match (RouterCatalog { router }).credentials_with_provider(model_id, team_id)? {
+                    None => return Ok(None),
+                    found @ Some(_) => found,
+                }
             }
             None => None,
         };

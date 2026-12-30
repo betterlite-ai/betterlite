@@ -29,7 +29,7 @@ use crate::routes::tests::executor_and_shared;
 use crate::server::chat_setup::vertex_embedding::credential_parts;
 use crate::state::ServerState;
 
-// the inactive row sits at startup index 0, which the active row's numeric id also names
+// the inactive Vertex row sits at startup index 1, which the active row's numeric id also names
 const CONFIG: &str = "
 general_settings: {master_key: sk-live}
 credential_list:
@@ -44,11 +44,14 @@ credential_list:
     credential_values: {vertex_credentials: broken.json, gcs_bucket_name: new-bucket, extra_headers: 'Bearer x'}
 model_list:
   - model_name: north
+    litellm_params: {model: openai/gpt-4o, api_base: 'http://127.0.0.1:1/v1', api_key: sk-dev}
+    model_info: {id: dev-openai, supported_environments: [development]}
+  - model_name: north
     litellm_params: {model: vertex_ai/gemini-2.5-flash, vertex_credentials: dev.json, vertex_project: dev-project, gcs_bucket_name: new-bucket}
     model_info: {id: dev, supported_environments: [development]}
   - model_name: north
     litellm_params: {model: vertex_ai/gemini-2.5-flash, litellm_credential_name: old, vertex_credentials: inline.json, vertex_project: inline-project, vertex_location: us-central1, gcs_bucket_name: inline-bucket}
-    model_info: {id: '0'}
+    model_info: {id: '1'}
 ";
 
 #[derive(Deserialize)]
@@ -94,7 +97,7 @@ const NEW_FILE: &str = "gs://new-bucket/litellm-vertex-files/f";
 // points the live active row at another named credential, after the routes were built
 fn point(router: &ProxyRouter, credential: &str) {
     let mut catalog = router.catalog_snapshot();
-    let index = catalog.id_index["0"];
+    let index = catalog.id_index["1"];
     let row = &mut Arc::make_mut(&mut catalog).models[index];
     let name = Json::Text(credential.to_owned());
     row.litellm_params
