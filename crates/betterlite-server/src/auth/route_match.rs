@@ -6,6 +6,7 @@ use crate::api::vector_store_routes::{Operation, search_method_error};
 use crate::api::video_content_remix_routes as video;
 use crate::app::admin::debugging;
 use crate::app::mcp::server_admin;
+use crate::app::pass_through;
 use crate::auth::auth_errors::raised_exception;
 use crate::auth::failures::{StageFailure, stage_failure_response};
 use crate::error_body::json_error;
@@ -103,7 +104,10 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
         return next.run(mark_admitted(request)).await;
     }
     let method = request.method().as_str().to_owned();
-    if admit(&route, &method).is_err() && !debugging::is_mounted(&request) {
+    if admit(&route, &method).is_err()
+        && !debugging::is_mounted(&request)
+        && !pass_through::is_mounted(&request)
+    {
         return RouteMatchError::Unrecognized.into_response();
     }
     let mcp_write =
