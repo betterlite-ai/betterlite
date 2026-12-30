@@ -2,15 +2,12 @@
 
 use super::super::openai::AuthorizationError;
 use super::{
-    Body, Creator, Creators, Duration, Failure, HeaderMap, Headers, HttpReply, Json, JsonValue,
-    Params, Request, StatusCode, UpstreamResponse, VideoConfigTag, VideoEnvironment, VideoLogging,
-    VideoRequestContext, configured, eden_media_router, hosted, reply, serve, to_bytes,
+    Creator, Creators, Failure, HeaderMap, Headers, HttpReply, Json, Params, UpstreamResponse,
+    VideoConfigTag, VideoEnvironment, VideoLogging, VideoRequestContext, configured, hosted,
 };
 use betterlite_core::api::video_generation_call::providers::VideoGenerationProviders as _;
 use betterlite_core::api::videos_http_transport::video_config::VideoHttpConfig as _;
-use betterlite_openai::stream::SseParser;
 use rstest::rstest;
-use tower::ServiceExt as _;
 
 #[tokio::test]
 async fn missing_credentials() {
@@ -877,63 +874,4 @@ async fn missing_content_url() {
     let missing = creators.fal.error_facts(&failure);
     assert_eq!(missing.status_code, None);
     assert!(missing.headers.is_empty());
-}
-
-#[rstest]
-#[case::chat("/v1/chat/completions", r#"{"model":"media","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"#, "/choices/0/delta/content", Some("0.125"))]
-#[case::text(
-    "/v1/completions",
-    r#"{"model":"media","prompt":"hi","stream":true}"#,
-    "/choices/0/text",
-    None
-)]
-#[tokio::test]
-async fn eden_chat_stream_cost(
-    #[case] path: &str,
-    #[case] sent: &str,
-    #[case] text: &str,
-    #[case] cost: Option<&str>,
-) {
-    let response = reply(
-        "200 OK",
-        &[("content-type", "text/event-stream")],
-        concat!(
-            "data: {\"id\":\"usage-eden\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"openai/gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hello\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2},\"cost\":0.125,\"x-edenai-cost\":\"0.25\"}\n\n",
-            "data: [DONE]\n\n"
-        ),
-    );
-    let upstream = serve(response, Duration::ZERO).unwrap();
-    let app = eden_media_router(
-        "openai/gpt-4o-mini",
-        &format!("http://{}/v3", upstream.address),
-    );
-    let request = Request::post(path)
-        .header("authorization", "Bearer sk-test")
-        .header("content-type", "application/json")
-        .body(Body::from(sent.to_owned()))
-        .unwrap();
-    let response = app.oneshot(request).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = to_bytes(response.into_body(), 16_384).await.unwrap();
-    let frames: Vec<JsonValue> = SseParser::default()
-        .push(&body)
-        .unwrap()
-        .into_iter()
-        .filter_map(|frame| serde_json::from_slice(&frame).ok())
-        .collect();
-    assert!(
-        frames
-            .iter()
-            .any(|frame| frame.pointer(text).and_then(JsonValue::as_str) == Some("hello"))
-    );
-    let usage = frames
-        .iter()
-        .find_map(|frame| frame.pointer("/usage/cost").cloned());
-    if let Some(expected) = cost {
-        assert_eq!(usage, Some(serde_json::from_str(expected).unwrap()));
-    }
-    tokio::task::spawn_blocking(move || upstream.finish())
-        .await
-        .unwrap()
-        .unwrap();
 }

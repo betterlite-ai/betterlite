@@ -43,6 +43,7 @@ use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
 use betterlite_openai::edenai_common::EdenAiEnv;
 use betterlite_openai::openai_video_identifiers::ids::encode_video_id_with_provider;
+use betterlite_openai::stream::SseParser;
 use betterlite_openai::videos::VideoOptions;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_secret_managers::custom_interface::{
@@ -937,6 +938,60 @@ async fn assert_eden_generation(response: Response, video: bool) {
             Some("bGFrZQ==")
         );
     }
+}
+
+#[rstest]
+#[case::chat("/v1/chat/completions", r#"{"model":"media","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"#, "/choices/0/delta/content", Some("0.125"))]
+#[case::text(
+    "/v1/completions",
+    r#"{"model":"media","prompt":"hi","stream":true}"#,
+    "/choices/0/text",
+    None
+)]
+#[tokio::test]
+async fn eden_chat_stream_cost(
+    #[case] path: &str,
+    #[case] sent: &str,
+    #[case] text: &str,
+    #[case] cost: Option<&str>,
+) {
+    let response = reply(
+        "200 OK",
+        &[("content-type", "text/event-stream")],
+        "data: {\"id\":\"usage-eden\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"openai/gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hello\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2},\"cost\":0.125,\"x-edenai-cost\":\"0.25\"}\n\ndata: [DONE]\n\n",
+    );
+    let upstream = serve(response, Duration::ZERO).unwrap();
+    let base = format!("http://{}/v3", upstream.address);
+    let app = eden_media_router("openai/gpt-4o-mini", &base);
+    let request = Request::post(path)
+        .header("authorization", "Bearer sk-test")
+        .header("content-type", "application/json")
+        .body(Body::from(sent.to_owned()))
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 16_384).await.unwrap();
+    let frames: Vec<JsonValue> = SseParser::default()
+        .push(&body)
+        .unwrap()
+        .into_iter()
+        .filter_map(|frame| serde_json::from_slice(&frame).ok())
+        .collect();
+    assert!(
+        frames
+            .iter()
+            .any(|frame| frame.pointer(text).and_then(JsonValue::as_str) == Some("hello"))
+    );
+    let usage = frames
+        .iter()
+        .find_map(|frame| frame.pointer("/usage/cost").cloned());
+    if let Some(expected) = cost {
+        assert_eq!(usage, Some(serde_json::from_str(expected).unwrap()));
+    }
+    tokio::task::spawn_blocking(move || upstream.finish())
+        .await
+        .unwrap()
+        .unwrap();
 }
 
 mod media_providers;
