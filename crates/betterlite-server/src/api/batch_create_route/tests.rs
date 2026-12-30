@@ -452,19 +452,19 @@ fn inherited_upload_seconds(#[case] source: &str, #[case] env: &str, #[case] exp
 }
 
 #[rstest]
-#[case::timeout(Some("30"), "30")]
-#[case::request_timeout(None, "12")]
-fn caller_upload_seconds(#[case] timeout: Option<&str>, #[case] expected: &str) {
+#[case::timeout(r#"{"timeout":"30","request_timeout":"12"}"#, r#""30""#)]
+#[case::request_timeout(r#"{"request_timeout":"12"}"#, r#""12""#)]
+#[case::header(r#"{"timeout":30.0,"request_timeout":12}"#, "30.0")]
+#[case::fractional(r#"{"timeout":null,"request_timeout":0.25}"#, "0.25")]
+#[case::zero(r#"{"timeout":0,"request_timeout":12}"#, "12")]
+#[case::empty(r#"{"timeout":"","request_timeout":null}"#, r#""0.2""#)]
+fn caller_upload_seconds(#[case] body: &str, #[case] expected: &str) {
     let settings = TimeoutSettings::default();
-    let mut request = Object::new();
-    request.insert("request_timeout".to_owned(), JsonValue::from("12"));
-    if let Some(seconds) = timeout {
-        request.insert("timeout".to_owned(), JsonValue::from(seconds));
-    }
+    let request = serde_json::from_str::<Object>(body).unwrap();
     let mut params = JsonObject::new();
     params.insert("timeout".to_owned(), Json::Text("0.2".to_owned()));
     let deadline = upload_timeout(&request, &params, &settings);
-    assert_eq!(deadline, Json::Text(expected.to_owned()));
+    assert_eq!(serde_json::to_string(&deadline).unwrap(), expected);
 }
 
 #[derive(Deserialize)]
