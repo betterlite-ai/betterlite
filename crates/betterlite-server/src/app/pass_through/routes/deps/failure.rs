@@ -6,7 +6,9 @@ use betterlite_logging::passthrough_stream_lifecycle::failure::{
     StreamFailure, StreamFailureDispatch,
 };
 use betterlite_logging::passthrough_stream_lifecycle::ports::StreamWork;
-use betterlite_logging::passthrough_stream_logging::object::StreamLoggingObject;
+use betterlite_logging::passthrough_stream_logging::object::{
+    StreamLoggingObject, StreamLoggingState,
+};
 use tokio::runtime::Handle;
 
 use crate::proxy_logging::failure_ports::dispatch::run_failure;
@@ -37,6 +39,26 @@ impl StreamFailureDispatch for StreamFailures {
     }
 }
 
+// the blocking handlers own the stream's state while they run and put it back when they end, unwind, or outlive their caller
+pub struct Restore {
+    pub logging_obj: Arc<StreamLoggingObject>,
+    pub held: Option<StreamLoggingState>,
+}
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        let mut slot = self
+            .logging_obj
+            .slot
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        // a state another owner put back meanwhile stays
+        if slot.is_none() {
+            *slot = self.held.take();
+        }
+    }
+}
+
 // the handlers block on async callbacks, so the stream's state leaves its slot for them and no lock is held while they run
 async fn dispatch(
     runtime: Arc<FailureRuntime>,
@@ -52,27 +74,18 @@ async fn dispatch(
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .take();
-    let Some(mut held) = taken else {
-        return;
+    let mut restore = Restore {
+        logging_obj,
+        held: taken,
     };
     let tasks = runtime.executor.tasks.clone();
     let handlers = move || {
-        run_failure(&runtime, &mut held.logging, &report, Some(&handle));
-        held
+        if let Some(state) = restore.held.as_mut() {
+            run_failure(&runtime, &mut state.logging, &report, Some(&handle));
+        }
+        drop(restore);
     };
-    match tasks.spawn_blocking(handlers).await {
-        Ok(finished) => {
-            let mut slot = logging_obj
-                .slot
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            // a state another owner put back meanwhile stays
-            if slot.is_none() {
-                *slot = Some(finished);
-            }
-        }
-        Err(stopped) => {
-            tracing::error!(error = %stopped, "the pass-through stream failure handlers stopped before they finished");
-        }
+    if let Err(stopped) = tasks.spawn_blocking(handlers).await {
+        tracing::error!(error = %stopped, "the pass-through stream failure handlers stopped before they finished");
     }
 }

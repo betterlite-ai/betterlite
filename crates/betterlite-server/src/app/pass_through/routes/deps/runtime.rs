@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, PoisonError, Weak};
 use std::time::Duration;
 
 use betterlite_bedrock::aws_endpoints::error::AwsEndpointError;
@@ -103,23 +103,27 @@ pub fn shared_runtime(state: &Arc<ServerState>) -> Result<Arc<PassThroughRuntime
     let assembled = Arc::new(PassThroughRuntime::new(inputs));
     let stored = slot.get_or_init(|| Arc::clone(&assembled));
     // a build that lost the race stops its worker at once; the stored one drains when the server closes its outbound tracker
-    let won = Arc::ptr_eq(stored, &assembled);
-    stop_worker(&state.shared.http.tracker, worker, won);
+    let owner = if Arc::ptr_eq(stored, &assembled) {
+        Arc::downgrade(state)
+    } else {
+        Weak::new()
+    };
+    stop_worker(&state.shared.http.tracker, worker, owner);
     Ok(Arc::clone(stored))
 }
 
-// ShutdownState exposes only a flag, so one tracked waiter stops the worker once the outbound tracker closes after the connections drain
-pub fn stop_worker(
+// ShutdownState exposes only a flag, so one tracked waiter stops the worker once the outbound tracker closes or its server is gone
+pub fn stop_worker<Owner: Send + Sync + 'static>(
     tracker: &TaskTracker,
     worker: Arc<LoggingWorker<StreamLoggingJob>>,
-    wait_for_close: bool,
+    owner: Weak<Owner>,
 ) {
     let Ok(handle) = Handle::try_current() else {
         return;
     };
     let closing = tracker.clone();
     let waiter = async move {
-        while wait_for_close && !closing.is_closed() {
+        while owner.strong_count() > 0 && !closing.is_closed() {
             sleep(CLOSE_POLL).await;
         }
         let report = worker.stop().await;
