@@ -1,66 +1,24 @@
 task: B10695
 deviations:
-  - what: >-
-      A database logger LiteLLM would initialize but betterlite's registry
-      cannot build during the sync (Focus before the shared resolver is
-      installed, PointFive with a key, OpenMeter with OPENMETER_API_KEY,
-      CloudZero, otel) reserves its success or failure slots for Vantage
-      admission, but no entry for it appears in the callback lists until a
-      later sync builds it. The reservation lasts across syncs until the
-      database setting goes or the logger builds.
-    why: >-
-      The resolver behind the first deployment sync has no PointFive startup
-      or logger runtime, and the shared resolver is installed after that sync.
-      Reserving the slots keeps Vantage out of lists LiteLLM would have filled
-      without registering a logger betterlite cannot run.
+  - what: A database logger LiteLLM would initialize but betterlite's registry cannot build during the sync (Focus before the shared resolver is installed, PointFive with a key, OpenMeter with OPENMETER_API_KEY, Mavvrik with valid settings, CloudZero, otel) reserves the success or failure lists that had room for it, but no entry for it appears in the callback lists until a later sync builds it. The reservation lasts across syncs until the database setting goes or the logger builds.
+    why: The resolver behind the first deployment sync has no PointFive startup or logger runtime, and the shared resolver is installed after that sync. Reserving the slots keeps Vantage out of lists LiteLLM would have filled without registering a logger betterlite cannot run.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L601-L621
-  - what: >-
-      A database name outside LiteLLM's compatible set, such as athina, stays a
-      plain name in its own list and takes that list's slot, but nothing logs
-      through it.
-    why: >-
-      LiteLLM dispatches such strings at request time, and betterlite has no
-      string dispatch. The name is listed and counted where LiteLLM puts it.
+  - what: A database name outside LiteLLM's compatible set, such as athina, stays a plain name in its own list and takes that list's slot, but nothing logs through it.
+    why: LiteLLM dispatches such strings at request time, and betterlite has no string dispatch. The name is listed and counted where LiteLLM puts it.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7537-L7543
-  - what: >-
-      The startup fan-out of general loggers is modelled, not replayed. For
-      the database Vantage logger every logger in the registry's general list
-      counts in all four event lists, limited in the synchronous list by the
-      room the YAML event names of that event leave. For a YAML general
-      Vantage logger the budget limiter and every callbacks entry before it
-      count as loggers. A YAML plain dynamodb or openmeter success name counts
-      toward the synchronous list's room although LiteLLM routes it to the
-      asynchronous one.
-    why: >-
-      betterlite's registry keeps the general list apart from the event lists
-      and merges each event's synchronous and asynchronous list into one entry
-      list, so the five LiteLLM lists are a projection of three, and the
-      first sync runs before server startup fills the registry.
+  - what: The startup fan-out of general loggers is modelled, not replayed. For the database Vantage logger every logger in the registry's general list, plus the budget limiter while the registry does not hold it yet, counts in all four event lists, limited in the synchronous list by the room the YAML event names of that event leave. For a YAML Vantage logger the budget limiter and every callbacks entry count as general loggers. A YAML plain dynamodb or openmeter success name counts toward the synchronous list's room although LiteLLM routes it to the asynchronous one.
+    why: betterlite's registry keeps the general list apart from the event lists and merges each event's synchronous and asynchronous list into one entry list, so the five LiteLLM lists are a projection of three, and the first sync runs before server startup fills the registry.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L1388-L1417
-  - what: >-
-      A pending database otel logger reserves its slots with LITELLM_OTEL_V2
-      on even when otel_settings names an unknown mapper, where LiteLLM's
-      OpenTelemetryV2 constructor raises and the logger takes no slot.
-    why: >-
-      The resolved otel_settings reach the server's logger runtime but not the
-      deployment sync, and the wiring that would pass them is outside this
-      task.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/otel/mappers/__init__.py#L41-L47
-  - what: >-
-      When the merged registry list of an event is full, the database Vantage
-      logger can be admitted to one of LiteLLM's lists for exports while the
-      registry skips its list entry, so /callbacks/list does not show it.
-    why: >-
-      The registry checks LITELLM_MAX_CALLBACKS against the merged list of the
-      event, while Vantage admission checks each of LiteLLM's lists.
+  - what: The proxy hooks and the service logger LiteLLM adds to litellm.callbacks before the fan-out are not counted when the YAML Vantage logger is bound or when the first database sync runs, so with a tight LITELLM_MAX_CALLBACKS Vantage can take a slot those hooks would hold.
+    why: VantageEvents::install binds the YAML logger in deployment_sync/router_sync.rs, and fill_registry in betterlite-server/src/server/logging_start.rs registers the hooks after the configured callbacks and after the first sync. Both are outside this task's scope.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L1380-L1381
+  - what: A pending database otel logger reserves its slots with LITELLM_OTEL_V2 on even when otel_settings names an unknown mapper, and without it even when otel_settings sets both include_list and exclude_list, where LiteLLM's constructor raises and the logger takes no slot.
+    why: The resolved otel_settings reach the server's logger runtime but not the deployment sync, and the wiring that would pass them is outside this task.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/opentelemetry.py#L197-L198
+  - what: When the merged registry list of an event is full, the database Vantage logger can be admitted to one of LiteLLM's lists for exports while the registry skips its list entry, so /callbacks/list does not show it.
+    why: The registry checks LITELLM_MAX_CALLBACKS against the merged list of the event, while Vantage admission checks each of LiteLLM's lists.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/logging_callback_manager.py#L151-L163
-  - what: >-
-      A database name that was a plain string on an earlier sync and is a
-      built logger now is not recorded as displaced, so removing the database
-      setting does not restore the string.
-    why: >-
-      LiteLLM never turns its own string into a logger, so its displaced list
-      never holds an entry the same registration added. Restoring it would
-      leave a stale name behind.
+  - what: A database name that was a plain string on an earlier sync and is a built logger now is not recorded as displaced, so removing the database setting does not restore the string.
+    why: LiteLLM never turns its own string into a logger, so its displaced list never holds an entry the same registration added. Restoring it would leave a stale name behind.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7570-L7573
 kept_bugs: []
