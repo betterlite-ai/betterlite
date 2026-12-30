@@ -276,19 +276,19 @@ class RouterDeployments:
                 if model_name is not None:
                     _restore(rows, self._named_sources(model_name, team_id, concrete, virtual))
                 else:
-                    # The native listing determines which aliases and group rows are visible.
                     sources = {key: iter(items) for key, items in virtual.items()}
                     shown = [next(sources[str(row["model_name"])]) for row in rows[:end]]
                     _restore(rows, shown + self.model_list)
-        if model_name is not None:
-            return rows
+        return rows if model_name is not None else self._full_list(rows[:end], rows[end:], aliases)
+
+    def _full_list(self, virtual: _Rows, concrete: _Rows, aliases: _Aliases) -> _Rows:
         order = {name: _Rows() for name in aliases}
         groups: _Rows = []
-        for row in rows[:end]:
+        for row in virtual:
             (order[key] if (key := str(row["model_name"])) in order else groups).append(row)
         if self._groups is None:
             self._groups = groups
-        return [row for group in order.values() for row in group] + self._groups + rows[end:]
+        return [row for group in order.values() for row in group] + self._groups + concrete
 
     def get_model_names(self, team_id: str | None = None) -> list[str]:
         names: list[str] = []
