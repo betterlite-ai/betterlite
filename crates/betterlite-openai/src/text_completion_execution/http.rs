@@ -1,8 +1,6 @@
-use std::collections::HashSet;
-use std::fmt::Display;
-use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
+use std::{collections::HashSet, fmt::Display, future::Future};
 
 use super::{CompletionExecutor, CompletionSend, log::TracingCompletionLog};
 use crate::text_completion_transport::{
@@ -232,13 +230,9 @@ async fn streamed_completion(
         request.deadline = Duration::MAX;
     }
     let started = Instant::now();
-    let response = match with_timeout(limit, client.send(request)).await {
-        Ok(Ok(response)) => response,
-        Err(_) | Ok(Err(TransportError::Deadline(_) | TransportError::ConnectTimeout(_))) => {
-            return Err(status_error(408, HeaderMap::new(), b"Request timed out."));
-        }
-        Ok(Err(error)) => return Err(sdk_other(error)),
-    };
+    let response = with_timeout(limit, client.send(request))
+        .await
+        .map_err(|_elapsed| status_error(408, HeaderMap::new(), b"Request timed out."))??;
     let elapsed = started.elapsed();
     let status = response.response.status().as_u16();
     let headers = response.response.headers().clone();
@@ -252,7 +246,7 @@ async fn buffered_completion(
     facts: &Mutex<Option<UpstreamFacts>>,
 ) -> Result<RawCompletion, SdkError> {
     let started = Instant::now();
-    let response = client.send_buffered(request).await.map_err(sdk_other)?;
+    let response = client.send_buffered(request).await?;
     record_facts(facts, &response.headers, started.elapsed());
     Ok(RawCompletion::Buffered {
         status: response.status,
@@ -269,10 +263,16 @@ fn record_facts(facts: &Mutex<Option<UpstreamFacts>>, headers: &HeaderMap, elaps
     });
 }
 
-fn sdk_other<E>(source: E) -> SdkError
-where
-    E: Display,
-{
+impl From<TransportError> for SdkError {
+    fn from(source: TransportError) -> Self {
+        if let TransportError::Deadline(_) | TransportError::ConnectTimeout(_) = source {
+            return status_error(408, HeaderMap::new(), b"Request timed out.");
+        }
+        sdk_other(source)
+    }
+}
+
+fn sdk_other<E: Display>(source: E) -> SdkError {
     SdkError::Other {
         message: source.to_string(),
     }
