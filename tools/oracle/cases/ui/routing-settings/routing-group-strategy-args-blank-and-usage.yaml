@@ -1,4 +1,4 @@
-# The Routing Groups tab keeps routing_strategy_args only for latency-based-routing and usage-based-routing. A latency group whose JSON field is blank saves routing_strategy_args null, a usage-based group saves its parsed args, and the group read back from /router/settings carries the same args. Switching the usage group to simple-shuffle drops its args field, so the next save sends null.
+# The Routing Groups tab keeps routing_strategy_args only for latency-based-routing and usage-based-routing, and a blank JSON field saves null. Each submission adds or edits one group and sends the whole list, carrying the other groups as /router/settings returned them. The stored row drops null keys, so latency-lane comes back without routing_strategy_args and goes out that way on the next saves. usage-lane saves its parsed args, and switching it to simple-shuffle sends null.
 name: ui-routing-settings-routing-group-strategy-args-blank-and-usage
 config: |
   general_settings:
@@ -9,25 +9,28 @@ config: |
       litellm_params: {model: openai/route-fast-upstream, api_base: "{{upstream}}", api_key: oracle-key}
     - model_name: route-smart
       litellm_params: {model: openai/route-smart-upstream, api_base: "{{upstream}}", api_key: oracle-key}
-env: {}
+env: {ORACLE_CASE_GROUP: ui-routing-settings-routing-group-strategy-args-blank-and-usage}
 upstream: []
 database:
   seed:
     users: [{user_id: ui-admin}]
     keys: [{token: sk-ui-admin, user_id: ui-admin, role: proxy_admin}]
 steps:
+  - request: {method: GET, path: &settings /router/settings, headers: &admin {content-type: application/json, authorization: Bearer sk-ui-admin}, body: null}
+    compare: &same {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # add latency-lane with its args field left blank
   - request:
       method: POST
       path: &update /config/update
-      headers: &admin {content-type: application/json, authorization: Bearer sk-ui-admin}
+      headers: *admin
       body:
         router_settings:
           routing_groups:
             - {group_name: latency-lane, models: [route-fast], routing_strategy: latency-based-routing, routing_strategy_args: null}
-            - {group_name: usage-lane, models: [route-smart], routing_strategy: usage-based-routing, routing_strategy_args: {ttl: 60}}
-    compare: &same {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
-  - request: {method: GET, path: &settings /router/settings, headers: *admin, body: null}
     compare: *same
+  - request: {method: GET, path: *settings, headers: *admin, body: null}
+    compare: *same
+  # add usage-lane with parsed args
   - request:
       method: POST
       path: *update
@@ -35,7 +38,20 @@ steps:
       body:
         router_settings:
           routing_groups:
-            - {group_name: latency-lane, models: [route-fast], routing_strategy: latency-based-routing, routing_strategy_args: null}
+            - &latency_lane {group_name: latency-lane, models: [route-fast], routing_strategy: latency-based-routing}
+            - {group_name: usage-lane, models: [route-smart], routing_strategy: usage-based-routing, routing_strategy_args: {ttl: 60}}
+    compare: *same
+  - request: {method: GET, path: *settings, headers: *admin, body: null}
+    compare: *same
+  # edit usage-lane to simple-shuffle, so its args field is dropped
+  - request:
+      method: POST
+      path: *update
+      headers: *admin
+      body:
+        router_settings:
+          routing_groups:
+            - *latency_lane
             - {group_name: usage-lane, models: [route-smart], routing_strategy: simple-shuffle, routing_strategy_args: null}
     compare: *same
   - request: {method: GET, path: *settings, headers: *admin, body: null}
