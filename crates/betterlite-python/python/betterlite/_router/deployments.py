@@ -46,15 +46,6 @@ def _alias_target(item: str | RouterModelGroupAliasItem) -> str:
         case Mapping():
             return item["model"]
 
-def _virtual_rows(concrete: _Sources, groups: list[RoutingGroup], aliases: _Aliases) -> _Sources:
-    group_rows = {
-        group.group_name: [row for key in group.models if key in concrete for row in concrete[key]]
-        for group in groups if group.group_name not in concrete and group.group_name not in aliases
-    }
-    targets = concrete | group_rows
-    return group_rows | {alias: targets[name] for alias, item in aliases.items()
-                         if (name := _alias_target(item)) in targets}
-
 def _rank(pattern: str) -> tuple[int, int]:
     # Rank the escaped expression, with registration order breaking ties.
     complexity = sum(character in "*+?\\^$|()" for character in pattern)
@@ -239,6 +230,21 @@ class RouterDeployments:
             self._publish(to_json((("model_group_alias", aliases),)).decode())
         return _Aliases() if aliases is None else aliases
 
+    def _listing_sources(self, aliases: _Aliases) -> tuple[_Sources, _Sources]:
+        named = {
+            key: [self.model_list[index] for index in indices]
+            for key, indices in self.model_name_to_deployment_indices.items()
+        }
+        settings_view = JSON_OBJECT.validate_json(self._snapshot())
+        groups = _GROUPS.validate_python(settings_view["routing_groups"])
+        group_rows = {
+            group.group_name: [row for key in group.models if key in named for row in named[key]]
+            for group in groups if group.group_name not in named and group.group_name not in aliases
+        }
+        targets = named | group_rows
+        return named, group_rows | {alias: targets[name] for alias, item in aliases.items()
+                                    if (name := _alias_target(item)) in targets}
+
     def _named_sources(
         self, name: str, team: str | None, concrete: _Sources, virtual: _Sources,
     ) -> list[CatalogRow]:
@@ -266,13 +272,7 @@ class RouterDeployments:
             rows = _ROWS.validate_json(data)
             end = len(rows) - len(self.model_list)
             if rows and self._retained:
-                concrete = {
-                    key: [self.model_list[index] for index in indices]
-                    for key, indices in self.model_name_to_deployment_indices.items()
-                }
-                settings_view = JSON_OBJECT.validate_json(self._snapshot())
-                routing = _GROUPS.validate_python(settings_view["routing_groups"])
-                virtual = _virtual_rows(concrete, routing, aliases)
+                concrete, virtual = self._listing_sources(aliases)
                 if model_name is not None:
                     _restore(rows, self._named_sources(model_name, team_id, concrete, virtual))
                 else:
