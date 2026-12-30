@@ -8,20 +8,29 @@ pub mod runtime;
 pub mod writes;
 
 use std::collections::BTreeMap;
+use std::future::ready;
 use std::sync::{Arc, PoisonError};
 
+use async_trait::async_trait;
+use axum::body::{Body, Bytes};
 use axum::http::Extensions;
+use axum::response::Response;
 use betterlite_auth::reservation_settlement::handle::ReservationHandle;
 use betterlite_bedrock::aws_endpoints::error::AwsEndpointError;
 use betterlite_config::tls::{TlsPolicy, TlsPolicyError};
 use betterlite_config::types::Config;
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_logging::worker::WorkerError;
 use betterlite_models::source::CatalogStore;
 use betterlite_redact::error::RedactionError;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_server_base::middleware::budget_release::ReservationReleaser as _;
 use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
 use betterlite_server_ops::server_registries::PassThroughState as Registries;
+use futures_util::StreamExt as _;
+use futures_util::stream;
 use thiserror::Error;
+use tokio_util::task::TaskTracker;
 
 use self::adapters::handler_routes;
 use self::handler::{Collaborators, handler};
@@ -31,7 +40,8 @@ use crate::app::inference::router_calls::error::RouterCallsError;
 use crate::app::inference::vector_files::mount::tables::ProviderEndpointTables;
 use crate::app::pass_through::llm_pipeline::LlmPipelinePorts;
 use crate::app::pass_through::ports::{PassThroughPorts, PortInputs};
-use crate::pass_through_lifecycle::handler::PassThroughHandler;
+use crate::budget_services::BudgetReleaser;
+use crate::passthrough_route_factory::{EndpointCall, PassThroughRouteParams};
 use crate::passthrough_route_helpers::routes::{HandlerRoutes, PassThroughRoutes};
 use crate::passthrough_runtime::PassThroughRuntime;
 use crate::server::ServerError;
@@ -68,13 +78,9 @@ pub enum DepsError {
 // What every pass-through family reads; the stateful values come from Shared, the rest hold none of their own.
 pub struct PassThroughState {
     pub runtime: Arc<PassThroughRuntime>,
-    pub handler: Arc<PassThroughHandler>,
-    pub routes: Arc<HandlerRoutes>,
+    pub routes: Arc<RequestRoutes>,
     pub ports: PassThroughPorts,
     pub sockets: Arc<AxumSocketServe>,
-    // what a request's own handler and relay are built from
-    pub server: Arc<ServerState>,
-    pub parts: Collaborators,
     // B3602's credential router, B1302's Vertex tokens and B3614's route table, one per process
     pub registries: Arc<Registries>,
     pub pipeline: LlmPipelinePorts,
@@ -89,11 +95,12 @@ impl PassThroughState {
     pub fn new(state: &Arc<ServerState>) -> Result<Self, DepsError> {
         let shared = &state.shared;
         let runtime = shared_runtime(state)?;
-        let parts = Collaborators::new(state)?;
-        // the family helpers build their routes once, before any request carries a reservation
-        let handler = Arc::new(handler(state, &runtime, &parts, runtime.binder(None)));
-        let routes = Arc::new(handler_routes(state, &handler));
-        let factory: Arc<dyn PassThroughRoutes> = Arc::<HandlerRoutes>::clone(&routes);
+        let routes = Arc::new(RequestRoutes {
+            server: Arc::clone(state),
+            runtime: Arc::clone(&runtime),
+            parts: Collaborators::new(state)?,
+        });
+        let factory: Arc<dyn PassThroughRoutes> = Arc::<RequestRoutes>::clone(&routes);
         let inputs = PortInputs {
             routes: factory,
             tasks: shared.http.tracker.clone(),
@@ -111,26 +118,83 @@ impl PassThroughState {
             secrets: Arc::clone(&shared.secrets),
             environment: Arc::new(shared.environment.clone()),
             model_cost: Arc::clone(&shared.model_cost),
-            server: Arc::clone(state),
             runtime,
-            handler,
             routes,
-            parts,
             tls,
         })
     }
+}
 
-    // B3613's handler for one request; its binder marks the reservation key auth stamped, so a queued callback keeps it
+// B3615's factory over a handler built for each call from the calling request's reservation
+pub struct RequestRoutes {
+    pub server: Arc<ServerState>,
+    pub runtime: Arc<PassThroughRuntime>,
+    pub parts: Collaborators,
+}
+
+impl RequestRoutes {
+    // the reservation leaves the release layer's slot, so it settles when the reply ends rather than when its headers go out
     #[must_use]
-    pub fn request_handler(&self, extensions: &Extensions) -> PassThroughHandler {
+    pub fn bound(&self, extensions: &Extensions) -> (HandlerRoutes, HeldReservation) {
         let slot = extensions.get::<ReservationSlot<ReservationHandle>>();
-        let reservation = slot.and_then(|held| {
-            held.0
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone()
-        });
-        let binder = self.runtime.binder(reservation);
-        handler(&self.server, &self.runtime, &self.parts, binder)
+        let taken =
+            slot.and_then(|held| held.0.lock().unwrap_or_else(PoisonError::into_inner).take());
+        let binder = self.runtime.binder(taken.clone());
+        let built = handler(&self.server, &self.runtime, &self.parts, binder);
+        let held = HeldReservation {
+            handle: taken,
+            releaser: self.server.shared.budget.releaser(),
+            tasks: self.server.shared.http.tracker.clone(),
+        };
+        (handler_routes(&self.server, &Arc::new(built)), held)
+    }
+}
+
+#[async_trait]
+impl PassThroughRoutes for RequestRoutes {
+    // a call is a whole upstream exchange; what this adds is bound() and attach(), and each has its own test
+    #[cfg_attr(test, mutants::skip)]
+    async fn call_route(
+        &self,
+        params: PassThroughRouteParams,
+        call: EndpointCall<'_>,
+    ) -> Result<Response, Box<ProxyException>> {
+        let (routes, held) = self.bound(call.request.extensions());
+        let response = routes.call_route(params, call).await?;
+        Ok(held.attach(response))
+    }
+}
+
+// release_unbound_budget_reservation once the reply is sent: dropped with its body, it releases unless a callback bound it
+pub struct HeldReservation {
+    pub handle: Option<ReservationHandle>,
+    pub releaser: Arc<BudgetReleaser>,
+    pub tasks: TaskTracker,
+}
+
+impl HeldReservation {
+    #[must_use]
+    pub fn attach(self, response: Response) -> Response {
+        if self.handle.is_none() {
+            return response;
+        }
+        let last = stream::once(async move { drop(self) });
+        let tail = last.filter_map(|()| ready(None::<Result<Bytes, axum::Error>>));
+        response.map(|body| Body::from_stream(body.into_data_stream().chain(tail)))
+    }
+}
+
+impl Drop for HeldReservation {
+    fn drop(&mut self) {
+        let Some(handle) = self.handle.take() else {
+            return;
+        };
+        let releaser = Arc::clone(&self.releaser);
+        let release = async move {
+            if let Err(error) = releaser.release(&handle).await {
+                tracing::error!(%error, "releasing the pass-through budget reservation failed");
+            }
+        };
+        drop(self.tasks.spawn(release));
     }
 }

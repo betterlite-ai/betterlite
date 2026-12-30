@@ -4,21 +4,38 @@ pub mod ports;
 pub mod routes;
 pub mod sockets;
 
-use std::future::{Ready, ready};
+use std::future::{Future, Ready, ready};
+use std::pin::pin;
 use std::sync::{Arc, PoisonError};
+use std::time::Duration;
 
 use axum::Router;
+use axum::body::Body;
 use axum::extract::{MatchedPath, Request, State};
 use axum::handler::Handler as _;
+use axum::http::StatusCode;
 use axum::response::Response;
+use futures_util::future::{Either, select};
+use tokio::sync::Notify;
+use tokio::time::timeout;
 
+use self::configured::answers::exception_response;
 use self::configured::matching::{RouteMatch, match_route};
 use self::configured::{ConfiguredDispatch, configured_fallback};
 use self::routes::deps::PassThroughState;
 use self::routes::deps::adapters::factory_parts;
 use self::routes::deps::config;
 use self::routes::{aws_speech, langfuse, openai_common, saas_vgw, vertex_azure};
+use crate::error_body::json_error;
+use crate::passthrough_route_factory::read_request_body;
 use crate::state::ServerState;
+
+// key auth and the body read of a configured endpoint share this deadline; the upstream call after them has its own
+const CONFIGURED_INTAKE: Duration = Duration::from_secs(90);
+
+// the gate's mark on a configured request: the fallback signals it once the body is in
+#[derive(Clone)]
+pub(crate) struct IntakeDone(pub(crate) Arc<Notify>);
 
 // B3617's and B8520's templates; the route gate's management area admits them
 pub(crate) const PATHS: [&str; 3] = [
@@ -44,12 +61,40 @@ pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
         .fallback_service(bound_fallback.with_state(ps))
 }
 
-// B8643's fallback over a handler bound to this request's reservation
-async fn bound_fallback(State(ps): State<Arc<PassThroughState>>, request: Request) -> Response {
-    let handler = Arc::new(ps.request_handler(request.extensions()));
-    let routes = Arc::clone(&ps.registries.routes);
-    let dispatch = ConfiguredDispatch::new(handler, factory_parts(&ps.routes), routes);
-    configured_fallback(State(dispatch), request).await
+// B8643's fallback over a handler bound to this request's reservation, held until the reply's last frame is out
+async fn bound_fallback(State(ps): State<Arc<PassThroughState>>, mut request: Request) -> Response {
+    let read = read_request_body(&mut request).await;
+    if let Some(IntakeDone(done)) = request.extensions().get::<IntakeDone>() {
+        done.notify_one();
+    }
+    match read {
+        Ok(body) => *request.body_mut() = Body::from(body),
+        Err(failure) => return exception_response(&failure),
+    }
+    let (routes, held) = ps.routes.bound(request.extensions());
+    let table = Arc::clone(&ps.registries.routes);
+    let dispatch =
+        ConfiguredDispatch::new(Arc::clone(&routes.handler), factory_parts(&routes), table);
+    held.attach(configured_fallback(State(dispatch), request).await)
+}
+
+// the route gate's wait on a configured request: 408 if key auth and the body read outlast the deadline, then no limit
+pub(crate) async fn within_intake(
+    serving: impl Future<Output = Response>,
+    done: &Notify,
+) -> Response {
+    let running = pin!(serving);
+    let intake = pin!(timeout(CONFIGURED_INTAKE, done.notified()));
+    match select(running, intake).await {
+        Either::Left((response, _intake)) => response,
+        Either::Right((Ok(()), rest)) => rest.await,
+        Either::Right((Err(_elapsed), _rest)) => json_error(
+            StatusCode::REQUEST_TIMEOUT,
+            "request timed out",
+            "invalid_request_error",
+            "408",
+        ),
+    }
 }
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
