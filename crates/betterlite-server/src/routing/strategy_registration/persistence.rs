@@ -7,6 +7,7 @@ use betterlite_router::adaptive_persistence::lifecycle::{shutdown, start};
 use betterlite_router::adaptive_persistence::load::{cells_snapshot, load_state_from_db};
 use betterlite_router::adaptive_persistence::service::AdaptivePersistence;
 use betterlite_router::strategy_registration::registry::{AdaptiveEntry, StrategyKey};
+use futures_util::future::BoxFuture;
 use tokio::time::timeout;
 
 use super::LiveStrategies;
@@ -63,38 +64,39 @@ impl LiveStrategies {
         );
     }
 
-    pub async fn load_persisted(&self) -> Result<(), AdaptivePersistenceError> {
-        {
-            let mut work = self
-                .persistence
-                .work
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            match *work {
-                Work::Scheduled | Work::Idle => *work = Work::Running,
-                Work::Running | Work::Again => {
-                    *work = Work::Again;
-                    return Ok(());
+    pub fn load_persisted(&self) -> BoxFuture<'_, Result<(), AdaptivePersistenceError>> {
+        Box::pin(async move {
+            {
+                let mut work = self
+                    .persistence
+                    .work
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                match *work {
+                    Work::Scheduled | Work::Idle => *work = Work::Running,
+                    Work::Running | Work::Again => {
+                        *work = Work::Again;
+                        return Ok(());
+                    }
                 }
             }
-        }
-        loop {
-            let result = self.reconcile_services().await;
-            let mut work = self
-                .persistence
-                .work
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if matches!(*work, Work::Again) {
+            loop {
+                let result = self.reconcile_services().await;
+                let mut work = self
+                    .persistence
+                    .work
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if !matches!(*work, Work::Again) {
+                    *work = Work::Idle;
+                    return result;
+                }
                 *work = Work::Running;
                 if let Err(error) = result {
                     tracing::warn!(%error, "could not load the previous adaptive catalog");
                 }
-            } else {
-                *work = Work::Idle;
-                return result;
             }
-        }
+        })
     }
 
     async fn reconcile_services(&self) -> Result<(), AdaptivePersistenceError> {
