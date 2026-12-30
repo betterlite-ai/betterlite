@@ -29,7 +29,9 @@ use crate::app::inference::completion_target::CompletionError;
 use crate::app::inference::completion_target::targets::{
     Attempt, CallKind, DeploymentPick as _, call_target,
 };
-use crate::app::inference::router_completion::deadlines::{ordinary_timeout, seconds};
+use crate::app::inference::router_completion::deadlines::{
+    bounded_calls, ordinary_timeout, seconds,
+};
 use crate::app::inference::router_completion::identity::STARTUP_INDEX;
 
 // Only the end-user fallback and user-agent tags are needed. Never copy credentials or the rest of the body.
@@ -192,7 +194,7 @@ impl ChatTarget {
     ) -> Result<CallOutcome, CallError> {
         let deployment = self.pick(&request)?;
         let started = Instant::now();
-        let calls = self.bounded_calls(&deployment, &request).await?;
+        let calls = bounded_calls(self, &deployment, &request).await?;
         request.shift_remove(STARTUP_INDEX);
         if calls.bedrock_key.is_some() {
             request.retain(|name, _| !AUTHENTICATION_PARAMS.contains(&name.as_str()));
