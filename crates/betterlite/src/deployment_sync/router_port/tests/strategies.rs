@@ -383,28 +383,81 @@ async fn literal_tier_references() {
 
 #[tokio::test]
 async fn detailed_tier_matches_config() {
-    // The shared complexity scoring view accepts only strings in a tier pool.
     let config = r#"{"tiers":{"SIMPLE":"os.environ/HOME","MEDIUM":["os.environ/PLAIN",{"model_name":"os.environ/OBJECT"}]},"adaptive":true,"deployment_affinity":false}"#;
-    let source = format!(
-        "model_list:\n  - model_name: tiers\n    litellm_params:\n      model: {TIERED}\n      complexity_router_config: {config}"
-    );
-    let lookup = BTreeMap::<String, String>::new();
-    let expected = ConfigLoader { lookup }.load(&source).unwrap_err();
-    let (_state, port) = installed().await;
+    let (state, port) = installed().await;
     let mut entry = tiered(true);
     set_info(&mut entry, "db_model", Json::Bool(true));
     params(&mut entry).insert(
         "complexity_router_config".to_owned(),
         serde_json::from_str(config).unwrap(),
     );
-    let UpsertError::Rejected(CatalogError::Config(actual)) =
-        upsert_live(&port, entry).unwrap_err()
-    else {
-        panic!("expected the shared loader error");
-    };
-    assert_eq!(actual.category(), expected.category());
-    assert!(matches!(actual, ConfigError::Yaml { .. }));
-    assert!(!port.model_ids().contains("complex"));
+    assert!(port.upsert_deployment(entry));
+    assert_eq!(
+        snapshots(&state)[0][0].available_models,
+        ["os.environ/HOME", "os.environ/PLAIN", "os.environ/OBJECT"]
+    );
+    let source = format!(
+        "model_list:\n  - model_name: tiers\n    litellm_params:\n      model: {TIERED}\n      complexity_router_config: {config}"
+    );
+    let lookup = BTreeMap::from([
+        ("HOME".to_owned(), "os.environ/HOME".to_owned()),
+        ("OBJECT".to_owned(), "os.environ/OBJECT".to_owned()),
+    ]);
+    let expected = ConfigLoader { lookup }.load(&source).unwrap();
+    let snapshot = state.shared.router.get().unwrap().catalog_snapshot();
+    let catalog = catalog_config(&snapshot.models).unwrap();
+    assert_eq!(
+        catalog.sections.tier_definitions.deployments.last(),
+        expected.sections.tier_definitions.deployments.first()
+    );
+}
+
+#[tokio::test]
+async fn occupied_slot_ignores_weights() {
+    let (state, port) = installed().await;
+    assert!(port.upsert_deployment(adaptive("shared", "first")));
+    let initial = snapshots(&state);
+    let mut second = adaptive("shared", "second");
+    params(&mut second).insert(
+        "adaptive_router_config".to_owned(),
+        serde_json::from_str(
+            r#"{"available_models":["middle"],"weights":{"quality":0.6,"cost":0.6}}"#,
+        )
+        .unwrap(),
+    );
+    assert!(port.upsert_deployment(second));
+    assert!(port.model_ids().contains("second"));
+    assert_eq!(snapshots(&state), initial);
+    assert!(port.upsert_deployment(adaptive("other", "third")));
+    assert_eq!(snapshots(&state).len(), 2);
+}
+
+#[tokio::test]
+async fn only_consumer_checks_prefs() {
+    let (state, port) = installed().await;
+    let mut unrelated = deployment("unused", "unrelated");
+    set_info(&mut unrelated, "db_model", Json::Bool(true));
+    set_info(
+        &mut unrelated,
+        "adaptive_router_preferences",
+        serde_json::from_str(r#"{"quality_tier":4}"#).unwrap(),
+    );
+    assert!(port.upsert_deployment(unrelated));
+    assert!(port.upsert_deployment(adaptive("valid", "first")));
+    let mut consumer = adaptive("broken", "bad");
+    params(&mut consumer).insert(
+        "adaptive_router_config".to_owned(),
+        serde_json::from_str(r#"{"available_models":["unused"]}"#).unwrap(),
+    );
+    assert!(matches!(
+        upsert_live(&port, consumer),
+        Err(UpsertError::Rejected(CatalogError::Registration(
+            RegistrationError::AdaptiveConfig(_)
+        )))
+    ));
+    assert!(port.model_ids().contains("unrelated"));
+    assert!(!port.model_ids().contains("bad"));
+    assert_eq!(snapshots(&state).len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

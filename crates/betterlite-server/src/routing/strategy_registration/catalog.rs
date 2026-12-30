@@ -4,6 +4,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::loader::startup::process_environment;
 use betterlite_config::loader::{ConfigError, ConfigLoader};
+use betterlite_config::sections::Section as _;
+use betterlite_config::sections::adaptive_classification::Raw;
 use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -11,7 +13,7 @@ use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::router_predicates::kinds::deployment_tags;
 use betterlite_router::strategy_registration::Release;
-use betterlite_router::strategy_registration::declarations::{Declarations, Marker, declarations};
+use betterlite_router::strategy_registration::declarations::Declarations;
 use betterlite_router::strategy_registration::error::RegistrationError;
 use betterlite_router::strategy_registration::registry::StrategyKey;
 use betterlite_router::strategy_router_kind::{StrategyRouterKind, classify_strategy_router_model};
@@ -20,6 +22,7 @@ use thiserror::Error;
 use tokio::task::JoinError;
 
 use super::LiveStrategies;
+use super::adaptive::prepare;
 use crate::server::ServerError;
 use crate::server::shared_state::SharedStateError;
 
@@ -156,6 +159,31 @@ where
         .map_err(CatalogError::from)
 }
 
+// Diagnose just the failing adaptive view. The complete loader still owns all other keys and paths.
+pub(super) fn adaptive_error(
+    spec: &DeploymentSpec,
+    router: bool,
+) -> Result<Option<ConfigError>, CatalogError> {
+    let empty = JsonObject::new();
+    let mut lookup = process_environment();
+    let (litellm_params, model_info) = if router {
+        (parameters(spec, &mut lookup), &empty)
+    } else {
+        (Cow::Borrowed(&empty), &spec.model_info)
+    };
+    let row = Row {
+        model_name: Cow::Borrowed(spec.model_name.as_str()),
+        litellm_params,
+        model_info,
+    };
+    let text = serde_json::to_string(&Document {
+        model_list: vec![row],
+    })
+    .map_err(RegistrationError::from)?;
+    let result = Raw::parse(&text).and_then(|(raw, _)| raw.convert(&lookup));
+    Ok(result.err())
+}
+
 pub(super) fn strategy_model(spec: &DeploymentSpec) -> Option<(&str, StrategyRouterKind)> {
     let Json::Text(model) = spec.litellm_params.get("model")? else {
         return None;
@@ -204,21 +232,11 @@ impl Admission {
             .iter()
             .enumerate()
             .filter_map(|(index, row)| (Some(&index) != replaced).then_some(row));
-        let declared = declarations(&catalog_config(others.chain([spec]))?)?;
+        let current = live.registration.published.load_full();
+        let declared = prepare(others.chain([spec]), &current.adaptive)?.checked()?;
         let Some(candidate) = declared.markers.last() else {
             return Ok(());
         };
-        // The deferred catalog callback cannot reject a write, so check the required config here.
-        if matches!(candidate.marker, Marker::Adaptive(None))
-            && !live
-                .registration
-                .published
-                .load()
-                .adaptive
-                .contains(&candidate.key)
-        {
-            return Err(CatalogError::from(RegistrationError::MissingAdaptiveConfig));
-        }
         drop(live.registration.upsert(None, candidate, &declared.facts)?);
         *self.staged.lock().unwrap_or_else(PoisonError::into_inner) = Some(declared);
         Ok(())
@@ -234,12 +252,12 @@ impl Admission {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
+        let before = live.registration.published.load_full();
         let declared = match staged {
             Some(prepared) => prepared,
             // An ordinary deployment replacing an adaptive one also triggers this pass.
-            None => declarations(&catalog_config(&catalog.models)?)?,
+            None => prepare(&catalog.models, &before.adaptive)?.checked()?,
         };
-        let before = live.registration.published.load_full();
         live.registration
             .finalize_adaptive(&declared.markers, &declared.facts)?;
         let after = live.registration.published.load_full();

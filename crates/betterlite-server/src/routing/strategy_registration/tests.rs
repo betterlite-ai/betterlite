@@ -112,6 +112,168 @@ async fn catalog_start_bad_adaptive() {
 }
 
 #[tokio::test]
+async fn catalog_start_missing_models() {
+    let state = with_catalog(
+        r#"[{"model_name":"good","model_info":{"id":"a","db_model":true},
+              "litellm_params":{"model":"auto_router/adaptive_router","adaptive_router_config":{"available_models":["small"]}}},
+            {"model_name":"broken","model_info":{"id":"b","db_model":true},
+              "litellm_params":{"model":"auto_router/adaptive_router","adaptive_router_config":{"weights":{"quality":0.6,"cost":0.4}}}}]"#,
+    );
+    start(&state).await.unwrap();
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    assert_eq!(catalog.models.len(), 1);
+    assert_eq!(catalog.id_index.get("a"), Some(&0));
+    assert!(!catalog.id_index.contains_key("b"));
+    let live = state.shared.strategies.get().unwrap();
+    let held = live.registration.published.load().adaptive_snapshots();
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0][0].router_name, "good");
+}
+
+#[tokio::test]
+async fn catalog_start_deferred_fields() {
+    let state = with_catalog(
+        r#"[{"model_name":"small","model_info":{"id":"backend","db_model":true,
+               "adaptive_router_preferences":{"strengths":[]}},"litellm_params":{"model":"openai/gpt-4o"}},
+            {"model_name":"good","model_info":{"id":"a","db_model":true},
+               "litellm_params":{"model":"auto_router/adaptive_router","adaptive_router_config":{"available_models":["middle"]}}},
+            {"model_name":"good","model_info":{"id":"duplicate","db_model":true},
+               "litellm_params":{"model":"auto_router/adaptive_router","adaptive_router_config":{"weights":{}}}},
+            {"model_name":"bad","model_info":{"id":"consumer","db_model":true},
+               "litellm_params":{"model":"auto_router/adaptive_router","adaptive_router_config":{"available_models":["small"]}}}]"#,
+    );
+    start(&state).await.unwrap();
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    assert_eq!(catalog.models.len(), 3);
+    assert_eq!(catalog.id_index.get("backend"), Some(&0));
+    assert_eq!(catalog.id_index.get("duplicate"), Some(&2));
+    assert!(!catalog.id_index.contains_key("consumer"));
+    let live = state.shared.strategies.get().unwrap();
+    let held = live.registration.published.load().adaptive_snapshots();
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0][0].available_models, ["middle"]);
+}
+
+#[tokio::test]
+async fn catalog_start_unknown_path() {
+    let state = with_catalog(
+        r#"[{"model_name":"broken","model_info":{"id":"a","db_model":true},
+            "litellm_params":{"model":"auto_router/adaptive_router","adaptive_router_config":{"weights":{}}}},
+            {"model_name":"other","model_info":{"id":"b","db_model":true,"unknown_catalog_key":"private"},
+            "litellm_params":{"model":"openai/gpt-4o"}}]"#,
+    );
+    let error = start(&state).await.unwrap_err();
+    let ServerError::SharedState(SharedStateError::StrategyConfig(source)) = error else {
+        panic!("expected an unsupported configuration key");
+    };
+    let CatalogError::Config(ConfigError::Unsupported { paths }) = *source else {
+        panic!("expected a typed unsupported path");
+    };
+    assert_eq!(paths, ["model_list.1.model_info.unknown_catalog_key"]);
+    assert_eq!(
+        state
+            .shared
+            .router
+            .get()
+            .unwrap()
+            .catalog_snapshot()
+            .models
+            .len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn catalog_start_strict_models() {
+    let state = with_catalog(
+        r#"[{"model_name":"configured","model_info":{"id":"file"},
+            "litellm_params":{"model":"auto_router/adaptive_router","adaptive_router_config":{"weights":{}}}}]"#,
+    );
+    let error = start(&state).await.unwrap_err();
+    let ServerError::SharedState(SharedStateError::StrategyConfig(source)) = error else {
+        panic!("expected the loader error");
+    };
+    assert!(matches!(
+        *source,
+        CatalogError::Config(ConfigError::Yaml { .. })
+    ));
+    assert!(state.shared.strategies.get().is_none());
+}
+
+#[tokio::test]
+async fn catalog_start_occupied_slot() {
+    let state = with_catalog(
+        r#"[{"model_name":"choice","model_info":{"id":"first","db_model":true},
+            "litellm_params":{"model":"auto_router/adaptive_router","tags":["blue"],
+            "adaptive_router_config":{"available_models":["small"],"weights":{"quality":0.6,"cost":0.4}}}},
+            {"model_name":"choice","model_info":{"id":"second","db_model":true},
+            "litellm_params":{"model":"auto_router/adaptive_router","tags":["blue"],
+            "adaptive_router_config":{"available_models":["middle"],"weights":{"quality":0.6,"cost":0.6}}}},
+            {"model_name":"choice","model_info":{"id":"other","db_model":true},
+            "litellm_params":{"model":"auto_router/adaptive_router","tags":["green"],
+            "adaptive_router_config":{"available_models":["middle"],"weights":{"quality":0.6,"cost":0.6}}}}]"#,
+    );
+    start(&state).await.unwrap();
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    assert_eq!(catalog.models.len(), 2);
+    assert_eq!(catalog.id_index.get("first"), Some(&0));
+    assert_eq!(catalog.id_index.get("second"), Some(&1));
+    assert!(!catalog.id_index.contains_key("other"));
+    let live = state.shared.strategies.get().unwrap();
+    let held = live.registration.published.load().adaptive_snapshots();
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].len(), 1);
+    assert_eq!(held[0][0].available_models, ["small"]);
+}
+
+#[tokio::test]
+async fn catalog_start_unused_prefs() {
+    let state = with_catalog(
+        r#"[{"model_name":"unused","model_info":{"id":"unrelated","db_model":true,
+                "adaptive_router_preferences":{"quality_tier":4}},"litellm_params":{"model":"openai/gpt-4o"}},
+            {"model_name":"small","model_info":{"id":"first","db_model":true},"litellm_params":{"model":"openai/gpt-4o"}},
+            {"model_name":"small","model_info":{"id":"later","db_model":true,
+                "adaptive_router_preferences":{"quality_tier":4}},"litellm_params":{"model":"openai/gpt-4o-mini"}},
+            {"model_name":"choice","model_info":{"id":"valid","db_model":true},
+                "litellm_params":{"model":"auto_router/adaptive_router","adaptive_router_config":{"available_models":["small"]}}}]"#,
+    );
+    start(&state).await.unwrap();
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    assert_eq!(catalog.models.len(), 4);
+    assert_eq!(catalog.id_index.get("unrelated"), Some(&0));
+    assert_eq!(catalog.id_index.get("later"), Some(&2));
+    let live = state.shared.strategies.get().unwrap();
+    let held = live.registration.published.load().adaptive_snapshots();
+    assert_eq!(held[0][0].router_name, "choice");
+}
+
+#[tokio::test]
+async fn catalog_start_bad_preference() {
+    let state = with_catalog(
+        r#"[{"model_name":"small","model_info":{"id":"backend","db_model":true,
+                "adaptive_router_preferences":{"quality_tier":4}},"litellm_params":{"model":"openai/gpt-4o"}},
+            {"model_name":"good","model_info":{"id":"valid","db_model":true},
+                "litellm_params":{"model":"auto_router/adaptive_router","adaptive_router_config":{"available_models":["middle"]}}},
+            {"model_name":"bad","model_info":{"id":"consumer","db_model":true},
+                "litellm_params":{"model":"auto_router/adaptive_router","adaptive_router_config":{"available_models":["small"]}}},
+            {"model_name":"tiers","model_info":{"id":"placement","db_model":true},
+                "litellm_params":{"model":"auto_router/complexity_router","complexity_router_config":{
+                    "tiers":{"SIMPLE":"small","MEDIUM":"middle"},"adaptive":true}}}]"#,
+    );
+    start(&state).await.unwrap();
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    assert_eq!(catalog.models.len(), 2);
+    assert_eq!(catalog.id_index.get("backend"), Some(&0));
+    assert_eq!(catalog.id_index.get("valid"), Some(&1));
+    assert!(!catalog.id_index.contains_key("consumer"));
+    assert!(!catalog.id_index.contains_key("placement"));
+    let live = state.shared.strategies.get().unwrap();
+    let held = live.registration.published.load().adaptive_snapshots();
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0][0].router_name, "good");
+}
+
+#[tokio::test]
 async fn catalog_start_bad_weights() {
     let state = with_catalog(
         r#"[{"model_name":"small","model_info":{"id":"backend"},"litellm_params":{"model":"openai/gpt-4o"}},

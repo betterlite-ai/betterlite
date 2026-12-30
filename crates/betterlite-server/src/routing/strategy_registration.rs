@@ -1,3 +1,4 @@
+mod adaptive;
 pub mod catalog;
 pub mod pending_classifier;
 mod persistence;

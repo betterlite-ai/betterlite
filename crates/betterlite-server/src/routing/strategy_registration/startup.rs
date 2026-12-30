@@ -1,10 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::slice;
 
-use betterlite_config::sections::adaptive_classification::Settings;
 use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
-use betterlite_router::adaptive_classification::config::resolve;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::semantic_router::service::RouteEmbedder;
@@ -14,11 +12,12 @@ use betterlite_router::strategy_registration::declarations::{
 };
 use betterlite_router::strategy_registration::error::RegistrationError;
 
-use super::catalog::{CatalogError, catalog_config, strategy_model};
+use super::adaptive::prepare;
+use super::catalog::{CatalogError, strategy_model};
 use super::pending_classifier::pending_classifier;
 
 type Row<'row> = Option<(usize, &'row DeploymentSpec)>;
-type Failure<'row> = (Row<'row>, RegistrationError);
+type Failure<'row> = (Row<'row>, CatalogError);
 type Rejected = BTreeMap<usize, String>;
 
 pub(super) fn register<E>(
@@ -37,35 +36,24 @@ where
         {
             return Ok(Rejected::new());
         }
-        let loaded = catalog_config(&installed.models)?;
-        match declarations(&loaded) {
-            Ok(valid) => valid,
-            Err(RegistrationError::AdaptiveConfig(_)) => {
-                return invalid_adaptive(installed, loaded.sections.adaptive_classification);
-            }
-            Err(error) => return Err(CatalogError::from(error)),
+        let current = registration.published.load_full();
+        let prepared = prepare(&installed.models, &current.adaptive)?;
+        if !prepared.failures.is_empty() {
+            let failures = prepared
+                .failures
+                .into_iter()
+                .map(|(index, error)| {
+                    let row = installed.models.get(index).map(|spec| (index, spec));
+                    (row, error)
+                })
+                .collect();
+            return rejected_rows(failures);
         }
+        prepared.declared
     } else {
         declarations(config)?
     };
     register_configured(registration, &declared, catalog)
-}
-
-// The shared resolver stops on its first error. Only on failure, locate the bad rows in the same typed section.
-fn invalid_adaptive(
-    catalog: &DeploymentCatalog,
-    settings: Settings,
-) -> Result<Rejected, CatalogError> {
-    let mut failures = Vec::new();
-    for (row, deployment) in catalog.models.iter().enumerate().zip(settings.deployments) {
-        let single = Settings {
-            deployments: vec![deployment],
-        };
-        if let Err(error) = resolve(&single) {
-            failures.push((Some(row), RegistrationError::AdaptiveConfig(error)));
-        }
-    }
-    rejected_rows(failures)
 }
 
 fn register_configured<E>(
@@ -105,7 +93,7 @@ where
                 .map(drop)
         };
         if let Err(error) = result {
-            failures.push((row, error));
+            failures.push((row, CatalogError::from(error)));
         }
     }
     if failures.is_empty() {
@@ -137,7 +125,7 @@ fn quality_conflicts<'row>(candidates: &[(&MarkerDeployment, Row<'row>)]) -> Vec
                 model_name: key.model_name.clone(),
                 tags: key.tags.clone(),
             };
-            failures.push((*row, error));
+            failures.push((*row, CatalogError::from(error)));
         }
     }
     failures
@@ -160,18 +148,26 @@ fn pending(deployment: &MarkerDeployment) -> bool {
 fn rejected_rows(failures: Vec<Failure<'_>>) -> Result<Rejected, CatalogError> {
     let mut rejected = Rejected::new();
     // Quality indexes read every matching row. Retry those errors once the other invalid rows are gone.
-    let rebuild = failures
-        .iter()
-        .any(|(_, error)| !matches!(error, RegistrationError::Quality(_)));
+    let rebuild = failures.iter().any(|(_, error)| {
+        !matches!(
+            error,
+            CatalogError::Registration(RegistrationError::Quality(_))
+        )
+    });
     for (row, error) in failures {
-        if rebuild && matches!(error, RegistrationError::Quality(_)) {
+        if rebuild
+            && matches!(
+                error,
+                CatalogError::Registration(RegistrationError::Quality(_))
+            )
+        {
             continue;
         }
         let Some((index, id)) = row
             .filter(|(_, spec)| spec.model_info.get("db_model") == Some(&Json::Bool(true)))
             .and_then(|(index, spec)| spec.id().map(|id| (index, id)))
         else {
-            return Err(CatalogError::from(error));
+            return Err(error);
         };
         tracing::warn!(%error, id, "dropping invalid database router");
         rejected.insert(index, id.to_owned());

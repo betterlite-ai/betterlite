@@ -1,0 +1,183 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::mem;
+use std::slice;
+
+use betterlite_config::loader::ConfigError;
+use betterlite_config::sections::adaptive_classification::Settings;
+use betterlite_config::types::Config;
+use betterlite_models::decisions::Json;
+use betterlite_router::adaptive_classification::config::{
+    AdaptiveRouterConfig, AdaptiveRouterPreferences,
+};
+use betterlite_router::complexity_scoring::config::{Config as Scoring, TierModelValue};
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::strategy_registration::declarations::{
+    CatalogFacts, Declarations, Marker, declarations,
+};
+use betterlite_router::strategy_registration::error::RegistrationError;
+use betterlite_router::strategy_registration::registry::{AdaptiveEntry, Registry};
+
+use super::catalog::{CatalogError, adaptive_error, catalog_config, strategy_model};
+
+pub(super) struct Prepared {
+    pub declared: Declarations,
+    pub failures: BTreeMap<usize, CatalogError>,
+}
+
+impl Prepared {
+    pub(super) fn checked(self) -> Result<Declarations, CatalogError> {
+        if let Some(error) = self.failures.into_values().next() {
+            return Err(error);
+        }
+        Ok(self.declared)
+    }
+}
+
+#[derive(Default)]
+struct Deferred {
+    routers: BTreeMap<usize, ConfigError>,
+    preferences: BTreeMap<usize, ConfigError>,
+}
+
+pub(super) fn prepare<'spec, Specs>(
+    specs: Specs,
+    active: &Registry<AdaptiveEntry>,
+) -> Result<Prepared, CatalogError>
+where
+    Specs: IntoIterator<Item = &'spec DeploymentSpec>,
+{
+    let rows: Vec<_> = specs.into_iter().collect();
+    let mut deferred = Deferred::default();
+    let mut loaded = deferred.load(&rows)?;
+    // The global resolver validates every row. Only a new slot needs its adaptive settings.
+    let settings = mem::take(&mut loaded.sections.adaptive_classification);
+    let mut declared = declarations(&loaded)?;
+    let mut failures = BTreeMap::new();
+    let mut occupied = BTreeSet::new();
+    let strategies = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| strategy_model(row).is_some());
+    for ((index, _), marker) in strategies.zip(&mut declared.markers) {
+        if matches!(marker.marker, Marker::Adaptive(_))
+            && (active.contains(&marker.key) || occupied.contains(&marker.key))
+        {
+            continue;
+        }
+        let result = deferred.resolve(index, &mut marker.marker, &settings, &mut declared.facts);
+        if let Err(error) = result {
+            failures.insert(index, error);
+        } else if matches!(marker.marker, Marker::Adaptive(Some(_))) {
+            occupied.insert(&marker.key);
+        }
+    }
+    Ok(Prepared { declared, failures })
+}
+
+impl Deferred {
+    fn load(&mut self, specs: &[&DeploymentSpec]) -> Result<Config, CatalogError> {
+        let original = match catalog_config(specs.iter().copied()) {
+            Err(CatalogError::Config(
+                error @ (ConfigError::Yaml { .. }
+                | ConfigError::InvalidScalar { .. }
+                | ConfigError::InvalidInteger { .. }
+                | ConfigError::InvalidFloat { .. }
+                | ConfigError::MissingEnvironment { .. }),
+            )) => error,
+            result => return result,
+        };
+        // Defer only malformed database settings. Reload all rows so unsupported paths keep their indices.
+        let mut catalog: Vec<_> = specs.iter().copied().cloned().collect();
+        for (index, probe) in catalog.iter_mut().enumerate() {
+            if probe.model_info.get("db_model") != Some(&Json::Bool(true)) {
+                continue;
+            }
+            if probe.litellm_params.contains_key("adaptive_router_config")
+                && let Some(error) = adaptive_error(probe, true)?
+            {
+                self.routers.insert(index, error);
+                probe.litellm_params.shift_remove("adaptive_router_config");
+            }
+            if probe.model_info.contains_key("adaptive_router_preferences")
+                && let Some(error) = adaptive_error(probe, false)?
+            {
+                self.preferences.insert(index, error);
+                probe.model_info.shift_remove("adaptive_router_preferences");
+            }
+        }
+        if self.routers.is_empty() && self.preferences.is_empty() {
+            return Err(CatalogError::Config(original));
+        }
+        catalog_config(&catalog)
+    }
+
+    fn resolve(
+        &mut self,
+        index: usize,
+        marker: &mut Marker,
+        settings: &Settings,
+        facts: &mut CatalogFacts,
+    ) -> Result<(), CatalogError> {
+        match marker {
+            Marker::Adaptive(slot) => {
+                if let Some(error) = self.routers.remove(&index) {
+                    return Err(CatalogError::Config(error));
+                }
+                let input = settings
+                    .deployments
+                    .get(index)
+                    .and_then(Option::as_ref)
+                    .and_then(|row| row.config.as_ref())
+                    .ok_or(RegistrationError::MissingAdaptiveConfig)?;
+                let configured =
+                    AdaptiveRouterConfig::resolve(input).map_err(RegistrationError::from)?;
+                for name in &configured.available_models {
+                    self.preference(name, settings, facts)?;
+                }
+                *slot = Some(configured);
+            }
+            Marker::Complexity(tiers) if tiers.adaptive.adaptive => {
+                let scoring = Scoring::resolve(&tiers.scoring).map_err(RegistrationError::from)?;
+                let names = scoring.tier_models.values().flat_map(|pool| match pool {
+                    TierModelValue::Single(name) => slice::from_ref(name),
+                    TierModelValue::Pool(models) => models.as_slice(),
+                });
+                for name in names {
+                    self.preference(name, settings, facts)?;
+                }
+            }
+            Marker::Semantic(_) | Marker::Quality(_) | Marker::Complexity(_) => {}
+        }
+        Ok(())
+    }
+
+    fn preference(
+        &mut self,
+        name: &str,
+        settings: &Settings,
+        facts: &mut CatalogFacts,
+    ) -> Result<(), CatalogError> {
+        let Some((index, model)) = facts
+            .models
+            .iter_mut()
+            .enumerate()
+            .find(|(_, model)| model.model_name == name)
+        else {
+            return Ok(());
+        };
+        if let Some(error) = self.preferences.remove(&index) {
+            return Err(CatalogError::Config(error));
+        }
+        if model.preferences.is_none()
+            && let Some(input) = settings
+                .deployments
+                .get(index)
+                .and_then(Option::as_ref)
+                .and_then(|row| row.preferences.as_ref())
+        {
+            model.preferences =
+                Some(AdaptiveRouterPreferences::resolve(input).map_err(RegistrationError::from)?);
+        }
+        Ok(())
+    }
+}
