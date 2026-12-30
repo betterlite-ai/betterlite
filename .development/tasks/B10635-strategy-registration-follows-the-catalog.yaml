@@ -56,6 +56,9 @@ scope:
   paths:
     - "crates/betterlite-config/src/sections/deployment_construction.rs"
     - "crates/betterlite-config/src/sections/deployment_construction/tests.rs"
+    - crates/betterlite-config/src/sections/complexity_scoring.rs
+    - crates/betterlite-config/src/sections/complexity_scoring/tests.rs
+    - crates/betterlite-config/src/sections/tier_definitions/tests.rs
     - "crates/betterlite/src/lifespan/startup/model_sync/deployment.rs"
     - "crates/betterlite/src/lifespan/sync_wiring/tests.rs"
     - "crates/betterlite/src/lifespan/router_boot/tests/deployment_sync.rs"
