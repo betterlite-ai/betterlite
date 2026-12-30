@@ -680,22 +680,10 @@ fn zero_capacities_keep_nothing() {
     let missing = key("a");
     seed(&memory, &missing, counter(1));
     assert_eq!(memory.batch_get(slice::from_ref(&missing)), [None]);
-    assert_eq!(
-        memory
-            .prepare(slice::from_ref(&missing))
-            .reservation
-            .due
-            .len(),
-        1
-    );
-    assert_eq!(
-        memory
-            .prepare(slice::from_ref(&missing))
-            .reservation
-            .due
-            .len(),
-        1
-    );
+    let first = memory.prepare(slice::from_ref(&missing)).reservation.due;
+    assert_eq!(first, [missing.clone()]);
+    let second = memory.prepare(slice::from_ref(&missing)).reservation.due;
+    assert_eq!(second, [missing]);
     assert!(memory.state.lock().unwrap().last_reads.is_empty());
 }
 
