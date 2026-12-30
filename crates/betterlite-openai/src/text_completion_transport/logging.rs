@@ -118,11 +118,12 @@ fn additional_args(
         headers: Some(
             headers
                 .0
-                .into_iter()
-                .map(|(name, value)| (name, Json::Text(value)))
+                .into_keys()
+                .map(|name| (name, Json::Text("<redacted>".to_owned())))
                 .collect(),
         ),
-        complete_input_dict: body.map(|fields| {
+        complete_input_dict: body.map(|mut fields| {
+            fields.remove("extra_headers");
             RawBody::Object(serde_json::from_value(Value::Object(fields)).unwrap_or_default())
         }),
         request_str: None,

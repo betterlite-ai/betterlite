@@ -11,11 +11,11 @@ use betterlite_error::{
 };
 use betterlite_logging::payload::response::object_field;
 use betterlite_models::decisions::HiddenParams;
+use betterlite_openai::text_completion_execution::request::prepared::PreparedText;
 use betterlite_openai::{
     chat::deployment::ChatDeployment,
     text_completion_execution::{CompletionSend, http, log::TracingCompletionLog},
     text_completion_transport::{
-        call::TextCompletionRequest,
         error::{ErrorSource, ErrorStatus, TextCompletionError, TextCompletionFailure},
         sdk::SdkError,
         stream::TEXT_COMPLETION_PROVIDER,
@@ -158,21 +158,14 @@ pub(in crate::router_call) fn caller_error(err: GenericError, redactor: &Redacto
 pub(super) async fn open(
     session: &TextSession,
     deployment: &ChatDeployment,
-    request: TextCompletionRequest,
+    prepared: PreparedText,
     output: Output,
 ) -> Answer {
     let errors = Errors {
-        model: request.model.clone().unwrap_or_default(),
+        model: prepared.request.model.clone().unwrap_or_default(),
         redactor: session.redactor.clone(),
     };
-    let lazy = request.acompletion;
-    let call = CompletionSend {
-        deployment,
-        request,
-        streamed: true,
-        redactor: &session.redactor,
-        logger: &mut TracingCompletionLog,
-    };
+    let lazy = prepared.request.acompletion;
     let mut stream = Box::new(TextStream {
         pending: None,
         pump: None,
@@ -187,8 +180,15 @@ pub(super) async fn open(
     });
     let route = stream.output.route.as_mut();
     if let Some(policy) = route.and_then(|plan| plan.chat.take()) {
-        return chat::Chat::open(session, deployment, call.request, stream, policy).await;
+        return chat::Chat::open(session, deployment, prepared, stream, policy).await;
     }
+    let call = CompletionSend {
+        deployment,
+        request: prepared,
+        streamed: true,
+        redactor: &session.redactor,
+        logger: &mut TracingCompletionLog,
+    };
     let send =
         http::prepare_stream(&session.executor, call).map_err(|error| stream.errors.send(error))?;
     assembly::start(session, stream, send).await

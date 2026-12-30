@@ -4,8 +4,11 @@ use crate::call_setup::correlation::{CallOutcome, ChatStream};
 use crate::call_wrapper::ports::IdSource;
 use crate::completion_request::args::CompletionArgs;
 use crate::completion_request::call::{PreparedCall, PreparedTimeout};
+use betterlite_config::sections::mock_response::failure::MockError::TooManyChoices;
 use betterlite_context::call_context::{CallContext, CallInputs};
+use betterlite_core::api::chat_response_stream_tools::fields::{list, object};
 use betterlite_core::dispatch::Dispatch;
+use betterlite_core::mock::chat::MAX_MOCK_CHOICES;
 use betterlite_core::model_catalog_fetch::header_pairs;
 use betterlite_core::operation::chat::first_message::first_message_has_content;
 use betterlite_core::operation::chat::{
@@ -21,13 +24,47 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::stream::SseParser;
+use bytes::BufMut as _;
 use futures_util::StreamExt as _;
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
+use serde::ser::Error as _;
 use serde_json::Number;
+use std::iter::once;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use uuid::Uuid;
+const MAX_MOCK_TIERS: usize = 128;
+const MAX_TIER_BYTES: usize = 64 * 1024;
+fn validate_mock_sizes(request: &RequestMap, body: &Json, bytes: usize) -> serde_json::Result<()> {
+    let check = |data: &Json, limit| serde_json::to_writer(Vec::new().limit(limit).writer(), data);
+    check(body, bytes)?;
+    let model_info = request.get("model_info");
+    let sources = once(request).chain(model_info.and_then(object));
+    for tiers in sources.filter_map(|source| source.get("tiered_pricing")) {
+        if list(tiers).is_some_and(|rows| rows.len() > MAX_MOCK_TIERS) {
+            return Err(serde_json::Error::custom("too many pricing tiers"));
+        }
+        check(tiers, bytes.min(MAX_TIER_BYTES))?;
+    }
+    model_info.map_or(Ok(()), |info| check(info, bytes))
+}
+pub(super) fn validate_mock(request: &RequestMap, bytes: usize) -> Result<(), CompletionCallError> {
+    if matches!(request.get("stream"), Some(Json::Bool(true)))
+        && let Some(body @ (Json::Object(_) | Json::List(_))) = request.get("mock_response")
+    {
+        let chunk = list(body).and_then(<[Json]>::first).unwrap_or(body);
+        let choices = object(chunk).and_then(|data| list(data.get("choices")?));
+        let count = choices.map_or(0, |items| u32::try_from(items.len()).unwrap_or(u32::MAX));
+        let limit = MAX_MOCK_CHOICES;
+        if count > limit {
+            return Err(CompletionCallError::from(TooManyChoices { count, limit }));
+        }
+        validate_mock_sizes(request, body, bytes)
+            .map_err(|err| CompletionCallError::MockArgument("mock_response byte limit", err))?;
+    }
+    Ok(())
+}
 pub fn args_to_map(args: &CompletionArgs) -> Result<RequestMap, CompletionCallError> {
     let encoded = serde_json::to_value(args)?;
     let mut map: RequestMap = serde_json::from_value(encoded)?;
