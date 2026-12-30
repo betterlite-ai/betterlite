@@ -27,6 +27,7 @@ use secrecy::SecretString;
 use serde::Serialize;
 use std::fmt::Display;
 use std::time::{Duration, Instant};
+use tokio::time::timeout;
 
 mod stream;
 mod tests;
@@ -211,8 +212,8 @@ async fn sent_text(
             model: &model,
             provider,
         };
-        let names = (facts, &named, asynchronous);
-        return streamed_text(session, deployment, transport, names).await;
+        let stream_facts = (facts, &named, asynchronous);
+        return streamed_text(session, deployment, transport, stream_facts).await;
     }
     let redactor = &session.redactor;
     let call = CompletionSend {
@@ -247,7 +248,6 @@ async fn streamed_text(
     let settings = loads_stream_duration_settings(&session.environment)
         .map_err(|error| internal_failure(&error, facts))?;
     let deadline = Duration::try_from_secs_f64(transport.request.timeout).unwrap_or(Duration::MAX);
-    // the sync and async SDK clients name themselves in a refused keyword and map a failed send apart
     transport.request.acompletion = asynchronous;
     let call = CompletionSend {
         deployment,
@@ -256,20 +256,23 @@ async fn streamed_text(
         redactor,
         logger: &mut TracingCompletionLog,
     };
+    let reader = Reader {
+        started: Instant::now(),
+        deadline,
+        longest: settings.max_streaming_duration_seconds,
+        named,
+        redactor,
+    };
     let pending = http::prepare_stream(&session.executor, call)
         .map_err(|failure| refused(failure, facts, redactor).0)?;
-    let (chunks, failed) = match pending.await {
-        Ok(stream) => {
-            let reader = Reader {
-                started: Instant::now(),
-                deadline,
-                longest: settings.max_streaming_duration_seconds,
-                named,
-                redactor,
-            };
-            collect_stream(stream, facts, &reader).await?
+    let (chunks, failed) = match timeout(deadline, pending).await {
+        Ok(Ok(stream)) => collect_stream(stream, facts, &reader).await?,
+        Ok(Err(failure)) => (Vec::new(), Some(refused(failure, named, redactor).1)),
+        Err(_elapsed) => {
+            let expired = reader.timed_out("Request timed out.".to_owned()).0;
+            let payload = Box::new(NativeTextErrorPayload::from_class(&expired));
+            (Vec::new(), Some(payload))
         }
-        Err(failure) => (Vec::new(), Some(refused(failure, named, redactor).1)),
     };
     Ok(TextAnswer::Chunks {
         chunks,

@@ -132,7 +132,7 @@ impl Reader<'_> {
             .map_err(|error| caught(&error, first, self.named, self.redactor))
     }
 
-    fn timed_out(&self, message: String) -> CallFailure {
+    pub(super) fn timed_out(&self, message: String) -> CallFailure {
         let failure = CompletionFailure {
             status: 408,
             error_type: None,

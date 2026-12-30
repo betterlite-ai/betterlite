@@ -16,6 +16,7 @@ use http::HeaderValue;
 use http::header::RETRY_AFTER;
 use rstest::rstest;
 use std::collections::BTreeMap;
+use std::iter::once;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
@@ -26,6 +27,11 @@ const NAMED: CallFacts<'static> = CallFacts {
     model: "together_ai/model",
     provider: "openai",
 };
+const OK_HEAD: &str =
+    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
+// a body that never completes inside the deadline keeps the opening read waiting
+const BAD_HEAD: &str =
+    "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\ncontent-length: 65536\r\n\r\n";
 const KEYWORD: &str =
     "Completions.create() got an unexpected keyword argument 'max_completion_tokens'";
 
@@ -94,7 +100,7 @@ fn status_error(status: u16, message: &str) -> TextCompletionFailure {
     let details = StatusError {
         status: Some(status),
         message: message.to_owned(),
-        headers: [retry].into_iter().collect(),
+        headers: once(retry).collect(),
         error_type: Some("invalid_request_error".to_owned()),
         param: Some("prompt".to_owned()),
         code: Some("invalid_value".to_owned()),
@@ -163,11 +169,10 @@ fn open_payload(#[case] failure: TextCompletionFailure, #[case] body: Option<(&s
 }
 
 // One text event, then a frame every 50 ms for two seconds: comments alone never end a read.
-async fn ticking(listener: TcpListener, data: bool) {
+async fn ticking(listener: TcpListener, head: &'static str, data: bool) {
     let (mut socket, _peer) = listener.accept().await.unwrap();
     let mut request = [0_u8; 8192];
     let _read = socket.read(&mut request).await.unwrap();
-    let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
     socket.write_all(head.as_bytes()).await.unwrap();
     for tick in 0..40_u8 {
         let frame = if data || tick == 0 {
@@ -185,11 +190,13 @@ async fn ticking(listener: TcpListener, data: bool) {
 }
 
 #[rstest]
-#[case::deadline("", 0.5_f64, true, "Request timed out.")]
-#[case::sync_duration("0.2", 30.0_f64, false, "max streaming duration of 0.2s")]
-#[case::async_duration("0.2", 30.0_f64, true, "max streaming duration of 0.2s")]
+#[case::deadline(OK_HEAD, "", 0.5_f64, true, "Request timed out.")]
+#[case::error_body(BAD_HEAD, "", 0.5_f64, true, "Request timed out.")]
+#[case::sync_duration(OK_HEAD, "0.2", 30.0_f64, false, "max streaming duration of 0.2s")]
+#[case::async_duration(OK_HEAD, "0.2", 30.0_f64, true, "max streaming duration of 0.2s")]
 #[tokio::test]
 async fn stream_time_limit(
+    #[case] head: &'static str,
     #[case] longest: &str,
     #[case] seconds: f64,
     #[case] asynchronous: bool,
@@ -199,7 +206,7 @@ async fn stream_time_limit(
     let address = listener.local_addr().unwrap();
     let mut server = JoinSet::new();
     // the duration limit is checked before a read, so only data events reach it; the deadline case sends comments
-    server.spawn(ticking(listener, !longest.is_empty()));
+    server.spawn(ticking(listener, head, !longest.is_empty()));
     let session = TextSession::build(&format!(
         r#"{{"environment":{{"LITELLM_MAX_STREAMING_DURATION_SECONDS":"{longest}"}}}}"#
     ))
@@ -212,7 +219,8 @@ async fn stream_time_limit(
         panic!("the stream returned another answer");
     };
     let failure = error.unwrap();
-    assert!(!chunks.is_empty() && chunks.len() < 40);
+    assert_eq!(chunks.is_empty(), head == BAD_HEAD);
+    assert!(chunks.len() < 40);
     assert_eq!(
         (failure.kind.as_str(), failure.status_code),
         ("Timeout", Some(408))
