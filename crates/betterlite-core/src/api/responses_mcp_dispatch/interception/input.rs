@@ -213,20 +213,14 @@ pub(super) fn context(
 
 // {**kwargs, "metadata": metadata, "model": model} as the tool round's guardrail lookup reads it (L351-L353)
 pub(super) fn guardrail_context(
-    kwargs: &ParameterMap,
+    args: &DispatchArgs<'_>,
     tools: &[McpToolConfig],
-    metadata: Option<&Json>,
-    model: &str,
     settings: &DiscoverySettings,
 ) -> Result<BTreeMap<String, Json>, InterceptionError> {
-    let mut request = discovery_request(kwargs, None, model)?;
-    request.metadata = named_metadata(metadata);
-    let resolved = McpRequestContext::resolve(&request, tools, settings).map_err(|error| {
-        InterceptionError {
-            message: error.to_string(),
-            source: Some(Box::new(InterceptionCause::from(error))),
-        }
-    })?;
+    let mut request = discovery_request(args.kwargs, None, args.model)?;
+    request.metadata = named_metadata(args.metadata);
+    let resolved = McpRequestContext::resolve(&request, tools, settings)
+        .map_err(InterceptionError::caused_by)?;
     Ok(guardrail_fields(&resolved.guardrail_context))
 }
 

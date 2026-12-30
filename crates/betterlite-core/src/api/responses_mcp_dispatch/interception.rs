@@ -236,10 +236,7 @@ pub struct NoFileSearch;
 impl ResponsesFollowUp for NoFileSearch {
     type Error = InterceptionError;
 
-    async fn call(
-        &self,
-        _request: FollowUpRequest<'_>,
-    ) -> Result<ResponsesApiResponse, InterceptionError> {
+    async fn call(&self, _: FollowUpRequest<'_>) -> Result<ResponsesApiResponse, Self::Error> {
         Err(InterceptionError {
             message: FILE_SEARCH_ENTRY.to_owned(),
             source: None,
@@ -253,8 +250,8 @@ impl VectorStoreSearches for NoFileSearch {
 
     async fn asearch(
         &self,
-        _request: SearchRequest<'_>,
-    ) -> Result<VectorStoreSearchResponse, InterceptionError> {
+        _: SearchRequest<'_>,
+    ) -> Result<VectorStoreSearchResponse, Self::Error> {
         Err(InterceptionError {
             message: FILE_SEARCH_ENTRY.to_owned(),
             source: None,
