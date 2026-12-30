@@ -1,0 +1,12 @@
+task: B10713
+deviations:
+  - what: A streamed mock call with per-call tiered_pricing, at the top level or in model_info, raises ValueError past 128 tiers or 64 KiB of JSON before Python validates or encodes the table.
+    why: The SDK mock path enforces those limits, and checking first keeps an oversized table from being copied through JSON validation; LiteLLM accepts any open dictionary list.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L3724
+  - what: When a Router deployment's own cost map entry is billed, betterlite lays its rates over the backend model's catalog record and sets a missing input or output token rate to 0, so rates LiteLLM's standalone entry lacks (cache reads without an input rate, long-context and audio rates) still come from the catalog.
+    why: The catalog record carries the multipliers and provider fields the billing needs; the token rates a deployment omits are zeroed, as get_model_info does, and the tests only exercise plain text tokens.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L6111-L6129
+  - what: Retained registrations live in one process-wide table that only mock stream billing reads; the stripped shared-key entry a Router deployment registers is not stored.
+    why: Non-mock cost paths are outside this task, and the stripped entry carries no prices, so storing it changes no cost.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10115-L10125
+kept_bugs: []
