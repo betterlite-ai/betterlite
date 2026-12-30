@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
 
 use axum::Router;
@@ -19,9 +20,13 @@ use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_state
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_server_base::auth_context::testing::master_caller;
+use betterlite_server_base::management_admins::scope::AdminCaller;
+use betterlite_server_base::management_rbac::guard::AdminPrivileges as _;
+use betterlite_server_mcp::agent_endpoints::admin_actions::ports::AgentRowLookup as _;
 use betterlite_server_mcp::agent_endpoints::admin_actions::ports::PublicGroupConfigWriter as _;
 use betterlite_server_mcp::agent_endpoints::admin_actions::ports::PublicGroupStore as _;
 use betterlite_server_mcp::agent_endpoints::agent_reads::AgentListSettings as _;
+use betterlite_server_mcp::agent_endpoints::agent_reads::postgres::PgAgentReads;
 use betterlite_server_mcp::agent_endpoints::identity_admin::routes::IdentityStatusReads as _;
 use betterlite_server_mcp::agent_endpoints::search::AgentEmbedders as _;
 use clap::Parser;
@@ -31,14 +36,16 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::NoTls;
 use tower::ServiceExt as _;
 
+use super::ActivityPrivileges;
 use super::embedder::InferenceAgentEmbedders;
 use super::public_groups::{PublicAgentGroups, ServerAgentListSettings};
 use super::settings::{identity_settings, jwt_agent_settings};
-use super::stores::{SettingsGroupWriter, StoreIdentityStatus};
+use super::stores::{DatabaseAgentRows, SettingsGroupWriter, StoreIdentityStatus};
 use crate::app::inference::router_calls::embedder::router_embedder;
 use crate::proxy_logging::ports::ProxyHooks;
 use crate::proxy_logging::state::callbacks::install_hooks_service;
 use crate::proxy_logging::testing::RecordingProxyHooks;
+use crate::routes::agent_daily_activity::resolver;
 use crate::routes::tests::{router, state_for, state_over};
 use crate::state::ServerState;
 
@@ -237,6 +244,7 @@ const MASTER: &str = "general_settings:\n  master_key: sk-master\n";
 const PUBLIC_AGENT: &str = "litellm_settings:\n  public_agent_groups: [agent-1]\n";
 const POLICY_AGENT: &str =
     r#"{"agent_id":"agent-1","agent_name":"Agent One","agent_card_params":{}}"#;
+const STOPPABLE: &str = r#"{"agent_name":"stoppable","agent_card_params":{"protocolVersion":"1.0","name":"stoppable","description":"Can be stopped","url":"","version":"1.0.0","defaultInputModes":["text"],"defaultOutputModes":["text"],"capabilities":{"streaming":false},"skills":[]},"kill_switch":{"url":"http://127.0.0.1:9/stop","method":"DELETE"}}"#;
 
 #[derive(Parser)]
 struct Environment {
@@ -432,4 +440,69 @@ async fn the_config_writer_keeps_the_change_in_memory_without_store_model_in_db(
         .snapshot();
     let settings = live.get("litellm_settings");
     assert!(settings.is_none_or(|section| section.get("public_agent_groups").is_none()));
+}
+
+#[tokio::test]
+async fn with_store_model_in_db_the_config_writer_saves_through_the_config_saver() {
+    let state = state_for(&config(MASTER, &[]));
+    state
+        .settings
+        .policy
+        .snapshot
+        .storage
+        .store(true, Ordering::Release);
+    let writer = SettingsGroupWriter {
+        policy: Arc::clone(&state.settings.policy),
+    };
+    // the staged proxy config still has storage off, so the saver refuses the database write
+    writer
+        .save_public_groups(&[String::from("agent-1")])
+        .await
+        .unwrap_err();
+}
+
+#[tokio::test]
+async fn the_feature_gate_reads_the_daily_activity_admin_privileges() {
+    let state = state_for(&config(MASTER, &[]));
+    let users = state.jwt_team_authorization.agents.callers.users.as_ref();
+    let privileges = ActivityPrivileges {
+        resolver: resolver(&state, users),
+    };
+    let admin = AdminCaller {
+        user_id: None,
+        proxy_admin: true,
+    };
+    let member = AdminCaller {
+        user_id: Some("member"),
+        proxy_admin: false,
+    };
+    assert!(privileges.has_admin_privileges(&admin).await.unwrap());
+    assert!(!privileges.has_admin_privileges(&member).await.unwrap());
+}
+
+#[tokio::test]
+async fn the_row_lookup_reads_an_agent_the_api_created() {
+    let (fixture, pool) = database().await;
+    let application = gateway("", Some(pool.clone()));
+    let (created, agent) = call(&application, Method::POST, "/v1/agents", Some(STOPPABLE)).await;
+    assert_eq!(created, StatusCode::OK);
+    let rows = DatabaseAgentRows {
+        reads: Arc::new(PgAgentReads {
+            store: Some(Arc::new(PostgresStore {
+                pool: Some(pool.clone()),
+            })),
+        }),
+    };
+    let found = rows
+        .agent_row(agent["agent_id"].as_str().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.agent_name, "stoppable");
+    assert_eq!(found.kill_switch.unwrap()["method"], "DELETE");
+    assert!(rows.agent_row("not-an-agent").await.unwrap().is_none());
+    drop(application);
+    drop(rows);
+    pool.close();
+    fixture.close_async().await.unwrap();
 }
