@@ -171,10 +171,11 @@ pub(crate) fn record_json(record: &EmbeddingRecord) -> Json {
     fields.insert(String::from("object"), Json::Text(record.object.clone()));
     fields.insert(
         String::from("index"),
-        Json::Number(Number::from(record.index)),
+        Json::Number(Number::from(record.wire().index)),
     );
     let vector = match &record.embedding {
         EmbeddingVector::Base64(text) => Json::Text(text.clone()),
+        EmbeddingVector::Score(score) => Json::Number(score.value.clone()),
         EmbeddingVector::Floats(values) => {
             Json::List(values.iter().cloned().map(Json::Number).collect())
         }
