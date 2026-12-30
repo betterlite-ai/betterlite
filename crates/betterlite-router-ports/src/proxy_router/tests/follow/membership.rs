@@ -664,11 +664,8 @@ fn follow_registration_spelling() {
     check_cache(&router, None, 2);
 }
 
-const ZEBRA: &str = r#"{"openrouter/zebra":{"litellm_provider":"openrouter","mode":"chat",
-    "input_cost_per_token":2}}"#;
-
-const CASED: &str = r#"{"openrouter/Zebra":{"litellm_provider":"openrouter","mode":"chat",
-    "input_cost_per_token":2}}"#;
+const ZEBRA: &str = r#"{"openrouter/zebra":{"litellm_provider":"openrouter","mode":"chat","input_cost_per_token":2}}"#;
+const CASED: &str = r#"{"openrouter/Zebra":{"litellm_provider":"openrouter","mode":"chat","input_cost_per_token":2}}"#;
 
 // Inactive filler names can also keep the OpenRouter cost rows their deleted deployments registered.
 #[rstest]
@@ -801,24 +798,14 @@ const TUNED: &str = r#"[{"model_name":"tuned","litellm_params":{"model":"openai/
 #[case::openai("[]", "", "retained-demo", "openai", true)]
 #[case::together_ai("[]", "", "retained-demo", "together_ai", true)]
 #[case::fine_tune(TUNED, "", "ft:demo", "together_ai", true)]
-#[case::fine_tune_row(
-    TUNED,
-    r#""ft:demo":{"litellm_provider":"openai","mode":"chat"},"#,
-    "ft:demo",
-    "together_ai",
-    true
-)]
-#[case::fine_tune_other(
-    TUNED,
-    r#""ft:demo":{"litellm_provider":"anthropic","mode":"chat"},"#,
-    "ft:demo",
-    "together_ai",
-    false
-)]
+#[case::fine_tune_row(TUNED, "openai", "ft:demo", "together_ai", true)]
+#[case::fine_tune_other(TUNED, "anthropic", "ft:demo", "together_ai", true)]
+#[case::price_only("[]", "openai", "ft:demo", "together_ai", false)]
+#[case::multi_colon("[]", "openai", "ft:demo:org", "together_ai", true)]
 #[case::never_openai("[]", "", "other-demo", "together_ai", false)]
 fn follow_known_openai_params(
     #[case] entries: &str,
-    #[case] rows: &str,
+    #[case] bare: &str,
     #[case] name: &str,
     #[case] provider: &str,
     #[case] user: bool,
@@ -826,8 +813,11 @@ fn follow_known_openai_params(
     let retained = r#"{"retained-demo":{"litellm_provider":"openai","mode":"chat"}}"#;
     let router = build(entries, retained);
     let row = format!(r#""{provider}/{name}":{{"litellm_provider":"{provider}","mode":"chat"}}"#);
-    let hosted = format!("{{{rows}{row}}}");
+    let rows = format!(r#""{name}":{{"litellm_provider":"{bare}","mode":"chat"}},"#);
+    let prefix = if bare.is_empty() { "" } else { &rows };
+    let hosted = format!("{{{prefix}{row}}}");
     swap(&router, &hosted);
+    assert_eq!(infers(&router, name, "openai"), user);
     let info = router.model_info(name, Some(provider)).unwrap();
     let Json::List(params) = &info["supported_openai_params"] else {
         panic!("expected OpenAI parameters");
@@ -871,9 +861,10 @@ fn follow_cohere_target() {
     assert_eq!(catalog.lookup["x"].as_ref(), "cohere_chat/1");
 }
 
-// A replay registration routes ft:demo+1 to openai before the next deployment reads it as a base model.
-#[test]
-fn follow_registered_fine_tune() {
+#[rstest]
+#[case::fallback("ft:demo+1")]
+#[case::replicate("ft:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")]
+fn follow_registered_fine_tune(#[case] name: &str) {
     let rows = r#"[{"model_name":"night","litellm_params":{"model":"vendor/fresh"},
         "model_info":{"id":"ft:demo+1","input_cost_per_token_priority":7,
         "off_peak_pricing":{"input_cost_per_token":1}}},
@@ -881,9 +872,14 @@ fn follow_registered_fine_tune() {
         "model_info":{"id":"custom","base_model":"ft:demo+1","input_cost_per_token":4}}]"#;
     let raw = r#"{"vendor/fresh":{"litellm_provider":"openai","mode":"chat","input_cost_per_token":2},
         "fallback_generalizations":{"rules":[{"pattern":"^ft:","model_info":{"litellm_provider":"anthropic"}}]}}"#;
-    let router = build(rows, &raw.replace("openai", "anthropic"));
+    let router = build(
+        &rows.replace("ft:demo+1", name),
+        &raw.replace("openai", "anthropic"),
+    );
     swap(&router, raw);
     assert_eq!(registered(&router, "custom")[TIER], number(7));
+    assert!(infers(&router, name, "openai"));
+    assert!(!infers(&router, &name.to_uppercase(), "openai"));
 }
 
 #[test]
@@ -986,7 +982,7 @@ fn follow_admitted_tier() {
 fn follow_replay_params() {
     let plain = deployment(AZURE).litellm_params;
     let (borrowed, undeclared) = pricing_input(&plain, None);
-    assert!(matches!(borrowed, Cow::Borrowed(original) if addr_eq(original, &plain)));
+    assert!(matches!(borrowed, Cow::Borrowed(original) if addr_eq(original, &raw const plain)));
     assert!(matches!(undeclared, RouterMetadata::CostMapOnly));
     let mut params = plain.clone();
     let provider = Json::Text("azure".to_owned());

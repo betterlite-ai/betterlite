@@ -3,16 +3,16 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_models::catalog::{CatalogEntry, ModelCatalog};
-use betterlite_models::catalog_generalizations::{CatalogGeneralizations, RoutingRule};
+use betterlite_models::catalog_generalizations::CatalogGeneralizations;
 use betterlite_models::decisions::Json;
 use betterlite_models::entry::ModelFields;
 use betterlite_models::model_registration::{JsonObject, ModelRegistry};
 use betterlite_models::price_fields::PriceFields;
 use betterlite_models::provider_model_sets::ProviderModelSet as Set;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_models::resolution::inference::is_finetune_key;
 use betterlite_models::source::CatalogSnapshot;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
-use serde_json::value::RawValue;
 
 use super::model_info::RouterMetadata;
 use super::router::ProxyRouter;
@@ -100,8 +100,6 @@ pub(super) fn refresh_name(catalog: &mut ModelCatalog, key: &str, incoming: Opti
         return;
     }
     release(catalog, model);
-    let rule = openai_rule(model).filter(|_| incoming == Some("openai"));
-    catalog.generalizations.routing.splice(..0_usize, rule);
     let current = catalog.entries.get(model);
     for &(_, provider, registered) in INFERENCE {
         if current.is_some_and(|row| row.fields.metadata.litellm_provider == provider) {
@@ -161,7 +159,7 @@ fn prefix_members(catalog: &mut ModelCatalog, source: &ModelCatalog, history: &M
     for name in source.lookup.keys().chain(aliases) {
         let row = source.metadata(name);
         let cohere = chat.is_some_and(|names| names.contains(name));
-        if !cohere && catalog.metadata(name) == row {
+        if !cohere && !is_finetune_key(name) && catalog.metadata(name) == row {
             continue;
         }
         let canonical = row.map_or(name.as_str(), |model| model.model);
@@ -194,28 +192,14 @@ pub(super) fn expanded(source: &ModelCatalog) -> ModelCatalog {
     catalog
 }
 
-// Inference skips a catalog row for an ft: name, so a registered one routes to openai by its exact name.
-fn openai_rule(name: &str) -> Option<RoutingRule> {
-    let mut pattern = String::from("(?-i)^ft:");
-    for character in name.strip_prefix("ft:")?.chars() {
-        if "\\.+*?()|[]{}^$#".contains(character) {
-            pattern.push('\\');
-        }
-        pattern.push(character);
-    }
-    let quoted = serde_json::to_string(&format!("{pattern}$")).ok()?;
-    let rule = format!(r#"{{"pattern":{quoted},"model_info":{{"litellm_provider":"openai"}}}}"#);
-    let compiled = CatalogGeneralizations::install(vec![RawValue::from_string(rule).ok()?]);
-    compiled.0.routing.pop()
-}
-
 pub(super) fn provider_catalog(source: &ModelCatalog, history: &Memberships) -> ModelCatalog {
     let mut catalog = expanded(source);
     catalog.generalizations =
         CatalogGeneralizations::install(source.generalizations.rules.clone()).0;
-    let chat = history.get(&Set::OpenAiChatCompletion).into_iter();
-    let routing = chat.flatten().map(String::as_str).filter_map(openai_rule);
-    catalog.generalizations.routing.splice(..0_usize, routing);
+    // Keep fine-tune prices behind metadata aliases so only registered names occupy their bare inference keys.
+    catalog.entries.retain(|name, row| {
+        row.fields.metadata.litellm_provider != "openai" || !is_finetune_key(name)
+    });
     for &(set, provider, _) in INFERENCE.iter().rev() {
         for name in history.get(&set).into_iter().flatten() {
             hint(&mut catalog, name, provider);
@@ -229,7 +213,7 @@ pub(super) fn provider_catalog(source: &ModelCatalog, history: &Memberships) -> 
     catalog
 }
 
-// Hosted capabilities come from the new catalog. Only an OpenAI name it lacks or skips keeps its membership.
+// CompletionCatalog reads entry names, so a separate row can supply membership without changing any provider.
 pub(super) fn hosted_catalog(
     source: &ModelCatalog,
     history: &Memberships,
@@ -242,11 +226,7 @@ pub(super) fn hosted_catalog(
     let retained = sets
         .iter()
         .any(|set| history.get(set).is_some_and(|names| names.contains(name)));
-    let current = source.entries.get(name);
-    let skipped = name.starts_with("ft:");
-    if !retained
-        || current.is_some_and(|row| !skipped || row.fields.metadata.litellm_provider != "openai")
-    {
+    if !retained {
         return None;
     }
     let mut catalog = ModelCatalog::default();
@@ -254,8 +234,8 @@ pub(super) fn hosted_catalog(
     catalog.lookup.clone_from(&source.lookup);
     catalog.generalizations =
         CatalogGeneralizations::install(source.generalizations.rules.clone()).0;
-    // Either set adds user. Only the text set keeps a registered ft: name that the chat set skips in a catalog.
-    hint(&mut catalog, name, "text-completion-openai");
+    let key = free_key(&catalog, &mut 0_usize);
+    name.clone_into(&mut hint(&mut catalog, &key, "text-completion-openai").name);
     Some(catalog)
 }
 
@@ -265,11 +245,12 @@ pub(super) fn pricing_input<'params>(
     declared: Option<&str>,
 ) -> (Cow<'params, JsonObject>, RouterMetadata) {
     let mut pricing = Cow::Borrowed(params);
-    let mut metadata = RouterMetadata::CostMapOnly;
-    if declared.is_some()
+    let metadata = if declared.is_some()
         && let Some(Json::Text(provider)) = pricing.to_mut().shift_remove("custom_llm_provider")
     {
-        metadata = RouterMetadata::Declared(provider);
-    }
+        RouterMetadata::Declared(provider)
+    } else {
+        RouterMetadata::CostMapOnly
+    };
     (pricing, metadata)
 }
