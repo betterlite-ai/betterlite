@@ -4,6 +4,7 @@ pub(super) mod r#override;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use betterlite_config::tls::TlsPolicyError;
 use betterlite_config::types::Config;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::pool::PoolError;
@@ -25,9 +26,11 @@ use betterlite_server_management::model_ptu_pricing::zeroed::write_ptu_pricing;
 use chrono::{DateTime, Utc};
 use rand::SeedableRng as _;
 use serde_json::Number;
+use thiserror::Error;
 use tokio::sync::Mutex as AsyncMutex;
+use tokio::task::JoinError;
 
-use super::chat_target::{ChatTarget, TlsOverride};
+use super::chat_target::ChatTarget;
 use crate::proxy_router::handle::chat_params;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::server::chat_setup::legacy_providers::{Configured, LegacyProviders};
@@ -50,7 +53,7 @@ pub(super) fn startup_ids(config: &Config) -> BTreeMap<String, StartupRow> {
             continue;
         };
         // The router reads the PTU flag only once built, so a reservation keeps both fingerprints and takes no other row's.
-        let priced = ptu_priced(config, index, loaded.clone());
+        let priced = ptu_priced(config, index, &loaded);
         let reserved = priced.is_some();
         let group = &row.model_name;
         for raw in [Some(loaded), priced].into_iter().flatten() {
@@ -65,19 +68,19 @@ pub(super) fn startup_ids(config: &Config) -> BTreeMap<String, StartupRow> {
 }
 
 // _create_deployment merges an enabled file reservation's zeroed rates, written as the float 0.0, before LiteLLM_Params.
-fn ptu_priced(config: &Config, index: usize, mut loaded: JsonObject) -> Option<JsonObject> {
+fn ptu_priced(config: &Config, index: usize, loaded: &JsonObject) -> Option<JsonObject> {
     let sections = &config.sections;
     let listed = sections.deployment_construction.deployments.get(index);
     let declared = listed.filter(|entry| entry.db_model != Some(true))?;
     let owner = sections.model_info_v1.deployments.get(index)?;
     let team = owner.team_id.clone().map(Scalar::Text);
-    let count = declared.ptu_count.map(Number::from).map(Scalar::Number);
-    let hourly = declared.cost_per_ptu_per_hour;
-    let cost = hourly.and_then(|price| price.to_string().parse().ok().map(Scalar::Number));
+    let count = Scalar::Number(Number::from(declared.ptu_count?));
+    let hourly = declared.cost_per_ptu_per_hour?;
+    let cost = Scalar::Number(hourly.to_string().parse().ok()?);
     let instant = |at: DateTime<Utc>| PtuInstantSource::DateTime(at.fixed_offset());
     let terms = PtuModelInfo {
-        ptu_count: count.as_ref(),
-        cost_per_ptu_per_hour: cost.as_ref(),
+        ptu_count: Some(&count),
+        cost_per_ptu_per_hour: Some(&cost),
         team_id: team.as_ref(),
         ptu_effective_from: declared.ptu_effective_from.map(instant),
         ptu_effective_to: declared.ptu_effective_to.map(instant),
@@ -95,8 +98,9 @@ fn ptu_priced(config: &Config, index: usize, mut loaded: JsonObject) -> Option<J
                 .for_each(|rate| rate.rescale(1)),
         }
     }
-    write_ptu_pricing(&pricing, &mut loaded).ok()?;
-    Some(loaded)
+    let mut priced = loaded.clone();
+    write_ptu_pricing(&pricing, &mut priced).ok()?;
+    Some(priced)
 }
 
 // A live database row can replace a file row, but a file row can itself declare db_model.
@@ -120,6 +124,16 @@ pub(super) fn position(request: &JsonObject) -> Option<usize> {
         return None;
     };
     usize::try_from(index.as_u64()?).ok()
+}
+
+#[derive(Debug, Error)]
+pub(super) enum TlsOverride {
+    #[error("invalid TLS policy: {0}")]
+    Policy(#[from] Arc<TlsPolicyError>),
+    #[error("could not initialize the TLS client: {0}")]
+    Client(#[from] PoolError),
+    #[error("TLS client initialization failed: {0}")]
+    Task(#[from] JoinError),
 }
 
 impl ChatTarget {

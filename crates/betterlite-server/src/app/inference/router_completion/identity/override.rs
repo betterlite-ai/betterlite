@@ -1,78 +1,145 @@
-use betterlite_config::types::LiteLlmParams;
+use betterlite_models::call_helpers::drop_params::normalize_drop_params;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::resolution::{ResolutionRequest, resolve};
-use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
+use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
+use betterlite_provider::provider::Provider;
 use betterlite_router::deployment_affinity::json::request_model_info;
 use betterlite_router::model_catalog_lookup::fields::text;
+use betterlite_router::model_group_info::fields::text_list;
+use betterlite_sdk::call_wrapper::error::{CallError, field_error};
+use secrecy::SecretString;
 
 use crate::app::inference::router_completion::chat_target::ChatTarget;
 
-// completion() turns the azure flag and a deployment_id into an Azure call before get_llm_provider reads the caller's provider.
-fn asked_provider(kw: &JsonObject) -> Option<&str> {
-    if matches!(kw.get("azure"), Some(Json::Bool(true))) || text(kw, "deployment_id").is_some() {
-        return Some("azure");
+pub(in crate::app::inference::router_completion) fn for_attempt(
+    found: &ChatDeployment,
+    request: &JsonObject,
+) -> ChatDeployment {
+    let mut picked = found.clone();
+    if let Some(Json::Text(key)) = request.get("api_key") {
+        picked.api_key = Some(SecretString::from(key.clone()));
     }
-    text(kw, "custom_llm_provider")
+    if picked.litellm_model.contains('*')
+        && let Some(Json::Text(model)) = request.get("model")
+    {
+        picked.litellm_model.clone_from(model);
+        match &mut picked.provider {
+            DeploymentProvider::OpenAi { model: name } => model
+                .strip_prefix("openai/")
+                .unwrap_or(model)
+                .clone_into(name),
+            DeploymentProvider::Unsupported { model: name } => {
+                let prefix = name.strip_suffix(&found.litellm_model).unwrap_or_default();
+                let bare = model.strip_prefix(prefix).unwrap_or(model);
+                *name = format!("{prefix}{bare}");
+            }
+        }
+    }
+    picked
 }
 
-// _update_kwargs_with_deployment merged the startup row's own custom_llm_provider, so only another one resolves a wildcard again.
-pub(in crate::app::inference::router_completion) fn overrides(
-    row: &ChatDeployment,
-    kw: &JsonObject,
-) -> bool {
-    let team = request_model_info(kw).and_then(|info| text(info, "team_public_model_name"));
+fn wildcard(row: &ChatDeployment, request: &JsonObject) -> bool {
+    let team = request_model_info(request).and_then(|info| text(info, "team_public_model_name"));
     let names = [row.model_group.as_str(), row.litellm_model.as_str()];
-    let wildcard = names.iter().chain(&team).any(|name| name.contains('*'));
-    // Only an OpenAI row gets the OpenAI adapter, and prefix_provider put any other configured provider ahead of the model.
-    let own = match &row.provider {
-        Provider::OpenAi { .. } => Some("openai"),
-        Provider::Unsupported { model } => model
-            .strip_suffix(row.litellm_model.as_str())
-            .and_then(|prefix| prefix.strip_suffix('/')),
-    };
-    wildcard && asked_provider(kw).is_some_and(|provider| Some(provider) != own)
+    names.iter().chain(&team).any(|name| name.contains('*'))
+}
+
+// When the captures outnumber the stars, expansion can replace even the provider prefix.
+fn reusable(row: &ChatDeployment, slug: &str, qualified: bool) -> bool {
+    if Provider::slug(row) != slug {
+        return false;
+    }
+    match &row.provider {
+        DeploymentProvider::OpenAi { .. } => true,
+        DeploymentProvider::Unsupported { model } => qualified || model != &row.litellm_model,
+    }
+}
+
+fn arguments(request: &JsonObject, slug: &str, startup: Option<&ChatDeployment>) -> JsonObject {
+    let mut args = startup.map_or_else(|| request.clone(), |_| JsonObject::new());
+    args.insert(
+        "custom_llm_provider".to_owned(),
+        Json::Text(slug.to_owned()),
+    );
+    if let Some(Json::Bool(flag)) = request.get("use_xai_oauth") {
+        args.insert("use_xai_oauth".to_owned(), Json::Bool(*flag));
+    }
+    args
 }
 
 impl ChatTarget {
-    // get_llm_provider can rename the provider and strip a model prefix (cohere/x to x); a startup wildcard hands over only its provider.
-    pub(in crate::app::inference::router_completion) fn resolution_kwargs(
+    // The expanded model can change the adapter even when the caller names the startup provider.
+    pub(in crate::app::inference::router_completion) fn resolution_override(
         &self,
-        kw: &JsonObject,
-        params: &mut LiteLlmParams,
+        request: &JsonObject,
         startup: Option<&ChatDeployment>,
-    ) -> Option<JsonObject> {
-        let provider = asked_provider(kw)?;
-        let deployment = text(kw, "deployment_id");
-        let typed = params.model.as_deref();
-        let model = deployment.or(typed).unwrap_or_default().to_owned();
+    ) -> Option<(String, JsonObject)> {
+        let deployment = text(request, "deployment_id");
+        let explicit = text(request, "custom_llm_provider");
+        let provider =
+            if deployment.is_some() || matches!(request.get("azure"), Some(Json::Bool(true))) {
+                "azure"
+            } else {
+                explicit?
+            };
+        if startup.is_some_and(|row| !wildcard(row, request)) {
+            return None;
+        }
+        let model = deployment.or_else(|| text(request, "model"))?;
         let asked = ResolutionRequest {
-            model: &model,
+            model,
             custom_llm_provider: Some(provider),
-            api_base: None,
+            api_base: text(request, "api_base"),
             api_key: None,
         };
         let outcome = self.rows.with_context(|context| resolve(&asked, context));
-        let resolved = outcome.ok();
-        let found = resolved.as_ref();
+        let found = outcome.as_ref().ok();
         let slug = found.map_or(provider, |known| known.provider.slug());
-        let qualified = found.is_some_and(|known| model == format!("{slug}/{}", known.model));
-        if let Some(known) = found
-            && !qualified
-        {
-            params.model = Some(known.model.clone());
-        } else if deployment.is_some() {
-            params.model = Some(model);
-        }
-        if startup.is_none() && text(kw, "custom_llm_provider") == Some(slug) {
+        let normalized = found.map_or(model, |known| known.model.as_str());
+        // Keep a qualified model intact when the adapter itself removes the prefix.
+        let qualified = model.split_once('/') == Some((slug, normalized));
+        let name = if qualified { model } else { normalized };
+        let same = startup.map_or(explicit == Some(slug), |row| reusable(row, slug, qualified));
+        if deployment.is_none() && name == model && same {
             return None;
         }
-        let mut kwargs = startup.map_or_else(|| kw.clone(), |_| JsonObject::new());
-        let chosen = Json::Text(slug.to_owned());
-        kwargs.insert("custom_llm_provider".to_owned(), chosen);
-        if startup.is_some_and(|row| row.use_xai_oauth) {
-            kwargs.insert("use_xai_oauth".to_owned(), Json::Bool(true));
-        }
-        Some(kwargs)
+        Some((name.to_owned(), arguments(request, slug, startup)))
     }
+}
+
+// The SDK sends named chat options separately. Keep the remaining kwargs literal, outside the config environment resolver.
+pub(in crate::app::inference::router_completion) fn apply_parameters(
+    picked: &mut ChatDeployment,
+    startup: &ChatDeployment,
+    request: &JsonObject,
+) -> Result<(), CallError> {
+    let policy = &mut picked.drop_policy;
+    policy.drop_params =
+        normalize_drop_params(request.get("drop_params")).or(startup.drop_policy.drop_params);
+    let additional = "additional_drop_params";
+    policy.additional_drop_params = match request.get(additional) {
+        None | Some(Json::Null) => startup.drop_policy.additional_drop_params.clone(),
+        Some(list) => text_list(list, additional)
+            .map_err(|_error| field_error(additional, "a list of strings"))?,
+    };
+    let params = &mut picked.request_params;
+    params.clone_from(&startup.request_params);
+    for (name, slot) in [
+        ("extra_body", &mut params.extra_body),
+        ("reasoning", &mut params.reasoning),
+        ("output_config", &mut params.output_config),
+        ("base_model", &mut picked.base_model),
+    ] {
+        if let Some(value) = request
+            .get(name)
+            .filter(|given| !matches!(given, Json::Null))
+        {
+            *slot = Some(value.clone());
+        }
+    }
+    if let Some(value) = text(request, "prompt_cache_retention") {
+        params.prompt_cache_retention = Some(value.to_owned());
+    }
+    Ok(())
 }
