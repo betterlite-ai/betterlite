@@ -6,6 +6,8 @@ use crate::api::responses_mcp_discovery::error::{
     DiscoveryPrepError, ResponsesMcpDiscoveryError as Discovery,
 };
 use crate::api::responses_mcp_dispatch::error::ResponsesMcpDispatchError as Dispatch;
+use crate::api::responses_mcp_dispatch::interception::DispatchPolicy;
+use crate::api::responses_mcp_dispatch::records::DispatchSettings;
 use std::error::Error as _;
 use std::io::{Error, ErrorKind};
 
@@ -70,4 +72,16 @@ fn only_discovery_ports_report_listing_failures() {
     let model = InterceptionError::caused_by(initial);
     assert_eq!(model.message, "the initial Responses call failed");
     assert!(model.discovery_denial().is_none());
+}
+
+#[test]
+fn default_policy_keeps_listing_error_unclassified() {
+    let listing = Discovery::Listing(Error::from(ErrorKind::PermissionDenied));
+    let classify = <DispatchSettings as DispatchPolicy<Error>>::forbidden;
+    let failure = InterceptionError::discovery(listing, classify);
+    assert_eq!(
+        failure.source().unwrap().to_string(),
+        "the mcp tool listing failed"
+    );
+    assert!(failure.discovery_denial().is_none());
 }
