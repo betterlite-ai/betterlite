@@ -10,6 +10,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderValue, Request, StatusCode};
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_db::mcp_stored_contracts::MCPAuth;
 use betterlite_mcp::wire_compat::capabilities::versions::SpecVersion;
 use futures_util::stream;
 use secrecy::ExposeSecret;
@@ -164,6 +165,25 @@ async fn the_scoped_endpoint_names_the_server_and_carries_its_instructions() {
         body.contains(r#""instructions":"team-one instructions""#),
         "{body}"
     );
+}
+
+#[tokio::test]
+async fn missing_subject_token_challenges_the_scoped_server() {
+    let mut server = support::server("team-one");
+    server.fields.auth_type = Some(MCPAuth::Oauth2TokenExchange);
+    server.fields.alias = Some("inventory".to_owned());
+    let mut ports = support::TestPorts::new();
+    ports.servers.push(server);
+    let transport = support::transport(ports);
+    let router = support::router(&transport);
+    let request = support::post("/mcp/team-one", INITIALIZE_BODY);
+    let response = support::send(&router, request).await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let challenge = support::header(&response, "www-authenticate").unwrap();
+    assert!(challenge.starts_with(
+        r#"Bearer resource_metadata="/.well-known/oauth-protected-resource/mcp/inventory", error="invalid_token","#,
+    ));
+    assert!(support::header(&response, "mcp-session-id").is_none());
 }
 
 #[tokio::test]

@@ -14,6 +14,7 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_mcp::client::tools::result::{CallToolResult, ToolCallResult};
+use betterlite_mcp::outbound_credentials::adapter::challenge::raise_token_exchange_challenge;
 use betterlite_mcp::request_context::allowlist::McpClientAllowlist;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::toolset_scope::ToolsetScopeError;
@@ -266,17 +267,8 @@ impl ChallengePorts for TestPorts {
         ready(Ok(()))
     }
 
-    fn token_exchange_challenge(
-        &self,
-        _server: &MCPServer,
-        _root_path: &str,
-    ) -> impl Future<Output = McpHttpError> + Send {
-        self.record("token_exchange_challenge".to_owned());
-        ready(McpHttpError {
-            status: 401,
-            detail: JsonValue::String("Unauthorized".to_owned()),
-            headers: Vec::new(),
-        })
+    async fn token_exchange_challenge(&self, server: &MCPServer, root_path: &str) -> McpHttpError {
+        McpHttpError::from(raise_token_exchange_challenge(server, root_path, "", None))
     }
 
     fn allowed_servers(
