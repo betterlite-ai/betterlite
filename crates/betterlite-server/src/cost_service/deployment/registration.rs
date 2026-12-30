@@ -24,28 +24,30 @@ pub(super) enum RegistrationError {
 }
 
 // Nested prices bypass update_dictionary's scalar conversion. Preserve exact YAML decimals.
-fn normalize_rates(fields: &mut JsonObject) -> Result<(), TieredPricingError> {
-    for (field, rate) in fields {
-        if field.contains("cost")
-            && let Json::Text(text) = rate
-        {
-            let value = Scalar::Text(text.clone());
-            *rate = decimal_json(coerce_cost_per_token(Some(&value))?);
+fn normalize_entry(entry: &mut JsonObject) -> Result<(), TieredPricingError> {
+    let mut priced = Vec::new();
+    for (name, value) in entry.iter_mut() {
+        match (name.as_str(), value) {
+            ("tiered_pricing", Json::List(tiers)) => {
+                for tier in tiers {
+                    if let Json::Object(fields) = tier {
+                        priced.push(fields);
+                    }
+                }
+            }
+            ("off_peak_pricing", Json::Object(schedule)) => priced.push(schedule),
+            _ => {}
         }
     }
-    Ok(())
-}
-
-fn normalize_entry(entry: &mut JsonObject) -> Result<(), TieredPricingError> {
-    if let Some(Json::List(tiers)) = entry.get_mut("tiered_pricing") {
-        for tier in tiers {
-            if let Json::Object(fields) = tier {
-                normalize_rates(fields)?;
+    for fields in priced {
+        for (field, rate) in fields {
+            if field.contains("cost")
+                && let Json::Text(text) = rate
+            {
+                let value = Scalar::Text(text.clone());
+                *rate = decimal_json(coerce_cost_per_token(Some(&value))?);
             }
         }
-    }
-    if let Some(Json::Object(schedule)) = entry.get_mut("off_peak_pricing") {
-        normalize_rates(schedule)?;
     }
     Ok(())
 }
