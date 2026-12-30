@@ -1,6 +1,6 @@
 use super::provider::Providers;
 use super::{AzureSettings, Call, Failure, Provider, internal};
-use crate::api::batch_create_route::access::{CredentialUse::Upload, ModelAccess};
+use crate::api::batch_create_route::access::ModelAccess;
 use crate::api::batch_list_route::credentials::NoProviders;
 use crate::api::file_content_route::catalog::{ConfigCatalog, failed};
 use crate::api::file_content_route::ports::CatalogSlot as _;
@@ -26,10 +26,10 @@ use betterlite_core::api::file_upload_routing::executed::ExecutedProbe;
 use betterlite_core::api::file_upload_routing::passthrough::{
     DeploymentModels, PassthroughUpload, validate_passthrough_upload,
 };
-use betterlite_core::api::file_upload_routing::route::FILE_UPLOAD_CONTEXT;
 use betterlite_core::api::file_upload_routing::route::{
     RouteDeps, RouteRequest, RoutedFile, RouterFileCreate, apply_kwargs, route_create_file,
 };
+use betterlite_core::api::model_credentials::trusted_snapshot;
 use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings;
 use betterlite_db::auxiliary_repository::file_content::ManagedFileContentRepository;
 use betterlite_error::proxy_exception::ProxyException;
@@ -190,8 +190,8 @@ impl RouterFileCreate<(), ()> for Balance<'_> {
         request: &UploadInput<(), ()>,
     ) -> Result<FileObject, Failure> {
         let access = ModelAccess::new(self.0.server);
-        let credentials = access
-            .credentials_for(self.0.principal, model, FILE_UPLOAD_CONTEXT, Upload)
+        let mut credentials = access
+            .upload_params(self.0.principal, model)
             .await
             .map_err(|issue| match issue {
                 TuningError::Proxy(proxy) => Failure::Proxy(proxy),
@@ -206,11 +206,26 @@ impl RouterFileCreate<(), ()> for Balance<'_> {
             upload.custom_llm_provider = Some(Some(name.clone()));
         }
         apply_kwargs(&mut upload.params, &credentials);
+        // apply_kwargs only carries the common SDK options. Vertex also needs
+        // the private account, bucket and resolved deployment model.
+        for field in [
+            "vertex_credentials",
+            "vertex_ai_credentials",
+            "extra_headers",
+        ] {
+            if let Some(value @ Json::Object(_)) = credentials.get_mut(field) {
+                *value = Json::Text(serde_json::to_string(value).map_err(internal)?);
+            }
+        }
+        if let Some(Json::Bool(flag)) = credentials.get("custom_endpoint") {
+            credentials.insert("custom_endpoint".to_owned(), Json::Text(flag.to_string()));
+        }
+        upload.params.credentials = Some(trusted_snapshot(&credentials));
         self.1
             .create_file(ClientKind::Asynchronous, &upload)
             .boxed()
             .await
-            .map_err(internal)
+            .map_err(|error| route_error(RouteError::Write(error)))
     }
 }
 
