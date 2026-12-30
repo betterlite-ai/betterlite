@@ -56,14 +56,16 @@ impl StreamLogging for Calculator {
 }
 
 pub(crate) fn assert_visible(events: &[String], cost: Option<&str>) {
-    assert!(events.len() >= 2, "{events:?}");
-    assert!(events[0].contains(r#""content":"paid""#), "{events:?}");
-    assert!(events[1].contains(r#""finish_reason":"stop""#));
-    assert!(!events[0].contains("usage"));
-    assert!(!events[1].contains("usage"));
+    let [first, stop, rest @ ..] = events else {
+        panic!("{events:?}");
+    };
+    assert!(first.contains(r#""content":"paid""#), "{events:?}");
+    assert!(stop.contains(r#""finish_reason":"stop""#));
+    assert!(!first.contains("usage"));
+    assert!(!stop.contains("usage"));
     if let Some(price) = cost {
         assert_eq!(events.len(), 3, "{events:?}");
-        let closing = &events[2];
+        let closing = &rest[0];
         assert!(
             closing.contains(r#""choices":[{"index":0,"delta":{}}]"#),
             "{closing}"

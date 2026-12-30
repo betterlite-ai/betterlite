@@ -677,7 +677,7 @@ fn assert_converse_trace_order(text: &str) {
                 .is_some_and(|reason| reason == "stop")
         })
         .unwrap();
-    let trace = frames.get(stop.saturating_add(1)).unwrap();
+    let trace = &frames[stop.saturating_add(1)];
     assert_eq!(trace.pointer("/trace/guardrail/action").unwrap(), "NONE");
     assert_eq!(
         trace
@@ -685,7 +685,7 @@ fn assert_converse_trace_order(text: &str) {
             .unwrap(),
         "NONE"
     );
-    let closing = frames.get(stop.saturating_add(2)).unwrap();
+    let closing = &frames[stop.saturating_add(2)];
     assert_eq!(closing.pointer("/usage/total_tokens").unwrap(), 5_i64);
     assert_eq!(
         frames

@@ -29,11 +29,13 @@ fn normalize_entry(entry: &mut JsonObject) -> Result<(), TieredPricingError> {
     for (name, value) in entry.iter_mut() {
         match (name.as_str(), value) {
             ("tiered_pricing", Json::List(tiers)) => {
-                for tier in tiers {
+                priced.extend(tiers.iter_mut().filter_map(|tier| {
                     if let Json::Object(fields) = tier {
-                        priced.push(fields);
+                        Some(fields)
+                    } else {
+                        None
                     }
-                }
+                }))
             }
             ("off_peak_pricing", Json::Object(schedule)) => priced.push(schedule),
             _ => {}
