@@ -1,12 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::http::{Method, StatusCode};
 use betterlite_auth::agent_policy::AgentResponse as PolicyAgent;
 use betterlite_auth::agent_registry::AgentRegistryApi as _;
+use betterlite_cache::dual_cache::CacheOptions;
 use betterlite_config::sections::settings::settings_store::Resolution;
 use betterlite_config::sections::settings::{DbRow, JsonValue, Section, SettingsStore};
+use betterlite_models::decisions::Json;
 use betterlite_server_mcp::agent_endpoints::admin_actions::ports::{
     GroupAppend, PublicGroupConfigWriter as _, PublicGroupStore as _,
 };
@@ -19,6 +22,7 @@ use futures_util::future::join;
 use rstest::rstest;
 use tempfile::tempdir;
 use tokio::fs;
+use tokio::time::timeout;
 
 use super::{
     OWNED_ONLY, POLICY_AGENT, PUBLIC_AGENT, Reload, call, database, gateway_state, names,
@@ -27,6 +31,10 @@ use super::{
 use crate::app::agents::api::config_file::tests::held;
 use crate::app::agents::api::group_writer::settle_groups;
 use crate::app::agents::api::public_groups::PublicAgentGroups;
+
+// a worker that never runs a publication fails the test instead of hanging it
+const LIMIT: Duration = Duration::from_secs(10);
+const CACHED: &str = "litellm_config:param:litellm_settings";
 
 fn appending(agent_id: &str) -> GroupAppend {
     GroupAppend {
@@ -94,6 +102,7 @@ fn an_mcp_settings_save_during_the_database_save_keeps_both_lists() {
     published.insert(String::from("public_mcp_servers"), docs.clone());
     live.apply_runtime_values(published);
     settle_groups(&mut live, &before, saved.clone());
+    assert_eq!(live.get("drop_params"), Some(&JsonValue::Bool(true)));
     assert_eq!(
         live.resolution("public_agent_groups"),
         Resolution::Db(&JsonValue::from(vec!["agent-1"]))
@@ -158,6 +167,69 @@ async fn independent_writers_keep_both_agents_in_the_database_row(#[case] stored
         .unwrap();
     assert_eq!(duplicate, None);
     assert_eq!(persisted(&pool).await.len(), 2);
+    pool.close();
+    fixture.close_async().await.unwrap();
+}
+
+// LiteLLM's save_config clears the cached litellm_settings row, and a refused duplicate saves nothing to clear
+#[tokio::test]
+async fn a_database_append_evicts_the_cached_settings_row_and_a_duplicate_does_not() {
+    let (fixture, pool) = database().await;
+    let listed = Reload {
+        stored: r#"{"litellm_settings":{"public_agent_groups":["agent-1"]}}"#,
+        ..EMPTY
+    };
+    let writer = writer_over(&reloading_state(pool.clone(), listed).await);
+    let cache = &writer.shared.config_sync.config_cache;
+    let options = CacheOptions {
+        ttl: None,
+        local_only: true,
+        refresh_ttl: false,
+    };
+    cache
+        .async_set_cache(CACHED, &Json::Bool(true), options)
+        .await;
+    let running = Arc::new(PublicAgentGroups::default());
+    let duplicate = writer
+        .append_public_group(appending("agent-1"), Arc::clone(&running))
+        .await
+        .unwrap();
+    assert_eq!(duplicate, None);
+    assert_eq!(
+        cache.async_get_cache(CACHED, true).await,
+        Some(Json::Bool(true))
+    );
+    let added = writer
+        .append_public_group(appending("agent-2"), running)
+        .await
+        .unwrap();
+    assert_eq!(added, Some(names(&["agent-1", "agent-2"])));
+    assert_eq!(cache.async_get_cache(CACHED, true).await, None);
+    pool.close();
+    fixture.close_async().await.unwrap();
+}
+
+// a bulk save to the file keeps the list it was given running, never the one the reload found in the YAML
+#[tokio::test]
+async fn a_bulk_file_save_keeps_the_given_list_running() {
+    let (fixture, pool) = database().await;
+    let folder = tempdir().unwrap();
+    let path = folder.path().join("proxy.yaml");
+    fs::write(&path, PUBLIC_AGENT).await.unwrap();
+    let shadowed = Reload {
+        stored: r#"{"litellm_settings":{"public_agent_groups":["agent-9"]}}"#,
+        ..OWNED_ONLY
+    };
+    let state = reloading_state(pool.clone(), shadowed).await;
+    point_config(&state, path.clone(), false).await;
+    let groups = PublicAgentGroups::default();
+    let replacement = names(&["agent-2"]);
+    writer_over(&state)
+        .save_public_groups(&replacement, Arc::new(groups.clone()))
+        .await
+        .unwrap();
+    assert_eq!(groups.groups(), Some(replacement));
+    drop(state);
     pool.close();
     fixture.close_async().await.unwrap();
 }
@@ -257,12 +329,10 @@ async fn cancelled_bulk_waiting_for_an_append_never_replaces_the_list() {
     assert!(bulk.now_or_never().is_none());
     assert_eq!(groups.groups(), None);
     holder.release().await;
-    let saved = saving.await.unwrap().unwrap();
+    let saved = timeout(LIMIT, saving).await.unwrap().unwrap().unwrap();
     assert_eq!(saved, names(&["agent-1", "agent-2"]));
     assert_eq!(groups.groups(), Some(saved));
-    let next = writer
-        .append_public_group(appending("agent-3"), Arc::new(groups))
-        .await
-        .unwrap();
+    let following = writer.append_public_group(appending("agent-3"), Arc::new(groups));
+    let next = timeout(LIMIT, following).await.unwrap().unwrap();
     assert_eq!(next, Some(names(&["agent-1", "agent-2", "agent-3"])));
 }
