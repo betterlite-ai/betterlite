@@ -1,5 +1,6 @@
 pub(super) mod catalog;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -52,14 +53,11 @@ pub(super) fn startup_ids(config: &Config) -> BTreeMap<String, StartupRow> {
         // The router reads the PTU flag only once built, so a reservation keeps both fingerprints and takes no other row's.
         let priced = ptu_priced(config, index, loaded.clone());
         let reserved = priced.is_some();
+        let group = &row.model_name;
         for raw in [Some(loaded), priced].into_iter().flatten() {
-            let Some(key) = litellm_params(&raw)
-                .ok()
-                .and_then(|params| catalog::row_key((id, db_model), &row.model_name, &params))
-            else {
-                continue;
-            };
-            if !reserved || !ids.contains_key(&key) {
+            let params = litellm_params(&raw).ok();
+            let hashed = params.and_then(|found| catalog::row_key((id, db_model), group, &found));
+            if let Some(key) = hashed.filter(|taken| !reserved || !ids.contains_key(taken)) {
                 ids.insert(key, StartupRow { index });
             }
         }
@@ -131,22 +129,25 @@ pub(super) fn position(request: &JsonObject) -> Option<usize> {
 }
 
 impl ChatTarget {
-    // get_llm_provider renames the caller's provider for some models (anthropic to anthropic_text); resolve reports a failure.
-    pub(super) fn effective(&self, request: &JsonObject) -> JsonObject {
-        let mut merged = request.clone();
+    // get_llm_provider can rename the caller's provider and strip its prefix (cohere/x to cohere_chat and x); resolve reports a failure.
+    pub(super) fn effective<'kw>(&self, request: &'kw JsonObject) -> Cow<'kw, JsonObject> {
         let asked = ResolutionRequest {
             model: text(request, "model").unwrap_or_default(),
             custom_llm_provider: text(request, "custom_llm_provider"),
             api_base: None,
             api_key: None,
         };
-        if asked.custom_llm_provider.is_some()
+        if let Some(literal) = asked.custom_llm_provider
             && let Ok(resolved) = self.rows.with_context(|context| resolve(&asked, context))
+            && resolved.provider.slug() != literal
         {
-            let renamed = Json::Text(resolved.provider.slug().to_owned());
-            merged.insert("custom_llm_provider".to_owned(), renamed);
+            let mut renamed = request.clone();
+            let slug = Json::Text(resolved.provider.slug().to_owned());
+            renamed.insert("custom_llm_provider".to_owned(), slug);
+            renamed.insert("model".to_owned(), Json::Text(resolved.model));
+            return Cow::Owned(renamed);
         }
-        merged
+        Cow::Borrowed(request)
     }
 
     pub(super) async fn attempt_calls(

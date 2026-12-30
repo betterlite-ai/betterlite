@@ -178,12 +178,12 @@ impl DeploymentPick for ChatTarget {
         }) {
             for_attempt(found, request)
         } else {
-            let mut row = row_of(request, wanted);
+            let merged = self.effective(request);
+            let mut row = row_of(&merged, wanted);
             // An object without an id leaves generation to ChatDeployment, even when it is empty.
             if !matches!(request.get("model_info"), Some(Json::Object(_))) {
                 row.model_info.id = Some(self.direct_key(request, &row.litellm_params)?);
             }
-            let merged = self.effective(request);
             self.rows.resolve(&row, &merged).map_err(|error| {
                 row_error(&self.client, &row.model_name, error, wanted.is_some())
             })?
