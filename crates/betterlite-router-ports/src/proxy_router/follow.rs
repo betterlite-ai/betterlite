@@ -22,7 +22,6 @@ use betterlite_router::deployment_pricing::error::DeploymentPricingError;
 use betterlite_router::deployment_pricing::payload::deployment_cost_payload;
 use betterlite_router::deployment_pricing::register::register_in_cost_map;
 use betterlite_router::model_catalog_lookup::cache::CacheClear as _;
-use betterlite_router::strategy_router_kind::classify_strategy_router_model;
 use futures_util::FutureExt as _;
 use uuid::Uuid;
 
@@ -151,55 +150,49 @@ async fn rebuild(
         generalizations: &lookup.resolution.catalog.generalizations,
         bedrock_base_model: get_bedrock_base_model,
     };
-    let pricing = PricingInputs {
-        ptu_cost_attribution: view.router.ptu_cost_attribution,
-        is_strategy_router: |model| classify_strategy_router_model(model).is_some(),
-    };
     if !catalog.provider_unresolved.is_empty() {
         let waiting = Arc::make_mut(catalog);
-        retry_waiting(&mut view, registry, waiting, lookup, &pricing).await?;
+        // Each retry sees the earlier ones. Reapply then prices the first served deployment.
+        for input in mem::take(&mut waiting.provider_unresolved) {
+            retry(&view, registry, waiting, &environment, input).await?;
+            view.learn(registry, waiting);
+        }
     }
+    let pricing = view.pricing;
     reapply(registry, &environment, catalog, &pricing, &mut view).await
 }
 
-// Each attempt prices and resolves over the attempts before it. Reapply then prices the first served deployment.
-async fn retry_waiting(
-    view: &mut Replay<'_>,
+async fn retry(
+    view: &Replay<'_>,
     registry: &mut ModelRegistry,
     catalog: &mut DeploymentCatalog,
-    lookup: &RouterModelInfo<'_, '_>,
-    pricing: &PricingInputs,
+    shared: &Environment<'_, '_>,
+    input: DeploymentInput,
 ) -> Result<(), UpdateError> {
-    for input in mem::take(&mut catalog.provider_unresolved) {
-        let model = text(&input.litellm_params, "model").unwrap_or_default();
-        let declared = text(&input.litellm_params, "custom_llm_provider");
-        let priced = RouterModelInfo {
-            resolution: &view.resolution(model, declared),
-            ..*lookup
-        };
-        let environment = RegistrationEnvironment {
-            lookup: &priced,
-            fetcher: &NO_FETCH,
-            generalizations: &lookup.resolution.catalog.generalizations,
-            bedrock_base_model: get_bedrock_base_model,
-        };
-        let policy = ConfigPolicy {
-            environment: view.router.environment.as_deref(),
-            timezones: view.router.timezones.clone(),
-            resolution: &view.resolution("", None),
-        };
-        let mut construction = Construction {
-            registry: &mut *registry,
-            environment: &environment,
-            pricing,
-            policy: &policy,
-            new_id: || Uuid::new_v4().to_string(),
-            ignore_invalid_deployments: true,
-        };
-        retry(catalog, &mut construction, input).await?;
-        view.learn(registry, catalog);
-    }
-    Ok(())
+    let model = text(&input.litellm_params, "model").unwrap_or_default();
+    let declared = text(&input.litellm_params, "custom_llm_provider");
+    let priced = RouterModelInfo {
+        resolution: &view.resolution(model, declared),
+        ..*shared.lookup
+    };
+    let attempt = RegistrationEnvironment {
+        lookup: &priced,
+        ..*shared
+    };
+    let policy = ConfigPolicy {
+        environment: view.router.environment.as_deref(),
+        timezones: view.router.timezones.clone(),
+        resolution: &view.resolution("", None),
+    };
+    let mut construction = Construction {
+        registry,
+        environment: &attempt,
+        pricing: &view.pricing,
+        policy: &policy,
+        new_id: || Uuid::new_v4().to_string(),
+        ignore_invalid_deployments: true,
+    };
+    admit(catalog, &mut construction, input).await
 }
 
 async fn replay_price(
@@ -271,7 +264,7 @@ async fn reapply(
     Ok(())
 }
 
-async fn retry(
+async fn admit(
     catalog: &mut DeploymentCatalog,
     construction: &mut Construction<'_, RouterModelInfo<'_, '_>, NoFetch, ConfigPolicy<'_, '_>>,
     input: DeploymentInput,

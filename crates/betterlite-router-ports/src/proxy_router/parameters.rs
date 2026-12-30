@@ -12,6 +12,8 @@ use betterlite_models::provider_model_sets::ProviderModelSet as Set;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_models::source::CatalogSnapshot;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
+use betterlite_router::deployment_pricing::PricingInputs;
+use betterlite_router::strategy_router_kind::classify_strategy_router_model;
 
 use super::model_info::RouterMetadata;
 use super::router::ProxyRouter;
@@ -56,6 +58,7 @@ pub(super) struct Replay<'call> {
     pub(super) router: &'call ProxyRouter,
     pub(super) snapshot: &'call CatalogSnapshot,
     pub(super) providers: ModelCatalog,
+    pub(super) pricing: PricingInputs,
 }
 
 impl<'call> Replay<'call> {
@@ -69,6 +72,10 @@ impl<'call> Replay<'call> {
             router,
             snapshot,
             providers: ModelCatalog::default(),
+            pricing: PricingInputs {
+                ptu_cost_attribution: router.ptu_cost_attribution,
+                is_strategy_router: |model| classify_strategy_router_model(model).is_some(),
+            },
         };
         view.learn(registry, catalog);
         view

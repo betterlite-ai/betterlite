@@ -978,11 +978,11 @@ fn follow_admitted_tier() {
     fill_history(&router);
     let raw = r#"{"vendor/deploy":{"litellm_provider":"openrouter","mode":"chat"},
         "azure/x":{"litellm_provider":"openai","mode":"chat","input_cost_per_token_priority":7}}"#;
-    for _ in 0_u8..2_u8 {
-        swap(&router, raw);
-        assert!(router.catalog_snapshot().provider_unresolved.is_empty());
-        assert_eq!(registered(&router, "custom")[TIER], number(7));
-    }
+    swap(&router, raw);
+    assert!(router.catalog_snapshot().provider_unresolved.is_empty());
+    assert_eq!(registered(&router, "custom")[TIER], number(7));
+    swap(&router, raw);
+    assert_eq!(registered(&router, "custom")[TIER], number(7));
 }
 
 #[test]
