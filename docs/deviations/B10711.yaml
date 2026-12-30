@@ -1,0 +1,18 @@
+task: B10711
+deviations:
+  - what: When two local entries share one deadline, the one written first is evicted first.
+    why: LiteLLM's expiry heap breaks equal deadlines by key name, but each of its writes reads the clock again, so in a running proxy the earlier write already has the earlier deadline. Betterlite keeps that write order even when one clock reading serves a whole batch.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/in_memory_cache.py#L148-L177
+  - what: Correcting a promoted cooldown's local TTL replaces only its own entry and prunes no other key.
+    why: LiteLLM's set_cache after the delete also prunes every entry whose deadline equals the reader's time, though a read at that instant would still return it. The corrected entry takes the slot its own removal frees, so no other cooldown is lost to the correction.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/cooldown_cache.py#L147-L166
+  - what: A Redis read reservation capacity of zero records no reservations, so every local miss stays due.
+    why: LiteLLM's bounded ordered dict pops from an empty dict at size zero, raises KeyError and fails the whole batch read.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/dual_cache.py#L40-L49
+kept_bugs:
+  - what: A write at full capacity evicts the earliest deadline first, even when it only replaces a live key's value, and that key itself can be the one evicted.
+    why: LiteLLM evicts before every set_cache, so an overwrite can drop another deployment's cooldown. Retry-After and the error type a working setup sees depend on which entries survive, so betterlite keeps the same victims.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/in_memory_cache.py#L119-L141
+  - what: A full reservation map drops its oldest key before every assignment, a renewal or a rollback of an existing key included.
+    why: LimitedSizeOrderedDict pops its first key whenever its length reaches the limit, so renewing a key can drop a different one. Which shared reads stay throttled depends on that order, so betterlite keeps it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/dual_cache.py#L40-L49
