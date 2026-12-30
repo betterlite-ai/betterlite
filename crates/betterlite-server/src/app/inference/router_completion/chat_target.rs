@@ -187,10 +187,8 @@ impl DeploymentPick for ChatTarget {
             })?;
             if let Some(found) = matching {
                 r#override::apply_parameters(&mut rebuilt, found, request)?;
-                let pins = VertexPins {
-                    deployments: vec![PinParams(request.clone())],
-                    ..VertexPins::default()
-                };
+                let mut pins = VertexPins::default();
+                pins.deployments.push(PinParams(request.clone()));
                 apply_pins(slice::from_mut(&mut rebuilt), &pins);
             }
             rebuilt
