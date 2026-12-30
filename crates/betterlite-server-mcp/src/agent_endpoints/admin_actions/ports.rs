@@ -33,10 +33,9 @@ pub struct KnownAgent {
 
 // headers and query_params can carry credentials too, so Debug names only whether a switch is configured
 impl fmt::Debug for KnownAgent {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let configured = self.kill_switch.as_ref().map(|_switch| "[redacted]");
-        formatter
-            .debug_struct("KnownAgent")
+        f.debug_struct("KnownAgent")
             .field("agent_id", &self.agent_id)
             .field("agent_name", &self.agent_name)
             .field("kill_switch", &configured)
@@ -62,10 +61,33 @@ pub trait PublicGroupStore: Send + Sync {
     fn set_groups(&self, groups: Vec<String>);
 }
 
-// proxy_config.get_config, which refreshes litellm.public_agent_groups, and save_config with the route's new list
+// make_agent_public's duplicate check: the agent and every id the registry knows it by
+#[derive(Clone, Debug)]
+pub struct GroupAppend {
+    pub agent_id: String,
+    pub known_ids: BTreeSet<String>,
+}
+
+impl GroupAppend {
+    // the list with the agent appended, or None when one of its ids is listed already
+    #[must_use]
+    pub fn appended(&self, mut current: Vec<String>) -> Option<Vec<String>> {
+        if current.iter().any(|listed| self.known_ids.contains(listed)) {
+            return None;
+        }
+        current.push(self.agent_id.clone());
+        Some(current)
+    }
+}
+
+// proxy_config.get_config then save_config: an append checks and extends the list it saves, so a concurrent one stays
 #[async_trait]
 pub trait PublicGroupConfigWriter: Send + Sync {
-    async fn reload_public_groups(&self) -> Result<Option<Vec<String>>, PortFailure>;
+    async fn append_public_group(
+        &self,
+        append: &GroupAppend,
+        groups: &dyn PublicGroupStore,
+    ) -> Result<Option<Vec<String>>, PortFailure>;
     async fn save_public_groups(&self, groups: &[String]) -> Result<(), PortFailure>;
 }
 
@@ -92,7 +114,7 @@ pub struct PortFailure {
 impl AgentRegistryLookup for AgentRegistry {
     fn agent_by_id(&self, agent_id: &str) -> Option<KnownAgent> {
         let agent = self.get_agent_by_id(agent_id)?;
-        let kill_switch = match agent.kill_switch.as_ref().map(core_kill_switch).transpose() {
+        let kill_switch = match agent.kill_switch.map(core_kill_switch).transpose() {
             Ok(converted) => converted,
             Err(_unreadable) => {
                 // the serde error can quote a configured value, so the log names only the agent
@@ -115,8 +137,8 @@ impl AgentRegistryLookup for AgentRegistry {
     }
 }
 
-// the registry keeps betterlite_auth's copy of the switch; the credentials move over as SecretString clones
-fn core_kill_switch(policy: &PolicyKillSwitch) -> Result<AgentKillSwitchConfig, serde_json::Error> {
+// the registry keeps betterlite_auth's copy of the switch; its maps and SecretString credentials move over as they are
+fn core_kill_switch(policy: PolicyKillSwitch) -> Result<AgentKillSwitchConfig, serde_json::Error> {
     // destructured, so a field added to either copy fails the build here instead of being dropped
     let PolicyKillSwitch {
         url,
@@ -126,42 +148,39 @@ fn core_kill_switch(policy: &PolicyKillSwitch) -> Result<AgentKillSwitchConfig, 
         body,
         auth,
     } = policy;
-    let address = serde_json::to_value(url)?;
+    let address = serde_json::to_value(&url)?;
     Ok(AgentKillSwitchConfig {
         url: serde_json::from_value(address)?,
-        method: core_method(method),
-        headers: headers.clone(),
-        query_params: query_params.clone(),
-        body: body.as_ref().map(core_body).transpose()?,
-        auth: auth.as_ref().map(core_auth).transpose()?,
+        method: core_method(&method),
+        headers,
+        query_params,
+        body: body.map(core_body).transpose()?,
+        auth: auth.map(core_auth).transpose()?,
     })
 }
 
 fn core_body(
-    fields: &BTreeMap<String, Box<RawValue>>,
+    fields: BTreeMap<String, Box<RawValue>>,
 ) -> Result<BTreeMap<String, AgentJson>, serde_json::Error> {
     fields
-        .iter()
-        .map(|(key, raw)| serde_json::from_str(raw.get()).map(|value| (key.clone(), value)))
+        .into_iter()
+        .map(|(key, raw)| serde_json::from_str(raw.get()).map(|value| (key, value)))
         .collect()
 }
 
-fn core_auth(auth: &PolicyAuth) -> Result<AgentKillSwitchAuth, serde_json::Error> {
+fn core_auth(auth: PolicyAuth) -> Result<AgentKillSwitchAuth, serde_json::Error> {
     Ok(match auth {
-        PolicyAuth::Bearer { token } => AgentKillSwitchAuth::Bearer {
-            token: token.clone(),
-        },
+        PolicyAuth::Bearer { token } => AgentKillSwitchAuth::Bearer { token },
         PolicyAuth::ApiKey {
             header_name,
             api_key,
         } => AgentKillSwitchAuth::ApiKey {
-            header_name: ApiKeyHeader(serde_json::from_value(serde_json::to_value(header_name)?)?),
-            api_key: api_key.clone(),
+            header_name: ApiKeyHeader(serde_json::from_value(serde_json::to_value(&header_name)?)?),
+            api_key,
         },
-        PolicyAuth::Basic { username, password } => AgentKillSwitchAuth::Basic {
-            username: username.clone(),
-            password: password.clone(),
-        },
+        PolicyAuth::Basic { username, password } => {
+            AgentKillSwitchAuth::Basic { username, password }
+        }
     })
 }
 

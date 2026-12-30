@@ -21,8 +21,8 @@ use thiserror::Error;
 use tower::ServiceExt as _;
 
 use crate::agent_endpoints::admin_actions::ports::{
-    AgentRegistryLookup, AgentRowLookup, KillSwitchAuditWriter, KillSwitchTrigger, KnownAgent,
-    PortFailure, PublicGroupConfigWriter, PublicGroupStore,
+    AgentRegistryLookup, AgentRowLookup, GroupAppend, KillSwitchAuditWriter, KillSwitchTrigger,
+    KnownAgent, PortFailure, PublicGroupConfigWriter, PublicGroupStore,
 };
 use crate::agent_endpoints::admin_actions::{AgentAdminState, agent_admin_routes};
 use betterlite_server_base::audit_events::record::AuditLogRecord;
@@ -260,8 +260,21 @@ impl FakeConfig {
 
 #[async_trait]
 impl PublicGroupConfigWriter for FakeConfig {
-    async fn reload_public_groups(&self) -> Result<Option<Vec<String>>, PortFailure> {
-        Ok(lock(&self.refreshed).clone())
+    async fn append_public_group(
+        &self,
+        append: &GroupAppend,
+        groups: &dyn PublicGroupStore,
+    ) -> Result<Option<Vec<String>>, PortFailure> {
+        let refreshed = lock(&self.refreshed).clone();
+        if let Some(listed) = refreshed {
+            groups.set_groups(listed);
+        }
+        let Some(updated) = append.appended(groups.groups().unwrap_or_default()) else {
+            return Ok(None);
+        };
+        self.save_public_groups(&updated).await?;
+        groups.set_groups(updated.clone());
+        Ok(Some(updated))
     }
 
     async fn save_public_groups(&self, groups: &[String]) -> Result<(), PortFailure> {

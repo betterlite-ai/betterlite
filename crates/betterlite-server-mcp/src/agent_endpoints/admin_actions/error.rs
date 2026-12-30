@@ -30,6 +30,15 @@ pub(super) fn save_failure(failure: PortFailure) -> Response {
     unexpected_failure(failure).into_response()
 }
 
+// make_agent_public's 400 for an agent whose id the saved list already holds
+pub(super) fn already_public(agent_name: &str) -> IdentityAdminError {
+    let detail = format!("Agent with name {agent_name} already in public agent groups");
+    IdentityAdminError {
+        status: 400,
+        detail: Detail::Text(detail),
+    }
+}
+
 pub(super) fn missing_agent(agent_id: &str) -> IdentityAdminError {
     IdentityAdminError {
         status: 404,
