@@ -318,6 +318,12 @@ fn exchange_failure(
     })
 }
 
+fn assert_proxy_failure(error: &NativeErrorPayload) {
+    assert_eq!(error.kind, "APIConnectionError");
+    assert_eq!(error.message, "https://api.openai.com/v1/moderations");
+    assert!(error.response_headers.is_none());
+}
+
 #[test]
 fn exchange_rejects_bad_proxy() {
     let listener = ProxyListener::bind("127.0.0.1:0").unwrap();
@@ -327,16 +333,23 @@ fn exchange_rejects_bad_proxy() {
         ("HTTP_PROXY".to_owned(), "http://proxy:bad".to_owned()),
         ("HTTPS_PROXY".to_owned(), proxy),
     ]);
-    let bad_https = BTreeMap::from([("HTTPS_PROXY".to_owned(), "http://proxy:bad".to_owned())]);
-    for environment in [bad_http, bad_https.clone()] {
-        let error = exchange_failure("mounted", environment);
-        assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
-        assert_eq!(error.kind, "APIConnectionError");
-        assert_eq!(error.message, "https://api.openai.com/v1/moderations");
-        assert!(error.response_headers.is_none());
-    }
+    let error = exchange_failure("mounted", bad_http);
+    assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+    assert_proxy_failure(&error);
+}
 
-    // The SDK reads the subject token before creating the exchange client.
+#[rstest]
+#[case::https("HTTPS_PROXY")]
+#[case::all("ALL_PROXY")]
+fn exchange_rejects_selected_proxy(#[case] mount: &str) {
+    let environment = BTreeMap::from([(mount.to_owned(), "http://proxy:bad".to_owned())]);
+    let error = exchange_failure("mounted", environment);
+    assert_proxy_failure(&error);
+}
+
+#[test]
+fn empty_token_before_bad_proxy() {
+    let bad_https = BTreeMap::from([("HTTPS_PROXY".to_owned(), "http://proxy:bad".to_owned())]);
     let error = exchange_failure("", bad_https);
     assert_eq!(
         object_field(&error.body.unwrap(), "type"),
