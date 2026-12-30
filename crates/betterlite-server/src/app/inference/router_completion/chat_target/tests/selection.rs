@@ -316,20 +316,7 @@ async fn wildcard_expansion_keeps_the_startup_client() {
     assert!(Arc::ptr_eq(&calls, &chat.picker.client.calls));
 }
 
-#[tokio::test]
-async fn filtered_mock_cannot_supply_the_active_rows_settings() {
-    let upstream = answering();
-    let source = format!(
-        "model_list:
-  - model_name: chat
-    model_info: {{id: shared}}
-    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{0}/v1', api_key: same, mock_response: inactive, request_timeout: 0.1, ssl_verify: false}}
-  - model_name: chat
-    model_info: {{id: shared}}
-    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{0}/v1', api_key: same, request_timeout: 5, ssl_verify: true}}",
-        upstream.address
-    );
-    let state = state_from(&source, &BTreeMap::new());
+fn install_filtered_router(state: &ServerState) {
     let construction = RouterConstruction {
         environment: Some("production".to_owned()),
         ptu_cost_attribution: false,
@@ -347,6 +334,23 @@ async fn filtered_mock_cannot_supply_the_active_rows_settings() {
             .router
             .install(ProxyRouter::build(parts).unwrap())
     );
+}
+
+#[tokio::test]
+async fn filtered_mock_cannot_supply_the_active_rows_settings() {
+    let upstream = answering();
+    let source = format!(
+        "model_list:
+  - model_name: chat
+    model_info: {{id: shared}}
+    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{0}/v1', api_key: same, mock_response: inactive, request_timeout: 0.1, ssl_verify: false}}
+  - model_name: chat
+    model_info: {{id: shared}}
+    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{0}/v1', api_key: same, request_timeout: 5, ssl_verify: true}}",
+        upstream.address
+    );
+    let state = state_from(&source, &BTreeMap::new());
+    install_filtered_router(&state);
     let catalog = state.shared.router.get().unwrap().catalog_snapshot();
     let [active] = catalog.models.as_slice() else {
         panic!("only the active row may remain")
@@ -714,8 +718,18 @@ router_settings: {{num_retries: 0}}",
     let router = router_completion(&state).unwrap().completion;
     let mut request = chat_request();
     request.insert("stream".to_owned(), Json::Bool(true));
-    let AsyncAnswer::Stream(mut stream) = router.acompletion(request, None, None).await.unwrap()
-    else {
+    let answer = router.acompletion(request, None, None).await.unwrap();
+    assert_bedrock_stream(answer).await;
+    let sent = upstream.finish().unwrap();
+    assert_eq!(sent.line, "POST /openai/v1/chat/completions HTTP/1.1");
+    let headers = sent.head.to_ascii_lowercase();
+    assert!(headers.contains("credential=file-access/"));
+    assert!(headers.contains("/us-east-1/bedrock/aws4_request"));
+    assert!(headers.contains("x-amz-security-token: file-token"));
+}
+
+async fn assert_bedrock_stream(answer: AsyncAnswer) {
+    let AsyncAnswer::Stream(mut stream) = answer else {
         panic!("expected a streamed Bedrock answer")
     };
     assert_eq!(
@@ -732,12 +746,6 @@ router_settings: {{num_retries: 0}}",
             .unwrap()
             .contains("bedrock-stream")
     );
-    let sent = upstream.finish().unwrap();
-    assert_eq!(sent.line, "POST /openai/v1/chat/completions HTTP/1.1");
-    let headers = sent.head.to_ascii_lowercase();
-    assert!(headers.contains("credential=file-access/"));
-    assert!(headers.contains("/us-east-1/bedrock/aws4_request"));
-    assert!(headers.contains("x-amz-security-token: file-token"));
 }
 
 #[tokio::test]
@@ -773,8 +781,7 @@ async fn live_bedrock_row_cannot_inherit_the_startup_aws_credentials() {
     assert_eq!(selected.model_id, "shared");
 }
 
-#[tokio::test]
-async fn bedrock_numeric_references_keep_the_original_id_and_runtime() {
+fn numeric_bedrock_state() -> (Arc<ServerState>, String) {
     let source = "model_list:
   - model_name: chat
     rpm: 20
@@ -804,6 +811,12 @@ async fn bedrock_numeric_references_keep_the_original_id_and_runtime() {
             .router
             .install(ProxyRouter::build(parts).unwrap())
     );
+    (state, generated)
+}
+
+#[tokio::test]
+async fn bedrock_numeric_references_keep_the_original_id_and_runtime() {
+    let (state, generated) = numeric_bedrock_state();
     let catalog = state.shared.router.get().unwrap().catalog_snapshot();
     let spec = &catalog.models[0];
     assert_eq!(spec.id(), Some(generated.as_str()));

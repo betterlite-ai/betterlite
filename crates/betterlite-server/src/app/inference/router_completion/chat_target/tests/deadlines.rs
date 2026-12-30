@@ -31,6 +31,8 @@ use tokio::time::Instant;
 #[cfg(target_os = "linux")]
 use tokio::time::{sleep, timeout};
 
+#[cfg(target_os = "linux")]
+use super::RouterCompletion;
 use super::{ANSWER, answering, assert_bearer, attempt, installed, target, upsert};
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::router_completion::identity::catalog::installed_rows;
@@ -525,40 +527,33 @@ async fn user_router_overrides_share_the_blocking_initialization_permit() {
     )).unwrap();
     let first = blocked.build(configuration.clone()).await.unwrap();
     let second = clean.build(configuration).await.unwrap();
+    assert_tls_contention(&ca, &first.calls.completion, &second.calls.completion).await;
+    assert_bearer(upstream, "user-key");
+}
+
+#[cfg(target_os = "linux")]
+async fn assert_tls_contention(ca: &Path, blocked: &RouterCompletion, clean: &RouterCompletion) {
     let mut request = chat_request();
     request.insert("ssl_verify".to_owned(), Json::Bool(true));
     let mut longer = request.clone();
     longer.insert("timeout".to_owned(), Json::Number(Number::from(2_u32)));
     // Opening the writer acknowledges the real TLS job's File::open. Holding it prevents EOF.
     let (writer, first_result) = join(
-        ca_writer(&ca),
-        first
-            .calls
-            .completion
-            .acompletion(longer.clone(), None, None),
+        ca_writer(ca),
+        blocked.acompletion(longer.clone(), None, None),
     )
     .await;
     assert_eq!(
         first_result.err().unwrap().class.metadata().status_code,
         408
     );
-    let second_result = second
-        .calls
-        .completion
-        .acompletion(request, None, None)
-        .await;
+    let second_result = clean.acompletion(request, None, None).await;
     assert_eq!(
         second_result.err().unwrap().class.metadata().status_code,
         408
     );
     drop(writer);
-    second
-        .calls
-        .completion
-        .acompletion(longer, None, None)
-        .await
-        .unwrap();
-    assert_bearer(upstream, "user-key");
+    clean.acompletion(longer, None, None).await.unwrap();
 }
 
 #[cfg(target_os = "linux")]
