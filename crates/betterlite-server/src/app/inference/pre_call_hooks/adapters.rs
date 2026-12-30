@@ -13,6 +13,7 @@ use betterlite_error::proxy_exception::{
 use betterlite_error::rate_limit::{ProxyRateLimitError, ProxyRateLimitErrorInit};
 use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use opentelemetry::Context;
 use serde::Deserialize as _;
 use serde::de::IntoDeserializer as _;
 use serde::de::value::{Error as NameError, StrDeserializer};
@@ -24,6 +25,7 @@ use crate::pre_call::failure::PreCallFailure;
 use crate::pre_call::key::PreCallKey;
 use crate::pre_call::ports::PreCallHooks;
 use crate::pre_call::route_type::RouteType;
+use crate::pre_call_step::step::HookLog;
 use crate::proxy_logging::state::{ProxyLogging, callbacks};
 
 // the v3 and legacy limiters raise ProxyRateLimitError, which reaches the hook's caller as a 429 proxy exception
@@ -44,7 +46,7 @@ where
     async fn pre_call_hook(
         &self,
         key: &K,
-        data: JsonMap,
+        mut data: JsonMap,
         route_type: RouteType,
         skip_guardrails: bool,
     ) -> Result<JsonMap, PreCallFailure> {
@@ -79,15 +81,33 @@ where
             endpoint_type: EndpointType::Generic,
             logging: None,
         };
-        let auth: &UserAPIKeyAuth = key.borrow();
+        stamp_video_trace(&mut data, route_type);
         let call_id = data
             .get("litellm_call_id")
             .and_then(JsonValue::as_str)
             .map(str::to_owned);
-        hook.run(Some(auth), Some(data), &listed, request)
+        hook.run(Some(key.borrow()), Some(data), &listed, request)
             .await
             .map(Option::unwrap_or_default)
             .map_err(|error| route_failure(error, route_type, call_id))
+    }
+}
+
+fn stamp_video_trace(data: &mut JsonMap, route: RouteType) {
+    if !matches!(route, RouteType::VideoGeneration | RouteType::VideoRemix) {
+        return;
+    }
+    let context = Context::current();
+    let Some(slot) = context.get::<HookLog>() else {
+        return;
+    };
+    // The pre-call step has initialized its logging state before entering the guardrails.
+    let logging = slot.0.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(state) = logging.as_ref() {
+        data.insert(
+            "litellm_trace_id".to_owned(),
+            JsonValue::String(state.litellm_trace_id.clone()),
+        );
     }
 }
 

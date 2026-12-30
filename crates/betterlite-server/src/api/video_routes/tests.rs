@@ -97,10 +97,8 @@ async fn guardrail_denial(#[case] path: String, #[values(false, true)] include_c
     assert_eq!(headers["x-litellm-key-spend"], "0");
     error_fields(&bytes, "invalid_request_error", None, "400");
     let body: JsonValue = serde_json::from_slice(&bytes).unwrap();
-    let returned = body
-        .pointer("/error/litellm_call_id")
-        .and_then(JsonValue::as_str);
-    assert_eq!(returned, include_call_id.then_some("video-call"));
+    let expected = include_call_id.then(|| JsonValue::from("video-call"));
+    assert_eq!(body.pointer("/error/litellm_call_id"), expected.as_ref());
     let mut tasks = JoinSet::new();
     tasks.spawn_blocking(move || upstream.finish());
     let sent = tasks.join_next().await.unwrap().unwrap().unwrap();

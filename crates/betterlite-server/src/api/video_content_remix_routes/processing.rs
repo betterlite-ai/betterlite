@@ -20,10 +20,13 @@ use betterlite_core::operation::video_remix::VideoRemixRequest;
 use betterlite_error::envelope::allowed_response_headers;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_openai::openai_base_config::Object;
+use opentelemetry::{Context, context::FutureExt as _};
 use uuid::Uuid;
 
 use super::{Endpoint, Routes};
 use crate::api::anthropic_messages_routes::restamp;
+use crate::api::llm_api_exception::response::failure_response;
+use crate::api::llm_api_exception::{FailureCall, LlmApiFailure, handle_llm_api_exception};
 use crate::api::response_tail::{header_input, logging_view};
 use crate::api::responses_read_routes::error::pre_call_failure;
 use crate::api::vector_file_routes::failure::internal_error;
@@ -31,11 +34,11 @@ use crate::auth::auth_context_sources::rewrite::Markers;
 use crate::auth::auth_headers::lowercased_headers;
 use crate::custom_headers::custom_headers;
 use crate::custom_headers::input::KeyHeaderView;
-use crate::error_handlers::handlers::proxy_exception_response;
-use crate::error_handlers::request::{ErrorRequest, ProxyFailure};
 use crate::messages_call::steps::mock_params_disallowed;
-use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
+use crate::pre_call::{failure::PreCallError, route_type::RouteType};
+use crate::pre_call_step::step::HookLog;
+use crate::state::ServerState;
 
 pub(crate) async fn run(
     routes: &Routes,
@@ -65,13 +68,13 @@ pub(crate) async fn run(
         Endpoint::Content => match video_content::execute_with_headers(job, &context).await {
             Ok(bytes) => match download(id, bytes) {
                 Ok(response) => return response,
-                Err(error) => return failure(routes, request, &headers, &BTreeMap::new(), error),
+                Err(error) => return failure(routes, &headers, &BTreeMap::new(), error),
             },
             Err(rejection) => {
                 let rejected = *rejection;
                 let error = rejected.error;
                 let provider_headers = rejected.headers;
-                return failure(routes, request, &headers, &provider_headers, error);
+                return failure(routes, &headers, &provider_headers, error);
             }
         },
         Endpoint::Remix => None,
@@ -79,7 +82,7 @@ pub(crate) async fn run(
     };
     match restamped(call, job, &context, requested.as_deref()).await {
         Ok(result) => (headers, Json(result)).into_response(),
-        Err(error) => failure(routes, request, &headers, &BTreeMap::new(), error),
+        Err(error) => failure(routes, &headers, &BTreeMap::new(), error),
     }
 }
 fn requested_model(request: &Parts, data: &Object) -> Option<String> {
@@ -140,16 +143,11 @@ async fn prepare_call(
         version: Some(env!("CARGO_PKG_VERSION")),
         skip_guardrails: false,
     };
-    let prepared = routes
-        .step
-        .pre_call(input)
-        .await
-        .map_err(|error| Box::new(pre_call_failure(error)))?;
+    let prepared = run_step(routes, input).await?;
     let headers = headers(routes, key, &prepared).ok_or_else(|| Box::new(internal_error()))?;
     let reject = |message| {
         Box::new(failure(
             routes,
-            request,
             &headers,
             &BTreeMap::new(),
             invalid(message, None),
@@ -167,6 +165,60 @@ async fn prepare_call(
         ));
     }
     Ok((prepared, headers))
+}
+
+async fn run_step(
+    routes: &Routes,
+    input: PreCallInput<'_, UserAPIKeyAuth>,
+) -> Result<PreCallOutput, Box<Response>> {
+    let guarded = matches!(
+        input.route_type,
+        RouteType::VideoGeneration | RouteType::VideoRemix
+    );
+    let key = input.key;
+    let mut parts = input.request.clone();
+    let mut context = Context::current();
+    if guarded {
+        let slot = HookLog::default();
+        parts.extensions.insert(slot.clone());
+        context = context.with_value(slot);
+    }
+    match routes
+        .step
+        .pre_call(PreCallInput {
+            request: &parts,
+            ..input
+        })
+        .with_context(context)
+        .await
+    {
+        Ok(prepared) => Ok(prepared),
+        Err(error) if guarded => Err(Box::new(step_failure(&routes.server, key, error).await)),
+        Err(error) => Err(Box::new(pre_call_failure(error))),
+    }
+}
+
+async fn step_failure(server: &ServerState, key: &UserAPIKeyAuth, error: PreCallError) -> Response {
+    let sections = &server.config.sections;
+    let call_id = error.data.get("litellm_call_id").cloned();
+    let call = FailureCall {
+        key,
+        data: error.data,
+        call_id: call_id.as_ref().and_then(JsonValue::as_str),
+        model_id: None,
+        version: Some(env!("CARGO_PKG_VERSION")),
+        redactor: &server.redactor,
+        notices: &server.proxy_diagnostics.notices,
+        timing: sections.detailed_timing,
+        logging: None,
+    };
+    let answer = handle_llm_api_exception(
+        LlmApiFailure::from(error.failure),
+        call,
+        &server.shared.proxy_logging,
+    )
+    .await;
+    answer.response(sections.error_body_call_id.include_call_id_in_error_body)
 }
 
 fn headers(routes: &Routes, key: &UserAPIKeyAuth, prepared: &PreCallOutput) -> Option<HeaderMap> {
@@ -209,17 +261,8 @@ fn download(id: &str, bytes: Vec<u8>) -> Result<Response, DispatchError> {
         .into_response())
 }
 
-fn merged_headers(
-    headers: &HeaderMap,
-    provider_headers: &BTreeMap<String, String>,
-) -> BTreeMap<String, String> {
-    let mut merged = allowed_response_headers(&BTreeMap::new(), provider_headers);
-    merged.extend(lowercased_headers(headers));
-    merged
-}
 fn failure(
     routes: &Routes,
-    parts: &Parts,
     headers: &HeaderMap,
     provider_headers: &BTreeMap<String, String>,
     error: DispatchError,
@@ -235,26 +278,16 @@ fn failure(
         return internal_error();
     };
     let error_body = &routes.server.config.sections.error_body_call_id;
+    let mut merged = allowed_response_headers(&BTreeMap::new(), provider_headers);
+    merged.extend(lowercased_headers(headers));
     let exception = ProxyException::new(ProxyExceptionInit {
         message: routes.server.executor.redactor.redact_string(&message),
         error_type,
         param,
         code: ExceptionCode::Status(i64::from(status)),
-        headers: merged_headers(headers, provider_headers),
+        headers: merged,
         openai_code: None,
         provider_specific_fields: BTreeMap::new(),
     });
-    proxy_exception_response(
-        ErrorRequest {
-            method: &parts.method,
-            path: parts.uri.path(),
-            headers: &parts.headers,
-            span: None,
-            span_logger: None,
-            otel_v2: false,
-            notices: routes.server.proxy_diagnostics.notices.as_ref(),
-            include_call_id_in_error_body: error_body.include_call_id_in_error_body,
-        },
-        ProxyFailure::Exception(&exception),
-    )
+    failure_response(&exception, error_body.include_call_id_in_error_body)
 }
