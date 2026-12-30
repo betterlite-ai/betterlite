@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::convert::Infallible;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_auth::auth_errors::conversion::other_message_exception;
@@ -12,15 +12,18 @@ use betterlite_config::types::{Config, ModelDeployment};
 use betterlite_core::api::file_credentials::catalog::{CredentialCatalog, DeploymentRow};
 use betterlite_core::api::file_credentials::routing::{GrantRequest, ModelGrant};
 use betterlite_core::api::model_credentials::CredentialSource;
-use betterlite_core::api::vertex_service_bindings::SLOT;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use secrecy::ExposeSecret as _;
 use std::ptr;
 
+use crate::api::file_content_route::catalog::ConfigCatalog as RouterCatalog;
+use crate::state::shared::Shared;
+
 pub(crate) struct ConfigCatalog {
     pub(super) config: Config,
+    pub(super) shared: Arc<Shared>,
 }
 
 impl ConfigCatalog {
@@ -81,33 +84,40 @@ fn row(deployment: &ModelDeployment) -> DeploymentRow {
 }
 
 impl CredentialSource for ConfigCatalog {
-    type Error = Infallible;
+    type Error = ProxyException;
 
-    #[cfg_attr(test, mutants::skip)]
     fn credentials_with_provider(
         &self,
         model_id: &str,
-        _team_id: Option<&str>,
-    ) -> Result<Option<JsonObject>, Infallible> {
+        team_id: Option<&str>,
+    ) -> Result<Option<JsonObject>, ProxyException> {
+        let vertex = |fields: &JsonObject| matches!(fields.get("custom_llm_provider"), Some(Json::Text(name)) if name == "vertex_ai");
+        let live = match self.shared.router.get() {
+            Some(router) => {
+                RouterCatalog { router }.credentials_with_provider(model_id, team_id)?
+            }
+            None => None,
+        };
+        if live.as_ref().is_some_and(vertex) {
+            return Ok(live);
+        }
         let rows = &self.config.model_list;
         let providers = &self.config.sections.provider_resolution.deployments;
+        // a Vertex row resolves only through the live router, never through its startup position
         Ok(self.deployment(model_id).and_then(|row| {
             let index = rows.iter().position(|item| ptr::addr_eq(item, row))?;
             let mut fields = credentials(row);
             if let Some(Some(name)) = providers.get(index) {
                 fields.insert("custom_llm_provider".to_owned(), Json::Text(name.clone()));
             }
-            if matches!(fields.get("custom_llm_provider"), Some(Json::Text(name)) if name == "vertex_ai") {
-                fields.insert(SLOT.to_owned(), Json::Text(index.to_string()));
-            }
-            Some(fields)
+            (!vertex(&fields)).then_some(fields)
         }))
     }
 }
 
 impl CredentialCatalog for ConfigCatalog {
     #[cfg_attr(test, mutants::skip)]
-    fn model_names(&self, _team_id: Option<&str>) -> Result<Vec<String>, Infallible> {
+    fn model_names(&self, _team_id: Option<&str>) -> Result<Vec<String>, ProxyException> {
         Ok(self
             .config
             .model_list
@@ -117,17 +127,19 @@ impl CredentialCatalog for ConfigCatalog {
     }
 
     #[cfg_attr(test, mutants::skip)]
-    fn model_access_groups(&self) -> Result<indexmap::IndexMap<String, Vec<String>>, Infallible> {
+    fn model_access_groups(
+        &self,
+    ) -> Result<indexmap::IndexMap<String, Vec<String>>, ProxyException> {
         Ok(indexmap::IndexMap::new())
     }
 
     #[cfg_attr(test, mutants::skip)]
-    fn deployments(&self) -> Result<Vec<DeploymentRow>, Infallible> {
+    fn deployments(&self) -> Result<Vec<DeploymentRow>, ProxyException> {
         Ok(self.config.model_list.iter().map(row).collect())
     }
 
     #[cfg_attr(test, mutants::skip)]
-    fn resolved_model_info(&self, model_id: &str) -> Result<Option<JsonObject>, Infallible> {
+    fn resolved_model_info(&self, model_id: &str) -> Result<Option<JsonObject>, ProxyException> {
         Ok(self
             .deployment(model_id)
             .map(row)

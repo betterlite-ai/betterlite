@@ -12,6 +12,7 @@ use betterlite_core::api::file_provider_read::target::{
 use betterlite_core::api::file_provider_read::{ReadContext, ReadEntry};
 use betterlite_core::api::file_read_route::ListedResponse;
 use betterlite_core::api::resource_sdk_settings::timeout::FineTuningTimeout;
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::files::error::FilesError;
@@ -35,6 +36,7 @@ use super::ports::{
     FileReadFailure, FileReadHooks, FileReadSdk, FileReadState, FileReply, Operation, ReadCall,
     ReadKey,
 };
+use crate::api::file_content_route::catalog::file_pins;
 use crate::api::managed_file_routes::native::{
     AdapterError, NativeFiles, SYSTEM, native_name, vertex_file,
 };
@@ -50,11 +52,16 @@ pub(crate) mod catalog;
 pub(crate) type ProductionState = FileReadState<ConfigCatalog, ConfigGrants>;
 
 #[cfg_attr(test, mutants::skip)]
-pub(crate) fn state(config: &Config, shared: &Shared, redactor: Arc<Redactor>) -> ProductionState {
+pub(crate) fn state(
+    config: &Config,
+    shared: &Arc<Shared>,
+    redactor: Arc<Redactor>,
+) -> ProductionState {
     // LiteLLM leaves llm_router None when the model list is empty, and every router-based branch answers for that
     let catalog = (!config.model_list.is_empty()).then(|| {
         Arc::new(ConfigCatalog {
             config: config.clone(),
+            shared: Arc::clone(shared),
         })
     });
     FileReadState {
@@ -77,12 +84,13 @@ pub(crate) fn state(config: &Config, shared: &Shared, redactor: Arc<Redactor>) -
     }
 }
 
-pub(super) fn server_sdk(config: &Config, shared: &Shared) -> ServerSdk {
+pub(super) fn server_sdk(config: &Config, shared: &Arc<Shared>) -> ServerSdk {
     let (clock, executor) = credential_parts(config, &shared.client, &shared.aws_credentials);
     ServerSdk {
         reads: FileProviderRead {
             dispatch: ServerReadDispatch {
                 config: config.clone(),
+                shared: Arc::clone(shared),
                 vertex: CredentialCache::new(clock, executor),
                 environment: shared.environment.clone(),
                 files: FilesApi {
@@ -111,12 +119,16 @@ pub(super) enum ServerReadError {
     Vertex(#[from] AdapterError),
     #[error("the {config} file call is not implemented in this build")]
     Unbuilt { config: &'static str },
+    #[error("{0}")]
+    Catalog(Box<ProxyException>),
 }
 
 pub(super) struct ServerReadDispatch {
-    vertex: CredentialCache,
+    // the route's tests swap in a recording token source to see which account a call signs with
+    pub(super) vertex: CredentialCache,
     environment: BTreeMap<String, String>,
     config: Config,
+    shared: Arc<Shared>,
     files: FilesApi<ProxiedClient>,
 }
 
@@ -164,7 +176,9 @@ impl FileReadDispatch for ServerReadDispatch {
                     && let ReadOperation::Retrieve { file_id } = operation =>
             {
                 let env = &self.environment;
-                let mut entry = file_deployment(&self.config, env, read.trusted, None)
+                let mut pins = read.trusted.cloned().unwrap_or_default();
+                file_pins(&self.shared, &mut pins).map_err(ServerReadError::Catalog)?;
+                let mut entry = file_deployment(&self.config, env, Some(&pins), None)
                     .map_err(AdapterError::from)?;
                 entry.storage.api_key = read.api_key;
                 entry.storage.headers = read.headers;
@@ -272,6 +286,9 @@ fn dispatch_error(error: FileReadError<ServerReadError>) -> FileReadFailure {
         FileReadError::Dispatch(ServerReadError::Unbuilt { config }) => FileReadFailure::Raised(
             format!("the {config} file call is not implemented in this build"),
         ),
+        FileReadError::Dispatch(ServerReadError::Catalog(exception)) => {
+            FileReadFailure::Proxy(exception)
+        }
     }
 }
 

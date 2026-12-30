@@ -1,0 +1,149 @@
+use std::collections::BTreeMap;
+use std::future::{Future, ready};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode};
+use axum::routing::get;
+use betterlite_config::loader::{ConfigLoader, parse_view};
+use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
+use betterlite_models::decisions::Json;
+use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
+use betterlite_router::catalog_updates::entries::ModelEntry;
+use betterlite_router_ports::proxy_router::{parts::RouterParts, router::ProxyRouter};
+use betterlite_vertex::token_cache::CredentialCache;
+use betterlite_vertex::token_cache::error::CredentialCacheError;
+use betterlite_vertex::token_cache::executor::{CredentialExecutor, LoadedCredential};
+use betterlite_vertex::token_cache::record::CredentialSnapshot;
+use serde::Deserialize;
+use tower::ServiceExt as _;
+
+use super::super::production::catalog::{ConfigCatalog, ConfigGrants};
+use super::super::production::{server_sdk, state};
+use super::super::{V1_FILE_PATH, serve};
+use super::support::caller;
+use crate::routes::tests::executor_and_shared;
+use crate::server::chat_setup::vertex_embedding::credential_parts;
+use crate::state::ServerState;
+
+// the inactive row sits at startup index 0, which the active row's numeric id also names
+const CONFIG: &str = "
+general_settings: {master_key: sk-live}
+credential_list:
+  - credential_name: old
+    credential_info: {}
+    credential_values: {vertex_credentials: old.json, vertex_project: old-project, gcs_bucket_name: old-bucket}
+  - credential_name: new
+    credential_info: {}
+    credential_values: {vertex_credentials: new.json, vertex_project: new-project, gcs_bucket_name: new-bucket}
+model_list:
+  - model_name: north
+    litellm_params: {model: vertex_ai/gemini-2.5-flash, vertex_credentials: dev.json, vertex_project: dev-project, gcs_bucket_name: new-bucket}
+    model_info: {id: dev, supported_environments: [development]}
+  - model_name: north
+    litellm_params: {model: vertex_ai/gemini-2.5-flash, litellm_credential_name: old, vertex_credentials: inline.json, vertex_project: inline-project, vertex_location: us-central1, gcs_bucket_name: inline-bucket}
+    model_info: {id: '0'}
+";
+
+#[derive(Deserialize)]
+struct Deployments {
+    model_list: Vec<ModelEntry>,
+}
+
+type Asked = Arc<Mutex<Vec<(Option<String>, Option<String>)>>>;
+
+// records the account and project a metadata call signs with, then fails so no request leaves the host
+struct Recording {
+    asked: Asked,
+}
+
+impl CredentialExecutor for Recording {
+    fn load<'borrow>(
+        &'borrow self,
+        credentials: Option<&'borrow ConfiguredCredentials>,
+        project: Option<&'borrow str>,
+    ) -> Pin<
+        Box<dyn Future<Output = Result<LoadedCredential, CredentialCacheError>> + Send + 'borrow>,
+    > {
+        let account = credentials.and_then(ConfiguredCredentials::as_text);
+        self.asked
+            .lock()
+            .unwrap()
+            .push((account.map(str::to_owned), project.map(str::to_owned)));
+        Box::pin(ready(Err(CredentialCacheError::MissingCredentials)))
+    }
+
+    fn refresh<'borrow>(
+        &'borrow self,
+        _credential: &'borrow CredentialSnapshot,
+    ) -> Pin<
+        Box<dyn Future<Output = Result<CredentialSnapshot, CredentialCacheError>> + Send + 'borrow>,
+    > {
+        Box::pin(ready(Err(CredentialCacheError::MissingToken)))
+    }
+}
+
+async fn metadata(routes: &Router, file_id: &str) -> (StatusCode, String) {
+    let request = Request::get(format!("/v1/files/{file_id}?model=north"))
+        .extension(caller())
+        .body(Body::empty())
+        .unwrap();
+    let response = routes.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    (status, String::from_utf8(bytes.to_vec()).unwrap())
+}
+
+#[tokio::test]
+async fn live_file_metadata() {
+    let env = BTreeMap::from([("LITELLM_ENVIRONMENT".to_owned(), "production".to_owned())]);
+    let config = ConfigLoader {
+        lookup: env.clone(),
+    }
+    .load(CONFIG)
+    .unwrap();
+    let (executor, shared) = executor_and_shared(&config, env, None);
+    let server = ServerState::new(&config, Arc::new(executor), Arc::new(shared));
+    let live = &server.shared;
+    let construction = RouterConstruction::read(&live.live_secrets.lookup, &live.environment);
+    let mut parts = RouterParts::from_config(&config, false, construction);
+    parts.entries = parse_view::<Deployments>(CONFIG).unwrap().0.model_list;
+    assert!(live.router.install(ProxyRouter::build(parts).unwrap()));
+    let asked = Asked::default();
+    let (clock, _) = credential_parts(&config, &live.client, &live.aws_credentials);
+    let mut sdk = server_sdk(&config, live);
+    let recording = Arc::new(Recording {
+        asked: Arc::clone(&asked),
+    });
+    sdk.reads.dispatch.vertex = CredentialCache::new(clock, recording);
+    let mut read = state(&config, live, Arc::clone(&server.redactor));
+    read.sdk = Arc::new(sdk);
+    let routes = Router::new()
+        .route(V1_FILE_PATH, get(serve::<ConfigCatalog, ConfigGrants>))
+        .with_state(Arc::new(read));
+    let router = live.router.get().unwrap();
+    let mut catalog = router.catalog_snapshot();
+    let index = catalog.id_index["0"];
+    let row = &mut Arc::make_mut(&mut catalog).models[index];
+    let name = Json::Text("new".to_owned());
+    row.litellm_params
+        .insert("litellm_credential_name".to_owned(), name);
+    *router.catalog.write().unwrap() = catalog;
+    let (_, body) = metadata(&routes, "gs://inline-bucket/litellm-vertex-files/f").await;
+    assert!(
+        body.contains("file_id bucket does not match the configured storage bucket"),
+        "{body}"
+    );
+    assert!(asked.lock().unwrap().is_empty());
+    let (_, body) = metadata(&routes, "gs://new-bucket/litellm-vertex-files/f").await;
+    let signed = vec![(Some("new.json".to_owned()), Some("new-project".to_owned()))];
+    assert_eq!(*asked.lock().unwrap(), signed, "{body}");
+    // a deployment gone from the live router never falls back to its startup row
+    *router.catalog.write().unwrap() = Arc::new(DeploymentCatalog::default());
+    let (status, body) = metadata(&routes, "gs://new-bucket/litellm-vertex-files/f").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(*asked.lock().unwrap(), signed);
+}
