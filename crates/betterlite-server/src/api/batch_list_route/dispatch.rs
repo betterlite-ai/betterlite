@@ -150,7 +150,11 @@ async fn list_model_page(
 ) -> Response {
     let provider = credentials::text_field(&credentials, "custom_llm_provider")
         .unwrap_or_else(|| String::from("openai"));
-    list_credential_page(state, input, &provider, credentials, Some(model)).await
+    let provider_input = credential_input(state, input, &provider, credentials);
+    match run_provider_page(state, provider_input).await {
+        Ok(page) => Json(page.encode_for_model(model)).into_response(),
+        Err(error) => transport::failure_response(&error),
+    }
 }
 async fn authorized_model_credentials(
     state: &BatchListRouteState,
@@ -192,21 +196,9 @@ pub(super) async fn list_provider_page(
             return response::proxy_failure("internal_server_error", None, "500", &text);
         }
     };
-    list_credential_page(state, input, provider, data, None).await
-}
-async fn list_credential_page(
-    state: &BatchListRouteState,
-    input: &BatchListRouteInput,
-    provider: &str,
-    data: JsonObject,
-    model: Option<&str>,
-) -> Response {
     let provider_input = credential_input(state, input, provider, data);
     match run_provider_page(state, provider_input).await {
-        Ok(page) => match model {
-            Some(model_name) => Json(page.encode_for_model(model_name)).into_response(),
-            None => Json(page).into_response(),
-        },
+        Ok(page) => Json(page).into_response(),
         Err(error) => transport::failure_response(&error),
     }
 }
