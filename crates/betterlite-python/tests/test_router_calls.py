@@ -565,7 +565,7 @@ def test_streams_claude_search(*, routed: bool) -> None:
     data: dict[str, JsonValue] = {"choices": choices, "usage": usage}
     target = entry if routed else None
     billed = asyncio.run(final_usage("betterlite", target, data, {"model": model}))
-    assert [row["cost"] for row in billed] == pytest.approx([0.02, 0.02])
+    assert [row["cost"] for row in billed] == pytest.approx((0.02, 0.02))
 
 @pytest.mark.parametrize(
     ("searches", "details", "delta", "price"),
@@ -633,7 +633,7 @@ def test_streams_custom_tier() -> None:
     options.update(input_cost_per_token=0.1, output_cost_per_token=0.2)
     billed = asyncio.run(final_usage("betterlite", None, HI, options))
     assert [(row["prompt_tokens"], row["completion_tokens"]) for row in billed] == [(8, 1)] * 2
-    assert [row["cost"] for row in billed] == pytest.approx([4.7, 4.7])
+    assert [row["cost"] for row in billed] == pytest.approx((4.7, 4.7))
 
 @pytest.mark.parametrize(
     ("info", "cost"),
@@ -649,11 +649,9 @@ def test_streams_deployment_rates(info: dict[str, JsonValue], cost: float | None
         "model_name": CHAT, "litellm_params": {"model": STREAM_MODEL}, "model_info": info,
     }
     ours = [usage["cost"] for usage in asyncio.run(final_usage("betterlite", entry, HI, {}))]
-    if cost is None:
-        reference = asyncio.run(final_usage("litellm", entry, HI, {}))
-        assert ours == pytest.approx([usage["cost"] for usage in reference])
-    else:
-        assert ours == pytest.approx([cost, cost])
+    expected: list[float] = [cost, cost] if cost is not None else [
+        usage["cost"] for usage in asyncio.run(final_usage("litellm", entry, HI, {}))]
+    assert ours == pytest.approx(expected)
 
 def test_streams_direct_info() -> None:
     info: dict[str, JsonValue] = {"input_cost_per_token": 0.1, "output_cost_per_token": 0.2}
@@ -665,7 +663,7 @@ def test_streams_direct_info() -> None:
     }
     routed = asyncio.run(final_usage("betterlite", entry, HI, {}))
     costs = [usage["cost"] for usage in direct + routed]
-    assert costs == pytest.approx([0.00003, 0.00003, 1.0, 1.0])
+    assert costs == pytest.approx((0.00003, 0.00003, 1.0, 1.0))
 
 def test_streams_custom_grounding() -> None:
     usage: dict[str, JsonValue] = {
@@ -687,7 +685,7 @@ def test_streams_custom_grounding() -> None:
     # registered rates outlive the call, so the catalog's go back for the other gemini cases
     try:
         billed = asyncio.run(final_usage("betterlite", None, data, options))
-        assert [row["cost"] for row in billed] == pytest.approx([1.7, 1.7])
+        assert [row["cost"] for row in billed] == pytest.approx((1.7, 1.7))
     finally:
         asyncio.run(final_usage("betterlite", None, data, catalog))
 
@@ -703,7 +701,7 @@ def test_streams_search_preview() -> None:
         billed = asyncio.run(final_usage("betterlite", None, data, options))
         costs += [row["cost"] for row in billed]
     fees = [cost - (8 * 2.5e-6 + 1e-5) for cost in costs]
-    assert fees == pytest.approx([0, 0, 0.025, 0.025, 0.025, 0.025], abs=1e-12)
+    assert fees == pytest.approx((0.0, 0.0, 0.025, 0.025, 0.025, 0.025), abs=1e-12)
 
 class OversizedMock(ModelResponseStream):
     @override
