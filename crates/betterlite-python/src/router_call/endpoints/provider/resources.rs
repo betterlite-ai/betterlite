@@ -136,18 +136,18 @@ impl Resources {
             TextAnswer::Text { response } => Ok(GenericOutcome::Json(convert(&response)?)),
             buffered @ TextAnswer::Chunks { .. } => Ok(GenericOutcome::Json(convert(&buffered)?)),
             TextAnswer::Pending(pending) => {
-                let (deployment, mut request) = *pending;
-                request.acompletion = asynchronous;
+                let (deployment, mut prepared) = *pending;
+                prepared.request.acompletion = asynchronous;
                 // Token ID prompts have no text messages for the estimator.
                 let output = text_stream::Output {
                     route,
                     costs: Arc::clone(&self.costs),
                     late_usage: false,
                     complete: complete_response,
-                    prompt: convert(&request.messages).ok().flatten(),
+                    prompt: convert(&prepared.request.messages).ok().flatten(),
                     tokens: Arc::clone(&self.tokens),
                 };
-                text_stream::open(&self.text, &deployment, request, output).await
+                text_stream::open(&self.text, &deployment, prepared, output).await
             }
             TextAnswer::Chat { messages: fallback } => {
                 let messages = original_messages.unwrap_or(fallback);

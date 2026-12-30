@@ -144,9 +144,9 @@ async fn startup_position_requires_the_selected_id() {
     let matching = chat.picker.pick(&request).unwrap();
     assert_eq!(matching.litellm_model, "openai/gpt-4o-mini");
     request.insert(STARTUP_INDEX.to_owned(), Json::Number(Number::from(0_u32)));
-    let stale = chat.picker.pick(&request).unwrap();
-    assert_eq!(stale.model_id, "dep-two");
-    assert_eq!(stale.litellm_model, "openai/gpt-4o");
+    let fallback = chat.picker.pick(&request).unwrap();
+    assert_eq!(fallback.model_id, "dep-two");
+    assert_eq!(fallback.litellm_model, "openai/gpt-4o");
 }
 
 #[tokio::test]

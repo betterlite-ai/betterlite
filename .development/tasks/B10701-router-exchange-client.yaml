@@ -20,6 +20,10 @@ scope:
   paths:
     - crates/betterlite-python/src/router_call/endpoints/provider.rs
     - crates/betterlite-python/src/router_call/executors/tests.rs
+    - crates/betterlite-python/src/router_call/endpoints/provider/media.rs
+    - crates/betterlite-python/src/router_call/endpoints/provider/media/client.rs
+    - crates/betterlite-python/python/betterlite/exceptions/_openai_base.py
+    - crates/betterlite-python/python/betterlite/_router/endpoint_table.py
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1042-L1048

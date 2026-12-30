@@ -24,6 +24,7 @@ use betterlite_openai::completion_chat_bridge::{
 };
 use betterlite_openai::text_completion_execution::failure::CompletionFailure;
 use betterlite_openai::text_completion_execution::log::TracingCompletionLog;
+use betterlite_openai::text_completion_execution::request::prepared::PreparedText;
 use betterlite_openai::text_completion_execution::{
     CompletionCallAnswer, CompletionExecutor, CompletionSend,
 };
@@ -94,6 +95,12 @@ impl ChatCalls {
         })
     }
 
+    fn apply_bedrock_key(&self, deployment: &mut ChatDeployment) {
+        if let Some(key) = &self.bedrock_key {
+            deployment.model_id.clone_from(key);
+        }
+    }
+
     // every runtime a call through this port reaches, with the request's logging state an xAI failure posts on
     const fn runtimes<'call>(
         &'call self,
@@ -123,9 +130,7 @@ impl ChatCall for ChatCalls {
         mut call: ChatCallInput<'_>,
         control: ControlOptions,
     ) -> Result<ChatCompletionAnswer, ChatFailure> {
-        if let Some(key) = &self.bedrock_key {
-            call.deployment.model_id.clone_from(key);
-        }
+        self.apply_bedrock_key(&mut call.deployment);
         let (result, upstream_headers, upstream_time) = answer_chat(
             &self.executor,
             call.request,
@@ -166,16 +171,13 @@ impl ChatCall for ChatCalls {
         mut call: ChatCallInput<'_>,
         control: ControlOptions,
     ) -> Result<ChatStreamAnswer, ChatFailure> {
-        if let Some(key) = &self.bedrock_key {
-            call.deployment.model_id.clone_from(key);
-        }
-        let executor = &self.executor;
-        if let Some(answered) = resolved_stream(executor, &call)? {
+        self.apply_bedrock_key(&mut call.deployment);
+        if let Some(answered) = resolved_stream(&self.executor, &call)? {
             return Ok(answered);
         }
         let started = Instant::now();
         let (result, upstream_headers) = provider_stream(
-            executor,
+            &self.executor,
             &call.deployment,
             call.request,
             control,
@@ -250,12 +252,13 @@ async fn bridged_send(
     let model = text_endpoint_model(&call.deployment).ok_or(ChatFailure::Mismatched)?;
     let transport =
         text_request(&call.deployment, call.request, &model).map_err(completion_failure)?;
+    let prepared = PreparedText::from_chat(transport).map_err(completion_failure)?;
     let mut logger = TracingCompletionLog;
     calls
         .completion
         .send(CompletionSend {
             deployment: &call.deployment,
-            request: transport,
+            request: prepared,
             streamed,
             redactor: &calls.executor.redactor,
             logger: &mut logger,
