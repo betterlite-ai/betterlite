@@ -89,7 +89,6 @@ impl<'call> Replay<'call> {
         context
     }
 
-    // The history last published, plus every name the registry and catalog hold now.
     pub(super) fn learn(&mut self, registry: &ModelRegistry, catalog: &DeploymentCatalog) {
         let vertex = &self.snapshot.cost_map.vertex;
         let history = memberships(&self.router.costs().history, registry, catalog, vertex);
