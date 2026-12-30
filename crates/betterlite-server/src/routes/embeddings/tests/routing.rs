@@ -663,15 +663,17 @@ async fn priority_uses_the_team_public_member_name() {
 }
 
 #[rstest]
-#[case::global(GLOBAL)]
-#[case::team(&PRIVATE.replace("blue", "red").replace("served", "emb-*"))]
+#[case::global(GLOBAL, "global", 1.0_f64)]
+#[case::team(&PRIVATE.replace("blue", "red").replace("served", "emb-*"), "private", 2.0_f64)]
 #[tokio::test]
-async fn wildcard_matches_do_not_dispatch_embeddings(#[case] rows: &str) {
+async fn wildcard_matches_dispatch_embeddings(
+    #[case] rows: &str,
+    #[case] id: &str,
+    #[case] vector: f64,
+) {
     let app = catalog_app(rows, "", RED);
     let request = r#"{"model":"emb-item","input":"hello"}"#;
-    let answer = post(app, request, StatusCode::BAD_REQUEST).await;
-    let reply: ErrorEnvelope = serde_json::from_slice(&answer).unwrap();
-    assert_eq!(reply.error.message, litellm_text("emb-item"));
+    assert_mock(app, request, id, &[vector]).await;
 }
 
 #[tokio::test]
@@ -683,12 +685,12 @@ async fn registered_team_pattern_name_uses_its_literal_deployment() {
 }
 
 #[tokio::test]
-async fn inferred_embedding_wildcard_does_not_dispatch_or_fall_back() {
+async fn inferred_embedding_wildcard_dispatches_without_fallback() {
     let rows = "- {model_name: 'bedrock/*', model_info: {id: titan}, litellm_params: {model: 'bedrock/amazon.titan-embed-text-v2:0', mock_response: [1]}}
 - {model_name: spare, model_info: {id: spare}, litellm_params: {model: huggingface/org/embed, mock_response: [2]}}";
     let app = catalog_app(rows, DEFAULT_SPARE, RED);
     let request = r#"{"model":"amazon.titan-embed-text-v2:0","input":"hello"}"#;
-    let _answer = post(app, request, StatusCode::BAD_REQUEST).await;
+    assert_mock(app, request, "titan", &[1.0_f64]).await;
 }
 
 #[rstest]
