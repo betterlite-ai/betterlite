@@ -1,7 +1,6 @@
 use super::support::{FakeMetadata, Harness, args_from, dig, json, prepared_call, request};
 use super::{USER, answer_choices, body_text, mapped as map_error};
-use crate::call_setup::RequestMap;
-use crate::call_setup::correlation::CallOutcome;
+use crate::call_setup::{RequestMap, correlation::CallOutcome};
 use crate::call_wrapper::error::{CallError, class_name, class_status};
 use crate::call_wrapper::target::CallTarget as _;
 use crate::completion_call::error::{CompletionCallError, into_call_error};
@@ -582,7 +581,8 @@ async fn full_registry_refuses_only_a_new_key(#[case] case: (usize, &str, usize,
     let large = matches!(&refused, Some(TooLarge { limit: 0x0100_0000 }));
     assert_eq!((refused.is_none(), full || large), (kept, !kept));
     let registered = pricing.registered_pricing(&format!("openai/{model}"));
-    assert_eq!(registered.contains_key("input_cost_per_token"), kept);
+    let held = registered.contains_key("input_cost_per_token");
+    assert_eq!((held, pricing.bytes.into_inner() > 0), (kept, kept));
 }
 const MODEL_RATES: &str = r#"{"model_info":{"input_cost_per_token":1,"output_cost_per_token":2}}"#;
 #[rstest]
