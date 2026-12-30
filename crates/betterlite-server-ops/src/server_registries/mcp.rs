@@ -49,7 +49,7 @@ use self::error::McpRegistryError;
 use self::parts::{Collaborators, collaborators, prefix_policy, readers};
 use self::ports::{
     DbClientStore, DiscoveryInvalidator, HttpMetadataFetcher, InstructionsCacheCell, McpSlots,
-    RegistryToolSink, ToolListerCell,
+    RegistryToolSink, ToolListerCell, prime_accepted,
 };
 
 type McpBuilder<'registry> =
@@ -81,6 +81,8 @@ pub struct McpRegistryInputs<'inputs, L> {
 // LiteLLM's global_mcp_server_manager and global_mcp_tool_registry: one value per process, every reader holds this Arc
 pub struct McpRegistry {
     pub servers: SharedRegistry,
+    // Tool publication can reconcile an older origin, but only installation owns the discovery slot.
+    pub installs: Mutex<BTreeMap<String, Arc<ConfigOrigin>>>,
     // Access group routes mount synchronously after a database reload can already have shadowed a config id.
     pub config_servers: RwLock<BTreeMap<String, MCPServer>>,
     pub tools: Arc<ToolRegistry>,
@@ -103,6 +105,7 @@ struct ConfigLoad<'load> {
 struct ConfigBatch {
     origins: IntoIter<Arc<ConfigOrigin>>,
     staged: Vec<(String, ServerTools, Arc<ConfigOrigin>)>,
+    accepted: Vec<(String, Arc<ConfigOrigin>)>,
 }
 
 impl McpRegistry {
@@ -119,6 +122,7 @@ impl McpRegistry {
         let parts = collaborators(inputs, fetcher, discovery, &held);
         Ok(Self {
             servers: held.servers,
+            installs: Mutex::default(),
             config_servers: RwLock::default(),
             tools: held.tools,
             owners: held.owners,
@@ -168,10 +172,10 @@ impl McpRegistry {
                 .map_err(|source| McpRegistryError::AliasesShape { source })?;
         let builder = self.builder();
         let parts = &self.parts;
-        let origins = ConfigOrigin::from_config(&config, mcp_aliases.as_ref()).into_iter();
         let batch = Mutex::new(ConfigBatch {
-            origins,
+            origins: ConfigOrigin::from_config(&config, mcp_aliases.as_ref()).into_iter(),
             staged: Vec::new(),
+            accepted: Vec::new(),
         });
         let load = ConfigLoad { live: self, batch };
         let loader = ConfigLoader {
@@ -189,6 +193,10 @@ impl McpRegistry {
         let result = loader.load(&config, mcp_aliases.as_ref()).await;
         let held = self.servers.read().await;
         load.publish(&held, result.as_ref().err());
+        // A failed load never primes, and a later install or a database row keeps this load from priming the ID.
+        if result.is_ok() {
+            prime_accepted(&load, &held);
+        }
         drop(held);
         result?;
         self.snapshot_config_servers().await;
@@ -267,8 +275,8 @@ impl ConfigLoad<'_> {
         let mut latest = sink.latest.lock().unwrap_or_else(PoisonError::into_inner);
         let mut specs = IndexMap::new();
         for (id, tools, origin) in batch.staged.drain(..) {
-            // Invalidation precedes the registry write. Only identical definitions need a tie-breaker.
-            if origin.installed(held, &id)
+            // Invalidation follows a successful registry write. Only identical definitions need a tie-breaker.
+            if origin.installed(held, &id).is_some()
                 && let Some(current) = latest.get_mut(&id)
                 && (Arc::ptr_eq(current, &origin) || current.as_ref() != origin.as_ref())
             {
