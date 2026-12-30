@@ -23,7 +23,6 @@ use betterlite_router::deployment_model_info::metadata::{
 use futures_util::FutureExt as _;
 
 use super::construction::RouterCosts;
-use super::parameters::hosted;
 use super::router::ProxyRouter;
 use live_snapshot::LiveCostSnapshot;
 use record::{RecordTables, full_model_info};
@@ -97,6 +96,7 @@ impl ModelInfoLookup for RouterModelInfo<'_, '_> {
             static_cost_entries(model, declared, self.resolution, self.cost_map, model_cost);
         let tables = ModelInfoTables {
             record: RecordTables {
+                openai: None,
                 cost_map: self.cost_map,
                 model_cost: &static_cost,
                 resolution: self.resolution,
@@ -219,13 +219,12 @@ async fn router_model_info(
         api_base: None,
         api_key: None,
     };
-    let mut resolution = router.lookup.resolution(&costs.providers);
-    if hosted(model, custom_llm_provider) {
-        resolution.catalog = &costs.snapshot.catalog;
-    }
+    let catalog = costs.metadata_snapshot(model, custom_llm_provider);
+    let resolution = router.lookup.resolution(catalog);
     let static_cost = snapshot.entries.as_deref().unwrap_or(&costs.map.entries);
     let tables = ModelInfoTables {
         record: RecordTables {
+            openai: Some(&costs.openai),
             cost_map: &costs.map,
             model_cost: static_cost,
             resolution: &resolution,
