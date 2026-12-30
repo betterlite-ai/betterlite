@@ -99,7 +99,14 @@ where
     pub fn batch_get(&self, keys: &[RouteKey]) -> Vec<Option<V>> {
         let now = (self.clock)();
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        keys.iter().map(|key| read(&mut state, key, now)).collect()
+        keys.iter()
+            .map(|key| {
+                state
+                    .entries
+                    .live(key, now)
+                    .map(|entry| entry.value.clone())
+            })
+            .collect()
     }
 
     #[must_use]
@@ -110,7 +117,10 @@ where
         let mut due = Vec::new();
         let mut previous = IndexMap::new();
         for key in keys {
-            let value = read(&mut state, key, now);
+            let value = state
+                .entries
+                .live(key, now)
+                .map(|entry| entry.value.clone());
             local.push(value.clone());
             if value.is_some() {
                 continue;
@@ -174,11 +184,9 @@ where
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let mut missed = IndexMap::new();
         for key in keys {
-            let live = state
-                .entries
-                .get(key)
-                .is_some_and(|entry| now <= entry.expires_at);
-            if !live && let Some(value) = values.get(key) {
+            if state.entries.live(key, now).is_none()
+                && let Some(value) = values.get(key)
+            {
                 missed.insert(key, value);
             }
         }
@@ -190,18 +198,6 @@ where
             insert(state, key, value, now, self.settings);
         }
     }
-}
-
-fn read<V>(state: &mut TierState<V>, key: &RouteKey, now: f64) -> Option<V>
-where
-    V: Clone,
-{
-    let entry = state.entries.get(key)?;
-    if now > entry.expires_at {
-        state.entries.remove(key);
-        return None;
-    }
-    Some(entry.value.clone())
 }
 
 pub(super) fn merged_values<V>(
@@ -248,6 +244,15 @@ impl<V> LocalEntries<V> {
         self.ordered
             .iter()
             .find_map(|(stored, entry)| (stored == key).then_some(entry))
+    }
+
+    // get_cache drops an entry past its deadline, so a clock that steps back can't revive it
+    fn live(&mut self, key: &RouteKey, now: f64) -> Option<&LocalEntry<V>> {
+        if self.get(key).is_some_and(|entry| now > entry.expires_at) {
+            self.remove(key);
+            return None;
+        }
+        self.get(key)
     }
 
     pub(crate) fn remove(&mut self, key: &RouteKey) {

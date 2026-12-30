@@ -408,41 +408,16 @@ fn local_entries_are_capped() {
 
 fn last_reads_are_capped() {
     let clock = TestClock::new();
-    let first = key("a");
-    let second = key("b");
-    let third = key("c");
+    let reads = keys(&["a", "b", "c"]);
     let cooldown = tier_capped(&clock, 200, 2);
-    clock.set(0.0_f64);
-    assert_eq!(
-        cooldown
-            .prepare(slice::from_ref(&first))
-            .reservation
-            .due
-            .len(),
-        1
-    );
+    let first = cooldown.prepare(&reads[..1]).reservation.due;
     clock.set(1.0_f64);
-    assert_eq!(
-        cooldown
-            .prepare(slice::from_ref(&second))
-            .reservation
-            .due
-            .len(),
-        1
-    );
+    let second = cooldown.prepare(&reads[1..2]).reservation.due;
     clock.set(2.0_f64);
-    assert_eq!(
-        cooldown
-            .prepare(slice::from_ref(&third))
-            .reservation
-            .due
-            .len(),
-        1
-    );
+    let third = cooldown.prepare(&reads[2..]).reservation.due;
+    assert_eq!([first, second, third].concat(), reads);
     let state = cooldown.state.lock().unwrap();
-    assert!(!state.last_reads.contains_key(&first));
-    assert!(state.last_reads.contains_key(&second));
-    assert!(state.last_reads.contains_key(&third));
+    assert!(state.last_reads.keys().eq(&reads[1..]));
     drop(state);
 }
 
@@ -858,7 +833,7 @@ fn backfill_reads_hits_before_writing() {
 }
 
 #[test]
-fn backfill_keeps_a_hit_at_its_deadline() {
+fn backfill_keeps_a_hit_until_its_deadline() {
     let clock = TestClock::new();
     let memory = tier(&clock, Some(10.0_f64), 10.0);
     let resident = key("a");
@@ -867,6 +842,10 @@ fn backfill_keeps_a_hit_at_its_deadline() {
     memory.backfill(slice::from_ref(&resident), &values(&[("a", 2)]));
     let kept = memory.batch_get(slice::from_ref(&resident));
     assert_eq!(kept, [Some(counter(1))]);
+    clock.set(11.0_f64);
+    memory.backfill(slice::from_ref(&resident), &BTreeMap::new());
+    clock.set(9.0_f64);
+    assert_eq!(memory.batch_get(slice::from_ref(&resident)), [None]);
 }
 
 #[test]
@@ -916,6 +895,27 @@ fn prefetched_promotion_follows_request_order() {
     let merged = apply_prefetched(&memory, &requested, &fetched, &remote);
     assert_eq!(merged, Some(vec![Some(counter(1)), Some(counter(2))]));
     assert_eq!(memory.batch_get(&requested), [None, Some(counter(2))]);
+}
+
+#[tokio::test]
+async fn repeated_due_keys_promote_once() {
+    let clock = TestClock::new();
+    let requested = keys(&["z", "a", "z"]);
+    let remote = values(&[("z", 1), ("a", 2)]);
+    let tiers = tiers(tier_capped(&clock, 1, 1), None);
+    let store = MemoryStore::healthy(remote.clone());
+    let mut request = RequestReads::default();
+    let mut batch = RoutingReadBatch::for_strategy(None, true).unwrap();
+    let results = read_once(&mut batch, &store, &tiers, &mut request, &requested).await;
+    let merged = [Some(counter(1)), Some(counter(2)), Some(counter(1))];
+    assert_eq!(results.cooldown, merged);
+    let resident = [None, Some(counter(2))];
+    assert_eq!(tiers.cooldown.batch_get(&requested[..2]), resident);
+    let backfilled = tier_capped(&clock, 1, 1);
+    let due = backfilled.prepare(&requested).reservation.due;
+    assert_eq!(due, requested);
+    backfilled.backfill(&due, &remote);
+    assert_eq!(backfilled.batch_get(&requested[..2]), resident);
 }
 
 #[tokio::test]
