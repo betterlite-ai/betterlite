@@ -912,6 +912,18 @@ async fn promotion_follows_due_order() {
     assert_eq!(survivors, [Some(counter(1)), None]);
 }
 
+#[test]
+fn prefetched_promotion_follows_fetch_order() {
+    let clock = TestClock::new();
+    let memory = tier_capped(&clock, 1, DEFAULT_MAX_LAST_READS);
+    let requested = keys(&["z", "a"]);
+    let fetched = keys(&["a", "z"]);
+    let remote = values(&[("z", 1), ("a", 2)]);
+    let merged = apply_prefetched(&memory, &requested, &fetched, &remote);
+    assert_eq!(merged, Some(vec![Some(counter(1)), Some(counter(2))]));
+    assert_eq!(memory.batch_get(&requested), [Some(counter(1)), None]);
+}
+
 #[rstest]
 #[case::no_entries(0)]
 #[case::two_entries(2)]
