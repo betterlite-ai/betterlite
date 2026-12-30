@@ -105,7 +105,7 @@ async fn router_path_keeps_served_model(
     #[case] rebuilt: &str,
 ) {
     let request = path_request(group);
-    let body = model_stream(bare, deployment, group, request, STOP).await;
+    let body = model_stream(bare, deployment, group, request, (STOP, DONE)).await;
     assert_frame_models(&body, original, rebuilt, original);
 }
 
@@ -114,21 +114,22 @@ async fn router_path_keeps_served_model(
 #[case::bare(true)]
 #[tokio::test]
 async fn router_body_keeps_wrapper(#[case] bare: bool) {
-    let request = posted(
-        "/v1/chat/completions",
-        &WITH_USAGE.replace("chat", "model-router"),
-    );
-    let body = model_stream(bare, "azure/production", "model-router", request, STOP).await;
+    let group = "model-router";
+    let request = posted("/v1/chat/completions", &WITH_USAGE.replace("chat", group));
+    let body = model_stream(bare, "azure/production", group, request, (STOP, DONE)).await;
     assert_frame_models(&body, "up", "production", "up");
 }
 
 #[rstest]
-#[case::generator(false)]
-#[case::bare(true)]
+#[case::generator_done(false, DONE)]
+#[case::generator_eof(false, "")]
+#[case::bare_done(true, DONE)]
+#[case::bare_eof(true, "")]
 #[tokio::test]
-async fn router_stop_uses_wrapper_model(#[case] bare: bool) {
-    let request = path_request("model-router");
-    let body = model_stream(bare, "azure/production", "model-router", request, "").await;
+async fn router_stop_uses_wrapper_model(#[case] bare: bool, #[case] end: &str) {
+    let group = "model-router";
+    let request = path_request(group);
+    let body = model_stream(bare, "azure/production", group, request, ("", end)).await;
     assert_frame_models(&body, "up", "production", "production");
 }
 
@@ -144,9 +145,9 @@ async fn model_stream(
     deployment: &str,
     group: &str,
     request: Request<Body>,
-    stop: &str,
+    (stop, end): (&str, &str),
 ) -> String {
-    let frames = format!("{FIRST}{EARLY}{stop}{DONE}").replace("gpt-4o-mini", "up");
+    let frames = format!("{FIRST}{EARLY}{stop}{end}").replace("gpt-4o-mini", "up");
     let answer = reply("200 OK", &[("content-type", "text/event-stream")], &frames);
     let upstream = serve(answer, Duration::ZERO).unwrap();
     let yaml = config(&upstream.address.to_string(), "")
