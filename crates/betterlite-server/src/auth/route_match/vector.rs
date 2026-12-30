@@ -16,6 +16,7 @@ use betterlite_core::api::request_form::values::FormValue;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
+use crate::api::anthropic_messages_routes::errors::blocked::decision_object;
 use crate::api::request_payload::{RequestJson, request_json};
 use crate::api::vector_search_routes::search_id;
 use crate::api::vector_store_routes::{ACCOUNT_FIELDS, reserved_account, valid_account};
@@ -23,7 +24,6 @@ use crate::auth::body_buffering::max_body_bytes;
 use crate::auth::failures::unreadable_body_response;
 use crate::auth::request_body_safety::{request_object, scan_object};
 use crate::error_body::denial_response;
-use crate::key_persistence::json::decision_from;
 use crate::mcp::oauth_routes::body_failure;
 use crate::state::ServerState;
 
@@ -58,10 +58,7 @@ pub(super) async fn checked(
         Err(response) => return *response,
         Ok(RequestJson::NonObject(_)) => {}
         Ok(RequestJson::Object(data)) => {
-            let fields = data
-                .into_iter()
-                .map(|(key, value)| (key, decision_from(&value)))
-                .collect();
+            let fields = decision_object(&data);
             if let Err(error) = scan_object(&server.request_body_safety, &fields) {
                 return denial_response(&error);
             }

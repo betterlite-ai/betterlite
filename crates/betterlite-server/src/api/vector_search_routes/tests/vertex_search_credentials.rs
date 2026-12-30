@@ -297,6 +297,8 @@ async fn invalid_input(field: &str, value: &str) {
 #[case::named("litellm_credential_name", r#""stored""#)]
 #[case::project("vertex_project", r#""project""#)]
 #[case::region("vertex_ai_location", r#""us-west1""#)]
+#[case::array("vertex_ai_credentials", r#"["secret.json"]"#)]
+#[case::number("vertex_credentials", "0.25")]
 #[tokio::test]
 async fn rejects_before_store_overlay(#[case] field: &str, #[case] value: &str) {
     invalid_input(field, value).await;
@@ -451,6 +453,7 @@ async fn form_cannot_bypass_opt_in() {
     RAG,
     r#""fallbacks":[{"model":"backup","context_window_fallbacks":[{"vertex_ai_credentials":"secret.json"}]}]"#
 )]
+#[case::nested_array(DISCOVERY, r#""extra_body":{"vertex_ai_credentials":["secret.json"]}"#)]
 #[tokio::test]
 async fn nested_source_is_rejected(#[case] provider: &str, #[case] fields: &str) {
     let (server, settings) = store(provider, "", "");

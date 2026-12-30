@@ -27,11 +27,11 @@ use serde::Deserialize;
 
 use self::provider::Provider;
 use self::sdk::Arguments;
+use super::anthropic_messages_routes::errors::blocked::decision_json;
 use super::responses_read_routes::error::pre_call_failure;
 use super::vector_file_routes::failure::detail_response;
 use super::vector_management_read::query::QueryError;
 use super::vector_search_routes::{Routes, registry::Stores, search_id};
-use crate::key_persistence::json::decision_from;
 use crate::mcp::oauth_routes::body_failure;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::PreCallInput;
@@ -198,7 +198,7 @@ pub(super) fn validate_destination(data: &Object) -> Result<(), Box<Response>> {
         .or_else(|| {
             ACCOUNT_FIELDS.into_iter().find(|field| {
                 data.get(*field)
-                    .is_some_and(|value| !valid_account(&decision_from(value)))
+                    .is_some_and(|value| !valid_account(&decision_json(value)))
             })
         })
     {
