@@ -58,10 +58,12 @@ where
         .iter()
         .enumerate()
         .filter(|(_, row)| strategy_model(row).is_some());
-    for ((index, _), marker) in strategies.zip(&mut declared.markers) {
-        if matches!(marker.marker, Marker::Adaptive(_))
-            && (active.contains(&marker.key) || occupied.contains(&marker.key))
-        {
+    // Dedicated routers claim their slots before complexity placements, regardless of catalog order.
+    let (dedicated, rest): (Vec<_>, Vec<_>) = strategies
+        .zip(&mut declared.markers)
+        .partition(|(_, entry)| matches!(entry.marker, Marker::Adaptive(_)));
+    for ((index, _), marker) in dedicated.into_iter().chain(rest) {
+        if active.contains(&marker.key) || occupied.contains(&marker.key) {
             continue;
         }
         let result = deferred.resolve(index, &mut marker.marker, &settings, &mut declared.facts);

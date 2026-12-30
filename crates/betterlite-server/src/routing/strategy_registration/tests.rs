@@ -227,6 +227,29 @@ async fn catalog_start_occupied_slot() {
 }
 
 #[tokio::test]
+async fn catalog_start_occupied_placement() {
+    let state = with_catalog(
+        r#"[{"model_name":"small","model_info":{"id":"backend","db_model":true,
+                "adaptive_router_preferences":{"quality_tier":4}},"litellm_params":{"model":"openai/gpt-4o"}},
+            {"model_name":"choice","model_info":{"id":"placement","db_model":true},
+                "litellm_params":{"model":"auto_router/complexity_router","complexity_router_config":{
+                    "tiers":{"SIMPLE":"small","MEDIUM":"middle"},"adaptive":true,"deployment_affinity":false}}},
+            {"model_name":"choice","model_info":{"id":"dedicated","db_model":true},
+                "litellm_params":{"model":"auto_router/adaptive_router","adaptive_router_config":{"available_models":["middle"]}}}]"#,
+    );
+    start(&state).await.unwrap();
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    assert_eq!(catalog.models.len(), 3);
+    let live = state.shared.strategies.get().unwrap();
+    let published = live.registration.published.load_full();
+    assert_eq!(published.complexity.entries["choice"].len(), 1);
+    let held = published.adaptive_snapshots();
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].len(), 1);
+    assert_eq!(held[0][0].available_models, ["middle"]);
+}
+
+#[tokio::test]
 async fn catalog_start_unused_prefs() {
     let state = with_catalog(
         r#"[{"model_name":"unused","model_info":{"id":"unrelated","db_model":true,
@@ -234,16 +257,22 @@ async fn catalog_start_unused_prefs() {
             {"model_name":"small","model_info":{"id":"first","db_model":true},"litellm_params":{"model":"openai/gpt-4o"}},
             {"model_name":"small","model_info":{"id":"later","db_model":true,
                 "adaptive_router_preferences":{"quality_tier":4}},"litellm_params":{"model":"openai/gpt-4o-mini"}},
+            {"model_name":"static","model_info":{"id":"tiers","db_model":true},
+                "litellm_params":{"model":"auto_router/complexity_router","complexity_router_config":{
+                    "tiers":{"SIMPLE":"unused","MEDIUM":"small"},"adaptive":false,"deployment_affinity":false}}},
             {"model_name":"choice","model_info":{"id":"valid","db_model":true},
                 "litellm_params":{"model":"auto_router/adaptive_router","adaptive_router_config":{"available_models":["small"]}}}]"#,
     );
     start(&state).await.unwrap();
     let catalog = state.shared.router.get().unwrap().catalog_snapshot();
-    assert_eq!(catalog.models.len(), 4);
+    assert_eq!(catalog.models.len(), 5);
     assert_eq!(catalog.id_index.get("unrelated"), Some(&0));
     assert_eq!(catalog.id_index.get("later"), Some(&2));
     let live = state.shared.strategies.get().unwrap();
-    let held = live.registration.published.load().adaptive_snapshots();
+    let published = live.registration.published.load_full();
+    assert_eq!(published.complexity.entries["static"].len(), 1);
+    let held = published.adaptive_snapshots();
+    assert_eq!(held.len(), 1);
     assert_eq!(held[0][0].router_name, "choice");
 }
 
