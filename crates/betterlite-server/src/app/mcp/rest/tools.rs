@@ -69,7 +69,7 @@ pub(in crate::app::mcp) struct Ports {
     scan: ScanSettings,
     alerts: CatalogAlerts,
     hooks: Arc<ProxyLoggingHooks>,
-    call_id: fn() -> Uuid,
+    pub(in crate::app::mcp) call_id: fn() -> Uuid,
     limits: CallLimits,
 }
 impl Ports {
@@ -130,19 +130,6 @@ impl Ports {
         *current = Some(Arc::new(move || weak.upgrade()));
         ports
     }
-    pub(in crate::app::mcp) fn build(
-        mcp: &Arc<McpState>,
-        state: &Arc<ServerState>,
-        upstream: &Arc<McpUpstream>,
-    ) -> Option<Self> {
-        Self::with_call_id(
-            Arc::clone(mcp),
-            Arc::clone(state),
-            Arc::clone(upstream),
-            Uuid::new_v4,
-        )
-    }
-
     fn discovery(
         mcp: &McpState,
         state: &ServerState,
@@ -167,21 +154,23 @@ impl Ports {
         })
     }
 
-    pub(in crate::app::mcp) fn with_call_id(
-        mcp: Arc<McpState>,
-        state: Arc<ServerState>,
-        upstream: Arc<McpUpstream>,
-        call_id: fn() -> Uuid,
+    pub(in crate::app::mcp) fn build(
+        mcp: &Arc<McpState>,
+        state: &Arc<ServerState>,
+        upstream: &Arc<McpUpstream>,
     ) -> Option<Self> {
         let callers = mcp.identity.callers.as_ref().ok()?;
         Some(Self {
             index: Mutex::default(),
             agent_index: AgentSearchIndex::default(),
             skill_index: SkillSearchIndex::default(),
-            discovery: Self::discovery(&mcp, &state, &upstream)?,
+            discovery: Self::discovery(mcp, state, upstream)?,
+            call_id: Uuid::new_v4,
+            state: Arc::clone(state),
+            mcp: Arc::clone(mcp),
+            upstream: Arc::clone(upstream),
             sources: Arc::clone(&callers.sources),
-            call_id,
-            scan: scan_settings(&state),
+            scan: scan_settings(state),
             alerts: CatalogAlerts::default(),
             limits: CallLimits::default(),
             hooks: Arc::new(ProxyLoggingHooks {
@@ -189,9 +178,6 @@ impl Ports {
                 policies: Arc::clone(&state.shared.policies.policies),
                 premium_user: state.shared.proxy_logging.premium_user(),
             }),
-            state,
-            mcp,
-            upstream,
         })
     }
 }

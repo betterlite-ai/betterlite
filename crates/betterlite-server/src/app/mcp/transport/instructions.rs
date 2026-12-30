@@ -11,10 +11,6 @@ use crate::app::mcp::core::{McpCore, health::SessionCheck};
 use crate::app::mcp::upstream::McpUpstream;
 
 pub(in crate::app::mcp) fn bind(core: &McpCore, upstream: Option<&Arc<McpUpstream>>) {
-    let health = Arc::clone(&core.health);
-    if let Err(error) = core.registry.instructions.cache.set(health) {
-        tracing::error!(%error, "MCP registry already has an instructions cache");
-    }
     let target = upstream.map(Arc::downgrade);
     let probe: Box<SessionCheck> = Box::new(move |server, _headers, _timeout| {
         let client = target.as_ref().and_then(Weak::upgrade);

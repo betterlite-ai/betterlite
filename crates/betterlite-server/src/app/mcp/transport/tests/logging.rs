@@ -87,14 +87,9 @@ async fn logs_blocked_tool_once() {
     let state = state_for(&master_key_config());
     let (hooks, callback) = install_loggers(&state);
     let mcp = McpState::shared(&state);
-    let _backend = Ports::with_call_id(
-        Arc::clone(&mcp),
-        Arc::clone(&state),
-        Arc::clone(mcp.upstream.as_ref().unwrap()),
-        Uuid::nil,
-    )
-    .unwrap()
-    .share();
+    let mut ports = Ports::build(&mcp, &state, mcp.upstream.as_ref().unwrap()).unwrap();
+    ports.call_id = Uuid::nil;
+    let _backend = ports.share();
     let (app, mut tasks) = mount_reader(&state).await;
     let response = send(&app, "/mcp/", READER_CALL).await;
     assert_eq!(response.status(), StatusCode::OK);

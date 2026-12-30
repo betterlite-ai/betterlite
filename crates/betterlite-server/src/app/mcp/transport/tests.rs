@@ -340,6 +340,23 @@ async fn live_allowlist() {
 }
 
 #[tokio::test]
+async fn transport_is_shared_across_tasks() {
+    let state = state_for(&master_key_config());
+    let owner = McpState::shared(&state);
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move {
+        let shared = McpState::shared(&state);
+        Arc::clone(&shared.transport)
+    });
+    let transport = tasks.join_next().await.unwrap().unwrap();
+    assert!(Arc::ptr_eq(&owner.transport, &transport));
+    assert!(Arc::ptr_eq(
+        &owner.transport.registry(),
+        &transport.registry()
+    ));
+}
+
+#[tokio::test]
 async fn cleanup_starts_and_stops() {
     let state = state_for(&master_key_config());
     let mcp = McpState::shared(&state);
