@@ -779,9 +779,9 @@ async fn a_null_settings_section_saves_as_an_empty_mapping() {
     let edit = database_edit(loaded, &names(&["agent-1"])).unwrap();
     let empty: JsonValue = serde_json::from_str("{}").unwrap();
     let baseline = edit.baseline.unwrap();
-    for section in ["litellm_settings", "general_settings", "router_settings"] {
-        assert_eq!(baseline[section], empty);
-    }
+    assert_eq!(baseline["litellm_settings"], empty);
+    assert_eq!(baseline["general_settings"], empty);
+    assert_eq!(baseline["router_settings"], empty);
     assert_eq!(edit.values["general_settings"], empty);
     assert_eq!(edit.values["router_settings"], empty);
     // the same null sections through the route's writer: reload, edit, then the database save
@@ -889,9 +889,9 @@ async fn the_row_lookup_reads_an_agent_the_api_created() {
         .unwrap();
     assert_eq!(found.agent_name, "stoppable");
     let printed = format!("{found:?}");
-    for secret in ["sk-kill-secret", "sk-header-secret", "sk-query-secret"] {
-        assert!(!printed.contains(secret));
-    }
+    assert!(!printed.contains("sk-kill-secret"));
+    assert!(!printed.contains("sk-header-secret"));
+    assert!(!printed.contains("sk-query-secret"));
     let switch = found.kill_switch.unwrap();
     assert_eq!(switch.method, AgentKillSwitchMethod::Delete);
     let Some(AgentKillSwitchAuth::Bearer { token }) = switch.auth else {

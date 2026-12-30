@@ -42,9 +42,9 @@ async fn the_registry_adapter_keeps_the_stored_kill_switch() {
     registry.register_agent(agent);
     let known = AgentRegistryLookup::agent_by_id(&registry, "agent-1").unwrap();
     let printed = format!("{known:?}");
-    for secret in ["sk-live", "sk-header", "sk-query"] {
-        assert!(!printed.contains(secret));
-    }
+    assert!(!printed.contains("sk-live"));
+    assert!(!printed.contains("sk-header"));
+    assert!(!printed.contains("sk-query"));
     assert!(printed.contains("agent-1"));
     assert!(printed.contains("[redacted]"));
     let mut state = fixture.state();
