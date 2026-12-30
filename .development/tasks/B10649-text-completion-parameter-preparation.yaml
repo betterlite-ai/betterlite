@@ -54,6 +54,8 @@ scope:
     - crates/betterlite-python/src/moderation/text.rs
     - crates/betterlite-python/tests/test_router_endpoints.py
     - docs/deviations/B10649.yaml
+    - crates/betterlite-python/src/router_call/endpoints/provider/text_stream/chat.rs
+    - crates/betterlite-python/src/router_call/endpoints/tests/text_stream/pricing.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4982-L5003
