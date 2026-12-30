@@ -11,7 +11,7 @@ use super::cache_control::{move_cache_control_to_content, supports_cache_control
 use super::error::get_error_class;
 use super::policy::{BaseRequest, ChatPolicy};
 use super::stream::chunk_parser;
-use super::{ChatReply, ChatRequest, OpenrouterConfig};
+use super::{ChatReply, ChatRequest, OpenrouterConfig, openrouter_params};
 use crate::chat::{ChatMessage, MessageContent};
 use crate::openai_base_config::Headers;
 use crate::openrouter_chat::error::OpenRouterError;
@@ -148,7 +148,7 @@ fn request<'request>(
 #[test]
 fn supported_params_appends_each_openrouter_param_once() {
     let config = config();
-    let params = config.supported_params("openai/gpt-4o");
+    let params = openrouter_params(config.policy.supported_params("openai/gpt-4o"));
     assert_eq!(
         params,
         vec!["stream", "temperature", "reasoning_effort", "thinking"]
@@ -164,7 +164,7 @@ fn supported_params_keeps_a_base_entry_only_once() {
     };
     let config = OpenrouterConfig { policy };
     assert_eq!(
-        config.supported_params("m"),
+        openrouter_params(config.policy.supported_params("m")),
         vec!["thinking", "stream", "reasoning_effort"]
     );
 }

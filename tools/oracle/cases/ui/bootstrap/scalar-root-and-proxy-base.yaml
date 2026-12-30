@@ -1,0 +1,14 @@
+name: dashboard-bootstrap-scalar-root-and-proxy-base
+config: |
+  model_list: []
+  general_settings: {master_key: sk-bootstrap}
+env:
+  SERVER_ROOT_PATH: /gateway
+  PROXY_BASE_URL: https://proxy.example.test
+upstream: []
+steps:
+  # SERVER_ROOT_PATH rewrites the export's discovery path to this one
+  - request: {method: GET, path: /gateway/.well-known/litellm-ui-config, headers: {}, body: null}
+    compare: {headers: [content-type], headers_present: [content-type], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /gateway/litellm/.well-known/litellm-ui-config, headers: {}, body: null}
+    compare: {headers: [content-type], headers_present: [content-type], upstream_headers: [], ignore: []}

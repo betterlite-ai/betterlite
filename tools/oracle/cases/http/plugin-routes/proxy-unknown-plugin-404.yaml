@@ -1,0 +1,18 @@
+# An admin asking the plugin proxy for a name the registry does not hold gets the plain-text 404 that names it.
+name: plugin-routes-proxy-unknown-plugin-404
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: GET
+  path: /plugin-proxy/missing/health
+  headers:
+    authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

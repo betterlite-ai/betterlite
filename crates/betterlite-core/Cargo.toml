@@ -32,6 +32,7 @@ betterlite-prompts = { path = "../betterlite-prompts" }
 betterlite-pyhost = { path = "../betterlite-pyhost" }
 betterlite-redact = { path = "../betterlite-redact" }
 betterlite-redis = { path = "../betterlite-redis" }
+betterlite-secret-managers = { path = "../betterlite-secret-managers" }
 betterlite-secrets = { path = "../betterlite-secrets" }
 betterlite-semantic = { path = "../betterlite-semantic" }
 betterlite-sigv4 = { path = "../betterlite-sigv4" }
@@ -42,8 +43,10 @@ caseless = "0.2.2"
 chrono = { version = "0.4.45", default-features = false, features = ["now", "serde"] }
 deadpool-postgres.workspace = true
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
+h2 = "0.4.20"
 hex.workspace = true
 http = "1.5.0"
+hyper = { version = "1.13.1", features = ["client", "http1"] }
 indexmap = { version = "2.14.2", features = ["serde"] }
 jiff = { version = "0.2.38", default-features = false, features = ["std", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 jsonschema = { version = "0.60.2", default-features = false }
@@ -84,6 +87,7 @@ workspace = true
 betterlite-http-fixture = { path = "../../tools/http-fixture" }
 betterlite-postgres-fixture = { path = "../../tools/postgres-fixture" }
 betterlite-redis = { path = "../betterlite-redis" }
+betterlite-secret-managers = { path = "../betterlite-secret-managers", features = ["testing"] }
 betterlite-test-ports = { path = "../betterlite-test-ports" }
 clap = { version = "4.6.7", features = ["derive", "env"] }
 deadpool-postgres = { workspace = true }

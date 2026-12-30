@@ -1,11 +1,13 @@
 use std::collections::BTreeSet;
 
 use betterlite_auth::resolved_key::auth::{UserAPIKeyAuth, user_api_key_has_admin_view};
+use betterlite_error::envelope::DetailBody;
 use betterlite_mcp::registry::servers::SharedRegistry;
 use betterlite_mcp::registry_ip_filter::{self as ip_filter, IpFilteredIds};
 use betterlite_mcp::rest_access::acting::resolve_acting_auth;
 use betterlite_mcp::rest_access::allowed::AccessContexts;
 use betterlite_mcp::rest_access::error::{RestAccessError, RestDetail};
+use http::Extensions;
 
 use crate::error_body::ModelError;
 use crate::mcp::catalog_guard::guard::GuardrailHook;
@@ -17,10 +19,11 @@ use super::error::{ToolFetchError, ToolListError};
 use super::facts::{CallerFacts, RequestFacts};
 use super::fetch::ToolFetchContext;
 use super::ports::ToolListDeps;
-use super::reply::{DetailBody, ToolListReply};
+use super::reply::ToolListReply;
 use super::single::{SingleRequest, list_single};
 
 pub struct ToolListRequest<'request> {
+    pub extensions: Option<&'request Extensions>,
     pub query: Option<&'request str>,
     pub header_pairs: &'request [(&'request [u8], &'request [u8])],
     pub peer: Option<&'request str>,
@@ -47,7 +50,7 @@ where
         Err(error) => return failure_reply(&error, None, true),
     };
     // reject_disallowed_mcp_client sits outside the try block, so its rejection always propagates
-    if let Err(error) = state.ports.reject_client(&facts.raw, auth) {
+    if let Err(error) = state.ports.reject_client(&facts.raw, auth).await {
         return match error {
             RestAccessError::Http { status, detail } => {
                 ToolListReply::json(status, &DetailBody { detail: &detail })

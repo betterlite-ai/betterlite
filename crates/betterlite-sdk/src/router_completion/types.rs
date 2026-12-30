@@ -1,17 +1,26 @@
+pub mod timeout;
+
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_core::api::messages_context_clear::error::ContextManagementError;
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use thiserror::Error;
 
-use super::CountKind;
+use self::timeout::TimeoutError;
+use super::ports::CallCompaction;
+use super::{CountKind, RouterCompletion};
 use crate::call_setup::RequestMap;
 use crate::call_setup::correlation::ChatStream;
 use crate::call_wrapper::error::{CallError, CallErrorKind, plain_error};
+use crate::call_wrapper::response_headers::ResponseHeaders;
+use crate::call_wrapper::state::LoggingHandle;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Deployment {
@@ -20,8 +29,15 @@ pub struct Deployment {
     pub model_info: JsonObject,
 }
 
+// RouterRateLimitError's type and cooldown_time, which the route reads back for the error type and the retry-after header.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NoDeploymentFacts {
+    pub error_type: String,
+    pub cooldown_time: f64,
+}
+
 // num_retries is never replaced once B017's stamp set it; original is a MidStreamFallback envelope's original_exception.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, PartialEq, Error)]
 #[error("{}", class_message(.class))]
 pub struct RouterError {
     pub class: ErrorClass,
@@ -29,8 +45,16 @@ pub struct RouterError {
     pub num_retries: Option<i64>,
     // boxed to keep the error under result_large_err's 128-byte limit
     pub timeout: Option<Box<Json>>,
+    #[source]
+    pub routing_timeout: Option<Box<TimeoutError>>,
     pub failed_deployment_id: Option<String>,
     pub original: Option<Box<ErrorClass>>,
+    // boxed like timeout, for result_large_err's 128-byte limit
+    pub no_deployment: Option<Box<NoDeploymentFacts>>,
+    // the provider's headers the failed call answered with, boxed for the same limit
+    pub response_headers: Option<Box<ResponseHeaders>>,
+    // the polyfill error an attempt raised, which the fallback walk hands back as it was raised
+    pub context: Option<Box<ContextManagementError>>,
 }
 
 impl RouterError {
@@ -41,8 +65,12 @@ impl RouterError {
             kind: CallErrorKind::Normal,
             num_retries: None,
             timeout: None,
+            routing_timeout: None,
             failed_deployment_id: None,
             original: None,
+            no_deployment: None,
+            response_headers: None,
+            context: None,
         }
     }
 }
@@ -54,8 +82,12 @@ impl From<CallError> for RouterError {
             kind: error.kind,
             num_retries: error.num_retries,
             timeout: error.timeout.map(Box::new),
+            routing_timeout: None,
             failed_deployment_id: None,
             original: None,
+            no_deployment: None,
+            response_headers: error.response_headers,
+            context: None,
         }
     }
 }
@@ -116,6 +148,11 @@ pub trait SyncChunkStream: Send {
 #[async_trait]
 pub trait AsyncAttempt: Send + Sync {
     async fn call(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError>;
+
+    // An adapter that disables inner fallbacks needs the outer router to apply target overrides.
+    fn delegate_nested_fallbacks(&self) -> bool {
+        false
+    }
 }
 
 #[async_trait]
@@ -135,13 +172,42 @@ pub trait DeploymentSlot: Send {
     fn release(self: Box<Self>);
 }
 
-// (model group, messages, specific_deployment, request kwargs): Router.async_get_available_deployment's four inputs.
+// Router.async_get_available_deployment's inputs, plus the compaction handle only the async attempt passes
 pub struct Selection<'request>(
     pub &'request str,
     pub &'request Json,
     pub Option<&'request str>,
     pub &'request RequestMap,
+    pub Option<&'request UserAPIKeyAuth>,
+    pub Option<&'request dyn CallCompaction>,
 );
+
+// A pick and the request keys the route assigned while it picked, which Python's filters make in place on request_kwargs.
+pub struct Picked {
+    pub deployment: Deployment,
+    pub edits: RequestMap,
+}
+
+impl Picked {
+    // Completion callers lend the request's own messages list; the others lend a made-up turn or the embedding input, with no thinking block to strip.
+    pub fn apply(self, request: &mut RequestMap, messages: &mut Json) -> Deployment {
+        if let Some(edited) = self.edits.get("messages") {
+            messages.clone_from(edited);
+        }
+        request.extend(self.edits);
+        self.deployment
+    }
+}
+
+// litellm_logging_obj and the authenticated key: every attempt of one router call gets the ones the call was handed
+#[derive(Clone, Default)]
+pub struct AttemptScope {
+    pub logging: Option<LoggingHandle>,
+    pub caller: Option<Arc<UserAPIKeyAuth>>,
+}
+
+// The two calls _prompt_management_factory ends in, over the RouterCompletion that runs the factory.
+pub struct PromptCalls<'router>(pub &'router RouterCompletion, pub &'router AttemptScope);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RouterService {
@@ -157,15 +223,25 @@ pub struct StreamTakeover {
     pub hidden: JsonObject,
     pub slot: Option<Box<dyn DeploymentSlot>>,
     pub run: FallbackRun,
+    pub attempt: Arc<dyn AsyncAttempt>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct FallbackRun {
     pub request: RequestMap,
     pub fallbacks: Json,
     pub context_window_fallbacks: Json,
     pub content_policy_fallbacks: Json,
     pub include_fallback_errors: bool,
+    // the key authentication resolved for the call, which every hop's access and budget checks decide on
+    pub caller: Option<Arc<UserAPIKeyAuth>>,
+}
+
+// Router.fallbacks and context_window_fallbacks as update_settings left them, None where no runtime value replaced the startup one
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RouterChains {
+    pub fallbacks: Option<Json>,
+    pub context_window_fallbacks: Option<Json>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

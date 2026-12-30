@@ -1,3 +1,4 @@
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::errors::backend;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::team_repository::repository::{TeamDatabase, TeamRepository};
@@ -11,7 +12,7 @@ const ACCOUNTS_NAMED_SQL: &str = r#"SELECT "user_id" FROM "LiteLLM_UserTable" WH
 const KEYED_USER_SQL: &str = r#"SELECT 1 FROM "LiteLLM_UserTable" WHERE "user_id" = $1"#;
 
 // an email matches the way new_user matches one, case-insensitively, while an SSO subject is exact
-pub(crate) async fn users_named_by_member_value(
+pub async fn users_named_by_member_value(
     store: &PostgresStore,
     value: &str,
     take: Option<i64>,
@@ -68,13 +69,13 @@ pub(crate) async fn accounts_named_by_member_value(
 }
 
 pub(crate) async fn is_scim_managed_team(
-    store: &PostgresStore,
+    stores: &RoutedStores,
     team_id: &str,
 ) -> Result<bool, ScimMemberIdentityError> {
     let teams = TeamRepository {
         database: TeamDatabase {
-            db: store,
-            writer_db: store,
+            db: stores.read_target(),
+            writer_db: &stores.writer,
         },
         use_writer: false,
     };

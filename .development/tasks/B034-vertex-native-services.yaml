@@ -11,9 +11,9 @@ description: >-
   provider leaf. Use B1393's resolved GCS access context for each deployment and do not borrow
   a bucket or credential from a different model. Wire B1384 tuning to the fine-tuning operation
   family and B1388 RAG-vector/B1389 Discovery Engine search to B1064 execution and B1058 records.
-  Export B1385 RAG ingestion, B1386 Agent Engine config, B1368 Vertex native generateContent and
-  B1369 Interactions as typed provider capabilities. Supply B206 response-header projection to
-  Interactions. B3465 owns the RAG routes and B097 mounts them, and B3506, B3507 and B3508 (mounted by B8774 and, for B3507, B10527) own the public Google paths; Agent Engine chat is installed by
+  Export B1385 RAG ingestion, B1386 Agent Engine config and B1368 Vertex native generateContent
+  as typed provider capabilities. B1369's Interactions, with B206's response-header projection, are
+  bound to the interaction traits by B10583 and are not exported here. B3465 owns the RAG routes and B097 mounts them, and B3506, B3507 and B3508 (mounted by B8774 and, for B3507, B098) own the public Google paths; Agent Engine chat is installed by
   B031. No generic RAG, native Google or agent route is invented in this task.
   Integration uses the existing native files/batches APIs with the enterprise hook absent.
   Exercise POST /{provider}/v1/files, /v1/files and /files; GET and DELETE
@@ -34,7 +34,7 @@ description: >-
   and admin/nonadmin raw-cloud cases; compare upstream effects, response headers and exact error
   status/type/param/code. A managed-ID case must preserve OSS's missing-hook failure rather than
   fabricate managed resource metadata. Native capability tests cover ingestion upload-before-import,
-  wait_for_import=false doing no import RPC, generic operation rejection and native GenAI/Interactions
+  wait_for_import=false doing no import RPC, generic operation rejection and native GenAI
   dispatch. Allocate 250 binding lines, 190 native tests and 310 HTTP fixtures, cap 800. All
   decoders, JSONL state machines and settings tests remain in their implementation tasks.
 
@@ -43,6 +43,40 @@ description: >-
   and prepared.rs as they are.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes/embeddings.rs"
+    - "crates/betterlite-server/src/api/mcp_rest_tools/tests.rs"
+    - "crates/betterlite-server/src/app/mcp/rest/tools/listing/tests.rs"
+    - "crates/betterlite-server/src/app/mcp/rest/tools/logs/tests.rs"
+    - "crates/betterlite-server/src/api/batch_list_route/credentials/tests.rs"
+    - "crates/betterlite-server/src/api/batch_list_route/credentials/tests/**"
+    - "crates/betterlite-server/src/api/vector_store_routes.rs"
+    - "crates/betterlite-server/src/api/managed_file_routes/routing.rs"
+    - "crates/betterlite-server/src/api/file_upload_route/dispatch.rs"
+    - "crates/betterlite-server/src/api/file_read_route/retrieve.rs"
+    - "crates/betterlite-server/src/api/file_read_route/production/catalog.rs"
+    - "crates/betterlite-server/src/api/file_content_route/flow/routing.rs"
+    - "crates/betterlite-server/src/api/file_content_route/flow/answer.rs"
+    - "crates/betterlite-server/src/api/file_content_route/catalog.rs"
+    - "crates/betterlite-server/src/api/batch_list_route/credentials.rs"
+    - "crates/betterlite-server/src/api/batch_create_route/access.rs"
+    - "crates/betterlite-core/src/api/model_credentials.rs"
+    - "crates/betterlite-core/src/api/file_upload_routing/route.rs"
+    - "crates/betterlite-core/src/api/file_credentials/team.rs"
+    - "crates/betterlite-logging/src/gcs_mock/client.rs"
+    - "crates/betterlite-server/src/api/batch_create_route/provider.rs"
+    - "crates/betterlite-server/src/api/batch_list_route/dispatch.rs"
+    - "crates/betterlite-server/src/api/batch_list_route/transport.rs"
+    - "crates/betterlite-server/src/api/batch_read_routes/provider.rs"
+    - "crates/betterlite-server/src/api/batch_routes/provider.rs"
+    - "crates/betterlite-server/src/api/file_content_route/dispatch.rs"
+    - "crates/betterlite-server/src/api/file_content_route/open.rs"
+    - "crates/betterlite-server/src/api/file_read_route/production.rs"
+    - "crates/betterlite-server/src/api/file_upload_route/provider.rs"
+    - "crates/betterlite-server/src/api/managed_file_routes/native.rs"
+    - "crates/betterlite-server/src/api/vector_search_routes/sdk.rs"
+    - "crates/betterlite-vertex/src/vertex_files/targets.rs"
+    - "crates/betterlite-vertex/src/vertex_fine_tuning/execution/create.rs"
+    - "crates/betterlite-server/src/routes/managed_file.rs"
     - crates/betterlite-provider/Cargo.toml
     - crates/betterlite-provider/src/vertex_service_dispatch.rs
     - crates/betterlite-provider/src/vertex_service_dispatch/**
@@ -106,6 +140,8 @@ deviations:
     why: Open-source LiteLLM behaves this way without the enterprise hook, and betterlite builds no managed files (decision 2026-10-31).
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_files_endpoints/files_endpoints.py#L1558-L1584
 out_of_scope:
+  - "Vertex file metadata, batch listing, target-model listing and the batch gateway timezone and display IDs reading the live router catalog instead of startup rows (file_read_route/production/catalog.rs, batch_list_route/credentials.rs and dispatch.rs, vertex_service_dispatch/gateway.rs): B10691."
+  - "Team credential handoff to the Vertex batch create, read and cancel callers (batch_*/branches.rs), balanced file uploads (named credentials fill only fields the selected deployment lacks, the selected deployment's inline Vertex bucket, account and model reach the upload, provider error statuses such as 429 pass through, as LiteLLM does), Vertex fields in the vector search credential allowlist and caller-supplied Vertex credentials on vector store routes, and asynchronous credential loading in gcs_logger/auth.rs: B10684. Until then vector store routes reject caller-supplied Vertex credential fields."
   - B1368/B1369/B1371-B1377/B1383-B1389/B1393 own service callables and their declared records; the retained empty interactions initializer introduces no method.
   - B1032-B1034/B087, B1050/B1051/B1133/B086, B088 and B1067 own the routes invoked by these fixtures.
   - B3465/B097 (RAG), B3506/B3507/B3508 (native Google) and B4784 to B4787, B8589 and B8647 (agents) retain the public APIs; SDK PathLike/stream wrappers belong to B157-B161.
@@ -113,5 +149,5 @@ pitfalls:
   - Native GCS output conversion must not be mistaken for the unavailable enterprise-managed output-ID hook.
   - A batch cancel performs a second GET after its POST; returning the cancel body loses the observed job state.
   - RAG ingestion writes its upload before import; an import failure must not be described as an atomic rollback.
-budget: {max_changed_lines: 1500, max_new_expects: 0}
+budget: {max_changed_lines: 1800, max_new_expects: 0}
 review_level: security

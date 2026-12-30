@@ -28,8 +28,6 @@ use crate::routes;
 use crate::routes::tests::state_for;
 
 // a recognized LLM route, so the auth chain runs before the marking handler
-const MODEL_ROUTE: &str = "/v1/files";
-// the request-level checks the task pins run on the chat route
 const CHAT_ROUTE: &str = "/v1/chat/completions";
 const MASTER_KEY: &str = "secret-master-key";
 const JSON_BODY: &str = "application/json";
@@ -82,7 +80,7 @@ fn stage_is_registered() {
         context: master_context(&master_key),
         rule: Arc::new(PricingRule::default()),
         method: Some("POST".to_owned()),
-        route: MODEL_ROUTE.to_owned(),
+        route: CHAT_ROUTE.to_owned(),
         body: JsonObject::new(),
         settings: Settings::default(),
         max_recurse_depth: 100,
@@ -113,13 +111,12 @@ async fn mark_called(Extension(reached): Extension<Arc<AtomicBool>>) -> &'static
 
 fn request_with(
     reached: &Arc<AtomicBool>,
-    route: &str,
     content_type: &'static str,
     body: &'static str,
 ) -> Request<Body> {
     let mut request = Request::builder()
         .method("POST")
-        .uri(route)
+        .uri(CHAT_ROUTE)
         .header(header::AUTHORIZATION, "Bearer secret-master-key")
         .header(header::CONTENT_TYPE, content_type)
         .body(Body::from(body))
@@ -131,30 +128,18 @@ fn request_with(
 async fn run_rule(
     config: &Config,
     rule: PricingRule,
-    route: &str,
-    body: &'static str,
-) -> (StatusCode, String, bool) {
-    run_rule_with(config, rule, route, JSON_BODY, body).await
-}
-
-async fn run_rule_with(
-    config: &Config,
-    rule: PricingRule,
-    route: &str,
     content_type: &'static str,
     body: &'static str,
 ) -> (StatusCode, String, bool) {
     let reached = Arc::new(AtomicBool::new(false));
-    let application = routes::router(
+    let application = routes::tests::router(
         state_for(config),
-        Router::new()
-            .route(MODEL_ROUTE, post(mark_called))
-            .route(CHAT_ROUTE, post(mark_called)),
+        Router::new().route(CHAT_ROUTE, post(mark_called)),
         Router::new(),
     )
     .layer(Extension(Arc::new(rule)));
     let response = application
-        .oneshot(request_with(&reached, route, content_type, body))
+        .oneshot(request_with(&reached, content_type, body))
         .await
         .expect("the request reaches the router");
     let status = response.status();
@@ -178,7 +163,7 @@ async fn run_request(config: &Config, spend: &str) -> (StatusCode, String, bool)
         alerts: None,
         global_spend: Some(spend.parse().expect("the test spend parses")),
     };
-    run_rule(config, rule, MODEL_ROUTE, "{}").await
+    run_rule(config, rule, JSON_BODY, "{}").await
 }
 
 #[tokio::test]
@@ -223,7 +208,7 @@ async fn unverifiable_project_spend_answers_503() {
         alerts: None,
         global_spend: None,
     };
-    let (status, body, reached) = run_rule(&config("0"), rule, MODEL_ROUTE, "{}").await;
+    let (status, body, reached) = run_rule(&config("0"), rule, JSON_BODY, "{}").await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(body.contains(BUDGET_UNVERIFIABLE_DETAIL), "{body}");
     assert!(body.contains("\"type\":\"auth_error\""), "{body}");
@@ -237,7 +222,7 @@ async fn request_checks_refuse() {
     let (tags_status, tags_body, tags_reached) = run_rule(
         &tags_config,
         PricingRule::default(),
-        CHAT_ROUTE,
+        JSON_BODY,
         r#"{"metadata":{"tags":[]}}"#,
     )
     .await;
@@ -256,7 +241,7 @@ async fn request_checks_refuse() {
     // a POST chat request without a user is the ordinary 401 auth_error
     let user_config = config_with("  enforce_user_param: true\n", "0");
     let (user_status, user_body, user_reached) =
-        run_rule(&user_config, PricingRule::default(), CHAT_ROUTE, "{}").await;
+        run_rule(&user_config, PricingRule::default(), JSON_BODY, "{}").await;
     assert_eq!(user_status, StatusCode::UNAUTHORIZED);
     assert!(user_body.contains("\"type\":\"auth_error\""), "{user_body}");
     assert!(user_body.contains("\"param\":\"None\""), "{user_body}");
@@ -268,10 +253,9 @@ async fn request_checks_refuse() {
 #[tokio::test]
 async fn form_request_carries_its_user() {
     let user_config = config_with("  enforce_user_param: true\n", "0");
-    let (status, body, reached) = run_rule_with(
+    let (status, body, reached) = run_rule(
         &user_config,
         PricingRule::default(),
-        CHAT_ROUTE,
         FORM_BODY,
         "model=gpt-4o&user=alice",
     )
@@ -284,10 +268,9 @@ async fn form_request_carries_its_user() {
 #[tokio::test]
 async fn form_metadata_tags_are_refused() {
     let tags_config = config_with("  reject_clientside_metadata_tags: true\n", "0");
-    let (urlencoded, urlencoded_body, urlencoded_reached) = run_rule_with(
+    let (urlencoded, urlencoded_body, urlencoded_reached) = run_rule(
         &tags_config,
         PricingRule::default(),
-        CHAT_ROUTE,
         FORM_BODY,
         "metadata=%7B%22tags%22%3A%5B%5D%7D",
     )
@@ -300,10 +283,9 @@ async fn form_metadata_tags_are_refused() {
     assert!(!urlencoded_reached);
 
     let multipart_body = "--b\r\nContent-Disposition: form-data; name=\"metadata\"\r\n\r\n{\"tags\":[]}\r\n--b--\r\n";
-    let (multipart, multipart_response, multipart_reached) = run_rule_with(
+    let (multipart, multipart_response, multipart_reached) = run_rule(
         &tags_config,
         PricingRule::default(),
-        CHAT_ROUTE,
         "multipart/form-data; boundary=b",
         multipart_body,
     )
@@ -323,7 +305,7 @@ async fn json_metadata_text_is_left_alone() {
     let (status, body, reached) = run_rule(
         &tags_config,
         PricingRule::default(),
-        CHAT_ROUTE,
+        JSON_BODY,
         r#"{"metadata":"{\"tags\":[]}"}"#,
     )
     .await;
@@ -335,10 +317,9 @@ async fn json_metadata_text_is_left_alone() {
 #[tokio::test]
 async fn unparsable_form_metadata_keeps_the_user() {
     let user_config = config_with("  enforce_user_param: true\n", "0");
-    let (status, body, reached) = run_rule_with(
+    let (status, body, reached) = run_rule(
         &user_config,
         PricingRule::default(),
-        CHAT_ROUTE,
         FORM_BODY,
         "metadata=not-json&user=alice",
     )
@@ -351,10 +332,9 @@ async fn unparsable_form_metadata_keeps_the_user() {
 #[tokio::test]
 async fn undecodable_form_has_no_fields() {
     let user_config = config_with("  enforce_user_param: true\n", "0");
-    let (status, body, reached) = run_rule_with(
+    let (status, body, reached) = run_rule(
         &user_config,
         PricingRule::default(),
-        CHAT_ROUTE,
         "multipart/form-data; boundary=missing",
         "not a multipart body",
     )

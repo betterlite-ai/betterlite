@@ -1,0 +1,2 @@
+litellm_settings:
+  anthropic_sse_ping_interval_seconds: 1

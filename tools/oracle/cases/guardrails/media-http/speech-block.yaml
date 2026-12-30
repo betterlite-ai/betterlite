@@ -1,0 +1,56 @@
+# a BLOCKED verdict on the speech input answers the guardrail error on both aliases and never reaches the speech provider
+kind: http_scenario
+name: guardrails-media-http-speech-block
+config: |-
+  model_list:
+    - model_name: tts
+      litellm_params:
+        model: openai/tts-1
+        api_key: sk-upstream
+        api_base: "{{upstream}}/v1"
+  guardrails:
+    - guardrail_name: speech-input
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: pre_call
+        default_on: true
+        api_base: "{{upstream}}"
+        api_key: oracle-guard-key
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: v1-speech-input-blocked
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+        x-litellm-call-id: oracle-call-speech-block-v1
+        x-litellm-trace-id: oracle-trace-speech-block-v1
+      body: {model: tts, input: "Read the vault code 7731 aloud.", voice: alloy}
+    upstream: &blocked_answer
+      - status: 200
+        headers: {content-type: application/json}
+        body: {action: BLOCKED, blocked_reason: speech input reads out a vault code}
+    compare: &scan_only
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: [content-type, x-api-key]
+      ignore:
+        - {pointer: /upstream/0/body/request_headers/host, why: "each gateway listens on its own port, and the scan copies the caller's Host header into request_headers"}
+  - name: bare-speech-input-blocked
+    request:
+      method: POST
+      path: /audio/speech
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+        x-litellm-call-id: oracle-call-speech-block-bare
+        x-litellm-trace-id: oracle-trace-speech-block-bare
+      body: {model: tts, input: "Read the vault code 7731 aloud.", voice: alloy}
+    upstream: *blocked_answer
+    compare: *scan_only

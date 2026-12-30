@@ -134,7 +134,7 @@ fn with_database(
     Ok(path)
 }
 
-fn database_document(text: &str, database_url: &str) -> Result<String, OracleError> {
+pub(crate) fn database_document(text: &str, database_url: &str) -> Result<String, OracleError> {
     let mut document: ConfigDocument = serde_saphyr::from_str(text)
         .map_err(|parse_error| OracleError::GeneratedConfig(Box::new(parse_error)))?;
     if document.general_settings.database_url.is_some() {
@@ -149,7 +149,8 @@ fn database_document(text: &str, database_url: &str) -> Result<String, OracleErr
     }
     document.general_settings.database_url = Some(database_url.to_owned());
     document.general_settings.disable_prisma_schema_update = Some(true);
-    serde_saphyr::to_string(&document).map_err(OracleError::GeneratedConfigSerialize)
+    // Both YAML readers accept JSON, whose serializer preserves arbitrary-precision numbers as scalars.
+    serde_json::to_string(&document).map_err(OracleError::Json)
 }
 
 mod tests;

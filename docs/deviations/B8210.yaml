@@ -1,7 +1,7 @@
 task: B8210
 deviations:
   - what: The initializer returns DecisionModelArgs and the hook registry retains them for class construction.
-    why: B3682 registers the callback once. B10300's ClassPorts still lacks the router and SDK decisions port, so the server returns ClassBuildError::NotBuilt at startup until that port is available.
+    why: B3682 registers the callback once, and B10601 builds the class from the retained args over ClassPorts' decisions slot.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/decision_model/__init__.py#L72-L92
   - what: Invalid check shapes that reach initialization receive a Rust startup error with the LiteLLM prefix.
     why: B3662 decodes individual checks before the initializer runs. The remaining shape errors have no Pydantic validation details.

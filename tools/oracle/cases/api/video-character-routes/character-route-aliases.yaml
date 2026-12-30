@@ -1,0 +1,112 @@
+kind: http_scenario
+name: character-route-aliases
+config: |-
+  model_list:
+    - model_name: m1
+      litellm_params:
+        model: openai/sora-2
+        api_base: "{{upstream}}/v1"
+        api_key: sk-upstream
+      model_info: {id: dep1}
+  general_settings: {master_key: sk-test, completion_model: m1}
+  router_settings: {num_retries: 0}
+env: {}
+steps:
+  - name: versioned-create
+    request:
+      method: POST
+      path: /v1/videos/characters
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: video, filename: star.mp4, content_type: video/mp4, text: movie bytes}
+          - {name: name, text: hero}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: char_abc, object: character, created_at: 12, name: hero}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: short-create
+    request:
+      method: POST
+      path: /videos/characters
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: video, filename: star.mp4, content_type: video/mp4, text: movie bytes}
+          - {name: name, text: hero}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: char_abc, object: character, created_at: 12, name: hero}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: versioned-get
+    request:
+      method: GET
+      path: /v1/videos/characters/char_1
+      headers: {authorization: Bearer sk-test}
+      body: null
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: char_abc, object: character, created_at: 12, name: hero}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: short-get
+    request:
+      method: GET
+      path: /videos/characters/char_1
+      headers: {authorization: Bearer sk-test}
+      body: null
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: char_abc, object: character, created_at: 12, name: hero}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: post-to-get
+    request:
+      method: POST
+      path: /v1/videos/characters/char_1
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: video, filename: star.mp4, content_type: video/mp4, text: movie bytes}
+          - {name: name, text: hero}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - name: short-post-to-get
+    request:
+      method: POST
+      path: /videos/characters/char_1
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: video, filename: star.mp4, content_type: video/mp4, text: movie bytes}
+          - {name: name, text: hero}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

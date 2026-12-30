@@ -88,6 +88,28 @@ description: >-
   hosted_vllm/decider}`; compare status, the body and the upstream path and body.
 scope:
   paths:
+    - "crates/betterlite-python/src/router_call/assembly.rs"
+    - "crates/betterlite-python/src/router_call/assembly/ports.rs"
+    - "crates/betterlite-python/src/router_call/assembly/ports/config.rs"
+    - "crates/betterlite-server/src/app/inference/router_completion/inputs.rs"
+    - "crates/betterlite-router/src/fallback_plans/chains.rs"
+    - "crates/betterlite-router-ports/src/completion_ports/tests/support.rs"
+    - "crates/betterlite-router-ports/src/completion_ports/successors/walk.rs"
+    - "crates/betterlite-router-ports/src/call_ports/tests/support.rs"
+    - "crates/betterlite-router-ports/src/call_ports/call_types/search.rs"
+    - "crates/betterlite-router-ports/src/completion_ports/chains.rs"
+    - "crates/betterlite-router-ports/src/completion_ports/fallback_helpers.rs"
+    - "crates/betterlite-router-ports/src/completion_ports/fallback_support.rs"
+    - "crates/betterlite-router-ports/src/completion_ports/fallbacks.rs"
+    - "crates/betterlite-router-ports/src/completion_ports/successors.rs"
+    - "crates/betterlite-router-ports/src/completion_ports/tests/walks.rs"
+    - "crates/betterlite-router-ports/src/router_source.rs"
+    - "crates/betterlite-sdk/src/router_completion/types.rs"
+    - "crates/betterlite-sdk/src/router_completion/types/timeout.rs"
+    - "crates/betterlite-server/src/app/inference/user_router/error.rs"
+    - "crates/betterlite-server/src/app/inference/router_calls.rs"
+    - "crates/betterlite-server/src/app/inference/router_calls/ports.rs"
+    - "crates/betterlite-router/src/routing_timeouts/error.rs"
     - crates/betterlite-server/src/api/rerank_routes.rs
     - crates/betterlite-server/src/api/rerank_routes/handler.rs
     - crates/betterlite-server/src/api/rerank_routes/failure.rs
@@ -141,6 +163,7 @@ dod:
     proof: [regressions]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^api::rerank_routes::/) | test(/^app::inference::route_ports::/) | test(/^app::inference::search_routes::/) | test(/^app::inference::user_router::/) | test(/^search_tool_routing::/)'
   commands:
     - id: rerank-branch
       why: The rerank handler ignores user_config, keeps it in the args, or calls the proxy's router or the SDK.
@@ -168,6 +191,7 @@ oracle_cases:
   - tools/oracle/cases/routing/user-config-ops/systemone-user-router.yaml
 deviations: []
 out_of_scope:
+  - "Decoding request fallback objects beyond a plain model list (the first key of each object, key order through serde_json::Value, keys such as messages that are not targets) and the memory the order cache keeps per alias: B10673."
   - "The user router itself (key filter, the os.environ/ and Redis refusals, the config load, the build), UserRouterSource and the core port: B10467. The MessagesCallSteps routes: B10433. Pass-through and vector store search and create: B10458. Video and containers: B10459. Vector store update: B10484."
   - "Batches, files, fine-tuning and the A2A send: their handlers run common_processing_pre_call_logic and then call the router or the SDK themselves, never route_request (batches_endpoints/endpoints.py L263-L490, openai_files_endpoints/files_endpoints.py L1060-L1180, fine_tuning_endpoints/endpoints.py L125-L175, agent_endpoints/a2a_endpoints.py L782-L880), so user_config never reaches the branch there."
   - "The other route_request branches of the search and decisions dispatch (override merge, model not found): B8634 as it is written."

@@ -6,7 +6,8 @@ use betterlite_db::database_availability::policy::AllowRequestsOnOutage;
 use rstest::rstest;
 
 use crate::loader::{ConfigError, ConfigLoader};
-use crate::sections::auth_errors::Settings;
+use crate::sections::auth_errors::{Settings, parse_key_identity};
+use crate::sections::settings::JsonValue;
 use crate::types::Config;
 
 fn load(source: &str) -> Result<Config, ConfigError> {
@@ -99,6 +100,28 @@ fn invalid_boolean_rejected(#[case] setting: &str) {
     let outcome = load(&format!("litellm_settings:\n  {setting}\n"));
     assert!(
         matches!(outcome, Err(ConfigError::Yaml { .. })),
+        "{outcome:?}"
+    );
+}
+
+#[rstest]
+#[case::on("true", true)]
+#[case::off("false", false)]
+fn stored_key_identity_reads_the_bool(#[case] raw: &str, #[case] expected: bool) {
+    let value: JsonValue = serde_json::from_str(raw).unwrap();
+    assert_eq!(parse_key_identity(&value).unwrap(), expected);
+}
+
+// the file refuses the same values, so a stored one of another type keeps the running flag
+#[rstest]
+#[case::text(r#""yes-please""#)]
+#[case::number("1")]
+#[case::list("[true]")]
+fn stored_key_identity_of_another_type_is_refused(#[case] raw: &str) {
+    let value: JsonValue = serde_json::from_str(raw).unwrap();
+    let outcome = parse_key_identity(&value);
+    assert!(
+        matches!(outcome, Err(ConfigError::InvalidScalar { .. })),
         "{outcome:?}"
     );
 }

@@ -61,6 +61,7 @@ scope:
     - crates/betterlite-guardrails/src/enkryptai/tests.rs
     - crates/betterlite-guardrails/src/javelin.rs
     - crates/betterlite-guardrails/src/javelin/tests.rs
+    - crates/betterlite-guardrails/src/enkryptai/tests/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/aim/aim.py#L105-L464
@@ -99,7 +100,7 @@ deviations: []
 out_of_scope:
   - "Running the four iterators here on real streams: B10309."
   - "The legacy aporia callback built from callbacks: [aporia]: B107."
-  - "CustomCode, the one kind left in the NotBuilt list after this task: B10330 and B10331."
+  - "CustomCode, which stays in the NotBuilt list: B10330 and B10331. DecisionModel: B10601."
 pitfalls:
   - "AIM's moderation hook calls the same endpoint as pre_call with hook \"moderation\"; keep the hook name LiteLLM sends."
   - "Cato's pre_call returns the data it rewrote, so write it back through PreCallOutcome as LiveCallback expects."

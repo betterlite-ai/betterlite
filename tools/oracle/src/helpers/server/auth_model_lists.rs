@@ -146,6 +146,7 @@ fn all_fallbacks(case: &AllFallbacks) -> serde_json::Value {
         context_window_fallbacks: configured.context_window_fallbacks.clone(),
         content_policy_fallbacks: configured.content_policy_fallbacks.clone(),
         max_fallbacks: 0,
+        expose_router_debug_in_errors: false,
     });
     let (fallbacks, warnings) = captured(&|| {
         get_all_fallbacks(

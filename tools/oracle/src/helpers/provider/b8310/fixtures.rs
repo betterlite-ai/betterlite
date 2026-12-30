@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use betterlite_config::sections::hosted_platform_keys::{Environment, Settings as SectionSettings};
+use betterlite_config::sections::hosted_platform_keys::Settings as SectionSettings;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, LogRecord, LogSink, PrePostEnv,
 };
@@ -13,10 +13,16 @@ use betterlite_logging::logging_state::correlation::{
 use betterlite_logging::logging_state::{LoggingInit, LoggingState};
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_provider::hosted_platform_dispatch::call::CompletionCall;
+use betterlite_provider::hosted_platform_dispatch::credentials::resolve;
 use betterlite_provider::hosted_platform_dispatch::handler::{ChatCompletionHandler, HandlerError};
+use betterlite_provider::provider::credentials::{Passed, Purpose, Resolved};
 use betterlite_redact::secret::Redactor;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use chrono::DateTime;
 use secrecy::SecretString;
+use tokio::runtime::Runtime;
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::input::Case;
 
@@ -72,31 +78,41 @@ pub(super) fn environment(case: &Case) -> BTreeMap<String, String> {
         .collect()
 }
 
-// the section values a loader builds from the environment and litellm_settings
-pub(super) fn section_settings(case: &Case, env: &BTreeMap<String, String>) -> SectionSettings {
-    let nonempty = |value: Option<&String>| value.filter(|text| !text.is_empty()).cloned();
+// the section values a loader builds from litellm_settings
+pub(super) fn section_settings(case: &Case) -> SectionSettings {
+    let globals = &case.globals;
+    let text = |value: Option<&String>| value.filter(|given| !given.is_empty()).cloned();
+    let secret = |value: Option<&String>| text(value).map(SecretString::from);
     SectionSettings {
-        api_base: nonempty(case.globals.api_base.as_ref()),
-        api_key: nonempty(case.globals.api_key.as_ref()).map(SecretString::from),
+        api_base: text(globals.api_base.as_ref()),
+        api_key: secret(globals.api_key.as_ref()),
         headers: None,
-        groq_key: nonempty(case.globals.groq_key.as_ref()).map(SecretString::from),
-        cloudflare_api_key: nonempty(case.globals.cloudflare_api_key.as_ref())
-            .map(SecretString::from),
-        environment: Environment {
-            groq_api_key: env.get("GROQ_API_KEY").cloned().map(SecretString::from),
-            groq_api_base: env.get("GROQ_API_BASE").cloned(),
-            cloudflare_api_key: env
-                .get("CLOUDFLARE_API_KEY")
-                .cloned()
-                .map(SecretString::from),
-            cloudflare_api_base: env.get("CLOUDFLARE_API_BASE").cloned(),
-            cloudflare_account_id: env.get("CLOUDFLARE_ACCOUNT_ID").cloned(),
-            fireworks_ai_api_key: env
-                .get("FIREWORKS_AI_API_KEY")
-                .cloned()
-                .map(SecretString::from),
-        },
+        groq_key: secret(globals.groq_key.as_ref()),
+        cloudflare_api_key: secret(globals.cloudflare_api_key.as_ref()),
     }
+}
+
+// the credential step the gateway runs before the arm, over the case's environment as an environment-only reader
+pub(super) fn credentials(
+    runtime: &Runtime,
+    case: &Case,
+    purpose: Purpose,
+    passed: Passed<'_>,
+    settings: &SectionSettings,
+) -> Result<Resolved, Box<HelperError>> {
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(environment(case))),
+    };
+    runtime
+        .block_on(resolve(
+            case.provider.platform(),
+            purpose,
+            passed,
+            settings,
+            &secrets,
+        ))
+        .map_err(|error| super::input_failure(error.to_string()))
 }
 
 pub(super) struct Recorder {

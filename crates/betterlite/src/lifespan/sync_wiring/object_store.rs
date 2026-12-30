@@ -8,20 +8,25 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::key_user_writes::retry::WriteClock;
 use betterlite_db::search_tools::convert::tool::SearchTool;
 use betterlite_db::tool_spend::RetryPause;
+use betterlite_openai::api::vector_store_records::records::pydantic::LiteLlmManagedVectorStoreIndex;
+use betterlite_openai::api::vector_store_records::records::vector::LiteLlmManagedVectorStore;
 use betterlite_prompts::registry::prompt_endpoint_contracts::rows::PromptRow;
-use betterlite_server::server_registries::PassThroughState;
 use betterlite_server_ops::cache_settings_update::manager::{CacheReinit, CacheSettingsManager};
 use betterlite_server_ops::hooks::mcp_semantic_filter::SemanticFilterRuntime;
 use betterlite_server_ops::periodic_reloads::sources::ReloadSources;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
+use betterlite_server_ops::server_registries::PassThroughState;
+use betterlite_server_ops::server_registries::mcp::McpRegistry;
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::values::SyncValues;
 use crate::db_config_overlay::route_installer::PassThroughLoad;
 use crate::db_config_overlay::runtime_sink::ProxyLoggingFailureSink;
 use crate::db_config_overlay::state::OverlayState;
+use crate::db_object_sync::mcp::McpDatabase;
 use crate::db_object_sync::object_rows::DatabaseObjectRows;
-use crate::db_object_sync::ports::{DbObjectStore, DbObjectStoreError};
+use crate::db_object_sync::object_rows::vector_rows::vector_rows_from_db;
+use crate::db_object_sync::ports::{DbObjectStore, DbObjectStoreError, McpSync};
 use crate::db_object_sync::settings_reloads::secret_manager::SelectingSecretManager;
 use crate::db_object_sync::settings_reloads::semantic_filter::SemanticFilterSlotReload;
 use crate::db_object_sync::settings_reloads::websearch::WebsearchCallbacks;
@@ -33,6 +38,7 @@ use crate::deployment_sync::ports::DatabaseHandle;
 
 // The object loaders, the settings reloads, the pass-through load and the cached param read, each behind its own crate
 pub struct DatabaseObjectStore {
+    pub mcp: McpDatabase,
     pub rows: DatabaseObjectRows,
     pub reloads: DatabaseSettingsReloads<LocalMemoryOps>,
     pub pass_through: PassThroughLoad,
@@ -42,6 +48,10 @@ pub struct DatabaseObjectStore {
 // each future is boxed so the loaders' async chains stay out of this layout and under rustc's query depth limit
 #[async_trait]
 impl DbObjectStore for DatabaseObjectStore {
+    fn mcp(&self) -> Option<&dyn McpSync> {
+        Some(&self.mcp)
+    }
+
     async fn sync_guardrails_from_db(&self) {
         Box::pin(self.rows.sync_guardrails_from_db()).await;
     }
@@ -52,6 +62,18 @@ impl DbObjectStore for DatabaseObjectStore {
 
     async fn sync_attachments_from_db(&self) -> Result<(), DbObjectStoreError> {
         Box::pin(self.rows.sync_attachments_from_db()).await
+    }
+
+    async fn vector_stores_from_db(
+        &self,
+    ) -> Result<Vec<LiteLlmManagedVectorStore>, DbObjectStoreError> {
+        Box::pin(vector_rows_from_db(&self.rows)).await
+    }
+
+    async fn vector_indexes_from_db(
+        &self,
+    ) -> Result<Vec<LiteLlmManagedVectorStoreIndex>, DbObjectStoreError> {
+        Box::pin(vector_rows_from_db(&self.rows)).await
     }
 
     async fn get_all_agents_from_db(&self) -> Result<Vec<AgentResponse>, DbObjectStoreError> {
@@ -123,6 +145,7 @@ pub struct ReloadInputs {
 }
 
 pub struct StoreInputs<'inputs> {
+    pub mcp: Arc<McpRegistry>,
     pub values: &'inputs SyncValues,
     pub database: &'inputs DatabaseHandle,
     pub overlay: &'inputs Arc<AsyncMutex<OverlayState>>,
@@ -159,6 +182,7 @@ pub fn settings_reloads(
         websearch: inputs.websearch,
         semantic_filter: inputs.semantic_filter,
         semantic_filter_router: inputs.semantic_filter_router,
+        tracebacks: values.tracebacks.clone(),
     })
 }
 
@@ -171,6 +195,10 @@ pub fn object_store(inputs: StoreInputs<'_>) -> DatabaseObjectStore {
         inputs.reloads,
     );
     DatabaseObjectStore {
+        mcp: McpDatabase {
+            registry: inputs.mcp,
+            store: Arc::clone(&inputs.database.store),
+        },
         rows: inputs.rows,
         reloads,
         pass_through: PassThroughLoad {

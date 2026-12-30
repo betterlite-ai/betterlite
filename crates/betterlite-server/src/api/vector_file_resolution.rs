@@ -62,7 +62,7 @@ pub(super) struct KeyFacts {
 }
 
 // A header as starlette decodes it (latin-1, first value), the reading B10059's provider getter uses.
-fn header_text(headers: &HeaderMap, name: &str) -> Option<String> {
+pub(super) fn header_text(headers: &HeaderMap, name: &str) -> Option<String> {
     headers.get(name).map(|value| {
         value
             .as_bytes()
@@ -73,7 +73,7 @@ fn header_text(headers: &HeaderMap, name: &str) -> Option<String> {
 }
 
 // starlette's query_params.get: the last value carrying the name, and None when the name is absent.
-fn last_query_value(query: Option<&str>, name: &str) -> Option<String> {
+pub(super) fn last_query_value(query: Option<&str>, name: &str) -> Option<String> {
     let mut found = None;
     for (key, value) in form_urlencoded::parse(query?.as_bytes()) {
         if key == name {

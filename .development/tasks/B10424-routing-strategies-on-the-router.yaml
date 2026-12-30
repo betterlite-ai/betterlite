@@ -21,7 +21,7 @@ description: >-
 
 
   The services. In the server, build each service once over the routing value store
-  (routing/routing_value_store.rs local_store and shared_store, the router cache's memory and Redis tiers): the
+  (betterlite-router's routing_value_store::local_store, which B10616 moves there from the server, and routing/routing_value_store.rs shared_store: the router cache's memory and Redis tiers): the
   least-busy one with least_busy::build, the latency one with latency_observations::latency_settings, usage v1 over
   the same store, v2 with usage_v2_accounting::resolve, cost with CostRouter::new over the stored windows. Build a
   service for the configured routing_strategy and for each routing group whose strategy needs one (B323's groups,
@@ -30,8 +30,21 @@ description: >-
   crates/betterlite-server/src/routing/router_core/strategy_state.rs (a new file; declare it in router_core.rs), built
   once per process and reachable from ServerState the way B10403 reaches the cooldown service (through
   io_token_limits::Runtime or a field of the same kind), and hand them to RouterServices through
-  `with_strategy_state` in routing/router_core.rs; B8630's router_completion assembly passes it. The v2 pre-call
-  check B364 runs through B8630's pre-call adapter reads the same UsageV2Accounting.
+  `with_strategy_state` in routing/router_core.rs; B10548's router_completion assembly passes it to the RouterServices
+  B10544's startup_services builds.
+
+
+  The v2 pre-call check. Of the selectors LiteLLM registers, only LowestTPMLoggingHandler_v2 has a pre-call check
+  (lowest_tpm_rpm_v2.py L101-L176), run from routing_strategy_pre_call_checks and its async twin (router.py
+  L8631-L8695), and only the top-level strategy registers one: routing groups build theirs with
+  register_callbacks=False (L1509-L1512). In strategy_state.rs write `UsageV2PreCall`, betterlite-router's
+  DeploymentPreCallCheck over the v2 service: async_check calls UsageV2Accounting::pre_call and check calls
+  pre_call_now, each mapping RpmLimitExceeded to PreCallError::RateLimited with the deployment id and 429, so B364's
+  run_async cools the deployment. B10548's assembly leaves the pre-call adapter's `checks` empty; put this check
+  there when the configured routing_strategy is usage-based-routing-v2, built over the same UsageV2Accounting the
+  strategy arm reads. Tests in routing::router_core::strategy_state named `v2_pre_call_`: with v2 configured the list
+  holds the check and a deployment at its rpm limit fails it with a rate limit; with simple-shuffle, or with v2 only on
+  a routing group, the list is empty.
 
 
   Tests. In betterlite-router, strategy tests named `stateful_` (strategy/tests.rs, which B10425 adds): each arm
@@ -68,8 +81,11 @@ dod:
     The server builds each needed strategy service once over the router cache, for the configured strategy and the
     routing groups, and RouterCompletion's selection reads them.
   proof: [state-tests, selection-tests]
+- text: With usage-based-routing-v2 as the router's strategy, the pre-call adapter runs the v2 rpm check over the strategy's own service, and no other strategy adds one.
+  proof: [v2-pre-call-tests]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^strategy::/) | test(/^router_core::/) | test(/^routing::router_core::/) | test(/^routing::io_token_limits::/) | test(/^app::inference::router_completion::/)'
   commands:
   - id: strategy-tests
     why: A strategy arm still reads cold state when its service holds data.
@@ -80,6 +96,9 @@ checks:
   - id: selection-tests
     why: RouterCompletion's selection ignores the state a service holds.
     run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_completion::tests::strategy_seeded_/)'
+  - id: v2-pre-call-tests
+    why: The v2 rpm pre-call check is missing, runs for a routing group or reads a second service.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::router_core::strategy_state::tests::v2_pre_call_/)'
   - id: regressions
     why: The new accessors or services broke a router, strategy or server routing test.
     run: >-

@@ -1,13 +1,13 @@
 id: B10440
 milestone: M8 platform
 title: Key events write, rotate, rename and delete virtual keys in the selected secret manager when store_virtual_keys is on
-status: todo
+status: done
 depends_on: [B10439, B8610]
 file: tasks/B10440-stored-virtual-keys.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4372

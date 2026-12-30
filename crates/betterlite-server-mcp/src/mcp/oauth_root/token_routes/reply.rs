@@ -1,10 +1,10 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
+use betterlite_error::envelope::DetailBody;
 use betterlite_mcp::gateway_token::support::reply::{TokenBody, TokenReply};
 
 use crate::mcp::oauth_browser::reply::{append_named, oauth_error_response};
-use crate::mcp::oauth_routes::Detail;
 use crate::mcp::oauth_routes::ports::FlowError;
 
 use super::SERVER_NOT_FOUND;
@@ -12,7 +12,7 @@ use super::SERVER_NOT_FOUND;
 pub(super) fn server_not_found() -> Response {
     (
         StatusCode::NOT_FOUND,
-        Json(Detail {
+        Json(DetailBody {
             detail: SERVER_NOT_FOUND,
         }),
     )
@@ -22,7 +22,7 @@ pub(super) fn server_not_found() -> Response {
 pub(super) fn flow_error_response(error: FlowError) -> Response {
     (
         error.status,
-        Json(Detail {
+        Json(DetailBody {
             detail: error.detail,
         }),
     )

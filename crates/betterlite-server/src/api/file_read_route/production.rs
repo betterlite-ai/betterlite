@@ -23,6 +23,8 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_provider::api::file_provider_selection::{
     FileProviderConfig, file_config_selection,
 };
+use betterlite_redact::secret::Redactor;
+use betterlite_vertex::studio_files::RequestParams;
 use chrono::Utc;
 use thiserror::Error;
 use uuid::Uuid;
@@ -33,15 +35,22 @@ use super::ports::{
     FileReadFailure, FileReadHooks, FileReadSdk, FileReadState, FileReply, Operation, ReadCall,
     ReadKey,
 };
+use crate::api::managed_file_routes::native::{
+    AdapterError, NativeFiles, SYSTEM, native_name, vertex_file,
+};
 use crate::pre_call_step::{PreCallSettings, PreCallStep};
+use crate::server::chat_setup::vertex_embedding::credential_parts;
 use crate::state::shared::Shared;
+use betterlite_provider::vertex_service_dispatch::files::{FileOperation, file_deployment};
+use betterlite_vertex::token_cache::CredentialCache;
+use std::collections::BTreeMap;
 
 pub(crate) mod catalog;
 
 pub(crate) type ProductionState = FileReadState<ConfigCatalog, ConfigGrants>;
 
 #[cfg_attr(test, mutants::skip)]
-pub(crate) fn state(config: &Config, shared: &Shared) -> ProductionState {
+pub(crate) fn state(config: &Config, shared: &Shared, redactor: Arc<Redactor>) -> ProductionState {
     // LiteLLM leaves llm_router None when the model list is empty, and every router-based branch answers for that
     let catalog = (!config.model_list.is_empty()).then(|| {
         Arc::new(ConfigCatalog {
@@ -51,20 +60,9 @@ pub(crate) fn state(config: &Config, shared: &Shared) -> ProductionState {
     FileReadState {
         pre_call: Arc::new(PreCallStep::<ReadKey>::standalone(
             PreCallSettings::default(),
+            redactor,
         )),
-        sdk: Arc::new(ServerSdk {
-            reads: FileProviderRead {
-                dispatch: ServerReadDispatch {
-                    files: FilesApi {
-                        transport: shared.client.clone(),
-                        boundaries: Uuid::new_v4,
-                    },
-                },
-                settings: config.sections.resource_sdk_settings.clone(),
-                clock: || Utc::now().fixed_offset(),
-                call_ids: Uuid::new_v4,
-            },
-        }),
+        sdk: Arc::new(server_sdk(config, shared)),
         catalog,
         grants: Arc::new(ConfigGrants {
             max_recurse_depth: config.sections.database_reencryption.max_recurse_depth,
@@ -79,19 +77,46 @@ pub(crate) fn state(config: &Config, shared: &Shared) -> ProductionState {
     }
 }
 
-pub(super) struct ServerSdk {
-    reads: FileProviderRead<ServerReadDispatch>,
+pub(super) fn server_sdk(config: &Config, shared: &Shared) -> ServerSdk {
+    let (clock, executor) = credential_parts(config, &shared.client, &shared.aws_credentials);
+    ServerSdk {
+        reads: FileProviderRead {
+            dispatch: ServerReadDispatch {
+                config: config.clone(),
+                vertex: CredentialCache::new(clock, executor),
+                environment: shared.environment.clone(),
+                files: FilesApi {
+                    transport: shared.client.clone(),
+                    boundaries: Uuid::new_v4,
+                },
+            },
+            settings: config.sections.resource_sdk_settings.clone(),
+            clock: || Utc::now().fixed_offset(),
+            call_ids: Uuid::new_v4,
+            secrets: shared.live_secrets.clone(),
+        },
+    }
 }
 
+pub(super) struct ServerSdk {
+    pub(super) reads: FileProviderRead<ServerReadDispatch>,
+}
+
+// as visible as ServerSdk.reads, which the route's tests inspect for its live secrets
 #[derive(Debug, Error)]
-enum ServerReadError {
+pub(super) enum ServerReadError {
     #[error(transparent)]
     Files(#[from] FilesError),
+    #[error(transparent)]
+    Vertex(#[from] AdapterError),
     #[error("the {config} file call is not implemented in this build")]
     Unbuilt { config: &'static str },
 }
 
-struct ServerReadDispatch {
+pub(super) struct ServerReadDispatch {
+    vertex: CredentialCache,
+    environment: BTreeMap<String, String>,
+    config: Config,
     files: FilesApi<ProxiedClient>,
 }
 
@@ -134,6 +159,33 @@ impl FileReadDispatch for ServerReadDispatch {
         match target {
             ReadTarget::Compatible(read) => self.read_compatible(&read, operation).await,
             ReadTarget::Azure(_) => Err(ServerReadError::Unbuilt { config: "azure" }),
+            ReadTarget::Generic(read)
+                if read.config == FileProviderConfig::VertexAi
+                    && let ReadOperation::Retrieve { file_id } = operation =>
+            {
+                let env = &self.environment;
+                let mut entry = file_deployment(&self.config, env, read.trusted, None)
+                    .map_err(AdapterError::from)?;
+                entry.storage.api_key = read.api_key;
+                entry.storage.headers = read.headers;
+                let metadata = FileOperation::Metadata(file_id);
+                let client = &self.files.transport;
+                let call = vertex_file(&entry, metadata, &read.mode.timeout, client, &self.vertex);
+                Ok(ReadAnswer::File(call.await?))
+            }
+            ReadTarget::Generic(read) if native_name(read.config, false).is_some() => {
+                let api_key = read.api_key;
+                let api_base = read.api_base;
+                let files = NativeFiles {
+                    runtime: SYSTEM,
+                    config: &self.config,
+                    client: &self.files.transport,
+                    provider: read.config,
+                    params: RequestParams { api_key, api_base },
+                    timeout: read.mode.timeout,
+                };
+                Ok(files.read(operation).await.map_err(FilesError::from)?)
+            }
             ReadTarget::Generic(read) => Err(ServerReadError::Unbuilt {
                 config: read.config.class_name(),
             }),
@@ -200,6 +252,7 @@ impl FileReadSdk for ServerSdk {
 fn dispatch_error(error: FileReadError<ServerReadError>) -> FileReadFailure {
     match error {
         FileReadError::Timeout(timeout) => FileReadFailure::Raised(timeout.to_string()),
+        FileReadError::Secret(secret) => FileReadFailure::Raised(secret.to_string()),
         FileReadError::UnknownProvider { name, .. } => {
             FileReadFailure::Raised(format!("'{name}' is not a valid LlmProviders"))
         }
@@ -212,6 +265,9 @@ fn dispatch_error(error: FileReadError<ServerReadError>) -> FileReadFailure {
         ),
         FileReadError::Dispatch(ServerReadError::Files(file_error)) => {
             errors::files_error(&file_error)
+        }
+        FileReadError::Dispatch(ServerReadError::Vertex(vertex)) => {
+            errors::files_error(&FilesError::from(vertex))
         }
         FileReadError::Dispatch(ServerReadError::Unbuilt { config }) => FileReadFailure::Raised(
             format!("the {config} file call is not implemented in this build"),

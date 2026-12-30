@@ -1,0 +1,25 @@
+name: passthrough-common-routes-gemini-no-upstream-key
+# A valid proxy key with no GEMINI_API_KEY fails with 500 before any request reaches Google.
+config: |
+  general_settings:
+    master_key: oracle-master
+env:
+  GEMINI_API_BASE: "{{upstream}}"
+request:
+  method: POST
+  path: /gemini/v1beta/models/gemini-2.0-flash:generateContent?key=oracle-master
+  headers:
+    content-type: application/json
+  body:
+    contents:
+      - role: user
+        parts:
+          - text: Say hello.
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: ""
+      why: LiteLLM's unhandled-exception handler answers "Internal server error" for the bare Exception, betterlite keeps the GEMINI_API_KEY message in its error envelope (docs/deviations/B3619.yaml); the 500 status stays compared

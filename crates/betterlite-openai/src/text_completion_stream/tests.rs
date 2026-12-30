@@ -98,6 +98,7 @@ enum Scenario {
     ShapedDetailsKept,
     ChatSilent,
     ChatUsageAsked,
+    ChatUsageWithoutDetails,
     ChatUsageUnasked,
     ChatRoleContent,
     ChatFinish,
@@ -114,6 +115,7 @@ enum Scenario {
 #[case::shaped_details_kept(Scenario::ShapedDetailsKept)]
 #[case::chat_silent(Scenario::ChatSilent)]
 #[case::chat_usage_asked(Scenario::ChatUsageAsked)]
+#[case::chat_usage_without_details(Scenario::ChatUsageWithoutDetails)]
 #[case::chat_usage_unasked(Scenario::ChatUsageUnasked)]
 #[case::chat_role_content(Scenario::ChatRoleContent)]
 #[case::chat_finish(Scenario::ChatFinish)]
@@ -129,6 +131,7 @@ fn text_streaming_text_stream_tests_behavior(#[case] scenario: Scenario) {
         Scenario::ShapedDetailsKept => shaped_details_kept_scenario(),
         Scenario::ChatSilent => chat_silent_scenario(),
         Scenario::ChatUsageAsked => chat_usage_asked_scenario(),
+        Scenario::ChatUsageWithoutDetails => chat_usage_without_details(),
         Scenario::ChatUsageUnasked => chat_usage_unasked_scenario(),
         Scenario::ChatRoleContent => chat_role_content_scenario(),
         Scenario::ChatFinish => chat_finish_scenario(),
@@ -213,6 +216,17 @@ fn chat_usage_asked_scenario() {
         Some(&Value::from(5_i64))
     );
     assert_eq!(value.pointer("/choices/0/delta"), Some(&fixture("{}")));
+}
+
+fn chat_usage_without_details() {
+    let mut reply = chunk(StreamDelta::default());
+    reply.usage = Some(usage(3, 2));
+    let path = "/usage/completion_tokens_details";
+    assert_eq!(emitted(&reply, true).pointer(path), None);
+    let details = r#"{"reasoning_tokens":1,"text_tokens":1}"#;
+    reply.usage.as_mut().unwrap().completion_tokens_details =
+        Some(serde_json::from_str(details).unwrap());
+    assert_eq!(emitted(&reply, true).pointer(path), Some(&fixture(details)));
 }
 
 fn chat_usage_unasked_scenario() {

@@ -7,6 +7,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::file_credentials::hints::ModelHints;
 use betterlite_core::api::file_provider_read::{Kwarg, ReadKwargs, ReadProvider};
 use betterlite_core::api::fine_tuning_read::{ReadTimeout, ReadTimeoutValue};
+use betterlite_error::envelope::DetailBody;
 use betterlite_models::decisions::Json as TypedJson;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -33,11 +34,6 @@ struct Issue {
     input: String,
 }
 
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: Vec<Issue>,
-}
-
 pub(super) fn decode(uri: &Uri) -> Result<Query, Box<Response>> {
     let values: BTreeMap<String, String> =
         form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
@@ -60,7 +56,7 @@ pub(super) fn decode(uri: &Uri) -> Result<Query, Box<Response>> {
 }
 
 fn invalid_limit(input: &str) -> Response {
-    let body = ValidationBody {
+    let body = DetailBody {
         detail: vec![Issue {
             kind: "int_parsing",
             loc: ["query", "limit"],
@@ -71,10 +67,12 @@ fn invalid_limit(input: &str) -> Response {
     (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
 }
 
-// These two routes hold the endpoint's own data plus proxy fields, never the body, so only the query and x-litellm-model header name a model
-pub(super) fn model_hints(query: &Query, headers: &HeaderMap) -> ModelHints {
+pub(super) fn model_hints(query: &Query, headers: &HeaderMap, data: &JsonMap) -> ModelHints {
     ModelHints {
-        body: None,
+        body: data
+            .get("model")
+            .and_then(JsonValue::as_str)
+            .map(str::to_owned),
         query: query.model.clone(),
         header: headers
             .get("x-litellm-model")

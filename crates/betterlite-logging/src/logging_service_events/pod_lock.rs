@@ -7,6 +7,7 @@ use std::fmt::Debug;
 use std::sync::{Arc, OnceLock};
 
 use betterlite_db::queues::pod_lock::{PodLockEvent, PodLockEventSink};
+use indexmap::IndexMap;
 
 use crate::logging_service_events::pipeline::ServicePipeline;
 use crate::logging_service_events::types::{
@@ -53,6 +54,7 @@ impl PodLockEventSink for ServicePipeline {
             ServiceEventMetadata {
                 gauge_labels: Some(event.gauge_labels),
                 gauge_value: Some(event.gauge_value),
+                fields: IndexMap::new(),
             },
         );
     }

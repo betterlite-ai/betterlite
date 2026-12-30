@@ -31,7 +31,7 @@ use super::error::BedrockOtherError;
 use super::{BedrockOtherRequest, BedrockOtherResult};
 
 mod count;
-mod embedding;
+pub(crate) mod embedding;
 mod embedding_status;
 mod image;
 mod rerank;

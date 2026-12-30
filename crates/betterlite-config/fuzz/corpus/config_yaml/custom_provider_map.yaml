@@ -1,0 +1,6 @@
+litellm_settings:
+  custom_provider_map:
+    - provider: my-custom-llm
+      custom_handler: custom_handler.my_custom_llm
+    - provider: my-custom-llm
+      custom_handler: custom_handler.second_llm

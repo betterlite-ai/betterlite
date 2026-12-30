@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use self::jev_classifier_behaviors::{Reply, ScriptedTransport, deciding_http};
 use betterlite_config::sections::complexity_scoring as scoring_section;
 use betterlite_config::sections::jev_classifier as section;
 use betterlite_models::catalog::{CatalogEntry, ModelCatalog};
@@ -21,6 +22,7 @@ use betterlite_models::price_fields::values::cache::CachePricing;
 use betterlite_models::price_fields::values::input::InputPricing;
 use betterlite_models::price_fields::values::other::OtherPricing;
 use betterlite_models::price_fields::values::output::OutputPricing;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use indexmap::IndexMap;
 use rstest::rstest;
 use rust_decimal::Decimal;
@@ -110,7 +112,7 @@ pub(super) fn tiers(names: &[&str]) -> TierSet {
     }
 }
 
-pub(super) fn pools(names: &[&str]) -> BTreeMap<String, TierPool> {
+pub(super) fn pools(names: &[&str]) -> IndexMap<String, TierPool> {
     names
         .iter()
         .map(|name| ((*name).to_owned(), pool()))
@@ -295,4 +297,35 @@ fn replays_the_jev_verdict_corpus(#[files("fuzz/corpus/jev_verdict/*")] path: Pa
     } else {
         let _error = outcome.unwrap_err();
     }
+}
+
+#[tokio::test]
+async fn classifier_cost_follows_a_swapped_cost_map() {
+    let store = Arc::new(CatalogStore::default());
+    let reply = || Reply::Http {
+        status: 200,
+        body: verdict_body(
+            "SIMPLE",
+            0.9_f64,
+            &[("SIMPLE", 0.9_f64)],
+            None,
+            Some((1_000_000, 0)),
+        ),
+    };
+    let classifier = JevClassifierService::new(
+        deciding_http(&["SIMPLE"]),
+        JevServiceDeps {
+            transport: Arc::new(ScriptedTransport::new(vec![reply(), reply()])),
+            scorer: scorer(),
+            catalog: Arc::clone(&store),
+            observer: None,
+            clock: clock_fn(Arc::default()),
+        },
+    );
+    let query = request(PROMPT, None, None);
+    let before = classifier.classify(&query).await.unwrap();
+    assert_eq!(before.verdict.unwrap().cost, None);
+    store.store(Arc::new(CatalogSnapshot::from(catalog())));
+    let after = classifier.classify(&query).await.unwrap();
+    assert_eq!(after.verdict.unwrap().cost, Some(Decimal::new(42, 3)));
 }

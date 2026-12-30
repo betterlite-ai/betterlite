@@ -1,10 +1,12 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
 use betterlite_config::sections::settings::settings_resolution::FieldSource;
 use betterlite_config::sections::settings::settings_rules::{DbRow, Section};
 use betterlite_config::sections::settings::settings_store::SettingsStore;
 use betterlite_config::ui_settings::{PTU_COST_ATTRIBUTION_SETTING, USER_BUDGET_TEAM_KEYS_SETTING};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 use rstest::rstest;
 use secrecy::SecretString;
 
@@ -168,7 +170,10 @@ async fn environment_attribution_reports_a_configured_environment_value() {
         PTU_COST_ATTRIBUTION_ENV_VAR.to_owned(),
         Some(SecretString::from("false".to_owned())),
     )]);
-    let ptu = EnvironmentAttribution { configured };
+    let ptu = EnvironmentAttribution {
+        configured,
+        secrets: Arc::new(SecretLookup::environment_only()),
+    };
     assert!(ptu.configured());
     assert!(!ptu.enabled().await);
     assert_eq!(
@@ -181,6 +186,7 @@ async fn environment_attribution_reports_a_configured_environment_value() {
 fn environment_attribution_without_the_environment_value_is_unconfigured() {
     let ptu = EnvironmentAttribution {
         configured: BTreeMap::new(),
+        secrets: Arc::new(SecretLookup::environment_only()),
     };
     assert!(!ptu.configured());
     assert_eq!(
@@ -195,7 +201,10 @@ async fn environment_attribution_derives_the_enabled_flag() {
         PTU_COST_ATTRIBUTION_ENV_VAR.to_owned(),
         Some(SecretString::from("true".to_owned())),
     )]);
-    let ptu = EnvironmentAttribution { configured };
+    let ptu = EnvironmentAttribution {
+        configured,
+        secrets: Arc::new(SecretLookup::environment_only()),
+    };
     assert!(ptu.enabled().await);
     let derived = derived_ui_settings(&ptu, &settings("{}")).await;
     assert!(derived.enable_ptu_cost_attribution);

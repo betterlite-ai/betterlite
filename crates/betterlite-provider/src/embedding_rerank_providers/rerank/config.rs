@@ -7,7 +7,6 @@ use betterlite_openai::deepinfra::rerank::response::error::decode_deepinfra_erro
 use betterlite_openai::host_rerank::{self, HostProvider};
 use betterlite_openai::openai_base_config::Headers;
 use indexmap::IndexMap;
-use secrecy::SecretString;
 
 use super::FamilyRerankConfig;
 use super::voyage::{voyage_headers, voyage_params};
@@ -18,7 +17,8 @@ use crate::api::rerank_contracts::{
 use crate::embedding_rerank_providers::error::FamilyError;
 
 // LiteLLM's supported_rerank_params names, in the order each family's config lists them
-const V1_PARAMS: &str = "query documents top_n max_chunks_per_doc rank_fields return_documents";
+pub(crate) const V1_PARAMS: &str =
+    "query documents top_n max_chunks_per_doc rank_fields return_documents";
 const V2_PARAMS: &str = "query documents top_n max_tokens_per_doc rank_fields return_documents";
 const JINA_PARAMS: &str = "query top_n documents return_documents";
 const VOYAGE_PARAMS: &str = "query documents top_n return_documents";
@@ -66,27 +66,26 @@ impl BaseRerankConfig for FamilyRerankConfig<'_> {
         request: EnvironmentRequest<'_>,
     ) -> Result<Headers, Self::Error> {
         let headers = match self.config {
-            RerankConfig::Cohere | RerankConfig::CohereV2 => {
-                cohere_rerank::request_headers(request.headers, request.api_key, self.cohere)?
-            }
-            RerankConfig::Infinity => {
-                host_rerank::infinity_request_headers(request.headers, request.api_key, self.host)
-            }
+            RerankConfig::Cohere | RerankConfig::CohereV2 => cohere_rerank::request_headers(
+                request.headers,
+                request.api_key,
+                self.environment_key.as_ref(),
+                self.cohere,
+            )?,
+            RerankConfig::Infinity => host_rerank::infinity_request_headers(
+                request.headers,
+                request.api_key,
+                self.environment_key.as_ref(),
+                self.host,
+            ),
             RerankConfig::JinaAi => host_rerank::jina_request_headers(request.api_key)?,
-            RerankConfig::Deepinfra => {
-                let environment_key = self
-                    .environment
-                    .lookup("DEEPINFRA_API_KEY")
-                    .filter(|value| !value.is_empty())
-                    .map(SecretString::from);
-                rerank::validate_environment(&rerank::EnvironmentRequest {
-                    headers: request.headers,
-                    api_key: request.api_key,
-                    environment_key: environment_key.as_ref(),
-                })
-                .map_err(FamilyError::DeepinfraRerank)?
-            }
-            RerankConfig::Voyage => voyage_headers(self.environment, request.api_key)?,
+            RerankConfig::Deepinfra => rerank::validate_environment(&rerank::EnvironmentRequest {
+                headers: request.headers,
+                api_key: request.api_key,
+                environment_key: self.environment_key.as_ref(),
+            })
+            .map_err(FamilyError::DeepinfraRerank)?,
+            RerankConfig::Voyage => voyage_headers(self.environment_key.as_ref(), request.api_key)?,
         };
         Ok(headers)
     }

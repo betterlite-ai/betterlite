@@ -1,32 +1,36 @@
+use std::ptr;
 use std::sync::Arc;
+use std::time::Instant;
 
 use axum::response::Response;
-use betterlite_core::api::request_intake::input::RequestIntakeResult;
+use betterlite_core::operation::chat::first_message::first_message_has_content;
 use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::ChatDeployment;
 
 use crate::api::request_intake::{IntakeCaller, IntakeFailure};
-use crate::api::request_setup;
+use crate::app::inference::chat_stream::{DeploymentSlot, stream_caller};
 use crate::route_read_through::route_with_read_through;
 use crate::routing::router_weights::{self, strip_untrusted_root_controls};
 use crate::server::render::{FailureShape, plain_failure};
 
-use super::{CallContext, ChatRouteState};
+use super::{CallContext, ChatRouteState, PreparedChat};
 
-// intake runs only where the auth stage put a caller on the request; a route test without one stays bare
-pub(super) fn intake_for(
+// a route without the server on the request runs no pre-call step, so the controls the step strips go here
+pub(super) fn bare_prepared(
     caller: &IntakeCaller,
     mut request: ChatRequest,
     body: &[u8],
-) -> Result<(ChatRequest, Option<RequestIntakeResult>), IntakeFailure> {
-    let (Some(server), Some(_auth)) = (caller.server.as_deref(), caller.auth.as_ref()) else {
-        // core intake and replay strip controls when authenticated; the bare route strips them here
-        strip_untrusted_root_controls(&mut request.passthrough);
-        return Ok((request, None));
-    };
-    let outcome = request_setup::prepare(server, caller, &request, body)?;
-    Ok((outcome.request, Some(outcome.result)))
+) -> PreparedChat {
+    let client_model = request.model.clone();
+    strip_untrusted_root_controls(&mut request.passthrough);
+    let stream = stream_caller(caller, body, client_model, &mut request);
+    PreparedChat {
+        request,
+        has_content: first_message_has_content(body),
+        stream,
+        stepped: None,
+    }
 }
 
 pub(super) fn intake_failure(failure: &IntakeFailure, call: &CallContext<'_>) -> Response {
@@ -51,11 +55,25 @@ pub(super) fn intake_failure(failure: &IntakeFailure, call: &CallContext<'_>) ->
     )
 }
 
+impl PreparedChat {
+    pub(super) fn routed(mut self, slot: DeploymentSlot, started: Instant) -> Self {
+        if let Some(step) = &mut self.stepped {
+            step.parts.extensions.insert((slot, started));
+        } else if let Some(stream) = &mut self.stream {
+            stream.parts.extensions.insert((slot, started));
+        } else {
+            return self;
+        }
+        self.request.retain_stream_usage = self.request.stream;
+        self
+    }
+}
+
 pub(super) async fn routed_deployment(
     state: &ChatRouteState,
     model: Option<&str>,
     caller: &IntakeCaller,
-) -> Result<ChatDeployment, ProxyModelNotFoundError> {
+) -> Result<(ChatDeployment, DeploymentSlot), ProxyModelNotFoundError> {
     let model_text = model.map(str::to_owned);
     let scope = router_weights::scope(caller, model).await;
     let read_through = caller
@@ -74,7 +92,13 @@ pub(super) async fn routed_deployment(
             let deployment = scoped
                 .pick(&shared_executor)
                 .map_err(|_error| ProxyModelNotFoundError::new(route, text, true))?;
-            Ok(deployment.clone())
+            // The generated id omits prices, so keep the selected row before cloning the deployment.
+            let rows = &shared_executor.deployments;
+            let index = rows
+                .iter()
+                .position(|row| ptr::addr_eq(row, deployment))
+                .ok_or_else(|| ProxyModelNotFoundError::new(route, text, true))?;
+            Ok((deployment.clone(), DeploymentSlot(index)))
         }
     };
     route_with_read_through(model, read_through.as_deref(), attempt).await

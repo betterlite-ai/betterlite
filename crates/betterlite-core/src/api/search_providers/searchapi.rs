@@ -15,7 +15,7 @@ use super::google_pse::wire::{self, SearchParam, WireError};
 const DEFAULT_API_BASE: &str = "https://www.searchapi.io/api/v1/search";
 const API_KEY_VAR: &str = "SEARCHAPI_API_KEY";
 const API_BASE_VAR: &str = "SEARCHAPI_API_BASE";
-const CREDENTIAL: ServerCredential = ServerCredential {
+pub(crate) const CREDENTIAL: ServerCredential = ServerCredential {
     key_vars: &[API_KEY_VAR],
     base_var: Some(API_BASE_VAR),
     default_base: Some(DEFAULT_API_BASE),

@@ -1,13 +1,26 @@
+use std::borrow::Cow;
+#[cfg(any(test, feature = "testing"))]
 use std::collections::BTreeMap;
+#[cfg(any(test, feature = "testing"))]
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_secret_managers::secret_lookup::{SecretLookup, SecretValue, text_to_bool};
+use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
+use betterlite_redis::redis_connection_settings::environment::EnvironmentLookup;
+use betterlite_redis::redis_connection_settings::model::nodes::StartupNodesInput;
+use betterlite_redis::redis_connection_settings::model::scalars::FloatOrText;
+use betterlite_redis::redis_connection_settings::model::settings::RedisOverrides;
+use betterlite_redis::redis_connection_settings::secret_reads::ENVIRONMENT_KWARGS;
+#[cfg(any(test, feature = "testing"))]
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::SecretValue;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::de::Error as _;
-use tokio::task::JoinSet;
+#[cfg(any(test, feature = "testing"))]
+use tokio::sync::Mutex;
 
+use super::build::{CACHE_TIMEOUT, REDIS_CLUSTER_NODES};
 use super::error::CoordRedisError;
 use super::settings::CoordinationRedisBlock;
 use betterlite_server_management::proxy_request_contracts::ContractError;
@@ -15,88 +28,95 @@ use betterlite_server_management::proxy_request_contracts::coordination_redis::C
 
 const OS_ENVIRON_PREFIX: &str = "os.environ/";
 
-// litellm's block resolver calls get_secret, so a deployment with a secret manager resolves manager and OIDC references too.
-#[async_trait]
-pub trait CoordSecretLookup: Send + Sync {
-    async fn get_secret(
-        &self,
-        env: &BTreeMap<String, String>,
-        name: &str,
-    ) -> Result<Option<SecretValue>, CoordRedisError>;
+#[derive(Clone, Copy)]
+pub enum ReferenceRead {
+    Secret,
+    SecretStr,
 }
 
-// get_secret can read a file or call an OIDC endpoint, so the owned lookup runs on a blocking task instead of the startup worker.
-#[async_trait]
-impl CoordSecretLookup for Arc<SecretLookup> {
-    async fn get_secret(
-        &self,
-        env: &BTreeMap<String, String>,
+impl ReferenceRead {
+    async fn read(
+        self,
+        secrets: &LiveSecrets,
         name: &str,
     ) -> Result<Option<SecretValue>, CoordRedisError> {
-        let lookup = Self::clone(self);
-        let environment = env.clone();
-        let secret_name = name.to_owned();
-        let mut tasks = JoinSet::new();
-        tasks.spawn_blocking(move || {
-            SecretLookup::get_secret(&lookup, &environment, &secret_name, None)
-        });
-        Ok(tasks
-            .join_next()
-            .await
-            .ok_or(CoordRedisError::LookupMissing)???)
+        match self {
+            Self::Secret => Ok(secrets.secret(name).await?),
+            Self::SecretStr => Ok(secrets.secret_str(name).await?.map(SecretValue::Text)),
+        }
     }
 }
 
-// A deployment with no secret manager wired reads references from its environment alone, as the oracle's process does.
+// B1653 and B8377 supply a case environment. Only these test inputs need an owned lookup.
+pub trait ReferenceSource: Sync {
+    fn live(&self) -> Cow<'_, LiveSecrets>;
+}
+
+impl ReferenceSource for LiveSecrets {
+    fn live(&self) -> Cow<'_, LiveSecrets> {
+        Cow::Borrowed(self)
+    }
+}
+
+#[cfg(any(test, feature = "testing"))]
 pub struct EnvironmentSecrets;
 
-#[async_trait]
-impl CoordSecretLookup for EnvironmentSecrets {
-    async fn get_secret(
-        &self,
-        env: &BTreeMap<String, String>,
-        name: &str,
-    ) -> Result<Option<SecretValue>, CoordRedisError> {
-        let stripped = name.strip_prefix(OS_ENVIRON_PREFIX).unwrap_or(name);
-        Ok(env.get(stripped).map(|text| {
-            text_to_bool(text).map_or_else(
-                || SecretValue::Text(SecretString::from(text.as_str())),
-                SecretValue::Bool,
-            )
-        }))
+#[cfg(any(test, feature = "testing"))]
+pub struct ResolveContext<'case> {
+    pub secrets: &'case EnvironmentSecrets,
+    pub env: &'case BTreeMap<String, String>,
+}
+
+#[cfg(any(test, feature = "testing"))]
+impl ReferenceSource for ResolveContext<'_> {
+    fn live(&self) -> Cow<'_, LiveSecrets> {
+        Cow::Owned(LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::new(Mutex::new(self.env.clone())),
+        })
     }
 }
 
-pub struct ResolveContext<'sources> {
-    pub secrets: &'sources dyn CoordSecretLookup,
-    pub env: &'sources BTreeMap<String, String>,
-}
-
-// Resolves the block and validates it; a credential moves straight into its SecretString field, so no JSON value holds one.
+#[cfg(any(test, feature = "testing"))]
 pub async fn resolve_params(
     block: &CoordinationRedisBlock,
     context: &ResolveContext<'_>,
 ) -> Result<CoordinationRedisParams, CoordRedisError> {
-    if !block.value.is_object() {
-        return Err(CoordRedisError::NotMapping);
+    block
+        .resolve_params(&context.live(), ReferenceRead::Secret)
+        .await
+}
+
+impl CoordinationRedisBlock {
+    // A credential moves straight into its SecretString field, so no JSON value holds one.
+    pub async fn resolve_params(
+        &self,
+        secrets: &LiveSecrets,
+        reads: ReferenceRead,
+    ) -> Result<CoordinationRedisParams, CoordRedisError> {
+        if !self.value.is_object() {
+            return Err(CoordRedisError::NotMapping);
+        }
+        let mut resolved = self.value.clone();
+        let password = take_secret(&mut resolved, "password", secrets, reads).await?;
+        let url = take_secret(&mut resolved, "url", secrets, reads).await?;
+        let sentinel_password =
+            take_secret(&mut resolved, "sentinel_password", secrets, reads).await?;
+        resolve_refs(&mut resolved, secrets, reads).await?;
+        let mut params = CoordinationRedisParams::from_value(&resolved)?;
+        params.password = password;
+        params.url = url;
+        params.sentinel_password = sentinel_password;
+        Ok(params)
     }
-    let mut resolved = block.value.clone();
-    let password = take_secret(&mut resolved, "password", context).await?;
-    let url = take_secret(&mut resolved, "url", context).await?;
-    let sentinel_password = take_secret(&mut resolved, "sentinel_password", context).await?;
-    resolve_refs(&mut resolved, context).await?;
-    let mut params = CoordinationRedisParams::from_value(&resolved)?;
-    params.password = password;
-    params.url = url;
-    params.sentinel_password = sentinel_password;
-    Ok(params)
 }
 
 // The three fields litellm declares as a secret: their resolved text never becomes an ordinary JSON string.
 async fn take_secret(
     block: &mut JsonValue,
     name: &str,
-    context: &ResolveContext<'_>,
+    secrets: &LiveSecrets,
+    reads: ReferenceRead,
 ) -> Result<Option<SecretString>, CoordRedisError> {
     let JsonValue::Object(fields) = block else {
         return Ok(None);
@@ -110,13 +130,10 @@ async fn take_secret(
     if !text.starts_with(OS_ENVIRON_PREFIX) {
         return secret_value(name, &value);
     }
-    match context.secrets.get_secret(context.env, text).await? {
+    match reads.read(secrets, text).await? {
         None => Ok(None),
         Some(SecretValue::Text(secret)) => Ok(Some(secret)),
-        Some(SecretValue::Bool(flag)) => Err(not_text_source(
-            name,
-            &format!("invalid type: {flag}, expected a string"),
-        )),
+        Some(SecretValue::Bool(_)) => Err(not_text_source(name, "expected a string")),
     }
 }
 
@@ -134,7 +151,8 @@ fn not_text_source(name: &str, message: &str) -> CoordRedisError {
 // A value without an "os.environ/" prefix is left alone, even when it looks like a reference.
 async fn resolve_refs(
     block: &mut JsonValue,
-    context: &ResolveContext<'_>,
+    secrets: &LiveSecrets,
+    reads: ReferenceRead,
 ) -> Result<(), CoordRedisError> {
     let JsonValue::Object(fields) = block else {
         return Ok(());
@@ -147,7 +165,7 @@ async fn resolve_refs(
         if !reference.starts_with(OS_ENVIRON_PREFIX) {
             continue;
         }
-        let secret = context.secrets.get_secret(context.env, reference).await?;
+        let secret = reads.read(secrets, reference).await?;
         changes.push((field.clone(), reference_value(field, reference, secret)?));
     }
     for (field, value) in changes {
@@ -186,4 +204,55 @@ fn typed_text(field: &str, reference: &str, text: &str) -> Result<JsonValue, Coo
         }
         _ => Ok(JsonValue::String(text.to_owned())),
     }
+}
+
+pub(super) type References = Vec<(String, String)>;
+
+pub(super) async fn redis_text(
+    secrets: &LiveSecrets,
+    name: &str,
+) -> Result<Option<String>, CoordRedisError> {
+    Ok(secrets.secret(name).await?.map(|answer| match answer {
+        SecretValue::Text(value) => value.expose_secret().to_owned(),
+        SecretValue::Bool(flag) => flag.to_string(),
+    }))
+}
+
+// RedisCache adds its named arguments before **kwargs, preserving that order for reference lookups.
+pub(super) fn inferred_overrides(
+    probe: &dyn EnvironmentLookup,
+    family: RedisCacheFamily,
+) -> Result<(RedisOverrides, References), CoordRedisError> {
+    let named = ["host", "port", "password", "socket_timeout"];
+    let rest = ENVIRONMENT_KWARGS
+        .into_iter()
+        .filter(|key| !named.contains(key));
+    let mut references = Vec::new();
+    let fields = named
+        .into_iter()
+        .chain(rest)
+        .filter_map(|key| {
+            let name = format!("REDIS_{}", key.to_uppercase());
+            let mut value = probe.lookup(&name)?;
+            // Each override reads its own answer, even when its source is another Redis field.
+            if value.starts_with(OS_ENVIRON_PREFIX) {
+                references.push((name.clone(), value));
+                value = format!("{OS_ENVIRON_PREFIX}{name}");
+            }
+            Some((key.to_owned(), JsonValue::String(value)))
+        })
+        .collect();
+    let mut overrides = serde_json::from_value::<RedisOverrides>(JsonValue::Object(fields))
+        .map_err(|source| CoordRedisError::Overrides { source })?;
+    if matches!(&overrides.socket_timeout, Some(FloatOrText::Text(text)) if text.trim().is_empty())
+    {
+        overrides.socket_timeout = None;
+    }
+    overrides.socket_timeout.get_or_insert(CACHE_TIMEOUT);
+    if family == RedisCacheFamily::Cluster {
+        overrides.startup_nodes = probe
+            .lookup(REDIS_CLUSTER_NODES)
+            .map(StartupNodesInput::Text);
+    }
+    Ok((overrides, references))
 }

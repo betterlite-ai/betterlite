@@ -18,7 +18,6 @@ use super::query_json;
 use crate::error_body::AuthenticationFailure;
 use crate::key_headers::headers_json;
 
-pub mod alias;
 pub mod rewrite;
 pub(crate) mod selection;
 mod tests;

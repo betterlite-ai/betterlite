@@ -1,6 +1,7 @@
 use std::str::from_utf8;
 use std::sync::Arc;
 
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::schema_policy_resources::ADD_CLAUDE_CODE_PLUGIN_TABLE;
 use betterlite_postgres_fixture::connection::PostgresFixture;
@@ -143,9 +144,11 @@ async fn database() -> (PostgresFixture, Pool, PostgresPluginReadStore) {
         .max_size(1)
         .build()
         .expect("the postgres pool");
-    let store = PostgresPluginReadStore::new(Arc::new(PostgresStore {
-        pool: Some(pool.clone()),
-    }));
+    let store = PostgresPluginReadStore {
+        stores: RoutedStores::writer_only(Arc::new(PostgresStore {
+            pool: Some(pool.clone()),
+        })),
+    };
     (fixture, pool, store)
 }
 

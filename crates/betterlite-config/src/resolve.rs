@@ -4,6 +4,8 @@ use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::raw::RawNumber;
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
+use serde::Deserialize;
+use serde::de::IgnoredAny;
 
 type Lookup<'lookup> = &'lookup dyn EnvironmentLookup;
 
@@ -127,4 +129,40 @@ fn number_text(
             value: boolean,
         }),
     }
+}
+
+// A flag key as YAML writes it: a boolean, a text that may be an os.environ/ reference, or any other value, which is refused.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub(super) enum RawFlag {
+    Boolean(bool),
+    Text(String),
+    Other(IgnoredAny),
+}
+
+// A YAML boolean is used as given, an os.environ/ reference is read as the flag it names, and an empty value counts as unset.
+pub(super) fn resolve_flag(
+    value: Option<RawFlag>,
+    path: &str,
+    lookup: &dyn EnvironmentLookup,
+) -> Result<Option<bool>, ConfigError> {
+    let reference = match value {
+        None => return Ok(None),
+        Some(RawFlag::Boolean(enabled)) => return Ok(Some(enabled)),
+        Some(RawFlag::Text(text)) => text.strip_prefix("os.environ/").map(str::to_owned),
+        Some(RawFlag::Other(_)) => None,
+    };
+    let Some(name) = reference else {
+        return Err(ConfigError::InvalidScalar {
+            path: path.to_owned(),
+            value: false,
+        });
+    };
+    let Some(text) = lookup.lookup(&name) else {
+        return Err(ConfigError::MissingEnvironment {
+            variable: name,
+            path: path.to_owned(),
+        });
+    };
+    Ok(betterlite_env::flag(&name, &text)?)
 }

@@ -40,6 +40,7 @@ use betterlite_logging::logging_state::types::{
 };
 use betterlite_logging::logging_state::{LoggingInit, LoggingState};
 use betterlite_models::catalog::BundledCatalog;
+use betterlite_openai::chat::ChatMessage;
 use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use chrono::Utc;
@@ -56,6 +57,38 @@ use crate::aws_federation::AwsCredentialsResolver;
 use crate::credential_sources::sdk::SystemClock;
 use crate::google_native_content::capabilities::NativeProvider;
 use crate::studio_identity::AuthValue;
+
+#[test]
+fn translates_one_content_with_the_default_user_role() {
+    let contents = serde_json::from_str(r#"{"parts":["hello"]}"#).unwrap();
+    let messages = session().translate_contents("local", &contents).unwrap();
+    let expected: Vec<ChatMessage> =
+        serde_json::from_str(r#"[{"role":"user","content":"hello"}]"#).unwrap();
+    assert_eq!(messages, expected);
+}
+
+#[test]
+fn translates_function_calls_and_responses_in_turn_order() {
+    let contents = serde_json::from_str(
+        r#"[
+            {"role":"model","parts":[{"functionCall":{"name":"lookup","args":{"id":2}}}]},
+            {"role":"user","parts":[{"functionResponse":{"name":"lookup","response":{"ok":true}}}]}
+        ]"#,
+    )
+    .unwrap();
+    let expected: Vec<ChatMessage> = serde_json::from_str(
+        r#"[
+            {"role":"assistant","content":null,"tool_calls":[{"id":"call_lookup","type":"function",
+                "function":{"name":"lookup","arguments":"{\"id\":2}"}}]},
+            {"role":"tool","tool_call_id":"call_lookup","content":"{\"ok\":true}"}
+        ]"#,
+    )
+    .unwrap();
+    let messages = session()
+        .translate_contents("gemini/gemini-2.0-flash", &contents)
+        .unwrap();
+    assert_eq!(messages, expected);
+}
 
 #[test]
 fn gemini_key_reads_the_kwarg() {

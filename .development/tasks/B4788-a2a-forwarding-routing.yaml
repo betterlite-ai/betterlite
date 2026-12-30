@@ -84,6 +84,7 @@ dod:
     proof: [routing-tests]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^agent_endpoints::a2a_forwarding::/) | test(/^agent_endpoints::a2a_routing::/)'
   commands:
     - id: forwarding-tests
       why: the a2a_forwarding behavior tests fail or do not exist

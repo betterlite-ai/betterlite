@@ -1,0 +1,41 @@
+name: scim-placeholder-missing-user-and-auth
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: oracle-b1643-auth
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+steps:
+  - request:
+      method: POST
+      path: /scim/v2/placeholders/absent/merge
+      headers: {authorization: Bearer oracle-b1643-auth}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /error/message, why: betterlite writes its own error message}]
+  - request:
+      method: GET
+      path: /scim/v2/placeholders
+      headers: {}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /error/message, why: betterlite writes its own error message}]
+  - request:
+      method: POST
+      path: /scim/v2/placeholders/absent/merge
+      headers: {}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /error/message, why: betterlite writes its own error message}]

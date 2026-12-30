@@ -1,17 +1,15 @@
+mod startup_probe;
+
 use super::super::lifecycle::ProbeGeneration as _;
+use crate::background_jobs::heartbeat::PostgresHeartbeat;
+use crate::background_jobs::ports::WorkerHeartbeat as _;
 use betterlite_db::database_refresh::access::{RefreshFuture, RefreshTrigger};
 use betterlite_db::database_refresh::endpoint::DatabaseUrlSlot;
 use betterlite_db::database_refresh::generation::{GenerationOptions, PoolGeneration};
 use betterlite_db::database_refresh::replacement::recreate;
 use betterlite_db::db_lifecycle::health::HealthFailure;
 use betterlite_db::db_lifecycle::{HealthFailureReporter, LifecycleFuture};
-use betterlite_db::worker_heartbeat::HeartbeatDatabase as _;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
-use betterlite_secret_managers::secret_lookup::manager::ManagerState;
-use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
-use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReader;
-use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
-use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
+use betterlite_db::worker_heartbeat::{HeartbeatDatabase as _, SystemWorkerIdentity};
 use futures_util::FutureExt as _;
 use futures_util::future::{Either, select};
 use std::convert::Infallible;
@@ -19,7 +17,6 @@ use std::mem;
 use std::ptr;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::PoisonError;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::task::yield_now;
@@ -48,11 +45,12 @@ use tokio::net::TcpListener;
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
 
+use super::super::lifecycle;
 use super::super::open::finish;
 use super::super::{DatabasePrepareError, DatabaseStepError, OpenDatabase, open_database};
-use super::super::{lifecycle, settings};
+use super::provision_fixture;
 use super::support::capture_logs;
-use super::{CountingRefresh, close_opened, environment_map, load_config, provision_fixture};
+use super::{CountingRefresh, close_opened, environment_map, load_config, open_with_replica};
 use super::{lifecycle_inputs, serving_reconnect, stalled_handle, stalled_pool, unreachable_pool};
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::proxy_state::ProxyStateVariable;
@@ -66,6 +64,7 @@ const POST_CONNECT_WARNING: &str = "Retaining the connected Prisma client after 
 fn unavailable_handle() -> DatabaseHandle {
     DatabaseHandle {
         store: Arc::new(PostgresStore { pool: None }),
+        reader: Arc::new(PostgresStore { pool: None }),
         availability: Arc::new(Availability::default()),
         reconnect: None,
     }
@@ -92,6 +91,7 @@ fn closed_pool_running(
     let pool = Arc::new(NativePoolProvider.build(&url, None).unwrap());
     let handle = DatabaseHandle {
         store: Arc::new(pool.store()),
+        reader: Arc::new(pool.store()),
         availability: Arc::new(Availability::default()),
         reconnect: None,
     };
@@ -102,7 +102,6 @@ fn closed_pool_running(
             outcome: StartupOutcome::NoDatabase,
             tasks: JoinSet::new(),
         }),
-        heartbeat: None,
         refresh: Some(refresh),
         pool: Some(NativePools {
             writer: pool,
@@ -222,50 +221,6 @@ async fn opened_database_starts_views_and_configured_watchdog() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn lifecycle_startup_probe_is_skipped_only_when_disabled() {
-    let config = load_config("", &[]);
-    let handle = unavailable_handle();
-    let lookup = SecretLookup::environment_only();
-    *lookup
-        .manager
-        .write()
-        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(ManagerState {
-        client: SecretManagerClient::Vault(Arc::new(DisableProbe)),
-        settings: Some(SecretManagerSettings::default()),
-        system: Some(KeyManagementSystem::HashicorpVault),
-        access_mode: SecretAccessMode::ReadOnly,
-        hosted_keys: None,
-    }));
-    let mut disabled = lifecycle_inputs();
-    disabled.health_check_disabled =
-        settings::startup_secrets(&config, &environment_map(&[]), &lookup)
-            .unwrap()
-            .health_check_disabled;
-    let pool = unreachable_pool();
-    let (disabled_lifecycle, skipped) = lifecycle::start(
-        &config,
-        disabled,
-        &handle,
-        None,
-        writer_only(&pool, &handle),
-    )
-    .await;
-    assert!(skipped.is_none());
-    disabled_lifecycle.stop().await;
-
-    let enabled = lifecycle_inputs();
-    let (enabled_lifecycle, failure) =
-        lifecycle::start(&config, enabled, &handle, None, writer_only(&pool, &handle)).await;
-    let reported = failure.expect("the startup probe reports the unavailable database");
-    assert!(reported.is_connection_failure());
-    assert_eq!(
-        reported.to_string(),
-        "the database lifecycle operation failed"
-    );
-    enabled_lifecycle.stop().await;
-}
-
-#[tokio::test(start_paused = true)]
 async fn finish_retains_the_database_on_a_tolerated_connection_failure() {
     let refused = RefusedPort::bind().unwrap();
     let (refresh, trait_refresh) = counting_refresh();
@@ -368,18 +323,6 @@ async fn unavailable_direct_url_stops_required_deployment() {
     fixture.close_async().await.unwrap();
 }
 
-struct DisableProbe;
-
-impl SyncSecretReader for DisableProbe {
-    fn sync_read_secret(&self, secret_name: &str) -> Option<SecretString> {
-        if secret_name == "LITELLM_MASTER_KEY" {
-            return None;
-        }
-        assert_eq!(secret_name, "DISABLE_PRISMA_HEALTH_CHECK_ON_STARTUP");
-        Some(SecretString::from("true"))
-    }
-}
-
 #[derive(Default)]
 pub(super) struct Reporter(Mutex<Vec<HealthFailure>>);
 
@@ -468,6 +411,7 @@ async fn planned_replacement_suppresses_only_the_recovered_probe() {
     let handle = DatabaseHandle {
         availability: Arc::new(Availability::default()),
         store: Arc::new(pool.store()),
+        reader: Arc::new(pool.store()),
         reconnect: None,
     };
     let config = load_config("", &[]);
@@ -574,7 +518,6 @@ async fn startup_retains_the_reader_when_the_writer_is_refused() {
     .unwrap();
     assert!(availability.writer_unavailable.load(Ordering::SeqCst));
     assert!(!availability.reader_unavailable.load(Ordering::SeqCst));
-    assert!(opened.running.heartbeat.is_some());
     assert!(opened.handle.store.pool.is_some());
     opened.lifecycle.stop().await;
     opened.running.shutdown().await;
@@ -820,20 +763,17 @@ async fn reader_only_start_registers_one_worker_after_recovery_and_deregisters_i
         pool.count_live_workers(180.0).await.unwrap(),
         vec![Some(0_i32)]
     );
-    timeout(Duration::from_secs(75), async {
-        while pool.count_live_workers(180.0).await.unwrap() == [Some(0_i32)]
-            || heartbeat_rows(&control).await != 1
-        {
-            sleep(Duration::from_secs(1)).await;
-        }
-    })
-    .await
-    .unwrap();
+    let heartbeat =
+        PostgresHeartbeat::new(opened.handle.clone(), None, &SystemWorkerIdentity).unwrap();
+    heartbeat.beat().await;
+    heartbeat.beat().await;
+    assert_eq!(heartbeat_rows(&control).await, 1);
     assert_eq!(
         pool.count_live_workers(180.0).await.unwrap(),
         vec![Some(1_i32)]
     );
     opened.lifecycle.stop().await;
+    heartbeat.deregister().await;
     opened.running.shutdown().await;
     assert_eq!(heartbeat_rows(&control).await, 0);
     drop(control);
@@ -918,6 +858,22 @@ async fn open_database_opens_the_read_replica_from_the_environment() {
     close_opened(opened, writer).await;
     assert!(!reader_pool.is_connected());
     replica.close().await;
+}
+
+#[tokio::test]
+async fn open_database_hands_the_reader_store_to_the_handle() {
+    let writer = provision_fixture(Vec::new()).await;
+    let replica = ConfigDatabase::open(Vec::new()).await;
+    let replica_name = replica.fixture.options.config.get_dbname().unwrap();
+    let opened = open_with_replica(&writer, replica.fixture.options.url.expose_secret()).await;
+    assert_eq!(current_database(&opened.handle.reader).await, replica_name);
+    assert!(!Arc::ptr_eq(&opened.handle.reader, &opened.handle.store));
+    close_opened(opened, writer).await;
+    replica.close().await;
+    let alone_writer = provision_fixture(Vec::new()).await;
+    let alone = open_with_replica(&alone_writer, "").await;
+    assert!(Arc::ptr_eq(&alone.handle.reader, &alone.handle.store));
+    close_opened(alone, alone_writer).await;
 }
 
 #[tokio::test]

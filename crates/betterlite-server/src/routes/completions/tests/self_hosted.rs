@@ -1,11 +1,15 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve;
 use rstest::rstest;
 use tokio::net::TcpListener;
 
+use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, posted};
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
@@ -29,11 +33,11 @@ const REPLY: &str = r#"{"id":"chatcmpl-route","object":"chat.completion","create
 const OLLAMA_CHAT_STREAM: &str = "{\"model\":\"local-model\",\"message\":{\"role\":\"assistant\",\"content\":\"hello\"},\"done\":false}\n{\"model\":\"local-model\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true,\"done_reason\":\"stop\"}\n";
 
 fn config(source: &str) -> Config {
-    ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load(source)
-    .expect("config")
+    config_with_lookup(source, BTreeMap::new())
+}
+
+fn config_with_lookup(source: &str, lookup: BTreeMap<String, String>) -> Config {
+    ConfigLoader { lookup }.load(source).expect("config")
 }
 
 // the chat bridge's deployment: a hosted_vllm model with its own base and the placeholder key the startup resolution stores
@@ -44,12 +48,22 @@ fn state(base: &str) -> Arc<ServerState> {
     state_for(&config(&source))
 }
 
-// the same deployment with general_settings.always_include_stream_usage on, which asks every stream for usage
-fn included_state(base: &str) -> Arc<ServerState> {
+fn openai_state(base: &str) -> Arc<ServerState> {
     let source = format!(
-        "model_list:\n  - model_name: text-model\n    litellm_params: {{model: hosted_vllm/local-model, api_base: '{base}', timeout: 30}}\ngeneral_settings:\n  always_include_stream_usage: true\n"
+        "model_list:\n  - model_name: text-model\n    litellm_params: {{model: openai/gpt-4o, api_base: '{base}', api_key: oracle-key}}\n"
     );
     state_for(&config(&source))
+}
+
+fn experimental_openai_state(base: &str) -> Arc<ServerState> {
+    let source = format!(
+        "model_list:\n  - model_name: text-model\n    litellm_params: {{model: openai/gpt-4o, api_base: '{base}', api_key: oracle-key}}\n"
+    );
+    let lookup = BTreeMap::from([(
+        String::from("EXPERIMENTAL_OPENAI_BASE_LLM_HTTP_HANDLER"),
+        String::from("true"),
+    )]);
+    state_for(&config_with_lookup(&source, lookup))
 }
 
 // the native member the text route reaches through its own ollama_chat request transform
@@ -93,6 +107,60 @@ async fn hosted_vllm_buffered() {
             .sent
             .to_lowercase()
             .contains("authorization: bearer fake-api-key"),
+        "{}",
+        answered.sent
+    );
+}
+
+#[tokio::test]
+async fn openai_chat_text_stream_uses_the_sdk_accept_header() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let address = listener.local_addr().expect("address");
+    let state = openai_state(&format!("http://{address}/v1"));
+    let answered = answered(
+        state,
+        listener,
+        "/v1/completions",
+        STREAMED,
+        (200, CHAT_STREAM),
+    )
+    .await;
+    assert_eq!(answered.status.as_u16(), 200);
+    assert!(
+        answered
+            .sent
+            .to_lowercase()
+            .contains("accept: application/json"),
+        "{}",
+        answered.sent
+    );
+    assert!(
+        answered.sent.contains(r#""stream":true"#),
+        "{}",
+        answered.sent
+    );
+    assert!(
+        !answered.sent.contains("text_completion_stream_absent"),
+        "{}",
+        answered.sent
+    );
+}
+
+#[tokio::test]
+async fn openai_experimental_text_completion_omits_default_stream() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let address = listener.local_addr().expect("address");
+    let state = experimental_openai_state(&format!("http://{address}/v1"));
+    let answered = answered(state, listener, "/v1/completions", BUFFERED, (200, REPLY)).await;
+    assert_eq!(answered.status.as_u16(), 200);
+    assert!(
+        answered.sent.starts_with("POST /v1/chat/completions"),
+        "{}",
+        answered.sent
+    );
+    assert!(!answered.sent.contains(r#""stream""#), "{}", answered.sent);
+    assert!(
+        !answered.sent.contains("text_completion_stream_absent"),
         "{}",
         answered.sent
     );
@@ -170,22 +238,20 @@ const ALWAYS_KEEPS_FALSE: StreamInputs = StreamInputs {
 
 // A text stream keeps the caller's usage choice, the setting fills an absent one, and the route's own marker never reaches the member.
 async fn text_stream(given: StreamInputs) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
-    let address = listener.local_addr().expect("address");
-    let base = format!("http://{address}/v1");
-    let state = if given.always_include {
-        included_state(&base)
+    let headers = [("content-type", "text/event-stream")];
+    let upstream = serve(reply("200 OK", &headers, given.reply), Duration::ZERO).unwrap();
+    let settings = if given.always_include {
+        "general_settings:\n  always_include_stream_usage: true\n"
     } else {
-        state(&base)
+        ""
     };
-    let answered = answered(
-        state,
-        listener,
+    let (app, _state, _hooks) =
+        hooked_app("hosted_vllm/local-model", upstream.address, settings).await;
+    let request = posted(
         "/v1/completions",
-        given.request,
-        (200, given.reply),
-    )
-    .await;
+        &given.request.replace("text-model", "routed"),
+    );
+    let answered = exchanged(app, request, upstream).await;
     assert_eq!(answered.status.as_u16(), 200);
     assert!(answered.sent.contains(r#""stream":true"#), "no stream key");
     assert!(answered.sent.contains(given.options), "{}", answered.sent);
@@ -201,10 +267,10 @@ async fn text_stream(given: StreamInputs) {
         answered.sent
     );
     assert_eq!(
-        answered.raw.contains(r#""total_tokens":5"#),
+        answered.body.contains(r#""total_tokens":5"#),
         given.usage,
         "{}",
-        answered.raw
+        answered.body
     );
 }
 

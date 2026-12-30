@@ -1,13 +1,13 @@
 id: B10386
 milestone: M8 platform
 title: The server runs the expired UI session cleanup as it runs key rotation, over the shared spend lock, and the lifespan's job registration drops both
-status: todo
+status: done
 depends_on: [B10375, B10380, B779, B2333, B777, B784, B8610, B10391]
 file: tasks/B10386-server-owned-key-jobs.yaml
 covers: []
 parent: null
 split_from: B10298
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4461

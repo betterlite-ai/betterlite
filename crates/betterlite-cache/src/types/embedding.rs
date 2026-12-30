@@ -9,6 +9,7 @@ pub const EMBEDDING_CACHE_FORMAT_VERSION: i64 = 2;
 pub enum EmbeddingPayload {
     Vector(Vec<Number>),
     Text(String),
+    Score(Number),
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

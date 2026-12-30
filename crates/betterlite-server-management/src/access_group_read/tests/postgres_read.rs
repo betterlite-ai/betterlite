@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
 use chrono::NaiveDateTime;
@@ -48,18 +48,14 @@ async fn postgres_display_names_query_the_store() {
         pool: Some(database.pool.clone()),
     });
     let names = PostgresDisplayNameStore {
-        store: Some(store),
-        availability: Availability::default(),
+        stores: Some(RoutedStores::writer_only(store)),
     };
     let found = names
         .key_names(BTreeSet::from(["missing".to_owned()]))
         .await
         .expect("the key batch reads the store");
     assert!(found.is_empty());
-    let absent = PostgresDisplayNameStore {
-        store: None,
-        availability: Availability::default(),
-    };
+    let absent = PostgresDisplayNameStore { stores: None };
     let error = absent
         .key_names(BTreeSet::from(["missing".to_owned()]))
         .await

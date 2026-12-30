@@ -1,7 +1,11 @@
 #![cfg(test)]
 
+#[path = "reload_config_store_rows.rs"]
+mod reload_config_store_rows;
+
 use std::sync::{Arc, PoisonError};
 
+use crate::db_config_overlay::tracebacks::TRACEBACKS_VARIABLE;
 use crate::db_object_sync::settings_reloads::DatabaseSettingsReloads;
 use crate::db_object_sync::settings_reloads::beta_headers::{
     BoundedBetaRows, config_client, statement,
@@ -15,11 +19,12 @@ use betterlite_db::table_ops::TableOpsError;
 use betterlite_models::decisions::Json;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_types::KeyManagementSystem;
-use betterlite_server::proxy_logging::state::callbacks;
+use betterlite_server::proxy_logging::state::{callbacks, install_semantic_filter};
 use betterlite_server_ops::config_param_cache::CONFIG_CACHE_PREFIX;
 use betterlite_server_ops::config_param_cache::store::TableConfigParamStore;
 use betterlite_server_ops::db_settings_reload::ports::SemanticFilterReload as _;
 use betterlite_server_ops::hooks::mcp_semantic_filter::SemanticFilterRuntime;
+use betterlite_server_ops::hooks::semantic_filter_proxy::SemanticFilterSlot;
 use betterlite_server_ops::periodic_reloads::config_rows::{
     DatabaseReloadConfigRows, ReloadConfigRows as _,
 };
@@ -106,6 +111,34 @@ async fn stored_sso_row_reaches_the_environment_overlay() {
     assert!(!settings.contains_key("ROLE_MAPPINGS"));
     assert!(!settings.contains_key("UI_ACCESS_MODE"));
     drop(settings);
+    harness.close().await;
+}
+
+// another writer already set the variable; the SSO publish re-reads the live map, so the spend readers follow it
+#[tokio::test]
+async fn publish_environment_follows_tracebacks() {
+    let harness = Harness::start(None).await;
+    let cipher = cipher();
+    let row = format!(
+        r#"{{"google_client_id":"{}"}}"#,
+        sealed(cipher.as_ref(), "google-id"),
+    );
+    harness.database().seed_sso(&row).await;
+    let mut live = harness.environment.lock().await;
+    live.insert(TRACEBACKS_VARIABLE.to_owned(), "true".to_owned());
+    drop(live);
+    let mut receiver = harness.tracebacks.subscribe();
+    let dual = dual_cache();
+    let reloads = harness.reloads(&dual);
+    reloads.reload_sso_settings().await;
+    assert!(receiver.has_changed().unwrap());
+    assert!(receiver.borrow_and_update().suppress);
+    let published = harness.environment.lock().await;
+    assert_eq!(
+        published.get("GOOGLE_CLIENT_ID").map(String::as_str),
+        Some("google-id")
+    );
+    drop(published);
     harness.close().await;
 }
 
@@ -412,6 +445,40 @@ async fn stored_semantic_filter_row_rebuilds_the_hook_with_the_router() {
     assert!(!reloads.semantic_filter.is_ready().await);
     assert_eq!(runtime.builds(), 1);
     assert!(logs.contents().contains("MCP Semantic Filter disabled"));
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn a_stored_row_rebuilds_the_hook_in_the_slot_the_lifespan_installed() {
+    let runtime = Arc::new(FakeRuntime::new(false));
+    let router: Arc<dyn SemanticFilterRuntime> = Arc::<FakeRuntime>::clone(&runtime);
+    let harness = Harness::start(Some(router)).await;
+    let slot = Arc::new(SemanticFilterSlot::default());
+    install_semantic_filter(&harness.logging, Arc::clone(&slot)).unwrap();
+    harness
+        .database()
+        .seed_litellm(
+            r#"{"mcp_semantic_tool_filter":{"enabled":true,"embedding_model":"embed-db"}}"#,
+        )
+        .await;
+    let dual = dual_cache();
+    let reloads = harness.reloads(&dual);
+    reloads.reload_semantic_filter().await;
+    let hook = slot.current().unwrap();
+    assert_eq!(hook.settings.embedding_model, "embed-db");
+    assert!(!reloads.semantic_filter.is_ready().await);
+    harness
+        .database()
+        .seed_litellm(r#"{"mcp_semantic_tool_filter":{"enabled":false}}"#)
+        .await;
+    reloads
+        .config_view()
+        .evict("litellm_settings")
+        .await
+        .unwrap();
+    reloads.reload_semantic_filter().await;
+    assert!(slot.current().is_none());
+    assert_eq!(runtime.builds(), 1);
     harness.close().await;
 }
 

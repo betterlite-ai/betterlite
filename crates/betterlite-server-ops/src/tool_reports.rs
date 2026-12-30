@@ -16,9 +16,9 @@ use axum::Json;
 use axum::extract::{Extension, Path as AxumPath, State};
 use axum::http::{HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse as _, Response};
+use betterlite_error::envelope::DetailBody;
 use betterlite_server_base::auth_context::AuthContext;
 
-use crate::tool_policy_routes::error::DetailBody;
 use crate::tool_policy_routes::handlers::delete_override;
 use crate::tool_policy_routes::state::ToolPolicyState;
 use crate::tool_reports::handlers::{
@@ -57,7 +57,7 @@ pub(crate) async fn dispatch(
         return method_not_allowed();
     }
     let query = uri.query().unwrap_or_default().as_bytes();
-    let store = state.store.as_ref();
+    let store = state.store.as_ref().map(|stores| &stores.writer);
     match tail.as_str() {
         POLICY_OPTIONS_TAIL => Json(policy_options()).into_response(),
         LIST_TAIL => list_tools_report(store, query).await.into_response(),

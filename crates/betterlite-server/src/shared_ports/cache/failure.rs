@@ -16,6 +16,15 @@ pub(super) const fn runtime_missing() -> CacheReinitError {
     }
 }
 
+// a REDIS_* name the manager could not answer fails the cache the way a malformed option does
+pub(super) const fn settings_failure(source: RedisSettingsError) -> CacheReinitError {
+    CacheReinitError::Init {
+        source: BackendConstructionError::Redis {
+            source: RedisCacheError::Settings(source),
+        },
+    }
+}
+
 pub(super) fn wiring_failure(error: RedisCacheWiringError) -> CacheReinitError {
     match error {
         RedisCacheWiringError::Connect(source) => CacheReinitError::Init {
@@ -24,21 +33,20 @@ pub(super) fn wiring_failure(error: RedisCacheWiringError) -> CacheReinitError {
     }
 }
 
-// build_from_env reports the same redis settings and client failures a plain Redis backend does
+// The coordination fallback reports the same Redis settings and client failures as a plain Redis backend.
 pub(super) fn build_failure(error: CoordRedisError) -> CacheReinitError {
     let redis = match error {
         CoordRedisError::ClusterNodes { source } => {
             RedisCacheError::Settings(RedisSettingsError::InvalidClusterNodesJson { source })
         }
         CoordRedisError::Build(RedisCacheWiringError::Connect(source)) => source,
+        CoordRedisError::RedisSettings(source) => RedisCacheError::Settings(source),
         other @ (CoordRedisError::NotMapping
         | CoordRedisError::MissingTarget
         | CoordRedisError::Params(_)
         | CoordRedisError::Settings { .. }
         | CoordRedisError::Overrides { .. }
         | CoordRedisError::Secrets(_)
-        | CoordRedisError::LookupTask { .. }
-        | CoordRedisError::LookupMissing
         | CoordRedisError::Environment(_)) => {
             RedisCacheError::Settings(RedisSettingsError::UnknownOption {
                 name: other.to_string(),

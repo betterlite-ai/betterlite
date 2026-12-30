@@ -18,10 +18,6 @@ use betterlite_core::operation::image_generation::{
 };
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::image_generation::call::{
-    ImageGenerationCall as SdkImageGenerationCall, prepare_image_call,
-};
-use betterlite_openai::image_generation::request::send_image_generation;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_prompts::message_content::{Message, get_str_from_messages};
 use betterlite_provider::studio_dispatch::MODEL_PREFIX;
@@ -31,12 +27,12 @@ use tokio_util::task::TaskTracker;
 
 use crate::auth::auth_identity::AuthContext;
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call_step::PreCallInput;
+use crate::pre_call::step_port::PreCallInput;
 
 use super::success::{
     Answer, deployment_or_failure, execute, failure_response, now_seconds, optional_fields,
 };
-use super::{ImageCalls, ImageState, Incoming, error, provider_model, read};
+use super::{ImageCalls, ImageState, Incoming, error, operations, read};
 
 pub(super) async fn handle(
     state: &ImageState,
@@ -237,7 +233,7 @@ impl GenerationPort for ImageCalls {
                 };
                 studio_image(self, &input).await
             }
-            None => openai_image(self, &deployment, prompt, optional_params).await,
+            None => operations::generate(self, &deployment, prompt, optional_params).await,
         }
     }
 }
@@ -255,46 +251,4 @@ async fn studio_image(
     .await
     .map_err(|failure| error::provider_failure(failure.status, failure.message))?;
     Ok(ImageGenerationResult { reply, body })
-}
-
-async fn openai_image(
-    calls: &ImageCalls,
-    deployment: &ChatDeployment,
-    prompt: &str,
-    optional_params: &IndexMap<String, Json>,
-) -> Result<ImageGenerationResult, ImageRouteFailure> {
-    let call = SdkImageGenerationCall {
-        model: provider_model(deployment),
-        prompt: prompt.to_owned(),
-        optional_params: optional_params.clone(),
-        api_key: deployment.api_key.clone(),
-        api_base: Some(deployment.api_base.clone()),
-        organization: deployment.organization.clone(),
-        headers: None,
-        timeout: deployment.timeout,
-        delegate_async: false,
-        now_seconds: now_seconds(),
-    };
-    let prepared = match prepare_image_call(call) {
-        Ok(prepared) => prepared,
-        Err(failure) => {
-            return Err(error::provider_failure(
-                failure.source.status().code().unwrap_or(500),
-                failure.source.to_string(),
-            ));
-        }
-    };
-    let outcome = match send_image_generation(&prepared, &calls.executor.client).await {
-        Ok(outcome) => outcome,
-        Err(source) => {
-            return Err(error::provider_failure(
-                source.status().code().unwrap_or(500),
-                source.to_string(),
-            ));
-        }
-    };
-    Ok(ImageGenerationResult {
-        reply: outcome.reply,
-        body: outcome.original_response,
-    })
 }

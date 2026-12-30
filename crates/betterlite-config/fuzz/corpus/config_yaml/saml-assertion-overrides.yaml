@@ -1,0 +1,10 @@
+general_settings:
+  master_key: sk-saml-assertion
+environment_variables:
+  SAML_ATTRIBUTE_EMAIL: corporateMail
+  SAML_ATTRIBUTE_USER_ID: employeeNumber
+  SAML_ATTRIBUTE_FIRST_NAME: given
+  SAML_ATTRIBUTE_LAST_NAME: family
+  SAML_ATTRIBUTE_ROLE: proxyRole
+  SAML_ATTRIBUTE_TEAM_IDS: memberOf
+  SAML_ALLOW_UNSOLICITED: "true"

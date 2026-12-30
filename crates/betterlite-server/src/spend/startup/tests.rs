@@ -14,17 +14,25 @@ use betterlite_auth::reservation_settlement::handle::ReservationHandle;
 use betterlite_auth::reservation_settlement::reconcile::ReservationFinality;
 use betterlite_auth::spend_increments::SpendIncrementInput;
 use betterlite_auth::spend_increments::error::SpendIncrementError;
+use betterlite_auth::spend_reseed::cache::ReseedCache as _;
+use betterlite_cache::configuration::cache::Cache;
 use betterlite_config::collector::TracebackPolicy;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::spend_storage::SpendUpdates;
+use betterlite_config::types::Config;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::shadow_tables::rows::{
     AttemptOutcome, FunnelCounters, FunnelStage, ShadowAttemptRow, ShadowTables as _,
 };
+use betterlite_db::spend_log_storage::postgres::PostgresSpendLogsWriter;
+use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::collector_producer::PublishOutcome;
 use betterlite_logging::end_user::EndUserCostTrackingSettings;
 use betterlite_logging::registry::CallbackRegistry;
-use betterlite_logging::registry::phases::CallbackList;
+use betterlite_logging::registry::phases::{CallbackList, CallbackPhase};
+use betterlite_logging::spend_sanitize::SpendSanitizePolicy;
 use betterlite_models::decisions::Json;
 use betterlite_redis::request_batch::batches::RequestRedisBatches;
 use betterlite_server_inference::shadow_calls::{ShadowRouter, ShadowRouterProvider};
@@ -33,7 +41,9 @@ use betterlite_server_inference::shadow_eval_logger::logger::SHADOW_EVAL_CALLBAC
 use betterlite_server_inference::shadow_eval_logger::traits::{
     ShadowEvaluation, ShadowEvaluationCall, ShadowRouterAliases,
 };
-use betterlite_server_inference::shadow_evaluation::pipeline::FunnelRecorder;
+use betterlite_server_inference::shadow_evaluation::pipeline::{
+    FunnelRecorder, JobSpendReader as _,
+};
 use chrono::Utc;
 use rust_decimal::Decimal;
 use tokio::sync::watch;
@@ -41,20 +51,94 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::shadow::{
-    ShadowReadFuture, ShadowSpend, ShadowSpendCounter, ShadowWrite, ShadowWriteFuture,
-    StoreShadowTables,
+    ShadowRead, ShadowReadFuture, ShadowSpend, ShadowSpendCounter, ShadowSpendReader, ShadowWrite,
+    ShadowWriteFuture, StoreShadowTables,
 };
 use super::{ShadowEvalStartup, SpendSettings, SpendStartup, SpendTrackerParts, start};
 use crate::alerting::budget_alerts::CustomerSpend;
+use crate::app::spend;
 use crate::judge_targets::router::JudgeRouter;
+use crate::routes::tests::executor_and_shared;
 use crate::spend::callbacks::logger::CALLBACK_NAME;
 use crate::spend::callbacks::ports::{
-    CallbackAlerts, CallbackCounters, CallbackSpend, CallbackSpendWrite,
+    CallbackAlerts, CallbackCounters, CallbackSpend, CallbackSpendWrite, EventPolicy,
 };
 use crate::spend::estimates::ports::SystemClock;
+use crate::spend::runtime::tests::support::{parts_with, pricing};
+use crate::spend::runtime::{SpendRuntime, SpendRuntimeSettings};
 use crate::spend::settlement::ports::{CounterBatchScope, ReservationSettlement};
 use crate::spend_cache_update::SpendCacheUpdateError;
 use crate::spend_cache_update::cache::{ArmedSpendRead, SpendCache};
+use crate::state::ServerState;
+use crate::state::shared::Shared;
+
+// Seed the offline server's live settings before registering callbacks.
+fn seed_storage(shared: &Shared, config: &Config) {
+    shared
+        .live_secrets
+        .environment
+        .try_lock()
+        .unwrap()
+        .clone_from(&shared.environment);
+    if config.sections.spend_storage.store_prompts_in_spend_logs {
+        let mut live = shared.config_sync.live_config.try_lock().unwrap();
+        live.general_settings.load_yaml(BTreeMap::from([(
+            "store_prompts_in_spend_logs".to_owned(),
+            JsonValue::Bool(true),
+        )]));
+    }
+}
+
+pub(crate) fn with_runtime(
+    config: &Config,
+    environment: BTreeMap<String, String>,
+    connected: bool,
+) -> Arc<ServerState> {
+    let stores =
+        connected.then(|| RoutedStores::writer_only(Arc::new(PostgresStore { pool: None })));
+    let (executor, shared) = executor_and_shared(config, environment, stores);
+    seed_storage(&shared, config);
+    let settings =
+        SpendRuntimeSettings::from_policy(&config.sections.spend_storage, &shared.environment)
+            .unwrap();
+    let mut parts = parts_with(pricing());
+    parts.spend_logs = shared.db.as_deref().map(|store| {
+        Arc::new(PostgresSpendLogsWriter {
+            store: store.clone(),
+        })
+    });
+    let runtime = SpendRuntime::new(settings, parts).unwrap();
+    let installed = shared.spend_runtime.get_or_init(|| Arc::clone(&runtime));
+    assert!(Arc::ptr_eq(installed, &runtime));
+    Arc::new(ServerState::new(
+        config,
+        Arc::new(executor),
+        Arc::new(shared),
+    ))
+}
+
+pub(crate) async fn registered_spend(state: &Arc<ServerState>) -> Arc<dyn CallbackLogger> {
+    spend::start(state).await;
+    state
+        .shared
+        .spend_counter_cache
+        .memory_set("spend:user:u1", Decimal::ONE)
+        .await
+        .unwrap();
+    let callbacks = state.shared.callbacks.read().unwrap();
+    callbacks
+        .loggers(CallbackPhase::Success)
+        .into_iter()
+        .find(|logger| logger.callback_name() == CALLBACK_NAME)
+        .unwrap()
+}
+
+#[async_trait]
+impl EventPolicy for SpendSanitizePolicy {
+    async fn snapshot(&self) -> (Self, Option<Arc<Cache>>) {
+        (*self, None)
+    }
+}
 
 struct FakeWrite;
 
@@ -219,8 +303,7 @@ fn parts() -> SpendTrackerParts {
         updates: None,
         alerts: Arc::new(FakeAlerts),
         identity: None,
-        deployments: None,
-        cache_configured: true,
+        deployments: Arc::new(|| None),
     }
 }
 
@@ -279,7 +362,10 @@ async fn run_with_shadow(
             registry: &mut harness.registry,
             environment,
             spend_updates: SpendUpdates::Allowed,
-            store_bodies: false,
+            policy: Arc::new(SpendSanitizePolicy {
+                store_bodies: false,
+                max_string_length: 1024,
+            }),
             end_user: EndUserCostTrackingSettings::default(),
             tasks: harness.tasks.clone(),
             clock: Arc::new(SystemClock),
@@ -540,4 +626,28 @@ async fn the_spend_counter_adapter_forwards_the_key_and_cost() {
         .add_spend("spend:shadow_eval:job-1", Decimal::new(5, 2))
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn the_job_spend_reader_forwards_the_key_fallback_and_budget() {
+    let read: ShadowRead = Arc::new(
+        |key: String, fallback: Decimal, max_budget: Decimal| -> ShadowReadFuture {
+            Box::pin(async move {
+                assert_eq!(key, "spend:shadow_eval:job-1");
+                assert_eq!(fallback, Decimal::new(2, 1));
+                assert_eq!(max_budget, Decimal::new(5, 0));
+                Ok(Decimal::new(37, 2))
+            })
+        },
+    );
+    let reader = ShadowSpendReader { read };
+    let spend = reader
+        .read_spend(
+            "spend:shadow_eval:job-1",
+            Decimal::new(2, 1),
+            Decimal::new(5, 0),
+        )
+        .await
+        .unwrap();
+    assert_eq!(spend, Decimal::new(37, 2));
 }

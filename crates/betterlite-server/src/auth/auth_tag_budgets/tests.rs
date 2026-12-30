@@ -27,7 +27,7 @@ use crate::routes;
 use crate::routes::tests::state_for;
 
 // a recognized route, so the auth chain runs before the marking handler
-const MODEL_ROUTE: &str = "/v1/files";
+const MODEL_ROUTE: &str = "/v1/chat/completions";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Answer {
@@ -255,7 +255,7 @@ fn request_to(reached: &Arc<AtomicBool>) -> Request<Body> {
 }
 
 fn application(config: &Config, rule: Arc<TagBudgetRule>) -> Router {
-    routes::router(
+    routes::tests::router(
         state_for(config),
         Router::new().route(MODEL_ROUTE, post(mark_called)),
         Router::new(),

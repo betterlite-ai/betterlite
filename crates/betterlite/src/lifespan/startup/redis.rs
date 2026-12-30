@@ -1,16 +1,20 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use betterlite_config::collector::TracebackPolicy;
 use betterlite_config::types::Config;
 use betterlite_logging::logging_service_events::clock::SystemClock as EventSystemClock;
 use betterlite_logging::logging_service_events::sink::TracingSink;
+use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationGeneralSettings;
 use betterlite_server_ops::redis_cache_wiring::build::RedisCacheWiring;
+use tokio::sync::watch;
 use uuid::Uuid;
 
 use super::Runner;
+use super::first::First;
 use super::model_sync::leases::{SpendLeases, spend_leases};
 use super::shared::Shared;
 use crate::deployment_sync::ports::DatabaseHandle;
@@ -52,12 +56,16 @@ pub(super) struct Selecting<'run> {
     pub(super) database: Option<&'run DatabaseHandle>,
     pub(super) shared: &'run Shared,
     pub(super) cache: &'run CacheBoot,
+    pub(super) first: &'run First,
+    pub(super) chat: &'run ChatExecutor,
+    // SyncValues' one traceback channel, which the install sends the startup policy into
+    pub(super) tracebacks: &'run watch::Sender<TracebackPolicy>,
 }
 
 // proxy_startup_event L1400-L1420: the coordination Redis, the buffer fallback, then startup logging over the buffer client
 pub(super) async fn select_redis(
     runner: &Runner<'_>,
-    selecting: Selecting<'_>,
+    selecting: &Selecting<'_>,
 ) -> Result<RedisSelection, LifespanError> {
     let startup = runner.inputs.startup.as_ref();
     let (config, env) = (&runner.inputs.config, &runner.inputs.environment);
@@ -66,8 +74,7 @@ pub(super) async fn select_redis(
         .select_usage_redis(UsageRedisInputs {
             db: selecting.database,
             config,
-            env,
-            lookup: shared.secrets.as_ref(),
+            secrets: &shared.live_secrets,
             previous: selecting.cache.usage_redis.as_ref(),
             targets: Some(&selecting.cache.runtime.reinit.attach),
             factory: &shared.redis_factory,
@@ -79,7 +86,7 @@ pub(super) async fn select_redis(
     {
         let _kept = router.attach_redis(Arc::clone(redis));
     }
-    let buffer = buffer_redis(runner, &selecting, usage.as_ref()).await?;
+    let buffer = buffer_redis(runner, selecting, usage.as_ref()).await?;
     let router = Arc::clone(&shared.router);
     let logging = shared.proxy_logging.as_ref();
     startup
@@ -108,11 +115,11 @@ async fn buffer_redis(
     if !transaction_buffer::wants_buffer_redis(selecting.coordination) {
         return Ok(None);
     }
-    let (config, env) = (&runner.inputs.config, &runner.inputs.environment);
+    let config = &runner.inputs.config;
     let factory = &selecting.shared.redis_factory;
     let startup = runner.inputs.startup.as_ref();
     Ok(startup
-        .build_buffer_redis(None, config, env, factory)
+        .build_buffer_redis(None, config, &selecting.shared.live_secrets, factory)
         .await?)
 }
 

@@ -1,6 +1,8 @@
 #![cfg(test)]
 
-use crate::routes::router;
+mod cache_route_auth;
+
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -241,6 +243,7 @@ async fn booted_server(#[case] path: &str, #[case] routes: &str, #[case] status:
 #[tokio::test]
 async fn stage_is_registered() {
     use crate::server::inputs::{ServerInputs, StartupOutputs};
+    use crate::server::listener::ListenerOptions;
     use crate::server::{chat_setup::chat_executor, tests::run_with_listener};
     use rand::SeedableRng as _;
     use rand::rngs::StdRng;
@@ -253,12 +256,14 @@ async fn stage_is_registered() {
     .unwrap();
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(7)).unwrap();
     let mut server = JoinSet::new();
+    let startup = StartupOutputs::in_memory(&chat.model_cost).unwrap();
     let inputs = ServerInputs {
         config,
         chat,
         host: "127.0.0.1".to_owned(),
         port: address.port(),
-        startup: StartupOutputs::in_memory().unwrap(),
+        listener: ListenerOptions::default(),
+        startup,
     };
     server.spawn(run_with_listener(inputs, listener));
     let response = request_models(address).await;

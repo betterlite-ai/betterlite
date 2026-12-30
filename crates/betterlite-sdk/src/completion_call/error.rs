@@ -1,4 +1,5 @@
 use crate::call_wrapper::error::CallError;
+use crate::call_wrapper::response_headers::ResponseHeaders;
 use crate::completion_request::error::CompletionRequestError;
 use crate::mcp_loop::service::McpServiceError;
 use betterlite_config::sections::mock_response::failure::MockError;
@@ -10,9 +11,11 @@ use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::chat::ChatFailure;
 use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
 use betterlite_http::error::HttpError;
+use betterlite_models::billed_tokens::BilledTokenError;
 use betterlite_models::resolution::ResolutionError;
 use betterlite_openai::chat::{RequestError, execution::ChatError};
 use betterlite_redact::secret::Redactor;
+use betterlite_streaming::provider_chunk_decode::wrapper::WrapperError;
 use thiserror::Error;
 use tokio::task::JoinError;
 #[derive(Debug, Error)]
@@ -33,6 +36,12 @@ pub enum CompletionCallError {
     Agentic(#[from] AgenticLoopError),
     #[error(transparent)]
     Mock(#[from] MockError),
+    #[error("mock_response pricing failed: {0}")]
+    MockPricing(#[from] BilledTokenError),
+    #[error("invalid mock_response stream: {0}")]
+    MockStream(#[from] WrapperError),
+    #[error("the {0} value is not valid here")]
+    MockArgument(&'static str, #[source] serde_json::Error),
     #[error(transparent)]
     Resolution(#[from] ResolutionError),
     #[error(transparent)]
@@ -85,13 +94,34 @@ pub fn into_call_error(
     } else {
         (status_of(error), error.to_string())
     };
-    classify(model, provider, message, status, redactor)
+    let mut call_error = classify(model, provider, message, status, redactor);
+    call_error.response_headers = provider_headers(error);
+    call_error
+}
+// exception_type's litellm_response_headers: only a provider answer carries headers, reached directly or through the MCP loop
+fn provider_headers(error: &CompletionCallError) -> Option<Box<ResponseHeaders>> {
+    let chat = if let CompletionCallError::Dispatch(DispatchError::Chat {
+        source: ChatFailure::Route(chat),
+    }) = error
+    {
+        chat
+    } else if let CompletionCallError::McpLoop(source) = error
+        && let ChatMcpError::Completion(chat) = source.as_ref()
+    {
+        chat
+    } else {
+        return None;
+    };
+    let ChatError::Provider { response } = chat else {
+        return None;
+    };
+    Some(Box::new(ResponseHeaders::from(&response.headers)))
 }
 fn dispatch_parts(error: &DispatchError) -> (Option<u16>, String) {
     let status = match error {
         DispatchError::Chat { source } => return chat_parts(source),
         DispatchError::DeadlineExpired { .. } => 408,
-        DispatchError::Rejected { status, .. } => *status,
+        DispatchError::Rejected { status, .. } | DispatchError::Native { status, .. } => *status,
         DispatchError::Embedding { .. } | DispatchError::Rules { .. } => 500,
         DispatchError::MissingDeployment { .. }
         | DispatchError::NotBuilt { .. }
@@ -135,6 +165,9 @@ fn status_of(error: &CompletionCallError) -> Option<u16> {
         CompletionCallError::Request(_)
         | CompletionCallError::ChatRequest(_)
         | CompletionCallError::Field { .. }
+        | CompletionCallError::MockArgument(..)
+        | CompletionCallError::MockPricing(_)
+        | CompletionCallError::MockStream(_)
         | CompletionCallError::MissingMock
         | CompletionCallError::TooManyDeployments { .. }
         | CompletionCallError::NoMcpLoop => Some(400),

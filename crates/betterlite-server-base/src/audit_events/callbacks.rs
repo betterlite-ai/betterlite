@@ -8,6 +8,7 @@ use betterlite_config::sections::settings::JsonValue;
 use tokio_util::task::TaskTracker;
 
 use super::payload::AuditLogPayload;
+use super::settings::AuditSettings;
 
 pub type AuditCallbackFuture = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 
@@ -39,6 +40,11 @@ pub trait AuditCallbackRegistry: Send + Sync {
         &self,
         params: &JsonValue,
     ) -> Result<Arc<dyn AuditLogCallback>, AuditCallbackError>;
+}
+
+// where create_audit_log_for_update hands a row before the table write: the configured dispatcher, or a service that owns litellm.audit_log_callbacks
+pub trait AuditCallbackDelivery: Send + Sync {
+    fn deliver(&self, settings: &dyn AuditSettings, payload: &AuditLogPayload);
 }
 
 pub trait AuditTaskSpawner: Send + Sync {
@@ -150,5 +156,15 @@ impl AuditCallbackDispatcher {
             .unwrap_or_else(PoisonError::into_inner)
             .insert(name.to_owned(), Arc::clone(&resolved));
         Some(resolved)
+    }
+}
+
+impl AuditCallbackDelivery for AuditCallbackDispatcher {
+    fn deliver(&self, settings: &dyn AuditSettings, payload: &AuditLogPayload) {
+        self.dispatch(
+            settings.audit_log_callbacks(),
+            settings.s3_audit_callback_params(),
+            payload,
+        );
     }
 }

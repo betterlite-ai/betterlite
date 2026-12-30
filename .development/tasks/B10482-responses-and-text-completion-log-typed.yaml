@@ -3,13 +3,13 @@ title: A full /v1/responses reply and a full text completion log as SuccessResul
 description: >-
   B10349 logs a full /v1/responses create, and B10350 a full text completion, through B10346's full-reply exit with
   `SuccessResult::Other` of the response's JSON, because SuccessResult had no form for either when they were planned
-  and they cannot wait for B10449, since it lands after them. LiteLLM's success helper treats both answers as typed
+  and they cannot wait for the typed variant, which B10578 adds after them. LiteLLM's success helper treats both answers as typed
   results: ResponsesAPIResponse and TextCompletionResponse are on its recognized list (litellm_logging.py
   L2579-L2620), and as BaseModels their `_hidden_params` give the logged response_cost, the provider headers and the
   payload's hidden_params (_response_cost_calculator L1798-L1868, _process_hidden_params_and_response_cost
   L2395-L2438). betterlite's success step reads hidden params only from a typed result and treats Other as a dict
   (B10453), and B10469 prices Other as a dict rather than by the log's call type. So today these two logs carry no
-  hidden_params.model_id, take no response_cost from the answer and are priced as a dict. B10449 adds
+  hidden_params.model_id, take no response_cost from the answer and are priced as a dict. B10578 adds
   `SuccessResult::Typed(Json)` (betterlite-logging logging_success/types.rs) for recognized answers other than chat,
   embeddings and chunks. This task moves the two exits onto it. Paths without a crate are under
   crates/betterlite-server/src/.
@@ -82,7 +82,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
-- "SuccessResult::Typed, its recognition, its hidden params step and its pricing: B10449, B10453 and B10469."
+- "SuccessResult::Typed, its recognition, its hidden params step and its pricing: B10578, B10453 and B10469."
 - "The two exits themselves: B10349 and B10350. The Responses create's call hooks and deferral: B10356."
 - "The image, audio, moderation and rerank calls' typed logs: B10450. The image edit and Responses reads: B10449."
 pitfalls:

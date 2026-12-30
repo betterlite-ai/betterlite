@@ -7,6 +7,7 @@ use axum::response::{IntoResponse, Response};
 use betterlite_db::key_repository::TokenRepositoryError;
 use betterlite_db::key_repository::table::TokenTableError;
 use betterlite_db::postgres_store::errors::DbError;
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_server_base::json_body::BodyError;
 use serde::Serialize;
@@ -69,18 +70,8 @@ pub enum LegacyError {
 }
 
 #[derive(Serialize)]
-struct DetailBody {
-    detail: String,
-}
-
-#[derive(Serialize)]
 struct ErrorDetail {
     error: String,
-}
-
-#[derive(Serialize)]
-struct ErrorBody {
-    detail: ErrorDetail,
 }
 
 #[derive(Serialize)]
@@ -112,7 +103,7 @@ pub fn internal_error() -> Response {
 fn detail_error(status: StatusCode, message: String) -> Response {
     (
         status,
-        Json(ErrorBody {
+        Json(DetailBody {
             detail: ErrorDetail { error: message },
         }),
     )

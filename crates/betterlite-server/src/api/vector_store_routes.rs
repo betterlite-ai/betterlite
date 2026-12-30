@@ -25,7 +25,7 @@ use super::vector_management_read::query::QueryError;
 use super::vector_search_routes::{Routes, registry::Stores, search_id};
 use crate::mcp::oauth_routes::body_failure;
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call_step::{PreCall as _, PreCallInput};
+use crate::pre_call::step_port::PreCallInput;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Operation<'path> {
@@ -170,6 +170,9 @@ pub(super) fn validate_destination(data: &Object) -> Result<(), Box<Response>> {
     // A caller-supplied destination or header could send configured credentials to another host.
     if let Some(field) = ["api_base", "base_url", "extra_headers", "mock_response"]
         .into_iter()
+        .chain(["vertex_credentials", "vertex_ai_credentials"])
+        .chain(["vertex_project", "vertex_ai_project"])
+        .chain(["vertex_location", "vertex_ai_location"])
         .find(|field| data.contains_key(*field))
     {
         return Err(Box::new(detail_response(

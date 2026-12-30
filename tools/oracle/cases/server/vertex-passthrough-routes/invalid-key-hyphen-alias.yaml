@@ -1,0 +1,22 @@
+name: b8608-vertex-invalid-key-hyphen-alias
+config: |
+  general_settings:
+    master_key: oracle-b8608-vertex
+env: {}
+request:
+  method: POST
+  path: /vertex-ai/v1/projects/oracle-project/locations/us-central1/publishers/google/models/gemini-2.0-flash:generateContent
+  headers:
+    authorization: Bearer sk-oracle-b8608-unknown
+    content-type: application/json
+  body:
+    contents:
+      - {role: user, parts: [{text: Say hello.}]}
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: betterlite and LiteLLM use different no database authentication messages

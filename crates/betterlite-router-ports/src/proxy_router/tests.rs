@@ -1,6 +1,8 @@
 #![cfg(test)]
 
 mod construction;
+mod follow;
+mod indexes;
 mod model_info;
 
 use std::collections::BTreeMap;
@@ -8,10 +10,11 @@ use std::error::Error as StdError;
 use std::io;
 use std::str::from_utf8;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use betterlite_config::loader::ConfigLoader;
-use betterlite_config::sections::deployment_construction::Settings as ConstructionSettings;
+use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::{Config, RouterSettings};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -31,8 +34,17 @@ use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::deployment_identity::stable_id::generate_model_id;
 use betterlite_router::routing_groups::error::RoutingGroupError;
 use betterlite_router::search_tool_routing::entry::{SearchToolEntry, SearchToolParams};
+use betterlite_secret_managers::custom_interface::{
+    CustomParams, CustomSecretError, CustomSecretFuture, CustomSecretManager,
+};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::manager::ManagerState;
+use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
+use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
+use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
+use secrecy::SecretString;
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::{MakeWriter, fmt};
 use uuid::Uuid;
@@ -131,8 +143,52 @@ pub(crate) fn load_config() -> Config {
 }
 
 pub(crate) fn router_from_config(config: &Config, cache_enabled: bool) -> ProxyRouter {
-    let parts = RouterParts::from_config(config, cache_enabled);
+    let parts = RouterParts::from_config(config, cache_enabled, RouterConstruction::default());
     ProxyRouter::build(parts).expect("the fixture router builds")
+}
+
+// Answers the PTU flag and nothing else, as a configured custom secret manager does.
+struct FlagManager(&'static str);
+
+impl CustomSecretManager for FlagManager {
+    fn secret_manager_name(&self) -> &'static str {
+        "test"
+    }
+
+    fn async_read_secret<'borrowed>(
+        &'borrowed self,
+        secret_name: &'borrowed str,
+        optional_params: Option<&'borrowed CustomParams>,
+    ) -> CustomSecretFuture<'borrowed, Option<SecretString>> {
+        let result = self.sync_read_secret(secret_name, optional_params);
+        Box::pin(async move { result })
+    }
+
+    fn sync_read_secret(
+        &self,
+        secret_name: &str,
+        _optional_params: Option<&CustomParams>,
+    ) -> Result<Option<SecretString>, CustomSecretError> {
+        if secret_name == PTU_COST_ATTRIBUTION_ENV_VAR {
+            Ok(Some(SecretString::from(self.0)))
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+fn lookup_answering_flag(answer: &'static str) -> SecretLookup {
+    let handle: Arc<dyn CustomSecretManager> = Arc::new(FlagManager(answer));
+    let mut lookup = SecretLookup::environment_only();
+    lookup.manager = Arc::new(RwLock::new(Some(Arc::new(ManagerState {
+        client: SecretManagerClient::Custom(handle),
+        settings: Some(SecretManagerSettings::default()),
+        system: Some(KeyManagementSystem::Custom),
+        access_mode: SecretAccessMode::ReadOnly,
+        hosted_keys: None,
+        writer: None,
+    }))));
+    lookup
 }
 
 // Team deployments as the database rows carry them: config.yaml cannot name team fields yet.
@@ -321,6 +377,59 @@ fn build_keeps_a_declared_model_info_id() {
 }
 
 #[test]
+fn the_config_router_reads_the_ptu_flag_through_the_lookup() {
+    let config = load_config();
+    let environment = BTreeMap::new();
+    let secrets = lookup_answering_flag("true");
+    let construction = RouterConstruction::read(&secrets, &environment);
+    let parts = RouterParts::from_config(&config, false, construction);
+    assert!(parts.construction.ptu_cost_attribution);
+    *secrets.manager.write().unwrap() = None;
+    let reloaded = RouterConstruction::read(&secrets, &environment);
+    let emptied = RouterParts::from_config(&config, false, reloaded);
+    assert!(!emptied.construction.ptu_cost_attribution);
+    let environment_only = RouterParts::from_config(
+        &config,
+        false,
+        RouterConstruction::read(&SecretLookup::environment_only(), &environment),
+    );
+    assert!(!environment_only.construction.ptu_cost_attribution);
+}
+
+#[test]
+fn build_keeps_each_deployments_keepalive_interval() {
+    let router = router_of(
+        "model_list:
+  - model_name: chat
+    litellm_params: {model: openai/gpt-4o}
+  - model_name: chat
+    litellm_params: {model: openai/gpt-4o-mini, keepalive_seconds: 0}
+  - model_name: chat
+    litellm_params: {model: openai/gpt-4.1, keepalive_seconds: 1.5}
+  - model_name: other
+    litellm_params: {model: openai/gpt-4o, keepalive_seconds: '2'}
+litellm_settings:
+  sse_keepalive_ping_interval_seconds: 7",
+    );
+    let snapshot = router.catalog_snapshot();
+    let key = "keepalive_seconds";
+    assert_eq!(snapshot.models.len(), 4);
+    assert!(!snapshot.models[0].litellm_params.contains_key(key));
+    assert_eq!(
+        numeric_param(&snapshot.models[1].litellm_params, key),
+        Some(0.0_f64)
+    );
+    assert_eq!(
+        numeric_param(&snapshot.models[2].litellm_params, key),
+        Some(1.5_f64)
+    );
+    assert_eq!(
+        snapshot.models[3].litellm_params.get(key),
+        Some(&Json::Text("2".to_owned()))
+    );
+}
+
+#[test]
 fn build_keeps_every_numeric_litellm_param() {
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
@@ -380,12 +489,14 @@ fn build_keeps_untyped_litellm_params() {
             model_info: JsonObject::new(),
             extra: JsonObject::new(),
         }],
+        generated_ids: Vec::new(),
         settings: RouterSettings::default(),
         model_group_alias: IndexMap::new(),
         routing_groups: None,
         search_tools: Vec::new(),
         cache_responses: false,
-        construction: ConstructionSettings::default(),
+        environment: BTreeMap::new(),
+        construction: RouterConstruction::default(),
         timezones: TimeZoneDatabase::from_env(),
     })
     .expect("the router builds");
@@ -415,7 +526,7 @@ fn build_describes_itself_with_the_settings_only() {
 #[test]
 fn parts_debug_never_prints_an_api_key() {
     let config = load_config();
-    let parts = RouterParts::from_config(&config, false);
+    let parts = RouterParts::from_config(&config, false, RouterConstruction::default());
     assert_eq!(
         parts.entries[0].litellm_params.get("api_key"),
         Some(&Json::Text("sk-test".to_owned()))
@@ -440,7 +551,8 @@ fn build_indexes_wildcards_aliases_and_routing_groups() {
         Some(1)
     );
     assert!(snapshot.pattern_router.route("plain-gpt", None).is_none());
-    let queries = router.catalog_queries(&snapshot);
+    let indexes = router.indexes_snapshot();
+    let queries = router.catalog_queries(&snapshot, &indexes);
     assert!(queries.is_recognized_model("chat"));
     assert!(queries.is_recognized_model("chat-alias"));
     assert!(queries.is_recognized_model("cheap"));
@@ -454,7 +566,7 @@ fn build_indexes_wildcards_aliases_and_routing_groups() {
         2
     );
     assert_eq!(router.model_group_aliases().len(), 2);
-    assert!(router.routing_groups.callable_group("cheap").is_some());
+    assert!(indexes.routing_groups.callable_group("cheap").is_some());
 }
 
 // routing_groups: an empty group_name refuses startup, as parse_routing_groups does.
@@ -600,7 +712,11 @@ fn routing_group_refusal(config_text: &str) -> RoutingGroupError {
     }
     .load(config_text)
     .expect("the config loads");
-    match ProxyRouter::build(RouterParts::from_config(&config, false)) {
+    match ProxyRouter::build(RouterParts::from_config(
+        &config,
+        false,
+        RouterConstruction::default(),
+    )) {
         Err(ProxyRouterError::RoutingGroups(error)) => error,
         Err(other) => panic!("the router failed for another reason: {other}"),
         Ok(_) => panic!("the router built despite the invalid routing groups"),
@@ -638,6 +754,7 @@ fn build_warns_about_a_group_member_missing_from_model_list() {
     ));
     assert!(
         router
+            .indexes_snapshot()
             .routing_groups
             .callable_group("ghost-group")
             .is_some()
@@ -647,13 +764,24 @@ fn build_warns_about_a_group_member_missing_from_model_list() {
 #[test]
 fn build_lets_a_group_named_after_a_skipped_entry_be_callable() {
     let router = router_of(SKIPPED_NAME_GROUP_CONFIG);
-    assert!(router.routing_groups.callable_group("broken").is_some());
+    assert!(
+        router
+            .indexes_snapshot()
+            .routing_groups
+            .callable_group("broken")
+            .is_some()
+    );
 }
 
 #[test]
 fn build_starts_a_priority_group_named_after_a_skipped_entry() {
     let router = router_of(SKIPPED_PRIORITY_GROUP_CONFIG);
-    assert!(router.routing_groups.is_priority_group("broken"));
+    assert!(
+        router
+            .indexes_snapshot()
+            .routing_groups
+            .is_priority_group("broken")
+    );
 }
 
 #[test]
@@ -664,7 +792,13 @@ fn build_warns_when_a_group_name_is_shadowed_by_a_deployment() {
     assert!(contents.contains(
         "routing_groups: group_name 'chat' is shadowed by an existing model_name or model_group_alias; the group's strategy still applies to its members, but the name is not callable until renamed."
     ));
-    assert!(router.routing_groups.callable_group("chat").is_none());
+    assert!(
+        router
+            .indexes_snapshot()
+            .routing_groups
+            .callable_group("chat")
+            .is_none()
+    );
 }
 
 #[test]
@@ -676,7 +810,7 @@ fn build_refuses_a_priority_group_named_after_a_deployment() {
 #[test]
 fn build_keeps_the_router_settings_and_the_shared_search_tool_list() {
     let config = load_config();
-    let mut parts = RouterParts::from_config(&config, true);
+    let mut parts = RouterParts::from_config(&config, true, RouterConstruction::default());
     assert!(parts.cache_responses);
     assert_eq!(parts.entries.len(), 4);
     assert_eq!(parts.settings.num_retries, Some(2));

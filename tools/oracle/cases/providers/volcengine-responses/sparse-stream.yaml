@@ -1,0 +1,35 @@
+name: volcengine-responses-sparse-stream
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: volcengine-responses
+      litellm_params:
+        model: volcengine/deepseek-v3-2-251201
+      model_info: {id: volcengine-responses-deployment}
+  router_settings: {num_retries: 0}
+env:
+  VOLCENGINE_API_BASE: "{{upstream}}/volcengine-base"
+  ARK_API_BASE: "{{upstream}}/ark-base"
+  ARK_API_KEY: oracle-ark-key
+  VOLCENGINE_API_KEY: oracle-volcengine-key
+# response.created has no output or tools, the delta has no content_index and the completed usage has no total_tokens: the provider patcher fills [] and 0
+upstream:
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"type":"response.created","response":{"id":"resp_volc_stream","object":"response","created_at":1741476545,"status":"in_progress","model":"deepseek-v3-2-251201"}}'
+      - '{"type":"response.output_text.delta","item_id":"msg_volc_stream","output_index":0,"delta":"Hello"}'
+      - '{"type":"response.completed","response":{"id":"resp_volc_stream","object":"response","created_at":1741476545,"status":"completed","model":"deepseek-v3-2-251201","output":[{"type":"message","id":"msg_volc_stream","status":"completed","role":"assistant","content":[{"type":"output_text","text":"Hello","annotations":[]}]}],"usage":{"input_tokens":2,"output_tokens":1}}}'
+      - '[DONE]'
+request:
+  method: POST
+  path: /v1/responses
+  headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-b9231-sparse-stream}
+  body: {model: volcengine-responses, input: Say hello., stream: true}
+compare:
+  headers: [content-type, x-litellm-call-id, x-litellm-model-group, x-litellm-model-id]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - {pointer: /0/response/id, why: the proxy encrypts the advertised response id with a fresh nonce}
+    - {pointer: /2/response/id, why: the proxy encrypts the advertised response id with a fresh nonce}

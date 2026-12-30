@@ -1,13 +1,13 @@
 id: B10401
 milestone: M8 platform
 title: Deleting a team evicts its models from the auto-router catalog and the live router under the shared reconcile lock
-status: todo
+status: done
 depends_on: [B10375, B8610]
 file: tasks/B10401-team-delete-model-eviction.yaml
 covers: []
 parent: null
 split_from: B10298
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4424

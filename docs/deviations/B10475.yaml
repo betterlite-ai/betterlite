@@ -1,0 +1,11 @@
+task: B10475
+deviations:
+  - what: >-
+      Only a configured Zerobus value that starts with os.environ/ is read through the secret reader; any other configured
+      value, a literal client_secret included, is used as written. LiteLLM's _resolved_secret passes every configured
+      value to get_secret_str, so with a manager consulted and hosted_keys unset the manager is asked for a key named
+      after the literal secret, and a failed read logs that name. A configured plain name of an environment variable no
+      longer resolves to its value.
+    why: Security fix. A literal client secret would otherwise reach the secret manager's request and the proxy's error log.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/zerobus/logger.py#L25-L32
+kept_bugs: []

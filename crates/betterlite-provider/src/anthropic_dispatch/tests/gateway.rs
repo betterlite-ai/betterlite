@@ -2,7 +2,7 @@
 
 mod cases;
 mod streaming;
-mod support;
+pub(crate) mod support;
 
 use std::str::from_utf8;
 

@@ -2,6 +2,8 @@ use std::fs::{create_dir_all, write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use betterlite_cache::configuration::cache::Backend;
+use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
 use betterlite_env::EnvError;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -39,7 +41,10 @@ struct RotatingSecretReader {
 }
 
 impl SyncSecretReader for RotatingSecretReader {
-    fn sync_read_secret(&self, _secret_name: &str) -> Option<SecretString> {
+    fn sync_read_secret(&self, secret_name: &str) -> Option<SecretString> {
+        if secret_name == PTU_COST_ATTRIBUTION_ENV_VAR {
+            return None;
+        }
         let value = match self.reads.fetch_add(1, Ordering::Relaxed) {
             0 => "first-credential",
             _ => "second-credential",
@@ -55,6 +60,7 @@ fn rotating_secret_lookup(reader: Arc<RotatingSecretReader>) -> SecretLookup {
         system: Some(KeyManagementSystem::HashicorpVault),
         access_mode: SecretAccessMode::ReadOnly,
         hosted_keys: None,
+        writer: None,
     };
     secret_lookup(Some(manager))
 }
@@ -99,7 +105,7 @@ fn assert_access_window_info(spec: &DeploymentSpec) {
 
 #[test]
 fn loader_metadata_survives_router_installation() {
-    let source = "model_list:\n  - model_name: private-gpt\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      team_id: team-a\n      team_public_model_name: team-private\n      access_groups:\n        - group-a\n      access_windows:\n        - start: \"09:00\"\n          end: \"17:00\"\n          timezone: UTC\n          team_ids:\n            - team-a\n";
+    let source = "model_list:\n  - model_name: private-gpt\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      max_input_tokens: 200000\n      max_output_tokens: 64000\n      team_id: team-a\n      team_public_model_name: team-private\n      access_groups:\n        - group-a\n      access_windows:\n        - start: \"09:00\"\n          end: \"17:00\"\n          timezone: UTC\n          team_ids:\n            - team-a\n";
     let env = BootEnv::new(environment(&[]));
     let mut config = config_from(source);
     run_without_cache(&env, &mut config).expect("the router installs");
@@ -107,6 +113,14 @@ fn loader_metadata_survives_router_installation() {
     let snapshot = router.catalog_snapshot();
     assert_eq!(snapshot.models.len(), 1);
     let spec = &snapshot.models[0];
+    assert_eq!(
+        spec.model_info["max_input_tokens"],
+        Json::Number(Number::from(200_000_i64))
+    );
+    assert_eq!(
+        spec.model_info["max_output_tokens"],
+        Json::Number(Number::from(64_000_i64))
+    );
     assert_team_metadata(spec, &snapshot);
     assert_access_window_info(spec);
 }
@@ -267,7 +281,7 @@ fn resolved_secret_deployment() -> Deployment {
     ]);
     let resolver = Resolver {
         secrets: &secrets,
-        environment: &vars,
+        references: &vars,
         masker: SensitiveDataMasker::default(),
     };
     let entry = resolver
@@ -291,7 +305,7 @@ fn deployment_debug_redacts_model_secrets_until_router_handoff() {
     assert!(!shown.contains("literal-token"), "{shown}");
     assert!(!shown.contains("listed-secret"), "{shown}");
     assert!(!shown.contains("nested-secret"), "{shown}");
-    let handed_off = deployment.into_entry();
+    let (handed_off, _generated) = deployment.into_entry();
     assert_eq!(
         handed_off.litellm_params.get("api_key"),
         Some(&Json::Text("env-secret-key".to_owned()))
@@ -805,4 +819,91 @@ async fn startup_logs_omit_configured_redis_password() {
     let logs = captured.contents();
     assert!(!logs.contains("configured-cache-secret"), "{logs}");
     assert!(logs.contains("Set Cache on LiteLLM Proxy"), "{logs}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn boot_cache_reads_redis_names_through_live_secrets() {
+    let port_guard = refused_port();
+    let port = port_guard.address.port().to_string();
+    let config =
+        config_from("litellm_settings:\n  cache: true\n  cache_params:\n    type: redis\n");
+    let env = BootEnv::new(environment(&[]));
+    env.live_secrets
+        .environment
+        .lock()
+        .await
+        .extend(environment(&[
+            ("REDIS_HOST", "127.0.0.1"),
+            ("REDIS_PORT", port.as_str()),
+        ]));
+    let boot = env
+        .boot(&config)
+        .expect("the cache boots over the live secrets");
+    let slot = boot.runtime.slot.get().expect("the response cache is set");
+    assert!(matches!(&slot.backend, Backend::Redis(_)));
+    assert!(boot.usage_redis.is_some());
+}
+
+#[test]
+fn cache_semantic_environment_options() {
+    let secrets = SecretLookup::environment_only();
+    let vars = environment(&[
+        ("VECTOR", "13"),
+        ("LIMIT", "-1"),
+        ("SCORE", "0.8"),
+        ("TLS", "true"),
+    ]);
+    let entries = config_object(vec![
+        (
+            "semantic_cache_embedding_max_input_tokens",
+            text("os.environ/LIMIT"),
+        ),
+        (
+            "qdrant_semantic_cache_vector_size",
+            text("os.environ/VECTOR"),
+        ),
+        ("similarity_threshold", text("os.environ/SCORE")),
+        ("semantic_cache_embedding_timeout", text("os.environ/SCORE")),
+        ("ssl", text("os.environ/TLS")),
+    ]);
+    let params = cache::resolve_cache_entries(&entries, &secrets, &vars)
+        .unwrap()
+        .into_params();
+    let score = Json::Number(Number::from_f64(0.8_f64).unwrap());
+    assert_eq!(params["semantic_cache_embedding_timeout"], score);
+    assert_eq!(params["similarity_threshold"], score);
+    assert_eq!(
+        params["semantic_cache_embedding_max_input_tokens"],
+        Json::Number(Number::from(-1_i64))
+    );
+    assert_eq!(
+        params["qdrant_semantic_cache_vector_size"],
+        Json::Number(Number::from(13_u32))
+    );
+    assert_eq!(params["ssl"], Json::Bool(true));
+}
+
+#[test]
+fn semantic_credentials_are_redacted_before_handoff() {
+    let secrets = SecretLookup::environment_only();
+    let vars = environment(&[("URL", "redis://user:hidden@cache:6379")]);
+    let entries = config_object(vec![
+        ("type", text("redis-semantic")),
+        ("redis_url", text("os.environ/URL")),
+        ("qdrant_api_key", text("private-qdrant-key")),
+    ]);
+    let resolved = cache::resolve_cache_entries(&entries, &secrets, &vars).unwrap();
+    let debug = format!("{resolved:?}");
+    assert!(!debug.contains("hidden"));
+    assert!(!debug.contains("private-qdrant-key"));
+    assert!(debug.contains("redis-semantic"));
+    let params = resolved.into_params();
+    assert_eq!(
+        params["redis_url"],
+        Json::Text("redis://user:hidden@cache:6379".to_owned())
+    );
+    assert_eq!(
+        params["qdrant_api_key"],
+        Json::Text("private-qdrant-key".to_owned())
+    );
 }

@@ -1,0 +1,51 @@
+# The chat app's Rotate modal on an expired key: the user must type a new expiry, so the body is only {duration}, sent to the token the key list returned; the list the panel reloads then shows the key under its new token with a fresh expiry.
+name: ui-chat-app-rotate-expired-key-with-duration
+# The unmodified MIT proxy refuses virtual key rotation at its license check.
+native_feature_eligibility: true
+config: |
+  model_list: [{model_name: gpt-4o, litellm_params: {model: openai/gpt-4o}}]
+  general_settings: {master_key: sk-test}
+env: {ORACLE_CASE_GROUP: ui-chat-app-rotate-expired-key-with-duration}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: chat-user, user_email: chat-user@example.org}]
+    teams: [{team_id: litellm-dashboard}]
+    # the list never shows the litellm-dashboard session token, so the expired key is its only row
+    keys:
+      - {token: sk-chat-session, user_id: chat-user, team_id: litellm-dashboard, role: internal_user, models: [gpt-4o]}
+      - {token: sk-chat-lapsed, user_id: chat-user, models: [gpt-4o], expires: "2025-01-01T00:00:00Z"}
+steps:
+  - request: {method: GET, path: &list "/key/list?user_id=chat-user&page=1&size=100&return_full_object=true&include_team_keys=true&include_created_by_keys=true&substring_matching=true",
+      headers: &session {authorization: Bearer sk-chat-session, content-type: application/json}, body: null}
+    captures: [{name: lapsed-hash, source: {body: {pointer: /keys/0/token}}, secret: true}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /keys/0/created_at, why: independent database clocks},
+      {pointer: /keys/0/updated_at, why: independent database clocks}]}
+  - request: {method: POST, path: "/key/{{capture:lapsed-hash:query}}/regenerate",
+      headers: *session, body: {duration: 30d}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /key, why: derived from the secret minted by each proxy},
+      {pointer: /key_name, why: derived from the secret minted by each proxy},
+      {pointer: /token_id, why: derived from the secret minted by each proxy},
+      {pointer: /expires, why: independent database clocks},
+      {pointer: /created_at, why: independent database clocks},
+      {pointer: /updated_at, why: independent database clocks}],
+      expected_difference: [{pointer: /router_settings,
+        reference: {routing_strategy_args: null, routing_strategy: null, routing_groups: null,
+          retry_policy: null, model_group_retry_policy: null, model_group_affinity_config: null,
+          allowed_fails: null, cooldown_time: null, num_retries: null, timeout: null, max_retries: null,
+          retry_after: null, fallbacks: null, context_window_fallbacks: null, model_group_alias: {},
+          enable_tag_filtering: null, weights: null, tag_routing_prefix: null, optional_pre_call_checks: null},
+        rust: {},
+        why: B770 preserves the supplied object while LiteLLM expands UpdateRouterConfig defaults,
+        link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L147"}]}
+  - request: {method: GET, path: *list, headers: *session, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /keys/0/token, why: derived from the secret minted by each proxy},
+      {pointer: /keys/0/key_name, why: derived from the secret minted by each proxy},
+      {pointer: /keys/0/expires, why: independent database clocks},
+      {pointer: /keys/0/created_at, why: independent database clocks},
+      {pointer: /keys/0/updated_at, why: independent database clocks},
+      {pointer: /keys/0/settings_updated_at, why: independent database clocks}]}

@@ -1,0 +1,32 @@
+# a hosted_vllm target with no Files API runs its batch inside the proxy, which needs a database this case leaves out
+name: batch-create-executed-batch-create-route
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: vllm-model
+      litellm_params:
+        model: hosted_vllm/batch-runner
+        api_base: "{{upstream}}"
+        api_key: sk-batch-create
+env: {}
+request:
+  method: POST
+  path: /v1/batches
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    input_file_id: bGl0ZWxsbV9wcm94eTphcHBsaWNhdGlvbi9vY3RldC1zdHJlYW07dW5pZmllZF9pZCw3ZjJjMWI5ZS0yZDRhLTRjMWUtOWI2Zi0wYTFiMmMzZDRlNWY7dGFyZ2V0X21vZGVsX25hbWVzLHZsbG0tbW9kZWw
+    endpoint: /v1/chat/completions
+    completion_window: 24h
+upstream:
+  - status: 404
+    headers: {content-type: application/json}
+    body: {detail: Not Found}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization]
+  ignore:
+    - {pointer: /error/message, why: "the message names the product that keeps the batch, LiteLLM or betterlite"}

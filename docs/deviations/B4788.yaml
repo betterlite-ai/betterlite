@@ -1,0 +1,12 @@
+task: B4788
+deviations:
+  - what: Failures return typed ForwardingError and RoutingError values. LiteLLM raises HTTPException (400, 403) and ProxyModelNotFoundError. ModelNotFound carries the ProxyModelNotFoundError with its 400; for the rest the messages are the same and the caller picks the status.
+    why: The route layer belongs to the route task, and Rust errors carry no HTTP framework.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_routing.py#L43-L81
+  - what: forward_jsonrpc fails with ForwardingError::Status for a non-2xx answer whose body is not a JSON object with an "error" key. LiteLLM calls httpx raise_for_status, which raises HTTPStatusError.
+    why: There is no httpx. The caller turns both into the same internal error.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L246-L267
+  - what: A push notification URL that urlparse cannot split (an unclosed IPv6 bracket) fails with ForwardingError::PushUrl, a 400. In LiteLLM the ValueError from urlparse is raised before the try block, so it reaches the client as a 500.
+    why: A malformed URL in the request is the caller's mistake, so it gets the same 400 as every other refused push URL.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/a2a_endpoints.py#L135-L145
+kept_bugs: []

@@ -46,6 +46,7 @@ pub trait ToolCallLogs: Send + Sync {
 
 // The named arguments of execute_mcp_tool; the adapter maps them onto B8198's Call with WireCompat::Legacy
 pub struct ExecuteToolCall<'call> {
+    pub log: &'call dyn ToolCallLog,
     pub name: &'call str,
     pub arguments: &'call ToolArguments,
     pub allowed_servers: &'call [MCPServer],
@@ -55,6 +56,7 @@ pub struct ExecuteToolCall<'call> {
     pub server_auth_headers: &'call ServerAuthHeaders,
     pub oauth2_headers: Option<&'call UpstreamHeaders>,
     pub raw_headers: &'call UpstreamRawHeaders,
+    pub root: Option<&'call str>,
     pub client_ip: Option<&'call str>,
     pub guardrail_context: &'call GuardrailContext,
     pub request_data: &'call RequestData,
@@ -68,6 +70,7 @@ pub struct VirtualSearchCall<'call> {
     // the raw value: the handler coerces it with its default
     pub top_k: Option<&'call Json>,
     pub auth: &'call UserAPIKeyAuth,
+    pub root: Option<&'call str>,
     pub client_ip: Option<&'call str>,
     pub mcp: &'call McpRequestHeaders,
     pub oauth2_headers: &'call BTreeMap<String, SecretString>,
@@ -77,6 +80,7 @@ pub struct VirtualToolCallRequest<'call> {
     pub tool_name: &'call str,
     pub arguments: &'call ToolArguments,
     pub auth: &'call UserAPIKeyAuth,
+    pub root: Option<&'call str>,
     pub client_ip: Option<&'call str>,
     pub mcp: &'call McpRequestHeaders,
     pub oauth2_headers: &'call BTreeMap<String, SecretString>,
@@ -87,7 +91,7 @@ pub struct VirtualToolCallRequest<'call> {
 
 #[async_trait]
 pub trait ToolCallPorts: Send + Sync {
-    fn reject_client(
+    async fn reject_client(
         &self,
         headers: &RawHeaders,
         auth: &UserAPIKeyAuth,

@@ -1,11 +1,13 @@
 use super::BatchListRouteState;
 use super::{credentials, response, transport};
+use crate::api::batch_create_route::provider::batch_transport;
 use crate::auth::auth_model_patterns::ModelPatternRule;
 use axum::Json;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_auth::auth_model_lists::wildcard::ExpansionContext;
+use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::batch_list_route::BatchListRouteInput;
 use betterlite_core::api::batch_list_route::page::BatchListRouteResult;
 use betterlite_core::api::file_credentials::routing::authorized_credentials;
@@ -82,15 +84,24 @@ async fn list_target_deployments(
     for deployment in deployments {
         let provider = match &deployment.provider {
             DeploymentProvider::OpenAi { .. } => "openai",
+            other if credentials::provider_name(other) == "vertex_ai" => "vertex_ai",
             DeploymentProvider::Unsupported { .. } => continue,
         };
-        let provider_input = transport::provider_input(
+        let mut provider_input = transport::provider_input(
             provider,
             input,
             Some(deployment.api_base.clone()),
             deployment.api_key.clone(),
             deployment.organization.clone(),
         );
+        if provider == "vertex_ai" {
+            let catalog = credentials::RouteCatalog {
+                server: &state.server,
+            };
+            let data = catalog.fields(deployment);
+            provider_input.vertex =
+                Some((batch_transport(&state.server, ApiLimits::default()), data));
+        }
         if let Ok(page) = run_provider_page(state, provider_input).await {
             pages.push(page);
         }
@@ -156,13 +167,16 @@ async fn list_credential_page(
     data: JsonObject,
     model: Option<&str>,
 ) -> Response {
-    let provider_input = transport::provider_input(
+    let mut provider_input = transport::provider_input(
         provider,
         input,
         credentials::text_field(&data, "api_base"),
         credentials::text_field(&data, "api_key").map(secrecy::SecretString::from),
         credentials::text_field(&data, "organization"),
     );
+    if provider == "vertex_ai" {
+        provider_input.vertex = Some((batch_transport(&state.server, ApiLimits::default()), data));
+    }
     match run_provider_page(state, provider_input).await {
         Ok(page) => match model {
             Some(model_name) => Json(page.encode_for_model(model_name)).into_response(),
@@ -205,6 +219,7 @@ async fn run_provider_page(
     transport::list(
         &state.server.shared.client,
         &state.provider_settings,
+        &state.server.shared.live_secrets,
         &state.xai_settings,
         input,
     )

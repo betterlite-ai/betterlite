@@ -20,7 +20,6 @@ use self::ports::TuningState;
 use crate::api::fine_tuning_reply;
 use crate::auth::auth_identity::AuthContext;
 use crate::management_effects::wrapper::default_management_auth;
-use crate::pre_call::key::PreCallKey;
 
 pub const JOBS_PATH: &str = "/fine_tuning/jobs";
 pub const V1_JOBS_PATH: &str = "/v1/fine_tuning/jobs";
@@ -29,7 +28,7 @@ pub const V1_JOB_PATH: &str = "/v1/fine_tuning/jobs/{*fine_tuning_job_id}";
 
 pub fn routes<K>(state: Arc<TuningState<K>>) -> Router
 where
-    K: PreCallKey + Clone + Send + Sync + 'static,
+    K: Clone + Send + Sync + 'static,
 {
     Router::new()
         .route(JOBS_PATH, get(serve::<K>).post(serve::<K>))
@@ -47,7 +46,7 @@ async fn serve<K>(
     request: Request,
 ) -> Response
 where
-    K: PreCallKey + Clone + Send + Sync + 'static,
+    K: Clone + Send + Sync + 'static,
 {
     let Some((principal, auth)) = authorize(&request) else {
         return fine_tuning_reply::unauthenticated();

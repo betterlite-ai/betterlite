@@ -31,6 +31,7 @@ use crate::guardrail_records::record::{
     GuardrailRecordContext, GuardrailRecordInput, GuardrailSpanSink, GuardrailStatus,
 };
 use crate::hook_registry::wire::DECISION_MODEL;
+use crate::unified_dispatch::flags::{STREAMING_END_OF_STREAM_ONLY, STREAMING_SAMPLING_RATE};
 
 pub struct DecisionModelGuardrail<C> {
     base: GuardrailBase,
@@ -261,5 +262,19 @@ impl<C: Decisions> GuardrailContract for DecisionModelGuardrail<C> {
                 GuardrailValue::Text("Decision Model".to_owned()),
             ),
         ])))
+    }
+
+    fn streaming_attributes(&self) -> BTreeMap<String, GuardrailValue> {
+        let (end_of_stream_only, sampling_rate) = self.streaming_settings();
+        BTreeMap::from([
+            (
+                STREAMING_END_OF_STREAM_ONLY.to_owned(),
+                GuardrailValue::Boolean(end_of_stream_only),
+            ),
+            (
+                STREAMING_SAMPLING_RATE.to_owned(),
+                GuardrailValue::UnsignedInteger(sampling_rate),
+            ),
+        ])
     }
 }

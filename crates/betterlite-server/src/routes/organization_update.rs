@@ -28,19 +28,19 @@ use chrono::Utc;
 use jiff::tz::TimeZoneDatabase;
 use tokio_util::task::TaskTracker;
 
-use crate::app::spend::cli_writer_store;
 use crate::organization_create::access::{DatabaseUserLookup, OrgAccessError, verify_org_access};
 // ast-grep-ignore: no-long-names
 use crate::organization_create::budget::handle_nested_budget_structure_in_organization_update_request as flatten_budget;
 use crate::organization_create::caller::OrgCaller;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
-    let store = cli_writer_store(state);
-    let jwt: Option<Arc<dyn JwtMappingSource>> = store.as_ref().map(|writer| {
+    let stores = routed_stores(state);
+    let jwt: Option<Arc<dyn JwtMappingSource>> = stores.as_ref().map(|routed| {
         let mappings: Arc<dyn JwtMappingSource> = Arc::new(DatabaseJwtMappings {
-            reader: writer.as_ref().clone(),
+            stores: routed.clone(),
             default_deadline_seconds: state.config.sections.database_failures.deadline_seconds,
             tracker: Arc::new(DbLookupStallTracker {
                 clock: DatabaseClock,
@@ -50,12 +50,14 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         });
         mappings
     });
-    let budget_store: Option<Arc<dyn BudgetStore>> = store.as_ref().map(|writer| {
-        let budget: Arc<dyn BudgetStore> = Arc::new(PostgresBudgetStore::new(Arc::clone(writer)));
+    let budget_store: Option<Arc<dyn BudgetStore>> = stores.as_ref().map(|routed| {
+        let budget: Arc<dyn BudgetStore> = Arc::new(PostgresBudgetStore {
+            stores: routed.clone(),
+        });
         budget
     });
     http::mount(Arc::new(OrganizationUpdateState {
-        database: store,
+        database: stores,
         access: Arc::new(LegacyAccess),
         nested_budget: Arc::new(NestedBudgetAdapter),
         budget: Arc::new(BudgetAdapter {

@@ -1,0 +1,18 @@
+name: perplexity
+# Perplexity keeps a list query and the four explicit unified options as sent, with Bearer auth on POST /search.
+config: |
+  general_settings: {master_key: search-parity, background_health_checks: false}
+  router_settings: {num_retries: 0}
+  search_tools:
+    - {search_tool_name: parity-perplexity, litellm_params: {search_provider: perplexity, api_key: sk-perplexity-fixture, api_base: "{{upstream}}"}}
+env: {}
+request:
+  method: POST
+  path: /v1/search/parity-perplexity
+  headers: {authorization: Bearer search-parity, content-type: application/json}
+  body: {query: [perplexity first, perplexity second], max_results: 3, search_domain_filter: [perplexity.example.test], max_tokens_per_page: 512, country: US}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: perplexity-fixture, results: [{title: Perplexity fixture result, url: "https://perplexity.example.test/page", snippet: Perplexity snippet., date: "2025-01-11", last_updated: "2025-01-12"}]}
+compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [authorization, content-type], ignore: []}

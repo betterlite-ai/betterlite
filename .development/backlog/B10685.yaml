@@ -1,0 +1,13 @@
+id: B10685
+milestone: R2 bug fixes
+title: "Parse and forward HTTP_PROXY, HTTPS_PROXY and ALL_PROXY URLs as HTTPX 0.28.1 does"
+status: done
+depends_on: [B10668]
+file: tasks/B10685-httpx-proxy-urls.yaml
+covers: []
+parent: null
+split_from: null
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4887

@@ -1,0 +1,13 @@
+name: scim-placeholder-missing-key
+native_feature_eligibility: true
+config: |
+  general_settings: {master_key: oracle-master}
+env: {}
+upstream: []
+request: {method: POST, path: /scim/v2/placeholders/old/merge, headers: {authorization: Bearer oracle-master}, body: null}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+database:
+  seed:
+    users: [{user_id: old}]
+    scim:
+      keys: [{token: sk-missing, blocked: true}]

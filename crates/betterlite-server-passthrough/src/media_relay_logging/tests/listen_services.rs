@@ -20,7 +20,6 @@ use betterlite_logging::passthrough_stream_logging::object::StreamLoggingObject;
 use betterlite_logging::passthrough_stream_logging::types::HandlerOutcome;
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::decisions::Json;
-use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::provider_model_sets::ProviderModelSets;
@@ -74,7 +73,6 @@ impl Listener {
             known_model_names: BTreeSet::new(),
             custom_providers: BTreeSet::new(),
             environment: BTreeMap::new(),
-            registry: JSONProviderRegistry::default(),
             policies: ProviderPolicies::default(),
             globals: GlobalCredentials::default(),
             normalizers: name_normalizers(),
@@ -124,7 +122,8 @@ impl Listener {
         messages: &[Json],
         caller: &PassThroughLoggingKwargs,
     ) -> Result<HandlerOutcome, MediaRelayLoggingError> {
-        let resolution = self.lookup.resolution();
+        let cost_snapshot = self.lookup.model_cost.load();
+        let resolution = self.lookup.resolution(&cost_snapshot);
         let image = SyncImage {
             build: |lookup, database, moment| ProviderImagePricing {
                 lookup,

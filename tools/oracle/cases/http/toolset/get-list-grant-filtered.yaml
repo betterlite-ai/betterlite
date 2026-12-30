@@ -1,0 +1,92 @@
+# B4725's toolset_get_grant_filtered: a key sees the toolsets its object permission grants and a key with none sees an empty list
+name: mcp-toolset-get-list-grant-filtered
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-test-master
+env: {ORACLE_CASE_GROUP: mcp-toolset-get-list-grant-filtered}
+upstream: []
+database:
+  seed:
+    users:
+      - user_id: toolset-user
+    keys:
+      - token: sk-toolset-user
+        user_id: toolset-user
+        role: internal_user
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/toolset
+      headers: {authorization: Bearer sk-test-master, content-type: application/json}
+      body: {toolset_name: granted-toolset, tools: [{server_id: search-server, tool_name: search}]}
+    captures:
+      - {name: granted_id, source: {body: {pointer: /toolset_id}}}
+    compare: &row
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /toolset_id, why: each proxy generates its own toolset UUID}
+        - {pointer: /created_at, why: independent database clocks}
+        - {pointer: /updated_at, why: independent database clocks}
+  - request:
+      method: POST
+      path: /v1/mcp/toolset
+      headers: {authorization: Bearer sk-test-master, content-type: application/json}
+      body: {toolset_name: hidden-toolset, tools: [{server_id: search-server, tool_name: fetch}]}
+    captures:
+      - {name: hidden_id, source: {body: {pointer: /toolset_id}}}
+    compare: *row
+  # Each proxy grants the key its own generated toolset ID.
+  - request:
+      method: POST
+      path: /key/generate
+      headers: {authorization: Bearer sk-test-master, content-type: application/json}
+      body:
+        user_id: toolset-user
+        object_permission: {mcp_toolsets: ["{{capture:granted_id:raw}}"]}
+    captures:
+      - {name: granted-key, source: {body: {pointer: /key}}, secret: true}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: each proxy mints its own key}
+        - {pointer: /key_name, why: each proxy mints its own key}
+        - {pointer: /token, why: each proxy mints its own key}
+        - {pointer: /token_id, why: each proxy mints its own key}
+        - {pointer: /created_at, why: independent database clocks}
+        - {pointer: /updated_at, why: independent database clocks}
+        - {pointer: /object_permission/mcp_toolsets/0, why: the grant names the locally generated toolset UUID}
+        - {pointer: /router_settings, why: B770 preserves the supplied object while LiteLLM expands router defaults}
+  - request:
+      method: GET
+      path: /v1/mcp/toolset
+      headers: {authorization: "Bearer {{capture:granted-key:raw}}"}
+      body: null
+    captures:
+      - {name: listed_id, source: {body: {pointer: /0/toolset_id}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /0/toolset_id, why: each proxy generates its own toolset UUID}
+        - {pointer: /0/created_at, why: independent database clocks}
+        - {pointer: /0/updated_at, why: independent database clocks}
+  - request:
+      method: GET
+      path: /v1/mcp/toolset
+      headers: {authorization: Bearer sk-toolset-user}
+      body: null
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: "/v1/mcp/toolset/{{capture:granted_id:query}}"
+      headers: {authorization: "Bearer {{capture:granted-key:raw}}"}
+      body: null
+    captures:
+      - {name: detail_id, source: {body: {pointer: /toolset_id}}}
+    compare: *row

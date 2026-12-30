@@ -1,7 +1,7 @@
 use std::error::Error as StdError;
 use std::time::Duration;
 
-use betterlite_http::interactions::base::Params;
+use betterlite_http::interactions::base::{Params, take_api_key};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::LoggingStateError;
 use betterlite_logging::logging_state::updates::{CallUpdate, update_from_kwargs};
@@ -10,6 +10,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_redact::secret::Redactor;
 use indexmap::IndexMap;
+use secrecy::SecretString;
 
 use super::error::{InteractionLifecycleError, InteractionLifecycleFailure, failure};
 use super::request::InteractionLifecycleRequest;
@@ -40,7 +41,9 @@ impl Operation {
 pub(crate) struct Prepared {
     pub(crate) provider: ProviderId,
     pub(crate) provider_name: String,
+    pub(crate) kind: InteractionsProvider,
     pub(crate) params: Params,
+    pub(crate) api_key: Option<SecretString>,
     pub(crate) deadline: Duration,
 }
 
@@ -58,10 +61,17 @@ where
     let provider_name = resolve_provider(request);
     let mut kwargs = request.kwargs.clone();
     let _flagged = kwargs.shift_remove(operation.flag());
-    let params: Params = kwargs
+    let mut params: Params = kwargs
         .iter()
         .map(|(name, value)| (name.clone(), value_of(value)))
         .collect();
+    let api_key = take_api_key(&mut params).map_err(|error| {
+        failure(
+            InteractionLifecycleError::Client(Box::new(error)),
+            &provider_name,
+            redactor,
+        )
+    })?;
     let Some(selected) = select_interactions_provider(Some(provider_name.as_str())) else {
         let unsupported = InteractionLifecycleError::Unsupported {
             provider: provider_name.clone(),
@@ -80,7 +90,9 @@ where
     Ok(Prepared {
         provider,
         provider_name,
+        kind: selected,
         params,
+        api_key,
         deadline,
     })
 }

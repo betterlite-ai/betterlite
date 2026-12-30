@@ -1,3 +1,4 @@
+use betterlite_models::model_registration::JsonObject;
 use serde::Deserialize;
 
 use crate::env_integer::timeout::RequestTimeout;
@@ -6,6 +7,7 @@ use crate::raw::RawNumber;
 use crate::resolve::{parse_float, resolve_number};
 use crate::sections::Section;
 
+mod defaults;
 mod tests;
 
 #[derive(Debug, Default, Deserialize)]
@@ -35,14 +37,7 @@ struct RawParams {
 struct RawRouter {
     timeout: Option<RawNumber>,
     stream_timeout: Option<RawNumber>,
-    #[serde(default)]
-    default_litellm_params: RawDefaultParams,
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct RawDefaultParams {
-    timeout: Option<RawNumber>,
-    stream_timeout: Option<RawNumber>,
+    default_litellm_params: Option<defaults::RawDefaultMap>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -71,6 +66,7 @@ pub struct Settings {
     pub global: RequestTimeout,
     pub router: RouterTimeouts,
     pub deployments: Vec<DeploymentTimeouts>,
+    pub default_litellm_params: JsonObject,
 }
 
 impl Default for Settings {
@@ -82,6 +78,7 @@ impl Default for Settings {
             },
             router: RouterTimeouts::default(),
             deployments: Vec::new(),
+            default_litellm_params: JsonObject::new(),
         }
     }
 }
@@ -93,18 +90,23 @@ impl Section for Raw {
     where
         L: EnvironmentLookup,
     {
+        let (router, default_litellm_params) = router_settings(self.router_settings, lookup)?;
         Ok(Settings {
             global: RequestTimeout::resolve_configured(
                 self.litellm_settings.request_timeout,
                 lookup,
             )?,
-            router: router_settings(self.router_settings, lookup)?,
+            router,
             deployments: deployment_settings(self.model_list, lookup)?,
+            default_litellm_params,
         })
     }
 }
 
-fn router_settings<L>(raw: RawRouter, lookup: &L) -> Result<RouterTimeouts, ConfigError>
+fn router_settings<L>(
+    raw: RawRouter,
+    lookup: &L,
+) -> Result<(RouterTimeouts, JsonObject), ConfigError>
 where
     L: EnvironmentLookup,
 {
@@ -115,25 +117,16 @@ where
         lookup,
         parse_float,
     )?;
-    let defaults = raw.default_litellm_params;
-    let default_timeout = resolve_number(
-        defaults.timeout,
-        "router_settings.default_litellm_params.timeout",
-        lookup,
-        parse_float,
-    )?;
-    let default_stream_timeout = resolve_number(
-        defaults.stream_timeout,
-        "router_settings.default_litellm_params.stream_timeout",
-        lookup,
-        parse_float,
-    )?;
-    Ok(RouterTimeouts {
-        timeout,
-        stream_timeout,
-        default_timeout,
-        default_stream_timeout,
-    })
+    let defaults = defaults::resolve(raw.default_litellm_params, lookup)?;
+    Ok((
+        RouterTimeouts {
+            timeout,
+            stream_timeout,
+            default_timeout: defaults.timeout,
+            default_stream_timeout: defaults.stream_timeout,
+        },
+        defaults.values,
+    ))
 }
 
 fn deployment_settings<L>(

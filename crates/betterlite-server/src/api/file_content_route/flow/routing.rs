@@ -16,16 +16,19 @@ use betterlite_models::controls::call_params::TrustedCredentials;
 use betterlite_models::model_registration::JsonObject;
 
 use super::super::catalog::ContentGrants;
+use super::super::reply::exception_envelope;
 use super::super::state::FileContentState;
 use super::support::{NoProviders, model_hints, routing_envelope};
 use super::{Chosen, ContentRequest, Refusal};
 use crate::api::vector_file_resolution::Caller;
 use crate::auth::entity_model_access::EntityModelRule;
+use crate::auth::route_match::file_paths;
 use crate::state::ServerState;
 use crate::state::entity_model_access::content::production_rule;
 
 pub(super) async fn grant<Catalog, Grants>(
     state: &FileContentState<Catalog, Grants>,
+    catalog: Option<&Catalog>,
     caller: &Caller<'_>,
     data: &JsonObject,
     request: &ContentRequest<'_>,
@@ -34,7 +37,6 @@ where
     Catalog: CredentialCatalog<Error = ProxyException> + Send + Sync,
     Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync,
 {
-    let catalog = state.catalog.as_deref();
     let hints = model_hints(request.parts, request.body);
     let routing = RoutingRequest {
         file_id: request.file_id,
@@ -71,8 +73,8 @@ where
 }
 
 // get_credentials_for_model fills the provider's credentials in place; a failure is the handler's 500
-pub(super) fn apply_team<Catalog, Grants>(
-    state: &FileContentState<Catalog, Grants>,
+pub(super) fn apply_team<Catalog>(
+    catalog: Option<&Catalog>,
     caller: &Caller<'_>,
     data: &mut JsonObject,
     provider: &str,
@@ -87,24 +89,18 @@ where
         credentials: &credentials,
         deployments: None,
     };
-    apply_team_trusted(
-        data,
-        state.catalog.as_deref(),
-        caller.principal,
-        provider,
-        &expansion,
-    )
-    .map_err(|error| Refusal {
-        data: Box::new(data.clone()),
-        envelope: ErrorEnvelope::new(500, error.to_string()),
+    apply_team_trusted(data, catalog, caller.principal, provider, &expansion).map_err(|error| {
+        Refusal {
+            data: Box::new(data.clone()),
+            envelope: ErrorEnvelope::new(500, error.to_string()),
+        }
     })
 }
 
 pub(super) fn stream_params<Catalog>(
-    catalog: Option<&Catalog>,
     data: &JsonObject,
     request: &ContentRequest<'_>,
-    chosen: &Chosen<'_>,
+    chosen: &Chosen<'_, Catalog>,
 ) -> Result<ResolvedStreamingParams, Refusal>
 where
     Catalog: CredentialCatalog,
@@ -121,11 +117,17 @@ where
         data: Box::new(data.clone()),
         envelope: ErrorEnvelope::new(500, error.to_string()),
     })?;
+    if !chosen.outcome.use_model_routing {
+        file_paths::validate(request.path_provider, None).map_err(|error| Refusal {
+            data: Box::new(data.clone()),
+            envelope: exception_envelope(&error),
+        })?;
+    }
     let secret = chosen
         .outcome
         .model
         .as_deref()
-        .and_then(|model| catalog?.provider_secret(model, None));
+        .and_then(|model| chosen.catalog?.provider_secret(model, None));
     if let Some(key) = secret {
         let snapshot = resolved.trusted_credentials.get_or_insert_default();
         snapshot.values.insert(String::from("api_key"), key);

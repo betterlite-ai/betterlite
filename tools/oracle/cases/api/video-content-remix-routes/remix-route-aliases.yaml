@@ -1,0 +1,51 @@
+kind: http_scenario
+name: video-remix-route-aliases
+config: |-
+  model_list:
+    - model_name: cinema
+      litellm_params:
+        model: openai/sora-2
+        api_base: "{{upstream}}"
+        api_key: sk-upstream
+      model_info: {id: fixed}
+  general_settings:
+    master_key: oracle-master
+    completion_model: cinema
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: bare
+    request:
+      method: POST
+      path: /videos/video_123/remix
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body: {prompt: new}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: video_new, object: video, status: queued, seconds: "4"}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+  - name: versioned
+    request:
+      method: POST
+      path: /v1/videos/video_123/remix
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body: {prompt: new}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: video_new, object: video, status: queued, seconds: "4"}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]

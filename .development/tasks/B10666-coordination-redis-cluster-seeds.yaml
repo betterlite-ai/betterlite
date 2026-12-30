@@ -1,0 +1,129 @@
+id: B10666
+title: "Coordination Redis cluster seeds and target rotation follow LiteLLM"
+description: >-
+  B10514 hands cluster seed selection to B10666 in 458a0d7c405. In
+  coord_redis_boot/build.rs, client_environment supplies one copy of the
+  manager answers to the shared builder. A connection test can pass against
+  an old cluster after REDIS_CLUSTER_NODES rotates. Resolve the synchronous
+  client, constructor pool and uncached async pool and client from the
+  original RedisCache arguments at each step LiteLLM reads them.
+
+
+  Keep the cache family selected by usage_request or inferred_request.
+  The synchronous cluster constructor rechecks REDIS_CLUSTER_NODES through
+  LiveSecrets even with explicit seeds. A new list replaces its seeds, while
+  a missing answer leaves them in place. Require successful cluster discovery
+  before returning a cache. Keep that failure separate from the later
+  best-effort INFO and health checks.
+scope:
+  paths:
+    - "crates/betterlite-redis/src/redis_client_reuse/pubsub.rs"
+    - "crates/betterlite-redis/src/redis_counters/scan.rs"
+    - "crates/betterlite-redis/src/redis_live_client/pipeline.rs"
+    - "crates/betterlite-redis/src/redis_live_client/plans.rs"
+    - "crates/betterlite-redis/src/redis_live_client/open.rs"
+    - "crates/betterlite-redis/src/redis_live_client.rs"
+    - "crates/betterlite-redis/src/redis_client_reuse/transport.rs"
+    - "crates/betterlite-redis/src/redis_client_reuse/store.rs"
+    - "crates/betterlite-redis/src/redis_client_reuse/cache_key.rs"
+    - "crates/betterlite-redis/src/redis_client_reuse/error.rs"
+    - "crates/betterlite-redis/src/redis_connection_settings/resolve.rs"
+    - "crates/betterlite-server-ops/src/coord_redis_boot/**"
+    - crates/betterlite-server-ops/src/coord_redis_boot/build.rs
+    - crates/betterlite-server-ops/src/coord_redis_boot/env_refs.rs
+    - crates/betterlite-server-ops/src/coord_redis_boot/init.rs
+    - crates/betterlite-server-ops/src/coord_redis_boot/tests/build.rs
+    - crates/betterlite-server-ops/src/coord_redis_boot/tests/env_refs.rs
+    - crates/betterlite-server-ops/src/coord_redis_boot/tests/init.rs
+    - crates/betterlite-server-ops/src/coord_redis_boot/tests/live_reads.rs
+    - crates/betterlite-server-ops/src/coord_redis_boot/tests/live_reads/cluster.rs
+    - crates/betterlite-server-ops/src/coord_redis_boot/tests/support.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/redis_cache.py#L642-L646
+    why: The constructor resolves its pool separately and saves the original arguments.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/redis_cache.py#L752-L760
+    why: An async client cache miss resolves a fresh pool and then the client.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L536-L545
+    why: An absent value removes startup_nodes while a JSON array keeps the key.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L839-L874
+    why: The async client takes the cluster path whenever startup_nodes is present.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L651-L659
+    why: The URL survives removal of direct connection fields when the node list is empty.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L679-L687
+    why: Synchronous cluster initialization reads and parses REDIS_CLUSTER_NODES again.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L692-L705
+    why: RedisCluster receives the filtered arguments and discovers the cluster during construction.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10314-L10321
+    why: The enabled transaction buffer propagates failure to construct the environment cache.
+dod:
+  - text: >-
+      In live_probe_follows_rotation start with an uncached client and no
+      explicit seeds. Have the manager answer REDIS_CLUSTER_NODES with missing,
+      A, A, A, B, B in order. A serves a working loopback cluster and B refuses
+      connections. Verify the six reads, successful synchronous discovery on A
+      and an unhealthy connection test when the async client reaches B.
+      See LiteLLM
+      [redis_cache.py:642-646](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/redis_cache.py#L642-L646) and
+      [redis_cache.py:752-760](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/redis_cache.py#L752-L760).
+    proof: [live-tests]
+  - text: >-
+      In live_empty_async_seeds configure a reachable direct host. Return
+      missing for family selection, valid cluster nodes for synchronous
+      resolution and its recheck, then [] on every later read. Verify the
+      connection test is unhealthy and the direct host receives no PING.
+      An empty resolved array still selects the async cluster client.
+      See LiteLLM
+      [_redis.py:536-545](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L536-L545) and
+      [_redis.py:839-874](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L839-L874).
+    proof: [live-tests]
+  - text: >-
+      In live_url_seeds_sync_cluster set url to a reachable loopback cluster.
+      Have REDIS_CLUSTER_NODES return missing, [], then missing. Verify the
+      synchronous client discovers the cluster through the URL and can ping
+      it. The empty list alone must not trigger MissingTarget. See LiteLLM
+      [_redis.py:651-659](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L651-L659) and
+      [_redis.py:692-705](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L692-L705).
+    proof: [live-tests]
+  - text: >-
+      In live_explicit_nodes_recheck give UsageRedisProbe reachable explicit
+      startup_nodes and a manager that always returns malformed JSON for
+      REDIS_CLUSTER_NODES. Verify the lookup follows client settings validation
+      and the connection test reports unhealthy. The diagnostic names the
+      variable and never quotes the manager value. See LiteLLM
+      [_redis.py:679-687](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L679-L687).
+    proof: [live-tests]
+  - text: >-
+      Give live_cluster_only_fallback_builds_from_the_manager_nodes a reachable
+      cluster and verify discovery succeeds with only manager seeds. In
+      live_buffer_rejects_dead_seeds make every seed refuse connections.
+      Verify build_from_live_environment returns a construction error and
+      buffer_redis propagates it with use_redis_transaction_buffer enabled
+      and no existing usage cache. Verify init_env_fallback warns and stays
+      in memory. See LiteLLM
+      [_redis.py:692-705](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L692-L705) and
+      [proxy_server.py:10314-10321](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10314-L10321).
+    proof: [live-tests, boot-tests]
+checks:
+  optional: []
+  commands:
+    - id: live-tests
+      why: a probe uses stale seeds, skips the manager recheck or accepts an unreachable cluster
+      run: >-
+        cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^coord_redis_boot::tests::live_reads::/)'
+    - id: boot-tests
+      why: seed handling changes cache family selection, reference resolution or startup failure handling
+      run: >-
+        cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^coord_redis_boot::tests::(build|env_refs|init)::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "redis-py connection and cluster client internals (multiplexed versus pooled sockets, probe independence, socket invalidation and reconnect after errors or timeouts, health task scheduling, init locks, replica rotation order, COMMAND and HELLO metadata validation): redis-rs owns them and docs/deviations/B10666.yaml records each known difference. This task builds no replacement for them."
+  - Leave the handshake timeout, PING permissions and partial slot coverage in docs/deviations/B10514.yaml unchanged.
+pitfalls:
+  - A family lookup miss can precede a cluster client. Preserve the original arguments for later reads even when the cache family is Standalone.
+  - Several cluster success tests in tests/build.rs and tests/live_reads.rs use RefusedPort. Give those cases a working cluster and retain their settings assertions.
+review_level: standard
+budget:
+  max_changed_lines: 930
+  max_new_expects: 0

@@ -22,6 +22,7 @@ use betterlite_redis::redis_client_reuse::store::RedisClientStore;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_router::redis_failure_policy::Settings as RedisFailureSettings;
 use betterlite_router::routing_state_store::BreakerClock;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secrets::secret_codec::OsNonces;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_server_management::password_policy::hashing::{OsSalts, PasswordHasher};
@@ -29,7 +30,6 @@ use betterlite_server_management::password_policy::migration::{
     MigrationError as PasswordError, migrate_passwords_to_scrypt,
 };
 use betterlite_server_ops::coord_redis_boot::attach::UsageAttach;
-use betterlite_server_ops::coord_redis_boot::env_refs::ResolveContext;
 use betterlite_server_ops::coord_redis_boot::error::CoordRedisError;
 use betterlite_server_ops::coord_redis_boot::init::{buffer_redis, init_from_db};
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationRedisBlock;
@@ -79,6 +79,12 @@ pub enum DatabaseStepError {
     RedisHooks(#[from] ServiceEventHooksError),
     #[error("the database lifecycle startup failed")]
     Lifecycle(#[from] Box<lifecycle::LifecycleDatabaseError>),
+}
+
+impl From<CoordRedisError> for DatabaseStepError {
+    fn from(source: CoordRedisError) -> Self {
+        Self::Redis(Box::new(source))
+    }
 }
 
 #[derive(Debug, Error)]
@@ -131,8 +137,10 @@ pub async fn open_database(
     if connected && let Some(reader_error) = &reader.failure {
         report_reader_failure(reader_error);
     }
+    let store = Arc::new(serving.writer.store());
     let handle = DatabaseHandle {
-        store: Arc::new(serving.writer.store()),
+        reader: open::reader_store(serving, &store),
+        store,
         availability,
         reconnect: None,
     };
@@ -194,6 +202,7 @@ pub async fn migrate_agent_grants(
         missed: result.missed,
     })
 }
+
 async fn redis_block(database: Option<PrismaClient<'_>>) -> Option<CoordinationRedisBlock> {
     let client = database?;
     let flags = client.availability;
@@ -219,32 +228,39 @@ async fn redis_block(database: Option<PrismaClient<'_>>) -> Option<CoordinationR
         }
     }
 }
-pub async fn select_usage_redis(
-    database: Option<PrismaClient<'_>>,
-    config: &Config,
-    context: &ResolveContext<'_>,
-    wiring: &RedisCacheWiring,
-    attach: &UsageAttach<'_>,
-) -> Result<Option<Arc<RedisCache>>, DatabaseStepError> {
-    let Some(block) = redis_block(database).await else {
-        return Ok(None);
-    };
-    let section = settings::coordination_settings(config)?.litellm_settings;
-    init_from_db(Some(&block), &section, context, wiring, attach)
-        .await
-        .map_err(|error| DatabaseStepError::Redis(Box::new(error)))
+
+pub struct RedisStartup<'run> {
+    pub config: &'run Config,
+    pub secrets: &'run LiveSecrets,
+    pub wiring: &'run RedisCacheWiring,
 }
-pub async fn build_buffer_redis(
-    config: &Config,
-    usage_redis: Option<&Arc<RedisCache>>,
-    environment: &BTreeMap<String, String>,
-    wiring: &RedisCacheWiring,
-) -> Result<Option<Arc<RedisCache>>, DatabaseStepError> {
-    let settings = settings::coordination_settings(config)?;
-    buffer_redis(&settings.general_settings, usage_redis, wiring, environment)
-        .await
-        .map_err(|error| DatabaseStepError::Redis(Box::new(error)))
+
+type RedisResult = Result<Option<Arc<RedisCache>>, DatabaseStepError>;
+
+impl RedisStartup<'_> {
+    pub async fn select_usage_redis(
+        &self,
+        database: Option<PrismaClient<'_>>,
+        attach: &UsageAttach<'_>,
+        current: Option<Arc<RedisCache>>,
+    ) -> RedisResult {
+        let Some(block) = redis_block(database).await else {
+            return Ok(current);
+        };
+        let section = settings::coordination_settings(self.config)?.litellm_settings;
+        let persisted =
+            init_from_db(Some(&block), &section, self.secrets, self.wiring, attach).await?;
+        Ok(persisted.or(current))
+    }
+
+    pub async fn build_buffer_redis(&self, usage: Option<&Arc<RedisCache>>) -> RedisResult {
+        let general = settings::coordination_settings(self.config)?.general_settings;
+        buffer_redis(&general, usage, self.wiring, self.secrets)
+            .await
+            .map_err(DatabaseStepError::from)
+    }
 }
+
 pub fn build_redis_wiring<Sink>(
     config: &Config,
     inputs: RedisWiringInputs<Sink>,

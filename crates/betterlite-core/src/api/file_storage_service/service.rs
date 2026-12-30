@@ -89,7 +89,7 @@ where
     ))
 }
 
-fn invalid_request(message: String, param: &str) -> ProxyException {
+pub(crate) fn invalid_request(message: String, param: &str) -> ProxyException {
     ProxyException::new(ProxyExceptionInit {
         message,
         error_type: "invalid_request_error".to_owned(),

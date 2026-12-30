@@ -128,6 +128,15 @@ impl SpendLogQueue {
         }
     }
 
+    // request_spend_log_flush's target: the monitor's signal while one runs, so a job built after it wakes the same monitor
+    #[must_use]
+    pub fn flush_signal(&self) -> Option<Arc<Notify>> {
+        self.flush_requested
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     // the monitor installs its signal when it starts and clears it on shutdown
     pub fn set_flush_signal(&self, signal: Option<Arc<Notify>>) {
         let mut requested = self

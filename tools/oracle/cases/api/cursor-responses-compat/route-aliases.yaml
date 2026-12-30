@@ -1,0 +1,43 @@
+kind: http_scenario
+name: cursor-route-aliases
+config: |
+  model_list:
+    - model_name: gpt-4o
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}/v1"
+        api_key: sk-provider
+  general_settings:
+    master_key: sk-test-master
+env: {}
+steps:
+  - name: models-0
+    request:
+      method: GET
+      path: "/cursor/models?scope=expand&healthy_only=true"
+      headers: {authorization: Bearer sk-test-master}
+    upstream: []
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /data/0/mode, why: B007 model_list omits catalog mode as documented in docs/deviations/B007.yaml.}
+        - {pointer: /data/0/max_input_tokens, why: B007 model_list omits catalog input limits as documented in docs/deviations/B007.yaml.}
+        - {pointer: /data/0/max_output_tokens, why: B007 model_list omits catalog output limits as documented in docs/deviations/B007.yaml.}
+  - name: models-1
+    request:
+      method: GET
+      path: "/cursor/v1/models?scope=expand&healthy_only=true"
+      headers: {authorization: Bearer sk-test-master}
+    upstream: []
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /data/0/mode, why: B007 model_list omits catalog mode as documented in docs/deviations/B007.yaml.}
+        - {pointer: /data/0/max_input_tokens, why: B007 model_list omits catalog input limits as documented in docs/deviations/B007.yaml.}
+        - {pointer: /data/0/max_output_tokens, why: B007 model_list omits catalog output limits as documented in docs/deviations/B007.yaml.}

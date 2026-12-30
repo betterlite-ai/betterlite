@@ -1,0 +1,44 @@
+name: oobabooga-chat
+config: |
+  general_settings: {master_key: sk-test, background_health_checks: false, disable_budget_reservation: true}
+  router_settings: {num_retries: 0}
+  model_list:
+    # _complete_oobabooga passes api_key=None, so this key never reaches the chat request; the handler appends /v1/chat/completions itself
+    - model_name: oobabooga-chat
+      litellm_params: {model: oobabooga/test-chat, api_base: "{{upstream}}", api_key: oobabooga-deployment-key}
+      model_info: {id: oobabooga-chat-id}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {authorization: Bearer sk-test, content-type: application/json, x-litellm-call-id: oobabooga-chat-call}
+  body:
+    model: oobabooga-chat
+    messages:
+      - {role: user, content: Say hi from text-generation-webui.}
+    temperature: 0.3
+    max_tokens: 16
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-oobabooga-chat-1}
+    body:
+      id: chatcmpl-oobabooga-chat
+      object: chat.completion
+      created: 1700000104
+      model: test-chat
+      choices:
+        - index: 0
+          message: {role: assistant, content: hi from oobabooga}
+          finish_reason: stop
+      usage: {prompt_tokens: 8, completion_tokens: 4, total_tokens: 12}
+compare:
+  headers: [content-type, x-litellm-call-id, x-litellm-model-id]
+  headers_present: []
+  upstream_headers: [authorization, content-type, accept]
+  ignore:
+    - pointer: /id
+      why: The Oobabooga projection keeps only the reply's text and usage, so each gateway generates its own completion id.
+    - pointer: /created
+      why: The Oobabooga projection stamps the current time instead of the reply's created value.
+    - pointer: /choices/0/message/provider_specific_fields
+      why: betterlite's shared message type always writes the refusal holder, and LiteLLM writes it only when the reply carries a refusal.

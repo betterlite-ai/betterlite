@@ -1,9 +1,12 @@
 #![cfg(test)]
 
+use betterlite_models::decisions::Json;
 use rstest::rstest;
 use support::{Show, Step, capture_logs, entry, observe, parsed, team_entry};
 
+use super::entries::deployment_inputs;
 use super::ptu_warning::warn_unattributed_ptu;
+use crate::deployment_identity::stable_id::generate_model_id;
 
 mod admission;
 mod support;
@@ -13,6 +16,8 @@ const NUMBERED: &str =
     r#"{"model_name":"g","litellm_params":{"model":"openai/m"},"model_info":{"id":7}}"#;
 const ORGANIZED: &str =
     r#"{"model_name":"g","litellm_params":{"model":"openai/m","organization":["o1","o2"]}}"#;
+const NULL_ID: &str =
+    r#"{"model_name":"g","litellm_params":{"model":"openai/m"},"model_info":{"id":null}}"#;
 
 const TOP_LEVEL_LIMITS: &str = r#"{"model_name":"g","rpm":10,"tpm":20,"litellm_params":{"model":"openai/m"},"model_info":{"id":"a"}}"#;
 const OWN_RPM: &str = r#"{"model_name":"g","rpm":10,"tpm":20,"litellm_params":{"model":"openai/m","rpm":5},"model_info":{"id":"a"}}"#;
@@ -165,6 +170,7 @@ async fn catalog_updates_boundaries(
 #[case::config_models_flagged_false_count(vec![ptu("p", r#"{"db_model":false,"ptu_count":2}"#)], false, "p")]
 #[case::enabled_attribution_is_silent(vec![ptu("p", r#"{"ptu_count":2}"#)], true, "")]
 #[case::names_are_listed_in_order(vec![ptu("p", r#"{"ptu_count":2}"#), ptu("m", r#"{"id":"a"}"#), ptu("q", r#"{"ptu_count":3}"#)], false, "p, q")]
+#[case::before_organization_expansion(vec![r#"{"model_name":"unused","litellm_params":{"organization":[]},"model_info":{"ptu_count":1}}"#.to_owned(), r#"{"model_name":"split","litellm_params":{"organization":[null,"west"]},"model_info":{"ptu_count":1,"id":null}}"#.to_owned()], false, "unused, split")]
 #[test]
 fn ptu_declarations_are_warned_about(
     #[case] entries: Vec<String>,
@@ -174,4 +180,42 @@ fn ptu_declarations_are_warned_about(
     let (captured, _guard) = capture_logs();
     warn_unattributed_ptu(&parsed(&entries), attributed);
     assert_eq!(captured.messages(), warning(names));
+}
+
+#[test]
+fn handed_ids_fill_rows_without_an_id_and_are_never_declared() {
+    let entries = parsed(&[
+        NO_INFO.to_owned(),
+        entry("h", "a", "openai/m"),
+        NULL_ID.to_owned(),
+        NO_INFO.to_owned(),
+    ]);
+    let handed = [
+        Some("a".to_owned()),
+        Some("unused".to_owned()),
+        Some("null-row".to_owned()),
+    ];
+    let inputs = deployment_inputs(&entries, &handed);
+    let rendered: Vec<(Option<&Json>, Option<&str>, usize)> = inputs
+        .iter()
+        .map(|input| {
+            (
+                input.model_info.get("id"),
+                input.declared_id.as_deref(),
+                input.duplicate_ids.len(),
+            )
+        })
+        .collect();
+    let handed_id = Json::Text("a".to_owned());
+    let null_row = Json::Text("null-row".to_owned());
+    let hashed = Json::Text(generate_model_id("g", &entries[3].litellm_params));
+    assert_eq!(
+        rendered,
+        vec![
+            (Some(&handed_id), None, 0),
+            (Some(&handed_id), Some("a"), 0),
+            (Some(&null_row), None, 0),
+            (Some(&hashed), None, 0),
+        ]
+    );
 }

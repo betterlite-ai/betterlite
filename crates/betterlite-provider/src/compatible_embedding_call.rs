@@ -1,8 +1,6 @@
 use std::time::Duration;
 
-use betterlite_config::sections::compatible_embedding_settings::{
-    DEFAULT_COMETAPI_API_BASE, EmbeddingFamily, Globals, Settings,
-};
+use betterlite_config::sections::compatible_provider_settings::DEFAULT_COMETAPI_API_BASE;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_pre_post::env::PrePostEnv;
 use betterlite_logging::logging_state::LoggingState;
@@ -28,6 +26,7 @@ use crate::prepared::body::parse;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest, Upstream};
 use crate::transform_retry::TransformRetry;
 
+pub(crate) mod credentials;
 mod tests;
 
 #[derive(Debug, thiserror::Error)]
@@ -44,7 +43,7 @@ pub enum CompatibleEmbeddingError {
     Streamed,
 }
 
-// main.py's openai_like, llamafile and lm_studio arm: all three share this one resolution and handler
+// main.py's openai_like, llamafile and lm_studio arm: all three share this handler, over the base and key their credential stage left
 pub struct SharedEmbedding<'source> {
     pub model: &'source str,
     pub input: &'source Json,
@@ -55,19 +54,11 @@ pub struct SharedEmbedding<'source> {
     pub custom_endpoint: bool,
     pub timeout: Duration,
     pub mode: Mode,
-    pub globals: &'source Globals,
-    pub settings: &'source Settings,
 }
 
 impl SharedEmbedding<'_> {
     #[must_use]
     pub fn handler_call(&self) -> EmbeddingCall {
-        let identity = self.settings.identity(
-            EmbeddingFamily::OpenAiLike,
-            self.globals,
-            self.api_base,
-            self.api_key,
-        );
         let mut options = self.optional_params.clone();
         if let Some(headers) = self.headers.filter(|headers| !headers.is_empty()) {
             let extra = headers
@@ -79,8 +70,8 @@ impl SharedEmbedding<'_> {
         EmbeddingCall {
             model: self.model.to_owned(),
             input: self.input.clone(),
-            api_key: identity.api_key,
-            api_base: identity.api_base,
+            api_key: self.api_key.cloned(),
+            api_base: self.api_base.map(str::to_owned),
             options,
             headers: None,
             custom_endpoint: self.custom_endpoint,
@@ -109,30 +100,15 @@ pub struct CometapiEmbedding<'source> {
     pub api_base: Option<&'source str>,
     pub api_key: Option<&'source SecretString>,
     pub timeout: Duration,
-    pub globals: &'source Globals,
-    pub settings: &'source Settings,
 }
 
 impl CometapiEmbedding<'_> {
-    // the branch passes an empty litellm_params map, so nothing from the caller's deployment reaches the request
+    // the branch passes an empty litellm_params map, so only the base and key the credential stage left reach the request
     pub fn prepared(&self) -> Result<PreparedRequest, CompatibleEmbeddingError> {
-        let identity = self.settings.identity(
-            EmbeddingFamily::Cometapi,
-            self.globals,
-            self.api_base,
-            self.api_key,
-        );
-        let api_base = identity
-            .api_base
-            .as_deref()
-            .unwrap_or(DEFAULT_COMETAPI_API_BASE);
+        let api_base = self.api_base.unwrap_or(DEFAULT_COMETAPI_API_BASE);
         let url =
             Url::parse(&complete_url(Some(api_base))).map_err(CompatibleEmbeddingError::Url)?;
-        let headers = validate_environment(
-            &Headers::new(),
-            identity.api_key.as_ref(),
-            &self.settings.cometapi_credentials,
-        );
+        let headers = validate_environment(&Headers::new(), self.api_key);
         let body = transform_embedding_request(self.model, self.input, self.optional_params);
         let encoded = serde_json::to_vec(&body).map_err(CompatibleEmbeddingError::Encode)?;
         Ok(PreparedRequest::Embedding(Box::new(PreparedChat {

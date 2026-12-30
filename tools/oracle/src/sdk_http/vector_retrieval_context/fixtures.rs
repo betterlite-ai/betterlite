@@ -4,10 +4,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use betterlite_config::sections::guardrail_params::mode::LitellmParamsMode;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::settings::GuardrailSettings;
-use betterlite_server::vector_retrieval_guardrails::Callbacks;
 use betterlite_server_guardrails::guardrails::pipeline_executor::hooks::{
     RegisteredEntry, RegisteredGuardrails,
 };
+use betterlite_server_ops::vector_retrieval_guardrails::Callbacks;
 use serde::{Deserialize, Serialize};
 
 use self::masks::Mask;

@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use betterlite_logging::clickhouse::clickhouse_logging::storage::ClickHouseStorage;
 use betterlite_logging::registry::CallbackRegistry;
@@ -19,9 +19,13 @@ pub struct TraceSession<Storage: ClickHouseStorage> {
 }
 
 impl<Storage: ClickHouseStorage> TraceSession<Storage> {
-    pub async fn close(self, registry: &mut CallbackRegistry) {
-        for list in REGISTRATION_LISTS {
-            let _removed = registry.remove_from_list(&self.identity, list);
+    pub async fn close(self, registry: &RwLock<CallbackRegistry>) {
+        // the guard's block ends before the batch shutdown awaits, so the close future stays Send
+        {
+            let mut callbacks = registry.write().unwrap_or_else(PoisonError::into_inner);
+            for list in REGISTRATION_LISTS {
+                let _removed = callbacks.remove_from_list(&self.identity, list);
+            }
         }
         self.logger.spend.batch.shutdown().await;
     }

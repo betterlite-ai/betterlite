@@ -1,8 +1,12 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_config::sections::regional_host_keys::Settings as RegionalKeys;
 use betterlite_config::sections::user_url_policy::Settings as UserUrlPolicy;
 use betterlite_config::tls::Verification;
+use betterlite_http::gigachat_tokens::authenticator::{
+    ACCESS_TOKEN_VARIABLE, API_KEY_VARIABLE, CREDENTIALS_VARIABLE,
+};
 use betterlite_http::gigachat_tokens::error::GigachatAuthError;
 use betterlite_http::gigachat_tokens::request::GigachatTokenRequest;
 use betterlite_http::gigachat_tokens::tokens::GigachatTokens;
@@ -20,8 +24,16 @@ use betterlite_openai::gigachat_files::download::ImageDownloader;
 use betterlite_openai::gigachat_files::{
     GigachatFileTransport, GigachatFileUploader, GigachatFilesConfig,
 };
-use betterlite_openai::gigachat_utils::{IdSource, UuidIds};
-use secrecy::SecretString;
+use betterlite_openai::gigachat_utils::{
+    API_BASE_VARIABLE, IdSource, UuidIds, environment_base, get_api_base,
+};
+use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use secrecy::{ExposeSecret as _, SecretString};
+
+use super::context::first_secret;
+use super::gateway::failure;
+use crate::operation::OperationError;
 
 static UUID_IDS: UuidIds = UuidIds;
 
@@ -47,6 +59,89 @@ impl GigachatBearer for GigachatTokenBearer {
             .await
             .map_err(|error| auth_error(&error))
     }
+}
+
+pub(super) struct FixedBearer(pub(super) SecretString);
+
+#[async_trait]
+impl GigachatBearer for FixedBearer {
+    async fn access_token(
+        &self,
+        _credentials: Option<&SecretString>,
+    ) -> Result<SecretString, GigaChatError> {
+        Ok(self.0.clone())
+    }
+}
+
+// An exhausted completion key chain must not be retried by the OAuth service.
+pub(super) async fn chat_token(
+    secrets: &LiveSecrets,
+    tokens: &Arc<dyn GigachatTokens>,
+    credentials: Option<&SecretString>,
+) -> Result<SecretString, GigaChatError> {
+    if let Some(key) = credentials {
+        let bearer = GigachatTokenBearer {
+            tokens: Arc::clone(tokens),
+        };
+        return bearer.access_token(Some(key)).await;
+    }
+    secrets
+        .secret_str(ACCESS_TOKEN_VARIABLE)
+        .await
+        .map_err(|source| auth_error(&GigachatAuthError::Secret { source }))?
+        .ok_or_else(|| auth_error(&GigachatAuthError::MissingCredentials))
+}
+
+// _complete_gigachat's key chain, read on every call: the passed key (a router call already carries get_llm_provider's GIGACHAT_API_KEY there), GIGACHAT_API_KEY, litellm.api_key, litellm.gigachat_key, then GIGACHAT_CREDENTIALS
+pub async fn completion_key(
+    secrets: &LiveSecrets,
+    passed: Option<&SecretString>,
+    settings: &RegionalKeys,
+) -> Result<Option<SecretString>, SecretLookupError> {
+    if let Some(key) = passed.filter(|key| !key.expose_secret().is_empty()) {
+        return Ok(Some(key.clone()));
+    }
+    if let Some(key) = secrets.secret_str(API_KEY_VARIABLE).await? {
+        return Ok(Some(key));
+    }
+    if let Some(key) = first_secret([settings.api_key.as_ref(), settings.gigachat_key.as_ref()]) {
+        return Ok(Some(key));
+    }
+    secrets.secret_str(CREDENTIALS_VARIABLE).await
+}
+
+// the key and the base one GigaChat chat or embedding call reads through the live reader before anything else runs
+pub(crate) struct LiveCall {
+    pub(crate) key: Option<SecretString>,
+    pub(crate) base: Option<String>,
+}
+
+pub(crate) async fn live_call(
+    secrets: &LiveSecrets,
+    settings: &RegionalKeys,
+    passed: Option<&SecretString>,
+    api_base: Option<&str>,
+) -> Result<LiveCall, OperationError> {
+    let key = completion_key(secrets, passed, settings)
+        .await
+        .map_err(|_source| read_failure("GIGACHAT_API_KEY or GIGACHAT_CREDENTIALS"))?;
+    let base = if api_base.is_none_or(str::is_empty) {
+        let fallback = environment_base(secrets, api_base)
+            .await
+            .map_err(|_source| read_failure(API_BASE_VARIABLE))?;
+        Some(get_api_base(None, fallback.as_deref()))
+    } else {
+        None
+    };
+    Ok(LiveCall { key, base })
+}
+
+// the message and the log line name the variable only, never a value or a manager answer
+fn read_failure(names: &str) -> OperationError {
+    tracing::error!("GigaChat could not read {names} through the secret lookup");
+    failure(format!(
+        "{names} could not be read through the secret lookup"
+    ))
 }
 
 fn auth_error(error: &GigachatAuthError) -> GigaChatError {
@@ -76,7 +171,7 @@ pub struct GigachatFilesSettings<'settings> {
 // the dependencies the uploader is built from, each injected by the caller that keeps the uploader alive
 pub struct GigachatUploadDeps<'deps> {
     pub client: &'deps ProxiedClient,
-    pub policy: &'deps UserUrlPolicy,
+    pub urls: &'deps UserUrlFetcher<SystemResolver>,
     pub bearer: Arc<dyn GigachatBearer>,
     pub ids: Arc<dyn IdSource>,
 }
@@ -93,7 +188,10 @@ pub fn uploader(
         credentials: settings.credentials.cloned(),
         api_base: settings.api_base.map(str::to_owned),
         api_base_env: settings.api_base_env.map(str::to_owned),
-        downloader: image_downloader(deps.client, deps.policy),
+        downloader: ImageDownloader {
+            urls: deps.urls.clone(),
+            client: deps.client.clone(),
+        },
     };
     GigachatFileUploader::new(
         ProxiedGigachatTransport(deps.client.clone()),
@@ -121,13 +219,19 @@ pub fn image_downloader(
     }
 }
 
-// the chat config B8177's chat path takes, with the uploader the caller keeps alive across requests
+pub trait ChatUploads: GigachatImageUploader {
+    fn chat_bearer(&self) -> Option<&dyn GigachatBearer> {
+        None
+    }
+}
+
+// Header validation runs before message conversion, so both can borrow the same attempt.
 pub fn chat_config<'deps>(
     bearer: &'deps dyn GigachatBearer,
-    uploader: &'deps dyn GigachatImageUploader,
+    uploader: &'deps dyn ChatUploads,
 ) -> GigachatChatConfig<'deps> {
     GigachatChatConfig {
-        bearer,
+        bearer: uploader.chat_bearer().unwrap_or(bearer),
         uploader,
         ids: &UUID_IDS,
     }

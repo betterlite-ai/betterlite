@@ -39,8 +39,8 @@ use super::super::request::decode;
 use super::super::service::{Dependencies, patch_stored_model};
 use super::super::store::PostgresPatchStore;
 use super::support::{
-    FakeAudit, FakeCache, FakePolicy, FakeReload, FakeRename, FakeTeamRows, Flag, NoCatalog,
-    NoLive, TestRouter, access, cipher, object, proxy_admin, sealed, text,
+    FakeAudit, FakeCache, FakePolicy, FakeReload, FakeRename, FakeTeamRows, Flag, NoLive,
+    NoLoadedCatalog, TestRouter, access, cipher, object, proxy_admin, sealed, text,
 };
 
 #[derive(Parser)]
@@ -254,7 +254,7 @@ impl<'db> World<'db> {
         let sources = PatchSources {
             cipher: &codec,
             live: &NoLive,
-            loaded: &NoCatalog,
+            loaded: &NoLoadedCatalog,
             attribution: &attribution,
         };
         let router = self.member_router.then_some(TestRouter { refusal: None });

@@ -1,0 +1,30 @@
+kind: http_scenario
+name: rag-query-openai-success
+config: |-
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+  environment_variables:
+    OPENAI_API_BASE: "{{upstream}}/v1"
+env:
+  OPENAI_API_KEY: oracle-openai-key
+steps:
+  - name: search-then-answer
+    request:
+      method: POST
+      path: /v1/rag/query
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {model: openai/gpt-4o-mini, messages: [{role: user, content: what is betterlite?}], retrieval_config: {vector_store_id: vs_oracle, custom_llm_provider: openai, top_k: 2}}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {object: vector_store.search_results.page, search_query: what is betterlite?, data: [{file_id: file-1, filename: notes.txt, score: 0.9, attributes: {}, content: [{type: text, text: betterlite is a gateway}]}], has_more: false, next_page: null}
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: chatcmpl-oracle, object: chat.completion, created: 1700000000, model: gpt-4o-mini, choices: [{index: 0, message: {role: assistant, content: a gateway}, finish_reason: stop}], usage: {prompt_tokens: 5, completion_tokens: 2, total_tokens: 7}}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+      ignore: []
+      body: whole

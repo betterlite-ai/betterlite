@@ -1,3 +1,5 @@
+mod tests;
+
 use super::response;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_model_patterns::{
@@ -15,6 +17,7 @@ use betterlite_core::api::file_credentials::routing::{
     AuthorizedCredentialsError, GrantRequest, ModelGrant,
 };
 use betterlite_core::api::model_credentials::{CredentialLookupError, CredentialSource};
+use betterlite_core::api::vertex_service_bindings::deployment_fields;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -24,6 +27,7 @@ use secrecy::ExposeSecret as _;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::iter::once;
+use std::ptr;
 use std::sync::Arc;
 pub(super) struct RouteCatalog<'state> {
     pub(super) server: &'state ServerState,
@@ -37,11 +41,23 @@ impl CredentialSource for RouteCatalog<'_> {
         model_id: &str,
         _team_id: Option<&str>,
     ) -> Result<Option<JsonObject>, Infallible> {
-        Ok(self.deployment(model_id).map(credentials_for_deployment))
+        Ok(self.deployment(model_id).map(|row| self.fields(row)))
     }
 }
 
 impl RouteCatalog<'_> {
+    pub(super) fn fields(&self, row: &ChatDeployment) -> JsonObject {
+        let rows = &self.server.executor.deployments;
+        let mut fields = credentials_for_deployment(row);
+        if provider_name(&row.provider) == "vertex_ai"
+            && let Some(index) = rows.iter().position(|item| ptr::addr_eq(item, row))
+            && let Some(vertex) = deployment_fields(&self.server.config, index)
+        {
+            fields.extend(vertex);
+        }
+        fields
+    }
+
     fn deployment(&self, model_id: &str) -> Option<&ChatDeployment> {
         self.server
             .executor
@@ -152,7 +168,7 @@ impl<'state> ModelGrant<RouteCatalog<'state>> for RouteModelGrant {
     }
 }
 
-pub(super) struct NoProviders;
+pub(crate) struct NoProviders;
 
 impl ProviderModels for NoProviders {
     fn valid_models(
@@ -195,7 +211,7 @@ pub(super) fn text_field(credentials: &JsonObject, name: &str) -> Option<String>
         Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
     }
 }
-fn provider_name(provider: &Provider) -> String {
+pub(super) fn provider_name(provider: &Provider) -> String {
     match provider {
         Provider::OpenAi { .. } => String::from("openai"),
         Provider::Unsupported { model } => model

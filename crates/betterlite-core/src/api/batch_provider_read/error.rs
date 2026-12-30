@@ -4,13 +4,15 @@ use std::error::Error;
 use thiserror::Error;
 
 use crate::api::api_boundaries::ApiLimitError;
+use crate::api::resource_sdk_settings::live_chains::LiveChainError;
 use crate::api::resource_sdk_settings::timeout::TimeoutError;
 
 // the failures retrieve_batch raises itself before it reaches a provider
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum ReadCallError {
     InvalidVertexCredentials,
     Unsupported { provider: String },
+    Secret(LiveChainError),
 }
 
 #[derive(Debug, Error)]
@@ -27,6 +29,8 @@ where
     #[error("retrieving a batch from provider `{provider}` needs a model, or is not supported")]
     Unsupported { provider: String },
     #[error(transparent)]
+    Secret(#[from] LiveChainError),
+    #[error(transparent)]
     Dispatch(DispatchError),
 }
 
@@ -38,6 +42,7 @@ where
         match error {
             ReadCallError::InvalidVertexCredentials => Self::InvalidVertexCredentials,
             ReadCallError::Unsupported { provider } => Self::Unsupported { provider },
+            ReadCallError::Secret(lookup) => Self::Secret(lookup),
         }
     }
 }
@@ -62,6 +67,7 @@ where
             Self::Limits(error) => Some(ReadErrorFields {
                 status: error.fields().status,
             }),
+            Self::Secret(_) => Some(ReadErrorFields { status: 500 }),
             Self::Dispatch(_) => None,
         }
     }

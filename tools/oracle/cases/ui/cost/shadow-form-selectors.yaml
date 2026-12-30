@@ -1,0 +1,74 @@
+# The shadow evaluation start form fills its pickers before any job starts: the whole model catalog in pages of 1000 (an auto-router, two chat models and a team model), keys with the full-object flags but none of the key table's expand or sort fields, users by email and teams by alias. The browser writes a space in a search as +. A non-admin's team picker sends its own user id.
+name: ui-cost-shadow-form-selectors
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: cost-router
+      litellm_params:
+        model: auto_router/complexity_router
+        complexity_router_config:
+          tiers: {SIMPLE: cost-gpt, MEDIUM: cost-gpt, COMPLEX: cost-judge, REASONING: cost-judge}
+      model_info: {id: id-router}
+    - model_name: cost-gpt
+      litellm_params: {model: openai/cost-gpt, api_base: "{{upstream}}/v1", api_key: dummy-cost-key}
+      model_info: {id: id-gpt, mode: chat}
+    - model_name: cost-judge
+      litellm_params: {model: openai/cost-judge, api_base: "{{upstream}}/v1", api_key: dummy-cost-key}
+      model_info: {id: id-judge, mode: chat}
+    - model_name: model_name_ui-team_internal
+      litellm_params: {model: openai/cost-team, api_base: "{{upstream}}/v1", api_key: dummy-cost-key}
+      model_info: {id: id-team, mode: chat, team_id: ui-team, team_public_model_name: cost-team}
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users:
+      - {user_id: default_user_id}
+      - {user_id: ui-user, user_email: ui-user@example.com}
+      - {user_id: ui-other, user_email: other@example.com}
+    teams:
+      - {team_id: ui-team, team_alias: Team UI, models: [cost-gpt, model_name_ui-team_internal]}
+      - {team_id: ui-other-team, team_alias: Other Team}
+    keys:
+      - {token: sk-ui-target, user_id: ui-user, team_id: ui-team, role: internal_user}
+    finops:
+      key_metadata:
+        - {token: sk-ui-target, key_alias: prod key}
+    scim:
+      users:
+        - {user_id: default_user_id, created_at: '2024-01-01T00:00:00', updated_at: '2024-01-01T00:00:00'}
+        - {user_id: ui-other, created_at: '2024-01-02T00:00:00', updated_at: '2024-01-02T00:00:00'}
+        - {user_id: ui-user, teams: [ui-team], created_at: '2024-01-03T00:00:00', updated_at: '2024-01-03T00:00:00'}
+      teams:
+        - team_id: ui-team
+          members_with_roles: [{user_id: ui-user, user_email: ui-user@example.com, role: user}]
+          created_at: "2025-02-01T00:00:00"
+        - {team_id: ui-other-team, created_at: "2025-01-01T00:00:00"}
+steps:
+  # one page holds the whole catalog here; the form reads page 2 and on only while total_pages says so
+  - request: {method: GET, path: "/v2/model/info?include_team_models=true&page=1&size=1000", headers: &admin {authorization: Bearer oracle-master, content-type: application/json}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/key/list?page=1&size=50&return_full_object=true&include_team_keys=true&include_created_by_keys=true&substring_matching=true",
+      headers: *admin, body: null}
+    compare: &key {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /keys/0/created_at, why: &clock each fixture database stamps the key row with its own clock},
+      {pointer: /keys/0/updated_at, why: *clock}]}
+  - request: {method: GET, path: "/key/list?key_alias=prod+key&page=1&size=50&return_full_object=true&include_team_keys=true&include_created_by_keys=true&substring_matching=true",
+      headers: *admin, body: null}
+    compare: *key
+  - request: {method: GET, path: "/user/list?page=1&page_size=50", headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/user/list?page=1&page_size=50&user_email=ui-user", headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/v2/team/list?page=1&page_size=20", headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /teams/0/created_at, why: &teamclock independent fixture clocks and timestamp encodings},
+      {pointer: /teams/0/updated_at, why: *teamclock}, {pointer: /teams/1/created_at, why: *teamclock},
+      {pointer: /teams/1/updated_at, why: *teamclock}]}
+  - request: {method: GET, path: "/v2/team/list?team_alias=Team+UI&page=1&page_size=20", headers: *admin, body: null}
+    compare: &team {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /teams/0/created_at, why: *teamclock}, {pointer: /teams/0/updated_at, why: *teamclock}]}
+  - request: {method: GET, path: "/v2/team/list?user_id=ui-user&page=1&page_size=20",
+      headers: {authorization: Bearer sk-ui-target, content-type: application/json}, body: null}
+    compare: *team

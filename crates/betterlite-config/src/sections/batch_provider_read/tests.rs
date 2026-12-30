@@ -15,18 +15,10 @@ const NULL: &str = "litellm_settings: null\n";
 
 #[derive(Clone, Copy)]
 enum Field {
-    AnthropicApiBase,
-    AnthropicApiKey,
-    AnthropicBase,
     ApiBase,
     ApiKey,
     ApiVersion,
-    AzureAdToken,
-    AzureApiBase,
-    AzureApiKey,
-    AzureApiVersion,
     AzureKey,
-    AzureOpenaiApiKey,
     OpenaiApiBase,
     OpenaiApiKey,
     OpenaiBaseUrl,
@@ -48,18 +40,10 @@ fn exposed(secret: Option<&SecretString>) -> Option<String> {
 fn value(settings: &Settings, field: Field) -> Option<String> {
     let resources = &settings.resources;
     match field {
-        Field::AnthropicApiBase => settings.anthropic_api_base.clone(),
-        Field::AnthropicApiKey => exposed(settings.anthropic_api_key.as_ref()),
-        Field::AnthropicBase => settings.anthropic_base().map(str::to_owned),
         Field::ApiBase => resources.api_base.clone(),
         Field::ApiKey => exposed(resources.api_key.as_ref()),
         Field::ApiVersion => resources.api_version.clone(),
-        Field::AzureAdToken => exposed(resources.azure_ad_token.as_ref()),
-        Field::AzureApiBase => resources.azure_api_base.clone(),
-        Field::AzureApiKey => exposed(resources.azure_api_key.as_ref()),
-        Field::AzureApiVersion => resources.azure_api_version.clone(),
         Field::AzureKey => exposed(resources.azure_key.as_ref()),
-        Field::AzureOpenaiApiKey => exposed(resources.azure_openai_api_key.as_ref()),
         Field::OpenaiApiBase => resources.openai_api_base.clone(),
         Field::OpenaiApiKey => exposed(resources.openai_api_key.as_ref()),
         Field::OpenaiBaseUrl => resources.openai_base_url.clone(),
@@ -104,20 +88,9 @@ type Case = Result<(Field, Option<&'static str>), &'static str>;
 #[case::api_version_from_yaml("litellm_settings:\n  api_version: 2024-01-01\n", &[], Ok((Field::ApiVersion, Some("2024-01-01"))))]
 #[case::api_version_invalid_type("litellm_settings:\n  api_version:\n    - 2024-01-01\n", &[], Err("yaml"))]
 #[case::api_version_unset(EMPTY, &[], Ok((Field::ApiVersion, None)))]
-#[case::azure_api_version_environment(EMPTY, &[("AZURE_API_VERSION", "2024-06-01")], Ok((Field::AzureApiVersion, Some("2024-06-01"))))]
-#[case::azure_api_version_unset(EMPTY, &[], Ok((Field::AzureApiVersion, None)))]
 #[case::azure_key_from_yaml("litellm_settings:\n  azure_key: yaml-azure\n", &[], Ok((Field::AzureKey, Some("yaml-azure"))))]
 #[case::azure_key_invalid_type("litellm_settings:\n  azure_key:\n    nested: key\n", &[], Err("yaml"))]
 #[case::azure_key_unset(EMPTY, &[], Ok((Field::AzureKey, None)))]
-#[case::azure_api_base_environment(EMPTY, &[("AZURE_API_BASE", "https://azure.example")], Ok((Field::AzureApiBase, Some("https://azure.example"))))]
-#[case::azure_api_base_unset(EMPTY, &[], Ok((Field::AzureApiBase, None)))]
-#[case::azure_openai_api_key_environment(EMPTY, &[("AZURE_OPENAI_API_KEY", "env-azure-openai")], Ok((Field::AzureOpenaiApiKey, Some("env-azure-openai"))))]
-#[case::azure_openai_api_key_unset(EMPTY, &[], Ok((Field::AzureOpenaiApiKey, None)))]
-#[case::azure_api_key_environment(EMPTY, &[("AZURE_API_KEY", "env-azure")], Ok((Field::AzureApiKey, Some("env-azure"))))]
-#[case::azure_api_key_empty_environment(EMPTY, &[("AZURE_API_KEY", "")], Ok((Field::AzureApiKey, Some(""))))]
-#[case::azure_api_key_unset(EMPTY, &[], Ok((Field::AzureApiKey, None)))]
-#[case::azure_ad_token_environment(EMPTY, &[("AZURE_AD_TOKEN", "env-token")], Ok((Field::AzureAdToken, Some("env-token"))))]
-#[case::azure_ad_token_unset(EMPTY, &[], Ok((Field::AzureAdToken, None)))]
 #[case::vertex_project_from_yaml("litellm_settings:\n  vertex_project: yaml-project\n", &[], Ok((Field::VertexProject, Some("yaml-project"))))]
 #[case::vertex_project_invalid_type("litellm_settings:\n  vertex_project:\n    - project\n", &[], Err("yaml"))]
 #[case::vertex_project_unset(EMPTY, &[], Ok((Field::VertexProject, None)))]
@@ -130,18 +103,8 @@ type Case = Result<(Field, Option<&'static str>), &'static str>;
 #[case::vertexai_location_unset(EMPTY, &[], Ok((Field::VertexaiLocation, None)))]
 #[case::vertexai_credentials_environment(EMPTY, &[("VERTEXAI_CREDENTIALS", "env-credentials")], Ok((Field::VertexaiCredentials, Some("env-credentials"))))]
 #[case::vertexai_credentials_unset(EMPTY, &[], Ok((Field::VertexaiCredentials, None)))]
-#[case::anthropic_api_base_environment(EMPTY, &[("ANTHROPIC_API_BASE", "https://api-base.example")], Ok((Field::AnthropicApiBase, Some("https://api-base.example"))))]
-#[case::anthropic_api_base_unset(EMPTY, &[], Ok((Field::AnthropicApiBase, None)))]
-#[case::anthropic_base_url_environment(EMPTY, &[("ANTHROPIC_BASE_URL", "https://base-url.example")], Ok((Field::AnthropicBase, Some("https://base-url.example"))))]
-#[case::anthropic_base_prefers_api_base(EMPTY, &[("ANTHROPIC_API_BASE", "https://api-base.example"), ("ANTHROPIC_BASE_URL", "https://base-url.example")], Ok((Field::AnthropicBase, Some("https://api-base.example"))))]
-#[case::anthropic_base_skips_empty_api_base(EMPTY, &[("ANTHROPIC_API_BASE", ""), ("ANTHROPIC_BASE_URL", "https://base-url.example")], Ok((Field::AnthropicBase, Some("https://base-url.example"))))]
-#[case::anthropic_base_skips_empty_base_url(EMPTY, &[("ANTHROPIC_BASE_URL", "")], Ok((Field::AnthropicBase, None)))]
-#[case::anthropic_base_unset(EMPTY, &[], Ok((Field::AnthropicBase, None)))]
-#[case::anthropic_api_key_environment(EMPTY, &[("ANTHROPIC_API_KEY", "env-anthropic")], Ok((Field::AnthropicApiKey, Some("env-anthropic"))))]
-#[case::anthropic_api_key_empty_environment(EMPTY, &[("ANTHROPIC_API_KEY", "")], Ok((Field::AnthropicApiKey, Some(""))))]
-#[case::anthropic_api_key_unset(EMPTY, &[], Ok((Field::AnthropicApiKey, None)))]
 #[case::null_settings(NULL, &[], Ok((Field::ApiKey, None)))]
-#[case::null_settings_still_reads_environment(NULL, &[("ANTHROPIC_API_KEY", "env-anthropic")], Ok((Field::AnthropicApiKey, Some("env-anthropic"))))]
+#[case::null_settings_still_reads_environment(NULL, &[("OPENAI_API_KEY", "env-openai")], Ok((Field::OpenaiApiKey, Some("env-openai"))))]
 fn loads_settings(
     #[case] yaml: &str,
     #[case] environment: &[(&str, &str)],

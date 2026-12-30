@@ -1,8 +1,8 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use betterlite_error::envelope::DetailBody;
 use betterlite_server_mcp::proxy_config_state::error::ConfigOwnedDetail;
-use serde::Serialize;
 use thiserror::Error;
 
 use crate::coordination_redis_routes::reply::{object_detail, text_failure};
@@ -10,11 +10,6 @@ use crate::coordination_redis_routes::settings::{SettingsFailure, ValidationFail
 use crate::settings_services::error::STORAGE_DISABLED;
 
 const NO_DATABASE: &str = "Database not connected. Please connect a database.";
-
-#[derive(Serialize)]
-struct ConfigOwnedBody<'detail> {
-    detail: &'detail ConfigOwnedDetail,
-}
 
 // The statuses the three handlers answer with: LiteLLM's HTTPException details and unhandled 500s.
 #[derive(Debug, Error)]
@@ -66,7 +61,7 @@ impl IntoResponse for RouteError {
             }
             Self::ConfigOwned(detail) => (
                 StatusCode::BAD_REQUEST,
-                Json(ConfigOwnedBody {
+                Json(DetailBody {
                     detail: detail.as_ref(),
                 }),
             )

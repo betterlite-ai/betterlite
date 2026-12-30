@@ -1,0 +1,13 @@
+id: B10559
+milestone: M8 platform
+title: The interaction transports hand the provider key over as a SecretString, never inside litellm_params
+status: done
+depends_on: [B3499]
+file: tasks/B10559-interaction-key-typed.yaml
+covers: []
+parent: null
+split_from: null
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4310

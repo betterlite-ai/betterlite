@@ -2,7 +2,6 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 
 use crate::custom_interface::CustomSecretManager;
-use crate::secret_types::KeyManagementSystem;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CustomLoaderError<RuntimeError>
@@ -25,26 +24,21 @@ where
 
 pub trait CustomSecretManagerRuntime {
     type Error: Error + Send + Sync + 'static;
+    type Manager: CustomSecretManager;
 
     fn is_custom_subclass(&mut self, module: &Path, class_name: &str) -> Result<bool, Self::Error>;
     fn instantiate_without_arguments(
         &mut self,
         module: &Path,
         class_name: &str,
-    ) -> Result<Box<dyn CustomSecretManager>, Self::Error>;
-    fn set_secret_manager_client(
-        &mut self,
-        client: Box<dyn CustomSecretManager>,
-    ) -> Result<(), Self::Error>;
-    fn set_key_management_system(&mut self, system: KeyManagementSystem)
-    -> Result<(), Self::Error>;
+    ) -> Result<Self::Manager, Self::Error>;
 }
 
 pub fn load_custom_secret_manager<R>(
     config_file_path: Option<&Path>,
     custom_secret_manager: Option<&str>,
     runtime: &mut R,
-) -> Result<(), CustomLoaderError<R::Error>>
+) -> Result<R::Manager, CustomLoaderError<R::Error>>
 where
     R: CustomSecretManagerRuntime,
 {
@@ -62,14 +56,8 @@ where
     {
         return Err(CustomLoaderError::WrongBase(class_name.to_owned()));
     }
-    let client = runtime
+    runtime
         .instantiate_without_arguments(&module_path, class_name)
-        .map_err(CustomLoaderError::Runtime)?;
-    runtime
-        .set_secret_manager_client(client)
-        .map_err(CustomLoaderError::Runtime)?;
-    runtime
-        .set_key_management_system(KeyManagementSystem::Custom)
         .map_err(CustomLoaderError::Runtime)
 }
 

@@ -1,0 +1,13 @@
+id: B10704
+milestone: R2 bug fixes
+title: Run MCP result hooks and logging callbacks for call_tool on /mcp/proxy
+status: todo
+depends_on: [B8728]
+file: tasks/B10704-mcp-proxy-tool-callbacks.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

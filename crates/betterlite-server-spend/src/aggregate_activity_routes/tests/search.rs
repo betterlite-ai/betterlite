@@ -157,10 +157,9 @@ async fn search_route_reads_the_aggregate_with_the_found_keys() {
 #[tokio::test]
 async fn search_database_source_returns_the_repository_keys() {
     let database = Database::provision(SEARCH_SEED).await;
-    let store = database.store();
+    let stores = RoutedStores::writer_only(database.store());
     let history = Arc::new(SpendLogHistory::default());
-    let dependencies =
-        daily_activity_dependencies(Some(&store), store.as_ref().clone(), history).unwrap();
+    let dependencies = daily_activity_dependencies(Some(&stores), history).unwrap();
     let scope = DailyActivityScope::try_from(DailyActivityScopeInput {
         table: DailyActivityTable::User,
         entity_id_field: String::from("user_id"),

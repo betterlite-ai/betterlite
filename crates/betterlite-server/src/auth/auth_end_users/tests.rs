@@ -27,7 +27,7 @@ use crate::routes;
 use crate::routes::tests::state_for;
 
 // a recognized route, so the auth chain runs before the marking handler
-const MODEL_ROUTE: &str = "/v1/files";
+const MODEL_ROUTE: &str = "/v1/chat/completions";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Answer {
@@ -227,7 +227,7 @@ async fn prefetch_looks_up_then_checks() {
     };
     prefetch(&stage).await.expect("the lookup and check pass");
     assert_eq!(lookup.lookups(), vec!["alice".to_owned()]);
-    assert_eq!(lookup.checks(), vec!["alice /v1/files".to_owned()]);
+    assert_eq!(lookup.checks(), ["alice /v1/chat/completions"]);
 
     // an absent id, an absent lookup or an absent database never reaches the collaborator
     let skipped = ScriptedLookup::new(Answer::Failure);
@@ -279,7 +279,7 @@ fn request_to(reached: &Arc<AtomicBool>) -> Request<Body> {
 }
 
 fn application(config: &Config, rule: Arc<EndUserRule>) -> Router {
-    routes::router(
+    routes::tests::router(
         state_for(config),
         Router::new().route(MODEL_ROUTE, post(mark_called)),
         Router::new(),
@@ -319,7 +319,7 @@ async fn failure_stops_downstream() {
     );
     assert!(!reached);
     assert_eq!(lookup.lookups(), vec!["alice".to_owned()]);
-    assert_eq!(lookup.checks(), vec!["alice /v1/files".to_owned()]);
+    assert_eq!(lookup.checks(), ["alice /v1/chat/completions"]);
 
     let failing = ScriptedLookup::new(Answer::Failure);
     let (failure_status, failure_body, failure_reached) = run_request(
@@ -372,7 +372,7 @@ async fn resolved_end_user_reaches_the_handler() {
     assert_eq!(status, StatusCode::OK);
     assert!(reached);
     assert_eq!(lookup.lookups(), vec!["alice".to_owned()]);
-    assert_eq!(lookup.checks(), vec!["alice /v1/files".to_owned()]);
+    assert_eq!(lookup.checks(), ["alice /v1/chat/completions"]);
 
     // without a database the same rule resolves nothing and the request still reaches the handler
     let skipped = ScriptedLookup::new(Answer::Failure);

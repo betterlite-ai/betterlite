@@ -5,10 +5,12 @@ use async_trait::async_trait;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::provider_error::{ErrorBodyKind, ProviderFailure, provider_failure};
 use betterlite_openai::embedding::{
-    EmbeddingError, EmbeddingRequest as ClientEmbeddingRequest, EmbeddingResponse,
+    EmbeddingError, EmbeddingRecord, EmbeddingRequest as ClientEmbeddingRequest, EmbeddingResponse,
+    EmbeddingUsage, EmbeddingVector, ResponseRow,
 };
 use betterlite_redact::secret::Redactor;
 use http::HeaderMap;
+use serde::Serialize;
 use thiserror::Error;
 
 #[derive(serde::Deserialize)]
@@ -70,6 +72,25 @@ pub struct EmbeddingResult {
     pub upstream_time: Duration,
 }
 
+#[derive(Serialize)]
+pub struct WireResponse<'reply> {
+    object: &'reply str,
+    data: Vec<ResponseRow<u64, &'reply str, &'reply EmbeddingVector>>,
+    model: &'reply str,
+    usage: &'reply EmbeddingUsage,
+}
+
+impl<'reply> From<&'reply EmbeddingResponse> for WireResponse<'reply> {
+    fn from(response: &'reply EmbeddingResponse) -> Self {
+        Self {
+            object: &response.object,
+            data: response.data.iter().map(EmbeddingRecord::wire).collect(),
+            model: &response.model,
+            usage: &response.usage,
+        }
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum EmbeddingFailure {
     #[error(transparent)]
@@ -110,6 +131,7 @@ pub fn route_error(error: &EmbeddingError, redactor: &Redactor) -> EmbeddingRout
             upstream_headers: Some(response.headers.clone()),
         },
         EmbeddingError::UnknownModel { .. }
+        | EmbeddingError::UnknownProvider { .. }
         | EmbeddingError::Body { .. }
         | EmbeddingError::Unsupported { .. } => plain_route(400, "invalid_request_error", error),
         EmbeddingError::MissingApiKey => plain_route(401, "authentication_error", error),

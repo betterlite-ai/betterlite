@@ -1,0 +1,105 @@
+# The caching page's activity tab reads GET /global/activity/cache_hits through useCacheActivity. openapi-fetch
+# writes the query in the hook's key order: start_date and end_date as YYYY-MM-DD, then every selected key alias
+# and model as its own repeated key, and an empty selection leaves no key at all. Against an empty spend-log
+# table both gateways answer the same empty groups, zero totals, empty filter options and empty error breakdown,
+# with or without filters. A proxy admin, a viewer and an internal user may all read it; without a session key
+# the page gets the 401 auth error envelope.
+name: ui-cache-settings-activity-empty-and-repeated-filters
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: ui-cache-settings-activity-empty-and-repeated-filters}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users:
+      - {user_id: admin-user, user_email: admin@example.com}
+      - {user_id: viewer, user_email: viewer@example.com}
+      - {user_id: member, user_email: member@example.com}
+    keys:
+      - {token: sk-admin, user_id: admin-user, role: proxy_admin}
+      - {token: sk-viewer, user_id: viewer, role: proxy_admin_viewer}
+      - {token: sk-member, user_id: member, role: internal_user}
+steps:
+  # the default view: an inclusive date pair and no selection, so neither key_aliases nor models is sent
+  - request:
+      method: GET
+      path: /global/activity/cache_hits?start_date=2026-07-20&end_date=2026-07-27
+      headers: {authorization: Bearer sk-admin}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference: &empty-report
+        - pointer: /groups
+          reference: []
+          rust: []
+          why: an empty spend-log table has no call_type group in the range
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/analytics_endpoints/analytics_endpoints.py#L25-L61
+        - pointer: /totals
+          reference: {api_requests: 0, cache_hits: 0, failed_requests: 0, cached_completion_tokens: 0, cache_hit_ratio: 0.0}
+          rust: {api_requests: 0, cache_hits: 0, failed_requests: 0, cached_completion_tokens: 0, cache_hit_ratio: 0.0}
+          why: the stat cards read zero totals and a zero ratio when no request was logged
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/analytics_endpoints/analytics_endpoints.py#L25-L61
+        - pointer: /filter_options
+          reference: {key_aliases: [], models: []}
+          rust: {key_aliases: [], models: []}
+          why: the key and model comboboxes fill from these lists, which stay present and empty
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/analytics_endpoints/analytics_endpoints.py#L25-L61
+        - pointer: /error_breakdown
+          reference: []
+          rust: []
+          why: no failed request means an empty breakdown list, not a missing field
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/analytics_endpoints/analytics_endpoints.py#L25-L61
+  # two selected key aliases and two selected models, each a repeated query key in the hook's order
+  - request:
+      method: GET
+      path: /global/activity/cache_hits?start_date=2026-07-20&end_date=2026-07-27&key_aliases=prod-key&key_aliases=Unnamed%20Key&models=gpt-4o-mini&models=text-embedding-3-small
+      headers: {authorization: Bearer sk-admin}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference: *empty-report
+  # a viewer reads the same report with the same filters
+  - request:
+      method: GET
+      path: /global/activity/cache_hits?start_date=2026-07-20&end_date=2026-07-27&key_aliases=prod-key&key_aliases=Unnamed%20Key&models=gpt-4o-mini&models=text-embedding-3-small
+      headers: {authorization: Bearer sk-viewer}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference: *empty-report
+  # the route is on the internal-user list, so a member's session key reads it too
+  - request:
+      method: GET
+      path: /global/activity/cache_hits?start_date=2026-07-20&end_date=2026-07-27&key_aliases=prod-key&key_aliases=Unnamed%20Key&models=gpt-4o-mini&models=text-embedding-3-small
+      headers: {authorization: Bearer sk-member}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference: *empty-report
+  # without a session key the middleware sends no authorization header and the auth dependency refuses it
+  - request:
+      method: GET
+      path: /global/activity/cache_hits?start_date=2026-07-20&end_date=2026-07-27
+      headers: {}
+      body: null
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own message

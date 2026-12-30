@@ -1,0 +1,6 @@
+task: B8770
+deviations:
+  - what: An SSO login keeps the identity assertion only when a stored MCP server row has auth_type oauth2_id_jag; an oauth2_id_jag server declared in config.yaml alone does not turn retention on.
+    why: Shared holds no MCP registry with the config.yaml servers until B9997 builds it at boot, so the SSO store gets config_declares_id_jag false.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/outbound_credentials/sso_assertion_store.py#L192-L194
+kept_bugs: []

@@ -11,6 +11,14 @@ pub const ANTHROPIC_VERSION_HEADER: &str = "anthropic-version";
 pub const CONTENT_TYPE_HEADER: &str = "content-type";
 pub const JSON_CONTENT_TYPE: &str = "application/json";
 
+#[must_use]
+pub fn carries_credential(headers: &IndexMap<String, String>) -> bool {
+    headers.keys().any(|name| {
+        let lowered = name.to_lowercase();
+        lowered == "x-api-key" || lowered == "authorization"
+    })
+}
+
 // LiteLLM hands the beta updater the request's own params and messages under its default provider
 pub fn validate_environment(
     headers: &mut IndexMap<String, String>,
@@ -20,11 +28,7 @@ pub fn validate_environment(
     settings: &AnthropicSettings,
 ) -> Result<Option<String>, MessagesPrepareError> {
     let resolved_key = handle_anthropic_oauth(headers, api_key);
-    let has_credential = headers.keys().any(|name| {
-        let lowered = name.to_lowercase();
-        lowered == "x-api-key" || lowered == "authorization"
-    });
-    if !has_credential {
+    if !carries_credential(headers) {
         let header = get_auth_header(resolved_key.as_ref(), None, false, settings)
             .ok_or(MessagesPrepareError::MissingCredential)?;
         headers.insert(

@@ -4,10 +4,11 @@ use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use serde_json::Number;
 
-use super::ports::DeploymentClients;
-use super::types::{Deployment, DeploymentSlot, RouterError};
-use super::{CONTENT_BLOCKED, SILENT_MODEL};
+use super::ports::{ApiBaseLookup, CompletionTimeouts};
+use super::types::{AttemptScope, Deployment, DeploymentSlot, RouterError};
+use super::{ATTEMPTED_TARGETS, CONTENT_BLOCKED, RouterCompletion, SILENT_MODEL};
 use crate::call_setup::RequestMap;
 
 // One attempt's state: the request copy taken before selection, the pick and the group it serves.
@@ -18,6 +19,7 @@ pub(crate) struct AttemptContext {
     pub(crate) deployment: Deployment,
     pub(crate) request: RequestMap,
     pub(crate) model_name: Option<String>,
+    pub(crate) scope: AttemptScope,
 }
 
 #[derive(Clone, Copy)]
@@ -38,17 +40,25 @@ pub(crate) fn prepare_call(request: &mut RequestMap, attempt: &str) -> Result<St
 
 // _update_kwargs_with_deployment and input_kwargs in LiteLLM's order, with the client its path picks.
 pub(crate) fn finish_arguments(
+    router: &RouterCompletion,
     params: &mut JsonObject,
-    clients: &dyn DeploymentClients,
     context: &mut AttemptContext,
     kind: ClientKind,
-    cache_responses: bool,
 ) -> Result<RequestMap, RouterError> {
     context
         .request
         .entry(String::from("messages"))
         .or_insert_with(|| context.messages.clone());
+    let clients = router.parts.clients.as_ref();
+    let settings = &router.settings;
     clients.update(&context.deployment, &mut context.request)?;
+    let group = context.request.shift_remove_entry("model");
+    if let Some(timeout) = resolve_timeout(router, context)? {
+        context.request.insert(String::from("timeout"), timeout);
+    }
+    if !settings.default_litellm_params.is_empty() {
+        router.update_kwargs_with_default_litellm_params(&mut context.request, "metadata")?;
+    }
     context.request.shift_remove(SILENT_MODEL);
     let potential = match kind {
         ClientKind::Sync => clients.sync_client(&context.deployment, &context.request),
@@ -56,13 +66,57 @@ pub(crate) fn finish_arguments(
     };
     let client = model_client(potential, &context.request);
     params.insert(String::from("messages"), context.messages.clone());
-    params.insert(String::from("caching"), Json::Bool(cache_responses));
+    params.insert(
+        String::from("caching"),
+        Json::Bool(settings.cache_responses),
+    );
     params.insert(String::from("client"), client);
     params.extend(context.request.clone());
-    // the request's model is the group name; LiteLLM's kwargs never bind it, so the deployment's stays
-    let model_name = context.model_name.clone().unwrap_or_default();
-    params.insert(String::from("model"), Json::Text(model_name));
+    params.shift_remove(ATTEMPTED_TARGETS);
+    context.request.extend(group);
     Ok(take(params))
+}
+
+fn resolve_timeout(
+    router: &RouterCompletion,
+    context: &AttemptContext,
+) -> Result<Option<Json>, RouterError> {
+    let sources = [&context.request, &context.deployment.litellm_params];
+    let streaming = matches!(context.request.get("stream"), Some(Json::Bool(true)));
+    let present = |value: &&Json| !matches!(value, Json::Null);
+    let streams = sources.map(|source| source.get("stream_timeout"));
+    let deadline = streams.into_iter().flatten().find(present);
+    if let Some(value) = deadline.filter(|_| streaming) {
+        return Ok(Some(value.clone()));
+    }
+    let timeouts = router.parts.fallbacks.router_timeouts();
+    let as_json = |seconds| {
+        Number::from_f64(seconds)
+            .map(Json::Number)
+            .ok_or_else(|| RouterError::from("the router timeout must be finite"))
+    };
+    let stream = timeouts.stream_timeout.or(timeouts.request_timeout);
+    if let Some(seconds) = stream.filter(|_| streaming) {
+        return as_json(seconds).map(Some);
+    }
+    let ordinary = sources
+        .into_iter()
+        .flat_map(|source| [source.get("timeout"), source.get("request_timeout")]);
+    let defaults = &router.settings.default_litellm_params;
+    let stream_default = defaults.get("stream_timeout").filter(|_| streaming);
+    let mut candidates = stream_default.into_iter().chain(ordinary.flatten());
+    let selected = candidates.find(present).cloned();
+    // Only the implicit package timeout can be omitted from a plain call.
+    if defaults.is_empty()
+        && !timeouts.explicit_timeout
+        && timeouts.request_timeout.is_none()
+        && timeouts.timeout.to_bits() == CompletionTimeouts::PACKAGE_DEFAULT.timeout.to_bits()
+        && sources.iter().all(|source| !source.contains_key("timeout"))
+    {
+        return Ok(selected);
+    }
+    let seconds = timeouts.request_timeout.unwrap_or(timeouts.timeout);
+    selected.map_or_else(|| as_json(seconds), Ok).map(Some)
 }
 
 pub(crate) fn text_field<'request>(
@@ -192,18 +246,21 @@ pub(crate) fn set_hidden_param(body: &mut Json, key: &str, value: Json) {
 }
 
 // CustomStreamWrapper.__init__ seeds model_id, api_base and its own empty additional_headers.
-pub(crate) fn initial_hidden_params(deployment: &Deployment) -> JsonObject {
+pub(crate) fn initial_hidden_params(
+    deployment: &Deployment,
+    lookup: &dyn ApiBaseLookup,
+) -> JsonObject {
     let mut hidden = JsonObject::new();
     let id = deployment
         .model_info
         .get("id")
         .cloned()
         .unwrap_or(Json::Null);
-    let base = deployment
-        .litellm_params
-        .get("api_base")
-        .cloned()
-        .unwrap_or(Json::Null);
+    let params = &deployment.litellm_params;
+    let model = text_field(params, "model").unwrap_or_default();
+    let base = lookup
+        .api_base(model, params)
+        .map_or(Json::Null, Json::Text);
     hidden.insert(String::from("model_id"), id);
     hidden.insert(String::from("api_base"), base);
     hidden.insert(
@@ -211,6 +268,14 @@ pub(crate) fn initial_hidden_params(deployment: &Deployment) -> JsonObject {
         Json::Object(JsonObject::new()),
     );
     hidden
+}
+
+pub(super) fn with_identity(body: &mut Json, mut hidden: JsonObject) {
+    // The stream seed's empty headers must never replace a provider's response headers.
+    hidden.shift_remove("additional_headers");
+    for (name, value) in hidden {
+        set_hidden_param(body, &name, value);
+    }
 }
 
 // kwargs.setdefault(name, {}).update(metadata_defaults): the defaults win over the request's own metadata keys.
@@ -230,8 +295,6 @@ pub(crate) fn merge_metadata(
             "the {metadata_key} value must be an object"
         )));
     };
-    for (name, value) in defaults {
-        fields.insert(name, value);
-    }
+    fields.extend(defaults);
     Ok(())
 }

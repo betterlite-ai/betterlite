@@ -11,11 +11,14 @@ use betterlite_core::api::batch_provider_cancel::{
 use betterlite_openai::batches::records::BatchObject;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::SecretString;
 use serde::Deserialize;
 use serde_json::json;
 use thiserror::Error;
 use tokio::runtime::Builder;
+use tokio::sync::Mutex;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -59,7 +62,6 @@ impl SettingsScript {
                 .azure_key
                 .as_ref()
                 .map(|text| SecretString::from(text.clone())),
-            azure_ad_token: env.get("AZURE_AD_TOKEN").cloned().map(SecretString::from),
             organization: self.organization.clone(),
             vertex_project: self.vertex_project.clone(),
             vertex_location: self.vertex_location.clone(),
@@ -67,13 +69,6 @@ impl SettingsScript {
             openai_api_base: env.get("OPENAI_API_BASE").cloned(),
             openai_api_key: env.get("OPENAI_API_KEY").cloned().map(SecretString::from),
             openai_organization: env.get("OPENAI_ORGANIZATION").cloned(),
-            azure_api_base: env.get("AZURE_API_BASE").cloned(),
-            azure_api_version: env.get("AZURE_API_VERSION").cloned(),
-            azure_openai_api_key: env
-                .get("AZURE_OPENAI_API_KEY")
-                .cloned()
-                .map(SecretString::from),
-            azure_api_key: env.get("AZURE_API_KEY").cloned().map(SecretString::from),
             vertexai_project: env.get("VERTEXAI_PROJECT").cloned(),
             vertexai_location: env.get("VERTEXAI_LOCATION").cloned(),
             vertexai_credentials: env
@@ -162,6 +157,11 @@ impl Helper for Op {
                 .clone()
                 .unwrap_or_default()
                 .configured(&input.env),
+            // the Azure and Vertex fallbacks are get_secret reads of the case environment
+            secrets: LiveSecrets {
+                lookup: Arc::new(SecretLookup::environment_only()),
+                environment: Arc::new(Mutex::new(input.env.clone())),
+            },
         };
         let runtime = Builder::new_current_thread().build().map_err(|error| {
             Box::new(HelperError {

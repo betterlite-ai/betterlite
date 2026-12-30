@@ -77,6 +77,7 @@ dod:
 checks:
   optional:
   - mutants
+  mutants_tests: '(test(/::auto_router_preview_behaviors(::|$)/) - test(/replays_the_.*_corpus/)) | (test(/::auto_router_preview_boundaries(::|$)/) - test(/replays_the_.*_corpus/))'
   commands:
   - id: auto-router-preview-behaviors
     why: the task-specific behavior test is absent or fails

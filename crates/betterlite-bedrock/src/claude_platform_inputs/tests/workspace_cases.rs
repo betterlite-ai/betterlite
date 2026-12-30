@@ -12,8 +12,13 @@ fn workspace(
     global: &PlatformInputs,
     environment: &[(&str, &str)],
 ) -> Option<String> {
-    let settings = support::settings(environment);
-    resolve_workspace_id(optional, deployment, global, &settings.environment).unwrap()
+    resolve_workspace_id(
+        optional,
+        deployment,
+        global,
+        &support::environment(environment),
+    )
+    .unwrap()
 }
 
 pub(super) fn workspace_alias_precedence() {
@@ -284,16 +289,14 @@ fn containers_are_rejected() {
         "anthropic-workspace-id",
         ParamValue::Mapping(IndexMap::from([("a".to_owned(), support::text("b"))])),
     )]);
-    let settings = support::settings(&[]);
-    let list_error =
-        resolve_workspace_id(&list, &empty, &empty, &settings.environment).unwrap_err();
+    let unset = support::environment(&[]);
+    let list_error = resolve_workspace_id(&list, &empty, &empty, &unset).unwrap_err();
     assert!(
         matches!(list_error, PlatformInputError::ValueType { field } if field == "anthropic-workspace-id"),
         "{list_error}"
     );
     assert_eq!(list_error.status_code(), Some(400));
-    let mapping_error =
-        resolve_workspace_id(&mapping, &empty, &empty, &settings.environment).unwrap_err();
+    let mapping_error = resolve_workspace_id(&mapping, &empty, &empty, &unset).unwrap_err();
     assert!(
         matches!(mapping_error, PlatformInputError::ValueType { field } if field == "anthropic-workspace-id"),
         "{mapping_error}"

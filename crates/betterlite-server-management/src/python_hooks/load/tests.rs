@@ -2,17 +2,17 @@
 
 use std::time::Duration;
 
+use betterlite_config::sections::proxy_custom_dispatch::CustomProviderItem;
 use betterlite_pyhost::call_error::CallError;
-use betterlite_pyhost::hook_object::HookObject;
 use betterlite_pyhost::json_values::{JsonObject, JsonValue};
 use pyo3::types::PyAnyMethods as _;
 use serde_json::json;
 
-use super::{CustomProviderItem, StartupFailure};
+use super::StartupFailure;
 use crate::python_hooks::HooksError;
 use crate::python_hooks::HooksRuntime;
 use crate::python_hooks::PythonHooks;
-use crate::python_hooks::slots::HookSlot;
+use crate::python_hooks::slots::{HookSlot, LoadedHook};
 use crate::python_hooks::test_support;
 
 const CALLS: &str = "def sync_auth(key):\n    return {\"key\": key}\n\n\
@@ -43,8 +43,8 @@ fn recorded(service: &PythonHooks, module: &str) -> Vec<String> {
     })
 }
 
-async fn call_provider(runtime: &HooksRuntime, provider: &(String, HookObject)) -> JsonValue {
-    let handle = provider.1.loaded.handle(&runtime.host).unwrap();
+async fn call_provider(runtime: &HooksRuntime, provider: &(String, LoadedHook)) -> JsonValue {
+    let handle = provider.1.object.loaded.handle(&runtime.host).unwrap();
     handle
         .call(
             &runtime.host,
@@ -156,11 +156,13 @@ async fn a_load_error_names_the_slot_and_the_value() {
         other @ (HooksError::Interpreter { .. }
         | HooksError::InterpreterTask { .. }
         | HooksError::InterpreterMissing
+        | HooksError::RuntimeStarting
         | HooksError::CallbackIsClass { .. }
         | HooksError::CallbackNotDispatchable { .. }
         | HooksError::Validate { .. }
         | HooksError::Call(_)
         | HooksError::StartupSpec { .. }
+        | HooksError::SecretManager { .. }
         | HooksError::Startup { .. }) => panic!("expected a load error, got {other:?}"),
     }
 }
@@ -249,7 +251,9 @@ async fn custom_validate_refuses_a_function_without_literal_true() {
         other @ (HooksError::Interpreter { .. }
         | HooksError::InterpreterTask { .. }
         | HooksError::InterpreterMissing
+        | HooksError::RuntimeStarting
         | HooksError::Load { .. }
+        | HooksError::SecretManager { .. }
         | HooksError::CallbackIsClass { .. }
         | HooksError::CallbackNotDispatchable { .. }
         | HooksError::Call(_)
@@ -332,7 +336,9 @@ async fn a_failing_hook_reports_litellms_line_and_stops_the_later_specs() {
         other @ (HooksError::Interpreter { .. }
         | HooksError::InterpreterTask { .. }
         | HooksError::InterpreterMissing
+        | HooksError::RuntimeStarting
         | HooksError::Load { .. }
+        | HooksError::SecretManager { .. }
         | HooksError::CallbackIsClass { .. }
         | HooksError::CallbackNotDispatchable { .. }
         | HooksError::Validate { .. }
@@ -341,10 +347,8 @@ async fn a_failing_hook_reports_litellms_line_and_stops_the_later_specs() {
     }
     assert_eq!(recorded(&service, &module), vec!["failed".to_owned()]);
     let logs = captured.text();
-    assert!(
-        logs.contains(&format!("Worker startup hook '{}' failed: boom", specs[0])),
-        "logs were: {logs}"
-    );
+    let failure = format!("Worker startup hook '{}' failed: boom", specs[0]);
+    assert!(logs.contains(&failure), "logs were: {logs}");
     assert!(!logs.contains("executed successfully"), "logs were: {logs}");
 }
 
@@ -368,7 +372,9 @@ async fn a_startup_hook_that_cannot_be_imported_reports_the_python_message() {
         other @ (HooksError::Interpreter { .. }
         | HooksError::InterpreterTask { .. }
         | HooksError::InterpreterMissing
+        | HooksError::RuntimeStarting
         | HooksError::Load { .. }
+        | HooksError::SecretManager { .. }
         | HooksError::CallbackIsClass { .. }
         | HooksError::CallbackNotDispatchable { .. }
         | HooksError::Validate { .. }

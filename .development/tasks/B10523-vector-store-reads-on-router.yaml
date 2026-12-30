@@ -16,7 +16,8 @@ description: >-
   completion_model or a --model, LiteLLM reads and deletes stores with that model group's deployment credentials.
   betterlite's retrieve, list and delete (B1068, api/vector_store_routes.rs `Call::run` and vector_store_routes/sdk.rs)
   always call the SDK, and the filled model only rides along in the SDK's kwargs. B8636 gave search and create the
-  router port and B10484 gives update the same; this task does it for the other three. The pre-call already fills the
+  router port and B10484 gives update the same, in either order with this task; this task does it for the other
+  three. The pre-call already fills the
   model: vector_search_routes.rs Routes::new hands completion_model and user_model to the step, and
   pre_call_step/request_setup.rs rewrite_model writes data.model, so resolve nothing again here; B10320 makes the
   launch --model reach that step. Paths without a crate are under crates/betterlite-server/src/.
@@ -26,11 +27,12 @@ description: >-
   and its impl in app::inference::route_ports answers each with a `calls.call_types` call for its call type, B8354's
   VectorStore branch, which picks a deployment when the data has a model and calls the executor directly when it has
   none. Add `read_executors(state)`, three B10154 executors named avector_store_retrieve, avector_store_list and
-  avector_store_delete, in B10484's vector_store_routes/executor.rs, and put them in B8636's `vector_store_executors`
+  avector_store_delete, in vector_store_routes/executor.rs (B10484's file when it has landed; otherwise create it and
+  declare it in vector_store_routes.rs), and put them in B8636's `vector_store_executors`
   list. Each reads the GenericRequest arguments (the picked deployment's litellm_params merged in when there was a
   pick) and runs the same read or delete the direct branch runs: move the parts of sdk.rs that bind the Arguments and
   run Provider::read_store (retrieve, list) and Provider::write_store (delete) into functions both branches call, never
-  a copy, the way B10484 moved the update. Before it answers, each runs B10435's AttemptMetadata on the reply's
+  a copy; when B10484 already moved the update's write into such a function, delete reuses it. Before it answers, each runs B10435's AttemptMetadata on the reply's
   `_hidden_params` with the arguments, its call type, its own start and end and the GenericRequest's logging handle
   (B10434's field), as B8636's vector executors do.
 
@@ -124,7 +126,7 @@ oracle_cases:
   - tools/oracle/cases/api/vector-store-routes/list-query-defaults.yaml
 deviations: []
 out_of_scope:
-  - "The router port, its search and create calls and vector_store_executors: B8636. Update on the router and executor.rs: B10484. The call type table: B8354."
+  - "The router port, its search and create calls and vector_store_executors: B8636. Update on the router: B10484, which lands before or after this task. The call type table: B8354."
   - "The launch --model reaching the vector routes' pre-call step: B10320."
   - "The vector store file routes: B10485, B10486 and B10487."
   - "user_config: retrieve, list and delete carry no body, so LiteLLM's user_config branch never runs for them."

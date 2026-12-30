@@ -29,6 +29,7 @@ use betterlite_openai::files::error::FilesError;
 use betterlite_openai::files::records::{BinaryContent, FileContentRequest};
 use betterlite_openai::files::stream::FileContentStreamingResult;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use chrono::{DateTime, FixedOffset};
 use futures_util::StreamExt as _;
 use futures_util::stream;
@@ -45,6 +46,7 @@ use crate::api::file_stream_logging::logging::{
 };
 use crate::api::file_stream_logging::source::SourceFailure;
 use crate::api::fine_tuning_read::{ReadStructuredTimeout, ReadTimeout, ReadTimeoutValue};
+use crate::api::resource_sdk_settings::live_chains::fixtures::environment_only;
 use crate::api::resource_sdk_settings::timeout::{FineTuningTimeout, StructuredTimeout};
 use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
@@ -411,6 +413,15 @@ fn service<'deps>(
     settings: Settings,
     configured: &[ProviderId],
 ) -> FileContentStream<'deps, FakeDispatch> {
+    service_with(resolution, settings, configured, environment_only(&[]))
+}
+
+fn service_with<'deps>(
+    resolution: &'deps ResolutionContext<'deps>,
+    settings: Settings,
+    configured: &[ProviderId],
+    secrets: LiveSecrets,
+) -> FileContentStream<'deps, FakeDispatch> {
     FileContentStream {
         dispatch: FakeDispatch {
             azure_params: Mutex::new(Vec::new()),
@@ -425,6 +436,7 @@ fn service<'deps>(
         resolution,
         clock: || DateTime::<FixedOffset>::parse_from_rfc3339(STARTED).unwrap(),
         call_ids: || Uuid::from_u128(1),
+        secrets,
     }
 }
 
@@ -436,7 +448,6 @@ const fn default_settings() -> Settings {
         api_key: None,
         openai_key: None,
         azure_key: None,
-        azure_ad_token: None,
         organization: None,
         vertex_project: None,
         vertex_location: None,
@@ -444,10 +455,6 @@ const fn default_settings() -> Settings {
         openai_api_base: None,
         openai_api_key: None,
         openai_organization: None,
-        azure_api_base: None,
-        azure_api_version: None,
-        azure_openai_api_key: None,
-        azure_api_key: None,
         vertexai_project: None,
         vertexai_location: None,
         vertexai_credentials: None,
@@ -569,5 +576,6 @@ fn text_map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
 mod azure;
 mod defaults;
 mod dispatch;
+mod live_secrets;
 mod streaming;
 mod unsupported;

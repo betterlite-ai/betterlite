@@ -1,14 +1,12 @@
 use crate::routing::router_weights;
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_user_writes::WritePorts;
 use betterlite_db::key_user_writes::retry::SystemWriteClock;
 use betterlite_db::mcp::table_access::store::McpTableStore;
 use betterlite_db::migration_ledger::lock::SystemJitter;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::resource_repository::model::ModelRepository;
 use betterlite_db::team_repository::repository::{
     TeamDatabase as RepositoryTeamDatabase, TeamRepository,
@@ -33,21 +31,20 @@ use super::cache::NoCache;
 use super::effects::ProductionEffects;
 use super::errors::exception_failure;
 use crate::cost_estimate_route::deployments::DeploymentSet;
-use crate::key_create::effects::{GeneratedDelivery, SupervisedCreateEvents};
+use crate::key_create::effects::SupervisedCreateEvents;
 use crate::key_create::server::ServerKeyCreateEffects;
 use crate::key_create::service::{CreateRun, create_key};
 use crate::key_create::settings::CreateSettings;
 use crate::key_create_caller::CreateCaller;
-use crate::key_events::types::{GeneratedEvent, KeyEventCaller};
 use crate::key_limit_policy::reads::PostgresKeyLimitReads;
 use crate::key_persistence::settings::{KeyPersistenceSettings, KeyPersistenceState};
+use crate::routes::key_update::events;
 use crate::routes::key_update::support::LoggedFailure;
 use crate::state::ServerState;
 
-// The per-call collaborators: the writer, the pinned settings, the retry ports and the team and limit reads.
+// The per-call collaborators: the routed stores, the pinned settings, the retry ports and the team and limit reads.
 struct Locals<'deps> {
-    store: &'deps PostgresStore,
-    availability: Availability,
+    stores: &'deps RoutedStores,
     deployments: Option<DeploymentSet>,
     settings: KeyPersistenceSettings,
     database_tz: TimeZoneDatabase,
@@ -61,12 +58,11 @@ struct Locals<'deps> {
 fn resolve_locals<'deps>(
     effects: &'deps ProductionEffects<'_>,
 ) -> Result<Locals<'deps>, CaughtFailure> {
-    let Some(store) = effects.database else {
+    let Some(stores) = effects.database else {
         return Err(exception_failure(DATABASE_MESSAGE.to_owned()));
     };
     Ok(Locals {
-        store,
-        availability: Availability::default(),
+        stores,
         deployments: router_weights::deployments(effects.state)
             .inspect_err(|error| {
                 tracing::warn!(
@@ -83,8 +79,8 @@ fn resolve_locals<'deps>(
             .map_err(|error| exception_failure(error.to_string()))?,
         teams: TeamRepository {
             database: RepositoryTeamDatabase {
-                db: store,
-                writer_db: store,
+                db: stores.read_target(),
+                writer_db: stores.writer.as_ref(),
             },
             use_writer: true,
         },
@@ -99,11 +95,7 @@ pub(super) async fn run_create(
     changed_by: Option<&str>,
 ) -> Result<GenerateKeyResponse, CaughtFailure> {
     let locals = resolve_locals(effects)?;
-    let prisma = PrismaClient {
-        writer: locals.store,
-        reader: locals.store,
-        availability: &locals.availability,
-    };
+    let prisma = locals.stores.client();
     let models = model_repository(prisma, stored_cipher(effects));
     let membership = PostgresKeyMembership {
         client: Some(prisma),
@@ -157,7 +149,7 @@ fn persistence_state<'graph>(
     tables: (&'graph PostgresKeyMembership<'graph>, &'graph NoCache),
 ) -> KeyPersistenceState<'graph, PostgresKeyMembership<'graph>, NoCache> {
     KeyPersistenceState {
-        database: Some(locals.store),
+        database: Some(locals.stores.writer.as_ref()),
         models: Some(models),
         configured: locals.deployments.as_ref().map(|set| &set.catalog),
         membership: tables.0,
@@ -197,7 +189,7 @@ fn create_effects<'graph>(
         caller: &locals.caller,
         auth: effects.auth,
         teams: Some(&locals.teams),
-        policy_hook: None,
+        policy_hook: effects.hooks.hooks.policy.as_ref(),
         cipher: effects.cipher,
         clock: persistence.clock,
         persistence,
@@ -213,7 +205,7 @@ fn create_effects<'graph>(
 fn create_events<'graph>(effects: &'graph ProductionEffects<'_>) -> SupervisedCreateEvents<'graph> {
     SupervisedCreateEvents {
         tasks: effects.tasks,
-        delivery: Arc::new(KeyEventLog),
+        delivery: Arc::new(events::configured(effects.server)),
     }
 }
 
@@ -237,20 +229,5 @@ fn create_settings<'settings>(
         minimum_custom_key_length: sections.auth_context_sources.minimum_custom_key_length,
         admin_name: Some(LITELLM_PROXY_ADMIN_NAME),
         alias_rule: sections.key_policy_fields.alias_rule(),
-    }
-}
-
-// async_key_generated_hook is scheduled off the request; the sinks themselves have no port in this tree yet.
-struct KeyEventLog;
-
-#[async_trait]
-impl GeneratedDelivery for KeyEventLog {
-    async fn deliver(
-        self: Arc<Self>,
-        _event: GeneratedEvent,
-        _caller: KeyEventCaller,
-        _changed_by: Option<String>,
-    ) {
-        tracing::debug!("no key event sink is configured for a generated key");
     }
 }

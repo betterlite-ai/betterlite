@@ -30,6 +30,7 @@ struct BranchCall<'call> {
     plan: &'call Plan,
     processed: &'call ProcessedAudioFile,
     input: &'call str,
+    atranscription: bool,
     timeout: Duration,
     max_retries: u32,
 }
@@ -63,7 +64,7 @@ impl<'call> Destination<'call> {
     fn credentials(self, plan: &'call Plan) -> (Option<&'call str>, Option<&'call SecretString>) {
         match self {
             Self::Azure(secrets) => (secrets.api_base.as_deref(), secrets.api_key.as_ref()),
-            Self::OpenAi(secrets) => (Some(secrets.api_base.as_str()), secrets.api_key.as_ref()),
+            Self::OpenAi(secrets) => (secrets.api_base.as_deref(), secrets.api_key.as_ref()),
             Self::Injected { .. } => (plan.api_base.as_deref(), plan.api_key.as_ref()),
         }
     }
@@ -113,6 +114,7 @@ where
         plan,
         processed,
         input,
+        atranscription: matches!(call.atranscription, Some(Json::Bool(true))),
         timeout,
         max_retries: retry_count(call.max_retries),
     };
@@ -129,11 +131,8 @@ where
     Dispatch: TranscriptionDispatch,
 {
     let plan = branch.plan;
-    if matches!(plan.slug.as_str(), "azure" | "azure_ai") && plan.config.is_none() {
-        return provider(service, CredentialScheme::Azure, branch).await;
-    }
-    if plan.openai_transport {
-        return provider(service, CredentialScheme::OpenAi, branch).await;
+    if let Some(scheme) = &plan.credential_scheme {
+        return provider(service, scheme, branch).await;
     }
     let injected = match plan.slug.as_str() {
         "nvidia_riva" => Some(InjectedTarget::Riva),
@@ -157,17 +156,41 @@ where
 // the two transports main selects before its injected branches, each with its own credential chain
 async fn provider<Dispatch>(
     service: &Transcriptions<'_, Dispatch>,
-    scheme: CredentialScheme,
+    scheme: &CredentialScheme,
     branch: &BranchCall<'_>,
 ) -> Result<TranscriptionAnswer, TranscriptionError<Dispatch::Error>>
 where
     Dispatch: TranscriptionDispatch,
 {
-    match credentials(scheme, branch.plan, branch.call, service.settings) {
+    match credentials(
+        scheme,
+        branch.plan,
+        branch.call,
+        service.settings,
+        service.secrets,
+    )
+    .await?
+    {
         BranchCredentials::Azure(secrets) => {
             route(service, branch, Destination::Azure(&secrets)).await
         }
         BranchCredentials::OpenAi(secrets) => {
+            // Azure's SDK clients subclass the corresponding OpenAI clients.
+            let client_has_endpoint = match branch.call.client {
+                Some(SuppliedClientKind::OpenAi | SuppliedClientKind::AzureOpenAi) => {
+                    !branch.atranscription
+                }
+                Some(SuppliedClientKind::AsyncOpenAi | SuppliedClientKind::AsyncAzureOpenAi) => {
+                    branch.atranscription
+                }
+                Some(SuppliedClientKind::HttpHandler | SuppliedClientKind::AsyncHttpHandler)
+                | None => false,
+            };
+            if secrets.api_base.is_none() && !client_has_endpoint {
+                return Err(TranscriptionError::MissingApiBase {
+                    provider: branch.plan.slug.clone(),
+                });
+            }
             route(service, branch, Destination::OpenAi(&secrets)).await
         }
     }
@@ -230,7 +253,7 @@ fn input_for<'call>(
         file: branch.processed,
         optional_params: destination.optional_params(plan, call),
         litellm_params: plan.kwargs.clone(),
-        atranscription: matches!(call.atranscription, Some(Json::Bool(true))),
+        atranscription: branch.atranscription,
         timeout: branch.timeout,
         max_retries: branch.max_retries,
         api_base,

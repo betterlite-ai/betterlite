@@ -100,6 +100,7 @@ where
         return unauthenticated();
     };
     let list_request = ToolListRequest {
+        extensions: Some(&parts.extensions),
         query: parts.uri.query(),
         header_pairs: &pairs,
         peer: peer.as_deref(),

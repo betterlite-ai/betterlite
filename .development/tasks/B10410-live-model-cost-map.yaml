@@ -27,6 +27,16 @@ description: >-
   raw entries (metadata.rs, CatalogLookup, the Anthropic gateway) then stop parsing the asset themselves.
 
 
+  Per-snapshot values. Add `CatalogDerived<T>` in a new crates/betterlite-models/src/source/derived.rs (`pub mod
+  derived;` in source.rs): a Mutex over the last snapshot and the value built from it, with `pub fn get<F>(&self,
+  snapshot: &Arc<CatalogSnapshot>, build: F) -> Arc<T>` where `F: FnOnce(&CatalogSnapshot, Option<&T>) -> T`. It
+  returns the kept value while `Arc::ptr_eq` holds and builds a new one after a swap, handing the builder the previous
+  value, so a reader that derives an index or a cache from the map pays for it once per reload, not per call, and a
+  reader that keeps LiteLLM's append-only provider sets (B10412) can union the new map into the old sets. A cache
+  that ignores the previous value is LiteLLM's cache_clear. It lives here, beside the store, so B10411, B10412,
+  B10413 and B10427 use it without waiting for each other.
+
+
   Seeding at start. `catalog_service` (B10378's recipe in betterlite-server-ops periodic_reloads/sources.rs) takes the
   store it wraps, `catalog_service(settings, current: Arc<CatalogStore>)`. Write `seed_cost_map` in
   crates/betterlite/src/lifespan/production/model_cost.rs (`mod model_cost;` in production.rs), a function over plain
@@ -98,7 +108,9 @@ description: >-
 
   Tests. In betterlite-models source/tests.rs (names start with `catalog_store_`): a store seeded From a snapshot
   answers it, after `store` every clone of the Arc loads the new snapshot, and `CatalogSnapshot::bundled` gives a
-  cost_map with the same top-level names as its catalog. In reload/tests.rs (names start with `snapshot_cost_map_`):
+  cost_map with the same top-level names as its catalog. In source/derived/tests.rs (names start with `derived_`): get
+  builds once while the snapshot stays, builds again after `store` swaps it, and two readers of one store share the
+  rebuilt value. In reload/tests.rs (names start with `snapshot_cost_map_`):
   the local reload and the remote adopt snapshots carry a cost_map from their own text, and a fetched body the catalog
   accepts but whose raw map fails keeps the loaded snapshot. In crates/betterlite/src/lifespan/production/model_cost/tests.rs
   (names start with `catalog_seed_`), over a scripted CatalogClient and `#[tokio::test(start_paused = true)]`: a local
@@ -117,6 +129,8 @@ scope:
   paths:
     - crates/betterlite-models/src/source.rs
     - crates/betterlite-models/src/source/tests.rs
+    - crates/betterlite-models/src/source/derived.rs
+    - crates/betterlite-models/src/source/derived/**
     - crates/betterlite-models/src/reload.rs
     - crates/betterlite-models/src/reload/refresh.rs
     - crates/betterlite-models/src/reload/tests.rs
@@ -268,6 +282,8 @@ references:
 dod:
   - text: CatalogService swaps an Arc<CatalogStore> others can hold, every snapshot carries the raw cost map parsed from the same bytes as its catalog through one bundled recipe, and a raw map that fails keeps the loaded snapshot.
     proof: [catalog-store, snapshot-cost-map]
+  - text: CatalogDerived keeps one value per snapshot and rebuilds it after a swap.
+    proof: [derived-values]
   - text: seed_cost_map seeds the store once through CatalogService::startup and binds a retry to the token it is given; start seeds through the StartupSteps port before the chat executor, and the executor, Shared, the periodic reloads and B10375's model_sync hold that one store, in memory too.
     proof: [catalog-seed, one-store, lifespan-regression]
   - text: ChatExecutor and Shared carry model_cost in place of bundled_catalog, and the per-call readers, the four utility routes included, read a swapped map on the next request without parsing the asset.
@@ -278,6 +294,9 @@ checks:
     - id: catalog-store
       why: the store cannot be shared or seeded, a clone does not see a swap, or the bundled recipe pairs mismatched halves
       run: cargo nextest run --locked -p betterlite-models --no-tests=fail -E 'test(/^source::tests::catalog_store_/)'
+    - id: derived-values
+      why: the per-snapshot value is rebuilt on every call or kept across a swap
+      run: cargo nextest run --locked -p betterlite-models --no-tests=fail -E 'test(/^source::derived::tests::derived_/)'
     - id: snapshot-cost-map
       why: a snapshot lacks the raw map, or its map and catalog come from different bytes
       run: cargo nextest run --locked -p betterlite-models --no-tests=fail -E 'test(/^reload::tests::snapshot_cost_map_/)' && cargo nextest run --locked -p betterlite-models --no-tests=fail -E 'test(/^reload::/) | test(/^source::/)'

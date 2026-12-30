@@ -3,12 +3,11 @@ use self::native::NativeRagSession;
 use pyo3::prelude::*;
 mod convert;
 mod cost;
-mod deps;
+pub(crate) mod deps;
 mod embedder;
 mod error;
 mod ingest;
 mod native;
-mod ocr;
 mod query;
 // litellm.rag's native sessions: aingest over the ingest ports and aquery over the wheel's own calls.
 #[cfg_attr(test, mutants::skip)]

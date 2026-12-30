@@ -1,13 +1,10 @@
 use std::time::SystemTime;
 
-use async_trait::async_trait;
 use betterlite_core::cost::completion::args::{
     ChargeInputs, CompletionArgs, ResponseParts, ToolInputs,
 };
 use betterlite_core::cost::image_dispatch::policy::ImageResponseView;
-use betterlite_core::cost::prepare::{
-    BillingTokenCounter, CompletionBillingInput, ResponseView, TypedResponse,
-};
+use betterlite_core::cost::prepare::{CompletionBillingInput, ResponseView, TypedResponse};
 use betterlite_core::cost::special::replicate::ReplicateStamps;
 use betterlite_core::cost::special::request::{ImageParts, LoggingView, TranscriptionDuration};
 use betterlite_core::cost::usage::{BillingUsage, ResponseKind};
@@ -18,7 +15,6 @@ use betterlite_models::decisions::Json;
 use betterlite_models::tool_fees::billing::BuiltInToolParams;
 use betterlite_models::tool_signals::response::{OtherView, ToolBillingResponse};
 use betterlite_provider::pricing::grounding::ProviderFormulas;
-use betterlite_tokenizer::count::error::CountError;
 use indexmap::IndexMap;
 use serde_json::Number;
 
@@ -26,7 +22,7 @@ use super::deployments::{DeploymentSet, ResolvedCostModel, unresolvable};
 use super::error::EstimateError;
 use super::lines::{Capture, CostLines};
 use super::response::{reported_provider, response_for};
-use crate::cost_service::{Call, CostService};
+use crate::cost_service::{Call, CostService, NeverCounts};
 use crate::proxy_request_contracts::cost_estimate::{CostEstimateRequest, CostEstimateResponse};
 
 pub(crate) async fn estimate(
@@ -134,20 +130,6 @@ fn completion_details(request: &CostEstimateRequest) -> Option<IndexMap<String, 
         ("reasoning_tokens", request.reasoning_tokens),
         ("text_tokens", text),
     ]))
-}
-
-// completion_cost is never asked to count anything: the quote's only tokens are the ones the request declares.
-pub(super) struct NeverCounts;
-
-#[async_trait]
-impl BillingTokenCounter for NeverCounts {
-    async fn count_messages(&self, _model: &str, _messages: &[Json]) -> Result<usize, CountError> {
-        Ok(0)
-    }
-
-    async fn count_text(&self, _model: &str, _text: &str) -> Result<usize, CountError> {
-        Ok(0)
-    }
 }
 
 fn billing_input<'quote>(

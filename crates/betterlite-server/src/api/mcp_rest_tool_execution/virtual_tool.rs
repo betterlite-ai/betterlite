@@ -10,7 +10,7 @@ use crate::mcp::tool_search::{
     AGENT_SEARCH_TOOL_NAME, MCP_TOOL_CALL_TOOL_NAME, MCP_TOOL_SEARCH_TOOL_NAME,
     SKILL_SEARCH_TOOL_NAME,
 };
-use crate::pre_call_step::PreCallOutput;
+use crate::pre_call::step_port::PreCallOutput;
 
 use super::ToolCallState;
 use super::failure::ToolCallFailure;
@@ -63,6 +63,7 @@ where
                     query,
                     top_k: call.arguments.get("top_k"),
                     auth,
+                    root: facts.root.as_deref(),
                     client_ip: facts.client_ip.as_deref(),
                     mcp: &facts.mcp,
                     oauth2_headers: &oauth,
@@ -109,6 +110,7 @@ where
                 tool_name: inner_name,
                 arguments: &inner_arguments,
                 auth,
+                root: facts.root.as_deref(),
                 client_ip: facts.client_ip.as_deref(),
                 mcp: &facts.mcp,
                 oauth2_headers: &oauth,

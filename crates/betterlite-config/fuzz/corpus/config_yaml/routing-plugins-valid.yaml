@@ -1,0 +1,18 @@
+router_settings:
+  plugins:
+    - policy.plugins.budget
+model_list:
+  - model_name: auto
+    litellm_params:
+      model: auto
+      complexity_router_config:
+        classifier_type: custom
+        classifier_plugin: policy.plugins.tiering
+        classifier_plugin_timeout_ms: 250
+        plugins:
+          - policy.plugins.budget
+        tiers:
+          SIMPLE: openai/gpt-4o-mini
+          MEDIUM: openai/gpt-4o
+          COMPLEX: openai/gpt-4o
+          REASONING: openai/o3

@@ -3,22 +3,26 @@ use std::time::Duration;
 
 use betterlite_azure::azure_arc_identity::{ArcTransport, MetadataRequest, MetadataResponse};
 use betterlite_azure::azure_client_secret::transport::{
-    HttpMethod, HttpReply, HttpRequest, Transport as ClientSecretTransport,
+    Clock, HttpMethod, HttpReply, HttpRequest, Transport as ClientSecretTransport,
 };
 use betterlite_azure::azure_hosted_identity::request::{
     HostedRequest, HostedResponse, HostedTransport,
 };
 use betterlite_azure::azure_managed_identity::imds::ImdsTransport;
+use betterlite_azure::azure_username_password::UsernamePasswordError as GrantError;
 use betterlite_azure::azure_username_password::transport::{
-    HttpRequest as PasswordRequest, Transport as PasswordTransport,
+    GrantReply, HttpRequest as GrantPost, Transport as PasswordTransport, retry_post,
 };
+use betterlite_core::email_date::{mktime_tz, parsedate_tz};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
+use chrono::NaiveDate;
 use http::Method;
 use http::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::runtime::Handle;
+use tokio::time::sleep;
 use url::Url;
 
 use betterlite_azure::oidc_exchange::transport::{
@@ -190,16 +194,43 @@ impl ClientSecretTransport for AzureHttp {
     }
 }
 
-impl PasswordTransport for AzureHttp {
-    fn send(&self, request: &PasswordRequest) -> io::Result<HttpReply> {
-        self.form_exchange(Exchange {
+// Azure constructs a datetime before computing the delay, rejecting rollover and leap seconds.
+#[must_use]
+pub fn retry_date(raw: &str) -> Option<i64> {
+    let date =
+        parsedate_tz(raw).filter(|date| date.zone_offset.unwrap_or(0).unsigned_abs() < 86_400)?;
+    let field = |value| u32::try_from(value).ok();
+    NaiveDate::from_ymd_opt(i32::try_from(date.year).ok()?, date.month, field(date.day)?)?
+        .and_hms_opt(field(date.hour)?, field(date.minute)?, field(date.second)?)?;
+    mktime_tz(&date)
+}
+
+impl<'url> Exchange<'url> {
+    fn password(request: &'url GrantPost, deadline: Duration) -> io::Result<Self> {
+        Ok(Self {
             method: request_method(request.method),
             url: &request.url,
             query: request.query.clone(),
             headers: header_map(request.headers.clone())?,
             body: form_body(&request.form),
-            deadline: TOKEN_TIMEOUT,
+            deadline,
         })
+    }
+}
+
+impl PasswordTransport for AzureHttp {
+    fn send(&self, request: &GrantPost) -> io::Result<HttpReply> {
+        self.form_exchange(Exchange::password(request, TOKEN_TIMEOUT)?)
+    }
+
+    fn send_grant(&self, post: &GrantPost, clock: &dyn Clock) -> Result<GrantReply, GrantError> {
+        retry_post(
+            clock,
+            retry_date,
+            TOKEN_TIMEOUT,
+            &mut |deadline| self.exchange(Exchange::password(post, deadline)?),
+            &|delay| self.runtime.block_on(async { sleep(delay).await }),
+        )
     }
 }
 

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_server_management::team_create::audit::SinkTeamCreateAudit;
 use betterlite_server_management::team_create::error::TeamCreateError;
 use betterlite_server_spend::budget_api::values::BudgetResetClock;
@@ -10,14 +10,14 @@ use chrono::{DateTime, Utc};
 use super::Engine;
 
 pub(super) struct Parts<'route> {
-    pub(super) store: &'route Arc<PostgresStore>,
+    pub(super) stores: &'route RoutedStores,
     pub(super) users: &'route Arc<UserLookup>,
     pub(super) audit: &'route Arc<SinkTeamCreateAudit>,
 }
 
 // the source checks the database before it reads any other input
 pub(super) const fn parts(engine: &Engine) -> Result<Parts<'_>, TeamCreateError> {
-    let Some(store) = engine.store.as_ref() else {
+    let Some(stores) = engine.stores.as_ref() else {
         return Err(TeamCreateError::NoDatabase);
     };
     let Some(users) = engine.users.as_ref() else {
@@ -27,7 +27,7 @@ pub(super) const fn parts(engine: &Engine) -> Result<Parts<'_>, TeamCreateError>
         return Err(TeamCreateError::NoAudit);
     };
     Ok(Parts {
-        store,
+        stores,
         users,
         audit,
     })

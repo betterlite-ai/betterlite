@@ -2,18 +2,18 @@ mod tests;
 
 use std::fmt::Display;
 use std::mem;
+use std::sync::Arc;
 
 use axum::http::{HeaderMap, StatusCode};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::request_destination::RequestData;
-use betterlite_core::api::request_intake::input::IntakePrincipal;
+use betterlite_core::api::request_intake::input::{IntakePrincipal, RequestIntakeResult};
 use betterlite_core::api::request_setup::error::RequestSetupError;
 use betterlite_core::api::request_setup::input::{ClientAddress, RequestSetupInput};
 use betterlite_models::decisions::Json;
-use betterlite_openai::chat::ChatRequest;
 use indexmap::IndexMap;
 
-use crate::api::request_intake::{self, IntakeCaller, IntakeFailure, IntakeOutcome};
+use crate::api::request_intake::{self, IntakeCaller, IntakeFailure};
 use crate::state::ServerState;
 
 const BUDGET_FIELDS: [&str; 7] = [
@@ -27,14 +27,27 @@ const BUDGET_FIELDS: [&str; 7] = [
 ];
 const FORWARDED_FOR_HEADER: &str = "x-forwarded-for";
 
-// the chat edge: run the intake callable, complete its tail, then replay the request for dispatch
+// add_litellm_data_to_request for the routes whose LiteLLM handler runs the proxy steps itself
+pub(crate) trait RoutePreparation: Send + Sync {
+    fn prepare(&self, caller: &IntakeCaller, body: &[u8]) -> Result<RequestData, IntakeFailure>;
+}
+
+pub(crate) struct ServerPreparation {
+    pub(crate) server: Arc<ServerState>,
+}
+
+impl RoutePreparation for ServerPreparation {
+    fn prepare(&self, caller: &IntakeCaller, body: &[u8]) -> Result<RequestData, IntakeFailure> {
+        Ok(prepare(&self.server, caller, body)?.data)
+    }
+}
+
 pub(crate) fn prepare(
     server: &ServerState,
     caller: &IntakeCaller,
-    original: &ChatRequest,
     body: &[u8],
-) -> Result<IntakeOutcome, IntakeFailure> {
-    let mut result = request_intake::run(server, caller, original, body)?.result;
+) -> Result<RequestIntakeResult, IntakeFailure> {
+    let mut result = request_intake::run(server, caller, body)?;
     let finished = server
         .request_setup
         .run(RequestSetupInput {
@@ -50,10 +63,7 @@ pub(crate) fn prepare(
         .map_err(|error| failure(&error))?;
     result.data = finished.data;
     result.excluded_policies = finished.excluded_policies;
-    Ok(IntakeOutcome {
-        request: request_intake::replay(&result, original)?,
-        result,
-    })
+    Ok(result)
 }
 
 // the body the intake callable already decoded, decoded again for the fields its tail consumed

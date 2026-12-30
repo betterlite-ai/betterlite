@@ -15,7 +15,6 @@ use jiff::tz::TimeZoneDatabase;
 
 use super::RouterBootError;
 use super::deployment::{Deployment, Resolver};
-use super::plugins;
 use super::value::Secrets;
 
 pub(super) const UNLICENSED_ROUTER_LIMIT: Option<usize> = Some(1_usize);
@@ -28,16 +27,16 @@ const COMPLEXITY_CONFIG: &str = "complexity_router_config";
 pub(super) fn run(
     config: &mut Config,
     secrets: &SecretLookup,
-    environment: &BTreeMap<String, String>,
+    references: &BTreeMap<String, String>,
     timezones: &TimeZoneDatabase,
-) -> Result<Vec<ModelEntry>, RouterBootError> {
+) -> Result<(Vec<ModelEntry>, Vec<Option<String>>), RouterBootError> {
     let models = raw_models(&config.document.values)?;
     if models.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
     let resolver = Resolver {
         secrets,
-        environment,
+        references,
         masker: SensitiveDataMasker::default(),
     };
     let mut deployments = Vec::with_capacity(models.len());
@@ -52,10 +51,7 @@ pub(super) fn run(
     for (index, deployment) in deployments.iter_mut().enumerate() {
         check_deployment(config, deployment, index, timezones)?;
     }
-    Ok(deployments
-        .into_iter()
-        .map(Deployment::into_entry)
-        .collect())
+    Ok(deployments.into_iter().map(Deployment::into_entry).unzip())
 }
 
 fn check_deployment(
@@ -80,7 +76,6 @@ fn check_deployment(
             deployment.pinned_id = Some(pinned);
         }
     }
-    plugins::refuse_model(&redacted)?;
     Ok(())
 }
 

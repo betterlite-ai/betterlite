@@ -412,12 +412,14 @@ async fn flow_preparation_failure_runs_the_exception_handler() {
     let recorded = log.lock().unwrap_or_else(PoisonError::into_inner);
     assert_eq!(recorded.failures.len(), 1);
     assert_eq!(recorded.failures[0].0, data(DECISIONS));
-    assert_eq!(
-        recorded.failures[0].1,
-        DecisionsRouteError::Pipeline(failure)
-    );
+    assert!(matches!(
+        &recorded.failures[0].1,
+        DecisionsRouteError::Pipeline(raised) if *raised == failure
+    ));
     assert!(recorded.hooks.is_empty());
     assert!(recorded.dispatches.is_empty());
+    // preparation made no logging object, so the handler gets none
+    assert_eq!(recorded.failure_logging, vec![false]);
     // significant_drop_tightening cannot see that the assertions read through the guard
     drop(recorded);
 }
@@ -442,18 +444,19 @@ async fn flow_pre_call_hook_failure_runs_the_exception_handler() {
     let recorded = log.lock().unwrap_or_else(PoisonError::into_inner);
     assert_eq!(recorded.failures.len(), 1);
     assert_eq!(recorded.failures[0].0, data(r#"{"prepared":true}"#));
-    assert_eq!(
-        recorded.failures[0].1,
-        DecisionsRouteError::Pipeline(failure)
-    );
+    assert!(matches!(
+        &recorded.failures[0].1,
+        DecisionsRouteError::Pipeline(raised) if *raised == failure
+    ));
     assert_eq!(recorded.prepares.len(), 1);
     assert!(recorded.dispatches.is_empty());
+    assert_eq!(recorded.failure_logging, vec![true]);
     // significant_drop_tightening cannot see that the assertions read through the guard
     drop(recorded);
 }
 
 #[tokio::test]
-async fn flow_dispatch_failure_runs_the_exception_handler() {
+async fn flow_dispatch_failure_is_the_dispatch_answer() {
     let failure = ProxyHookError::Http {
         status: 504,
         detail: "the judge timed out".to_owned(),
@@ -476,16 +479,16 @@ async fn flow_dispatch_failure_runs_the_exception_handler() {
         DECISIONS,
     )
     .await;
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(body_text(response).await, "the judge timed out");
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(body_text(response).await, failure.to_string());
     let recorded = log.lock().unwrap_or_else(PoisonError::into_inner);
-    assert_eq!(recorded.failures.len(), 1);
-    assert_eq!(recorded.failures[0].0, data(r#"{"hooked":true}"#));
+    assert!(recorded.failures.is_empty());
     assert_eq!(
-        recorded.failures[0].1,
-        DecisionsRouteError::Pipeline(failure)
+        recorded.dispatches,
+        vec![(DecisionRoute::Decisions, data(r#"{"hooked":true}"#))]
     );
-    assert_eq!(recorded.hooks.len(), 1);
+    assert!(recorded.statuses.is_empty());
+    assert!(recorded.successes.is_empty());
     // significant_drop_tightening cannot see that the assertions read through the guard
     drop(recorded);
 }
@@ -700,11 +703,12 @@ async fn flow_success_hook_failure_runs_the_exception_handler() {
     );
     assert_eq!(recorded.failures.len(), 1);
     assert_eq!(recorded.failures[0].0, data(DECISIONS));
-    assert_eq!(
-        recorded.failures[0].1,
-        DecisionsRouteError::Pipeline(failure)
-    );
+    assert!(matches!(
+        &recorded.failures[0].1,
+        DecisionsRouteError::Pipeline(raised) if *raised == failure
+    ));
     assert!(recorded.header_bodies.is_empty());
+    assert_eq!(recorded.failure_logging, vec![true]);
     // significant_drop_tightening cannot see that the assertions read through the guard
     drop(recorded);
 }

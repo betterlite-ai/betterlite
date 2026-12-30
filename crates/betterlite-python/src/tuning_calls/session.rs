@@ -12,16 +12,23 @@ use betterlite_core::api::fine_tuning_read::FineTuningReadOutcome;
 use betterlite_core::api::fine_tuning_read::service::FineTuningRead;
 use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::catalog::BundledCatalog;
 use betterlite_provider::api::fine_tuning_dispatch::error::FineTuningDispatchError;
+use betterlite_provider::api::fine_tuning_dispatch::failure::TuningFailure;
 use betterlite_provider::api::fine_tuning_dispatch::send::{CreateDispatch, WireDispatch};
+use betterlite_provider::api::fine_tuning_dispatch::vertex::VertexTuning;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
 use serde::de::DeserializeOwned;
+use tokio::sync::Mutex;
 
-use super::convert::failures::{TuningFailure, wire_failure};
+use super::convert::failures::wire_failure;
 use super::convert::{CancelCall, CreateCall, NativeCall, ReadCall, SettingsWire};
 use super::error::{Raised, WireError};
+use crate::rag_calls::deps::{resolve_environment, vertex_cache};
 
 mod tests;
 
@@ -29,16 +36,30 @@ mod tests;
 pub(crate) struct TuningCore {
     environment: BTreeMap<String, String>,
     dispatch: WireDispatch,
+    // the token cache and catalog a vertex_ai create reads, built once per session
+    vertex: VertexTuning,
+    // the SDK without a configured manager reads get_secret from the session's environment
+    secrets: LiveSecrets,
 }
 
 impl TuningCore {
-    fn build() -> Result<Self, Raised> {
-        let environment = process_environment();
+    fn build(environment: BTreeMap<String, String>) -> Result<Self, Raised> {
         let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &environment)
             .map_err(|source| wire_failure(WireError::Proxy { source }))?;
         let client = ProxiedClient::outbound(&Arc::new(policy))
             .map_err(|source| wire_failure(WireError::Client { source }))?;
+        let ((_pool, _tls, _proxy, stack), chain, vertex_settings, _url_policy) =
+            resolve_environment(&environment)
+                .map_err(|failure| Raised::Python(Box::new(PyErr::from(failure))))?;
         Ok(Self {
+            vertex: VertexTuning {
+                cache: vertex_cache(&stack, &chain, &vertex_settings),
+                catalog: BundledCatalog::default().get(),
+            },
+            secrets: LiveSecrets {
+                lookup: Arc::new(SecretLookup::environment_only()),
+                environment: Arc::new(Mutex::new(environment.clone())),
+            },
             environment,
             dispatch: WireDispatch { client },
         })
@@ -54,6 +75,7 @@ impl TuningCore {
     async fn create(&self, call: CreateCall) -> Result<String, Raised> {
         let dispatch = CreateDispatch {
             inner: self.dispatch.clone(),
+            vertex: self.vertex.clone(),
             integrations: call.call.integrations.clone(),
         };
         let mut request = call.call;
@@ -62,7 +84,8 @@ impl TuningCore {
         let settings = self.settings_of(call.settings)?;
         let service = FineTuningCreate {
             dispatch,
-            settings: resource_sdk(settings),
+            settings: ResourceSdkSettings::from(settings),
+            secrets: self.secrets.clone(),
         };
         let job = service
             .create(&request)
@@ -84,6 +107,7 @@ impl TuningCore {
                 let service = FineTuningRead {
                     dispatch: self.dispatch.clone(),
                     settings: self.settings_of(settings)?,
+                    secrets: self.secrets.clone(),
                 };
                 let outcome = service.run(&input).await.map_err(TuningFailure::Read)?;
                 read_text(outcome)
@@ -96,6 +120,7 @@ impl TuningCore {
                 let service = FineTuningCancel {
                     dispatch: self.dispatch.clone(),
                     settings: self.settings_of(settings)?,
+                    secrets: self.secrets.clone(),
                 };
                 let job = service.run(&request).await.map_err(TuningFailure::Cancel)?;
                 serde_json::to_string(&job).map_err(|source| {
@@ -151,7 +176,7 @@ pub(crate) struct NativeTuningSession {
 impl NativeTuningSession {
     #[new]
     fn new() -> PyResult<Self> {
-        let core = TuningCore::build().map_err(Raised::into_pyerr)?;
+        let core = TuningCore::build(process_environment()).map_err(Raised::into_pyerr)?;
         Ok(Self {
             core: Arc::new(core),
         })
@@ -203,31 +228,5 @@ impl NativeTuningSession {
         let call: CancelCall = decode(raw)?;
         let core = Arc::clone(&self.core);
         async_answer(py, core, NativeCall::Cancel(Box::new(call)))
-    }
-}
-
-// The core create service reads ResourceSdkSettings, and every section field maps to the same one.
-fn resource_sdk(settings: Settings) -> ResourceSdkSettings {
-    ResourceSdkSettings {
-        api_base: settings.api_base,
-        api_version: settings.api_version,
-        api_key: settings.api_key,
-        openai_key: settings.openai_key,
-        azure_key: settings.azure_key,
-        azure_ad_token: settings.azure_ad_token,
-        organization: settings.organization,
-        vertex_project: settings.vertex_project,
-        vertex_location: settings.vertex_location,
-        openai_base_url: settings.openai_base_url,
-        openai_api_base: settings.openai_api_base,
-        openai_api_key: settings.openai_api_key,
-        openai_organization: settings.openai_organization,
-        azure_api_base: settings.azure_api_base,
-        azure_api_version: settings.azure_api_version,
-        azure_openai_api_key: settings.azure_openai_api_key,
-        azure_api_key: settings.azure_api_key,
-        vertexai_project: settings.vertexai_project,
-        vertexai_location: settings.vertexai_location,
-        vertexai_credentials: settings.vertexai_credentials,
     }
 }

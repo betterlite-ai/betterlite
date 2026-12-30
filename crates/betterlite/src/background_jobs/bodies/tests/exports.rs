@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::future::{Future, ready};
+use std::future::{Future, pending, ready};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -29,11 +29,12 @@ use betterlite_server_spend::finops::vantage::export::{VantageExportLogger, Vant
 use betterlite_server_spend::finops::vantage::settings::VantageLoggerParams;
 use betterlite_server_spend::finops::vantage::store::{VantageCallbackList, VantageLoggers};
 use chrono::{DateTime, TimeZone as _, Utc};
+use futures_util::FutureExt as _;
 use jiff::tz::TimeZoneDatabase;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio_util::task::TaskTracker;
 
-use super::super::finops::{CallbackNames, FinopsExports};
+use super::super::finops::{CallbackNames, ExportCallbacks, FinopsExports};
 use super::super::trigger::{interval_trigger, schedule_trigger};
 use super::support::{
     Case, FakeError, FakeTransport, FixedClock, RecordingLease, cipher, fixed_now,
@@ -244,9 +245,9 @@ type TestExports = FinopsExports<FakeFocusFactory, FakeMavvrikFactory, FakeTrans
 
 fn callback_names(names: &[&str]) -> CallbackNames {
     let current: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
-    let read = move || -> BoxFuture<'static, Vec<String>> {
+    let read = move || -> BoxFuture<'static, ExportCallbacks> {
         let snapshot = current.clone();
-        Box::pin(async move { snapshot })
+        Box::pin(async move { ExportCallbacks::from(snapshot) })
     };
     Arc::new(read)
 }
@@ -292,6 +293,8 @@ async fn seed_vantage(handle: &DatabaseHandle) {
 async fn export_setup_vantage_in_config_needs_no_database() {
     let mut exports = base_exports(handle_without_database());
     exports.names = callback_names(&["vantage"]);
+    assert_eq!(exports.setup().await.vantage, VantageSetup::Absent);
+    vantage_logger(exports.focus_factory.clone(), &exports.vantage_loggers);
     let setup = exports.setup().await;
     assert_eq!(setup.vantage, VantageSetup::InConfig);
     assert!(!setup.cloudzero);
@@ -310,6 +313,7 @@ async fn export_setup_vantage_states_from_database() {
     assert_eq!(in_database.vantage, VantageSetup::InDatabase);
     let mut both = base_exports(case.handle());
     both.names = callback_names(&["vantage"]);
+    vantage_logger(both.focus_factory.clone(), &both.vantage_loggers);
     let in_both = both.setup().await;
     assert_eq!(in_both.vantage, VantageSetup::InConfigAndDatabase);
     case.close().await;
@@ -523,4 +527,30 @@ fn export_triggers_reject_invalid_shapes_and_accept_valid() {
     let interval = schedule_trigger(ScheduleTrigger::Interval { seconds: 120 }).unwrap();
     assert!(interval.next_fire_time(None, origin).is_some());
     assert!(schedule_trigger(ScheduleTrigger::Interval { seconds: -5 }).is_none());
+}
+
+// vantage_logger.py:117-129 needs only the already registered instance to bind the job.
+#[tokio::test]
+async fn bind_after_settings_read_fails() {
+    let case = Case::new().await;
+    let mut exports = base_exports(case.handle());
+    seed_vantage(&exports.database).await;
+    let count = Arc::new(AtomicUsize::new(0));
+    exports.focus_factory = FakeFocusFactory::counting(Arc::clone(&count));
+    assert_eq!(exports.setup().await.vantage, VantageSetup::InDatabase);
+    exports.register_vantage_from_db().await;
+    exports.database.store.pool.as_ref().unwrap().close();
+    exports.names = Arc::new(|| Box::pin(pending()));
+    let job = exports
+        .job(SpendExportKind::Vantage)
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+    let removed = exports
+        .vantage_loggers
+        .remove_from_list(VantageCallbackList::Callbacks);
+    assert_eq!(removed, 1);
+    (job.run)().await;
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    case.close().await;
 }

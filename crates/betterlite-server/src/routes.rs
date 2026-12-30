@@ -4,7 +4,7 @@ use crate::middleware::request_root_paths::RootPaths;
 use betterlite_config::types::Config;
 mod access_group_read;
 mod access_group_write;
-mod agent_daily_activity;
+pub(crate) mod agent_daily_activity;
 mod agent_discovery;
 pub(crate) mod anthropic_messages;
 mod assistant_object;
@@ -52,7 +52,7 @@ mod key_bulk_update;
 mod key_delete;
 mod key_info;
 mod key_list;
-mod key_management;
+pub(crate) mod key_management;
 mod key_regenerate;
 mod key_update;
 mod login;
@@ -83,13 +83,13 @@ pub(crate) mod organization_members;
 mod organization_patch_v2;
 mod organization_read;
 mod organization_update;
-mod prompt_tools;
+pub(crate) mod prompt_tools;
 mod prompts;
 mod realtime;
 mod realtime_secret;
 mod realtime_websocket;
-mod rerank;
-mod responses;
+pub(crate) mod rerank;
+pub(crate) mod responses;
 mod responses_input_tokens;
 mod responses_read;
 mod responses_ws_auth;
@@ -124,7 +124,7 @@ mod user_delete;
 mod user_fields;
 mod user_info;
 mod user_list;
-mod user_management;
+pub(crate) mod user_management;
 mod user_search_scope;
 mod user_update;
 mod video_character;
@@ -133,6 +133,7 @@ mod video_create;
 mod video_edit;
 
 use crate::app;
+use crate::app::inference::router_calls::RouterCalls;
 use crate::auth::auth_route_patterns::{self, AuthSettings};
 use crate::compliance_checks::router as compliance_router;
 use crate::cost_estimate_route::router as cost_estimate_router;
@@ -147,7 +148,7 @@ use axum::error_handling::HandleErrorLayer;
 use axum::extract::Extension;
 use axum::http::StatusCode;
 use axum::middleware;
-use serde::Serialize;
+use betterlite_error::envelope::DetailBody;
 use std::sync::Arc;
 use std::time::Duration;
 use tower::ServiceBuilder;
@@ -161,7 +162,6 @@ macro_rules! stub_router {
             .merge(assistant_runs::routes($state))
             .merge(auto_router_read_api::routes($state))
             .merge(batch_read::routes($state))
-            .merge(claude_gateway_oauth::routes($state))
             .merge(claude_plugin_write::routes($state))
             .merge(credentials::routes($state))
             .merge(customer_update::routes($state))
@@ -174,6 +174,7 @@ macro_rules! stub_router {
             .merge(model_management::routes($state))
             .merge(model_write::routes($state))
             .merge(organization_create::routes($state))
+            .merge(prompt_tools::routes($state))
             .merge(organization_update::routes($state))
             .merge(rerank::routes($state))
             .merge(responses_ws_auth::routes($state))
@@ -195,7 +196,7 @@ macro_rules! stub_router {
             .merge(cursor_responses_compat::routes($state))
             .merge(debug_report::routes($state))
             .merge(image::routes($state))
-            .merge(key_delete::http::mount(key_delete::deps::build($state)))
+            .merge(key_delete::routes($state))
             .merge(key_regenerate::routes($state))
             .merge(management_v1::routes($state))
             .merge(model_block::routes($state))
@@ -272,7 +273,12 @@ macro_rules! stub_router {
     };
 }
 
-pub(crate) fn router(state: Arc<ServerState>, chat: Router, embeddings: Router) -> Router {
+pub(crate) fn router(
+    state: Arc<ServerState>,
+    chat: Router,
+    embeddings: Router,
+    calls: &RouterCalls,
+) -> Router {
     let auth = AuthSettings {
         master_key: state.config.general_settings.master_key.clone(),
         routes: state.config.sections.auth_route_patterns.clone(),
@@ -289,14 +295,17 @@ pub(crate) fn router(state: Arc<ServerState>, chat: Router, embeddings: Router) 
         .layer(Extension(state));
     let application = base_application()
         .merge(model_routes(&router_state.config.model_list))
+        .merge(agent_discovery::routes(&router_state))
         .merge(chat)
         .merge(embeddings)
         .merge(stub_router!(&router_state))
         .merge(scim_router(&router_state));
-    let mut router = key_auth::with_key_auth(app::mount(application, &router_state), &router_state)
-        .merge(outside_gate);
+    let mut router =
+        key_auth::with_key_auth(app::mount(application, &router_state, calls), &router_state)
+            .merge(outside_gate);
     router = router.merge(app::mount_public(Router::new(), &router_state));
     router = router.merge(login::routes(&router_state));
+    router = router.merge(claude_gateway_oauth::routes(&router_state));
     app::wrap(router, &router_state)
 }
 
@@ -304,7 +313,7 @@ fn base_application() -> Router {
     with_request_timeout(Router::new().fallback(|| async {
         (
             StatusCode::NOT_FOUND,
-            Json(NotFoundBody {
+            Json(DetailBody {
                 detail: "Not Found",
             }),
         )
@@ -324,11 +333,6 @@ pub(crate) fn with_request_timeout(router: Router) -> Router {
             }))
             .layer(TimeoutLayer::new(Duration::from_secs(30))),
     )
-}
-
-#[derive(Serialize)]
-struct NotFoundBody {
-    detail: &'static str,
 }
 
 pub(crate) fn guarded(stacked: Router, config: &Config, shared: &Shared) -> Router {

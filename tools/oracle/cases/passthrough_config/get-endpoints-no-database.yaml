@@ -1,0 +1,21 @@
+name: passthrough-config-get-endpoints-no-database
+# With no database the config read route answers 500 db_not_connected_error, even for the master key and a config.yaml endpoint.
+config: |
+  general_settings:
+    master_key: oracle-master
+    pass_through_endpoints:
+      - path: /config-read-no-db
+        target: "{{upstream}}/no-db"
+env: {}
+request:
+  method: GET
+  path: /config/pass_through_endpoint
+  headers:
+    authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

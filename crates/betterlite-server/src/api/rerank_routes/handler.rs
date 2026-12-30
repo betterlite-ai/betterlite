@@ -1,20 +1,27 @@
+use std::collections::BTreeMap;
+
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_core::api::rerank_call::AsyncRerankArgs;
 use betterlite_core::routes::CallType;
 use betterlite_models::decisions::Json;
-use betterlite_openai::api::rerank_contracts::records::RerankDocument;
+use betterlite_openai::api::rerank_contracts::records::{RerankDocument, RerankResponse};
 use indexmap::IndexMap;
 
 use crate::api::request_intake::IntakeCaller;
 use crate::api::vector_file_routes::failure::exception_response;
+use crate::app::inference::user_router::take_user_config;
 use crate::failure_hook::ports::RequestStatus;
 use crate::management_effects::wrapper::default_management_auth;
+use crate::messages_call::steps::{GATED_MOCK_PARAM_NAMES, mock_params_disallowed};
 use crate::pre_call::rewrites::resolve_call_id;
 
+use super::cached::direct_rerank;
 use super::failure::RerankFailure;
 use super::success::answered;
 use super::{RerankRouteState, decode::decode_rerank_route};
@@ -66,9 +73,9 @@ async fn execute(
     let prepared = state
         .preparation
         .prepare(caller, &encoded)
-        .map_err(|failure| Box::new((failure, attached.clone())))?;
+        .map_err(|failure| Box::new((RerankFailure::from_intake(failure), attached.clone())))?;
     let hook_input = prepared.clone();
-    let hooked = match state
+    let mut hooked = match state
         .hooks
         .pre_call_hook(key, prepared, CallType::Rerank)
         .await
@@ -76,19 +83,50 @@ async fn execute(
         Ok(data) => data,
         Err(error) => return Err(Box::new((RerankFailure::from_hook(&error), hook_input))),
     };
-    let args = rerank_args(&hooked).map_err(|failure| Box::new((failure, hooked.clone())))?;
-    let outcome = match &state.router {
-        Some(router) => router.arerank(args).await,
-        None => state.sdk.arerank(args).await,
+    let response = match dispatch(state, key, &mut hooked).await {
+        Ok(response) => response,
+        Err(failure) => return Err(Box::new((failure, hooked))),
     };
-    let response = outcome.map_err(|exception| {
-        Box::new((RerankFailure::from_exception(exception), hooked.clone()))
-    })?;
     state
         .hooks
         .update_request_status(call_id, RequestStatus::Success)
         .await;
     Ok(answered(state, key, &hooked, call_id, response))
+}
+
+async fn dispatch(
+    state: &RerankRouteState,
+    key: &UserAPIKeyAuth,
+    data: &mut RequestData,
+) -> Result<RerankResponse, RerankFailure> {
+    // The mock gate reads only names, so keep credentials and the router document out of its input.
+    let keys = GATED_MOCK_PARAM_NAMES
+        .into_iter()
+        .filter(|name| data.contains_key(*name))
+        .map(|name| (name.to_owned(), JsonValue::Null))
+        .collect();
+    mock_params_disallowed(&keys, state.mock_allowed).map_err(|error| {
+        let detail = BTreeMap::from([("error", error.to_string())]);
+        RerankFailure::http_detail(400, &detail)
+    })?;
+    data.shift_remove("enable_tag_filtering");
+    let user = match take_user_config(data) {
+        Some(config) => Some(state.user_router.for_config(config).await?),
+        None => None,
+    };
+    let args = rerank_args(data).map_err(|error| RerankFailure::internal(&error))?;
+    if let Some(port) = user {
+        return port
+            .arerank(args, key)
+            .await
+            .map_err(RerankFailure::from_exception);
+    }
+    match &state.router {
+        Some(router) => router.route(args, auth_is_proxy_admin(key)).await,
+        None => direct_rerank(state, args, data)
+            .await
+            .map_err(RerankFailure::from_exception),
+    }
 }
 
 // The decoded body with the trusted call id on top, and the data a later failure reports
@@ -149,10 +187,9 @@ struct WireArgs {
 }
 
 // getattr(litellm, "arerank")(**data): named arguments first, the rest preserved as kwargs
-fn rerank_args(data: &RequestData) -> Result<AsyncRerankArgs, RerankFailure> {
-    let encoded = serde_json::to_value(data).map_err(|error| RerankFailure::internal(&error))?;
-    let wire: WireArgs =
-        serde_json::from_value(encoded).map_err(|error| RerankFailure::internal(&error))?;
+pub(crate) fn rerank_args(data: &RequestData) -> Result<AsyncRerankArgs, serde_json::Error> {
+    let encoded = serde_json::to_value(data)?;
+    let wire: WireArgs = serde_json::from_value(encoded)?;
     Ok(AsyncRerankArgs {
         model: wire.model,
         query: wire.query,

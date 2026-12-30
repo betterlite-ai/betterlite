@@ -11,7 +11,7 @@ use constants::{
     REPLICATE_MODELS,
 };
 
-mod constants;
+pub mod constants;
 
 pub(super) struct Inference {
     pub identity: ProviderIdentity,
@@ -32,7 +32,7 @@ pub(super) fn infer(model: &str, catalog: &ModelCatalog) -> Option<Inference> {
     let entry = catalog.entries.get(model);
     let provider = entry.map(|found| found.fields.metadata.litellm_provider.as_str());
     let mode = entry.and_then(|found| found.fields.metadata.mode);
-    openai_family(model, provider)
+    openai_family(model, provider, catalog)
         .or_else(|| declared_family(model, provider))
         .or_else(|| later_family(model, provider, mode))
         .or_else(|| (model == "*").then_some(Inference::from(ProviderId::Openai)))
@@ -50,10 +50,18 @@ pub(super) fn infer(model: &str, catalog: &ModelCatalog) -> Option<Inference> {
         })
 }
 
-// The finetune rule keeps only single-colon ft: keys out of the openai set; the ft: substrings win anyway.
-fn openai_family(model: &str, provider: Option<&str>) -> Option<Inference> {
-    let finetune = model.starts_with("ft:") && model.matches(':').count() <= 1;
-    if provider == Some("openai") && !finetune {
+#[must_use]
+pub fn is_finetune_key(model: &str) -> bool {
+    model
+        .strip_prefix("ft:")
+        .is_some_and(|suffix| !suffix.contains(':'))
+}
+
+fn openai_family(model: &str, provider: Option<&str>, catalog: &ModelCatalog) -> Option<Inference> {
+    // Only the catalog's own price row is excluded. A separate registration of the same name is a chat member.
+    let pricing =
+        is_finetune_key(model) && catalog.lookup.get(model).is_some_and(|key| **key == *model);
+    if provider == Some("openai") && !pricing {
         return Some(Inference::from(ProviderId::Openai));
     }
     let fine_tuned = model.contains("ft:gpt-3.5-turbo") || model.contains("ft:gpt-4");

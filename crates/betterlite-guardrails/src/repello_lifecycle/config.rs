@@ -1,11 +1,12 @@
 use std::time::{Duration, TryFromFloatSecsError};
 
-use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::guardrail_params::base::UnreachableFallback;
 use betterlite_config::sections::guardrail_params::mode::LitellmParamsMode;
 use betterlite_config::sections::guardrail_params::params::LitellmParams;
 use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
 use betterlite_redact::error::RedactionError;
+use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize as _;
 use serde::de::IntoDeserializer as _;
@@ -68,11 +69,13 @@ pub struct RepelloAISettings {
 }
 
 impl RepelloAISettings {
-    pub fn resolve<E>(params: &RepelloAIParams, env: &E) -> Result<Self, RepelloLifecycleError>
-    where
-        E: EnvironmentLookup,
-    {
-        let api_key = resolved_api_key(params, env).ok_or(RepelloLifecycleError::MissingApiKey)?;
+    pub async fn resolve(
+        params: &RepelloAIParams,
+        secrets: &LiveSecrets,
+    ) -> Result<Self, RepelloLifecycleError> {
+        let api_key = resolved_api_key(params, secrets)
+            .await?
+            .ok_or(RepelloLifecycleError::MissingApiKey)?;
         let asset_id = params
             .asset_id
             .clone()
@@ -83,13 +86,14 @@ impl RepelloAISettings {
                 .map_err(|source| RepelloLifecycleError::Timeout { seconds, source })?,
             None => DEFAULT_REQUEST_TIMEOUT,
         };
-        let api_base = params
-            .api_base
-            .as_deref()
-            .filter(|base| !base.is_empty())
-            .map(str::to_owned)
-            .or_else(|| env.lookup(API_BASE_ENV).filter(|base| !base.is_empty()))
-            .unwrap_or_else(|| DEFAULT_API_BASE.to_owned());
+        let configured = params.api_base.as_deref().filter(|base| !base.is_empty());
+        let api_base = match configured {
+            Some(base) => base.to_owned(),
+            None => secrets.secret_str(API_BASE_ENV).await?.map_or_else(
+                || DEFAULT_API_BASE.to_owned(),
+                |secret| secret.expose_secret().to_owned(),
+            ),
+        };
         Ok(Self {
             api_key,
             api_base,
@@ -101,21 +105,20 @@ impl RepelloAISettings {
 }
 
 // LiteLLM falls through to get_secret_str for both names, and an empty value is no key at all.
-fn resolved_api_key<E>(params: &RepelloAIParams, env: &E) -> Option<SecretString>
-where
-    E: EnvironmentLookup,
-{
+async fn resolved_api_key(
+    params: &RepelloAIParams,
+    secrets: &LiveSecrets,
+) -> Result<Option<SecretString>, SecretLookupError> {
     let configured = params
         .api_key
         .as_ref()
         .filter(|key| !key.expose_secret().is_empty());
     if let Some(key) = configured {
-        return Some(key.clone());
+        return Ok(Some(key.clone()));
     }
-    [API_KEY_ENV, FALLBACK_API_KEY_ENV]
-        .into_iter()
-        .find_map(|name| env.lookup(name).filter(|value| !value.is_empty()))
-        .map(SecretString::from)
+    secrets
+        .first_str(&[API_KEY_ENV, FALLBACK_API_KEY_ENV])
+        .await
 }
 
 // LiteLLM's _event_hook_from_mode: a tagged Mode passes through and every string name must be a known hook.
@@ -173,4 +176,6 @@ pub enum RepelloLifecycleError {
     },
     #[error(transparent)]
     Base(#[from] GuardrailBaseError),
+    #[error("a RepelloAI Argus secret could not be read")]
+    Secret(#[from] SecretLookupError),
 }

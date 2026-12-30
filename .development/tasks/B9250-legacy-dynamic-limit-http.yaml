@@ -96,9 +96,18 @@ description: >-
   while these tests pin asynchronous ordering that an immediate sequential request cannot guarantee.
 scope:
   paths:
+    - "crates/betterlite-server/src/proxy_logging/adapters/limiter/error.rs"
+    - "crates/betterlite-server/src/routes/chat/call_hooks.rs"
     - crates/betterlite-server/src/app/inference/priority_parity.rs
     - crates/betterlite-server/src/app/inference/priority_parity/**
     - tools/oracle/cases/http/legacy-dynamic-limits/**
+    - crates/betterlite-db/src/combined_key_read/view.rs
+    - crates/betterlite-db/src/combined_key_read/view/**
+    - crates/betterlite-server/src/app/inference/pre_call_hooks/adapters.rs
+    - crates/betterlite-server/src/proxy_logging/adapters.rs
+    - crates/betterlite-server/src/routes/chat/answer.rs
+    - crates/betterlite-server/src/routes/chat/answer/**
+    - crates/betterlite-server/src/app/callbacks/hooks/rate_limit/ports.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/__init__.py#L20-L45

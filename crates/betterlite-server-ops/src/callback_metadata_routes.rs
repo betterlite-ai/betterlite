@@ -8,8 +8,7 @@ use axum::{
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_server_base::{auth_context::AuthContext, error_body::unauthenticated};
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
-use tokio::sync::RwLock;
+use std::sync::{Arc, PoisonError, RwLock};
 
 mod tests;
 
@@ -37,7 +36,10 @@ async fn list(
     if caller.is_none() {
         return unauthenticated();
     }
-    let selected = registry.read().await.select();
+    let (selected, _) = registry
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .callback_groups();
     Json(Selection {
         success: selected.success,
         failure: selected.failure,

@@ -1,5 +1,8 @@
 #![cfg(test)]
 
+mod tls;
+mod url_policy;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -13,66 +16,114 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_request_params::DeploymentRequestParams;
 use betterlite_config::sections::drop_params::DeploymentDropPolicy;
 use betterlite_config::sections::mock_response::MockResponse;
+use betterlite_http_fixture::error::FixtureError;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::request::Request as ProviderRequest;
+use betterlite_http_fixture::server::serve;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError, Provider};
 use betterlite_openai::chat::execution::ChatError;
 use betterlite_openai::completion_chat_bridge::{ChatEndpoint, chat_endpoint};
+use betterlite_router::deployment_identity::stable_id::generated_ids;
+use betterlite_router::router_observations::logged::model_info_id;
 use betterlite_server_management::python_hooks::PythonHooks;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
-use rcgen::{CertificateParams, KeyPair};
 use rstest::rstest;
 use rustls::ServerConfig;
 use rustls::crypto::aws_lc_rs;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use secrecy::ExposeSecret;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
+use crate::app::inference::attempt_metadata::tests::logging;
+use crate::app::inference::router_completion::router_completion;
+use crate::app::inference::router_completion::tests::startup::tls_state;
+use crate::app::inference::router_completion::tests::{chat_request, state_from};
 use crate::server::application;
+use crate::server::chat_setup::entry::RowInputs;
 use crate::server::shared_state::shared_from_process;
 
-use super::{ChatSetupError, chat_executor};
+use self::tls::{serve_tls, server_identity};
+use super::{ChatSetupError, chat_executor, chat_executor_over};
+
+mod row_resolution;
+
+#[test]
+fn row_live_and_startup_share_custom_provider_names() {
+    let yaml = "model_list:\n  - model_name: custom\n    litellm_params:\n      model: my-llm/my-model\nlitellm_settings:\n  custom_provider_map:\n    - {provider: my-llm, custom_handler: handlers.instance}\n";
+    let state = state_from(yaml, &BTreeMap::new());
+    let chat = &state.executor;
+    let rows = RowInputs::new(
+        &state.config,
+        BTreeMap::new(),
+        Arc::clone(&chat.model_cost),
+        Arc::clone(&state.azure_runtime.composition),
+    );
+    let mut live = state.config.model_list[0].clone();
+    live.model_info.id = Some("new-id".to_owned());
+    let params = serde_json::from_str(r#"{"model":"my-llm/my-model","drop_params":true}"#).unwrap();
+    let resolved = rows.resolve(&live, &params).unwrap();
+    assert_eq!(resolved.provider, chat.deployments[0].provider);
+    assert_eq!(resolved.model_id, "new-id");
+    assert_eq!(resolved.drop_policy.drop_params, Some(true));
+    assert_eq!(chat.deployments[0].drop_policy.drop_params, None);
+}
+
+#[test]
+fn row_bedrock_keeps_the_declared_or_generated_router_id() {
+    let yaml = "model_list:
+  - {model_name: chat, litellm_params: {model: openai/gpt-4o}}
+  - {model_name: aws, litellm_params: {model: bedrock/m, aws_region_name: us-east-1}}
+  - {model_name: named, model_info: {id: fixed}, litellm_params: {model: bedrock/m, aws_region_name: us-west-2}}
+";
+    let state = state_from(yaml, &BTreeMap::new());
+    let [chat, aws, named] = state.executor.deployments.as_slice() else {
+        panic!("all three configured deployments must start");
+    };
+    let generated = generated_ids(&state.config);
+    let [Some(chat_id), Some(aws_id), None] = generated.as_ref() else {
+        panic!("only the first two deployments need generated IDs");
+    };
+    assert_eq!(&chat.model_id, chat_id);
+    assert_eq!(&aws.model_id, aws_id);
+    assert_eq!(named.model_id, "fixed");
+}
+
+fn tls_acceptor() -> TlsAcceptor {
+    let (certificate, private_key) = server_identity();
+    let origin = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![certificate], private_key)
+        .unwrap();
+    TlsAcceptor::from(Arc::new(origin))
+}
+
+#[tokio::test]
+async fn row_routed_tls_uses_the_generated_deployments_client() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (state, expected) = tls_state(listener.local_addr().unwrap());
+    let router = router_completion(&state).unwrap().completion;
+    let acceptor = tls_acceptor();
+    let handle = logging(0.0);
+    let call = router.acompletion(chat_request(), Some(&handle), None);
+    let (_served, answer) = tokio::join!(serve_tls(&listener, &acceptor), call);
+    answer.unwrap();
+    let logged = handle.state.lock().unwrap();
+    let id = model_info_id(&logged.litellm_params).unwrap();
+    assert_eq!(id, expected);
+    let startup = &state.executor.deployments[0].model_id;
+    assert_eq!(id, startup);
+    assert!(state.executor.client.deployments.contains_key(startup));
+}
 
 const ANSWER: &str = r#"{"id":"c1","object":"chat.completion","created":7,"model":"u","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}"#;
-
-fn server_identity() -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
-    let key = KeyPair::generate().unwrap();
-    let params = CertificateParams::new(vec!["localhost".to_owned()]).unwrap();
-    let certificate = params.self_signed(&key).unwrap();
-    (
-        certificate.der().clone(),
-        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der())),
-    )
-}
-
-async fn serve_tls(listener: &TcpListener, acceptor: &TlsAcceptor) {
-    let (socket, _) = listener.accept().await.unwrap();
-    let Ok(mut stream) = acceptor.accept(socket).await else {
-        return;
-    };
-    let mut received = Vec::new();
-    while !received.ends_with(b"\r\n\r\n") {
-        received.push(stream.read_u8().await.unwrap());
-    }
-    let head = String::from_utf8(received).unwrap();
-    let length: usize = head
-        .lines()
-        .find_map(|line| line.strip_prefix("content-length: "))
-        .map_or(0, |value| value.parse().unwrap());
-    let mut sent = vec![0_u8; length];
-    stream.read_exact(&mut sent).await.unwrap();
-    let reply = format!(
-        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{ANSWER}",
-        ANSWER.len()
-    );
-    stream.write_all(reply.as_bytes()).await.unwrap();
-    stream.shutdown().await.unwrap();
-}
 
 #[rstest]
 #[case::a_deployment_ssl_verify_reaches_its_client("      ssl_verify: false\n", "ok")]
@@ -90,14 +141,7 @@ async fn http_pool_tests_behavior(#[case] verify: &str, #[case] expected: &str) 
     .load(&yaml)
     .unwrap();
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
-    let (certificate, private_key) = server_identity();
-    let origin = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(vec![certificate], private_key)
-        .unwrap();
-    let acceptor = TlsAcceptor::from(Arc::new(origin));
+    let acceptor = tls_acceptor();
     let request = ChatRequest::parse(br#"{"messages":[]}"#).unwrap();
     let deployment = chat.deployments.first().unwrap();
     let (_served, answered) = tokio::join!(
@@ -165,7 +209,7 @@ model_list:
 }
 
 #[test]
-fn a_deployments_reasoning_effort_stays_out_of_its_model_id() {
+fn row_request_parameters_distinguish_generated_ids() {
     let yaml = "\
 model_list:
   - model_name: effort
@@ -188,7 +232,7 @@ model_list:
         panic!("both deployments start");
     };
     // LiteLLM's generate_model_id hashes every litellm_params key and value, so its two ids differ
-    assert_eq!(plain.model_id, effort.model_id);
+    assert_ne!(plain.model_id, effort.model_id);
 }
 
 #[test]
@@ -310,6 +354,8 @@ fn family_deployments_keep_their_own_credentials(
     assert!(deployment.authorization.is_none());
 }
 
+const CHAIN_BASE: &str = "http://chain-user:chain-pass@openai-env/v1";
+
 // litellm_settings.openai_key, OPENAI_API_KEY, OPENAI_API_BASE with userinfo and OPENAI_ORGANIZATION, all set at once
 fn openai_chain_deployment(params: &str) -> ChatDeployment {
     let yaml = format!(
@@ -317,10 +363,7 @@ fn openai_chain_deployment(params: &str) -> ChatDeployment {
     );
     let environment = BTreeMap::from([
         ("OPENAI_API_KEY".to_owned(), "env-openai-key".to_owned()),
-        (
-            "OPENAI_API_BASE".to_owned(),
-            "http://chain-user:chain-pass@openai-env/v1".to_owned(),
-        ),
+        ("OPENAI_API_BASE".to_owned(), CHAIN_BASE.to_owned()),
         ("OPENAI_ORGANIZATION".to_owned(), "org-env".to_owned()),
     ]);
     let config = ConfigLoader {
@@ -333,29 +376,41 @@ fn openai_chain_deployment(params: &str) -> ChatDeployment {
 }
 
 #[rstest]
-#[case::azure("azure/m", "")]
-#[case::azure_text("azure_text/m", "")]
-#[case::azure_ai("azure_ai/m", "")]
-#[case::anthropic("anthropic/m", "")]
-#[case::anthropic_text("anthropic_text/m", "")]
-#[case::aiohttp_openai("aiohttp_openai/m", "https://api.openai.com")]
-#[case::bedrock("bedrock/m", "")]
-#[case::vertex_ai("vertex_ai/m", "")]
-#[case::vertex_ai_beta("vertex_ai_beta/m", "")]
-#[case::gemini("gemini/m", "")]
-#[case::xai("xai/m", "https://api.x.ai/v1")]
-#[case::mistral("mistral/m", "https://api.mistral.ai/v1")]
-#[case::codestral("codestral/m", "https://codestral.mistral.ai/v1")]
-#[case::perplexity("perplexity/m", "https://api.perplexity.ai")]
+#[case::azure("azure/m", "", None)]
+#[case::azure_text("azure_text/m", "", None)]
+#[case::azure_ai("azure_ai/m", "", None)]
+#[case::anthropic("anthropic/m", "", None)]
+#[case::anthropic_text("anthropic_text/m", "", None)]
+// _complete_aiohttp_openai has its own OpenAI base and key fallbacks, without the organization or HTTPX Basic auth.
+#[case::aiohttp_openai("aiohttp_openai/m", CHAIN_BASE, Some("litellm-openai-key"))]
+#[case::bedrock("bedrock/m", "", None)]
+#[case::vertex_ai("vertex_ai/m", "", None)]
+#[case::vertex_ai_beta("vertex_ai_beta/m", "", None)]
+#[case::gemini("gemini/m", "", None)]
+#[case::xai("xai/m", "https://api.x.ai/v1", None)]
+#[case::mistral("mistral/m", "https://api.mistral.ai/v1", None)]
+#[case::codestral("codestral/m", "https://codestral.mistral.ai/v1", None)]
+#[case::perplexity("perplexity/m", "https://api.perplexity.ai", None)]
 fn a_routed_provider_outside_the_openai_chain_starts_without_its_values(
     #[case] model: &str,
     #[case] api_base: &str,
+    #[case] api_key: Option<&str>,
 ) {
     let deployment = openai_chain_deployment(&format!("      model: {model}\n"));
     assert_eq!(deployment.api_base, api_base);
-    assert!(deployment.api_key.is_none());
+    assert_eq!(
+        deployment.api_key.as_ref().map(ExposeSecret::expose_secret),
+        api_key
+    );
     assert!(deployment.organization.is_none());
-    assert!(deployment.credential().is_none());
+    assert!(deployment.authorization.is_none());
+    assert_eq!(
+        deployment
+            .credential()
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
+        api_key.map(|key| format!("Bearer {key}")).as_deref()
+    );
 }
 
 #[test]
@@ -439,65 +494,31 @@ fn module_key_beats_env_key(
     );
 }
 
+// B10006's seam gives the deployments without their own key or base LiteLLM's global chains at request time, so none of them stops startup, and a deployment with its own key and base starts as before
 #[rstest]
 #[case::aleph_alpha_prefix_without_api_key(
-    "      model: aleph_alpha/luminous-base-control\n      custom_llm_provider: aleph_alpha\n      api_base: https://api.aleph-alpha.com/complete\n",
-    "aleph_alpha",
-    "api_key"
+    "      model: aleph_alpha/luminous-base-control\n      custom_llm_provider: aleph_alpha\n      api_base: https://api.aleph-alpha.com/complete\n"
 )]
 #[case::aleph_alpha_provider_without_api_base(
-    "      model: luminous-base-control\n      custom_llm_provider: aleph_alpha\n      api_key: k\n",
-    "aleph_alpha",
-    "api_base"
+    "      model: luminous-base-control\n      custom_llm_provider: aleph_alpha\n      api_key: k\n"
 )]
 #[case::litellm_proxy_prefix_without_api_base(
-    "      model: litellm_proxy/gemini/gemini-1.5-pro\n      api_key: k\n",
-    "litellm_proxy",
-    "api_base"
+    "      model: litellm_proxy/gemini/gemini-1.5-pro\n      api_key: k\n"
 )]
 #[case::litellm_proxy_provider_without_api_key(
-    "      model: proxy-model\n      custom_llm_provider: litellm_proxy\n      api_base: https://proxy.example\n",
-    "litellm_proxy",
-    "api_key"
+    "      model: proxy-model\n      custom_llm_provider: litellm_proxy\n      api_base: https://proxy.example\n"
 )]
-#[case::custom_prefix_without_api_base(
-    "      model: custom/my-model\n      api_key: k\n",
-    "custom",
-    "api_base"
-)]
-fn unbuilt_chain_stops_startup(#[case] params: &str, #[case] provider: &str, #[case] field: &str) {
-    let yaml = format!("model_list:\n  - model_name: chain-model\n    litellm_params:\n{params}");
-    let config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load(&yaml)
-    .unwrap();
-    match chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)) {
-        Err(ChatSetupError::UnbuiltChain {
-            model_name,
-            provider: named,
-            field: missing,
-        }) => {
-            assert_eq!(model_name, "chain-model");
-            assert_eq!(named, provider);
-            assert_eq!(missing, field);
-        }
-        Ok(_) => panic!("the deployment started without its own chain"),
-        Err(other) => panic!("unexpected setup error: {other}"),
-    }
-}
-
-#[rstest]
-#[case::aleph_alpha(
+#[case::custom_prefix_without_api_base("      model: custom/my-model\n      api_key: k\n")]
+#[case::aleph_alpha_with_its_own_chain(
     "      model: aleph_alpha/luminous-base-control\n      custom_llm_provider: aleph_alpha\n      api_key: k\n      api_base: https://api.aleph-alpha.com/complete\n"
 )]
-#[case::litellm_proxy(
+#[case::litellm_proxy_with_its_own_chain(
     "      model: litellm_proxy/gemini/gemini-1.5-pro\n      api_key: k\n      api_base: https://proxy.example\n"
 )]
-#[case::custom(
+#[case::custom_with_its_own_chain(
     "      model: custom/my-model\n      api_key: k\n      api_base: https://custom.example/generate\n"
 )]
-fn a_legacy_deployment_with_its_own_chain_starts(#[case] params: &str) {
+fn a_legacy_deployment_without_its_own_credentials_starts(#[case] params: &str) {
     let yaml = format!("model_list:\n  - model_name: chain-model\n    litellm_params:\n{params}");
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
@@ -505,7 +526,7 @@ fn a_legacy_deployment_with_its_own_chain_starts(#[case] params: &str) {
     .load(&yaml)
     .unwrap();
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1))
-        .expect("the deployment sets its own key and base");
+        .expect("the deployment starts");
     assert_eq!(chat.deployments.len(), 1_usize);
 }
 
@@ -720,32 +741,6 @@ async fn bridged_completion_application(address: SocketAddr) -> Router {
     chat_application(&source, &environment).await
 }
 
-// The fake Messages endpoint takes the request and answers with the SSE body the route's adapter reads.
-async fn serve_bridged_events(listener: TcpListener) -> String {
-    let Ok(Ok((mut stream, _))) = timeout(Duration::from_secs(2), listener.accept()).await else {
-        return String::new();
-    };
-    let mut received = Vec::new();
-    while !received.ends_with(b"\r\n\r\n") {
-        let Ok(byte) = stream.read_u8().await else {
-            return String::from_utf8(received).unwrap_or_default();
-        };
-        received.push(byte);
-    }
-    let mut payload = vec![0_u8; 8192];
-    let read = stream.read(&mut payload).await.unwrap_or(0);
-    payload.truncate(read);
-    received.extend(payload);
-    let head = format!(
-        "HTTP/1.1 200 X\r\ncontent-length: {}\r\ncontent-type: application/json\r\n\r\n",
-        BRIDGED_EVENTS.len()
-    );
-    let _written = stream
-        .write_all(format!("{head}{BRIDGED_EVENTS}").as_bytes())
-        .await;
-    String::from_utf8(received).unwrap_or_default()
-}
-
 fn assert_bridged_response(response: &Response) {
     assert_eq!(response.status(), StatusCode::OK);
     let content_type = response
@@ -770,19 +765,25 @@ struct SentStream {
     stream: Option<bool>,
 }
 
-fn assert_bridged_request(sent: &str) {
-    assert!(sent.starts_with("POST /v1/messages"), "{sent}");
-    let body = sent.split_once("\r\n\r\n").expect("the request body").1;
-    let parsed: SentStream = serde_json::from_str(body).expect("the sent Messages request");
+fn assert_bridged_request(sent: &ProviderRequest) {
+    assert!(sent.line.starts_with("POST /v1/messages"), "{}", sent.line);
+    let parsed: SentStream = serde_json::from_str(&sent.body).expect("the sent Messages request");
     assert_eq!(parsed.stream, Some(true));
 }
 
 // Only the bridged path hands the adapter its runtime, so an Anthropic completion stream must take it and end with [DONE].
 #[tokio::test]
 async fn a_bridged_anthropic_stream_ends_after_its_bytes_on_the_completion_route() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let app = bridged_completion_application(address).await;
+    let upstream = serve(
+        reply(
+            "200 X",
+            &[("content-type", "application/json")],
+            BRIDGED_EVENTS,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let app = bridged_completion_application(upstream.address).await;
     let request = Request::post("/v1/completions")
         .header("content-type", "application/json")
         .header("authorization", "Bearer oracle-master")
@@ -791,10 +792,8 @@ async fn a_bridged_anthropic_stream_ends_after_its_bytes_on_the_completion_route
             r#"{"model":"chat-model","prompt":"Once upon a time","stream":true}"#,
         ))
         .unwrap();
-    let (sent, answered) = tokio::join!(serve_bridged_events(listener), app.oneshot(request));
-    let response = answered.unwrap();
+    let response = app.oneshot(request).await.unwrap();
     assert_bridged_response(&response);
-    assert_bridged_request(&sent);
     let raw = String::from_utf8(
         to_bytes(response.into_body(), usize::MAX)
             .await
@@ -803,6 +802,7 @@ async fn a_bridged_anthropic_stream_ends_after_its_bytes_on_the_completion_route
     )
     .unwrap();
     assert_bridged_stream(&raw);
+    assert_bridged_request(&upstream.finish().unwrap());
 }
 
 // The sent OpenAI body's reasoning_effort, which the fake chat endpoint reads back as JSON.
@@ -830,57 +830,24 @@ data: [DONE]
 
 "#;
 
-// The fake chat endpoint captures the request it is sent and answers with the given content type and reply.
-async fn serve_chat_request(listener: TcpListener, content_type: &str, reply: &str) -> String {
-    let Ok(Ok((mut stream, _))) = timeout(Duration::from_secs(2), listener.accept()).await else {
-        return String::new();
-    };
-    let mut received = Vec::new();
-    while !received.ends_with(b"\r\n\r\n") {
-        let Ok(byte) = stream.read_u8().await else {
-            return String::from_utf8(received).unwrap_or_default();
-        };
-        received.push(byte);
-    }
-    let head = String::from_utf8(received.clone()).unwrap_or_default();
-    let length: usize = head
-        .lines()
-        .find_map(|line| line.strip_prefix("content-length: "))
-        .and_then(|value| value.parse().ok())
-        .unwrap_or_default();
-    let mut body = vec![0_u8; length];
-    if stream.read_exact(&mut body).await.is_err() {
-        return head;
-    }
-    received.extend(body);
-    let response = format!(
-        "HTTP/1.1 200 OK\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
-        reply.len()
-    );
-    let _written = stream.write_all(response.as_bytes()).await;
-    String::from_utf8(received).unwrap_or_default()
-}
-
-fn sent_effort(sent: &str) -> Option<String> {
-    let body = sent.split_once("\r\n\r\n")?.1;
-    let parsed: SentEffort = serde_json::from_str(body).ok()?;
-    parsed.reasoning_effort
-}
-
-// The gateway's answer status and the request the fake upstream received.
-async fn gateway_chat(params: &str, body: &str) -> (StatusCode, String) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let app = params_chat_application(listener.local_addr().unwrap(), params).await;
+// The gateway's answer status and the request the fake upstream received; the fixture waits for the gateway however long it takes.
+async fn gateway_chat(
+    params: &str,
+    body: &str,
+) -> (StatusCode, Result<ProviderRequest, FixtureError>) {
+    let upstream = serve(
+        reply("200 OK", &[("content-type", "application/json")], ANSWER),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let app = params_chat_application(upstream.address, params).await;
     let request = Request::post("/v1/chat/completions")
         .header("content-type", "application/json")
         .header("authorization", "Bearer oracle-master")
         .body(Body::from(body.to_owned()))
         .unwrap();
-    let (sent, answered) = tokio::join!(
-        serve_chat_request(listener, "application/json", ANSWER),
-        app.oneshot(request)
-    );
-    (answered.unwrap().status(), sent)
+    let status = app.oneshot(request).await.unwrap().status();
+    (status, upstream.finish())
 }
 
 // LiteLLM merges the deployment's litellm_params into the call, so a request without an effort takes the deployment's.
@@ -892,9 +859,12 @@ async fn a_deployments_reasoning_effort_reaches_the_upstream_chat_call(
     #[case] requested: Option<&str>,
     #[case] expected: &str,
 ) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let app = params_chat_application(address, ", reasoning_effort: low").await;
+    let upstream = serve(
+        reply("200 OK", &[("content-type", "application/json")], ANSWER),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let app = params_chat_application(upstream.address, ", reasoning_effort: low").await;
     let body = requested.map_or_else(
         || String::from(r#"{"model":"effort-model","messages":[{"role":"user","content":"hi"}]}"#),
         |value| format!(r#"{{"model":"effort-model","messages":[{{"role":"user","content":"hi"}}],"reasoning_effort":"{value}"}}"#),
@@ -905,13 +875,10 @@ async fn a_deployments_reasoning_effort_reaches_the_upstream_chat_call(
         .header("x-litellm-call-id", "caller-id")
         .body(Body::from(body))
         .unwrap();
-    let (sent, answered) = tokio::join!(
-        serve_chat_request(listener, "application/json", ANSWER),
-        app.oneshot(request)
-    );
-    let response = answered.unwrap();
+    let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(sent_effort(&sent).as_deref(), Some(expected));
+    let sent: SentEffort = serde_json::from_str(&upstream.finish().unwrap().body).unwrap();
+    assert_eq!(sent.reasoning_effort.as_deref(), Some(expected));
 }
 
 // LiteLLM merges the deployment's carriers under the request's kwargs and keeps their non-effort keys.
@@ -928,7 +895,7 @@ async fn a_deployments_reasoning_carriers_reach_the_upstream_chat_call(
 ) {
     let (status, sent) = gateway_chat(params, body).await;
     assert_eq!(status, StatusCode::OK);
-    let upstream = ChatRequest::parse(sent.split_once("\r\n\r\n").unwrap().1.as_bytes()).unwrap();
+    let upstream = ChatRequest::parse(sent.unwrap().body.as_bytes()).unwrap();
     assert_eq!(upstream, ChatRequest::parse(expected.as_bytes()).unwrap());
 }
 
@@ -942,7 +909,7 @@ async fn a_deployments_unsupported_param_is_refused_without_drop_params() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(
-        sent.is_empty(),
+        matches!(sent, Err(FixtureError::NoRequest)),
         "the refused request never reaches the provider"
     );
 }
@@ -956,7 +923,7 @@ async fn a_deployments_unsupported_param_is_dropped_with_drop_params() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let upstream = ChatRequest::parse(sent.split_once("\r\n\r\n").unwrap().1.as_bytes()).unwrap();
+    let upstream = ChatRequest::parse(sent.unwrap().body.as_bytes()).unwrap();
     let expected = ChatRequest::parse(
         br#"{"model":"gpt-effort-upstream","messages":[{"role":"user","content":"hi"}],"temperature":0.2}"#,
     )
@@ -971,9 +938,16 @@ async fn a_deployments_unsupported_param_is_dropped_with_drop_params() {
 // A streaming request takes the deployment's effort through the stream preparation too.
 #[tokio::test]
 async fn a_deployments_reasoning_effort_reaches_the_upstream_chat_stream() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let app = params_chat_application(address, ", reasoning_effort: low").await;
+    let upstream = serve(
+        reply(
+            "200 OK",
+            &[("content-type", "text/event-stream")],
+            CHAT_EVENTS,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let app = params_chat_application(upstream.address, ", reasoning_effort: low").await;
     let request = Request::post("/v1/chat/completions")
         .header("content-type", "application/json")
         .header("authorization", "Bearer oracle-master")
@@ -982,11 +956,37 @@ async fn a_deployments_reasoning_effort_reaches_the_upstream_chat_stream() {
             r#"{"model":"effort-model","messages":[{"role":"user","content":"hi"}],"stream":true}"#,
         ))
         .unwrap();
-    let (sent, answered) = tokio::join!(
-        serve_chat_request(listener, "text/event-stream", CHAT_EVENTS),
-        app.oneshot(request)
-    );
-    let response = answered.unwrap();
+    let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(sent_effort(&sent).as_deref(), Some("low"));
+    to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let sent: SentEffort = serde_json::from_str(&upstream.finish().unwrap().body).unwrap();
+    assert_eq!(sent.reasoning_effort.as_deref(), Some("low"));
 }
+
+// the deployments resolve over the store the executor keeps, so an empty store leaves a bare model unplaced
+#[test]
+fn chat_executor_holds_the_store_it_is_given() {
+    let yaml = "model_list:\n  - model_name: g\n    litellm_params:\n      model: gpt-4o\n      api_key: k\n";
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(yaml)
+    .unwrap();
+    let store = Arc::new(CatalogStore::bundled());
+    let seeded = StdRng::seed_from_u64(1);
+    let chat = chat_executor_over(&config, &BTreeMap::new(), seeded, Arc::clone(&store)).unwrap();
+    assert!(Arc::ptr_eq(&chat.model_cost, &store));
+    let swapped = Arc::new(CatalogSnapshot::default());
+    store.store(Arc::clone(&swapped));
+    assert!(Arc::ptr_eq(&chat.model_cost.load(), &swapped));
+    let fresh = StdRng::seed_from_u64(1);
+    let unplaced = chat_executor_over(&config, &BTreeMap::new(), fresh, Arc::default());
+    assert!(matches!(
+        unplaced,
+        Err(ChatSetupError::Deployment {
+            source: DeploymentError::Resolution { .. }
+        })
+    ));
+}
+
+mod xai_oauth;

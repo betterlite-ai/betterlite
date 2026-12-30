@@ -1,0 +1,24 @@
+# Cancelling with nothing running changes no stored state and answers the idle status; the read after it
+# has no next update, and no GitHub request starts.
+name: roi-remainder-idle-cancel
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: roi-remainder-idle-cancel}
+upstream: []
+database:
+  seed:
+    users: [{user_id: roi-admin}]
+steps:
+  - request:
+      method: DELETE
+      path: /roi-calculator/sync
+      headers: &master {authorization: Bearer oracle-master, content-type: application/json}
+      body: null
+    compare: &plain {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /roi-calculator/sync
+      headers: *master
+      body: null
+    compare: *plain

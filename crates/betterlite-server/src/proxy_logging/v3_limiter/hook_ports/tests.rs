@@ -15,7 +15,11 @@ use betterlite_auth::end_user_registry::REGISTRY_ERROR_TTL;
 use betterlite_auth::rejection_provider::{
     PROXY_LLM_PROVIDER_FALLBACK, resolve_llm_provider_for_rate_limit,
 };
+use betterlite_cache::backend::memory::local::LocalMemoryOps;
+use betterlite_cache::dual_cache::{DualCache, DualCacheSettings};
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::database_failures::Settings as DatabaseFailuresSettings;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_context::local_ttl_cache::dual::Ttl;
 use betterlite_db::managed_resource_rows::tag::TagTable;
@@ -23,26 +27,36 @@ use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::ResolutionError;
+use betterlite_models::source::CatalogStore;
+use betterlite_rate_limit::dynamic_limits::ports::DynamicLimitRouter as _;
 use betterlite_rate_limit::limiter_records::TagRateLimitResolver as _;
 use betterlite_rate_limit::request_scopes::deployment_health::DeploymentRef;
 use betterlite_rate_limit::token_estimation::services::ResponsesInputRequest;
 use betterlite_router::model_catalog_lookup::alias::AliasTarget;
 use tokio::task::JoinSet;
 use tokio::time::{Instant, pause, resume, timeout};
+use tokio_util::task::TaskTracker;
 
 use super::estimation_ports::OwnedTranslation;
 use super::tags::{HookTagResolver, RecordingCache, StoreTagRows};
 use super::{HookPortInputs, hook_ports};
+use crate::app::callbacks::catalog::prometheus::router::LiveRouterPorts;
+use crate::proxy_logging::session_hooks::fields::caller_tool_calls;
+use crate::proxy_logging::testing::proxy_logging;
+use crate::proxy_logging::v3_limiter::{V3LimiterInputs, v3_limiter};
 use crate::proxy_router::handle::RouterHandle;
+use crate::proxy_router::router::ProxyRouter;
 use crate::proxy_router::tests::router_from_config;
+use crate::router_views::RouterViews;
 use crate::routes::tests::empty_config;
+use crate::state::end_user_identity::wall_clock;
 
 use self::fixtures::{
     DELETE_SQL, FailingTagCache, RecordingTagCache, SEED_SQL, base_inputs, count_messages,
     database, expected_lock_limits, expected_tag_limits, failure_counters, group_a, holding_rows,
-    installed_ports, json, lock_tag_names, model_name, responses_cache, router_config, run_sql,
-    seed_lock_tags, tag_a, tag_c, tag_ports, token_request, tokenizer, translation_request,
-    wait_for_rows,
+    installed_ports, json, key_auth, lock_tag_names, model_name, ports_with_cache, responses_cache,
+    router_config, run_sql, seed_lock_tags, tag_a, tag_c, tag_ports, token_request, tokenizer,
+    translation_request, wait_for_rows,
 };
 
 #[path = "tests/fixtures/support.rs"]
@@ -80,6 +94,55 @@ async fn hook_ports_without_router_answers_empty_router_ports() {
         Err(ResolutionError::MissingProvider { model }) if model == "openai/gpt-4o-mini"
     ));
     assert_eq!(ports.model_groups.resolve("chat-alias"), None);
+}
+
+const LIMITED_MODEL: &str = "
+model_list:
+  - model_name: moderation
+    litellm_params:
+      model: openai/omni-moderation-latest
+      default_api_key_rpm_limit: 0
+      default_api_key_tpm_limit: 120
+router_settings:
+  model_group_alias: {alias: moderation}
+";
+
+#[tokio::test]
+async fn v3_pre_call_reads_deployment_defaults_after_router_installation() {
+    let handle = Arc::new(RouterHandle::default());
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(LIMITED_MODEL)
+    .unwrap();
+    let limiter = v3_limiter(V3LimiterInputs {
+        settings: config.sections.rate_limiter_settings,
+        health_settings: config.sections.dynamic_rate_limit_health.clone(),
+        usage_cache: proxy_logging().unwrap().logging.internal_usage_cache(),
+        tasks: Arc::new(TaskTracker::new()),
+        ports: installed_ports(Arc::clone(&handle)),
+    });
+    let groups = &limiter.hook.assembly.model_groups;
+    let catalog = groups.deployment_catalog().unwrap();
+    assert_eq!(catalog.model_list("moderation"), None);
+    assert!(
+        handle
+            .install_from_config(&config, false, RouterConstruction::default())
+            .unwrap()
+    );
+    assert_eq!(catalog.model_list("moderation").unwrap().len(), 1);
+    let data = serde_json::from_str(r#"{"model":"alias"}"#).unwrap();
+    let descriptors = limiter
+        .hook
+        .build_request_rate_limit_descriptors(&key_auth("sk-test"), &data, Some("moderation"))
+        .await
+        .unwrap();
+    assert_eq!(descriptors.len(), 1);
+    assert_eq!(descriptors[0].key, "model_per_key");
+    assert!(descriptors[0].value.ends_with(":moderation"));
+    let limits = descriptors[0].rate_limit.as_ref().unwrap();
+    assert_eq!(limits.requests_per_unit, Some(0));
+    assert_eq!(limits.tokens_per_unit, Some(120));
 }
 
 #[tokio::test]
@@ -207,11 +270,17 @@ async fn hook_ports_rejection_attribution_reads_configured_deployments_only() {
 #[tokio::test]
 async fn hook_ports_translation_reads_the_installed_router() {
     let handle = Arc::new(RouterHandle::default());
-    let translation = OwnedTranslation::new(Arc::clone(&handle));
-    let before = translation.select_resolution(|resolution| resolution.known_model_names.clone());
+    let store = Arc::new(CatalogStore::bundled());
+    let translation = OwnedTranslation::new(
+        Arc::clone(&handle),
+        Arc::clone(&store),
+        &store.load().catalog,
+    );
+    let before =
+        translation.select_resolution(|resolution, _| resolution.known_model_names.clone());
     let router = router_from_config(&router_config(), bool::default());
     assert!(handle.install(router));
-    let after = translation.select_resolution(|resolution| resolution.known_model_names.clone());
+    let after = translation.select_resolution(|resolution, _| resolution.known_model_names.clone());
     assert!(before.is_empty());
     assert_eq!(
         after,
@@ -219,27 +288,30 @@ async fn hook_ports_translation_reads_the_installed_router() {
     );
 }
 
+fn router_with_malformed_groups() -> ProxyRouter {
+    let mut router = router_from_config(&router_config(), bool::default());
+    let indexes = Arc::make_mut(router.indexes.get_mut().unwrap());
+    for (name, target) in [
+        ("unsupported-alias", AliasTarget::Unsupported(Json::Null)),
+        ("empty-alias", AliasTarget::Name(String::new())),
+        (
+            "missing-model-alias",
+            AliasTarget::Item {
+                model: None,
+                hidden: None,
+            },
+        ),
+    ] {
+        indexes.aliases.insert(String::from(name), target);
+    }
+    router
+}
+
 #[tokio::test]
 async fn hook_ports_model_groups_read_the_installed_router() {
     let handle = Arc::new(RouterHandle::default());
     let ports = installed_ports(Arc::clone(&handle));
-    let mut router = router_from_config(&router_config(), bool::default());
-    router.aliases.insert(
-        String::from("unsupported-alias"),
-        AliasTarget::Unsupported(Json::Null),
-    );
-    router.aliases.insert(
-        String::from("empty-alias"),
-        AliasTarget::Name(String::new()),
-    );
-    router.aliases.insert(
-        String::from("missing-model-alias"),
-        AliasTarget::Item {
-            model: None,
-            hidden: None,
-        },
-    );
-    assert!(handle.install(router));
+    assert!(handle.install(router_with_malformed_groups()));
     assert_eq!(
         ports.model_groups.resolve("chat-alias").as_deref(),
         Some("chat")
@@ -252,6 +324,17 @@ async fn hook_ports_model_groups_read_the_installed_router() {
     assert_eq!(ports.model_groups.resolve("empty-alias"), None);
     assert_eq!(ports.model_groups.resolve("missing-model-alias"), None);
     assert_eq!(ports.model_groups.resolve("unknown"), None);
+    let live = handle.get().unwrap();
+    let mut next = live.indexes_snapshot();
+    Arc::make_mut(&mut next).aliases.insert(
+        String::from("chat-alias"),
+        AliasTarget::Name(String::from("other")),
+    );
+    *live.indexes.write().unwrap() = next;
+    assert_eq!(
+        ports.model_groups.resolve("chat-alias").as_deref(),
+        Some("other")
+    );
 }
 
 #[tokio::test]
@@ -259,7 +342,8 @@ async fn hook_ports_health_reports_a_malformed_alias_error() {
     let handle = Arc::new(RouterHandle::default());
     let ports = installed_ports(Arc::clone(&handle));
     let mut router = router_from_config(&router_config(), bool::default());
-    router.aliases.insert(
+    let indexes = Arc::make_mut(router.indexes.get_mut().unwrap());
+    indexes.aliases.insert(
         String::from("broken-alias"),
         AliasTarget::Item {
             model: Some(Json::Text(String::from("chat"))),
@@ -560,14 +644,18 @@ async fn hook_ports_recording_cache_delegates_cache_reads() {
 #[test]
 fn hook_ports_agents_answer_registered_policy() {
     let agents = Arc::new(AgentRegistry::default());
+    let model_cost = Arc::new(CatalogStore::bundled());
     let ports = hook_ports(HookPortInputs {
         router: Arc::new(RouterHandle::default()),
         store: None,
         tag_cache: Arc::new(RecordingTagCache::new()),
         agents: Arc::clone(&agents),
         tokenizer: tokenizer(),
+        catalog: Arc::clone(&model_cost.load().catalog),
+        model_cost,
         failure_counters: failure_counters(&empty_config()),
         responses_cache: responses_cache(),
+        master_key: false,
         deadline_seconds: DatabaseFailuresSettings::default().deadline_seconds,
     });
     assert!(ports.agents.agent_by_id("agent-1").is_none());
@@ -613,12 +701,14 @@ fn hook_ports_translation_wraps_generate_content() {
 #[test]
 fn hook_ports_responses_wrap_cached_input() {
     let ports = installed_ports(Arc::new(RouterHandle::default()));
+    let auth = key_auth("sk-test");
     let input = json(r#""hi""#);
     let messages = ports
         .responses
         .transform_responses_api_input(&ResponsesInputRequest {
             input: &input,
             instructions: Some("follow"),
+            auth: &auth,
         });
     assert_eq!(
         messages,
@@ -633,6 +723,7 @@ fn hook_ports_responses_wrap_cached_input() {
         .transform_responses_api_input(&ResponsesInputRequest {
             input: &invalid,
             instructions: None,
+            auth: &auth,
         });
     assert!(skipped.is_empty());
 }
@@ -640,25 +731,20 @@ fn hook_ports_responses_wrap_cached_input() {
 #[tokio::test(flavor = "multi_thread")]
 async fn hook_ports_responses_replay_cached_tool_calls_to_the_counter() {
     let cache = responses_cache();
+    let auth = key_auth("sk-test");
     let definition = serde_json::from_str::<CacheValue>(
         r#"{"id":"call-1","type":"function","function":{"name":"lookup","arguments":"{\"query\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}"}}"#,
     )
     .expect("the cached tool call fixture parses");
-    cache.set("call-1", definition, Ttl::Absent);
-    let mut inputs = base_inputs(
-        Arc::new(RouterHandle::default()),
-        None,
-        Arc::new(RecordingTagCache::new()),
-        failure_counters(&empty_config()),
-    );
-    inputs.responses_cache = cache;
-    let ports = hook_ports(inputs);
+    caller_tool_calls(&cache, false, Some(&auth)).set("call-1", definition, Ttl::Absent);
+    let ports = ports_with_cache(cache);
     let input = json(r#"[{"type":"function_call_output","call_id":"call-1","output":"result"}]"#);
     let messages = ports
         .responses
         .transform_responses_api_input(&ResponsesInputRequest {
             input: &input,
             instructions: None,
+            auth: &auth,
         });
     assert_eq!(
         messages,
@@ -675,6 +761,50 @@ async fn hook_ports_responses_replay_cached_tool_calls_to_the_counter() {
     )];
     let result_tokens = count_messages(&ports, &tool_messages).await;
     assert!(replayed_tokens > result_tokens);
+}
+
+#[test]
+fn responses_input_reads_only_the_callers_calls() {
+    let cache = responses_cache();
+    let first = key_auth("sk-first");
+    let second = key_auth("sk-second");
+    let definition = serde_json::from_str::<CacheValue>(
+        r#"{"id":"call-1","type":"function","function":{"name":"lookup","arguments":"{}"}}"#,
+    )
+    .expect("the cached tool call fixture parses");
+    caller_tool_calls(&cache, false, Some(&first)).set("call-1", definition, Ttl::Absent);
+    let first_ports = ports_with_cache(Arc::clone(&cache));
+    let second_ports = ports_with_cache(cache);
+    let input = json(r#"[{"type":"function_call_output","call_id":"call-1","output":"result"}]"#);
+    let own = first_ports
+        .responses
+        .transform_responses_api_input(&ResponsesInputRequest {
+            input: &input,
+            instructions: None,
+            auth: &first,
+        });
+    assert_eq!(
+        own,
+        vec![
+            json(
+                r#"{"role":"assistant","tool_calls":[{"id":"call-1","type":"function","function":{"name":"lookup","arguments":"{}"},"index":0}]}"#
+            ),
+            json(r#"{"role":"tool","content":"result","tool_call_id":"call-1"}"#),
+        ]
+    );
+    let other = second_ports
+        .responses
+        .transform_responses_api_input(&ResponsesInputRequest {
+            input: &input,
+            instructions: None,
+            auth: &second,
+        });
+    assert_eq!(
+        other,
+        vec![json(
+            r#"{"role":"tool","content":"result","tool_call_id":"call-1"}"#
+        )]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -698,4 +828,32 @@ async fn hook_ports_input_tokens_count_through_counter() {
         .count_tokens(&token_request(Some(&messages), Some(&text)))
         .await;
     assert_eq!(failed, None);
+}
+
+#[tokio::test]
+async fn indexes_usage_sees_alias_replacements() {
+    let handle = Arc::new(RouterHandle::default());
+    let memory = LocalMemoryOps::new(1024, wall_clock()).unwrap();
+    let settings = DualCacheSettings::from_environment(&BTreeMap::<String, String>::new());
+    let ports = LiveRouterPorts {
+        views: Arc::new(RouterViews {
+            handle: Arc::clone(&handle),
+        }),
+        counters: Arc::new(DualCache::new(Arc::new(memory), None, settings)),
+    };
+    ports.get_model_group_usage("chat-alias").await.unwrap_err();
+    assert!(handle.install(router_from_config(&router_config(), false)));
+    let usage = ports.get_model_group_usage("chat-alias").await.unwrap();
+    assert_eq!(usage, ports.get_model_group_usage("chat").await.unwrap());
+    let live = handle.get().unwrap();
+    let mut next = live.indexes_snapshot();
+    Arc::make_mut(&mut next).aliases.insert(
+        String::from("chat-alias"),
+        AliasTarget::Item {
+            model: Some(Json::Text(String::from("chat"))),
+            hidden: None,
+        },
+    );
+    *live.indexes.write().unwrap() = next;
+    ports.get_model_group_usage("chat-alias").await.unwrap_err();
 }

@@ -1,0 +1,30 @@
+name: encoding-env
+config: |
+  general_settings: {master_key: sk-test, background_health_checks: false, disable_budget_reservation: true}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: test-embed
+      litellm_params: {model: openai/test-embed, api_base: "{{upstream}}/v1", api_key: openai-embed-key}
+      model_info: {id: encoding-env-id}
+env:
+  LITELLM_DEFAULT_EMBEDDING_ENCODING_FORMAT: float
+request:
+  method: POST
+  path: /v1/embeddings
+  headers: {authorization: Bearer sk-test, content-type: application/json, x-litellm-call-id: encoding-env-call}
+  # only the environment names a format, and float goes upstream
+  body: {model: test-embed, input: [encode this sentence]}
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-encoding-env-1}
+    body:
+      object: list
+      data:
+        - {object: embedding, embedding: [0.25, 0.5], index: 0}
+      model: test-embed
+      usage: {prompt_tokens: 3, total_tokens: 3}
+compare:
+  headers: [content-type, x-litellm-call-id]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore: []

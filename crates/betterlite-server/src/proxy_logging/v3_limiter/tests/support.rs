@@ -152,7 +152,7 @@ pub(super) fn dual(redis: Option<Arc<RedisCache>>) -> Arc<DualCache<LocalMemoryO
     Arc::new(DualCache::new(Arc::new(memory), redis, settings))
 }
 
-pub(super) async fn redis_cache(fixture: &RedisFixture) -> Arc<RedisCache> {
+pub(crate) async fn redis_cache(fixture: &RedisFixture) -> Arc<RedisCache> {
     let url = serde_json::to_string(fixture.as_ref()).unwrap();
     let overrides: RedisOverrides = serde_json::from_str(&format!(r#"{{"url":{url}}}"#)).unwrap();
     let options = RedisCacheOptions {
@@ -170,7 +170,7 @@ pub(super) async fn redis_cache(fixture: &RedisFixture) -> Arc<RedisCache> {
     Arc::new(connect(options, &BTreeMap::new()).await.unwrap())
 }
 
-pub(super) async fn raw_connection(fixture: &RedisFixture) -> MultiplexedConnection {
+pub(crate) async fn raw_connection(fixture: &RedisFixture) -> MultiplexedConnection {
     Client::open(fixture.as_ref())
         .unwrap()
         .get_multiplexed_async_connection()

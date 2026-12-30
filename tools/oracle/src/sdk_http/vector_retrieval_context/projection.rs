@@ -1,7 +1,7 @@
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_core::api::vector_retrieval_context::HookError;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
-use betterlite_server::vector_retrieval_guardrails::ScanError;
+use betterlite_server_ops::vector_retrieval_guardrails::ScanError;
 
 use super::super::error::SdkHttpError;
 use super::super::result::Failure;

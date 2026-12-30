@@ -1,9 +1,13 @@
-use super::{BEDROCK_BLOCK_RESPONSE, bedrock_guardrail};
+use super::{BEDROCK_BLOCK_RESPONSE, bedrock_guardrail, bedrock_json, live};
 use crate::guardrail_dispatch::live::LiveGuardrail;
 use crate::guardrail_dispatch::stream::VendorStream;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_message_scope::StreamItem;
+use betterlite_guardrails::unified_dispatch::flags::{
+    STREAMING_BUFFER_RELEASE_ON_SCAN, STREAMING_BUFFER_UNTIL_MODERATED,
+    STREAMING_END_OF_STREAM_ONLY, STREAMING_SAMPLING_RATE,
+};
 use std::collections::BTreeMap;
 use tokio::sync::mpsc;
 
@@ -90,4 +94,51 @@ async fn builtin_bedrock_scans_an_incremental_stream_through_the_unified_hook() 
         stream_through(r#""streaming_buffer_until_moderated":false,"#).await;
     assert!(requests >= 1);
     assert!(handed.is_err() || !emitted.is_empty());
+}
+
+#[rstest::rstest]
+#[case::unset("", (true, 5_u64, false, false))]
+#[case::configured(
+    r#""streaming_sampling_rate":3,"streaming_buffer_until_moderated":false,"streaming_end_of_stream_only":true,"#,
+    (false, 3_u64, true, false)
+)]
+#[case::release_on_scan(
+    r#""streaming_buffer_release_on_scan":true,"#,
+    (true, 5_u64, false, true)
+)]
+#[tokio::test]
+async fn streaming_attributes_answer_the_held_bedrock_stream_settings(
+    #[case] extra: &str,
+    #[case] expected: (bool, u64, bool, bool),
+) {
+    let (buffer_until_moderated, sampling_rate, end_of_stream_only, release_on_scan) = expected;
+    let guardrail = live(
+        "bedrock-attributes",
+        &bedrock_json("post_call", extra, "http://127.0.0.1:1"),
+    )
+    .await;
+    let LiveGuardrail::Vendor(hook) = guardrail.as_ref() else {
+        panic!("the built-in guardrail must be a vendor hook");
+    };
+    assert_eq!(
+        hook.streaming_attributes(),
+        BTreeMap::from([
+            (
+                STREAMING_BUFFER_UNTIL_MODERATED.to_owned(),
+                GuardrailValue::Boolean(buffer_until_moderated),
+            ),
+            (
+                STREAMING_SAMPLING_RATE.to_owned(),
+                GuardrailValue::UnsignedInteger(sampling_rate),
+            ),
+            (
+                STREAMING_END_OF_STREAM_ONLY.to_owned(),
+                GuardrailValue::Boolean(end_of_stream_only),
+            ),
+            (
+                STREAMING_BUFFER_RELEASE_ON_SCAN.to_owned(),
+                GuardrailValue::Boolean(release_on_scan),
+            ),
+        ])
+    );
 }

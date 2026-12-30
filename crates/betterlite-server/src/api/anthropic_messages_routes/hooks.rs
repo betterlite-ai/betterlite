@@ -28,6 +28,8 @@ pub enum FailureException<'failure> {
 pub enum HookError {
     #[error("{}", .0.message)]
     ModifyResponse(Box<ModifyResponseFailure>),
+    #[error("{0}")]
+    Proxy(Box<ProxyException>),
     #[error("{status}: {detail}")]
     Http { status: u16, detail: JsonValue },
     #[error("{message}")]
@@ -36,13 +38,14 @@ pub enum HookError {
 
 pub struct DuringCall<'call> {
     pub key: &'call MessagesKey,
-    pub data: &'call JsonMap,
+    // LiteLLM hands its hooks self.data, so what a hook writes there reaches the headers and the answer
+    pub data: &'call mut JsonMap,
     pub route_type: &'call str,
 }
 
 pub struct SuccessfulCall<'call> {
     pub key: &'call MessagesKey,
-    pub data: &'call JsonMap,
+    pub data: &'call mut JsonMap,
     pub route_type: &'call str,
     pub body: JsonMap,
 }
@@ -60,7 +63,7 @@ pub trait MessagesHooks: Send + Sync {
     async fn post_call_response_headers_hook(
         &self,
         key: &MessagesKey,
-        route_type: &str,
+        data: &JsonMap,
         body: Option<&JsonMap>,
         request_headers: &HeaderMap,
     ) -> Result<Option<HeaderMap>, HookError>;
@@ -92,7 +95,7 @@ impl MessagesHooks for PassThroughHooks {
     async fn post_call_response_headers_hook(
         &self,
         _key: &MessagesKey,
-        _route_type: &str,
+        _data: &JsonMap,
         _body: Option<&JsonMap>,
         _request_headers: &HeaderMap,
     ) -> Result<Option<HeaderMap>, HookError> {

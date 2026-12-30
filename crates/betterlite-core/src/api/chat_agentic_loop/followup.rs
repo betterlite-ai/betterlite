@@ -1,16 +1,9 @@
-use std::collections::{BTreeMap, BTreeSet};
-
 use betterlite_context::agentic_callback::AgenticCallback;
-use betterlite_context::agentic_followup_kwargs::{
-    AgenticFollowupInput, AgenticKwargValue, build_agentic_followup_kwargs,
-};
 use betterlite_context::agentic_loop_plan::{AgenticLoopPlan, AgenticLoopRequestPatch, JsonMap};
-use betterlite_models::decisions::Json;
 use betterlite_openai::code_execution_records::{
     INTERCEPTION_INTERNAL_PREFIXES, OTHER_INTERCEPTION_PREFIXES,
 };
 use indexmap::IndexMap;
-use serde_json::Number;
 use serde_json::from_str;
 use serde_json::value::{RawValue, to_raw_value};
 
@@ -18,12 +11,13 @@ use super::error::ChatCallError;
 use super::fake_stream::FakeStreamPort;
 use super::settings::{AgenticSettings, converted_stream_requested};
 use super::{
-    AGENTIC_LOOP_API_SURFACE_KEY, AGENTIC_LOOP_DEPTH_KEY, AGENTIC_LOOP_FINGERPRINTS_KEY,
-    AGENTIC_LOOP_PREFIX, CUSTOM_LLM_PROVIDER_KEY, LITELLM_METADATA_KEY, MAX_AGENTIC_LOOPS_KEY,
-    MESSAGES_KEY, MODEL_KEY, TOOL_CHOICE_KEY, TOOLS_KEY,
+    AGENTIC_LOOP_API_SURFACE_KEY, AGENTIC_LOOP_PREFIX, CUSTOM_LLM_PROVIDER_KEY,
+    LITELLM_METADATA_KEY, MAX_AGENTIC_LOOPS_KEY, TOOL_CHOICE_KEY, TOOLS_KEY,
 };
 use super::{ChatContinuation, ChatLoopResult, LoggingHandle};
+use projection::{KwargsProjection, filtered_kwargs, projected_kwargs};
 
+pub(crate) mod projection;
 mod tests;
 
 const FOLLOWUP_INTERNAL_PARAMS: [&str; 7] = [
@@ -34,12 +28,6 @@ const FOLLOWUP_INTERNAL_PARAMS: [&str; 7] = [
     "stream_response",
     "custom_prompt_dict",
     AGENTIC_LOOP_API_SURFACE_KEY,
-];
-
-const INJECTED_KEYS: [&str; 3] = [
-    AGENTIC_LOOP_DEPTH_KEY,
-    AGENTIC_LOOP_FINGERPRINTS_KEY,
-    MAX_AGENTIC_LOOPS_KEY,
 ];
 
 pub(crate) struct FollowupCall<'call, Continuation: ?Sized, FakeStream: ?Sized> {
@@ -135,7 +123,7 @@ where
     hooked
 }
 
-fn followup_model(
+pub(crate) fn followup_model(
     patch: &AgenticLoopRequestPatch,
     model: &str,
     custom_llm_provider: &str,
@@ -151,15 +139,23 @@ fn followup_params(
     optional_params: &JsonMap,
     patch: &AgenticLoopRequestPatch,
 ) -> Result<JsonMap, serde_json::Error> {
+    let mut params = merged_params(optional_params, patch)?;
+    if !patch.optional_params.contains_key(TOOL_CHOICE_KEY) {
+        params.shift_remove(TOOL_CHOICE_KEY);
+    }
+    Ok(params)
+}
+
+pub(crate) fn merged_params(
+    optional_params: &JsonMap,
+    patch: &AgenticLoopRequestPatch,
+) -> Result<JsonMap, serde_json::Error> {
     let mut params = optional_params.clone();
     for (key, value) in &patch.optional_params {
         params.insert(key.clone(), value.clone());
     }
     if let Some(tools) = &patch.tools {
         params.insert(TOOLS_KEY.to_owned(), to_raw_value(tools)?);
-    }
-    if !patch.optional_params.contains_key(TOOL_CHOICE_KEY) {
-        params.shift_remove(TOOL_CHOICE_KEY);
     }
     Ok(params)
 }
@@ -172,78 +168,27 @@ where
     Continuation: ChatContinuation + ?Sized,
     FakeStream: ?Sized,
 {
-    let request_params = request_param_names(params);
-    let request_kwargs = filtered_kwargs(call.kwargs);
+    let request_kwargs = filtered_kwargs(
+        call.kwargs,
+        &OTHER_INTERCEPTION_PREFIXES,
+        &FOLLOWUP_INTERNAL_PARAMS,
+    );
     let patch = call.plan.request_patch.as_ref();
-    let patch_kwargs = patch.map_or_else(JsonMap::new, |patched| filtered_kwargs(&patched.kwargs));
-    let request_values = key_values(&request_kwargs);
-    let patch_values = key_values(&patch_kwargs);
-    let projection = build_agentic_followup_kwargs(&AgenticFollowupInput {
-        request_kwargs: &request_values,
-        patch_kwargs: &patch_values,
-        request_params: &request_params,
-        depth: call.settings.depth,
-        max_loops: call.settings.max_loops,
-        fingerprints: &call.settings.fingerprints,
+    let patch_kwargs = patch.map_or_else(JsonMap::new, |patched| {
+        filtered_kwargs(
+            &patched.kwargs,
+            &OTHER_INTERCEPTION_PREFIXES,
+            &FOLLOWUP_INTERNAL_PARAMS,
+        )
+    });
+    let kwargs = projected_kwargs::<Continuation::Error>(&KwargsProjection {
+        request_kwargs: &request_kwargs,
+        patch_kwargs: &patch_kwargs,
+        params,
+        settings: call.settings,
         fingerprint: call.fingerprint,
     })?;
-    let mut kwargs = JsonMap::new();
-    for (key, value) in request_kwargs.iter().chain(&patch_kwargs) {
-        if projection.as_ref().contains_key(key) {
-            kwargs.insert(key.clone(), value.clone());
-        }
-    }
-    for (key, value) in projection.as_ref() {
-        if INJECTED_KEYS.contains(&key.as_str()) {
-            kwargs.insert(key.clone(), to_raw_value(&kwarg_json(value))?);
-        }
-    }
     Ok(with_metadata(kwargs)?)
-}
-
-fn request_param_names(params: &JsonMap) -> BTreeSet<String> {
-    let mut names: BTreeSet<String> = params.keys().cloned().collect();
-    names.insert(MODEL_KEY.to_owned());
-    names.insert(MESSAGES_KEY.to_owned());
-    names
-}
-
-// the agentic loop drops every interceptor's markers except the code interpreter's own, and its private call plumbing
-fn filtered_kwargs(source: &JsonMap) -> JsonMap {
-    source
-        .iter()
-        .filter(|(key, _)| {
-            !OTHER_INTERCEPTION_PREFIXES
-                .iter()
-                .any(|prefix| key.starts_with(prefix))
-                && !FOLLOWUP_INTERNAL_PARAMS.contains(&key.as_str())
-        })
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect()
-}
-
-// B4110's value type has no float variant, so it picks the keys, their precedence and the injected counters, and this module copies each surviving raw value
-fn key_values(kwargs: &JsonMap) -> BTreeMap<String, AgenticKwargValue> {
-    kwargs
-        .keys()
-        .map(|key| (key.clone(), AgenticKwargValue::Null))
-        .collect()
-}
-
-fn kwarg_json(value: &AgenticKwargValue) -> Json {
-    match value {
-        AgenticKwargValue::Null => Json::Null,
-        AgenticKwargValue::Boolean(flag) => Json::Bool(*flag),
-        AgenticKwargValue::Integer(integer) => Json::Number(Number::from(*integer)),
-        AgenticKwargValue::Text(text) => Json::Text(text.clone()),
-        AgenticKwargValue::Array(items) => Json::List(items.iter().map(kwarg_json).collect()),
-        AgenticKwargValue::Object(entries) => Json::Object(
-            entries
-                .iter()
-                .map(|(key, inner)| (key.clone(), kwarg_json(inner)))
-                .collect(),
-        ),
-    }
 }
 
 // LiteLLM folds the loop's own markers into litellm_metadata: the old entries first, then every marker the follow-up carries

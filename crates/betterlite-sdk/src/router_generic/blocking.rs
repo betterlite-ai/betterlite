@@ -32,6 +32,8 @@ pub(super) async fn blocking_call(
         &messages,
         specific_deployment_name(specific, group),
         request,
+        None,
+        None,
     );
     let deployment = parts
         .completion
@@ -105,6 +107,8 @@ async fn blocking_execute(
         .call(GenericRequest {
             call_type: call.call_type.to_owned(),
             args,
+            logging: None,
+            caller: None,
         })
         .await?;
     call.parts

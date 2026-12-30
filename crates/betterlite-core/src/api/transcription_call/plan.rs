@@ -7,21 +7,25 @@ use betterlite_context::media_optional_params::transcription::{
 };
 use betterlite_context::non_default_params::Params;
 use betterlite_context::non_default_params::filters::{Endpoint, non_default_kwargs};
-use betterlite_context::non_default_params::mapper::DropPolicy;
+use betterlite_context::non_default_params::mapper::{DropPolicy, OptionalParamsMapper};
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::json_value::JsonValue;
+use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::resolution::{
-    ProviderIdentity, ResolutionContext, ResolutionRequest, resolve,
+    ProviderIdentity, ResolutionContext, ResolutionRequest, ResolvedModel, resolve,
 };
+use betterlite_openai::groq_stt::GroqSttMapper;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Number;
-
-use crate::api::resource_sdk_settings::{ResourceSdkRequestOptions, ResourceSdkSettings};
 
 use super::call::TranscriptionCall;
 use super::dispatch::TranscriptionDispatch;
 use super::error::TranscriptionError;
 use super::is_openai_audio_provider;
+
+use crate::api::resource_sdk_settings::live_chains::{LiveChainError, ReadAs, live_value};
+use crate::api::speech_call::service::OpenAiSpeech;
 
 // has_native_transcription_endpoint is true for exactly these two provider configs
 const NATIVE_ENDPOINT_CONFIGS: [AudioTranscriptionConfigTag; 2] = [
@@ -39,7 +43,7 @@ pub(super) struct Plan {
     pub optional_params: Params,
     // the kwargs after atranscription, tags and client were popped, as get_litellm_params sees them
     pub kwargs: Params,
-    pub openai_transport: bool,
+    pub credential_scheme: Option<CredentialScheme>,
 }
 
 pub(super) fn prepare<Dispatch>(
@@ -61,22 +65,18 @@ where
     };
     let resolved = resolve(&request, resolution)?;
     let slug = resolved.provider.slug().to_owned();
-    let config = match &resolved.provider {
-        ProviderIdentity::Known(provider) => {
-            select_transcription_config(&resolved.model, *provider, resolution.catalog, bundled)
-        }
-        ProviderIdentity::Anyscale | ProviderIdentity::Custom(_) => None,
-    };
-    let openai_transport = is_openai_audio_provider(&slug)
-        && !config.is_some_and(|tag| NATIVE_ENDPOINT_CONFIGS.contains(&tag));
+    let config = provider_config(&resolved, resolution, bundled);
     let kwargs = popped_kwargs(call);
     let passed = passed_params(&kwargs, call);
+    let groq = GroqSttMapper {
+        global_drop_params: settings.drop_params.unwrap_or(false),
+    };
     let optional_params = transcription_optional_params(&TranscriptionRequest {
         model: &resolved.model,
         custom_llm_provider: &slug,
         params: &passed,
         drop_policy: drop_policy(settings, call),
-        mapper: dispatch.mapper(&slug, config),
+        mapper: param_mapper(dispatch, &groq, &slug, config),
     })?;
     Ok(Plan {
         model: resolved.model,
@@ -86,7 +86,7 @@ where
         config,
         optional_params,
         kwargs,
-        openai_transport,
+        credential_scheme: credential_scheme(resolved.provider, config),
     })
 }
 
@@ -102,6 +102,8 @@ fn popped_kwargs(call: &TranscriptionCall) -> Params {
 // get_non_default_transcription_params plus the five signature options get_optional_params_transcription reads
 fn passed_params(kwargs: &Params, call: &TranscriptionCall) -> Params {
     let mut passed = non_default_kwargs(kwargs, Endpoint::Transcription);
+    // get_optional_params_transcription consumes this control before collecting provider fields.
+    passed.remove("drop_params");
     passed.insert(
         String::from("language"),
         call.language
@@ -156,24 +158,55 @@ pub(super) const fn bool_value(value: &JsonValue) -> Option<bool> {
     }
 }
 
-// the request scope both credential chains read; only these three fields ever come from the caller
-fn sdk_options(plan: &Plan, api_version: Option<String>) -> ResourceSdkRequestOptions {
-    ResourceSdkRequestOptions {
-        api_base: plan.api_base.clone(),
-        api_version,
-        api_key: plan.api_key.clone(),
-        organization: None,
-        vertex_project: None,
-        vertex_location: None,
-        vertex_credentials: None,
+// get_provider_audio_transcription_config, which only a known provider has
+fn provider_config(
+    resolved: &ResolvedModel,
+    resolution: &ResolutionContext<'_>,
+    bundled: &ModelCatalog,
+) -> Option<AudioTranscriptionConfigTag> {
+    match &resolved.provider {
+        ProviderIdentity::Known(provider) => {
+            select_transcription_config(&resolved.model, *provider, resolution.catalog, bundled)
+        }
+        ProviderIdentity::Anyscale | ProviderIdentity::Custom(_) => None,
     }
 }
 
-// the two branches main selects before any provider config: which one, and the credentials it carries
-#[derive(Clone, Copy)]
+// get_optional_params_transcription runs its hard-wired groq branch before any provider config
+fn param_mapper<'mapper, Dispatch>(
+    dispatch: &'mapper Dispatch,
+    groq: &'mapper GroqSttMapper,
+    slug: &str,
+    config: Option<AudioTranscriptionConfigTag>,
+) -> Option<&'mapper dyn OptionalParamsMapper>
+where
+    Dispatch: TranscriptionDispatch,
+{
+    if slug == "groq" {
+        return Some(groq);
+    }
+    dispatch.mapper(slug, config)
+}
+
 pub(super) enum CredentialScheme {
     Azure,
-    OpenAi,
+    OpenAi(ProviderIdentity),
+}
+
+fn credential_scheme(
+    provider: ProviderIdentity,
+    config: Option<AudioTranscriptionConfigTag>,
+) -> Option<CredentialScheme> {
+    let azure = matches!(
+        provider,
+        ProviderIdentity::Known(ProviderId::Azure | ProviderId::AzureAi)
+    );
+    if azure && config.is_none() {
+        return Some(CredentialScheme::Azure);
+    }
+    let native = config.is_some_and(|tag| NATIVE_ENDPOINT_CONFIGS.contains(&tag));
+    (is_openai_audio_provider(provider.slug()) && !native)
+        .then_some(CredentialScheme::OpenAi(provider))
 }
 
 pub(super) enum BranchCredentials {
@@ -181,13 +214,12 @@ pub(super) enum BranchCredentials {
     OpenAi(OpenAiCredentials),
 }
 
-pub(super) struct OpenAiCredentials {
-    pub api_base: String,
+pub struct OpenAiCredentials {
+    pub api_base: Option<String>,
     pub api_key: Option<SecretString>,
     pub organization: Option<String>,
 }
 
-// the azure key chain never reads AZURE_OPENAI_API_KEY, unlike speech's
 pub(super) struct AzureCredentials {
     pub api_base: Option<String>,
     pub api_version: Option<String>,
@@ -195,85 +227,73 @@ pub(super) struct AzureCredentials {
     pub azure_ad_token: Option<SecretString>,
 }
 
-pub(super) fn credentials(
-    scheme: CredentialScheme,
+pub(super) async fn credentials(
+    scheme: &CredentialScheme,
     plan: &Plan,
     call: &TranscriptionCall,
     settings: &Settings,
-) -> BranchCredentials {
-    let resolved = ResourceSdkSettings::from(settings);
+    secrets: &LiveSecrets,
+) -> Result<BranchCredentials, LiveChainError> {
+    let base = plan.api_base.as_deref();
+    let bases = [base, settings.api_base.as_deref()];
+    let key = plan.api_key.as_ref();
     match scheme {
+        CredentialScheme::OpenAi(provider) => {
+            // A resolved proxy key belongs only to a configured destination.
+            let no_base = bases.into_iter().flatten().all(str::is_empty);
+            let selected = if no_base { call.api_key.as_ref() } else { key };
+            let found = openai_credentials(provider, base, selected, settings, secrets).await?;
+            Ok(BranchCredentials::OpenAi(found))
+        }
         CredentialScheme::Azure => {
-            let options = sdk_options(plan, call.api_version.clone());
-            BranchCredentials::Azure(AzureCredentials {
-                api_base: resolved.azure_base(&options).map(str::to_owned),
-                api_version: resolved.azure_version(&options).map(str::to_owned),
-                api_key: first_secret([
-                    options.api_key.as_ref(),
-                    resolved.api_key.as_ref(),
-                    resolved.azure_key.as_ref(),
-                    resolved.azure_api_key.as_ref(),
-                ]),
-                azure_ad_token: first_secret([
-                    call.azure_ad_token.as_ref(),
-                    resolved.azure_ad_token.as_ref(),
-                ]),
-            })
-        }
-        // the openai branch: api_base, key and organization, each through its own fallback chain
-        CredentialScheme::OpenAi => {
-            let options = sdk_options(plan, None);
-            BranchCredentials::OpenAi(OpenAiCredentials {
-                api_base: resolved.openai_base(&options),
-                api_key: resolved.openai_api_key(&options).cloned(),
-                organization: first_text([
-                    resolved.organization.as_deref(),
-                    resolved.openai_organization.as_deref(),
-                ]),
-            })
+            let read = ReadAs::SecretStr;
+            let versions = [&call.api_version, &settings.api_version].map(Option::as_deref);
+            let token = [call
+                .azure_ad_token
+                .as_ref()
+                .map(SecretString::expose_secret)];
+            let keys = [key, settings.api_key.as_ref(), settings.azure_key.as_ref()];
+            let tiers = keys.map(|tier| tier.map(SecretString::expose_secret));
+            let api_base = live_value(secrets, &bases, &["AZURE_API_BASE"], read).await?;
+            let api_version = live_value(secrets, &versions, &["AZURE_API_VERSION"], read).await?;
+            let azure_ad_token = live_value(secrets, &token, &["AZURE_AD_TOKEN"], read).await?;
+            let api_key = live_value(secrets, &tiers, &["AZURE_API_KEY"], read).await?;
+            Ok(BranchCredentials::Azure(AzureCredentials {
+                api_base: api_base.map(|value| value.expose_secret().to_owned()),
+                api_version: api_version.map(|value| value.expose_secret().to_owned()),
+                api_key,
+                azure_ad_token,
+            }))
         }
     }
 }
 
-fn first_text<const N: usize>(candidates: [Option<&str>; N]) -> Option<String> {
-    candidates
-        .into_iter()
-        .flatten()
-        .find(|value| !value.is_empty())
-        .map(str::to_owned)
-}
-
-fn first_secret<const N: usize>(candidates: [Option<&SecretString>; N]) -> Option<SecretString> {
-    candidates
-        .into_iter()
-        .flatten()
-        .find(|value| !value.expose_secret().is_empty())
-        .cloned()
-}
-
-impl From<&Settings> for ResourceSdkSettings {
-    fn from(settings: &Settings) -> Self {
-        Self {
-            api_base: settings.api_base.clone(),
-            api_version: settings.api_version.clone(),
-            api_key: settings.api_key.clone(),
-            openai_key: settings.openai_key.clone(),
-            azure_key: settings.azure_key.clone(),
-            azure_ad_token: settings.azure_ad_token.clone(),
-            organization: settings.organization.clone(),
-            vertex_project: None,
-            vertex_location: None,
-            openai_base_url: settings.openai_base_url.clone(),
-            openai_api_base: settings.openai_api_base.clone(),
-            openai_api_key: settings.openai_api_key.clone(),
-            openai_organization: settings.openai_organization.clone(),
-            azure_api_base: settings.azure_api_base.clone(),
-            azure_api_version: settings.azure_api_version.clone(),
-            azure_openai_api_key: settings.azure_openai_api_key.clone(),
-            azure_api_key: settings.azure_api_key.clone(),
-            vertexai_project: None,
-            vertexai_location: None,
-            vertexai_credentials: None,
-        }
+pub async fn openai_credentials(
+    provider: &ProviderIdentity,
+    base: Option<&str>,
+    key: Option<&SecretString>,
+    settings: &Settings,
+    secrets: &LiveSecrets,
+) -> Result<OpenAiCredentials, LiveChainError> {
+    let bases = [base, settings.api_base.as_deref()];
+    if !OpenAiSpeech::CREDENTIAL_PROVIDERS.contains(provider) {
+        let keys = [key, settings.api_key.as_ref()];
+        let (api_base, api_key) = OpenAiSpeech::provider_connection(secrets, bases, keys).await?;
+        return Ok(OpenAiCredentials {
+            api_base,
+            api_key,
+            organization: None,
+        });
     }
+    let api_base = OpenAiSpeech::base(secrets, bases).await?;
+    let org = [settings.organization.as_deref()];
+    let organization = live_value(secrets, &org, &["OPENAI_ORGANIZATION"], ReadAs::Secret).await?;
+    let keys = [key, settings.api_key.as_ref(), settings.openai_key.as_ref()];
+    let tiers = keys.map(|tier| tier.map(SecretString::expose_secret));
+    let api_key = live_value(secrets, &tiers, &["OPENAI_API_KEY"], ReadAs::Secret).await?;
+    Ok(OpenAiCredentials {
+        api_base: Some(api_base),
+        api_key,
+        organization: organization.map(|value| value.expose_secret().to_owned()),
+    })
 }

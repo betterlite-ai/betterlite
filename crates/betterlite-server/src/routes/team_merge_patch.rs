@@ -13,7 +13,7 @@ use axum::response::{IntoResponse as _, Response};
 use axum::routing::patch;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::team_repository::repository::{TeamDatabase, TeamRepository};
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
@@ -32,11 +32,11 @@ use tower::Service as _;
 use crate::api::proxy_endpoint_support::{
     CaughtException, FailureFacts, HttpFailure, handle_exception_on_proxy,
 };
-use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::{denial_response, unauthenticated};
 use crate::routes::team_update::routes as team_update_routes;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 
 mod request;
 
@@ -50,7 +50,7 @@ const EXCEPTION: &str = "Exception";
 // The collaborators one PATCH /team/{team_id} request reads, resolved once when the router is built.
 pub(crate) struct TeamMergePatchRouteState {
     server: Arc<ServerState>,
-    store: Option<Arc<PostgresStore>>,
+    stores: Option<RoutedStores>,
     update: Router,
 }
 
@@ -59,7 +59,7 @@ impl TeamMergePatchRouteState {
     fn build(state: &Arc<ServerState>) -> Self {
         Self {
             server: Arc::clone(state),
-            store: cli_writer_store(state),
+            stores: routed_stores(state),
             // the concrete B806 executor lives behind its own router, which this adapter calls in process
             update: team_update_routes(state),
         }
@@ -99,7 +99,7 @@ async fn merge_patch(
         litellm_changed_by: changed_by.as_deref(),
     };
     let effects = MergeEffects {
-        store: state.store.as_deref(),
+        stores: state.stores.as_ref(),
         update: &state.update,
         context: &context,
     };
@@ -151,7 +151,7 @@ fn failure_response(state: &TeamMergePatchRouteState, error: TeamMergePatchError
 }
 
 struct MergeEffects<'state> {
-    store: Option<&'state PostgresStore>,
+    stores: Option<&'state RoutedStores>,
     update: &'state Router,
     context: &'state AuthContext,
 }
@@ -160,21 +160,21 @@ struct MergeEffects<'state> {
 #[async_trait]
 impl TeamMergePatchEffects for MergeEffects<'_> {
     fn database_connected(&self) -> bool {
-        self.store.is_some()
+        self.stores.is_some()
     }
 
     async fn find_team_metadata(
         &self,
         team_id: &str,
     ) -> Result<Option<JsonData>, TeamMergePatchError> {
-        let Some(database) = self.store else {
+        let Some(database) = self.stores else {
             return Err(TeamMergePatchError::failure(None, DB_NOT_CONNECTED_ERROR));
         };
         // LiteLLM's _team_db reads through the client's db handle, not the writer
         let repository = TeamRepository {
             database: TeamDatabase {
-                db: database,
-                writer_db: database,
+                db: database.read_target(),
+                writer_db: database.writer.as_ref(),
             },
             use_writer: false,
         };

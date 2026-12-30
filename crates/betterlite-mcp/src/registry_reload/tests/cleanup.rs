@@ -1,38 +1,31 @@
 #[tokio::test]
 async fn cleanup_removes_openapi_tools_by_prefix_and_owned_mapping_rows() {
+    use super::registration::OpenApiRegistration as _;
     let fixture = test_fixture();
-    let subject = server(
-        r#"{"server_id":"srv-1","name":"Server One","transport":"http","spec_path":"/spec.json","alias":"Prefix One"}"#,
+    let mut subject = server(
+        r#"{"server_id":"srv-1","name":"Server One","transport":"http","url":"https://api.test","alias":"Prefix One"}"#,
     );
-    fixture
-        .tools
-        .seed_tools(&["Prefix_One-echo", "Prefix_One", "Other-echo"]);
-    {
-        let mut owners = fixture.owners.write().unwrap();
-        owners
-            .mapping
-            .insert(String::from("echo"), String::from("Prefix One"));
-        owners
-            .mapping
-            .insert(String::from("Prefix_One-echo"), String::from("Prefix One"));
-        owners
-            .mapping
-            .insert(String::from("bare"), String::from("Prefix_One"));
-        owners
-            .mapping
-            .insert(String::from("named"), String::from("Server One"));
-        owners
-            .mapping
-            .insert(String::from("other"), String::from("Other"))
-    };
+    subject.fields.spec_path = Some(corpus("petstore.json"));
+    fixture.put_db_server(subject.clone()).await;
     let builder = fixture.builder();
     let mutator = fixture.mutator(&builder);
+    assert!(mutator.register_openapi_tools(&subject).await.unwrap());
+    assert!(fixture.tools.tools().contains("Prefix_One-listpets"));
+    fixture
+        .tools
+        .seed_tools(&["Prefix_One-extra", "Prefix_One", "Other-echo"]);
+    fixture.owners.write().unwrap().mapping.extend([
+        (String::from("echo"), String::from("Prefix One")),
+        (String::from("Prefix_One-echo"), String::from("Prefix One")),
+        (String::from("bare"), String::from("Prefix_One")),
+        (String::from("named"), String::from("Server One")),
+        (String::from("other"), String::from("Other")),
+    ]);
     mutator.cleanup_tool_routing_artifacts(&subject);
-    assert_eq!(fixture.tools.unregistered(), strings(&["Prefix_One-"]));
-    let tools = fixture.tools.tools();
-    assert!(tools.contains("Prefix_One"));
-    assert!(tools.contains("Other-echo"));
-    assert!(!tools.contains("Prefix_One-echo"));
+    assert_eq!(
+        fixture.tools.tools(),
+        BTreeSet::from_iter(strings(&["Prefix_One-extra", "Prefix_One", "Other-echo"]))
+    );
     assert_eq!(fixture.caches.invalidated(), strings(&["srv-1"]));
     let mapping = fixture.owners.read().unwrap().mapping.clone();
     assert_eq!(
@@ -57,8 +50,10 @@ async fn cleanup_skips_unregister_without_spec_path() {
     let builder = fixture.builder();
     let mutator = fixture.mutator(&builder);
     mutator.cleanup_tool_routing_artifacts(&subject);
-    assert!(fixture.tools.unregistered().is_empty());
-    assert!(fixture.tools.tools().contains("Prefix_One-echo"));
+    assert_eq!(
+        fixture.tools.tools(),
+        BTreeSet::from(["Prefix_One-echo".to_owned()])
+    );
     assert!(fixture.owners.read().unwrap().mapping.is_empty());
     assert_eq!(fixture.caches.invalidated(), strings(&["srv-1"]));
 }
@@ -81,8 +76,10 @@ async fn cleanup_skips_unregister_without_a_prefix() {
     let builder = fixture.builder();
     let mutator = fixture.mutator(&builder);
     mutator.cleanup_tool_routing_artifacts(&subject);
-    assert!(fixture.tools.unregistered().is_empty());
-    assert!(fixture.tools.tools().contains("anything"));
+    assert_eq!(
+        fixture.tools.tools(),
+        BTreeSet::from(["anything".to_owned()])
+    );
     assert_eq!(fixture.owners.read().unwrap().mapping.len(), 2);
     assert_eq!(fixture.caches.invalidated(), strings(&[""]));
 }
@@ -107,4 +104,393 @@ async fn cleanup_owned_mapping_values_lists_prefixes_and_name() {
     .into_iter()
     .collect();
     assert_eq!(owned, expected);
+}
+
+use super::cleanup::{ConfigOrigin, server_names};
+use super::ports::StagedTools;
+use super::registration::secret_map;
+use crate::server_record::ServerFields;
+use betterlite_db::mcp_stored_contracts::MCPAuth;
+use rstest::rstest;
+
+#[rstest]
+#[case::name(|fields: &mut ServerFields| fields.name = "renamed".to_owned())]
+#[case::server_name(|fields: &mut ServerFields| fields.server_name = Some("secondary".to_owned()))]
+#[case::spec_path(|fields: &mut ServerFields| fields.spec_path = Some("replacement.json".to_owned()))]
+#[case::url(|fields: &mut ServerFields| fields.url = Some("https://replacement.test".to_owned()))]
+#[case::auth_type(|fields: &mut ServerFields| fields.auth_type = Some(MCPAuth::BearerToken))]
+#[case::token(|fields: &mut ServerFields| fields.authentication_token = serde_json::from_str(r#""fixture-token""#).unwrap())]
+#[case::token_header(|fields: &mut ServerFields| fields.upstream_token_header = Some("X-Key".to_owned()))]
+#[case::static_headers(|fields: &mut ServerFields| {
+    fields.static_headers = Some(BTreeMap::from([("X-Tenant".to_owned(), "other".to_owned())]));
+})]
+#[case::removed_headers(|fields: &mut ServerFields| fields.static_headers = None)]
+fn admin_openapi_identity(#[case] change: fn(&mut ServerFields)) {
+    let mut docs = server(
+        r#"{"server_id":"id","name":"docs","transport":"http","url":"https://docs.test","spec_path":"openapi.json","static_headers":{"X-Tenant":"first"}}"#,
+    );
+    let origin = ConfigOrigin::from_fields(&docs.fields, Some(&docs.fields.name));
+    assert!(origin == ConfigOrigin::from_fields(&docs.fields, Some(&docs.fields.name)));
+    change(&mut docs.fields);
+    assert!(origin != ConfigOrigin::from_fields(&docs.fields, Some(&docs.fields.name)));
+}
+
+#[test]
+fn origin_headers_hide_values() {
+    let raw = BTreeMap::from([("X-Tenant".to_owned(), "private-tenant".to_owned())]);
+    let headers = secret_map(&raw);
+    assert!(headers.contains_key("X-Tenant"));
+    assert!(!format!("{headers:?}").contains("private-tenant"));
+}
+
+#[tokio::test]
+async fn config_checks_upstream_headers() {
+    let fixture = test_fixture();
+    let mut docs = server(
+        r#"{"server_id":"id","name":"docs","server_name":"docs","url":"https://docs.test","transport":"http","spec_path":"openapi.json","static_headers":{"X-Tenant":"first"}}"#,
+    );
+    let entries = serde_json::from_str(
+        r#"{"docs":{"server_id":"id","url":"https://docs.test","spec_path":"openapi.json","static_headers":{"X-Tenant":"first"},"upstream_token_header":" "}}"#,
+    )
+    .unwrap();
+    let source = ConfigOrigin::from_config(&entries, None).pop().unwrap();
+    fixture.put_config_server(docs.clone()).await;
+    let held = fixture.registry.read().await;
+    assert!(source.installed(&held, "id"));
+    assert!(!source.installed(&held, "missing"));
+    drop(held);
+    docs.fields.static_headers = Some(BTreeMap::from([(
+        "X-Tenant".to_owned(),
+        "other".to_owned(),
+    )]));
+    fixture.put_config_server(docs.clone()).await;
+    let replacement = fixture.registry.read().await;
+    assert!(!source.installed(&replacement, "id"));
+    drop(replacement);
+    docs.fields.static_headers = None;
+    fixture.put_config_server(docs).await;
+    let removed = fixture.registry.read().await;
+    assert!(!source.installed(&removed, "id"));
+}
+
+#[tokio::test]
+async fn removal_preserves_listing() {
+    let fixture = test_fixture();
+    let registry = &fixture.tools.registry;
+    fixture.tools.seed_tools(&["shared-listpetsfull", "other"]);
+    let builder = fixture.builder();
+    let mutator = fixture.mutator(&builder);
+    let mut writer = row(PLAIN_ROW);
+    writer.alias = Some("shared".to_owned());
+    writer.spec_path = Some(corpus("petstore.json"));
+    mutator.add(&writer).await.unwrap();
+    assert!(registry.get_tool("shared-listpets").is_some());
+    mutator.remove(&writer).await;
+    fixture.settle().await;
+    let listed: Vec<_> = registry
+        .list_tools(None)
+        .into_iter()
+        .map(|tool| tool.name)
+        .collect();
+    assert_eq!(listed, strings(&["shared-listpetsfull", "other"]));
+}
+
+#[tokio::test]
+async fn discovery_precedes_route_replay() {
+    let fixture = test_fixture();
+    fixture
+        .put_config_server(server(
+            r#"{"server_id":"z","name":"zulu","alias":"zulu","transport":"http"}"#,
+        ))
+        .await;
+    fixture
+        .put_config_server(server(
+            r#"{"server_id":"a","name":"alpha","alias":"alpha","transport":"http"}"#,
+        ))
+        .await;
+    let live = fixture.registry.read().await;
+    let tools = ToolRegistry::default();
+    let mut registrations = Registrations::default();
+    let specs = StagedTools::from([
+        ("z".to_owned(), operation_handler("zulu", "read")),
+        ("a".to_owned(), operation_handler("alpha", "read")),
+    ]);
+    let mut owners = ToolOwners::default();
+    let config = ToolChange::Configure(specs, server_names(&live, &fixture.prefixes));
+    registrations.publish(config, &tools, &mut owners);
+    assert_eq!(owners.mapping["read"], "alpha");
+    owners.mapping.insert("read".to_owned(), "zulu".to_owned());
+    let reload = || ToolChange::Reload(StagedTools::new(), server_names(&live, &fixture.prefixes));
+    registrations.publish(reload(), &tools, &mut owners);
+    assert_eq!(owners.mapping["read"], "zulu");
+    owners.mapping.clear();
+    registrations.publish(reload(), &tools, &mut owners);
+    assert_eq!(owners.mapping["read"], "alpha");
+}
+
+#[tokio::test]
+async fn retired_operation_loses_routes() {
+    let fixture = test_fixture();
+    fixture
+        .put_db_server(server(
+            r#"{"server_id":"row","name":"docs","alias":"docs","transport":"http"}"#,
+        ))
+        .await;
+    let live = fixture.registry.read().await;
+    let mut registrations = Registrations::default();
+    let tools = ToolRegistry::default();
+    let mut owners = ToolOwners::default();
+    owners.mapping.insert("read".to_owned(), "old".to_owned());
+    let row_tools = operation_handler("docs", "read");
+    let install = |spec| {
+        ToolChange::Install(
+            "row".to_owned(),
+            spec,
+            server_names(&live, &fixture.prefixes),
+        )
+    };
+    registrations.publish(install(row_tools), &tools, &mut owners);
+    assert_eq!(owners.mapping["read"], "docs");
+    assert_eq!(owners.mapping["docs-read"], "docs");
+    owners
+        .mapping
+        .insert("read".to_owned(), "remote".to_owned());
+    registrations.publish(install(ServerTools::default()), &tools, &mut owners);
+    assert_eq!(owners.mapping["read"], "remote");
+    assert!(!owners.mapping.contains_key("docs-read"));
+}
+
+fn operation_handler(owner: &str, bare: &str) -> ServerTools {
+    let name = format!("{owner}-{bare}");
+    let tool = LocalTool {
+        name: name.clone(),
+        description: owner.to_owned(),
+        input_schema: Object::new(),
+        handler: Arc::new(Uncalled),
+    };
+    ServerTools::from([(name, Arc::new(tool))])
+}
+
+#[tokio::test]
+async fn replacement_ids_replay_routes() {
+    let fixture = test_fixture();
+    let mut live = fixture.registry.write().await;
+    let mut registrations = Registrations::default();
+    let tools = ToolRegistry::default();
+    let mut owners = ToolOwners::default();
+    let mut replace = |archive: &str, foo: &str, reverse: bool| {
+        let mut archive_row =
+            server(r#"{"server_id":"a","alias":"archive","name":"archive","transport":"http"}"#);
+        let mut foo_row =
+            server(r#"{"server_id":"f","alias":"foo","name":"foo","transport":"http"}"#);
+        archive_row.fields.server_id = archive.to_owned();
+        foo_row.fields.server_id = foo.to_owned();
+        let mut rows = [
+            (archive_row, operation_handler("archive", "foo-read")),
+            (foo_row, operation_handler("foo", "read")),
+        ];
+        if reverse {
+            rows.reverse();
+        }
+        let (servers, specs) = rows
+            .into_iter()
+            .map(|(record, spec)| {
+                let id = record.fields.server_id.clone();
+                ((id.clone(), record), (id, spec))
+            })
+            .unzip();
+        live.db_servers = servers;
+        let change = ToolChange::Reload(specs, server_names(&live, &fixture.prefixes));
+        registrations.publish(change, &tools, &mut owners);
+        let installed = tools.get_tool("foo-read").unwrap();
+        assert_eq!(installed.name, "foo-read");
+        assert_eq!(installed.description, owners.mapping["foo-read"]);
+        installed.description
+    };
+    assert_eq!(replace("a1", "f1", false), "foo");
+    assert_eq!(replace("a1", "f1", true), "foo");
+    assert_eq!(replace("a2", "f2", true), "archive");
+}
+
+#[tokio::test]
+async fn unshadow_keeps_discovery() {
+    let fixture = test_fixture();
+    fixture
+        .put_config_server(server(
+            r#"{"server_id":"id","name":"Manual Pages","alias":"docs","transport":"http"}"#,
+        ))
+        .await;
+    let remote =
+        server(r#"{"server_id":"other","name":"remote","alias":"remote","transport":"http"}"#);
+    fixture.put_config_server(remote).await;
+    let mut live = fixture.registry.write().await;
+    let mut registrations = Registrations::default();
+    let tools = ToolRegistry::default();
+    let mut owners = ToolOwners {
+        mapping: BTreeMap::from([("read".to_owned(), "remote".to_owned())]),
+    };
+    let specs = StagedTools::from([("id".to_owned(), operation_handler("docs", "read"))]);
+    let config = ToolChange::Configure(specs, server_names(&live, &fixture.prefixes));
+    let reload = |state: &ServerRegistry| {
+        ToolChange::Reload(StagedTools::new(), server_names(state, &fixture.prefixes))
+    };
+    registrations.publish(config, &tools, &mut owners);
+    assert_eq!(owners.mapping["read"], "docs");
+    owners
+        .mapping
+        .insert("index".to_owned(), "Manual Pages".to_owned());
+    let override_row =
+        server(r#"{"server_id":"id","name":"shadow","alias":"shadow","transport":"http"}"#);
+    live.db_servers.insert("id".to_owned(), override_row);
+    registrations.publish(reload(&live), &tools, &mut owners);
+    assert!(!owners.mapping.contains_key("read"));
+    assert!(!owners.mapping.contains_key("index"));
+    owners
+        .mapping
+        .insert("read".to_owned(), "remote".to_owned());
+    live.db_servers.clear();
+    registrations.publish(reload(&live), &tools, &mut owners);
+    assert_eq!(owners.mapping["read"], "remote");
+    assert_eq!(owners.mapping["docs-read"], "docs");
+}
+
+#[tokio::test]
+async fn no_safe_identifier_hides_tool() {
+    let fixture = test_fixture();
+    let mut blocker = server(
+        r#"{"server_id":"first","name":"shared","alias":"shared","server_name":"writer","transport":"http"}"#,
+    );
+    blocker.fields.short_prefix = Some(compute_short_server_prefix("writer", 0).unwrap());
+    fixture.put_config_server(blocker).await;
+    let mut writer = row(PLAIN_ROW);
+    writer.server_id = "writer".to_owned();
+    writer.alias = Some("shared".to_owned());
+    writer.spec_path = Some(corpus("petstore.json"));
+    fixture.rows.set(vec![writer]);
+    let builder = fixture.builder();
+    fixture
+        .mutator(&builder)
+        .reload_and_prune_owners()
+        .await
+        .unwrap();
+    fixture.settle().await;
+    assert!(!fixture.tools.tools().contains("shared-listpets"));
+    let owners = fixture.owners.read().unwrap();
+    assert!(!owners.mapping.contains_key("shared-listpets"));
+    assert!(!owners.mapping.contains_key("listpets"));
+}
+
+#[tokio::test]
+async fn relabel_preserves_discovery() {
+    let fixture = test_fixture();
+    fixture
+        .put_config_server(server(
+            r#"{"server_id":"live","name":"remote","alias":"remote","transport":"http"}"#,
+        ))
+        .await;
+    let mut blocker = row(PLAIN_ROW);
+    blocker.alias = Some("bar".to_owned());
+    blocker.server_name = Some("foo".to_owned());
+    let mut survivor = row(PLAIN_ROW);
+    survivor.server_id = "reader".to_owned();
+    survivor.alias = Some("foo".to_owned());
+    survivor.spec_path = Some(corpus("petstore.json"));
+    let builder = fixture.builder();
+    let mutator = fixture.mutator(&builder);
+    fixture.rows.set(vec![blocker, survivor.clone()]);
+    mutator.reload().await.unwrap();
+    fixture.settle().await;
+    {
+        let mut owners = fixture.owners.write().unwrap();
+        assert_ne!(owners.mapping["foo-listpets"], "foo");
+        owners
+            .mapping
+            .insert("listpets".to_owned(), "remote".to_owned())
+    };
+    fixture.rows.set(vec![survivor]);
+    mutator.reload().await.unwrap();
+    fixture.settle().await;
+    let owners = fixture.owners.read().unwrap();
+    assert_eq!(owners.mapping["foo-listpets"], "foo");
+    assert_eq!(owners.mapping["listpets"], "remote");
+}
+
+#[tokio::test]
+async fn restored_full_name_wins() {
+    let fixture = test_fixture();
+    let primary =
+        server(r#"{"server_id":"first","name":"shared","alias":"shared","transport":"http"}"#);
+    let mut secondary = primary.clone();
+    secondary.fields.server_id = "second".to_owned();
+    fixture.put_config_server(primary).await;
+    fixture.put_config_server(secondary).await;
+    let mut live = fixture.registry.write().await;
+    let mut registrations = Registrations::default();
+    let tools = ToolRegistry::default();
+    let mut owners = ToolOwners::default();
+    let first = operation_handler("shared", "read");
+    let second = operation_handler("shared", "read");
+    let original = Arc::clone(&second["shared-read"].handler);
+    let specs = StagedTools::from([("first".to_owned(), first), ("second".to_owned(), second)]);
+    let change = ToolChange::Configure(specs, server_names(&live, &fixture.prefixes));
+    registrations.publish(change, &tools, &mut owners);
+    let label = owners.mapping["shared-read"].clone();
+    assert_ne!(label, "shared");
+    let row = server(r#"{"server_id":"second","name":"other","transport":"http"}"#);
+    live.db_servers.insert("second".to_owned(), row);
+    let reload = |state: &ServerRegistry| {
+        ToolChange::Reload(StagedTools::new(), server_names(state, &fixture.prefixes))
+    };
+    registrations.publish(reload(&live), &tools, &mut owners);
+    assert_eq!(owners.mapping["read"], "shared");
+    assert_eq!(owners.mapping["shared-read"], "shared");
+    let backup = tools.get_tool("shared-read").unwrap();
+    assert!(!Arc::ptr_eq(&original, &backup.handler));
+    live.db_servers.clear();
+    registrations.publish(reload(&live), &tools, &mut owners);
+    assert_eq!(owners.mapping["read"], label);
+    assert_eq!(owners.mapping["shared-read"], label);
+    let restored = tools.get_tool("shared-read").unwrap();
+    assert!(Arc::ptr_eq(&original, &restored.handler));
+}
+
+#[tokio::test]
+async fn reversed_rows_keep_handler() {
+    let mut tasks = JoinSet::new();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let app = Router::new().route(
+        "/spec.json",
+        get(|| async { r#"{"paths":{"/tool":{"get":{"operationId":"read"}}}}"# }),
+    );
+    tasks.spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let fixture = test_fixture();
+    let builder = fixture.builder();
+    let mutator = fixture.mutator(&builder);
+    let shared = |id: &str| {
+        let mut entry = row(PLAIN_ROW);
+        entry.server_id = id.to_owned();
+        entry.url = Some(format!("https://{id}.test"));
+        entry.alias = Some("shared".to_owned());
+        entry.spec_path = Some(format!("http://{address}/spec.json"));
+        entry
+    };
+    let verify = || {
+        let held = fixture.tools.registrations.lock().unwrap();
+        let winning = &held.database["second"]["shared-read"];
+        let installed = fixture.tools.registry.get_tool("shared-read").unwrap();
+        assert!(Arc::ptr_eq(&winning.handler, &installed.handler));
+        let owners = fixture.owners.read().unwrap();
+        assert_eq!(owners.mapping["read"], owners.mapping["shared-read"]);
+        owners.mapping["read"].clone()
+    };
+    fixture.rows.set(vec![shared("first"), shared("second")]);
+    mutator.reload().await.unwrap();
+    fixture.settle().await;
+    assert_ne!(verify(), "shared");
+    fixture.rows.set(vec![shared("second"), shared("first")]);
+    mutator.reload().await.unwrap();
+    fixture.settle().await;
+    assert_eq!(verify(), "shared");
+    tasks.shutdown().await;
 }

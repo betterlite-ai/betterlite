@@ -31,6 +31,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -40,15 +41,17 @@ use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use crate::api::anthropic_messages_routes::key::MessagesKey;
-use crate::api::responses_routes::processing::Admission;
+use crate::app::inference::route_pre_call::tests::standalone::Admission;
 use crate::auth::auth_identity::AuthContext;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::rewrites::CliOverrides;
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call_step::{PreCall, PreCallInput, PreCallOutput, PreCallSettings, PreCallStep};
+use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
+use crate::pre_call_step::{PreCallSettings, PreCallStep};
 use crate::request_form::decode_request_form;
 use crate::server::chat_setup::chat_executor;
 
+use super::operations::tests::offline_setup;
 use super::success::ImageHooks;
 use super::{ImageCalls, ImageState, mount};
 
@@ -236,13 +239,15 @@ fn apply_mutation(mutation: &Mutation, data: &mut JsonMap) {
 }
 
 fn step(config: &Config, model_defaults: ModelDefaults) -> PreCallStep<MessagesKey> {
-    PreCallStep::<MessagesKey>::standalone(PreCallSettings {
+    let settings = PreCallSettings {
         fallback_errors: config.sections.fallback_errors.clone(),
         pre_call: config.sections.pre_call.clone(),
         overrides: CliOverrides::default(),
         user_model: None,
         model_defaults,
-    })
+    };
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
+    PreCallStep::<MessagesKey>::standalone(settings, Arc::new(redactor))
 }
 
 fn recorder(config: &Config, defaults: ModelDefaults, events: &Events) -> RecordingPreCall {
@@ -337,7 +342,10 @@ impl Fixture {
         let state_hooks: Arc<dyn ImageHooks> = Arc::<RecordingHooks>::clone(&hooks);
         let deployments = executor.deployments.clone();
         let state = Arc::new(ImageState {
-            calls: Arc::new(ImageCalls { executor }),
+            calls: Arc::new(ImageCalls {
+                executor,
+                generation: offline_setup(config, BTreeMap::new()),
+            }),
             dispatch: Arc::new(Dispatch::new(
                 deployments,
                 Arc::new(NoRules),

@@ -1,0 +1,13 @@
+id: B10691
+milestone: R2 bug fixes
+title: Use the live Vertex catalog for file metadata and batch lists, and inject the batch timezone and display ID generator
+status: todo
+depends_on: [B034]
+file: tasks/B10691-vertex-live-catalog.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

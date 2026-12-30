@@ -251,6 +251,7 @@ fn the_listing_timeout_comes_from_the_mcp_tool_helper_settings() {
     let configured = McpToolHelperSettings {
         client_timeout: 60.0_f64,
         tool_listing_timeout: 12.0_f64,
+        default_sampling_model: None,
     };
     assert_eq!(
         ResourceSettings::from_config(&configured)
@@ -265,6 +266,7 @@ fn an_invalid_listing_timeout_is_a_deadline_error() {
     let settings = McpToolHelperSettings {
         client_timeout: 60.0_f64,
         tool_listing_timeout: -1.0_f64,
+        default_sampling_model: None,
     };
     let error = ResourceSettings::from_config(&settings).unwrap_err();
     assert!(matches!(error, DeadlineError::ListingTimeout { .. }));

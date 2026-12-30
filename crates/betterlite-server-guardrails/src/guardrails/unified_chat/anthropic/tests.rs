@@ -16,7 +16,7 @@ use rstest::rstest;
 use super::{AnthropicTranslation, AnthropicTranslationError};
 use crate::guardrails::anthropic_translation::process_stream::error::ProcessStreamError;
 use crate::guardrails::unified_chat::tests::support::{
-    FakeGuardrail, FixedStamp, context, items, nested, object, other_stamp, stamp, text_at,
+    FakeGuardrail, FixedStamp, cache, context, items, nested, object, other_stamp, stamp, text_at,
     texts_reply, value,
 };
 
@@ -151,7 +151,7 @@ fn adapter_anthropic_post_call_hook_keeps_a_response_it_cannot_translate() {
 
 #[test]
 fn adapter_anthropic_structured_messages_keep_the_trait_default() {
-    let messages = translation().get_structured_messages(&object(REQUEST));
+    let messages = translation().get_structured_messages(&object(REQUEST), &cache());
     assert!(messages.is_none());
 }
 

@@ -14,6 +14,7 @@ pub const ALIAS_PATTERN_PATH: &str = "litellm_settings.key_alias_pattern";
 pub const VALIDATION_PATH: &str = "litellm_settings.enable_key_alias_format_validation";
 pub const UPDATE_HOOK_PATH: &str = "general_settings.custom_key_update";
 pub const POLICY_HOOK_PATH: &str = "general_settings.custom_key_policy";
+pub const GENERATE_HOOK_PATH: &str = "general_settings.custom_key_generate";
 pub const ALIAS_MAX_LENGTH: usize = 255;
 pub const BUILTIN_ALIAS_PATTERN: &str = r"^[a-zA-Z0-9][a-zA-Z0-9_\-/\.@]{0,253}[a-zA-Z0-9]$";
 pub const BUILTIN_ALIAS_MESSAGE: &str = "Invalid key_alias format. Must be 2-255 characters, start/end with alphanumeric, and only contain a-zA-Z0-9_-/.@.";
@@ -41,6 +42,8 @@ pub struct RawGeneral {
     pub update_hook: Option<JsonValue>,
     #[serde(default, rename = "custom_key_policy")]
     pub policy_hook: Option<JsonValue>,
+    #[serde(default, rename = "custom_key_generate")]
+    pub generate_hook: Option<JsonValue>,
 }
 
 #[derive(Debug, Clone)]
@@ -99,6 +102,7 @@ pub struct Settings {
     pub alias_pattern: Option<AliasPattern>,
     pub update_hook: Option<String>,
     pub policy_hook: Option<String>,
+    pub generate_hook: Option<String>,
 }
 
 impl Settings {
@@ -223,11 +227,13 @@ impl Section for Raw {
             .flatten();
         let update_hook = hook_string(self.general.update_hook, UPDATE_HOOK_PATH, lookup)?;
         let policy_hook = hook_string(self.general.policy_hook, POLICY_HOOK_PATH, lookup)?;
+        let generate_hook = hook_string(self.general.generate_hook, GENERATE_HOOK_PATH, lookup)?;
         Ok(Settings {
             alias_format_validation,
             alias_pattern,
             update_hook,
             policy_hook,
+            generate_hook,
         })
     }
 }

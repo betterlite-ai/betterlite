@@ -117,6 +117,7 @@ pub(crate) fn chat(model: &str, optional: Object, credentials: Credentials) -> C
         credentials,
         stream: None,
         supplied: None,
+        openai_system_messages_first: false,
     }
 }
 

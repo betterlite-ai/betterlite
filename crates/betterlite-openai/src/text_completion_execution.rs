@@ -1,52 +1,56 @@
+use std::mem::take;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use ::http::HeaderMap;
+use betterlite_config::sections::agent_host_settings::Settings;
 use betterlite_error::dispatch::{DispatchInput, RawException, RawExceptionBody, dispatch};
-use betterlite_error::envelope::WireField;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_models::source::CatalogStore;
+use betterlite_models::source::derived::CatalogDerived;
 use betterlite_redact::secret::Redactor;
 use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
 use serde_json::Value;
-use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 use crate::chat::deployment::ChatDeployment;
 use crate::completion_chat_bridge::CompletionEndpoint;
+use crate::fireworks_ai_text_completion::extra_body::map_extra_body_params;
+use crate::fireworks_ai_text_completion::request::project_completion_request;
 use crate::text_completion_policy::transform_completion_request;
-use crate::text_completion_request::{CompletionPrompt, CompletionRequest, PromptRefusal};
+use crate::text_completion_request::CompletionRequest;
 use crate::text_completion_response::CompletionResponse;
 use crate::text_completion_transport::call::{
     TextCompletionOutcome, TextCompletionReply, TextCompletionRequest as TransportRequest,
 };
 use crate::text_completion_transport::error::TextCompletionFailure;
 use crate::text_completion_transport::logging::CompletionLogger;
+use crate::text_completion_transport::logging::SecretHeaders;
 use crate::text_completion_transport::sdk::{SdkError, StatusError};
 use crate::text_completion_transport::stream::CompletionStream;
 use crate::text_completion_transport::{TextCompletionConfigs, TextCompletionTransport};
+use crate::together_ai_completion;
 
 use self::catalog::{CompletionCatalog, CompletionRoute, route_for};
-use self::failure::{CompletionFailure, INTERNAL_ERROR, transport_failure};
+use self::failure::PreparationError;
+use self::failure::{CompletionFailure, INTERNAL_ERROR, exception_text, transport_failure};
 use self::http::{HttpCompletionConstructor, UpstreamFacts};
+use self::request::prepared::{PreparedOptions, PreparedText};
+use self::request::{fim_request, transport_request};
 
 pub mod catalog;
 pub mod failure;
 pub mod http;
 pub mod log;
+pub mod request;
 mod tests;
 
-const MISSING_PROMPT: &str =
-    "Unmapped prompt format. The prompt must be a string, a list of strings or token ids.";
-
-const INVALID_REQUEST_ERROR: &str = "invalid_request_error";
-
-// main.py's text completion switch reaches these four provider tags, all sharing the one transform
+// main.py's text completion switch reaches these four provider tags; Together and Fireworks run their own configs
 const TRANSFORMS: TextCompletionConfigs = TextCompletionConfigs {
     open_ai: transform_completion_request,
-    fireworks_ai: transform_completion_request,
-    together_ai: transform_completion_request,
+    fireworks_ai: project_completion_request,
+    together_ai: together_ai_completion::transform_completion_request,
     text_completion_inception: transform_completion_request,
 };
 
@@ -69,33 +73,42 @@ pub struct CompletionStreamAnswer {
 
 pub struct CompletionExecutor {
     pub client: ProxiedClient,
-    pub bundled_catalog: Arc<ModelCatalog>,
-    pub catalog: OnceCell<CompletionCatalog>,
+    // each route reads the chat and text sets grown over every map this store has held
+    pub model_cost: Arc<CatalogStore>,
+    pub catalog: CatalogDerived<CompletionCatalog>,
 }
 
 pub struct CompletionSend<'call> {
     pub deployment: &'call ChatDeployment,
-    pub request: TransportRequest,
+    pub request: PreparedText,
     pub streamed: bool,
     pub redactor: &'call Redactor,
     pub logger: &'call mut (dyn CompletionLogger + Send),
 }
 
 impl CompletionExecutor {
-    pub async fn endpoint(&self, deployment: &ChatDeployment) -> CompletionEndpoint {
-        if matches!(self.route(deployment).await, CompletionRoute::Text { .. }) {
+    #[must_use]
+    pub fn new(client: ProxiedClient, model_cost: Arc<CatalogStore>) -> Self {
+        Self {
+            client,
+            model_cost,
+            catalog: CatalogDerived::default(),
+        }
+    }
+
+    #[must_use]
+    pub fn endpoint(&self, deployment: &ChatDeployment) -> CompletionEndpoint {
+        if matches!(self.route(deployment), CompletionRoute::Text { .. }) {
             CompletionEndpoint::Text
         } else {
             CompletionEndpoint::Chat
         }
     }
 
-    async fn route(&self, deployment: &ChatDeployment) -> CompletionRoute {
-        let bundled = self
-            .catalog
-            .get_or_init(async || CompletionCatalog::new(&self.bundled_catalog))
-            .await;
-        route_for(deployment, bundled)
+    fn route(&self, deployment: &ChatDeployment) -> CompletionRoute {
+        let snapshot = self.model_cost.load();
+        let sets = self.catalog.get(&snapshot, CompletionCatalog::grown);
+        route_for(deployment, &sets)
     }
 
     // main.py's switch: a non-chat OpenAI model goes to the text-completion-openai identity
@@ -104,41 +117,69 @@ impl CompletionExecutor {
         deployment: &ChatDeployment,
         request: &CompletionRequest,
         streamed: bool,
-    ) -> Result<TransportRequest, CompletionFailure> {
-        let route = self.route(deployment).await;
-        let CompletionRoute::Text { model } = &route else {
-            return Err(CompletionFailure::route(&route));
+        agent_hosts: &Settings,
+    ) -> Result<PreparedText, CompletionFailure> {
+        self.prepare_text(deployment, request, agent_hosts, (streamed, None))
+            .await
+            .map_err(|error| match error {
+                PreparationError::Unsupported(_) | PreparationError::Together(_) => {
+                    CompletionFailure::new(400, Some(request::UNSET_TYPE), error.to_string())
+                }
+                PreparationError::Request(failure) => failure,
+            })
+    }
+
+    pub async fn prepare_text(
+        &self,
+        deployment: &ChatDeployment,
+        input: &CompletionRequest,
+        agent_hosts: &Settings,
+        (streamed, prepared): (bool, Option<&PreparedOptions>),
+    ) -> Result<PreparedText, PreparationError> {
+        let snapshot = self.model_cost.load();
+        let sets = self.catalog.get(&snapshot, CompletionCatalog::grown);
+        let route = route_for(deployment, &sets);
+        let CompletionRoute::Text { model, provider } = &route else {
+            return Err(PreparationError::Request(CompletionFailure::route(&route)));
         };
-        let mut built = transport_request(deployment, request, model)?;
-        if streamed {
-            built
-                .optional_params
-                .insert(String::from("stream"), Value::Bool(true));
+        let mut request = transport_request(deployment, input, model)?;
+        if *provider == ProviderId::TextCompletionInception {
+            fim_request(&mut request, input, agent_hosts)?;
         }
-        Ok(built)
+        let PreparedOptions { params, headers } = if let Some(options) = prepared {
+            options.clone()
+        } else {
+            let catalog = (snapshot.catalog.as_ref(), sets.as_ref());
+            request::provider_options(deployment, input, streamed, (model, *provider), catalog)
+                .await?
+        };
+        request.optional_params = params;
+        Ok(PreparedText { request, headers })
     }
 
     pub async fn send(
         &self,
-        call: CompletionSend<'_>,
+        mut call: CompletionSend<'_>,
     ) -> Result<CompletionCallAnswer, CompletionFailure> {
         let facts = Arc::new(Mutex::new(None));
-        let transport = self.transport(call.deployment, &facts);
-        let outcome = drive(&transport, call.request, call.redactor, call.logger).await?;
+        let transport = self.transport(&mut call, &facts);
+        let provider = self.route(call.deployment).text_provider();
+        let streamed = call.streamed;
+        let outcome = drive(&transport, call, provider).await?;
         let captured = facts
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
             .unwrap_or_default();
         match outcome {
-            TextCompletionOutcome::Buffered(reply) if !call.streamed => {
+            TextCompletionOutcome::Buffered(reply) if !streamed => {
                 Ok(CompletionCallAnswer::Buffered(CompletionAnswer {
                     response: Box::new(read_reply(reply)?),
                     upstream_headers: captured.headers,
                     upstream_time: captured.elapsed,
                 }))
             }
-            TextCompletionOutcome::Stream(stream) if call.streamed => {
+            TextCompletionOutcome::Stream(stream) if streamed => {
                 Ok(CompletionCallAnswer::Streamed(CompletionStreamAnswer {
                     stream,
                     upstream_headers: captured.headers,
@@ -160,9 +201,14 @@ impl CompletionExecutor {
 
     fn transport(
         &self,
-        deployment: &ChatDeployment,
+        call: &mut CompletionSend<'_>,
         facts: &Arc<Mutex<Option<UpstreamFacts>>>,
     ) -> TextCompletionTransport<HttpCompletionConstructor> {
+        let mut deployment = call.deployment.clone();
+        deployment.api_key.clone_from(&call.request.request.api_key);
+        call.request.request.headers = Some(SecretHeaders::default());
+        let mut state = facts.lock().unwrap_or_else(PoisonError::into_inner);
+        state.get_or_insert_default().extra = take(&mut call.request.headers);
         TextCompletionTransport {
             constructor: HttpCompletionConstructor {
                 client: self.client.clone(),
@@ -174,40 +220,6 @@ impl CompletionExecutor {
             next_id: Uuid::new_v4,
         }
     }
-}
-
-// the prompt dispatch builds the messages the OpenAI handler transforms into the provider prompt
-fn transport_request(
-    deployment: &ChatDeployment,
-    request: &CompletionRequest,
-    model: &str,
-) -> Result<TransportRequest, CompletionFailure> {
-    let Some(messages) = request.prompt.messages() else {
-        let message = String::from(MISSING_PROMPT);
-        // main.py's own "Unmapped prompt format" Exception is the APIConnectionError shape; the empty list is the client's 400
-        let empty = matches!(&request.prompt, CompletionPrompt::Empty);
-        let error_type = match request.prompt.refusal() {
-            Some(PromptRefusal::Unreadable) => Some(INTERNAL_ERROR),
-            Some(PromptRefusal::Unmapped) | None => empty.then_some(INVALID_REQUEST_ERROR),
-        };
-        let status = if empty { 400 } else { 500 };
-        return Err(CompletionFailure::new(status, error_type, message));
-    };
-    Ok(TransportRequest {
-        model: Some(model.to_owned()),
-        messages: Some(messages),
-        api_key: deployment.api_key.clone(),
-        api_base: Some(deployment.api_base.clone()),
-        // a body timeout is the completion call's deadline; the deployment's applies only when the body names none
-        timeout: request.timeout.unwrap_or(deployment.timeout_seconds),
-        // main.py's text dispatch leaves the handler's organization at None, so no openai-organization header is sent
-        organization: None,
-        optional_params: request.optional_params().map_err(|error| {
-            CompletionFailure::new(400, Some(INVALID_REQUEST_ERROR), error.to_string())
-        })?,
-        headers: None,
-        acompletion: true,
-    })
 }
 
 fn read_reply(reply: TextCompletionReply) -> Result<CompletionResponse, CompletionFailure> {
@@ -222,12 +234,12 @@ fn read_reply(reply: TextCompletionReply) -> Result<CompletionResponse, Completi
 
 async fn drive(
     transport: &TextCompletionTransport<HttpCompletionConstructor>,
-    request: TransportRequest,
-    redactor: &Redactor,
-    logger: &mut (dyn CompletionLogger + Send),
+    call: CompletionSend<'_>,
+    provider: ProviderId,
 ) -> Result<TextCompletionOutcome, CompletionFailure> {
+    let redactor = call.redactor;
     let begun = transport
-        .begin(request, ProviderId::TextCompletionOpenai, &mut *logger)
+        .begin(call.request.request, provider, &mut *call.logger)
         .map_err(|failure| transport_failure(failure, redactor))?;
     // atext_completion re-raises a raw status error through exception_type, which forwards the error object the SDK parsed
     let sent = transport
@@ -242,7 +254,7 @@ async fn drive(
             }
         })?;
     transport
-        .finish(&begun, sent, &mut *logger)
+        .finish(&begun, sent, &mut *call.logger)
         .map_err(|failure| transport_failure(failure, redactor))
 }
 
@@ -270,17 +282,8 @@ fn status_failure(status: &StatusError, redactor: &Redactor) -> CompletionFailur
     let metadata = class.metadata();
     CompletionFailure {
         status: metadata.status_code,
-        error_type: answered(metadata.error_type),
-        param: answered(metadata.param),
+        error_type: exception_text(metadata.error_type),
+        param: exception_text(metadata.param),
         message: status.message.clone(),
-    }
-}
-
-// getattr(e, "type", "None") in the completion route's stream generator: a null field stays null, a missing one is the literal "None"
-fn answered(field: WireField) -> Option<String> {
-    match field {
-        WireField::Text(text) => Some(text),
-        WireField::Null => None,
-        WireField::Missing(_) => Some(String::from("None")),
     }
 }

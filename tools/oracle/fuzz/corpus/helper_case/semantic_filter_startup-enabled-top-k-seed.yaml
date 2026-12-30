@@ -1,0 +1,8 @@
+kind: helper
+name: semantic-filter-startup-enabled-top-k-seed
+call:
+  b138:
+    litellm_settings: {mcp_semantic_tool_filter: {enabled: true, top_k: 2}}
+    router: true
+env: {}
+compare: {ignore: []}

@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_config::sections::fallback_plans::Settings;
+use betterlite_core::api::user_router_ports::UserConfigRefusal;
 use betterlite_error::error::{ErrorClass, ErrorContext, class_message};
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::decisions::Json;
@@ -37,9 +38,13 @@ use crate::routing_timeouts::seconds::Seconds;
 use crate::search_tool_routing::attempt::{
     SearchAttempt, SearchCall, SearchSource, select_attempt,
 };
-use crate::search_tool_routing::entry::{SearchToolEntry, SearchToolList, SearchToolParams};
+use crate::search_tool_routing::entry::{
+    SearchToolEntry, SearchToolList, SearchToolParams, search_tools_from_value,
+};
 use crate::search_tool_routing::error::{SearchRunError, SearchToolRoutingError};
 use crate::search_tool_routing::run::{SearchRoute, run_search_with_fallbacks};
+
+mod secrets;
 
 const CATALOG: &str = r#"{"gpt-4": {"litellm_provider": "openai"}}"#;
 const API_KEY: &str = "tool-key-0123456789";
@@ -256,6 +261,7 @@ impl Harness {
                 context_window_fallbacks: Vec::new(),
                 content_policy_fallbacks: Vec::new(),
                 max_fallbacks: 5,
+                expose_router_debug_in_errors: false,
             },
             plan: TimeoutPlan {
                 deadline: started
@@ -296,7 +302,9 @@ impl Harness {
             retry,
             access: None,
             budget: None,
+            caller: None,
             observers: &[],
+            cooldown: None,
         };
         run_search_with_fallbacks(route, call_params, &run, successors, random).await
     }
@@ -863,10 +871,10 @@ async fn fallbacks_error_passes_through_unchanged() {
         )
         .await
         .unwrap_err();
-    let SearchRunError::Fallback(FallbackError::Provider(class)) = error else {
+    let SearchRunError::Fallback(FallbackError::Provider(provider)) = error else {
         panic!("the engine must hand the search error back");
     };
-    assert_eq!(*class, expected);
+    assert_eq!(provider.error, expected);
 }
 
 #[tokio::test(start_paused = true)]
@@ -885,11 +893,11 @@ async fn fallbacks_missing_tool_is_reported_through_the_engine() {
         )
         .await
         .unwrap_err();
-    let SearchRunError::Fallback(FallbackError::Provider(class)) = error else {
+    let SearchRunError::Fallback(FallbackError::Provider(provider)) = error else {
         panic!("the engine must hand the helper's failure back");
     };
     assert_eq!(
-        class_message(&class),
+        class_message(&provider.error),
         "Search tool 'web' not found in router.search_tools"
     );
     assert!(search.recorded().is_empty());
@@ -914,87 +922,78 @@ async fn fallbacks_mock_rate_limit_fails_before_the_search_runs() {
         )
         .await
         .unwrap_err();
-    let SearchRunError::Fallback(FallbackError::Provider(class)) = error else {
+    let SearchRunError::Fallback(FallbackError::Provider(provider)) = error else {
         panic!("the mock switch must fail the search hop");
     };
     assert_eq!(
-        class_message(&class),
+        class_message(&provider.error),
         "This is a mock exception for model=web, to trigger a rate limit error."
     );
     assert!(search.recorded().is_empty());
 }
 
 #[test]
-fn secrets_entry_debug_redacts_the_api_key() {
-    let mut tool = entry("web", "perplexity", &[]);
-    tool.litellm_params.api_key = Some(SecretString::from(API_KEY));
-    let list = SearchToolList::new(vec![tool]);
-    let printed = format!("{list:?}");
-    assert!(!printed.contains(API_KEY));
-    assert!(printed.contains("REDACTED"));
-    let search = FakeSearch::answering(Vec::new());
-    let aliases = AliasMap::new();
-    let printed_route = format!("{:?}", route(&list, &search, &aliases));
-    assert!(!printed_route.contains(API_KEY));
-    assert!(printed_route.contains("REDACTED"));
-}
-
-#[test]
-fn secrets_attempt_debug_redacts_the_api_key() {
-    let mut tool = entry("web", "perplexity", &[]);
-    tool.litellm_params.api_key = Some(SecretString::from(API_KEY));
-    let list = SearchToolList::new(vec![tool]);
-    let attempt = select_attempt(&list, "web", &JsonMap::new(), &mut Fixed { value: 0 }).unwrap();
-    let printed = format!("{attempt:?}");
-    assert!(!printed.contains(API_KEY));
-    assert!(printed.contains("REDACTED"));
-}
-
-#[test]
-fn secrets_logs_never_contain_the_api_key() {
-    let (logs, _guard) = capture_logs();
-    let mut tool = entry("web", "perplexity", &[("timeout", json("3"))]);
-    tool.litellm_params.api_key = Some(SecretString::from(API_KEY));
-    let list = SearchToolList::new(vec![tool]);
-    let call_params = fields(&[("api_key", Json::Text(String::from(API_KEY)))]);
-    let picked = select_attempt(&list, "web", &call_params, &mut Fixed { value: 0 }).unwrap();
-    assert_eq!(picked.search_provider, "perplexity");
-    let mut nameless = entry("web", "perplexity", &[]);
-    nameless.litellm_params.api_key = Some(SecretString::from(API_KEY));
-    nameless.litellm_params.search_provider = None;
-    list.replace(vec![nameless]);
-    let error = select_attempt(&list, "web", &call_params, &mut Fixed { value: 0 }).unwrap_err();
+fn from_value_keeps_tool_fields_and_all_parameters() {
+    let tools = search_tools_from_value(json(r#"[{
+        "search_tool_id":"id-1","search_tool_name":"web",
+        "litellm_params":{"search_provider":"serper","api_key":"user-key","api_base":"https://search.example",
+            "max_results":0,"options":{"sources":["docs"]},"empty":null},
+        "search_tool_info":{"description":"first"}
+    },{"search_tool_name":"web"}]"#)).unwrap();
+    let [first, second] = tools.as_slice() else {
+        panic!("both tools with the same name must survive");
+    };
+    assert_eq!(first.search_tool_id.as_deref(), Some("id-1"));
+    assert_eq!(first.search_tool_name.as_deref(), Some("web"));
+    let info = json(r#"{"description":"first"}"#);
+    assert_eq!(first.search_tool_info, Some(info));
+    let params = &first.litellm_params;
+    assert_eq!(params.search_provider.as_deref(), Some("serper"));
+    assert_eq!(params.api_key.as_ref().unwrap().expose_secret(), "user-key");
+    assert_eq!(params.api_base.as_deref(), Some("https://search.example"));
     assert_eq!(
-        error.to_string(),
-        "search_provider not found in litellm_params for search tool 'web'"
+        Json::Object(params.extra.clone()),
+        json(r#"{"max_results":0,"options":{"sources":["docs"]},"empty":null}"#)
     );
-    assert!(!logs.messages().contains(API_KEY));
+    assert_eq!(second.search_tool_name.as_deref(), Some("web"));
+    assert!(second.litellm_params.search_provider.is_none());
 }
 
-#[tokio::test(start_paused = true)]
-async fn secrets_route_log_never_contains_the_caller_api_key() {
-    let (logs, _guard) = capture_logs();
-    let harness = Harness::new(0);
-    let list = SearchToolList::new(vec![entry("web", "perplexity", &[])]);
-    let search = FakeSearch::answering(vec![Ok(answer())]);
-    let aliases = AliasMap::new();
-    let call_params = fields(&[
-        ("search_tool_name", Json::Text(String::from("web"))),
-        ("api_key", Json::Text(String::from(API_KEY))),
-    ]);
-    let response = harness
-        .run(
-            route(&list, &search, &aliases),
-            call_params,
-            &mut NoFallbacks,
-            &mut Fixed { value: 0 },
-        )
-        .await;
-    assert!(matches!(response, Ok(Response::Object(_))));
-    let messages = logs.messages();
-    let line = messages
-        .split('|')
-        .find(|line| line.contains("Inside SearchAPIRouter.async_search_with_fallbacks()"))
-        .unwrap();
-    assert!(!line.contains(API_KEY));
+#[test]
+fn from_value_defers_missing_provider_until_selection() {
+    let tools = search_tools_from_value(json(
+        r#"[{},{"search_tool_name":"web","litellm_params":{"country":"US"}}]"#,
+    ))
+    .unwrap();
+    assert!(tools.first().unwrap().search_tool_name.is_none());
+    let list = SearchToolList::new(tools);
+    let error = select_attempt(&list, "web", &JsonMap::new(), &mut Fixed { value: 0 }).unwrap_err();
+    assert!(matches!(
+        error,
+        SearchToolRoutingError::ProviderMissing { .. }
+    ));
+}
+
+#[rstest::rstest]
+#[case::object("{}", "search_tools")]
+#[case::non_object_item("[{},1]", "[1]")]
+#[case::sequence_item("[[]]", "[0]")]
+#[case::wrong_info(r#"[{"search_tool_info":true}]"#, "search_tool_info")]
+#[case::wrong_params(r#"[{"litellm_params":false}]"#, "litellm_params")]
+#[case::wrong_key(r#"[{"litellm_params":{"api_key":7}}]"#, "api_key")]
+#[case::misplaced(r#"[{"api_key":"sk-hidden","litellm_params":{}}]"#, "api_key")]
+#[case::unknown(r#"[{"typo":null}]"#, "typo")]
+fn from_value_refuses_bad_shapes(#[case] source: &str, #[case] field: &str) {
+    let error = search_tools_from_value(json(source)).unwrap_err();
+    let UserConfigRefusal::Invalid { message, param } = error else {
+        panic!("an invalid search tool must fail admission");
+    };
+    assert_eq!(param.as_deref(), Some("search_tools"));
+    assert!(message.contains(field), "{message}");
+    assert!(!message.contains("sk-hidden"));
+}
+
+#[test]
+fn from_value_null_defaults_to_empty() {
+    assert!(search_tools_from_value(Json::Null).unwrap().is_empty());
 }

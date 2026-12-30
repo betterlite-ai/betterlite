@@ -133,6 +133,7 @@ fn answer(
     scrub::passthrough(&mut choice.message.audio, redactor)?;
     scrub::passthrough(&mut choice.message.annotations, redactor)?;
     text(&mut choice.message.content, private, redactor);
+    text(&mut choice.message.reasoning_content, private, redactor);
     text(&mut choice.message.refusal, private, redactor);
     text(
         &mut choice.message.provider_specific_fields.refusal,
@@ -156,6 +157,7 @@ fn chunk(choice: &mut Choice, private: bool, redactor: &Redactor) {
         scrub::logprobs(probabilities, redactor);
     }
     text(&mut choice.delta.content, private, redactor);
+    text(&mut choice.delta.reasoning_content, private, redactor);
     text(&mut choice.delta.refusal, private, redactor);
     if let Some(calls) = &mut choice.delta.tool_calls {
         for call in calls {

@@ -2,6 +2,7 @@ use super::RequestError;
 use crate::server_record::OAuth2Flow;
 use betterlite_config::sections::mcp_env_values::StdioPolicy;
 use betterlite_db::managed_resource_rows::mcp::McpEnvVar;
+use betterlite_db::mcp_server_encoding::request::EnvVarRequest;
 use betterlite_db::mcp_stored_contracts::pinned::MCPInfo;
 use betterlite_db::mcp_stored_contracts::{MCPAuth, MCPCredentials, MCPTransport};
 use betterlite_prompts::arguments::json::Json;
@@ -37,7 +38,7 @@ const fn default_public_internet() -> bool {
     true
 }
 macro_rules! request_struct {
-    ($name:ident, $server_id:ty, $require_auth_type:expr, $($extra:tt)*) => {
+    ($name:ident, $server_id:ty, $variable:ty, $require_auth_type:expr, $($extra:tt)*) => {
         #[derive(Clone, Deserialize, Serialize)]
         pub struct $name {
             pub server_id: $server_id,
@@ -58,7 +59,7 @@ macro_rules! request_struct {
             pub tool_name_to_description: Option<OrderedMap>,
             pub extra_headers: Option<Vec<String>>,
             pub static_headers: Option<OrderedMap>,
-            pub env_vars: Option<Vec<McpEnvVar>>,
+            pub env_vars: Option<Vec<$variable>>,
             pub instructions: Option<String>,
             pub command: Option<String>,
             #[serde(default)]
@@ -118,12 +119,13 @@ macro_rules! request_struct {
 request_struct!(
     NewMCPServerRequest,
     Option<String>,
+    McpEnvVar,
     true,
     pub approval_status: Option<String>,
     pub submitted_by: Option<String>,
     pub submitted_at: Option<String>,
 );
-request_struct!(UpdateMCPServerRequest, String, false,);
+request_struct!(UpdateMCPServerRequest, String, EnvVarRequest, false,);
 #[must_use]
 // ast-grep-ignore: no-long-names
 pub fn is_per_server_oauth_discovery_eligible(

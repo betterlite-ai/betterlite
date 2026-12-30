@@ -1,9 +1,15 @@
+use crate::guardrails::pre_call_hook::EvaluationSink;
+use crate::mcp::tool_precheck::records::{RequestLogger, record_guardrail_evals};
+use crate::pre_call_step::step::HookLog;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_mcp::rest_access::acting::resolve_acting_auth;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use chrono::{DateTime, FixedOffset};
 use http::request::Parts;
+use opentelemetry::{Context, context::FutureExt as _};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::api::mcp_rest_tools::error::ToolListError;
 use crate::api::mcp_rest_tools::facts::RequestFacts;
@@ -11,15 +17,14 @@ use crate::api::mcp_rest_tools::flow::ToolListRequest;
 use crate::api::mcp_rest_tools::reply::ToolListReply;
 use crate::mcp::hook_payloads::ToolArguments;
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call_step::{PreCallInput, PreCallOutput};
+use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
 
 use super::ToolCallState;
-use super::direct;
 use super::failure::ToolCallFailure;
 use super::fields;
 use super::logging::logged;
 use super::ports::{ToolCallDeps, ToolCallLogs};
-use super::virtual_tool;
+use super::{direct, virtual_tool};
 
 pub struct CallToolRequest<'request> {
     pub body: &'request [u8],
@@ -39,6 +44,23 @@ pub(super) struct CallBody<'call> {
     pub arguments: ToolArguments,
 }
 
+pub(crate) struct Evaluations(pub Arc<Mutex<Option<LoggingState>>>);
+
+pub(crate) fn hook_context(logger: Option<Arc<dyn RequestLogger>>) -> Context {
+    let sink = EvaluationSink(Arc::new(move |data| {
+        record_guardrail_evals(data, logger.as_deref());
+    }));
+    Context::current_with_value(sink)
+}
+
+fn logged_request(parts: &Parts) -> (Parts, HookLog, Context) {
+    let mut request = parts.clone();
+    let slot = HookLog::default();
+    request.extensions.insert(slot.clone());
+    let logger: Arc<dyn RequestLogger> = Arc::new(Evaluations(Arc::clone(&slot.0)));
+    (request, slot, hook_context(Some(logger)))
+}
+
 // The direct path skips guardrails, the virtual one runs them; both time a pre-call failure from the call's start
 pub(super) struct PreCallOptions(pub bool, pub DateTime<FixedOffset>);
 
@@ -54,20 +76,25 @@ where
     P: ToolCallDeps,
     L: ToolCallLogs,
 {
+    let (request, slot, context) = logged_request(parts);
     let input = PreCallInput {
         data,
-        request: parts,
+        request: &request,
         key: auth,
         route_type: RouteType::CallMcpTool,
         version: None,
         model: None,
         skip_guardrails: options.0,
     };
-    match state.pre_call.pre_call(input).await {
+    match state.pre_call.pre_call(input).with_context(context).await {
         Ok(output) => Ok(output),
         Err(error) => {
             let request_data = serde_json::from_value(JsonValue::Object(error.data.clone()))?;
-            let log = state.logs.failure_log(&request_data);
+            let pending = slot.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+            let log = pending.map_or_else(
+                || state.logs.failure_log(&request_data),
+                |logging| state.logs.call_log(logging, &request_data),
+            );
             logged(
                 log.as_ref(),
                 Err(ToolCallFailure::from_pre_call(error.failure)),
@@ -95,6 +122,7 @@ where
         Err(failure) => return failure.reply(None),
     };
     let list_request = ToolListRequest {
+        extensions: Some(&request.parts.extensions),
         query: None,
         header_pairs: request.header_pairs,
         peer: request.peer,
@@ -107,7 +135,7 @@ where
         Err(error) => return facts_failure(error),
     };
     // reject_disallowed_mcp_client sits outside the try block, so its rejection always propagates
-    if let Err(error) = state.ports.reject_client(&facts.raw, auth) {
+    if let Err(error) = state.ports.reject_client(&facts.raw, auth).await {
         return ToolCallFailure::from_access(error).reply(None);
     }
     let acting = match resolve_acting_auth(None, auth, state.ports.as_ref()).await {

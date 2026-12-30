@@ -9,15 +9,19 @@ use crate::api::genai_routes::ports::{
     Modality, PromptTokenDetail, TokenCountOriginal, TokenCountRequest, TokenCountResponse,
 };
 use crate::api::genai_routes::response::TokenCountDetails;
+use crate::utility_routes::UtilityRouteError;
 
 use super::support::{
     FakeCounter, FakeTranslator, call, count_router, detail, error_body, failure, json_body,
-    message, parse, post, with_header,
+    message, parse, post, untranslatable, with_header,
 };
 
 const GEMINI: &str = "gemini-2.0-flash";
 const COUNT: &str = "/v1beta/models/gemini-2.0-flash:countTokens";
 const BODY: &str = r#"{"contents":[{"parts":[{"text":"hello"}]}]}"#;
+// the body Starlette answers an exception the route leaves uncaught with
+const UNCAUGHT: &str =
+    r#"{"error":{"message":"Internal server error","type":"internal_server_error"}}"#;
 
 fn contents() -> Json {
     parse(r#"[{"parts":[{"text":"hello"}]}]"#)
@@ -203,25 +207,16 @@ async fn contents_that_are_not_a_list_are_refused() {
 }
 
 #[tokio::test]
-async fn a_translation_error_is_rendered_as_the_pipeline_reports_it() {
-    let translator =
-        FakeTranslator::failing(failure("400", "invalid_request_error", Some("contents")));
+async fn a_translation_error_answers_the_uncaught_500() {
+    let translator = FakeTranslator::failing(untranslatable());
     let counter = FakeCounter::silent();
     let (status, _headers, body) = call(
         count_router(translator, Arc::clone(&counter)),
         post(COUNT, BODY),
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(
-        json_body(&body),
-        error_body(
-            "the provider refused",
-            "invalid_request_error",
-            Some("contents"),
-            "400"
-        )
-    );
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(json_body(&body), parse(UNCAUGHT));
     assert!(counter.calls().is_empty());
 }
 
@@ -232,7 +227,7 @@ async fn a_token_counter_error_keeps_its_status_type_param_and_code_and_headers(
         "x-litellm-call-id",
         "call-1",
     );
-    let counter = FakeCounter::failing(exception);
+    let counter = FakeCounter::failing(UtilityRouteError::Proxy(Box::new(exception)));
     let translator = FakeTranslator::answering(Vec::new());
     let (status, headers, body) = call(count_router(translator, counter), post(COUNT, BODY)).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
@@ -249,6 +244,35 @@ async fn a_token_counter_error_keeps_its_status_type_param_and_code_and_headers(
             "503"
         )
     );
+}
+
+#[rstest]
+#[case::detail(
+    UtilityRouteError::Detail { status: StatusCode::BAD_REQUEST, message: "no input".to_owned() },
+    StatusCode::BAD_REQUEST,
+    r#"{"detail":"no input"}"#
+)]
+#[case::nested(
+    UtilityRouteError::Nested { status: StatusCode::BAD_REQUEST, message: "no model".to_owned() },
+    StatusCode::BAD_REQUEST,
+    r#"{"detail":{"error":"no model"}}"#
+)]
+#[case::internal(
+    UtilityRouteError::Internal { message: "the provider failed".to_owned() },
+    StatusCode::INTERNAL_SERVER_ERROR,
+    UNCAUGHT
+)]
+#[tokio::test]
+async fn a_counter_error_answers_as_the_utils_routes_do(
+    #[case] error: UtilityRouteError,
+    #[case] expected_status: StatusCode,
+    #[case] expected_body: &str,
+) {
+    let counter = FakeCounter::failing(error);
+    let translator = FakeTranslator::answering(Vec::new());
+    let (status, _headers, body) = call(count_router(translator, counter), post(COUNT, BODY)).await;
+    assert_eq!(status, expected_status);
+    assert_eq!(json_body(&body), parse(expected_body));
 }
 
 #[tokio::test]

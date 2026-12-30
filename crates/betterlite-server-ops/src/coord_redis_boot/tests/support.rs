@@ -4,10 +4,13 @@ use std::collections::BTreeMap;
 use std::error::Error as StdError;
 use std::fmt;
 use std::future::{Future, pending};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::coord_redis_boot::build::build_usage_redis;
+use crate::coord_redis_boot::error::CoordRedisError;
 use async_trait::async_trait;
 use betterlite_auth::auth_cache::{AuthCache, gateway_cache};
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
@@ -18,32 +21,41 @@ use betterlite_redis::redis_cache_admin::RedisAdminError;
 use betterlite_redis::redis_client_reuse::breaker::BreakerOpen;
 use betterlite_redis::redis_client_reuse::service_event::ServiceEvent;
 use betterlite_redis::redis_client_reuse::service_hooks::ServiceHooks;
-use betterlite_redis::redis_client_reuse::store::RedisClientStore;
+use betterlite_redis::redis_client_reuse::store::{AsyncTarget, RedisClientStore};
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
 use betterlite_redis::redis_connection_settings::model::settings::RedisOverrides;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_router::redis_failure_policy::Settings;
 use betterlite_router::routing_state_store::BreakerClock;
-use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::ports::{
     AzureOidcError, AzureOidcTokens, OidcClock, OidcHttp, OidcHttpError, OidcRequest, OidcResponse,
-    OidcTokenCache,
 };
-use betterlite_secret_managers::secret_lookup::{SecretLookup, SecretValue};
 use betterlite_test_ports::refused_port::RefusedPort;
 use secrecy::SecretString;
+use tokio::sync::Mutex as AsyncMutex;
 use tracing::field::{Field, Visit};
 use tracing::subscriber::{set_default, with_default};
 use tracing::{Event, Level, Subscriber};
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
 
 use crate::coord_redis_boot::attach::{ConfigCacheTarget, UsageCacheTarget, UsageCaches};
-use crate::coord_redis_boot::env_refs::{CoordSecretLookup, EnvironmentSecrets};
-use crate::coord_redis_boot::error::CoordRedisError;
 use crate::coord_redis_boot::init::UsageRedisProbe;
 use crate::coord_redis_boot::settings::{CoordinationRedisBlock, CoordinationRedisSettings};
+use crate::coordination_redis_routes::audit::{
+    AuditAdmission, CoordinationRedisAudit, CoordinationRedisAuditEntry,
+};
+use crate::coordination_redis_routes::invalidation::GeneralSettingsInvalidation;
+use crate::coordination_redis_routes::reply::TestResponse;
+use crate::coordination_redis_routes::settings::{
+    CoordinationSettings, SettingsDecodeError, SettingsFailure, ValidationFailure,
+};
+use crate::coordination_redis_routes::state::{CoordinationRedisRoutesState, RedisRoutePorts};
+use crate::coordination_redis_routes::test_connection::checked_connection;
 use crate::redis_cache_wiring::build::{RedisCacheRequest, RedisCacheWiring};
 use betterlite_server_management::proxy_request_contracts::coordination_redis::CoordinationRedisParams;
+use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 
 const RECOVERY_TIMEOUT: Duration = Duration::from_secs(10);
 const TIMEOUT_MIN_DURATION: Duration = Duration::from_secs(60);
@@ -84,6 +96,25 @@ impl ServiceHooks for NoopHooks {
     fn success(&self, _event: &ServiceEvent) {}
 
     fn failure(&self, _event: &ServiceEvent, _error: &(dyn StdError + Send + Sync)) {}
+}
+
+#[derive(Default)]
+pub(super) struct PingFailures(
+    pub(super) Mutex<Vec<(&'static str, String)>>,
+    pub(super) Mutex<Option<String>>,
+);
+
+impl ServiceHooks for PingFailures {
+    fn success(&self, event: &ServiceEvent) {
+        self.1.lock().unwrap().clone_from(&event.key);
+    }
+
+    fn failure(&self, event: &ServiceEvent, error: &(dyn StdError + Send + Sync)) {
+        self.0
+            .lock()
+            .unwrap()
+            .push((event.call_type, error.to_string()));
+    }
 }
 
 pub(crate) fn wiring() -> RedisCacheWiring {
@@ -173,14 +204,10 @@ pub(crate) fn auth_cache() -> AuthCache<DualCache<LocalMemoryOps>> {
     gateway_cache(memory(), memory(), None, dual_cache_settings(), 45.0_f64)
 }
 
-// A secret lookup with no manager and no OIDC provider reads the environment alone.
-pub(crate) fn secret_lookup() -> SecretLookup {
-    SecretLookup {
-        manager: Arc::default(),
-        oidc_http: Arc::new(NoopOidc),
-        azure_tokens: Arc::new(NoopOidc),
-        clock: Arc::new(NoopOidc),
-        oidc_cache: OidcTokenCache::default(),
+pub(crate) fn live(env: BTreeMap<String, String>) -> LiveSecrets {
+    LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(env)),
     }
 }
 
@@ -317,51 +344,6 @@ impl UsageRedisProbe for RecordingProbe {
     }
 }
 
-pub(crate) struct FakeSecrets {
-    values: BTreeMap<String, SecretValue>,
-    pub(crate) fails: bool,
-}
-
-impl FakeSecrets {
-    pub(crate) fn new(pairs: &[(&str, SecretValue)]) -> Self {
-        Self {
-            values: pairs
-                .iter()
-                .map(|(name, value)| ((*name).to_owned(), value.clone()))
-                .collect(),
-            fails: false,
-        }
-    }
-
-    pub(crate) fn failing() -> Self {
-        Self {
-            values: BTreeMap::new(),
-            fails: true,
-        }
-    }
-}
-
-// A test injects named secrets and failures in front of the environment-only lookup.
-#[async_trait]
-impl CoordSecretLookup for FakeSecrets {
-    async fn get_secret(
-        &self,
-        env: &BTreeMap<String, String>,
-        name: &str,
-    ) -> Result<Option<SecretValue>, CoordRedisError> {
-        if self.fails {
-            return Err(CoordRedisError::Secrets(
-                SecretLookupError::GoogleOidcFailed,
-            ));
-        }
-        let stripped = name.replace("os.environ/", "");
-        if let Some(value) = self.values.get(&stripped) {
-            return Ok(Some(value.clone()));
-        }
-        EnvironmentSecrets.get_secret(env, name).await
-    }
-}
-
 #[derive(Clone)]
 pub(crate) struct LogLine {
     pub(crate) level: Level,
@@ -372,8 +354,9 @@ struct MessageVisitor(String);
 
 impl Visit for MessageVisitor {
     fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
-        if field.name() == "message" {
-            self.0 = format!("{value:?}");
+        if matches!(field.name(), "message" | "error" | "key") {
+            let rendered = format!("{value:?}");
+            self.0.push_str(&rendered);
         }
     }
 }
@@ -413,7 +396,7 @@ where
     let lines = Arc::new(Mutex::new(Vec::new()));
     let subscriber = tracing_subscriber::registry().with(LogCapture(Arc::clone(&lines)));
     let guard = set_default(subscriber);
-    let outcome = run.await;
+    let outcome = Box::pin(run).await;
     drop(guard);
     let captured = lines.lock().unwrap_or_else(PoisonError::into_inner).clone();
     (outcome, captured)
@@ -425,4 +408,101 @@ pub(crate) fn messages(lines: &[LogLine], level: Level) -> Vec<String> {
         .filter(|line| line.level == level)
         .map(|line| line.message.clone())
         .collect()
+}
+
+struct ProbeSettings;
+
+#[async_trait]
+impl CoordinationSettings for ProbeSettings {
+    fn decode(&self, _bytes: &[u8]) -> Result<JsonValue, SettingsDecodeError> {
+        Err(SettingsDecodeError::InvalidJson)
+    }
+
+    async fn current(&self) -> Result<Option<JsonValue>, SettingsFailure> {
+        Ok(None)
+    }
+
+    fn merge_over_saved(&self, incoming: &JsonValue, _saved: Option<&JsonValue>) -> JsonValue {
+        incoming.clone()
+    }
+
+    async fn validated_params(
+        &self,
+        settings: &JsonValue,
+    ) -> Result<CoordinationRedisParams, ValidationFailure> {
+        CoordinationRedisParams::from_value(settings)
+            .map_err(|source| ValidationFailure::InvalidFields(source.to_string()))
+    }
+
+    fn values(&self, _settings: Option<&JsonValue>) -> JsonValue {
+        panic!("no settings are returned")
+    }
+
+    fn fields(&self, _settings: Option<&JsonValue>) -> Vec<JsonValue> {
+        panic!("no fields are returned")
+    }
+
+    fn mask(&self, _settings: Option<&JsonValue>) -> JsonValue {
+        panic!("no settings are saved")
+    }
+
+    fn scrub(&self, message: &str, _settings: &JsonValue) -> String {
+        message.to_owned()
+    }
+}
+
+#[async_trait]
+impl GeneralSettingsInvalidation for ProbeSettings {
+    async fn invalidate(&self) -> Result<(), SettingsFailure> {
+        Err(SettingsFailure::Database(
+            "unexpected invalidation".to_owned(),
+        ))
+    }
+}
+
+impl CoordinationRedisAudit for ProbeSettings {
+    fn enabled(&self) -> bool {
+        false
+    }
+
+    fn submit(&self, _entry: CoordinationRedisAuditEntry) -> AuditAdmission {
+        panic!("a probe cannot save settings")
+    }
+}
+
+pub(super) fn probe_routes(secrets: &LiveSecrets) -> CoordinationRedisRoutesState {
+    let ports = RedisRoutePorts {
+        settings: Arc::new(ProbeSettings),
+        database: None,
+        invalidation: Arc::new(ProbeSettings),
+        audit: Arc::new(ProbeSettings),
+        config: Arc::new(ProxyConfigState::new(PathBuf::new(), false)),
+    };
+    ports.mount(Arc::new(wiring()), secrets)
+}
+
+pub(super) async fn connection_verdict(secrets: &LiveSecrets, config: &str) -> TestResponse {
+    checked_connection(&probe_routes(secrets), &json(config))
+        .await
+        .unwrap()
+}
+
+pub(super) async fn warmed_usage_redis(
+    params: &CoordinationRedisParams,
+    wiring: &RedisCacheWiring,
+    secrets: &LiveSecrets,
+) -> Result<RedisCache, CoordRedisError> {
+    let cache = build_usage_redis(params, wiring, secrets).await?;
+    let _reply = cache.admin.ping(None).await;
+    Ok(cache)
+}
+
+pub(super) fn target(cache: &RedisCache) -> AsyncTarget {
+    let entry = cache.transport.entry().unwrap();
+    let target = entry.target.get().unwrap();
+    AsyncTarget {
+        settings: target.settings.clone(),
+        pool: target.pool.clone(),
+        record: target.record.clone(),
+    }
 }

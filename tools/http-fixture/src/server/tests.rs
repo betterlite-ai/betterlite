@@ -1,11 +1,11 @@
 #![cfg(test)]
 
 use std::io::{Read as _, Write as _};
-use std::net::TcpStream;
+use std::net::{SocketAddr, TcpStream};
 use std::thread;
 use std::time::Duration;
 
-use super::serve;
+use super::{serve, serve_each};
 use crate::error::FixtureError;
 use crate::reply::reply;
 
@@ -60,4 +60,32 @@ fn a_client_that_leaves_during_the_pause_still_finishes() {
     drop(stream);
 
     assert_eq!(serving.finish().unwrap().line, "GET /gone HTTP/1.1");
+}
+
+#[test]
+fn serve_each_answers_each_connection_in_turn() {
+    let serving = serve_each(vec![
+        reply("500 fixture", &[], "down"),
+        reply("200 fixture", &[], "up"),
+    ])
+    .unwrap();
+    let first = fetch(serving.address, "/first");
+    assert!(first.ends_with("down"), "{first}");
+    let second = fetch(serving.address, "/second");
+    assert!(second.ends_with("up"), "{second}");
+    let received = serving.finish().unwrap();
+    let lines: Vec<&str> = received
+        .iter()
+        .map(|request| request.line.as_str())
+        .collect();
+    assert_eq!(lines, ["GET /first HTTP/1.1", "GET /second HTTP/1.1"]);
+}
+
+fn fetch(address: SocketAddr, path: &str) -> String {
+    let mut stream = TcpStream::connect(address).unwrap();
+    let line = format!("GET {path} HTTP/1.1\r\nhost: fixture\r\n\r\n");
+    stream.write_all(line.as_bytes()).unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    answer
 }

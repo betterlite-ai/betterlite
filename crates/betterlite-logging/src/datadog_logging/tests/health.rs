@@ -1,8 +1,9 @@
 use betterlite_models::decisions::Json;
 
+use crate::callback_logger::payload_reader::RequestPayloadReader as _;
+use crate::datadog_logging::health;
 use crate::datadog_logging::settings::DatadogInit;
 use crate::datadog_logging::tests::support;
-use crate::datadog_logging::{health, inspection};
 use crate::exporter_options::health::HealthState;
 
 fn direct() -> DatadogInit {
@@ -105,5 +106,8 @@ async fn datadog_health_check_sends_the_dummy_payload() {
 #[tokio::test]
 async fn datadog_payload_inspection_noop_behavior() {
     let (logger, _transport) = support::build(&direct(), &support::Environment::new(), Vec::new());
-    assert!(inspection::get_request_response_payload(&logger, "request-id", None, None).is_none());
+    let payload = logger
+        .request_response_payload("request-id", None, None)
+        .await;
+    assert!(payload.unwrap().is_none());
 }

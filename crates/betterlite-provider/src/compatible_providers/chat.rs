@@ -32,7 +32,7 @@ use http::Method;
 use std::collections::BTreeMap;
 
 // These provider configs list stream among their supported params, so the proxy's stream=False reaches the body.
-const STREAM_FALSE_PROVIDERS: [ProviderId; 7] = [
+const STREAM_FALSE_PROVIDERS: [ProviderId; 8] = [
     ProviderId::Cometapi,
     ProviderId::Compactifai,
     ProviderId::Datarobot,
@@ -40,6 +40,7 @@ const STREAM_FALSE_PROVIDERS: [ProviderId; 7] = [
     ProviderId::Gdc,
     ProviderId::GradientAi,
     ProviderId::Heroku,
+    ProviderId::TextCompletionInception,
 ];
 
 pub(super) fn prepare(
@@ -89,7 +90,7 @@ fn prepare_http(
     mark_sensitive(&mut headers);
     let url = super::wire::endpoint(provider, deployment, settings, &optional, parameters.json)?;
     let mut body = transform(parameters, chat, deployment, &optional)?;
-    if chat.request.stream || STREAM_FALSE_PROVIDERS.contains(&provider) {
+    if writes_stream(provider, chat, deployment) {
         body.insert(String::from("stream"), Json::Bool(chat.request.stream));
     }
     flatten_extra(&mut body)?;
@@ -110,6 +111,15 @@ fn prepare_http(
     } else {
         PreparedRequest::Chat(prepared)
     })
+}
+
+fn writes_stream(provider: ProviderId, chat: &ChatOperation, deployment: &Deployment) -> bool {
+    chat.request.stream
+        || STREAM_FALSE_PROVIDERS.contains(&provider)
+        || deployment
+            .regional
+            .as_deref()
+            .is_some_and(|runtime| runtime.hosted.experimental_handler)
 }
 
 fn transform(

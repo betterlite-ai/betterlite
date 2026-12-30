@@ -1,13 +1,13 @@
 id: B043
 milestone: M3 providers
 title: Regional hosts and other native APIs
-status: todo
+status: done
 depends_on: [B8312, B006, B082, B083, B085, B8636, B9230, B9231, B9232]
 file: tasks/B043-regional-native-http.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4568

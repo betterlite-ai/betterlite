@@ -281,6 +281,7 @@ pub(super) fn manager_state(
         system: Some(KeyManagementSystem::Custom),
         access_mode: SecretAccessMode::ReadOnly,
         hosted_keys: None,
+        writer: None,
     }
 }
 

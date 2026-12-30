@@ -34,7 +34,7 @@ pub(crate) fn complete_url(
             AwsPassthrough::complete_url(config.ports.aws.as_ref(), AwsFlavor::Mantle, request)
         }
         PassthroughConfigTag::Azure => {
-            let azure = azure_globals(config.environment.as_ref())?;
+            let azure = azure_globals(config.environment.as_ref());
             merged_url(&azure.config, request)
         }
         PassthroughConfigTag::AzureAI => {

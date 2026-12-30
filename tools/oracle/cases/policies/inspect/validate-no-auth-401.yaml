@@ -1,0 +1,17 @@
+name: policies-inspect-validate-no-auth-401
+config: |
+  general_settings: {master_key: oracle-master}
+env: {}
+upstream: []
+request:
+  method: POST
+  path: /policy/validate
+  headers: {content-type: application/json}
+  body:
+    policies: {}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own error message}

@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_logging::passthrough_logging_state::dispatch::PassThroughLoggingKwargs;
 use betterlite_models::decisions::Json;
+use betterlite_models::source::CatalogStore;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_server_passthrough::pass_through_logging::vertex_predict_logging::{
@@ -83,7 +84,7 @@ impl Helper for Op {
     fn run(input: &Self::Input) -> HelperResult {
         let cost = Arc::new(RecordingCost::new(Decimal::new(7, 4)));
         let shared = Arc::clone(&cost);
-        let logger = VertexPredictLogger::new(shared);
+        let logger = VertexPredictLogger::new(shared, Arc::new(CatalogStore::bundled()));
         let logging_obj = fixture::logging_object()?;
         let bytes = serde_json::to_vec(&input.body).or_value_error()?;
         let request_body = request_body(input.request_body.as_ref())?;

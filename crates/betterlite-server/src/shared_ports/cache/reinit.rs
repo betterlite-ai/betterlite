@@ -1,35 +1,28 @@
 use std::sync::{Arc, PoisonError};
 
 use betterlite_cache::configuration::cache::{Backend, Cache};
-use betterlite_cache::configuration::callback_registration::CacheCallbacks;
 use betterlite_cache::configuration::settings::{
     CacheDependencies, CacheSettings, DEFAULT_REDIS_MAJOR_VERSION, DEFAULT_REDIS_TTL_SECONDS,
 };
 use betterlite_cache::types::cache_type::LiteLlmCacheType;
 use betterlite_redis::breaker_metrics::BreakerMetrics;
 use betterlite_redis::redis_cache::RedisCache;
-use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
-use betterlite_redis::redis_connection_settings::model::settings::RedisOverrides;
 use betterlite_router::redis_failure_policy::RedisFailurePolicy;
 use betterlite_router::redis_failure_policy::gate::PolicyGate;
+use betterlite_server_ops::semantic_cache::build_response_cache;
 use num_traits::ToPrimitive as _;
 use tokio::runtime::Handle;
 use tokio::task::block_in_place;
 
 use super::ResponseCacheReinit;
-use super::failure::{build_failure, runtime_missing, wiring_failure};
+use super::failure::{build_failure, runtime_missing, settings_failure};
 use super::params::{ParsedParams, RedisTtlUpdate, parse, redis_ttl_update};
+use super::redis_reads::UsageRequest;
+use crate::cache_routes::live::LiveCache;
 use crate::cache_settings_update::manager::{CacheParams, CacheReinit, CacheReinitError};
 use crate::coord_redis_boot::attach::{UsageAttach, UsageCaches, attach_usage_redis};
-use crate::coord_redis_boot::build::build_from_env;
-use crate::redis_cache_wiring::build::{RedisCacheRequest, RedisCacheWiring};
+use crate::coord_redis_boot::build::build_from_live_environment;
 use crate::shared_ports::error::CacheParamError;
-
-struct UsageRequest {
-    overrides: RedisOverrides,
-    namespace: Option<String>,
-    redis_flush_size: Option<usize>,
-}
 
 // what _init_cache just published, read again when it resolves the coordination Redis
 struct OpenedCache {
@@ -53,7 +46,7 @@ impl ResponseCacheReinit {
             redis_flush_size: parsed.redis_flush_size,
         };
         let settings = cache_settings(parsed, redis_default_ttl);
-        let opened = self.open_cache(settings, &handle)?;
+        let opened = self.open_cache(params, settings, &handle)?;
         let resolved = self.resolve_usage(&handle, &opened, redis_default_ttl, usage_request)?;
         self.announce_usage(resolved.as_ref());
         Ok(resolved)
@@ -62,27 +55,35 @@ impl ResponseCacheReinit {
     // Cache(**params) with the backend B4299 opens; litellm.cache holds it before the coordination Redis resolves
     fn open_cache(
         &self,
+        params: &CacheParams,
         settings: CacheSettings,
         handle: &Handle,
     ) -> Result<OpenedCache, CacheReinitError> {
         let dependencies = self.dependencies();
+        let redis = settings.redis.clone();
         let opened = block_in_place(|| {
-            handle.block_on(Cache::open(
-                settings,
-                &mut CacheCallbacks::default(),
-                &self.env.environment,
-                &dependencies,
-            ))
+            handle.block_on(async {
+                let environment = self
+                    .env
+                    .open_environment(&settings)
+                    .await
+                    .map_err(settings_failure)?;
+                build_response_cache(params, &self.deps, settings, &environment, &dependencies)
+                    .await
+                    .map_err(CacheReinitError::from)
+            })
         });
-        let cache = opened.map_err(|source| CacheReinitError::Init { source })?;
+        let (cache, semantic) = opened?;
         let class = backend_class(&cache);
         let redis_backed = matches!(&cache.backend, Backend::Redis(_));
         // /cache/settings swaps litellm.cache under the requests already reading it
-        *self
-            .slot
-            .held
-            .write()
-            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(cache));
+        self.slot.publish(
+            LiveCache {
+                cache: Arc::new(cache),
+                redis,
+            },
+            semantic,
+        );
         Ok(OpenedCache {
             class,
             redis_backed,
@@ -101,11 +102,14 @@ impl ResponseCacheReinit {
             return Ok(Some(current));
         }
         if opened.redis_backed {
-            let client = self.usage_client(handle, request, redis_default_ttl)?;
+            let client = self.env.usage_client(handle, request, redis_default_ttl)?;
             return Ok(Some(Arc::new(client)));
         }
         let built = block_in_place(|| {
-            handle.block_on(build_from_env(&self.env.wiring, &self.env.environment))
+            handle.block_on(build_from_live_environment(
+                &self.env.wiring,
+                &self.env.secrets,
+            ))
         })
         .map_err(build_failure)?;
         if built.is_some() {
@@ -122,7 +126,7 @@ impl ResponseCacheReinit {
         if let Some(usage) = resolved {
             self.attach_usage(usage);
         }
-        if resolved.is_none() && !self.attach.config.has_redis() {
+        if resolved.is_none() && !self.settings_config.has_redis() {
             tracing::info!(
                 "litellm_config_cache: no Redis configured; cluster-wide cache sharing disabled."
             );
@@ -141,36 +145,6 @@ impl ResponseCacheReinit {
             | LiteLlmCacheType::AzureBlob
             | LiteLlmCacheType::Gcs => Ok(DEFAULT_REDIS_TTL_SECONDS),
         }
-    }
-
-    // the second client for a Redis response cache: the reuse store hands back the same pooled connection
-    fn usage_client(
-        &self,
-        handle: &Handle,
-        request: UsageRequest,
-        default_ttl: i64,
-    ) -> Result<RedisCache, CacheReinitError> {
-        let wiring = RedisCacheWiring {
-            factory: Arc::clone(&self.env.wiring.factory),
-            store: Arc::clone(&self.env.wiring.store),
-            hooks: Arc::clone(&self.env.wiring.hooks),
-            policy: self.env.wiring.policy,
-            clock: Arc::clone(&self.env.wiring.clock),
-            default_ttl,
-            default_major_version: DEFAULT_REDIS_MAJOR_VERSION,
-        };
-        let built = block_in_place(|| {
-            handle.block_on(wiring.build(
-                RedisCacheRequest {
-                    overrides: request.overrides,
-                    family: RedisCacheFamily::Standalone,
-                    namespace: request.namespace,
-                    redis_flush_size: request.redis_flush_size,
-                },
-                &self.env.environment,
-            ))
-        });
-        built.map_err(wiring_failure)
     }
 
     fn dependencies(&self) -> CacheDependencies {
@@ -195,7 +169,7 @@ impl ResponseCacheReinit {
                 caches: UsageCaches {
                     spend_counter: self.attach.spend_counter.as_ref(),
                     cli_sso: self.attach.cli_sso.as_ref(),
-                    config: self.attach.config.as_target(),
+                    config: self.settings_config.as_target(),
                     auth: self.attach.auth.as_ref(),
                 },
                 default_redis_ttl: self.redis_ttl_value(),

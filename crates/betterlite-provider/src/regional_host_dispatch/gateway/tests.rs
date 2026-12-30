@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod live_credentials;
+pub(crate) mod live_gigachat;
 mod regional_calls;
 
 use indexmap::IndexMap;
@@ -18,6 +20,8 @@ use betterlite_openai::chat::response::{
     AssistantMessage, ChatChoice, ChatResponse, ChatUsage, MessageProviderFields,
 };
 use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use rstest::rstest;
 use url::Url;
 
@@ -26,7 +30,9 @@ use crate::operation::{ChatOperation, OperationError, OperationRequest};
 use crate::prepared::PreparedRequest;
 use crate::prepared::deployment::Deployment;
 use crate::provider::Provider;
-use crate::regional_host_dispatch::gigachat::GigachatFilesSettings;
+use crate::regional_host_dispatch::gigachat::{
+    GigachatFilesSettings, GigachatTokenBearer, chat_config,
+};
 
 use super::Regional;
 use super::decode::client_reply;
@@ -53,12 +59,15 @@ fn deployment() -> Deployment {
         drop_params: None,
         additional_drop_params: Vec::new(),
         global_drop_params: false,
+        openai_system_messages_first: false,
         provider_affinity_header: None,
+        legacy: None,
         anthropic: None,
         regional: None,
         self_hosted: None,
         subscription: None,
         model_id: None,
+        aws_environment: None,
     }
 }
 
@@ -135,8 +144,16 @@ fn members_without_a_runtime_answer_unavailable(#[case] member: Regional) {
 #[case::volcengine(Regional::Volcengine)]
 fn built_members_prepare_a_chat_call(#[case] member: Regional) {
     let runtime = Arc::new(
-        RegionalRuntime::new(&config(), &client(), Arc::new(ModelCatalog::default()))
-            .expect("the runtime"),
+        RegionalRuntime::new(
+            &config(),
+            &client(),
+            Arc::new(ModelCatalog::default()),
+            LiveSecrets {
+                lookup: Arc::new(SecretLookup::environment_only()),
+                environment: Arc::default(),
+            },
+        )
+        .expect("the runtime"),
     );
     let mut regional = deployment();
     regional.regional = Some(runtime);
@@ -151,8 +168,16 @@ fn built_members_prepare_a_chat_call(#[case] member: Regional) {
 #[test]
 fn gigachat_without_an_id_answers_unavailable() {
     let runtime = Arc::new(
-        RegionalRuntime::new(&config(), &client(), Arc::new(ModelCatalog::default()))
-            .expect("the runtime"),
+        RegionalRuntime::new(
+            &config(),
+            &client(),
+            Arc::new(ModelCatalog::default()),
+            LiveSecrets {
+                lookup: Arc::new(SecretLookup::environment_only()),
+                environment: Arc::default(),
+            },
+        )
+        .expect("the runtime"),
     );
     let mut regional = deployment();
     regional.regional = Some(runtime);
@@ -165,13 +190,12 @@ fn gigachat_without_an_id_answers_unavailable() {
     assert_eq!(provider, "gigachat");
 }
 
-// The uploader map is keyed by the model_list entry id, so one deployment reuses its uploader and another builds its own.
 #[test]
-fn one_uploader_per_deployment() {
-    let runtime = RegionalRuntime::new(&config(), &client(), Arc::new(ModelCatalog::default()))
-        .expect("the runtime");
+fn standalone_handles_share_the_default_downloader() {
+    let reader = live_gigachat::manager(&[]);
+    let runtime = live_gigachat::live_runtime(&config(), &reader, None, BTreeMap::new());
     let settings = GigachatFilesSettings {
-        api_base: Some("https://gigachat.example/api/v1"),
+        api_base: None,
         api_base_env: None,
         credentials: None,
     };
@@ -182,16 +206,56 @@ fn one_uploader_per_deployment() {
     assert!(!Arc::ptr_eq(&first, &other));
 }
 
+// Authentication chooses the cached uploader, while each pending request stays private.
+#[tokio::test]
+async fn one_uploader_per_deployment() {
+    let reader = live_gigachat::manager(&[("GIGACHAT_ACCESS_TOKEN", "same-account")]);
+    let runtime = live_gigachat::live_runtime(&config(), &reader, None, BTreeMap::new());
+    let settings = GigachatFilesSettings {
+        api_base: Some("https://gigachat.example/api/v1"),
+        api_base_env: None,
+        credentials: None,
+    };
+    let bearer = GigachatTokenBearer {
+        tokens: Arc::clone(&runtime.tokens),
+    };
+    let latest = || {
+        let cached = runtime.uploaders.lock().unwrap();
+        Arc::clone(cached.last().unwrap().1)
+    };
+    let first = runtime.uploader("deployment-1", &settings);
+    let initial = chat_config(&bearer, &*first);
+    initial.bearer.access_token(None).await.unwrap();
+    let stored = latest();
+    let second = runtime.uploader("deployment-1", &settings);
+    let repeated = chat_config(&bearer, &*second);
+    repeated.bearer.access_token(None).await.unwrap();
+    assert!(Arc::ptr_eq(&stored, &latest()));
+    let other = runtime.uploader("deployment-2", &settings);
+    let distinct = chat_config(&bearer, &*other);
+    distinct.bearer.access_token(None).await.unwrap();
+    assert!(!Arc::ptr_eq(&stored, &latest()));
+}
+
 // The hand-written Debug names the type and stops there: the token cache and the uploaders never print.
 #[test]
 fn debug_text_names_only_the_runtime() {
-    let runtime = RegionalRuntime::new(&config(), &client(), Arc::new(ModelCatalog::default()))
-        .expect("the runtime");
+    let runtime = RegionalRuntime::new(
+        &config(),
+        &client(),
+        Arc::new(ModelCatalog::default()),
+        LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::default(),
+        },
+    )
+    .expect("the runtime");
     assert_eq!(format!("{runtime:?}"), "RegionalRuntime { .. }");
 }
 
 const MODEL_COSTS: &str = r#"{
     "minimax/MiniMax-M2": {"litellm_provider": "minimax", "mode": "chat", "supports_reasoning": true},
+    "tencent/minimax-m3": {"litellm_provider": "tencent", "mode": "chat", "supports_reasoning": true, "supports_adaptive_thinking": true},
     "minimax/speech-02-hd": {"litellm_provider": "minimax", "mode": "audio_speech"}
 }"#;
 
@@ -200,10 +264,28 @@ const MODEL_COSTS: &str = r#"{
 fn the_cost_map_answers_supports_reasoning() {
     let catalog = ModelCatalog::parse(MODEL_COSTS.as_bytes(), UnknownFields::Reject)
         .expect("the model cost map");
-    let runtime =
-        RegionalRuntime::new(&config(), &client(), Arc::new(catalog)).expect("the runtime");
-    assert!(runtime.supports_reasoning("MiniMax-M2", "minimax"));
-    assert!(!runtime.supports_reasoning("speech-02-hd", "minimax"));
+    let runtime = RegionalRuntime::new(
+        &config(),
+        &client(),
+        Arc::new(catalog),
+        LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::default(),
+        },
+    )
+    .expect("the runtime");
+    let reasoning = runtime.reasoning_flags("MiniMax-M2", "minimax");
+    assert!(reasoning.supports_reasoning);
+    assert!(!reasoning.supports_adaptive_thinking);
+    let adaptive = runtime.reasoning_flags("minimax-m3", "tencent");
+    assert!(adaptive.supports_reasoning);
+    assert!(adaptive.supports_adaptive_thinking);
+    let speech = runtime.reasoning_flags("speech-02-hd", "minimax");
+    assert!(!speech.supports_reasoning);
+    assert!(!speech.supports_adaptive_thinking);
+    let unmapped = runtime.reasoning_flags("missing", "tencent");
+    assert!(!unmapped.supports_reasoning);
+    assert!(!unmapped.supports_adaptive_thinking);
 }
 
 fn original_reply() -> ChatResponse {
@@ -230,6 +312,7 @@ fn original_choice() -> ChatChoice {
             annotations: None,
             audio: None,
             refusal: None,
+            reasoning_content: None,
             provider_specific_fields: MessageProviderFields::default(),
         },
         finish_reason: Some(String::from("stop")),

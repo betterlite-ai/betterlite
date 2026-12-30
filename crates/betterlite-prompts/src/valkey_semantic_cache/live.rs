@@ -1,10 +1,7 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use betterlite_redis::redis_client_factories::RedisClient;
-use betterlite_redis::redis_client_factories::url::UrlClient;
-use betterlite_redis::redis_live_client::{LiveAsyncClient, LiveClientFactory};
+use betterlite_redis::redis_live_client::LiveAsyncClient;
 use redis::Value;
 use redis::cmd;
 use secrecy::SecretString;
@@ -17,6 +14,7 @@ use super::schema::{
 };
 use crate::arguments::json::{Json, Object};
 use crate::redis_semantic_cache::CACHE_KEY_FIELD_NAME;
+use crate::redis_semantic_cache::live::{SharedIndexConnector, open_index_client};
 
 pub struct LiveValkeyConnector;
 
@@ -30,21 +28,17 @@ impl ValkeyConnector for LiveValkeyConnector {
         &self,
         url: &SecretString,
     ) -> Result<Arc<dyn ValkeyIndex>, ValkeySemanticError> {
-        let record = UrlClient {
-            url: url.clone(),
-            username: None,
-            socket_timeout: None,
-            socket_connect_timeout: None,
-            socket_keepalive: None,
-            max_connections: None,
-            health_check_interval: None,
-            credential_provider: false,
-            credential_provider_settings: None,
-            passthrough: BTreeMap::new(),
-        };
-        let client = LiveClientFactory::new(None)
-            .open_async(&RedisClient::Url(record), None)
-            .await?;
+        SharedIndexConnector::default().connect(url).await
+    }
+}
+
+#[async_trait]
+impl ValkeyConnector for SharedIndexConnector {
+    async fn connect(
+        &self,
+        url: &SecretString,
+    ) -> Result<Arc<dyn ValkeyIndex>, ValkeySemanticError> {
+        let client = open_index_client(self, url).await?;
         Ok(Arc::new(LiveValkeyIndex { client }))
     }
 }

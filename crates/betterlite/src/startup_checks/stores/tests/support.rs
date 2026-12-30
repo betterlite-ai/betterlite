@@ -72,6 +72,7 @@ impl Case {
     pub(super) fn handle(&self) -> DatabaseHandle {
         DatabaseHandle {
             store: Arc::clone(&self.store),
+            reader: Arc::clone(&self.store),
             availability: Arc::new(Availability::default()),
             reconnect: None,
         }

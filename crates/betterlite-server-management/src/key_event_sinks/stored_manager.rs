@@ -1,0 +1,137 @@
+use std::sync::Arc;
+
+use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_pyhost::json_values::JsonValue;
+use betterlite_secret_managers::secret_contracts::options::{
+    DeleteOptions, SecretOptions, SecretRotation, SecretWrite,
+};
+use betterlite_secret_managers::secret_contracts::stored_keys::error::StoredKeyError;
+use betterlite_secret_managers::secret_contracts::stored_keys::{StoredKeyMap, StoredKeyWriter};
+use betterlite_secret_managers::secret_contracts::{
+    BaseSecretManager, RotationError, SecretFuture,
+};
+use secrecy::SecretString;
+
+use super::team_params::TeamSecretSettings;
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoredKeyParamsError {
+    #[error("the secret manager settings must be a JSON object")]
+    NotObject,
+    #[error("the secret manager settings could not be converted to JSON")]
+    Serialize(#[source] serde_json::Error),
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct StoredKeyParams(pub StoredKeyMap);
+
+impl TryFrom<JsonData> for StoredKeyParams {
+    type Error = StoredKeyParamsError;
+
+    fn try_from(value: JsonData) -> Result<Self, Self::Error> {
+        if !matches!(&value, JsonData::Object(_)) {
+            return Err(StoredKeyParamsError::NotObject);
+        }
+        let serialized = serde_json::to_value(value).map_err(StoredKeyParamsError::Serialize)?;
+        let JsonValue::Object(map) = serialized else {
+            return Err(StoredKeyParamsError::NotObject);
+        };
+        Ok(Self(map))
+    }
+}
+
+impl TryFrom<TeamSecretSettings> for StoredKeyParams {
+    type Error = StoredKeyParamsError;
+
+    fn try_from(settings: TeamSecretSettings) -> Result<Self, Self::Error> {
+        Self::try_from(JsonData::Object(settings))
+    }
+}
+
+pub struct StoredKeyManager {
+    pub writer: Arc<dyn StoredKeyWriter>,
+}
+
+fn to_map(options: SecretOptions<'_, StoredKeyParams>) -> SecretOptions<'_, StoredKeyMap> {
+    SecretOptions {
+        optional_params: options.optional_params.map(|params| &params.0),
+        timeout: options.timeout,
+    }
+}
+
+fn stored_write<'borrowed>(
+    write: &SecretWrite<'borrowed, StoredKeyParams>,
+) -> SecretWrite<'borrowed, StoredKeyMap> {
+    SecretWrite {
+        secret_name: write.secret_name,
+        secret_value: write.secret_value,
+        description: write.description,
+        options: to_map(write.options),
+        tags: write.tags,
+    }
+}
+
+fn stored_delete<'borrowed>(
+    options: &DeleteOptions<'borrowed, StoredKeyParams>,
+) -> DeleteOptions<'borrowed, StoredKeyMap> {
+    DeleteOptions {
+        recovery_window_in_days: options.recovery_window_in_days,
+        operation: to_map(options.operation),
+    }
+}
+
+fn stored_rotate<'borrowed>(
+    rotation: &SecretRotation<'borrowed, StoredKeyParams>,
+) -> SecretRotation<'borrowed, StoredKeyMap> {
+    SecretRotation {
+        current_secret_name: rotation.current_secret_name,
+        new_secret_name: rotation.new_secret_name,
+        new_secret_value: rotation.new_secret_value,
+        options: to_map(rotation.options),
+    }
+}
+
+impl BaseSecretManager for StoredKeyManager {
+    type Params = StoredKeyParams;
+    type Response = StoredKeyMap;
+    type Error = StoredKeyError;
+
+    fn async_read_secret<'borrowed>(
+        &'borrowed self,
+        secret_name: &'borrowed str,
+        options: SecretOptions<'borrowed, StoredKeyParams>,
+    ) -> SecretFuture<'borrowed, Option<SecretString>, StoredKeyError> {
+        self.writer.async_read_secret(secret_name, to_map(options))
+    }
+
+    fn sync_read_secret(
+        &self,
+        _secret_name: &str,
+        _options: SecretOptions<'_, StoredKeyParams>,
+    ) -> Result<Option<SecretString>, StoredKeyError> {
+        Err(StoredKeyError::SyncRead)
+    }
+
+    fn async_write_secret<'borrowed>(
+        &'borrowed self,
+        write: SecretWrite<'borrowed, StoredKeyParams>,
+    ) -> SecretFuture<'borrowed, StoredKeyMap, StoredKeyError> {
+        self.writer.async_write_secret(stored_write(&write))
+    }
+
+    fn async_delete_secret<'borrowed>(
+        &'borrowed self,
+        secret_name: &'borrowed str,
+        options: DeleteOptions<'borrowed, StoredKeyParams>,
+    ) -> SecretFuture<'borrowed, StoredKeyMap, StoredKeyError> {
+        self.writer
+            .async_delete_secret(secret_name, stored_delete(&options))
+    }
+
+    fn async_rotate_secret<'borrowed>(
+        &'borrowed self,
+        rotation: SecretRotation<'borrowed, StoredKeyParams>,
+    ) -> SecretFuture<'borrowed, StoredKeyMap, RotationError<StoredKeyError>> {
+        self.writer.async_rotate_secret(stored_rotate(&rotation))
+    }
+}

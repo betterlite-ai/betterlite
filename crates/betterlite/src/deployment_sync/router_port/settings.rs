@@ -1,9 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, PoisonError};
 
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_router::lar1_routing::thresholds::{ThresholdArgs, Thresholds};
+use betterlite_router::model_catalog_lookup::alias;
 use betterlite_router::router_predicates::JsonMap;
+use betterlite_router::router_runtime_settings::applied::AppliedSettings;
 use betterlite_router::router_runtime_settings::error::RouterSettingsError;
 use betterlite_router::router_runtime_settings::target::RouterSettingsTarget;
 use betterlite_router::routing_groups::group::{RoutingGroup, parse_routing_groups};
@@ -59,6 +62,27 @@ impl RouterSettingsTarget for LiveSettingsTarget<'_> {
 
     fn init_routing_groups(&mut self, input: Option<&JsonValue>) -> Result<(), RouterSettingsError> {
         apply_routing_groups(self.router, input)
+    }
+
+    // setattr already moved the router's attributes, so the cooldown, retry and fallback readers take the new values on their next call
+    fn publish(&mut self, values: &BTreeMap<String, JsonValue>) -> Result<(), RouterSettingsError> {
+        let applied = AppliedSettings::from_values(values)?;
+        if let Some(configured) = &applied.model_group_alias {
+            let aliases = alias::from_config(configured);
+            let catalog = self.router.catalog_snapshot();
+            let mut indexes = self.router.indexes.write().unwrap_or_else(PoisonError::into_inner);
+            if indexes.aliases.as_slice() != aliases.as_slice() {
+                let current = Arc::make_mut(&mut indexes);
+                current.aliases = aliases;
+                let known = catalog.name_index.keys().cloned().collect();
+                let targets = current.alias_targets();
+                current.routing_groups.replace_aliases(&known, targets);
+                drop(indexes);
+                invalidate_router_caches(self.router);
+            }
+        }
+        *self.router.applied.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(applied);
+        Ok(())
     }
 }
 
@@ -187,9 +211,6 @@ fn apply_routing_groups(router: &ProxyRouter, input: Option<&JsonValue>) -> Resu
         Some(other @ (JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::String(_) | JsonValue::Object(_))) => return Err(target_error(INIT_GROUPS, format!("routing_groups must be a list of objects, got {other}"))),
     };
     let known: BTreeSet<String> = router.catalog_snapshot().name_index.keys().cloned().collect();
-    let aliases: BTreeMap<String, String> = router.aliases.iter()
-        .map(|(name, target)| (name.clone(), target.resolved().unwrap_or_default().to_owned()))
-        .collect();
     let slice: &[JsonMap] = raw.as_slice();
     let parsed = parse_routing_groups(Some(slice), &known).map_err(|error| target_error(INIT_GROUPS, error.to_string()))?;
     for warning in &parsed.warnings {
@@ -198,7 +219,10 @@ fn apply_routing_groups(router: &ProxyRouter, input: Option<&JsonValue>) -> Resu
     for group in &parsed.groups {
         validate_group_args(group)?;
     }
-    let built = RoutingGroupIndex::build(parsed.groups, &known, &aliases).map_err(|error| target_error(INIT_GROUPS, error.to_string()))?;
+    let mut indexes = router.indexes.write().unwrap_or_else(PoisonError::into_inner);
+    let built = RoutingGroupIndex::build(parsed.groups, &known, &indexes.alias_targets()).map_err(|error| target_error(INIT_GROUPS, error.to_string()))?;
+    Arc::make_mut(&mut indexes).routing_groups = built.index;
+    drop(indexes);
     for warning in &built.warnings {
         tracing::warn!("{warning}");
     }

@@ -1,0 +1,19 @@
+# B7971 through B8702's mount: a delivery other than redirect or manual is refused before the flow is opened
+name: mcp-oauth-browser-complete-bad-delivery-400
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-oauth-browser-master
+env: {}
+request:
+  method: POST
+  path: /authorize/complete
+  headers: {host: proxy.example.test}
+  body_kind: bytes
+  body: {fixture: mcp-oauth-browser/complete-bad-delivery.form, content_type: application/x-www-form-urlencoded}
+upstream: []
+compare:
+  headers: [content-type, cache-control, pragma]
+  headers_present: [cache-control, pragma]
+  upstream_headers: []
+  ignore: []

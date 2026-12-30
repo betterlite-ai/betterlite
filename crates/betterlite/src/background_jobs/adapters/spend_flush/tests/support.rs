@@ -3,6 +3,7 @@ use std::error::Error as StdError;
 use std::future::ready;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use betterlite_config::collector::TracebackPolicy;
 use betterlite_config::spend_queue::SpendQueueSettings;
 use betterlite_db::daily_spend_sql::entities::SpendRow;
 use betterlite_db::daily_spend_sql::values::SpendColumnValue;
@@ -49,6 +50,7 @@ use deadpool_postgres::{Manager, Pool};
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::sync::watch;
 use tokio::task::yield_now;
 use tokio_postgres::NoTls;
 use uuid::Uuid;
@@ -220,6 +222,7 @@ pub(crate) fn spend_runtime(redis: Option<Arc<RedisCache>>) -> Arc<SpendRuntime>
         failures: Arc::new(NoSpendWriterFailureSink),
         queue_events: Arc::new(NoSpendQueueEventSink),
         redis_events: Arc::new(NoRedisBufferEventSink),
+        tracebacks: watch::channel(TracebackPolicy::default()).1,
     };
     SpendRuntime::new(settings, parts).unwrap()
 }

@@ -1,7 +1,5 @@
-use super::calls::{AudioCallType, AudioFailure, HttpFailure, generic_failure, text_field};
-use super::headers::fill_user;
+use super::calls::{AudioCallType, AudioFailure, HttpFailure, text_field};
 use super::render;
-use crate::auth::auth_identity::AuthContext;
 use crate::request_form::{
     FORM_CONTENT_TYPES, RequestFormError, decode_request_form, validation_body,
 };
@@ -14,11 +12,10 @@ use betterlite_core::api::request_destination::model::{
     InferenceModelKind, ModelDefaults, resolve_inference_model,
 };
 use betterlite_core::api::request_form::file_size::{
-    ModelUploadLimits, UploadErrorFacts, UploadLimit, UploadSizeCheck, check_file_size_under_limit,
+    ModelUploadLimits, UploadErrorFacts, UploadLimit, UploadSizeCheck, UploadSizeError,
+    check_file_size_under_limit,
 };
-use betterlite_core::api::request_form::values::{
-    FormFields, FormValue, UploadFile, get_form_data,
-};
+use betterlite_core::api::request_form::values::{FormFields, FormParts, FormValue, UploadFile};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use std::collections::BTreeSet;
@@ -38,13 +35,8 @@ pub(super) const FORM_LIMITS: ApiLimits = ApiLimits {
 };
 const UNREADABLE_BODY: &str = "There was an error parsing the body";
 const TOO_MANY_FIELDS: &str = "Too many fields. Maximum number of fields is 1000.";
-pub(super) fn transcription_data(
-    fields: &FormFields,
-    config: &Config,
-    user_model: Option<&str>,
-    caller: Option<&AuthContext>,
-    call_id: &str,
-) -> JsonObject {
+// the form fields without the file, with the trusted call id over them, as `data = {...} | data` builds them
+pub(super) fn form_data(fields: &FormFields, call_id: &str) -> JsonObject {
     let mut data = JsonObject::new();
     for (name, value) in fields {
         if name == FILE_FIELD {
@@ -56,7 +48,10 @@ pub(super) fn transcription_data(
         String::from("litellm_call_id"),
         Json::Text(call_id.to_owned()),
     );
-    fill_user(&mut data, caller);
+    data
+}
+// resolve_inference_model with the moderation defaults, which LiteLLM runs after it fills the key's user
+pub(super) fn resolve_model(data: &mut JsonObject, config: &Config, user_model: Option<&str>) {
     let moderation = &config.sections.moderation_model;
     let defaults = ModelDefaults {
         completion_model: moderation.completion_model.clone(),
@@ -64,7 +59,7 @@ pub(super) fn transcription_data(
         moderation_model: moderation.moderation_model.clone(),
     };
     let resolved = resolve_inference_model(
-        text_field(&data, "model"),
+        text_field(data, "model"),
         &defaults,
         user_model,
         None,
@@ -74,7 +69,6 @@ pub(super) fn transcription_data(
         String::from("model"),
         resolved.map_or(Json::Null, Json::Text),
     );
-    data
 }
 fn form_json(value: &FormValue) -> Json {
     match value {
@@ -97,9 +91,7 @@ pub(super) fn check_upload_size(
     data: &mut JsonObject,
     upload: &UploadFile,
     config: &Config,
-    call_id: &str,
-    include_call_id: bool,
-) -> Result<(), Box<Response>> {
+) -> Result<(), UploadSizeError> {
     let router_names = router_limit_names(config);
     let entries: Vec<(String, Option<f64>)> = config
         .model_list
@@ -111,22 +103,14 @@ pub(super) fn check_upload_size(
     let router: Option<&dyn ModelUploadLimits> = text_field(data, "model")
         .is_some()
         .then_some(&router_limits);
-    let check = check_file_size_under_limit(UploadSizeCheck {
+    check_file_size_under_limit(UploadSizeCheck {
         request_data: data,
         file_size: upload.size,
         router_names: &router_names,
         router,
         limits: &UPLOAD_SAFETY_LIMITS,
-    });
-    let Err(error) = check else {
-        return Ok(());
-    };
-    Err(Box::new(render::refused(
-        error.facts(),
-        error.to_string(),
-        call_id,
-        include_call_id,
-    )))
+    })?;
+    Ok(())
 }
 fn router_limit_names(config: &Config) -> BTreeSet<String> {
     config
@@ -140,22 +124,12 @@ pub(super) fn parse_form(
     body: &[u8],
     call_id: &str,
     include_call_id: bool,
-) -> Result<FormFields, Box<Response>> {
+) -> Result<FormParts, Box<Response>> {
     let Some(content_type) = form_content_type(headers) else {
         return Err(Box::new(validation_response()));
     };
-    let parts = decode_request_form(body, content_type.as_bytes(), &FORM_LIMITS)
-        .map_err(|error| Box::new(form_decode_failure(&error, call_id, include_call_id)))?;
-    get_form_data(&parts).map_err(|error| {
-        let failure =
-            AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None));
-        Box::new(render::failure(
-            AudioCallType::Transcription,
-            failure,
-            call_id,
-            include_call_id,
-        ))
-    })
+    decode_request_form(body, content_type.as_bytes(), &FORM_LIMITS)
+        .map_err(|error| Box::new(form_decode_failure(&error, call_id, include_call_id)))
 }
 fn form_decode_failure(error: &RequestFormError, call_id: &str, include_call_id: bool) -> Response {
     match error {

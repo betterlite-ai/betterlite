@@ -1,7 +1,9 @@
 use crate::bedrock_dispatch::{
     BedrockChat, BedrockChatPrepared, BedrockChatResult, NativeAdapter, frames,
     gateway::{Carried, Prepared, failure::mapped_failure, rejected},
-    messages, reply,
+    messages,
+    platform::live_platform_environment,
+    reply,
     transform::Inputs,
     wire,
 };
@@ -108,6 +110,7 @@ pub async fn dispatch(
         chat: &inner.chat,
         call,
         deployment,
+        platform: &live_platform_environment(&shared.secrets, call, runtime, index).await?,
     };
     let signed = wire::request(shared, &inputs).boxed().await?;
     let http = wire::http(signed.request, deployment.timeout)?.http;

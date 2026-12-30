@@ -1,0 +1,588 @@
+# a perplexity/preset/ model sends preset instead of model to {api_base}/v1/responses, and an input item without a type gets type message
+kind: http_scenario
+name: http-aggregator-structured-perplexity-responses-preset
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: pplx-fast-search
+      litellm_params:
+        model: perplexity/preset/fast-search
+        api_key: oracle-perplexity-key
+        api_base: "{{upstream}}"
+    - model_name: pplx-sonar
+      litellm_params:
+        model: perplexity/sonar
+        api_key: oracle-perplexity-key
+        api_base: "{{upstream}}"
+    - model_name: priced-search
+      model_info: {id: context-rates}
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_key: oracle-openai-key
+        api_base: "{{upstream}}/v1"
+        # Explicit zero token rates select the deployment price table and isolate the search charge.
+        input_cost_per_token: 0
+        output_cost_per_token: 0
+        search_context_cost_per_query:
+          search_context_size_low: 0.005
+          search_context_size_medium: 0.008
+          search_context_size_high: 0.012
+    - model_name: metered-search
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_key: oracle-metered-key
+        api_base: "{{upstream}}/v1"
+        input_cost_per_token: 0.000001
+        input_cost_per_token_priority: 0.0000005
+        output_cost_per_token: 0.000002
+        search_context_cost_per_query:
+          search_context_size_low: 0.006
+          search_context_size_medium: 0.01
+          search_context_size_high: 0.014
+    - model_name: tier-only
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}/v1"
+        api_key: oracle-metered-key
+        tiered_pricing:
+          - range: [0, 1000]
+            input_cost_per_token: 0.000001
+            output_cost_per_token: 0.000002
+    - model_name: image-only
+      litellm_params:
+        model: openai/gpt-4.1-mini
+        api_base: "{{upstream}}/v1"
+        api_key: oracle-metered-key
+        output_cost_per_image: 0.01
+    - model_name: sparse-id
+      model_info: {id: gpt-4o-mini}
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}/v1"
+        api_key: oracle-metered-key
+        output_cost_per_image: 0.01
+    - model_name: partial-id
+      model_info: {id: gpt-4o-mini-2024-07-18, input_cost_per_token: 0.000003}
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}/v1"
+        api_key: oracle-metered-key
+        input_cost_per_token: 0
+        output_cost_per_token: null
+        search_context_cost_per_query: {search_context_size_low: 0.005}
+    - model_name: prefixed-id
+      model_info: {id: openai/gpt-4.1-nano}
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}/v1"
+        api_key: oracle-metered-key
+        output_cost_per_token: 0.000002
+    - model_name: long-context
+      model_info: {id: gpt-5.4}
+      litellm_params:
+        model: openai/gpt-5.4
+        api_base: "{{upstream}}/v1"
+        api_key: oracle-metered-key
+        input_cost_per_token: 0.000001
+        output_cost_per_token: 0.000002
+    - model_name: input-tier
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}/v1"
+        api_key: oracle-metered-key
+        tiered_pricing:
+          - range: [0, 1000]
+            input_cost_per_token: 0.000001
+    - model_name: info-priced
+      model_info: {input_cost_per_token: 0.000001}
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}/v1"
+        api_key: oracle-metered-key
+    - model_name: prefixed-info
+      model_info: {id: openai/gpt-4o, input_cost_per_token: 0.000005}
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}/v1"
+        api_key: oracle-metered-key
+    - model_name: off-peak-mini
+      model_info:
+        id: scheduled-mini
+        off_peak_pricing:
+          hours_utc: "00:00-00:00"
+          input_cost_per_token: 0.0000001
+          output_cost_per_token: 0.0000002
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}/v1"
+        api_key: oracle-metered-key
+    - model_name: free-night-input
+      model_info:
+        id: night-input
+        off_peak_pricing:
+          windows: [{hours_utc: "00:00-00:00"}]
+          input_cost_per_token: 0
+      litellm_params: &mini_backend
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}/v1"
+        api_key: oracle-metered-key
+    - model_name: standard-mini
+      model_info:
+        id: inactive-windows
+        off_peak_pricing:
+          windows:
+            - {}
+            - {hours_utc: "00:00-00:00", weekdays: [8]}
+          input_cost_per_token: 0
+      litellm_params: *mini_backend
+    - model_name: base-priced
+      model_info: {base_model: gpt-4.1-mini}
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}/v1"
+        api_key: oracle-metered-key
+    - model_name: param-base
+      model_info: {base_model: gpt-4o}
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}/v1"
+        api_key: oracle-metered-key
+        base_model: gpt-4.1-mini
+  router_settings: {num_retries: 0}
+env: {}
+steps:
+  - name: preset-body
+    request:
+      method: POST
+      path: /responses
+      headers: &client {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        model: pplx-fast-search
+        input:
+          - {role: user, content: "When did the Rust 2024 edition ship?"}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: resp_pplx_preset
+          object: response
+          created_at: 1741476600
+          status: completed
+          model: sonar
+          output:
+            - type: message
+              id: msg_pplx_preset
+              status: completed
+              role: assistant
+              content: [{type: output_text, text: It shipped with Rust 1.85 in February 2025., annotations: []}]
+          parallel_tool_calls: true
+          tools: []
+          tool_choice: auto
+          usage: {input_tokens: 12, output_tokens: 11, total_tokens: 23}
+    capture:
+      - {name: answer, pointer: /body/output/0/content/0/text}
+    compare: &priced
+      body: whole
+      headers: [content-type, x-litellm-response-cost]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /id, why: the gateway wraps the provider response id with its own deployment and nonce}
+  # Perplexity suppresses the separate tool fee for both sizes.
+  - name: sonar-default-search-context
+    request:
+      method: POST
+      path: /responses
+      headers: *client
+      body:
+        model: pplx-sonar
+        input: Search for otters.
+        tools: [{type: web_search_preview}]
+    upstream: &search_result
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: resp_sonar_search
+          object: response
+          created_at: 1741476610
+          status: completed
+          model: sonar
+          output: &web_call
+            - type: web_search_call
+              id: ws_otters
+              status: completed
+              action: {type: search, query: otters}
+          parallel_tool_calls: true
+          tools: []
+          tool_choice: auto
+          usage: &search_usage {input_tokens: 12, output_tokens: 2, total_tokens: 14}
+    capture:
+      - {name: default_context_cost, pointer: /headers/x-litellm-response-cost}
+      - {name: default_search_call, pointer: /body/output/0/type}
+    compare: *priced
+  - name: sonar-low-search-context
+    request:
+      method: POST
+      path: /responses
+      headers: *client
+      body:
+        model: pplx-sonar
+        input: Search for otters.
+        tools: [{type: web_search_preview, search_context_size: low}]
+    upstream: *search_result
+    capture:
+      - {name: low_context_cost, pointer: /headers/x-litellm-response-cost}
+      - {name: low_search_call, pointer: /body/output/0/type}
+    compare: *priced
+  # OpenAI uses the per-call table. Only the request identifies which rate applies.
+  - name: openai-default-search-context
+    request:
+      method: POST
+      path: /responses
+      headers: *client
+      body:
+        model: priced-search
+        input: Search for otters.
+        tools: [{type: web_search_preview}]
+    upstream: &openai_search
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: resp_openai_search
+          object: response
+          created_at: 1741476620
+          status: completed
+          model: gpt-4o-mini
+          output: *web_call
+          parallel_tool_calls: true
+          tools: []
+          tool_choice: auto
+          usage: *search_usage
+    capture:
+      - {name: openai_default_cost, pointer: /headers/x-litellm-response-cost}
+      - {name: openai_default_call, pointer: /body/output/0/type}
+    compare: *priced
+  - name: openai-low-search-context
+    request:
+      method: POST
+      path: /responses
+      headers: *client
+      body:
+        model: priced-search
+        input: Search for otters.
+        tools: [{type: web_search_preview, search_context_size: low}]
+    upstream: *openai_search
+    capture:
+      - {name: openai_low_cost, pointer: /headers/x-litellm-response-cost}
+      - {name: openai_low_call, pointer: /body/output/0/type}
+    compare: *priced
+  # A second deployment of the same model adds its own token prices to its high-context fee.
+  - name: openai-high-search-context-with-token-charges
+    request:
+      method: POST
+      path: /responses
+      headers: *client
+      body:
+        model: metered-search
+        input: Search for otters.
+        tools: [{type: web_search_preview, search_context_size: high}]
+    upstream: *openai_search
+    capture:
+      - {name: openai_metered_cost, pointer: /headers/x-litellm-response-cost}
+      - {name: openai_metered_call, pointer: /body/output/0/type}
+    compare: *priced
+  - name: tiered-pricing-without-flat-rates
+    request:
+      method: POST
+      path: /responses
+      headers: *client
+      body: {model: tier-only, input: Name a river animal.}
+    upstream: &text_result
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: resp_text
+          object: response
+          created_at: 1741476630
+          status: completed
+          model: gpt-4o-mini
+          output: &text_output
+            - type: message
+              id: msg_text
+              status: completed
+              role: assistant
+              content: [{type: output_text, text: Otter., annotations: []}]
+          parallel_tool_calls: true
+          tools: []
+          tool_choice: auto
+          usage: *search_usage
+    capture:
+      - {name: tier_only_cost, pointer: /headers/x-litellm-response-cost}
+    compare: *priced
+  # The image price marks this call custom, but text still uses the configured backend's catalog entry.
+  - name: image-price-preserves-backend-token-rates
+    request:
+      method: POST
+      path: /responses
+      headers: *client
+      body: {model: image-only, input: Name a river animal.}
+    upstream: *text_result
+    capture:
+      - {name: backend_cost, pointer: /headers/x-litellm-response-cost}
+    compare: *priced
+  # 12 input and 2 output tokens at the catalog rates give a 3e-06 header.
+  - name: image-price-keeps-token-rates-on-a-colliding-id
+    request:
+      method: POST
+      path: /responses
+      headers: *client
+      body: {model: sparse-id, input: Name a river animal.}
+    upstream: *text_result
+    capture:
+      - {name: collision_cost, pointer: /headers/x-litellm-response-cost}
+    compare: *priced
+  - name: zero-overrides-model-info-and-null-keeps-catalog-output
+    request:
+      method: POST
+      path: /responses
+      headers: *client
+      body: {model: partial-id, input: Name a river animal.}
+    upstream: *text_result
+    capture:
+      - {name: partial_cost, pointer: /headers/x-litellm-response-cost}
+    compare: *priced
+  - name: partial-search-table-low
+    request:
+      method: POST
+      path: /responses
+      headers: *client
+      body: {model: partial-id, input: Name a river animal., tools: [{type: web_search_preview, search_context_size: low}]}
+    upstream: *openai_search
+    capture:
+      - {name: partial_low_cost, pointer: /headers/x-litellm-response-cost}
+    compare: *priced
+  - name: partial-search-table-high
+    request:
+      method: POST
+      path: /responses
+      headers: *client
+      body: {model: partial-id, input: Name a river animal., tools: [{type: web_search_preview, search_context_size: high}]}
+    upstream: *openai_search
+    capture:
+      - {name: partial_high_cost, pointer: /headers/x-litellm-response-cost}
+    compare: *priced
+  # Registration updates the bare nano key. The literal prefixed id is absent, so the configured mini model bills.
+  - name: provider-prefixed-id-resolves-away-from-the-deployment-key
+    request:
+      method: POST
+      path: /responses
+      headers: *client
+      body: {model: prefixed-id, input: Name a river animal.}
+    upstream: *text_result
+    capture:
+      - {name: prefixed_cost, pointer: /headers/x-litellm-response-cost}
+    compare: *priced
+  - name: flat-prices-keep-catalog-thresholds
+    request:
+      method: POST
+      path: /responses
+      headers: *client
+      body: {model: long-context, input: Name a river animal.}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: resp_gpt_5_4
+          object: response
+          created_at: 1741476640
+          status: completed
+          model: gpt-5.4
+          output: *text_output
+          parallel_tool_calls: true
+          tools: []
+          tool_choice: auto
+          usage: {input_tokens: 300001, output_tokens: 2, total_tokens: 300003}
+    capture:
+      - {name: threshold_cost, pointer: /headers/x-litellm-response-cost}
+    compare: *priced
+  - name: standalone-price-inherits-backend-cache-reads
+    request:
+      method: POST
+      path: /responses
+      headers: *client
+      body: {model: metered-search, input: Name a river animal.}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: resp_gpt_4o_mini
+          object: response
+          created_at: 1741476640
+          status: completed
+          model: gpt-4o-mini
+          output: *text_output
+          parallel_tool_calls: true
+          tools: []
+          tool_choice: auto
+          usage: {input_tokens: 12, input_tokens_details: {cached_tokens: 4}, output_tokens: 2, total_tokens: 14}
+    capture:
+      - {name: cached_cost, pointer: /headers/x-litellm-response-cost}
+    compare: *priced
+  - name: standalone-price-inherits-backend-priority
+    request:
+      method: POST
+      path: /responses
+      headers: *client
+      body: {model: metered-search, input: Name a river animal., service_tier: priority}
+    upstream: *text_result
+    capture:
+      - {name: priority_cost, pointer: /headers/x-litellm-response-cost}
+    compare: *priced
+  - name: input-only-tier-inherits-backend-output
+    request:
+      method: POST
+      path: /responses
+      headers: *client
+      body: {model: input-tier, input: Name a river animal.}
+    upstream: *text_result
+    capture:
+      - {name: tier_output_cost, pointer: /headers/x-litellm-response-cost}
+    compare: *priced
+  - name: model-info-price-without-params
+    request:
+      method: POST
+      path: /responses
+      headers: *client
+      body: {model: info-priced, input: Name a river animal.}
+    upstream: *text_result
+    capture:
+      - {name: info_cost, pointer: /headers/x-litellm-response-cost}
+    compare: *priced
+  # Registration under gpt-4o combines the input override and catalog output rate for a charge of 8e-05.
+  - name: prefixed-id-uses-model-info-input-and-catalog-output
+    request:
+      method: POST
+      path: /responses
+      headers: *client
+      body: {model: prefixed-info, input: Name a river animal.}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: resp_gpt_4o
+          object: response
+          created_at: 1741476650
+          status: completed
+          model: gpt-4o
+          output: *text_output
+          parallel_tool_calls: true
+          tools: []
+          tool_choice: auto
+          usage: *search_usage
+    capture:
+      - {name: prefixed_info_cost, pointer: /headers/x-litellm-response-cost}
+    compare: *priced
+  # Equal endpoints keep the window open all day, so the same 12/2 tokens cost 1.6e-06 here.
+  - name: model-info-only-off-peak-rates
+    request:
+      method: POST
+      path: /responses
+      headers: *client
+      body: {model: off-peak-mini, input: Name a river animal.}
+    upstream: *text_result
+    capture:
+      - {name: off_peak_cost, pointer: /headers/x-litellm-response-cost}
+    compare: *priced
+  # The schedule waives input charges, leaving two output tokens at the backend rate.
+  - name: off-peak-inherits-output-and-honors-zero-input
+    request:
+      method: POST
+      path: /responses
+      headers: *client
+      body: {model: free-night-input, input: Name a river animal.}
+    upstream: *text_result
+    capture:
+      - {name: night_output_cost, pointer: /headers/x-litellm-response-cost}
+    compare: *priced
+  # Neither rule waives input, so 12 input and 2 output tokens cost 3e-06 at the standard rates.
+  - name: missing-hours-and-invalid-weekday-keep-standard-rates
+    request:
+      method: POST
+      path: /responses
+      headers: *client
+      body: {model: standard-mini, input: Name a river animal.}
+    upstream: *text_result
+    capture:
+      - {name: standard_cost, pointer: /headers/x-litellm-response-cost}
+    compare: *priced
+  - name: base-model-precedes-response-model
+    request:
+      method: POST
+      path: /responses
+      headers: *client
+      body: {model: base-priced, input: Name a river animal.}
+    upstream: *text_result
+    capture:
+      - {name: base_cost, pointer: /headers/x-litellm-response-cost}
+    compare: *priced
+  - name: parameter-base-precedes-model-info-base
+    request:
+      method: POST
+      path: /responses
+      headers: *client
+      body: {model: param-base, input: Name a river animal.}
+    upstream: *text_result
+    capture:
+      - {name: param_base_cost, pointer: /headers/x-litellm-response-cost}
+    compare: *priced
+  - name: completed-search-without-token-usage
+    request:
+      method: POST
+      path: /responses
+      headers: *client
+      body: {model: priced-search, input: Name a river animal., tools: [{type: web_search_preview}]}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: resp_gpt_4o_mini
+          object: response
+          created_at: 1741476640
+          status: completed
+          model: gpt-4o-mini
+          output: *web_call
+          parallel_tool_calls: true
+          tools: []
+          tool_choice: auto
+          usage: null
+    capture:
+      - {name: tool_only_cost, pointer: /headers/x-litellm-response-cost}
+    compare: *priced
+  - name: explicitly-free-text-has-no-cost-header
+    request:
+      method: POST
+      path: /responses
+      headers: *client
+      body: {model: priced-search, input: Name a river animal.}
+    upstream: *text_result
+    capture:
+      - {name: free_answer, pointer: /body/output/0/content/0/text}
+    compare: *priced
+  - name: provider-error
+    request:
+      method: POST
+      path: /responses
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        model: pplx-fast-search
+        input: When did the Rust 2021 edition ship?
+    upstream:
+      - status: 404
+        headers: {content-type: application/json}
+        body: {error: {message: Preset fast-search was not found., type: not_found_error, param: preset, code: preset_not_found}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own error message}

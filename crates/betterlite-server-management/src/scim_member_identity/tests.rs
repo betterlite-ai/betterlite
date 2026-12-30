@@ -6,6 +6,7 @@ use std::str;
 use std::sync::{Arc, Mutex};
 
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use clap::Parser;
@@ -317,6 +318,10 @@ fn store(pool: &Pool) -> PostgresStore {
     }
 }
 
+fn routed(pool: &Pool) -> RoutedStores {
+    RoutedStores::writer_only(Arc::new(store(pool)))
+}
+
 async fn close(fixture: PostgresFixture, pool: Pool) {
     pool.close();
     fixture.close_async().await.unwrap();
@@ -400,8 +405,8 @@ async fn scim_member_identity_accounts_named_by_member_value_reads_a_keyed_row()
 #[tokio::test]
 async fn scim_member_identity_classify_nested_group_never_looks_the_value_up() {
     let (fixture, pool) = database().await;
-    let store = store(&pool);
-    let resolver = MemberResolver { store: &store };
+    let stores = routed(&pool);
+    let resolver = MemberResolver { stores: &stores };
     assert_eq!(
         resolver
             .classify_group_member(&member("u3", Some("Group")))
@@ -422,8 +427,8 @@ async fn scim_member_identity_classify_nested_group_never_looks_the_value_up() {
 #[tokio::test]
 async fn scim_member_identity_classify_resolves_a_unique_identity_or_email() {
     let (fixture, pool) = database().await;
-    let store = store(&pool);
-    let resolver = MemberResolver { store: &store };
+    let stores = routed(&pool);
+    let resolver = MemberResolver { stores: &stores };
     assert_eq!(
         resolver
             .classify_group_member(&member(" sub-1 ", None))
@@ -444,8 +449,8 @@ async fn scim_member_identity_classify_resolves_a_unique_identity_or_email() {
 #[tokio::test]
 async fn scim_member_identity_classify_a_unique_user_id_outranks_a_noncanonical_type() {
     let (fixture, pool) = database().await;
-    let store = store(&pool);
-    let resolver = MemberResolver { store: &store };
+    let stores = routed(&pool);
+    let resolver = MemberResolver { stores: &stores };
     assert_eq!(
         resolver
             .classify_group_member(&member("u3", Some("direct")))
@@ -466,8 +471,8 @@ async fn scim_member_identity_classify_a_unique_user_id_outranks_a_noncanonical_
 #[tokio::test]
 async fn scim_member_identity_classify_skips_non_user_types_before_resolving_identities() {
     let (fixture, pool) = database().await;
-    let store = store(&pool);
-    let resolver = MemberResolver { store: &store };
+    let stores = routed(&pool);
+    let resolver = MemberResolver { stores: &stores };
     assert_eq!(
         resolver
             .classify_group_member(&member("bob@example.com", Some("direct")))
@@ -502,8 +507,8 @@ async fn scim_member_identity_classify_skips_non_user_types_before_resolving_ide
 #[tokio::test]
 async fn scim_member_identity_classify_a_shared_identity_is_ambiguous() {
     let (fixture, pool) = database().await;
-    let store = store(&pool);
-    let resolver = MemberResolver { store: &store };
+    let stores = routed(&pool);
+    let resolver = MemberResolver { stores: &stores };
     assert_eq!(
         resolver
             .classify_group_member(&member("ann@example.com", None))
@@ -524,8 +529,8 @@ async fn scim_member_identity_classify_a_shared_identity_is_ambiguous() {
 #[tokio::test]
 async fn scim_member_identity_classify_untyped_managed_teams_skip() {
     let (fixture, pool) = database().await;
-    let store = store(&pool);
-    let resolver = MemberResolver { store: &store };
+    let stores = routed(&pool);
+    let resolver = MemberResolver { stores: &stores };
     assert_eq!(
         resolver
             .classify_group_member(&member("team-managed", None))
@@ -553,8 +558,8 @@ async fn scim_member_identity_classify_untyped_managed_teams_skip() {
 #[tokio::test]
 async fn scim_member_identity_classify_untyped_unmanaged_teams_stay_unknown() {
     let (fixture, pool) = database().await;
-    let store = store(&pool);
-    let resolver = MemberResolver { store: &store };
+    let stores = routed(&pool);
+    let resolver = MemberResolver { stores: &stores };
     assert_eq!(
         resolver
             .classify_group_member(&member("team-data-null", None))
@@ -594,8 +599,8 @@ async fn scim_member_identity_classification_events_name_the_value_and_account()
         .with_ansi(false)
         .with_writer(CaptureWriter(Arc::clone(&records)))
         .finish();
-    let store = store(&pool);
-    let resolver = MemberResolver { store: &store };
+    let stores = routed(&pool);
+    let resolver = MemberResolver { stores: &stores };
     let guard = set_default(subscriber);
     let matched = resolver.classify_group_member(&member("sub-2", None)).await;
     let collided = resolver
@@ -622,8 +627,8 @@ async fn scim_member_identity_classification_events_name_the_value_and_account()
 
 #[tokio::test]
 async fn scim_member_identity_empty_member_value_is_a_400_before_any_lookup() {
-    let missing = PostgresStore { pool: None };
-    let resolver = MemberResolver { store: &missing };
+    let missing = RoutedStores::writer_only(Arc::new(PostgresStore { pool: None }));
+    let resolver = MemberResolver { stores: &missing };
     let error = resolver
         .classify_group_member(&member("   ", None))
         .await
@@ -638,16 +643,16 @@ async fn scim_member_identity_empty_member_value_is_a_400_before_any_lookup() {
 
 #[tokio::test]
 async fn scim_member_identity_every_lookup_without_a_database_is_a_500() {
-    let missing = PostgresStore { pool: None };
-    let resolver = MemberResolver { store: &missing };
+    let missing = RoutedStores::writer_only(Arc::new(PostgresStore { pool: None }));
+    let resolver = MemberResolver { stores: &missing };
     assert_no_database(
-        &users_named_by_member_value(&missing, "u1", Some(2))
+        &users_named_by_member_value(&missing.writer, "u1", Some(2))
             .await
             .err()
             .unwrap(),
     );
     assert_no_database(
-        &accounts_named_by_member_value(&missing, "u1")
+        &accounts_named_by_member_value(&missing.writer, "u1")
             .await
             .err()
             .unwrap(),
@@ -672,8 +677,8 @@ async fn scim_member_identity_every_lookup_without_a_database_is_a_500() {
 #[tokio::test]
 async fn scim_member_identity_member_ids_to_drop_resolves_a_shared_email_to_one_member() {
     let (fixture, pool) = database().await;
-    let store = store(&pool);
-    let resolver = MemberResolver { store: &store };
+    let stores = routed(&pool);
+    let resolver = MemberResolver { stores: &stores };
     let dropped = resolver
         .member_ids_to_drop(&[member("ann@example.com", None)], &set(&["u1"]))
         .await
@@ -685,8 +690,8 @@ async fn scim_member_identity_member_ids_to_drop_resolves_a_shared_email_to_one_
 #[tokio::test]
 async fn scim_member_identity_member_ids_to_drop_keeps_a_literal_roster_id() {
     let (fixture, pool) = database().await;
-    let store = store(&pool);
-    let resolver = MemberResolver { store: &store };
+    let stores = routed(&pool);
+    let resolver = MemberResolver { stores: &stores };
     let dropped = resolver
         .member_ids_to_drop(&[member("placeholder-id", None)], &set(&["placeholder-id"]))
         .await
@@ -698,8 +703,8 @@ async fn scim_member_identity_member_ids_to_drop_keeps_a_literal_roster_id() {
 #[tokio::test]
 async fn scim_member_identity_member_ids_to_drop_refuses_two_roster_members() {
     let (fixture, pool) = database().await;
-    let store = store(&pool);
-    let resolver = MemberResolver { store: &store };
+    let stores = routed(&pool);
+    let resolver = MemberResolver { stores: &stores };
     let error = resolver
         .member_ids_to_drop(&[member("shared", None)], &set(&["shared", "u_other"]))
         .await
@@ -719,8 +724,8 @@ async fn scim_member_identity_member_ids_to_drop_refuses_two_roster_members() {
 #[tokio::test]
 async fn scim_member_identity_member_ids_to_drop_ignores_an_external_collision() {
     let (fixture, pool) = database().await;
-    let store = store(&pool);
-    let resolver = MemberResolver { store: &store };
+    let stores = routed(&pool);
+    let resolver = MemberResolver { stores: &stores };
     let dropped = resolver
         .member_ids_to_drop(&[member("shared", None)], &set(&["u_other"]))
         .await
@@ -732,8 +737,8 @@ async fn scim_member_identity_member_ids_to_drop_ignores_an_external_collision()
 #[tokio::test]
 async fn scim_member_identity_member_ids_to_drop_deduplicates_written_values() {
     let (fixture, pool) = database().await;
-    let store = store(&pool);
-    let resolver = MemberResolver { store: &store };
+    let stores = routed(&pool);
+    let resolver = MemberResolver { stores: &stores };
     let members = [
         member("bob@example.com", None),
         member("bob@example.com", None),
@@ -749,8 +754,8 @@ async fn scim_member_identity_member_ids_to_drop_deduplicates_written_values() {
 #[tokio::test]
 async fn scim_member_identity_member_ids_to_drop_skips_a_value_naming_nobody() {
     let (fixture, pool) = database().await;
-    let store = store(&pool);
-    let resolver = MemberResolver { store: &store };
+    let stores = routed(&pool);
+    let resolver = MemberResolver { stores: &stores };
     let members = [member("ann@example.com", None), member("ghost", None)];
     let dropped = resolver
         .member_ids_to_drop(&members, &set(&["u1"]))
@@ -762,8 +767,8 @@ async fn scim_member_identity_member_ids_to_drop_skips_a_value_naming_nobody() {
 
 #[tokio::test]
 async fn scim_member_identity_member_ids_to_drop_empty_value_is_a_400() {
-    let missing = PostgresStore { pool: None };
-    let resolver = MemberResolver { store: &missing };
+    let missing = RoutedStores::writer_only(Arc::new(PostgresStore { pool: None }));
+    let resolver = MemberResolver { stores: &missing };
     let error = resolver
         .member_ids_to_drop(&[member("", None)], &BTreeSet::new())
         .await

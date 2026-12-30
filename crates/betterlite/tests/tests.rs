@@ -354,6 +354,7 @@ async fn unusable_chat_deployment_stops_startup() {
             "--port",
             "0",
         ])
+        .env("LITELLM_LOCAL_MODEL_COST_MAP", "True")
         .output()
         .await
         .unwrap();
@@ -420,6 +421,8 @@ async fn start_server(
             "--port",
             "0",
         ])
+        // start seeds the cost map from the bundled asset, so the server never reaches GitHub in CI
+        .env("LITELLM_LOCAL_MODEL_COST_MAP", "True")
         .envs(environment.iter().copied())
         .stderr(Stdio::piped())
         .spawn()

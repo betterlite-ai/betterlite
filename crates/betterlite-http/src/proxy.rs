@@ -1,9 +1,8 @@
 use std::collections::BTreeMap;
-use std::mem;
-use std::sync::Arc;
 use std::time::Duration;
+use std::{mem, sync::Arc};
 
-use betterlite_config::proxy::{ProxyPolicy, ProxyRoute};
+use betterlite_config::proxy::{ProxyPolicy, ProxyRoute, bypass::endpoint::httpx_proxy_error};
 use betterlite_config::tls::TlsPolicy;
 use betterlite_config::types::{Config, ModelDeployment};
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap};
@@ -17,6 +16,7 @@ use tokio_util::task::TaskTracker;
 use crate::error::HttpError;
 use crate::proxy::limits::{ReadError, TransportLimits, check_headers, read_bounded};
 use crate::proxy::outbound::OutboundRequest;
+use crate::proxy::redirect::RedirectCookies;
 use crate::proxy::transport_error::TransportError;
 use crate::tls::{TlsError, apply_policy};
 
@@ -28,6 +28,7 @@ pub mod outbound;
 pub mod pool;
 mod redirect;
 pub(crate) mod routing;
+pub mod self_hosted_metadata;
 pub mod stream;
 pub mod transport_error;
 
@@ -53,6 +54,24 @@ pub fn base_builder() -> ClientBuilder {
         .tls_backend_rustls()
         .pool_idle_timeout(POOL_IDLE_TIMEOUT)
         .pool_max_idle_per_host(POOL_MAX_IDLE_PER_HOST)
+}
+
+// The proxy's client policy without building: no_proxy, no retry, no redirects, timeouts, header cap and forward routes
+pub fn policy_builder(
+    builder: ClientBuilder,
+    policy: &Arc<ProxyPolicy>,
+    limits: TransportLimits,
+) -> ClientBuilder {
+    let header_list_cap = u32::try_from(limits.header_bytes).unwrap_or(u32::MAX);
+    // reqwest would otherwise read the process environment, retry protocol NACKs and follow redirects with the provider key attached
+    let configured = builder
+        .no_proxy()
+        .retry(never())
+        .redirect(Policy::none())
+        .connect_timeout(limits.connect_timeout)
+        .read_timeout(limits.read_timeout)
+        .http2_max_header_list_size(header_list_cap);
+    with_forward_routes(configured, policy)
 }
 
 impl ProxiedClient {
@@ -92,26 +111,20 @@ impl ProxiedClient {
     }
 
     pub fn build(
-        builder: ClientBuilder,
-        policy: &Arc<ProxyPolicy>,
-        limits: TransportLimits,
+        client_builder: ClientBuilder,
+        proxy_policy: &Arc<ProxyPolicy>,
+        transport_limits: TransportLimits,
     ) -> Result<Self, HttpError> {
-        let header_list_cap = u32::try_from(limits.header_bytes).unwrap_or(u32::MAX);
-        // reqwest would otherwise read the process environment, retry protocol NACKs and follow redirects with the provider key attached
-        let configured = builder
-            .no_proxy()
-            .retry(never())
-            .redirect(Policy::none())
-            .connect_timeout(limits.connect_timeout)
-            .read_timeout(limits.read_timeout)
-            .http2_max_header_list_size(header_list_cap);
-        let client = with_forward_routes(configured, policy)
+        if let Some(name) = httpx_proxy_error(proxy_policy) {
+            return Err(HttpError::InvalidProxyUrl { name });
+        }
+        let client = policy_builder(client_builder, proxy_policy, transport_limits)
             .build()
             .map_err(HttpError::Client)?;
         Ok(Self {
             client,
-            policy: Arc::clone(policy),
-            limits,
+            policy: Arc::clone(proxy_policy),
+            limits: transport_limits,
             tracker: TaskTracker::new(),
             deployments: Arc::default(),
             network_mock: false,
@@ -119,14 +132,12 @@ impl ProxiedClient {
     }
 
     pub(crate) fn rejected(&self, url: &Url) -> Option<HttpError> {
-        match self.policy.route(url) {
-            Some(ProxyRoute::Unsupported { scheme }) => Some(HttpError::UnsupportedProxyScheme {
+        match self.policy.route(url)? {
+            ProxyRoute::Unsupported { scheme } => Some(HttpError::UnsupportedProxyScheme {
                 scheme: scheme.clone(),
             }),
-            Some(ProxyRoute::Invalid { name }) => {
-                Some(HttpError::InvalidProxyUrl { name: name.clone() })
-            }
-            Some(ProxyRoute::Forward(_)) | None => None,
+            ProxyRoute::Invalid { name } => Some(HttpError::InvalidProxyUrl { name: name.clone() }),
+            ProxyRoute::Forward(server) => routing::host_error(&self.policy, url, server),
         }
     }
 
@@ -134,10 +145,8 @@ impl ProxiedClient {
         if let Some(rejection) = self.rejected(request.url()) {
             return Err(rejection);
         }
-        self.client
-            .execute(request)
-            .await
-            .map_err(HttpError::Request)
+        let response = self.client.execute(request).await;
+        response.map_err(HttpError::Request)
     }
 
     // Buffers a request the caller built on this client, with the caller's own cap: a management answer is small and the caller knows how small.
@@ -197,11 +206,12 @@ impl ProxiedClient {
         built: Request,
         lease: stream::Lease,
         follow: Follow,
+        cookies: Option<RedirectCookies>,
     ) -> Result<StreamResponse, TransportError> {
         let response = match (self.network_mock, follow) {
             (true, _) => mock::respond(&built).map_err(TransportError::Mock)?,
             // boxed so the hop state machine does not ride inside every caller's future
-            (false, Follow::Redirects) => Box::pin(redirect::send(self, built)).await?,
+            (false, Follow::Redirects) => Box::pin(redirect::follow(self, built, cookies)).await?,
             (false, Follow::Never) => self
                 .client
                 .execute(built)
@@ -214,7 +224,8 @@ impl ProxiedClient {
 
     pub async fn send(&self, request: OutboundRequest) -> Result<StreamResponse, TransportError> {
         let (built, lease) = self.lease(request)?;
-        self.exchange(built, lease, Follow::Never).await
+        routing::check_send(self, built.url())?;
+        self.exchange(built, lease, Follow::Never, None).await
     }
 
     // provider calls follow redirects the way LiteLLM's httpx clients do, with each hop re-checked
@@ -223,7 +234,7 @@ impl ProxiedClient {
         request: OutboundRequest,
     ) -> Result<StreamResponse, TransportError> {
         let (built, lease) = self.lease(request)?;
-        self.exchange(built, lease, Follow::Redirects).await
+        self.exchange(built, lease, Follow::Redirects, None).await
     }
 
     pub async fn send_buffered(

@@ -1,14 +1,16 @@
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
+use std::time::Duration;
 use std::vec::IntoIter;
 
 use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Request};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Request, StatusCode};
 use axum::response::Response;
 use betterlite_auth::auth_identity::records::{
     CredentialRef, NetworkContext, Principal, SourceKey, UserIdentity,
@@ -18,9 +20,12 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::{Config, LiteLlmParams, ModelDeployment, ModelInfo};
+use betterlite_core::api::request_destination::RequestData;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_http::error::HttpError;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::request::read_request;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -30,17 +35,31 @@ use betterlite_openai::speech::request::SpeechOptions;
 use futures_util::Stream;
 use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
+use rcgen::{Certificate, generate_simple_self_signed};
+use rustls::{
+    ServerConfig,
+    crypto::aws_lc_rs,
+    pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer},
+    server::Acceptor,
+};
 use secrecy::SecretString;
+use tokio::fs::write;
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::time::timeout;
+use tokio_rustls::{LazyConfigAcceptor, TlsAcceptor};
 use tower::ServiceExt as _;
 
 use crate::api::audio_routes::calls::{
     AudioCallType, AudioCalls, AudioFailure, AudioHooks, HttpFailure, ServedSpeech,
     ServedTranscription, SpeechCallInput, TranscriptionCallInput,
-    generic_failure as generic_exception,
+    generic_failure as generic_exception, text_field,
 };
 use crate::api::audio_routes::{AudioState, router as audio_router};
+use crate::api::request_intake::{IntakeCaller, IntakeFailure};
+use crate::api::request_setup::RoutePreparation;
 use crate::auth::auth_identity::AuthContext;
-use crate::routes::router as server_router;
+use crate::routes::tests::router as server_router;
 use crate::routes::tests::state_for;
 
 pub(super) const SPEECH_BODY: &str = r#"{"model":"tts","input":"hello","voice":"alloy"}"#;
@@ -141,12 +160,15 @@ pub(super) fn audio_state(
     hooks: Option<&Arc<FakeHooks>>,
 ) -> AudioState {
     let owned_calls: Arc<FakeCalls> = Arc::clone(calls);
-    let erased_hooks: Option<Arc<dyn AudioHooks>> =
-        hooks.map(|shared| -> Arc<dyn AudioHooks> { Arc::<FakeHooks>::clone(shared) });
+    let erased_hooks: Arc<dyn AudioHooks> = match hooks {
+        Some(shared) => Arc::<FakeHooks>::clone(shared),
+        None => Arc::new(NoHooks),
+    };
     AudioState {
         config: Arc::new(config.clone()),
         user_model: user_model.map(str::to_owned),
         calls: owned_calls,
+        preparation: Arc::new(BodyPreparation),
         hooks: erased_hooks,
         upload_closes: Arc::new(AtomicUsize::new(0)),
     }
@@ -179,6 +201,7 @@ pub(super) struct SpeechRecord {
     pub(super) model: String,
     pub(super) input: String,
     pub(super) voice: String,
+    pub(super) headers_supplied: bool,
     pub(super) options: SpeechOptions,
 }
 
@@ -306,8 +329,9 @@ impl AudioCalls for FakeCalls {
         self.speech_calls.lock().unwrap().push(SpeechRecord {
             model: call.model.to_owned(),
             input: call.input.to_owned(),
-            voice: call.voice.to_owned(),
-            options: call.options.clone(),
+            voice: call.named_voice()?.to_owned(),
+            headers_supplied: call.headers_supplied,
+            options: call.options,
         });
         let mut plan = self.speech_plan.lock().unwrap();
         if let Some(failure) = plan.failure.clone() {
@@ -353,6 +377,7 @@ impl AudioCalls for FakeCalls {
                 additional_headers: answer.additional_headers,
                 model_id: answer.model_id,
                 api_base: answer.api_base,
+                cache_key: None,
             })
     }
 }
@@ -373,19 +398,23 @@ pub(super) struct SeenCall {
     pub(super) data: JsonObject,
 }
 
+#[derive(Default)]
 pub(super) struct FakeHooks {
     pre_call_failure: Mutex<Option<AudioFailure>>,
-    answer: Mutex<Option<Result<HeaderMap, AudioFailure>>>,
+    answer: Mutex<Option<HeaderMap>>,
     seen: Mutex<Vec<SeenCall>>,
+    failures: Mutex<Vec<AudioFailure>>,
 }
 
 impl FakeHooks {
     pub(super) fn new() -> Arc<Self> {
-        Arc::new(Self {
-            pre_call_failure: Mutex::new(None),
-            answer: Mutex::new(None),
-            seen: Mutex::new(Vec::new()),
-        })
+        Arc::default()
+    }
+
+    pub(super) fn only_failure(&self) -> AudioFailure {
+        let mut failures = self.failures.lock().unwrap();
+        assert_eq!(failures.len(), 1);
+        failures.pop().unwrap()
     }
 
     pub(super) fn fail_pre_call(&self, failure: AudioFailure) {
@@ -393,7 +422,7 @@ impl FakeHooks {
     }
 
     pub(super) fn answer_headers(&self, headers: HeaderMap) {
-        *self.answer.lock().unwrap() = Some(Ok(headers));
+        *self.answer.lock().unwrap() = Some(headers);
     }
 
     pub(super) fn seen(&self) -> Vec<SeenCall> {
@@ -411,12 +440,13 @@ impl FakeHooks {
 
 #[async_trait]
 impl AudioHooks for FakeHooks {
-    async fn pre_call(
+    async fn pre_call_hook(
         &self,
         call_type: AudioCallType,
+        _key: &UserAPIKeyAuth,
         data: &mut JsonObject,
-        call_id: &str,
     ) -> Result<(), AudioFailure> {
+        let call_id = text_field(data, "litellm_call_id").unwrap_or_default();
         self.record(call_type, call_id.to_owned(), data);
         self.pre_call_failure
             .lock()
@@ -425,17 +455,81 @@ impl AudioHooks for FakeHooks {
             .map_or_else(|| Ok(()), Err)
     }
 
-    async fn response_headers(
+    fn request_succeeded(&self, _call_id: &str) {}
+
+    async fn response_headers_hook(
         &self,
-        call_type: AudioCallType,
+        _key: &UserAPIKeyAuth,
         data: &JsonObject,
-    ) -> Result<HeaderMap, AudioFailure> {
+        _response: &JsonValue,
+        _request_headers: &HeaderMap,
+    ) -> HeaderMap {
+        // the headers hook runs after the pre-call hook, so the call type is the one that hook saw
+        let call_type = self
+            .seen()
+            .first()
+            .expect("the pre-call hook ran first")
+            .call_type;
         self.record(call_type, String::new(), data);
-        self.answer
-            .lock()
-            .unwrap()
-            .clone()
-            .unwrap_or_else(|| Ok(HeaderMap::new()))
+        self.answer.lock().unwrap().clone().unwrap_or_default()
+    }
+
+    async fn post_call_failure_hook(
+        &self,
+        _key: &UserAPIKeyAuth,
+        _data: &JsonObject,
+        failure: &AudioFailure,
+    ) {
+        self.failures.lock().unwrap().push(failure.clone());
+    }
+}
+
+// the hooks of a route built without ProxyLogging: every step passes the call through
+pub(crate) struct NoHooks;
+
+#[async_trait]
+impl AudioHooks for NoHooks {
+    async fn pre_call_hook(
+        &self,
+        _call_type: AudioCallType,
+        _key: &UserAPIKeyAuth,
+        _data: &mut JsonObject,
+    ) -> Result<(), AudioFailure> {
+        Ok(())
+    }
+
+    fn request_succeeded(&self, _call_id: &str) {}
+
+    async fn response_headers_hook(
+        &self,
+        _key: &UserAPIKeyAuth,
+        _data: &JsonObject,
+        _response: &JsonValue,
+        _request_headers: &HeaderMap,
+    ) -> HeaderMap {
+        HeaderMap::new()
+    }
+
+    async fn post_call_failure_hook(
+        &self,
+        _key: &UserAPIKeyAuth,
+        _data: &JsonObject,
+        _failure: &AudioFailure,
+    ) {
+    }
+}
+
+// a preparation with no server behind it: the route data is the body as decoded
+pub(crate) struct BodyPreparation;
+
+impl RoutePreparation for BodyPreparation {
+    fn prepare(&self, _caller: &IntakeCaller, body: &[u8]) -> Result<RequestData, IntakeFailure> {
+        serde_json::from_slice(body).map_err(|error| IntakeFailure {
+            status: StatusCode::BAD_REQUEST,
+            error_type: "invalid_request_error",
+            param: None,
+            message: error.to_string(),
+        })
     }
 }
 
@@ -539,6 +633,117 @@ pub(super) async fn post_json(state: AudioState, uri: &str, body: &str) -> Respo
         Body::from(body.to_owned()),
     )
     .await
+}
+
+pub(super) async fn receive<T>(socket: &mut T) -> String
+where
+    T: AsyncRead + Unpin + Send,
+{
+    let mut buffer = Vec::new();
+    while read_request(&mut buffer.as_slice()).is_err() {
+        assert!(buffer.len() < 8192);
+        assert_ne!(socket.read_buf(&mut buffer).await.unwrap(), 0);
+    }
+    String::from_utf8(buffer).unwrap()
+}
+
+pub(super) fn speech_tls(protocol: &[u8]) -> TlsAcceptor {
+    let (mut server, _certificate) = speech_server();
+    server.alpn_protocols.push(protocol.to_vec());
+    TlsAcceptor::from(Arc::new(server))
+}
+
+fn speech_server() -> (ServerConfig, Certificate) {
+    let pair = generate_simple_self_signed(vec![String::from("localhost")]).unwrap();
+    let key = PrivatePkcs8KeyDer::from(pair.signing_key.serialize_der());
+    let server = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![pair.cert.der().clone()], PrivateKeyDer::Pkcs8(key))
+        .unwrap();
+    (server, pair.cert)
+}
+
+pub(super) async fn trusted_submission(path: &Path) -> TlsAcceptor {
+    let (server, certificate) = speech_server();
+    write(path, certificate.pem()).await.unwrap();
+    TlsAcceptor::from(Arc::new(server))
+}
+
+pub(super) async fn reject_untrusted_poll(listener: &TcpListener, trusted: TlsAcceptor) {
+    let (initial, _peer) = listener.accept().await.unwrap();
+    let mut submit = trusted.accept(initial).await.unwrap();
+    let sent = receive(&mut submit).await;
+    assert!(sent.starts_with("POST /shared/v1/text_to_speech "));
+    assert!(sent.contains("authorization: Bearer deployed\r\n"));
+    submit
+        .write_all(&reply("200 OK", &[], r#"{"id":"job"}"#))
+        .await
+        .unwrap();
+    let (poll, _address) = listener.accept().await.unwrap();
+    // A different certificate on the same origin must fail before the poll sends its bearer.
+    speech_tls(b"http/1.1").accept(poll).await.unwrap_err();
+}
+
+pub(super) async fn serve_untrusted_artifact(listener: &TcpListener) {
+    let (socket, _peer) = timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut stream = speech_tls(b"http/1.1").accept(socket).await.unwrap();
+    let request = receive(&mut stream).await;
+    assert!(request.starts_with("GET /audio "));
+    assert!(!request.contains("authorization:"));
+    stream
+        .write_all(&reply("200 OK", &[], "ID3"))
+        .await
+        .unwrap();
+}
+
+pub(super) async fn speech_tunnel(proxy: &TcpListener, host: &str, establish: bool) -> TcpStream {
+    let (mut socket, _peer) = proxy.accept().await.unwrap();
+    assert!(
+        receive(&mut socket)
+            .await
+            .starts_with(&format!("CONNECT {host}:443 "))
+    );
+    if establish {
+        socket
+            .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            .await
+            .unwrap();
+    }
+    socket
+}
+
+pub(super) enum ConnectFailure {
+    BeforeReply,
+    Eof,
+    Reset,
+    Alert,
+}
+
+pub(super) async fn fail_tunnel(proxy: &TcpListener, failure: ConnectFailure) {
+    let establish = !matches!(failure, ConnectFailure::BeforeReply);
+    let initial = speech_tunnel(proxy, "speech.test", establish).await;
+    if !establish {
+        return;
+    }
+    // Wait for the ClientHello so the failure happens after the client accepted CONNECT.
+    let mut hello = LazyConfigAcceptor::new(Acceptor::default(), initial)
+        .await
+        .unwrap();
+    match failure {
+        ConnectFailure::BeforeReply | ConnectFailure::Eof => {}
+        ConnectFailure::Reset => hello.io.set_zero_linger().unwrap(),
+        // TLS fatal handshake_failure.
+        ConnectFailure::Alert => hello
+            .io
+            .write_all(b"\x15\x03\x03\x00\x02\x02\x28")
+            .await
+            .unwrap(),
+    }
 }
 
 pub(super) async fn body_json(response: Response) -> JsonValue {

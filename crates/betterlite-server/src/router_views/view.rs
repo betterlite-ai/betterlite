@@ -3,6 +3,7 @@ use std::sync::Arc;
 use betterlite_auth::reservation_cost::error::ModelInfoError;
 use betterlite_auth::reservation_cost::{RouterDeployment, RouterModelInfo};
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::cursor_responses_compat::ServedModelLookup;
 use betterlite_logging::prometheus::failure::RequestedModelCatalog;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_policy::response_retrieval::PolicyRouterView;
@@ -27,7 +28,8 @@ type ReadResult = Result<Option<JsonObject>, ModelInfoError>;
 impl RouterModelInfo for RouterView {
     fn get_model_list(&self, model_name: &str) -> Result<Vec<RouterDeployment>, ModelInfoError> {
         let snapshot = self.router.catalog_snapshot();
-        let queries = self.router.catalog_queries(&snapshot);
+        let indexes = self.router.indexes_snapshot();
+        let queries = self.router.catalog_queries(&snapshot, &indexes);
         let rows = queries
             .lookup
             .get_model_list(Some(model_name), None)
@@ -67,7 +69,7 @@ impl RequestedModelCatalog for RouterView {
     fn is_recognized_model(&self, model: &str) -> bool {
         let snapshot = self.router.catalog_snapshot();
         self.router
-            .catalog_queries(&snapshot)
+            .catalog_queries(&snapshot, &self.router.indexes_snapshot())
             .is_recognized_model(model)
     }
 
@@ -92,7 +94,8 @@ impl RequestedModelCatalog for RouterView {
 impl PolicyRouterView for RouterView {
     fn deployment_model_name(&self, model_id: &str) -> Option<String> {
         let snapshot = self.router.catalog_snapshot();
-        let queries = self.router.catalog_queries(&snapshot);
+        let indexes = self.router.indexes_snapshot();
+        let queries = self.router.catalog_queries(&snapshot, &indexes);
         let deployment = queries.lookup.get_deployment(model_id).ok().flatten()?;
         Some(deployment.model_name.clone())
     }
@@ -106,14 +109,16 @@ impl PolicyRouterView for RouterView {
 impl KeepaliveRouter for RouterView {
     fn deployment_params(&self, model_id: &str) -> Option<KeepaliveParams> {
         let snapshot = self.router.catalog_snapshot();
-        let queries = self.router.catalog_queries(&snapshot);
+        let indexes = self.router.indexes_snapshot();
+        let queries = self.router.catalog_queries(&snapshot, &indexes);
         let deployment = queries.lookup.get_deployment(model_id).ok().flatten()?;
         Some(keepalive_object(&deployment.litellm_params))
     }
 
     fn group_deployments(&self, model_name: Option<&str>) -> Vec<JsonValue> {
         let snapshot = self.router.catalog_snapshot();
-        let queries = self.router.catalog_queries(&snapshot);
+        let indexes = self.router.indexes_snapshot();
+        let queries = self.router.catalog_queries(&snapshot, &indexes);
         let Ok(rows) = queries.lookup.get_model_list(model_name, None) else {
             return Vec::new();
         };
@@ -132,5 +137,23 @@ impl KeepaliveRouter for RouterView {
 impl DeploymentLookup for RouterView {
     fn deployments_for(&self, model_name: &str) -> Vec<JsonValue> {
         self.group_deployments(Some(model_name))
+    }
+}
+
+impl ServedModelLookup for RouterView {
+    fn is_recognized_model(&self, model: &str) -> bool {
+        RequestedModelCatalog::is_recognized_model(self, model)
+    }
+
+    fn is_team_public_model(&self, model: &str) -> bool {
+        RequestedModelCatalog::is_team_public_model(self, model)
+    }
+
+    fn matches_model_pattern(&self, model: &str) -> bool {
+        self.router
+            .catalog_snapshot()
+            .pattern_router
+            .get_pattern_rows(model, (self.router.inferred)(model).as_deref())
+            .is_some()
     }
 }

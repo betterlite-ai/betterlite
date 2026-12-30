@@ -1,14 +1,14 @@
 id: B099
 milestone: M5 api families
 title: Decisions, sandboxes and SystemOne
-status: todo
+status: done
 depends_on: [B8634, B3511, B3512, B524, B557]
 file: tasks/B099-decisions-http-parity.yaml
 covers:
   - "litellm/proxy/decisions_endpoints/**"
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4531

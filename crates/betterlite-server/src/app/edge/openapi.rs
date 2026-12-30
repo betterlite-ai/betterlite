@@ -7,9 +7,13 @@ use betterlite_openapi::document_builder::{
     DocumentInputs, RouteDoc, build_document, default_info,
 };
 use betterlite_openapi::llm_request_bodies::LlmRequestSchemas;
+use betterlite_openapi::schema_transforms::add_schema_to_components;
+use betterlite_openapi::schema_transforms::tree::JsonObject;
 use betterlite_openapi::websocket_stubs::{QueryParam, WebsocketRoute};
 use bytes::Bytes;
 use thiserror::Error;
+
+use crate::routes::key_management::openapi::generate_key_components;
 
 mod tests;
 
@@ -86,11 +90,20 @@ pub fn document_router(openapi_url: Option<&str>, server_root_path: &str, title:
 }
 
 fn document_bytes(server_root_path: &str, title: &str) -> Result<Bytes, DocumentError> {
-    let mut inputs = document_inputs(server_root_path, env!("CARGO_PKG_VERSION"));
-    title.clone_into(&mut inputs.info.title);
-    serde_json::to_vec(&build_document(&inputs))
+    serde_json::to_vec(&served_document(server_root_path, title))
         .map(Bytes::from)
         .map_err(|source| DocumentError::Encode { source })
+}
+
+// FastAPI lists the models of a route body under components, and the dashboard key form reads GenerateKeyRequest there
+fn served_document(server_root_path: &str, title: &str) -> JsonObject {
+    let mut inputs = document_inputs(server_root_path, env!("CARGO_PKG_VERSION"));
+    title.clone_into(&mut inputs.info.title);
+    let mut document = build_document(&inputs);
+    for (name, schema) in generate_key_components() {
+        add_schema_to_components(&mut document, name, &schema);
+    }
+    document
 }
 
 fn llm_routes() -> Vec<RouteDoc> {

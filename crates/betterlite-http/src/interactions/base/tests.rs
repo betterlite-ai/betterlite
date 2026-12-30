@@ -6,19 +6,21 @@ use std::time::Duration;
 
 use betterlite_config::tls::Verification;
 use betterlite_http_fixture::server::serve;
+use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::identity::provider_id::ProviderId;
+use indexmap::IndexMap;
 use reqwest::blocking::ClientBuilder as BlockingClientBuilder;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use rstest::rstest;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use url::Url;
 
 use super::clients::{HttpClients, async_client, client_policy};
 use super::transport::response::{read_body, response_headers};
 use super::transport::{query_pairs, refuse_unusable_proxy, request_headers, request_url};
 use super::{
-    CallFailure, ClientError, DEFAULT_PROVIDER, ErrorClasses, Params, PreparedRequest,
-    RequestFailure, RequestHeaders, ResponseHeaders, api_base, handle_error,
+    CallFailure, ClientError, DEFAULT_PROVIDER, ErrorClasses, Logging, Params, PreparedRequest,
+    RequestFailure, RequestHeaders, ResponseHeaders, api_base, handle_error, take_api_key,
 };
 use crate::proxy::base_builder;
 use crate::proxy::limits::ReadError;
@@ -476,6 +478,48 @@ fn api_base_refuses_a_value_that_is_not_a_string() {
 }
 
 #[rstest]
+#[case::text(
+    r#"{"api_key": "secret-1", "api_base": "http://host/v1"}"#,
+    Some("secret-1")
+)]
+#[case::null(r#"{"api_key": null, "api_base": "http://host/v1"}"#, None)]
+#[case::absent(r#"{"api_base": "http://host/v1"}"#, None)]
+fn typed_key_take_api_key_lifts_a_string_and_drops_a_null_or_absent_key(
+    #[case] text: &str,
+    #[case] expected: Option<&str>,
+) {
+    let mut params = support::params(text);
+
+    let lifted = take_api_key(&mut params).unwrap();
+
+    let exposed = lifted.as_ref().map(|key| key.expose_secret().to_owned());
+    assert_eq!(exposed.as_deref(), expected);
+    assert!(!params.contains_key("api_key"));
+    assert_eq!(params.len(), 1_usize);
+    assert!(params.contains_key("api_base"));
+}
+
+#[rstest]
+#[case::number(r#"{"api_key": 7}"#)]
+#[case::boolean(r#"{"api_key": true}"#)]
+#[case::list(r#"{"api_key": ["a"]}"#)]
+#[case::object(r#"{"api_key": {"a": 1}}"#)]
+fn typed_key_take_api_key_refuses_a_value_that_is_not_a_string(#[case] text: &str) {
+    let mut params = support::params(text);
+
+    let failure = take_api_key(&mut params).unwrap_err();
+
+    assert!(matches!(
+        failure,
+        ClientError::FieldType {
+            field: "api_key",
+            expected: "a string"
+        }
+    ));
+    assert!(!params.contains_key("api_key"));
+}
+
+#[rstest]
 #[case::ssl_verify(r#"{"ssl_verify": "yes"}"#, "ssl_verify")]
 #[case::provider(r#"{"custom_llm_provider": 3}"#, "custom_llm_provider")]
 fn a_param_of_the_wrong_type_names_the_field(#[case] text: &str, #[case] field: &str) {
@@ -646,4 +690,48 @@ fn reading_a_body_over_the_limit_is_refused() {
     let failure = read_body(b"abcde".as_slice(), 4).unwrap_err();
 
     assert!(matches!(failure, RequestFailure::BodyTooLarge { limit } if limit == 4));
+}
+
+#[test]
+fn record_post_call_writes_the_original_response_as_text_and_the_additional_args() {
+    let mut additional_args = Params::new();
+    additional_args.insert(
+        "complete_input_dict".to_owned(),
+        JsonValue::Object(IndexMap::new()),
+    );
+    let mut logging = Logging::default();
+    logging
+        .model_call_details
+        .insert("kept".to_owned(), JsonValue::Bool(true));
+
+    logging.record_post_call("{\"id\":\"int_1\"}", additional_args.clone());
+
+    assert_eq!(
+        logging.model_call_details.get("original_response"),
+        Some(&JsonValue::Text("{\"id\":\"int_1\"}".to_owned()))
+    );
+    assert_eq!(
+        logging.model_call_details.get("additional_args"),
+        Some(&JsonValue::Object(additional_args.into_iter().collect()))
+    );
+    assert_eq!(
+        logging.model_call_details.get("kept"),
+        Some(&JsonValue::Bool(true))
+    );
+}
+
+#[test]
+fn record_post_call_carries_an_empty_additional_args_as_an_empty_object() {
+    let mut logging = Logging::default();
+
+    logging.record_post_call("plain text", Params::new());
+
+    assert_eq!(
+        logging.model_call_details.get("original_response"),
+        Some(&JsonValue::Text("plain text".to_owned()))
+    );
+    assert_eq!(
+        logging.model_call_details.get("additional_args"),
+        Some(&JsonValue::Object(IndexMap::new()))
+    );
 }

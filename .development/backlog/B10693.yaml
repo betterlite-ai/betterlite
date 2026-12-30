@@ -1,0 +1,13 @@
+id: B10693
+milestone: R2 bug fixes
+title: Keep MCP OpenAPI handlers with their servers and preserve route precedence across reloads
+status: done
+depends_on: [B10660]
+file: tasks/B10693-mcp-handler-ownership.yaml
+covers: []
+parent: null
+split_from: null
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4903

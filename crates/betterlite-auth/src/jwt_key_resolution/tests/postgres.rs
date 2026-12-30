@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_db::database_failures::gate::{DbLookupStallTracker, SystemClock};
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
@@ -76,9 +77,9 @@ impl Pg {
 
     pub(super) fn source(&self) -> DatabaseJwtMappings {
         DatabaseJwtMappings {
-            reader: PostgresStore {
+            stores: RoutedStores::writer_only(Arc::new(PostgresStore {
                 pool: Some(self.pool.clone()),
-            },
+            })),
             default_deadline_seconds: 5.0,
             tracker: Arc::new(DbLookupStallTracker {
                 clock: SystemClock,

@@ -28,7 +28,7 @@ description: >-
 
   discovery-from-model.yaml omits competitors and scripts discovery followed by variation replies. Keep prompt,
   model and temperature in the captured provider body. B9320 supplies MAX_COMPETITOR_NAMES default 100 and
-  COMPETITOR_LLM_TEMPERATURE default 0.3; these cases leave them unset. B9321 separately tests explicit environment
+  COMPETITOR_LLM_TEMPERATURE default 0.3; these cases leave them unset. B10631 separately tests explicit environment
   overrides and the absent-model gpt-4o-mini default, so use request model oracle-model here. Configure no retries
   in provider-error cases. Do not substitute the direct SDK suggestion adapter for the actual router client.
 
@@ -110,7 +110,7 @@ oracle_cases:
 deviations: []
 out_of_scope:
   - B3250 retains all inspection/startup implementation and B3252 all enrichment/catalog implementation, byte decoding and pure helper cases.
-  - B9321 assembles production state and router clients and tests environment/default-model wiring; this task consumes its mounted surface.
+  - B9321 assembles production state and router clients, and B10631 tests environment/default-model wiring through the router deployment; this task consumes the mounted surface.
   - B9322 covers loaded configuration, B079 database-backed resolution and B9753 the dashboard's enrichment request contract.
 pitfalls:
   - A nonstream no-router discovery recovers with empty names, while streaming discovery emits error and never done.

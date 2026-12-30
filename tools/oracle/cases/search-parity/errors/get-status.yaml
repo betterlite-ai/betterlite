@@ -1,0 +1,19 @@
+name: get-status
+# A GET provider's 401, 429 with Retry-After and 503 keep their public status, type, param and code with retries off.
+config: |
+  general_settings: {master_key: search-parity, background_health_checks: false}
+  router_settings: {num_retries: 0}
+  search_tools:
+    - {search_tool_name: failing-brave, litellm_params: {search_provider: brave, api_key: sk-brave-failing, api_base: "{{upstream}}/res/v1/web/search"}}
+env: {}
+steps:
+  - request: {method: POST, path: /v1/search/failing-brave, headers: {authorization: Bearer search-parity, content-type: application/json}, body: {query: unauthorized}}
+    compare: {headers: [content-type, retry-after, llm_provider-retry-after], headers_present: [], upstream_headers: [x-subscription-token], ignore: [{pointer: /error/message, why: betterlite writes its own provider error prose}]}
+  - request: {method: POST, path: /v1/search/failing-brave, headers: {authorization: Bearer search-parity, content-type: application/json}, body: {query: rate limited}}
+    compare: {headers: [content-type, retry-after, llm_provider-retry-after], headers_present: [], upstream_headers: [x-subscription-token], ignore: [{pointer: /error/message, why: betterlite writes its own provider error prose}]}
+  - request: {method: POST, path: /v1/search/failing-brave, headers: {authorization: Bearer search-parity, content-type: application/json}, body: {query: unavailable}}
+    compare: {headers: [content-type, retry-after, llm_provider-retry-after], headers_present: [], upstream_headers: [x-subscription-token], ignore: [{pointer: /error/message, why: betterlite writes its own provider error prose}]}
+upstream:
+  - {status: 401, headers: {content-type: application/json}, body: {type: ErrorResponse, error: {code: SUBSCRIPTION_TOKEN_INVALID, detail: The provided subscription token is invalid., status: 401}}}
+  - {status: 429, headers: {content-type: application/json, retry-after: "7"}, body: {type: ErrorResponse, error: {code: RATE_LIMITED, detail: Request rate limit exceeded., status: 429}}}
+  - {status: 503, headers: {content-type: application/json}, body: {type: ErrorResponse, error: {code: SERVICE_UNAVAILABLE, detail: Brave is unavailable., status: 503}}}

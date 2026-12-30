@@ -8,8 +8,9 @@ use crate::api::provider_hints::{provider_from_body, provider_from_headers, prov
 use crate::api::request_payload::{RequestJson, request_json};
 use crate::auth::body_buffering::{BufferError, read_body};
 use crate::auth::failures::{body_too_large_response, unreadable_body_response};
+use crate::auth::route_match::file_paths;
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call_step::{PreCallInput, PreCallOutput};
+use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
 use axum::body::Body;
 use axum::http::HeaderValue;
 use axum::http::header::CONTENT_TYPE;
@@ -89,6 +90,8 @@ impl<Catalog, Grants> Flow<'_, Catalog, Grants> {
         query: &Query,
         fallback: Option<&str>,
     ) -> Result<Option<String>, Failure> {
+        file_paths::validate(provider_path, None)
+            .map_err(|error| Failure::Refused(FileReadFailure::Proxy(error)))?;
         let query_provider = provider_from_query(self.parts.uri.query());
         let header = provider_from_headers(&self.parts.headers);
         let body = self
@@ -159,6 +162,7 @@ impl<Catalog, Grants> Flow<'_, Catalog, Grants> {
             self.state.detailed_timing,
             self.auth,
             &self.hidden,
+            None,
         )
         .map_err(|error| Failure::Refused(FileReadFailure::Raised(error.to_string())))?;
         response.headers_mut().extend(headers);

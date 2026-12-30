@@ -6,7 +6,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::bedrock_aws_endpoints::Settings as AwsEndpoints;
 use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_config::sections::claude_platform_inputs::{
-    PlatformInputs, PlatformValue, Settings as PlatformSettings, UnsupportedParams,
+    PlatformEnvironment, PlatformInputs, PlatformValue, UnsupportedParams,
 };
 use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
@@ -33,8 +33,28 @@ fn config(environment: &[(&str, &str)]) -> Config {
     ConfigLoader { lookup }.load(FIXTURE_CONFIG).unwrap()
 }
 
-pub(super) fn settings(environment: &[(&str, &str)]) -> PlatformSettings {
-    config(environment).sections.claude_platform_inputs
+// the names a call reads through LiveSecrets, set from plain text the way get_secret_str hands them over
+pub(super) fn environment(entries: &[(&str, &str)]) -> PlatformEnvironment {
+    let mut environment = PlatformEnvironment::default();
+    for (name, value) in entries {
+        let text = (*value).to_owned();
+        match *name {
+            "ANTHROPIC_AWS_WORKSPACE_ID" => {
+                environment.anthropic_aws_workspace_id = Some(SecretString::from(text));
+            }
+            "ANTHROPIC_WORKSPACE_ID" => {
+                environment.anthropic_workspace_id = Some(SecretString::from(text));
+            }
+            "ANTHROPIC_AWS_BASE_URL" => environment.anthropic_aws_base_url = Some(text),
+            "ANTHROPIC_AWS_API_BASE" => environment.anthropic_aws_api_base = Some(text),
+            "ANTHROPIC_AWS_API_KEY" => {
+                environment.anthropic_aws_api_key = Some(SecretString::from(text));
+            }
+            // the AWS region and endpoint names belong to aws_endpoints
+            _aws => {}
+        }
+    }
+    environment
 }
 
 pub(super) fn aws_endpoints(environment: &[(&str, &str)]) -> AwsEndpoints {

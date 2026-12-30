@@ -1,0 +1,10 @@
+task: B9695
+deviations:
+  - what: >-
+      The chat app's Keys tab shows the rotation hint, the Rotate column and its button to every
+      user instead of only premium users; the modal keeps its own duration and expired-key checks.
+    why: >-
+      README decision of 2026-10-24 has no paid tier; B779 already drops the license branch in the
+      regenerate route.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/chat/KeysPanel.tsx#L177-L278
+kept_bugs: []

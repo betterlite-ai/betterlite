@@ -5,15 +5,15 @@ use betterlite_config::sections::llm_classifier as section;
 use betterlite_router::capability_classifier::service::CapabilityService;
 use betterlite_router::capability_classifier::settings::{Settings, SettingsInputs};
 use betterlite_router::capability_forecast::config::{Config, ResponseFormat};
+use betterlite_router_ports::classifier_ports::RouterClassifier;
 
-use super::Completion;
 use super::wire::Payload;
 use crate::router_probes::error::OperationError;
 
-// the production service over the caller's scripted completion and a clock the circuit never advances
+// the production service over the router classifier and a clock the circuit never advances
 pub(super) fn service(
     payload: &Payload,
-    completion: Arc<Completion>,
+    completion: Arc<RouterClassifier>,
 ) -> Result<CapabilityService, OperationError> {
     let classifier = classifier_config();
     let capability = capability_config(payload)?;

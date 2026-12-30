@@ -22,6 +22,7 @@ use betterlite_logging::alert_dispatch::{Alert, AlertLevel};
 use betterlite_logging::prometheus_query::clock::SystemClock;
 use betterlite_logging::prometheus_query::http_transport::HttpPrometheusTransport;
 use betterlite_logging::prometheus_query::{PrometheusQuery, PrometheusSettings};
+use betterlite_models::source::CatalogStore;
 use betterlite_server::proxy_logging::state::{ProxyLogging, ProxyLoggingParts};
 use indexmap::IndexMap;
 use serde::Deserialize;
@@ -137,7 +138,8 @@ async fn fallback_metric_without_a_url_is_an_error() {
         }
         other @ (JobBodyError::Duration(_)
         | JobBodyError::Cancelled
-        | JobBodyError::SpendFlush(_)) => {
+        | JobBodyError::SpendFlush(_)
+        | JobBodyError::SpendLogs(_)) => {
             panic!("expected a message error, got {other:?}");
         }
     }
@@ -175,8 +177,13 @@ fn alert_logging(webhook_url: &str) -> Arc<ProxyLogging> {
             "3600".to_owned(),
         ),
     ]));
-    let mut parts =
-        ProxyLoggingParts::new(environment, client, Arc::clone(&clock), TaskTracker::new());
+    let mut parts = ProxyLoggingParts::new(
+        environment,
+        client,
+        Arc::clone(&clock),
+        TaskTracker::new(),
+        Arc::new(CatalogStore::bundled()),
+    );
     parts.runtime.alerting = Some(vec![AlertDestination::Slack]);
     parts.runtime.alert_types = vec![AlertType::FallbackReports];
     let ordinary = Arc::new(LocalMemoryOps::new(1024_i64, Arc::clone(&clock)).unwrap());

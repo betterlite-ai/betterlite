@@ -50,7 +50,7 @@ impl Section for Raw {
 }
 
 // LiteLLM tests `max_budget > 0` on the float, so NaN, -inf and every non-positive value disable the read while +inf keeps it on
-fn parse_budget(text: &str, path: &str) -> Result<Decimal, ConfigError> {
+pub(crate) fn parse_budget(text: &str, path: &str) -> Result<Decimal, ConfigError> {
     match text.trim() {
         "NaN" | "-inf" => Ok(Decimal::ZERO),
         "inf" => Ok(Decimal::MAX),

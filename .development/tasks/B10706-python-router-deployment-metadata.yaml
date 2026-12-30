@@ -1,0 +1,191 @@
+id: B10706
+title: Preserve Python Router deployment metadata across listings and upserts
+description: |-
+  B10694 retains model_info.supported_environments in Python after the
+  native router uses it to filter constructor rows. Several deployments
+  can share an ID. Restoring metadata by ID and displayed name can give
+  an alias or wildcard row the environments of a deployment that the
+  lookup skipped.
+
+  In deployments.py match each get_model_list row to the occurrence that
+  supplied it. Preserve the serialized model_info, including false values
+  and omitted nulls, without undoing name, parameter or access_groups
+  changes made for that row. Resolve direct team matches separately from
+  aliases. Build each routing group from concrete deployments. For wildcard
+  fallback use only the winning pattern in each applicable registry.
+  Keep the native catalog's row order and multiplicity.
+
+  For get_deployment and upsert_deployment respect the live ID index even
+  when model_list still contains another row with the same ID. Return the
+  indexed deployment with its retained metadata. Compare the complete
+  name, parameters and model_info before deciding to skip an upsert.
+  Preserve cached group rows on a no-op and refresh them on a real edit.
+
+  Compare fresh betterlite and pinned LiteLLM routers on independent
+  inputs with LITELLM_ENVIRONMENT=development. Use distinct active lists
+  such as ["development"] and ["development", "production"] and compare
+  ordered rows and serialized metadata, including field presence. Reuse
+  B10694's fixtures and parameterize the existing metadata tests in
+  test_router_catalog_updates.py. It starts at 1000 lines. Share setup
+  and assertions to make room while keeping the existing cases.
+scope:
+  paths:
+    - "crates/betterlite-python/python/betterlite/_router/catalog.py"
+    - crates/betterlite-python/python/betterlite/_router/deployments.py
+    - crates/betterlite-python/tests/test_router_catalog_updates.py
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9050-L9055
+    why: The indexed row is the deployment serialized with exclude_none=True.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9573-L9576
+    why: Identical names and parameters can generate the same ID despite different metadata.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9601-L9602
+    why: Replacing the list calls get_model_names and populates the group cache.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L11664-L11698
+    why: Matching team public names take precedence over the ordinary name index.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L11859-L11887
+    why: Aliases copy their target deployments or materialized group rows under the alias name.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L11898-L11912
+    why: Unfiltered listings cache group rows while a named lookup materializes the group afresh.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L11914-L11931
+    why: Each group reads concrete members independently and omits their access_groups.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12053-L12078
+    why: Direct, alias and group rows precede wildcard fallback, which appends team matches after global matches.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9679-L9693
+    why: Model names and team public names register patterns separately with serialized deployments.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/pattern_match_deployments.py#L16-L47
+    why: Patterns sort by descending regex length then complexity, retaining insertion order on ties.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/pattern_match_deployments.py#L71-L76
+    why: Deployments registered for the same pattern keep their original order.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/pattern_match_deployments.py#L111-L123
+    why: Wildcard expansion rewrites the provider model on a copy of each selected deployment.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/pattern_match_deployments.py#L148-L155
+    why: Only the first matching pattern supplies deployments.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/pattern_match_deployments.py#L193-L208
+    why: The provider model receives the captured segments in order.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9904-L9923
+    why: Appending a deployment sets its ID index to the new position and retains prior name entries.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10192-L10202
+    why: Delete removes only the indexed occurrence and invalidates caches only on a hit.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9821-L9823
+    why: Removal clears the ID entry even when an earlier occurrence survives.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10273-L10284
+    why: get_deployment reconstructs the indexed row or returns None on an index miss.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9934-L9967
+    why: Only a fully equal indexed deployment skips replacement and preserves the cache.
+dod:
+  - text: >-
+      Extend test_settings_metadata with a direct nick alias for red.
+      Compare model_info on red and nick in full and named listings
+      initially, after a timeout update and after reset. Require the
+      environment list and blocked=False and omit team_id=None.
+    proof: [router-deployment-metadata]
+  - text: >-
+      In test_settings_duplicate_ids keep two red rows with identical
+      parameters, omitted IDs and different environments around an unrelated
+      blue row. Confirm the generated IDs coincide and both nick listings
+      preserve the two red occurrences in order before and after deleting blue.
+    proof: [router-deployment-metadata]
+  - text: >-
+      Keep test_settings_shared_id parameterized over nick, team and group.
+      Check a direct alias to blue and an object alias to a blue-only group
+      both skip red with the same ID. A team lookup of two blue rows with
+      matching generated IDs must skip the other team's metadata.
+    proof: [router-deployment-metadata]
+  - text: >-
+      In test_team_alias_collision give global red and blue one ID, alias
+      red to blue and give team an internal deployment publicly named red.
+      get_model_list("red", team_id="team") must return the team row then
+      the alias with blue's metadata. The skipped global red contributes
+      nothing to either row.
+    proof: [router-deployment-metadata]
+  - text: >-
+      In test_pattern_source list red-* before blue-* with a shared ID
+      and different environments. For blue-chat expect only blue-*'s
+      metadata, model_name blue-chat and openai/chat from openai/*.
+      Verify the stored pattern row remains unchanged.
+    proof: [router-deployment-metadata]
+  - text: >-
+      In test_pattern_specificity put * before two blue-* deployments
+      sharing its ID. Give all three different active lists. For blue-chat
+      expect both blue-* rows in registration order and no metadata from *.
+      Parameterize the earlier pattern to include *-chat, which ties
+      blue-* on specificity and wins by registration order.
+    proof: [router-deployment-metadata]
+  - text: >-
+      In test_team_pattern_source combine global blue-* with team public
+      patterns * and blue-c* on distinct internal names and a blue-chat*
+      pattern for another team. Reuse the ID. For blue-chat expect the
+      global row alone without a team and then the global row followed by
+      the blue-c* row for the requested team, each with its own metadata.
+    proof: [router-deployment-metadata]
+  - text: >-
+      In test_group_member_order define outer=[pool] before pool=[red],
+      then repeat in reverse order. Alias nick to pool. Compare full and
+      named listings. Neither order gives outer a concrete member. Both
+      pool and nick must keep red's environments and omit its access_groups.
+    proof: [router-deployment-metadata]
+  - text: >-
+      Extend test_settings_group_on_replace with distinct metadata for
+      red and blue. With pool=[red] installed, call set_model_list and
+      directly alias pool to blue before any read. The full listing must
+      show blue's alias then red's cached group, each with its own metadata.
+    proof: [router-deployment-metadata]
+  - text: >-
+      In test_settings_cached_group verify delete_deployment("missing")
+      returns None and leaves both the conflicting alias and cached group
+      rows unchanged, including their serialized metadata.
+    proof: [router-deployment-metadata]
+  - text: >-
+      In test_shared_id_reinsert load red then blue with one ID and nick
+      pointing to red. Verify get_deployment returns blue's serialized
+      metadata. Delete that ID and expect None on lookup while red remains
+      listed. Upsert an exact copy of red. Expect a non-null result, an
+      indexed red and two red occurrences with matching metadata in both
+      the named and unfiltered nick listings.
+    proof: [router-deployment-metadata]
+  - text: >-
+      In test_deployment_round_trip construct a restricted red with ID r, cache
+      pool=[red] via get_model_list(), then directly alias pool to red.
+      Compare get_deployment("r").model_dump() with LiteLLM including
+      supported_environments. Pass each returned object unchanged to its
+      own router's upsert_deployment. Expect None, the original metadata
+      and both the alias and cached pool row in the full listing.
+    proof: [router-deployment-metadata, python-lint]
+  - text: >-
+      Keep test_settings_env_upsert as the control for an independently
+      constructed deployment. Removing only supported_environments must
+      return an updated deployment, clear the field on lookup and alias
+      rows and drop the cached group. An identical restriction keeps it.
+    proof: [router-deployment-metadata, python-lint]
+checks:
+  optional: []
+  commands:
+    - id: router-deployment-metadata
+      why: Compare deployment listings, ID lookups and edits against the pinned LiteLLM Router.
+      run: >-
+        uv build --wheel --out-dir target/python-wheel crates/betterlite-python &&
+        LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm
+        --with "$(ls target/python-wheel/betterlite-*.whl)" pytest
+        crates/betterlite-python/tests/test_router_catalog.py
+        crates/betterlite-python/tests/test_router_catalog_updates.py
+        -k 'settings or test_read_lookup or test_team_alias_collision or pattern or
+        test_group_member_order or test_shared_id_reinsert or test_deployment_round_trip'
+    - id: python-lint
+      why: Check the deployment code and parity tests with ruff and strict basedpyright.
+      run: >-
+        uv run --locked --project tools/oracle/litellm ruff check crates/betterlite-python/python crates/betterlite-python/tests &&
+        uv run --locked --project tools/oracle/litellm basedpyright --project crates/betterlite-python/pyrightconfig.json &&
+        uv run --locked --project tools/oracle/litellm basedpyright --project crates/betterlite-python/tests/pyrightconfig.json
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - B10694 owns runtime settings, reset and alias ordering. Preserve their behavior.
+  - B10677 owns native catalog selection. Leave Rust, provider routing and environment filtering unchanged.
+pitfalls:
+  - A team public name can hide a direct deployment while an alias of the same name still contributes rows.
+  - Reading a missing member from a defaultdict can reserve a later group's name with an empty list.
+  - A reverse scan of model_list finds an unindexed survivor after a shared ID is deleted.
+  - Rebuilding a deployment from native parameters alone loses the restriction before the equality check.
+budget: {max_changed_lines: 400, max_new_expects: 0}
+review_level: standard

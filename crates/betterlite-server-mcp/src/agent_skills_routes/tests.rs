@@ -22,6 +22,9 @@ use self::support::{
     sized_archive, skill_archive, zip_upload,
 };
 
+const INTERNAL_ERROR_BODY: &str =
+    r#"{"error":{"message":"Internal server error","type":"internal_server_error"}}"#;
+
 #[rstest]
 #[case::index(AGENT_SKILLS_INDEX_PATH)]
 #[case::alias(SKILLS_INDEX_ALIAS_PATH)]
@@ -46,6 +49,7 @@ async fn route_index_paths_answer_a_keyless_get(#[case] path: &str) {
 #[case::put("PUT")]
 #[case::patch("PATCH")]
 #[case::delete("DELETE")]
+#[case::head("HEAD")]
 #[tokio::test]
 async fn route_index_takes_only_get(#[case] method: &str) {
     let request = Request::builder()
@@ -55,6 +59,38 @@ async fn route_index_takes_only_get(#[case] method: &str) {
         .unwrap();
     let reply = send(&Harness::new(Vec::new()).router(), request).await;
     assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(reply.header(header::ALLOW), "GET");
+    assert_eq!(reply.header(header::CONTENT_TYPE), "application/json");
+}
+
+#[tokio::test]
+async fn route_index_method_not_allowed_answers_the_detail_object() {
+    let request = Request::builder()
+        .method("POST")
+        .uri(AGENT_SKILLS_INDEX_PATH)
+        .body(Body::empty())
+        .unwrap();
+    let reply = send(&Harness::new(Vec::new()).router(), request).await;
+    assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(reply.text(), r#"{"detail":"Method Not Allowed"}"#);
+}
+
+#[rstest]
+#[case::alias_post(SKILLS_INDEX_ALIAS_PATH, "POST")]
+#[case::alias_head(SKILLS_INDEX_ALIAS_PATH, "HEAD")]
+#[case::archive_post("/v1/skills/skill-1/archive", "POST")]
+#[case::archive_head("/v1/skills/skill-1/archive", "HEAD")]
+#[tokio::test]
+async fn route_alias_and_archive_take_only_get(#[case] path: &str, #[case] method: &str) {
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .body(Body::empty())
+        .unwrap();
+    let reply = send(&Harness::new(Vec::new()).router(), request).await;
+    assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(reply.header(header::ALLOW), "GET");
+    assert_eq!(reply.header(header::CONTENT_TYPE), "application/json");
 }
 
 #[tokio::test]
@@ -201,7 +237,8 @@ async fn index_surfaces_a_list_failure_as_a_server_error() {
     let harness = Harness::with_repository(ScriptedRepository::unavailable());
     let reply = get(&harness.router(), AGENT_SKILLS_INDEX_PATH).await;
     assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(reply.text(), "Internal Server Error");
+    assert_eq!(reply.header(header::CONTENT_TYPE), "application/json");
+    assert_eq!(reply.text(), INTERNAL_ERROR_BODY);
 }
 
 #[tokio::test]
@@ -523,7 +560,8 @@ async fn archive_surfaces_a_lookup_failure_as_a_server_error() {
     let harness = Harness::with_repository(ScriptedRepository::failing_reads());
     let reply = get(&harness.router(), &archive_path("skill-1")).await;
     assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(reply.text(), "Internal Server Error");
+    assert_eq!(reply.header(header::CONTENT_TYPE), "application/json");
+    assert_eq!(reply.text(), INTERNAL_ERROR_BODY);
 }
 
 #[tokio::test]

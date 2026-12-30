@@ -1,3 +1,11 @@
+import builtins as _builtins
+import importlib as _importlib
+import inspect as _inspect
+import sys as _sys
+import types as _types
+
+from typing_extensions import override as _override
+
 from betterlite import _native as _native
 from betterlite._audio import aspeech as aspeech
 from betterlite._audio import atranscription as atranscription
@@ -18,10 +26,13 @@ from betterlite._model_info import *
 from betterlite._provider import *
 from betterlite._rerank import arerank as arerank
 from betterlite._rerank import rerank as rerank
+from betterlite._router import *
 from betterlite._settings.callbacks import *
 from betterlite._settings.constant_sets import *
 from betterlite._settings.cost import *
+from betterlite._settings.env import env_number as _env_number
 from betterlite._settings.env import env_settings
+from betterlite._settings.env import env_str as _env_str
 from betterlite._settings.model_lists import *
 from betterlite._settings.params import *
 from betterlite._settings.provider_map import *
@@ -68,6 +79,8 @@ from betterlite.vector_stores._manage import *
 from betterlite.videos.main import *
 
 _env = env_settings()
+request_timeout = _env_number("REQUEST_TIMEOUT", 6000.0, float)
+request_timeout_explicitly_set = _env_str("REQUEST_TIMEOUT", "") != ""
 litellm_mode = _env.mode
 max_tokens = _env.max_tokens
 drop_params = _env.drop_params
@@ -85,3 +98,79 @@ anthropic_beta_headers_url = _env.anthropic_beta_headers_url
 autorouter_presets_url = _env.autorouter_presets_url
 
 __version__ = version
+
+_FAMILIES = {
+    "anthropic": "anthropic_interface",
+    "anthropic_interface": "anthropic_interface",
+    "google_genai": "google_genai",
+    "interactions": "interactions",
+    "messages": "messages",
+}
+_RESPONSE_CALLS = frozenset({
+    "acancel_responses",
+    "acompact_responses",
+    "adelete_responses",
+    "aget_responses",
+    "alist_input_items",
+    "aresponses",
+    "aresponses_api_with_mcp",
+    "aresponses_with_retries",
+    "cancel_responses",
+    "compact_responses",
+    "delete_responses",
+    "get_responses",
+    "list_input_items",
+    "mock_responses_api_response",
+    "responses",
+    "responses_with_retries",
+})
+_CALL_MODULES = {
+    **dict.fromkeys(_RESPONSE_CALLS, "responses.main"),
+    "agenerate_content": "google_genai",
+    "anthropic_messages": "messages",
+    "anthropic_messages_handler": "messages",
+}
+
+
+class _Package(_types.ModuleType):
+    _calls: dict[str, _types.FunctionType] | None = None
+
+    @property
+    def _functions(self) -> dict[str, _types.FunctionType]:
+        if self._calls is None:
+            self._calls = {}
+        return self._calls
+
+    def _resolve_call(self, name: str) -> _types.FunctionType:
+        calls = self._functions
+        if name not in calls:
+            module = _importlib.import_module(f"betterlite.{_CALL_MODULES[name]}")
+            calls[name] = dict(_inspect.getmembers(module, _inspect.isfunction))[name]
+        return calls[name]
+
+    @_override
+    def __dir__(self) -> _builtins.list[str]:
+        names = set(super().__dir__())
+        names.update(_FAMILIES, _CALL_MODULES)
+        return sorted(names)
+
+    @_override
+    def __getattr__(self, name: str) -> _types.ModuleType | _types.FunctionType:
+        if name in _FAMILIES:
+            return _importlib.import_module(f"betterlite.{_FAMILIES[name]}")
+        if name in _CALL_MODULES:
+            return self._resolve_call(name)
+        raise AttributeError(f"module {self.__name__!r} has no attribute {name!r}")
+
+    @property
+    def responses(self) -> _types.FunctionType:
+        return self._resolve_call("responses")
+
+    @responses.setter
+    def responses(self, value: _types.ModuleType | _types.FunctionType) -> None:
+        # Import machinery assigns the submodule here even when responses.main is imported first.
+        if not _inspect.ismodule(value):
+            self._functions["responses"] = value
+
+
+_sys.modules[__name__].__class__ = _Package

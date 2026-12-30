@@ -4,5 +4,6 @@ mod agents;
 mod audit;
 mod cache;
 mod secrets;
+mod semantic;
 mod settings;
-mod support;
+pub(crate) mod support;

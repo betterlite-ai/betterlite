@@ -21,6 +21,14 @@ const AZURE_API_KEY: &str = "api-key";
 const ANTHROPIC_API_KEY: &str = "x-api-key";
 const GOOGLE_API_KEY: &str = "x-goog-api-key";
 const APIM_KEY: &str = "ocp-apim-subscription-key";
+// user_api_key_auth's Security parameters besides Authorization; a direct call that passes api_key leaves all of them unset
+pub const SECURITY_KEY_HEADERS: [&str; 5] = [
+    X_LITELLM_API_KEY,
+    AZURE_API_KEY,
+    ANTHROPIC_API_KEY,
+    GOOGLE_API_KEY,
+    APIM_KEY,
+];
 
 // The request-side values the credential selectors read; every string is already the text of one header.
 pub struct CredentialInput<'input> {

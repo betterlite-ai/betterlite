@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use super::hook_ports::estimation_ports::OwnedTranslation;
+use crate::proxy_router::handle::RouterHandle;
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::sync::{Arc, Mutex as StdMutex};
@@ -21,8 +23,10 @@ use betterlite_core::api::batch_enqueued_reserve::{
     BatchEnqueuedTokenReservation, BatchEnqueuedTokenScope, BatchEnqueuedTokenSettings, Monotonic,
     ReservationBackend, ScopeKey,
 };
+use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::{ResolutionError, ResolvedModel};
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_rate_limit::atomic_counter::lua_script::CHECK_AND_INCREMENT_BY_N_SCRIPT;
 use betterlite_rate_limit::concurrency_gauges::cache::{GaugeCache, GaugeCacheValue};
 use betterlite_rate_limit::concurrency_gauges::lua_scripts::{
@@ -77,7 +81,7 @@ use super::scripts::{
 };
 use super::{HookPorts, ScriptSet, V3Limiter, V3LimiterInputs, v3_limiter};
 
-mod support;
+pub(crate) mod support;
 use support::*;
 
 #[test]
@@ -643,4 +647,39 @@ async fn v3_limiter_batch_store_uses_redis_scripts() {
     large.tokens = 7_i64;
     store.refund(&large).await.unwrap();
     assert_eq!(raw_get(&mut connection, counter_key).await, None);
+}
+
+#[test]
+fn estimation_follows_a_swapped_cost_map() {
+    let store = Arc::new(CatalogStore::bundled());
+    let original = store.load();
+    let translation = OwnedTranslation::new(
+        Arc::new(RouterHandle::default()),
+        Arc::clone(&store),
+        &original.catalog,
+    );
+    let classified = || {
+        translation.select_resolution(|resolution, capabilities| {
+            (
+                resolution.catalog.lookup.contains_key("fresh-text"),
+                capabilities.text_models.contains("fresh-text"),
+                capabilities.chat_models.contains("fresh-chat"),
+            )
+        })
+    };
+    assert_eq!(classified(), (false, false, false));
+    let bytes = br#"{
+        "fresh-text":{"litellm_provider":"text-completion-openai","mode":"completion"},
+        "fresh-chat":{"litellm_provider":"openai","mode":"chat"}
+    }"#;
+    let catalog = ModelCatalog::parse(bytes, UnknownFields::Warn).unwrap();
+    store.store(Arc::new(CatalogSnapshot::from(Arc::new(catalog))));
+    assert_eq!(classified(), (true, true, true));
+    let installed = store.load();
+    store.store(original);
+    assert_eq!(classified(), (false, true, true));
+    let late = OwnedTranslation::new(Arc::new(RouterHandle::default()), store, &installed.catalog);
+    assert!(
+        late.select_resolution(|_, capabilities| capabilities.text_models.contains("fresh-text"))
+    );
 }

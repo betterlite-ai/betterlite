@@ -10,7 +10,7 @@ use super::{ADAPTER_ID, FILE, INPUT, MODEL, PRIORITY, PROMPT};
 use super::{AsyncCall, CallResult, RouterSingleCalls};
 use crate::call_setup::RequestMap;
 use crate::router_completion::ports::Schedulers;
-use crate::router_completion::types::{AsyncAnswer, AsyncAttempt, RouterError};
+use crate::router_completion::types::{AsyncAnswer, AsyncAttempt, AttemptScope, RouterError};
 
 impl AsyncCall<'_> {
     // The call that runs, and the main argument values its public step binds.
@@ -46,21 +46,15 @@ impl AsyncCall<'_> {
 
 // Router.atext_completion's queue branch: the priority leaves the request, the model group goes in for B346's queue, and the queued call binds it and the prompt again.
 pub(super) async fn schedule_text(
-    calls: &RouterSingleCalls,
-    model: &str,
-    prompt: &str,
+    queued: ScheduledTextCompletion,
     priority: i64,
     mut request: RequestMap,
 ) -> CallResult {
     request.shift_remove(PRIORITY);
-    request.insert(String::from(MODEL), Json::Text(model.to_owned()));
+    request.insert(String::from(MODEL), Json::Text(queued.model.clone()));
     let retry_skip = retry_skip_id(&request);
-    let attempt: Arc<dyn AsyncAttempt> = Arc::new(ScheduledTextCompletion {
-        calls: calls.clone(),
-        model: model.to_owned(),
-        prompt: prompt.to_owned(),
-    });
-    let scheduler = Arc::clone(&calls.completion.parts.scheduler);
+    let scheduler = Arc::clone(&queued.calls.completion.parts.scheduler);
+    let attempt: Arc<dyn AsyncAttempt> = Arc::new(queued);
     let outcome = Schedulers::schedule(scheduler.as_ref(), request, priority, attempt).await;
     outcome.map_err(|error| generic_from_router(error, retry_skip))
 }
@@ -70,6 +64,7 @@ pub(crate) struct ScheduledTextCompletion {
     pub(crate) calls: RouterSingleCalls,
     pub(crate) model: String,
     pub(crate) prompt: String,
+    pub(crate) scope: AttemptScope,
 }
 
 #[async_trait]
@@ -82,7 +77,7 @@ impl AsyncAttempt for ScheduledTextCompletion {
             CallValues::One(PROMPT, Json::Text(self.prompt.clone())),
             call,
         );
-        run_async_call(&self.calls, call, &self.model, request)
+        run_async_call(&self.calls, call, &self.model, request, &self.scope)
             .await
             .map_err(router_from_generic)
     }

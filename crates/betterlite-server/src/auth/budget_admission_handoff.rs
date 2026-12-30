@@ -13,6 +13,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::request_body::ParsedBody;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
+use betterlite_tokenizer::count::Counter;
 
 use super::auth_common_checks::rule::CommonChecksRule;
 use super::auth_identity::StageFailure;
@@ -23,7 +24,7 @@ use crate::key_headers::headers_json;
 use crate::state::ServerState;
 use crate::state::budget_admission_handoff::Slot;
 
-mod tests;
+pub(crate) mod tests;
 
 // the handoff's owned view of the request: Request<Body> is Send but not Sync, so no borrow of it survives into an await
 pub(crate) struct HandoffRequest {
@@ -35,6 +36,7 @@ pub(crate) struct HandoffRequest {
     headers: JsonObject,
     query: JsonObject,
     release: Option<ReservationSlot<ReservationHandle>>,
+    counter: Option<Arc<Counter>>,
 }
 
 // the handoff runs after the stage loop, so a failure here takes the same 401/422/429/503 shape as any stage's
@@ -60,6 +62,7 @@ pub(crate) fn run(request: &Request<Body>, body: Option<&Bytes>) -> Option<Hando
             .extensions()
             .get::<ReservationSlot<ReservationHandle>>()
             .cloned(),
+        counter: request.extensions().get::<Arc<Counter>>().cloned(),
     })
 }
 
@@ -105,6 +108,8 @@ impl HandoffRequest {
             query: &self.query,
             catalog: self.rule.catalog.as_deref(),
             release: self.release.as_ref(),
+            reservation_counters: self.rule.reservation_counters.as_deref(),
+            counter: self.counter.as_ref(),
         }
     }
 }

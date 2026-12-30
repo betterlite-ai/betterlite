@@ -1,0 +1,23 @@
+name: delete-eval-path-override
+config: |-
+  model_list:
+    - model_name: judge
+      litellm_params: {model: openai/gpt-4o-mini, api_key: sk-judge, api_base: "{{upstream}}"}
+  general_settings:
+    master_key: sk-master
+env: {}
+request:
+  method: DELETE
+  path: /v1/evals/ev_42?model=judge
+  headers: {authorization: Bearer sk-master, content-type: application/json}
+  body:
+    eval_id: ev_wrong
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {eval_id: ev_42, deleted: true}
+compare:
+  headers: [content-type]
+  headers_present: [x-litellm-call-id, x-litellm-version]
+  upstream_headers: [authorization]
+  ignore: []

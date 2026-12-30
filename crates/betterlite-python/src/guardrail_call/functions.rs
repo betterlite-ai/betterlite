@@ -1,17 +1,14 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use pyo3::prelude::*;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
-use betterlite_config::sections::local_ttl_cache::Settings;
-use betterlite_context::local_ttl_cache::dual::{Diagnostics, DualLocalCache};
 use betterlite_guardrails::guardrail_records::messages::messages_for_call_type as messages_for_type;
 use betterlite_guardrails::guardrail_records::sanitize::sanitize_guardrail_response as sanitize_response;
 use betterlite_guardrails::guardrail_records::summary::summarize_guardrail_response as summarize_response;
 use betterlite_guardrails::guardrail_records::sync::sync_log_target as sync_target;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+
+use crate::responses::tool_calls::NativeToolCalls;
 
 use super::RecordUpdate;
 use super::context::{RecordStep, log_target_from_text, log_target_to_text, record_call};
@@ -19,28 +16,6 @@ use super::convert;
 use super::error::CallError;
 
 mod tests;
-
-fn tool_cache() -> Result<DualLocalCache, CallError> {
-    let redactor =
-        Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(|source| CallError::Cache { source })?;
-    let diagnostics = Diagnostics {
-        redactor: Arc::new(redactor),
-        emit: Arc::new(|_event| {}),
-    };
-    let clock: Arc<dyn Fn() -> f64 + Send + Sync> = Arc::new(|| {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|elapsed| elapsed.as_secs_f64())
-            .unwrap_or_default()
-    });
-    Ok(DualLocalCache::new(
-        None,
-        None,
-        &Settings::default(),
-        clock,
-        diagnostics,
-    ))
-}
 
 #[pyfunction]
 pub(crate) fn sanitize_guardrail_response(response: &str) -> PyResult<String> {
@@ -93,12 +68,13 @@ pub(crate) fn summarize_guardrail_response(
 pub(crate) fn messages_for_call_type(
     call_type: &str,
     data: Option<&str>,
+    tool_calls: &NativeToolCalls,
 ) -> PyResult<Option<String>> {
     let raw: Option<BTreeMap<String, GuardrailValue>> =
         convert::read("request data", data.unwrap_or("null"))?;
     let body = raw.map(convert::exact_data).transpose()?;
-    let cache = tool_cache()?;
-    let selected = messages_for_type(call_type, body.as_ref(), &cache).map_err(CallError::from)?;
+    let selected =
+        messages_for_type(call_type, body.as_ref(), &tool_calls.cache).map_err(CallError::from)?;
     let Some(messages) = selected else {
         return Ok(None);
     };

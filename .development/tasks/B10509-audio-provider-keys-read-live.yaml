@@ -190,6 +190,7 @@ dod:
     proof: [config-regression, helper-replays]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^api::speech_providers::/) | test(/^api::polly::/) | test(/^api::deepgram::/) | test(/^api::elevenlabs::/) | test(/^api::soniox::/) | test(/^api::audio_routes::/) | test(/^providers::elevenlabs::/) | test(/^providers::soniox::/)'
   commands:
     - id: live-reads-tests
       why: an audio provider still reads the startup map, reads past a set tier, or reads out of LiteLLM's order

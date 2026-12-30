@@ -1,0 +1,18 @@
+name: searchapi
+# SearchAPI sends engine=google and api_key in its GET query, lowercases gl and projects organic_results.
+config: |
+  general_settings: {master_key: search-parity, background_health_checks: false}
+  router_settings: {num_retries: 0}
+  search_tools:
+    - {search_tool_name: parity-searchapi, litellm_params: {search_provider: searchapi, api_key: sk-searchapi-fixture, api_base: "{{upstream}}/api/v1/search"}}
+env: {}
+request:
+  method: POST
+  path: /v1/search/parity-searchapi
+  headers: {authorization: Bearer search-parity, content-type: application/json}
+  body: {query: searchapi organic, max_results: 3, country: US}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {search_metadata: {id: searchapi-fixture}, organic_results: [{position: 1, title: SearchAPI fixture result, link: "https://searchapi.example.test/page", snippet: SearchAPI snippet., date: "Jan 8, 2025"}]}
+compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [content-type], ignore: []}

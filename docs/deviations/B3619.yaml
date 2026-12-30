@@ -24,9 +24,6 @@ deviations:
   - what: A Cursor credential api_key or api_base whose config value is not a string counts as unset, so a non-string api_key leads to the 401, where LiteLLM formats any value into the Basic string.
     why: betterlite's credential values are typed JSON, and docs/compatibility.md says a value of the wrong type is an error rather than duck-typed into a header. The declared string case behaves the same.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3380
-  - what: The TypeSafe and OpenRouter bases are read from the environment variable through betterlite-config's EnvironmentLookup, not through get_secret_str and its secret manager.
-    why: LiteLLM's get_secret_str would ask a configured secret manager first. No secret-manager lookup has an owner for these two names yet; the environment value is what a default deployment sees.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L615
   - what: The Gemini missing-credential failure answers betterlite's common JSON 500 envelope with LiteLLM's message text, where LiteLLM raises a bare Exception that FastAPI's unhandled-error path renders.
     why: betterlite has one error mapper. The status and the message text are what a client sees.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L350-L353

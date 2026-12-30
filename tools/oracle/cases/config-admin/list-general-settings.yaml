@@ -1,0 +1,22 @@
+# GET /config/list needs a database as well; with no LiteLLM_Config row every listed field reads its value from the
+# config file, so stored_in_db is null except where general_settings sets the field.
+name: config-admin-list-general-settings
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+database:
+  seed:
+    users: []
+request:
+  method: GET
+  path: /config/list?config_type=general_settings
+  headers:
+    authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

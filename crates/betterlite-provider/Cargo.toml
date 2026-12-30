@@ -45,7 +45,7 @@ hex.workspace = true
 http = "1.5.0"
 image = { version = "0.25.10", default-features = false, features = ["bmp", "dds", "ff", "hdr", "ico", "jpeg", "png", "pnm", "tga"] }
 indexmap = { version = "2.14.2", features = ["serde"] }
-jiff = { version = "0.2.38", default-features = false, features = ["std", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
+jiff = { version = "0.2.38", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 jsonwebtoken = { version = "11.1.0", default-features = false, features = ["aws_lc_rs"] }
 mime_guess = { version = "2.0.5", default-features = false }
 pem = "4.0.0"
@@ -69,6 +69,7 @@ zeroize = "1.9.1"
 
 [dev-dependencies]
 betterlite-http-fixture = { path = "../../tools/http-fixture" }
+betterlite-secret-managers = { path = "../betterlite-secret-managers", features = ["testing"] }
 betterlite-test-ports = { path = "../betterlite-test-ports" }
 google-cloud-speech-v2 = "=1.15.0"
 mutants = "0.0.4"
@@ -79,6 +80,10 @@ tokio = { workspace = true, features = ["io-util", "net", "test-util"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
 tracing-subscriber.workspace = true
+
+[[test]]
+name = "openai_chat_reply"
+path = "fuzz/fuzz_targets/openai_chat_reply/tests.rs"
 
 [lints]
 workspace = true

@@ -1,0 +1,18 @@
+name: mcp-server-admin-make-public-unknown-server-404
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-mcp-master
+    store_model_in_db: true
+env: {ORACLE_CASE_GROUP: mcp-server-admin-make-public-unknown-server-404}
+upstream: []
+database: {}
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/make_public
+      headers: {authorization: Bearer sk-mcp-master, content-type: application/json}
+      body: {mcp_server_ids: [missing, other]}
+    captures:
+      - {name: missing, source: {body: {pointer: /detail}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

@@ -80,14 +80,14 @@ pub(super) fn labels(
 }
 
 pub(super) fn pools(
-    raw: Option<BTreeMap<String, Option<TierPool>>>,
+    raw: Option<IndexMap<String, Option<TierPool>>>,
     prefix: &str,
     lookup: &dyn EnvironmentLookup,
-) -> Result<Option<BTreeMap<String, TierPool>>, ConfigError> {
+) -> Result<Option<IndexMap<String, TierPool>>, ConfigError> {
     let Some(declared) = raw else {
         return Ok(None);
     };
-    let mut resolved = BTreeMap::new();
+    let mut resolved = IndexMap::new();
     for (tier, configured) in declared {
         let Some(pool) = configured else {
             continue;

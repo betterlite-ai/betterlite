@@ -6,12 +6,11 @@ use betterlite_auth::spend_counter_batch::scope::SpendCounterScope;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_config::sections::password_policy::Settings as PolicySettings;
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::key_user_writes::WritePorts;
 use betterlite_db::key_user_writes::columns::UserWrite;
 use betterlite_db::key_user_writes::retry::SystemWriteClock;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::tool_spend::TokioPause;
 use betterlite_db::user_repository::UserRepository;
 use betterlite_logging::callback_config::FeatureFlags;
@@ -46,13 +45,12 @@ pub enum WriteFieldsError {
 
 // The concrete collaborators one /user/update call reaches, resolved per request by the route.
 pub struct PostgresUserUpdates {
-    pub store: Option<Arc<PostgresStore>>,
+    pub stores: Option<RoutedStores>,
     pub policy: PolicySettings,
     pub hashing: Arc<dyn PasswordHashing>,
     pub breach: Arc<dyn BreachScreening>,
     pub flags: FeatureFlags,
     pub cipher: StoredCipher<OsNonces, TracingDiagnostics>,
-    pub availability: Availability,
     pub sessions: Option<Arc<PostgresUiSessions>>,
     pub caller_auth: UserAPIKeyAuth,
     pub changed_by: Option<String>,
@@ -70,8 +68,8 @@ pub struct PostgresUserUpdates {
 }
 
 impl PostgresUserUpdates {
-    fn database(&self) -> Result<&Arc<PostgresStore>, UserUpdateError> {
-        self.store
+    fn database(&self) -> Result<&RoutedStores, UserUpdateError> {
+        self.stores
             .as_ref()
             .ok_or_else(|| UserUpdateError::Plain(String::from("Not connected to DB!")))
     }
@@ -87,6 +85,7 @@ impl PostgresUserUpdates {
 
     async fn session(&self) -> Result<Client, UserUpdateError> {
         self.database()?
+            .writer
             .session()
             .await
             .map_err(|error| UserUpdateError::Database(Arc::new(error)))
@@ -96,7 +95,13 @@ impl PostgresUserUpdates {
         &self,
         selector: UserSelector<'_>,
     ) -> Result<Vec<LiteLLMUserTable>, UserUpdateError> {
-        let session = self.session().await?;
+        // UserRepository(prisma_client) reads prisma_client.db
+        let session = self
+            .database()?
+            .read_target()
+            .session()
+            .await
+            .map_err(|error| UserUpdateError::Database(Arc::new(error)))?;
         let repository = UserRepository {
             db: Some(&session),
             writer_db: None,

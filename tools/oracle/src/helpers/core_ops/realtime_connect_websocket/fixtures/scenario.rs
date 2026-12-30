@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use betterlite_core::api::realtime_connect::dispatch::arealtime;
 use betterlite_core::api::realtime_connect::{
-    RealtimeConnectCall, RealtimeConnectError, RealtimeConnection,
+    ConnectSources, RealtimeConnectCall, RealtimeConnectError, RealtimeConnection,
 };
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
@@ -12,8 +12,11 @@ use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_oracle_helper_api::error::HelperError;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use indexmap::IndexMap;
 use serde_json::{Value, json};
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::super::Scenario;
 use super::fixture::{Fixture, ScriptedTokens, TestConfig, logging_state, scripted_tokens};
@@ -45,14 +48,16 @@ pub(crate) async fn run_scenario(scenario: &Scenario) -> Result<Value, Box<Helpe
         client_sent_beta: false,
         litellm_params: &litellm_params,
     };
-    let result = arealtime(
-        &fixture,
-        &scenario.settings,
-        &mut logging,
-        &resolution,
-        &call,
-    )
-    .await;
+    // environment-only over the same empty map, as LiteLLM reads its provider names with no secret manager
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(environment.clone())),
+    };
+    let sources = ConnectSources {
+        settings: &scenario.settings,
+        secrets: &secrets,
+    };
+    let result = arealtime(&fixture, sources, &mut logging, &resolution, &call).await;
     observed(result, &tokens)
 }
 

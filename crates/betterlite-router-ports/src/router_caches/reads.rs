@@ -1,0 +1,192 @@
+use std::sync::Arc;
+
+use betterlite_config::sections::Sections;
+use betterlite_models::decisions::Json;
+use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
+use betterlite_router::cooldown_policy::service::CooldownPolicyService;
+use betterlite_router::cooldown_state::record::{KEY_PREFIX, KEY_SUFFIX};
+use betterlite_router::request_scheduler::service::RequestScheduler;
+use betterlite_router::router_core::no_deployment::NoDeployment;
+use betterlite_router::router_core::services::{
+    CoolingDeploymentsFuture, DEFAULT_MIN_COOLDOWN, RouteServices,
+};
+use betterlite_router::router_predicates::source_text::source_text;
+use betterlite_router::routing_read_batch::local::{BackfillLimit, DEFAULT_MAX_LOCAL_ENTRIES};
+use betterlite_router::routing_read_batch::{RequestReads, RoutingReadBatch};
+use betterlite_router::routing_state_store::RoutingStateStore;
+use betterlite_router::routing_value_store::RouteKey;
+use opentelemetry::{Context, context::FutureExt as _};
+
+use crate::proxy_router::indexes::RouterIndexes;
+use crate::proxy_router::router::ProxyRouter;
+use crate::router_source::{NoRouter, RouterSource};
+
+pub type CatalogView<'view> = (
+    &'view ProxyRouter,
+    &'view DeploymentCatalog,
+    &'view RouterIndexes,
+);
+
+fn catalog_ids((router, view, indexes): CatalogView<'_>, group: Option<&str>) -> Vec<String> {
+    let lookup = router.catalog_queries(view, indexes).lookup;
+    let values = lookup.get_model_ids(group, false);
+    let mut result = Vec::with_capacity(values.len());
+    for value in values {
+        result.push(if let Json::Text(id) = value {
+            id
+        } else {
+            source_text(&value)
+        });
+    }
+    result
+}
+
+// Router.cache's cooldown reads: the cooling deployments, the cooldown list and the minimum cooldown
+pub struct CooldownReads {
+    pub service: Arc<CooldownPolicyService<RoutingStateStore>>,
+}
+
+impl CooldownReads {
+    async fn named_minimum(&self, ids: &[String]) -> Option<f64> {
+        let mut batch = RoutingReadBatch::default();
+        let mut request = RequestReads::default();
+        let cache = &self.service.cooldowns;
+        // The named snapshot keeps local hits that expire while Redis answers the other keys.
+        match cache.read(&mut batch, &mut request, ids).await {
+            Ok(records) => Some(cache.minimum_cooldown(&records)),
+            Err(error) => {
+                tracing::warn!(%error, "cooldown read failed");
+                None
+            }
+        }
+    }
+
+    pub async fn exhausted(
+        reads: Option<Self>,
+        catalog: CatalogView<'_>,
+        group: &str,
+        sections: &Sections,
+    ) -> NoDeployment {
+        let named = catalog_ids(catalog, Some(group));
+        let (minimum, cooling) = if let Some(reader) = reads {
+            let valid = |id: &str| {
+                RouteKey::parse(&format!("{KEY_PREFIX}{id}{KEY_SUFFIX}"))
+                    .inspect_err(|error| tracing::warn!(%error, "skipping oversized cooldown key"))
+                    .is_ok()
+            };
+            let mut all = catalog_ids(catalog, None);
+            all.retain(|id| valid(id));
+            let group_ids: Vec<_> = named.iter().filter(|id| valid(id)).cloned().collect();
+            // Reserve every miss together even when only the last promotions fit in memory.
+            let scope = Context::current_with_value(BackfillLimit(DEFAULT_MAX_LOCAL_ENTRIES));
+            async {
+                drop(reader.cooling(&all).await);
+                let delay = reader.named_minimum(&group_ids).await;
+                (delay, reader.cooling(&all).await)
+            }
+            .with_context(scope)
+            .await
+        } else {
+            (None, Vec::new())
+        };
+        NoDeployment::new(
+            group.to_owned(),
+            minimum.unwrap_or(sections.cooldown_decisions.cooldown_time),
+            sections.static_eligibility.enable_pre_call_checks,
+            cooling,
+            named,
+        )
+    }
+
+    // _async_get_cooldown_deployments: the deployments among the candidates that are cooling, read over a fresh batch
+    #[must_use]
+    pub fn cooling<'read>(
+        &'read self,
+        model_ids: &'read [String],
+    ) -> CoolingDeploymentsFuture<'read> {
+        let service = &self.service;
+        Box::pin(async move {
+            let mut batch = RoutingReadBatch::default();
+            let mut request = RequestReads::default();
+            match service
+                .cooling_deployment_ids(&mut batch, &mut request, model_ids)
+                .await
+            {
+                Ok(ids) => ids,
+                Err(error) => {
+                    tracing::warn!(%error, "the cooldown read failed, so no deployment is filtered");
+                    Vec::new()
+                }
+            }
+        })
+    }
+
+    // _get_cooldown_deployments: the memory tier's cooling deployments over every model id the router knows
+    #[must_use]
+    pub fn cooldown_list(&self, router: &ProxyRouter) -> Vec<String> {
+        let snapshot = router.catalog_snapshot();
+        let indexes = router.indexes_snapshot();
+        let queries = router.catalog_queries(&snapshot, &indexes);
+        let model_ids: Vec<String> = queries
+            .lookup
+            .get_model_ids(None, false)
+            .into_iter()
+            .filter_map(|value| match value {
+                Json::Text(model_id) => Some(model_id),
+                Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => {
+                    None
+                }
+            })
+            .collect();
+        match self.service.local_cooling_ids(&model_ids) {
+            Ok(ids) => ids,
+            Err(error) => {
+                tracing::warn!(%error, "the local cooldown list failed");
+                Vec::new()
+            }
+        }
+    }
+
+    // cooldown_cache.get_min_cooldown: the shortest configured cooldown among the ids, or the router default
+    #[must_use]
+    pub fn min_cooldown(&self, model_ids: &[String]) -> f64 {
+        match self.service.local_min_cooldown(model_ids) {
+            Ok(minimum) => minimum,
+            Err(error) => {
+                tracing::warn!(%error, "the local minimum cooldown failed");
+                DEFAULT_MIN_COOLDOWN
+            }
+        }
+    }
+}
+
+// A router with no optional pre-call checks: the cooldown reads, the router source and the scheduler queue
+pub struct CacheServices {
+    pub cooldowns: CooldownReads,
+    pub source: Arc<dyn RouterSource>,
+    pub scheduler: Arc<RequestScheduler>,
+}
+
+impl RouteServices for CacheServices {
+    fn min_cooldown(&self, model_ids: &[String]) -> f64 {
+        self.cooldowns.min_cooldown(model_ids)
+    }
+
+    fn cooldown_list(&self) -> Vec<String> {
+        match self.source.current() {
+            Ok(router) => self.cooldowns.cooldown_list(&router),
+            Err(NoRouter) => Vec::new(),
+        }
+    }
+
+    fn cooling_deployments<'read>(
+        &'read self,
+        model_ids: &'read [String],
+    ) -> CoolingDeploymentsFuture<'read> {
+        self.cooldowns.cooling(model_ids)
+    }
+
+    fn request_scheduler(&self) -> Option<&RequestScheduler> {
+        Some(self.scheduler.as_ref())
+    }
+}
