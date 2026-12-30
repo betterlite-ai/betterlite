@@ -12,7 +12,8 @@ use betterlite_openai::text_completion_transport::logging::SecretHeaders;
 use betterlite_openai::text_completion_transport::sdk::{SdkError, StatusError};
 use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError;
 use betterlite_streaming::stream_chunk_shaping::StreamShapeError;
-use http::{HeaderMap, HeaderValue};
+use http::HeaderValue;
+use http::header::RETRY_AFTER;
 use rstest::rstest;
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -89,16 +90,16 @@ fn iteration_status(#[case] error: TextCompletionError, #[case] kind: &str, #[ca
 }
 
 fn status_error(status: u16, message: &str) -> TextCompletionFailure {
-    let mut headers = HeaderMap::new();
-    headers.insert("retry-after", HeaderValue::from_static("7"));
-    TextCompletionFailure::Raw(SdkError::Status(Box::new(StatusError {
+    let retry = (RETRY_AFTER, HeaderValue::from_static("7"));
+    let details = StatusError {
         status: Some(status),
         message: message.to_owned(),
-        headers,
+        headers: [retry].into_iter().collect(),
         error_type: Some("invalid_request_error".to_owned()),
         param: Some("prompt".to_owned()),
         code: Some("invalid_value".to_owned()),
-    })))
+    };
+    TextCompletionFailure::Raw(SdkError::Status(Box::new(details)))
 }
 
 fn wrapped_headers() -> TextCompletionFailure {
