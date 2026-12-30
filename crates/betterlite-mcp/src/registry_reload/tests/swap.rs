@@ -260,11 +260,35 @@ async fn swap_skips_write_back_when_config_server_disappears() {
 }
 
 #[rstest]
-#[case::replaced(
-    |held: &mut ServerRegistry, id: &str| held.config_servers[id].fields.url = Some("https://replaced.test".to_owned()),
-    None,
-    |fields: &ServerFields| fields.url.as_deref() == Some("https://replaced.test")
-)]
+#[case::kept(false, Some("hydrated"))]
+#[case::renewed(true, None)]
+#[tokio::test]
+async fn swap_hydration_follows_generation(#[case] renew: bool, #[case] client_id: Option<&str>) {
+    let mut fixture = test_fixture();
+    let installed = server(r#"{"server_id":"srv-cfg","name":"cfg","transport":"http"}"#);
+    let started = Arc::new(ConfigOrigin::from_fields(&installed.fields, None));
+    let generations = Arc::clone(&fixture.tools.generations);
+    generations
+        .lock()
+        .unwrap()
+        .insert(String::from("srv-cfg"), Arc::clone(&started));
+    let hydrator = FakeHydrator::returning(true);
+    fixture.hydrator = if renew {
+        hydrator.renewing(&generations)
+    } else {
+        hydrator
+    };
+    fixture.put_config_server(installed).await;
+    fixture.rows.set(Vec::new());
+    let builder = fixture.builder();
+    fixture.mutator(&builder).reload().await.unwrap();
+    let held = fixture.registry.read().await.config_servers["srv-cfg"].clone();
+    assert_eq!(held.fields.client_id.as_deref(), client_id);
+    let current = fixture.tools.config_generation("srv-cfg").unwrap();
+    assert_eq!(Arc::ptr_eq(&current, &started), !renew);
+}
+
+#[rstest]
 #[case::unrelated(
     |held: &mut ServerRegistry, id: &str| held.config_servers[id].fields.instructions = Some("kept".to_owned()),
     Some("hydrated"),
@@ -313,6 +337,7 @@ async fn live_hydration_keeps_caller_clone() {
     let hydrator = FakeHydrator::returning(true);
     let live = LiveHydration {
         inner: &hydrator,
+        generations: &fixture.tools,
         registry: Arc::clone(&fixture.registry),
     };
     let mut copy = fixture.registry.read().await.config_servers["srv-cfg"].clone();

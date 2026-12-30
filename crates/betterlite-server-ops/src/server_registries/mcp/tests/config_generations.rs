@@ -109,14 +109,14 @@ async fn exhaust(pool: &Pool) -> Vec<Object> {
     held
 }
 
-// Drives the load until its stored-client lookup waits for a pooled connection.
-async fn until_lookup<F>(mut load: Pin<&mut F>, pool: &Pool)
+// Drives the load until its stored-client lookup joins the waiters for a pooled connection.
+async fn until_lookup<F>(mut load: Pin<&mut F>, pool: &Pool, waiters: usize)
 where
     F: Future,
 {
     poll_fn(|context| {
         assert!(load.as_mut().poll(context).is_pending());
-        if pool.status().waiting == 0 {
+        if pool.status().waiting < waiters {
             return Poll::Pending;
         }
         Poll::Ready(())
@@ -149,7 +149,7 @@ async fn dcr_respects_replacement() {
     )).unwrap();
     let connections = exhaust(&pool).await;
     let mut older = Box::pin(live.load_servers_from_config(&first, None));
-    until_lookup(older.as_mut(), &pool).await;
+    until_lookup(older.as_mut(), &pool, 1).await;
     live.load_servers_from_config(&replacement, None)
         .await
         .unwrap();
@@ -174,7 +174,7 @@ async fn hydrate_beside_discovery(live: &McpRegistry, pool: &Pool, tasks: &mut J
     let matching = oauth_config(&provider.url, "");
     let connections = exhaust(pool).await;
     let mut load = Box::pin(live.load_servers_from_config(&matching, None));
-    until_lookup(load.as_mut(), pool).await;
+    until_lookup(load.as_mut(), pool, 1).await;
     // Discovery writes the endpoints into the same registration while the stored client is read.
     let installed = snapshot(live).await;
     let registered = installed.server_by_id("id", None).unwrap();
@@ -197,4 +197,87 @@ async fn hydrate_beside_discovery(live: &McpRegistry, pool: &Pool, tasks: &mut J
         server.fields.token_endpoint_auth_method,
         Some(MCPTokenEndpointAuthMethod::ClientSecretPost)
     );
+}
+
+#[tokio::test]
+async fn identical_reload_keeps_rotated_client() {
+    let (database, live) = db_registry().await;
+    let seed = r#"INSERT INTO "LiteLLM_MCPServerOAuthClient" (server_id, credentials)
+        VALUES ('id', '{"client_id":"persisted"}')"#;
+    database.execute(seed, &[]).await.unwrap();
+    let pool = database.store().pool.clone().unwrap();
+    let definition = docs_config("docs", "https://docs.test", "");
+    let connections = exhaust(&pool).await;
+    let mut older = Box::pin(live.load_servers_from_config(&definition, None));
+    until_lookup(older.as_mut(), &pool, 1).await;
+    let mut newer = Box::pin(live.load_servers_from_config(&definition, None));
+    until_lookup(newer.as_mut(), &pool, 2).await;
+    let mut held = connections.into_iter();
+    // The pool hands connections out in arrival order, so the older lookup reads first.
+    drop(held.next());
+    older.await.unwrap();
+    let rotate = r#"UPDATE "LiteLLM_MCPServerOAuthClient"
+        SET credentials = '{"client_id":"rotated"}' WHERE server_id = 'id'"#;
+    let writer = held.next().unwrap();
+    writer.execute(rotate, &[]).await.unwrap();
+    drop(writer);
+    drop(held);
+    newer.await.unwrap();
+    let current = snapshot(&live).await;
+    let server = current.server_by_id("id", None).unwrap();
+    assert_eq!(server.fields.client_id.as_deref(), Some("rotated"));
+    database.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn spec_live_during_dcr_lookup() {
+    let (database, live) = db_registry().await;
+    let pool = database.store().pool.clone().unwrap();
+    let mut tasks = JoinSet::new();
+    let dir = TempDir::new().unwrap();
+    let (docs, _) = upstream(&mut tasks, "docs").await;
+    let servers = docs_config("docs", &docs, &operation_spec(&dir, "read").await);
+    let connections = exhaust(&pool).await;
+    let mut load = Box::pin(live.load_servers_from_config(&servers, None));
+    until_lookup(load.as_mut(), &pool, 1).await;
+    assert_routes(&live, "id", "docs", "read").await;
+    assert_eq!(invoke(&live, "docs-read").await, "docs");
+    drop(connections);
+    load.await.unwrap();
+    assert_routes(&live, "id", "docs", "read").await;
+    tasks.shutdown().await;
+    database.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn spec_live_during_next_oauth_fetch() {
+    let environment = BTreeMap::from([(ON_STARTUP_VARIABLE.to_owned(), "true".to_owned())]);
+    let live = McpRegistry::new(McpRegistryInputs {
+        config: &config(),
+        db: None,
+        http: client(),
+        environment: &environment,
+        tasks: TaskTracker::new(),
+    })
+    .unwrap();
+    let mut tasks = JoinSet::new();
+    let dir = TempDir::new().unwrap();
+    let (writer, _) = upstream(&mut tasks, "writer").await;
+    let write = operation_spec(&dir, "write").await;
+    let provider = delayed_document(&mut tasks, Document::OAuth).await;
+    let base = &provider.url;
+    let servers = serde_json::from_str(&format!(r#"{{
+        "archive":{{"server_id":"writer","transport":"http","url":"{writer}","spec_path":"{write}"}},
+        "docs":{{"server_id":"id","transport":"http","url":"{base}","auth_type":"oauth2","oauth2_flow":"authorization_code"}}
+    }}"#)).unwrap();
+    let fetching = async {
+        provider.started.notified().await;
+        assert!(!live.servers.read().await.is_config_declared_server("id"));
+        assert_routes(&live, "writer", "archive", "write").await;
+        assert_eq!(invoke(&live, "archive-write").await, "writer");
+        provider.resume.notify_one();
+    };
+    run_overlapping(&live, &servers, fetching).await.unwrap();
+    assert_routes(&live, "writer", "archive", "write").await;
+    tasks.shutdown().await;
 }

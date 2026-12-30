@@ -121,9 +121,12 @@ struct SinkState {
     rebuilds: usize,
 }
 
+type Generations = Arc<Mutex<BTreeMap<String, Arc<ConfigOrigin>>>>;
+
 #[derive(Default)]
 struct FakeSink {
     registrations: SharedRegistrations,
+    generations: Generations,
     registry: ToolRegistry,
     state: Mutex<SinkState>,
 }
@@ -227,6 +230,14 @@ impl ToolRegistrySink for FakeSink {
         entries.publish(change, &self.registry, &mut held);
         self.state.lock().unwrap().owners.clone_from(&held.mapping);
     }
+
+    fn config_generation(&self, server_id: &str) -> Option<Arc<ConfigOrigin>> {
+        self.generations
+            .lock()
+            .unwrap()
+            .get(server_id)
+            .map(Arc::clone)
+    }
 }
 
 #[derive(Default)]
@@ -267,6 +278,7 @@ impl CacheInvalidator for FakeCaches {
 struct HydratorState {
     result: bool,
     live_edit: Option<(SharedRegistry, fn(&mut ServerRegistry, &str))>,
+    renew: Option<Generations>,
     calls: Vec<String>,
 }
 
@@ -281,6 +293,7 @@ impl FakeHydrator {
             state: Mutex::new(HydratorState {
                 result,
                 live_edit: None,
+                renew: None,
                 calls: Vec::new(),
             }),
         }
@@ -288,6 +301,11 @@ impl FakeHydrator {
 
     fn editing(self, registry: &SharedRegistry, edit: fn(&mut ServerRegistry, &str)) -> Self {
         self.state.lock().unwrap().live_edit = Some((Arc::clone(registry), edit));
+        self
+    }
+
+    fn renewing(self, generations: &Generations) -> Self {
+        self.state.lock().unwrap().renew = Some(Arc::clone(generations));
         self
     }
 
@@ -302,9 +320,18 @@ impl DcrHydrator for FakeHydrator {
         state.calls.push(server.fields.server_id.clone());
         let result = state.result;
         let live_edit = state.live_edit.clone();
+        let renew = state.renew.clone();
         drop(state);
         if let Some((registry, edit)) = live_edit {
             edit(&mut registry.try_write().unwrap(), &server.fields.server_id);
+        }
+        // An install while the store is read starts a new generation of the ID.
+        if let Some(generations) = renew {
+            let renewed = Arc::new(ConfigOrigin::from_fields(&server.fields, None));
+            generations
+                .lock()
+                .unwrap()
+                .insert(server.fields.server_id.clone(), renewed);
         }
         if result {
             server.fields.client_id = Some(String::from("hydrated"));

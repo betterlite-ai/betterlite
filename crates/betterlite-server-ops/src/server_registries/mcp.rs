@@ -177,6 +177,7 @@ impl McpRegistry {
         let load = ConfigLoad { live: self, batch };
         let dcr = LiveHydration {
             inner: &parts.dcr,
+            generations: &parts.sink,
             registry: Arc::clone(&self.servers),
         };
         let loader = ConfigLoader {

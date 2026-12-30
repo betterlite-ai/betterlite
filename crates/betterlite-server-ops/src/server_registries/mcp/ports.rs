@@ -16,9 +16,7 @@ use betterlite_db::mcp::table_access::{McpRows, db_find_mcp_server_rows, readabl
 use betterlite_db::mcp_stored_contracts::JsonValue;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_mcp::config_loader::ports::{
-    InstructionsCache, OpenApiToolSink, ServerDefinitionCaches,
-};
+use betterlite_mcp::config_loader::ports::{InstructionsCache, ServerDefinitionCaches};
 use betterlite_mcp::dcr_hydration::{DcrClientStore, StoreReadError};
 use betterlite_mcp::discovery_slots::DiscoverySlots;
 use betterlite_mcp::discovery_slots::clock::TokioClock;
@@ -93,9 +91,7 @@ impl ServerDefinitionCaches for ConfigLoad<'_> {
     type Revision = ConfigOrigin;
 
     fn revision(&self, server_id: &str) -> Option<Arc<ConfigOrigin>> {
-        let latest = &self.live.parts.sink.latest;
-        let generations = latest.lock().unwrap_or_else(PoisonError::into_inner);
-        generations.get(server_id).map(Arc::clone)
+        self.live.parts.sink.config_generation(server_id)
     }
 
     fn invalidate(&self, held: &ServerRegistry, server_id: &str) {
@@ -185,29 +181,6 @@ pub struct RegistryToolSink {
     pub transport: Arc<ProxiedTransport>,
 }
 
-impl OpenApiToolSink for ConfigLoad<'_> {
-    fn register_tool(
-        &self,
-        name: &str,
-        description: &str,
-        input_schema: Object,
-        config: OpenApiToolConfig,
-    ) {
-        let sink = &self.live.parts.sink;
-        let tool = sink.prepare(name, description, input_schema, config);
-        let mut batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((_, entry, _)) = batch.staged.last_mut() {
-            entry.insert(name.to_owned(), tool);
-        } else {
-            tracing::error!("MCP configuration supplied an operation without a server definition");
-        }
-    }
-
-    // Publication resolves both spellings, and the registry initializes owners after the load.
-    fn set_tool_owner(&self, _: &str, _: &str) {}
-    fn rebuild_tool_name_mapping(&self) {}
-}
-
 impl ToolRegistrySink for RegistryToolSink {
     fn prepare(
         &self,
@@ -238,6 +211,11 @@ impl ToolRegistrySink for RegistryToolSink {
         let mut registrations = store.lock().unwrap_or_else(PoisonError::into_inner);
         let mut held = owners.write().unwrap_or_else(PoisonError::into_inner);
         registrations.publish(change, &self.tools, &mut held);
+    }
+
+    fn config_generation(&self, server_id: &str) -> Option<Arc<ConfigOrigin>> {
+        let latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        latest.get(server_id).map(Arc::clone)
     }
 }
 
