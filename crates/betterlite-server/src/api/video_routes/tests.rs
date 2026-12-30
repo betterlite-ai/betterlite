@@ -208,6 +208,13 @@ async fn recorded(input: Request<Body>) -> (Job, VideoOptions) {
     (job, args.fields)
 }
 
+#[tokio::test]
+async fn list_omits_video_scan_trace() {
+    let (job, fields) = recorded(request(Method::GET, "/v1/videos", "")).await;
+    assert_eq!(job, Job::List);
+    assert!(!fields.contains_key("litellm_trace_id"));
+}
+
 fn hinted(method: Method, path: &str, header: Option<&str>, body: &str) -> Request<Body> {
     let mut input = request(method, path, body);
     if let Some(value) = header {
