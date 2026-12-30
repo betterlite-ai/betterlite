@@ -1,9 +1,16 @@
 import CloudZeroExportModal from "@/components/cloudzero_export_modal";
-import { getUiConfig, setGlobalLitellmHeaderName } from "@/components/networking";
+import { toast } from "@/lib/toast";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "../test-utils";
-import { jsonReply, stubFetch } from "./costFetch";
+import {
+  DISCOVERED_AUTH as AUTH,
+  discoverGatewayBase,
+  forgetGatewayBase,
+  GATEWAY,
+  jsonReply,
+  stubFetch,
+} from "./costFetch";
 
 const CONFIGURED = {
   api_key_masked: "cz-1****4567",
@@ -11,18 +18,31 @@ const CONFIGURED = {
   timezone: "UTC",
   status: "configured",
 };
-const AUTH = { "Content-Type": "application/json", "x-litellm-api-key": "Bearer sk-cost-admin" };
 
-// The dashboard learns its API base and root path from the proxy's well-known UI config, as it does behind a reverse proxy.
-beforeEach(async () => {
-  stubFetch(() => jsonReply({ server_root_path: "/litellm", proxy_base_url: "https://gateway.example" }));
-  await getUiConfig();
-  setGlobalLitellmHeaderName("x-litellm-api-key");
+beforeEach(discoverGatewayBase);
+afterEach(() => {
+  forgetGatewayBase();
+  vi.clearAllMocks();
 });
 
-afterEach(() => {
-  setGlobalLitellmHeaderName();
-  vi.unstubAllGlobals();
+it("cloudzeroModalUsesDiscoveredBase: a failed export under the discovered base keeps the modal open", async () => {
+  const user = userEvent.setup();
+  const onClose = vi.fn();
+  const sent = stubFetch(({ path }) =>
+    path.endsWith("/cloudzero/settings") ? jsonReply(CONFIGURED) : jsonReply({ detail: "export failed" }, 500),
+  );
+  render(<CloudZeroExportModal isOpen onClose={onClose} accessToken="sk-cost-admin" />);
+
+  await screen.findByText(/conn-live/);
+  await user.click(screen.getByRole("button", { name: "Export to CloudZero" }));
+
+  await waitFor(() => expect(toast.fromError).toHaveBeenCalledTimes(1));
+  expect(sent.map(({ origin, path }) => `${origin}${path}`)).toEqual([
+    `${GATEWAY}/litellm/cloudzero/settings`,
+    `${GATEWAY}/litellm/cloudzero/export`,
+  ]);
+  expect(onClose).not.toHaveBeenCalled();
+  expect(toast.success).not.toHaveBeenCalled();
 });
 
 it("cloudzeroModalUsesDiscoveredBase: settings and export go to the discovered base with the custom auth header", async () => {

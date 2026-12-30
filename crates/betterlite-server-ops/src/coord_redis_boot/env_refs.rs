@@ -6,11 +6,11 @@ use std::sync::Arc;
 
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
-use betterlite_redis::redis_connection_settings::environment::EnvironmentLookup as _;
+use betterlite_redis::redis_connection_settings::environment::EnvironmentLookup;
 use betterlite_redis::redis_connection_settings::model::nodes::StartupNodesInput;
 use betterlite_redis::redis_connection_settings::model::scalars::FloatOrText;
 use betterlite_redis::redis_connection_settings::model::settings::RedisOverrides;
-use betterlite_redis::redis_connection_settings::secret_reads::{ENVIRONMENT_KWARGS, ReadProbe};
+use betterlite_redis::redis_connection_settings::secret_reads::ENVIRONMENT_KWARGS;
 #[cfg(any(test, feature = "testing"))]
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::SecretValue;
@@ -220,7 +220,7 @@ pub(super) async fn redis_text(
 
 // RedisCache adds its named arguments before **kwargs, preserving that order for reference lookups.
 pub(super) fn inferred_overrides(
-    probe: &ReadProbe<'_>,
+    probe: &dyn EnvironmentLookup,
     family: RedisCacheFamily,
 ) -> Result<(RedisOverrides, References), CoordRedisError> {
     let named = ["host", "port", "password", "socket_timeout"];
