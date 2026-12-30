@@ -26,7 +26,7 @@ use rust_decimal::Decimal;
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
@@ -244,5 +244,13 @@ async fn success_jobs_claim_only_accepted_http_and_socket_reservations(#[case] a
         .unwrap();
     assert_eq!(handle.0.lock().unwrap().callback_bound, accepted);
     assert_eq!(releases.0.load(Ordering::SeqCst), 0);
+    let sessions = &call.ps.sockets.sessions;
+    timeout(Duration::from_secs(5), async {
+        while !sessions.lock().unwrap().is_empty() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
     stop_queue(&server).await;
 }

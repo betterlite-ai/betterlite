@@ -1,4 +1,6 @@
+use std::collections::BTreeMap;
 use std::future::pending;
+use std::path::PathBuf;
 use std::str::from_utf8;
 use std::sync::Arc;
 use std::sync::mpsc::sync_channel;
@@ -7,9 +9,11 @@ use std::time::Duration;
 use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
-use betterlite_config::sections::settings::{FieldSource, Section};
+use betterlite_cache::dual_cache::CacheOptions;
+use betterlite_config::sections::settings::{FieldSource, JsonValue, Section};
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_models::decisions::Json;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::pinned_schema;
 use betterlite_server_base::auth_context::testing::{caller_through_key_stage, master_caller};
@@ -38,7 +42,8 @@ use crate::endpoints::passthrough_config_writes::settings_port::{
     ConfigFieldUpdate, GeneralSettingsStore as _,
 };
 use crate::proxy_config_state::database::ConfigSectionTransaction as _;
-use crate::routes::tests::{empty_config, state_over};
+use crate::proxy_config_state::state::ProxyConfigState;
+use crate::routes::tests::{empty_config, executor_and_shared, state_over};
 use crate::shared_ports::tests::support::{RecordingRepository, audit_sink, value};
 use crate::state::ServerState;
 
@@ -204,7 +209,20 @@ async fn an_admin_create_stores_publishes_and_serves_the_endpoint() {
         .general_setting(FIELD, CallerAccess::FullAdmin)
         .await
         .unwrap();
-    assert!(visible.is_some());
+    assert!(
+        serde_json::to_string(&visible)
+            .unwrap()
+            .contains(CREATED_PATH)
+    );
+    let viewed = writer
+        .general_setting(FIELD, CallerAccess::AdminView)
+        .await
+        .unwrap();
+    assert!(
+        !serde_json::to_string(&viewed)
+            .unwrap()
+            .contains(CREATED_PATH)
+    );
     assert!(
         writer
             .general_setting(FIELD, CallerAccess::Limited)
@@ -212,6 +230,64 @@ async fn an_admin_create_stores_publishes_and_serves_the_endpoint() {
             .is_err()
     );
     assert!(served_live(state, CREATED_PATH));
+    drained(&writer).await;
+    fixture.close_async().await.unwrap();
+}
+
+const FILE_PATH: &str = "/writes-file";
+const FILE_CONFIG: &str = r#"{"general_settings": {"pass_through_endpoints": [{"path": "/writes-file", "target": "http://127.0.0.1:9/file"}]}}"#;
+const CACHED_KEY: &str = "litellm_config:param:general_settings";
+
+#[tokio::test]
+async fn a_write_keeps_the_other_stored_settings_drops_the_cached_row_and_lists_the_file_entries() {
+    let (fixture, store) = database().await;
+    let config = empty_config();
+    let routed = RoutedStores::writer_only(Arc::clone(&store));
+    let (executor, mut shared) = executor_and_shared(&config, BTreeMap::new(), Some(routed));
+    let mut file = ProxyConfigState::new(PathBuf::from("config.yaml"), false);
+    file.replace_snapshot(&serde_json::from_str(FILE_CONFIG).unwrap());
+    shared.proxy_config = Arc::new(file);
+    let state = Arc::new(ServerState::new(
+        &config,
+        Arc::new(executor),
+        Arc::new(shared),
+    ));
+    let parallel = ConfigFieldUpdate {
+        field_name: "max_parallel_requests".to_owned(),
+        field_value: serde_json::from_str("7").unwrap(),
+    };
+    let settings = &state.shared.general_settings;
+    settings.update_field(parallel).await.unwrap();
+    let cache = &state.shared.config_sync.config_cache;
+    let options = CacheOptions {
+        ttl: None,
+        local_only: true,
+        refresh_ttl: false,
+    };
+    cache
+        .async_set_cache(CACHED_KEY, &Json::Bool(true), options)
+        .await;
+    let writer = Arc::new(Writer::new(Arc::clone(&state)));
+    let response = routes(Arc::clone(&writer))
+        .oneshot(create_request(CREATED))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(cache.async_get_cache(CACHED_KEY, true).await.is_none());
+    let live = settings.state.config.lock().await;
+    let kept = live.general_settings.resolution("max_parallel_requests");
+    assert_eq!(kept.source(), FieldSource::Db);
+    let listed = live
+        .general_settings
+        .get(FIELD)
+        .unwrap()
+        .as_array()
+        .unwrap();
+    let paths: Vec<_> = listed.iter().map(|entry| entry.get("path")).collect();
+    let created = JsonValue::from(CREATED_PATH);
+    let declared = JsonValue::from(FILE_PATH);
+    assert_eq!(paths, [Some(&created), Some(&declared)]);
+    drop(live);
     drained(&writer).await;
     fixture.close_async().await.unwrap();
 }
