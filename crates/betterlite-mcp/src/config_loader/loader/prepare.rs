@@ -9,6 +9,7 @@ use super::super::error::ConfigError;
 use super::super::id::{generate_stable_server_id, pinned_config_server_id};
 use super::super::plan::OAuthPlan;
 use super::{Entry, LoadState, Prepared};
+use crate::registry::servers::ServerRegistry;
 use crate::server_build::warnings::warn_on_server_name_fields;
 use crate::server_oauth::warnings::{UnresolvedCheck, warn_unresolved};
 use crate::server_payload::rules::MCP_STDIO_DISABLED_MESSAGE;
@@ -26,6 +27,7 @@ pub(super) fn resolve_server_id(
     entry: Entry<'_>,
     alias: Option<&str>,
     server_url: &str,
+    held: &ServerRegistry,
     state: &mut LoadState,
 ) -> Result<String, ConfigError> {
     let config = entry.config;
@@ -42,12 +44,19 @@ pub(super) fn resolve_server_id(
         },
         Clone::clone,
     );
+    // Only the pinned ID can collide, and a database row may claim it mid-load.
+    let db_backed: BTreeSet<String> = held
+        .db_servers
+        .get_key_value(&server_id)
+        .map(|(id, _)| id.clone())
+        .into_iter()
+        .collect();
     reject_id_collision(CollisionCheck {
         assigned_server_ids: &state.assigned_server_ids,
         server_id: &server_id,
         server_name: entry.server_name,
         pinned: pinned.is_some(),
-        db_backed_server_ids: &state.db_backed_server_ids,
+        db_backed_server_ids: &db_backed,
         identifier_owners: &state.identifier_owners,
     })?;
     state

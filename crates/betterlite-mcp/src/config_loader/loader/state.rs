@@ -2,14 +2,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::super::dump::redacted_registry_dump;
-use super::super::error::ConfigError;
 use super::super::ports::DcrHydrator;
-use super::Entry;
 use crate::discovery_slots::DiscoverySlots;
 use crate::discovery_slots::clock::Clock;
 use crate::oauth_discovery::fetch::MetadataFetcher;
 use crate::registry::servers::{ServerRegistry, SharedRegistry};
-use crate::server_build::ServerBuilder;
 use crate::server_record::MCPServer;
 
 pub(super) async fn hydrate_dcr_clients<H>(registry: &SharedRegistry, dcr: &H)
@@ -48,7 +45,7 @@ where
 
 pub(super) fn used_prefixes(held: &ServerRegistry, server_id: &str) -> BTreeMap<String, String> {
     let mut used = BTreeMap::new();
-    for server in held.config_servers.values().chain(held.db_servers.values()) {
+    for server in held.get_registry() {
         if server.fields.server_id == server_id {
             continue;
         }
@@ -62,33 +59,6 @@ pub(super) fn used_prefixes(held: &ServerRegistry, server_id: &str) -> BTreeMap<
         }
     }
     used
-}
-
-// Startup discovery and the write lock await, so a database row or another load can claim first.
-pub(super) fn recheck_claims<D, F, S, R>(
-    builder: &ServerBuilder<'_, D, F, S, R>,
-    held: &ServerRegistry,
-    entry: Entry<'_>,
-    server: &mut MCPServer,
-) -> Result<(), ConfigError> {
-    let server_id = &server.fields.server_id;
-    if entry.config.server_id.is_some() && held.db_servers.contains_key(server_id) {
-        return Err(ConfigError::CollisionDatabase {
-            server_name: entry.server_name.to_owned(),
-            server_id: server_id.clone(),
-        });
-    }
-    let used = used_prefixes(held, server_id);
-    let taken = server
-        .fields
-        .short_prefix
-        .as_ref()
-        .is_some_and(|prefix| used.contains_key(prefix));
-    if taken {
-        server.fields.short_prefix = None;
-        builder.assign_unique_short_prefix(server, &used)?;
-    }
-    Ok(())
 }
 
 pub(super) async fn log_redacted_dump(registry: &SharedRegistry) {

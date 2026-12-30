@@ -701,11 +701,7 @@ async fn startup_fetch_keeps_database_row() {
         live.add(&row).await.unwrap();
         provider.resume.notify_one();
     };
-    let error = run_overlapping(&live, &servers, admin).await.unwrap_err();
-    assert!(matches!(
-        error,
-        McpRegistryError::Config(ConfigError::CollisionDatabase { server_id, .. }) if server_id == "id"
-    ));
+    run_overlapping(&live, &servers, admin).await.unwrap();
     assert_server_name(&live, "id", "github").await;
     tasks.shutdown().await;
 }

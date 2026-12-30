@@ -13,9 +13,7 @@ use indexmap::IndexMap;
 use self::prepare::{
     display_name, resolve_server_id, select_alias, warn_oauth_unresolved, warn_stdio_blocked,
 };
-use self::state::{
-    hydrate_dcr_clients, log_redacted_dump, prime_discovery, recheck_claims, used_prefixes,
-};
+use self::state::{hydrate_dcr_clients, log_redacted_dump, prime_discovery, used_prefixes};
 use super::checks::{config_identifier_owners, validate_config, validate_config_server_names};
 use super::config::McpServerConfig;
 use super::error::ConfigError;
@@ -26,7 +24,7 @@ use super::record::{RecordInputs, ResolvedOAuth, build_mcp_info, build_record, c
 use crate::discovery_slots::DiscoverySlots;
 use crate::discovery_slots::clock::Clock;
 use crate::oauth_discovery::fetch::MetadataFetcher;
-use crate::registry::servers::SharedRegistry;
+use crate::registry::servers::{ServerRegistry, SharedRegistry};
 use crate::server_build::warnings::{
     // ast-grep-ignore: no-long-names
     warn_config_id_jag_server_outruns_sso as warn_id_jag_gap,
@@ -69,7 +67,6 @@ struct Prepared {
 struct LoadState {
     used_aliases: BTreeSet<String>,
     assigned_server_ids: BTreeMap<String, String>,
-    db_backed_server_ids: BTreeSet<String>,
     identifier_owners: BTreeMap<String, BTreeSet<String>>,
 }
 
@@ -97,7 +94,6 @@ where
         let mut state = LoadState {
             used_aliases: BTreeSet::new(),
             assigned_server_ids: BTreeMap::new(),
-            db_backed_server_ids: BTreeSet::new(),
             identifier_owners: config_identifier_owners(config, mcp_aliases),
         };
         for (server_name, server_config) in config {
@@ -118,9 +114,8 @@ where
     async fn load_entry(&self, entry: Entry<'_>, state: &mut LoadState) -> Result<(), ConfigError> {
         // A database row can claim a configured ID while an earlier entry's spec is fetched.
         let held = self.registry.read().await;
-        state.db_backed_server_ids = held.db_servers.keys().cloned().collect();
+        let prepared = self.prepare_entry(entry, &held, state)?;
         drop(held);
-        let prepared = self.prepare_entry(entry, state)?;
         let plan = plan::oauth_plan(
             entry.config,
             &prepared.server_ref,
@@ -143,13 +138,14 @@ where
             per_server_oauth_discovery,
             dcr_bridge,
         })?;
-        let installed = self.install_server(entry, server, &plan).await?;
+        let installed = self.install_server(server, &plan).await?;
         self.register_configured_spec(entry, &installed).await
     }
 
     fn prepare_entry(
         &self,
         entry: Entry<'_>,
+        held: &ServerRegistry,
         state: &mut LoadState,
     ) -> Result<Prepared, ConfigError> {
         let config = entry.config;
@@ -162,7 +158,7 @@ where
         );
         let name = display_name(entry.server_name, alias.as_deref());
         let server_url = config.url.clone().unwrap_or_default();
-        let server_id = resolve_server_id(entry, alias.as_deref(), &server_url, state)?;
+        let server_id = resolve_server_id(entry, alias.as_deref(), &server_url, held, state)?;
         warn_stdio_blocked(
             entry.server_name,
             config.transport,
@@ -211,29 +207,31 @@ where
 
     async fn install_server(
         &self,
-        entry: Entry<'_>,
         mut server: MCPServer,
         plan: &OAuthPlan,
     ) -> Result<MCPServer, ConfigError> {
-        let used = used_prefixes(&self.registry.read().await, &server.fields.server_id);
+        self.caches.invalidate(&server.fields.server_id);
+        // Another load can take or free a prefix while this one waits for the lock.
+        let mut held = self.registry.write().await;
+        let used = used_prefixes(&held, &server.fields.server_id);
         self.builder
             .assign_unique_short_prefix(&mut server, &used)?;
         warn_delegate_auth(&server, "config", &self.builder.prefixes);
         warn_id_jag_gap(&server, self.id_jag_gap, &self.builder.prefixes);
-        self.caches.invalidate(&server.fields.server_id);
-        let mut held = self.registry.write().await;
-        recheck_claims(self.builder, &held, entry, &mut server)?;
         held.config_servers
             .insert(server.fields.server_id.clone(), server.clone());
+        // The database row that shadows this ID owns its discovery slot.
+        if !held.db_servers.contains_key(&server.fields.server_id) {
+            self.slots.set_deferred(
+                &server.fields.server_id,
+                requires_discovery(
+                    Some(server.fields.url.as_deref().unwrap_or("")),
+                    plan.use_issuer_anchor,
+                    &server,
+                ),
+            );
+        }
         drop(held);
-        self.slots.set_deferred(
-            &server.fields.server_id,
-            requires_discovery(
-                Some(server.fields.url.as_deref().unwrap_or("")),
-                plan.use_issuer_anchor,
-                &server,
-            ),
-        );
         Ok(server)
     }
 

@@ -1,6 +1,3 @@
 task: B10710
-deviations:
-  - what: A pinned config server ID is checked against the database rows again under the registry write lock, so a row added while startup OAuth discovery runs fails the load with the database collision error.
-    why: LiteLLM checks the collision before awaiting startup discovery and installs afterwards without a recheck, so a row added in that window ends up shadowed by the config server that should have been rejected.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2514-L2683
+deviations: []
 kept_bugs: []
