@@ -78,9 +78,10 @@ async fn handler_settings(
         .is_some_and(|key| !key.expose_secret().is_empty());
     // optionally_handle_anthropic_oauth takes a caller's OAuth bearer before get_api_key reads anything
     let oauth = format!("Bearer {OAUTH_TOKEN_PREFIX}");
-    let oauth_header = headers.iter().any(|(name, value)| {
-        name.eq_ignore_ascii_case("authorization") && value.expose_secret().starts_with(&oauth)
-    });
+    let oauth_header = headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+        .is_some_and(|(_, value)| value.expose_secret().starts_with(&oauth));
     if keyed || oauth_header {
         return Ok(());
     }

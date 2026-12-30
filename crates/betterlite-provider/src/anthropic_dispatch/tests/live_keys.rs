@@ -231,6 +231,41 @@ async fn live_auth_token_is_asked_only_past_an_unset_key() {
     assert_eq!(*live.reader.reads.lock().unwrap(), [API_KEY, AUTH_TOKEN]);
 }
 
+// get_secret_str keeps an empty answer, and validate_environment only asks for the token past None
+#[tokio::test]
+async fn live_empty_manager_key_is_sent_and_the_token_stays_unasked() {
+    let mut live = live_harness(&[API_KEY, AUTH_TOKEN], 1).await;
+    let mut answers = live.reader.answers.lock().unwrap();
+    answers.insert(API_KEY.to_owned(), String::new());
+    answers.insert(AUTH_TOKEN.to_owned(), "vault-token".to_owned());
+    drop(answers);
+    let base = live.harness.base.clone();
+    live.environment
+        .lock()
+        .await
+        .insert(API_BASE.to_owned(), base);
+    support::complete(&live.harness, support::chat(BODY))
+        .await
+        .unwrap();
+    let requests = live.harness.requests().await;
+    assert_eq!(requests[0].header("x-api-key"), Some(""));
+    assert_eq!(requests[0].header("authorization"), None);
+    assert_eq!(*live.reader.reads.lock().unwrap(), [API_KEY]);
+}
+
+#[tokio::test]
+async fn live_no_key_and_no_token_is_the_missing_key_error() {
+    let live = live_harness(&[API_KEY, AUTH_TOKEN], 0).await;
+    let base = live.harness.base.clone();
+    live.environment
+        .lock()
+        .await
+        .insert(API_BASE.to_owned(), base);
+    let result = support::complete(&live.harness, support::chat(BODY)).await;
+    assert!(matches!(result, Err(OperationError::MissingApiKey)));
+    assert_eq!(*live.reader.reads.lock().unwrap(), [API_KEY, AUTH_TOKEN]);
+}
+
 #[tokio::test]
 async fn live_litellm_api_key_leaves_both_names_unasked() {
     let mut live = live_harness(&[API_KEY, AUTH_TOKEN], 1).await;
