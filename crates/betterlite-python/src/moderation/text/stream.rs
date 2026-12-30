@@ -77,8 +77,8 @@ fn status_failure(
     };
     if matches!(*mapped.0, BadRequest(_) | ContentPolicyViolation(_)) {
         payload.sdk_body = Some(body);
-    } else if matches!(*mapped.0, RateLimit(_) | InternalServer(_)) {
-        payload.body = Some(body);
+    } else {
+        payload.body = matches!(*mapped.0, RateLimit(_) | InternalServer(_)).then_some(body);
     }
     payload.response_headers = Some(ResponseHeaders::from(&details.headers).0);
     (mapped, Box::new(payload))
