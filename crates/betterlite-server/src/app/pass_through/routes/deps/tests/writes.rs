@@ -7,11 +7,19 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_replica::stores::RoutedStores;
+use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_postgres_fixture::connection::PostgresFixture;
+use betterlite_postgres_fixture::pinned_schema;
 use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_base::auth_context::testing::{caller_through_key_stage, master_caller};
+use clap::Parser;
+use deadpool_postgres::{Manager, Pool};
 use futures_util::FutureExt as _;
+use secrecy::SecretString;
 use tokio::sync::{Mutex, Semaphore};
 use tokio::time::timeout;
+use tokio_postgres::NoTls;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
@@ -28,6 +36,7 @@ use crate::endpoints::passthrough_config_writes::settings_port::{
 };
 use crate::proxy_config_state::snapshot::ConfigWithBaseline;
 use crate::proxy_config_state::state::ProxyConfigState;
+use crate::routes::tests::{empty_config, state_over};
 use crate::shared_ports::settings::ProxySettingsStore;
 use crate::shared_ports::tests::support::{
     Overlay, SettingsFakes, config_field_state, settings_fakes, value,
@@ -263,4 +272,69 @@ async fn an_offline_audit_store_is_never_asked() {
         .unwrap();
     assert_eq!(overlay.served.lock().unwrap().len(), 1);
     assert_eq!(audits.inserts.available_permits(), 0);
+}
+
+const STORED_SQL: &str =
+    r#"SELECT param_value::text FROM "LiteLLM_Config" WHERE param_name = 'general_settings'"#;
+const AUDIT_ROWS_SQL: &str = r#"SELECT "table_name" FROM "LiteLLM_AuditLog""#;
+
+#[derive(Parser)]
+struct Environment {
+    #[arg(long, env = "POSTGRES_TEST_URL")]
+    url: Option<String>,
+}
+
+async fn database() -> (PostgresFixture, Arc<PostgresStore>) {
+    let url = Environment::parse_from(["pass-through-writes-tests"])
+        .url
+        .map(SecretString::from);
+    let statements = pinned_schema::statements().await.unwrap();
+    let fixture = PostgresFixture::provision_with_statements(url.as_ref(), statements)
+        .resolve()
+        .await
+        .unwrap();
+    let pool = Pool::builder(Manager::new(fixture.options.config.clone(), NoTls))
+        .build()
+        .unwrap();
+    (fixture, Arc::new(PostgresStore { pool: Some(pool) }))
+}
+
+// the server's own settings store over a real database: the row and its audit both land
+#[tokio::test]
+async fn an_admin_create_over_a_database_stores_the_row_and_its_audit() {
+    let (fixture, store) = database().await;
+    let routed = RoutedStores::writer_only(Arc::clone(&store));
+    let state = state_over(&empty_config(), Some(routed));
+    let shared = &state.shared;
+    let tasks = TaskTracker::new();
+    let app = routes(WriteBase {
+        settings: Arc::clone(&shared.general_settings),
+        order: Arc::new(Mutex::new(())),
+        tasks: tasks.clone(),
+        routes: Arc::clone(&shared.config_sync.pass_through.routes),
+        secrets: Arc::clone(&shared.secrets),
+        environment: Arc::new(shared.environment.clone()),
+    });
+    let request = Request::post("/config/pass_through_endpoint").extension(master_caller());
+    let sent = app.oneshot(request.body(Body::from(CREATED)).unwrap());
+    let response = timeout(Duration::from_secs(30), sent)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    tasks.close();
+    timeout(Duration::from_secs(30), tasks.wait())
+        .await
+        .unwrap();
+    let client = store.session().await.unwrap();
+    let stored = client.query(STORED_SQL, &[]).await.unwrap();
+    assert_eq!(stored.len(), 1);
+    assert!(stored[0].get::<_, String>(0).contains(CREATED_PATH));
+    let audits = client.query(AUDIT_ROWS_SQL, &[]).await.unwrap();
+    assert_eq!(audits.len(), 1);
+    assert_eq!(audits[0].get::<_, String>(0), "LiteLLM_Config");
+    drop(client);
+    drop(state);
+    drop(store);
+    fixture.close_async().await.unwrap();
 }
