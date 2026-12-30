@@ -1,0 +1,24 @@
+task: B10715
+deviations:
+  - what: >-
+      A hosted model info read (perplexity, groq, fireworks_ai or together_ai) keeps a model's
+      earlier OpenAI chat or text membership only when the current catalog has no row under that
+      name. When the current catalog lists the same bare name under another provider, the hosted
+      parameter list follows the current row and leaves out user.
+    why: >-
+      LiteLLM's provider sets only grow, so its OpenAI membership survives a swap even beside a
+      newer row for the name. The hosted read takes capabilities and providers from the new catalog,
+      and writing the old OpenAI membership over a current row would restore a stale provider for
+      that name.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/chat/gpt_transformation.py#L181-L193
+  - what: >-
+      When the bounded membership history is full, a refresh keeps the names the current catalog's
+      deployments use first, then the OpenRouter names that registry rows priced by openrouter
+      explain (the part after the first slash, or the whole unslashed ID), then the other
+      OpenRouter names, then everything else until the limit of 20,000 names or 32 MiB.
+    why: >-
+      LiteLLM's sets grow without a limit across refreshes. betterlite bounds them, and a refresh
+      runs before an upserted deployment reaches the published catalog, so its registration names
+      must outrank inactive OpenRouter names or wildcard routing loses the new model.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L3442-L3445
+kept_bugs: []

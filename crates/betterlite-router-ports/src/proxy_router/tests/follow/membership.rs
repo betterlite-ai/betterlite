@@ -956,6 +956,8 @@ fn follow_cohere_target() {
     let first = registered(&router, "cohere_chat/0");
     assert_eq!(first["litellm_provider"], Json::Text("openai".to_owned()));
     assert_eq!(registered(&router, "custom")[CACHE], number(9));
+    let catalog = &router.costs().providers.catalog;
+    assert_eq!(catalog.lookup["x"].as_ref(), "cohere_chat/1");
 }
 
 #[test]

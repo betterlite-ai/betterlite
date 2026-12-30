@@ -122,17 +122,21 @@ fn memberships(
     let live = live_keys(catalog, prior, registry, vertex);
     let active = all.filter(|(_, name)| live.contains(*name));
     // Refresh precedes publication. Protect normalized registrations even if the pair already existed.
-    let routed = registry.provider_sets.sets.get(&Set::Openrouter);
-    let pending = registry.model_cost.iter().filter_map(|(key, value)| {
-        let Json::Object(row) = value else {
-            return None;
-        };
-        let name = key.split_once('/').map_or(key.as_str(), |(_, rest)| rest);
-        let registered = routed.is_some_and(|names| names.contains(name));
-        (registered && text(row, "litellm_provider") == Some("openrouter"))
-            .then_some((Set::Openrouter, name))
-    });
+    let registered: BTreeSet<&str> = registry
+        .model_cost
+        .iter()
+        .filter_map(|(key, value)| {
+            let Json::Object(row) = value else {
+                return None;
+            };
+            let name = key.split_once('/').map_or(key.as_str(), |(_, rest)| rest);
+            (text(row, "litellm_provider") == Some("openrouter")).then_some(name)
+        })
+        .collect();
     let renewed = now.clone().filter(|(set, _)| *set == Set::Openrouter);
+    let pending = renewed
+        .clone()
+        .filter(|(_, name)| registered.contains(name));
     for (set, name) in active.chain(pending).chain(renewed).chain(now) {
         kept.insert(set, name);
     }
