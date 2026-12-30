@@ -134,6 +134,8 @@ pub trait PricingRegistration: Sync {
         JsonObject::new()
     }
 }
+// LiteLLM's model_cost grows without bound, so the retained table refuses a new key past this many
+pub const MAX_REGISTERED_PRICES: usize = 4096;
 // LiteLLM's model_cost outlives a call: a Router call registers under its deployment id, a direct one under provider/model
 #[derive(Debug, Default)]
 pub struct RetainedPricing {
@@ -150,6 +152,10 @@ impl PricingRegistration for RetainedPricing {
         let shared = || format!("{provider}/{}", request.model);
         let key = router_deployment_id(request.kwargs)?.unwrap_or_else(shared);
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        if entries.len() >= MAX_REGISTERED_PRICES && !entries.contains_key(&key) {
+            let limit = MAX_REGISTERED_PRICES;
+            return Err(PricingFailure::Full { limit });
+        }
         update_dictionary(entries.entry(key).or_default(), &entry);
         Ok(())
     }

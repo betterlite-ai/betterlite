@@ -4,15 +4,20 @@ use betterlite_context::non_default_params::error::NonDefaultParamsError;
 use betterlite_core::message_utilities::validators::ValidationError;
 use betterlite_models::headers::affinity::AffinityError;
 use betterlite_models::params::ParameterError;
-use betterlite_models::request_pricing::error::RequestPricingError;
+use betterlite_models::request_pricing::error::DeploymentIdError;
 use betterlite_models::resolution::ResolutionError;
 use betterlite_prompts::builtin::PromptError;
 use betterlite_prompts::error::FactoryError;
 use betterlite_prompts::file_ids::limits::FileIdsError;
 use betterlite_prompts::messages::MessageNormalizationError;
-use std::convert::Infallible;
 use thiserror::Error;
-pub type PricingFailure = RequestPricingError<Infallible>;
+#[derive(Debug, Error)]
+pub enum PricingFailure {
+    #[error(transparent)]
+    DeploymentId(#[from] DeploymentIdError),
+    #[error("custom pricing is already registered under {limit} keys, so a new key is refused")]
+    Full { limit: usize },
+}
 pub type RequestResult<T> = Result<T, CompletionRequestError>;
 #[derive(Debug, Error)]
 pub enum CompletionRequestError {
