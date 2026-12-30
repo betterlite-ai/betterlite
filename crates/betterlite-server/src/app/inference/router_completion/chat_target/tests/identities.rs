@@ -30,6 +30,7 @@ use super::{
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::chat_stream::tests::booted;
 use crate::app::inference::completion_target::targets::DeploymentPick;
+use crate::app::inference::router_completion::identity::attempt_calls;
 use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::router_completion::tests::startup::{load_before_exports, loaded_state};
 use crate::app::inference::router_completion::tests::{chat_request, install_router, state_from};
@@ -906,18 +907,12 @@ async fn selected_mock_has_its_own_reply_and_tls_client() {
     request.extend(timed_attempt(&router, first, "30.0"));
     let chat = target(&state);
     let row = &state.executor.deployments[0];
-    let calls = chat.picker.attempt_calls(row, &request).await.unwrap();
-    let clients = &state.executor.client.deployments;
-    assert!(Arc::ptr_eq(
-        &calls.executor.client.deployments,
-        &clients["control"].deployments
-    ));
+    let calls = attempt_calls(&chat.picker, row, &request).await.unwrap();
+    let control = &state.executor.client.deployments["control"].deployments;
+    assert!(Arc::ptr_eq(&calls.executor.client.deployments, control));
     request.insert("ssl_verify".to_owned(), Json::Bool(true));
-    let verified = chat.picker.attempt_calls(row, &request).await.unwrap();
-    assert!(!Arc::ptr_eq(
-        &verified.executor.client.deployments,
-        &clients["control"].deployments
-    ));
+    let verified = attempt_calls(&chat.picker, row, &request).await.unwrap();
+    assert!(!Arc::ptr_eq(&verified.executor.client.deployments, control));
 }
 
 #[tokio::test]

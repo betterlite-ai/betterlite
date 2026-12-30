@@ -87,83 +87,81 @@ pub(super) enum TlsOverride {
     Task(#[from] JoinError),
 }
 
-impl ChatTarget {
-    pub(super) async fn attempt_calls(
-        &self,
-        deployment: &ChatDeployment,
-        request: &JsonObject,
-    ) -> Result<Arc<ChatCalls>, TlsOverride> {
-        let id = &deployment.model_id;
-        let shared = &self.client.calls;
-        if !request.contains_key(STARTUP_INDEX) {
-            return Ok(Arc::clone(shared));
-        }
-        let index = position(request);
-        let root = &shared.executor.client;
-        let configured = index.and_then(|_| root.deployments.get(id));
-        let verification = index.and_then(|row| *self.rows.verification.get(row)?);
-        let changed = if let Some(Json::Bool(value)) = request.get("ssl_verify") {
-            (Some(*value) != verification).then_some(*value)
-        } else {
-            None
-        };
-        let (legacy, key) = provider_settings(shared, deployment, request, index);
-        let variant = index.and_then(|row| configured?.deployments.get(&row.to_string()));
-        let unique = index.is_some() && variant.is_none() && !root.network_mock;
-        let overrides = changed.is_some() || legacy.is_some() || key.is_some();
-        if unique && !overrides && !request.contains_key("mock_timeout") {
-            return Ok(Arc::clone(shared));
-        }
-        let client = self.attempt_client(variant.or(configured), changed).await?;
-        let mock = self.selected_mock(key.as_ref().unwrap_or(id), index);
-        Ok(Arc::new(isolated(shared, client, mock, legacy, key)))
+pub(super) async fn attempt_calls(
+    target: &ChatTarget,
+    deployment: &ChatDeployment,
+    request: &JsonObject,
+) -> Result<Arc<ChatCalls>, TlsOverride> {
+    let id = &deployment.model_id;
+    let shared = &target.client.calls;
+    if !request.contains_key(STARTUP_INDEX) {
+        return Ok(Arc::clone(shared));
     }
+    let index = position(request);
+    let root = &shared.executor.client;
+    let configured = index.and_then(|_| root.deployments.get(id));
+    let verification = index.and_then(|row| *target.rows.verification.get(row)?);
+    let changed = if let Some(Json::Bool(value)) = request.get("ssl_verify") {
+        (Some(*value) != verification).then_some(*value)
+    } else {
+        None
+    };
+    let (legacy, key) = provider_settings(shared, deployment, request, index);
+    let variant = index.and_then(|row| configured?.deployments.get(&row.to_string()));
+    let unique = index.is_some() && variant.is_none() && !root.network_mock;
+    let overrides = changed.is_some() || legacy.is_some() || key.is_some();
+    if unique && !overrides && !request.contains_key("mock_timeout") {
+        return Ok(Arc::clone(shared));
+    }
+    let client = attempt_client(target, variant.or(configured), changed).await?;
+    let mock = selected_mock(target, key.as_ref().unwrap_or(id), index);
+    Ok(Arc::new(isolated(shared, client, mock, legacy, key)))
+}
 
-    fn selected_mock(&self, id: &str, index: Option<usize>) -> MockSettings {
-        let answer = index.and_then(|row| self.rows.mocks.deployments.get(row)?.as_ref());
-        let response = answer.map(|mock| (id.to_owned(), mock.clone()));
-        MockSettings {
-            responses: response.into_iter().collect(),
-            mock_timeouts: BTreeSet::new(),
-            usage: self.rows.mocks.usage,
-            permission: self.client.calls.executor.mock.permission,
-        }
+fn selected_mock(target: &ChatTarget, id: &str, index: Option<usize>) -> MockSettings {
+    let answer = index.and_then(|row| target.rows.mocks.deployments.get(row)?.as_ref());
+    let response = answer.map(|mock| (id.to_owned(), mock.clone()));
+    MockSettings {
+        responses: response.into_iter().collect(),
+        mock_timeouts: BTreeSet::new(),
+        usage: target.rows.mocks.usage,
+        permission: target.client.calls.executor.mock.permission,
     }
+}
 
-    async fn attempt_client(
-        &self,
-        configured: Option<&ProxiedClient>,
-        changed: Option<bool>,
-    ) -> Result<ProxiedClient, TlsOverride> {
-        let root = &self.client.calls.executor.client;
-        let Some(flag) = changed else {
-            return Ok(configured.cloned().unwrap_or_else(|| ProxiedClient {
-                deployments: Arc::default(),
-                ..root.clone()
-            }));
-        };
-        if root.network_mock {
-            return Ok(root.clone());
-        }
-        let [off, on] = &self.rows.overrides;
-        let tls = if flag { on } else { off }.clone()?;
-        let policy = Arc::clone(&root.policy);
-        let pool = Arc::clone(&self.rows.pool);
-        let permit = TLS_INITIALIZATION.lock().await;
-        // The media transport belongs to Shared even when the user router owns a short-lived executor.
-        let media = self.client.calls.anthropic.bedrock.as_ref();
-        let tracker = &media.map_or(root, |runtime| &runtime.remote.client).tracker;
-        let scheduling = tracker.token();
-        if tracker.is_closed() {
-            return Err(TlsOverride::Client(PoolError::Closed));
-        }
-        let job = tracker.spawn_blocking(move || {
-            let _permit = permit;
-            pool.client(&tls, &policy)
-        });
-        drop(scheduling);
-        job.await?.map_err(TlsOverride::Client)
+async fn attempt_client(
+    target: &ChatTarget,
+    configured: Option<&ProxiedClient>,
+    changed: Option<bool>,
+) -> Result<ProxiedClient, TlsOverride> {
+    let root = &target.client.calls.executor.client;
+    let Some(flag) = changed else {
+        return Ok(configured.cloned().unwrap_or_else(|| ProxiedClient {
+            deployments: Arc::default(),
+            ..root.clone()
+        }));
+    };
+    if root.network_mock {
+        return Ok(root.clone());
     }
+    let [off, on] = &target.rows.overrides;
+    let tls = if flag { on } else { off }.clone()?;
+    let policy = Arc::clone(&root.policy);
+    let pool = Arc::clone(&target.rows.pool);
+    let permit = TLS_INITIALIZATION.lock().await;
+    // The media transport belongs to Shared even when the user router owns a short-lived executor.
+    let media = target.client.calls.anthropic.bedrock.as_ref();
+    let tracker = &media.map_or(root, |runtime| &runtime.remote.client).tracker;
+    let scheduling = tracker.token();
+    if tracker.is_closed() {
+        return Err(TlsOverride::Client(PoolError::Closed));
+    }
+    let job = tracker.spawn_blocking(move || {
+        let _permit = permit;
+        pool.client(&tls, &policy)
+    });
+    drop(scheduling);
+    job.await?.map_err(TlsOverride::Client)
 }
 
 fn provider_settings(
@@ -205,9 +203,8 @@ fn isolated(
     let source = &shared.executor;
     let rng = &source.random;
     let random = rng.lock().unwrap_or_else(PoisonError::into_inner).fork();
-    let completion = CompletionExecutor::new(client.clone(), Arc::clone(&source.model_cost));
     let executor = ChatExecutor {
-        client,
+        client: client.clone(),
         mock,
         deployments: Vec::new(),
         random: Mutex::new(random),
@@ -223,7 +220,7 @@ fn isolated(
     };
     ChatCalls {
         executor: Arc::new(executor),
-        completion,
+        completion: CompletionExecutor::new(client, Arc::clone(&source.model_cost)),
         counter: Arc::clone(&shared.counter),
         anthropic: Arc::clone(&shared.anthropic),
         owns_bedrock: shared.owns_bedrock,

@@ -26,9 +26,10 @@ use super::{
     installed, target,
 };
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
-use crate::app::inference::router_completion::identity::STARTUP_INDEX;
 use crate::app::inference::router_completion::identity::catalog::installed_rows;
-use crate::app::inference::router_completion::identity::startup_ids;
+use crate::app::inference::router_completion::identity::{
+    STARTUP_INDEX, attempt_calls, startup_ids,
+};
 use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::router_completion::tests::{chat_request, install_router, state_from};
 use crate::proxy_router::handle::{chat_params, restore_chat_params};
@@ -124,11 +125,13 @@ async fn matching_id_cannot_substitute_a_siblings_mock(#[case] index: usize, #[c
         .clients
         .update(&deployment, &mut request)
         .unwrap();
-    let calls = target(&state)
-        .picker
-        .attempt_calls(&state.executor.deployments[index], &request)
-        .await
-        .unwrap();
+    let calls = attempt_calls(
+        &target(&state).picker,
+        &state.executor.deployments[index],
+        &request,
+    )
+    .await
+    .unwrap();
     assert_eq!(
         calls.executor.mock.responses["shared"],
         MockResponse::Text(reply.to_owned())
@@ -153,34 +156,19 @@ async fn startup_position_requires_the_selected_id() {
 async fn a_unique_row_reuses_the_startup_client_unless_tls_changes() {
     let state = installed("127.0.0.1:1".parse().unwrap());
     let chat = target(&state);
+    let row = &state.executor.deployments[0];
     let mut request = RequestMap::new();
     request.insert(STARTUP_INDEX.to_owned(), Json::Number(Number::from(0_u32)));
-    let shared = chat
-        .picker
-        .attempt_calls(&state.executor.deployments[0], &request)
-        .await
-        .unwrap();
+    let shared = attempt_calls(&chat.picker, row, &request).await.unwrap();
     assert!(Arc::ptr_eq(&shared, &chat.picker.client.calls));
     request.insert("mock_timeout".to_owned(), Json::Bool(false));
-    let suppressed_timeout = chat
-        .picker
-        .attempt_calls(&state.executor.deployments[0], &request)
-        .await
-        .unwrap();
+    let suppressed_timeout = attempt_calls(&chat.picker, row, &request).await.unwrap();
     assert!(!Arc::ptr_eq(&suppressed_timeout, &shared));
     request.shift_remove("mock_timeout");
     request.insert("ssl_verify".to_owned(), Json::Bool(false));
-    let changed = chat
-        .picker
-        .attempt_calls(&state.executor.deployments[0], &request)
-        .await
-        .unwrap();
+    let changed = attempt_calls(&chat.picker, row, &request).await.unwrap();
     assert!(!Arc::ptr_eq(&changed, &shared));
-    let again = chat
-        .picker
-        .attempt_calls(&state.executor.deployments[0], &request)
-        .await
-        .unwrap();
+    let again = attempt_calls(&chat.picker, row, &request).await.unwrap();
     assert!(Arc::ptr_eq(
         &again.executor.client.deployments,
         &changed.executor.client.deployments
@@ -219,7 +207,9 @@ async fn check_replacement(
     );
     request.extend(deployment.litellm_params.clone());
     let picked = chat.picker.pick(&request).unwrap();
-    let calls = chat.picker.attempt_calls(&picked, &request).await.unwrap();
+    let calls = attempt_calls(&chat.picker, &picked, &request)
+        .await
+        .unwrap();
     assert!(calls.executor.mock.responses.is_empty());
     assert!(calls.executor.client.deployments.is_empty());
 }
@@ -266,21 +256,14 @@ model_list:
         &BTreeMap::new(),
     );
     let chat = target(&state);
+    let row = &state.executor.deployments[0];
     let mut request = RequestMap::new();
     request.insert(STARTUP_INDEX.to_owned(), Json::Number(Number::from(0_u32)));
-    let selected = chat
-        .picker
-        .attempt_calls(&state.executor.deployments[0], &request)
-        .await
-        .unwrap();
+    let selected = attempt_calls(&chat.picker, row, &request).await.unwrap();
     assert!(selected.executor.mock.responses.is_empty());
     assert!(selected.executor.client.network_mock);
     request.insert("ssl_verify".to_owned(), Json::Bool(false));
-    let changed = chat
-        .picker
-        .attempt_calls(&state.executor.deployments[0], &request)
-        .await
-        .unwrap();
+    let changed = attempt_calls(&chat.picker, row, &request).await.unwrap();
     assert!(changed.executor.client.network_mock);
     assert_eq!(chat.picker.rows.pool.client_count(), 0);
 }
@@ -308,9 +291,7 @@ async fn wildcard_expansion_keeps_the_startup_client() {
         .unwrap();
     assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(0_u32)));
     let chat = target(&state);
-    let calls = chat
-        .picker
-        .attempt_calls(&state.executor.deployments[0], &request)
+    let calls = attempt_calls(&chat.picker, &state.executor.deployments[0], &request)
         .await
         .unwrap();
     assert!(Arc::ptr_eq(&calls, &chat.picker.client.calls));
@@ -527,11 +508,8 @@ async fn selected_mock_reports_configured_token_counts() {
     let state = state_from(source, &environment);
     assert!(install_router(&state, false));
     let router = router_completion(&state).unwrap().completion;
-    let AsyncAnswer::Response(body) = router
-        .acompletion(chat_request(), None, None)
-        .await
-        .unwrap()
-    else {
+    let request = chat_request();
+    let AsyncAnswer::Response(body) = router.acompletion(request, None, None).await.unwrap() else {
         panic!("expected a buffered mock");
     };
     let Json::Object(fields) = *body else {
@@ -683,9 +661,7 @@ async fn bedrock_regions_distinguish_rows_with_the_same_public_identity(
     assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(index)));
     let selected = &state.executor.deployments[index];
     assert_eq!(selected.model_id, "shared");
-    let calls = target(&state)
-        .picker
-        .attempt_calls(selected, &request)
+    let calls = attempt_calls(&target(&state).picker, selected, &request)
         .await
         .unwrap();
     let runtime = calls.anthropic.bedrock.as_ref().unwrap();
@@ -767,9 +743,7 @@ async fn live_bedrock_row_cannot_inherit_the_startup_aws_credentials() {
     request.extend(live.litellm_params);
     let chat = target(&state);
     let selected = chat.picker.pick(&request).unwrap();
-    let calls = chat
-        .picker
-        .attempt_calls(&selected, &request)
+    let calls = attempt_calls(&chat.picker, &selected, &request)
         .await
         .unwrap();
     let runtime = calls.anthropic.bedrock.as_ref().unwrap();
@@ -781,7 +755,7 @@ async fn live_bedrock_row_cannot_inherit_the_startup_aws_credentials() {
     assert_eq!(selected.model_id, "shared");
 }
 
-fn numeric_bedrock() -> (Arc<ServerState>, String) {
+fn numeric_bedrock_state() -> (Arc<ServerState>, String) {
     let source = "model_list:
   - model_name: chat
     rpm: 20
@@ -816,7 +790,7 @@ fn numeric_bedrock() -> (Arc<ServerState>, String) {
 
 #[tokio::test]
 async fn bedrock_numeric_references_keep_the_original_id_and_runtime() {
-    let (state, generated) = numeric_bedrock();
+    let (state, generated) = numeric_bedrock_state();
     let catalog = state.shared.router.get().unwrap().catalog_snapshot();
     let spec = &catalog.models[0];
     assert_eq!(spec.id(), Some(generated.as_str()));
@@ -842,9 +816,7 @@ async fn bedrock_numeric_references_keep_the_original_id_and_runtime() {
     assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(0_u32)));
     let selected = &state.executor.deployments[0];
     assert_eq!(selected.model_id, generated);
-    let calls = target(&state)
-        .picker
-        .attempt_calls(selected, &request)
+    let calls = attempt_calls(&target(&state).picker, selected, &request)
         .await
         .unwrap();
     let runtime = calls.anthropic.bedrock.as_ref().unwrap();
@@ -882,10 +854,12 @@ async fn identical_concatenated_parameters_cannot_share_a_mock() {
         .update(&attempt_row(real), &mut request)
         .unwrap();
     assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(1_u32)));
-    let calls = target(&state)
-        .picker
-        .attempt_calls(&state.executor.deployments[1], &request)
-        .await
-        .unwrap();
+    let calls = attempt_calls(
+        &target(&state).picker,
+        &state.executor.deployments[1],
+        &request,
+    )
+    .await
+    .unwrap();
     assert!(calls.executor.mock.responses.is_empty());
 }
