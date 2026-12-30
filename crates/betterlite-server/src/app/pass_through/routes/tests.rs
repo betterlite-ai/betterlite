@@ -4,6 +4,8 @@ mod deps {
     include!("tests/deps.rs");
 
     mod lifetimes {
+        use std::fs::read_to_string;
+        use std::future::pending;
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::{Arc, Mutex};
         use std::time::Duration;
@@ -16,9 +18,12 @@ mod deps {
         use betterlite_logging::worker::{Admission, LoggingWorker, Rejection, WorkerSettings};
         use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
         use indexmap::IndexMap;
+        use rstest::rstest;
         use rust_decimal::Decimal;
+        use tempfile::NamedTempFile;
         use tokio::time::{sleep, timeout};
         use tokio_util::task::TaskTracker;
+        use tracing::subscriber::set_default;
 
         use super::server_state;
         use crate::app::pass_through::routes::deps::PassThroughState;
@@ -78,6 +83,49 @@ mod deps {
                 .unwrap();
             let closed = kept.submit(job(&ran));
             assert!(matches!(closed, Admission::Rejected(Rejection::Closed)));
+        }
+
+        fn hanging(_ran: &Arc<AtomicBool>) -> StreamLoggingJob {
+            StreamLoggingJob {
+                kind: StreamJobKind::Success,
+                work: Box::pin(pending()),
+            }
+        }
+
+        #[rstest]
+        #[case::drained(job, false)]
+        #[case::cut_off(hanging, true)]
+        #[tokio::test(start_paused = true)]
+        async fn a_worker_stopped_before_its_queue_drains_warns(
+            #[case] work: fn(&Arc<AtomicBool>) -> StreamLoggingJob,
+            #[case] warned: bool,
+        ) {
+            let log = NamedTempFile::new().unwrap();
+            let subscriber = tracing_subscriber::fmt()
+                .without_time()
+                .with_ansi(false)
+                .with_writer(Arc::new(log.reopen().unwrap()))
+                .finish();
+            let guard = set_default(subscriber);
+            let settings = WorkerSettings {
+                concurrency: 1,
+                event_timeout: Duration::from_secs(5),
+                shutdown_drain: Duration::from_millis(30),
+                ..WorkerSettings::default()
+            };
+            let worker = Arc::new(LoggingWorker::start(settings).unwrap());
+            let ran = Arc::new(AtomicBool::new(false));
+            assert!(matches!(worker.submit(work(&ran)), Admission::Accepted));
+            sleep(Duration::from_millis(10)).await;
+            let tracker = TaskTracker::new();
+            stop_worker(&tracker, worker, false);
+            tracker.close();
+            timeout(Duration::from_secs(5), tracker.wait())
+                .await
+                .unwrap();
+            drop(guard);
+            let written = read_to_string(log.path()).unwrap();
+            assert_eq!(written.contains("stopped before its queue drained"), warned);
         }
 
         #[tokio::test]
