@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use betterlite_config::sections::callback_settings::names::CallbackName;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_router::prompt_dispatch::known_callbacks::KNOWN_CALLBACKS;
@@ -125,6 +124,7 @@ pub trait CallbackLists: Send + Sync {
 pub(crate) struct DatabaseRegistration {
     pub(crate) added: Vec<(CallbackList, CallbackEntry)>,
     pub(crate) displaced: Vec<(CallbackList, CallbackEntry)>,
+    pub(crate) reserved: BTreeSet<CallbackEvent>,
 }
 
 pub struct CallbackState {
@@ -183,10 +183,13 @@ impl CallbackState {
         pointfive_key: bool,
     ) {
         self.unregister_stale(&configured);
+        let kept = self.registrations.iter().flat_map(|((_, name), entry)| {
+            entry.reserved.iter().map(|&event| (event, name.clone()))
+        });
         let mut pending = Pending {
             environment,
             pointfive_key,
-            slots: BTreeMap::new(),
+            slots: kept.collect(),
         };
         let mut next = BTreeMap::new();
         let mut vantage_events = BTreeSet::new();
@@ -219,19 +222,20 @@ impl CallbackState {
         pending: &mut Pending<'_>,
     ) {
         let before = self.lists.entries();
-        if CallbackName::from_name(callback).is_some() {
+        if KNOWN_CALLBACKS.contains(&callback.as_str()) {
             for &event in setting.events() {
                 self.lists.add_custom_logger(callback, event);
                 let built = self.lists.entries().iter().any(|(list, entry)| {
                     event.lists().contains(list)
                         && matches!(entry, CallbackEntry::Logger(found) if found.class_name == *callback)
                 });
-                if !built && !KNOWN_CALLBACKS.contains(&callback.as_str()) {
-                    // LiteLLM keeps a name outside its compatible set as a string, whether or not a logger can be built
-                    self.lists.add_name(setting.existing_list(), callback);
-                } else if !built && pending.initializes(callback) {
-                    let taken = pending.slots.entry(event).or_default();
-                    *taken = taken.saturating_add(1);
+                let slot = (event, callback.clone());
+                if !built && pending.initializes(callback) {
+                    pending.slots.insert(slot);
+                    registration.reserved.insert(event);
+                } else {
+                    pending.slots.remove(&slot);
+                    registration.reserved.remove(&event);
                 }
             }
         } else {
@@ -272,12 +276,9 @@ fn unregister(lists: &dyn CallbackLists, registration: &DatabaseRegistration) {
 fn configured_callbacks(
     litellm_settings: Option<&JsonValue>,
 ) -> Result<Vec<(CallbackSetting, String)>, DeploymentSyncError> {
-    let Some(value) = litellm_settings else {
+    let Some(value) = litellm_settings.filter(|value| !value.is_null()) else {
         return Ok(Vec::new());
     };
-    if value.is_null() {
-        return Ok(Vec::new());
-    }
     let JsonValue::Object(settings) = value else {
         return Err(DeploymentSyncError::NotAMapping {
             field: "litellm_settings",

@@ -55,7 +55,7 @@ litellm_settings:
 const EMPTY: &str = r#"{"success_callback":[]}"#;
 const LIMIT: Duration = Duration::from_secs(10);
 const FIFTEEN: (&str, &str) = ("LITELLM_MAX_CALLBACKS", "15");
-const SOON: (&str, &str) = ("FOCUS_CRON_OFFSET", "soon");
+const SOON: &str = "environment_variables:\n  FOCUS_CRON_OFFSET: soon\n";
 const OFFSET: &str = r#"UPDATE "LiteLLM_Config"
     SET param_value = param_value || jsonb_build_object('FOCUS_CRON_OFFSET', $1::text)
     WHERE param_name = 'environment_variables'"#;
@@ -922,39 +922,41 @@ async fn athina_leaves_async_slot() {
 #[tokio::test]
 async fn pointfive_fills_both_slots() {
     let env = [FIFTEEN, ("POINTFIVE_API_KEY", "fixture")];
-    crowded_out(
-        CONFIG,
-        r#"{"success_callback":["pointfive","vantage"]}"#,
-        &env,
-        14,
-    )
-    .await;
+    let db = r#"{"success_callback":["pointfive","vantage"]}"#;
+    crowded_out(CONFIG, db, &env, 14).await;
 }
 
 #[tokio::test]
 async fn otel_v2_fills_both_slots() {
     let env = [FIFTEEN, ("LITELLM_OTEL_V2", "true")];
-    crowded_out(
-        CONFIG,
-        r#"{"success_callback":["otel","vantage"]}"#,
-        &env,
-        14,
-    )
-    .await;
+    let db = r#"{"success_callback":["otel","vantage"]}"#;
+    crowded_out(CONFIG, db, &env, 14).await;
 }
 
 #[tokio::test]
 async fn failed_yaml_leaves_cost_slots() {
-    let yaml = format!("{CONFIG}litellm_settings:\n  callbacks: [vantage]\n");
-    crowded_out(&yaml, LIST, &[("LITELLM_MAX_CALLBACKS", "3"), SOON], 3).await;
+    let yaml = format!("{CONFIG}{SOON}litellm_settings:\n  callbacks: [vantage]\n");
+    crowded_out(&yaml, LIST, &[("LITELLM_MAX_CALLBACKS", "3")], 3).await;
+}
+
+// logging_callback_manager.py:151-163 refuses even the first YAML name when the limit is zero.
+#[tokio::test]
+async fn zero_limit_refuses_yaml() {
+    let targets = Destinations::listen().await;
+    let yaml = format!("{CONFIG}{YAML_SUCCESS}");
+    let env = [("LITELLM_MAX_CALLBACKS", "0")];
+    let app = targets.events(&yaml, "{}", &env).await;
+    assert!(app.started.vantage_loggers.snapshot().is_empty());
+    targets.refused(&app).await;
+    targets.close(app).await;
 }
 
 #[tokio::test]
 async fn failure_name_frees_next_sync() {
     let mut targets = Destinations::listen().await;
-    let yaml = format!("{CONFIG}litellm_settings:\n  failure_callback: [vantage]\n");
-    let env = [("LITELLM_MAX_CALLBACKS", "1"), SOON];
+    let yaml = format!("{CONFIG}{SOON}litellm_settings:\n  failure_callback: [vantage]\n");
     let db = r#"{"failure_callback":["vantage"]}"#;
+    let env = [("LITELLM_MAX_CALLBACKS", "1")];
     let app = targets.crowded(&yaml, db, &env, 1).await;
     // Both lists rejected Vantage, and the YAML name it replaces still left the synchronous list.
     let registry = app.started.callbacks.read().unwrap();

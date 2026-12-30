@@ -468,9 +468,9 @@ impl LoggerResolver for BuildAll {
     }
 }
 
-// Before its logger can build, a name outside LiteLLM's compatible set keeps its string, and the undo leaves nothing behind
+// proxy_server.py:7537-7543 keeps a name outside LiteLLM's compatible set as a string in its own list, even once the resolver could build it
 #[test]
-fn incompatible_name_keeps_string_until_built() {
+fn incompatible_name_stays_plain() {
     let registry = Arc::new(RwLock::new(CallbackRegistry::new(100)));
     let lists: Arc<dyn CallbackLists> = Arc::new(RegistryCallbackLists::new(Arc::clone(&registry)));
     let mut state = CallbackState::new(Arc::clone(&lists));
@@ -478,17 +478,22 @@ fn incompatible_name_keeps_string_until_built() {
     state.sync(Some(&settings)).unwrap();
     let handler = CallbackEntry::Name("my_handler".to_owned());
     let plain = CallbackEntry::Name("athina".to_owned());
-    assert_eq!(
-        lists.entries(),
-        [
-            (CallbackList::SuccessCallback, handler),
-            (CallbackList::SuccessCallback, plain)
-        ]
-    );
+    let expected = [
+        (CallbackList::SuccessCallback, handler),
+        (CallbackList::SuccessCallback, plain.clone()),
+    ];
+    assert_eq!(lists.entries(), expected);
     set_resolver(&mut registry.write().unwrap(), Arc::new(BuildAll));
     state.sync(Some(&settings)).unwrap();
+    let langfuse = (CallbackList::AsyncSuccessCallback, logger_entry("langfuse"));
+    let entries = lists.entries();
+    assert!(entries.contains(&langfuse));
+    assert!(entries.contains(&(CallbackList::SuccessCallback, plain.clone())));
     let built = (CallbackList::AsyncSuccessCallback, logger_entry("athina"));
-    assert!(lists.entries().contains(&built));
+    assert!(!entries.contains(&built));
+    let general = json_value(r#"{"callbacks":["athina"]}"#);
+    state.sync(Some(&general)).unwrap();
+    assert_eq!(lists.entries(), [(CallbackList::Callbacks, plain)]);
     state.sync(None).unwrap();
     assert!(lists.entries().is_empty());
 }

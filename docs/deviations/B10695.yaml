@@ -3,32 +3,33 @@ deviations:
   - what: >-
       A database logger LiteLLM would initialize but betterlite's registry
       cannot build during the sync (Focus before the shared resolver is
-      installed, PointFive with a key, otel with LITELLM_OTEL_V2=true) takes
-      its success or failure slots for Vantage admission, but no entry for it
-      appears in the callback lists until a later sync builds it.
+      installed, PointFive with a key, OpenMeter with OPENMETER_API_KEY,
+      CloudZero, otel) reserves its success or failure slots for Vantage
+      admission, but no entry for it appears in the callback lists until a
+      later sync builds it. The reservation lasts across syncs until the
+      database setting goes or the logger builds.
     why: >-
       The resolver behind the first deployment sync has no PointFive startup
       or logger runtime, and the shared resolver is installed after that sync.
-      Counting the slots keeps Vantage out of lists LiteLLM would have filled
+      Reserving the slots keeps Vantage out of lists LiteLLM would have filled
       without registering a logger betterlite cannot run.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L601-L621
   - what: >-
-      A name outside LiteLLM's compatible set, such as athina, is still built
-      as a logger when the registry can build it, and counts against the
-      synchronous list only (dynamodb in success_callback against the
-      asynchronous list only). Before its logger can build it stays a plain
-      name in its own list.
+      A database name outside LiteLLM's compatible set, such as athina, stays a
+      plain name in its own list and takes that list's slot, but nothing logs
+      through it.
     why: >-
-      betterlite has no request-time string dispatch, so the name only logs
-      through a built logger. Admission counts it in the one list LiteLLM puts
-      the string in.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/logging_callback_manager.py#L68-L82
+      LiteLLM dispatches such strings at request time, and betterlite has no
+      string dispatch. The name is listed and counted where LiteLLM puts it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7537-L7543
   - what: >-
       General callbacks are not expanded into the event lists, so a general
       logger takes no success or failure slot. A YAML success_callback or
       failure_callback Vantage name whose logger failed to construct is a
       registry logger entry that holds both slots of its event until a
-      database Vantage registration removes it.
+      database Vantage registration removes it. A YAML Vantage logger that
+      builds joins every list it names when LITELLM_MAX_CALLBACKS is above
+      zero, without checking its position in each list.
     why: >-
       betterlite's registry keeps the general list apart from the event lists
       and merges each event's synchronous and asynchronous list into one entry
