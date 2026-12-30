@@ -66,6 +66,8 @@ pub enum CompletionRequestError {
     Affinity(#[from] AffinityError),
     #[error(transparent)]
     Pricing(#[from] PricingFailure),
+    #[error("{0} exceeds the mock billing model byte or segment limit")]
+    BillingModel(&'static str),
     #[error("mock stream pricing failed: {0}")]
     ToolSignal(#[from] ToolSignalError),
     #[error("the model list entry has no {field} field")]

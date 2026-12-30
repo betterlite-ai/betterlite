@@ -4,6 +4,7 @@ use crate::call_setup::correlation::{CallOutcome, ChatStream};
 use crate::call_wrapper::ports::IdSource;
 use crate::completion_request::args::CompletionArgs;
 use crate::completion_request::call::{PreparedCall, PreparedTimeout};
+use crate::completion_request::error::{CompletionRequestError, RequestResult};
 use crate::completion_request::ports::RetainedPricing;
 use betterlite_config::sections::mock_response::failure::MockError::TooManyChoices;
 use betterlite_context::call_context::{CallContext, CallInputs};
@@ -39,6 +40,14 @@ use std::time::{Duration, SystemTime};
 use uuid::Uuid;
 const MAX_MOCK_TIERS: usize = 128;
 const MAX_TIER_BYTES: usize = 64 * 1024;
+const MAX_MODEL_BYTES: usize = 1024;
+const MAX_MODEL_SEGMENTS: usize = 32;
+pub(super) fn check_billing_name(field: &'static str, name: &str) -> RequestResult<()> {
+    if name.len() > MAX_MODEL_BYTES || name.split('/').nth(MAX_MODEL_SEGMENTS).is_some() {
+        return Err(CompletionRequestError::BillingModel(field));
+    }
+    Ok(())
+}
 fn validate_mock_sizes(request: &RequestMap, body: &Json, bytes: usize) -> serde_json::Result<()> {
     let check = |data: &Json, limit| serde_json::to_writer(Vec::new().limit(limit).writer(), data);
     check(body, bytes)?;
@@ -56,6 +65,11 @@ pub(super) fn validate_mock(request: &RequestMap, bytes: usize) -> Result<(), Co
     if matches!(request.get("stream"), Some(Json::Bool(true)))
         && let Some(body @ (Json::Object(_) | Json::List(_))) = request.get("mock_response")
     {
+        if let Some([Json::Object(_)]) = list(body)
+            && let Some(Json::Text(base)) = request.get("base_model")
+        {
+            check_billing_name("base_model", base)?;
+        }
         let chunk = list(body).and_then(<[Json]>::first).unwrap_or(body);
         let choices = object(chunk).and_then(|data| list(data.get("choices")?));
         let count = choices.map_or(0, |items| u32::try_from(items.len()).unwrap_or(u32::MAX));
@@ -77,19 +91,11 @@ impl PriceLookup for BillingLookup<'_> {
             state.0.contains_key(key).then(PriceRecord::new)
         })
     }
-    fn effective_model_info(
-        &self,
-        model: &str,
-        custom_llm_provider: Option<&str>,
-    ) -> Option<PriceRecord> {
-        self.0.effective_model_info(model, custom_llm_provider)
+    fn effective_model_info(&self, model: &str, provider: Option<&str>) -> Option<PriceRecord> {
+        self.0.effective_model_info(model, provider)
     }
-    fn effective_priced_model(
-        &self,
-        model: &str,
-        custom_llm_provider: Option<&str>,
-    ) -> Option<PricedModel> {
-        self.0.effective_priced_model(model, custom_llm_provider)
+    fn effective_priced_model(&self, model: &str, provider: Option<&str>) -> Option<PricedModel> {
+        self.0.effective_priced_model(model, provider)
     }
 }
 // LiteLLM's tiered_pricing rows are open dictionaries, so a row keeps only the keys a tier prices with

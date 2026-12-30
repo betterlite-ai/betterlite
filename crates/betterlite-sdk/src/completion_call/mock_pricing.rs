@@ -1,5 +1,5 @@
 use super::error::CompletionCallError;
-use super::request::{BillingLookup, pricing_tiers};
+use super::request::{BillingLookup, check_billing_name, pricing_tiers};
 use crate::completion_request::error::CompletionRequestError;
 use crate::completion_request::ports::{RetainedPricing as Prices, deployment_id};
 use crate::completion_request::{args::JsonObject, call::MockCall};
@@ -36,7 +36,6 @@ type Entries = (JsonObject, JsonObject, bool);
 fn billed_entries(call: &MockCall, provider: &str, pricing: &Prices) -> Entries {
     let kwargs = &call.call.kwargs;
     let request = build_custom_pricing_entry(provider, kwargs, None);
-    let mut registered = pricing.registered_pricing(&format!("{provider}/{}", call.call.model));
     let mut custom = request.len() > 1;
     if let Ok(Some(id)) = deployment_id(kwargs) {
         let mut deployment = JsonObject::new();
@@ -53,10 +52,11 @@ fn billed_entries(call: &MockCall, provider: &str, pricing: &Prices) -> Entries 
             })
         {
             fill_missing_rates(&mut deployment);
-            registered = deployment;
+            return (request, deployment, true);
         }
     }
-    (request, registered, custom)
+    let key = format!("{provider}/{}", call.call.model);
+    (request, pricing.registered_pricing(&key), custom)
 }
 // the deployment's own entry bills a missing rate at 0, but a tier table without an output rate keeps the backend's
 fn fill_missing_rates(deployment: &mut JsonObject) {
@@ -118,13 +118,22 @@ pub(super) fn bill(
     pricing: &Prices,
 ) -> Result<(), CompletionCallError> {
     let provider = call.call.custom_llm_provider.as_deref().unwrap_or("openai");
-    let (request, fallback, custom) = billed_entries(call, provider, pricing);
     let response = first.hidden_params.get("provider_response_model");
+    let reported = response.and_then(JsonValue::as_str);
     let base = call.call.base_model.as_deref();
-    let (reported, registered) = base
-        .or_else(|| response?.as_str())
+    let model = call.call.model.as_str();
+    check_billing_name("custom_llm_provider", provider)?;
+    check_billing_name("model", model)?;
+    check_billing_name("base_model", base.unwrap_or_default())?;
+    check_billing_name("provider_response_model", reported.unwrap_or_default())?;
+    let (request, fallback, custom) = billed_entries(call, provider, pricing);
+    let lookup = |name| resolve(name, provider, store, pricing);
+    let requested = fallback.is_empty().then_some(model);
+    let (selected, registered) = base
+        .or(reported)
         .filter(|_| !custom)
-        .and_then(|model| resolve(model, provider, store, pricing))
+        .and_then(lookup)
+        .or_else(|| requested.and_then(lookup))
         .map_or((None, fallback), |(key, entry)| (Some(key), entry));
     let params = &call.call.non_default_params;
     let options = get_web_search_options(params).map_err(CompletionRequestError::from)?;
@@ -132,7 +141,7 @@ pub(super) fn bill(
     let (tiers, applied) = applied_rates(&request, &registered);
     let rates = Rates {
         service_tier: tier.as_deref(),
-        reported: reported.as_deref(),
+        reported: selected.as_deref(),
         request: from_value(to_value(request)?)?,
         registered: from_value(to_value(registered)?)?,
         tiers: from_value(to_value(tiers)?)?,
@@ -208,36 +217,26 @@ fn tool_charges(
     let server = Option::as_ref(&usage.server_tool_use).and_then(|op| op.web_search_requests);
     let signal = cited || search.is_some() || server.is_some();
     if name == "groq" && signal {
-        return groq_charge(usage, &sizes, amount);
+        let count = |value: i64| u64::try_from(value).ok();
+        let calls = usage.server_tool_use.as_ref().map(|tool| ServerToolUse {
+            web_search_requests: server.and_then(count),
+            browser_open_requests: tool.browser_open_requests.and_then(count),
+        });
+        let fee =
+            web_search_cost(calls.as_ref(), Some(&sizes)).map_err(|_error| CostError::Overflow)?;
+        return amount.checked_add(fee).ok_or(CostError::Overflow);
     }
     let maps = name == "gemini" || name.starts_with("vertex_ai");
     let google = maps && !entry.name.to_ascii_lowercase().contains("claude");
     let generic = !maps && !matches!(name, "anthropic" | "perplexity" | "xai");
     let per_query = meta.web_search_billing_unit == Some(Unit::PerQuery);
-    let reported = search.filter(|count| google && *count > 0).or(server);
-    // xAI counts a usage field the stream usage lacks, and perplexity's token formula bills its prompt searches
-    let web = match name {
-        "xai" => None,
-        "perplexity" => search,
-        _ if generic => signal.then_some(1),
-        _ => reported,
-    };
+    let counts = (search, server, signal.then_some(1));
+    let web = web_fee(name, (generic, google), &sizes, options, counts)?;
     let map_queries = details.and_then(|data| data.google_maps_grounding_requests.filter(|_| maps));
     let given_maps = tools.values.other.google_maps_query;
     let maps_rate = given_maps.or(entry.prices.values.other.google_maps_query);
-    let search_price = web_price(name, (generic, google), &sizes, options)?;
     let maps_price = maps_rate.unwrap_or_else(|| Decimal::new(if per_query { 14 } else { 25 }, 3));
-    let fees = [(web, search_price, google), (map_queries, maps_price, true)];
-    add_fees(amount, fees, per_query)
-}
-fn groq_charge(usage: &Usage, sizes: &Sizes, amount: Decimal) -> Charge<Decimal> {
-    let count = |value: i64| u64::try_from(value).ok();
-    let calls = usage.server_tool_use.as_ref().map(|tool| ServerToolUse {
-        web_search_requests: tool.web_search_requests.and_then(count),
-        browser_open_requests: tool.browser_open_requests.and_then(count),
-    });
-    let fee = web_search_cost(calls.as_ref(), Some(sizes)).map_err(|_error| CostError::Overflow)?;
-    amount.checked_add(fee).ok_or(CostError::Overflow)
+    add_fees(amount, [web, (map_queries, maps_price, true)], per_query)
 }
 // register_model merges a given search table into the catalog's one size at a time
 fn search_sizes(given: Option<&Sizes>, catalog: Option<&Sizes>) -> Sizes {
@@ -249,25 +248,31 @@ fn search_sizes(given: Option<&Sizes>, catalog: Option<&Sizes>) -> Sizes {
     }
 }
 // the generic calculator bills the size the call selects, perplexity its low rate, the rest medium
-fn web_price(
+fn web_fee(
     name: &str,
     (generic, google): (bool, bool),
     sizes: &Sizes,
     options: Option<&Search>,
-) -> Charge<Decimal> {
+    (search, server, single): (Option<i64>, Option<i64>, Option<i64>),
+) -> Charge<Fee> {
     let rate = |value: Option<Decimal>| value.map_or(Rate::Absent, Rate::Value);
     if generic {
         let mut info = ToolModelInfo::default();
         info.search_context.low = rate(sizes.search_context_size_low);
         info.search_context.medium = rate(sizes.search_context_size_medium);
         info.search_context.high = rate(sizes.search_context_size_high);
-        return web_search_rate(options, Some(&info)).map_err(|_error| CostError::Overflow);
+        let price = web_search_rate(options, Some(&info)).map_err(|_error| CostError::Overflow)?;
+        return Ok((single, price, false));
     }
     if name == "perplexity" {
-        return Ok(sizes.search_context_size_low.unwrap_or_default());
+        let low = sizes.search_context_size_low.unwrap_or_default();
+        return Ok((search, low, false));
     }
+    let reported = search.filter(|count| google && *count > 0).or(server);
+    let count = reported.filter(|_| name != "xai");
     let fallback = Decimal::new(if google { 35 } else { 0 }, 3);
-    Ok(sizes.search_context_size_medium.unwrap_or(fallback))
+    let medium = sizes.search_context_size_medium.unwrap_or(fallback);
+    Ok((count, medium, google))
 }
 type Fee = (Option<i64>, Decimal, bool);
 fn add_fees(mut amount: Decimal, fees: [Fee; 2], per_query: bool) -> Charge<Decimal> {
