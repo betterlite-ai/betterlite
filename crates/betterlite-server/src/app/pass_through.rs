@@ -27,10 +27,10 @@ use self::routes::deps::adapters::factory_parts;
 use self::routes::deps::config;
 use self::routes::{aws_speech, langfuse, openai_common, saas_vgw, vertex_azure};
 use crate::error_body::json_error;
+use crate::passthrough::route_registration::SharedPassThroughRoutes;
 use crate::passthrough_route_factory::read_request_body;
 use crate::state::ServerState;
 
-// key auth and the body read of a configured endpoint share this deadline; the upstream call after them has its own
 const CONFIGURED_INTAKE: Duration = Duration::from_secs(90);
 
 #[derive(Clone)]
@@ -44,21 +44,20 @@ pub(crate) const PATHS: [&str; 3] = [
 
 pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
     let configured_routes = config::routes(state);
-    let Some(built) = pass_through_state(state) else {
+    let Some(ps) = pass_through_state(state).map(Arc::new) else {
         return router.merge(configured_routes);
     };
-    let ps = Arc::new(built);
     let with_openai = openai_common::mount(router, &ps);
     let with_speech = aws_speech::mount(with_openai, &ps);
     let with_vertex = vertex_azure::mount(with_speech, &ps);
-    let with_saas = saas_vgw::mount(with_vertex, &ps);
-    with_saas
+    saas_vgw::mount(with_vertex, &ps)
         .merge(configured_routes)
         .fallback_service(bound_fallback.with_state(ps))
 }
 
 async fn bound_fallback(State(ps): State<Arc<PassThroughState>>, mut request: Request) -> Response {
-    if matches!(configured_route(&request), Some(RouteMatch::Found { .. })) {
+    let found = table_route(&ps.registries.routes, &request);
+    if matches!(found, Some(RouteMatch::Found { .. })) {
         let read = timeout(CONFIGURED_INTAKE, read_request_body(&mut request)).await;
         if let Some(IntakeDone(done)) = request.extensions().get::<IntakeDone>() {
             done.notify_one();
@@ -85,7 +84,6 @@ fn intake_timeout() -> Response {
     )
 }
 
-// the route gate's wait on a configured request: 408 if key auth and the body read outlast the deadline, then no limit
 pub(crate) async fn within_intake<Serving>(serving: Serving, done: &Notify) -> Response
 where
     Serving: Future<Output = Response>,
@@ -114,18 +112,15 @@ pub fn start(_state: &Arc<ServerState>) -> Ready<()> {
 }
 
 pub(crate) fn configured_route(request: &Request) -> Option<RouteMatch> {
-    let extensions = request.extensions();
-    if extensions.get::<MatchedPath>().is_some() {
+    let server = request.extensions().get::<Arc<ServerState>>()?;
+    table_route(&server.shared.config_sync.pass_through.routes, request)
+}
+
+fn table_route(table: &SharedPassThroughRoutes, request: &Request) -> Option<RouteMatch> {
+    if request.extensions().get::<MatchedPath>().is_some() {
         return None;
     }
-    let server = extensions.get::<Arc<ServerState>>()?;
-    let routes = server
-        .shared
-        .config_sync
-        .pass_through
-        .routes
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
+    let routes = table.lock().unwrap_or_else(PoisonError::into_inner);
     let found = match_route(&routes, request.uri().path(), request.method().as_str());
     drop(routes);
     (!matches!(found, RouteMatch::Missing)).then_some(found)

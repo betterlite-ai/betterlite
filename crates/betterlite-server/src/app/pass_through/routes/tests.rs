@@ -782,6 +782,7 @@ mod registration {
     // the fallback reads only a body the table serves, and key auth before it has a deadline
     #[rstest]
     #[case::configured(booted, "/registration-post-only", StatusCode::REQUEST_TIMEOUT)]
+    #[case::bare_configured(bare, "/registration-post-only", StatusCode::REQUEST_TIMEOUT)]
     #[case::unmapped(bare, "/registration-missing", StatusCode::NOT_FOUND)]
     #[case::admitted(booted, "/openai/registration-missing", StatusCode::REQUEST_TIMEOUT)]
     #[tokio::test(start_paused = true)]
