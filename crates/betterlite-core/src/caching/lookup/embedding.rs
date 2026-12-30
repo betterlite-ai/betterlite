@@ -166,6 +166,7 @@ fn embedding_item(item: &Embedding) -> Json {
                     Json::List(values.iter().cloned().map(Json::Number).collect())
                 }
                 EmbeddingPayload::Text(text) => Json::Text(text.clone()),
+                EmbeddingPayload::Score(score) => Json::Number(score.clone()),
             },
         ),
         ("index".to_owned(), Json::Number(Number::from(item.index))),

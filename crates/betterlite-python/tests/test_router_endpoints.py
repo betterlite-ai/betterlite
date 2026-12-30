@@ -26,6 +26,7 @@ from test_containers_crud import CONTAINER, CONTAINER_NAME, CONTAINERS_PATH, Con
 from test_containers_files import CONTAINER_ID, FILE_ID, FileServer
 from test_file_calls import FILES_PATH, FileCallServer
 from test_native_router_call import RouterServer
+from test_router_text_stream import StreamMetadata, require_text_stream
 from test_videos_calls import VideoServer
 from typing_extensions import TypedDict
 
@@ -406,31 +407,30 @@ def test_calls_text_limited() -> None:
 
 async def text_parts(router: RouterEndpoints, limits: dict[str, int]) -> list[str | None]:
     options: dict[str, JsonValue] = {"include_usage": True}
-    match await router.atext_completion("public", "hello", stream=True, stream_options=options):
-        case TextStream(_hidden_params=hidden) as stream:
-            assert hidden["model_id"] == "east"
-            headers = JSON_OBJECT.validate_python(hidden["additional_headers"])
-            assert headers["x-litellm-model-group"] == "public"
-            assert headers["x-litellm-attempted-retries"] == 0
-            assert headers["x-litellm-attempted-fallbacks"] == 0
-            assert headers["x-ratelimit-limit-requests"] == limits["rpm"]
-            assert headers["x-ratelimit-limit-tokens"] == limits["tpm"]
-            chunks = [chunk async for chunk in stream]
-            usage = chunks[-1].usage
-            assert usage is not None
-            assert usage.total_tokens == text.TOTAL_TOKENS
-            assert usage.prompt_tokens_details is not None
-            assert usage.prompt_tokens_details.cached_tokens == 1
-            assert usage.completion_tokens_details is not None
-            assert usage.completion_tokens_details.reasoning_tokens == 1
-            tools = models.ServerToolUse.model_validate(text.USAGE["server_tool_use"])
-            assert usage.server_tool_use == tools
-            cache = ("cache_creation_input_tokens", "cache_read_input_tokens")
-            for field in (*cache, "inference_geo", "speed"):
-                assert usage[field] == text.USAGE[field]
-            return [chunk.choices[0].text for chunk in chunks]
-        case object():
-            pytest.fail("expected a text stream")
+    answer = await router.atext_completion("public", "hello", stream=True, stream_options=options)
+    stream = require_text_stream(answer)
+    hidden = StreamMetadata.model_validate(stream).hidden
+    assert hidden["model_id"] == "east"
+    headers = JSON_OBJECT.validate_python(hidden["additional_headers"])
+    assert headers["x-litellm-model-group"] == "public"
+    assert headers["x-litellm-attempted-retries"] == 0
+    assert headers["x-litellm-attempted-fallbacks"] == 0
+    assert headers["x-ratelimit-limit-requests"] == limits["rpm"]
+    assert headers["x-ratelimit-limit-tokens"] == limits["tpm"]
+    chunks = [chunk async for chunk in stream]
+    usage = chunks[-1].usage
+    assert usage is not None
+    assert usage.total_tokens == text.TOTAL_TOKENS
+    assert usage.prompt_tokens_details is not None
+    assert usage.prompt_tokens_details.cached_tokens == 1
+    assert usage.completion_tokens_details is not None
+    assert usage.completion_tokens_details.reasoning_tokens == 1
+    tools = models.ServerToolUse.model_validate(text.USAGE["server_tool_use"])
+    assert usage.server_tool_use == tools
+    cache = ("cache_creation_input_tokens", "cache_read_input_tokens")
+    for field in (*cache, "inference_geo", "speed"):
+        assert usage[field] == text.USAGE[field]
+    return [chunk.choices[0].text for chunk in chunks]
 
 @pytest.mark.parametrize("mode", ["buffered", "default", "override"])
 def test_calls_chat_text(mode: str) -> None:
@@ -702,17 +702,16 @@ def test_calls_moderation_retries(
 ) -> None:
     monkeypatch.setenv("DEFAULT_MAX_RETRIES", retries)
     server = rejecting_provider(status, kind=directive, env=monkeypatch)
-    expected = Timeout if status == HTTPStatus.REQUEST_TIMEOUT else RateLimitError
-    with server as router, pytest.raises(expected) as raised:
+    expected: type[Timeout | RateLimitError] = (
+        Timeout if status == HTTPStatus.REQUEST_TIMEOUT else RateLimitError
+    )
+    with server as router, pytest.RaisesExc[Timeout | RateLimitError](expected) as raised:
         asyncio.run(router.amoderation(input="hi"))
-    match raised.value:
-        case (Timeout() | RateLimitError()) as error:
-            assert error.code == "denied"
-            assert error.status_code == status
-            assert error.response is not None
-            assert error.response.headers["x-attempt"] == last
-        case object():
-            pytest.fail("expected an HTTP moderation error")
+    error = raised.value
+    assert error.code == "denied"
+    assert error.status_code == status
+    assert error.response is not None
+    assert error.response.headers["x-attempt"] == last
 
 @pytest.mark.parametrize("status", [400, 429])
 def test_calls_provider_error(status: int) -> None:

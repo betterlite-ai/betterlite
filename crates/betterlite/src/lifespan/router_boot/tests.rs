@@ -843,7 +843,12 @@ async fn startup_reloads_the_router_over_the_executor_store() {
     let installed = startup.started.router.get().unwrap();
     let service = &startup.started.model_sync.cost_map;
     let sync = startup.started.model_reconcile_lock.try_lock().unwrap();
-    assert!(startup.started.router.reconcile_lock.try_lock().is_err());
+    startup
+        .started
+        .router
+        .reconcile_lock
+        .try_lock()
+        .unwrap_err();
     drop(sync);
     assert!(Arc::ptr_eq(
         &startup.chat.model_cost,

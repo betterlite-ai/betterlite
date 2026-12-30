@@ -9,12 +9,14 @@ use betterlite_error::error::class_message;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_router::fallback_plans::chains::{SearchChains, restore_chains};
 use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_server_ops::search_call_routes::ports::{
     DispatchCall, PreCallCall, PrepareCall, SearchPipeline, SearchTeamLookup,
 };
 use futures_util::future::try_join;
 use http::Uri;
+use opentelemetry::{Context, context::FutureExt as _};
 
 use super::provider::SearchClient;
 use crate::app::inference::google_sdk_call::converted;
@@ -57,7 +59,9 @@ impl SearchPipeline for SearchSteps {
         };
         match self.step.pre_call(input).await {
             Ok(prepared) => {
-                *call.data = converted(prepared.data).map_err(|class| self.failure(&class))?;
+                let mut next = converted(prepared.data).map_err(|class| self.failure(&class))?;
+                restore_chains(call.data, &mut next);
+                *call.data = next;
                 Ok(())
             }
             Err(error) => {
@@ -86,7 +90,9 @@ impl SearchPipeline for SearchSteps {
                     detail: error.to_string(),
                 }
             })?;
-        *call.data = converted(checked).map_err(|class| self.failure(&class))?;
+        let mut routed = converted(checked).map_err(|class| self.failure(&class))?;
+        restore_chains(call.data, &mut routed);
+        *call.data = routed;
         Ok(())
     }
 
@@ -94,9 +100,11 @@ impl SearchPipeline for SearchSteps {
         let mut data: JsonMap = converted(call.data).map_err(|class| self.failure(&class))?;
         let logging = &self.client.server.shared.proxy_logging;
         let kind = HookCallType::Known(call.route_type);
+        let context = Context::current_with_value(SearchChains(call.data.clone()));
         let routed = self.route(call.data.clone(), call.key);
+        let scoped = routed.with_context(context);
         let during = during_call_hook(logging, &mut data, call.key, kind);
-        let ((), body) = try_join(Box::pin(during), Box::pin(routed)).await?;
+        let ((), body) = try_join(Box::pin(during), Box::pin(scoped)).await?;
         let sent = converted(body).map_err(|class| self.failure(&class))?;
         let response = post_call_success_hook(logging, &mut data, call.key, sent).await?;
         converted(response).map_err(|class| self.failure(&class))

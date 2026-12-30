@@ -303,7 +303,9 @@ fn the_reply_decodes_the_data_model_and_usage() {
     assert_eq!(record.index, 0);
     match &record.embedding {
         EmbeddingVector::Floats(values) => assert_eq!(values.len(), 2),
-        EmbeddingVector::Base64(_) => panic!("DashScope answers floats here"),
+        EmbeddingVector::Base64(_) | EmbeddingVector::Score(_) => {
+            panic!("DashScope answers floats here")
+        }
     }
 }
 
@@ -333,7 +335,9 @@ fn the_reply_keeps_a_base64_embedding_as_text() {
     assert_eq!(reply.response.data[0].index, 3);
     match &reply.response.data[0].embedding {
         EmbeddingVector::Base64(text) => assert_eq!(text, "AAAA"),
-        EmbeddingVector::Floats(_) => panic!("a text embedding stays base64"),
+        EmbeddingVector::Floats(_) | EmbeddingVector::Score(_) => {
+            panic!("a text embedding stays base64")
+        }
     }
 }
 
