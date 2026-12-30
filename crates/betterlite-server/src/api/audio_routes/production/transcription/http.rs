@@ -9,6 +9,8 @@ use betterlite_core::api::transcription_call::dispatch::{
 use betterlite_core::api::transcription_call::target::{
     InjectedTranscription, OpenAiTranscription, TranscriptionInput,
 };
+use betterlite_core::api::vector_store_http_write::error::BaseLlmException;
+use betterlite_error::envelope::WireField;
 use betterlite_http::client_kind::ClientKind;
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::decisions::Json;
@@ -200,10 +202,14 @@ fn eden_failure(error: TranscriptionError) -> DispatchFailure {
         TranscriptionError::Provider(provider) => (provider.status_code(), provider.to_string()),
         TranscriptionError::Url(url) => (400, url.to_string()),
     };
-    DispatchFailure::Provider {
-        status: Some(embedded_error_status(status, &message)),
+    let (status_code, error_type) = embedded_error_status(status, &message);
+    // the renderer names a 429 or 500 by its class type unless the status is synthesized, and writes a null type then
+    DispatchFailure::Http(BaseLlmException {
+        status_code,
         message,
-    }
+        headers: BTreeMap::new(),
+        status_code_is_synthesized: !matches!(error_type, WireField::Text(_)),
+    })
 }
 
 async fn post<C>(

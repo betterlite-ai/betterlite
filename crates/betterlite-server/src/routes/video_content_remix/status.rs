@@ -240,10 +240,7 @@ impl VideoStatusConfig for Eden {
     type SyncClient = NoBlockingClient;
     type AsyncClient = PooledStatus;
 
-    fn validate_environment(
-        &self,
-        request: VideoEnvironment<'_>,
-    ) -> Result<Headers, ProviderFailure> {
+    fn validate_environment(&self, request: VideoEnvironment<'_>) -> StatusResult<Headers> {
         self.headers(video_config::VideoEnvironment {
             model: request.model,
             headers: request.headers,

@@ -16,14 +16,14 @@ use crate::api::speech_provider_contract::{
     error::SpeechContractError,
 };
 
-enum Config<'call> {
+pub enum Config<'call> {
     Selected(&'call dyn TextToSpeechConfig),
     Eden(SpeechPlan),
 }
 
 pub struct Prepared<'call> {
-    pub(crate) call: SpeechCall<'call>,
-    config: Config<'call>,
+    pub call: SpeechCall<'call>,
+    pub config: Config<'call>,
 }
 
 // The HTTP contract has infallible header validation. Resolve Eden credentials before it runs.

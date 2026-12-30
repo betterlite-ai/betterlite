@@ -334,7 +334,7 @@ async fn eden_gateway_projects_buffered_provider_cost() {
     assert_eq!(row.api_key.as_ref().unwrap().expose_secret(), "seller-key");
 }
 
-// the reply goes once whole through the mock upstream and once in the given reads, and both relay the same frames
+// the reply goes once whole through the mock upstream and once in the given reads, and the downstream parser takes each relayed chunk as it comes
 async fn eden_frames(reads: &[&str]) -> Vec<Vec<u8>> {
     let response = reply(
         "200 OK",
@@ -354,7 +354,7 @@ async fn eden_frames(reads: &[&str]) -> Vec<Vec<u8>> {
         panic!("expected an Eden stream");
     };
     let (head, lease, body) = served.into_parts();
-    let whole = body.try_concat().await.unwrap();
+    let whole: Vec<Vec<u8>> = body.try_collect().await.unwrap();
     let mut tasks = JoinSet::new();
     tasks.spawn_blocking(move || upstream.finish());
     tasks.join_next().await.unwrap().unwrap().unwrap();
@@ -367,19 +367,23 @@ async fn eden_frames(reads: &[&str]) -> Vec<Vec<u8>> {
         lease,
         stream::iter(parts),
     ));
-    let split = relayed.body_stream().try_concat().await.unwrap();
-    assert_eq!(split, whole);
-    SseParser::default().push(&split).unwrap()
+    let split: Vec<Vec<u8>> = relayed.body_stream().try_collect().await.unwrap();
+    assert_eq!(split.concat(), whole.concat());
+    let mut downstream = SseParser::default();
+    let mut frames = Vec::new();
+    for chunk in &split {
+        frames.extend(downstream.push(chunk).unwrap());
+    }
+    frames
 }
 
 #[tokio::test]
 async fn eden_stream_projects_usage_cost() {
-    let late =
-        "data: {\"id\":\"late\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"late\"}}]}\n\n";
+    let late = "data: {\"id\":\"late\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"late\"}}]}\n\n";
     let ended = format!("data: [DONE] \n\n{late}");
     let frames = eden_frames(&[
-        "data: {\"id\":\"chat-1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\ndata:  \n\n",
-        "data: {\"id\":\"chat-1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"!\"},\"finish_reason\":\"stop\"}],\"usage\":{\"total_tokens\":3},\"cost\":0.125,\"x-edenai-cost\":\"0.25\"}\n\n",
+        "data: {\"id\":\"chat-1\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\ndata:  \n\n",
+        "data: {\"id\":\"chat-1\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"!\"},\"finish_reason\":\"stop\"}],\"usage\":{\"total_tokens\":3},\"cost\":0.125,\"x-edenai-cost\":\"0.25\"}\n\n",
         "data:  \ndata: {\"error\":{\"message\":\"slow down\",\"code\":429}}\n\n",
         ended.as_str(),
         late,
@@ -406,7 +410,8 @@ async fn eden_stream_projects_usage_cost() {
 #[tokio::test]
 async fn eden_stream_keeps_data_lines_one_newline_apart() {
     let frames = eden_frames(&[
-        "data: {\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\ndata: {\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"total_tokens\":3},\"cost\":0.5}\n\n",
+        "data: {\"id\":\"c\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":",
+        "{\"content\":\"hi\"}}]}\ndata: {\"id\":\"c\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"total_tokens\":3},\"cost\":0.5}\n\n",
         "data: [DONE]\n\n",
     ])
     .await;
@@ -418,4 +423,13 @@ async fn eden_stream_keeps_data_lines_one_newline_apart() {
     assert_eq!(text["choices"][0]["delta"]["content"], "hi");
     assert_eq!(cost["usage"]["cost"].as_f64(), Some(0.5_f64));
     assert_eq!(done.as_slice(), b"[DONE]");
+}
+
+#[tokio::test]
+async fn eden_stream_relays_each_joined_line_as_its_own_chunk() {
+    let line = "data: {\"id\":\"c\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n";
+    let joined = format!("{}\n", line.repeat(10_001));
+    let frames = eden_frames(&[joined.as_str(), "data: [DONE]\n\n"]).await;
+    assert_eq!(frames.len(), 10_002);
+    assert_eq!(frames.last().unwrap().as_slice(), b"[DONE]");
 }

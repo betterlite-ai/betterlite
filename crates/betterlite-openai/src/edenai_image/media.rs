@@ -1,3 +1,4 @@
+use betterlite_error::envelope::WireField;
 use betterlite_error::openai::{OpenaiExceptionInput, map_openai_exception};
 use secrecy::SecretString;
 
@@ -25,11 +26,11 @@ const TIMEOUT_PHRASES: [&str; 4] = [
     "The read operation timed out",
 ];
 
-// convert_dict_to_response raises a bare Exception with no response: the class answers its default, so a 422 BadRequestError is 400
+// convert_dict_to_response raises a bare Exception with no response: the class answers its default status and type, so a 422 BadRequestError is 400
 #[must_use]
-pub fn embedded_error_status(status: u16, message: &str) -> u16 {
+pub fn embedded_error_status(status: u16, message: &str) -> (u16, WireField) {
     if TIMEOUT_PHRASES.iter().any(|text| message.contains(text)) {
-        return 408;
+        return (408, WireField::Null);
     }
     let class = map_openai_exception(&OpenaiExceptionInput {
         model: String::new(),
@@ -40,8 +41,10 @@ pub fn embedded_error_status(status: u16, message: &str) -> u16 {
         message: Some(message.to_owned()),
         body: None,
     });
-    match class.metadata().status_code {
+    let metadata = class.metadata();
+    let mapped = match metadata.status_code {
         422 => 400,
-        mapped => mapped,
-    }
+        other => other,
+    };
+    (mapped, metadata.error_type)
 }

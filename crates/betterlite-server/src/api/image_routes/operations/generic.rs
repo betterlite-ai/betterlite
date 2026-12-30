@@ -103,13 +103,9 @@ async fn eden_plan(
     .map_err(|error| eden_failure(request, 401, &error))
 }
 
-fn eden_failure(
-    request: &GenericRequest<'_>,
-    status: u16,
-    error: &dyn Display,
-) -> Box<RawException> {
+fn eden_failure(request: &GenericRequest<'_>, code: u16, error: &dyn Display) -> Box<RawException> {
     Box::new(provider_failure(
-        status,
+        code,
         &error.to_string(),
         request.model.unwrap_or_default(),
         request.provider,
@@ -153,7 +149,7 @@ async fn eden_image(
     }
     let image_reply = transform_response(&raw.body, now_seconds()).map_err(|error| {
         let status = if let ImageReplyError::ResponseObject { status, .. } = &error {
-            embedded_error_status(*status, &error.to_string())
+            embedded_error_status(*status, &error.to_string()).0
         } else {
             502
         };

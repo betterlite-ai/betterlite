@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use betterlite_error::envelope::WireField;
 use secrecy::SecretString;
 use serde_json::Value;
 
@@ -263,5 +264,23 @@ fn embedded_error_status_follows_exception_type(
     #[case] message: &str,
     #[case] expected: u16,
 ) {
-    assert_eq!(embedded_error_status(status, message), expected);
+    assert_eq!(embedded_error_status(status, message).0, expected);
+}
+
+#[rstest::rstest]
+#[case::rate_limit(422, "Rate limit exceeded", 429, WireField::Text("throttling_error".to_owned()))]
+#[case::mistral_stream(422, "Mistral API raised a streaming error", 500, WireField::Null)]
+#[case::a_timeout_occurred(422, "A timeout occurred", 408, WireField::Null)]
+#[case::timeout_phrase(422, "Request timed out", 408, WireField::Null)]
+#[case::not_found(422, "invalid_request_error model_not_found", 404, WireField::Null)]
+fn embedded_error_status_keeps_the_class_type(
+    #[case] status: u16,
+    #[case] message: &str,
+    #[case] expected: u16,
+    #[case] error_type: WireField,
+) {
+    assert_eq!(
+        embedded_error_status(status, message),
+        (expected, error_type)
+    );
 }

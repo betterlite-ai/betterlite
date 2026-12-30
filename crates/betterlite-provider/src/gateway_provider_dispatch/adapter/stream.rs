@@ -14,49 +14,51 @@ pub(crate) fn with_cost(raw: StreamResponse) -> StreamResponse {
     head.headers_mut().remove(CONTENT_LENGTH);
     let relayed = async_stream::stream! {
         let mut parser = SseParser::default();
-        while let Some(read) = body.next().await {
-            let step = read
-                .map_err(io::Error::other)
-                .and_then(|bytes| parser.push(&bytes).map_err(io::Error::other))
-                .and_then(|events| frames(events.iter().map(Vec::as_slice)));
-            let finished = !matches!(&step, Ok(sent) if !sent.ends_with(DONE));
-            yield step;
-            if finished {
-                return;
+        let mut ended = false;
+        while !ended {
+            let read = body.next().await;
+            ended = read.is_none();
+            let events = match read {
+                Some(chunk) => chunk
+                    .map_err(io::Error::other)
+                    .and_then(|bytes| parser.push(&bytes).map_err(io::Error::other)),
+                None => Ok(parser.finish()),
+            };
+            let sent = events.map_or_else(
+                |error| vec![Err(error)],
+                |found| found.iter().map(Vec::as_slice).flat_map(frame).collect(),
+            );
+            for framed in sent {
+                let more = framed.as_ref().is_ok_and(|bytes| bytes.as_slice() != DONE);
+                yield framed;
+                if !more {
+                    return;
+                }
             }
         }
-        yield frames(parser.finish().iter().map(Vec::as_slice));
     };
     StreamResponse::from_stream(head, lease, relayed)
 }
 
-fn frames<'part, Parts>(parts: Parts) -> io::Result<Vec<u8>>
-where
-    Parts: IntoIterator<Item = &'part [u8]>,
-{
-    let mut framed = Vec::new();
-    for part in parts {
-        framed.extend(frame(part)?);
-        if framed.ends_with(DONE) {
-            break;
-        }
-    }
-    Ok(framed)
-}
-
-fn frame(event: &[u8]) -> io::Result<Vec<u8>> {
+fn frame(event: &[u8]) -> Vec<io::Result<Vec<u8>>> {
     if event.trim_ascii() == b"[DONE]" {
-        return Ok(DONE.to_vec());
+        return vec![Ok(DONE.to_vec())];
     }
     // _string_to_dict_parser reads a line that is not JSON, a blank one included, as an empty chunk, so joined data lines go one by one
     let Ok(payload) = serde_json::from_slice(event) else {
         let lines = event.split(|byte| *byte == b'\n');
-        return frames(lines.filter(|line| line.len() < event.len()));
+        return lines
+            .filter(|line| line.len() < event.len())
+            .flat_map(frame)
+            .collect();
     };
     let data = match chunk_parser(&payload, NEW_ID, system_clock) {
-        Ok(chunk) => text_completion_stream::without_nulls(serde_json::to_value(&chunk)?),
-        Err(Provider { .. }) => payload,
-        Err(error @ (Chunk(_) | ToolCallPayload)) => return Err(io::Error::other(error)),
+        Ok(chunk) => serde_json::to_value(&chunk).map(text_completion_stream::without_nulls),
+        Err(Provider { .. }) => Ok(payload),
+        Err(error @ (Chunk(_) | ToolCallPayload)) => return vec![Err(io::Error::other(error))],
     };
-    Ok([b"data: ", serde_json::to_vec(&data)?.as_slice(), b"\n\n"].concat())
+    let json = data
+        .and_then(|value| serde_json::to_vec(&value))
+        .map_err(io::Error::from);
+    vec![json.map(|text| [b"data: ", text.as_slice(), b"\n\n"].concat())]
 }

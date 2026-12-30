@@ -227,23 +227,17 @@ impl Eden {
     }
 
     pub(super) fn created(model: &str, reply: &VideoReply<'_>) -> Result<VideoObject, Failure> {
-        let video = edenai_videos::create_response(
-            model,
-            &reply.raw_response.body,
-            reply.custom_llm_provider,
-        )?;
+        let body = &reply.raw_response.body;
+        let video = edenai_videos::create_response(model, body, reply.custom_llm_provider)?;
         Ok(transcode(&video)?)
     }
 
-    pub(super) fn headers(
-        &self,
-        request: VideoEnvironment<'_>,
-    ) -> Result<Headers, EdenAiVideoError> {
+    pub(super) fn headers(&self, call: VideoEnvironment<'_>) -> Result<Headers, EdenAiVideoError> {
         let plan = edenai_videos::plan(&PlanInput {
-            model: request.model,
-            headers: &request.headers.clone().into_iter().collect(),
-            api_key: request.api_key,
-            litellm_params_api_key: params_api_key(request.litellm_params).as_ref(),
+            model: call.model,
+            headers: &call.headers.clone().into_iter().collect(),
+            api_key: call.api_key,
+            litellm_params_api_key: params_api_key(call.litellm_params).as_ref(),
             api_base: None,
             env: &self.env,
         })?;
