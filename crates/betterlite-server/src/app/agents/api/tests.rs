@@ -3,23 +3,43 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
+use axum::http::{Method, Request, StatusCode};
+use betterlite_auth::agent_policy::AgentResponse as PolicyAgent;
+use betterlite_auth::agent_registry::AgentRegistryApi as _;
+use betterlite_auth::identity::FailureCode;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
+use betterlite_core::agents::json::AgentJson;
+use betterlite_db::database_replica::stores::RoutedStores;
+use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
+use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_server_base::auth_context::testing::master_caller;
+use betterlite_server_mcp::agent_endpoints::admin_actions::ports::PublicGroupConfigWriter as _;
 use betterlite_server_mcp::agent_endpoints::admin_actions::ports::PublicGroupStore as _;
 use betterlite_server_mcp::agent_endpoints::agent_reads::AgentListSettings as _;
+use betterlite_server_mcp::agent_endpoints::identity_admin::routes::IdentityStatusReads as _;
 use betterlite_server_mcp::agent_endpoints::search::AgentEmbedders as _;
+use clap::Parser;
+use deadpool_postgres::{Manager, Pool};
 use rstest::rstest;
+use secrecy::{ExposeSecret as _, SecretString};
+use tokio_postgres::NoTls;
+use tower::ServiceExt as _;
 
 use super::embedder::InferenceAgentEmbedders;
 use super::public_groups::{PublicAgentGroups, ServerAgentListSettings};
 use super::settings::{identity_settings, jwt_agent_settings};
+use super::stores::{SettingsGroupWriter, StoreIdentityStatus};
 use crate::app::inference::router_calls::embedder::router_embedder;
 use crate::proxy_logging::ports::ProxyHooks;
 use crate::proxy_logging::state::callbacks::install_hooks_service;
 use crate::proxy_logging::testing::RecordingProxyHooks;
-use crate::routes::tests::state_for;
+use crate::routes::tests::{router, state_for, state_over};
 use crate::state::ServerState;
 
 const JWT_CONFIG: &str = "general_settings:\n  enable_jwt_auth: true\n  litellm_jwtauth:\n    agent_id_jwt_field: agent\n    issuers:\n      - issuer: https://login.example/tenant/v2.0\n        audience: api://agents\n      - issuer: https://other.example\n        disable_audience_validation: true\n";
@@ -211,4 +231,205 @@ async fn with_a_router_the_embedder_runs_the_router_embedder() {
     // the router has no aembedding executor yet, so the pre-call hook is what shows the call reached router_embedder
     embedder.embed(&texts).await.unwrap_err();
     assert_eq!(hooks.calls().pre_calls, 1);
+}
+
+const MASTER: &str = "general_settings:\n  master_key: sk-master\n";
+const PUBLIC_AGENT: &str = "litellm_settings:\n  public_agent_groups: [agent-1]\n";
+const POLICY_AGENT: &str =
+    r#"{"agent_id":"agent-1","agent_name":"Agent One","agent_card_params":{}}"#;
+
+#[derive(Parser)]
+struct Environment {
+    #[arg(long, env = "POSTGRES_TEST_URL")]
+    url: Option<String>,
+}
+
+async fn database() -> (PostgresFixture, Pool) {
+    let url = Environment::parse_from(["agents-api"])
+        .url
+        .map(SecretString::from);
+    let statements = catalog_statements(&PACKAGED_CATALOGS).unwrap();
+    let fixture = PostgresFixture::provision_with_statements(url.as_ref(), statements)
+        .resolve()
+        .await
+        .unwrap();
+    let options = fixture.options.url.expose_secret().parse().unwrap();
+    let pool = Pool::builder(Manager::new(options, NoTls))
+        .max_size(2)
+        .build()
+        .unwrap();
+    (fixture, pool)
+}
+
+// the booted keyed and public routes over a state whose registry holds agent-1, as boot loads a config.yaml agent
+fn gateway(settings: &str, pool: Option<Pool>) -> Router {
+    let loaded = config(&format!("{MASTER}{settings}"), &[]);
+    let stores = pool.map(|connection| {
+        RoutedStores::writer_only(Arc::new(PostgresStore {
+            pool: Some(connection),
+        }))
+    });
+    let state = state_over(&loaded, stores);
+    let agent: PolicyAgent = serde_json::from_str(POLICY_AGENT).unwrap();
+    state.shared.agents.registry.register_agent(agent);
+    router(state, Router::new(), Router::new())
+}
+
+async fn call(
+    application: &Router,
+    method: Method,
+    path: &str,
+    body: Option<&str>,
+) -> (StatusCode, AgentJson) {
+    let builder = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(AUTHORIZATION, "Bearer sk-master")
+        .header(CONTENT_TYPE, "application/json");
+    let request = builder
+        .body(body.map_or_else(Body::empty, |text| Body::from(text.to_owned())))
+        .unwrap();
+    let response = application.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 65_536_usize).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+async fn anonymous(application: &Router, path: &str) -> StatusCode {
+    let request = Request::get(path).body(Body::empty()).unwrap();
+    application.clone().oneshot(request).await.unwrap().status()
+}
+
+#[tokio::test]
+async fn the_status_read_without_a_database_is_policy_unavailable() {
+    let status = StoreIdentityStatus { store: None };
+    let failure = status.agent("agent-1").await.unwrap_err();
+    assert_eq!(failure.code, FailureCode::PolicyUnavailable);
+    assert_eq!(failure.message, "Agent policy could not be loaded");
+}
+
+#[tokio::test]
+async fn the_mounted_identity_routes_answer_for_the_master_key() {
+    let application = gateway("", None);
+    let providers_path = "/v1/agents/identity/providers";
+    let (providers, issuers) = call(&application, Method::GET, providers_path, None).await;
+    assert_eq!(providers, StatusCode::OK);
+    assert_eq!(issuers, AgentJson::Array(Vec::new()));
+    let status_path = "/v1/agents/agent-1/identity";
+    let (status, body) = call(&application, Method::GET, status_path, None).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["detail"], "Agent policy could not be loaded");
+}
+
+#[rstest]
+#[case::providers("/v1/agents/identity/providers")]
+#[case::list_with_a_bad_top_k("/v1/agents?top_k=0")]
+#[case::lookup("/v1/agents/agent-1")]
+#[tokio::test]
+async fn the_auth_layers_refuse_a_call_without_a_key(#[case] path: &str) {
+    assert_eq!(
+        anonymous(&gateway("", None), path).await,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn the_public_fields_route_needs_no_key() {
+    assert_eq!(
+        anonymous(&gateway("", None), "/public/agents/fields").await,
+        StatusCode::OK
+    );
+}
+
+#[rstest]
+#[case::configured(PUBLIC_AGENT, true)]
+#[case::unset("", false)]
+#[tokio::test]
+async fn the_list_marks_the_configured_public_groups(#[case] settings: &str, #[case] public: bool) {
+    let application = gateway(settings, None);
+    let (status, agents) = call(&application, Method::GET, "/v1/agents", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(agents[0]["agent_id"], "agent-1");
+    assert_eq!(agents[0]["litellm_params"]["is_public"], public);
+}
+
+#[rstest]
+#[case::delete(Method::DELETE, "/v1/agents/agent-1", None)]
+#[case::create(
+    Method::POST,
+    "/v1/agents",
+    Some(r#"{"agent_name":"two","agent_card_params":{}}"#)
+)]
+#[case::bulk_public(
+    Method::POST,
+    "/v1/agents/make_public",
+    Some(r#"{"agent_ids":["agent-1"]}"#)
+)]
+#[case::single_public(Method::POST, "/v1/agents/agent-1/make_public", None)]
+#[tokio::test]
+async fn the_write_and_public_routes_need_a_database(
+    #[case] method: Method,
+    #[case] path: &str,
+    #[case] body: Option<&str>,
+) {
+    let (status, _answer) = call(&gateway("", None), method, path, body).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[tokio::test]
+async fn the_kill_switch_falls_back_to_the_registry_without_a_database() {
+    let path = "/v1/agents/agent-1/kill_switch";
+    let (status, body) = call(&gateway("", None), Method::POST, path, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body["detail"],
+        "Agent with ID agent-1 has no kill_switch configured"
+    );
+}
+
+#[tokio::test]
+async fn a_make_public_call_is_seen_by_the_next_list() {
+    let (fixture, pool) = database().await;
+    let application = gateway("", Some(pool.clone()));
+    let (listed, before) = call(&application, Method::GET, "/v1/agents", None).await;
+    assert_eq!(listed, StatusCode::OK);
+    assert_eq!(before[0]["litellm_params"]["is_public"], false);
+    let path = "/v1/agents/agent-1/make_public";
+    let (made, answer) = call(&application, Method::POST, path, None).await;
+    assert_eq!(made, StatusCode::OK);
+    assert_eq!(answer["public_agent_groups"][0], "agent-1");
+    let (_status, after) = call(&application, Method::GET, "/v1/agents", None).await;
+    assert_eq!(after[0]["litellm_params"]["is_public"], true);
+    let (again, refused) = call(&application, Method::POST, path, None).await;
+    assert_eq!(again, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        refused["detail"],
+        "Agent with name Agent One already in public agent groups"
+    );
+    drop(application);
+    pool.close();
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_config_writer_keeps_the_change_in_memory_without_store_model_in_db() {
+    let state = state_for(&config(MASTER, &[]));
+    let writer = SettingsGroupWriter {
+        policy: Arc::clone(&state.settings.policy),
+    };
+    writer
+        .save_public_groups(&[String::from("agent-1")])
+        .await
+        .unwrap();
+    let live = state
+        .settings
+        .policy
+        .store
+        .state
+        .config
+        .lock()
+        .await
+        .snapshot();
+    let settings = live.get("litellm_settings");
+    assert!(settings.is_none_or(|section| section.get("public_agent_groups").is_none()));
 }

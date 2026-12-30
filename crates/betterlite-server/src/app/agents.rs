@@ -9,15 +9,33 @@ pub mod skills;
 use std::future::{Ready, ready};
 use std::sync::Arc;
 
-use axum::Router;
+use axum::{Extension, Router};
+use betterlite_auth::agent_registry::AgentRegistry;
+use betterlite_server_mcp::agent_endpoints::agent_models::AgentModelRows;
 
+use self::api::agent_routes;
+use self::services::ServerAccess;
 use crate::public_endpoints::agent_fields::agent_fields_routes;
+use crate::routes::with_request_timeout;
 use crate::state::ServerState;
 
 #[cfg_attr(test, mutants::skip)]
-pub fn mount(router: Router, _state: &Arc<ServerState>) -> Router {
-    // the area owner adds its keyed routes
-    router.merge(Router::new())
+pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
+    // the process's one set of agent services, which the JWT team checks already read
+    let services = &state.jwt_team_authorization.agents;
+    let rows = AgentModelRows {
+        access: Arc::<ServerAccess>::clone(&services.access),
+        registry: Arc::<AgentRegistry>::clone(&services.agents.registry),
+    };
+    // /model_group/info and /v2/model/info are on the router already, so the layer reaches both
+    let listed = router.layer(Extension(rows));
+    match agent_routes(state, services) {
+        Ok(agents) => listed.merge(with_request_timeout(agents)),
+        Err(error) => {
+            tracing::error!(%error, "cannot build the agents API");
+            listed
+        }
+    }
 }
 
 #[cfg_attr(test, mutants::skip)]
