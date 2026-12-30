@@ -656,7 +656,6 @@ async fn database_row_keeps_discovery() {
     let spec = delayed_document(&mut tasks, Document::OpenApi).await;
     let pending = &spec.url;
     let tool = format!("{provider}/tool");
-    // Both point at one provider, so a config entry that shadows the row would probe it again.
     let servers = serde_json::from_str(&format!(r#"{{
         "docs":{{"server_id":"docs-id","transport":"http","url":"https://docs.test","spec_path":"{pending}"}},
         "shadowed":{{"server_id":"github-id","transport":"http","url":"{tool}","auth_type":"oauth2","oauth2_flow":"authorization_code"}}
@@ -697,7 +696,6 @@ async fn startup_fetch_keeps_database_row() {
     let servers = oauth_config(&provider.url, "");
     let mut row = server_row("https://database.test/mcp");
     row.server_id = "id".to_owned();
-    // The row lands while the configured entry waits on its authorization server metadata.
     let admin = async {
         provider.started.notified().await;
         live.add(&row).await.unwrap();

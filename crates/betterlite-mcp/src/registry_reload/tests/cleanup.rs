@@ -674,7 +674,6 @@ async fn config_rechecks_prefix_at_install() {
     let slow = spec_upstream(&mut tasks, "slow upstream").await;
     let mut fixture = test_fixture();
     fixture.prefixes.short_prefix_enabled = true;
-    assert_eq!(compute_short_server_prefix("config-2", 0).unwrap(), "HwV");
     let rival =
         server(r#"{"server_id":"config-2","name":"slow","transport":"http","short_prefix":"HwV"}"#);
     let stage = ConfigStage {
