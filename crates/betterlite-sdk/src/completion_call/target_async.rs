@@ -266,12 +266,7 @@ fn shape(state: &mut Wrap, raw: JsonValue, provider: &str, is_async: bool) -> Ch
     Ok(visible)
 }
 type Priced = Result<Option<records::Usage>, CompletionCallError>;
-pub(super) async fn bill_usage(
-    history: Vec<Chunk>,
-    call: MockCall,
-    hidden: bool,
-    retained: Prices,
-) -> Priced {
+async fn bill_usage(history: Vec<Chunk>, call: MockCall, hidden: bool, prices: Prices) -> Priced {
     let prompt = if hidden { Some(0) } else { call.prompt_tokens };
     let messages: Vec<_> = serde_json::from_value(serde_json::to_value(&call.call.messages)?)?;
     let mut jobs = JoinSet::new();
@@ -281,7 +276,7 @@ pub(super) async fn bill_usage(
             return Ok(history.first().map(|_| calculate_total_usage(&history)));
         };
         if let (None, Some(first)) = (usage.cost, history.first()) {
-            mock_pricing::bill(&mut usage, first, &store, &call, &retained)?;
+            mock_pricing::bill(&mut usage, first, &store, &call, &prices)?;
         }
         Ok(Some(serde_json::from_value(serde_json::to_value(usage)?)?))
     });

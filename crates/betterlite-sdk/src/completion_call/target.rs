@@ -68,7 +68,8 @@ impl CompletionTarget<'_> {
                     let wrapper = self.mock_wrapper(&call.call)?;
                     let source = serde_json::from_value(serde_json::to_value(raw)?)?;
                     call.acompletion = acompletion;
-                    return chunk_mock(wrapper, call, source, self.ports.pricing.retained()).await;
+                    let prices = self.ports.pricing.retained();
+                    return Box::pin(chunk_mock(wrapper, call, source, prices)).await;
                 }
                 self.mock_call(&call)
             }
