@@ -37,7 +37,7 @@ fn call(model: &str, stream: bool) -> RouterPassthroughCall {
         method: "POST".to_owned(),
         endpoint: "chat/completions".to_owned(),
         request_query_params: IndexMap::from([("trace".to_owned(), "on".to_owned())]),
-        request_headers: IndexMap::from([("x-client".to_owned(), "relay".to_owned())]),
+        request_headers: IndexMap::from([("x-pass-x-client".to_owned(), "relay".to_owned())]),
         json: Some(JsonValue::Object(body)),
         stream,
         litellm_metadata: IndexMap::new(),
@@ -62,11 +62,14 @@ async fn hop_a_full_reply_is_buffered_with_the_relay_arguments() {
         sent.line
     );
     assert!(sent.line.contains("trace=on"), "{}", sent.line);
+    let head = sent.head.to_ascii_lowercase();
     assert!(
-        sent.head.to_ascii_lowercase().contains("x-client: relay"),
+        head.lines()
+            .any(|line| line.trim_end() == "x-client: relay"),
         "{}",
         sent.head
     );
+    assert!(!head.contains("x-pass-x-client"), "{}", sent.head);
     assert!(sent.body.contains("primary-model"), "{}", sent.body);
 }
 

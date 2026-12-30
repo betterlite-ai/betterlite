@@ -88,8 +88,13 @@ fn integer_text(value: &str) -> Result<Number, IssueKind> {
     } else {
         rest
     };
-    let sign = if trimmed.starts_with('-') { "-" } else { "" };
     let digits = clean_digits(significant)?;
+    // serde_json reads "-0" as a float, so a signed zero becomes the integer 0
+    let sign = if trimmed.starts_with('-') && digits.bytes().any(|byte| byte != b'0') {
+        "-"
+    } else {
+        ""
+    };
     let cleaned = format!("{sign}{digits}");
     if cleaned.len() > LIMIT {
         return Err(IssueKind::IntParsing);

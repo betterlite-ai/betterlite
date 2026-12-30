@@ -480,13 +480,15 @@ async fn expanded_includes_leave_the_original_root_reloadable() {
 fn serialized_root_at_the_limit_is_writable() {
     let path = PathBuf::from("proxy.yaml");
     let mut values = StoredConfig::new();
-    values.insert("padding".to_owned(), JsonValue::String("x".to_owned()));
-    let size = serde_saphyr::to_string(&values).unwrap().len();
-    let extra = usize::try_from(MAX_CONFIG_BYTES)
+    let limit = usize::try_from(MAX_CONFIG_BYTES).unwrap();
+    // serde_saphyr adds more bytes around a long scalar than around a one-character one
+    values.insert("padding".to_owned(), JsonValue::String("x".repeat(limit)));
+    let overhead = serde_saphyr::to_string(&values)
         .unwrap()
-        .checked_sub(size)
+        .len()
+        .checked_sub(limit)
         .unwrap();
-    let padding = format!("x{}", "x".repeat(extra));
+    let padding = "x".repeat(limit.checked_sub(overhead).unwrap());
     values.insert("padding".to_owned(), JsonValue::String(padding));
     assert_eq!(
         u64::try_from(serde_saphyr::to_string(&values).unwrap().len()).unwrap(),
