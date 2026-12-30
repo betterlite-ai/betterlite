@@ -5,6 +5,7 @@ pub mod handler;
 pub mod logging;
 pub mod pool;
 pub(crate) mod publication;
+mod resolution;
 pub mod runtime;
 pub mod writes;
 
@@ -33,6 +34,7 @@ use betterlite_server_ops::server_registries::PassThroughState as Registries;
 use betterlite_server_passthrough::passthrough_openai_routes::socket::WebSocketRelayPort;
 use http_body::{Body as _, Frame, SizeHint};
 use thiserror::Error;
+use tokio::sync::Semaphore;
 use tokio_util::task::TaskTracker;
 
 use self::adapters::handler_routes;
@@ -98,7 +100,10 @@ impl PassThroughState {
             server: Arc::clone(state),
             parts: Collaborators::new(state)?,
         });
+        let limits = state.config.sections.admission_control.limits;
+        let capacity = limits.map_or(1024, |limit| limit.max_in_flight_requests);
         let sockets = Arc::new(SocketPorts {
+            capacity: Arc::new(Semaphore::new(capacity.min(Semaphore::MAX_PERMITS))),
             routes: Arc::clone(&routes),
             sessions: Arc::default(),
         });

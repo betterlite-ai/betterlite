@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use crate::routes::tests::state_for;
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::extract::ws::{Message, WebSocketUpgrade};
@@ -15,6 +16,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use betterlite_auth::reservation_settlement::error::SettlementError;
 use betterlite_auth::reservation_settlement::handle::ReservationHandle;
+use betterlite_config::loader::ConfigLoader;
 use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
 use betterlite_server_base::middleware::budget_release::{BudgetReleaseLayer, ReservationReleaser};
 use betterlite_server_passthrough::passthrough_openai_routes::socket::{
@@ -39,7 +41,7 @@ use crate::passthrough::route_registration::{
 };
 
 use super::server_state;
-use crate::app::pass_through::routes::sockets::AxumSocketServe;
+use crate::app::pass_through::routes::sockets::{AxumSocketServe, SocketPorts};
 use crate::app::pass_through::sockets::tests::support::RawClient;
 use crate::state::ServerState;
 
@@ -253,4 +255,45 @@ async fn success_jobs_claim_only_accepted_http_and_socket_reservations(#[case] a
     .await
     .unwrap();
     stop_queue(&server).await;
+}
+
+async fn keep_open(State(ports): State<Arc<SocketPorts>>, request: Request) -> Response {
+    let route: SocketRoute = Box::new(|socket, _key| {
+        Box::pin(async move {
+            socket.accept().await.unwrap();
+            socket.send_text("open").await.unwrap();
+            let _closed = socket.receive().await;
+            Response::new(Body::empty())
+        })
+    });
+    ports.serve(request, SocketAuth::Route, route).await
+}
+
+#[tokio::test]
+async fn an_upgrade_holds_capacity_until_the_session_finishes() {
+    let lookup = BTreeMap::<String, String>::new();
+    let yaml = "general_settings: {max_in_flight_requests_per_worker: 1}";
+    let config = ConfigLoader { lookup }.load(yaml).unwrap();
+    let ps = PassThroughState::new(&state_for(&config)).unwrap();
+    let app = Router::new()
+        .route("/ws", get(keep_open))
+        .with_state(Arc::clone(&ps.sockets));
+    let mut serving = JoinSet::new();
+    let address = listen(app, &mut serving).await;
+    let (mut client, first) = RawClient::upgrade(address, "/ws", &[]).await;
+    assert_eq!(first.status, 101);
+    let (_refused, second) = RawClient::upgrade(address, "/ws", &[]).await;
+    assert_eq!(second.status, 503);
+    assert_eq!(ps.sockets.sessions.lock().unwrap().len(), 1);
+    assert_eq!(client.read_data().await.1, b"open");
+    drop(client);
+    timeout(Duration::from_secs(3), async {
+        while ps.sockets.capacity.available_permits() == 0 {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let (_next, third) = RawClient::upgrade(address, "/ws", &[]).await;
+    assert_eq!(third.status, 101);
 }

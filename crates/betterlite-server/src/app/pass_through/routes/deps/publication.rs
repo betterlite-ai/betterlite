@@ -1,34 +1,32 @@
-use std::collections::BTreeMap;
-use std::mem::swap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::mem::take;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use betterlite_auth::pass_through_registry::PassThroughRouteType;
 use betterlite_config::sections::settings::{
     DbRow, JsonValue, Section, SettingsStore, settings_store::Resolution,
 };
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::table_ops::ConfigParamInvalidator as _;
-use betterlite_server_ops::config_param_cache::ConfigParamCache;
-use betterlite_server_ops::config_param_cache::store::ConfigParamCacheInvalidator;
 use serde::Deserialize as _;
+use tokio::runtime::Handle;
 use tokio::time::timeout;
 
 use super::config::{FileEndpoints, file_endpoints};
+use super::resolution::check_files;
 use super::writes::{Snapshot, Writer};
-use crate::audit_events::enums::{AuditAction, AuditTable};
-use crate::config_audit::{ConfigChange, config_audit_log};
+use crate::audit_events::enums::AuditAction;
 use crate::config_fields::error::ConfigFieldError;
 use crate::config_fields::ports::ConfigFieldCaller;
-use crate::config_fields::records::GENERAL_SETTINGS;
-use crate::config_fields::rows::RedisParamChangePublisher;
+use crate::config_fields::write::record_change;
 use crate::endpoints::passthrough_config_reads::caller::CallerAccess;
 use crate::endpoints::passthrough_config_reads::db_read::PASS_THROUGH_FIELD;
 use crate::endpoints::passthrough_config_reads::ports::{GeneralSettingsReader, SettingsReadError};
 // ast-grep-ignore: no-long-names - B8520 names the shared installer
 use crate::endpoints::passthrough_config_writes::initialize::initialize_pass_through_endpoints_in_db as initialize;
-use crate::passthrough::route_registration::SharedPassThroughRoutes;
+use crate::passthrough::route_registration::{PassThroughRoutes, SharedPassThroughRoutes};
 
 const AUDIT_WAIT: Duration = Duration::from_secs(10);
 
@@ -55,21 +53,27 @@ pub(crate) async fn publish(writer: &Writer, snapshot: &Snapshot) -> Result<(), 
 }
 
 async fn install(writer: &Writer, snapshot: &Snapshot) -> Result<(), ConfigFieldError> {
-    invalidate(writer).await;
     let shared = &writer.state.shared;
-    let env = &shared.environment;
+    if let Some(db) = &shared.general_settings.state.database {
+        db.store.invalidate_general().await;
+    }
     let sync = &shared.config_sync;
+    let input = snapshot.clone();
     let files = FileEndpoints {
         entries: file_endpoints(&shared.proxy_config),
     };
-    let staged = SharedPassThroughRoutes::default();
-    initialize(snapshot, &staged, &files, &shared.secrets, env)
-        .await
-        .map_err(|error| {
-            tracing::error!(%error, "the committed pass-through routes could not be installed");
-            ConfigFieldError::Internal
-        })?;
-    let visible = beside_file(&snapshot.endpoints, &files)?;
+    let (staged, visible) = writer
+        .resolve(move |secrets, env| {
+            let staged = SharedPassThroughRoutes::default();
+            let visible = beside_file(&input.endpoints, &files, &env)?;
+            let install = initialize(&input, &staged, &files, &secrets, &env);
+            Handle::current().block_on(install).map_err(|error| {
+                tracing::error!(%error, "could not install committed pass-through routes");
+                ConfigFieldError::Internal
+            })?;
+            Ok((staged, visible))
+        })
+        .await?;
     let mut live = sync.live_config.lock().await;
     if writer.applied.load(Ordering::Acquire) >= snapshot.version {
         return Ok(());
@@ -80,10 +84,36 @@ async fn install(writer: &Writer, snapshot: &Snapshot) -> Result<(), ConfigField
     let mut next = staged.lock().unwrap_or_else(PoisonError::into_inner);
     let table = &sync.pass_through.routes;
     let mut routes = table.lock().unwrap_or_else(PoisonError::into_inner);
-    swap(&mut next.registry.root_path, &mut routes.registry.root_path);
-    swap(&mut *routes, &mut *next);
+    reconcile(&mut routes, &mut next);
     writer.applied.store(snapshot.version, Ordering::Release);
     Ok(())
+}
+
+fn reconcile(routes: &mut PassThroughRoutes, next: &mut PassThroughRoutes) {
+    // Removed registrations leave their installed methods and their positions in Starlette.
+    for (_, entry) in &next.registry.registrations {
+        let path = match entry.route_type {
+            PassThroughRouteType::Exact => entry.path.clone(),
+            PassThroughRouteType::Subpath => format!("{}/{{subpath:path}}", entry.path),
+        };
+        let methods = entry.methods.iter().cloned().collect::<BTreeSet<_>>();
+        if routes
+            .table
+            .add_route_if_not_exists(path.clone(), methods.clone())
+        {
+            routes.remembered.insert((path, methods), None);
+        }
+    }
+    let prior = &routes.registry.registrations;
+    next.registry.registrations.sort_by_cached_key(|(key, _)| {
+        prior
+            .iter()
+            .position(|(old, _)| old == key)
+            .unwrap_or(prior.len())
+    });
+    routes.registry.registrations = take(&mut next.registry.registrations);
+    routes.endpoints = take(&mut next.endpoints);
+    routes.openai_routes = take(&mut next.openai_routes);
 }
 
 pub(crate) fn record(
@@ -97,41 +127,15 @@ pub(crate) fn record(
         return;
     };
     let sink = Arc::clone(&writer.audit);
-    let identity = caller.audit_identity();
+    let actor = caller.clone();
     let insert = async move {
-        let change = ConfigChange {
-            param: GENERAL_SETTINGS,
-            action: AuditAction::Updated,
-            table: AuditTable::Config,
-            before: Some(&before),
-            after: Some(&after),
-            caller: &identity,
-        };
-        if timeout(AUDIT_WAIT, config_audit_log(&sink, change))
-            .await
-            .is_err()
-        {
+        let change = record_change(&sink, &actor, AuditAction::Updated, &before, &after);
+        if timeout(AUDIT_WAIT, change).await.is_err() {
             tracing::error!("Failed Creating audit log: the insert timed out");
         }
         drop(slot);
     };
     drop(writer.tasks.spawn(insert));
-}
-
-async fn invalidate(writer: &Writer) {
-    let sync = &writer.state.shared.config_sync;
-    let cache = ConfigParamCache {
-        cache: sync.config_cache.as_ref(),
-        ttl_seconds: sync.config_ttl_seconds,
-    };
-    let publisher = RedisParamChangePublisher {
-        cache: writer.state.shared.redis.usage.clone(),
-    };
-    let invalidator = ConfigParamCacheInvalidator {
-        cache: &cache,
-        publisher: &publisher,
-    };
-    invalidator.invalidate_param(GENERAL_SETTINGS).await;
 }
 
 fn merge(
@@ -154,11 +158,19 @@ fn merge(
         .map_err(|_owned| ConfigFieldError::Internal)
 }
 
-fn beside_file(stored: &JsonValue, files: &FileEndpoints) -> Result<JsonValue, ConfigFieldError> {
+fn beside_file(
+    stored: &JsonValue,
+    files: &FileEndpoints,
+    env: &BTreeMap<String, String>,
+) -> Result<JsonValue, ConfigFieldError> {
+    check_files(stored, env)?;
     let mut visible = stored.as_array().cloned().unwrap_or_default();
     let count = visible.len();
     for file in &files.entries {
         let item = serde_json::to_value(file).map_err(|_invalid| ConfigFieldError::Internal)?;
+        if let Some(headers) = item.get("headers") {
+            check_files(headers, env)?;
+        }
         if !visible
             .iter()
             .take(count)

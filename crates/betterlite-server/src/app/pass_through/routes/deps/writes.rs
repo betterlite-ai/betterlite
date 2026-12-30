@@ -3,25 +3,25 @@ use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use axum::Router;
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
-use betterlite_config::sections::includes::ConfigMap;
 use betterlite_config::sections::settings::{JsonValue, Section};
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::postgres_store::errors::backend;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_redact::setting_redaction::redact_setting_value;
-use deadpool_postgres::{Client, Transaction};
+use deadpool_postgres::Client;
 use serde::Deserialize as _;
-use tokio::sync::{OnceCell, Semaphore, oneshot};
+use tokio::runtime::Handle;
+use tokio::sync::{OnceCell, Semaphore};
 use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use super::publication::{publish, record};
+use super::resolution::check_files;
 use crate::app::pass_through::PATHS;
 use crate::audit_events::sink::AuditEventSink;
 use crate::auth::body_buffering::{BufferError, max_body_bytes, read_body};
@@ -31,30 +31,32 @@ use crate::config_fields::error::ConfigFieldError;
 use crate::config_fields::ports::{
     AdminGate, ConfigFieldCaller, PROXY_ADMIN_ROLE, require_admin, require_database,
 };
-use crate::config_fields::records::GENERAL_SETTINGS;
 use crate::config_fields::validation::validate_field;
 use crate::endpoints::passthrough_config_reads::db_read::PASS_THROUGH_FIELD;
 use crate::endpoints::passthrough_config_writes::error::PassthroughWriteError;
 use crate::endpoints::passthrough_config_writes::routes::{
-    PassThroughWriteState, routes as writes,
+    PassThroughWriteState, decode_body, routes as writes,
 };
 use crate::endpoints::passthrough_config_writes::settings_port::{
     ConfigFieldInfo, ConfigFieldUpdate, GeneralSettingsError, GeneralSettingsStore,
     internal_failure,
 };
-use crate::proxy_config_state::database::ConfigSectionTransaction as _;
+use crate::proxy_config_state::database::{
+    ConfigSectionTransaction as _, database_error, locked_general,
+};
 use crate::proxy_config_state::error::ConfigStateError;
 use crate::state::ServerState;
 use crate::state::shared::routed_stores;
 
 const SECTION: Section = Section::GeneralSettings;
-const LOCK_ROW: &str = r#"SELECT 1 FROM "LiteLLM_Config" WHERE param_name = $1 FOR UPDATE"#;
 
 pub struct Writer {
     pub state: Arc<ServerState>,
     pub database: Option<Arc<PostgresStore>>,
     pub tasks: TaskTracker,
     pub slots: Arc<Semaphore>,
+    pub lookups: Arc<Semaphore>,
+    pub lookup_wait: Duration,
     pub audits: Arc<Semaphore>,
     pub audit: Arc<AuditEventSink>,
     pub database_wait: Duration,
@@ -63,6 +65,7 @@ pub struct Writer {
     pub applied: AtomicU64,
 }
 
+#[derive(Clone)]
 pub struct Snapshot {
     pub version: u64,
     pub endpoints: JsonValue,
@@ -112,6 +115,8 @@ impl Writer {
             audit: Arc::clone(&state.shared.general_settings.state.audit),
             state,
             slots: Arc::new(Semaphore::new(32)),
+            lookups: Arc::new(Semaphore::new(32)),
+            lookup_wait: Duration::from_secs(4),
             audits: Arc::new(Semaphore::new(64)),
             database_wait: Duration::from_secs(20),
             publish_wait: Duration::from_secs(5),
@@ -120,8 +125,15 @@ impl Writer {
         }
     }
 
-    async fn run(&self, request: Request) -> Result<Response, ConfigFieldError> {
-        let (reply, committed) = timeout(self.database_wait, self.transaction(request))
+    async fn run(
+        &self,
+        mut request: Request<Bytes>,
+        context: AuthContext,
+    ) -> Result<Response, ConfigFieldError> {
+        let caller = ConfigFieldCaller::from_principal(&context.principal)
+            .map_err(|_invalid| ConfigFieldError::Internal)?;
+        request.extensions_mut().insert(context);
+        let (reply, committed) = timeout(self.database_wait, self.transaction(request, &caller))
             .await
             .map_err(|_elapsed| ConfigFieldError::Internal)??;
         if let Some(snapshot) = committed {
@@ -132,75 +144,86 @@ impl Writer {
 
     async fn transaction(
         &self,
-        request: Request,
+        request: Request<Bytes>,
+        caller: &ConfigFieldCaller,
     ) -> Result<(Response, Option<Snapshot>), ConfigFieldError> {
-        let Some(store) = &self.database else {
-            let (response, _edit) = self.edit(request, &ConfigMap::new()).await?;
-            return Ok((response, None));
-        };
-        let mut client = session(store).await?;
-        let tx = locked(&mut client).await?;
-        tx.query(LOCK_ROW, &[&GENERAL_SETTINGS])
-            .await
-            .map_err(database_error)?;
-        let mut row = tx.stored_values(SECTION).await?.unwrap_or_default();
-        let (response, edit) = self.edit(request, &row).await?;
-        let Some(value) = edit.changed.get() else {
-            return Ok((response, None));
-        };
-        let before = JsonValue::Object(row.clone().into_iter().collect());
-        row.insert(PASS_THROUGH_FIELD.to_owned(), value.clone());
-        tx.write_values(SECTION, &row).await?;
-        // Reserve the order before COMMIT releases the row, including commits whose reply gets lost.
-        let version = self.issued.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
-        tx.commit().await.map_err(database_error)?;
-        drop(client);
-        let after = JsonValue::Object(row.into_iter().collect());
-        record(self, &edit.caller, before, after);
-        let endpoints = value.clone();
-        Ok((response, Some(Snapshot { version, endpoints })))
+        let [root, ..] = PATHS;
+        let create = request.method() == Method::POST && request.uri().path() == root;
+        loop {
+            let original = match self.read().await {
+                Ok(snapshot) => snapshot.endpoints,
+                Err(ConfigFieldError::Unavailable) => JsonValue::Null,
+                Err(ConfigFieldError::Save(ConfigStateError::Database { .. })) if !create => {
+                    JsonValue::Null
+                }
+                Err(error) => return Err(error),
+            };
+            let (response, edit) = self.edit(request.clone(), original, caller.clone()).await?;
+            let Some(value) = edit.changed.get() else {
+                return Ok((response, None));
+            };
+            let mut client = self.session().await?;
+            let (tx, stored) = locked_general(&mut client).await?;
+            let mut row = stored.unwrap_or_default();
+            // The edit ran without locks. Retry only when its input changed under it.
+            if row.get(PASS_THROUGH_FIELD).unwrap_or(&JsonValue::Null) != &edit.original {
+                continue;
+            }
+            let before = JsonValue::Object(row.clone().into_iter().collect());
+            row.insert(PASS_THROUGH_FIELD.to_owned(), value.clone());
+            tx.write_values(SECTION, &row).await?;
+            let version = self.issued.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+            tx.commit().await.map_err(database_error)?;
+            drop(client);
+            let after = JsonValue::Object(row.into_iter().collect());
+            record(self, &edit.caller, before, after);
+            let endpoints = value.clone();
+            return Ok((response, Some(Snapshot { version, endpoints })));
+        }
     }
 
     async fn edit(
         &self,
-        mut request: Request,
-        row: &ConfigMap,
+        request: Request<Bytes>,
+        original: JsonValue,
+        caller: ConfigFieldCaller,
     ) -> Result<(Response, Arc<Edit>), ConfigFieldError> {
-        let context = request
-            .extensions_mut()
-            .remove::<AuthContext>()
-            .ok_or(ConfigFieldError::Unauthenticated)?;
-        let caller = ConfigFieldCaller::from_principal(&context.principal)
-            .map_err(|_invalid| ConfigFieldError::Internal)?;
         let edit = Arc::new(Edit {
             caller,
-            original: row.get(PASS_THROUGH_FIELD).cloned().unwrap_or_default(),
+            original,
             changed: OnceCell::new(),
             connected: self.database.is_some(),
         });
-        request.extensions_mut().clear();
-        request.extensions_mut().insert(context);
-        let shared = &self.state.shared;
-        let staging = PassThroughWriteState {
-            settings: Arc::clone(&edit),
-            routes: Arc::default(),
-            secrets: Arc::clone(&shared.secrets),
-            environment: Arc::new(shared.environment.clone()),
-        };
-        // B8520 finishes its route edits here, on a private table, before anything is committed.
-        let router = writes(staging).layer(DefaultBodyLimit::disable());
-        let Ok(response) = router.oneshot(request).await;
-        Ok((response, edit))
+        self.resolve(move |secrets, environment| {
+            let [root, ..] = PATHS;
+            if (request.uri().path() == root || !edit.original.is_null())
+                && let Ok(input) = decode_body(request.body())
+            {
+                if let Some(headers) = input.headers {
+                    let values = serde_json::to_value(headers)
+                        .map_err(|_invalid| ConfigFieldError::Internal)?;
+                    check_files(&values, &environment)?;
+                } else if request.uri().path() != root {
+                    check_files(&edit.original, &environment)?;
+                }
+            }
+            let staging = PassThroughWriteState {
+                settings: Arc::clone(&edit),
+                routes: Arc::default(),
+                secrets,
+                environment,
+            };
+            let router = writes(staging).layer(DefaultBodyLimit::disable());
+            let Ok(response) = Handle::current().block_on(router.oneshot(request.map(Body::from)));
+            Ok((response, edit))
+        })
+        .await
     }
 
     pub async fn read(&self) -> Result<Snapshot, ConfigFieldError> {
-        let store = self
-            .database
-            .as_ref()
-            .ok_or(ConfigFieldError::Unavailable)?;
-        let mut client = session(store).await?;
-        let tx = locked(&mut client).await?;
-        let mut row = tx.stored_values(SECTION).await?.unwrap_or_default();
+        let mut client = self.session().await?;
+        let (tx, stored) = locked_general(&mut client).await?;
+        let mut row = stored.unwrap_or_default();
         let version = self.issued.load(Ordering::Acquire);
         tx.commit().await.map_err(database_error)?;
         Ok(Snapshot {
@@ -208,29 +231,15 @@ impl Writer {
             endpoints: row.remove(PASS_THROUGH_FIELD).unwrap_or_default(),
         })
     }
-}
 
-async fn session(store: &PostgresStore) -> Result<Client, ConfigStateError> {
-    store
-        .session()
-        .await
-        .map_err(|source| ConfigStateError::Database { source })
-}
-
-async fn locked(client: &mut Client) -> Result<Transaction<'_>, ConfigFieldError> {
-    let tx = client.transaction().await.map_err(database_error)?;
-    tx.batch_execute("SET LOCAL statement_timeout = '20s'")
-        .await
-        .map_err(database_error)?;
-    // The section lock also serializes the first two inserts when there is no row to lock.
-    tx.lock_section(SECTION).await?;
-    Ok(tx)
-}
-
-fn database_error(error: tokio_postgres::Error) -> ConfigFieldError {
-    ConfigFieldError::from(ConfigStateError::Database {
-        source: backend(error),
-    })
+    async fn session(&self) -> Result<Client, ConfigFieldError> {
+        self.database
+            .as_ref()
+            .ok_or(ConfigFieldError::Unavailable)?
+            .session()
+            .await
+            .map_err(|source| ConfigFieldError::Save(ConfigStateError::Database { source }))
+    }
 }
 
 pub fn routes(writer: Arc<Writer>) -> Router {
@@ -241,20 +250,21 @@ pub fn routes(writer: Arc<Writer>) -> Router {
         .with_state(writer)
 }
 
-async fn caller_writes(State(writer): State<Arc<Writer>>, request: Request) -> Response {
-    if request.extensions().get::<AuthContext>().is_none() {
+async fn caller_writes(State(writer): State<Arc<Writer>>, mut request: Request) -> Response {
+    let Some(context) = request.extensions_mut().remove::<AuthContext>() else {
         return PassthroughWriteError::Unauthenticated.into_response();
-    }
+    };
     let Ok(slot) = Arc::clone(&writer.slots).try_acquire_owned() else {
         return ConfigFieldError::Internal.into_response();
     };
     let limit = max_body_bytes(&request);
+    request.extensions_mut().clear();
     let (parts, body) = request.into_parts();
     let buffered = if parts.method == Method::DELETE {
-        Body::empty()
+        Bytes::new()
     } else {
         match timeout(Duration::from_secs(30), read_body(body, limit)).await {
-            Ok(Ok(bytes)) => Body::from(bytes),
+            Ok(Ok(bytes)) => bytes,
             Ok(Err(BufferError::TooLarge { observed })) => {
                 return body_too_large_response(observed, limit);
             }
@@ -262,16 +272,16 @@ async fn caller_writes(State(writer): State<Arc<Writer>>, request: Request) -> R
             Err(_elapsed) => return StatusCode::REQUEST_TIMEOUT.into_response(),
         }
     };
-    let (reply, answer) = oneshot::channel();
     let tasks = writer.tasks.clone();
     if tasks.is_closed() {
         return ConfigFieldError::Internal.into_response();
     }
-    drop(tasks.spawn(async move {
-        let result = writer.run(Request::from_parts(parts, buffered)).await;
+    let input = Request::from_parts(parts, buffered);
+    let answer = tasks.spawn(async move {
+        let result = writer.run(input, context).await;
         drop(slot);
-        drop(reply.send(result));
-    }));
+        result
+    });
     answer
         .await
         .unwrap_or(Err(ConfigFieldError::Internal))

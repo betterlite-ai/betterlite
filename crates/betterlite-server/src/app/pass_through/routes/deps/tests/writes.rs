@@ -1,14 +1,20 @@
 use std::collections::BTreeMap;
 use std::future::pending;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::str::from_utf8;
 use std::sync::Arc;
 use std::sync::mpsc::sync_channel;
 use std::time::Duration;
 
+use crate::app::admin::config::mount_config;
+use crate::app::pass_through::mount;
+use crate::proxy_config_state::database::postgres::decode_section_values;
 use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
-use axum::http::{Request, StatusCode};
+use axum::http::{HeaderMap, Request, StatusCode, header};
+use axum::routing::post;
+use axum::{Json as JsonBody, Router};
 use betterlite_cache::dual_cache::CacheOptions;
 use betterlite_config::sections::settings::{FieldSource, JsonValue, Section};
 use betterlite_db::database_replica::stores::RoutedStores;
@@ -16,14 +22,25 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_models::decisions::Json;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::pinned_schema;
+use betterlite_secret_managers::secret_lookup::{
+    SecretLookup,
+    ports::{OidcHttp, OidcHttpError, OidcRequest, OidcResponse},
+};
 use betterlite_server_base::auth_context::testing::{caller_through_key_stage, master_caller};
+use betterlite_server_management::db_row_decrypt::{
+    env::decrypt_and_export_env, warnings::Warnings,
+};
 use clap::Parser;
-use deadpool_postgres::{Manager, Pool};
+use deadpool_postgres::{Client, Manager, Pool, Transaction};
 use futures_util::FutureExt as _;
-use futures_util::future::join;
+use futures_util::future::{Either, join, select};
 use rstest::rstest;
 use secrecy::SecretString;
+use tokio::net::TcpListener;
+use tokio::sync::Notify;
+use tokio::sync::mpsc::{Receiver, channel};
 use tokio::sync::{Semaphore, oneshot};
+use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 use tokio_postgres::NoTls;
 use tower::ServiceExt as _;
@@ -104,6 +121,7 @@ async fn database() -> (PostgresFixture, Arc<PostgresStore>) {
         .await
         .unwrap();
     let pool = Pool::builder(Manager::new(fixture.options.config.clone(), NoTls))
+        .max_size(4)
         .build()
         .unwrap();
     (fixture, Arc::new(PostgresStore { pool: Some(pool) }))
@@ -205,6 +223,13 @@ async fn an_admin_create_stores_publishes_and_serves_the_endpoint() {
     check_source(state).await;
     let row = stored(&store).await;
     assert!(row.contains(CREATED_PATH) && row.contains("max_parallel_requests"));
+    check_access(&writer).await;
+    assert!(served_live(state, CREATED_PATH));
+    drained(&writer).await;
+    fixture.close_async().await.unwrap();
+}
+
+async fn check_access(writer: &Writer) {
     let visible = writer
         .general_setting(FIELD, CallerAccess::FullAdmin)
         .await
@@ -229,9 +254,6 @@ async fn an_admin_create_stores_publishes_and_serves_the_endpoint() {
             .await
             .is_err()
     );
-    assert!(served_live(state, CREATED_PATH));
-    drained(&writer).await;
-    fixture.close_async().await.unwrap();
 }
 
 const FILE_PATH: &str = "/writes-file";
@@ -274,6 +296,13 @@ async fn a_write_keeps_the_other_stored_settings_drops_the_cached_row_and_lists_
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert!(cache.async_get_cache(CACHED_KEY, true).await.is_none());
+    check_file_entries(&state).await;
+    drained(&writer).await;
+    fixture.close_async().await.unwrap();
+}
+
+async fn check_file_entries(state: &ServerState) {
+    let settings = &state.shared.general_settings;
     let live = settings.state.config.lock().await;
     let kept = live.general_settings.resolution("max_parallel_requests");
     assert_eq!(kept.source(), FieldSource::Db);
@@ -288,8 +317,6 @@ async fn a_write_keeps_the_other_stored_settings_drops_the_cached_row_and_lists_
     let declared = JsonValue::from(FILE_PATH);
     assert_eq!(paths, [Some(&created), Some(&declared)]);
     drop(live);
-    drained(&writer).await;
-    fixture.close_async().await.unwrap();
 }
 
 #[tokio::test]
@@ -402,14 +429,9 @@ async fn stalled_storage_does_not_block_live_config_or_shutdown() {
         .unwrap();
     let sent = routes(Arc::clone(&writer)).oneshot(create_request(CREATED));
     assert!(sent.now_or_never().is_none());
-    let waiting = "SELECT 1 FROM pg_locks WHERE locktype='advisory' AND NOT granted AND database=(SELECT oid FROM pg_database WHERE datname=current_database())";
-    timeout(Duration::from_secs(1), async {
-        while blocker.query(waiting, &[]).await.unwrap().is_empty() {
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+    timeout(Duration::from_secs(1), wait_for_locks(&blocker, 1))
+        .await
+        .unwrap();
     let live = &writer.state.shared.config_sync.live_config;
     drop(live.try_lock().unwrap());
     drained(&writer).await;
@@ -458,4 +480,299 @@ async fn an_audit_insert_waits_for_a_slot_and_gives_it_back_at_its_deadline(
         audits.inserts.available_permits(),
         expected.saturating_mul(2)
     );
+}
+
+async fn wait_for_locks(lock: &Transaction<'_>, count: usize) {
+    let waiting = "SELECT 1 FROM pg_locks WHERE locktype='advisory' AND NOT granted AND database=(SELECT oid FROM pg_database WHERE datname=current_database())";
+    while lock.query(waiting, &[]).await.unwrap().len() < count {
+        sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_field_update_and_create_keep_both_fields_and_the_live_route() {
+    let (fixture, store, writer) = fixture_writer().await;
+    let state = &writer.state;
+    let app = mount_config(config::routes(state), state);
+    let payload = r#"{"field_name":"max_parallel_requests","field_value":7,"config_type":"general_settings"}"#;
+    let field = Request::post("/config/field/update")
+        .extension(master_caller())
+        .body(Body::from(payload))
+        .unwrap();
+    let mut client = store.session().await.unwrap();
+    let lock = client.transaction().await.unwrap();
+    lock.lock_section(Section::GeneralSettings).await.unwrap();
+    let mut both = Box::pin(join(
+        app.clone().oneshot(create_request(CREATED)),
+        app.oneshot(field),
+    ));
+    let waiting = Box::pin(wait_for_locks(&lock, 2));
+    let blocked = select(waiting, &mut both);
+    assert!(matches!(
+        timeout(Duration::from_secs(5), blocked).await.unwrap(),
+        Either::Left(_)
+    ));
+    lock.commit().await.unwrap();
+    drop(client);
+    let (created, updated) = timeout(Duration::from_secs(30), both).await.unwrap();
+    assert_eq!(created.unwrap().status(), StatusCode::OK);
+    assert_eq!(updated.unwrap().status(), StatusCode::OK);
+    let row = decode_section_values(Section::GeneralSettings, &stored(&store).await).unwrap();
+    let limit = row.get("max_parallel_requests").unwrap();
+    assert_eq!(limit, &JsonValue::from(7_i32));
+    assert!(row.get(FIELD).unwrap().to_string().contains(CREATED_PATH));
+    assert!(served_live(state, CREATED_PATH));
+    drained(&writer).await;
+    fixture.close_async().await.unwrap();
+}
+
+fn edit_request(method: &str, suffix: &str, body: &'static str) -> Request<Body> {
+    Request::builder()
+        .method(method)
+        .uri(format!("{PATH}{suffix}"))
+        .extension(master_caller())
+        .body(Body::from(body))
+        .unwrap()
+}
+
+async fn get_relay(app: &Router, status: StatusCode) {
+    let request = Request::get("/relay").body(Body::empty()).unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), status);
+    assert!(!response.headers().contains_key(header::ALLOW));
+    let bytes = to_bytes(response.into_body(), 2048).await.unwrap();
+    assert!(from_utf8(&bytes).unwrap().contains("/relay"));
+}
+
+#[tokio::test]
+async fn narrowing_and_deleting_a_mounted_route_keep_its_installed_methods() {
+    let (fixture, _store, writer) = fixture_writer().await;
+    let app = mount(Router::new(), &writer.state);
+    let initial =
+        r#"{"id":"relay","path":"/relay","target":"http://127.0.0.1:9","methods":["GET","POST"]}"#;
+    let narrowed = r#"{"path":"/relay","target":"http://127.0.0.1:9","methods":["POST"]}"#;
+    let created = app.clone().oneshot(create_request(initial)).await.unwrap();
+    assert_eq!(created.status(), StatusCode::OK);
+    let update = edit_request("POST", "/relay", narrowed);
+    assert_eq!(
+        app.clone().oneshot(update).await.unwrap().status(),
+        StatusCode::OK
+    );
+    get_relay(&app, StatusCode::METHOD_NOT_ALLOWED).await;
+    assert!(served_live(&writer.state, "/relay"));
+    let delete = edit_request("DELETE", "?endpoint_id=relay", "");
+    assert_eq!(
+        app.clone().oneshot(delete).await.unwrap().status(),
+        StatusCode::OK
+    );
+    get_relay(&app, StatusCode::NOT_FOUND).await;
+    assert!(!served_live(&writer.state, "/relay"));
+    drained(&writer).await;
+    fixture.close_async().await.unwrap();
+}
+
+#[rstest]
+#[case::update("POST", "/first", CREATED, StatusCode::NOT_FOUND)]
+#[case::delete("DELETE", "?endpoint_id=first", "", StatusCode::BAD_REQUEST)]
+#[case::bad_body("POST", "/first", "{}", StatusCode::UNPROCESSABLE_ENTITY)]
+#[case::missing_id("DELETE", "", "", StatusCode::UNPROCESSABLE_ENTITY)]
+#[case::create("POST", "", CREATED, StatusCode::SERVICE_UNAVAILABLE)]
+#[tokio::test]
+async fn a_disconnected_database_still_validates_before_the_failed_read(
+    #[case] method: &str,
+    #[case] suffix: &str,
+    #[case] body: &'static str,
+    #[case] expected: StatusCode,
+) {
+    let mut writer = Writer::new(server_state());
+    writer.database = Some(Arc::new(PostgresStore { pool: None }));
+    let request = edit_request(method, suffix, body);
+    let response = routes(Arc::new(writer)).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), expected);
+}
+
+async fn header_probe(serving: &mut JoinSet<()>) -> (SocketAddr, Receiver<bool>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (send, received) = channel(1);
+    let provider = Router::new().route(
+        "/data",
+        post(move |headers: HeaderMap| async move {
+            send.send(
+                headers
+                    .get(header::AUTHORIZATION)
+                    .is_some_and(|value| value == "Bearer rotated"),
+            )
+            .await
+            .unwrap();
+            JsonBody(BTreeMap::from([("ok", true)]))
+        }),
+    );
+    serving.spawn(async move { axum::serve(listener, provider).await.unwrap() });
+    (address, received)
+}
+
+async fn reload_environment(state: &ServerState, store: &PostgresStore) {
+    let section = Section::EnvironmentVariables;
+    let values = BTreeMap::from([("UPSTREAM_KEY".to_owned(), JsonValue::from("rotated"))]);
+    let mut session = store.session().await.unwrap();
+    let tx = session.transaction().await.unwrap();
+    tx.write_values(section, &values).await.unwrap();
+    tx.commit().await.unwrap();
+    drop(session);
+    let shared = &state.shared;
+    let db = shared.general_settings.state.database.as_ref().unwrap();
+    let row = db.rows.config_param(section.name()).await.unwrap().unwrap();
+    let mut env = shared.live_secrets.environment.lock().await;
+    let exported = decrypt_and_export_env(
+        row.as_object().unwrap(),
+        true,
+        &shared.config_sync.cipher,
+        &mut env,
+        &Warnings::default(),
+    );
+    assert!(exported.contains_key("UPSTREAM_KEY"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unrelated_write_forwards_the_reloaded_environment_header() {
+    let (fixture, store, writer) = fixture_writer().await;
+    let mut serving = JoinSet::new();
+    let (address, mut received) = header_probe(&mut serving).await;
+    let app = mount(Router::new(), &writer.state);
+    let env = &writer.state.shared.live_secrets.environment;
+    env.lock()
+        .await
+        .insert("UPSTREAM_KEY".to_owned(), "initial".to_owned());
+    let body = format!(
+        r#"{{"path":"/relay","target":"http://{address}/data","headers":{{"Authorization":"Bearer os.environ/UPSTREAM_KEY"}}}}"#
+    );
+    let request = Request::post(PATH)
+        .extension(master_caller())
+        .body(Body::from(body))
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(request).await.unwrap().status(),
+        StatusCode::OK
+    );
+    reload_environment(&writer.state, &store).await;
+    let second = app.clone().oneshot(create_request(SECOND)).await.unwrap();
+    assert_eq!(second.status(), StatusCode::OK);
+    let relay = Request::post("/relay")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from("{}"))
+        .unwrap();
+    assert_eq!(app.oneshot(relay).await.unwrap().status(), StatusCode::OK);
+    let forwarded = timeout(Duration::from_secs(3), received.recv())
+        .await
+        .unwrap();
+    assert_eq!(forwarded, Some(true));
+    drained(&writer).await;
+    fixture.close_async().await.unwrap();
+}
+
+struct Stalled(Notify);
+
+impl OidcHttp for Stalled {
+    fn get(&self, request: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
+        self.0.notify_one();
+        let (_send, wait) = sync_channel::<()>(1);
+        wait.recv_timeout(request.timeouts.read.min(Duration::from_secs(8)))
+            .unwrap_err();
+        Err(OidcHttpError::Request {
+            message: "deadline".to_owned(),
+        })
+    }
+}
+
+const STALLED: &str = r#"{"path":"/slow","target":"http://127.0.0.1:9","headers":{"Authorization":"Bearer os.environ/oidc/google/relay"}}"#;
+
+fn stalled_writer(store: &Arc<PostgresStore>) -> (Arc<Writer>, Arc<Stalled>) {
+    let config = empty_config();
+    let routed = RoutedStores::writer_only(Arc::clone(store));
+    let (executor, mut shared) = executor_and_shared(&config, BTreeMap::new(), Some(routed));
+    let stalled = Arc::new(Stalled(Notify::new()));
+    let mut lookup = SecretLookup::environment_only();
+    lookup.oidc_http = Arc::<Stalled>::clone(&stalled);
+    shared.live_secrets.lookup = Arc::new(lookup);
+    let state = ServerState::new(&config, Arc::new(executor), Arc::new(shared));
+    let mut base = Writer::new(Arc::new(state));
+    base.lookup_wait = Duration::from_secs(2);
+    (Arc::new(base), stalled)
+}
+
+async fn stalled_body(client: &mut Client, publishing: bool) -> &'static str {
+    if publishing {
+        let seed = client.transaction().await.unwrap();
+        let entries = JsonValue::Array(vec![value(STALLED)]);
+        let row = BTreeMap::from([(FIELD.to_owned(), entries)]);
+        seed.write_values(Section::GeneralSettings, &row)
+            .await
+            .unwrap();
+        seed.commit().await.unwrap();
+        SECOND
+    } else {
+        STALLED
+    }
+}
+
+#[rstest]
+#[case::editing(false)]
+#[case::publishing(true)]
+#[tokio::test]
+async fn a_stalled_lookup_releases_the_row_and_drains_on_shutdown(#[case] publishing: bool) {
+    let (fixture, store) = database().await;
+    let (writer, stalled) = stalled_writer(&store);
+    let mut client = store.session().await.unwrap();
+    let body = stalled_body(&mut client, publishing).await;
+    let sent = routes(Arc::clone(&writer)).oneshot(create_request(body));
+    assert!(sent.now_or_never().is_none());
+    timeout(Duration::from_secs(3), stalled.0.notified())
+        .await
+        .unwrap();
+    let tx = client.transaction().await.unwrap();
+    timeout(
+        Duration::from_secs(1),
+        tx.lock_section(Section::GeneralSettings),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    tx.commit().await.unwrap();
+    drained(&writer).await;
+    assert!(!served_live(&writer.state, "/slow"));
+    let rows = client.query(STORED_SQL, &[]).await.unwrap();
+    assert_eq!(rows.len(), usize::from(publishing));
+    drop(client);
+    fixture.close_async().await.unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_pipe_cannot_hold_the_file_reader_open_during_shutdown() {
+    use std::io::pipe;
+    use std::os::fd::AsRawFd as _;
+
+    let (fixture, store, base) = fixture_writer().await;
+    let writer = Arc::new(base);
+    let (reader, sender) = pipe().unwrap();
+    let path = format!("/proc/self/fd/{}", reader.as_raw_fd());
+    let environment = &writer.state.shared.live_secrets.environment;
+    environment
+        .lock()
+        .await
+        .insert("RELAY_FILE".to_owned(), path);
+    let body = r#"{"path":"/pipe","target":"http://127.0.0.1:9","headers":{"Authorization":"Bearer os.environ/oidc/env_path/RELAY_FILE"}}"#;
+    let edit = routes(Arc::clone(&writer)).oneshot(create_request(body));
+    let refused = timeout(Duration::from_secs(3), edit)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    drained(&writer).await;
+    drop(sender);
+    let client = store.session().await.unwrap();
+    assert!(client.query(STORED_SQL, &[]).await.unwrap().is_empty());
+    drop(client);
+    fixture.close_async().await.unwrap();
 }

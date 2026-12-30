@@ -12,6 +12,7 @@ use betterlite_server_passthrough::passthrough_openai_routes::socket::{
     WebSocketRelayPort,
 };
 use http::StatusCode;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::deps::runtime::shared_runtime;
 use super::deps::{HeldReservation, RequestRoutes};
@@ -28,6 +29,7 @@ pub struct AxumSocketServe;
 pub struct SocketPorts {
     pub(super) routes: Arc<RequestRoutes>,
     pub(super) sessions: Sessions,
+    pub(super) capacity: Arc<Semaphore>,
 }
 
 pub(super) type Sessions = Arc<Mutex<HashMap<usize, Arc<Session>>>>;
@@ -40,6 +42,7 @@ pub(super) struct Session {
 struct Registration {
     sessions: Sessions,
     id: usize,
+    _slot: OwnedSemaphorePermit,
 }
 
 impl Drop for Registration {
@@ -54,10 +57,11 @@ impl Drop for Registration {
 #[async_trait]
 impl SocketServePort for SocketPorts {
     async fn serve(&self, mut request: Request, auth: SocketAuth, route: SocketRoute) -> Response {
+        let pool = (Arc::clone(&self.sessions), Arc::clone(&self.capacity));
+        request.extensions_mut().insert(pool);
         request
             .extensions_mut()
             .insert(Arc::clone(&self.routes.server));
-        request.extensions_mut().insert(Arc::clone(&self.sessions));
         AxumSocketServe.serve(request, auth, route).await
     }
 }
@@ -66,9 +70,14 @@ impl SocketServePort for SocketPorts {
 impl SocketServePort for AxumSocketServe {
     async fn serve(&self, request: Request, auth: SocketAuth, route: SocketRoute) -> Response {
         let (mut parts, _body) = request.into_parts();
+        let pool = parts.extensions.remove::<(Sessions, Arc<Semaphore>)>();
+        let (sessions, capacity) =
+            pool.unwrap_or_else(|| (Sessions::default(), Arc::new(Semaphore::new(1))));
+        let Ok(slot) = capacity.try_acquire_owned() else {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        };
         let server = parts.extensions.get::<Arc<ServerState>>();
         let held = server.map(|found| HeldReservation::take(&parts.extensions, found));
-        let sessions = parts.extensions.remove::<Sessions>().unwrap_or_default();
         let upgrade = match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
             Ok(upgrade) => upgrade,
             Err(rejection) => {
@@ -80,17 +89,7 @@ impl SocketServePort for AxumSocketServe {
             SocketAuth::Route => None,
         };
         serve_client_socket(upgrade, parts, move |socket: Arc<AxumClientSocket>| {
-            // The route and relay see different traits on this same allocation.
-            let id = from_ref(socket.as_ref()).addr();
-            let session = Arc::new(Session {
-                socket: Arc::clone(&socket),
-                held,
-            });
-            sessions
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(id, session);
-            let registration = Registration { sessions, id };
+            let registration = Registration::track(sessions, slot, Arc::clone(&socket), held);
             let route_socket: Arc<dyn RouteSocket> = socket;
             Box::pin(async move {
                 let response = route(route_socket, key).await;
@@ -99,6 +98,26 @@ impl SocketServePort for AxumSocketServe {
             })
         })
         .await
+    }
+}
+
+impl Registration {
+    fn track(
+        sessions: Sessions,
+        slot: OwnedSemaphorePermit,
+        socket: Arc<AxumClientSocket>,
+        held: Option<HeldReservation>,
+    ) -> Self {
+        let id = from_ref(socket.as_ref()).addr();
+        sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id, Arc::new(Session { socket, held }));
+        Self {
+            sessions,
+            id,
+            _slot: slot,
+        }
     }
 }
 
