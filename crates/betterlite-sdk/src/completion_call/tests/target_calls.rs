@@ -767,28 +767,25 @@ async fn supplied_chunk_choice_limit_is_inclusive(#[case] sync: bool) {
 }
 
 #[rstest]
-#[case::sync_choices_missing(true, 129, 100_000, None, "129 choices")]
-#[case::async_choices_missing(false, 129, 100_000, None, "129 choices")]
-#[case::sync_bytes_missing(true, 1, 8, None, "byte limit")]
-#[case::async_bytes_missing(false, 1, 8, None, "byte limit")]
-#[case::sync_choices_invalid(true, 129, 100_000, Some(Json::Bool(true)), "129 choices")]
-#[case::async_choices_invalid(false, 129, 100_000, Some(Json::Bool(true)), "129 choices")]
-#[case::sync_bytes_invalid(true, 1, 8, Some(Json::Bool(true)), "byte limit")]
-#[case::async_bytes_invalid(false, 1, 8, Some(Json::Bool(true)), "byte limit")]
+#[case::choices(129, 100_000, "129 choices")]
+#[case::outer_choices(129, 8, "129 choices")]
+#[case::outer_bytes(1, 8, "byte limit")]
 #[tokio::test]
 async fn oversized_mock_precedes_preparation(
-    #[case] sync: bool,
+    #[values(true, false)] sync: bool,
     #[case] choices: usize,
     #[case] limit: usize,
-    #[case] model: Option<Json>,
+    #[values(None, Some(Json::Bool(true)))] model: Option<Json>,
     #[case] message: &str,
 ) {
     let mut harness = Harness::new();
     harness.stream_bytes = limit;
     let mut call = many_choices(choices);
     if limit == 8 {
-        let body = json(r#"{"model_response_stream":{},"outer":"oversized"}"#);
-        call.insert(String::from("mock_response"), body);
+        let mut body = request(r#"{"model_response_stream":{},"outer":"oversized"}"#);
+        let items = vec![json("{}"); choices];
+        body.insert("choices".to_owned(), Json::List(items));
+        call.insert(String::from("mock_response"), Json::Object(body));
     }
     call.shift_remove("model");
     if let Some(value) = model {

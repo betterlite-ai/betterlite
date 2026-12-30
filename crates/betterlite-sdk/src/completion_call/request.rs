@@ -48,8 +48,11 @@ impl CompletionArgs {
             && let Some(body @ (Json::Object(_) | Json::List(_))) = request.get("mock_response")
         {
             let limit = MAX_MOCK_CHOICES;
-            if let Json::List(items) = body
-                && let Some(Json::Object(data)) = items.first()
+            let mut chunk = body;
+            if let Json::List(items) = body {
+                chunk = items.first().unwrap_or(body);
+            }
+            if let Json::Object(data) = chunk
                 && let Some(Json::List(choices)) = data.get("choices")
             {
                 let count = u32::try_from(choices.len()).unwrap_or(u32::MAX);

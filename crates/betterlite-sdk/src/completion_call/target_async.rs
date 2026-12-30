@@ -26,7 +26,7 @@ use betterlite_streaming::provider_chunk_decode::wrapper::StreamWrapper as Wrap;
 use betterlite_streaming::stream_chunk_shaping::creation;
 use betterlite_streaming::stream_chunk_shaping::records::{self, JsonValue, StreamChunk as Chunk};
 use betterlite_streaming::stream_chunk_shaping::usage_totals::calculate_total_usage;
-use serde_json::from_value as decode;
+use serde_json::{from_value as decode, to_value};
 use std::iter;
 use std::{sync::Arc, time::Duration};
 use tokio::task::JoinSet;
@@ -216,8 +216,7 @@ pub(crate) fn provider_of(prepared: &PreparedCompletion) -> Option<&str> {
 type Chat = Result<CallOutcome, CompletionCallError>;
 pub(super) async fn chunk_mock(mut api: Wrap, call: &MockCall, raw: &Json, is_async: bool) -> Chat {
     let provider = call.call.custom_llm_provider.as_deref().unwrap_or("openai");
-    let supplied = decode(serde_json::to_value(raw)?)?;
-    let delta = supplied_chunk(&mut api, supplied, provider, is_async)?;
+    let delta = supplied_chunk(&mut api, decode(to_value(raw)?)?, provider, is_async)?;
     let hidden = api.shaper.progress.sent_last_chunk && !api.has_stream_options;
     let tail = iter::from_fn(|| api.finish());
     let stream = delta.map(Ok).into_iter().chain(tail);
@@ -238,7 +237,7 @@ pub(super) async fn chunk_mock(mut api: Wrap, call: &MockCall, raw: &Json, is_as
     }
     if let Some(last) = chunks.last_mut() {
         if hidden {
-            let value = decode(serde_json::to_value(&usage)?)?;
+            let value = decode(to_value(&usage)?)?;
             let params = &mut last.hidden_params;
             if let Some(initial) = params.insert("usage".to_owned(), value) {
                 params.insert("initial_usage".to_owned(), initial);
@@ -249,7 +248,7 @@ pub(super) async fn chunk_mock(mut api: Wrap, call: &MockCall, raw: &Json, is_as
         }
     }
     Ok(CallOutcome::ChatStream(ChatStream {
-        model_response: decode(serde_json::to_value(chunks)?)?,
+        model_response: decode(to_value(chunks)?)?,
         json_mode: false,
         converted_from_mock: true,
         additional_headers: AdditionalHeaders::new(),
@@ -268,7 +267,7 @@ fn supplied_chunk(state: &mut Wrap, raw: JsonValue, provider: &str, is_async: bo
             item.choices.push(records::StreamChoice::default());
         }
         if !is_async && !item.hidden_params.contains_key("usage") {
-            let hidden = decode(serde_json::to_value(usage)?)?;
+            let hidden = decode(to_value(usage)?)?;
             item.hidden_params.insert("usage".to_owned(), hidden);
         }
     }
@@ -276,12 +275,11 @@ fn supplied_chunk(state: &mut Wrap, raw: JsonValue, provider: &str, is_async: bo
 }
 type Priced = Result<Option<records::Usage>, CompletionCallError>;
 async fn priced_usage(history: Vec<Chunk>, call: &MockCall, prompt: Option<i64>) -> Priced {
-    let messages: Vec<_> = decode(serde_json::to_value(&call.call.messages)?)?;
+    let messages: Vec<_> = decode(to_value(&call.call.messages)?)?;
     let tier = call.call.non_default_params.get("service_tier");
-    let requested: Option<String> = decode(serde_json::to_value(tier)?)?;
+    let requested: Option<String> = decode(to_value(tier)?)?;
     let provider = call.call.custom_llm_provider.as_deref().unwrap_or("openai");
-    let entry = build_custom_pricing_entry(provider, &call.call.kwargs, None);
-    let rates = decode(serde_json::to_value(entry)?)?;
+    let rates = build_custom_pricing_entry(provider, &call.call.kwargs, None);
     let mut jobs = JoinSet::new();
     jobs.spawn_blocking(move || {
         let catalog = CatalogStore::bundled();
@@ -290,9 +288,10 @@ async fn priced_usage(history: Vec<Chunk>, call: &MockCall, prompt: Option<i64>)
             return Ok(history.first().map(|_| calculate_total_usage(&history)));
         };
         if let (None, Some(first)) = (usage.cost, history.first()) {
-            request::price(&mut usage, first, catalog, (requested.as_deref(), rates))?;
+            let prices = (requested.as_deref(), decode(to_value(rates)?)?);
+            request::price(&mut usage, first, catalog, prices)?;
         }
-        Ok(Some(decode(serde_json::to_value(usage)?)?))
+        Ok(Some(decode(to_value(usage)?)?))
     });
     let job = jobs.join_next().await;
     job.and_then(Result::ok).unwrap_or(Ok(None))

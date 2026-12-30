@@ -28,7 +28,7 @@ use betterlite_openai::chat::MockSettings;
 use betterlite_redact::secret::Redactor;
 use betterlite_streaming::provider_chunk_decode::wrapper::{StreamSetup, StreamWrapper};
 use betterlite_streaming::stream_chunk_shaping::creation::StreamInstant;
-use betterlite_streaming::stream_chunk_shaping::records::{JsonObject, JsonValue};
+use betterlite_streaming::stream_chunk_shaping::records::{JsonObject, JsonValue as Value};
 use futures_util::StreamExt as _;
 use futures_util::stream::FuturesUnordered;
 use serde::de::DeserializeOwned;
@@ -157,19 +157,16 @@ impl CompletionTarget<'_> {
     fn mock_wrapper(&self, request: &PreparedCall) -> Result<StreamWrapper, CompletionCallError> {
         let created = self.clock.now().timestamp();
         let mut info = optional_kwarg::<JsonObject>(request, "model_info")?.unwrap_or_default();
-        let model_id = info.remove("id").unwrap_or(JsonValue::Null);
         let provider = request.custom_llm_provider.as_deref().unwrap_or("openai");
-        let logged = JsonValue::String(provider.to_owned());
-        let headers = JsonValue::Object(JsonObject::new());
-        let timestamp = JsonValue::Number(Number::from(created));
-        let hidden = JsonObject::from([
-            ("model_id".to_owned(), model_id),
-            ("api_base".to_owned(), JsonValue::String(String::new())),
-            ("custom_llm_provider".to_owned(), logged),
-            ("additional_headers".to_owned(), headers),
-            ("response_cost".to_owned(), JsonValue::Null),
-            ("created_at".to_owned(), timestamp),
-        ]);
+        let hidden = [
+            ("model_id", info.remove("id").unwrap_or(Value::Null)),
+            ("api_base", Value::String(String::new())),
+            ("custom_llm_provider", Value::String(provider.to_owned())),
+            ("additional_headers", Value::Object(JsonObject::new())),
+            ("response_cost", Value::Null),
+            ("created_at", Value::Number(Number::from(created))),
+        ]
+        .map(|(key, value)| (key.to_owned(), value));
         let merge = optional_kwarg(request, "merge_reasoning_content_in_choices")?;
         let options = request.non_default_params.get("stream_options");
         let setup = StreamSetup {
@@ -177,7 +174,7 @@ impl CompletionTarget<'_> {
             stream_options: from_value(to_value(options)?)?,
             merge_reasoning_in_choices: merge.unwrap_or(false),
             is_function_call: false,
-            base_hidden_params: hidden,
+            base_hidden_params: JsonObject::from(hidden),
             repeated_chunk_limit: 1,
             now: || StreamInstant {
                 seconds: 0,
