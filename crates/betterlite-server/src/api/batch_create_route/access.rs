@@ -5,6 +5,7 @@ use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_auth::auth_model_lists::wildcard::ExpansionContext;
 use betterlite_config::sections::batch_route_support::Settings as FallbackSettings;
 use betterlite_core::api::batch_route_support::fallback::check_fallback_unservable;
+use betterlite_core::api::executed_batch_input::row::batch_error;
 use betterlite_core::api::file_credentials::routing::{
     authorize_model_for_key, authorized_credentials,
 };
@@ -129,6 +130,9 @@ impl ModelAccess {
         let provider = upload_provider(&params, &row.model, resolution)?;
         params.insert("custom_llm_provider".to_owned(), Json::Text(provider));
         params.insert("model".to_owned(), Json::Text(row.model));
+        if let Some(deadline) = params.get("request_timeout").cloned() {
+            params.entry("timeout".to_owned()).or_insert(deadline);
+        }
         self.fill_missing(&mut params)?;
         params.shift_remove(SLOT);
         CredentialParams::project(&params).map_err(|error| raised(&error, None))?;
@@ -250,7 +254,8 @@ fn upload_provider(
         api_base: None,
         api_key: None,
     };
-    let inferred = resolve(&request, resolution).map_err(|error| raised(&error, None))?;
+    let inferred = resolve(&request, resolution)
+        .map_err(|error| TuningError::Proxy(Box::new(batch_error(400, &error.to_string()))))?;
     let provider = declared
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| inferred.provider.slug());

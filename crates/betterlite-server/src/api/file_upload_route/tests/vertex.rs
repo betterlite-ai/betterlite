@@ -65,8 +65,8 @@ fn upload(
       vertex_project: tenant-project
       vertex_location: us-central1
       {bucket}: inline-bucket
-      {timeout}
-      vertex_credentials: {}",
+      vertex_credentials: {}
+      {timeout}",
         server.address,
         vertex_account("inline")
     );
@@ -117,6 +117,15 @@ async fn balanced_vertex_429() {
 #[case::fallback("request_timeout: 0.2")]
 #[case::text("timeout: '0.2'")]
 #[case::text_fallback("request_timeout: '0.2'")]
+#[case::inline_first("timeout: 0.2\n      request_timeout: 30")]
+#[case::named_timeout(
+    "request_timeout: 0.2
+      litellm_credential_name: slow
+credential_list:
+  - credential_name: slow
+    credential_info: {}
+    credential_values: {timeout: 30}"
+)]
 #[tokio::test]
 async fn balanced_vertex_deadline(#[case] timeout: &str) {
     let (app, server) = upload(
@@ -134,6 +143,21 @@ async fn balanced_vertex_deadline(#[case] timeout: &str) {
             .starts_with("POST /upload/storage/v1/b/inline-bucket/o?")
     );
     assert_issuer(&wire.head, "inline");
+}
+
+#[tokio::test]
+async fn unresolved_upload_provider() {
+    let rows = "model_list:
+  - model_name: model_a
+    litellm_params:
+      model: unknown-balanced-upload-model
+      api_base: https://api.groq.com/openai/v1
+      api_key: sk-local";
+    let (app, hooks) = balanced(rows, BTreeMap::new());
+    let (_, body) = Upload::batch(ROW.as_bytes()).send(app, 400).await;
+    assert_eq!(body["error"]["type"], "invalid_request_error");
+    assert_eq!(body["error"]["code"], "400");
+    assert_eq!(hooks.calls().failures, 1);
 }
 
 #[rstest]
