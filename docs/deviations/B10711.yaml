@@ -9,6 +9,9 @@ deviations:
   - what: A Redis read reservation capacity of zero records no reservations, so every local miss stays due.
     why: LiteLLM's bounded ordered dict pops from an empty dict at size zero, raises KeyError and fails the whole batch read.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/dual_cache.py#L40-L49
+  - what: Local routing writes skip LiteLLM's per-item size check.
+    why: The tier holds cooldown records, usage counters and one health snapshot. LiteLLM measures Python interpreter memory with __sizeof__, so there is no byte limit to carry over.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/in_memory_cache.py#L148-L177
 kept_bugs:
   - what: A write at full capacity evicts the earliest deadline first, even when it only replaces a live key's value, and that key itself can be the one evicted.
     why: LiteLLM evicts before every set_cache, so an overwrite can drop another deployment's cooldown. Retry-After and the error type a working setup sees depend on which entries survive, so betterlite keeps the same victims.
