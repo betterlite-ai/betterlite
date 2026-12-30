@@ -207,11 +207,12 @@ fn hf() -> HfConfigClient<NoHfConfig> {
     }
 }
 
+// ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN are read per call, so the load-time copy carries neither
 fn settings(config: &Config) -> AnthropicSettings {
     let credentials = &config.sections.anthropic_credentials;
     AnthropicSettings {
-        api_key: credentials.api_key.clone(),
-        auth_token: credentials.auth_token.clone(),
+        api_key: None,
+        auth_token: None,
         api_base: credentials.api_base.clone(),
         use_bearer_for_custom_base: credentials.use_bearer_for_custom_base,
         anthropic_version: AnthropicSettings::default().anthropic_version,

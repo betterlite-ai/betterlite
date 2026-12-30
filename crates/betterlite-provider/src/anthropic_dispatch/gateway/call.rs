@@ -94,7 +94,8 @@ async fn run(
         messages,
         stream,
     } = mapped_request(runtime, &resolution, &mut keys, deployment, request).await?;
-    let credentials = live_credentials::environment(runtime, deployment).await?;
+    let credentials =
+        live_credentials::environment(runtime, deployment, &parameters.headers).await?;
     let fetched = files::prefetch(&runtime.fetcher, &messages).await;
     let media = files::Files {
         fetcher: &runtime.fetcher,
@@ -104,7 +105,7 @@ async fn run(
     let matrix = runtime.beta.matrix().await;
     let mut native = Handler::from(Deps {
         runtime,
-        settings: &runtime.settings,
+        settings: &credentials.settings,
         deployment,
         client,
         matrix: &matrix,

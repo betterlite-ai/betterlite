@@ -29,8 +29,9 @@ fn config(lookup: &[(&str, &str)], yaml: &str) -> Config {
     .expect("the test config loads")
 }
 
+// validate_environment's ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN reads happen per call, never at load
 #[test]
-fn the_settings_read_the_anthropic_credential_environment() {
+fn the_settings_hold_no_load_time_key_or_token() {
     let config = config(
         &[
             ("ANTHROPIC_API_KEY", "sk-anthropic"),
@@ -40,16 +41,8 @@ fn the_settings_read_the_anthropic_credential_environment() {
         "litellm_settings:\n  use_bearer_for_custom_base: true\n",
     );
     let settings = settings(&config);
-    let api_key = settings
-        .api_key
-        .as_ref()
-        .map(|key| key.expose_secret().to_owned());
-    let auth_token = settings
-        .auth_token
-        .as_ref()
-        .map(|token| token.expose_secret().to_owned());
-    assert_eq!(api_key, Some(String::from("sk-anthropic")));
-    assert_eq!(auth_token, Some(String::from("auth-token")));
+    assert!(settings.api_key.is_none());
+    assert!(settings.auth_token.is_none());
     assert_eq!(settings.api_base, "https://anthropic.example");
     assert!(settings.use_bearer_for_custom_base);
     assert_eq!(

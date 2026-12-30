@@ -1,0 +1,6 @@
+task: B10495
+deviations:
+  - what: A Claude platform call with no api_key reads ANTHROPIC_AWS_API_KEY once and uses that answer both for the x-api-key header and for skipping SigV4 signing. LiteLLM reads it twice, in validate_environment and again in sign_request, so a manager is asked twice per call.
+    why: Both reads come from the same call a few lines apart, and a second manager round trip adds latency without changing what a working setup sees. Reading once also keeps the header and the signing decision from disagreeing when the key rotates between the two reads.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/claude_platform/common_utils.py#L147-L158
+kept_bugs: []
