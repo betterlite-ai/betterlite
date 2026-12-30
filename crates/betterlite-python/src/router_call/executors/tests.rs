@@ -12,6 +12,7 @@ use betterlite_error::error::details::ResponseDetails;
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
+use betterlite_logging::payload::response::object_field;
 use betterlite_sdk::router_call_contract::executors::GenericExecutors;
 use betterlite_sdk::router_generic::ANTHROPIC_MESSAGES;
 use pyo3_async_runtimes::tokio::get_runtime;
@@ -322,32 +323,28 @@ fn exchange_rejects_bad_proxy() {
     let listener = ProxyListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let proxy = format!("http://{}", listener.local_addr().unwrap());
-    let environment = BTreeMap::from([
+    let bad_http = BTreeMap::from([
         ("HTTP_PROXY".to_owned(), "http://proxy:bad".to_owned()),
         ("HTTPS_PROXY".to_owned(), proxy),
     ]);
-    let error = exchange_failure("mounted", environment);
-    assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
-    assert_eq!(error.kind, "APIConnectionError");
-    assert_eq!(error.message, "https://api.openai.com/v1/moderations");
-    assert!(error.response_headers.is_none());
-}
+    let bad_https = BTreeMap::from([("HTTPS_PROXY".to_owned(), "http://proxy:bad".to_owned())]);
+    for environment in [bad_http, bad_https.clone()] {
+        let error = exchange_failure("mounted", environment);
+        assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+        assert_eq!(error.kind, "APIConnectionError");
+        assert_eq!(error.message, "https://api.openai.com/v1/moderations");
+        assert!(error.response_headers.is_none());
+    }
 
-#[test]
-fn bad_https_exchange_proxy() {
-    let environment = BTreeMap::from([("HTTPS_PROXY".to_owned(), "http://proxy:bad".to_owned())]);
-    let error = exchange_failure("mounted", environment);
-    assert_eq!(error.kind, "APIConnectionError");
-    assert_eq!(error.message, "https://api.openai.com/v1/moderations");
-    assert!(error.response_headers.is_none());
-}
-
-#[test]
-fn empty_token_before_bad_proxy() {
-    let environment = BTreeMap::from([("HTTPS_PROXY".to_owned(), "http://proxy:bad".to_owned())]);
-    let error = exchange_failure("", environment);
+    // The SDK reads the subject token before creating the exchange client.
+    let error = exchange_failure("", bad_https);
+    assert_eq!(
+        object_field(&error.body.unwrap(), "type"),
+        Some(&Json::Text("SubjectTokenProviderError".to_owned()))
+    );
     assert!(error.message.contains("token file"), "{}", error.message);
     assert!(error.message.contains("is empty"), "{}", error.message);
+    assert!(error.status_code.is_none());
     assert!(error.response_headers.is_none());
 }
 
