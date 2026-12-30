@@ -22,6 +22,21 @@ description: >-
   all use that same ID.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes/completions/streaming.rs"
+    - "crates/betterlite-provider/src/bedrock_dispatch/gateway.rs"
+    - "crates/betterlite-provider/src/bedrock_dispatch/credentials.rs"
+    - "crates/betterlite-provider/src/bedrock_dispatch/request.rs"
+    - "crates/betterlite-provider/src/bedrock_dispatch/wire.rs"
+    - "crates/betterlite-provider/src/bedrock_dispatch/converse.rs"
+    - "crates/betterlite-server/src/state/bedrock_runtime.rs"
+    - "crates/betterlite-server/src/routes/chat/streaming.rs"
+    - "crates/betterlite-server/src/server/chat_setup/entry.rs"
+    - "crates/betterlite-server/src/proxy_router/handle.rs"
+    - "crates/betterlite-server/src/app/inference/user_router/admission.rs"
+    - "crates/betterlite-server/src/app/inference/router_completion/identity/catalog.rs"
+    - "crates/betterlite-server/src/app/inference/router_completion/deadlines.rs"
+    - "crates/betterlite-server/src/app/inference/router_completion/chat_target/sdk.rs"
+    - "crates/betterlite-server/src/server/chat_setup/provider_call.rs"
     - crates/betterlite-server/src/app/inference/router_completion/identity.rs
     - crates/betterlite-server/src/app/inference/router_completion/identity/tests.rs
     - crates/betterlite-server/src/app/inference/router_completion/chat_target.rs
@@ -121,11 +136,14 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
+  - "Bedrock AWS settings taken from the selected row (the region on bearer-authenticated streams, the effective drop list for AWS authentication parameters such as aws_session_token, and the AWS_BEDROCK_RUNTIME_ENDPOINT lookup order against a configured endpoint): B10707. This task keeps main's behavior there."
+  - "PTU deployment normalization (bedrock identity.rs) and the wildcard provider override in chat_target.rs: B10702. This task keeps main's behavior there."
+  - "Per-attempt Bedrock signing credentials for the selected row on streaming calls (a typed field on Deployment::aws_environment, the betterlite-bedrock live_reads carrier, removing the JSON relay in router_completion/identity.rs): B10696. Bedrock streaming keeps main's credential path in this task."
   - Keep catalog indexing, PTU validation, routing weights, SDK dispatch and the HTTP route unchanged.
 pitfalls:
   - Exercise acompletion through the assembled router. A correct selection can still dispatch to the wrong upstream or return a mock response.
   - Both startup and live rows can have db_model=true. Preserve direct calls and reuse the startup client for a selected config row.
 review_level: standard
 budget:
-  max_changed_lines: 500
+  max_changed_lines: 640
   max_new_expects: 0
