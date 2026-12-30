@@ -753,19 +753,17 @@ async fn store_model_in_db_the_file_turns_on_after_startup_sends_the_save_to_the
         .await
         .unwrap();
     assert_eq!(fs::read_to_string(&path).await.unwrap(), FILE_CONFIG);
-    let live = state
-        .settings
-        .policy
-        .store
-        .state
-        .config
-        .lock()
-        .await
-        .snapshot();
+    let live = state.settings.policy.store.state.config.lock().await;
     assert_eq!(
-        live["litellm_settings"]["public_agent_groups"][0],
+        live.snapshot()["litellm_settings"]["public_agent_groups"][0],
         "agent-1"
     );
+    // the saved row reaches the live settings the next settings read resolves
+    assert_eq!(
+        live.litellm_settings.get("public_agent_groups"),
+        Some(&JsonValue::from(vec!["agent-1"]))
+    );
+    drop(live);
     drop(state);
     pool.close();
     fixture.close_async().await.unwrap();

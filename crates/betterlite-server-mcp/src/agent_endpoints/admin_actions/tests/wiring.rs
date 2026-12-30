@@ -45,6 +45,8 @@ async fn the_registry_adapter_keeps_the_stored_kill_switch() {
     for secret in ["sk-live", "sk-header", "sk-query"] {
         assert!(!printed.contains(secret));
     }
+    assert!(printed.contains("agent-1"));
+    assert!(printed.contains("[redacted]"));
     let mut state = fixture.state();
     state.registry = Arc::new(registry);
     let reply = post(state, &kill_switch_path("agent-1"), &caller(ADMIN)).await;
