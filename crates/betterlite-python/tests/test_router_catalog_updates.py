@@ -99,11 +99,10 @@ class TestCatalog:
 
     @pytest.mark.usefixtures("weighted")
     @pytest.mark.parametrize(("models", "team_models", "expected"), [
-        (["staff", 7], [], "red-1"), ([], ["staff", 7], "red-1"),
+        (["staff", 7], [], "red-1"), ([], ["staff", 7], "red-1"), ([], [], "two"),
         ([7, "staff"], ["unrelated"], "red-1"), (["staff", 7], ["other", 8], "two"),
         (["staff", 7], ["red"], "two"), (["*", 7], ["staff"], "two"),
-        (["staff"], ["all-proxy-models", 7], "two"), (["unrelated", 7], [], "two"), ([], [], "two"),
-    ])
+        (["staff"], ["all-proxy-models", 7], "two"), (["unrelated", 7], [], "two")])
     def test_select_mixed_grants(self, models: list[str | int], team_models: list[str | int],
                                  expected: str) -> None:
         grants = cases.PROXY_TYPES.UserAPIKeyAuth(models=models, team_models=team_models)
@@ -117,8 +116,7 @@ class TestCatalog:
     @pytest.mark.parametrize("location", ["root", "metadata", "litellm_metadata", "litellm_params"])
     @pytest.mark.parametrize("asynchronous", [False, True])
     def test_select_parent_span(self, package: str, location: str, *, asynchronous: bool) -> None:
-        span = NonRecordingSpan(INVALID_SPAN_CONTEXT)
-        bucket: dict[str, NonRecordingSpan] = {SPAN: span}
+        bucket = {SPAN: (span := NonRecordingSpan(INVALID_SPAN_CONTEXT))}
         options: dict[str, cases.RequestValue] = {**cases.EXCLUDED}
         if location == "root":
             options[SPAN] = span
@@ -126,14 +124,13 @@ class TestCatalog:
             options[location] = {"metadata": bucket} if location == "litellm_params" else bucket
         memo: dict[int, NonRecordingSpan] = {id(span): span}
         original = deepcopy(options, memo)
+        requests: tuple[cases.Request, ...] = (cases.EXCLUDED.copy(), options)
         if asynchronous:
             select = self.router.async_get_available_deployment
-            expected = asyncio.run(select("red", cases.EXCLUDED.copy()))
-            selected = asyncio.run(select("red", options))
+            expected, selected = (asyncio.run(select("red", data)) for data in requests)
         else:
             pick = self.router.get_available_deployment
-            expected = pick("red", request_kwargs=cases.EXCLUDED.copy())
-            selected = pick("red", request_kwargs=options)
+            expected, selected = (pick("red", request_kwargs=data) for data in requests)
         assert selected == expected
         assert selected["model_info"]["id"] == "two"
         if package == "betterlite":
@@ -154,16 +151,14 @@ class TestCatalog:
     @pytest.mark.parametrize("prefix", ["route:", "os.environ/BLUE:"])
     def test_select_literal_prefix(self, monkeypatch: pytest.MonkeyPatch, prefix: str) -> None:
         monkeypatch.delenv("BLUE", raising=False)
-        if prefix == "route:":
-            self.router.update_settings(enable_tag_filtering=True)
-            self.router.tag_routing_prefix = prefix
-        else:
-            self.router.update_settings(enable_tag_filtering=True, tag_routing_prefix=prefix)
-        assert self.router.tag_routing_prefix == prefix
-        assert self.router.get_settings()["tag_routing_prefix"] == prefix
-        self.router.set_model_list(deepcopy(cases.RANKED_ROWS))
+        changes: Row = {} if prefix == "route:" else {"tag_routing_prefix": prefix}
+        (router := self.router).update_settings(enable_tag_filtering=True, **changes)
+        if not changes:
+            router.tag_routing_prefix = prefix
+        assert router.tag_routing_prefix == router.get_settings()["tag_routing_prefix"] == prefix
+        router.set_model_list(deepcopy(cases.RANKED_ROWS))
         options: dict[str, JsonValue] = {"metadata": {"tags": [f"{prefix}deep"]}}
-        result = asyncio.run(self.router.async_get_available_deployment("pool", options))
+        result = asyncio.run(router.async_get_available_deployment("pool", options))
         assert result["model_info"]["id"] == "deep"
 
     @pytest.mark.usefixtures("weighted")
@@ -245,9 +240,8 @@ class TestCatalog:
         router.update_settings(timeout=5)
         router.timeout = 13.5
         before = router.get_settings()
-        expected = (pytest.raises(ValueError, match="cooldown_time")
-                    if package == "betterlite" else pytest.raises(TypeError))
-        with expected:
+        with (pytest.raises(ValueError, match="cooldown_time")
+              if package == "betterlite" else pytest.raises(TypeError)):
             router.update_settings(routing_strategy=LATENCY, cooldown_time=None,
                                    timeout=20, max_retries=2)
         self.assert_latency(3600)
@@ -258,7 +252,10 @@ class TestCatalog:
             _ = router.max_retries
         assert "max_retries" not in after
 
-    def assert_latency(self, ttl: int, percentile: float | None = None) -> None:
+    def assert_latency(self, ttl: int, percentile: float | None = None,
+                       *, supplied: float | None = None) -> None:
+        if supplied is not None:
+            assert self.router.routing_strategy_args == {"ttl": supplied}
         view = self.router.get_settings()
         assert self.router.routing_strategy == view["routing_strategy"] == LATENCY
         assert view["routing_strategy_args"] == Row(
@@ -273,8 +270,7 @@ class TestCatalog:
     def test_settings_restore_args(self, latency: Router | Peer) -> None:
         with pytest.raises(ValueError, match=r"Invalid routing_strategy: 'bogus'\. Valid options"):
             latency.update_settings(routing_strategy_args={"ttl": 42}, routing_strategy="bogus")
-        assert latency.routing_strategy_args == {"ttl": 42}
-        self.assert_latency(10)
+        self.assert_latency(10, supplied=42)
 
     @pytest.mark.parametrize("direct", [True, False])
     def test_settings_reapply_args(self, router: Router | Peer, *, direct: bool) -> None:
@@ -338,8 +334,7 @@ class TestCatalog:
             latency.update_settings(routing_strategy_args={"ttft_percentile": 1.5})
             self.assert_latency(10)
         latency.update_settings(routing_strategy_args={"ttl": 20})
-        assert latency.routing_strategy_args == {"ttl": 20}
-        self.assert_latency(20)
+        self.assert_latency(20, supplied=20)
         if shadow:
             view = latency.get_settings()
             assert (view["model_group_alias"], view["routing_groups"]) == ({"pool": "red"}, groups)
@@ -393,17 +388,14 @@ class TestCatalog:
             routers[1].routing_strategy = spec.RoutingStrategy.LATENCY_BASED
         assert latency.get_settings()["routing_strategy_args"] == {"ttl": 10}
         latency.update_settings(routing_strategy=LATENCY)
-        assert latency.routing_strategy_args == {"ttl": 10}
-        self.assert_latency(3600)
+        self.assert_latency(3600, supplied=10)
 
     def test_settings_latency_args(self, latency: Router | Peer) -> None:
         latency.routing_strategy_args = Row(ttl=42)
-        assert latency.routing_strategy_args == {"ttl": 42}
-        self.assert_latency(10)
+        self.assert_latency(10, supplied=42)
         for ttl, effective in ((42.0, 10), (60, 60)):
             latency.update_settings(routing_strategy_args={"ttl": ttl})
-            assert latency.routing_strategy_args == {"ttl": ttl}
-            self.assert_latency(effective)
+            self.assert_latency(effective, supplied=ttl)
 
     def test_settings_args_baseline(self, router: Router | Peer) -> None:
         router.update_settings(routing_strategy_args={"ttl": 10})
@@ -411,8 +403,7 @@ class TestCatalog:
         self.assert_latency(3600)
         router.routing_strategy_args = Row(ttl=42)
         router.update_settings(routing_strategy_args={"ttl": 10})
-        assert router.routing_strategy_args == {"ttl": 10}
-        self.assert_latency(10)
+        self.assert_latency(10, supplied=10)
 
     def test_settings_enum_strategy(self, latency: Router | Peer, routers: Pair) -> None:
         args: Row = {"routing_strategy_args": {"ttl": 42}}
@@ -421,8 +412,7 @@ class TestCatalog:
             routers[0].update_settings(routing_strategy=RoutingStrategy.LATENCY_BASED, **args)
         else:
             routers[1].update_settings(routing_strategy=spec.RoutingStrategy.LATENCY_BASED, **args)
-        assert latency.routing_strategy_args == {"ttl": 42}
-        self.assert_latency(10)
+        self.assert_latency(10, supplied=42)
 
     @pytest.mark.parametrize("replacement", [None, list[JsonValue]()])
     def test_settings_replace_priority(self, replacement: list[JsonValue] | None) -> None:
@@ -707,6 +697,13 @@ class TestMetadata:
         assert all(target.delete_deployment("other") is not None for target in pair)
         assert self.listed()[:2] == self.listed("nick") == [first, last]
         assert self.indexed(str(last["id"]))[0].model_info.model_dump(exclude_none=True) == last
+        for target in pair:
+            target.set_model_list([Row(model_name="red", model_info={"id": "dev", ENV: [env]},
+                litellm_params={**PARAMS, "aws_session_tags": [{"Key": "env", "Value": env}]})
+                for env in (PROD, "development")])
+        assert len(self.listed("nick")) == 1
+        tags = self.indexed("dev")[0].litellm_params.aws_session_tags
+        assert tags == [{"Key": "env", "Value": "development"}]
 
     def test_settings_tag_ids(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("ROUTER_MODEL", cases.MINI)
@@ -725,14 +722,14 @@ class TestMetadata:
                 update=dict[str, CallValue](response_format=fmt)).model_dump(exclude_unset=True))
                 for fmt in (Answer, response_format_value(Answer))])
         first, second = ids = self.peer.get_model_ids()
-        assert first != second
-        assert self.router.get_model_ids() == ids
-        reader: TypeAdapter[ModelId] = TypeAdapter(ModelId)
-        for key in ids:
-            ours = self.router.get_deployment(key)
-            assert ours is not None
-            info = REFERENCE_DEPLOYMENT.model_validate(self.peer.get_deployment(key)).model_info
-            assert ours.model_info.id == reader.validate_json(info.model_dump_json())["id"] == key
+        assert self.router.get_model_ids() == ids != [second, first]
+        typed, schema = [self.indexed(key)[0].model_dump(exclude_none=True) for key in ids]
+        assert [typed, schema] == self.router.get_model_list() == self.peer.get_model_list()
+        for source in (schema, typed):
+            edit: Row = {**typed, "litellm_params": source["litellm_params"]}
+            self.upsert(edit, changed=True)
+            assert [item["id"] for item in self.listed()] == [second, first]
+            self.upsert(edit, changed=False)
 
     @pytest.mark.parametrize("lookup", ["nick", "team", "group"])
     def test_settings_shared_id(self, lookup: str) -> None:
@@ -859,6 +856,9 @@ class TestMetadata:
         current, expected = self.router.get_deployment(key), self.peer.get_deployment(key)
         assert current is not None
         assert expected is not None
+        reader: TypeAdapter[ModelId] = TypeAdapter(ModelId)
+        info = REFERENCE_DEPLOYMENT.model_validate(expected).model_info
+        assert current.model_info.id == reader.validate_json(info.model_dump_json())["id"] == key
         assert current.model_dump() == expected.model_dump()
         return current, expected
 
