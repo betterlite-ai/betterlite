@@ -55,17 +55,30 @@ async fn excess_captures_use_request() {
     check_body(&sent, r#"{"model":"org/embed","input":"hello"}"#);
 }
 
-// the response names the expansion before get_llm_provider qualifies it, and Foundry gets the same text
+// the response names the expansion before get_llm_provider qualifies it, and Foundry gets the text after the provider
 #[rstest]
-#[case::path("*/*", "org/embed")]
-#[case::single_component("*-*", "org-embed")]
+#[case::path("*/*", "azure_ai/deployments/*", "org/embed", "org/embed", "org/embed")]
+#[case::single_component("*-*", "azure_ai/deployments/*", "org-embed", "org-embed", "org-embed")]
+#[case::repeated_prefix("*/*", "azure_ai/azure_ai/*", "org/embed", "org/embed", "org/embed")]
+#[case::environ_literal(
+    "emb-*",
+    "azure_ai/os.environ/*",
+    "emb-key",
+    "azure_ai/os.environ/key",
+    "os.environ/key"
+)]
 #[tokio::test]
-async fn declared_provider_qualifies_fallback(#[case] pattern: &str, #[case] model: &str) {
+async fn declared_provider_qualifies_fallback(
+    #[case] pattern: &str,
+    #[case] backend: &str,
+    #[case] model: &str,
+    #[case] named: &str,
+    #[case] sent: &str,
+) {
     let provider = "custom_llm_provider: azure_ai, ";
-    let backend = "azure_ai/deployments/*";
-    let (headers, sent) = foundry_model(pattern, backend, provider, model).await;
-    assert_eq!(headers["x-litellm-model-name"], model);
-    check_body(&sent, &format!(r#"{{"model":"{model}","input":"hello"}}"#));
+    let (headers, body) = foundry_model(pattern, backend, provider, model).await;
+    assert_eq!(headers["x-litellm-model-name"], named);
+    check_body(&body, &format!(r#"{{"model":"{sent}","input":"hello"}}"#));
 }
 
 #[tokio::test]

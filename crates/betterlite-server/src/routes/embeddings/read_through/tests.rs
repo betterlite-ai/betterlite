@@ -14,14 +14,20 @@ use crate::state::ServerState;
 const SHARED: &str = "- {model_name: emb-*, model_info: {id: shared}, litellm_params: {model: huggingface/org-a/*, api_key: own}}
 - {model_name: emb-*, model_info: {id: shared}, litellm_params: {model: huggingface/org-b/*, api_key: own}}";
 
-#[tokio::test]
-async fn shared_id_expands_each_row() {
-    let state = fixtures::installed(SHARED, SHARED);
+// Unqualifying both templates would leave the same row twice, so each must keep its own registration.
+const DECLARED: &str = "- {model_name: emb-*, model_info: {id: shared}, litellm_params: {model: '*', custom_llm_provider: azure_ai, api_key: own, api_base: 'http://127.0.0.1:1'}}
+- {model_name: emb-*, model_info: {id: shared}, litellm_params: {model: 'azure_ai/*', custom_llm_provider: azure_ai, api_key: own, api_base: 'http://127.0.0.1:1'}}";
+
+// The deployment id, the model name the response reports, the adapter and the model it sends.
+type Picked = (String, String, &'static str, String);
+
+async fn picks(rows: &str, model: &str) -> [Picked; 2] {
+    let state = fixtures::installed(rows, rows);
     let router = state.shared.router.get().unwrap();
     let (view, indexes) = (router.catalog_snapshot(), router.indexes_snapshot());
     let catalog: CatalogView<'_> = (&router, &view, &indexes);
     let lookup = LookupRequest {
-        model: "emb-query",
+        model,
         specific_deployment: false,
         authority: Authority::default(),
     };
@@ -45,26 +51,41 @@ async fn shared_id_expands_each_row() {
         // the adapter sends the provider model, so it must carry this row's own expansion too
         let costs = &server.executor.model_cost;
         let (adapter, expansion) = Adapter::select(&row, costs).unwrap();
-        assert!(matches!(adapter, Adapter::HuggingFace));
+        let label = match adapter {
+            Adapter::Foundry => "foundry",
+            Adapter::Bedrock => "bedrock",
+            Adapter::Sagemaker => "sagemaker",
+            Adapter::HuggingFace => "huggingface",
+        };
         let sent = expansion.to_owned();
-        (row.model_id, row.litellm_model, sent)
+        (row.model_id, row.litellm_model, label, sent)
     };
-    let first = pick(0_usize).await;
-    assert_eq!(
-        first,
-        (
-            "shared".to_owned(),
-            "huggingface/org-a/query".to_owned(),
-            "org-a/query".to_owned()
-        )
-    );
-    let second = pick(1_usize).await;
-    assert_eq!(
-        second,
-        (
-            "shared".to_owned(),
-            "huggingface/org-b/query".to_owned(),
-            "org-b/query".to_owned()
-        )
-    );
+    [pick(0_usize).await, pick(1_usize).await]
+}
+
+fn picked(named: &str, label: &'static str, sent: &str) -> Picked {
+    (
+        "shared".to_owned(),
+        named.to_owned(),
+        label,
+        sent.to_owned(),
+    )
+}
+
+#[tokio::test]
+async fn shared_id_expands_each_row() {
+    let expected = [
+        picked("huggingface/org-a/query", "huggingface", "org-a/query"),
+        picked("huggingface/org-b/query", "huggingface", "org-b/query"),
+    ];
+    assert_eq!(picks(SHARED, "emb-query").await, expected);
+}
+
+#[tokio::test]
+async fn shared_id_qualifies_each_row() {
+    let expected = [
+        picked("azure_ai/embed", "foundry", "embed"),
+        picked("azure_ai/azure_ai/embed", "foundry", "azure_ai/embed"),
+    ];
+    assert_eq!(picks(DECLARED, "emb-azure_ai/embed").await, expected);
 }

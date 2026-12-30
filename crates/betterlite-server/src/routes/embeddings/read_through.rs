@@ -24,7 +24,7 @@ use betterlite_router::simple_shuffle::scoped::select;
 use betterlite_router_ports::router_caches::reads::{CatalogView, CooldownReads};
 
 use super::cached::selected_input_type;
-use super::stepped::declared;
+use super::stepped::expanded;
 use super::vertex::{Selected, Settings, startup_settings};
 use super::wildcard::{self, Source, WildcardError as Refused};
 use super::{Dispatch, EmbeddingState, Hooked, NoRules, TracingCallLog, internal_message, render};
@@ -270,11 +270,11 @@ async fn installed(context: Context<'_>, pool: Pool<'_>, catalog: CatalogView<'_
         Candidates::Single(row) => row.as_ref(),
         Candidates::Pool(_) => open.get(pick_pool(chat, saved, &open)?)?,
     };
-    Some(decode(server, declared(selected, source)))
+    Some(decode(server, selected, source))
 }
 
-fn decode(server: &ServerState, (selected, source): (Spec, Source)) -> Pick {
-    match wildcard::resolved(server, &selected, &source) {
+fn decode(server: &ServerState, selected: &Spec, source: &Source) -> Pick {
+    match expanded(server, selected, source) {
         Ok((row, settings)) => Ok((row, Some(settings))),
         Err(
             error @ (Refused::Provider

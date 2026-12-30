@@ -8,7 +8,6 @@ use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::operation::embedding::{WireResponse, route_error};
 use betterlite_core::routes::CallType;
-use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -35,10 +34,13 @@ use crate::state::ServerState;
 
 use super::cached::{Logged, Served, embedding_attempt};
 use super::failed::{pre_call_failed, step_failure};
-use super::wildcard::Source;
+use super::vertex::Settings;
+use super::wildcard::{self, Source, WildcardError};
 use super::{
     EmbeddingState, StepParts, execute, internal_message, parse_request, read_through, render,
 };
+
+type Resolved = Result<(ChatDeployment, Settings), WildcardError>;
 
 pub(super) struct StepRequest<'req> {
     pub(super) server: Arc<ServerState>,
@@ -224,39 +226,39 @@ pub(super) async fn answered(
     }
 }
 
-// get_llm_provider adds a declared custom_llm_provider unless the expansion starts with it, and wildcard::resolved does so once the template drops that prefix
-pub(super) fn declared(row: &Spec, source: &Source) -> (Spec, Source) {
+// get_llm_provider qualifies the expansion for the adapter while LiteLLM still names it as expanded, so each registration resolves alone
+pub(super) fn expanded(server: &ServerState, row: &Spec, source: &Source) -> Resolved {
     let Source::Pattern(pairs) = source else {
-        return (row.clone(), Source::Direct);
+        return wildcard::resolved(server, row, source);
     };
-    let mut kept = Vec::with_capacity(pairs.len());
     for pair in pairs {
-        let provider = text(&pair.deployment.litellm_params, "custom_llm_provider");
-        // LiteLLM answers 400 for a bare provider name, so its row keeps no registration and decode refuses it
-        if provider.is_some_and(|name| !name.is_empty() && pair.model == name) {
+        let declared = text(&pair.deployment.litellm_params, "custom_llm_provider");
+        let provider = declared.filter(|name| !name.is_empty());
+        // LiteLLM answers 400 for a bare provider name, so that registration never resolves
+        if provider.is_some_and(|name| pair.model == name) {
             continue;
         }
-        kept.push(SelectedDeployment {
-            deployment: unqualified(&pair.deployment),
-            model: pair.model.clone(),
-        });
+        let model = match provider {
+            Some(name)
+                if pair
+                    .model
+                    .split_once('/')
+                    .is_none_or(|(head, _)| head != name) =>
+            {
+                format!("{name}/{}", pair.model)
+            }
+            Some(_) | None => pair.model.clone(),
+        };
+        let deployment = pair.deployment.clone();
+        let alone = Source::Pattern(vec![SelectedDeployment { deployment, model }]);
+        match wildcard::resolved(server, row, &alone) {
+            Err(WildcardError::Unregistered) => {}
+            Ok((mut resolved, settings)) => {
+                pair.model.clone_into(&mut resolved.litellm_model);
+                return Ok((resolved, settings));
+            }
+            Err(error) => return Err(error),
+        }
     }
-    (unqualified(row), Source::Pattern(kept))
-}
-
-fn unqualified(template: &Spec) -> Spec {
-    let mut copy = template.clone();
-    let provider = text(&template.litellm_params, "custom_llm_provider");
-    let stripped = provider.filter(|name| !name.is_empty()).and_then(|name| {
-        let rest = litellm_model(template)
-            .strip_prefix(name)?
-            .strip_prefix('/')?;
-        // a second prefix would stay on the resolved model, so that template keeps the one it names
-        (!rest.starts_with(&format!("{name}/"))).then_some(rest)
-    });
-    if let Some(rest) = stripped {
-        let model = Json::Text(rest.to_owned());
-        copy.litellm_params.insert("model".to_owned(), model);
-    }
-    copy
+    Err(WildcardError::Unregistered)
 }
