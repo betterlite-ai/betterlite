@@ -645,15 +645,20 @@ async fn the_database_row_wins_over_the_registry_for_the_kill_switch() {
     fixture.close_async().await.unwrap();
 }
 
-// docs/deviations/B8647.yaml: the literal make_public path wins over /v1/agents/{agent_id}
+// the gate admits these paths for every method, so the router answers 405 as FastAPI does; make_public's is in docs/deviations/B8647.yaml
 #[rstest]
-#[case::read(Method::GET)]
-#[case::delete(Method::DELETE)]
+#[case::identity_providers(Method::POST, "/v1/agents/identity/providers")]
+#[case::identity_status(Method::DELETE, "/v1/agents/agent-1/identity")]
+#[case::bulk_make_public_read(Method::GET, "/v1/agents/make_public")]
+#[case::bulk_make_public_delete(Method::DELETE, "/v1/agents/make_public")]
 #[tokio::test]
-async fn other_methods_on_the_bulk_make_public_path_answer_405(#[case] method: Method) {
+async fn other_methods_on_the_literal_agent_paths_answer_405(
+    #[case] method: Method,
+    #[case] path: &str,
+) {
     let request = Request::builder()
         .method(method)
-        .uri("/v1/agents/make_public")
+        .uri(path)
         .header(AUTHORIZATION, "Bearer sk-master")
         .body(Body::empty())
         .unwrap();

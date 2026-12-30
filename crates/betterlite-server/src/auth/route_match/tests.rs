@@ -668,6 +668,7 @@ impl Area {
 #[case::mcp_discovery(Area::Agents, "GET", "/v1/mcp/server")]
 #[case::agent_identity_providers(Area::Agents, "GET", "/v1/agents/identity/providers")]
 #[case::agent_identity_status(Area::Agents, "GET", "/v1/agents/agent-1/identity")]
+#[case::agent_identity_other_method(Area::Agents, "POST", "/v1/agents/identity/providers")]
 #[case::llm_api_route(Area::Inference, "POST", "/v1/chat/completions")]
 #[case::resource_route_patterns(Area::Inference, "GET", "/v1/models/gpt-4o")]
 #[case::vector_route(Area::Inference, "GET", "/v1/indexes")]
@@ -682,9 +683,8 @@ fn area_admission(#[case] area: Area, #[case] method: &str, #[case] route: &str)
 }
 
 #[rstest]
-#[case::providers_write("POST", "/v1/agents/identity/providers")]
-#[case::status_delete("DELETE", "/v1/agents/agent-1/identity")]
-#[case::nested_status("GET", "/v1/agents/a/b/identity")]
-fn agent_identity_admission_is_get_on_the_two_paths(#[case] method: &str, #[case] route: &str) {
-    assert!(!Area::Agents.admits(route, method));
+#[case::nested_status("/v1/agents/a/b/identity")]
+#[case::providers_child("/v1/agents/identity/providers/x")]
+fn agent_identity_admission_stops_at_the_two_paths(#[case] route: &str) {
+    assert!(!Area::Agents.admits(route, "GET"));
 }

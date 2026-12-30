@@ -10,7 +10,7 @@ const TOOL_ROUTE_PATTERNS: [&str; 1] = ["/v1/tool/{tool_name:path}"];
 
 const TOOLSET_ROUTES: [&str; 2] = [TOOLSET_PATH, TOOLSET_DETAIL_PATH];
 
-// B4781's identity reads, which LiteLLM's agent management table leaves out
+// B4781's identity reads, which LiteLLM's agent management table leaves out; any method, so the router answers 405 as FastAPI does
 const IDENTITY_ROUTES: [&str; 2] = [
     "/v1/agents/identity/providers",
     "/v1/agents/{agent_id}/identity",
@@ -18,7 +18,7 @@ const IDENTITY_ROUTES: [&str; 2] = [
 
 pub(super) fn admits(route: &str, method: &str) -> bool {
     (route == "/v1/mcp/make_public" && method == "POST")
-        || (method == "GET" && check_route_access(route, &IDENTITY_ROUTES))
+        || check_route_access(route, &IDENTITY_ROUTES)
         || matches!(
             (method, route),
             (
