@@ -6,6 +6,7 @@ use super::support::{
     BreakerTestClock, MemoryStore, TestClock, counter, key, keys, read_keys, read_once, real_store,
     seed, seed_remote, tier, tier_capped, tiers, usage, values,
 };
+use crate::cooldown_state::health::HealthSnapshot;
 use crate::cooldown_state::record::CooldownRecord;
 use crate::routing_read_batch::local::{
     DEFAULT_LOCAL_TTL_SECONDS, DEFAULT_MAX_LAST_READS, DEFAULT_MAX_LOCAL_ENTRIES,
@@ -652,8 +653,11 @@ fn earliest_resident_expires() {
 fn write_prunes_at_the_exact_deadline() {
     let clock = TestClock::new();
     let memory = tier(&clock, Some(10.0_f64), 10.0);
-    seed(&memory, &key("a"), counter(1));
+    let expiring = key("a");
+    seed(&memory, &expiring, counter(1));
     clock.set(10.0_f64);
+    let readable = memory.batch_get(slice::from_ref(&expiring));
+    assert_eq!(readable, [Some(counter(1))]);
     seed(&memory, &key("b"), counter(2));
     assert_eq!(
         memory.batch_get(&keys(&["a", "b"])),
@@ -685,6 +689,25 @@ fn zero_capacities_keep_nothing() {
         1
     );
     assert!(memory.state.lock().unwrap().last_reads.is_empty());
+}
+
+#[test]
+fn health_write_replaces_its_entry() {
+    let mut state = TierState::<HealthSnapshot>::default();
+    let snapshot = key("health");
+    let first = LocalEntry {
+        value: HealthSnapshot::new(),
+        expires_at: 15.0_f64,
+    };
+    state.entries.insert(snapshot.clone(), first);
+    let second = LocalEntry {
+        value: HealthSnapshot::new(),
+        expires_at: 30.0_f64,
+    };
+    state.entries.insert(snapshot.clone(), second);
+    assert_eq!(state.entries.ordered.len(), 1);
+    let kept = state.entries.get(&snapshot).map(|entry| entry.expires_at);
+    assert_eq!(kept, Some(30.0_f64));
 }
 
 fn record_at(timestamp: f64, cooldown_time: f64) -> CooldownRecord {
