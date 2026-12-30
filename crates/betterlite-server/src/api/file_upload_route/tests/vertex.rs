@@ -24,7 +24,7 @@ pub(super) fn balanced(
     env: BTreeMap<String, String>,
 ) -> (Router, Arc<RecordingProxyHooks>) {
     let source = format!(
-        "general_settings: {{master_key: sk-test}}\nlitellm_settings: {{enable_loadbalancing_on_batch_endpoints: true}}\n{rows}"
+        "general_settings: {{master_key: sk-test}}\nlitellm_settings:\n  enable_loadbalancing_on_batch_endpoints: true\n{rows}"
     );
     let state = state_with_entries(&source, env);
     let hooks = Arc::new(RecordingProxyHooks::default());
@@ -43,7 +43,7 @@ fn upload(
     status: &str,
     response: &str,
     bucket: &str,
-    timeout: &str,
+    deadlines: (&str, &str),
     delay: Duration,
 ) -> (Router, Serving) {
     let answer = reply(status, &[("content-type", "application/json")], response);
@@ -55,8 +55,10 @@ fn upload(
             vertex_account("fallback"),
         ),
     ]);
+    let (global, timeout) = deadlines;
     let rows = format!(
-        "model_list:
+        "  {global}
+model_list:
   - model_name: routing-alias
     model_info: {{id: upload-server}}
     litellm_params:
@@ -76,7 +78,13 @@ fn upload(
 
 #[tokio::test]
 async fn balanced_vertex_jsonl() {
-    let (app, server) = upload("200 OK", OBJECT, "gcs_bucket_name", "", Duration::ZERO);
+    let (app, server) = upload(
+        "200 OK",
+        OBJECT,
+        "gcs_bucket_name",
+        ("", ""),
+        Duration::ZERO,
+    );
     let (_, body) = Upload::batch(INPUT.as_bytes()).send(app, 200).await;
     assert_eq!(body["status"], "uploaded");
     assert!(!body.to_string().contains("PRIVATE KEY"));
@@ -98,7 +106,7 @@ async fn balanced_vertex_429() {
         "429 Too Many Requests",
         error,
         "bucket_name",
-        "",
+        ("", ""),
         Duration::ZERO,
     );
     let (_, body) = Upload::batch(INPUT.as_bytes()).send(app, 429).await;
@@ -113,26 +121,41 @@ async fn balanced_vertex_429() {
 }
 
 #[rstest]
-#[case::seconds("timeout: 0.2")]
-#[case::fallback("request_timeout: 0.2")]
-#[case::text("timeout: '0.2'")]
-#[case::text_fallback("request_timeout: '0.2'")]
-#[case::inline_first("timeout: 0.2\n      request_timeout: 30")]
-#[case::named_timeout(
-    "request_timeout: 0.2
-      litellm_credential_name: slow
-credential_list:
-  - credential_name: slow
-    credential_info: {}
-    credential_values: {timeout: 30}"
-)]
+#[case::seconds("", "timeout: 0.2")]
+#[case::fallback("", "request_timeout: 0.2")]
+#[case::text("", "timeout: '0.2'")]
+#[case::text_fallback("", "request_timeout: '0.2'")]
+#[case::inline_first("request_timeout: 30", "timeout: 0.2\n      request_timeout: 30")]
+#[case::named_timeout("", &format!("request_timeout: 0.2\n      {SLOW}"))]
 #[tokio::test]
-async fn balanced_vertex_deadline(#[case] timeout: &str) {
+async fn balanced_vertex_deadline(#[case] global: &str, #[case] timeout: &str) {
+    assert_deadline(global, timeout).await;
+}
+
+#[rstest]
+#[case::router("", "timeout: 0.2", "")]
+#[case::global("request_timeout: 0.2", "", "")]
+#[case::global_first("request_timeout: 0.2", "timeout: 30", "")]
+#[case::zero_inline("", "timeout: 0.2", "timeout: 0")]
+#[case::null_inline("", "timeout: 0.2", "request_timeout: null")]
+#[case::zero_global("request_timeout: 0", "timeout: 0.2", "")]
+#[case::default_params("request_timeout: 0", "default_litellm_params: {timeout: 0.2}", "")]
+#[tokio::test]
+async fn inherited_vertex_deadline(
+    #[case] global: &str,
+    #[case] router_settings: &str,
+    #[case] inline: &str,
+) {
+    let fields = format!("{inline}\n      {SLOW}\nrouter_settings: {{{router_settings}}}");
+    assert_deadline(global, &fields).await;
+}
+
+async fn assert_deadline(global: &str, timeout: &str) {
     let (app, server) = upload(
         "200 OK",
         OBJECT,
         "bucket_name",
-        timeout,
+        (global, timeout),
         Duration::from_secs(1),
     );
     let (_, error) = Upload::batch(INPUT.as_bytes()).send(app, 500).await;
@@ -142,6 +165,28 @@ async fn balanced_vertex_deadline(#[case] timeout: &str) {
         wire.line
             .starts_with("POST /upload/storage/v1/b/inline-bucket/o?")
     );
+    assert_issuer(&wire.head, "inline");
+}
+
+const SLOW: &str = "litellm_credential_name: slow
+credential_list:
+  - credential_name: slow
+    credential_info: {}
+    credential_values: {timeout: 30}";
+
+#[tokio::test]
+async fn package_timeout_wins() {
+    let named = "litellm_credential_name: private
+credential_list:
+  - credential_name: private
+    credential_info: {}
+    credential_values: {timeout: {read: 'Bearer sk-private'}, request_timeout: 'Bearer sk-private'}";
+    let (app, server) = upload("200 OK", OBJECT, "bucket_name", ("", named), Duration::ZERO);
+    let (logs, _guard) = capture_logs(tracing::Level::ERROR);
+    let (_, body) = Upload::batch(INPUT.as_bytes()).send(app, 200).await;
+    assert_eq!(body["status"], "uploaded");
+    assert!(!format!("{body} {}", logs.contents()).contains("sk-private"));
+    let wire = finish(server).await.unwrap();
     assert_issuer(&wire.head, "inline");
 }
 
@@ -162,8 +207,7 @@ async fn unresolved_upload_provider() {
 
 #[rstest]
 #[case::headers("extra_headers", "'Bearer sk-private'")]
-#[case::timeout("timeout", "{read: 'Bearer sk-private'}")]
-#[case::fallback("request_timeout", "'Bearer sk-private'")]
+#[case::fallback("request_timeout", "{read: 'Bearer sk-private'}")]
 #[tokio::test]
 async fn private_option_error(#[case] field: &str, #[case] value: &str) {
     let rows = format!(

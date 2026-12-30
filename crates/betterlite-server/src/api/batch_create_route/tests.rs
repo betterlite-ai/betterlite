@@ -20,6 +20,8 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_core::api::file_routing_ids::routing::get_original_file_id;
 use betterlite_error::rate_limit::{ProxyRateLimitError, ProxyRateLimitErrorInit};
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router_ports::proxy_router::{parts::RouterParts, router::ProxyRouter};
 use rstest::rstest;
@@ -30,6 +32,7 @@ use tower::ServiceExt as _;
 
 mod private_team_batches;
 
+use super::access::upload_timeout;
 use super::{BatchCreateRouteState, create};
 use crate::auth_context::testing::caller_through_key_stage;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
@@ -422,6 +425,28 @@ pub(in crate::api) fn assert_issuer(headers: &str, identity: &str) {
         .unwrap();
     let fields = serde_json::from_slice::<JsonValue>(&claims).unwrap();
     assert_eq!(fields["iss"], format!("{identity}@example.com"));
+}
+
+#[rstest]
+#[case::package("", "", "6000")]
+#[case::environment("router_settings: {timeout: 30}", "0.2", "0.2")]
+#[case::explicit_default("router_settings: {timeout: 0.2}", "6000", "6000")]
+#[case::config("litellm_settings: {request_timeout: 7}", "30", "7")]
+#[case::zero_router("router_settings: {timeout: 0}", "", "6000")]
+#[case::package_first("router_settings: {default_litellm_params: {timeout: 5}}", "", "6000")]
+fn inherited_upload_seconds(#[case] source: &str, #[case] env: &str, #[case] expected: &str) {
+    let settings = ConfigLoader {
+        lookup: BTreeMap::from([("REQUEST_TIMEOUT".to_owned(), env.to_owned())]),
+    }
+    .load(&format!(
+        "general_settings: {{master_key: sk-test}}\n{source}"
+    ))
+    .unwrap();
+    let mut params = JsonObject::new();
+    params.insert("timeout".to_owned(), Json::Text(String::new()));
+    params.insert("request_timeout".to_owned(), Json::Null);
+    let deadline = upload_timeout(&params, &settings.sections.routing_timeouts);
+    assert_eq!(deadline, Json::Text(expected.to_owned()));
 }
 
 #[derive(Deserialize)]

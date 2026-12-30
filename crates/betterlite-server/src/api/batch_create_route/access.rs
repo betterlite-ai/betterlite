@@ -4,6 +4,7 @@ use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_auth::auth_model_lists::wildcard::ExpansionContext;
 use betterlite_config::sections::batch_route_support::Settings as FallbackSettings;
+use betterlite_config::sections::routing_timeouts::Settings as TimeoutSettings;
 use betterlite_core::api::batch_route_support::fallback::check_fallback_unservable;
 use betterlite_core::api::executed_batch_input::row::batch_error;
 use betterlite_core::api::file_credentials::routing::{
@@ -28,13 +29,6 @@ use crate::api::fine_tuning_routes::ports::TuningError;
 use crate::routes::file_content::InstalledCatalog;
 use crate::state::shared::Shared;
 use crate::state::{ServerState, request_setup};
-
-const VERTEX_TARGET: [&str; 4] = [
-    "api_base",
-    "vertex_project",
-    "vertex_location",
-    "vertex_credentials",
-];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::api) enum CredentialUse {
@@ -116,6 +110,7 @@ impl ModelAccess {
         principal: &Principal,
         model: &str,
         resolution: &ResolutionContext<'_>,
+        timeouts: &TimeoutSettings,
     ) -> Result<JsonObject, TuningError> {
         let installed = self.catalog.current();
         authorize_model_for_key(installed.as_deref(), &self.grants, model, principal)
@@ -130,9 +125,7 @@ impl ModelAccess {
         let provider = upload_provider(&params, &row.model, resolution)?;
         params.insert("custom_llm_provider".to_owned(), Json::Text(provider));
         params.insert("model".to_owned(), Json::Text(row.model));
-        if let Some(deadline) = params.get("request_timeout").cloned() {
-            params.entry("timeout".to_owned()).or_insert(deadline);
-        }
+        params.insert("timeout".to_owned(), upload_timeout(&params, timeouts));
         self.fill_missing(&mut params)?;
         params.shift_remove(SLOT);
         CredentialParams::project(&params).map_err(|error| raised(&error, None))?;
@@ -188,7 +181,7 @@ impl ModelAccess {
         provider: &str,
         data: &JsonObject,
     ) -> Result<ProviderArgs, TuningError> {
-        let snapshot = CredentialSnapshot::default();
+        let snapshot = CredentialSnapshot::new(Vec::new());
         let expansion = ExpansionContext {
             providers: &NoProviders,
             credentials: &snapshot,
@@ -214,9 +207,10 @@ impl ModelAccess {
             if let Some(Json::Text(value)) = fields.shift_remove("api_key") {
                 key = Some(SecretString::from(value));
             }
-            for field in VERTEX_TARGET {
-                args.shift_remove(field);
-            }
+            args.shift_remove("api_base");
+            args.shift_remove("vertex_project");
+            args.shift_remove("vertex_location");
+            args.shift_remove("vertex_credentials");
             let _snapshot = prepare_data_with_credentials(&mut args, &fields, None, false);
         }
         if let Some(Json::Text(value)) = args.shift_remove("api_key") {
@@ -260,4 +254,26 @@ fn upload_provider(
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| inferred.provider.slug());
     Ok(provider.to_owned())
+}
+
+pub(super) fn upload_timeout(params: &JsonObject, settings: &TimeoutSettings) -> Json {
+    for field in ["timeout", "request_timeout"] {
+        match params.get(field) {
+            None | Some(Json::Null) => {}
+            Some(Json::Number(number)) if number.as_f64() == Some(0.0_f64) => {}
+            Some(Json::Text(text)) if text.is_empty() => {}
+            Some(value) => return value.clone(),
+        }
+    }
+    let global = settings.global;
+    [
+        global.explicitly_set.then_some(global.seconds),
+        settings.router.timeout,
+        Some(global.seconds),
+        settings.router.default_timeout,
+    ]
+    .into_iter()
+    .flatten()
+    .find(|seconds| *seconds != 0.0_f64)
+    .map_or(Json::Null, |seconds| Json::Text(seconds.to_string()))
 }

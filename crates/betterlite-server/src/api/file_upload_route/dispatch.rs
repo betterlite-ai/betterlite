@@ -193,8 +193,9 @@ impl RouterFileCreate<(), ()> for Balance<'_> {
         request: &UploadInput<(), ()>,
     ) -> Result<FileObject, Failure> {
         let access = ModelAccess::new(self.0.server);
+        let timeouts = &self.0.server.config.sections.routing_timeouts;
         let mut credentials = access
-            .upload_params(self.0.principal, model, self.1.resolution)
+            .upload_params(self.0.principal, model, self.1.resolution, timeouts)
             .await
             .map_err(|issue| match issue {
                 TuningError::Proxy(proxy) => Failure::Proxy(proxy),
