@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::mem;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use axum::http::StatusCode;
@@ -100,7 +100,7 @@ impl CallbackLogger for Recorder {
     fn log_failure_event(&self, event: &LoggerEvent) -> Result<(), LoggerError> {
         self.0
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .push(Delivery::SyncFailure(Arc::new(event.clone())));
         Ok(())
     }
