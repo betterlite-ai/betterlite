@@ -19,10 +19,9 @@ use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::mock::chat::Rates;
 use betterlite_error::error::class_message;
 use betterlite_http::error::HttpError;
-use betterlite_models::billed_tokens::BilledTokenError;
-use betterlite_models::decisions::Json;
 use betterlite_models::request_pricing::register::CustomPricingRequest;
 use betterlite_models::tool_signals::kwargs::get_web_search_options;
+use betterlite_models::{billed_tokens::BilledTokenError, decisions::Json};
 use betterlite_models::{price_fields::PriceFields, source::CatalogStore};
 use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError;
 use betterlite_streaming::provider_chunk_decode::wrapper::WrapperError;
@@ -560,15 +559,17 @@ async fn retained_prices_follow_the_billed_entry(
 #[case::below_the_limit((MAX_REGISTERED_PRICES.saturating_sub(1), "gpt-4o", 0, true))]
 #[case::new_key_when_full((MAX_REGISTERED_PRICES, "gpt-4o", 0, false))]
 #[case::known_key_when_full((MAX_REGISTERED_PRICES, "filler-0", 0, true))]
-#[case::growth_within_the_bytes((0, "gpt-4o", MAX_REGISTERED_BYTES.saturating_sub(1024), true))]
-#[case::growth_past_the_bytes((0, "gpt-4o", MAX_REGISTERED_BYTES, false))]
+#[case::growth_to_the_bytes((0, "gpt-4o", MAX_REGISTERED_BYTES, true))]
+#[case::growth_past_the_bytes((0, "gpt-4o", MAX_REGISTERED_BYTES.saturating_add(1), false))]
 #[tokio::test]
 async fn full_registry_refuses_only_a_new_key(#[case] case: (usize, &str, usize, bool)) {
-    let (filled, model, padding, kept) = case;
+    let (filled, model, size, kept) = case;
     let (pricing, kwargs) = (RetainedPricing::default(), request(&format!("{{{PAIR}}}")));
     let fillers = (0..filled).map(|index| (format!("openai/filler-{index}"), JsonObject::new()));
+    let text = format!(r#"{{{PAIR},"litellm_provider":"openai","note":""}}"#);
+    let padding = size.saturating_sub(serde_json::to_vec(&request(&text)).unwrap().len());
     let note = JsonObject::from([(String::from("note"), Json::Text("x".repeat(padding)))]);
-    let grown = (padding > 0).then(|| (format!("openai/{model}"), note));
+    let grown = (size > 0).then(|| (format!("openai/{model}"), note));
     pricing.entries.lock().unwrap().extend(fillers.chain(grown));
     let entry = CustomPricingRequest {
         model,

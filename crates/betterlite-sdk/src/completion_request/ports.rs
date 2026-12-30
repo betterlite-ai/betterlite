@@ -158,9 +158,6 @@ impl PricingRegistration for RetainedPricing {
         let size =
             |value: &JsonObject| serde_json::to_vec(value).map_or(usize::MAX, |text| text.len());
         let limit = MAX_REGISTERED_BYTES;
-        if size(&entry) > limit {
-            return Err(PricingFailure::TooLarge { limit });
-        }
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         if entries.len() >= MAX_REGISTERED_PRICES && !entries.contains_key(&key) {
             let limit = MAX_REGISTERED_PRICES;
