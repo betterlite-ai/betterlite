@@ -41,7 +41,7 @@ mod deps {
         use super::server_state;
         use crate::app::pass_through::routes::deps::PassThroughState;
         use crate::app::pass_through::routes::deps::handler::websocket;
-        use crate::app::pass_through::routes::deps::runtime::stop_worker;
+        use crate::app::pass_through::routes::deps::runtime::{stop_worker, worker_settings};
         use crate::budget_services::BudgetReleaser;
 
         #[derive(Default)]
@@ -170,6 +170,20 @@ mod deps {
             drop(guard);
             let written = read_to_string(log.path()).unwrap();
             assert_eq!(written.contains("stopped before its queue drained"), warned);
+        }
+
+        #[rstest]
+        #[case::unset(None, Some(Duration::from_secs(5)))]
+        #[case::empty(Some(""), Some(Duration::from_secs(5)))]
+        #[case::seconds(Some(" 2.5 "), Some(Duration::from_millis(2500)))]
+        #[case::negative(Some("-1"), Some(Duration::ZERO))]
+        #[case::unbounded(Some("inf"), Some(Duration::MAX))]
+        #[case::not_a_number(Some("soon"), None)]
+        fn drain_follows_clear_queue(#[case] text: Option<&str>, #[case] drain: Option<Duration>) {
+            let set = text.map(|value| ("MAX_TIME_TO_CLEAR_QUEUE".to_owned(), value.to_owned()));
+            let environment = set.into_iter().collect();
+            let built = worker_settings(WorkerSettings::default(), &environment);
+            assert_eq!(built.ok().map(|settings| settings.shutdown_drain), drain);
         }
 
         #[tokio::test]

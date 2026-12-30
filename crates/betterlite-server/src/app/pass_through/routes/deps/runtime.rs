@@ -12,7 +12,7 @@ use betterlite_logging::logging_pre_post::env::{DebugSettings, GlobalFlags};
 use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_logging::logging_service_events::wiring::LoggingWiring;
 use betterlite_logging::passthrough_stream_lifecycle::ports::StreamLoggingJob;
-use betterlite_logging::worker::LoggingWorker;
+use betterlite_logging::worker::{LoggingWorker, WorkerSettings};
 use betterlite_models::price_lookup::{PriceLookup, PriceRecord, PricedModel};
 use betterlite_provider::pricing::grounding::ProviderFormulas;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
@@ -77,6 +77,10 @@ struct Counters {
 // how often the drain waiter looks for the outbound tracker's close
 const CLOSE_POLL: Duration = Duration::from_millis(100);
 
+// litellm/constants.py L641: LiteLLM's exit flush of the queued logging jobs stops after this many seconds
+const CLEAR_QUEUE_VARIABLE: &str = "MAX_TIME_TO_CLEAR_QUEUE";
+const DEFAULT_CLEAR_QUEUE: Duration = Duration::from_secs(5);
+
 // Everything the runtime inputs take that can fail, built before the inputs are filled.
 struct Built {
     service: Arc<CostService<ProviderFormulas>>,
@@ -137,6 +141,31 @@ pub fn stop_worker<Owner: Send + Sync + 'static>(
     let _task = tracker.spawn_on(waiter, &handle);
 }
 
+// the stream worker drains as long as LiteLLM's exit flush, so the default fits the 5 s outbound wait
+pub fn worker_settings(
+    base: WorkerSettings,
+    environment: &BTreeMap<String, String>,
+) -> Result<WorkerSettings, DepsError> {
+    let set = environment
+        .get(CLEAR_QUEUE_VARIABLE)
+        .filter(|value| !value.is_empty());
+    let drain = match set {
+        None => DEFAULT_CLEAR_QUEUE,
+        Some(text) => {
+            let seconds = text.trim().parse::<f64>().map_err(DepsError::ClearQueue)?;
+            // LiteLLM's float comparison: below zero stops at once, inf or nan never stops
+            if seconds.is_sign_negative() {
+                Duration::ZERO
+            } else {
+                Duration::try_from_secs_f64(seconds).unwrap_or(Duration::MAX)
+            }
+        }
+    };
+    let mut settings = base;
+    settings.shutdown_drain = drain;
+    Ok(settings)
+}
+
 fn built(state: &Arc<ServerState>) -> Result<Built, DepsError> {
     let shared = &state.shared;
     let privacy = state.config.sections.logging_privacy;
@@ -150,8 +179,9 @@ fn built(state: &Arc<ServerState>) -> Result<Built, DepsError> {
     let sts = sts_kwargs(&shared.environment).map_err(|error| DepsError::Sts(Box::new(error)))?;
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
         .map_err(|error| DepsError::Redaction(Box::new(error)))?;
+    let settings = worker_settings(wiring.worker_settings, &shared.environment)?;
     // the worker starts its tasks, so it starts only once nothing after it can fail
-    let worker = LoggingWorker::start(wiring.worker_settings)
+    let worker = LoggingWorker::start(settings)
         .map(Arc::new)
         .map_err(|error| DepsError::Worker(Box::new(error)))?;
     Ok(Built {

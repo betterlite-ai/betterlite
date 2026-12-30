@@ -9,6 +9,7 @@ pub mod writes;
 
 use std::collections::BTreeMap;
 use std::future::ready;
+use std::num::ParseFloatError;
 use std::sync::{Arc, PoisonError};
 
 use async_trait::async_trait;
@@ -63,6 +64,8 @@ pub enum DepsError {
     Tokenizer,
     #[error("the stream logging worker did not start")]
     Worker(#[source] Box<WorkerError>),
+    #[error("MAX_TIME_TO_CLEAR_QUEUE is not a number")]
+    ClearQueue(#[source] ParseFloatError),
     #[error("the failure logging runtime could not be built")]
     Failure(#[source] Box<SuccessInputsError>),
     #[error("the LLM pass-through pipeline could not be built")]
