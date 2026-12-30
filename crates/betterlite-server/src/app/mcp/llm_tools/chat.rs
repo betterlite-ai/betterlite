@@ -27,11 +27,12 @@ use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::completion_call::{error::CompletionCallError, ports::McpLoopRunner};
 use betterlite_sdk::completion_request::call::PreparedCall;
 use betterlite_sdk::mcp_loop::{GatewayCaller, PortRunner, gateway_context};
-use futures_util::{StreamExt as _, TryStreamExt as _, stream::iter};
+use futures_util::stream::{iter, try_unfold};
+use futures_util::{StreamExt as _, TryStreamExt as _};
 use http::HeaderMap;
 use indexmap::IndexMap;
 use std::time::{Duration, Instant};
-use std::{fmt::Display, future::ready, sync::Arc};
+use std::{fmt::Display, sync::Arc};
 type Runner = PortRunner<McpLlmTools<Json>>;
 #[derive(Clone)]
 pub(crate) struct ChatMcpCall {
@@ -177,23 +178,26 @@ impl CompletionTransport for ChatMcpCall {
             let mut chunks = response.response.bytes_stream();
             let mut parser = SseParser::default();
             while let Some(chunk) = chunks.next().await {
-                let events = chunk
+                yield chunk
                     .map_err(|source| ChatError::Http { source: TransportError::sending(source) })
                     .and_then(|bytes| parser.push(&bytes).map_err(|error| {
                         tracing::warn!(%error, "MCP provider SSE decode failed");
                         ChatError::TooLarge
-                    }));
-                let failed = events.is_err();
-                yield events.map_err(ChatMcpError::from);
-                if failed { return; }
+                    }))
+                    .map_err(ChatMcpError::from);
             }
             yield Ok(parser.finish());
         };
-        let stream = batches
+        let frames = batches
             .map_ok(|batch| iter(batch.into_iter().map(Ok::<_, ChatMcpError>)))
             .try_flatten()
-            .take_while(|item| ready(!matches!(item, Ok(data) if data.as_slice() == b"[DONE]")))
-            .and_then(|data| ready(serde_json::from_slice(&data).map_err(ChatMcpError::from)));
+            .boxed();
+        let stream = try_unfold(frames, |mut frames| async move {
+            let batch = frames.try_next().await?;
+            let payload = batch.as_deref().filter(|data| *data != b"[DONE]");
+            let decoded = payload.map(serde_json::from_slice).transpose()?;
+            Ok(decoded.map(|chunk| (chunk, frames)))
+        });
         Ok(Reply::Stream(stream.boxed()))
     }
 }
