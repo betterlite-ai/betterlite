@@ -1,4 +1,4 @@
-# The Routing Groups tab reads /router/settings and /router/fields, then saves the whole routing_groups list through /config/update on every add, edit and delete: the trimmed group_name, the models, the strategy and routing_strategy_args parsed from the JSON field or null, with no model_priorities key outside a priority group. Groups the submission did not touch go back as the read returned them, without the null routing_strategy_args the stored row dropped. A delete is a save of the remaining list, and the last delete saves []. Each save is applied to the router before it answers, so the next /router/settings read lists current_values.routing_groups as saved.
+# The Routing Groups tab reads /router/settings and /router/fields, then saves the whole routing_groups list through /config/update on every add, edit and delete: the trimmed group_name, the models, the strategy and routing_strategy_args parsed from the JSON field or null, with no model_priorities key outside a priority group. Only latency-based-routing and usage-based-routing keep parsed args, and a blank args field sends null. Groups the submission did not touch go back as the read returned them, without the null routing_strategy_args the stored row dropped. A delete is a save of the remaining list, and the last delete saves []. Each save is applied to the router before it answers, so the next /router/settings read lists current_values.routing_groups as saved.
 name: ui-routing-settings-routing-groups-add-edit-delete
 config: |
   general_settings:
@@ -65,6 +65,45 @@ steps:
           routing_groups:
             - {group_name: fast-lane, models: [route-fast], routing_strategy: least-busy, routing_strategy_args: null}
             - {group_name: smart-lane, models: [route-smart], routing_strategy: latency-based-routing, routing_strategy_args: {lowest_latency_buffer: 0.3, ttl: 90}}
+    compare: *same
+  - request: {method: GET, path: *settings, headers: *admin, body: null}
+    compare: *same
+  # edit: fast-lane moves to latency-based-routing with its args field blank, so its args go as null
+  - request:
+      method: POST
+      path: *update
+      headers: *admin
+      body:
+        router_settings:
+          routing_groups:
+            - {group_name: fast-lane, models: [route-fast], routing_strategy: latency-based-routing, routing_strategy_args: null}
+            - {group_name: smart-lane, models: [route-smart], routing_strategy: latency-based-routing, routing_strategy_args: {lowest_latency_buffer: 0.3, ttl: 90}}
+    compare: *same
+  - request: {method: GET, path: *settings, headers: *admin, body: null}
+    compare: *same
+  # edit: smart-lane moves to usage-based-routing, the other strategy that keeps parsed args
+  - request:
+      method: POST
+      path: *update
+      headers: *admin
+      body:
+        router_settings:
+          routing_groups:
+            - {group_name: fast-lane, models: [route-fast], routing_strategy: latency-based-routing}
+            - {group_name: smart-lane, models: [route-smart], routing_strategy: usage-based-routing, routing_strategy_args: {ttl: 60}}
+    compare: *same
+  - request: {method: GET, path: *settings, headers: *admin, body: null}
+    compare: *same
+  # edit: fast-lane goes back to least-busy
+  - request:
+      method: POST
+      path: *update
+      headers: *admin
+      body:
+        router_settings:
+          routing_groups:
+            - {group_name: fast-lane, models: [route-fast], routing_strategy: least-busy, routing_strategy_args: null}
+            - {group_name: smart-lane, models: [route-smart], routing_strategy: usage-based-routing, routing_strategy_args: {ttl: 60}}
     compare: *same
   - request: {method: GET, path: *settings, headers: *admin, body: null}
     compare: *same
