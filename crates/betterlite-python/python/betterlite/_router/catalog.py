@@ -185,7 +185,7 @@ class RouterCatalog(RouterDeployments):
 
     def delete_deployment(self, id: str) -> Deployment | None:  # noqa: A002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10183
         with native_errors():
-            return self._edited(self._catalog.delete_deployment(json.dumps(id)), deleted=True)
+            return self._edited(self._catalog.delete_deployment(json.dumps(id)))
 
     def get_model_info(self, id: str) -> dict[str, JsonValue] | None:  # noqa: A002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10802
         with native_errors():

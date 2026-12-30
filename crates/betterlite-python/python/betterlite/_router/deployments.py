@@ -13,13 +13,8 @@ from betterlite._native import NativeRouterCatalog
 from betterlite._provider.lookup import inferred_provider
 from betterlite._router import settings
 from betterlite._router.calls import native_errors
-from betterlite.types.router import (
-    CatalogRow,
-    Deployment,
-    PatternIndex,
-    RouterModelGroupAliasItem,
-    RoutingGroup,
-)
+from betterlite._router_types import Deployment, RouterModelGroupAliasItem, RoutingGroup
+from betterlite.types.router import CatalogRow, PatternIndex
 
 _Rows: TypeAlias = list[dict[str, JsonValue]]
 _Catalog: TypeAlias = tuple[list[CatalogRow], set[str], dict[str, JsonValue]]
@@ -39,7 +34,7 @@ def _alias_target(item: str | RouterModelGroupAliasItem) -> str:
     match item:
         case str():
             return item
-        case object():
+        case Mapping():
             return item["model"]
 
 
@@ -69,6 +64,14 @@ def _rank(pattern: str) -> tuple[int, int]:
     return len(pattern), complexity
 
 
+def _team(row: CatalogRow) -> tuple[str, str] | None:
+    info = row["model_info"]
+    team, public = info.get("team_id"), info.get("team_public_model_name")
+    if team is None or public is None:
+        return None
+    return str(team), str(public)
+
+
 def _winning_rows(index: PatternIndex, name: str) -> list[CatalogRow]:
     for pattern, rows in index.patterns.items():
         if re.match(pattern, name):
@@ -81,12 +84,11 @@ def _winning_rows(index: PatternIndex, name: str) -> list[CatalogRow]:
 
 
 def _drop_patterns(index: PatternIndex, key: str) -> None:
-    for pattern, entries in tuple(index.patterns.items()):
-        kept = [row for row in entries if row["model_info"]["id"] != key]
-        if kept:
-            index.patterns[pattern] = kept
-        else:
-            del index.patterns[pattern]
+    index.patterns = {
+        pattern: kept
+        for pattern, rows in index.patterns.items()
+        if (kept := [row for row in rows if row["model_info"]["id"] != key])
+    }
 
 
 def _restore(rows: _Rows, sources: list[CatalogRow]) -> None:
@@ -108,29 +110,38 @@ class RouterDeployments:
 
     def _init_rows(self, rows: list[CatalogRow]) -> None:
         self.model_list = rows
+        self.provider_default_deployment_ids: list[str] = []
         # Native startup consumes the environment restriction once it matches.
         self._retained = any("supported_environments" in row["model_info"] for row in rows)
-        self.model_id_to_deployment_index_map = {
-            str(row["model_info"]["id"]): index for index, row in enumerate(rows)
-        }
+
+    def _index_rows(self, rows: list[CatalogRow]) -> None:
+        names: dict[str, list[int]] = {}
+        teams: dict[tuple[str, str], list[int]] = {}
+        for i, row in enumerate(rows):
+            if name := row["model_name"]:
+                names.setdefault(name, []).append(i)
+            if (key := _team(row)) is not None:
+                teams.setdefault(key, []).append(i)
+        self.model_name_to_deployment_indices = names
+        self.team_model_to_deployment_indices = teams
+        self.team_public_model_names = frozenset(name for _, name in teams)
+        self.model_list = rows
         self._groups = None
 
     def _register_patterns(self, row: CatalogRow) -> None:
         if "*" in row["model_name"]:
             self.pattern_router.add(row["model_name"], row)
-        info = row["model_info"]
-        match info.get("team_id"), info.get("team_public_model_name"):
-            case str() as team, str() as public if "*" in public:
-                self.team_pattern_routers.setdefault(team, PatternIndex()).add(public, row)
-            case object():
-                pass
+            self.provider_default_deployment_ids.append(str(row["model_info"]["id"]))
+        if (key := _team(row)) is not None and "*" in key[1]:
+            team, public = key
+            self.team_pattern_routers.setdefault(team, PatternIndex()).add(public, row)
 
     def _sort_patterns(self) -> None:
         for index in (self.pattern_router, *self.team_pattern_routers.values()):
             ordered = sorted(index.patterns, key=_rank, reverse=True)
             index.patterns = {key: index.patterns[key] for key in ordered}
 
-    def _edited(self, answer: str, *, deleted: bool = False) -> Deployment | None:
+    def _edited(self, answer: str, submitted: Deployment | None = None) -> Deployment | None:
         changed = _DEPLOYMENT.validate_json(answer)
         if changed is None:
             return None
@@ -144,17 +155,25 @@ class RouterDeployments:
             for other, position in ids.items():
                 if position > removed:
                     ids[other] = position - 1
-            for index in (self.pattern_router, *self.team_pattern_routers.values()):
+            _drop_patterns(self.pattern_router, key)
+            for team, index in tuple(self.team_pattern_routers.items()):
                 _drop_patterns(index, key)
-            if deleted:
+                if not index.patterns:
+                    del self.team_pattern_routers[team]
+            if submitted is None:
                 changed = Deployment.model_validate(previous)
-        if not deleted:
+        if submitted is not None:
+            # The native spec mirrors prices from parameters, even on a model_info-only edit.
+            row = rows[-1]
+            info = submitted.model_info.model_dump(mode="json", exclude_none=True)
+            self._retained |= info != row["model_info"]
+            row["model_info"] = info
+            changed = Deployment.model_validate(row)
             ids[key] = len(retained)
-            retained.append(rows[-1])
-            self._register_patterns(rows[-1])
+            retained.append(row)
+            self._register_patterns(row)
             self._sort_patterns()
-        self.model_list = retained
-        self._groups = None
+        self._index_rows(retained)
         return changed
 
     def set_model_list(self, model_list: Sequence[Mapping[str, CallValue]]) -> None:
@@ -162,7 +181,11 @@ class RouterDeployments:
         with native_errors():
             self._catalog.set_model_list(json.dumps(JSON_OBJECT.validate_json(text)["model_list"]))
             rows, self.model_names, _ = _CATALOG.validate_json(self._catalog.attributes())
-            self._init_rows(rows)
+            self._retained = False
+            self._index_rows(rows)
+            self.model_id_to_deployment_index_map = {
+                str(row["model_info"]["id"]): i for i, row in enumerate(rows)
+            }
             self.pattern_router, self.team_pattern_routers = PatternIndex(), {}
             for row in rows:
                 self._register_patterns(row)
@@ -172,7 +195,7 @@ class RouterDeployments:
     def add_deployment(self, deployment: Deployment) -> Deployment | None:
         with native_errors():
             payload = deployment.model_dump_json(exclude_none=True)
-            return self._edited(self._catalog.add_deployment(payload))
+            return self._edited(self._catalog.add_deployment(payload), deployment)
 
     def get_deployment(self, model_id: str) -> Deployment | None:
         position = self.model_id_to_deployment_index_map.get(model_id)
@@ -183,20 +206,20 @@ class RouterDeployments:
     def upsert_deployment(self, deployment: Deployment) -> Deployment | None:
         key = deployment.model_info.id
         previous = self.get_deployment(key) if key is not None else None
-        if (
+        same_target = (
             previous is not None
             and previous.model_name == deployment.model_name
             and previous.litellm_params == deployment.litellm_params
-            and previous.model_info == deployment.model_info
-        ):
+        )
+        if previous is not None and same_target and previous.model_info == deployment.model_info:
             return None
         payload = deployment.model_dump_json(exclude_none=True)
         with native_errors():
-            changed = self._edited(self._catalog.upsert_deployment(payload))
-            if changed is None and previous is not None:
-                # Removing only the consumed restriction still moves the deployment to the end.
+            changed = self._edited(self._catalog.upsert_deployment(payload), deployment)
+            if changed is None and same_target:
+                # Changes visible only in Python still move the deployment to the end.
                 self._catalog.delete_deployment(json.dumps(key))
-                return self._edited(self._catalog.add_deployment(payload))
+                return self._edited(self._catalog.add_deployment(payload), deployment)
             return changed
 
     def _sync_aliases(self) -> _Aliases:
@@ -208,11 +231,9 @@ class RouterDeployments:
     def _named_sources(
         self, name: str, team: str | None, concrete: _Sources, virtual: _Sources,
     ) -> list[CatalogRow]:
-        public = [
-            row for row in self.model_list
-            if team is not None and row["model_info"].get("team_id") == team
-            and row["model_info"].get("team_public_model_name") == name
-        ]
+        teams = self.team_model_to_deployment_indices
+        indices = teams.get((team, name)) if team is not None else None
+        public: list[CatalogRow] = [] if indices is None else [self.model_list[i] for i in indices]
         if not public and name in concrete:
             public = [
                 row for row in concrete[name]
@@ -230,10 +251,10 @@ class RouterDeployments:
     def _restore_metadata(
         self, rows: _Rows, aliases: _Aliases, name: str | None, team: str | None,
     ) -> None:
-        concrete: _Sources = {}
-        for row in self.model_list:
-            if row["model_name"]:
-                concrete.setdefault(row["model_name"], []).append(row)
+        concrete = {
+            key: [self.model_list[i] for i in indices]
+            for key, indices in self.model_name_to_deployment_indices.items()
+        }
         settings_view = JSON_OBJECT.validate_json(self._snapshot())
         groups = _GROUPS.validate_python(settings_view["routing_groups"])
         virtual = _virtual_rows(concrete, groups, aliases)
