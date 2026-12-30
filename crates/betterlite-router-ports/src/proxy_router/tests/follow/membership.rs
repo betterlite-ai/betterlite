@@ -85,13 +85,9 @@ fn routes_wild(router: &ProxyRouter, model: &str) {
     "model_info":{"id":"custom","input_cost_per_token":4}}]"#, 3)]
 fn follow_inferred_azure(#[case] entries: &str, #[case] rate: u64) {
     let router = build(entries, MISTRAL);
-    swap(
-        &router,
-        r#"{
-        "azure/x":{"litellm_provider":"openai","mode":"chat","cache_read_input_token_cost":2},
-        "openai/azure/x":{"litellm_provider":"openai","mode":"chat","cache_read_input_token_cost":3}
-    }"#,
-    );
+    let raw = r#"{"azure/x":{"litellm_provider":"openai","mode":"chat","cache_read_input_token_cost":2},
+        "openai/azure/x":{"litellm_provider":"openai","mode":"chat","cache_read_input_token_cost":3}}"#;
+    swap(&router, raw);
     let custom = registered(&router, "custom");
     assert_eq!(custom[CACHE], number(rate));
     assert_eq!(price(&custom), Decimal::from(4_u32));
@@ -105,13 +101,9 @@ fn follow_inferred_azure(#[case] entries: &str, #[case] rate: u64) {
 #[test]
 fn follow_bare_mistral() {
     let router = build(AZURE, "{}");
-    swap(
-        &router,
-        r#"{
-        "x":{"litellm_provider":"mistral","mode":"chat"},
-        "azure/x":{"litellm_provider":"azure","mode":"chat","cache_read_input_token_cost":5}
-    }"#,
-    );
+    let raw = r#"{"x":{"litellm_provider":"mistral","mode":"chat"},
+        "azure/x":{"litellm_provider":"azure","mode":"chat","cache_read_input_token_cost":5}}"#;
+    swap(&router, raw);
     let costs = router.costs();
     assert!(costs.snapshot.catalog.metadata("mistral/x").is_none());
     assert!(costs.providers.catalog.metadata("mistral/x").is_none());
@@ -270,13 +262,9 @@ fn follow_declared_azure_price() {
         "model_info":{"id":"custom","input_cost_per_token":4}}]"#,
         MISTRAL,
     );
-    swap(
-        &router,
-        r#"{
-        "azure/x":{"litellm_provider":"azure","mode":"chat","cache_read_input_token_cost":6},
-        "azure/azure/x":{"litellm_provider":"azure","mode":"chat","cache_read_input_token_cost":7}
-    }"#,
-    );
+    let raw = r#"{"azure/x":{"litellm_provider":"azure","mode":"chat","cache_read_input_token_cost":6},
+        "azure/azure/x":{"litellm_provider":"azure","mode":"chat","cache_read_input_token_cost":7}}"#;
+    swap(&router, raw);
     assert_eq!(registered(&router, "custom")[CACHE], number(6));
     assert_eq!(registered(&router, "azure/azure/x")[CACHE], number(7));
     assert!(router.model_info("azure/x", None).is_none());
@@ -352,15 +340,10 @@ fn follow_overlap_registration() {
 #[test]
 fn follow_overlap_defaults() {
     let router = build(AZURE, MISTRAL);
-    swap(
-        &router,
-        r#"{
-        "mistral/x":{"litellm_provider":"cohere_chat","mode":"chat"},
-        "azure/x":{"litellm_provider":"openai","mode":"chat"},
-        "fallback_generalizations":{"rules":[{"pattern":"^azure/x$",
-            "model_info":{"cache_read_input_token_cost":8},"fill_missing_for_providers":["openai"]}]}
-    }"#,
-    );
+    let raw = r#"{"mistral/x":{"litellm_provider":"cohere_chat","mode":"chat"},
+        "azure/x":{"litellm_provider":"openai","mode":"chat"},"fallback_generalizations":{"rules":[{"pattern":"^azure/x$",
+            "model_info":{"cache_read_input_token_cost":8},"fill_missing_for_providers":["openai"]}]}}"#;
+    swap(&router, raw);
     check_cache(&router, None, 8);
     assert_eq!(registered(&router, "custom")[CACHE], number(8));
 }
@@ -369,14 +352,10 @@ fn follow_overlap_defaults() {
 fn follow_alias_and_bare_order() {
     let openai = r#"{"x":{"litellm_provider":"openai","mode":"chat"}}"#;
     let router = build(AZURE, openai);
-    swap(
-        &router,
-        r#"{
-        "chat":{"litellm_provider":"cohere_chat","mode":"chat","aliases":["x"]},
+    let raw = r#"{"chat":{"litellm_provider":"cohere_chat","mode":"chat","aliases":["x"]},
         "unrelated":{"litellm_provider":"openai","mode":"chat","aliases":["ordinary"]},
-        "azure/x":{"litellm_provider":"openai","mode":"chat","cache_read_input_token_cost":3}
-    }"#,
-    );
+        "azure/x":{"litellm_provider":"openai","mode":"chat","cache_read_input_token_cost":3}}"#;
+    swap(&router, raw);
     assert_eq!(group(&router, "service").unwrap().providers, ["openai"]);
     assert_eq!((router.inferred)("x").as_deref(), Some("openai"));
     let catalog = &router.costs().providers.catalog;
@@ -470,13 +449,9 @@ fn follow_pricing_cache_clear() {
 #[test]
 fn follow_mismatched_combined() {
     let router = build(AZURE, MISTRAL);
-    swap(
-        &router,
-        r#"{
-        "openai/azure/x":{"litellm_provider":"anthropic","mode":"chat","cache_read_input_token_cost":1},
-        "azure/x":{"litellm_provider":"openai","mode":"chat","cache_read_input_token_cost":7}
-    }"#,
-    );
+    let raw = r#"{"openai/azure/x":{"litellm_provider":"anthropic","mode":"chat","cache_read_input_token_cost":1},
+        "azure/x":{"litellm_provider":"openai","mode":"chat","cache_read_input_token_cost":7}}"#;
+    swap(&router, raw);
     check_cache(&router, Some("openai"), 7);
     check_cache(&router, None, 7);
     assert_eq!(registered(&router, "custom")[CACHE], number(7));
@@ -519,13 +494,9 @@ fn follow_replay_keeps_prefixes() {
     ]"#,
         MISTRAL,
     );
-    swap(
-        &router,
-        r#"{
-        "mistral/x":{"litellm_provider":"cohere_chat","mode":"chat"},
-        "azure/x":{"litellm_provider":"openai","mode":"chat","cache_read_input_token_cost":9}
-    }"#,
-    );
+    let raw = r#"{"mistral/x":{"litellm_provider":"cohere_chat","mode":"chat"},
+        "azure/x":{"litellm_provider":"openai","mode":"chat","cache_read_input_token_cost":9}}"#;
+    swap(&router, raw);
     assert_eq!(registered(&router, "custom")[CACHE], number(9));
     assert!(infers(&router, "cohere/mistral/x", "cohere_chat"));
 }
@@ -612,13 +583,9 @@ fn follow_alias_provider() {
         "model_info":{"id":"priced","input_cost_per_token":4}}]"#,
         r#"{"x":{"litellm_provider":"cohere_chat","mode":"chat"}}"#,
     );
-    swap(
-        &router,
-        r#"{
-        "x":{"litellm_provider":"groq","mode":"chat","aliases":["y"]},
-        "azure/y":{"litellm_provider":"azure","mode":"chat","cache_read_input_token_cost":6}
-    }"#,
-    );
+    let raw = r#"{"x":{"litellm_provider":"groq","mode":"chat","aliases":["y"]},
+        "azure/y":{"litellm_provider":"azure","mode":"chat","cache_read_input_token_cost":6}}"#;
+    swap(&router, raw);
     assert_eq!((router.inferred)("x").as_deref(), Some("cohere_chat"));
     assert!(infers(&router, "cohere/x", "cohere_chat"));
     assert_eq!((router.inferred)("cohere/y").as_deref(), Some("cohere"));
@@ -840,27 +807,39 @@ fn follow_bounded_alias_provider() {
     assert_eq!(long.provider, over);
 }
 
+const TUNED: &str = r#"[{"model_name":"tuned","litellm_params":{"model":"openai/x"},
+    "model_info":{"id":"ft:demo","litellm_provider":"openai"}}]"#;
+
 #[rstest]
-#[case::openai("[]", "retained-demo", "openai", true)]
-#[case::together_ai("[]", "retained-demo", "together_ai", true)]
-#[case::fine_tune(
-    r#"[{"model_name":"tuned","litellm_params":{"model":"openai/x"},
-    "model_info":{"id":"ft:demo","litellm_provider":"openai"}}]"#,
+#[case::openai("[]", "", "retained-demo", "openai", true)]
+#[case::together_ai("[]", "", "retained-demo", "together_ai", true)]
+#[case::fine_tune(TUNED, "", "ft:demo", "together_ai", true)]
+#[case::fine_tune_row(
+    TUNED,
+    r#""ft:demo":{"litellm_provider":"openai","mode":"chat"},"#,
     "ft:demo",
     "together_ai",
     true
 )]
-#[case::never_openai("[]", "other-demo", "together_ai", false)]
+#[case::fine_tune_other(
+    TUNED,
+    r#""ft:demo":{"litellm_provider":"anthropic","mode":"chat"},"#,
+    "ft:demo",
+    "together_ai",
+    false
+)]
+#[case::never_openai("[]", "", "other-demo", "together_ai", false)]
 fn follow_known_openai_params(
     #[case] entries: &str,
+    #[case] rows: &str,
     #[case] name: &str,
     #[case] provider: &str,
     #[case] user: bool,
 ) {
     let retained = r#"{"retained-demo":{"litellm_provider":"openai","mode":"chat"}}"#;
     let router = build(entries, retained);
-    let hosted =
-        format!(r#"{{"{provider}/{name}":{{"litellm_provider":"{provider}","mode":"chat"}}}}"#);
+    let row = format!(r#""{provider}/{name}":{{"litellm_provider":"{provider}","mode":"chat"}}"#);
+    let hosted = format!("{{{rows}{row}}}");
     swap(&router, &hosted);
     let info = router.model_info(name, Some(provider)).unwrap();
     let Json::List(params) = &info["supported_openai_params"] else {
@@ -877,13 +856,9 @@ fn follow_hosted_base_model() {
             "model_info":{"id":"custom","input_cost_per_token":4}}]"#,
         MISTRAL,
     );
-    swap(
-        &router,
-        r#"{
-        "perplexity/demo":{"litellm_provider":"perplexity","mode":"chat","cache_read_input_token_cost":6},
-        "azure/x":{"litellm_provider":"openai","mode":"chat","input_cost_per_token_priority":7}
-    }"#,
-    );
+    let raw = r#"{"perplexity/demo":{"litellm_provider":"perplexity","mode":"chat","cache_read_input_token_cost":6},
+        "azure/x":{"litellm_provider":"openai","mode":"chat","input_cost_per_token_priority":7}}"#;
+    swap(&router, raw);
     let row = registered(&router, "custom");
     assert_eq!(price(&row), Decimal::from(4_u32));
     assert_eq!(row[CACHE], number(6));
@@ -899,13 +874,9 @@ fn follow_cohere_target() {
             "model_info":{"id":"custom","input_cost_per_token":4}}]"#,
         r#"{"x":{"litellm_provider":"cohere_chat","mode":"chat"}}"#,
     );
-    swap(
-        &router,
-        r#"{
-        "openai/other":{"litellm_provider":"openai","mode":"chat","input_cost_per_token":2},
-        "azure/x":{"litellm_provider":"openai","mode":"chat","cache_read_input_token_cost":9}
-    }"#,
-    );
+    let raw = r#"{"openai/other":{"litellm_provider":"openai","mode":"chat","input_cost_per_token":2},
+        "azure/x":{"litellm_provider":"openai","mode":"chat","cache_read_input_token_cost":9}}"#;
+    swap(&router, raw);
     let first = registered(&router, "cohere_chat/0");
     assert_eq!(first["litellm_provider"], Json::Text("openai".to_owned()));
     assert_eq!(registered(&router, "custom")[CACHE], number(9));
@@ -922,13 +893,9 @@ fn follow_retry_membership() {
             "model_info":{"id":"waiting-id","off_peak_pricing":{"input_cost_per_token":1}}}]"#,
         "{}",
     );
-    swap(
-        &router,
-        r#"{
-        "vendor/fresh":{"litellm_provider":"openrouter","mode":"chat","input_cost_per_token":2},
-        "fresh":{"litellm_provider":"vertex_ai-chat-models","mode":"chat","input_cost_per_token_priority":7}
-    }"#,
-    );
+    let raw = r#"{"vendor/fresh":{"litellm_provider":"openrouter","mode":"chat","input_cost_per_token":2},
+        "fresh":{"litellm_provider":"vertex_ai-chat-models","mode":"chat","input_cost_per_token_priority":7}}"#;
+    swap(&router, raw);
     assert!(router.catalog_snapshot().provider_unresolved.is_empty());
     let waiting = registered(&router, "waiting-id");
     assert_eq!(price(&waiting), Decimal::from(2_u32));
@@ -938,12 +905,17 @@ fn follow_retry_membership() {
     assert!(!row.contains_key(TIER));
 }
 
+const SOURCE: &str = r#"{"vendor/fresh":{"litellm_provider":"openrouter","mode":"chat","input_cost_per_token":2},
+    "openrouter/fresh":{"litellm_provider":"openrouter","mode":"chat","input_cost_per_token":3}}"#;
+
 // One swap retries each waiting deployment once, in order, over what the attempts before it registered.
 #[rstest]
-#[case::source_first(&[0, 1], 0)]
-#[case::bare_first(&[1, 0], 1)]
-#[case::priced_chain(&[0, 2, 3], 0)]
-fn follow_retry_order(#[case] order: &[usize], #[case] waiting: usize) {
+#[case::source_first(&[0, 1], SOURCE, &[])]
+#[case::bare_first(&[1, 0], SOURCE, &["bare"])]
+#[case::priced_chain(&[0, 2, 3], SOURCE, &[])]
+#[case::own_registration(&[2], r#"{"Fresh":{"litellm_provider":"openrouter","mode":"chat","input_cost_per_token":3}}"#, &[])]
+#[case::fine_tune(&[4, 5], r#"{"vendor/fresh":{"litellm_provider":"openai","mode":"chat","input_cost_per_token":2}}"#, &[])]
+fn follow_retry_order(#[case] order: &[usize], #[case] raw: &str, #[case] waiting: &[&str]) {
     let rows = [
         r#"{"model_name":"night","litellm_params":{"model":"vendor/fresh"},
         "model_info":{"id":"night-id","off_peak_pricing":{"input_cost_per_token":1}}}"#,
@@ -951,20 +923,38 @@ fn follow_retry_order(#[case] order: &[usize], #[case] waiting: usize) {
         r#"{"model_name":"priced","litellm_params":{"model":"fresh"},
         "model_info":{"id":"tail","off_peak_pricing":{"input_cost_per_token":1}}}"#,
         r#"{"model_name":"tail","litellm_params":{"model":"tail"}}"#,
+        r#"{"model_name":"night","litellm_params":{"model":"vendor/fresh"},
+        "model_info":{"id":"ft:demo","off_peak_pricing":{"input_cost_per_token":1}}}"#,
+        r#"{"model_name":"tuned","litellm_params":{"model":"ft:demo"}}"#,
     ];
     let chosen: Vec<&str> = order.iter().map(|index| rows[*index]).collect();
     let joined = chosen.join(",");
     let router = build(&format!("[{joined}]"), "{}");
-    assert_eq!(
-        router.catalog_snapshot().provider_unresolved.len(),
-        order.len()
-    );
-    let raw = r#"{"vendor/fresh":{"litellm_provider":"openrouter","mode":"chat","input_cost_per_token":2},
-        "openrouter/fresh":{"litellm_provider":"openrouter","mode":"chat","input_cost_per_token":3}}"#;
+    let built = router.catalog_snapshot();
+    assert_eq!(built.provider_unresolved.len(), order.len());
     swap(&router, raw);
-    assert_eq!(router.catalog_snapshot().provider_unresolved.len(), waiting);
-    let night = registered(&router, "night-id");
-    assert_eq!(price(&night), Decimal::from(2_u32));
+    let catalog = router.catalog_snapshot();
+    let unresolved = catalog.provider_unresolved.iter();
+    let names: Vec<&str> = unresolved.map(|input| input.model_name.as_str()).collect();
+    assert_eq!(names, waiting);
+}
+
+// A waiting deployment's base model keeps its OpenRouter membership over full history.
+#[test]
+fn follow_waiting_base_model() {
+    let router = build(
+        r#"[{"model_name":"service","litellm_params":{"model":"vendor/deploy"},
+            "model_info":{"id":"custom","base_model":"fresh","input_cost_per_token":4}}]"#,
+        r#"{"fresh":{"litellm_provider":"openrouter","mode":"chat"}}"#,
+    );
+    fill_history(&router);
+    let raw = r#"{"vendor/deploy":{"litellm_provider":"openrouter","mode":"chat"},
+        "fresh":{"litellm_provider":"vertex_ai-chat-models","mode":"chat","input_cost_per_token_priority":7}}"#;
+    swap(&router, raw);
+    assert!(router.catalog_snapshot().provider_unresolved.is_empty());
+    let row = registered(&router, "custom");
+    assert_eq!(price(&row), Decimal::from(4_u32));
+    assert!(!row.contains_key(TIER));
 }
 
 // The first swap admits the deployment over full history. Its publication keeps mistral/x for the second.

@@ -4851,6 +4851,7 @@ dependencies = [
  "betterlite-vertex",
  "bytes",
  "chrono",
+ "fancy-regex 0.19.2",
  "futures-util",
  "indexmap 2.14.2",
  "jiff",

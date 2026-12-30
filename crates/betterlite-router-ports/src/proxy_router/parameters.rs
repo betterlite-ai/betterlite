@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_models::catalog::{CatalogEntry, ModelCatalog};
-use betterlite_models::catalog_generalizations::CatalogGeneralizations;
+use betterlite_models::catalog_generalizations::{CatalogGeneralizations, RoutingRule};
 use betterlite_models::decisions::Json;
 use betterlite_models::entry::ModelFields;
 use betterlite_models::model_registration::{JsonObject, ModelRegistry};
@@ -12,8 +12,7 @@ use betterlite_models::provider_model_sets::ProviderModelSet as Set;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_models::source::CatalogSnapshot;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
-use betterlite_router::deployment_pricing::PricingInputs;
-use betterlite_router::strategy_router_kind::classify_strategy_router_model;
+use fancy_regex::{Regex, escape};
 
 use super::model_info::RouterMetadata;
 use super::router::ProxyRouter;
@@ -58,7 +57,6 @@ pub(super) struct Replay<'call> {
     pub(super) router: &'call ProxyRouter,
     pub(super) snapshot: &'call CatalogSnapshot,
     pub(super) providers: ModelCatalog,
-    pub(super) pricing: PricingInputs,
 }
 
 impl<'call> Replay<'call> {
@@ -72,10 +70,6 @@ impl<'call> Replay<'call> {
             router,
             snapshot,
             providers: ModelCatalog::default(),
-            pricing: PricingInputs {
-                ptu_cost_attribution: router.ptu_cost_attribution,
-                is_strategy_router: |model| classify_strategy_router_model(model).is_some(),
-            },
         };
         view.learn(registry, catalog);
         view
@@ -202,6 +196,19 @@ pub(super) fn provider_catalog(source: &ModelCatalog, history: &Memberships) -> 
     let mut catalog = expanded(source);
     catalog.generalizations =
         CatalogGeneralizations::install(source.generalizations.rules.clone()).0;
+    // Inference skips a catalog row for an ft: name, but a registered one is an OpenAI chat member.
+    let mut routing = Vec::new();
+    let chat = history.get(&Set::OpenAiChatCompletion);
+    for name in chat.into_iter().flatten() {
+        if name.starts_with("ft:")
+            && let Ok(pattern) = Regex::new(&format!("^{}$", escape(name)))
+        {
+            let provider = String::from("openai");
+            routing.push(RoutingRule { pattern, provider });
+        }
+    }
+    routing.append(&mut catalog.generalizations.routing);
+    catalog.generalizations.routing = routing;
     for &(set, provider, _) in INFERENCE.iter().rev() {
         for name in history.get(&set).into_iter().flatten() {
             hint(&mut catalog, name, provider);
@@ -215,7 +222,7 @@ pub(super) fn provider_catalog(source: &ModelCatalog, history: &Memberships) -> 
     catalog
 }
 
-// Hosted capabilities come from the new catalog. Only an OpenAI name it lacks keeps its membership.
+// Hosted capabilities come from the new catalog. Only an OpenAI name it lacks or skips keeps its membership.
 pub(super) fn hosted_catalog(
     source: &ModelCatalog,
     history: &Memberships,
@@ -228,7 +235,11 @@ pub(super) fn hosted_catalog(
     let retained = sets
         .iter()
         .any(|set| history.get(set).is_some_and(|names| names.contains(name)));
-    if !retained || source.entries.contains_key(name) {
+    let current = source.entries.get(name);
+    let skipped = name.starts_with("ft:");
+    if !retained
+        || current.is_some_and(|row| !skipped || row.fields.metadata.litellm_provider != "openai")
+    {
         return None;
     }
     let mut catalog = ModelCatalog::default();

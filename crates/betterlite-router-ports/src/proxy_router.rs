@@ -52,16 +52,19 @@ fn live_keys(
 ) -> BTreeSet<String> {
     let mut keys = BTreeSet::new();
     let known = [prior, &registry.provider_sets.sets].map(|sets| sets.get(&Set::Openrouter));
-    for spec in &catalog.models {
-        let Ok(deployment) = Deployment::read(&spec.litellm_params, &spec.model_info) else {
+    let served = catalog.models.iter();
+    let specs = served.map(|spec| (&spec.litellm_params, &spec.model_info));
+    let waiting = catalog.provider_unresolved.iter();
+    let inputs = waiting.map(|input| (&input.litellm_params, &input.model_info));
+    for (params, info) in specs.chain(inputs) {
+        let Ok(deployment) = Deployment::read(params, info) else {
             continue;
         };
         let inherited = deployment.target.model_id.is_some_and(|id| {
             let name = id.split_once('/').map_or(id, |(_, rest)| rest);
             known.iter().flatten().any(|set| set.contains(name))
         });
-        let normalized =
-            inherited || text(&spec.model_info, "litellm_provider") == Some("openrouter");
+        let normalized = inherited || text(info, "litellm_provider") == Some("openrouter");
         for key in lookup_names(&deployment, vertex) {
             if normalized {
                 keys.extend(key.split_once('/').map(|(_, rest)| rest.to_owned()));
