@@ -570,21 +570,18 @@ async fn full_registry_refuses_only_a_new_key() {
 #[tokio::test]
 async fn retained_bytes_cover_keys_and_nested_updates() {
     let pricing = RetainedPricing::default();
+    let too_large = |result| matches!(result, Err(TooLarge { limit: 0x0100_0000 }));
     let large = "0".repeat(MAX_REGISTERED_BYTES);
     let input = "input_cost_per_token".to_owned();
     let number = JsonObject::from([(input, Json::Text(large.clone()))]);
-    let scalar = register(&pricing, "gpt-4o", &number).await;
-    assert!(matches!(scalar, Err(TooLarge { .. })));
+    assert!(too_large(register(&pricing, "gpt-4o", &number).await));
     let mut fields = request(&format!("{{{PAIR}}}"));
-    let direct = register(&pricing, &large, &fields).await;
-    assert!(matches!(direct, Err(TooLarge { limit: 0x0100_0000 })));
+    assert!(too_large(register(&pricing, &large, &fields).await));
     let id = |value: &str| json(&format!(r#"{{"model_info":{{"id":{value}}}}}"#));
     fields.insert("metadata".to_owned(), id(&format!(r#""{large}""#)));
-    let routed = register(&pricing, "gpt-4o", &fields).await;
-    assert!(matches!(routed, Err(TooLarge { .. })));
+    assert!(too_large(register(&pricing, "gpt-4o", &fields).await));
     fields.insert("metadata".to_owned(), id(&format!("1{large}")));
-    let numeric = register(&pricing, "gpt-4o", &fields).await;
-    assert!(matches!(numeric, Err(TooLarge { .. })));
+    assert!(too_large(register(&pricing, "gpt-4o", &fields).await));
     let key = "openai/gpt-4o";
     let search = "search_context_cost_per_query";
     let empty = format!(r#"{{"litellm_provider":"openai","{search}":{{"a":"","b":1}}}}"#);
@@ -598,11 +595,14 @@ async fn retained_bytes_cover_keys_and_nested_updates() {
     let add = async |item: JsonObject| register(&pricing, "gpt-4o", &item).await;
     add(update("a", first)).await.unwrap();
     add(update("b", json("1"))).await.unwrap();
-    let overflow = add(update("c", json("0"))).await;
-    assert!(matches!(overflow, Err(TooLarge { .. })));
-    let extra = register(&pricing, "other", &request(r#"{"cost_per_second":1}"#)).await;
-    assert!(matches!(extra, Err(TooLarge { .. })));
+    let unchanged = JsonObject::from([(search.to_owned(), Json::Object(JsonObject::new()))]);
+    add(unchanged).await.unwrap();
+    assert!(too_large(add(update("c", json("0"))).await));
+    let extra = request(r#"{"cost_per_second":1}"#);
+    assert!(too_large(register(&pricing, "other", &extra).await));
+    assert!(too_large(add(extra).await));
     let original = Json::Object(pricing.registered_pricing(key));
+    assert_eq!(dig(&original, &["cost_per_second"]), None);
     assert_eq!(dig(&original, &[search, "b"]), Some(&json("1")));
     assert_eq!(dig(&original, &[search, "c"]), None);
     assert_eq!(pricing.state.lock().unwrap().1, MAX_REGISTERED_BYTES);

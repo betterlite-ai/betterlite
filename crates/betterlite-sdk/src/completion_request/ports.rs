@@ -21,6 +21,7 @@ use secrecy::SecretString;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::io::{self, Write};
+use std::iter::once;
 use std::sync::{Arc, Mutex, PoisonError};
 use thiserror::Error;
 pub struct ProviderLookup<'request> {
@@ -181,20 +182,18 @@ impl Bytes {
         }
         Ok(())
     }
-    // update_dictionary keeps absent keys. Count their separators only where the merged map needs them.
-    fn keep(&mut self, old: &JsonObject, new: &JsonObject) -> Checked {
-        self.keep_fields(old, new)?;
-        new.iter()
-            .filter_map(|(name, value)| {
-                let previous = old.get(name).and_then(object);
-                previous.zip(object(value))
-            })
-            .try_for_each(|(base, fields)| self.keep_fields(base, fields))
-    }
-    fn keep_fields(&mut self, old: &JsonObject, new: &JsonObject) -> Checked {
-        let mut separators = if new.is_empty() { 1 } else { 2 };
-        for (key, value) in old {
-            if !new.contains_key(key) {
+
+    // update_dictionary merges the outer object and just one level of nested objects.
+    fn charge_retained(&mut self, old: &JsonObject, new: &JsonObject) -> Checked {
+        let nested = new.iter().filter_map(|(name, value)| {
+            let previous = old.get(name).and_then(object);
+            previous.zip(object(value))
+        });
+        for (base, update) in once((old, new)).chain(nested) {
+            let retained = base.iter().filter(|(name, _)| !update.contains_key(*name));
+            // The first field of an empty object needs a colon but no leading comma.
+            let mut separators = if update.is_empty() { 1 } else { 2 };
+            for (key, value) in retained {
                 self.charge(key, separators)?;
                 self.charge(value, 0)?;
                 separators = 2;
@@ -203,6 +202,7 @@ impl Bytes {
         Ok(())
     }
 }
+
 impl RetainedPricing {
     #[must_use]
     pub fn registered_pricing(&self, key: &str) -> JsonObject {
@@ -240,7 +240,7 @@ impl RetainedPricing {
         let mut budget = Bytes(MAX_REGISTERED_BYTES.saturating_sub(total));
         budget.charge(&update, key.len())?;
         if let Some((old, _)) = previous {
-            budget.keep(old, &update)?;
+            budget.charge_retained(old, &update)?;
         }
         let after = MAX_REGISTERED_BYTES.saturating_sub(budget.0);
         let (rates, stored) = entries.entry(key.to_owned()).or_default();
