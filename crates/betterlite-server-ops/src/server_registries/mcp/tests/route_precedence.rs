@@ -1,4 +1,5 @@
 use betterlite_db::mcp::table_access::types::McpTableError;
+use betterlite_db::mcp_stored_contracts::MCPAuth;
 use betterlite_mcp::registry_reload::cleanup::ToolRoutingCleanup as _;
 use betterlite_mcp::registry_reload::error::MutationError;
 use betterlite_mcp::registry_reload::ports::ServerRows;
@@ -25,6 +26,30 @@ fn aliased_row(id: &str, url: &str, spec: &str) -> McpServerTable {
     row.alias = Some("foo".to_owned());
     row.spec_path = Some(spec.to_owned());
     row
+}
+
+#[tokio::test]
+async fn failed_refresh_keeps_handler() {
+    let live = registry(&config());
+    let mut tasks = JoinSet::new();
+    let (url, _) = upstream(&mut tasks, "original").await;
+    let dir = TempDir::new().unwrap();
+    let spec = operation_spec(&dir, "read").await;
+    let mut row = aliased_row("foo-id", &url, &spec);
+    live.add(&row).await.unwrap();
+
+    fs::remove_file(spec).await.unwrap();
+    row.instructions = Some("Read the latest entry".to_owned());
+    let error = live.update(&row).await.unwrap_err();
+    assert!(matches!(error, MutationError::Register(_)));
+    assert_routes(&live, "foo-id", "foo", "read").await;
+    assert_eq!(invoke(&live, "foo-read").await, "original");
+
+    row.auth_type = Some(MCPAuth::BearerToken);
+    let auth_error = live.update(&row).await.unwrap_err();
+    assert!(matches!(auth_error, MutationError::Register(_)));
+    assert_retired(&live, "foo", "read");
+    tasks.shutdown().await;
 }
 
 #[tokio::test]

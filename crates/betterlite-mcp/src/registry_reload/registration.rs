@@ -103,14 +103,19 @@ where
         if held.db_servers.get(&server.fields.server_id) != Some(server) {
             return staged.map(|_| false);
         }
-        // The replacement is already live, so a failed fetch must retire the old upstream.
+        let id = server.fields.server_id.clone();
+        let store = self.tools.registrations();
+        let mut latest = store.lock().unwrap_or_else(PoisonError::into_inner);
+        latest.revision = Arc::default();
+        let prior = latest.origins.insert(id.clone(), server.clone());
+        drop(latest);
         let (tools, result) = match staged {
             Ok(Some(handlers)) => (handlers, Ok(true)),
             Ok(None) => (ServerTools::new(), Ok(false)),
+            Err(error) if prior.is_some_and(|old| same_openapi(&old, server)) => return Err(error),
             Err(error) => (ServerTools::new(), Err(error)),
         };
         let names = server_names(&held, &self.builder.prefixes);
-        let id = server.fields.server_id.clone();
         let change = ToolChange::Install(id, tools, names);
         self.tools.publish_tools(change, &self.owners);
         drop(held);
@@ -152,6 +157,17 @@ where
         let staged = sink.staged.into_inner();
         Ok(Some(staged.unwrap_or_else(PoisonError::into_inner)))
     }
+}
+
+fn same_openapi(previous: &MCPServer, server: &MCPServer) -> bool {
+    let old = &previous.fields;
+    let new = &server.fields;
+    old.spec_path == new.spec_path
+        && old.url.as_deref().unwrap_or_default() == new.url.as_deref().unwrap_or_default()
+        && old.auth_type == new.auth_type
+        && old.authentication_token == new.authentication_token
+        && old.upstream_token_header == new.upstream_token_header
+        && old.static_headers == new.static_headers
 }
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]

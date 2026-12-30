@@ -21,7 +21,7 @@ deviations:
   - what: Reconcile surviving routes with newly installed server names even when a configured spec fails.
     why: The new definition can claim a shared alias and shift authorization for an existing handler to the wrong server.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2682-L2697
-  - what: Retire the previous OpenAPI handlers when an admin update fails to fetch the replacement specification.
-    why: The replacement server is already live, so its authorization settings could grant access to the previous upstream.
+  - what: On a failed admin spec fetch, retire OpenAPI handlers only if the upstream URL, spec location or authorization settings changed.
+    why: A changed upstream, spec or authorization setting can leave the wrong operations or credentials in use. An unchanged registration remains safe to call during a spec outage.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L3331-L3340
 kept_bugs: []

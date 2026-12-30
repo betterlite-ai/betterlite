@@ -199,10 +199,11 @@ where
         let mut held = self.registry.write().await;
         {
             let store = self.tools.registrations();
-            let latest = store.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut latest = store.lock().unwrap_or_else(PoisonError::into_inner);
             if !Arc::ptr_eq(&revision, &latest.revision) || held.db_servers != previous {
                 return;
             }
+            latest.origins.clone_from(&registered);
         }
         for (server_id, server) in &previous {
             if !registered.contains_key(server_id) {
@@ -218,8 +219,7 @@ where
         let published: Vec<MCPServer> = registered.values().cloned().collect();
         let discover = !openapi_tools.is_empty();
         held.db_servers = registered;
-        let names = server_names(&held, &self.builder.prefixes);
-        let change = ToolChange::Reload(openapi_tools, names);
+        let change = ToolChange::Reload(openapi_tools, server_names(&held, &self.builder.prefixes));
         self.tools.publish_tools(change, &self.owners);
         drop(held);
         // ast-grep-ignore: no-long-names

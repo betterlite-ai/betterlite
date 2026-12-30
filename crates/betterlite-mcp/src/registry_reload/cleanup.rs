@@ -142,6 +142,7 @@ pub struct Registrations {
     pub installed: ServerTools,
     pub configured: StagedTools,
     pub database: StagedTools,
+    pub(super) origins: IndexMap<String, MCPServer>,
     pub names: ServerNames,
 }
 
@@ -164,7 +165,6 @@ impl Registrations {
                 self.names = names;
             }
             ToolChange::Install(id, spec, names) => {
-                self.revision = Arc::default();
                 self.database.shift_remove(&id);
                 self.database.insert(id, spec);
                 self.names = names;
@@ -173,6 +173,7 @@ impl Registrations {
                 self.revision = Arc::default();
                 previous.known.extend(names);
                 self.database.shift_remove(&id);
+                self.origins.shift_remove(&id);
                 self.names.database.shift_remove(&id);
             }
         }
