@@ -25,10 +25,10 @@ mod parameters;
 mod tests;
 
 pub type Memberships = BTreeMap<Set, BTreeSet<String>>;
+
 pub type RegistryGuard<'router> = MutexGuard<'router, ModelRegistry>;
 
-// Each live edit holds the registry lock from registration through refresh. Start its
-// OpenRouter set empty so even an unchanged ID gets recorded again by register_model.
+// Each locked edit starts with an empty OpenRouter set so refresh sees even reused IDs.
 pub struct LiveRegistry(Mutex<ModelRegistry>);
 
 impl LiveRegistry {

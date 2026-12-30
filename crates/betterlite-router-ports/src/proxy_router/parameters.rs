@@ -189,13 +189,13 @@ pub(super) fn parameter_catalog(
     if !chat && !text {
         return None;
     }
+
     let mut catalog = ModelCatalog::default();
     catalog.entries.clone_from(&source.entries);
     catalog.lookup.clone_from(&source.lookup);
     catalog.generalizations =
         CatalogGeneralizations::install(source.generalizations.rules.clone()).0;
-    // CompletionCatalog filters single-colon chat prices. Its common GPT list
-    // only checks the union. For family dispatch use the original sets below.
+    // A text hint preserves shared GPT parameters for fine-tunes excluded from the chat set.
     let provider = match (chat, is_finetune_key(name)) {
         (true, false) => "openai",
         _ => "text-completion-openai",
