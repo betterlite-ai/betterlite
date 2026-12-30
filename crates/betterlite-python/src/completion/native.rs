@@ -1,5 +1,6 @@
 use super::convert::{CallWire, OutcomeParts, ProbeCall, TokenCall, parse};
 use super::error::{call_error, validation_error};
+use super::ports::RegisteredPrices;
 use super::session::{ProbeAnswer, ProbeCheck, SessionCore};
 use super::stream::NativeChatStream;
 use pyo3::exceptions::PyRuntimeError;
@@ -21,6 +22,20 @@ impl NativeSession {
         Ok(Self {
             core: Arc::new(core),
         })
+    }
+    // a session on the interpreter's registry, so prices one call registers bill the next session's mocks
+    #[staticmethod]
+    fn priced(settings: &str, prices: &Bound<'_, RegisteredPrices>) -> PyResult<Self> {
+        let mut core = SessionCore::build(settings)?;
+        core.pricing = Arc::clone(&prices.get().registry);
+        Ok(Self {
+            core: Arc::new(core),
+        })
+    }
+    fn register_prices(&self, py: Python<'_>, request: &str) -> PyResult<()> {
+        let wire: CallWire = parse(request)?;
+        let registered = py.detach(|| get_runtime().block_on(self.core.register_prices(wire)));
+        registered.map_err(|error| call_error(&error))
     }
     // the synchronous completion: one attempt on the runtime, blocking this thread with the GIL released
     fn completion(&self, py: Python<'_>, request: &str) -> PyResult<Py<PyAny>> {

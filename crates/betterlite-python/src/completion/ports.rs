@@ -16,9 +16,9 @@ use betterlite_sdk::completion_request::ports::{
 use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::request::{Message, TokenRequest};
 use chrono::{DateTime, FixedOffset, Utc};
+use pyo3::pyclass;
 use serde_json::value::RawValue;
-use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::time;
 use uuid::Uuid;
@@ -106,10 +106,12 @@ fn prompt_outcome(request: PromptRequest) -> PromptOutcome {
         non_default_params: request.non_default_params,
     }
 }
-// litellm.model_cost lives as long as the interpreter, so every session in the process bills with one registry
-pub(crate) static REGISTERED_PRICES: RetainedPricing = RetainedPricing {
-    entries: Mutex::new(BTreeMap::new()),
-};
+// litellm.model_cost lives as long as the interpreter, so the module builds one registry its sessions share
+#[pyclass(module = "betterlite._native", frozen)]
+#[derive(Default)]
+pub(crate) struct RegisteredPrices {
+    pub(crate) registry: Arc<RetainedPricing>,
+}
 pub(crate) struct NoLogging;
 impl CompletionLogging for NoLogging {
     fn update_environment(&self, _update: &EnvironmentUpdate<'_>) {}
