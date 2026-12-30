@@ -36,6 +36,7 @@ scope:
     - crates/betterlite-router-ports/src/proxy_router/parameters.rs
     - crates/betterlite-router-ports/src/proxy_router/model_info.rs
     - crates/betterlite-router-ports/src/proxy_router/tests/follow/membership.rs
+    - crates/betterlite-models/src/resolution/inference.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_model_cost_map.py#L562-L566
@@ -168,5 +169,5 @@ pitfalls:
   - A different synthetic prefix alone still lets a deployment ID collide with a target.
   - Historical membership must never restore a stale price or hosted capability.
   - On B10698 follow.rs has 292 lines and tests/follow/membership.rs has 949. Reuse the fixtures and assertions in that module.
-budget: {max_changed_lines: 350, max_new_expects: 0}
+budget: {max_changed_lines: 380, max_new_expects: 0}
 review_level: security
