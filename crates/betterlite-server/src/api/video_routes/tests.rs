@@ -69,13 +69,19 @@ guardrails:
 }
 
 #[rstest]
-#[case::generation("/v1/videos".to_owned())]
-#[case::remix(format!(
-    "/v1/videos/{}/remix",
-    encode_video_id_with_provider("video_123", "openai", Some("cinema"))
-))]
+#[case::generation("/v1/videos".to_owned(), r#"{"model":"cinema","prompt":"new"}"#.to_owned())]
+#[case::remix(
+    format!("/v1/videos/{}/remix", encode_video_id_with_provider("video_123", "openai", Some("cinema"))),
+    PROMPT.to_owned(),
+)]
+#[case::edit("/v1/videos/edits".to_owned(), video_reference())]
+#[case::extension("/v1/videos/extensions".to_owned(), video_reference())]
 #[tokio::test]
-async fn guardrail_denial(#[case] path: String, #[values(false, true)] include_call_id: bool) {
+async fn guardrail_denial(
+    #[case] path: String,
+    #[case] request_body: String,
+    #[values(false, true)] include_call_id: bool,
+) {
     let fields = [("content-type", "application/json")];
     let upstream = serve_each(vec![
         reply("200 OK", &fields, r#"{"action":"NONE"}"#),
@@ -87,7 +93,7 @@ async fn guardrail_denial(#[case] path: String, #[values(false, true)] include_c
     ])
     .unwrap();
     let app = guardrailed_app(upstream.address, include_call_id).await;
-    let mut input = request(Method::POST, &path, r#"{"model":"cinema","prompt":"new"}"#);
+    let mut input = request(Method::POST, &path, &request_body);
     input
         .headers_mut()
         .insert("x-litellm-call-id", "video-call".parse().unwrap());
@@ -105,6 +111,11 @@ async fn guardrail_denial(#[case] path: String, #[values(false, true)] include_c
     assert_eq!(sent.len(), 2);
     let first = scan_trace(&sent[0].body);
     assert_eq!(first, scan_trace(&sent[1].body));
+}
+
+fn video_reference() -> String {
+    let id = encode_video_id_with_provider("video_123", "openai", Some("cinema"));
+    format!(r#"{{"prompt":"new","video":{{"id":"{id}"}}}}"#)
 }
 
 fn scan_trace(body: &str) -> Uuid {
