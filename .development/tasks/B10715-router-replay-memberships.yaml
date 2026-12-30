@@ -169,5 +169,5 @@ pitfalls:
   - A different synthetic prefix alone still lets a deployment ID collide with a target.
   - Historical membership must never restore a stale price or hosted capability.
   - On B10698 follow.rs has 292 lines and tests/follow/membership.rs has 949. Reuse the fixtures and assertions in that module.
-budget: {max_changed_lines: 380, max_new_expects: 0}
+budget: {max_changed_lines: 500, max_new_expects: 0}
 review_level: security
