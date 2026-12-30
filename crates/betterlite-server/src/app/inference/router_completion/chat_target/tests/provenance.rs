@@ -12,6 +12,7 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::chat::deployment::Provider;
 use betterlite_provider::bedrock_dispatch::runtime::identity;
 use betterlite_router::deployment_catalog::error::CatalogLookupError;
 use betterlite_router::deployment_catalog::lookup::CatalogResolver;
@@ -255,7 +256,28 @@ async fn startup_row_serves_unless_a_wildcard_meets_a_provider(
 }
 
 #[tokio::test]
-async fn reservation_leaves_the_ordinary_rows_fingerprint() {
+async fn wildcard_override_takes_the_renamed_provider() {
+    let source = "model_list:
+  - model_name: alias/*
+    model_info: {id: pattern}
+    litellm_params: {model: '*', custom_llm_provider: openai}";
+    let state = state_from(source, &BTreeMap::new());
+    let mut request =
+        attempt(r#","model_info":{"id":"pattern"},"custom_llm_provider":"anthropic""#);
+    request.insert("model".to_owned(), Json::Text("claude-2".to_owned()));
+    let picked = target(&state).picker.pick(&request).unwrap();
+    let Provider::Unsupported { model } = picked.provider else {
+        panic!("the override leaves the OpenAI adapter");
+    };
+    assert_eq!(model, "anthropic_text/claude-2");
+    assert_eq!(picked.litellm_model, "claude-2");
+}
+
+#[rstest]
+#[case::ordinary(0)]
+#[case::reservation(1)]
+#[tokio::test]
+async fn reservation_leaves_the_ordinary_rows_fingerprint(#[case] index: usize) {
     let ordinary = "model_list:
   - model_name: chat
     litellm_params: {model: bedrock/chat_completions/test, aws_region_name: us-east-1}";
@@ -271,17 +293,16 @@ async fn reservation_leaves_the_ordinary_rows_fingerprint() {
     let catalog = state.shared.router.get().unwrap().catalog_snapshot();
     assert_eq!(catalog.models.len(), 2);
     let router = router_completion(&state).unwrap().completion;
-    for (index, row) in catalog.models.iter().enumerate() {
-        assert_eq!(row.model_info["id"], Json::Text(shared.clone()));
-        let picked = Deployment {
-            model_name: row.model_name.clone(),
-            litellm_params: row.litellm_params.clone(),
-            model_info: row.model_info.clone(),
-        };
-        let mut request = chat_request();
-        router.parts.clients.update(&picked, &mut request).unwrap();
-        assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(index)));
-    }
+    let row = &catalog.models[index];
+    assert_eq!(row.model_info["id"], Json::Text(shared));
+    let picked = Deployment {
+        model_name: row.model_name.clone(),
+        litellm_params: row.litellm_params.clone(),
+        model_info: row.model_info.clone(),
+    };
+    let mut request = chat_request();
+    router.parts.clients.update(&picked, &mut request).unwrap();
+    assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(index)));
 }
 
 #[rstest]
