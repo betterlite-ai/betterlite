@@ -2,9 +2,12 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
+#[cfg(target_os = "linux")]
+use std::{fs, path::Path, process::Command};
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
@@ -18,13 +21,22 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_wrapper::target::CallTarget as _;
 use betterlite_sdk::router_completion::types::{AsyncAnswer, Deployment};
+#[cfg(target_os = "linux")]
+use futures_util::future::join;
 use rstest::rstest;
 use serde_json::Number;
+#[cfg(target_os = "linux")]
+use tokio::net::unix::pipe::{OpenOptions, Sender};
+use tokio::time::Instant;
+#[cfg(target_os = "linux")]
+use tokio::time::{sleep, timeout};
 
-use super::{ANSWER, assert_bearer, installed, target, upsert};
+use super::{ANSWER, answering, assert_bearer, attempt, installed, target, upsert};
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::router_completion::identity::catalog::installed_rows;
-use crate::app::inference::router_completion::identity::startup_ids;
+use crate::app::inference::router_completion::identity::{
+    STARTUP_INDEX, TLS_INITIALIZATION, startup_ids, startup_row,
+};
 use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::router_completion::tests::startup::loaded_state;
 use crate::app::inference::router_completion::tests::{chat_request, install_router, state_from};
@@ -244,18 +256,19 @@ model_list:
     model_info: {id: three, db_model: true}
     litellm_params: {model: openai/gpt-4o, request_timeout: 0.25}";
     let state = state_from(yaml, &BTreeMap::new());
-    let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
-    parts.entries[2]
-        .model_info
-        .insert("db_model".to_owned(), Json::Bool(true));
-    let built = ProxyRouter::build(parts).unwrap();
-    assert!(state.shared.router.install(built));
+    assert!(install_router(&state, false));
     let router = router_completion(&state).unwrap().completion;
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    let row = &catalog.models[catalog.id_index[id]];
     let deployment = Deployment {
-        model_name: "chat".to_owned(),
+        model_name: row.model_name.clone(),
         model_info: serde_json::from_str(&format!(r#"{{"id":"{id}","db_model":{database}}}"#))
             .unwrap(),
-        litellm_params: serde_json::from_str(r#"{"model":"openai/gpt-4o"}"#).unwrap(),
+        litellm_params: if id == "two" && database {
+            serde_json::from_str(r#"{"model":"openai/gpt-4o"}"#).unwrap()
+        } else {
+            row.litellm_params.clone()
+        },
     };
     let mut request = chat_request();
     router
@@ -263,6 +276,13 @@ model_list:
         .clients
         .update(&deployment, &mut request)
         .unwrap();
+    let index = catalog.id_index[id];
+    let expected_position = if id == "two" && database {
+        Json::Null
+    } else {
+        Json::Number(Number::from(index))
+    };
+    assert_eq!(request[STARTUP_INDEX], expected_position);
     let expected = serde_json::from_str::<Json>(seconds).unwrap();
     assert_eq!(request.get("timeout"), Some(&expected));
 }
@@ -300,10 +320,12 @@ async fn canonical_timeout_keeps_the_file_id_as_the_executor_key() {
 async fn validated_timeout_is_indexed_by_the_original_text_id() {
     let (state, id) = file_timeout_router("127.0.0.1:1".parse().unwrap(), "0.10");
     let router = router_completion(&state).unwrap().completion;
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    let row = &catalog.models[catalog.id_index[&id]];
     let deployment = Deployment {
-        model_name: "chat".to_owned(),
-        model_info: RequestMap::from([("id".to_owned(), Json::Text(id))]),
-        litellm_params: serde_json::from_str(r#"{"model":"openai/gpt-4o"}"#).unwrap(),
+        model_name: row.model_name.clone(),
+        model_info: row.model_info.clone(),
+        litellm_params: row.litellm_params.clone(),
     };
     let mut request = chat_request();
     router
@@ -311,6 +333,7 @@ async fn validated_timeout_is_indexed_by_the_original_text_id() {
         .clients
         .update(&deployment, &mut request)
         .unwrap();
+    assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(0_u32)));
     assert_eq!(
         request.get("timeout"),
         Some(&serde_json::from_str::<Json>("0.1").unwrap())
@@ -356,8 +379,7 @@ fn catalog_text_cannot_alias_an_unrelated_file_row(
         litellm_params: params,
         extra: RequestMap::new(),
     });
-    let aliases = startup_ids(&config);
-    assert!(installed_rows(&config, &catalog, &aliases).is_empty());
+    assert!(installed_rows(&config, &catalog, &startup_ids(&config)).is_empty());
 }
 
 #[rstest]
@@ -370,9 +392,16 @@ async fn file_router_uses_the_pre_export_request_timeout_for_a_text_reference(#[
     let upstream = serve(response, Duration::from_millis(500)).unwrap();
     let (state, id) = file_timeout_router(upstream.address, wait);
     let catalog = state.shared.router.get().unwrap().catalog_snapshot();
-    let aliases = startup_ids(&state.config);
-    let selected = installed_rows(&state.config, &catalog, &aliases);
-    assert_eq!(selected[&id].index, 0);
+    let selected = installed_rows(&state.config, &catalog, &startup_ids(&state.config));
+    let spec = &catalog.models[0];
+    assert_eq!(spec.id(), Some(id.as_str()));
+    assert_eq!(
+        startup_row(&selected, &spec.model_info, "chat", &spec.litellm_params)
+            .unwrap()
+            .1
+            .index,
+        0
+    );
     let router = router_completion(&state).unwrap().completion;
     let handle = logging(0.0);
     let Err(error) = router
@@ -456,4 +485,135 @@ async fn direct_stream_uses_the_completion_timeout() {
             .contains("delayed")
     );
     assert_bearer(upstream, "direct-key");
+}
+
+#[tokio::test(start_paused = true)]
+async fn tls_override_wait_is_bounded_by_the_selected_deadline() {
+    let upstream = answering();
+    let state = installed(upstream.address);
+    let chat = target(&state);
+    let mut request = attempt(r#","model_info":{"id":"dep-one"},"ssl_verify":false,"timeout":0.1"#);
+    request.insert(STARTUP_INDEX.to_owned(), Json::Number(Number::from(0_u32)));
+    let guard = TLS_INITIALIZATION.lock().await;
+    let start = Instant::now();
+    let error = chat.call(request, None).await.unwrap_err();
+    drop(guard);
+    assert_eq!(error.class.metadata().status_code, 408);
+    assert_eq!(start.elapsed(), Duration::from_millis(100));
+    assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn user_router_overrides_share_the_blocking_initialization_permit() {
+    let upstream = answering();
+    let workspace = tempfile::tempdir().unwrap();
+    let ca = workspace.path().join("blocked-ca.pem");
+    assert!(Command::new("mkfifo").arg(&ca).status().unwrap().success());
+    let mut variables = BTreeMap::from([("SSL_VERIFY".to_owned(), "false".to_owned())]);
+    let config = "model_list: [{model_name: chat, litellm_params: {model: openai/gpt-4o}}]";
+    let clean = UserRouterSource {
+        state: state_from(config, &variables),
+    };
+    variables.insert("SSL_CERT_FILE".to_owned(), ca.to_str().unwrap().to_owned());
+    let blocked = UserRouterSource {
+        state: state_from(config, &variables),
+    };
+    let configuration: Json = serde_json::from_str(&format!(
+        r#"{{"model_list":[{{"model_name":"chat","litellm_params":{{"model":"openai/gpt-4o","api_base":"http://{}/v1","api_key":"user-key","ssl_verify":false,"timeout":0.1}}}}],"num_retries":0,"disable_cooldowns":true}}"#,
+        upstream.address
+    )).unwrap();
+    let first = blocked.build(configuration.clone()).await.unwrap();
+    let second = clean.build(configuration).await.unwrap();
+    let mut request = chat_request();
+    request.insert("ssl_verify".to_owned(), Json::Bool(true));
+    let mut longer = request.clone();
+    longer.insert("timeout".to_owned(), Json::Number(Number::from(2_u32)));
+    // Opening the writer acknowledges the real TLS job's File::open. Holding it prevents EOF.
+    let (writer, first_result) = join(
+        ca_writer(&ca),
+        first
+            .calls
+            .completion
+            .acompletion(longer.clone(), None, None),
+    )
+    .await;
+    assert_eq!(
+        first_result.err().unwrap().class.metadata().status_code,
+        408
+    );
+    let second_result = second
+        .calls
+        .completion
+        .acompletion(request, None, None)
+        .await;
+    assert_eq!(
+        second_result.err().unwrap().class.metadata().status_code,
+        408
+    );
+    drop(writer);
+    second
+        .calls
+        .completion
+        .acompletion(longer, None, None)
+        .await
+        .unwrap();
+    assert_bearer(upstream, "user-key");
+}
+
+#[cfg(target_os = "linux")]
+async fn ca_writer(path: &Path) -> Sender {
+    let options = OpenOptions::new();
+    let opening = async {
+        loop {
+            if let Ok(writer) = options.open_sender(path) {
+                return writer;
+            }
+            sleep(Duration::from_millis(5)).await;
+        }
+    };
+    if let Ok(writer) = timeout(Duration::from_secs(3), opening).await {
+        return writer;
+    }
+    // Wake a late reader before cleanup so a failed assertion cannot leave an open blocked.
+    let cleanup = OpenOptions::new()
+        .read_write(true)
+        .open_sender(path)
+        .unwrap();
+    fs::remove_file(path).unwrap();
+    drop(cleanup);
+    panic!("the first router's TLS job never opened the CA file");
+}
+
+#[tokio::test]
+async fn tls_override_reports_a_client_build_failure() {
+    let variables = BTreeMap::from([("SSL_CERT_FILE".to_owned(), "absent-ca.pem".to_owned())]);
+    let source = "litellm_settings: {ssl_verify: false}
+model_list:
+  - model_name: chat
+    model_info: {id: shared}
+    litellm_params: {model: openai/gpt-4o, ssl_verify: false}";
+    let state = state_from(source, &variables);
+    let chat = target(&state);
+    let mut request = attempt(r#","model_info":{"id":"shared"},"ssl_verify":true"#);
+    request.insert(STARTUP_INDEX.to_owned(), Json::Number(Number::from(0_u32)));
+    let error = chat.call(request, None).await.unwrap_err();
+    assert!(error.to_string().contains("TLS client"));
+}
+
+#[tokio::test]
+async fn tls_override_cannot_start_after_transport_shutdown() {
+    let state = installed("127.0.0.1:1".parse().unwrap());
+    let chat = target(&state);
+    let mut request = attempt(r#","model_info":{"id":"dep-one"},"ssl_verify":false"#);
+    request.insert(STARTUP_INDEX.to_owned(), Json::Number(Number::from(0_u32)));
+    state
+        .shared
+        .http
+        .drain(Duration::from_secs(1))
+        .await
+        .unwrap();
+    let error = chat.call(request, None).await.unwrap_err();
+    assert!(error.to_string().contains("closed"));
+    assert_eq!(chat.picker.rows.pool.client_count(), 0);
 }

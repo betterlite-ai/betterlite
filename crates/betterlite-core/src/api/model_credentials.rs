@@ -10,6 +10,7 @@ use betterlite_models::model_registration::JsonObject;
 use secrecy::SecretString;
 use thiserror::Error;
 
+use super::vertex_service_bindings::SLOT;
 use crate::api::file_credentials::catalog::CredentialCatalog;
 use crate::api::file_credentials::team::{TeamCredentialError, selected_provider_credentials};
 
@@ -116,6 +117,7 @@ pub fn prepare_data_with_credentials(
     for (name, value) in credentials {
         data.insert(name.clone(), value.clone());
     }
+    data.shift_remove(SLOT);
     let snapshot = include_internal_credentials.then(|| trusted_snapshot(credentials));
     if include_internal_credentials {
         // LiteLLM assigns its read-only mapping over whatever the caller's data carried under this key
