@@ -149,7 +149,8 @@ fn validate(
             }
         }
         (Adapter::HuggingFace, Adapter::HuggingFace) => {
-            hub(pattern, name, hosts).and_then(|()| dots(name))
+            hub(pattern, name, hosts)?;
+            dots(name)
         }
         (
             Adapter::Foundry | Adapter::Bedrock | Adapter::Sagemaker | Adapter::HuggingFace,
