@@ -223,6 +223,16 @@ dod:
       [tool_call_cost_tracking.py:186-205](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_cost_calc/tool_call_cost_tracking.py#L186-L205) and
       [tool_call_cost_tracking.py:419-440](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_cost_calc/tool_call_cost_tracking.py#L419-L440).
     proof: [router-streams, mock-target]
+  - text: >-
+      In test_router_calls.py, parameterize test_streams_tier_limits over direct
+      and Router calls, both sync and async. With a small streamed mock, preflight
+      per-call tiered_pricing at the top level and in model_info before Python
+      validates or serializes either collection. Match the SDK limits of 128 tiers
+      and 64 KiB of serialized JSON. Test 129 small tiers and a single tier that
+      exceeds the byte limit. Expect ValueError and guard JSON.validate_python
+      and json.dumps so the test fails if either sees the oversized collection.
+      See LiteLLM [utils.py:3724](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L3724).
+    proof: [router-streams, mock-target]
 checks:
   optional: []
   commands:
@@ -253,5 +263,5 @@ pitfalls:
   - Keep pricing state independent of the client and environment snapshot. Isolate registrations in tests so later catalog assertions stay deterministic.
 review_level: standard
 budget:
-  max_changed_lines: 650
+  max_changed_lines: 720
   max_new_expects: 0

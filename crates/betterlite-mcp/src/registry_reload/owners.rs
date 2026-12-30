@@ -4,7 +4,8 @@ use betterlite_http::user_url::validate::Resolve;
 
 use super::RegistryMutator;
 use super::ports::{
-    CacheInvalidator, ServerRows, SharedToolOwners, ToolListError, ToolLister, ToolRegistrySink,
+    CacheInvalidator, ServerRows, SharedRegistrations, SharedToolOwners, ToolListError, ToolLister,
+    ToolRegistrySink,
 };
 use crate::config_loader::ports::{DcrHydrator, InstructionsCache};
 use crate::discovery_slots::DiscoverySlots;
@@ -47,6 +48,7 @@ where
                 registry: Arc::clone(&self.registry),
                 slots: Arc::clone(&self.slots),
                 owners: Arc::clone(&self.owners),
+                registrations: Arc::clone(self.tools.registrations()),
                 lister: Arc::clone(&self.lister),
                 policy: self.builder.prefixes.clone(),
             }
@@ -60,6 +62,7 @@ struct ToolOwnerInitializer<F, C, L> {
     registry: SharedRegistry,
     slots: Arc<DiscoverySlots<F, C>>,
     owners: SharedToolOwners,
+    registrations: SharedRegistrations,
     lister: Arc<L>,
     policy: PrefixPolicy,
 }
@@ -85,7 +88,7 @@ where
             match self.lister.list_tools(&server).await {
                 Ok(tools) => {
                     let live = self.registry.read().await;
-                    record_tool_names(&live, &self.owners, &server, &tools, &self.policy);
+                    record_tool_names(&live, &self, &server, &tools);
                 }
                 Err(ToolListError::UpstreamAuth(error)) => tracing::debug!(
                     "Skipping tool name mapping for server {} due to upstream auth error: {error}",
@@ -104,18 +107,26 @@ where
     }
 }
 
-fn record_tool_names(
+fn record_tool_names<F, C, L>(
     live: &ServerRegistry,
-    owners: &SharedToolOwners,
+    state: &ToolOwnerInitializer<F, C, L>,
     server: &MCPServer,
     tools: &[McpTool],
-    policy: &PrefixPolicy,
 ) {
+    // A local OpenAPI listing includes other servers' handlers under a shared prefix.
+    if server.fields.spec_path.is_some() {
+        return;
+    }
     if live.server_by_id(&server.fields.server_id, None) != Some(server) {
         return;
     }
+    let policy = &state.policy;
     let known_prefixes = iter_known_server_prefixes(server, policy);
-    let mut held = owners.write().unwrap_or_else(PoisonError::into_inner);
+    let local = state
+        .registrations
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let mut held = state.owners.write().unwrap_or_else(PoisonError::into_inner);
     for tool in tools {
         let original_name = match match_known_server_prefix(&tool.name, &known_prefixes, policy) {
             Some((_matched_prefix, bare_name)) => bare_name,
@@ -126,4 +137,6 @@ fn record_tool_names(
         held.mapping
             .insert(tool.name.clone(), server.fields.name.clone());
     }
+    // The production lister has also written every spelling of its remote tools.
+    held.mapping.extend(local.exact.clone());
 }
