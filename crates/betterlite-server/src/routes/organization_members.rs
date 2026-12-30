@@ -35,6 +35,7 @@ use betterlite_server_management::organization_members::store::{
 use betterlite_server_spend::budget_api::caller::Caller;
 use betterlite_server_spend::budget_api::postgres::PostgresBudgetStore;
 use betterlite_server_spend::budget_api::store::BudgetStore;
+use futures_util::future::BoxFuture;
 use jiff::tz::TimeZoneDatabase;
 use serde::Serialize;
 
@@ -132,33 +133,35 @@ async fn serve_delete(engine: &Engine, prepared: &Prepared, body: &[u8]) -> Resp
 
 // every member write goes through LiteLLM's management_endpoint_wrapper with no alert, span or cached key
 #[cfg_attr(test, mutants::skip)]
-async fn wrapped<T, F>(
-    prepared: &Prepared,
+fn wrapped<'call, T, F>(
+    prepared: &'call Prepared,
     function_name: &'static str,
     handler: F,
-) -> Result<T, MemberError>
+) -> BoxFuture<'call, Result<T, MemberError>>
 where
-    T: Serialize + Send + Sync,
-    F: Future<Output = Result<T, ManagementFailure<MemberError>>> + Send,
+    T: Serialize + Send + Sync + 'call,
+    F: Future<Output = Result<T, ManagementFailure<MemberError>>> + Send + 'call,
 {
-    let auth =
-        default_management_auth(prepared.principal.source_key.0.as_ref()).map_err(|error| {
-            tracing::error!(error = %error, "the organization member caller key cannot be read");
-            MemberError::AccessUnavailable
-        })?;
-    let body_settings = RequestBodySettings::default();
-    let limits = ApiLimits::default();
-    let effects = NoEffects;
-    let deps = no_effect_deps(&body_settings, &limits, &effects, &auth);
-    let call = ManagementCall {
-        function_name,
-        request_kwargs: JsonObject::new(),
-        data: None,
-        user_api_key_dict: prepared.principal.source_key.0.as_ref(),
-        parent_otel_span: None,
-        http_request: None,
-    };
-    Box::pin(management_endpoint_wrapper(call, deps, handler)).await
+    Box::pin(async move {
+        let auth =
+            default_management_auth(prepared.principal.source_key.0.as_ref()).map_err(|error| {
+                tracing::error!(error = %error, "the organization member caller key cannot be read");
+                MemberError::AccessUnavailable
+            })?;
+        let body_settings = RequestBodySettings::default();
+        let limits = ApiLimits::default();
+        let effects = NoEffects;
+        let deps = no_effect_deps(&body_settings, &limits, &effects, &auth);
+        let call = ManagementCall {
+            function_name,
+            request_kwargs: JsonObject::new(),
+            data: None,
+            user_api_key_dict: prepared.principal.source_key.0.as_ref(),
+            parent_otel_span: None,
+            http_request: None,
+        };
+        Box::pin(management_endpoint_wrapper(call, deps, handler)).await
+    })
 }
 
 #[cfg_attr(test, mutants::skip)]

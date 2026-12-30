@@ -45,6 +45,7 @@ use betterlite_server_mcp::{
     agent_endpoints::search::index::AgentSearchIndex,
     mcp::upstream_discovery::{Discovery, Lists, client::LiveClients},
 };
+use futures_util::FutureExt as _;
 use std::sync::Arc;
 use tokio::runtime::Handle;
 use tokio::sync::Mutex;
@@ -68,6 +69,7 @@ impl Ports {
     async fn access_snapshot(&self) -> Result<Snapshot<'_>, RestAccessError> {
         self.sources
             .snapshot()
+            .boxed()
             .await
             .map_err(|error| RestAccessError::Port(error.to_string()))
     }

@@ -3,6 +3,7 @@ use std::mem;
 use std::sync::{Arc, PoisonError};
 
 use betterlite_auth::auth_model_lists::wildcard::WildcardError;
+use futures_util::future::BoxFuture;
 use secrecy::ExposeSecret as _;
 
 use super::fetch::{Fetch, ListingError};
@@ -88,21 +89,23 @@ impl Listing<'_> {
     }
 
     // Inference can add wildcards, and the agent's ceiling can itself require provider discovery.
-    pub(crate) async fn expand<F, Fut, E>(
-        &self,
+    pub(crate) fn expand<'call, F, Fut, E>(
+        &'call self,
         execution: Execution,
         collect: F,
-    ) -> Result<Vec<String>, E>
+    ) -> BoxFuture<'call, Result<Vec<String>, E>>
     where
-        F: Fn() -> Fut + Send + Sync,
-        Fut: Future<Output = Result<Vec<String>, E>> + Send,
+        F: Fn() -> Fut + Send + Sync + 'call,
+        Fut: Future<Output = Result<Vec<String>, E>> + Send + 'call,
         E: From<WildcardError>,
     {
-        let mut names = collect().await?;
-        while self.resolve(execution).await? {
-            names = collect().await?;
-        }
-        Ok(names)
+        Box::pin(async move {
+            let mut names = collect().await?;
+            while self.resolve(execution).await? {
+                names = collect().await?;
+            }
+            Ok(names)
+        })
     }
 
     pub(crate) async fn resolve(&self, execution: Execution) -> Result<bool, WildcardError> {

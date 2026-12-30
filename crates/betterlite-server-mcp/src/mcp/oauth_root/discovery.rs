@@ -12,6 +12,7 @@ use betterlite_mcp::gateway_dcr::ports::{MintProxyCredential, ReloadUser};
 use betterlite_mcp::gateway_dcr::single_use::ClaimBackend;
 use betterlite_mcp::gateway_dcr::subject_token::ExchangeSubjectToken;
 use betterlite_mcp::server_record::MCPServer;
+use futures_util::future::BoxFuture;
 use serde::Serialize;
 
 use super::{
@@ -138,12 +139,12 @@ fn endpoint(request_base_url: &str, server_name: Option<&str>, tail: &str) -> St
 
 // The server lookup and the RFC 8414 document; openid_configuration also reads the base URL.
 #[rustfmt::skip]
-async fn resolve_document<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>(
-    root: &OauthRoot<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>,
-    snapshot: &RequestParts,
-    name: Option<&str>,
-    issuer_path: Option<&str>,
-) -> Result<(String, AsMetadata), DiscoveryError>
+fn resolve_document<'call, Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>(
+    root: &'call OauthRoot<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>,
+    snapshot: &'call RequestParts,
+    name: Option<&'call str>,
+    issuer_path: Option<&'call str>,
+) -> BoxFuture<'call, Result<(String, AsMetadata), DiscoveryError>>
 where
     Flows: OauthFlows,
     Signer: Sync,
@@ -154,23 +155,25 @@ where
     Context: Sync,
     Auth: Sync,
 {
-    let base_url = root.flows.request_base_url(snapshot);
-    let client_ip = snapshot.client_ip.as_deref();
-    let server = match name {
-        Some(lookup) => server_by_name_or_id(&root.registry, lookup, client_ip).await,
-        None => single_oauth2_server(&root.registry, client_ip).await,
-    };
-    let metadata = authorization_server_response(&base_url, name, issuer_path, server.as_ref())?;
-    Ok((base_url, metadata))
+    Box::pin(async move {
+        let base_url = root.flows.request_base_url(snapshot);
+        let client_ip = snapshot.client_ip.as_deref();
+        let server = match name {
+            Some(lookup) => server_by_name_or_id(&root.registry, lookup, client_ip).await,
+            None => single_oauth2_server(&root.registry, client_ip).await,
+        };
+        let metadata = authorization_server_response(&base_url, name, issuer_path, server.as_ref())?;
+        Ok((base_url, metadata))
+    })
 }
 
 #[rustfmt::skip]
-pub(crate) async fn authorization_server_document<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>(
+pub(crate) fn authorization_server_document<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>(
     State(root): RootState<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>,
     Extension(kind): Extension<DocumentKind>,
     Path(name): Path<String>,
     request: Request,
-) -> Response
+) -> BoxFuture<'static, Response>
 where
     Flows: OauthFlows + 'static,
     Signer: JwtSigner + 'static,
@@ -181,15 +184,17 @@ where
     Context: Send + Sync + 'static,
     Auth: RouteAuth + 'static,
 {
-    let (parts, _body) = request.into_parts();
-    let snapshot = trusted_snapshot(&root.trusted_network, &parts);
-    let issuer_path = match kind {
-        DocumentKind::Named => None,
-        DocumentKind::Standard => Some(format!("mcp/{name}")),
-        DocumentKind::Legacy => Some(format!("{name}/mcp")),
-    };
-    match resolve_document(&root, &snapshot, Some(&name), issuer_path.as_deref()).await {
-        Ok((_base_url, metadata)) => Json(metadata).into_response(),
-        Err(failure) => failure.into_response(),
-    }
+    Box::pin(async move {
+        let (parts, _body) = request.into_parts();
+        let snapshot = trusted_snapshot(&root.trusted_network, &parts);
+        let issuer_path = match kind {
+            DocumentKind::Named => None,
+            DocumentKind::Standard => Some(format!("mcp/{name}")),
+            DocumentKind::Legacy => Some(format!("{name}/mcp")),
+        };
+        match resolve_document(&root, &snapshot, Some(&name), issuer_path.as_deref()).await {
+            Ok((_base_url, metadata)) => Json(metadata).into_response(),
+            Err(failure) => failure.into_response(),
+        }
+    })
 }

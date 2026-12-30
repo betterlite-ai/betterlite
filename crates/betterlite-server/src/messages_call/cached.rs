@@ -8,6 +8,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use futures_util::future::BoxFuture;
 
 use super::MessagesCallError;
 use super::outcome::{MessagesDispatch, MessagesOutcome};
@@ -63,23 +64,28 @@ pub(super) async fn cached_dispatch(
 }
 
 // wrapper_async around one call: the lookup first, then the call only on a miss
-async fn answered<O, E, F>(lookup: Option<Box<CacheAttempt>>, call: F) -> Result<O, E>
+fn answered<'call, O, E, F>(
+    lookup: Option<Box<CacheAttempt>>,
+    call: F,
+) -> BoxFuture<'call, Result<O, E>>
 where
     O: CachedOutcome + Send,
     E: Send,
-    F: Future<Output = Result<O, E>> + Send,
+    F: Future<Output = Result<O, E>> + Send + 'call,
 {
-    let Some(mut attempt) = lookup else {
-        return call.await;
-    };
-    if let Found::Hit { answer, cache_key } = attempt.found().await {
-        match hit_outcome(answer, cache_key) {
-            Ok(Some(outcome)) => return Ok(outcome),
-            Ok(None) => {}
-            Err(error) => tracing::warn!(%error, "the cached message could not be read"),
+    Box::pin(async move {
+        let Some(mut attempt) = lookup else {
+            return call.await;
+        };
+        if let Found::Hit { answer, cache_key } = attempt.found().await {
+            match hit_outcome(answer, cache_key) {
+                Ok(Some(outcome)) => return Ok(outcome),
+                Ok(None) => {}
+                Err(error) => tracing::warn!(%error, "the cached message could not be read"),
+            }
         }
-    }
-    Ok(call.await?.stored(attempt))
+        Ok(call.await?.stored(attempt))
+    })
 }
 
 // a replayed stream carries the key in its own hidden params
