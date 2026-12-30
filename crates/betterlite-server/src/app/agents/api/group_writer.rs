@@ -72,12 +72,7 @@ impl PublicGroupConfigWriter for SettingsGroupWriter {
         append: GroupAppend,
         groups: Arc<dyn PublicGroupStore>,
     ) -> Result<Option<Vec<String>>, PortFailure> {
-        let publication = Publication {
-            append: Some(append),
-            groups: Vec::new(),
-            running: groups,
-        };
-        match self.submit(publication).await {
+        match self.submit(Some(append), Vec::new(), groups).await {
             Err(GroupWriteError::Duplicate) => Ok(None),
             Ok(saved) => Ok(Some(saved)),
             Err(error) => Err(port_failure(error)),
@@ -86,21 +81,25 @@ impl PublicGroupConfigWriter for SettingsGroupWriter {
 
     async fn save_public_groups(
         &self,
-        groups: Vec<String>,
-        running: Arc<dyn PublicGroupStore>,
+        list: Vec<String>,
+        store: Arc<dyn PublicGroupStore>,
     ) -> Result<Vec<String>, PortFailure> {
-        self.submit(Publication {
-            append: None,
-            groups,
-            running,
-        })
-        .await
-        .map_err(port_failure)
+        self.submit(None, list, store).await.map_err(port_failure)
     }
 }
 
 impl SettingsGroupWriter {
-    async fn submit(&self, publication: Publication) -> Saved {
+    async fn submit(
+        &self,
+        append: Option<GroupAppend>,
+        groups: Vec<String>,
+        running: Arc<dyn PublicGroupStore>,
+    ) -> Saved {
+        let publication = Publication {
+            append,
+            groups,
+            running,
+        };
         let (mut reply, result) = oneshot::channel();
         let writer = self.clone();
         let _task = self.shared.http.tracker.spawn(async move {
