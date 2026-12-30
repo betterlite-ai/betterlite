@@ -1,14 +1,21 @@
 use axum::http::Uri;
+use betterlite_config::sections::Section as _;
 use betterlite_config::sections::callback_settings::names::CallbackName;
 use betterlite_config::sections::focus_export_schedule::Settings as FocusSchedule;
+use betterlite_config::sections::langfuse_settings::Raw as LangfuseRaw;
 use betterlite_env::number;
 use betterlite_logging::azure_sentinel_logging::settings::{SentinelInit, SentinelSettings};
 use betterlite_logging::azure_storage_logging::settings::AzureStorageSettings;
+use betterlite_logging::clickhouse::clickhouse_logging::settings::{
+    DATABASE_VARIABLE, URL_VARIABLE,
+};
 use betterlite_logging::datadog_llm_observability::settings::{
     DatadogLlmObsInit, DatadogLlmObsSettings,
 };
 use betterlite_logging::datadog_logging::settings::{DatadogInit, DatadogSettings};
+use betterlite_logging::deepeval::deepeval_logging::environment::validate_environment;
 use betterlite_logging::generic_api_logger::generic_settings::{GenericApiArgs, resolve};
+use betterlite_logging::langfuse_settings::export::check_prompt_cache_ttl;
 use betterlite_logging::otel::integrations::levo_settings::LevoConfig;
 use betterlite_logging::otel::integrations::phoenix_settings::PhoenixConfig;
 use betterlite_logging::otel::integrations::weave_settings::WeaveOtelConfig;
@@ -46,7 +53,12 @@ macro_rules! constructors {
                 CallbackName::WeaveOtel => WeaveOtelConfig::from_env(env).is_ok(),
                 CallbackName::AzureSentinel => SentinelSettings::resolve(&SentinelInit::default(), env).is_ok(),
                 CallbackName::AzureStorage => AzureStorageSettings::from_environment(env).is_ok(),
-                CallbackName::Langfuse => present("LANGFUSE_PUBLIC_KEY") && present("LANGFUSE_SECRET_KEY"),
+                CallbackName::Langfuse => present("LANGFUSE_PUBLIC_KEY") && present("LANGFUSE_SECRET_KEY")
+                    && LangfuseRaw::default().convert(env).is_ok_and(|settings| check_prompt_cache_ttl(&settings).is_ok()),
+                CallbackName::Deepeval => {
+                    let environment = env.get("LITELM_ENVIRONMENT").map_or("development", String::as_str);
+                    validate_environment(environment).is_ok() && present("CONFIDENT_API_KEY")
+                }
                 CallbackName::GcsPubsub => present("GCS_PUBSUB_PROJECT_ID") && present("GCS_PUBSUB_TOPIC_ID"),
                 CallbackName::Lago => ["LAGO_API_KEY", "LAGO_API_BASE", "LAGO_API_EVENT_CODE"].into_iter().all(present),
                 CallbackName::Datadog => DatadogSettings::resolve(&DatadogInit::default(), env).is_ok(),
@@ -54,10 +66,7 @@ macro_rules! constructors {
                     DatadogLlmObsSettings::resolve(&DatadogLlmObsInit::default(), env).is_ok()
                 }
                 CallbackName::Zerobus => zerobus_configured(env),
-                CallbackName::Clickhouse => env
-                    .get("CLICKHOUSE_URL")
-                    .and_then(|url| url.parse::<Uri>().ok())
-                    .is_some_and(|endpoint| matches!(endpoint.scheme_str(), Some("http" | "https"))),
+                CallbackName::Clickhouse => clickhouse_configured(env),
             }
         }
     };
@@ -79,8 +88,22 @@ constructors! {
         Openmeter => "OPENMETER_API_KEY", Posthog => "POSTHOG_API_KEY",
         Braintrust => "BRAINTRUST_API_KEY", Logfire => "LOGFIRE_TOKEN",
         Langtrace => "LANGTRACE_API_KEY", Signoz => "SIGNOZ_INGESTION_ENDPOINT",
-        Deepeval => "CONFIDENT_API_KEY",
     }
+}
+
+fn clickhouse_configured(env: &Env) -> bool {
+    // NativeTraceStorage checks the raw database name before opening its HTTP connection.
+    if let Some(database) = env.get(DATABASE_VARIABLE)
+        && (database.is_empty()
+            || database.contains(|ch: char| ch != '_' && !ch.is_ascii_alphanumeric()))
+    {
+        return false;
+    }
+    env.get(URL_VARIABLE)
+        .and_then(|url| url.parse::<Uri>().ok())
+        .is_some_and(|endpoint| {
+            matches!(endpoint.scheme_str(), Some("http" | "https")) && endpoint.host().is_some()
+        })
 }
 
 fn zerobus_configured(env: &Env) -> bool {

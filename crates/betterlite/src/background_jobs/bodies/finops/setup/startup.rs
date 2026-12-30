@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use betterlite_config::sections::callback_settings::Settings as CallbackSettings;
 use betterlite_config::sections::callback_settings::generic_api::GenericApiEntry;
@@ -35,9 +35,11 @@ pub(crate) struct Startup<'call> {
     pub(crate) extra: &'call [CallbackEntry],
 }
 
-struct Replay {
+#[derive(Default)]
+pub(crate) struct Replay {
     capacity: usize,
-    lists: Lists,
+    pub(crate) lists: Lists,
+    pub(super) initialized: BTreeSet<String>,
 }
 
 fn built(name: &str) -> CallbackEntry {
@@ -114,11 +116,12 @@ pub(crate) fn webhook_identities(
 }
 
 // load_config, cost_tracking and _init_litellm_callbacks in LiteLLM's order, the registry's extra general loggers joining after cost tracking
-pub(crate) fn startup_lists(startup: &Startup<'_>) -> Lists {
+pub(crate) fn startup_lists(startup: &Startup<'_>) -> Replay {
     let settings = startup.settings;
     let mut replay = Replay {
         capacity: settings.max_callbacks,
         lists: Vec::new(),
+        initialized: BTreeSet::new(),
     };
     replay.add(CallbackList::Callbacks, built(BUDGET_LIMITER));
     replay.yaml(startup);
@@ -147,7 +150,14 @@ pub(crate) fn startup_lists(startup: &Startup<'_>) -> Lists {
     for event in [CallbackEvent::Success, CallbackEvent::Failure] {
         replay.build_names(event, startup.starts);
     }
-    replay.lists
+    replay
+}
+
+pub(super) fn success_list(name: &str) -> CallbackList {
+    match name {
+        "dynamodb" | "openmeter" => CallbackList::AsyncSuccessCallback,
+        _ => CallbackList::SuccessCallback,
+    }
 }
 
 impl Replay {
@@ -182,14 +192,7 @@ impl Replay {
             self.lists.push((CallbackList::Callbacks, item));
         }
         for name in &settings.success_callback {
-            let asynchronous =
-                !webhooks.contains_key(name) && matches!(name.as_str(), "dynamodb" | "openmeter");
-            let list = if asynchronous {
-                CallbackList::AsyncSuccessCallback
-            } else {
-                CallbackList::SuccessCallback
-            };
-            self.add(list, named(name));
+            self.add(success_list(name), named(name));
         }
         for name in &settings.failure_callback {
             self.add(CallbackList::FailureCallback, named(name));
@@ -208,7 +211,8 @@ impl Replay {
             {
                 *item = built(name);
             }
-            if matches!(item, CallbackEntry::Logger(_)) {
+            if let CallbackEntry::Logger(identity) = item {
+                self.initialized.insert(identity.class_name.clone());
                 general.push(item.clone());
             }
         }
@@ -241,6 +245,8 @@ impl Replay {
             if exists || !KNOWN_CALLBACKS.contains(&name.as_str()) || !starts(&name) {
                 continue;
             }
+            // Construction succeeds before either list checks its capacity.
+            self.initialized.insert(name.clone());
             self.add(sync, built(&name));
             self.add(asynchronous, built(&name));
             self.lists.retain(|(list, item)| {
@@ -255,7 +261,7 @@ impl Replay {
 pub(crate) fn replayed(
     vantage: &VantageRegistration,
     entries: &[(CallbackList, CallbackEntry)],
-) -> Lists {
+) -> Replay {
     let environment = &vantage.environment;
     let key = pointfive_key(None, environment);
     let pending = Pending::kept(environment, key, &BTreeMap::new());

@@ -14,7 +14,7 @@ use serde::Deserialize as _;
 
 use self::constructors::constructible;
 use super::VantageRegistration;
-use super::startup::replayed;
+use super::startup::{replayed, success_list};
 use crate::deployment_sync::callbacks::{
     CallbackEntry, CallbackEvent, CallbackList, CallbackLists, CallbackSetting,
     DatabaseRegistration,
@@ -106,10 +106,11 @@ impl<'env> Pending<'env> {
             .map(|own| replayed(own, &lists.entries()))
             .unwrap_or_default();
         let class = |entry: &CallbackEntry| matches!(entry, CallbackEntry::Logger(found) if found.class_name == name);
-        let existing =
-            self.initialized.contains(name) || startup.iter().any(|(_, item)| class(item));
-        let starts = existing || self.initializes(name);
-        if !starts && (needs_cache(name) || name == CallbackName::Mavvrik.as_str()) {
+        let fresh = name == CallbackName::DatadogLlmObservability.as_str();
+        let cached =
+            !fresh && (self.initialized.contains(name) || startup.initialized.contains(name));
+        let starts = cached || self.initializes(name);
+        if !starts && (fresh || needs_cache(name) || name == CallbackName::Mavvrik.as_str()) {
             return;
         }
         lists.add_custom_logger(name, event);
@@ -120,8 +121,11 @@ impl<'env> Pending<'env> {
         if !built && !starts {
             return;
         }
-        self.initialized.insert(name.to_owned());
+        if !fresh {
+            self.initialized.insert(name.to_owned());
+        }
         let exists = startup
+            .lists
             .iter()
             .any(|(list, item)| event.lists().contains(list) && class(item));
         let room = self.room(vantage, &entries, (name, event), built || exists);
@@ -170,7 +174,7 @@ pub(crate) fn occupancy(
     pending: &Pending<'_>,
     name: &str,
 ) -> [usize; 2] {
-    let startup = replayed(vantage, entries);
+    let startup = replayed(vantage, entries).lists;
     event.lists().map(|list| {
         let listed: Vec<&CallbackEntry> = startup
             .iter()
@@ -195,7 +199,7 @@ pub(crate) fn occupancy(
                 ),
                 None => listed.iter().any(|found| found.class() == class),
             };
-            holds(*at, entry, list, event) && !counted && !waiting.contains(&class)
+            holds(vantage, *at, entry, list, event) && !counted && !waiting.contains(&class)
         });
         let count = registered.count();
         count
@@ -222,8 +226,9 @@ pub(crate) fn pointfive_key(litellm_settings: Option<&JsonValue>, environment: &
     chosen.is_some_and(|key| present(&key))
 }
 
-// LiteLLM keeps a name outside its compatible set as a string in one list, the asynchronous one for a dynamodb success
+// The merged registry can report an async YAML webhook in the synchronous list too.
 fn holds(
+    vantage: &VantageRegistration,
     at: CallbackList,
     entry: &CallbackEntry,
     list: CallbackList,
@@ -231,10 +236,14 @@ fn holds(
 ) -> bool {
     let named = CallbackName::from_name(entry.class());
     let plain = named.is_some_and(|name| !KNOWN_CALLBACKS.contains(&name.as_str()));
-    if !plain {
-        return at == list;
-    }
     let [sync, _] = event.lists();
-    let asynchronous = event == CallbackEvent::Success && named == Some(CallbackName::Dynamodb);
-    at == sync && (list == sync) != asynchronous
+    let target = match event {
+        CallbackEvent::Success => success_list(entry.class()),
+        CallbackEvent::Failure => sync,
+    };
+    if plain || (target != sync && vantage.webhooks.contains_key(entry.class())) {
+        at == sync && list == target
+    } else {
+        at == list
+    }
 }

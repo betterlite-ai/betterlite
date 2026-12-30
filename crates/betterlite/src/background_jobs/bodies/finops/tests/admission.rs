@@ -1,3 +1,5 @@
+mod slots;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -23,14 +25,24 @@ use crate::deployment_sync::callback_lists::RegistryCallbackLists;
 use crate::deployment_sync::callbacks::{
     CallbackEntry, CallbackList, CallbackLists, CallbackState,
 };
+use crate::lifespan::ports::Env;
 
 fn limited_state(limit: usize, exports: &TestExports, registry: CallbackRegistry) -> CallbackState {
     let mut settings = Settings::default();
     settings.max_callbacks = limit;
+    bound_state(exports, registry, &settings, &exports.environment)
+}
+
+fn bound_state(
+    exports: &TestExports,
+    registry: CallbackRegistry,
+    settings: &Settings,
+    environment: &Env,
+) -> CallbackState {
     let source = events(exports, registry);
     let lists = Arc::new(RegistryCallbackLists::new(Arc::clone(&source.registry)));
     let mut state = CallbackState::new(lists);
-    state.vantage = Some(bind(source, &settings, &exports.environment));
+    state.vantage = Some(bind(source, settings, environment));
     state
 }
 
@@ -525,10 +537,7 @@ fn first_sync_in(
     registry: CallbackRegistry,
 ) -> [bool; 2] {
     let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
-    let source = events(&exports, registry);
-    let lists = Arc::new(RegistryCallbackLists::new(Arc::clone(&source.registry)));
-    let mut state = CallbackState::new(lists);
-    state.vantage = Some(bind(source, settings, &environment_from(bind_env)));
+    let mut state = bound_state(&exports, registry, settings, &environment_from(bind_env));
     let config = serde_json::from_str(names).unwrap();
     let env = &exports.environment;
     state.sync_with_environment(Some(&config), env).unwrap();
@@ -829,6 +838,18 @@ fn first_sync_failure_capacity(
 ) {
     let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
     let mut state = limited_state(5, &exports, CallbackRegistry::new(100));
+    assert_eq!(
+        failure_slots(&exports, &mut state, name, variables),
+        [room; 2]
+    );
+}
+
+fn failure_slots(
+    exports: &TestExports,
+    state: &mut CallbackState,
+    name: &str,
+    variables: &[(&str, &str)],
+) -> [bool; 2] {
     let names = format!(r#"{{"failure_callback":["{name}","vantage"]}}"#);
     let config = serde_json::from_str(&names).unwrap();
     let environment = environment_from(variables);
@@ -839,10 +860,7 @@ fn first_sync_failure_capacity(
         VantageCallbackList::Failure,
         VantageCallbackList::AsyncFailure,
     ];
-    assert_eq!(
-        lists.map(|list| exports.vantage_loggers.has_registered_in(list)),
-        [room; 2]
-    );
+    lists.map(|list| exports.vantage_loggers.has_registered_in(list))
 }
 
 #[rstest]

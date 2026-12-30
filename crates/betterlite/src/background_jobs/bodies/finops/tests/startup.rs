@@ -31,6 +31,7 @@ fn replay(settings: &Settings, starts: &dyn Fn(&str) -> bool, extra: &[CallbackE
         starts,
         extra,
     })
+    .lists
 }
 
 // Each entry of `list` as its class, with a trailing quote marking a string

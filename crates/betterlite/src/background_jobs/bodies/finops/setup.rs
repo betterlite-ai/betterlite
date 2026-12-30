@@ -93,7 +93,7 @@ impl CallbackLogger for VantageCallback {
 impl VantageRegistration {
     // The YAML logger joins the lists startup gave it, and a YAML name startup left a string strands its event
     fn join_startup(&mut self, lists: &[VantageCallbackList]) {
-        let startup = replayed(self, &[]);
+        let startup = replayed(self, &[]).lists;
         let holds = |list: EventList, text: bool| {
             startup.iter().any(|(at, item)| {
                 *at == list
