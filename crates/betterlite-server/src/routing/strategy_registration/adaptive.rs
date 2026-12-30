@@ -3,7 +3,7 @@ use std::mem;
 use std::slice;
 
 use betterlite_config::loader::ConfigError;
-use betterlite_config::sections::adaptive_classification::Settings;
+use betterlite_config::sections::adaptive_classification::{Deployment, Settings};
 use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
 use betterlite_router::adaptive_classification::config::{
@@ -122,13 +122,7 @@ impl Deferred {
     ) -> Result<(), CatalogError> {
         match marker {
             Marker::Adaptive(slot) => {
-                if let Some(error) = self.routers.remove(&index) {
-                    return Err(CatalogError::Config(error));
-                }
-                let input = settings
-                    .deployments
-                    .get(index)
-                    .and_then(Option::as_ref)
+                let input = checked_row(&mut self.routers, settings, index)?
                     .and_then(|row| row.config.as_ref())
                     .ok_or(RegistrationError::MissingAdaptiveConfig)?;
                 let configured =
@@ -167,19 +161,24 @@ impl Deferred {
         else {
             return Ok(());
         };
-        if let Some(error) = self.preferences.remove(&index) {
-            return Err(CatalogError::Config(error));
-        }
+        let declared = checked_row(&mut self.preferences, settings, index)?;
         if model.preferences.is_none()
-            && let Some(input) = settings
-                .deployments
-                .get(index)
-                .and_then(Option::as_ref)
-                .and_then(|row| row.preferences.as_ref())
+            && let Some(input) = declared.and_then(|row| row.preferences.as_ref())
         {
             model.preferences =
                 Some(AdaptiveRouterPreferences::resolve(input).map_err(RegistrationError::from)?);
         }
         Ok(())
     }
+}
+
+fn checked_row<'settings>(
+    errors: &mut BTreeMap<usize, ConfigError>,
+    settings: &'settings Settings,
+    index: usize,
+) -> Result<Option<&'settings Deployment>, CatalogError> {
+    if let Some(error) = errors.remove(&index) {
+        return Err(CatalogError::Config(error));
+    }
+    Ok(settings.deployments.get(index).and_then(Option::as_ref))
 }
