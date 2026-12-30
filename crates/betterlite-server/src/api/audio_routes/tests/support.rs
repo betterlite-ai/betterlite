@@ -919,12 +919,16 @@ fn eden_audio_router(alias: &str, model: &str, base: &str) -> Router {
     server_router(state, Router::new(), Router::new())
 }
 
+const RATE_LIMITED: &str = r#"{"error":{"message":"Rate limit exceeded"}}"#;
+const MISTRAL_ERROR: &str = r#"{"error":{"message":"Mistral API raised a streaming error"}}"#;
+
 #[derive(Clone, Copy)]
 enum EdenAudio {
     Speech,
     Transcription,
     TranscriptionWithoutCost,
     InvalidTranscription,
+    Embedded(u16),
 }
 
 #[rstest]
@@ -932,6 +936,8 @@ enum EdenAudio {
 #[case::transcription(EdenAudio::Transcription)]
 #[case::untrusted_string_cost(EdenAudio::TranscriptionWithoutCost)]
 #[case::invalid_transcription(EdenAudio::InvalidTranscription)]
+#[case::embedded_rate_limit(EdenAudio::Embedded(429))]
+#[case::embedded_mistral_error(EdenAudio::Embedded(500))]
 #[tokio::test]
 async fn eden_audio_gateway(#[case] kind: EdenAudio) {
     let speech = matches!(kind, EdenAudio::Speech);
@@ -945,6 +951,8 @@ async fn eden_audio_gateway(#[case] kind: EdenAudio) {
         EdenAudio::Transcription => ("application/json", r#"{"text":"lake","cost":0.125}"#),
         EdenAudio::TranscriptionWithoutCost => ("application/json", r#"{"text":"lake"}"#),
         EdenAudio::InvalidTranscription => ("application/json", "{"),
+        EdenAudio::Embedded(429) => ("application/json", RATE_LIMITED),
+        EdenAudio::Embedded(_) => ("application/json", MISTRAL_ERROR),
     };
     let mut headers = vec![("content-type", media), ("x-edenai-cost", "0.125")];
     if matches!(kind, EdenAudio::TranscriptionWithoutCost) {
@@ -957,15 +965,10 @@ async fn eden_audio_gateway(#[case] kind: EdenAudio) {
     let mut tasks = JoinSet::new();
     tasks.spawn_blocking(move || upstream.finish());
     let sent = tasks.join_next().await.unwrap().unwrap().unwrap();
-    assert!(
-        sent.line
-            .starts_with(&format!("POST /v3/audio/{endpoint} "))
-    );
-    assert!(
-        sent.head
-            .to_ascii_lowercase()
-            .contains("authorization: bearer sk-eden-test\r\n")
-    );
+    let line = format!("POST /v3/audio/{endpoint} ");
+    assert!(sent.line.starts_with(&line));
+    let head = sent.head.to_ascii_lowercase();
+    assert!(head.contains("authorization: bearer sk-eden-test\r\n"));
     assert!(sent.body.contains(model));
     assert_eden_audio(response, kind).await;
 }
@@ -973,6 +976,13 @@ async fn eden_audio_gateway(#[case] kind: EdenAudio) {
 async fn assert_eden_audio(response: Response, kind: EdenAudio) {
     if matches!(kind, EdenAudio::InvalidTranscription) {
         assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        return;
+    }
+    if let EdenAudio::Embedded(status) = kind {
+        let throttled = (status == 429).then_some("throttling_error");
+        assert_eq!(response.status().as_u16(), status);
+        let error = body_json(response).await;
+        assert_eq!(error["error"]["type"].as_str(), throttled);
         return;
     }
     assert_eq!(response.status(), StatusCode::OK);
@@ -984,10 +994,6 @@ async fn assert_eden_audio(response: Response, kind: EdenAudio) {
         assert_eq!(media.as_deref(), Some("audio/mpeg"));
         assert_eq!(body_bytes(response).await, b"eden-speech");
     } else {
-        let decoded = body_json(response).await;
-        assert_eq!(
-            decoded.get("text").and_then(JsonValue::as_str),
-            Some("lake")
-        );
+        assert_eq!(body_json(response).await["text"], "lake");
     }
 }
