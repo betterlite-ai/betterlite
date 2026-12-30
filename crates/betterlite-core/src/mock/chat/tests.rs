@@ -41,13 +41,13 @@ fn reported_usage(usage: &Usage) -> UsageView {
 fn catalog_cost(
     first: &StreamChunk,
     usage: &Usage,
-    catalog: CatalogStore,
+    catalog: &CatalogStore,
     tier: Option<&str>,
 ) -> Result<Decimal, BilledTokenError> {
     stream_cost(
         first,
         &reported_usage(usage),
-        &catalog,
+        catalog,
         (tier, PriceRecord::new(), None),
     )
     .map(|(amount, _)| amount)
@@ -97,7 +97,7 @@ fn supplied_usage_counts_the_delta_with_reserved_input() {
     assert_eq!(usage.completion_tokens, 7);
     assert_eq!(usage.total_tokens, 49);
     assert_eq!(
-        catalog_cost(&chunks[0], &usage, catalog, None).unwrap(),
+        catalog_cost(&chunks[0], &usage, &catalog, None).unwrap(),
         Decimal::new(175, 6)
     );
 }
@@ -130,7 +130,7 @@ fn supplied_mock_uses_catalog_pricing(
     ))
     .unwrap();
     assert_eq!(
-        catalog_cost(&first, &usage, catalog, None).unwrap(),
+        catalog_cost(&first, &usage, &catalog, None).unwrap(),
         expected
     );
 }
@@ -189,7 +189,7 @@ fn requested_provider_and_tier(
     let first = serde_json::from_str(chunk).unwrap();
     let usage = serde_json::from_str(r#"{"prompt_tokens":100,"completion_tokens":1}"#).unwrap();
     assert_eq!(
-        catalog_cost(&first, &usage, catalog, tier).unwrap(),
+        catalog_cost(&first, &usage, &catalog, tier).unwrap(),
         expected
     );
 }
@@ -222,7 +222,7 @@ fn supplied_mixed_output_costs(
     ))
     .unwrap();
     let catalog = CatalogStore::bundled();
-    let price = catalog_cost(&first, &usage, catalog, None).unwrap();
+    let price = catalog_cost(&first, &usage, &catalog, None).unwrap();
     assert_eq!(price, expected);
 }
 
@@ -237,7 +237,7 @@ fn zero_token_subtotal_survives_for_tool_billing() {
     let usage = assembled_usage(&chunks, (&[], Some(8)), &catalog.load()).unwrap();
     assert_eq!(usage.prompt_tokens, 8);
     assert_eq!(
-        catalog_cost(&chunks[0], &usage, catalog, None).unwrap(),
+        catalog_cost(&chunks[0], &usage, &catalog, None).unwrap(),
         Decimal::ZERO
     );
 }
@@ -318,7 +318,7 @@ fn supplied_cost_retains_token_overflow() {
     )
     .unwrap();
     assert!(matches!(
-        catalog_cost(&first, &usage, catalog, None),
+        catalog_cost(&first, &usage, &catalog, None),
         Err(BilledTokenError::TokenCost(TokenCostError::Overflow))
     ));
 }

@@ -1,6 +1,6 @@
 task: B10663
 deviations:
-  - what: An oversized streaming mock payload or a supplied chunk with more than 128 choices is rejected before stream assembly.
-    why: The mock path enforces the request byte limit and bounds the number of choices it serializes and assembles.
+  - what: Streaming mock chunks allow up to 128 choices, and each tier list allows up to 128 tiers and 64 KiB.
+    why: The mock path bounds the data it serializes, decodes and assembles, subject to the request byte limit.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L7425-L7427
 kept_bugs: []

@@ -205,7 +205,7 @@ async fn run_prepared(
 async fn target_mock_answers_from_the_mock_response() {
     let kwargs = request(r#"{"mock_response":"hi"}"#);
     let call = prepared_call("gpt-4o");
-    let outcome = run_prepared(call, kwargs, false).await.unwrap();
+    let outcome = Box::pin(run_prepared(call, kwargs, false)).await.unwrap();
     let answer = body_text(&outcome).unwrap();
     let first = &answer_choices(answer)[0];
     assert_eq!(dig(first, &["message", "content"]), Some(&json(r#""hi""#)));
@@ -217,7 +217,7 @@ async fn target_mock_answers_from_the_mock_response() {
 }
 
 async fn mock_error(kwargs: RequestMap) -> (CompletionCallError, String) {
-    let error = run_prepared(streaming_call(), kwargs, false)
+    let error = Box::pin(run_prepared(streaming_call(), kwargs, false))
         .await
         .unwrap_err();
     let failure = map_error(&error);
@@ -231,7 +231,7 @@ async fn mock_error(kwargs: RequestMap) -> (CompletionCallError, String) {
 #[tokio::test]
 async fn malformed_mock_names_the_argument(#[case] field: &str) {
     let kwargs = RequestMap::from([(field.to_owned(), Json::Bool(true))]);
-    let (error, message) = mock_error(kwargs).await;
+    let (error, message) = Box::pin(mock_error(kwargs)).await;
     assert!(error.source().unwrap().is::<serde_json::Error>());
     assert!(message.contains(field));
 }
@@ -239,8 +239,8 @@ async fn malformed_mock_names_the_argument(#[case] field: &str) {
 #[tokio::test]
 async fn target_mock_stream_is_a_chat_stream() {
     let kwargs = request(r#"{"mock_response":"hello"}"#);
-    let outcome = run_prepared(streaming_call(), kwargs, true).await.unwrap();
-    let CallOutcome::ChatStream(stream) = outcome else {
+    let outcome = Box::pin(run_prepared(streaming_call(), kwargs, true));
+    let CallOutcome::ChatStream(stream) = outcome.await.unwrap() else {
         panic!("a streaming mock answers a chat stream");
     };
     assert!(stream.converted_from_mock);
@@ -312,11 +312,9 @@ async fn supplied_cache_breakdown(
 ) {
     let mut harness = Harness::new();
     harness.metadata = FakeMetadata::resolving(model);
-    if model.starts_with("claude") {
-        harness.metadata.resolved_provider = Some("anthropic");
-    } else if model.starts_with("gemini") {
-        harness.metadata.resolved_provider = Some("gemini");
-    }
+    harness.metadata.resolved_provider = [("claude", "anthropic"), ("gemini", "gemini")]
+        .into_iter()
+        .find_map(|(prefix, provider)| model.starts_with(prefix).then_some(provider));
     let mut chunk = request(r#"{"id":"sample","choices":[{"delta":{"content":"hi"}}]}"#);
     let usage = json(&format!(
         r#"{{"prompt_tokens":100,"completion_tokens":1,{details}}}"#
@@ -498,7 +496,7 @@ async fn supplied_finish_error_names_the_cause() {
         "choices":[{"index":0,"delta":{},"finish_reason":"error"}]
     }"#,
     ));
-    let (error, message) = mock_error(kwargs).await;
+    let (error, message) = Box::pin(mock_error(kwargs)).await;
     assert!(matches!(
         error.source().unwrap().downcast_ref::<WrapperError>(),
         Some(WrapperError::Chunk(ProviderChunkError::FinishReasonError { provider })) if provider == "openai"
@@ -723,7 +721,7 @@ fn tier_bytes(bytes: usize) -> Json {
 
 #[rstest]
 #[case::count(Json::List(vec![json("{}"); 128]), Json::List(vec![json("{}"); 129]), 100_000)]
-#[case::bytes(tier_bytes(65_536), tier_bytes(65_537), 100_000)]
+#[case::bytes(tier_bytes(0x0001_0000), tier_bytes(0x0001_0001), 100_000)]
 #[case::stream_limit(tier_bytes(512), tier_bytes(513), 512)]
 fn mock_tier_limits_are_inclusive(
     #[case] at_limit: Json,

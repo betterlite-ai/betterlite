@@ -58,8 +58,9 @@ pub(super) fn price(usage: &mut Usage, first: &Chunk, store: &Store, rates: Rate
             let costs = entry.prices.search_context.as_ref();
             let rate = costs.and_then(|cost| cost.search_context_size_medium);
             let maps_rate = entry.prices.values.other.google_maps_query;
-            let web_price = rate.unwrap_or(Decimal::new(if google { 35 } else { 0 }, 3));
-            let maps_price = maps_rate.unwrap_or(Decimal::new(if per_query { 14 } else { 25 }, 3));
+            let web_price = rate.unwrap_or_else(|| Decimal::new(if google { 35 } else { 0 }, 3));
+            let maps_price =
+                maps_rate.unwrap_or_else(|| Decimal::new(if per_query { 14 } else { 25 }, 3));
             for (requests, price) in [(web, web_price), (maps, maps_price)] {
                 let units = Decimal::from(requests.unwrap_or(0).clamp(0, limit));
                 let fee = units.checked_mul(price).ok_or(CostError::Overflow)?;

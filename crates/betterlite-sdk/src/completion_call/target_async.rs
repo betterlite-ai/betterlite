@@ -27,8 +27,7 @@ use betterlite_streaming::stream_chunk_shaping::records::{self, JsonValue, Strea
 use betterlite_streaming::stream_chunk_shaping::{creation, usage_totals::calculate_total_usage};
 use std::iter::from_fn;
 use std::{sync::Arc, time::Duration};
-use tokio::task::spawn_blocking;
-use tokio_util::task::AbortOnDropHandle;
+use tokio::task::JoinSet;
 pub(crate) mod tail;
 const TEXT_COMPLETION_PROVIDERS: [&str; 3] = [
     "text-completion-openai",
@@ -239,8 +238,8 @@ pub(super) async fn chunk_mock(mut api: Wrap, call: &MockCall, raw: &Json, is_as
             if let Some(old) = last.hidden_params.insert("usage".to_owned(), value) {
                 last.hidden_params.insert("initial_usage".to_owned(), old);
             }
-        } else if last.usage.is_some() {
-            last.usage = usage;
+        } else {
+            last.usage = usage.filter(|_| last.usage.is_some());
         }
     }
     Ok(CallOutcome::ChatStream(ChatStream {
@@ -281,7 +280,8 @@ async fn bill_usage(history: Vec<Chunk>, call: &MockCall, hidden: bool, provider
     {
         rates.extend(build_custom_pricing_entry(provider, info, None));
     }
-    let job = spawn_blocking(move || {
+    let mut jobs = JoinSet::new();
+    jobs.spawn_blocking(move || {
         let store = CatalogStore::bundled();
         let Some(mut usage) = assemble(&history, (&messages, prompt), &store.load()) else {
             return Ok(history.first().map(|_| calculate_total_usage(&history)));
@@ -293,5 +293,8 @@ async fn bill_usage(history: Vec<Chunk>, call: &MockCall, hidden: bool, provider
         }
         Ok(Some(serde_json::from_value(serde_json::to_value(usage)?)?))
     });
-    AbortOnDropHandle::new(job).await.unwrap_or(Ok(None))
+    jobs.join_next()
+        .await
+        .and_then(Result::ok)
+        .unwrap_or(Ok(None))
 }

@@ -29,10 +29,10 @@ use betterlite_openai::chat::MockSettings;
 use betterlite_redact::secret::Redactor;
 use betterlite_streaming::provider_chunk_decode::wrapper::{StreamSetup, StreamWrapper};
 use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
+use betterlite_streaming::stream_chunk_shaping::records::{JsonObject, JsonValue};
 use futures_util::StreamExt as _;
 use futures_util::stream::FuturesUnordered;
 use serde::de::DeserializeOwned;
-use serde_json::json;
 use std::sync::Arc;
 use uuid::Uuid;
 pub(crate) const MAX_MODEL_LIST_DEPLOYMENTS: usize = 100;
@@ -154,12 +154,19 @@ impl CompletionTarget<'_> {
     }
     fn mock_wrapper(&self, request: &PreparedCall) -> Result<StreamWrapper, CompletionCallError> {
         let created = self.clock.now().timestamp();
-        let info = optional_kwarg::<RequestMap>(request, "model_info")?.unwrap_or_default();
-        let hidden = json!({
-            "model_id": info.get("id"), "api_base": "", "additional_headers": {},
-            "custom_llm_provider": request.custom_llm_provider.as_deref().unwrap_or("openai"),
-            "response_cost": null, "created_at": created,
-        });
+        let mut info = optional_kwarg::<JsonObject>(request, "model_info")?.unwrap_or_default();
+        let model_id = info.remove("id").unwrap_or(JsonValue::Null);
+        let provider = request.custom_llm_provider.as_deref().unwrap_or("openai");
+        let provider_name = JsonValue::String(provider.to_owned());
+        let timestamp = JsonValue::Number(serde_json::Number::from(created));
+        let hidden = [
+            ("model_id", model_id),
+            ("api_base", JsonValue::String(String::new())),
+            ("additional_headers", JsonValue::Object(JsonObject::new())),
+            ("custom_llm_provider", provider_name),
+            ("response_cost", JsonValue::Null),
+            ("created_at", timestamp),
+        ];
         let merge = optional_kwarg(request, "merge_reasoning_content_in_choices")?;
         let options = request.non_default_params.get("stream_options");
         let setup = StreamSetup {
@@ -167,7 +174,9 @@ impl CompletionTarget<'_> {
             stream_options: serde_json::from_value(serde_json::to_value(options)?)?,
             merge_reasoning_in_choices: merge.unwrap_or(false),
             is_function_call: false,
-            base_hidden_params: serde_json::from_value(hidden)?,
+            base_hidden_params: JsonObject::from(
+                hidden.map(|(key, value)| (key.to_owned(), value)),
+            ),
             repeated_chunk_limit: 1,
             now: system_instant,
             next_id: Uuid::nil,

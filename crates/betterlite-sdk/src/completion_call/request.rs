@@ -38,19 +38,13 @@ use uuid::Uuid;
 const MAX_MOCK_TIERS: usize = 128;
 const MAX_TIER_BYTES: usize = 64 * 1024;
 
-fn validate_mock_sizes(
-    request: &RequestMap,
-    body: &Json,
-    bytes: usize,
-) -> Result<(), serde_json::Error> {
+type SizeCheck = Result<(), serde_json::Error>;
+fn validate_mock_sizes(request: &RequestMap, body: &Json, bytes: usize) -> SizeCheck {
     let check_bytes =
         |value: &Json, limit| serde_json::to_writer(Vec::new().limit(limit).writer(), value);
     check_bytes(body, bytes)?;
-    let deployment = request.get("model_info").and_then(object);
-    for source in once(request).chain(deployment) {
-        let Some(tiers) = source.get("tiered_pricing") else {
-            continue;
-        };
+    let sources = once(request).chain(request.get("model_info").and_then(object));
+    for tiers in sources.filter_map(|source| source.get("tiered_pricing")) {
         if list(tiers).is_some_and(|rows| rows.len() > MAX_MOCK_TIERS) {
             return Err(serde_json::Error::custom("too many pricing tiers"));
         }
