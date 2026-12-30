@@ -38,10 +38,10 @@ const THROTTLED: StatusCode = StatusCode::TOO_MANY_REQUESTS;
 const DEADLINE: StatusCode = StatusCode::REQUEST_TIMEOUT;
 const FAILED: &str = "500 Internal Server Error";
 const INVALID: &str = "invalid_request_error";
-const SAGEMAKER: &str = "runtime.sagemaker.eu-west-1.amazonaws.com";
-const AWS: &str = "aws_region_name: eu-west-1, aws_access_key_id: route-access, aws_secret_access_key: route-secret";
+pub(super) const SAGEMAKER: &str = "runtime.sagemaker.eu-west-1.amazonaws.com";
+pub(super) const AWS: &str = "aws_region_name: eu-west-1, aws_access_key_id: route-access, aws_secret_access_key: route-secret";
 const FEATURE: &str = r#"{"model":"emb","input":"hello","input_type":"feature-extraction"}"#;
-const VECTOR: &str = "[[0.25,0.5]]";
+pub(super) const VECTOR: &str = "[[0.25,0.5]]";
 const KEY: &str = "HUGGINGFACE_API_KEY";
 const TITAN: &str = "bedrock/amazon.titan-embed-text-v2:0";
 const TITAN_V1: &str = "bedrock/amazon.titan-embed-text-v1";
@@ -49,7 +49,7 @@ const COHERE: &str = "bedrock/cohere.embed-english-v3";
 const REGION_KEY: &str = "aws_region_name: eu-west-1, api_key: own";
 pub(super) const TEXT: &str = r#"{"model":"emb","input":"hello"}"#;
 const HUB: &str = r#"{"model":"emb","input":["hello there","world"],"input_type":"rerank","wait_for_model":true,"headers":{"x-call":"one","x-replaced":"old"},"extra_headers":{"x-replaced":"two"}}"#;
-const FOUNDRY: &str = r#"{"data":[{"index":0,"object":"embedding","embedding":[0.25,0.5]}],"usage":{"prompt_tokens":4,"total_tokens":4}}"#;
+pub(super) const FOUNDRY: &str = r#"{"data":[{"index":0,"object":"embedding","embedding":[0.25,0.5]}],"usage":{"prompt_tokens":4,"total_tokens":4}}"#;
 
 fn gateway(
     params: &str,
@@ -104,7 +104,7 @@ fn check_reply(bytes: &[u8], tokens: (u64, u64, u64)) {
     assert_eq!((usage.prompt, usage.completion, usage.total), tokens);
 }
 
-fn check_body(received: &str, expected: &str) {
+pub(super) fn check_body(received: &str, expected: &str) {
     let actual: Object = serde_json::from_str(received).unwrap();
     let wanted: Object = serde_json::from_str(expected).unwrap();
     assert_eq!(actual, wanted);
@@ -540,7 +540,7 @@ fn acceptor() -> TlsAcceptor {
         .unwrap();
     TlsAcceptor::from(Arc::new(server))
 }
-async fn sagemaker_request(listener: TcpListener, response: Vec<u8>) -> (String, String) {
+pub(super) async fn sagemaker_request(listener: TcpListener, answer: Vec<u8>) -> (String, String) {
     let tls = acceptor();
     let (socket, _) = listener.accept().await.unwrap();
     let mut stream = tls.accept(socket).await.unwrap();
@@ -552,12 +552,10 @@ async fn sagemaker_request(listener: TcpListener, response: Vec<u8>) -> (String,
     let size = headers
         .lines()
         .find_map(|line| line.strip_prefix("content-length: "))
-        .unwrap()
-        .parse::<usize>()
-        .unwrap();
+        .map_or(0, |length| length.parse::<usize>().unwrap());
     let mut body = vec![0_u8; size];
     stream.read_exact(&mut body).await.unwrap();
-    stream.write_all(&response).await.unwrap();
+    stream.write_all(&answer).await.unwrap();
     stream.shutdown().await.unwrap();
     (headers, String::from_utf8(body).unwrap())
 }
