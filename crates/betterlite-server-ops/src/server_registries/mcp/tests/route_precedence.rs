@@ -40,18 +40,21 @@ async fn failed_admin_refresh_keeps_handler() {
 
     fs::remove_file(spec).await.unwrap();
     row.instructions = Some("Read the latest entry".to_owned());
-    let error = live.update(&row).await.unwrap_err();
-    assert!(matches!(error, MutationError::Register(_)));
+    assert_admin_spec_error(&live, &row).await;
     let retained = live.tools.get_tool("foo-read").unwrap();
     assert!(Arc::ptr_eq(&original.handler, &retained.handler));
     assert_routes(&live, "foo-id", "foo", "read").await;
     assert_eq!(invoke(&live, "foo-read").await, "original");
 
     row.auth_type = Some(MCPAuth::BearerToken);
-    let auth_error = live.update(&row).await.unwrap_err();
-    assert!(matches!(auth_error, MutationError::Register(_)));
+    assert_admin_spec_error(&live, &row).await;
     assert_retired(&live, "foo", "read");
     tasks.shutdown().await;
+}
+
+async fn assert_admin_spec_error(live: &McpRegistry, row: &McpServerTable) {
+    let error = live.update(row).await.unwrap_err();
+    assert!(matches!(error, MutationError::Register(_)));
 }
 
 #[tokio::test]
