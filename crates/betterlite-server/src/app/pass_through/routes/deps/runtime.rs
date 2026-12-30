@@ -46,9 +46,7 @@ impl PriceLookup for ServicePrices {
         model: &str,
         custom_llm_provider: Option<&str>,
     ) -> Option<PriceRecord> {
-        self.0
-            .lookup
-            .effective_model_info(model, custom_llm_provider)
+        PriceLookup::effective_model_info(&self.0.lookup, model, custom_llm_provider)
     }
 
     fn raw_cost_map_entry(&self, key: &str) -> Option<PriceRecord> {
@@ -60,9 +58,7 @@ impl PriceLookup for ServicePrices {
         model: &str,
         custom_llm_provider: Option<&str>,
     ) -> Option<PricedModel> {
-        self.0
-            .lookup
-            .effective_priced_model(model, custom_llm_provider)
+        PriceLookup::effective_priced_model(&self.0.lookup, model, custom_llm_provider)
     }
 }
 
@@ -133,16 +129,18 @@ fn built(state: &Arc<ServerState>) -> Result<Built, DepsError> {
 
 fn counters(state: &ServerState) -> Result<Counters, DepsError> {
     let chat = chat_calls(state).map_err(|error| DepsError::ChatCalls(Box::new(error)))?;
+    let usage: Arc<dyn UsageTokenCounter> = Arc::<Counter>::clone(&chat.counter);
     let billing: Arc<dyn BillingTokenCounter> = Arc::new(TokenizerCounter {
         counter: Arc::clone(&chat.counter),
     });
     let ptu = load_ptu_cost_flag(&state.shared.secrets, &state.shared.environment);
     let costs =
         server_stream_costs(state, Arc::clone(&billing), ptu).ok_or(DepsError::CostService)?;
+    let collected = CollectedCounter::bundled().ok_or(DepsError::Tokenizer)?;
     Ok(Counters {
         billing,
-        usage: Arc::<Counter>::clone(&chat.counter),
-        collected: CollectedCounter::bundled().ok_or(DepsError::Tokenizer)?,
+        usage,
+        collected,
         costs,
     })
 }

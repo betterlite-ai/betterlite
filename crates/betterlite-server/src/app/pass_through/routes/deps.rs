@@ -86,7 +86,7 @@ impl PassThroughState {
     pub fn new(state: &Arc<ServerState>) -> Result<Self, DepsError> {
         let shared = &state.shared;
         let runtime = shared_runtime(state)?;
-        let parts = Collaborators::new(state)?;
+        let parts = Collaborators::new(state, &runtime)?;
         let handler = Arc::new(handler(state, &runtime, &parts));
         let routes = Arc::new(handler_routes(state, &handler));
         let factory: Arc<dyn PassThroughRoutes> = Arc::<HandlerRoutes>::clone(&routes);
@@ -99,7 +99,7 @@ impl PassThroughState {
         let tls = TlsPolicy::resolve(&state.config, &shared.environment, None)
             .map_err(|error| DepsError::Tls(Box::new(error)))?;
         Ok(Self {
-            websocket: Arc::new(websocket(state, &runtime, &parts)),
+            websocket: Arc::new(websocket(state, &handler, &parts)),
             dispatch: ConfiguredDispatch::new(Arc::clone(&handler), factory_parts(&routes), table),
             ports: PassThroughPorts::new(state, inputs),
             pipeline: LlmPipelinePorts::new(state)

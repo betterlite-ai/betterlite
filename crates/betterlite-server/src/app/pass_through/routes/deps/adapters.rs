@@ -117,6 +117,7 @@ pub fn handler_routes(state: &ServerState, handler: &Arc<PassThroughHandler>) ->
         completion: Arc::new(completion),
         adapters: Arc::new(UrlTargets),
         sse: Arc::new(FirstByteSse),
+        // ast-grep-ignore: no-long-names
         ping_interval_seconds: keepalive.sse_keepalive_ping_interval_seconds.clone(),
     }
 }
