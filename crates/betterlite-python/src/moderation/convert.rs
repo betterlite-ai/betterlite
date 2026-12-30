@@ -135,6 +135,7 @@ pub(crate) struct NativeTextErrorPayload {
     pub(crate) kind: String,
     pub(crate) message: String,
     pub(crate) status_code: Option<u16>,
+    pub(crate) provider_status: Option<u16>,
     pub(crate) llm_provider: Option<String>,
     pub(crate) model: Option<String>,
     pub(crate) headers: BTreeMap<String, String>,
@@ -143,7 +144,7 @@ pub(crate) struct NativeTextErrorPayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) body: Option<Json>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) response_content: Option<String>,
+    pub(crate) response_content: Option<Vec<u8>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) response_headers: Option<IndexMap<String, String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -158,21 +159,19 @@ impl From<CallFailure> for Box<NativeTextErrorPayload> {
 
 impl NativeTextErrorPayload {
     pub(super) fn set_headers(&mut self, headers: &HeaderMap) {
-        if headers.is_empty() {
-            return;
+        if !headers.is_empty() {
+            self.response_headers = Some(ResponseHeaders::from(headers).0);
+            self.provider_headers = Some(text_headers(headers));
         }
-        self.response_headers = Some(ResponseHeaders::from(headers).0);
-        self.provider_headers = Some(text_headers(headers));
     }
 
-    pub(super) fn set_body(&mut self, class: &ErrorClass, content: String) {
+    pub(super) fn set_body(&mut self, class: &ErrorClass, (content, mut body): (Vec<u8>, Json)) {
         use ErrorClass::{
-            Authentication, BadRequest, ContentPolicyViolation, InternalServer, NotFound, RateLimit,
+            Authentication, BadRequest, ContentPolicyViolation, ContextWindowExceeded,
+            InternalServer, NotFound, RateLimit,
         };
         let sdk = matches!(class, BadRequest(_) | ContentPolicyViolation(_));
         if sdk || matches!(class, RateLimit(_) | InternalServer(_)) {
-            let mut body = serde_json::from_str(&content)
-                .unwrap_or_else(|_source| Json::Text(content.clone()));
             if let Json::Object(fields) = &mut body
                 && let Some(inner) = fields.shift_remove("error")
             {
@@ -184,9 +183,9 @@ impl NativeTextErrorPayload {
                 self.body = Some(body);
             }
         }
-        if sdk || matches!(class, RateLimit(_) | Authentication(_) | NotFound(_)) {
-            self.response_content = Some(content);
-        }
+        let client = matches!(class, Authentication(_) | NotFound(_) | RateLimit(_));
+        self.response_content =
+            (sdk || client || matches!(class, ContextWindowExceeded(_))).then_some(content);
     }
 
     #[must_use]
@@ -200,6 +199,7 @@ impl NativeTextErrorPayload {
             kind: class_name(class).to_owned(),
             message: class_message(class),
             status_code: class_status(class),
+            provider_status: class_status(class),
             llm_provider: metadata.provider,
             model: metadata.model,
             headers,

@@ -868,6 +868,11 @@ fn blocking_open_error(args: RequestMap) -> super::NativeErrorPayload {
     "data: {\"error\":{\"message\":\"stream failed\"}}\n\n",
     Some(500)
 )]
+#[case::statusless_rate_limit(
+    "200 OK",
+    "data: {\"error\":{\"message\":\"upstream returned 429\"}}\n\n",
+    Some(429)
+)]
 #[case::success("200 OK", "data: [DONE]\n\n", None)]
 #[tokio::test]
 async fn endpoint_text_stream_counts(

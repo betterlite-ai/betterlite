@@ -2,7 +2,8 @@ from collections.abc import Awaitable
 
 from betterlite._native_completion import NativeError
 
-class NativeTextError(NativeError): ...
+class NativeTextError(NativeError):
+    payload: str
 
 class NativeTextStream:
     model: str

@@ -10,12 +10,10 @@ use betterlite_openai::text_completion_execution::failure::CompletionFailure;
 use betterlite_openai::text_completion_execution::{
     CompletionSend, http, log::TracingCompletionLog, request::prepared::PreparedText,
 };
-use betterlite_openai::text_completion_transport::error::{
-    ErrorSource, ErrorStatus, TextCompletionError, TextCompletionFailure,
-};
-use betterlite_openai::text_completion_transport::sdk::{SdkError, StatusError};
-use betterlite_openai::text_completion_transport::stream::{
-    StreamState, TEXT_COMPLETION_PROVIDER, next_chunk,
+use betterlite_openai::text_completion_transport::{
+    error::{ErrorSource, ErrorStatus, TextCompletionError, TextCompletionFailure},
+    sdk::{SdkError, StatusError},
+    stream::{StreamState, TEXT_COMPLETION_PROVIDER, next_chunk},
 };
 use betterlite_redact::secret::Redactor;
 use betterlite_router::chat_stream_fallback::ports::mid_stream_failure;
@@ -40,26 +38,26 @@ pub(super) fn refused(
     failure: TextCompletionFailure,
     named: &CallFacts<'_>,
     redactor: &Redactor,
-) -> (CallFailure, Box<NativeTextErrorPayload>) {
-    let error = match failure {
-        TextCompletionFailure::Wrapped(mut error) => {
-            if error.status == ErrorStatus::Missing {
-                error.status = ErrorStatus::Code(500);
-            }
-            error
-        }
+) -> (CallFailure, Failure) {
+    let mut error = match failure {
+        TextCompletionFailure::Wrapped(error) => error,
         TextCompletionFailure::Raw(SdkError::Status(details)) => {
             return status_failure(*details, named, redactor);
         }
         TextCompletionFailure::Raw(source) => TextCompletionError {
-            status: ErrorStatus::Missing,
+            status: ErrorStatus::Null,
             message: source.to_string(),
             headers: None,
             source: Box::new(ErrorSource::Sdk(Box::new(source))),
         },
     };
+    let status = provider_status(error.status);
+    if error.status == ErrorStatus::Missing {
+        error.status = ErrorStatus::Code(500);
+    }
     let mapped = provider_failure(&RawSource::Stream(&error), named, redactor);
     let mut payload = NativeTextErrorPayload::from_class(&mapped.0);
+    payload.provider_status = status;
     if let Some(headers) = status_headers(&error) {
         payload.set_headers(headers);
     } else {
@@ -72,7 +70,8 @@ fn status_failure(
     details: StatusError,
     named: &CallFacts<'_>,
     redactor: &Redactor,
-) -> (CallFailure, Box<NativeTextErrorPayload>) {
+) -> (CallFailure, Failure) {
+    let body = details.redacted_body(redactor);
     let completion = CompletionFailure {
         message: details.stream_message(),
         status: details.status.unwrap_or(500),
@@ -81,7 +80,8 @@ fn status_failure(
     };
     let mapped = provider_failure(&RawSource::Completion(&completion), named, redactor);
     let mut payload = NativeTextErrorPayload::from_class(&mapped.0);
-    payload.set_body(&mapped.0, redactor.redact_string(&details.message));
+    payload.set_body(&mapped.0, body);
+    payload.provider_status = details.status;
     payload.set_headers(&details.headers);
     (mapped, Box::new(payload))
 }
@@ -92,7 +92,7 @@ pub(super) fn caught(
     first: bool,
     named: &CallFacts<'_>,
     redactor: &Redactor,
-) -> CallFailure {
+) -> Failure {
     let inner = CallFacts {
         model: named.model,
         provider: TEXT_COMPLETION_PROVIDER,
@@ -109,29 +109,30 @@ pub(super) fn caught(
     } else {
         provider_failure(&RawSource::Stream(error), &inner, redactor)
     };
-    let provider = Some(TEXT_COMPLETION_PROVIDER);
+    let provider = Some(inner.provider);
     let class = mid_stream_failure(*mapped.0, String::new(), first, named.model, provider).class;
-    let failure = CompletionFailure {
-        status: class.metadata().status_code,
-        error_type: None,
-        param: None,
-        message: class_message(&class),
-    };
-    provider_failure(&RawSource::Completion(&failure), named, redactor)
+    let status = class.metadata().status_code;
+    let mut payload = remap(named, redactor, status, class_message(&class));
+    payload.provider_status = provider_status(error.status).or(repeated.then_some(500));
+    payload
+}
+
+const fn provider_status(status: ErrorStatus) -> Option<u16> {
+    match status {
+        ErrorStatus::Code(code) => Some(code),
+        ErrorStatus::Missing | ErrorStatus::Null => None,
+    }
 }
 
 fn wrapper(deployment: &ChatDeployment, asynchronous: bool) -> (String, &str) {
-    let requested = &deployment.litellm_model;
+    let original = &deployment.litellm_model;
     if asynchronous {
-        return (requested.clone(), "openai");
+        return (original.clone(), "openai");
     }
     match &deployment.provider {
-        Provider::OpenAi { model } => (format!("text-completion-openai/{model}"), "openai"),
+        Provider::OpenAi { model } => (format!("{TEXT_COMPLETION_PROVIDER}/{model}"), "openai"),
         Provider::Unsupported { model } => {
-            let provider = model
-                .split_once('/')
-                .map_or(model.as_str(), |(name, _)| name);
-            (requested.clone(), provider)
+            (original.clone(), model.split('/').next().unwrap_or(model))
         }
     }
 }
@@ -217,15 +218,12 @@ impl Reader {
         };
         let chunk = loop {
             let item = self.limits.read(&mut self.source, &facts, self.first).await;
-            let next = match item {
-                Ok(Some(chunk)) => self
-                    .output
-                    .push(chunk, self.include_usage, &facts)
-                    .map_err(Failure::from),
-                Ok(None) => break self.output.finish.take(),
-                Err(error) => Err(error),
+            let Some(result) = item.transpose() else {
+                break self.output.finish.take();
             };
-            match next {
+            let output = &mut self.output;
+            let usage = self.include_usage;
+            match result.and_then(|part| output.push(part, usage, &facts).map_err(Failure::from)) {
                 Ok(None) => continue,
                 Ok(Some(chunk)) => break Some(chunk),
                 Err(error) => {
@@ -252,12 +250,13 @@ impl Limits {
         facts: &CallFacts<'_>,
         first: bool,
     ) -> Result<Option<StreamChunk>, Failure> {
+        let timed_out = |message| remap(facts, &self.redactor, 408, message);
         let (mut stream, started, opened) = match mem::replace(source, Source::Done) {
             Source::Opening(pending) => {
                 let sent = Instant::now();
                 let result = timeout(self.deadline, pending)
                     .await
-                    .map_err(|_elapsed| self.timed_out(facts, "Request timed out.".to_owned()))?;
+                    .map_err(|_elapsed| timed_out("Request timed out.".to_owned()))?;
                 let state = result.map_err(|error| refused(error, facts, &self.redactor).1)?;
                 (Box::new(state), sent, Instant::now())
             }
@@ -266,11 +265,11 @@ impl Limits {
             Source::Done => return Ok(None),
         };
         if let Some(message) = duration_error(self.longest, opened.elapsed().as_secs_f64()) {
-            return Err(self.timed_out(facts, message));
+            return Err(timed_out(message));
         }
         let left = self.deadline.saturating_sub(started.elapsed());
         let Ok(item) = timeout(left, next_chunk(&mut stream)).await else {
-            return Err(self.timed_out(facts, "Request timed out.".to_owned()));
+            return Err(timed_out("Request timed out.".to_owned()));
         };
         let chunk = item
             .transpose()
@@ -280,16 +279,16 @@ impl Limits {
         }
         Ok(chunk)
     }
-    fn timed_out(&self, facts: &CallFacts<'_>, message: String) -> Failure {
-        let failure = CompletionFailure {
-            status: 408,
-            error_type: None,
-            param: None,
-            message,
-        };
-        let raw = RawSource::Completion(&failure);
-        Failure::from(provider_failure(&raw, facts, &self.redactor))
-    }
+}
+fn remap(facts: &CallFacts<'_>, redactor: &Redactor, status: u16, message: String) -> Failure {
+    let failure = CompletionFailure {
+        status,
+        error_type: None,
+        param: None,
+        message,
+    };
+    let raw = RawSource::Completion(&failure);
+    Failure::from(provider_failure(&raw, facts, redactor))
 }
 
 pub(super) fn duration_error(longest: Option<f64>, elapsed: f64) -> Option<String> {

@@ -3,9 +3,9 @@
 use super::stream::{Reader, caught, duration_error, refused};
 use super::{Output, StreamBudget, TextAnswer, call};
 use crate::moderation::convert::NativeTextErrorPayload;
-use crate::moderation::error::{CallFacts, CallFailure, NativeTextError};
-use crate::moderation::register;
+use crate::moderation::error::{CallFacts, NativeTextError};
 use crate::moderation::session::TextSession;
+use crate::moderation::{native::stream_error, register};
 use betterlite_models::decisions::Json;
 use betterlite_openai::text_completion_transport::error::{
     ErrorSource, ErrorStatus, TextCompletionError, TextCompletionFailure,
@@ -15,7 +15,7 @@ use betterlite_openai::text_completion_transport::sdk::{self, SdkError, StatusEr
 use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError;
 use betterlite_streaming::stream_chunk_shaping::StreamShapeError;
 use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
-use http::header::{RETRY_AFTER, WWW_AUTHENTICATE};
+use http::header::{CONTENT_TYPE, RETRY_AFTER, SET_COOKIE, WWW_AUTHENTICATE};
 use http::{HeaderMap, HeaderValue};
 use pyo3::prelude::*;
 use pyo3::types::PyList;
@@ -67,8 +67,7 @@ fn repeated(content: &str) -> TextCompletionError {
     }
 }
 
-fn assert_failure(failure: &CallFailure, kind: &str, status: u16) {
-    let payload = NativeTextErrorPayload::from_class(&failure.0);
+fn assert_failure(payload: &NativeTextErrorPayload, kind: &str, status: u16) {
     assert_eq!(payload.kind, kind);
     assert_eq!(payload.status_code, Some(status));
     assert_eq!(payload.model.as_deref(), Some(NAMED.model));
@@ -79,26 +78,42 @@ fn assert_failure(failure: &CallFailure, kind: &str, status: u16) {
 #[case::missing(
     sdk_error(ErrorStatus::Missing, "upstream returned 429"),
     "RateLimitError",
-    429
+    429,
+    None
 )]
 #[case::explicit(
     sdk_error(ErrorStatus::Code(500), "upstream returned 429"),
     "InternalServerError",
-    500
+    500,
+    Some(500)
 )]
 #[case::plain(
     sdk_error(ErrorStatus::Missing, "stream failed"),
     "InternalServerError",
-    500
+    500,
+    None
 )]
-#[case::repeated_status(repeated("429"), "InternalServerError", 500)]
-#[case::repeated_phrase(repeated("rate limit reached"), "RateLimitError", 429)]
-fn iteration_status(#[case] error: TextCompletionError, #[case] kind: &str, #[case] code: u16) {
+#[case::repeated_status(repeated("429"), "InternalServerError", 500, Some(500))]
+#[case::repeated_phrase(repeated("rate limit reached"), "RateLimitError", 429, Some(500))]
+fn iteration_status(
+    #[case] error: TextCompletionError,
+    #[case] kind: &str,
+    #[case] code: u16,
+    #[case] original: Option<u16>,
+) {
     let redactor = TextSession::build(r#"{"environment":{}}"#)
         .unwrap()
         .redactor;
     let failure = caught(&error, true, &NAMED, &redactor);
     assert_failure(&failure, kind, code);
+    assert_eq!(failure.provider_status, original);
+}
+
+fn stream_status(status: u16, headers: HeaderMap, bytes: &[u8]) -> StatusError {
+    let SdkError::Status(details) = sdk::stream_error(status, headers, bytes) else {
+        panic!("expected an SDK status error")
+    };
+    *details
 }
 
 fn status_error(status: u16, message: &str) -> TextCompletionFailure {
@@ -106,8 +121,11 @@ fn status_error(status: u16, message: &str) -> TextCompletionFailure {
     let body = format!(
         r#"{{"error":{{"message":"{message}","type":"vendor","param":"prompt","code":"invalid_value","metadata":{{"attempt":2}}}}}}"#
     );
-    let details = StatusError::from_body(status, once(retry).collect(), body.as_bytes());
-    TextCompletionFailure::Raw(SdkError::Status(Box::new(details)))
+    TextCompletionFailure::Raw(sdk::stream_error(
+        status,
+        once(retry).collect(),
+        body.as_bytes(),
+    ))
 }
 
 fn wrapped_headers() -> TextCompletionFailure {
@@ -143,6 +161,11 @@ fn challenges() -> TextCompletionFailure {
     "APIConnectionError",
     500
 )]
+#[case::context(
+    status_error(400, "This model's maximum context length is 4096 tokens"),
+    "ContextWindowExceededError",
+    400
+)]
 #[case::status(status_error(400, "invalid prompt"), "BadRequestError", 400)]
 #[case::policy(
     status_error(400, "invalid_request_error: content_policy_violation"),
@@ -156,7 +179,7 @@ fn open_failure(#[case] failure: TextCompletionFailure, #[case] kind: &str, #[ca
     let redactor = TextSession::build(r#"{"environment":{}}"#)
         .unwrap()
         .redactor;
-    assert_failure(&refused(failure, &NAMED, &redactor).0, kind, code);
+    assert_failure(&refused(failure, &NAMED, &redactor).1, kind, code);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,6 +194,10 @@ enum Body {
 #[case::policy(
     status_error(400, "invalid_request_error: content_policy_violation"),
     Body::Sdk
+)]
+#[case::context(
+    status_error(400, "This model's maximum context length is 4096 tokens"),
+    Body::Absent
 )]
 #[case::authentication(status_error(401, "invalid prompt"), Body::Absent)]
 #[case::rate_limit(status_error(429, "slow down"), Body::Constructor)]
@@ -194,16 +221,15 @@ fn open_payload(#[case] failure: TextCompletionFailure, #[case] body: Body) {
     assert_eq!(sdk.is_some(), body == Body::Sdk);
     assert_eq!(payload.body.is_some(), body == Body::Constructor);
     if let Some(content) = original {
-        let wrapped: Json = serde_json::from_str(&content).unwrap();
-        let Json::Object(mut fields) = wrapped else {
-            panic!("expected the provider response")
-        };
-        let expected = fields.shift_remove("error");
         if body != Body::Absent {
-            assert_eq!(sdk.or(payload.body), expected);
+            let raw: BTreeMap<String, Json> = serde_json::from_str(&content).unwrap();
+            assert_eq!(sdk.or(payload.body).as_ref(), raw.get("error"));
         }
         let visible = payload.kind != "InternalServerError" && payload.kind != "APIError";
-        assert_eq!(payload.response_content, visible.then_some(content));
+        assert_eq!(
+            payload.response_content,
+            visible.then(|| content.into_bytes())
+        );
     }
     let headers = payload.response_headers.unwrap();
     assert_eq!(headers.get("retry-after").map(String::as_str), Some("7"));
@@ -282,10 +308,8 @@ async fn stream_time_limit(
     assert!(matches!(reader.next_text().await, Ok(None)));
     assert_eq!(chunks.is_empty(), head == BAD_HEAD);
     assert!(chunks.len() < 40);
-    assert_eq!(
-        (failure.kind.as_str(), failure.status_code),
-        ("Timeout", Some(408))
-    );
+    assert_eq!(failure.kind, "Timeout");
+    assert_eq!(failure.status_code, Some(408));
     assert!(failure.message.contains(message), "{}", failure.message);
 }
 
@@ -318,8 +342,7 @@ fn native_text_sync() {
             .unwrap();
         assert_eq!(model, "text-completion-openai/gpt-3.5-turbo-instruct");
         let error = stream.call_method0("next_chunk").unwrap_err();
-        assert!(error.is_instance_of::<NativeTextError>(py));
-        assert!(error.to_string().contains("InternalServerError"));
+        assert_native_error(py, &error, "InternalServerError");
         assert!(stream.call_method0("next_chunk").unwrap().is_none());
     });
 }
@@ -348,10 +371,7 @@ fn native_text_async() {
         assert!(Python::attach(|py| closed.is_none(py)));
         let stream = async_stream(&wire).await?;
         let error = stream_method(&stream, "anext_chunk").await.unwrap_err();
-        assert!(Python::attach(
-            |py| error.is_instance_of::<NativeTextError>(py)
-        ));
-        assert!(error.to_string().contains("APIConnectionError"));
+        Python::attach(|py| assert_native_error(py, &error, "APIConnectionError"));
         let end = stream_method(&stream, "anext_chunk").await?;
         assert!(Python::attach(|py| end.is_none(py)));
         Ok(())
@@ -450,14 +470,14 @@ fn output_limits() {
 
 #[test]
 fn stream_diagnostic() {
-    let response = StatusError::from_body(429, HeaderMap::new(), br#"{"message":"slow"}"#);
+    let response = stream_status(429, HeaderMap::new(), br#"{"message":"slow"}"#);
     assert_eq!(
         response.stream_message(),
         r#"Error code: 429 - {"message":"slow"}"#
     );
     assert_eq!(response.message, r#"{"message":"slow"}"#);
     let retry = (RETRY_AFTER, HeaderValue::from_static("7"));
-    let upstream = StatusError::from_body(408, once(retry).collect(), b"slow upstream");
+    let upstream = stream_status(408, once(retry).collect(), b"slow upstream");
     assert_eq!(upstream.stream_message(), "Error code: 408 - slow upstream");
 }
 
@@ -473,4 +493,80 @@ fn sdk_diagnostic(#[case] status: u16, #[case] message: &str) {
         details.stream_message(),
         format!("Error code: {status} - {message}")
     );
+}
+
+fn assert_native_error(py: Python<'_>, error: &PyErr, kind: &str) {
+    assert!(error.is_instance_of::<NativeTextError>(py));
+    let value = error.value(py);
+    let payload: String = value.getattr("payload").unwrap().extract().unwrap();
+    let fields: BTreeMap<String, Json> = serde_json::from_str(&payload).unwrap();
+    assert_eq!(fields["type"], Json::Text(kind.to_owned()));
+    assert_eq!(fields["message"], Json::Text(value.to_string()));
+}
+
+#[rstest]
+#[case::sync(false)]
+#[case::asynchronous(true)]
+fn iteration_status_traceback(#[case] asynchronous: bool) {
+    Python::initialize();
+    let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
+    let cookie = HeaderValue::from_static("session=fixture-only");
+    let headers = once((SET_COOKIE, cookie)).collect();
+    let error = sdk::stream_error(401, headers, b"unauthorized");
+    let failure = if asynchronous {
+        TextCompletionFailure::Raw(error)
+    } else {
+        TextCompletionFailure::Wrapped(TextCompletionError {
+            status: ErrorStatus::Code(401),
+            message: error.to_string(),
+            headers: None,
+            source: Box::new(ErrorSource::Sdk(Box::new(error))),
+        })
+    };
+    let payload = refused(failure, &NAMED, &session.redactor).1;
+    let cause = stream_error(*payload).unwrap();
+    Python::attach(|py| {
+        assert_native_error(py, &cause, "AuthenticationError");
+        let trace: Vec<String> = py
+            .import("traceback")
+            .unwrap()
+            .call_method1("format_exception", (cause.value(py),))
+            .unwrap()
+            .extract()
+            .unwrap();
+        assert!(!trace.concat().contains("fixture-only"));
+    });
+}
+
+#[rstest]
+#[case::latin1("text/plain; charset=iso-8859-1", b"caf\xe9", "café")]
+#[case::invalid_utf8("text/plain", b"caf\xff", "caf\u{fffd}")]
+#[case::utf8("text/plain", "café".as_bytes(), "café")]
+fn iteration_status_content(#[case] mime: &str, #[case] bytes: &[u8], #[case] expected: &str) {
+    let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
+    let headers = once((CONTENT_TYPE, HeaderValue::from_str(mime).unwrap())).collect();
+    let failure = TextCompletionFailure::Raw(sdk::stream_error(429, headers, bytes));
+    let payload = refused(failure, &NAMED, &session.redactor).1;
+    assert_failure(&payload, "RateLimitError", 429);
+    assert!(payload.message.contains(expected));
+    assert_eq!(payload.body, Some(Json::Text(expected.to_owned())));
+    assert_eq!(payload.response_content.as_deref(), Some(bytes));
+}
+
+#[rstest]
+#[case::server(500)]
+#[case::rate_limit(429)]
+fn iteration_status_redaction(#[case] status: u16) {
+    let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
+    let body = br#"{"error":{"access_token":"fixture-only","code":"busy","param":"prompt","metadata":{"attempt":2}}}"#;
+    let failure = TextCompletionFailure::Raw(sdk::stream_error(status, HeaderMap::new(), body));
+    let payload = refused(failure, &NAMED, &session.redactor).1;
+    let expected =
+        r#"{"access_token":"REDACTED","code":"busy","param":"prompt","metadata":{"attempt":2}}"#;
+    assert_eq!(payload.body, Some(serde_json::from_str(expected).unwrap()));
+    assert!(!payload.message.contains("fixture-only"));
+    if let Some(content) = payload.response_content {
+        let response: BTreeMap<String, Json> = serde_json::from_slice(&content).unwrap();
+        assert_eq!(response.get("error"), payload.body.as_ref());
+    }
 }

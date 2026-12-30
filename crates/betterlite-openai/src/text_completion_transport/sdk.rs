@@ -5,8 +5,14 @@ use std::time::Duration;
 
 use betterlite_http::client_kind::ClientKind;
 use betterlite_http::error::HttpError;
+use betterlite_http::proxy::limits::body_text::body_text;
 use betterlite_http::proxy::stream::BodyStream;
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_logging::logging_privacy::credentials::scrub_value;
+use betterlite_models::decisions::Json;
+use betterlite_redact::secret::Redactor;
+use encoding_rs::UTF_8;
+use encoding_rs::mem::{decode_latin1, encode_latin1_lossy};
 use futures_util::{Stream, StreamExt as _, TryStreamExt as _, stream::try_unfold};
 use http::HeaderMap;
 use secrecy::SecretString;
@@ -104,37 +110,74 @@ fn error_fields(body: &[u8]) -> (Option<String>, Option<String>, Option<String>)
     (text("type"), text("param"), text("code"))
 }
 
+fn decoded(headers: &HeaderMap, body: &[u8]) -> String {
+    body_text(headers, body)
+        .unwrap_or_else(|_source| UTF_8.decode_without_bom_handling(body).0.into_owned())
+}
+
 impl StatusError {
+    // The string slot in the transport holds one code point per octet until the SDK decodes it.
+    fn stream_body(&self) -> (Vec<u8>, String) {
+        let bytes = encode_latin1_lossy(&self.message).into_owned();
+        let text = decoded(&self.headers, &bytes);
+        (bytes, text)
+    }
+
+    #[must_use]
+    pub fn redacted_body(&self, redactor: &Redactor) -> (Vec<u8>, Json) {
+        let (mut content, text) = self.stream_body();
+        let Ok(parsed) = serde_json::from_str::<Value>(&text) else {
+            let safe = redactor.redact_string(&text);
+            if safe != text {
+                content = safe.as_bytes().to_vec();
+            }
+            return (content, Json::Text(safe));
+        };
+        let mut safe = parsed.clone();
+        scrub_value(&mut safe, redactor);
+        if safe != parsed {
+            content = safe.to_string().into_bytes();
+        }
+        let body = serde_json::from_value(safe).unwrap_or(Json::Null);
+        (content, body)
+    }
+
     // Async provider refusals carry raw content, while redirects and local deadlines already have an SDK diagnostic.
     #[must_use]
     pub fn stream_message(&self) -> String {
         match self.status {
             Some(408) if self.headers.is_empty() => self.message.clone(),
-            Some(status @ 400..) => format!("Error code: {status} - {}", self.message),
+            Some(status @ 400..) => format!("Error code: {status} - {}", self.stream_body().1),
             Some(_) | None => self.message.clone(),
-        }
-    }
-
-    // The async stream exposes the original HTTP content alongside the SDK's error fields.
-    #[must_use]
-    pub fn from_body(status: u16, headers: HeaderMap, body: &[u8]) -> Self {
-        let (error_type, param, code) = error_fields(body);
-        Self {
-            status: Some(status),
-            message: str::from_utf8(body).unwrap_or_default().to_owned(),
-            headers,
-            error_type,
-            param,
-            code,
         }
     }
 }
 
 #[must_use]
 pub fn status_error(status: u16, headers: HeaderMap, body: &[u8]) -> SdkError {
-    let mut details = StatusError::from_body(status, headers, body);
-    details.message = format!("Error code: {status} - {}", details.message);
-    SdkError::Status(Box::new(details))
+    let text = decoded(&headers, body);
+    let message = format!("Error code: {status} - {text}");
+    response_error(status, headers, body, message)
+}
+
+#[must_use]
+pub fn stream_error(status: u16, headers: HeaderMap, body: &[u8]) -> SdkError {
+    if status < 400 {
+        return status_error(status, headers, body);
+    }
+    response_error(status, headers, body, decode_latin1(body).into_owned())
+}
+
+fn response_error(status: u16, headers: HeaderMap, body: &[u8], message: String) -> SdkError {
+    let (error_type, param, code) = error_fields(body);
+    SdkError::Status(Box::new(StatusError {
+        status: Some(status),
+        message,
+        headers,
+        error_type,
+        param,
+        code,
+    }))
 }
 
 // LiteLLM maps an httpx deadline or connect timeout to a 408, streamed or buffered.
@@ -182,12 +225,7 @@ impl RawCompletion {
             }
             error.extend(bytes);
         }
-        // A redirect has no SDK error body to expose. Keep its HTTP diagnostic.
-        if status < 400 {
-            return Err(status_error(status, headers, &error));
-        }
-        let details = StatusError::from_body(status, headers, &error);
-        Err(SdkError::Status(Box::new(details)))
+        Err(stream_error(status, headers, &error))
     }
 
     pub fn parse(self) -> Result<ParsedCompletion, SdkError> {

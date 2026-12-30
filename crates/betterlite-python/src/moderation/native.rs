@@ -1,4 +1,4 @@
-use super::convert::{ConvertError, ModerationCallWire, TextCallWire};
+use super::convert::{ConvertError, ModerationCallWire, NativeTextErrorPayload, TextCallWire};
 use super::error::{CallFailure, NativeTextError, SessionError, class_error};
 use super::moderate::moderate;
 use super::session::{Entry, TextSession};
@@ -31,10 +31,8 @@ impl NativeTextSession {
 
     // the synchronous text completion, this thread waiting on the runtime with the GIL released
     fn text_completion(&self, py: Python<'_>, text: &str, _blobs: &Blobs<'_>) -> Pending {
-        py.detach(|| {
-            let call = wire(text)?;
-            get_runtime().block_on(text_answer(&self.session, call))
-        })
+        let call: TextCallWire = wire(text)?;
+        py.detach(|| get_runtime().block_on(text_answer(&self.session, call)))
     }
 
     fn atext_completion(&self, py: Python<'_>, text: &str, _blobs: &Blobs<'_>) -> Pending {
@@ -122,23 +120,28 @@ async fn read(source: Source, cancel: CancellationToken) -> Chunk {
             }
             Ok(Some(text))
         }
-        Some(Err(error)) => Err(NativeTextError::new_err(encoded(Ok(error))?)),
+        Some(Err(error)) => Err(stream_error(*error)?),
         Some(Ok(None)) | None => Ok(None),
     }
+}
+
+pub(super) fn stream_error(error: NativeTextErrorPayload) -> PyResult<PyErr> {
+    let payload = encoded(Ok(&error))?;
+    let cause = NativeTextError::new_err(error.message);
+    Python::attach(|py| cause.value(py).setattr("payload", payload))?;
+    Ok(cause)
 }
 
 #[pymethods]
 impl NativeTextStream {
     fn next_chunk(&self, py: Python<'_>) -> Chunk {
-        let source = Arc::clone(&self.source);
-        let cancel = self.cancel.clone();
-        py.detach(move || get_runtime().block_on(read(source, cancel)))
+        let pending = read(Arc::clone(&self.source), self.cancel.clone());
+        py.detach(|| get_runtime().block_on(pending))
     }
 
     fn anext_chunk(&self, py: Python<'_>) -> Pending {
-        let source = Arc::clone(&self.source);
-        let cancel = self.cancel.clone();
-        future_into_py(py, read(source, cancel)).map(Bound::unbind)
+        let pending = read(Arc::clone(&self.source), self.cancel.clone());
+        future_into_py(py, pending).map(Bound::unbind)
     }
 
     fn close(&self) {

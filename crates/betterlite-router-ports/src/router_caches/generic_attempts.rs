@@ -15,6 +15,7 @@ use betterlite_core::api::responses_stream_primitives::decode::decode_responses_
 use betterlite_error::{
     error::ErrorClass, facts::ResponseFacts, parse::extract_facts, status::status_error_class,
 };
+use betterlite_logging::prometheus_usage::usage_object::integer;
 use betterlite_logging::{datadog_llm_obs::values::as_text, payload::response::object_field};
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_openai::stream::SseParser;
@@ -75,15 +76,14 @@ impl<T: GenericCallExecutor + ?Sized> GenericCallExecutor for Callbacks<T> {
                 if name == "text_completion"
                     && object_field(&body, "kind").and_then(as_text) == Some("chunks")
                     && let Some(Json::Object(error)) = object_field(&body, "error")
-                    && let Some(Json::Number(code)) = error.get("status_code")
                     && let Some(Json::Text(message)) = error.get("message")
                 {
-                    let status = code.as_u64().and_then(|value| u16::try_from(value).ok());
-                    let class = provider_class(status, message);
+                    let code = integer(error.get("provider_status"));
+                    let class =
+                        provider_class(code.and_then(|raw| u16::try_from(raw).ok()), message);
                     let headers = error.get("response_headers").and_then(|fields| {
-                        let header = "retry-after";
-                        let value = object_field(fields, header).and_then(as_text)?;
-                        Some(once((header.to_owned(), value.to_owned())).collect())
+                        let value = object_field(fields, "retry-after").and_then(as_text)?;
+                        Some(once(("retry-after".to_owned(), value.to_owned())).collect())
                     });
                     attempt.failure(&class, headers.as_ref()).await;
                 } else if !text || object_field(&body, "router_chat_messages").is_none() {
@@ -128,6 +128,7 @@ enum FailedChunk<'error> {
     Executor(&'error GenericError),
 }
 
+type Step<'a> = Result<&'a Option<Vec<u8>>, FailedChunk<'a>>;
 struct Monitor {
     attempt: Option<Attempt>,
     parser: Option<SseParser>,
@@ -170,10 +171,8 @@ impl Monitor {
             .filter_map(|frame| decode_responses_stream_value(frame, &limits).ok())
             .collect()
     }
-    async fn observe<F>(&mut self, step: Result<&Option<Vec<u8>>, FailedChunk<'_>>, chunks: F)
-    where
-        F: Fn() -> Option<Vec<Json>>,
-    {
+
+    async fn observe(&mut self, step: Step<'_>, chunks: impl Fn() -> Option<Vec<Json>>) {
         let Some(attempt) = self.attempt.take() else {
             return;
         };

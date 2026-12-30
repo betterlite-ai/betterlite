@@ -3,6 +3,7 @@ import importlib
 import inspect
 import json
 import threading
+import traceback
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -21,6 +22,7 @@ from betterlite.exceptions import (
     APIConnectionError,
     AuthenticationError,
     BadRequestError,
+    ContextWindowExceededError,
     InternalServerError,
     RateLimitError,
     Timeout,
@@ -84,7 +86,7 @@ AUTH_BODY: Final[dict[str, JsonValue]] = {
 
 PROVIDER_ERROR: Final[dict[str, JsonValue]] = {
     "message": "provider failed", "type": "vendor", "param": "prompt", "code": "busy",
-    "details": {"attempts": [1, 2], "reset": None},
+    "metadata": {"attempts": [1, 2], "reset": None},
 }
 PROVIDER_BODY: Final[dict[str, JsonValue]] = {"error": PROVIDER_ERROR}
 BODY: Final[TypeAdapter[dict[str, JsonValue]]] = TypeAdapter(dict[str, JsonValue])
@@ -141,36 +143,14 @@ def one_text(value: JsonValue) -> str:
         case object():
             return ""
 
-def is_token(value: JsonValue) -> bool:
-    match value:
-        case int():
-            return True
-        case str() | float() | None | list() | dict():
-            return False
-
-def is_token_list(value: JsonValue) -> bool:
-    match value:
-        case [first, *_] if is_token(first):
-            return True
-        case bool() | int() | float() | str() | None | list() | dict():
-            return False
-
-def list_prompts(items: list[JsonValue]) -> list[str]:
-    match items:
-        case []:
-            return []
-        case [first, *_] if is_token(first) or is_token_list(first):
-            return [TOKENS_TEXT]
-        case [*_]:
-            return [one_text(item) for item in items]
-
-# the prompt as the wire carries it: a string, one per prompt, or one token prompt
 def prompt_texts(value: JsonValue) -> list[str]:
     match value:
         case str():
             return [value]
+        case [int(), *_] | [[int(), *_], *_]:
+            return [TOKENS_TEXT]
         case list():
-            return list_prompts(value)
+            return [one_text(item) for item in value]
         case bool() | int() | float() | None | dict():
             return []
 
@@ -208,6 +188,8 @@ class TextServer(ThreadingHTTPServer):
         super().__init__((HOST, 0), TextHandler)
         self.calls = []
         self.status = OK
+        self.content = json.dumps(PROVIDER_BODY).encode()
+        self.mime = JSON_TYPE
         self.resume = threading.Event()
         self.resume.set()
         self.failure = failure
@@ -219,9 +201,6 @@ class TextServer(ThreadingHTTPServer):
     @property
     def url(self) -> str:
         return f"http://{HOST}:{self.server_port}{API_BASE_PATH}"
-
-    def record(self, path: str, headers: dict[str, str], body: dict[str, JsonValue]) -> None:
-        self.calls.append({"path": path, "headers": headers, "body": body})
 
     def close(self) -> None:
         self.shutdown()
@@ -235,12 +214,13 @@ class TextHandler(BaseHTTPRequestHandler):
         declared = self.headers.get("Content-Length")
         raw = b"{}" if declared is None else self.rfile.read(int(declared))
         body = BODY.validate_json(raw)
-        self.owner.record(self.path, dict(self.headers.items()), body)
+        headers = dict(self.headers.items())
+        self.owner.calls.append({"path": self.path, "headers": headers, "body": body})
         if self.headers.get("Authorization") != f"Bearer {GOOD_KEY}":
-            self.reply(UNAUTHORIZED, AUTH_BODY)
+            self.reply(UNAUTHORIZED, json.dumps(AUTH_BODY).encode())
             return
         if self.owner.status != OK:
-            self.reply(self.owner.status, PROVIDER_BODY)
+            self.reply(self.owner.status, self.owner.content)
             return
         if self.path in {TEXT_PATH, "/v1/fim/completions"}:
             self.text_answer(body)
@@ -264,7 +244,8 @@ class TextHandler(BaseHTTPRequestHandler):
             }
             for index, prompt in enumerate(prompts)
         ]
-        self.reply(OK, {**usage_frame(), "choices": choices})
+        response: dict[str, JsonValue] = {**usage_frame(), "choices": choices}
+        self.reply(OK, json.dumps(response).encode())
 
     def chat_answer(self, body: dict[str, JsonValue]) -> None:
         if body.get("stream") is True:
@@ -284,7 +265,7 @@ class TextHandler(BaseHTTPRequestHandler):
             "choices": [choice],
             "usage": USAGE,
         }
-        self.reply(OK, payload)
+        self.reply(OK, json.dumps(payload).encode())
 
     def text_stream(self, prompts: list[str]) -> None:
         self.start_stream()
@@ -321,10 +302,10 @@ class TextHandler(BaseHTTPRequestHandler):
         self.wfile.write(f"data: {json.dumps(payload)}\n\n".encode())
         self.wfile.flush()
 
-    def reply(self, status: int, payload: dict[str, JsonValue]) -> None:
-        encoded = json.dumps(payload).encode()
+    def reply(self, status: int, encoded: bytes) -> None:
         self.send_response(status)
-        self.send_header("Content-Type", JSON_TYPE)
+        self.send_header("Content-Type", self.owner.mime)
+        self.send_header("Set-Cookie", "session=fixture-only")
         self.send_header("Retry-After", "7")
         self.send_header("X-Request-ID", "req-42")
         self.send_header("WWW-Authenticate", 'Basic realm="one,two"')
@@ -332,13 +313,6 @@ class TextHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(encoded)))
         self.end_headers()
         self.wfile.write(encoded)
-
-def header_of(call: RecordedCall, name: str) -> str | None:
-    lowered = name.lower()
-    for header, value in call["headers"].items():
-        if header.lower() == lowered:
-            return value
-    return None
 
 def view_of(response: TextCompletionResponse) -> ResponseView:
     dumped = response.model_dump()
@@ -407,7 +381,7 @@ def test_prompts_reach_the_wire(given: JsonValue, sent: JsonValue, count: int) -
     assert call["path"] == TEXT_PATH
     assert call["body"]["prompt"] == sent
     assert call["body"]["model"] == TEXT_MODEL
-    assert header_of(call, "authorization") == f"Bearer {GOOD_KEY}"
+    assert Headers(call["headers"]).get("authorization") == f"Bearer {GOOD_KEY}"
     assert views[0]["object"] == "text_completion"
     assert [len(view["choices"]) for view in views] == [count]
 
@@ -629,7 +603,7 @@ def test_text_provider_options() -> None:
             api_base=server.url, api_key=GOOD_KEY,
         )
         (sent,) = server.calls
-    assert header_of(sent, "x-session") == "abc"
+    assert Headers(sent["headers"]).get("x-session") == "abc"
     assert "metadata" not in sent["body"]
     assert sent["body"]["top_k"] == MAX_TOKENS
     assert sent["body"]["context_length_exceeded_behavior"] == "truncate"
@@ -674,18 +648,6 @@ def test_text_unsupported(policy_server: TextServer) -> None:
             prompt="hi", model=f"{TEXT_PROVIDER}/{TEXT_MODEL}", max_completion_tokens=2,
             drop_params=False, api_key=GOOD_KEY, api_base=policy_server.url,
         )
-
-class ToolMock(TypedDict):
-    tool_choice: str
-    mock_response: str
-
-class TextOptions(TypedDict, total=False):
-    mock_response: str
-    mock_tool_calls: JsonValue
-    max_completion_tokens: int
-    drop_params: bool
-    stream: bool
-    allowed_openai_params: list[str]
 
 class InceptionCall(TypedDict):
     prompt: str
@@ -770,7 +732,7 @@ def test_text_scope_limits(policy_server: TextServer, provider: str, *, by_count
         )
     (sent,) = policy_server.calls
     if provider == TEXT_PROVIDER:
-        assert header_of(sent, name) == "end"
+        assert Headers(sent["headers"]).get(name) == "end"
     else:
         assert name not in sent["headers"]
 
@@ -924,12 +886,17 @@ def test_text_open_headers(
     match error:
         case ProviderHeaders() as failure:
             headers = failure.litellm_response_headers
+            assert headers["Set-Cookie"] == "session=fixture-only"
             assert headers["Retry-After"] == "7"
             assert headers["X-Request-ID"] == "req-42"
             assert headers.get_list("WWW-Authenticate") == ['Basic realm="one,two"', "Bearer"]
             assert headers["www-authenticate"] == 'Basic realm="one,two", Bearer'
         case AuthenticationError():
             pytest.fail("missing provider headers")
+    assert "fixture-only" not in "".join(traceback.format_exception(error))
+    if not routed:
+        assert error.__cause__ is not None
+        assert "provider_headers" not in str(error.__cause__)
     response = error.response
     assert response is not None
     if requested is None:
@@ -952,18 +919,48 @@ def test_async_text_open_body(
     kind: str, code: str,
 ) -> None:
     policy_server.status = status
+    expected_body = PROVIDER_ERROR.copy()
+    if status == CONNECTION_STATUS:
+        upstream: dict[str, JsonValue] = {**expected_body, "access_token": "fixture-only"}
+        response: dict[str, JsonValue] = {"error": upstream}
+        policy_server.content = json.dumps(response).encode()
+        expected_body = {**expected_body, "access_token": "REDACTED"}
     stream = opened_stream(policy_server, OPENAI_TEXT, asynchronous=True)
     with pytest.raises(expected) as raised:
         next_chunk(stream, asynchronous=True)
     error = raised.value
     assert error.status_code == status
     assert (error.type, error.param, error.code) == (kind, "prompt", code)
-    assert error.body == PROVIDER_ERROR
+    assert error.body == expected_body
     assert error.response is not None
     if status == CONNECTION_STATUS:
         assert error.response.content == b""
     else:
         assert error.response.content == json.dumps(PROVIDER_BODY).encode()
+
+@pytest.mark.parametrize(("status", "expected", "body"), [
+    (BAD_REQUEST, ContextWindowExceededError, b'{"error":{"message":"exceed context limit"}}'),
+    (429, RateLimitError, b"caf\xe9"),
+])
+def test_async_text_response(
+    policy_server: TextServer,
+    status: int,
+    expected: type[ContextWindowExceededError | RateLimitError],
+    body: bytes,
+) -> None:
+    policy_server.status = status
+    policy_server.content = body
+    if status != BAD_REQUEST:
+        policy_server.mime = "text/plain; charset=iso-8859-1"
+    stream = opened_stream(policy_server, OPENAI_TEXT, asynchronous=True)
+    with pytest.raises(expected) as raised:
+        next_chunk(stream, asynchronous=True)
+    error = raised.value
+    assert error.response is not None
+    assert error.response.content == body
+    assert error.response.headers["X-Request-ID"] == error.request_id == "req-42"
+    if status != BAD_REQUEST:
+        assert error.body == error.response.text == "café"
 
 def test_router_text_before_error() -> None:
     with closing(TextServer("stream failed", "hello")) as server:
