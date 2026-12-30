@@ -1,3 +1,7 @@
+use std::sync::Arc;
+
+use betterlite_router::fallback_observations::observer::FallbackObserver;
+
 use crate::routing::fallback_observations::FallbackObservations;
 use crate::state::ServerState;
 
@@ -31,6 +35,16 @@ pub fn register_fallback_observer(state: &ServerState, observations: &mut Fallba
     if let Some(hooks) = state.callback_loggers.prometheus() {
         observations.register_observer(hooks);
     }
+}
+
+// the loggers every FallbacksConfig the server builds hands its fallback walk
+pub fn fallback_observers(state: &ServerState) -> Vec<Arc<dyn FallbackObserver>> {
+    let mut observations = FallbackObservations {
+        redactor: Arc::clone(&state.redactor),
+        observers: Vec::new(),
+    };
+    register_fallback_observer(state, &mut observations);
+    observations.observers
 }
 
 fn listed(lists: &[&[String]]) -> bool {

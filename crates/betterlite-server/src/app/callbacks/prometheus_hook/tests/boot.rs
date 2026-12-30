@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use betterlite_http_fixture::error::FixtureError;
@@ -53,11 +54,15 @@ async fn scraped(upstream_answer: Vec<u8>, call: Call) -> (String, Result<Receiv
     to_bytes(answered.into_body(), usize::MAX).await.unwrap();
     let received = upstream.finish();
     drain_tasks(&state).await;
+    (metrics(app).await, received)
+}
+
+async fn metrics(app: Router) -> String {
     let scrape = Request::get("/metrics/").body(Body::empty()).unwrap();
     let response = app.oneshot(scrape).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    (String::from_utf8(body.to_vec()).unwrap(), received)
+    String::from_utf8(body.to_vec()).unwrap()
 }
 
 // the value text of every sample called `name` that carries each label pair, in scrape order
@@ -146,6 +151,65 @@ async fn a_provider_429_leaves_its_failure_samples_on_the_scrape(
     let (scrape, received) = scraped(answer, call).await;
     received.unwrap();
     assert_eq!(sample_values(&scrape, name, labels), values, "{scrape}");
+}
+
+fn fallback_config(primary: &str, backup: &str) -> String {
+    format!(
+        "model_list:\n  - model_name: chat\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_key: sk-test\n      api_base: http://{primary}/v1\n  - model_name: backup\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_key: sk-test\n      api_base: http://{backup}/v1\nlitellm_settings:\n  callbacks: [prometheus]\nrouter_settings:\n  num_retries: 0\n  fallbacks: [{{chat: [backup]}}]\n"
+    )
+}
+
+// the chat route's own fallback walk reaches the shared hooks, so its outcome lands on the scrape
+#[rstest]
+#[case::backup_answers(
+    "200 OK",
+    ANSWER,
+    StatusCode::OK,
+    "litellm_deployment_successful_fallbacks_total",
+    "litellm_deployment_failed_fallbacks_total"
+)]
+#[case::backup_fails(
+    "429 Too Many Requests",
+    RATE_LIMITED,
+    StatusCode::TOO_MANY_REQUESTS,
+    "litellm_deployment_failed_fallbacks_total",
+    "litellm_deployment_successful_fallbacks_total"
+)]
+#[tokio::test]
+async fn a_routed_fallback_counts_its_outcome_on_the_scrape(
+    #[case] backup_status: &str,
+    #[case] backup_body: &str,
+    #[case] status: StatusCode,
+    #[case] counted: &str,
+    #[case] untouched: &str,
+) {
+    let json = [("content-type", "application/json")];
+    let primary = serve(
+        reply("429 Too Many Requests", &json, RATE_LIMITED),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let backup = serve(reply(backup_status, &json, backup_body), Duration::ZERO).unwrap();
+    let source = fallback_config(&primary.address.to_string(), &backup.address.to_string());
+    let (app, state) = booted(&source).await;
+    start(&state).await.unwrap();
+    let answered = app.clone().oneshot(posted(CHAT, ASKED)).await.unwrap();
+    assert_eq!(answered.status(), status);
+    to_bytes(answered.into_body(), usize::MAX).await.unwrap();
+    primary.finish().unwrap();
+    backup.finish().unwrap();
+    drain_tasks(&state).await;
+    let scrape = metrics(app).await;
+    let labels = [("requested_model", "chat"), ("fallback_model", "backup")];
+    assert_eq!(
+        sample_values(&scrape, counted, &labels),
+        ["1.0"],
+        "{scrape}"
+    );
+    assert!(
+        sample_values(&scrape, untouched, &[]).is_empty(),
+        "{scrape}"
+    );
 }
 
 // with no database a wrong key is LiteLLM's 400 no_db_connection, counted once under the key as sent, since only sk- keys are hashed and only a 401 drops the key

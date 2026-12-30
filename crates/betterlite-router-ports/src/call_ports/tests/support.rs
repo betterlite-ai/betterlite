@@ -236,6 +236,7 @@ pub(super) fn fallbacks_with_retries(num_retries: i64) -> Arc<FallbacksConfig> {
         access: None,
         budget: None,
         services: Arc::new(Services),
+        observers: Vec::new(),
     })
 }
 
