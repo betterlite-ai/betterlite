@@ -15,9 +15,10 @@ use betterlite_config::loader::{ConfigLoader, parse_view};
 use betterlite_core::api::vertex_service_bindings::deployment_fields;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as Captured;
-use betterlite_http_fixture::server::serve_each;
+use betterlite_http_fixture::server::{Serving, serve_each};
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use tokio::task::JoinSet;
 
 use self::support::{FILES, Scenario, boot, call};
 use crate::api::batch_list_route::credentials::text_field;
@@ -75,6 +76,13 @@ fn add_after_startup(server: &ServerState, config: &str, entry: &str) {
     *live.catalog.write().unwrap() = catalog;
 }
 
+// the fixture's finish blocks on a TCP connect and a thread join, so it runs off the async worker
+async fn finished(server: Serving<Vec<Captured>>) -> Vec<Captured> {
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || server.finish());
+    tasks.join_next().await.unwrap().unwrap().unwrap()
+}
+
 async fn list(gateway: Router, query: &str) -> String {
     let request = Request::get(format!("/v1/batches?{query}"))
         .header("authorization", "Bearer sk-live")
@@ -109,7 +117,7 @@ async fn live_batch_model() {
     );
     // a non-Vertex row the router selects keeps its startup transport credentials
     list(gateway, "model=seed").await;
-    let calls = upstream.finish().unwrap();
+    let calls = finished(upstream).await;
     assert_eq!(calls.len(), 2);
     assert!(
         calls[1].line.starts_with("GET /v1/batches"),
@@ -170,7 +178,7 @@ async fn live_batch_targets() {
     let body = list(gateway, "target_model_names=fleet").await;
     let first = body.find(r#""id":"701""#).unwrap();
     assert!(body.find(r#""id":"702""#).unwrap() > first, "{body}");
-    let calls = upstream.finish().unwrap();
+    let calls = finished(upstream).await;
     assert_eq!(calls.len(), 2);
     assert!(calls[0].line.contains("/projects/active-project/"));
     assert!(signer(&calls[0]).contains("active@active.iam"));

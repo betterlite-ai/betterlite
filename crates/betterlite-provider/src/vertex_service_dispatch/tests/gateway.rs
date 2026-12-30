@@ -24,13 +24,15 @@ use betterlite_core::api::resource_sdk_settings::timeout::FineTuningTimeout;
 use betterlite_core::genai_setup::params::VertexCredentials as ListCredentials;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::server::serve_each;
+use betterlite_http_fixture::request::Request as Captured;
+use betterlite_http_fixture::server::{Serving, serve_each};
 use betterlite_openai::api::batch_records::{BatchIdRequest, WireDecodeLimits};
 use betterlite_openai::batches::records::BatchStatus;
 use betterlite_openai::batches::sdk::Timeout;
 use betterlite_vertex::provider_metadata::timestamp::LocalTimeContext;
 use jiff::tz::{TimeZone, offset};
 use secrecy::SecretString;
+use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use super::{CANCELLING, DEPLOYED, JOB, PAGE, TUNED, create, support::Fixture};
@@ -145,6 +147,13 @@ async fn created_in(services: &Gateway, base: &str, hours: i8) -> i64 {
     zoned.retrieve(&call).await.unwrap().created_at
 }
 
+// the fixture's finish blocks on a TCP connect and a thread join, so it runs off the async worker
+async fn finished(server: Serving<Vec<Captured>>) -> Vec<Captured> {
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || server.finish());
+    tasks.join_next().await.unwrap().unwrap().unwrap()
+}
+
 #[tokio::test]
 async fn batch_local_time() {
     let answers = [JOB, JOB].map(|body| reply("200 OK", &[], body));
@@ -154,7 +163,7 @@ async fn batch_local_time() {
     // createTime 2024-01-01T00:00:00Z read as a naive local time at UTC+9, then at UTC-5
     assert_eq!(created_in(&services, &base, 9).await, 1_704_034_800);
     assert_eq!(created_in(&services, &base, -5).await, 1_704_085_200);
-    assert_eq!(server.finish().unwrap().len(), 2);
+    assert_eq!(finished(server).await.len(), 2);
 }
 
 #[tokio::test]
@@ -175,7 +184,7 @@ async fn batch_display_ids() {
     };
     named.create(&submission(&base)).await.unwrap();
     named.create(&submission(&base)).await.unwrap();
-    let calls = server.finish().unwrap();
+    let calls = finished(server).await;
     assert_eq!(calls.len(), 4);
     let first_name = format!(r#""displayName":"litellm-vertex-batch-{first}""#);
     assert!(calls[1].body.contains(&first_name), "{}", calls[1].body);
