@@ -261,7 +261,7 @@ const MASTER: &str = "general_settings:\n  master_key: sk-master\n";
 const PUBLIC_AGENT: &str = "litellm_settings:\n  public_agent_groups: [agent-1]\n";
 const POLICY_AGENT: &str =
     r#"{"agent_id":"agent-1","agent_name":"Agent One","agent_card_params":{}}"#;
-const STOPPABLE: &str = r#"{"agent_name":"stoppable","agent_card_params":{"protocolVersion":"1.0","name":"stoppable","description":"Can be stopped","url":"","version":"1.0.0","defaultInputModes":["text"],"defaultOutputModes":["text"],"capabilities":{"streaming":false},"skills":[]},"kill_switch":{"url":"http://127.0.0.1:9/stop","method":"DELETE","auth":{"type":"bearer","token":"sk-kill-secret"}}}"#;
+const STOPPABLE: &str = r#"{"agent_name":"stoppable","agent_card_params":{"protocolVersion":"1.0","name":"stoppable","description":"Can be stopped","url":"","version":"1.0.0","defaultInputModes":["text"],"defaultOutputModes":["text"],"capabilities":{"streaming":false},"skills":[]},"kill_switch":{"url":"http://127.0.0.1:9/stop","method":"DELETE","headers":{"x-api-secret":"sk-header-secret"},"query_params":{"key":"sk-query-secret"},"auth":{"type":"bearer","token":"sk-kill-secret"}}}"#;
 const PLAIN: &str = r#"{"agent_name":"plain","agent_card_params":{"protocolVersion":"1.0","name":"plain","description":"Has no kill switch","url":"","version":"1.0.0","defaultInputModes":["text"],"defaultOutputModes":["text"],"capabilities":{"streaming":false},"skills":[]}}"#;
 
 #[derive(Parser)]
@@ -507,11 +507,24 @@ async fn a_config_file_that_cannot_be_read_fails_the_save() {
     let folder = tempdir().unwrap();
     let state = state_for(&config(MASTER, &[]));
     point_config(&state, folder.path().join("missing.yaml"), false).await;
-    let failure = writer_over(&state)
+    let writer = writer_over(&state);
+    let missing = writer
         .save_public_groups(&names(&["agent-1"]))
         .await
         .unwrap_err();
-    assert!(matches!(write_error(&failure), GroupWriteError::Read(_)));
+    let refusal = missing.source.downcast_ref::<ConfigStateError>();
+    assert!(matches!(
+        refusal,
+        Some(ConfigStateError::WriteConfigFile { .. })
+    ));
+    let root = folder.path().join("proxy.yaml");
+    fs::write(&root, "include: [absent.yaml]\n").await.unwrap();
+    point_config(&state, root, false).await;
+    let unread = writer
+        .save_public_groups(&names(&["agent-1"]))
+        .await
+        .unwrap_err();
+    assert!(matches!(write_error(&unread), GroupWriteError::Read(_)));
 }
 
 #[tokio::test]
@@ -543,10 +556,12 @@ const OWNED_LIST: &str = r#"{"public_agent_groups":["agent-1"]}"#;
 // a file value the routes' ["agent-1"] differs from, so the save changes a key the file owns
 const OTHER_OWNED_LIST: &str = r#"{"public_agent_groups":["agent-9"]}"#;
 
-// a reload that finds the YAML file setting these litellm_settings keys, as get_config does after the file changed
+// a reload that finds what the YAML file and the database hold now, as get_config does after either changed
 struct ReloadedOwnership {
     live: Arc<AsyncMutex<ProxyConfigState>>,
     yaml: ConfigMap,
+    general: ConfigMap,
+    stored: ConfigMap,
 }
 
 #[async_trait]
@@ -556,7 +571,11 @@ impl ConfigOverlayPort for ReloadedOwnership {
         let mut settings = SettingsStore::from(Section::LitellmSettings);
         settings.load_yaml(self.yaml.clone());
         live.litellm_settings = settings;
-        let values = live.snapshot();
+        let mut general = SettingsStore::from(Section::GeneralSettings);
+        general.load_yaml(self.general.clone());
+        live.general_settings = general;
+        let mut values = live.snapshot();
+        values.extend(self.stored.clone());
         Ok(ConfigWithBaseline::with_baseline(values.clone(), values))
     }
 
@@ -568,14 +587,29 @@ impl ConfigOverlayPort for ReloadedOwnership {
     }
 }
 
+// what one reload finds: the litellm_settings and general_settings the YAML file sets and the values the database holds
+struct Reload<'text> {
+    yaml: &'text str,
+    general: &'text str,
+    stored: &'text str,
+}
+
+const OWNED_ONLY: Reload<'static> = Reload {
+    yaml: OWNED_LIST,
+    general: "{}",
+    stored: "{}",
+};
+
 // a database-backed state with store_model_in_db on whose reload reads this YAML ownership
-async fn reloading_state(pool: Pool, yaml: &str) -> Arc<ServerState> {
+async fn reloading_state(pool: Pool, reload: Reload<'_>) -> Arc<ServerState> {
     let loaded = config(MASTER, &[]);
     let stores = RoutedStores::writer_only(Arc::new(PostgresStore { pool: Some(pool) }));
     let (executor, mut shared) = executor_and_shared(&loaded, BTreeMap::new(), Some(stores));
     let overlay = ReloadedOwnership {
         live: Arc::clone(&shared.config_sync.live_config),
-        yaml: serde_json::from_str(yaml).unwrap(),
+        yaml: serde_json::from_str(reload.yaml).unwrap(),
+        general: serde_json::from_str(reload.general).unwrap(),
+        stored: serde_json::from_str(reload.stored).unwrap(),
     };
     Arc::get_mut(&mut shared.general_settings).unwrap().overlay = Arc::new(overlay);
     let state = Arc::new(ServerState::new(
@@ -590,7 +624,7 @@ async fn reloading_state(pool: Pool, yaml: &str) -> Arc<ServerState> {
 #[tokio::test]
 async fn ownership_the_file_gains_after_startup_refuses_the_database_save() {
     let (fixture, pool) = database().await;
-    let state = reloading_state(pool.clone(), OWNED_LIST).await;
+    let state = reloading_state(pool.clone(), OWNED_ONLY).await;
     let failure = writer_over(&state)
         .save_public_groups(&names(&["agent-1", "agent-2"]))
         .await
@@ -616,7 +650,11 @@ async fn both_make_public_routes_answer_400_for_a_list_the_file_owns(
     #[case] body: Option<&str>,
 ) {
     let (fixture, pool) = database().await;
-    let state = reloading_state(pool.clone(), OTHER_OWNED_LIST).await;
+    let other = Reload {
+        yaml: OTHER_OWNED_LIST,
+        ..OWNED_ONLY
+    };
+    let state = reloading_state(pool.clone(), other).await;
     let agent: PolicyAgent = serde_json::from_str(POLICY_AGENT).unwrap();
     state.shared.agents.registry.register_agent(agent);
     let application = router(Arc::clone(&state), Router::new(), Router::new());
@@ -633,7 +671,11 @@ async fn both_make_public_routes_answer_400_for_a_list_the_file_owns(
 #[tokio::test]
 async fn ownership_the_file_drops_after_startup_lets_the_database_save() {
     let (fixture, pool) = database().await;
-    let state = reloading_state(pool.clone(), "{}").await;
+    let dropped = Reload {
+        yaml: "{}",
+        ..OWNED_ONLY
+    };
+    let state = reloading_state(pool.clone(), dropped).await;
     let startup = serde_json::from_str(OWNED_LIST).unwrap();
     let live_config = &state.settings.policy.store.state.config;
     live_config.lock().await.litellm_settings.load_yaml(startup);
@@ -645,6 +687,115 @@ async fn ownership_the_file_drops_after_startup_lets_the_database_save() {
     assert_eq!(
         live["litellm_settings"]["public_agent_groups"][1],
         "agent-2"
+    );
+    drop(state);
+    pool.close();
+    fixture.close_async().await.unwrap();
+}
+
+// LiteLLM's get_config refreshes the list from the database before the append, so another replica's agent stays public
+#[tokio::test]
+async fn a_single_make_public_joins_the_list_another_replica_saved() {
+    let (fixture, pool) = database().await;
+    let replica = Reload {
+        yaml: "{}",
+        general: "{}",
+        stored: r#"{"litellm_settings":{"public_agent_groups":["agent-2"]}}"#,
+    };
+    let state = reloading_state(pool.clone(), replica).await;
+    let agent: PolicyAgent = serde_json::from_str(POLICY_AGENT).unwrap();
+    state.shared.agents.registry.register_agent(agent);
+    let reloaded = writer_over(&state).reload_public_groups().await.unwrap();
+    assert_eq!(reloaded, Some(names(&["agent-2"])));
+    let application = router(Arc::clone(&state), Router::new(), Router::new());
+    let path = "/v1/agents/agent-1/make_public";
+    let (status, made) = call(&application, Method::POST, path, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(made["public_agent_groups"][0], "agent-2");
+    assert_eq!(made["public_agent_groups"][1], "agent-1");
+    drop(application);
+    drop(state);
+    pool.close();
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_reload_without_the_list_leaves_the_groups_as_they_are() {
+    let (fixture, pool) = database().await;
+    let unset = Reload {
+        yaml: "{}",
+        ..OWNED_ONLY
+    };
+    let state = reloading_state(pool.clone(), unset).await;
+    let reloaded = writer_over(&state).reload_public_groups().await.unwrap();
+    assert_eq!(reloaded, None);
+    drop(state);
+    pool.close();
+    fixture.close_async().await.unwrap();
+}
+
+// save_config reads general_settings.store_model_in_db from the reloaded file, so a running flag still off never sends the save to the file
+#[tokio::test]
+async fn store_model_in_db_the_file_turns_on_after_startup_sends_the_save_to_the_database() {
+    let (fixture, pool) = database().await;
+    let folder = tempdir().unwrap();
+    let path = folder.path().join("proxy.yaml");
+    fs::write(&path, FILE_CONFIG).await.unwrap();
+    let enabled = Reload {
+        yaml: "{}",
+        general: r#"{"store_model_in_db":true}"#,
+        stored: "{}",
+    };
+    let state = reloading_state(pool.clone(), enabled).await;
+    point_config(&state, path.clone(), false).await;
+    writer_over(&state)
+        .save_public_groups(&names(&["agent-1"]))
+        .await
+        .unwrap();
+    assert_eq!(fs::read_to_string(&path).await.unwrap(), FILE_CONFIG);
+    let live = state
+        .settings
+        .policy
+        .store
+        .state
+        .config
+        .lock()
+        .await
+        .snapshot();
+    assert_eq!(
+        live["litellm_settings"]["public_agent_groups"][0],
+        "agent-1"
+    );
+    drop(state);
+    pool.close();
+    fixture.close_async().await.unwrap();
+}
+
+// a reload that leaves a settings section null saves it as an empty mapping, as LiteLLM's config dict does
+#[tokio::test]
+async fn a_null_settings_section_saves_as_an_empty_mapping() {
+    let (fixture, pool) = database().await;
+    let state = gateway_state("", Some(pool.clone()));
+    point_config(&state, PathBuf::from("proxy.yaml"), true).await;
+    let nulls: ConfigMap = serde_json::from_str(
+        r#"{"litellm_settings":null,"general_settings":null,"router_settings":null}"#,
+    )
+    .unwrap();
+    let loaded = ConfigWithBaseline::with_baseline(nulls.clone(), nulls);
+    let edit = database_edit(loaded, &names(&["agent-1"])).unwrap();
+    let empty: JsonValue = serde_json::from_str("{}").unwrap();
+    let baseline = edit.baseline.clone().unwrap();
+    for section in ["litellm_settings", "general_settings", "router_settings"] {
+        assert_eq!(baseline[section], empty);
+    }
+    assert_eq!(edit.values["general_settings"], empty);
+    assert_eq!(edit.values["router_settings"], empty);
+    let policy = state.settings.policy.as_ref();
+    ConfigSaver::save_config(policy, edit).await.unwrap();
+    let live = policy.store.state.config.lock().await.snapshot();
+    assert_eq!(
+        live["litellm_settings"]["public_agent_groups"][0],
+        "agent-1"
     );
     drop(state);
     pool.close();
@@ -726,7 +877,10 @@ async fn the_row_lookup_reads_an_agent_the_api_created() {
         .unwrap()
         .unwrap();
     assert_eq!(found.agent_name, "stoppable");
-    assert!(!format!("{found:?}").contains("sk-kill-secret"));
+    let printed = format!("{found:?}");
+    for secret in ["sk-kill-secret", "sk-header-secret", "sk-query-secret"] {
+        assert!(!printed.contains(secret));
+    }
     let switch = found.kill_switch.unwrap();
     assert_eq!(switch.method, AgentKillSwitchMethod::Delete);
     let Some(AgentKillSwitchAuth::Bearer { token }) = switch.auth else {

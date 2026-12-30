@@ -1,3 +1,4 @@
+pub mod config_file;
 pub mod embedder;
 pub mod kill_switch;
 pub mod public_groups;

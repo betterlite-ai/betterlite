@@ -19,7 +19,9 @@ use betterlite_server_ops::config_fields::ports::{
 };
 use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
 use thiserror::Error;
-use tokio::{sync::Mutex, task::JoinSet};
+use tokio::sync::Mutex;
+
+use crate::app::agents::api::config_file::edit_config_file;
 
 const SETTINGS: &str = Section::LitellmSettings.name();
 const PUBLIC: &str = "public_mcp_servers";
@@ -140,21 +142,23 @@ impl ConfigStore for ProxyConfig {
                 expected: "present",
             })?;
         let database = self.database.as_ref().map(|backing| backing.store.as_ref());
-        let mut live = self.live.lock().await;
         // Only the list belongs to this edit. Another settings writer can run while the handler checks IDs.
-        let mut staged = stage(&live);
+        let mut staged = stage(&self.live.lock().await);
         let before = staged.litellm_settings.clone();
         if database.is_some() && staged.store_model_in_db_enabled() {
-            drop(live);
             let mut next = edited(staged.snapshot(), list)?;
             save_config(&mut staged, &mut next, false, database).await?;
-            live = self.live.lock().await;
         } else {
-            // Held from the include-merging read to the write, as the agents publication holds it, so neither list is lost.
-            let mut next = edited(file_values(&staged.config_file_path).await?, list)?;
-            check_file_size(&staged.config_file_path, &next.values)?;
-            save_config(&mut staged, &mut next, false, database).await?;
+            // Merge includes before editing, while environment references are still safe to persist.
+            let listed = list.clone();
+            edit_config_file(staged.config_file_path.clone(), move |path| {
+                let mut values = read_values(path)?;
+                set_list(&mut values, listed)?;
+                check_file_size(path, &values)
+            })
+            .await?;
         }
+        let mut live = self.live.lock().await;
         set_list(&mut live.snapshot, list.clone())?;
         if live.litellm_settings == before {
             live.litellm_settings = staged.litellm_settings;
@@ -166,7 +170,8 @@ impl ConfigStore for ProxyConfig {
     }
 }
 
-fn check_file_size(path: &Path, values: &StoredConfig) -> Result<(), ConfigStateError> {
+// the YAML to write, refused over the limit the gateway reads a config file at
+fn check_file_size(path: &Path, values: &StoredConfig) -> Result<String, ConfigStateError> {
     let yaml = serde_saphyr::to_string(values)
         .map_err(|source| ConfigStateError::SerializeConfig { source })?;
     if u64::try_from(yaml.len()).unwrap_or(u64::MAX) > MAX_CONFIG_BYTES {
@@ -175,21 +180,16 @@ fn check_file_size(path: &Path, values: &StoredConfig) -> Result<(), ConfigState
             source: io::Error::from(ErrorKind::FileTooLarge),
         });
     }
-    Ok(())
+    Ok(yaml)
 }
 
-async fn file_values(root: &Path) -> Result<StoredConfig, ConfigStateError> {
-    let location = root.to_path_buf();
-    let mut tasks = JoinSet::new();
-    tasks.spawn_blocking(move || resolve_includes(read_config(&location)?, &location));
-    let source = match tasks.join_next().await {
-        Some(Ok(Ok(document))) => return Ok(document),
-        Some(Ok(Err(IncludeError::Read { path, source }))) => {
+fn read_values(root: &Path) -> Result<StoredConfig, ConfigStateError> {
+    let source = match read_config(root).and_then(|document| resolve_includes(document, root)) {
+        Ok(document) => return Ok(document),
+        Err(IncludeError::Read { path, source }) => {
             return Err(ConfigStateError::WriteConfigFile { path, source });
         }
-        Some(Ok(Err(error))) => io::Error::other(error),
-        Some(Err(source)) => io::Error::other(source),
-        None => io::Error::from(ErrorKind::Interrupted),
+        Err(error) => io::Error::other(error),
     };
     Err(ConfigStateError::WriteConfigFile {
         path: root.to_path_buf(),

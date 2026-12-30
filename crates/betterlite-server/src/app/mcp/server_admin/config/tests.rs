@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::error::Error as _;
+use std::fs::File;
 use std::future::pending;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -38,9 +39,9 @@ use rstest::rstest;
 use tempfile::tempdir;
 use tokio::fs;
 use tokio::sync::Notify;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 
-use super::{ProxyConfig, check_file_size, file_values, stage};
+use super::{ProxyConfig, check_file_size, read_values, stage};
 use crate::app::agents::api::stores::SettingsGroupWriter;
 use crate::app::mcp::server_admin::tests::{CREATE, PUBLIC, SERVER, config, send};
 use crate::routes::tests::{executor_and_shared, router, state_for};
@@ -397,11 +398,11 @@ async fn publication_reads_the_config_at_the_byte_limit_only(#[case] name: &str)
     let mut source = b"model_list: []\n# ".to_vec();
     source.resize(remaining, b'x');
     fs::write(&target, &source).await.unwrap();
-    let values = file_values(&path).await.unwrap();
+    let values = read_values(&path).unwrap();
     assert_eq!(values["model_list"], JsonValue::Array(Vec::new()));
     source.push(b'x');
     fs::write(&target, source).await.unwrap();
-    let error = file_values(&path).await.unwrap_err();
+    let error = read_values(&path).unwrap_err();
     assert!(
         matches!(error, ConfigStateError::WriteConfigFile { path: failed, source: cause }
         if failed == target && cause.kind() == ErrorKind::FileTooLarge)
@@ -430,7 +431,7 @@ async fn publication_merges_two_includes_and_reloads_the_root() {
     send(&app, "POST", PUBLIC, clear, StatusCode::ACCEPTED).await;
     let text = fs::read_to_string(&path).await.unwrap();
     assert!(!text.contains("include"));
-    let saved = file_values(&path).await.unwrap();
+    let saved = read_values(&path).unwrap();
     assert_eq!(saved["model_list"], JsonValue::Array(Vec::new()));
     assert_eq!(
         saved["litellm_settings"]["drop_params"],
@@ -463,7 +464,7 @@ async fn expanded_includes_leave_the_original_root_reloadable() {
     fs::write(folder.path().join("second.yaml"), second)
         .await
         .unwrap();
-    let initial = file_values(&path).await.unwrap();
+    let initial = read_values(&path).unwrap();
     assert_eq!(initial["model_list"].as_array().unwrap().len(), 1026);
     let state = publication_file_state(path.clone());
     let app = router(state, Router::new(), Router::new());
@@ -476,7 +477,7 @@ async fn expanded_includes_leave_the_original_root_reloadable() {
     )
     .await;
     assert_eq!(fs::read_to_string(&path).await.unwrap(), root);
-    assert_eq!(file_values(&path).await.unwrap(), initial);
+    assert_eq!(read_values(&path).unwrap(), initial);
 }
 
 #[test]
@@ -506,8 +507,7 @@ async fn publication_refuses_to_write_an_oversized_root() {
     source.resize(usize::try_from(MAX_CONFIG_BYTES).unwrap(), b'x');
     fs::write(&path, &source).await.unwrap();
     assert!(
-        file_values(&path)
-            .await
+        read_values(&path)
             .unwrap()
             .contains_key("environment_variables")
     );
@@ -556,7 +556,7 @@ async fn publication_keeps_unresolved_secrets_in_the_file(#[case] root: Option<&
         fs::write(&path, FILE_CONFIG).await.unwrap();
     }
     let initial: StoredConfig = serde_saphyr::from_str(FILE_CONFIG).unwrap();
-    assert_eq!(file_values(&path).await.unwrap(), initial);
+    assert_eq!(read_values(&path).unwrap(), initial);
     let state = publication_file_state(path.clone());
     state
         .shared
@@ -588,7 +588,7 @@ async fn assert_publication_file(path: &Path, list: &str) {
     let expected: StoredConfig =
         serde_saphyr::from_str(&FILE_CONFIG.replace("[docs]", list)).unwrap();
     assert_eq!(saved, expected);
-    assert_eq!(file_values(path).await.unwrap(), expected);
+    assert_eq!(read_values(path).unwrap(), expected);
 }
 
 fn publication_file_state(path: PathBuf) -> Arc<ServerState> {
@@ -653,7 +653,7 @@ async fn file_save_preserves_the_proxy_snapshot_without_a_database() {
     );
 }
 
-// both file-backed publications hold the live config lock from their read to their write, so neither list is lost
+// both file-backed publications edit the file under its exclusive lock, so neither list is lost
 #[tokio::test]
 async fn agent_and_mcp_publications_at_once_keep_both_lists_in_the_file() {
     let folder = tempdir().unwrap();
@@ -688,6 +688,40 @@ async fn agent_and_mcp_publications_at_once_keep_both_lists_in_the_file() {
     assert_lists(&path, &[], &["agent-2"]).await;
 }
 
+// the save waits on the file's lock in a blocking task, so the live config stays free for other settings operations
+#[tokio::test]
+async fn a_save_waiting_on_the_file_lock_leaves_the_live_config_free() {
+    let folder = tempdir().unwrap();
+    let path = folder.path().join("proxy.yaml");
+    fs::write(&path, FILE_CONFIG).await.unwrap();
+    let state = publication_file_state(path.clone());
+    let live = Arc::clone(&state.shared.config_sync.live_config);
+    let port = ProxyConfig {
+        proxy: Arc::clone(&state.shared.proxy_config),
+        live: Arc::clone(&live),
+        overlay: Arc::clone(&state.shared.config_sync.config_overlay),
+        database: None,
+    };
+    port.get_config().await.unwrap();
+    let holder = File::open(&path).unwrap();
+    holder.lock().unwrap();
+    let mut saving = pin!(port.save_config(names_listed(&[])));
+    assert!(saving.as_mut().now_or_never().is_none());
+    sleep(Duration::from_millis(50)).await;
+    assert!(saving.as_mut().now_or_never().is_none());
+    drop(live.try_lock().unwrap());
+    holder.unlock().unwrap();
+    timeout(Duration::from_secs(10), saving)
+        .await
+        .unwrap()
+        .unwrap();
+    let saved = read_values(&path).unwrap();
+    assert_eq!(
+        saved["litellm_settings"]["public_mcp_servers"],
+        JsonValue::Array(Vec::new())
+    );
+}
+
 fn names_listed(servers: &[&str]) -> StoredConfig {
     let listed = servers
         .iter()
@@ -701,7 +735,7 @@ fn names_listed(servers: &[&str]) -> StoredConfig {
 }
 
 async fn assert_lists(path: &Path, servers: &[&str], groups: &[&str]) {
-    let saved = file_values(path).await.unwrap();
+    let saved = read_values(path).unwrap();
     let settings = &saved["litellm_settings"];
     assert_eq!(
         settings["public_mcp_servers"],
