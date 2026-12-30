@@ -1,4 +1,5 @@
 use betterlite_http::proxy::UpstreamResponse;
+use betterlite_http::url_path::quote_segment;
 use betterlite_logging::python_json::dumps_object;
 use betterlite_models::decisions::Json as Plain;
 use betterlite_openai::cohere_embedding::TextEncoding;
@@ -56,8 +57,10 @@ where
     let body = embedding_body(call.model, call.input, call.optional_params)?;
     let body_json = convert::prompt_body(&body);
     let text = dumps_object(&body_json);
+    // the adapter already took the provider prefix off, and botocore sends the rest as one EndpointName path segment
+    let name = quote_segment(call.model);
     let url = endpoint::runtime_url(&EndpointRequest {
-        model: call.model,
+        model: &name,
         region: &region,
         base_url: None,
         stream: false,
