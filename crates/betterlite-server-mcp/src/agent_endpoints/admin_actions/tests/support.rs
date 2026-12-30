@@ -10,7 +10,6 @@ use betterlite_auth::auth_identity::records::{
 };
 use betterlite_auth::auth_identity::roles::{AuthMethod, PrincipalType};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
-use betterlite_core::agents::json::AgentJson;
 use betterlite_core::agents::{
     AgentKillSwitchConfig, AgentKillSwitchMethod, AgentKillSwitchResult,
 };
@@ -72,11 +71,11 @@ pub(super) fn known_with_switch(agent_id: &str, agent_name: &str, url: &str) -> 
     KnownAgent {
         agent_id: String::from(agent_id),
         agent_name: String::from(agent_name),
-        kill_switch: Some(switch_json(url)),
+        kill_switch: Some(switch_config(url)),
     }
 }
 
-pub(super) fn switch_json(url: &str) -> AgentJson {
+pub(super) fn switch_config(url: &str) -> AgentKillSwitchConfig {
     serde_json::from_str(&format!(r#"{{"url":"{url}"}}"#)).unwrap()
 }
 

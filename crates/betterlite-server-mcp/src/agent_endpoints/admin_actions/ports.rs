@@ -3,7 +3,6 @@ use std::error::Error as StdError;
 
 use async_trait::async_trait;
 use betterlite_auth::agent_registry::{AgentRegistry, AgentRegistryApi};
-use betterlite_core::agents::json::AgentJson;
 use betterlite_core::agents::{AgentKillSwitchConfig, AgentKillSwitchResult};
 use thiserror::Error;
 
@@ -14,12 +13,12 @@ use betterlite_server_management::kill_switch_management::delivery::{
     DEFAULT_TIMEOUT, fire_kill_switch,
 };
 
-// an agent as the registry or the agents table returns it: the id, the name and the stored kill_switch JSON
+// an agent as the registry or the agents table returns it, the kill switch typed so its credentials stay SecretString
 #[derive(Clone, Debug)]
 pub struct KnownAgent {
     pub agent_id: String,
     pub agent_name: String,
-    pub kill_switch: Option<AgentJson>,
+    pub kill_switch: Option<AgentKillSwitchConfig>,
 }
 
 // agents_table(prisma_client).find_unique: None for an agent that has no row, as a config.yaml agent has none
@@ -69,14 +68,10 @@ pub struct PortFailure {
 impl AgentRegistryLookup for AgentRegistry {
     fn agent_by_id(&self, agent_id: &str) -> Option<KnownAgent> {
         let agent = self.get_agent_by_id(agent_id)?;
-        let kill_switch = agent
-            .kill_switch
-            .as_ref()
-            .and_then(|config| serde_json::to_value(config).ok());
         Some(KnownAgent {
             agent_id: agent.agent_id,
             agent_name: agent.agent_name,
-            kill_switch,
+            kill_switch: agent.kill_switch,
         })
     }
 

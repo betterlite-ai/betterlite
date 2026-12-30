@@ -18,6 +18,7 @@ use betterlite_config::sections::includes::{ConfigMap, MAX_CONFIG_BYTES};
 use betterlite_config::sections::settings::{JsonValue, Section, SettingsStore};
 use betterlite_config::types::Config;
 use betterlite_core::agents::json::AgentJson;
+use betterlite_core::agents::{AgentKillSwitchAuth, AgentKillSwitchMethod};
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -260,7 +261,7 @@ const MASTER: &str = "general_settings:\n  master_key: sk-master\n";
 const PUBLIC_AGENT: &str = "litellm_settings:\n  public_agent_groups: [agent-1]\n";
 const POLICY_AGENT: &str =
     r#"{"agent_id":"agent-1","agent_name":"Agent One","agent_card_params":{}}"#;
-const STOPPABLE: &str = r#"{"agent_name":"stoppable","agent_card_params":{"protocolVersion":"1.0","name":"stoppable","description":"Can be stopped","url":"","version":"1.0.0","defaultInputModes":["text"],"defaultOutputModes":["text"],"capabilities":{"streaming":false},"skills":[]},"kill_switch":{"url":"http://127.0.0.1:9/stop","method":"DELETE"}}"#;
+const STOPPABLE: &str = r#"{"agent_name":"stoppable","agent_card_params":{"protocolVersion":"1.0","name":"stoppable","description":"Can be stopped","url":"","version":"1.0.0","defaultInputModes":["text"],"defaultOutputModes":["text"],"capabilities":{"streaming":false},"skills":[]},"kill_switch":{"url":"http://127.0.0.1:9/stop","method":"DELETE","auth":{"type":"bearer","token":"sk-kill-secret"}}}"#;
 const PLAIN: &str = r#"{"agent_name":"plain","agent_card_params":{"protocolVersion":"1.0","name":"plain","description":"Has no kill switch","url":"","version":"1.0.0","defaultInputModes":["text"],"defaultOutputModes":["text"],"capabilities":{"streaming":false},"skills":[]}}"#;
 
 #[derive(Parser)]
@@ -699,7 +700,13 @@ async fn the_row_lookup_reads_an_agent_the_api_created() {
         .unwrap()
         .unwrap();
     assert_eq!(found.agent_name, "stoppable");
-    assert_eq!(found.kill_switch.unwrap()["method"], "DELETE");
+    assert!(!format!("{found:?}").contains("sk-kill-secret"));
+    let switch = found.kill_switch.unwrap();
+    assert_eq!(switch.method, AgentKillSwitchMethod::Delete);
+    let Some(AgentKillSwitchAuth::Bearer { token }) = switch.auth else {
+        panic!("the row's bearer auth reaches the trigger");
+    };
+    assert_eq!(token.expose_secret(), "sk-kill-secret");
     assert!(rows.agent_row("not-an-agent").await.unwrap().is_none());
     drop(application);
     drop(rows);
@@ -716,7 +723,7 @@ async fn a_row_without_a_kill_switch_answers_400() {
     let agent_id = agent["agent_id"].as_str().unwrap().to_owned();
     let rows = rows_over(&pool);
     let found = rows.agent_row(&agent_id).await.unwrap().unwrap();
-    assert_eq!(found.kill_switch, Some(AgentJson::Null));
+    assert!(found.kill_switch.is_none());
     let path = format!("/v1/agents/{agent_id}/kill_switch");
     let (refused, body) = call(&application, Method::POST, &path, None).await;
     assert_eq!(refused, StatusCode::BAD_REQUEST);

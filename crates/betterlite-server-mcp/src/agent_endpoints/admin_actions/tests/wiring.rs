@@ -40,6 +40,8 @@ async fn the_registry_adapter_keeps_the_stored_kill_switch() {
     let registry = AgentRegistry::default();
     let agent: PolicyAgent = serde_json::from_str(POLICY_AGENT).unwrap();
     registry.register_agent(agent);
+    let known = AgentRegistryLookup::agent_by_id(&registry, "agent-1").unwrap();
+    assert!(!format!("{known:?}").contains("sk-live"));
     let mut state = fixture.state();
     state.registry = Arc::new(registry);
     let reply = post(state, &kill_switch_path("agent-1"), &caller(ADMIN)).await;
@@ -49,7 +51,7 @@ async fn the_registry_adapter_keeps_the_stored_kill_switch() {
     assert_eq!(fired[0].1.method, AgentKillSwitchMethod::Put);
     assert_eq!(fired[0].1.headers["x-trace"], "on");
     let Some(AgentKillSwitchAuth::Bearer { token }) = fired[0].1.auth.as_ref() else {
-        panic!("the bearer auth survives the serde round trip");
+        panic!("the bearer auth reaches the trigger");
     };
     assert_eq!(token.expose_secret(), "sk-live");
 }

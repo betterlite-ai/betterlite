@@ -10,8 +10,6 @@ use betterlite_config::sections::includes::{
     ConfigMap, IncludeError, MAX_CONFIG_BYTES, read_config, resolve_includes,
 };
 use betterlite_config::sections::settings::{JsonValue, Section};
-use betterlite_core::agents::json::AgentJson;
-use betterlite_server_mcp::agent_credentials::kill_switch::serialize_agent_kill_switch;
 use betterlite_server_mcp::agent_endpoints::admin_actions::ports::{
     AgentRowLookup, KnownAgent, PortFailure, PublicGroupConfigWriter,
 };
@@ -51,7 +49,7 @@ impl IdentityStatusReads for StoreIdentityStatus {
     }
 }
 
-// agents_table(prisma_client).find_unique through B4784's read, with the row's kill switch written back out with its secrets
+// agents_table(prisma_client).find_unique through B4784's read, the kill switch kept typed so Debug never prints its secrets
 pub struct DatabaseAgentRows {
     pub reads: Arc<PgAgentReads>,
 }
@@ -66,23 +64,10 @@ impl AgentRowLookup for DatabaseAgentRows {
             .map_err(|error| PortFailure {
                 source: Box::new(error),
             })?;
-        let Some(agent) = found else {
-            return Ok(None);
-        };
-        let stored =
-            serialize_agent_kill_switch(agent.kill_switch.as_ref(), None).map_err(|error| {
-                PortFailure {
-                    source: Box::new(error),
-                }
-            })?;
-        let kill_switch =
-            serde_json::from_str::<AgentJson>(&stored).map_err(|error| PortFailure {
-                source: Box::new(error),
-            })?;
-        Ok(Some(KnownAgent {
+        Ok(found.map(|agent| KnownAgent {
             agent_id: agent.agent_id,
             agent_name: agent.agent_name,
-            kill_switch: Some(kill_switch),
+            kill_switch: agent.kill_switch,
         }))
     }
 }
