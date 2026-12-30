@@ -70,7 +70,7 @@ impl CooldownCache {
         let key = RouteKey::parse(&format!("{KEY_PREFIX}{model_id}{KEY_SUFFIX}"))?;
         let now = (self.clock)();
         let record = CooldownRecord::new(exception, status_code, now, ttl, &self.masker);
-        local_reads::record(self, &key, &record, ttl, now);
+        self.tier.store(&key, &record, ttl, now);
         self.shared.write(&key, &record, ttl).await;
         Ok(())
     }

@@ -126,7 +126,7 @@ where
             missed.insert(key.clone(), remote.clone());
         }
     }
-    Some(tier.apply(keys, &local, &missed))
+    Some(tier.apply_in(keys, &local, fetched, &missed))
 }
 
 async fn fresh_read<S, V>(
@@ -226,5 +226,5 @@ where
             fetched.insert(key.clone(), value.clone());
         }
     }
-    tier.apply(keys, &prepared.local, &fetched)
+    tier.apply_in(keys, &prepared.local, &prepared.reservation.due, &fetched)
 }

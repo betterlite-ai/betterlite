@@ -1,16 +1,15 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use betterlite_cache::dual_cache::{DEFAULT_MAX_SIZE_IN_MEMORY, MAX_REDIS_BATCH_CACHE_SIZE};
 use indexmap::IndexMap;
 
-use crate::cooldown_state::health::HealthSnapshot;
-use crate::cooldown_state::record::CooldownRecord;
 use crate::routing_value_store::RouteKey;
 
 pub const DEFAULT_LOCAL_TTL_SECONDS: f64 = 600.0;
 pub const DEFAULT_READ_EXPIRY_SECONDS: f64 = 10.0;
-pub const DEFAULT_MAX_LOCAL_ENTRIES: usize = 200;
-pub const DEFAULT_MAX_LAST_READS: usize = 1_000;
+pub const DEFAULT_MAX_LOCAL_ENTRIES: usize = DEFAULT_MAX_SIZE_IN_MEMORY;
+pub const DEFAULT_MAX_LAST_READS: usize = MAX_REDIS_BATCH_CACHE_SIZE;
 
 // The exhausted-pool reads still scope this limit, but every promotion is written and each write evicts for itself.
 pub struct BackfillLimit(pub usize);
@@ -139,19 +138,44 @@ where
         local: &[Option<V>],
         fetched: &BTreeMap<RouteKey, V>,
     ) -> Vec<Option<V>> {
-        let mut merged = Vec::with_capacity(keys.len());
+        let merged = merged_values(keys, local, fetched);
+        self.promote_in(keys, fetched);
+        merged
+    }
+
+    // _apply_batch_get writes in Redis key order, and a repeated key can become due after its first request position
+    pub fn apply_in(
+        &self,
+        keys: &[RouteKey],
+        local: &[Option<V>],
+        order: &[RouteKey],
+        fetched: &BTreeMap<RouteKey, V>,
+    ) -> Vec<Option<V>> {
+        let merged = merged_values(keys, local, fetched);
+        self.promote_in(order, fetched);
+        merged
+    }
+
+    // set_cache for an add: evict first, keep a surviving live key's deadline, otherwise start the TTL now
+    pub fn store(&self, key: &RouteKey, value: &V, ttl: f64, now: f64) {
+        let entry = LocalEntry {
+            value: value.clone(),
+            expires_at: ttl.mul_add(1.0_f64, now),
+        };
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state
+            .entries
+            .write(key.clone(), entry, now, self.settings.max_entries);
+    }
+
+    fn promote_in(&self, order: &[RouteKey], fetched: &BTreeMap<RouteKey, V>) {
         let mut promoted = IndexMap::new();
-        for (key, stored) in keys.iter().zip(local) {
-            match fetched.get(key) {
-                Some(value) => {
-                    promoted.insert(key, value);
-                    merged.push(Some(value.clone()));
-                }
-                None => merged.push(stored.clone()),
+        for key in order {
+            if let Some(value) = fetched.get(key) {
+                promoted.insert(key, value);
             }
         }
         self.promote(&promoted);
-        merged
     }
 
     // _backfill_prefetched_cache: every local hit is read before the first write can evict one
@@ -187,6 +211,20 @@ where
         return None;
     }
     Some(entry.value.clone())
+}
+
+fn merged_values<V>(
+    keys: &[RouteKey],
+    local: &[Option<V>],
+    fetched: &BTreeMap<RouteKey, V>,
+) -> Vec<Option<V>>
+where
+    V: Clone,
+{
+    keys.iter()
+        .zip(local)
+        .map(|(key, stored)| fetched.get(key).cloned().or_else(|| stored.clone()))
+        .collect()
 }
 
 fn insert<V>(
@@ -250,29 +288,9 @@ impl<V> LocalEntries<V> {
         }
         self.ordered.push_back((key, entry));
     }
-}
 
-impl LocalEntries<CooldownRecord> {
-    pub(crate) fn insert(&mut self, key: RouteKey, mut entry: LocalEntry<CooldownRecord>) {
-        // Only a promotion correction shortens a running expiry, and it takes the slot its own removal frees.
-        if self
-            .get(&key)
-            .is_some_and(|resident| entry.expires_at < resident.expires_at)
-        {
-            self.remove(&key);
-            self.ordered.push_back((key, entry));
-            return;
-        }
-        // Only add reaches this write, so the record's timestamp is this reader's clock.
-        let now = entry.value.timestamp;
-        // Eviction can remove the very key whose running expiry the caller kept.
-        entry.expires_at = entry.value.cooldown_time.mul_add(1.0_f64, now);
-        self.write(key, entry, now, DEFAULT_MAX_LOCAL_ENTRIES);
-    }
-}
-
-impl LocalEntries<HealthSnapshot> {
-    pub(crate) fn insert(&mut self, key: RouteKey, entry: LocalEntry<HealthSnapshot>) {
+    // A TTL correction or the health snapshot replaces its own entry, so no other key is pruned or evicted
+    pub(crate) fn insert(&mut self, key: RouteKey, entry: LocalEntry<V>) {
         self.remove(&key);
         self.ordered.push_back((key, entry));
     }

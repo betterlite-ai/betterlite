@@ -723,15 +723,6 @@ fn record_at(timestamp: f64, cooldown_time: f64) -> CooldownRecord {
     }
 }
 
-// the local write CooldownCache.add makes, with the expiry it keeps or starts
-fn cool(memory: &LocalTier<CooldownRecord>, raw: &str, record: CooldownRecord, expires_at: f64) {
-    let entry = LocalEntry {
-        value: record,
-        expires_at,
-    };
-    memory.state.lock().unwrap().entries.insert(key(raw), entry);
-}
-
 fn cooldown_tier(clock: &TestClock) -> LocalTier<CooldownRecord> {
     clock.set(3.0_f64);
     LocalTier {
@@ -767,10 +758,16 @@ fn promoted(clock: &TestClock) -> LocalTier<CooldownRecord> {
         .collect();
     let merged = memory.apply(&ids, &vec![None; ids.len()], &fetched);
     assert_eq!(merged.len(), 200);
+    let mut state = memory.state.lock().unwrap();
     for (id, record) in fetched {
-        let deadline = record.cooldown_time;
-        cool(&memory, id.as_ref(), record, deadline);
+        let expires_at = record.cooldown_time;
+        let corrected = LocalEntry {
+            value: record,
+            expires_at,
+        };
+        state.entries.insert(id, corrected);
     }
+    drop(state);
     memory
 }
 
@@ -781,7 +778,7 @@ fn write_during_shared_miss() {
     let missing = key("a");
     let pending = memory.prepare(slice::from_ref(&missing));
     assert_eq!(pending.reservation.due, [missing.clone()]);
-    cool(&memory, "a", record_at(3.0_f64, 20.0_f64), 23.0_f64);
+    memory.store(&missing, &record_at(3.0_f64, 20.0_f64), 20.0_f64, 3.0_f64);
     let merged = memory.apply(slice::from_ref(&missing), &pending.local, &BTreeMap::new());
     assert_eq!(merged, [None]);
     let state = memory.state.lock().unwrap();
@@ -798,7 +795,7 @@ fn overwrite_at_capacity() {
     let memory = promoted(&clock);
     let missing = key("a");
     let pending = memory.prepare(slice::from_ref(&missing));
-    cool(&memory, "a", record_at(3.0_f64, 4.0_f64), 7.0_f64);
+    memory.store(&missing, &record_at(3.0_f64, 4.0_f64), 4.0_f64, 3.0_f64);
     assert!(
         memory
             .state
@@ -808,7 +805,7 @@ fn overwrite_at_capacity() {
             .get(&key("z0"))
             .is_none()
     );
-    cool(&memory, "z1", record_at(3.0_f64, 41.0_f64), 37.0_f64);
+    memory.store(&key("z1"), &record_at(3.0_f64, 41.0_f64), 41.0_f64, 3.0_f64);
     let merged = memory.apply(slice::from_ref(&missing), &pending.local, &BTreeMap::new());
     assert_eq!(merged, [None]);
     let state = memory.state.lock().unwrap();
@@ -824,7 +821,7 @@ fn overwrite_at_capacity() {
 fn evicted_overwrite_starts_fresh() {
     let clock = TestClock::new();
     let memory = promoted(&clock);
-    cool(&memory, "z0", record_at(3.0_f64, 41.0_f64), 11.0_f64);
+    memory.store(&key("z0"), &record_at(3.0_f64, 41.0_f64), 41.0_f64, 3.0_f64);
     let state = memory.state.lock().unwrap();
     let rewritten = state.entries.get(&key("z0")).unwrap();
     assert_eq!(rewritten.value, record_at(3.0_f64, 41.0_f64));
@@ -834,19 +831,18 @@ fn evicted_overwrite_starts_fresh() {
 }
 
 #[rstest]
-#[case::second_key("z1", 2.0_f64, 5.0_f64, None)]
-#[case::penultimate_key("z199", 4.0_f64, 7.0_f64, Some(603.0_f64))]
+#[case::second_key("z1", 2.0_f64, None)]
+#[case::penultimate_key("z199", 4.0_f64, Some(603.0_f64))]
 fn catalog_reply_after_local_write(
     #[case] raw: &str,
     #[case] seconds: f64,
-    #[case] written: f64,
     #[case] expiry: Option<f64>,
 ) {
     let clock = TestClock::new();
     let memory = cooldown_tier(&clock);
     let ids = catalog_ids(201);
     let pending = memory.prepare(&ids);
-    cool(&memory, raw, record_at(3.0_f64, seconds), written);
+    memory.store(&key(raw), &record_at(3.0_f64, seconds), seconds, 3.0_f64);
     let fetched: BTreeMap<_, _> = ids
         .iter()
         .map(|id| (id.clone(), record_at(0.0_f64, 37.0_f64)))
@@ -895,4 +891,40 @@ fn release_restores_in_reservation_order() {
     let restored: Vec<_> = state.last_reads.iter().collect();
     assert_eq!(restored, [(&held[0], &0.0_f64), (&held[1], &1.0_f64)]);
     drop(state);
+}
+
+#[tokio::test]
+async fn promotion_follows_due_order() {
+    let clock = TestClock::new();
+    let tiers = tiers(tier_capped(&clock, 1, 2), None);
+    let held = keys(&["z", "b"]);
+    assert_eq!(tiers.cooldown.prepare(&held).reservation.due, held);
+    clock.set(5.0_f64);
+    let store = MemoryStore::healthy(values(&[("z", 1), ("a", 2)]));
+    let mut request = RequestReads::default();
+    let mut batch = RoutingReadBatch::for_strategy(None, true).unwrap();
+    let requested = keys(&["z", "a", "z"]);
+    let results = read_once(&mut batch, &store, &tiers, &mut request, &requested).await;
+    let merged = [Some(counter(1)), Some(counter(2)), Some(counter(1))];
+    assert_eq!(results.cooldown, merged);
+    assert_eq!(store.reads(), [keys(&["a", "z"])]);
+    let survivors = tiers.cooldown.batch_get(&requested[..2]);
+    assert_eq!(survivors, [Some(counter(1)), None]);
+}
+
+#[rstest]
+#[case::no_entries(0)]
+#[case::two_entries(2)]
+fn local_cooldown_writes_use_the_capacity(#[case] capacity: usize) {
+    let clock = TestClock::new();
+    let mut memory = cooldown_tier(&clock);
+    memory.settings.max_entries = capacity;
+    let missing = key("a");
+    let pending = memory.prepare(slice::from_ref(&missing));
+    for raw in ["a", "b", "c"] {
+        memory.store(&key(raw), &record_at(3.0_f64, 20.0_f64), 20.0_f64, 3.0_f64);
+    }
+    let merged = memory.apply(slice::from_ref(&missing), &pending.local, &BTreeMap::new());
+    assert_eq!(merged, [None]);
+    assert_eq!(memory.state.lock().unwrap().entries.ordered.len(), capacity);
 }
