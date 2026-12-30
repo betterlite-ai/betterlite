@@ -30,7 +30,8 @@ use chrono::DateTime;
 use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
 use serde_json::{from_value, to_value};
-use std::{collections::BTreeMap, collections::BTreeSet, sync::Arc};
+use std::collections::BTreeMap;
+use std::{collections::BTreeSet, sync::Arc};
 use uuid::Uuid;
 // LiteLLM's mock_completion answer when the caller and the operator both leave mock_response unset
 pub const DEFAULT_CONTENT: &str = "This is a mock request";

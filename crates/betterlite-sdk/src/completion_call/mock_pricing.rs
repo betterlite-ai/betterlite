@@ -1,15 +1,12 @@
 use super::error::CompletionCallError;
-use super::request::{BillingLookup, check_billing_name, pricing_tiers};
-use crate::completion_request::error::CompletionRequestError;
+use super::request::{BillingLookup, TIER_FIELDS, check_billing_name};
 use crate::completion_request::ports::{RetainedPricing as Prices, deployment_id};
-use crate::completion_request::{args::JsonObject, call::MockCall};
+use crate::completion_request::{args::JsonObject, call::MockCall, error::CompletionRequestError};
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::cost::context::{IdentityRequest, billing_model_name};
 use betterlite_core::cost::{call_price::usage::UsageView, completion::usage::pricing};
 use betterlite_core::mock::chat::{Rates, mock_prices, stream_cost};
 use betterlite_logging::fields::usage::parse::usage_from_mapping;
-use betterlite_models::catalog::CatalogEntry as Entry;
-use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::merge::update_dictionary;
 use betterlite_models::price_fields::{PriceFields, nested::SearchContextPricing as Sizes};
 use betterlite_models::price_lookup::PriceLookup as _;
@@ -18,6 +15,7 @@ use betterlite_models::tool_fees::model_info::{Rate, ToolModelInfo};
 use betterlite_models::tool_fees::scalar::web_search_rate;
 use betterlite_models::tool_signals::kwargs::{WebSearchOptions as Search, get_web_search_options};
 use betterlite_models::{billed_tokens::BilledTokenError as CostError, tiered_pricing::Scalar};
+use betterlite_models::{catalog::CatalogEntry as Entry, decisions::Json};
 use betterlite_models::{cost_usage::CostUsage, metadata::vendor::WebSearchBillingUnit as Unit};
 use betterlite_models::{source::CatalogStore as Store, token_cost::prompt_overlap::PromptExtras};
 use betterlite_openai::groq_cost::{ServerToolUse, web_search_cost};
@@ -78,7 +76,14 @@ fn applied_rates(request: &JsonObject, registered: &JsonObject) -> (Option<Json>
     if pair || TIMED_RATES.into_iter().any(has) {
         update_dictionary(&mut applied, request);
     }
-    let tiers = applied.get("tiered_pricing").map(pricing_tiers);
+    let mut tiers = applied.shift_remove("tiered_pricing");
+    if let Some(Json::List(rows)) = &mut tiers {
+        for row in rows {
+            if let Json::Object(fields) = row {
+                fields.retain(|key, _| TIER_FIELDS.contains(&key.as_str()));
+            }
+        }
+    }
     applied.retain(|key, _| matches!(key.as_str(), SEARCH | MAPS));
     if let Some(Json::Object(sizes)) = applied.get_mut(SEARCH) {
         let keys = [

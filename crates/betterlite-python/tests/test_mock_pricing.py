@@ -212,6 +212,8 @@ def test_base_model_registration(base: str | None) -> None:
         options: dict[str, CallArgument] = {"model": "openai/gpt-4o", "base_model": base}
         data: dict[str, JsonValue] = dict(COUNTED)
         if base is None:
+            requested = billed(library, "openai/alias/priced-base")
+            assert requested == pytest.approx((1.0, 1.0))
             data["model"] = "alias/priced-base"
         rows = asyncio.run(final_usage(library, None, data, options))
         costs += [row["cost"] for row in rows]

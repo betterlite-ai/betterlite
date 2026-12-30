@@ -91,15 +91,23 @@ impl PriceLookup for BillingLookup<'_> {
             state.0.contains_key(key).then(PriceRecord::new)
         })
     }
-    fn effective_model_info(&self, model: &str, provider: Option<&str>) -> Option<PriceRecord> {
-        self.0.effective_model_info(model, provider)
+    fn effective_model_info(
+        &self,
+        model: &str,
+        custom_llm_provider: Option<&str>,
+    ) -> Option<PriceRecord> {
+        self.0.effective_model_info(model, custom_llm_provider)
     }
-    fn effective_priced_model(&self, model: &str, provider: Option<&str>) -> Option<PricedModel> {
-        self.0.effective_priced_model(model, provider)
+    fn effective_priced_model(
+        &self,
+        model: &str,
+        custom_llm_provider: Option<&str>,
+    ) -> Option<PricedModel> {
+        self.0.effective_priced_model(model, custom_llm_provider)
     }
 }
 // LiteLLM's tiered_pricing rows are open dictionaries, so a row keeps only the keys a tier prices with
-const TIER_FIELDS: [&str; 9] = [
+pub(super) const TIER_FIELDS: [&str; 9] = [
     "input_cost_per_token",
     "output_cost_per_token",
     "output_cost_per_reasoning_token",
@@ -110,17 +118,6 @@ const TIER_FIELDS: [&str; 9] = [
     "range",
     "max_results_range",
 ];
-pub(super) fn pricing_tiers(tiers: &Json) -> Json {
-    let mut kept = tiers.clone();
-    if let Json::List(rows) = &mut kept {
-        for row in rows {
-            if let Json::Object(fields) = row {
-                fields.retain(|key, _| TIER_FIELDS.contains(&key.as_str()));
-            }
-        }
-    }
-    kept
-}
 pub fn args_to_map(args: &CompletionArgs) -> Result<RequestMap, CompletionCallError> {
     let encoded = serde_json::to_value(args)?;
     let mut map: RequestMap = serde_json::from_value(encoded)?;

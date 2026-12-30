@@ -1,5 +1,8 @@
 task: B10713
 deviations:
+  - what: Mock stream billing rejects a provider, requested model, base model or reported model over 1024 UTF-8 bytes or 32 slash-separated segments with a 400 error naming the field.
+    why: The alias selector joins successively shorter suffixes. Bounding both the input length and the number of candidates limits allocation and work even for a small mock with a separate base_model.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L886-L898
   - what: A streamed mock call of any form (a chunk, a ModelResponse, a dictionary, text, mock_tool_calls or mock_timeout) with per-call tiered_pricing, at the top level or in model_info, raises ValueError past 128 tiers or 64 KiB of compact UTF-8 JSON before Python validates or encodes the table.
     why: The SDK mock path enforces those limits, and checking first keeps an oversized table from being copied through JSON validation; LiteLLM accepts any open dictionary list.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L3724
