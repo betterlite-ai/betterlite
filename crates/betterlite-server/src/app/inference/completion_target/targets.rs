@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -38,7 +38,7 @@ pub(in crate::app::inference) fn for_tools(
     }
     let mcp = picker.client.mcp.area();
     let area = mcp.map_err(|error| plain_error(&error.to_string()))?;
-    let server = area.server.upgrade();
+    let server = area.oauth.route_auth.state.get().and_then(Weak::upgrade);
     let state = server.ok_or_else(|| plain_error("MCP server unavailable"))?;
     let mut scoped = Client::over_calls(&state, Arc::clone(&picker.client.calls));
     scoped.mcp.key = Some(Arc::new(key.clone()));

@@ -8,7 +8,7 @@ use betterlite_server_mcp::mcp::{
 };
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use chrono::{DateTime, Utc};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 use betterlite_mcp::config_loader::ports::InstructionsCache;
@@ -24,7 +24,6 @@ use crate::state::ServerState;
 
 // LiteLLM's MCP module globals: one value per process that the keyed routes, the public routes and start all read
 pub struct McpState {
-    pub server: Weak<ServerState>,
     pub now: fn() -> DateTime<Utc>,
     pub id: fn() -> Uuid,
     pub chat: Result<GatewayRuntime, McpLoopSetupError>,
@@ -68,7 +67,6 @@ impl McpState {
             .map(Arc::new)
             .map_err(Arc::new);
         Self {
-            server: Arc::downgrade(state),
             now: Utc::now,
             id: Uuid::new_v4,
             chat: CollectedCounter::bundled()

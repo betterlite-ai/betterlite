@@ -77,8 +77,8 @@ impl<A> McpLlmTools<A> {
     fn services(&self) -> Result<Ports, UnionError> {
         let area = self.area()?;
         let upstream = area.upstream.as_ref().map_err(ports::failed)?;
-        area.server
-            .upgrade()
+        let server = area.oauth.route_auth.state.get().and_then(Weak::upgrade);
+        server
             .and_then(|state| Ports::build(&area, &state, upstream))
             .ok_or_else(|| UnionError::Failed("MCP services unavailable".to_owned()))
     }
