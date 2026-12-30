@@ -447,9 +447,8 @@ class TestCatalog:
         assert view["model_group_alias"] == self.router.model_group_alias == {"pool": "red"}
         assert view["routing_groups"] == []
 
-    @pytest.mark.parametrize("field", LISTS)
-    def test_settings_clear_fallbacks(self, field: str) -> None:
-        other = LISTS[1] if field == LISTS[0] else LISTS[0]
+    @pytest.mark.parametrize(("field", "other"), [LISTS, LISTS[::-1]])
+    def test_settings_clear_fallbacks(self, field: str, other: str) -> None:
         self.router.update_settings(fallbacks=CHAIN, context_window_fallbacks=CHAIN)
         for value in (None, list[JsonValue]()):
             self.router.update_settings(**{field: value})
@@ -650,6 +649,7 @@ def test_settings_pre_checks(routers: Pair) -> None:
 ENV: Final = "supported_environments"
 PROD: Final = "production"
 NICK: Final[Row] = {"nick": "red"}
+EXPANDED: Final[Row] = {**PARAMS, "organization": ["east", "west"], "aws_session_tags": []}
 
 def entry(name: str, *extra: str, model: str = cases.GPT, **info: JsonValue) -> Row:
     return {"model_name": name, "litellm_params": {**PARAMS, "model": model},
@@ -919,13 +919,13 @@ class TestMetadata:
         assert self.router.model_list[0] is stored
         assert self.listed(name) == self.listed() == [stored["model_info"]]
 
-    @pytest.mark.parametrize("replace", [False, True])
-    def test_settings_reuse_id(self, *, replace: bool) -> None:
+    @pytest.mark.parametrize("params", [None, PARAMS, EXPANDED])
+    def test_settings_reuse_id(self, params: Row | None) -> None:
         router, reference = self.load(self.red, self.blue)
         data = (new := cases.deployment("red", "dev", {}, **PARAMS)).model_dump(exclude_none=True)
-        if replace:
+        if params is not None:
             for target in (router, reference):
-                target.set_model_list([deepcopy(data)])
+                target.set_model_list([deepcopy({**data, "litellm_params": params})])
         else:
             removed = router.delete_deployment("dev")
             assert removed is not None
