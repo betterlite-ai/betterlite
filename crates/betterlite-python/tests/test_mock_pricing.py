@@ -17,6 +17,7 @@ from test_completion import (
     RatelimitedError,
     SerializedChunk,
 )
+from typing_extensions import Unpack, override
 
 from betterlite import Router
 from betterlite._completion.arguments import JSON, CallValue
@@ -25,9 +26,27 @@ from betterlite._router.calls import RouterStream
 from betterlite.exceptions import BadRequestError, RateLimitError, Timeout
 from betterlite.main import acompletion, completion
 from betterlite.types.utils import ModelResponseStream, Usage
+from betterlite.types.utils.base import DumpOptions
 
 HI: Final[dict[str, JsonValue]] = {"choices": [{"delta": {"content": "hi"}}]}
 
+
+class OversizedMock(ModelResponseStream):
+    @override
+    def model_dump(self, **kwargs: Unpack[DumpOptions]) -> dict[str, JsonValue]:
+        raise AssertionError(f"oversized mock was dumped with {kwargs}")
+
+def oversized_mock(count: int, size: int, shape: str | None) -> CallValue:
+    if shape is None:
+        choice: JsonValue = {"delta": {"content": "x" * size}}
+        choices: list[JsonValue] = [choice] * count
+        return OversizedMock.model_validate({"choices": choices})
+    mock: dict[str, JsonValue] = {"outer": "x" * size}
+    if shape == "chunk":
+        mock["object"] = "chat.completion.chunk"
+    else:
+        mock["model_response_stream"] = {}
+    return mock
 
 class ReferenceRouter(Protocol):
     def completion(self, **kwargs: CallValue) -> Iterator[SerializedChunk]: ...

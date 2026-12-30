@@ -38,11 +38,12 @@ from test_mock_pricing import (
     finished_mock,
     guarded,
     hidden_usage,
+    oversized_mock,
     routed_cost,
     streamed,
 )
 from test_native_router_call import RouterServer, deployment, prepare_env, router_for
-from typing_extensions import Unpack, override
+from typing_extensions import override
 
 from betterlite import Router
 from betterlite._completion.arguments import JSON_OBJECT, CallValue
@@ -64,7 +65,6 @@ from betterlite.exceptions import (
 )
 from betterlite.main import acompletion, completion
 from betterlite.types.utils import Message, ModelResponse, ModelResponseStream
-from betterlite.types.utils.base import DumpOptions
 
 CHAT: Final = "backup-group"
 CLAUDE: Final = "claude-group"
@@ -706,10 +706,18 @@ def test_streams_search_preview() -> None:
     fees = [row["cost"] - (8 * 2.5e-6 + 1e-5) for rows in billed for row in rows]
     assert fees == pytest.approx((0.0, 0.0, 0.025, 0.025, 0.025, 0.025), abs=1e-12)
 
-class OversizedMock(ModelResponseStream):
-    @override
-    def model_dump(self, **kwargs: Unpack[DumpOptions]) -> dict[str, JsonValue]:
-        raise AssertionError(f"oversized mock was dumped with {kwargs}")
+def test_streams_choice_limit() -> None:
+    limit = 128
+    choices: list[JsonValue] = [
+        {"index": index, "message": {"content": "hi"}} for index in range(limit)
+    ]
+    mock = ModelResponse(choices=choices)
+    result = completion(STREAM_MODEL, PROMPT, stream=True, mock_response=mock)
+    chunks = list(stream_response(result))
+    assert [choice.index for choice in chunks[0].choices] == list(range(limit))
+    mock.choices.append(mock.choices[-1])
+    with pytest.raises(ValueError, match=r"^mock_response exceeds choice limit$"):
+        completion(STREAM_MODEL, PROMPT, stream=True, mock_response=mock)
 
 @pytest.mark.parametrize(
     ("count", "size", "shape"),
@@ -719,18 +727,7 @@ class OversizedMock(ModelResponseStream):
     ],
 )
 def test_streams_mock_limits(live: Live, count: int, size: int, shape: str | None) -> None:
-    mock: dict[str, JsonValue] | OversizedMock
-    if shape is not None:
-        mock = {"outer": "x" * size}
-        if shape == "chunk":
-            mock["object"] = "chat.completion.chunk"
-        else:
-            mock["model_response_stream"] = {}
-    else:
-        choice: JsonValue = {"delta": {"content": "x" * size}}
-        choices: list[JsonValue] = [choice] * count
-        payload: dict[str, JsonValue] = {"choices": choices}
-        mock = OversizedMock.model_validate(payload)
+    mock = oversized_mock(count, size, shape)
     defaults: dict[str, CallValue] = {"mock_response": mock} if shape is None else {}
     overrides: dict[str, CallValue] = {} if shape is None else {"mock_response": mock}
     router = Router(
