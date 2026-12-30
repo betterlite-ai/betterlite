@@ -956,25 +956,32 @@ async fn configured_reservation_capacity_spans_requests() {
     });
     let clock = TestClock::new();
     let cache = CooldownCache::new(&settings, shared, clock.handle());
-    for (at, model_id) in [(0.0_f64, "a"), (1.0_f64, "b"), (2.0_f64, "c")] {
-        clock.set(at);
-        let mut batch = RoutingReadBatch::default();
-        let mut request = RequestReads::default();
-        let requested = [model_id.to_owned()];
-        let read = cache.read(&mut batch, &mut request, &requested).await;
-        assert_eq!(read.unwrap(), [None]);
-    }
+    assert_eq!(cooldown_read(&cache, &clock, 0.0_f64, &["a"]).await, [None]);
+    assert_eq!(cooldown_read(&cache, &clock, 1.0_f64, &["b"]).await, [None]);
+    assert_eq!(cooldown_read(&cache, &clock, 2.0_f64, &["c"]).await, [None]);
     let record = record_at(0.0_f64, 30.0_f64);
     let stored = serde_json::to_vec(&record).unwrap();
-    for model_id in ["a", "b"] {
-        server.seed(&format!("{KEY_PREFIX}{model_id}{KEY_SUFFIX}"), &stored, -1);
-    }
-    clock.set(3.0_f64);
+    server.seed(&format!("{KEY_PREFIX}a{KEY_SUFFIX}"), &stored, -1);
+    server.seed(&format!("{KEY_PREFIX}b{KEY_SUFFIX}"), &stored, -1);
+    let reread = cooldown_read(&cache, &clock, 3.0_f64, &["b", "a"]).await;
+    assert_eq!(reread, [None, Some(record)]);
+}
+
+// one request's cooldown read at the given time, through a fresh batch
+async fn cooldown_read(
+    cache: &CooldownCache,
+    clock: &TestClock,
+    at: f64,
+    model_ids: &[&str],
+) -> Vec<Option<CooldownRecord>> {
+    clock.set(at);
     let mut batch = RoutingReadBatch::default();
     let mut request = RequestReads::default();
-    let requested = ["b".to_owned(), "a".to_owned()];
-    let reread = cache.read(&mut batch, &mut request, &requested).await;
-    assert_eq!(reread.unwrap(), [None, Some(record)]);
+    let requested: Vec<String> = model_ids.iter().map(|id| (*id).to_owned()).collect();
+    cache
+        .read(&mut batch, &mut request, &requested)
+        .await
+        .unwrap()
 }
 
 #[rstest]
