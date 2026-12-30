@@ -14,6 +14,8 @@ description: >-
   constructed with default_litellm_params containing the same mock.
 scope:
   paths:
+    - "crates/betterlite-python/src/completion/targets.rs"
+    - "crates/betterlite-python/src/completion/*.rs"
     - "crates/betterlite-sdk/src/completion_request/ports.rs"
     - "crates/betterlite-python/src/completion/ports.rs"
     - "crates/betterlite-python/python/betterlite/*.py"
