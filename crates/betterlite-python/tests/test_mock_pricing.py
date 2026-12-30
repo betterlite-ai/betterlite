@@ -6,7 +6,6 @@ from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from typing import Final, Protocol, TypedDict, runtime_checkable
 
-import httpx
 import pytest
 from completion_server import OPENAI, CallArgument, LiteLLMSync, stream_response
 from pydantic import InstanceOf, JsonValue, TypeAdapter
@@ -160,7 +159,6 @@ def billed(library: str, model: str) -> list[float]:
     ("model", "mock", "raised"),
     [
         ("openai/priced-before-timeout", None, Timeout),
-        ("openai/priced-before-sleep", None, ValueError),
         ("openai/priced-before-text", "litellm.RateLimitError", RateLimitError),
         ("openai/priced-before-error", RatelimitedError("slow down"), RateLimitError),
         (
@@ -174,11 +172,9 @@ def test_raised_mock_keeps_prices(
     model: str, mock: str | Exception | None, raised: type[Exception]
 ) -> None:
     # Python raises each of these itself, after completion() has registered the call's prices
-    # A negative delay makes time.sleep fail, after the rates are visible to the next call.
-    delay = httpx.Timeout(0.0, connect=-1.0) if raised is ValueError else NO_TIMEOUT
     with pytest.raises(raised):
         completion(
-            model, MESSAGES, timeout=delay, mock_timeout=mock is None, mock_response=mock,
+            model, MESSAGES, timeout=NO_TIMEOUT, mock_timeout=mock is None, mock_response=mock,
             input_cost_per_token=0.1, output_cost_per_token=0.2,
         )
     assert billed("betterlite", model) == pytest.approx((1.0, 1.0))

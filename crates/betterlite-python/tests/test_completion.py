@@ -101,27 +101,22 @@ OPENAI_API_ERROR: Final[type[BaseException]] = OPENAI.APIError(
 ADAPTER_ID: Final = "values-adapter"
 CONFIG_NAME: Final = "config.json"
 
-
 class Answer(BaseModel):
     answer: str
-
 
 class MockMessage(TypedDict):
     role: str
     content: str
-
 
 class MockChoice(TypedDict):
     index: int
     finish_reason: str
     message: MockMessage
 
-
 class MockUsage(TypedDict):
     prompt_tokens: int
     completion_tokens: int
     total_tokens: int
-
 
 class MockResponseView(TypedDict):
     object: str
@@ -129,32 +124,26 @@ class MockResponseView(TypedDict):
     choices: list[MockChoice]
     usage: MockUsage
 
-
 MOCK_RESPONSE_VIEW: Final[TypeAdapter[MockResponseView]] = TypeAdapter(MockResponseView)
-
 
 class TeapotError(Exception):
     status_code: int = TEAPOT_STATUS
     text: str = TEAPOT_TEXT
     llm_provider: str = "custom"
 
-
 class RatelimitedError(Exception):
     status_code: int = RATE_LIMIT_STATUS
     text: str = RATE_LIMIT_TEXT
-
 
 class ProxyAuth:
     # ast-grep-ignore: no-one-line-functions
     def get_auth_headers(self) -> Mapping[str, str]:
         return {PROXY_HEADER: PROXY_VALUE}
 
-
 class BrokenProxyAuth:
     # ast-grep-ignore: no-one-line-functions
     def get_auth_headers(self) -> Mapping[str, str]:
         raise ValueError("boom")
-
 
 PROVIDER_CHARGES: Final[list[tuple[str, int, dict[str, JsonValue], float]]] = [
     ("claude-sonnet-4-6", 100, {"inference_geo": "us"}, 0.0003465),
@@ -173,7 +162,6 @@ MOCK_VALUES: Final[list[tuple[str | Exception, type[BaseException]]]] = [
     (TeapotError("fake"), APIError),
     (RatelimitedError(RATE_LIMIT_TEXT), RateLimitError),
 ]
-
 
 class DefaultView(Protocol):
     @property
@@ -795,6 +783,18 @@ async def rated_cost(
         )
         chunks = [chunk async for chunk in stream_response(response)]
     return arguments.JSON_OBJECT.validate_python(chunks[-1].model_dump()["usage"])["cost"]
+
+def test_mock_timeout_alias() -> None:
+    # The read phase is valid. Even if the connect sleep fails, the pair has registered.
+    delay = httpx.Timeout(NO_TIMEOUT, connect=-1.0)
+    with pytest.raises(ValueError, match="sleep"):
+        completion(
+            "openai/priced-base", MESSAGES, timeout=delay, mock_timeout=True,
+            input_cost_per_token=0.1, output_cost_per_token=0.2,
+        )
+    for sync in (True, False):
+        price = asyncio.run(rated_cost(sync=sync, reported="alias/priced-base"))
+        assert price == pytest.approx(1.0)
 
 def test_mock_token_rates() -> None:
     # litellm.model_cost keeps registrations for the process, so the catalog pair goes back
