@@ -1,0 +1,385 @@
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+
+use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_http_fixture::error::FixtureError;
+use betterlite_models::decisions::Json;
+use betterlite_router::deployment_catalog::error::CatalogLookupError;
+use betterlite_router::deployment_catalog::lookup::CatalogResolver;
+use betterlite_router::deployment_catalog::types::{Authority, CandidateView, LookupRequest};
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router_ports::proxy_router::parts::RouterParts;
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_setup::correlation::CallOutcome;
+use betterlite_sdk::call_wrapper::target::CallTarget as _;
+use betterlite_sdk::router_completion::types::{Deployment, Selection};
+use rstest::rstest;
+use serde_json::Number;
+
+use super::identities::assert_provider_reply;
+use super::{answering, target};
+use crate::app::inference::attempt_metadata::tests::logging;
+use crate::app::inference::router_completion::identity::STARTUP_INDEX;
+use crate::app::inference::router_completion::router_completion;
+use crate::app::inference::router_completion::tests::{chat_request, install_router, state_from};
+use crate::proxy_router::handle::restore_chat_params;
+use crate::state::ServerState;
+
+#[rstest]
+#[case::ordinary(0)]
+#[case::database(1)]
+#[tokio::test]
+async fn database_flag_distinguishes_startup_rows(#[case] index: usize) {
+    let source = "model_list:
+  - model_name: chat
+    model_info: {id: shared, db_model: false}
+    litellm_params: {model: bedrock/chat_completions/test, aws_region_name: us-east-1}
+  - model_name: chat
+    model_info: {id: shared, db_model: true}
+    litellm_params: {model: bedrock/chat_completions/test, aws_region_name: us-east-1}";
+    let state = state_from(source, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    let row = &catalog.models[index];
+    let picked = Deployment {
+        model_name: row.model_name.clone(),
+        litellm_params: row.litellm_params.clone(),
+        model_info: row.model_info.clone(),
+    };
+    let router = router_completion(&state).unwrap().completion;
+    let mut request = chat_request();
+    router.parts.clients.update(&picked, &mut request).unwrap();
+    assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(index)));
+}
+
+#[test]
+fn router_uses_loaded_numbers_and_only_fills_omitted_limits() {
+    let source = "model_list:
+  - model_name: chat
+    rpm: 900
+    tpm: 800
+    litellm_params: {model: openai/gpt-4o, timeout: os.environ/SECONDS, rpm: os.environ/LIMIT, itpm: os.environ/LIMIT, otpm: os.environ/LIMIT}";
+    let variables = BTreeMap::from([
+        ("SECONDS".to_owned(), "1.25".to_owned()),
+        ("LIMIT".to_owned(), "7".to_owned()),
+    ]);
+    let state = state_from(source, &variables);
+    assert!(install_router(&state, false));
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    let params = &catalog.models[0].litellm_params;
+    assert_eq!(
+        params["timeout"],
+        Json::Number(Number::from_f64(1.25_f64).unwrap())
+    );
+    let loaded_limit = Json::Number(Number::from(7_u32));
+    assert_eq!(params["rpm"], loaded_limit);
+    assert_eq!(params["itpm"], loaded_limit);
+    assert_eq!(params["otpm"], loaded_limit);
+    assert_eq!(params["tpm"], Json::Number(Number::from(800_u32)));
+}
+
+#[rstest]
+#[case::bare("gpt-4o", None)]
+#[case::alias("short", None)]
+#[case::override_provider("gpt-4o", Some("anthropic"))]
+#[tokio::test]
+async fn bare_model_keeps_the_provider_wildcard_row(
+    #[case] model: &str,
+    #[case] provider_override: Option<&str>,
+) {
+    let upstream = answering();
+    let source = format!("model_list:
+  - model_name: 'openai/*'
+    model_info: {{id: wildcard}}
+    litellm_params: {{model: openai/*, ssl_verify: false, api_base: 'http://{}/v1', api_key: trusted}}
+router_settings:
+  model_group_alias: {{short: gpt-4o}}", upstream.address);
+    let state = state_from(&source, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    let mut request = named_request(model);
+    let advertised_upstream = provider_override.map(|provider| {
+        let alternate = answering();
+        request.insert(
+            "api_base".to_owned(),
+            Json::Text(format!("http://{}/v1", alternate.address)),
+        );
+        request.insert(
+            "custom_llm_provider".to_owned(),
+            Json::Text(provider.to_owned()),
+        );
+        alternate
+    });
+    let assembled_request = request.clone();
+    let selection = Selection(model, &request["messages"], None, &request, None, None);
+    let selected = router.parts.routing.select(&selection).await.unwrap();
+    assert_eq!(
+        selected.litellm_params["model"],
+        Json::Text("openai/gpt-4o".to_owned())
+    );
+    router
+        .parts
+        .clients
+        .update(&selected, &mut request)
+        .unwrap();
+    assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(0_u32)));
+    assert!(!request.contains_key("api_base"));
+    let handle = logging(0.0);
+    let answer = router
+        .acompletion(assembled_request, Some(&handle), None)
+        .await
+        .unwrap();
+    assert_provider_reply(answer, "wildcard");
+    let sent = upstream.finish().unwrap();
+    assert_eq!(sent.line, "POST /v1/chat/completions HTTP/1.1");
+    assert!(sent.body.contains(r#""model":"gpt-4o""#));
+    if let Some(alternate) = advertised_upstream {
+        assert!(matches!(alternate.finish(), Err(FixtureError::NoRequest)));
+    }
+    let logged = handle.state.lock().unwrap();
+    assert!(!logged.optional_params.contains_key(STARTUP_INDEX));
+    assert_eq!(
+        logged.custom_llm_provider.as_deref(),
+        Some(provider_override.unwrap_or("openai"))
+    );
+}
+
+#[tokio::test]
+async fn team_wildcard_keeps_its_startup_runtime() {
+    let upstream = answering();
+    let source = format!("model_list:
+  - model_name: private
+    model_info: {{id: wildcard}}
+    litellm_params: {{model: openai/*, ssl_verify: false, api_base: 'http://{}/v1', api_key: trusted}}", upstream.address);
+    let state = state_from(&source, &BTreeMap::new());
+    install_team_pattern(&state, &[0_usize]);
+    let proxy = state.shared.router.get().unwrap();
+    let picked = resolve_team_wildcard(&proxy);
+    let router = router_completion(&state).unwrap().completion;
+    let mut request = named_request("gpt-4o");
+    router.parts.clients.update(&picked, &mut request).unwrap();
+    assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(0_u32)));
+    request.extend(picked.litellm_params);
+    let CallOutcome::Response(Json::Object(fields)) =
+        target(&state).call(request, None).await.unwrap()
+    else {
+        panic!("expected a buffered reply");
+    };
+    assert_eq!(fields["id"], Json::Text("answer".to_owned()));
+    assert!(
+        upstream
+            .finish()
+            .unwrap()
+            .body
+            .contains(r#""model":"gpt-4o""#)
+    );
+}
+
+fn resolve_team_wildcard(proxy: &ProxyRouter) -> Deployment {
+    let catalog = proxy.catalog_snapshot();
+    let resolver = CatalogResolver {
+        catalog: &catalog,
+        model_group_alias: &BTreeMap::new(),
+        model_alias_map: &BTreeMap::new(),
+        view: &TeamLookup(proxy),
+    };
+    let matched = resolver
+        .resolve(&LookupRequest {
+            model: "gpt-4o",
+            specific_deployment: false,
+            authority: Authority {
+                team_id: Some("owner"),
+                proxy_admin: false,
+            },
+        })
+        .unwrap();
+    let [row] = matched.candidates.deployments() else {
+        panic!("expected one team wildcard row");
+    };
+    Deployment {
+        model_name: row.model_name.clone(),
+        model_info: row.model_info.clone(),
+        litellm_params: row.litellm_params.clone(),
+    }
+}
+
+struct TeamLookup<'router>(&'router ProxyRouter);
+
+impl CandidateView for TeamLookup<'_> {
+    fn routing_group(&self, _model: &str, _team_id: Option<&str>) -> Option<Vec<DeploymentSpec>> {
+        None
+    }
+
+    fn filter_access_groups(
+        &self,
+        _model: &str,
+        deployments: Vec<DeploymentSpec>,
+        _team_id: Option<&str>,
+    ) -> Vec<DeploymentSpec> {
+        deployments
+    }
+
+    fn filter_reserved(
+        &self,
+        deployments: Vec<DeploymentSpec>,
+        _team_id: Option<&str>,
+    ) -> Result<Vec<DeploymentSpec>, CatalogLookupError> {
+        Ok(deployments)
+    }
+
+    fn default_fallback(&self) -> Option<String> {
+        None
+    }
+
+    fn inferred_provider(&self, model: &str) -> Option<String> {
+        (self.0.inferred)(model)
+    }
+}
+
+#[rstest]
+#[case::group("priority")]
+#[case::alias("priority-alias")]
+#[tokio::test]
+async fn priority_group_keeps_the_bedrock_startup_row(#[case] model: &str) {
+    let upstream = answering();
+    let source = format!("model_list:
+  - model_name: chat
+    model_info: {{id: configured}}
+    litellm_params: {{model: bedrock/chat_completions/test, mock_response: sibling, order: 5, weight: 0}}
+  - model_name: chat
+    model_info: {{id: configured}}
+    litellm_params: {{model: bedrock/chat_completions/test, api_base: 'http://{}', api_key: trusted, aws_region_name: us-east-1, aws_sts_endpoint: 'https://sts.example.test', order: 9, weight: 1}}
+router_settings:
+  num_retries: 0
+  model_group_alias: {{priority-alias: priority}}
+  routing_groups:
+    - group_name: priority
+      models: [chat]
+      routing_strategy: priority
+      model_priorities: {{chat: 2}}", upstream.address);
+    let state = state_from(&source, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    let mut request = named_request(model);
+    let selection = Selection(model, &request["messages"], None, &request, None, None);
+    let selected = router.parts.routing.select(&selection).await.unwrap();
+    assert_eq!(
+        selected.litellm_params["order"],
+        Json::Number(Number::from(2_u32))
+    );
+    router
+        .parts
+        .clients
+        .update(&selected, &mut request)
+        .unwrap();
+    assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(1_u32)));
+    let answer = router
+        .acompletion(named_request(model), None, None)
+        .await
+        .unwrap();
+    assert_provider_reply(answer, "configured");
+    upstream.finish().unwrap();
+}
+
+fn named_request(model: &str) -> RequestMap {
+    let mut request = chat_request();
+    request.insert("model".to_owned(), Json::Text(model.to_owned()));
+    request
+}
+
+fn install_team_pattern(state: &ServerState, team_rows: &[usize]) {
+    let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
+    restore_chat_params(&mut parts, &state.config);
+    for index in team_rows {
+        let info = &mut parts.entries[*index].model_info;
+        info.insert("team_id".to_owned(), Json::Text("owner".to_owned()));
+        info.insert(
+            "team_public_model_name".to_owned(),
+            Json::Text("openai/*".to_owned()),
+        );
+    }
+    assert!(
+        state
+            .shared
+            .router
+            .install(ProxyRouter::build(parts).unwrap())
+    );
+}
+
+#[rstest]
+#[case::api_base("api_base")]
+#[case::base_url("base_url")]
+#[case::runtime_endpoint("aws_bedrock_runtime_endpoint")]
+#[case::sts_endpoint("aws_sts_endpoint")]
+#[tokio::test]
+async fn selected_bedrock_row_keeps_the_trusted_runtime_endpoint(#[case] field: &str) {
+    let upstream = answering();
+    let other = answering();
+    let source = "model_list:
+  - model_name: chat
+    model_info: {id: shared}
+    litellm_params: {model: bedrock/chat_completions/test, aws_region_name: us-east-1, aws_access_key_id: file-access, aws_secret_access_key: file-secret}
+  - model_name: sibling
+    model_info: {id: shared}
+    litellm_params: {model: bedrock/chat_completions/test, mock_response: sibling}
+router_settings: {num_retries: 0}";
+    let environment = BTreeMap::from([(
+        "AWS_BEDROCK_RUNTIME_ENDPOINT".to_owned(),
+        format!("http://{}", upstream.address),
+    )]);
+    let state = state_from(source, &environment);
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    let mut request = chat_request();
+    request.insert(
+        field.to_owned(),
+        Json::Text(format!("http://{}", other.address)),
+    );
+    let selection = Selection("chat", &request["messages"], None, &request, None, None);
+    let picked = router.parts.routing.select(&selection).await.unwrap();
+    let mut updated = request.clone();
+    router.parts.clients.update(&picked, &mut updated).unwrap();
+    assert!(!updated.contains_key(field));
+    let answer = router.acompletion(request, None, None).await.unwrap();
+    assert_provider_reply(answer, "shared");
+    let sent = upstream.finish().unwrap();
+    assert_eq!(sent.line, "POST /openai/v1/chat/completions HTTP/1.1");
+    assert!(
+        sent.head
+            .to_ascii_lowercase()
+            .contains("credential=file-access/")
+    );
+    assert!(matches!(other.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
+async fn wildcard_source_must_belong_to_the_selected_group() {
+    let source = "model_list:
+  - model_name: openai/gpt-*
+    model_info: {id: shared}
+    litellm_params: {model: openai/gpt-*}
+  - model_name: private
+    model_info: {id: shared}
+    litellm_params: {model: openai/gpt-*}
+  - model_name: private
+    model_info: {id: shared}
+    litellm_params: {model: openai/*}";
+    let state = state_from(source, &BTreeMap::new());
+    install_team_pattern(&state, &[0_usize, 2_usize]);
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    let source_row = &catalog.models[2];
+    let mut picked = Deployment {
+        model_name: source_row.model_name.clone(),
+        litellm_params: source_row.litellm_params.clone(),
+        model_info: source_row.model_info.clone(),
+    };
+    picked
+        .litellm_params
+        .insert("model".to_owned(), Json::Text("openai/gpt-4o".to_owned()));
+    let router = router_completion(&state).unwrap().completion;
+    let mut request = named_request("gpt-4o");
+    router.parts.clients.update(&picked, &mut request).unwrap();
+    assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(2_u32)));
+}
