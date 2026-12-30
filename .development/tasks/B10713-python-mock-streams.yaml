@@ -20,6 +20,7 @@ description: >-
   effective rates for tokens, multipliers, web search and Maps grounding.
 scope:
   paths:
+    - "crates/betterlite-sdk/src/completion_call/mock_pricing.rs"
     - crates/betterlite-python/python/betterlite/_completion/completion.py
     - crates/betterlite-python/python/betterlite/_router/calls.py
     - crates/betterlite-python/python/betterlite/_router/settings.py
