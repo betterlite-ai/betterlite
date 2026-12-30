@@ -108,7 +108,6 @@ mod _native {
     use pyo3::prelude::*;
 
     use super::{FAMILY_REGISTERS, native_api};
-    use crate::completion::ports::RegisteredPrices;
 
     #[pyfunction]
     pub(super) const fn core_version() -> &'static str {
@@ -133,9 +132,6 @@ mod _native {
         for register in FAMILY_REGISTERS {
             register(module)?;
         }
-        // litellm.model_cost lives as long as the interpreter, so the module holds the registry completions share
-        module.add_class::<RegisteredPrices>()?;
-        module.add("REGISTERED_PRICES", RegisteredPrices::default())?;
         Ok(())
     }
 }

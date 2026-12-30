@@ -2,6 +2,7 @@ mod ports;
 
 use std::sync::Arc;
 
+use super::native::prices::RouterPrices;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_router::request_scheduler::service::RequestScheduler;
 use betterlite_router::router_compaction::armings::ArmingsError;
@@ -12,7 +13,7 @@ use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_router_ports::router_caches::RouterCaches;
 use betterlite_router_ports::router_source::{CallSource, draw_random};
 use betterlite_sdk::call_wrapper::ports::WrapperClock;
-use betterlite_sdk::call_wrapper::target::CallTarget;
+use betterlite_sdk::completion_request::ports::RetainedPricing;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::executors::DuplicateCallType;
 use betterlite_sdk::router_completion::RouterCompletion;
@@ -52,6 +53,7 @@ pub(super) enum BuildError {
 }
 
 pub(super) struct AssemblyInput {
+    pub(super) pricing: Arc<RetainedPricing>,
     pub(super) config: RouterConfig,
     pub(super) client: ProxiedClient,
     pub(super) caches: RouterCaches,
@@ -62,6 +64,7 @@ pub(super) struct AssemblyInput {
 }
 
 pub(super) struct Assembled {
+    pub(super) target: Arc<RagCompletion>,
     pub(super) session: Arc<SessionState>,
     pub(super) router: Arc<ProxyRouter>,
     pub(super) completion: Arc<RouterCompletion>,
@@ -83,24 +86,27 @@ pub(super) fn assemble(input: AssemblyInput) -> Result<Assembled, BuildError> {
         clock: Box::new(Instant::now),
         random: Box::new(move || draw_random(&session.executor)),
     };
+    let shared = Arc::clone(&input.pricing);
     let wiring = Wiring::new(input, calls)?;
-    let target = target()?;
-    let completion = ports::completion::build(&wiring, target);
+    let prices = RouterPrices {
+        shared,
+        router: Arc::clone(&wiring.router),
+    };
+    let target = Arc::new(
+        RagCompletion::router(Arc::new(prices))
+            .map_err(|source| BuildError::Target(Box::new(source)))?,
+    );
+    let calls_target = Arc::clone(&target);
+    let completion = ports::completion::build(&wiring, calls_target);
     wiring.state.summary.bind(&completion);
     let (generic, endpoints) = ports::generic::build(&wiring, &completion, registry.entries)?;
     wiring.state.summary.bind_generic(&generic);
     Ok(Assembled {
+        target,
         session: registry.state,
         router: Arc::clone(&wiring.router),
         completion,
         generic,
         endpoints,
     })
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn target() -> Result<Arc<dyn CallTarget>, BuildError> {
-    let completion =
-        RagCompletion::build("{}", "{}").map_err(|source| BuildError::Target(Box::new(source)))?;
-    Ok(Arc::new(completion))
 }

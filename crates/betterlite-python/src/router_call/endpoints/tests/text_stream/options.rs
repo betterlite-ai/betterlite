@@ -188,6 +188,7 @@ fn duration_assembly(address: SocketAddr, limit: &str, model: &str) -> (Assemble
     let caches = RouterCaches::new(&config.config, None, Arc::new(|| 0.0_f64)).unwrap();
     let scheduler = request_scheduler(&config.config, None, Arc::new(|| 0.0_f64)).unwrap();
     let assembled = assemble(AssemblyInput {
+        pricing: Arc::default(),
         config,
         client: outbound_client(&BTreeMap::new()).unwrap(),
         caches: caches.clone(),

@@ -12,6 +12,7 @@ mod targets;
 use self::convert::{CallWire, OutcomeParts, SettingsWire, parse};
 use self::error::NativeError;
 use self::native::NativeSession;
+use self::ports::RegisteredPrices;
 use self::session::SessionCore;
 use self::stream::NativeChatStream;
 use async_trait::async_trait;
@@ -22,9 +23,13 @@ use betterlite_sdk::call_setup::correlation::{CallOutcome, ChatStream};
 use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
+use betterlite_sdk::completion_request::ports::PricingRegistration;
 use pyo3::prelude::*;
+use std::sync::Arc;
 // The classes litellm.main reaches for: one session, its streams and the exception every failure carries.
 pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<RegisteredPrices>()?;
+    module.add("REGISTERED_PRICES", RegisteredPrices::default())?;
     module.add_class::<NativeSession>()?;
     module.add_class::<NativeChatStream>()?;
     module.add("NativeError", module.py().get_type::<NativeError>())?;
@@ -36,6 +41,21 @@ pub(crate) struct RagCompletion {
     settings_text: String,
 }
 impl RagCompletion {
+    pub(crate) fn router(
+        pricing: Arc<dyn PricingRegistration + Send>,
+    ) -> Result<Self, error::SessionError> {
+        let mut target = Self::build("{}", "{}")?;
+        target.core.pricing = pricing;
+        Ok(target)
+    }
+    pub(crate) async fn register_prices(&self, arguments: RequestMap) -> Result<(), CallError> {
+        self.core
+            .register_prices(CallWire {
+                arguments,
+                settings: SettingsWire::default(),
+            })
+            .await
+    }
     #[cfg_attr(test, mutants::skip)]
     pub(crate) fn build(
         settings_text: &str,

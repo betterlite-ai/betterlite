@@ -27,7 +27,8 @@ impl NativeSession {
     #[staticmethod]
     fn priced(settings: &str, prices: &Bound<'_, RegisteredPrices>) -> PyResult<Self> {
         let mut core = SessionCore::build(settings)?;
-        core.pricing = Arc::clone(&prices.get().registry);
+        let registry = Arc::clone(&prices.get().registry);
+        core.pricing = registry;
         Ok(Self {
             core: Arc::new(core),
         })
