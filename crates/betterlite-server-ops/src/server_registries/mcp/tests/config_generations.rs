@@ -177,10 +177,8 @@ async fn hydrate_beside_discovery(live: &McpRegistry, pool: &Pool, tasks: &mut J
     until_lookup(load.as_mut(), pool).await;
     // Discovery writes the endpoints into the same registration while the stored client is read.
     let installed = snapshot(live).await;
-    drop(
-        live.slots
-            .prime_one(installed.server_by_id("id", None).unwrap()),
-    );
+    let registered = installed.server_by_id("id", None).unwrap();
+    drop(live.slots.prime_one(registered).unwrap());
     provider.started.notified().await;
     provider.resume.notify_one();
     drain(live).await;
