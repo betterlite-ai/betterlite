@@ -37,6 +37,15 @@ impl NativeSession {
         let registered = py.detach(|| get_runtime().block_on(self.core.register_prices(wire)));
         registered.map_err(|error| call_error(&error))
     }
+    // the awaitable registration, so an async call that Python fails registers without blocking the event loop
+    fn aregister_prices<'py>(&self, py: Python<'py>, request: &str) -> PyResult<Bound<'py, PyAny>> {
+        let wire: CallWire = parse(request)?;
+        let core = Arc::clone(&self.core);
+        future_into_py(py, async move {
+            let registered = Box::pin(core.register_prices(wire)).await;
+            registered.map_err(|error| call_error(&error))
+        })
+    }
     // the synchronous completion: one attempt on the runtime, blocking this thread with the GIL released
     fn completion(&self, py: Python<'_>, request: &str) -> PyResult<Py<PyAny>> {
         let wire: CallWire = parse(request)?;

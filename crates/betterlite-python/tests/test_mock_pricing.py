@@ -1,4 +1,5 @@
 import asyncio
+import inspect
 from typing import Final
 
 import pytest
@@ -47,16 +48,27 @@ def test_raised_mock_keeps_prices(
     assert billed("betterlite", model) == pytest.approx((1.0, 1.0))
 
 
-def test_async_timeout_no_prices() -> None:
-    # acompletion raises its mock timeout before completion() registers, so the catalog price stays
-    model = "openai/gpt-4.1-nano"
+@pytest.mark.parametrize(
+    ("model", "mock", "raised"),
+    [
+        ("openai/gpt-4.1-nano", None, Timeout),
+        ("openai/priced-async-text", "litellm.RateLimitError", RateLimitError),
+        ("openai/priced-async-error", RatelimitedError("slow down"), RateLimitError),
+    ],
+)
+def test_async_raised_mock_prices(
+    model: str, mock: str | Exception | None, raised: type[Exception]
+) -> None:
+    # the awaitable registers before Python raises its mock, but its mock timeout raises first
     pending = completion(
-        model, MESSAGES, timeout=NO_TIMEOUT, mock_timeout=True, acompletion=True,
-        input_cost_per_token=0.1, output_cost_per_token=0.2,
+        model, MESSAGES, timeout=NO_TIMEOUT, mock_timeout=mock is None, mock_response=mock,
+        acompletion=True, input_cost_per_token=0.1, output_cost_per_token=0.2,
     )
-    with pytest.raises(Timeout):
+    assert inspect.isawaitable(pending)
+    with pytest.raises(raised):
         asyncio.run(settle_outcome(pending))
-    assert billed("betterlite", model) == pytest.approx(billed("litellm", model))
+    expected = billed("litellm", model) if mock is None else [1.0, 1.0]
+    assert billed("betterlite", model) == pytest.approx(expected)
 
 
 def test_search_sizes_merge() -> None:

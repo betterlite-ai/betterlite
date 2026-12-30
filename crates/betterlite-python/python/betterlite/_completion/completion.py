@@ -1,7 +1,7 @@
 import json
 import logging
 from collections.abc import Awaitable, Mapping
-from typing import Final
+from typing import Final, TypeVar
 
 from pydantic import JsonValue, SkipValidation, TypeAdapter
 from typing_extensions import TypedDict
@@ -27,13 +27,10 @@ from betterlite._completion.mock import (
     provider_name,
     raise_mock_timeout,
 )
-from betterlite._completion.stream import (
-    CompletionOutcome,
-    CustomStreamWrapper,
-    response_from_wire,
-)
+from betterlite._completion.stream import CompletionOutcome, CustomStreamWrapper, response_from_wire
 from betterlite._completion.wire import RESPONSE
 from betterlite._native import REGISTERED_PRICES, NativeChatStream, NativeError, NativeSession
+from betterlite.exceptions._openai_base import APIError as ProviderError
 from betterlite.llms.base_llm.base_utils import ResponseFormatModel
 from betterlite.types.utils import Message, ModelResponse, ModelResponseStream, StreamingChoices
 
@@ -46,14 +43,12 @@ MODEL: Final[TypeAdapter[str | None]] = TypeAdapter(str | None)
 # the SDK's limits on a streamed mock's tier tables, checked before Python validates or encodes them
 MAX_MOCK_TIERS: Final = 128
 MAX_TIER_BYTES: Final = 64 * 1024
+Answer = TypeVar("Answer")
 
 
-class MockInfo(TypedDict, total=False):
+class MockTiers(TypedDict, total=False):
     tiered_pricing: SkipValidation[JsonValue]
-
-
-class MockTiers(MockInfo, total=False):
-    model_info: MockInfo | None
+    model_info: dict[str, SkipValidation[JsonValue]] | None
 
 
 MOCK_TIERS: Final[TypeAdapter[MockTiers]] = TypeAdapter(MockTiers)
@@ -141,7 +136,6 @@ def outcome_from_native(answer: str | NativeChatStream) -> CompletionOutcome:
 
 
 def call_sync(session: NativeSession, text: str) -> CompletionOutcome:
-    answer: str | NativeChatStream
     try:
         answer = session.completion(text)
     except NativeError as error:
@@ -149,13 +143,26 @@ def call_sync(session: NativeSession, text: str) -> CompletionOutcome:
     return outcome_from_native(answer)
 
 
-async def call_async(session: NativeSession, text: str) -> CompletionOutcome:
-    answer: str | NativeChatStream
+async def native_answer(pending: Awaitable[Answer]) -> Answer:
     try:
-        answer = await session.acompletion(text)
+        return await pending
     except NativeError as error:
         raise_native_error(error)
-    return outcome_from_native(answer)
+
+
+async def call_async(
+    session: NativeSession, payload: dict[str, JsonValue], forwarded: dict[str, JsonValue],
+    mock: CallValue, model: str, provider: str, *, stream: bool,
+) -> CompletionOutcome:
+    if mock is not None:
+        try:
+            forwarded["mock_response"] = mock_value(mock, model, provider, stream=stream)
+        except ProviderError:
+            # completion() registers prices before mock_completion raises the mock
+            forwarded["mock_response"] = "registered"
+            await native_answer(session.aregister_prices(json.dumps(payload)))
+            raise
+    return outcome_from_native(await native_answer(session.acompletion(json.dumps(payload))))
 
 
 def call_arguments_from(
@@ -197,7 +204,7 @@ def completion_from_arguments(
     if response_format is not None:
         forwarded["response_format"] = response_format_value(response_format)
     values["timeout"] = forwarded_timeout
-    mock_response = values.pop("mock_response", None)
+    mock = values.pop("mock_response", None)
     forwarded |= {
         name: JSON.validate_python(value)
         for name, value in values.items()
@@ -205,9 +212,11 @@ def completion_from_arguments(
     }
     payload: dict[str, JsonValue] = {"arguments": forwarded, "settings": settings_snapshot()}
     session = NativeSession.priced("{}", REGISTERED_PRICES)
-    # completion() registers prices before mock_completion runs, and Python raises some mocks itself
-    if timed_out or mock_response is not None:
-        # a stand-in keeps the plan a mock, and the real value replaces it once Python encodes it
+    stream = values.get("stream") is True
+    if acompletion_flag is True:
+        return call_async(session, payload, forwarded, mock, model, provider, stream=stream)
+    # completion() registers prices before Python raises a mock, under a stand-in mock plan
+    if timed_out or mock is not None:
         forwarded["mock_response"] = "registered"
         try:
             session.register_prices(json.dumps(payload))
@@ -215,30 +224,20 @@ def completion_from_arguments(
             raise_native_error(error)
     if timed_out:
         raise_mock_timeout(forwarded_timeout, model)
-    if mock_response is not None:
-        stream = values.get("stream") is True
-        forwarded["mock_response"] = mock_value(mock_response, model, provider, stream=stream)
-    text = json.dumps(payload)
-    if acompletion_flag is True:
-        return call_async(session, text)
-    return call_sync(session, text)
+    if mock is not None:
+        forwarded["mock_response"] = mock_value(mock, model, provider, stream=stream)
+    return call_sync(session, json.dumps(payload))
 
 
 def completion(
     model: str | None,
     messages: list[dict[str, JsonValue] | Message] = [],
     timeout: float | str | TimeoutValues | None = None,
-    temperature: JsonValue = None,
-    top_p: JsonValue = None,
-    n: JsonValue = None,
-    stream: JsonValue = None,
-    stream_options: JsonValue = None,
-    stop: JsonValue = None,
+    temperature: JsonValue = None, top_p: JsonValue = None, n: JsonValue = None,
+    stream: JsonValue = None, stream_options: JsonValue = None, stop: JsonValue = None,
     max_completion_tokens: JsonValue = None,
     max_tokens: JsonValue = None,
-    modalities: JsonValue = None,
-    prediction: JsonValue = None,
-    audio: JsonValue = None,
+    modalities: JsonValue = None, prediction: JsonValue = None, audio: JsonValue = None,
     presence_penalty: JsonValue = None,
     frequency_penalty: JsonValue = None,
     logit_bias: JsonValue = None,
