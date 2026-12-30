@@ -518,8 +518,11 @@ def test_mock_dict_no_model() -> None:
     assert [reply.choices[0].get("delta") for reply in replies] == [expected, expected]
 
 
-def test_mock_dict_defaults() -> None:
+@pytest.mark.parametrize("nullable", [False, True])
+def test_mock_dict_defaults(*, nullable: bool) -> None:
     marker: dict[str, JsonValue] = {"model_response_stream": {"choices": []}}
+    if nullable:
+        marker = {"model_response_stream": {}, "object": None}
     for reply in mock_dict_replies(marker, stream=True):
         assert reply.object == "chat.completion"
         assert reply.get("model_response_stream") == marker["model_response_stream"]

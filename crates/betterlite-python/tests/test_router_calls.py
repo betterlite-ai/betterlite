@@ -386,30 +386,59 @@ def test_streams_mock_hidden(*, finished: bool) -> None:
             assert closing.get("usage") is None
 
 
+@pytest.mark.parametrize(
+    ("total", "reported", "expected"), [(9, None, 5), (3, None, 3), (9, 2, 2)],
+)
+def test_streams_reasoning_counts(total: int, reported: int | None, expected: int) -> None:
+    choices: list[JsonValue] = [{"delta": {"reasoning_content": "你好世界"}}]
+    usage: dict[str, JsonValue] = {"prompt_tokens": 8, "completion_tokens": total}
+    if reported is not None:
+        usage["completion_tokens_details"] = {
+            "reasoning_tokens": reported, "text_tokens": total - reported,
+        }
+    mock = ModelResponseStream(choices=choices, usage=usage)
+    for chunks in mock_sequences(mock, {"include_usage": True}):
+        counts = JSON_OBJECT.validate_python(chunks[-1].model_dump()["usage"])
+        details = JSON_OBJECT.validate_python(counts["completion_tokens_details"])
+        assert counts["completion_tokens"] == total
+        assert details["reasoning_tokens"] == expected
+        assert details["text_tokens"] == total - expected
+
+
 class OversizedMock(ModelResponseStream):
     @override
     def model_dump(self, **kwargs: Unpack[DumpOptions]) -> dict[str, JsonValue]:
         raise AssertionError(f"oversized mock was dumped with {kwargs}")
 
 
-@pytest.mark.parametrize(("count", "size"), [(1, 16 * 1024 * 1024), (129, 2)])
-def test_streams_mock_limits(live: Live, count: int, size: int) -> None:
-    choice: JsonValue = {"delta": {"content": "x" * size}}
-    choices: list[JsonValue] = [choice] * count
-    payload: dict[str, JsonValue] = {"choices": choices}
-    mock = OversizedMock.model_validate(payload)
+@pytest.mark.parametrize(
+    ("count", "size", "mapping"),
+    [(1, 16 * 1024 * 1024, False), (129, 2, False), (1, 16 * 1024 * 1024, True)],
+)
+def test_streams_mock_limits(live: Live, count: int, size: int, *, mapping: bool) -> None:
+    mock: dict[str, JsonValue] | OversizedMock
+    if mapping:
+        marker: dict[str, JsonValue] = {}
+        mock = {"model_response_stream": marker, "outer": "x" * size}
+    else:
+        choice: JsonValue = {"delta": {"content": "x" * size}}
+        choices: list[JsonValue] = [choice] * count
+        payload: dict[str, JsonValue] = {"choices": choices}
+        mock = OversizedMock.model_validate(payload)
+    defaults: dict[str, CallValue] = {} if mapping else {"mock_response": mock}
+    overrides: dict[str, CallValue] = {"mock_response": mock} if mapping else {}
     router = Router(
         model_list=[deployment(CHAT, STREAM_MODEL, live.chat_url, GOOD_KEY)],
-        default_litellm_params={"mock_response": mock}, num_retries=0,
+        default_litellm_params=defaults, num_retries=0,
     )
     with pytest.raises(ValueError, match="mock_response"):
         completion(STREAM_MODEL, PROMPT, stream=True, mock_response=mock)
     with pytest.raises(ValueError, match="mock_response"):
-        router.completion(CHAT, PROMPT, stream=True)
+        router.completion(CHAT, PROMPT, stream=True, **overrides)
     with pytest.raises(ValueError, match="mock_response"):
         asyncio.run(acompletion(STREAM_MODEL, PROMPT, stream=True, mock_response=mock))
     with pytest.raises(ValueError, match="mock_response"):
-        asyncio.run(router.acompletion(CHAT, PROMPT, stream=True))
+        asyncio.run(router.acompletion(CHAT, PROMPT, stream=True, **overrides))
 
 
 class SwitchingSource(ChatSource):

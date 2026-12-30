@@ -44,7 +44,7 @@ class WireUsage(TypedDict):
 
 @with_config(ConfigDict(extra="allow"))
 class WireResponse(TypedDict):
-    object: NotRequired[str]
+    object: NotRequired[str | None]
 
 
 class WireChat(TypedDict):
