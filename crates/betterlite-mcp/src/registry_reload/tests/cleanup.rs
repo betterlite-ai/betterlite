@@ -869,11 +869,10 @@ async fn database_row_keeps_slot() {
     }"#;
     let stage = ConfigStage::new(None);
     load_stage(&fixture, &stage, source).await.unwrap();
-    {
-        let held = fixture.registry.read().await;
-        assert!(held.config_servers.contains_key(&plain));
-        assert!(held.config_servers.contains_key(&pending));
-    }
+    let held = fixture.registry.read().await;
+    assert!(held.config_servers.contains_key(&plain));
+    assert!(held.config_servers.contains_key(&pending));
+    drop(held);
     assert!(!fixture.discovery.slot_exists(&plain));
     assert!(fixture.discovery.slot_exists(&pending));
     assert!(probed_urls(&fixture).await.is_empty());

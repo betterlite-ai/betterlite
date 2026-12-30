@@ -90,16 +90,14 @@ pub(super) async fn prime_discovery<F, C>(
     C: Clock + 'static,
 {
     let held = registry.read().await;
-    let mut live = Vec::new();
     for ours in installed {
         let server_id = &ours.fields.server_id;
         if let Some(current) = held.config_servers.get(server_id)
             && !held.db_servers.contains_key(server_id)
             && same_install(ours, current)
         {
-            live.push(current.clone());
+            drop(slots.prime_one(current));
         }
     }
-    slots.prime(&live);
     drop(held);
 }
