@@ -143,7 +143,7 @@ impl ChallengePorts for ProdPorts {
         scope: &RequestScope<'_>,
     ) -> Result<(), McpHttpError> {
         let (tools, call) = scoped_backend(self, scope)?;
-        let Err(denial) = tools.check_initialize(allowed, call).await else {
+        let Err(denial) = tools.check_initialize(allowed, call).boxed().await else {
             return Ok(());
         };
         let status = denial.status().as_u16();
@@ -158,23 +158,23 @@ impl ChallengePorts for ProdPorts {
         })
     }
 
-    async fn cache_instructions(&self, server: &MCPServer) -> Result<(), McpHttpError> {
-        let tools = self.tools()?;
-        tools
-            .mcp
-            .core
-            .health
-            .ensure_instructions_cached(server)
-            .await;
-        Ok(())
+    fn cache_instructions(
+        &self,
+        server: &MCPServer,
+    ) -> impl Future<Output = Result<(), McpHttpError>> + Send {
+        async move {
+            let health = &self.tools()?.mcp.core.health;
+            health.ensure_instructions_cached(server).await;
+            Ok(())
+        }
+        .boxed()
     }
 
     async fn merge_instructions(
         &self,
         allowed: &[MCPServer],
     ) -> Result<Option<String>, McpHttpError> {
-        let tools = self.tools()?;
-        let health = &tools.mcp.core.health;
+        let health = &self.tools()?.mcp.core.health;
         Ok(health.with_cached_instructions(|cached| merge_instructions(allowed, cached)))
     }
 

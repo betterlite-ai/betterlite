@@ -32,11 +32,11 @@ use betterlite_server_mcp::mcp::ops_execution::route::Routing;
 use betterlite_server_mcp::mcp::ops_execution::types::{
     Call, CallFailure, RequestData, StandardLoggingMcpToolCall,
 };
-use betterlite_server_mcp::mcp::ops_gateway::error::GatewayError;
-use betterlite_server_mcp::mcp::ops_gateway::operation::ProgressSink;
+use betterlite_server_mcp::mcp::ops_gateway::{error::GatewayError, operation::ProgressSink};
 use betterlite_server_mcp::mcp::tool_call::error::CallError;
 use betterlite_server_mcp::mcp::upstream_client::environment::EnvError;
 use chrono::{DateTime, FixedOffset};
+use futures_util::future::BoxFuture;
 use std::{
     mem::take,
     sync::{Arc, Mutex, PoisonError},
@@ -236,10 +236,11 @@ pub(super) async fn execute(
         request_logger: hooks.logger.as_deref(),
         header_context: &HeaderSanitizeContext::from(&scan),
     };
-    let result = match input {
-        Invocation::Direct(call) => Box::pin(ops.execute_mcp_tool(call)).await,
-        Invocation::Logged(call) => Box::pin(ops.call_mcp_tool(call)).await,
+    let execution: BoxFuture<'_, Reply> = match input {
+        Invocation::Direct(call) => Box::pin(ops.execute_mcp_tool(call)),
+        Invocation::Logged(call) => Box::pin(ops.call_mcp_tool(call)),
     };
+    let result = execution.await;
     let saved = ops.local.failure.into_inner();
     result.map_err(|error| saved.unwrap_or(error))
 }

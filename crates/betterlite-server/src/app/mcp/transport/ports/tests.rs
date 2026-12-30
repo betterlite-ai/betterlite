@@ -244,7 +244,9 @@ async fn challenge_ports() {
     assert!(challenge.headers.iter().any(|(name, value)| {
         name.eq_ignore_ascii_case("www-authenticate") && value.contains("resource_metadata")
     }));
+    let warming = ports.cache_instructions(&discovered);
     drop(app);
+    assert_eq!(warming.await.unwrap_err().status, 503);
     let failed = ports
         .has_user_oauth_token(&discovered, None)
         .await

@@ -101,7 +101,7 @@ impl Ports {
                 .is_some_and(|auth| token_view(auth).api_key_present),
             requested: call.names,
         };
-        Box::pin(check_access(&access, catalog::denial(self, call))).await
+        check_access(&access, catalog::denial(self, call)).await
     }
     async fn access_snapshot(&self) -> Result<Snapshot<'_>, RestAccessError> {
         self.sources

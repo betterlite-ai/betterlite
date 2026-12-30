@@ -35,6 +35,7 @@ use betterlite_models::resolution::{
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_provider::api::responses_provider_contract::records::normalize_responses_request;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 use uuid::Uuid;
 
@@ -124,7 +125,8 @@ impl Provider {
         log: &mut LogContext<'_, '_>,
     ) -> Result<Created<()>, AsyncCreateError> {
         let caller = self.caller.as_deref();
-        let discovery = Box::pin(discover(&self.server, call, caller, Uuid::new_v4))
+        let discovery = discover(&self.server, call, caller, Uuid::new_v4)
+            .boxed()
             .await
             .map_err(|error| AsyncCreateError {
                 cause: Box::new(AsyncCreateCause::Create(error)),
