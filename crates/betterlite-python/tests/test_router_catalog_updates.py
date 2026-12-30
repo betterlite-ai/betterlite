@@ -266,10 +266,8 @@ class TestCatalog:
     def assert_latency(self, ttl: int, percentile: float | None = None) -> None:
         view = self.router.get_settings()
         assert self.router.routing_strategy == view["routing_strategy"] == LATENCY
-        assert view["routing_strategy_args"] == {
-            "ttl": ttl, "lowest_latency_buffer": 0, "max_latency_list_size": 10,
-            "ttft_percentile": percentile,
-        }
+        assert view["routing_strategy_args"] == Row(
+            ttl=ttl, lowest_latency_buffer=0, max_latency_list_size=10, ttft_percentile=percentile)
 
     @pytest.fixture(autouse=False)
     def latency(self) -> Router | Peer:
@@ -532,33 +530,31 @@ def test_settings_async_callbacks() -> None:
         assert after.success == after.failure == []
 
 def test_settings_models(routers: Pair) -> None:
-    router, reference = routers
+    router, peer = routers
     policy = RetryPolicy(DefaultRetries=2)
     router.update_settings(routing_groups=[POOL], model_group_retry_policy={"red": policy})
-    reference.update_settings(
-        routing_groups=[MODELS.RoutingGroup(**POOL.model_dump())],
-        model_group_retry_policy={"red": MODELS.RetryPolicy(DefaultRetries=2)},
-    )
-    cases.compare_settings(router, reference)
+    peer.update_settings(routing_groups=[MODELS.RoutingGroup(**POOL.model_dump())],
+                         model_group_retry_policy={"red": MODELS.RetryPolicy(DefaultRetries=2)})
+    cases.compare_settings(router, peer)
     assert router.model_group_retry_policy == {"red": policy}
-    assert policy.model_dump() == reference.model_group_retry_policy["red"].model_dump()
+    assert policy.model_dump() == peer.model_group_retry_policy["red"].model_dump()
     router.model_group_retry_policy = {"red": RetryPolicy(DefaultRetries=1)}
-    reference.model_group_retry_policy = {"red": MODELS.RetryPolicy(DefaultRetries=1)}
+    peer.model_group_retry_policy = {"red": MODELS.RetryPolicy(DefaultRetries=1)}
     assert router.get_settings()["model_group_retry_policy"] == router.model_group_retry_policy
     changes: Row = {"model_group_alias": {"nick": "red"}, "routing_strategy_args": {"ttl": 80},
                     "enable_tag_filtering": True, "enable_weighted_failover": True,
                     "tag_routing_prefix": "route:"}
     router.update_settings(**changes)
-    reference.update_settings(**changes)
-    cases.compare_settings(router, reference)
-    assert router.model_group_alias == reference.model_group_alias
-    assert router.routing_strategy_args == reference.routing_strategy_args
-    assert router.enable_tag_filtering == reference.enable_tag_filtering
-    assert router.enable_weighted_failover == reference.enable_weighted_failover
-    assert router.tag_routing_prefix == reference.tag_routing_prefix
+    peer.update_settings(**changes)
+    cases.compare_settings(router, peer)
+    assert router.model_group_alias == peer.model_group_alias
+    assert router.routing_strategy_args == peer.routing_strategy_args
+    assert router.enable_tag_filtering == peer.enable_tag_filtering
+    assert router.enable_weighted_failover == peer.enable_weighted_failover
+    assert router.tag_routing_prefix == peer.tag_routing_prefix
     router.reset()
-    reference.reset()
-    cases.compare_settings(router, reference)
+    peer.reset()
+    cases.compare_settings(router, peer)
     assert (router.enable_tag_filtering, router.enable_weighted_failover) == (True, True)
     assert router.model_group_retry_policy == {"red": RetryPolicy(DefaultRetries=1)}
 
@@ -733,7 +729,10 @@ class TestMetadata:
         first, second = ids = self.peer.get_model_ids()
         assert first != second
         assert self.router.get_model_ids() == ids
-        assert all(target.get_deployment(key) is not None for target in pair for key in ids)
+        for target in pair:
+            found = [target.get_deployment(key) for key in ids]
+            assert [JSON_OBJECT.validate_python(row.model_dump()["model_info"])["id"]
+                    for row in found if row is not None] == ids
 
     @pytest.mark.parametrize("lookup", ["nick", "team", "group"])
     def test_settings_shared_id(self, lookup: str) -> None:
@@ -930,7 +929,8 @@ class TestMetadata:
             for target in (router, reference):
                 target.set_model_list([deepcopy({**data, "litellm_params": params})])
         else:
-            assert (removed := router.delete_deployment("dev")) is not None
+            removed = router.delete_deployment("dev")
+            assert removed is not None
             assert removed.model_dump(exclude_none=True) == reference.delete_deployment("dev")
             assert router.add_deployment(new) is not None
             assert reference.add_deployment(MODELS.Deployment(**data)) is not None
