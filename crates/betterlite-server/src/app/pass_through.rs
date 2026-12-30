@@ -8,12 +8,14 @@ use std::future::{Ready, ready};
 use std::sync::{Arc, PoisonError};
 
 use axum::Router;
-use axum::extract::{MatchedPath, Request};
+use axum::extract::{MatchedPath, Request, State};
 use axum::handler::Handler as _;
+use axum::response::Response;
 
-use self::configured::configured_fallback;
 use self::configured::matching::{RouteMatch, match_route};
+use self::configured::{ConfiguredDispatch, configured_fallback};
 use self::routes::deps::PassThroughState;
+use self::routes::deps::adapters::factory_parts;
 use self::routes::deps::config;
 use self::routes::{aws_speech, langfuse, openai_common, saas_vgw, vertex_azure};
 use crate::state::ServerState;
@@ -28,9 +30,10 @@ pub(crate) const PATHS: [&str; 3] = [
 // LiteLLM includes the openai and llm pass-through routers, then the config router; every family mounts at startup
 pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
     let configured_routes = config::routes(state);
-    let Some(ps) = pass_through_state(state) else {
+    let Some(built) = pass_through_state(state) else {
         return router.merge(configured_routes);
     };
+    let ps = Arc::new(built);
     let with_openai = openai_common::mount(router, &ps);
     let with_speech = aws_speech::mount(with_openai, &ps);
     let with_vertex = vertex_azure::mount(with_speech, &ps);
@@ -38,7 +41,15 @@ pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
     // the only fallback in the app: a configured endpoint, or the 404 Not Found body for a miss
     with_saas
         .merge(configured_routes)
-        .fallback_service(configured_fallback.with_state(ps.dispatch))
+        .fallback_service(bound_fallback.with_state(ps))
+}
+
+// B8643's fallback over a handler bound to this request's reservation
+async fn bound_fallback(State(ps): State<Arc<PassThroughState>>, request: Request) -> Response {
+    let handler = Arc::new(ps.request_handler(request.extensions()));
+    let routes = Arc::clone(&ps.registries.routes);
+    let dispatch = ConfiguredDispatch::new(handler, factory_parts(&ps.routes), routes);
+    configured_fallback(State(dispatch), request).await
 }
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {

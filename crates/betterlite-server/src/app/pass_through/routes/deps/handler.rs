@@ -1,7 +1,10 @@
 use std::sync::Arc;
 
+use betterlite_logging::logging_success::ports::SuccessClock;
+use betterlite_logging::passthrough_stream_lifecycle::failure::StreamFailureDispatch;
 use betterlite_logging::passthrough_stream_lifecycle::lifecycle::StreamLifecycle;
 use betterlite_logging::passthrough_stream_logging::router::StreamLoggingRouter;
+use betterlite_logging::reservation_binding::ReservationBinder;
 use betterlite_redact::secret::Redactor;
 
 use super::DepsError;
@@ -23,38 +26,23 @@ use crate::proxy_logging::failure_ports::runtime::failure_runtime;
 use crate::state::ServerState;
 use crate::state::logging_wiring::Slot;
 
-// What the HTTP handler and the WebSocket relay share: B8641's hooks, the logging objects, one redactor and B3609's stream ports.
+// What every request's handler and relay share: B8641's hooks, the logging objects, one redactor and the stream failure ports.
 pub struct Collaborators {
     pub hooks: Arc<dyn ProxyHooks>,
     pub logs: Arc<dyn LoggingObjectFactory>,
     pub redactor: Arc<Redactor>,
-    pub streaming: Arc<StreamLifecycle>,
+    pub failures: Arc<dyn StreamFailureDispatch>,
+    pub clock: Arc<dyn SuccessClock>,
+    pub cost_injection_enabled: bool,
 }
 
 impl Collaborators {
-    // the stream ports come from the one runtime, so every family's streams log through one queue
-    pub fn new(state: &Arc<ServerState>, runtime: &PassThroughRuntime) -> Result<Self, DepsError> {
+    // one failure runtime and clock for the process; each request's lifecycle adds its own binder
+    pub fn new(state: &Arc<ServerState>) -> Result<Self, DepsError> {
         let wiring = Slot::wiring(state).map_err(|error| DepsError::Logging(Box::new(error)))?;
         let failures =
             failure_runtime(state).map_err(|error| DepsError::Failure(Box::new(error)))?;
         let redactor = Arc::clone(&failures.redactor);
-        let handles = &runtime.streaming;
-        let streaming = StreamLifecycle {
-            tasks: runtime.tasks.clone(),
-            router: Arc::clone(&handles.router),
-            passthrough: Arc::clone(&runtime.passthrough),
-            route: Arc::<StreamLoggingRouter>::clone(&handles.router),
-            cost_injection: Arc::clone(&handles.cost_injection),
-            anthropic_partial_usage: Arc::clone(&handles.partial_usage),
-            failure_dispatch: Arc::new(StreamFailures {
-                runtime: Arc::new(failures),
-            }),
-            queue: Arc::clone(&handles.queue),
-            binder: runtime.binder(None),
-            deferred: None,
-            clock: Arc::clone(&wiring.success.clock),
-            cost_injection_enabled: state.config.sections.stream_usage_cost.enabled,
-        };
         let logs = PassThroughLogs {
             success: Arc::clone(&wiring.success),
             redactor: Arc::clone(&redactor),
@@ -65,17 +53,46 @@ impl Collaborators {
             }),
             logs: Arc::new(logs),
             redactor,
-            streaming: Arc::new(streaming),
+            failures: Arc::new(StreamFailures {
+                runtime: Arc::new(failures),
+            }),
+            clock: Arc::clone(&wiring.success.clock),
+            cost_injection_enabled: state.config.sections.stream_usage_cost.enabled,
         })
+    }
+
+    // B3609's stream ports over the one runtime's queue, with the binder of the request the stream belongs to
+    #[must_use]
+    pub fn streaming(
+        &self,
+        runtime: &PassThroughRuntime,
+        binder: &Arc<dyn ReservationBinder>,
+    ) -> StreamLifecycle {
+        let handles = &runtime.streaming;
+        StreamLifecycle {
+            tasks: runtime.tasks.clone(),
+            router: Arc::clone(&handles.router),
+            passthrough: Arc::clone(&runtime.passthrough),
+            route: Arc::<StreamLoggingRouter>::clone(&handles.router),
+            cost_injection: Arc::clone(&handles.cost_injection),
+            anthropic_partial_usage: Arc::clone(&handles.partial_usage),
+            failure_dispatch: Arc::clone(&self.failures),
+            queue: Arc::clone(&handles.queue),
+            binder: Arc::clone(binder),
+            deferred: None,
+            clock: Arc::clone(&self.clock),
+            cost_injection_enabled: self.cost_injection_enabled,
+        }
     }
 }
 
-// B3613's handler over the runtime's completion, queue and stream handles and the request policy settings.
+// B3613's handler over the runtime's completion, queue and stream handles; the binder marks one request's reservation.
 #[must_use]
 pub fn handler(
     state: &ServerState,
     runtime: &PassThroughRuntime,
     parts: &Collaborators,
+    binder: Arc<dyn ReservationBinder>,
 ) -> PassThroughHandler {
     let sections = &state.config.sections;
     let client = state.shared.http.clone();
@@ -83,7 +100,7 @@ pub fn handler(
         hooks,
         logs,
         redactor,
-        streaming,
+        ..
     } = parts;
     let prep = RequestPrep::new(PassThroughDeps {
         hooks: Arc::clone(hooks),
@@ -109,8 +126,8 @@ pub fn handler(
         keepalive: Arc::new(CommentPingKeepalive),
         completion: Arc::clone(&runtime.completion),
         worker: Arc::clone(&runtime.streaming.queue),
-        binder: runtime.binder(None),
-        streaming: Arc::clone(streaming),
+        streaming: Arc::new(parts.streaming(runtime, &binder)),
+        binder,
         settings,
     };
     PassThroughHandler { deps }

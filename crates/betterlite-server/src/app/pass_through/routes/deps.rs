@@ -8,8 +8,10 @@ pub mod runtime;
 pub mod writes;
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
+use axum::http::Extensions;
+use betterlite_auth::reservation_settlement::handle::ReservationHandle;
 use betterlite_bedrock::aws_endpoints::error::AwsEndpointError;
 use betterlite_config::tls::{TlsPolicy, TlsPolicyError};
 use betterlite_config::types::Config;
@@ -17,20 +19,19 @@ use betterlite_logging::worker::WorkerError;
 use betterlite_models::source::CatalogStore;
 use betterlite_redact::error::RedactionError;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
 use betterlite_server_ops::server_registries::PassThroughState as Registries;
 use thiserror::Error;
 
-use self::adapters::{factory_parts, handler_routes};
-use self::handler::{Collaborators, handler, websocket};
+use self::adapters::handler_routes;
+use self::handler::{Collaborators, handler};
 use self::runtime::shared_runtime;
 use super::sockets::AxumSocketServe;
 use crate::app::inference::router_calls::error::RouterCallsError;
 use crate::app::inference::vector_files::mount::tables::ProviderEndpointTables;
-use crate::app::pass_through::configured::ConfiguredDispatch;
 use crate::app::pass_through::llm_pipeline::LlmPipelinePorts;
 use crate::app::pass_through::ports::{PassThroughPorts, PortInputs};
 use crate::pass_through_lifecycle::handler::PassThroughHandler;
-use crate::pass_through_lifecycle::websocket::WebSocketRelay;
 use crate::passthrough_route_helpers::routes::{HandlerRoutes, PassThroughRoutes};
 use crate::passthrough_runtime::PassThroughRuntime;
 use crate::server::ServerError;
@@ -70,9 +71,10 @@ pub struct PassThroughState {
     pub handler: Arc<PassThroughHandler>,
     pub routes: Arc<HandlerRoutes>,
     pub ports: PassThroughPorts,
-    pub websocket: Arc<WebSocketRelay>,
     pub sockets: Arc<AxumSocketServe>,
-    pub dispatch: ConfiguredDispatch,
+    // what a request's own handler and relay are built from
+    pub server: Arc<ServerState>,
+    pub parts: Collaborators,
     // B3602's credential router, B1302's Vertex tokens and B3614's route table, one per process
     pub registries: Arc<Registries>,
     pub pipeline: LlmPipelinePorts,
@@ -87,8 +89,9 @@ impl PassThroughState {
     pub fn new(state: &Arc<ServerState>) -> Result<Self, DepsError> {
         let shared = &state.shared;
         let runtime = shared_runtime(state)?;
-        let parts = Collaborators::new(state, &runtime)?;
-        let handler = Arc::new(handler(state, &runtime, &parts));
+        let parts = Collaborators::new(state)?;
+        // the family helpers build their routes once, before any request carries a reservation
+        let handler = Arc::new(handler(state, &runtime, &parts, runtime.binder(None)));
         let routes = Arc::new(handler_routes(state, &handler));
         let factory: Arc<dyn PassThroughRoutes> = Arc::<HandlerRoutes>::clone(&routes);
         let inputs = PortInputs {
@@ -96,12 +99,9 @@ impl PassThroughState {
             tasks: shared.http.tracker.clone(),
             tables: Arc::new(ProviderEndpointTables),
         };
-        let table = Arc::clone(&shared.config_sync.pass_through.routes);
         let tls = TlsPolicy::resolve(&state.config, &shared.environment, None)
             .map_err(|error| DepsError::Tls(Box::new(error)))?;
         Ok(Self {
-            websocket: Arc::new(websocket(state, &handler, &parts)),
-            dispatch: ConfiguredDispatch::new(Arc::clone(&handler), factory_parts(&routes), table),
             ports: PassThroughPorts::new(state, inputs),
             pipeline: LlmPipelinePorts::new(state)
                 .map_err(|error| DepsError::Pipeline(Box::new(error)))?,
@@ -111,10 +111,26 @@ impl PassThroughState {
             secrets: Arc::clone(&shared.secrets),
             environment: Arc::new(shared.environment.clone()),
             model_cost: Arc::clone(&shared.model_cost),
+            server: Arc::clone(state),
             runtime,
             handler,
             routes,
+            parts,
             tls,
         })
+    }
+
+    // B3613's handler for one request; its binder marks the reservation key auth stamped, so a queued callback keeps it
+    #[must_use]
+    pub fn request_handler(&self, extensions: &Extensions) -> PassThroughHandler {
+        let slot = extensions.get::<ReservationSlot<ReservationHandle>>();
+        let reservation = slot.and_then(|held| {
+            held.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+        });
+        let binder = self.runtime.binder(reservation);
+        handler(&self.server, &self.runtime, &self.parts, binder)
     }
 }
