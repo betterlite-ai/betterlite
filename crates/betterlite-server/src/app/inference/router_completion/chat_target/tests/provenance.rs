@@ -28,7 +28,7 @@ use rstest::rstest;
 use serde_json::Number;
 
 use super::identities::assert_provider_reply;
-use super::{answering, target};
+use super::{answering, attempt, target};
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
 use crate::app::inference::router_completion::identity::STARTUP_INDEX;
@@ -135,15 +135,19 @@ router_settings:
     assert_eq!(logged.custom_llm_provider.as_deref(), Some("openai"));
 }
 
+#[rstest]
+#[case::wildcard_backend("openai/*", "openai/*")]
+#[case::fixed_backend("openai/*", "openai/gpt-4o")]
+#[case::captures_over_wildcards("openai/*-*", "anthropic/*")]
 #[tokio::test]
-async fn wildcard_provider_override() {
+async fn wildcard_provider_override(#[case] group: &str, #[case] backend: &str) {
     let headers = [("content-type", "application/json")];
     let upstream = serve(reply("200 OK", &headers, MESSAGE), Duration::ZERO).unwrap();
     let sibling = answering();
     let caller = answering();
     let wildcard = format!("model_list:
-  - model_name: 'openai/*'
-    litellm_params: {{model: openai/*, ssl_verify: false, api_base: 'http://{}', api_key: trusted}}", upstream.address);
+  - model_name: '{group}'
+    litellm_params: {{model: '{backend}', ssl_verify: false, api_base: 'http://{}', api_key: trusted}}", upstream.address);
     let shared = generated_id(&wildcard);
     let source = format!(
         "{wildcard}
@@ -155,7 +159,7 @@ async fn wildcard_provider_override() {
     let state = state_from(&source, &BTreeMap::new());
     assert!(install_router(&state, false));
     let router = router_completion(&state).unwrap().completion;
-    let mut request = named_request("gpt-4o");
+    let mut request = named_request("openai/gpt-4o");
     request.insert(
         "api_base".to_owned(),
         Json::Text(format!("http://{}/v1", caller.address)),
@@ -165,7 +169,8 @@ async fn wildcard_provider_override() {
         Json::Text("anthropic".to_owned()),
     );
     let assembled_request = request.clone();
-    let selection = Selection("gpt-4o", &request["messages"], None, &request, None, None);
+    let messages = &request["messages"];
+    let selection = Selection("openai/gpt-4o", messages, None, &request, None, None);
     let selected = router.parts.routing.select(&selection).await.unwrap();
     assert_eq!(
         selected.litellm_params["model"],
@@ -189,46 +194,121 @@ async fn wildcard_provider_override() {
     assert!(sent.body.contains(r#""model":"openai/gpt-4o""#));
     assert!(matches!(sibling.finish(), Err(FixtureError::NoRequest)));
     assert!(matches!(caller.finish(), Err(FixtureError::NoRequest)));
-    assert_eq!(state.executor.deployments[0].litellm_model, "openai/*");
+    assert_eq!(state.executor.deployments[0].litellm_model, backend);
     let logged = handle.state.lock().unwrap();
     assert!(!logged.optional_params.contains_key(STARTUP_INDEX));
     assert_eq!(logged.custom_llm_provider.as_deref(), Some("anthropic"));
 }
 
 #[tokio::test]
-async fn ptu_keeps_startup_runtime() {
+async fn team_pattern_takes_the_provider_override() {
+    let headers = [("content-type", "application/json")];
+    let upstream = serve(reply("200 OK", &headers, MESSAGE), Duration::ZERO).unwrap();
+    let source = format!("model_list:
+  - model_name: private
+    model_info: {{id: fixed}}
+    litellm_params: {{model: openai/gpt-4o, ssl_verify: false, api_base: 'http://{}', api_key: trusted}}", upstream.address);
+    let state = state_from(&source, &BTreeMap::new());
+    install_team_pattern(&state, &[0_usize]);
+    let proxy = state.shared.router.get().unwrap();
+    let picked = resolve_for_team(&proxy, "openai/gpt-4o");
+    let router = router_completion(&state).unwrap().completion;
+    let mut request = named_request("openai/gpt-4o");
+    router.parts.clients.update(&picked, &mut request).unwrap();
+    assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(0_u32)));
+    request.extend(picked.litellm_params);
+    request.insert(
+        "custom_llm_provider".to_owned(),
+        Json::Text("anthropic".to_owned()),
+    );
+    let CallOutcome::Response(Json::Object(fields)) =
+        target(&state).call(request, None).await.unwrap()
+    else {
+        panic!("expected a buffered reply");
+    };
+    assert_eq!(fields["id"], Json::Text("answer".to_owned()));
+    let sent = upstream.finish().unwrap();
+    assert_eq!(sent.line, "POST /v1/messages HTTP/1.1");
+    assert!(sent.body.contains(r#""model":"openai/gpt-4o""#));
+}
+
+#[rstest]
+#[case::fixed_row_with_its_provider("chat", "openai/gpt-4o", r#","custom_llm_provider":"openai""#)]
+#[case::wildcard_row_without_a_provider("openai/*", "openai/*", "")]
+#[tokio::test]
+async fn startup_row_serves_unless_a_wildcard_meets_a_provider(
+    #[case] group: &str,
+    #[case] backend: &str,
+    #[case] extra: &str,
+) {
+    let source = format!(
+        "model_list:
+  - model_name: '{group}'
+    model_info: {{id: pinned}}
+    litellm_params: {{model: '{backend}', api_key: trusted, rpm: 7}}"
+    );
+    let state = state_from(&source, &BTreeMap::new());
+    let request = attempt(&format!(r#","model_info":{{"id":"pinned"}}{extra}"#));
+    let picked = target(&state).picker.pick(&request).unwrap();
+    assert_eq!(picked.rpm, 7);
+    assert_eq!(picked.litellm_model, "openai/gpt-4o");
+}
+
+#[tokio::test]
+async fn reservation_leaves_the_ordinary_rows_fingerprint() {
+    let ordinary = "model_list:
+  - model_name: chat
+    litellm_params: {model: bedrock/chat_completions/test, aws_region_name: us-east-1}";
+    let shared = generated_id(ordinary);
+    let source = format!(
+        "{ordinary}
+  - model_name: chat
+    model_info: {{id: '{shared}', {RESERVATION}}}
+    litellm_params: {{model: bedrock/chat_completions/test, aws_region_name: us-east-1}}"
+    );
+    let state = state_from(&source, &ptu_environment(true));
+    install_reserved(&state, true);
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    assert_eq!(catalog.models.len(), 2);
+    let router = router_completion(&state).unwrap().completion;
+    for (index, row) in catalog.models.iter().enumerate() {
+        assert_eq!(row.model_info["id"], Json::Text(shared.clone()));
+        let picked = Deployment {
+            model_name: row.model_name.clone(),
+            litellm_params: row.litellm_params.clone(),
+            model_info: row.model_info.clone(),
+        };
+        let mut request = chat_request();
+        router.parts.clients.update(&picked, &mut request).unwrap();
+        assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(index)));
+    }
+}
+
+#[rstest]
+#[case::attributed(true, "0.0")]
+#[case::unattributed(false, "0.25")]
+#[tokio::test]
+async fn ptu_keeps_startup_runtime(#[case] attributed: bool, #[case] rate: &str) {
     let upstream = answering();
     let other = answering();
     let public = format!("model_list:
   - model_name: public
-    litellm_params: {{model: bedrock/chat_completions/test, api_base: 'http://{}', aws_access_key_id: public-access, aws_secret_access_key: public-secret, aws_region_name: us-west-2}}", other.address);
+    litellm_params: {{model: bedrock/chat_completions/test, ssl_verify: true, api_base: 'http://{}', aws_access_key_id: public-access, aws_secret_access_key: public-secret, aws_region_name: us-west-2}}", other.address);
     let shared = generated_id(&public);
     let source = format!("{public}
   - model_name: reserved
-    model_info: {{id: '{shared}', team_id: owner, ptu_count: 2, cost_per_ptu_per_hour: 3.5, ptu_effective_from: '2026-01-01T00:00:00Z'}}
-    litellm_params: {{model: bedrock/chat_completions/test, api_base: 'http://{}', aws_access_key_id: file-access, aws_secret_access_key: file-secret, aws_region_name: us-east-1}}
+    model_info: {{id: '{shared}', {RESERVATION}}}
+    litellm_params: {{model: bedrock/chat_completions/test, ssl_verify: false, cost_per_second: 0.25, api_base: 'http://{}', aws_access_key_id: file-access, aws_secret_access_key: file-secret, aws_region_name: us-east-1}}
 router_settings: {{num_retries: 0}}", upstream.address);
-    let enabled = BTreeMap::from([(PTU_COST_ATTRIBUTION_ENV_VAR.to_owned(), "true".to_owned())]);
-    let state = state_from(&source, &enabled);
-    let construction = RouterConstruction::read(&state.shared.secrets, &state.shared.environment);
-    assert!(construction.ptu_cost_attribution);
-    let mut parts = RouterParts::from_config(&state.config, false, construction);
-    restore_chat_params(&mut parts, &state.config);
-    let terms: JsonObject = serde_json::from_str(
-        r#"{"team_id":"owner","ptu_count":2,"cost_per_ptu_per_hour":3.5,"ptu_effective_from":"2026-01-01T00:00:00Z"}"#,
-    )
-    .unwrap();
-    parts.entries[1].model_info.extend(terms);
-    let built = ProxyRouter::build(parts).unwrap();
-    assert!(state.shared.router.install(built));
+    let state = state_from(&source, &ptu_environment(attributed));
+    install_reserved(&state, attributed);
     let proxy = state.shared.router.get().unwrap();
     let catalog = proxy.catalog_snapshot();
     assert_eq!(catalog.models.len(), 2);
-    let zero = serde_json::from_str::<Json>("0.0").unwrap();
-    assert_eq!(
-        catalog.models[1].litellm_params["input_cost_per_token"],
-        zero
-    );
+    let reserved = &catalog.models[1].litellm_params;
+    let expected = serde_json::from_str::<Json>(rate).unwrap();
+    assert_eq!(reserved["cost_per_second"], expected);
+    assert_eq!(reserved.contains_key("input_cost_per_token"), attributed);
     let picked = resolve_for_team(&proxy, "reserved");
     assert_eq!(picked.model_info["id"], Json::Text(shared.clone()));
     let router = router_completion(&state).unwrap().completion;
@@ -244,10 +324,10 @@ router_settings: {{num_retries: 0}}", upstream.address);
         .attempt_calls(&selected, &request)
         .await
         .unwrap();
-    assert!(Arc::ptr_eq(
-        &calls.anthropic,
-        &chat.picker.client.calls.anthropic
-    ));
+    let configured = &state.executor.client.deployments[&shared].deployments;
+    let attempted = &calls.executor.client.deployments;
+    assert!(Arc::ptr_eq(attempted, &configured["1"].deployments));
+    assert!(!Arc::ptr_eq(attempted, &configured["0"].deployments));
     let runtime = calls.anthropic.bedrock.as_ref().unwrap();
     let position = identity(&runtime.ids, calls.bedrock_key.as_deref()).unwrap();
     assert_eq!(position, 1);
@@ -267,6 +347,32 @@ router_settings: {{num_retries: 0}}", upstream.address);
             .contains("credential=file-access/")
     );
     assert!(matches!(other.finish(), Err(FixtureError::NoRequest)));
+}
+
+const RESERVATION: &str = "team_id: owner, ptu_count: 2, cost_per_ptu_per_hour: 3.5, ptu_effective_from: '2026-01-01T00:00:00Z'";
+
+fn ptu_environment(attributed: bool) -> BTreeMap<String, String> {
+    let flag = (PTU_COST_ATTRIBUTION_ENV_VAR.to_owned(), "true".to_owned());
+    attributed.then_some(flag).into_iter().collect()
+}
+
+// RouterParts keeps only id and access_groups, so the reservation's terms go back on as the database stores them.
+fn install_reserved(state: &ServerState, attributed: bool) {
+    let construction = RouterConstruction::read(&state.shared.secrets, &state.shared.environment);
+    assert_eq!(construction.ptu_cost_attribution, attributed);
+    let mut parts = RouterParts::from_config(&state.config, false, construction);
+    restore_chat_params(&mut parts, &state.config);
+    let terms: JsonObject = serde_json::from_str(
+        r#"{"team_id":"owner","ptu_count":2,"cost_per_ptu_per_hour":3.5,"ptu_effective_from":"2026-01-01T00:00:00Z"}"#,
+    )
+    .unwrap();
+    parts.entries[1].model_info.extend(terms);
+    assert!(
+        state
+            .shared
+            .router
+            .install(ProxyRouter::build(parts).unwrap())
+    );
 }
 
 fn generated_id(source: &str) -> String {
