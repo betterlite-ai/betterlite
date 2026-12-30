@@ -5,6 +5,7 @@ pub mod handler;
 pub mod logging;
 pub mod pool;
 pub mod runtime;
+pub mod writes;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

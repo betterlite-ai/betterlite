@@ -4,12 +4,17 @@ use async_trait::async_trait;
 use axum::Router;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::team_repository::repository::TeamQueryError;
+use betterlite_server_ops::signup_defaults_routes::state::SettingsSource as _;
 use serde::Deserialize as _;
+use tokio::sync::Mutex;
 
+use super::writes::{WriteBase, routes as writes};
+use crate::config_fields::error::ConfigFieldError;
 use crate::config_fields::ports::{
     ConfigFieldCaller, ConfigFieldServices, PROXY_ADMIN_ROLE, PROXY_ADMIN_VIEWER_ROLE,
 };
 use crate::config_fields::read::get_config_general_settings;
+use crate::config_fields::records::ConfigFieldInfo as RowFieldInfo;
 use crate::endpoints::passthrough_config_reads::caller::CallerAccess;
 use crate::endpoints::passthrough_config_reads::db_read::PASS_THROUGH_FIELD;
 use crate::endpoints::passthrough_config_reads::ports::{
@@ -17,9 +22,6 @@ use crate::endpoints::passthrough_config_reads::ports::{
 };
 use crate::endpoints::passthrough_config_reads::route::{PassThroughConfigState, routes as reads};
 use crate::endpoints::passthrough_config_reads::team_lookup::DatabaseTeamLookup;
-use crate::endpoints::passthrough_config_writes::routes::{
-    PassThroughWriteState, routes as writes,
-};
 use crate::proxy_config_state::state::ProxyConfigState;
 use crate::shared_ports::settings::ProxySettingsStore;
 use crate::state::ServerState;
@@ -49,25 +51,31 @@ impl GeneralSettingsReader for RoleSettings {
             user_role: Some(role.to_owned()),
             api_key: None,
         };
-        let store = &self.settings.state;
-        let mut config = store.config.lock().await;
-        let services = ConfigFieldServices {
-            state: &mut config,
-            database: store.database.as_ref(),
-            runtime: store.runtime.as_ref(),
-            plugins: store.plugins.as_ref(),
-            audit: store.audit.as_ref(),
-            overlay: self.settings.overlay.as_ref(),
-        };
-        let read = Box::pin(get_config_general_settings(services, &caller, name)).await;
-        drop(config);
+        let read = read_field(&self.settings, &caller, name).await;
         let info = read.map_err(|_refused| SettingsReadError::Unavailable)?;
-        let text = serde_json::to_string(&info.field_value)
-            .map_err(|_unencodable| SettingsReadError::Unavailable)?;
-        serde_json::from_str(&text)
+        JsonData::deserialize(info.field_value)
             .map(Some)
             .map_err(|_undecodable| SettingsReadError::Unavailable)
     }
+}
+
+// get_config_general_settings over a copy of the live config, so its database read holds no shared guard
+pub async fn read_field(
+    settings: &ProxySettingsStore,
+    caller: &ConfigFieldCaller,
+    name: &str,
+) -> Result<RowFieldInfo, ConfigFieldError> {
+    let store = &settings.state;
+    let mut copy = store.config.settings_snapshot().await;
+    let services = ConfigFieldServices {
+        state: &mut copy,
+        database: store.database.as_ref(),
+        runtime: store.runtime.as_ref(),
+        plugins: store.plugins.as_ref(),
+        audit: store.audit.as_ref(),
+        overlay: settings.overlay.as_ref(),
+    };
+    Box::pin(get_config_general_settings(services, caller, name)).await
 }
 
 // config_passthrough_endpoints: the list load_config read from the config file
@@ -112,8 +120,9 @@ pub fn file_endpoints(config: &ProxyConfigState) -> Vec<JsonData> {
 // B3617's two reads and B8520's three writes over the settings store B8641's ports hold
 pub fn routes(state: &Arc<ServerState>) -> Router {
     let shared = &state.shared;
-    let written = PassThroughWriteState {
+    let written = WriteBase {
         settings: Arc::clone(&shared.general_settings),
+        order: Arc::new(Mutex::new(())),
         routes: Arc::clone(&shared.config_sync.pass_through.routes),
         secrets: Arc::clone(&shared.secrets),
         environment: Arc::new(shared.environment.clone()),
