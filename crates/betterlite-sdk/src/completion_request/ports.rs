@@ -184,12 +184,12 @@ impl Bytes {
     // update_dictionary keeps absent keys. Count their separators only where the merged map needs them.
     fn keep(&mut self, old: &JsonObject, new: &JsonObject) -> Checked {
         self.keep_fields(old, new)?;
-        for (name, value) in new {
-            if let (Some(Json::Object(base)), Json::Object(fields)) = (old.get(name), value) {
-                self.keep_fields(base, fields)?;
-            }
-        }
-        Ok(())
+        new.iter()
+            .filter_map(|(name, value)| {
+                let previous = old.get(name).and_then(object);
+                previous.zip(object(value))
+            })
+            .try_for_each(|(base, fields)| self.keep_fields(base, fields))
     }
     fn keep_fields(&mut self, old: &JsonObject, new: &JsonObject) -> Checked {
         let mut separators = if new.is_empty() { 1 } else { 2 };
