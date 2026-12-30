@@ -103,13 +103,6 @@ fn install(
 ) -> Result<Arc<LiveStrategies>, ServerError> {
     let _reconcile = state.shared.model_reconcile_lock.blocking_lock();
     let router = state.shared.router.get();
-    // Direct row writes also use the registry lock, including the final catalog swap.
-    let _writer = router.as_ref().map(|installed| {
-        installed
-            .registry
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-    });
     let live = Arc::new(live_strategies(state, tasks));
     let mut remaining = startup_declarations(state)?;
     let mut retry = false;

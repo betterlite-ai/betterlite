@@ -403,6 +403,7 @@ async fn edit_during_startup_load() {
     let mut jobs = JoinSet::new();
     jobs.spawn(async move { start(&starting).await });
     wait_for_reader(&database.pool).await;
+    let reconciliation = state.shared.model_reconcile_lock.try_lock().unwrap();
     let slot = state.shared.strategies.get().unwrap();
     let router = state.shared.router.get().unwrap();
     let original = router.catalog_snapshot();
@@ -411,6 +412,7 @@ async fn edit_during_startup_load() {
     changed.push(bandit("late", &["small"]));
     Admission::default().finalize(slot, &changed).unwrap();
     *router.catalog.write().unwrap() = Arc::new(changed);
+    drop(reconciliation);
     transaction.commit().await.unwrap();
     jobs.join_next().await.unwrap().unwrap().unwrap();
     drained(slot).await;

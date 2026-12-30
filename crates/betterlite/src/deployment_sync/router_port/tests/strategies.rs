@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 use std::future::ready;
 use std::sync::Arc;
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use betterlite_config::loader::{ConfigError, ConfigLoader};
 use betterlite_http::proxy::self_hosted_metadata::SelfHostedCredentials;
@@ -31,6 +32,7 @@ use rand::rngs::StdRng;
 use rstest::rstest;
 use rust_decimal::Decimal;
 use tokio::runtime::Handle;
+use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use super::{
@@ -195,6 +197,44 @@ async fn write_yields_the_worker() {
     let candidate = adaptive("bandit", "db");
     let write = reconcile(|| handle.block_on(ready(candidate)));
     assert!(port.upsert_deployment(write));
+}
+
+#[rstest]
+#[case::upsert(true)]
+#[case::delete(false)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn publish_releases_registry(#[case] adding: bool) {
+    let (state, port) = installed().await;
+    if !adding {
+        assert!(port.upsert_deployment(adaptive("bandit", "db")));
+    }
+    let router = state.shared.router.get().unwrap();
+    let before = router.live_snapshot();
+    let mut edits = JoinSet::new();
+    reconcile(|| {
+        let reader = router.catalog.read().unwrap();
+        edits.spawn_blocking(move || {
+            if adding {
+                assert!(port.upsert_deployment(adaptive("bandit", "db")));
+            } else {
+                port.delete_deployment("db");
+            }
+        });
+        // The live costs swap before publication. A catalog reader must still be able to read the registry.
+        let started = Instant::now();
+        while Arc::ptr_eq(&before, &router.live_snapshot()) || router.registry.try_lock().is_err() {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            thread::yield_now();
+        }
+        assert_eq!(reader.id_index.contains_key("db"), !adding);
+        drop(reader);
+    });
+    edits.join_next().await.unwrap().unwrap();
+    assert_eq!(
+        router.catalog_snapshot().id_index.contains_key("db"),
+        adding
+    );
+    assert_eq!(snapshots(&state).len(), usize::from(adding));
 }
 
 #[tokio::test]
