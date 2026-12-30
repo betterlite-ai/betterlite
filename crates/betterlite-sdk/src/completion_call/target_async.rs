@@ -1,7 +1,7 @@
 use super::error::{CompletionCallError, into_call_error};
-use super::request;
 use super::retry;
 use super::target::CompletionTarget;
+use super::{mock_pricing, request};
 use crate::call_setup::RequestMap;
 use crate::call_setup::correlation::{CallOutcome, ChatStream};
 use crate::call_wrapper::error::CallError;
@@ -282,14 +282,14 @@ async fn bill_usage(history: Vec<Chunk>, call: &MockCall, hidden: bool, provider
         rates.extend(build_custom_pricing_entry(provider, info, None));
     }
     let job = spawn_blocking(move || {
-        let catalog = CatalogStore::bundled();
-        let Some(mut usage) = assemble(&history, (&messages, prompt), &catalog.load()) else {
+        let store = CatalogStore::bundled();
+        let Some(mut usage) = assemble(&history, (&messages, prompt), &store.load()) else {
             return Ok(history.first().map(|_| calculate_total_usage(&history)));
         };
         if let (None, Some(first)) = (usage.cost, history.first()) {
             let tiers = serde_json::from_value(serde_json::to_value(rates.get("tiered_pricing"))?)?;
             let record = serde_json::from_value(serde_json::to_value(rates)?)?;
-            request::price(&mut usage, first, catalog, (tier.as_deref(), record, tiers))?;
+            mock_pricing::price(&mut usage, first, &store, (tier.as_deref(), record, tiers))?;
         }
         Ok(Some(serde_json::from_value(serde_json::to_value(usage)?)?))
     });

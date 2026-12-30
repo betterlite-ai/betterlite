@@ -47,7 +47,7 @@ fn catalog_cost(
     stream_cost(
         first,
         &reported_usage(usage),
-        catalog,
+        &catalog,
         (tier, PriceRecord::new(), None),
     )
     .map(|(amount, _)| amount)
@@ -256,7 +256,7 @@ fn timed_registration_applies_custom_token_costs(#[case] time_key: &str) {
     let (price, _) = stream_cost(
         &first,
         &reported_usage(&usage),
-        CatalogStore::bundled(),
+        &CatalogStore::bundled(),
         (None, rates, None),
     )
     .unwrap();
@@ -275,7 +275,7 @@ fn supplied_model_selects_the_provider_price_entry() {
     let (subtotal, prices) = stream_cost(
         &first,
         &reported_usage(&usage),
-        CatalogStore::bundled(),
+        &CatalogStore::bundled(),
         (None, PriceRecord::new(), None),
     )
     .unwrap();
@@ -300,7 +300,7 @@ fn request_rates_select_the_requested_model(#[case] rates: &str, #[case] expecte
     let (price, _) = stream_cost(
         &first,
         &reported_usage(&usage),
-        CatalogStore::bundled(),
+        &CatalogStore::bundled(),
         (None, record, None),
     )
     .unwrap();
