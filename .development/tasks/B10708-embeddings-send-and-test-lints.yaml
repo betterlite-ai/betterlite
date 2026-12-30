@@ -1,0 +1,95 @@
+id: B10708
+title: Fix the embeddings handler's Send error and betterlite-server test lints
+description: >-
+  B10681 (PR #4900, 5ae543e43eb) merged before lint finished. On main,
+  betterlite-server fails to compile at routes/embeddings.rs:66 with
+  "implementation of std::marker::Send is not general enough" for /embeddings.
+  The future at read_through.rs:45 borrows model, executor and redactor
+  across the read-through retry. B034's CI run 52604035679 also
+  reports a single-character lifetime and four test lints. Fix all of
+  them without #[allow] or #[expect].
+
+
+  In routes/embeddings/read_through.rs, match route() and the Pool alias
+  exactly to B10664 (PR #4877) so it can merge cleanly. Run
+  git show 00aa15c918c -- crates/betterlite-server/src/routes/embeddings/read_through.rs
+  and apply those two hunks. Move the owned model_text and cloned executor
+  Arc into the retry closure, keep the redactor outside it and use 'pool
+  throughout the alias.
+
+
+  In proxy_router/tests.rs:337, rename loaded to outcome to distinguish it
+  from loader in registrations_reach_the_installed_router (B10428, PR #4895).
+  In routes/embeddings/tests/deployment_defaults.rs:160, rename state to
+  server in outbound_body to distinguish it from stale. Update both uses.
+
+
+  In the same deployment tests, use expected (line 179) and kind (line 316). In
+  hub_integer_truncate, start with let mut wanted = json!({"inputs":"hello"}),
+  set wanted["truncate"] = JsonValue::from(expected) and compare the entire
+  body to wanted. In cohere_keeps_mapped_options_with_amazon_keys, compare
+  body["embedding_types"] to JsonValue::Array(vec![JsonValue::from(kind)]).
+  Keep the dimension and absent-key assertions and every case.
+scope:
+  paths:
+    - crates/betterlite-server/src/routes/embeddings/read_through.rs
+    - crates/betterlite-server/src/proxy_router/tests.rs
+    - crates/betterlite-server/src/routes/embeddings/tests/deployment_defaults.rs
+  lint_tables: false
+references:
+  - url: https://github.com/betterlite-ai/betterlite/commit/00aa15c918c5ddd7fe57d541aa48826499f7793e
+    why: B10664 already fixes the retry captures and Pool lifetime in two hunks.
+  - url: https://github.com/betterlite-ai/betterlite/blob/5ae543e43eb01c26a9325ae285b90facd672ba05/crates/betterlite-server/src/routes/chat/call_hooks/tests.rs#L46-L51
+    why: The imported json! macro parses stringified Rust tokens as literal JSON.
+dod:
+  - text: The retry closure owns its model and executor as in B10664 and Pool uses 'pool.
+    proof: [read-through]
+  - text: The two test bindings no longer clash with loader and stale.
+    proof: [test-bindings]
+  - text: The Hugging Face body and Cohere embedding types assertions use the actual case values.
+    proof: [case-values]
+  - text: All three files pass rustfmt with the 2024 edition.
+    proof: [format]
+checks:
+  optional: []
+  commands:
+    - id: format
+      why: Check only the handler helper and the two affected test files.
+      run: >-
+        rustfmt --edition 2024 --check
+        crates/betterlite-server/src/routes/embeddings/read_through.rs
+        crates/betterlite-server/src/proxy_router/tests.rs
+        crates/betterlite-server/src/routes/embeddings/tests/deployment_defaults.rs
+    - id: read-through
+      why: Check the owned inputs and move closure inside route and the lifetime on Pool.
+      run: >-
+        file=crates/betterlite-server/src/routes/embeddings/read_through.rs &&
+        route=$(sed -n '/^pub(super) async fn route(/,/^}/p' "$file") &&
+        grep -qF 'let model_text = model.map(str::to_owned);' <<< "$route" &&
+        grep -qF 'let chat = Arc::clone(&state.executor);' <<< "$route" &&
+        grep -qF 'route_with_read_through(model, state.read_through.as_deref(), move || {' <<< "$route" &&
+        grep -qF 'let requested = model_text.as_deref();' <<< "$route" &&
+        grep -qF "type Pool<'pool>" "$file" &&
+        ! grep -nF "Pool<'a>" "$file"
+    - id: test-bindings
+      why: Reject the two declarations Clippy flagged for similar names.
+      run: >-
+        ! grep -nF 'let loaded = pending.await' crates/betterlite-server/src/proxy_router/tests.rs &&
+        ! grep -nF 'let state = match stale' crates/betterlite-server/src/routes/embeddings/tests/deployment_defaults.rs
+    - id: case-values
+      why: Require both case arguments to supply JSON values outside the literal-only macro.
+      run: >-
+        file=crates/betterlite-server/src/routes/embeddings/tests/deployment_defaults.rs &&
+        grep -qF 'wanted["truncate"] = JsonValue::from(expected);' "$file" &&
+        grep -qF 'assert_eq!(body, wanted);' "$file" &&
+        grep -qF 'JsonValue::Array(vec![JsonValue::from(kind)])' "$file"
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - Leave handler registration, routing behavior, provider payloads and test expectations unchanged.
+pitfalls:
+  - The local json! turns expected and kind into bare words in invalid JSON, so prefixing the arguments with underscores would still leave both tests broken.
+review_level: standard
+budget:
+  max_changed_lines: 60
+  max_new_expects: 0

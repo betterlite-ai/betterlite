@@ -32,6 +32,7 @@ use betterlite_provider::provider::embedding::Adapter;
 use crate::route_read_through::route_with_read_through;
 use crate::routing::router_weights;
 
+use super::cached::selected_input_type;
 use super::vertex::{Selected, Settings, resolve, startup_settings};
 use super::{Dispatch, EmbeddingState, Hooked, NoRules, TracingCallLog, internal_message, render};
 
@@ -44,15 +45,18 @@ pub(super) async fn route(
     target: Option<Selection>,
 ) -> Result<Pick, NotFound> {
     let scope = router_weights::scope(caller, model).await;
-    let endpoint = route_endpoint("aembedding").unwrap_or("aembedding");
-    let name = model.unwrap_or("None");
-    let executor = &state.executor;
-    let redactor = &executor.redactor;
-    route_with_read_through(model, state.read_through.as_deref(), || {
+    // Own the retry inputs so the AsyncFn stays Send across a model refresh.
+    let model_text = model.map(str::to_owned);
+    let chat = Arc::clone(&state.executor);
+    let redactor = &state.executor.redactor;
+    route_with_read_through(model, state.read_through.as_deref(), move || {
+        let requested = model_text.as_deref();
         let picked = match target.clone() {
-            Some(input) => admitted(input, model.unwrap_or_default(), &scope),
-            None => scope.pick(executor).ok().map(|row| Ok((row.clone(), None))),
+            Some(input) => admitted(input, requested.unwrap_or_default(), &scope),
+            None => scope.pick(&chat).ok().map(|row| Ok((row.clone(), None))),
         };
+        let endpoint = route_endpoint("aembedding").unwrap_or("aembedding");
+        let name = requested.unwrap_or("None");
         ready(picked.ok_or_else(|| ProxyModelNotFoundError::new(endpoint, name, true)))
     })
     .await
@@ -66,13 +70,15 @@ pub(super) fn not_found_response(not_found: NotFound, call_id: &str) -> Response
     render(route, call_id, None, Some(not_found.0))
 }
 
+pub(super) type SelectedRoute = (ChatDeployment, Option<String>);
+
 pub(super) async fn selected(
     state: &mut EmbeddingState,
     model: Option<&str>,
     caller: &IntakeCaller,
     step @ (server, hook): Step<'_>,
     id: &str,
-) -> Result<ChatDeployment, Box<Response>> {
+) -> Result<SelectedRoute, Box<Response>> {
     let auth = &hook.hooks.key;
     let key = GrantToken::of(auth);
     let grants = access::KeyGrants {
@@ -99,14 +105,15 @@ pub(super) async fn selected(
                         hook.data.get(name).is_some_and(|item| !item.is_null())
                     })
                 });
+            let input_type = selected_input_type(&row, &settings.defaults);
             let selected = Selected(state.clone(), Arc::clone(server), settings);
             state.calls = match conflicts {
                 None | Some((false, false)) => Arc::new(selected),
                 Some(other) => Arc::new(Bedrock(selected, other)),
             };
-            Ok(row)
+            Ok((row, input_type))
         }
-        Ok(Ok((row, None))) => Ok(row),
+        Ok(Ok((row, None))) => Ok((row, None)),
         Ok(Err(raised)) => Err(Box::new(refusal(state, step, raised, id).await)),
         Err(missing) => Err(Box::new(not_found_response(missing, id))),
     }
@@ -245,7 +252,7 @@ fn exhausted(server: &ServerState, group: &str) -> Rejection {
     plain
 }
 
-type Pool<'a> = (&'a CatalogMatch, &'a [Spec], LookupRequest<'a>);
+type Pool<'pool> = (&'pool CatalogMatch, &'pool [Spec], LookupRequest<'pool>);
 
 fn installed(server: &ServerState, raw: Option<&JsonValue>, pool: Pool<'_>) -> Option<Pick> {
     let ((found, allowed, lookup), chat) = (pool, &server.executor);
