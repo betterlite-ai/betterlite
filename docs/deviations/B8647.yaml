@@ -12,4 +12,10 @@ deviations:
   - what: With store_model_in_db on, a make_public call that would change a public_agent_groups value the YAML file sets answers 500 with the refusal as text, where LiteLLM answers the structured 400 config-owned error.
     why: B4786's unexpected_failure (crates/betterlite-server-mcp/src/agent_endpoints/admin_actions/error.rs) turns every PortFailure into 500, and that file is outside B8647's scope. The writer already hands over the ConfigStateError itself, so mapping ConfigOwned to 400 there is a one-downcast change. Nothing is saved in either case.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L1222-L1223
+  - what: Without store_model_in_db, make_public rewrites the YAML file from the file as written, so os.environ/ references stay references. LiteLLM saves the config get_config returns, after it resolved those references, so their values land in the file.
+    why: Writing resolved values would put API keys, the master key and database passwords into the config file in plain text. The file keeps loading the same way, since each reference still resolves at startup.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6071
+  - what: Saving the YAML file refuses a result over MAX_CONFIG_BYTES (10 MiB) and leaves the file as it was. LiteLLM writes any size.
+    why: betterlite refuses to start from a config file over that limit, so writing it would report success and leave a proxy that cannot restart.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5587-L5588
 kept_bugs: []

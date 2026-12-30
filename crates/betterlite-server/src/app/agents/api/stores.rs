@@ -7,7 +7,7 @@ use betterlite_auth::agent_store::AgentIdentityStore;
 use betterlite_auth::agent_store::agent::load;
 use betterlite_auth::identity::{AgentIdentityFailure, FailureCode};
 use betterlite_config::sections::includes::{
-    ConfigMap, IncludeError, read_config, resolve_includes,
+    ConfigMap, IncludeError, MAX_CONFIG_BYTES, read_config, resolve_includes,
 };
 use betterlite_config::sections::settings::{JsonValue, Section};
 use betterlite_core::agents::json::AgentJson;
@@ -19,14 +19,14 @@ use betterlite_server_mcp::agent_endpoints::agent_reads::AgentReads as _;
 use betterlite_server_mcp::agent_endpoints::agent_reads::postgres::PgAgentReads;
 use betterlite_server_mcp::agent_endpoints::identity_admin::routes::IdentityStatusReads;
 use betterlite_server_mcp::proxy_config_state::error::ConfigStateError;
-use betterlite_server_mcp::proxy_config_state::save::save_config;
 use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
-use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::callback_config::ports::ConfigSaver;
 use betterlite_server_ops::config_fields::error::ConfigFieldError;
 use betterlite_server_ops::config_fields::ports::object_entries;
+use betterlite_server_ops::config_overlay_port::ConfigOverlayPortError;
 use betterlite_server_ops::signup_defaults_routes::state::SettingsSource as _;
 use thiserror::Error;
+use tokio::fs;
 use tokio::task::{JoinError, JoinSet};
 
 use crate::state::auth_request_policy::LivePolicy;
@@ -100,6 +100,10 @@ pub enum GroupWriteError {
     Join(#[from] JoinError),
     #[error("the config file read never ran")]
     NotRun,
+    #[error("the configuration could not be reloaded: {0}")]
+    Reload(#[from] ConfigOverlayPortError),
+    #[error("the config file would be {size} bytes, over the {limit} byte limit", limit = MAX_CONFIG_BYTES)]
+    TooLarge { size: u64 },
 }
 
 // proxy_config.save_config with litellm_settings.public_agent_groups set, through the live config the settings routes save
@@ -109,31 +113,56 @@ pub struct SettingsGroupWriter {
 
 impl SettingsGroupWriter {
     async fn write(&self, groups: &[String]) -> Result<(), GroupWriteError> {
-        let state = &self.policy.store.state;
-        let mut staged = state.config.settings_snapshot().await;
-        // the running flag, which the config saver requires before it writes the database
-        if state.database.is_some() && staged.store_model_in_db {
-            let saved = database_edit(&staged, groups)?;
-            return Ok(ConfigSaver::save_config(self.policy.as_ref(), saved).await?);
+        let store = &self.policy.store;
+        if store.state.database.is_some() {
+            // get_config reloads first, so YAML ownership added or removed since startup decides the save
+            let loaded = store.overlay.reload_config().await?;
+            // the running flag, which the config saver requires before it writes the database
+            if store
+                .state
+                .config
+                .settings_snapshot()
+                .await
+                .store_model_in_db
+            {
+                let saved = database_edit(loaded, groups)?;
+                return Ok(ConfigSaver::save_config(self.policy.as_ref(), saved).await?);
+            }
         }
-        // LiteLLM's save_config rewrites the YAML file: includes merged in, environment references left as written
-        let root = staged.config_file_path.clone();
+        // the file as written, so os.environ references stay unresolved: docs/deviations/B8647.yaml
+        let root = store.state.config.lock().await.config_file_path.clone();
+        let reading = root.clone();
         let mut tasks = JoinSet::new();
-        tasks.spawn_blocking(move || resolve_includes(read_config(&root)?, &root));
+        tasks.spawn_blocking(move || resolve_includes(read_config(&reading)?, &reading));
         let file = tasks.join_next().await.ok_or(GroupWriteError::NotRun)???;
-        let mut saved = ConfigWithBaseline::from_values(with_groups(file, groups)?);
-        Ok(save_config(&mut staged, &mut saved, false, None).await?)
+        let yaml = checked_yaml(&with_groups(file, groups)?)?;
+        let written = fs::write(&root, yaml).await;
+        Ok(written.map_err(|source| ConfigStateError::WriteConfigFile { path: root, source })?)
     }
 }
 
-// the snapshot the list was edited against stays the baseline, so a settings save in between survives
+// the reloaded config with the new list, diffed against what the reload read so a settings save in between survives
 pub(super) fn database_edit(
-    staged: &ProxyConfigState,
+    loaded: ConfigWithBaseline,
     groups: &[String],
 ) -> Result<ConfigWithBaseline, GroupWriteError> {
-    let baseline = staged.snapshot();
-    let values = with_groups(baseline.clone(), groups)?;
-    Ok(ConfigWithBaseline::with_baseline(values, baseline))
+    let ConfigWithBaseline { values, baseline } = loaded;
+    let unchanged = baseline.unwrap_or_else(|| values.clone());
+    Ok(ConfigWithBaseline::with_baseline(
+        with_groups(values, groups)?,
+        unchanged,
+    ))
+}
+
+// the gateway refuses to start from a file over MAX_CONFIG_BYTES, so a save never writes one
+pub(super) fn checked_yaml(values: &ConfigMap) -> Result<String, GroupWriteError> {
+    let yaml = serde_saphyr::to_string(values)
+        .map_err(|source| ConfigStateError::SerializeConfig { source })?;
+    let size = u64::try_from(yaml.len()).unwrap_or(u64::MAX);
+    if size > MAX_CONFIG_BYTES {
+        return Err(GroupWriteError::TooLarge { size });
+    }
+    Ok(yaml)
 }
 
 #[async_trait]
@@ -148,7 +177,9 @@ impl PublicGroupConfigWriter for SettingsGroupWriter {
             other @ (GroupWriteError::Settings(_)
             | GroupWriteError::Read(_)
             | GroupWriteError::Join(_)
-            | GroupWriteError::NotRun) => Box::new(other),
+            | GroupWriteError::NotRun
+            | GroupWriteError::Reload(_)
+            | GroupWriteError::TooLarge { .. }) => Box::new(other),
         };
         Err(PortFailure { source })
     }

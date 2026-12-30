@@ -4,15 +4,18 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
+use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
+use axum::http::header::{ALLOW, AUTHORIZATION, CONTENT_TYPE};
 use axum::http::{Method, Request, StatusCode};
 use betterlite_auth::agent_policy::AgentResponse as PolicyAgent;
 use betterlite_auth::agent_registry::AgentRegistryApi as _;
 use betterlite_auth::identity::FailureCode;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_config::sections::includes::{ConfigMap, MAX_CONFIG_BYTES};
+use betterlite_config::sections::settings::{JsonValue, Section, SettingsStore};
 use betterlite_config::types::Config;
 use betterlite_core::agents::json::AgentJson;
 use betterlite_db::database_replica::stores::RoutedStores;
@@ -32,7 +35,9 @@ use betterlite_server_mcp::agent_endpoints::identity_admin::routes::IdentityStat
 use betterlite_server_mcp::agent_endpoints::search::AgentEmbedders as _;
 use betterlite_server_mcp::proxy_config_state::error::ConfigStateError;
 use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
+use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::callback_config::ports::ConfigSaver;
+use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
 use betterlite_server_ops::signup_defaults_routes::state::SettingsSource as _;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
@@ -40,6 +45,7 @@ use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use tempfile::tempdir;
 use tokio::fs;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio_postgres::NoTls;
 use tower::ServiceExt as _;
 
@@ -48,14 +54,15 @@ use super::embedder::InferenceAgentEmbedders;
 use super::public_groups::{PublicAgentGroups, ServerAgentListSettings};
 use super::settings::{identity_settings, jwt_agent_settings};
 use super::stores::{
-    DatabaseAgentRows, GroupWriteError, SettingsGroupWriter, StoreIdentityStatus, database_edit,
+    DatabaseAgentRows, GroupWriteError, SettingsGroupWriter, StoreIdentityStatus, checked_yaml,
+    database_edit,
 };
 use crate::app::inference::router_calls::embedder::router_embedder;
 use crate::proxy_logging::ports::ProxyHooks;
 use crate::proxy_logging::state::callbacks::install_hooks_service;
 use crate::proxy_logging::testing::RecordingProxyHooks;
 use crate::routes::agent_daily_activity::resolver;
-use crate::routes::tests::{router, state_for, state_over};
+use crate::routes::tests::{executor_and_shared, router, state_for, state_over};
 use crate::state::ServerState;
 
 const JWT_CONFIG: &str = "general_settings:\n  enable_jwt_auth: true\n  litellm_jwtauth:\n    agent_id_jwt_field: agent\n    issuers:\n      - issuer: https://login.example/tenant/v2.0\n        audience: api://agents\n      - issuer: https://other.example\n        disable_audience_validation: true\n";
@@ -513,7 +520,8 @@ async fn a_settings_save_between_the_edit_and_the_save_survives() {
     point_config(&state, PathBuf::from("proxy.yaml"), true).await;
     let policy = state.settings.policy.as_ref();
     let staged = policy.store.state.config.settings_snapshot().await;
-    let edit = database_edit(&staged, &names(&["agent-1"])).unwrap();
+    let loaded = ConfigWithBaseline::from_values(staged.snapshot());
+    let edit = database_edit(loaded, &names(&["agent-1"])).unwrap();
     let other = serde_json::from_str(r#"{"litellm_settings":{"drop_params":true}}"#).unwrap();
     ConfigSaver::save_config(policy, ConfigWithBaseline::from_values(other))
         .await
@@ -530,22 +538,56 @@ async fn a_settings_save_between_the_edit_and_the_save_survives() {
     fixture.close_async().await.unwrap();
 }
 
-#[tokio::test]
-async fn a_list_the_config_file_owns_is_refused_as_config_owned() {
-    let (fixture, pool) = database().await;
-    let state = gateway_state("", Some(pool.clone()));
+const OWNED_LIST: &str = r#"{"public_agent_groups":["agent-1"]}"#;
+
+// a reload that finds the YAML file setting these litellm_settings keys, as get_config does after the file changed
+struct ReloadedOwnership {
+    live: Arc<AsyncMutex<ProxyConfigState>>,
+    yaml: ConfigMap,
+}
+
+#[async_trait]
+impl ConfigOverlayPort for ReloadedOwnership {
+    async fn reload_config(&self) -> Result<ConfigWithBaseline, ConfigOverlayPortError> {
+        let mut live = self.live.lock().await;
+        let mut settings = SettingsStore::from(Section::LitellmSettings);
+        settings.load_yaml(self.yaml.clone());
+        live.litellm_settings = settings;
+        let values = live.snapshot();
+        Ok(ConfigWithBaseline::with_baseline(values.clone(), values))
+    }
+
+    async fn serve_pass_through_endpoints(
+        &self,
+        _db_endpoints: &[JsonValue],
+    ) -> Result<(), ConfigOverlayPortError> {
+        Ok(())
+    }
+}
+
+// a database-backed state with store_model_in_db on whose reload reads this YAML ownership
+async fn reloading_state(pool: Pool, yaml: &str) -> Arc<ServerState> {
+    let loaded = config(MASTER, &[]);
+    let stores = RoutedStores::writer_only(Arc::new(PostgresStore { pool: Some(pool) }));
+    let (executor, mut shared) = executor_and_shared(&loaded, BTreeMap::new(), Some(stores));
+    let overlay = ReloadedOwnership {
+        live: Arc::clone(&shared.config_sync.live_config),
+        yaml: serde_json::from_str(yaml).unwrap(),
+    };
+    Arc::get_mut(&mut shared.general_settings).unwrap().overlay = Arc::new(overlay);
+    let state = Arc::new(ServerState::new(
+        &loaded,
+        Arc::new(executor),
+        Arc::new(shared),
+    ));
     point_config(&state, PathBuf::from("proxy.yaml"), true).await;
-    let owned = serde_json::from_str(r#"{"public_agent_groups":["agent-1"]}"#).unwrap();
     state
-        .settings
-        .policy
-        .store
-        .state
-        .config
-        .lock()
-        .await
-        .litellm_settings
-        .load_yaml(owned);
+}
+
+#[tokio::test]
+async fn ownership_the_file_gains_after_startup_refuses_the_database_save() {
+    let (fixture, pool) = database().await;
+    let state = reloading_state(pool.clone(), OWNED_LIST).await;
     let failure = writer_over(&state)
         .save_public_groups(&names(&["agent-1", "agent-2"]))
         .await
@@ -559,6 +601,70 @@ async fn a_list_the_config_file_owns_is_refused_as_config_owned() {
     drop(state);
     pool.close();
     fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn ownership_the_file_drops_after_startup_lets_the_database_save() {
+    let (fixture, pool) = database().await;
+    let state = reloading_state(pool.clone(), "{}").await;
+    let startup = serde_json::from_str(OWNED_LIST).unwrap();
+    let live_config = &state.settings.policy.store.state.config;
+    live_config.lock().await.litellm_settings.load_yaml(startup);
+    writer_over(&state)
+        .save_public_groups(&names(&["agent-1", "agent-2"]))
+        .await
+        .unwrap();
+    let live = live_config.lock().await.snapshot();
+    assert_eq!(
+        live["litellm_settings"]["public_agent_groups"][1],
+        "agent-2"
+    );
+    drop(state);
+    pool.close();
+    fixture.close_async().await.unwrap();
+}
+
+fn padded(extra: usize) -> ConfigMap {
+    let mut values = ConfigMap::new();
+    values.insert("padding".to_owned(), JsonValue::String("x".to_owned()));
+    let size = serde_saphyr::to_string(&values).unwrap().len();
+    let fill = usize::try_from(MAX_CONFIG_BYTES)
+        .unwrap()
+        .checked_sub(size)
+        .and_then(|room| room.checked_add(extra))
+        .unwrap();
+    let padding = format!("x{}", "x".repeat(fill));
+    values.insert("padding".to_owned(), JsonValue::String(padding));
+    values
+}
+
+#[test]
+fn a_config_at_the_size_limit_is_written_and_one_byte_more_is_not() {
+    let written = checked_yaml(&padded(0)).unwrap();
+    assert_eq!(u64::try_from(written.len()).unwrap(), MAX_CONFIG_BYTES);
+    let refused = checked_yaml(&padded(1)).unwrap_err();
+    let over = MAX_CONFIG_BYTES.checked_add(1);
+    assert!(matches!(refused, GroupWriteError::TooLarge { size } if Some(size) == over));
+}
+
+#[tokio::test]
+async fn a_save_over_the_size_limit_keeps_the_file() {
+    let folder = tempdir().unwrap();
+    let path = folder.path().join("proxy.yaml");
+    let mut source = b"environment_variables:\n  PADDING: ".to_vec();
+    source.resize(usize::try_from(MAX_CONFIG_BYTES).unwrap(), b'x');
+    fs::write(&path, &source).await.unwrap();
+    let state = state_for(&config(MASTER, &[]));
+    point_config(&state, path.clone(), false).await;
+    let failure = writer_over(&state)
+        .save_public_groups(&names(&["agent-1"]))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        write_error(&failure),
+        GroupWriteError::TooLarge { .. }
+    ));
+    assert_eq!(fs::read(&path).await.unwrap(), source);
 }
 
 #[tokio::test]
@@ -647,16 +753,19 @@ async fn the_database_row_wins_over_the_registry_for_the_kill_switch() {
     fixture.close_async().await.unwrap();
 }
 
-// the gate admits these paths for every method, so the router answers 405 as FastAPI does; make_public's is in docs/deviations/B8647.yaml
+// FastAPI answers 405 with Allow: GET on the identity reads, HEAD included; make_public's 405 is in docs/deviations/B8647.yaml
 #[rstest]
-#[case::identity_providers(Method::POST, "/v1/agents/identity/providers")]
-#[case::identity_status(Method::DELETE, "/v1/agents/agent-1/identity")]
-#[case::bulk_make_public_read(Method::GET, "/v1/agents/make_public")]
-#[case::bulk_make_public_delete(Method::DELETE, "/v1/agents/make_public")]
+#[case::identity_providers_head(Method::HEAD, "/v1/agents/identity/providers", Some("GET"))]
+#[case::identity_providers_post(Method::POST, "/v1/agents/identity/providers", Some("GET"))]
+#[case::identity_status_head(Method::HEAD, "/v1/agents/agent-1/identity", Some("GET"))]
+#[case::identity_status_delete(Method::DELETE, "/v1/agents/agent-1/identity", Some("GET"))]
+#[case::bulk_make_public_read(Method::GET, "/v1/agents/make_public", None)]
+#[case::bulk_make_public_delete(Method::DELETE, "/v1/agents/make_public", None)]
 #[tokio::test]
 async fn other_methods_on_the_literal_agent_paths_answer_405(
     #[case] method: Method,
     #[case] path: &str,
+    #[case] allow: Option<&str>,
 ) {
     let request = Request::builder()
         .method(method)
@@ -666,6 +775,9 @@ async fn other_methods_on_the_literal_agent_paths_answer_405(
         .unwrap();
     let response = gateway("", None).oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    if let Some(expected) = allow {
+        assert_eq!(response.headers()[ALLOW], expected);
+    }
 }
 
 fn rows_over(pool: &Pool) -> DatabaseAgentRows {
