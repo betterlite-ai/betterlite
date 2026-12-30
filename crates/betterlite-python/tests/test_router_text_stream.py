@@ -17,6 +17,7 @@ from betterlite._text.stream import TextCompletionStreamWrapper
 from betterlite._tool_calls import TOOL_CALLS
 from betterlite.exceptions import (
     BadGatewayError,
+    BadRequestError,
     InternalServerError,
     MidStreamFallbackError,
     RateLimitError,
@@ -375,7 +376,7 @@ class OpeningErrorHandler(text.TextHandler):
             super().reply(status, payload)
             return
         code = int(rejected.rsplit("-", 1)[1])
-        body = b'{"error":{"message":"provider rejected request"}}'
+        body = b'{"error":{"message":"provider rejected request","code":"sse:400"}}'
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -390,6 +391,7 @@ class ErrorHeaders(BaseModel):
 
 
 @pytest.mark.parametrize(("status", "error_type"), [
+    (HTTPStatus.BAD_REQUEST, BadRequestError),
     (HTTPStatus.TOO_MANY_REQUESTS, RateLimitError),
     (HTTPStatus.INTERNAL_SERVER_ERROR, InternalServerError),
     (HTTPStatus.BAD_GATEWAY, BadGatewayError),
@@ -402,6 +404,8 @@ def test_opening_error_headers(status: HTTPStatus, error_type: type[APIStatusErr
         error = asyncio.run(read_opening_error(router, error_type))
         assert len(server.calls) == 1
     assert error.status_code == status
+    if status == HTTPStatus.BAD_REQUEST:
+        assert error.code == "sse:400"
     assert error.response is not None
     assert error.response.headers["retry-after"] == "7"
     assert error.response.headers["x-vendor"] == "vendor"

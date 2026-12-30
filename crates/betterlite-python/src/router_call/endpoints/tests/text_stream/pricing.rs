@@ -1,5 +1,6 @@
 use super::provider::text_stream::{Route, chat::configure};
 use betterlite_streaming::stream_chunk_shaping::records::Usage as TextUsage;
+use chrono::Utc;
 use rust_decimal::Decimal as TextCost;
 
 const INSTRUCT_COST: &str = "0.0000225";
@@ -132,6 +133,7 @@ async fn endpoint_text_stream_provider() {
 #[rstest]
 #[case::unmapped(r#","base_model":"unpriced""#, INSTRUCT_COST)]
 #[case::prefer_base(INSTRUCT_BASE, INSTRUCT_COST)]
+#[case::chat_base(r#","base_model":"gpt-4o""#, INSTRUCT_COST)]
 #[tokio::test]
 async fn endpoint_text_stream_base_price(#[case] base: &str, #[case] expected: &str) {
     let cost = text_cost("", "", base, "davinci-002", "").await;
@@ -167,6 +169,13 @@ async fn endpoint_text_stream_pricing(#[case] params: &str, #[case] expected: &s
 #[case::override_info(TEXT_FLAT, TEXT_PAIR, "", Some("0.021"))]
 #[case::reported_zero(TEXT_PAIR, "", r#","cost":0"#, Some("0"))]
 #[case::computed_zero(r#","input_cost_per_token":0,"output_cost_per_token":0"#, "", "", None)]
+#[case::cache_only(r#","cache_read_input_token_cost":0.1"#, "", "", Some(INSTRUCT_COST))]
+#[case::schedule_only(
+    "",
+    r#","off_peak_pricing":{"hours_utc":"00:00-00:00","input_cost_per_token":0.001}"#,
+    "",
+    Some(INSTRUCT_COST)
+)]
 #[tokio::test]
 async fn endpoint_text_stream_custom(
     #[case] params: &str,
@@ -420,6 +429,23 @@ async fn endpoint_text_stream_extra_body() {
     "0.0000975"
 )]
 #[case::requested_priority("", r#","service_tier":"priority""#, "", "", "0.00016575")]
+#[case::text_base("", DAVINCI_BASE, "", "", "0.0000975")]
+#[case::azure_base("", r#","base_model":"azure/gpt-4o-mini""#, "", "", "0.0000975")]
+#[case::bare_fallback(
+    "",
+    r#","base_model":"custom_openai/gpt-4o-mini""#,
+    "",
+    "",
+    "0.00000585"
+)]
+#[case::mixed("", r#","base_model":"openai/GPT-4O-MINI""#, "", "", "0.00000585")]
+#[case::fine_tune(
+    "",
+    r#","base_model":"openai/ft:gpt-4o-mini-2024-07-18:org:foo:bar""#,
+    "",
+    "",
+    "0.0000117"
+)]
 #[tokio::test]
 async fn endpoint_text_stream_chat_cost(
     #[case] params: &str,
@@ -484,6 +510,53 @@ fn assert_stream_charge(report: &StreamChunk, tier: &str, expected: &str) {
 }
 
 #[rstest]
+#[case::explicit(
+    r#""input_cost_per_token":0.1,"output_cost_per_token":0.2"#,
+    3,
+    Some("2.1")
+)]
+#[case::zero_prompt(
+    r#""tiered_pricing":[{"range":[0,3],"input_cost_per_token":0.001,"output_cost_per_token":0.002}]"#,
+    0,
+    None
+)]
+#[tokio::test]
+async fn endpoint_text_stream_qualified(
+    #[case] rates: &str,
+    #[case] prompt: i64,
+    #[case] expected: Option<&str>,
+) {
+    Python::initialize();
+    let body = RELAY_STREAM
+        .replace(
+            r#""prompt_tokens":3"#,
+            &format!(r#""prompt_tokens":{prompt}"#),
+        )
+        .replace(
+            r#""total_tokens":12"#,
+            &format!(r#""total_tokens":{}"#, prompt.checked_add(9).unwrap()),
+        );
+    let server = complete_sse(&body);
+    let settings = format!(
+        r#"{{"model_list":[{{"model_name":"g","litellm_params":{{"model":"{CHAT_MODEL}","api_base":"http://{}/v1","api_key":"sk-test",{rates}}},"model_info":{{"id":"openai/east"}}}}]}}"#,
+        server.address
+    );
+    let args = format!(r#"{{"model":"g","prompt":"cat","stream":true{SHOW_USAGE}}}"#);
+    let (_, answer) = run_async_text(assemble_endpoints(&settings), &args).await;
+    let chunks = text_chunks(&answer.unwrap());
+    let report = chunks.last().unwrap();
+    let usage = report.usage.as_ref().unwrap();
+    assert_eq!((usage.prompt_tokens, usage.completion_tokens), (prompt, 9));
+    match expected {
+        Some(amount) => assert_stream_charge(report, "", amount),
+        None => assert_eq!(usage.cost, None),
+    }
+    let sent = server.finish().unwrap();
+    assert!(sent.line.starts_with("POST /v1/chat/completions "));
+    assert_text_options(&arguments(&sent.body));
+}
+
+#[rstest]
 #[case::strict(
     false,
     true,
@@ -516,6 +589,10 @@ async fn endpoint_text_stream_chat_params(
 #[rstest]
 #[case::server(
     r#"{"error":{"message":"provider failed","type":"api_error","code":"server_error"}}"#,
+    "provider failed"
+)]
+#[case::numeric(
+    r#"{"error":{"message":"provider failed","code":400}}"#,
     "provider failed"
 )]
 #[case::finish(r#"{"id":"chatcmpl-1","object":"chat.completion.chunk","created":7,"model":"gpt-4o","choices":[{"index":0,"delta":{},"finish_reason":"error"}]}"#, "finish_reason: error")]
@@ -585,7 +662,7 @@ async fn endpoint_text_stream_dropped(#[case] options: &str) {
 #[test]
 fn endpoint_text_stream_plan(#[case] args: &str, #[case] expected: Option<bool>) {
     let (session, mut request) = text_plan(args);
-    let plan = Route::take(&mut request, &session).unwrap();
+    let plan = Route::take(&mut request, &session, Utc::now).unwrap();
     assert!(!request.contains_key("_router_text_pricing"));
     assert_eq!(plan.map(|pricing| pricing.chat.is_some()), expected);
 }
@@ -598,7 +675,7 @@ fn endpoint_text_stream_bad_price(#[case] value: &str, #[case] field: &str) {
     use betterlite_error::error::class_message;
     let args = format!(r#"{{"_routed_async_text":true,"stream":true,{value}}}"#);
     let (session, mut request) = text_plan(&args);
-    let Err(error) = Route::take(&mut request, &session) else {
+    let Err(error) = Route::take(&mut request, &session, Utc::now) else {
         panic!("invalid pricing field was accepted")
     };
     let problem = error.class();
@@ -858,7 +935,7 @@ async fn endpoint_text_stream_backed(#[case] options: &str, #[case] expected: bo
     let mut args = arguments(&format!(
         r#"{{"model":"gpt-4o","prompt":"cat","stream":true,"_router_text_pricing":{{}},"api_base":"https://api.openai.com/v1","api_key":"sk-test"{options}}}"#
     ));
-    let plan = Route::take(&mut args, &session).unwrap().unwrap();
+    let plan = Route::take(&mut args, &session, Utc::now).unwrap().unwrap();
     let mut wire = text_options::prepare(args, &session).await.unwrap();
     wire.arguments.custom_llm_provider = Some("text-completion-openai".to_owned());
     let globals = GlobalCredentials::default();
