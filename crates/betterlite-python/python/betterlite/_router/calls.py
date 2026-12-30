@@ -19,12 +19,13 @@ from betterlite._completion.completion import (
     SKIPPED_KWARGS,
     check_mock_tiers,
     mock_errors,
+    mock_reply,
     mock_value,
     reject_unsupported_arguments,
 )
 from betterlite._completion.errors import ErrorPayload, raise_native_error
 from betterlite._completion.mock import mock_response_value, provider_name
-from betterlite._completion.stream import ChunkSource, CustomStreamWrapper, response_from_wire
+from betterlite._completion.stream import ChunkSource, CustomStreamWrapper
 from betterlite._completion.wire import WireResponse
 from betterlite._native import (
     NativeError,
@@ -165,29 +166,28 @@ class MessagesStream(AsyncIterator[bytes]):
     async def aclose(self) -> None:
         await self._source.aclose()
 
-
-def model_response(reply: RouterReply) -> ModelResponse:
-    response = response_from_wire(reply)
+def model_response(reply: RouterReply, mock: CallValue = None) -> ModelResponse:
+    response = mock_reply(reply, mock)
     hidden = reply.get("_hidden_params")
     if hidden is not None:
         response._hidden_params = hidden  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L2088-L2094
     return response
 
-
-def chat_result(answer: str | NativeRouterChatStream) -> ModelResponse | RouterStream:
+def chat_result(
+    answer: str | NativeRouterChatStream, mock: CallValue,
+) -> ModelResponse | RouterStream:
     match answer:
         case str():
-            return model_response(REPLY.validate_json(answer))
+            return model_response(REPLY.validate_json(answer), mock)
         case NativeRouterChatStream():
             return RouterStream(answer)
 
-
 async def dispatch_chat(
     call: Callable[[str], Awaitable[str | NativeRouterChatStream]],
-    request: str,
+    request: str, mock: CallValue = None,
 ) -> ModelResponse | RouterStream:
     with native_errors():
-        return chat_result(await call(request))
+        return chat_result(await call(request), mock)
 
 
 def model_groups(model: str | list[str]) -> str:
@@ -226,7 +226,7 @@ class RouterCalls:
             if failure is not None:
                 self._native_router.registration.register_prices(request)
                 raise failure
-            return chat_result(self._native_router.completion(request))
+            return chat_result(self._native_router.completion(request), kwargs.get("mock_response"))
 
     async def acompletion(
         self, model: str, messages: Messages,
@@ -239,7 +239,8 @@ class RouterCalls:
             with native_errors():
                 await self._native_router.registration.aregister_prices(request)
             raise failure
-        return await dispatch_chat(self._native_router.acompletion, request)
+        call = self._native_router.acompletion
+        return await dispatch_chat(call, request, kwargs.get("mock_response"))
 
     async def anthropic_messages(
         self, model: str, messages: Messages, **kwargs: CallValue

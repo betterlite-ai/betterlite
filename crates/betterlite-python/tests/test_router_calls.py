@@ -29,7 +29,18 @@ from test_completion import (
     mock_sequences,
     stream_mock,
 )
-from test_mock_pricing import HI, Reference, ReferenceRouter, final_usage, guarded, streamed
+from test_mock_pricing import (
+    HI,
+    Reference,
+    ReferenceRouter,
+    check_preliminary_usage,
+    final_usage,
+    finished_mock,
+    guarded,
+    hidden_usage,
+    routed_cost,
+    streamed,
+)
 from test_native_router_call import RouterServer, deployment, prepare_env, router_for
 from typing_extensions import Unpack, override
 
@@ -52,7 +63,7 @@ from betterlite.exceptions import (
     RateLimitError,
 )
 from betterlite.main import acompletion, completion
-from betterlite.types.utils import Message, ModelResponse, ModelResponseStream, Usage
+from betterlite.types.utils import Message, ModelResponse, ModelResponseStream
 from betterlite.types.utils.base import DumpOptions
 
 CHAT: Final = "backup-group"
@@ -227,9 +238,9 @@ def test_streams_mock_response(*, routed: bool) -> None:
     entry = ROUTED if routed else None
     choice: dict[str, JsonValue] = {"index": 1, "finish_reason": "length"}
     choices: list[JsonValue] = [{**choice, "message": {"content": "known"}}]
-    finished: dict[str, JsonValue] = {"id": "chatcmpl-known", "choices": choices}
     usage: dict[str, JsonValue] = {"prompt_tokens": 21, "completion_tokens": 13, "total_tokens": 34}
-    data: dict[str, JsonValue] = {**finished, "usage": usage, "object": "chat.completion"}
+    data: dict[str, JsonValue] = {"id": "chatcmpl-known", "choices": choices, "usage": usage}
+    data["object"] = "chat.completion"
     for sync in (True, False):
         views: list[list[dict[str, JsonValue]]] = []
         for library in ("betterlite", "litellm"):
@@ -255,15 +266,28 @@ def test_streams_mock_response(*, routed: bool) -> None:
         assert answer.choices[0].message.reasoning_content == "think"
         assert JSON_OBJECT.validate_python(answer.model_dump()["usage"])["cost"] == reported
     marker: dict[str, JsonValue] = {"model_response_stream": {}}
-    for mock in (marker, finished):
-        for answer in mock_replies(router, mock, stream=True):
-            assert answer.object == "chat.completion"
-            assert answer.get("model_response_stream") == mock.get("model_response_stream")
+    for answer in mock_replies(router, marker, stream=True):
+        assert answer.object == "chat.completion"
+        assert answer.get("model_response_stream") == marker["model_response_stream"]
     if router is not None:
         defaults: list[dict[str, CallValue]] = [{}, {"stream": None}]
         for options in defaults:
             known = stream_of(router.completion(CHAT, PROMPT, mock_response=original, **options))
             assert next(known).id == "chatcmpl-known"
+
+@pytest.mark.parametrize("routed", [False, True])
+def test_streams_dictionary(*, routed: bool) -> None:
+    router = Router(model_list=[ROUTED]) if routed else None
+    notes: list[JsonValue] = [{"type": "url_citation"}]
+    details: dict[str, JsonValue] = {"cached_tokens": 3}
+    choices: list[JsonValue] = [{"message": {"content": "known", "annotations": notes}}]
+    usage: dict[str, JsonValue] = {"prompt_tokens": 8, "prompt_tokens_details": details}
+    finished: dict[str, JsonValue] = {"choices": choices, "usage": usage}
+    for answer in mock_replies(router, finished, stream=True):
+        assert answer.choices[0].message.annotations == notes
+        reported = JSON_OBJECT.validate_python(answer.model_dump()["usage"])
+        breakdown = JSON_OBJECT.validate_python(reported["prompt_tokens_details"])
+        assert breakdown["cached_tokens"] == details["cached_tokens"]
 
 def test_streams_unselected_dict() -> None:
     text = "deferred" * 100
@@ -362,28 +386,6 @@ def test_streams_mock_final_cost(options: dict[str, JsonValue] | None, model: st
         else:
             assert initial is None
         assert hidden(chunks[1], "response_cost") is None
-
-def hidden_usage(chunk: ModelResponseStream) -> Usage:
-    match chunk["_hidden_params"]:
-        case {"usage": Usage() as counts}:
-            return counts
-        case object():
-            raise AssertionError("expected a hidden Usage model")
-
-def check_preliminary_usage(finish: ModelResponseStream) -> None:
-    initial = hidden_usage(finish)
-    tokens = [initial.prompt_tokens, initial.completion_tokens, initial.total_tokens]
-    assert tokens == [21, 13, 34]
-    assert initial.get("cost") is None
-    assert initial.completion_tokens_details is None
-
-async def finished_mock(mock: ModelResponseStream) -> ModelResponseStream:
-    result = await acompletion(STREAM_MODEL, PROMPT, stream=True, mock_response=mock)
-    stream = stream_response(result)
-    finish = await anext(stream)
-    check_preliminary_usage(finish)
-    assert await anext(stream, None) is None
-    return finish
 
 def test_streams_finish_usage() -> None:
     choices: list[JsonValue] = [{"delta": {}, "finish_reason": "length"}]
@@ -603,13 +605,7 @@ def test_streams_router_registry(*, sync: bool) -> None:
     completion(
         model, PROMPT, mock_response="ok", input_cost_per_token=0.1, output_cost_per_token=0.2,
     )
-    mock = ModelResponseStream(choices=[{"delta": {"content": "hi"}}])
-    result = first.completion(
-        CHAT, PROMPT, stream=True, mock_response=mock, stream_options={"include_usage": True},
-    )
-    final = list(stream_of(result))[-1]
-    billed = JSON_OBJECT.validate_python(final.model_dump()["usage"])
-    assert billed["cost"] == pytest.approx(1.0)
+    assert routed_cost(first, CHAT) == pytest.approx(1.0)
     deployment = f"retained-{sync}"
     entry["model_info"] = {"id": deployment, "input_cost_per_token": 0.5}
     router = Router(model_list=[entry], num_retries=0)
@@ -618,8 +614,8 @@ def test_streams_router_registry(*, sync: bool) -> None:
         router.completion(CHAT, PROMPT, mock_response="ok", **rates)
     else:
         asyncio.run(router.acompletion(CHAT, PROMPT, mock_response="ok", **rates))
-    rows = asyncio.run(final_usage("betterlite", entry, HI, {}))
-    assert [row["cost"] for row in rows] == pytest.approx((2.8, 2.8))
+    assert routed_cost(router, CHAT) == pytest.approx(2.8)
+    assert routed_cost(Router(model_list=[entry]), CHAT) == pytest.approx(4.4)
     shared = asyncio.run(final_usage("betterlite", None, HI, {"model": model}))
     assert [row["cost"] for row in shared] == pytest.approx((1.0, 1.0))
 
@@ -629,17 +625,21 @@ def test_streams_raised_prices(*, sync: bool) -> None:
     entry: dict[str, JsonValue] = {**ROUTED, "model_info": info}
     router = Router(model_list=[entry], num_retries=0)
     rates: dict[str, CallValue] = {"input_cost_per_token": 0.1, "output_cost_per_token": 0.2}
+    error = RateLimitError("slow down", "openai", CHAT)
     if sync:
         with pytest.raises(RateLimitError):
             router.completion(CHAT, PROMPT, mock_response="litellm.RateLimitError", **rates)
     else:
-        error = RateLimitError("slow down", "openai", CHAT)
         with pytest.raises(RateLimitError):
             asyncio.run(router.acompletion(CHAT, PROMPT, mock_response=error, **rates))
-    with pytest.raises(RateLimitError):
-        router.completion("no-such-group", PROMPT, mock_response="litellm.RateLimitError", **rates)
-    rows = asyncio.run(final_usage("betterlite", entry, HI, {}))
-    assert [row["cost"] for row in rows] == pytest.approx((1.0, 1.0))
+    missing = "no-such-group"
+    with pytest.raises(BadRequestError) as failure:
+        router.completion(missing, PROMPT, mock_response="litellm.RateLimitError", **rates)
+    with pytest.raises(BadRequestError) as async_failure:
+        asyncio.run(router.acompletion(missing, PROMPT, mock_response=error, **rates))
+    assert async_failure.value.status_code == failure.value.status_code == HTTPStatus.BAD_REQUEST
+    assert routed_cost(router, CHAT) == pytest.approx(1.0)
+    assert routed_cost(Router(model_list=[entry]), CHAT) == pytest.approx(4.2)
     direct = asyncio.run(final_usage("betterlite", None, HI, {"model": STREAM_MODEL}))
     assert [row["cost"] for row in direct] == pytest.approx((0.00003, 0.00003))
 
@@ -653,8 +653,8 @@ def test_streams_foreign_error() -> None:
             CHAT, PROMPT, mock_response=error, input_cost_per_token=0.1, output_cost_per_token=0.2,
         ))
     assert raised.value is error
-    rows = asyncio.run(final_usage("betterlite", entry, HI, {}))
-    assert [row["cost"] for row in rows] == pytest.approx((1.0, 1.0))
+    assert routed_cost(router, CHAT) == pytest.approx(1.0)
+    assert routed_cost(Router(model_list=[entry]), CHAT) == pytest.approx(1.1)
 
 def test_streams_deployed_tools() -> None:
     params: dict[str, JsonValue] = {

@@ -7,20 +7,24 @@ from contextlib import contextmanager
 from typing import Final, Protocol, TypedDict, runtime_checkable
 
 import pytest
-from completion_server import OPENAI, CallArgument, LiteLLMSync
+from completion_server import OPENAI, CallArgument, LiteLLMSync, stream_response
 from pydantic import InstanceOf, JsonValue, TypeAdapter
 from test_completion import (
     MESSAGES,
     NO_TIMEOUT,
     OPENAI_API_ERROR,
+    STREAM_MODEL,
     RatelimitedError,
     SerializedChunk,
 )
 
+from betterlite import Router
 from betterlite._completion.arguments import JSON, CallValue
 from betterlite._completion.completion import settle_outcome
+from betterlite._router.calls import RouterStream
 from betterlite.exceptions import BadRequestError, RateLimitError, Timeout
-from betterlite.main import completion
+from betterlite.main import acompletion, completion
+from betterlite.types.utils import ModelResponseStream, Usage
 
 HI: Final[dict[str, JsonValue]] = {"choices": [{"delta": {"content": "hi"}}]}
 
@@ -225,3 +229,53 @@ def test_timeout_tier_limits(*, nested: bool) -> None:
             mock_timeout=True, tiered_pricing=None if nested else tiers, model_info=info,
             input_cost_per_token=0.1, output_cost_per_token=0.2,
         )
+
+
+def hidden_usage(chunk: ModelResponseStream) -> Usage:
+    match chunk["_hidden_params"]:
+        case {"usage": Usage() as counts}:
+            return counts
+        case object():
+            raise AssertionError("expected a hidden Usage model")
+
+def check_preliminary_usage(finish: ModelResponseStream) -> None:
+    initial = hidden_usage(finish)
+    tokens = [initial.prompt_tokens, initial.completion_tokens, initial.total_tokens]
+    assert tokens == [21, 13, 34]
+    assert initial.get("cost") is None
+    assert initial.completion_tokens_details is None
+
+async def finished_mock(mock: ModelResponseStream) -> ModelResponseStream:
+    result = await acompletion(STREAM_MODEL, PROMPT, stream=True, mock_response=mock)
+    stream = stream_response(result)
+    finish = await anext(stream)
+    check_preliminary_usage(finish)
+    assert await anext(stream, None) is None
+    return finish
+
+def test_unknown_reported_model() -> None:
+    model = "openai/gpt-4o-2024-08-06"
+    options: dict[str, CallArgument] = {"model": model}
+    completion(
+        model, MESSAGES, mock_response="ok", input_cost_per_token=0.1, output_cost_per_token=0.2,
+        search_context_cost_per_query={"search_context_size_medium": 0.4},
+    )
+    notes: list[JsonValue] = [{"type": "url_citation"}]
+    cited: list[JsonValue] = [{"delta": {"content": "hi", "annotations": notes}}]
+    for choices, cost in ((HI["choices"], 1.0), (cited, 1.4)):
+        data: dict[str, JsonValue] = {**COUNTED, "model": "custom", "choices": choices}
+        rows = asyncio.run(final_usage("betterlite", None, data, options))
+        assert [row["cost"] for row in rows] == pytest.approx((cost, cost))
+
+
+def routed_cost(router: Router, group: str) -> float:
+    mock = ModelResponseStream(choices=[{"delta": {"content": "hi"}}], usage=COUNTS)
+    result = router.completion(
+        group, MESSAGES, stream=True, mock_response=mock, stream_options={"include_usage": True},
+    )
+    match result:
+        case RouterStream():
+            final = list(result)[-1]
+            return CLOSING.validate_json(final.model_dump_json())["usage"]["cost"]
+        case object():
+            raise AssertionError("expected a stream")

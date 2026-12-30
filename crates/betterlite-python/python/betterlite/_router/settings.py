@@ -110,12 +110,14 @@ class RouterOptions(TypedDict, closed=True):
     provider_budget_config: dict[str, JsonValue] | None
     alerting_config: models.AlertingConfig | None
 
+
 def fallback_list(
     default: list[JsonValue], supplied: list[JsonValue], configured: list[JsonValue] | None
 ) -> list[JsonValue]:
     # Only the omitted argument inherits the global list. A caller can explicitly pass [].
     rows = configured if supplied is default else supplied
     return Omitted() if rows is None else deepcopy(rows)
+
 
 def timeouts(timeout: float | None) -> tuple[float, float | None, float | None, float | None]:
     configured: float | None = betterlite.request_timeout

@@ -768,9 +768,10 @@ def test_mock_provider_charges(
 
 async def rated_cost(
     *, sync: bool, rates: tuple[float | None, float | None] = (None, None), router: bool = False,
+    reported: str | None = None,
 ) -> JsonValue:
     choices: list[JsonValue] = [{"delta": {"content": "hi"}}]
-    mock = ModelResponseStream(choices=choices)
+    mock = ModelResponseStream(choices=choices, model=reported)
     options: dict[str, JsonValue] = {"include_usage": True}
     info: dict[str, JsonValue] = {"id": "isolated", "input_cost_per_token": 0.3}
     info["output_cost_per_token"] = 0.4
@@ -801,6 +802,7 @@ def test_mock_token_rates() -> None:
         assert asyncio.run(rated_cost(sync=True)) == pytest.approx(0.00003)
         assert asyncio.run(rated_cost(sync=True, rates=(0.1, 0.2))) == pytest.approx(1.0)
         assert asyncio.run(rated_cost(sync=False)) == pytest.approx(1.0)
+        assert asyncio.run(rated_cost(sync=True, reported="custom")) == pytest.approx(1.0)
         assert asyncio.run(rated_cost(sync=False, rates=(0.5, None))) == pytest.approx(1.0)
         assert asyncio.run(rated_cost(sync=True, rates=(None, 0.5))) == pytest.approx(1.0)
         assert asyncio.run(rated_cost(sync=True, router=True)) == pytest.approx(2.8)
