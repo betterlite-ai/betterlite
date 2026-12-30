@@ -38,6 +38,13 @@ description: |-
   separately and publish only those rows and their tools.
 scope:
   paths:
+    - "crates/betterlite-server-ops/src/server_registries/mcp.rs"
+    - "crates/betterlite-server-ops/src/server_registries/mcp/tests/**"
+    - "crates/betterlite-mcp/src/tool_registry/registry.rs"
+    - "crates/betterlite-server-ops/src/server_registries/mcp/admin.rs"
+    - "crates/betterlite-server-ops/src/server_registries/mcp/parts.rs"
+    - "crates/betterlite-mcp/src/registry_reload/reload.rs"
+    - "crates/betterlite-mcp/src/registry_reload/registration.rs"
     - crates/betterlite-mcp/src/registry_reload/cleanup.rs
     - crates/betterlite-mcp/src/registry_reload/owners.rs
     - crates/betterlite-mcp/src/registry_reload/ports.rs
@@ -139,11 +146,14 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
+  - "B10710 owns three more reload ordering cases: a failed first registration keeps its place in the configured handler map, successive publications tell a new exact claim from an earlier bare claim of the same server, and a relabel that turns an exact claim bare retires it and replays the surviving claims in registration order."
+  - "Tool-name prefix selection and reservation across reloads (reuse of a vacated prefix within one load, overlapping loads that choose from separate snapshots) and OAuth2 discovery state across staging and publication (resetting live slots while the replacement is only staged, delayed responses from the previous server, one attempt per accepted definition): B10710. This task keeps main's behavior there."
+  - "Races between overlapping or concurrent reloads: handler publication order against configured-server visibility and owner reconciliation, an older load republishing handlers after a replacement retired them, and DCR hydration write-back racing a replacement: B10712. This task keeps main's behavior there."
   - B10660 owns REST dispatch, discovery, logging and authorization. Keep their contracts and the shared owner store intact.
   - Leave OpenAPI parsing, short prefix hashing and database schemas unchanged.
 pitfalls:
   - A display label can be shared, and a bare operation name can equal another handler's full name.
   - Capture surviving ownership before cleanup removes mappings matching a secondary name.
   - Reuse operation_spec and the database fixture in mcp/tests.rs. The registry_reload test files are included directly into registry_reload::tests.
-budget: {max_changed_lines: 700, max_new_expects: 0}
+budget: {max_changed_lines: 760, max_new_expects: 0}
 review_level: security
