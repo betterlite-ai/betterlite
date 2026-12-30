@@ -167,7 +167,7 @@ pub(super) async fn open(
     output: Output,
 ) -> Answer {
     if !prepared.request.acompletion && !output.complete {
-        let answer = stream::open(session, deployment, prepared, true)
+        let answer = stream::open(session, deployment, prepared)
             .await
             .map_err(|failure| GenericError::from(*failure.0))?;
         return Ok(GenericOutcome::Json(convert(&answer)?));

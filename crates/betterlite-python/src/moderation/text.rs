@@ -203,7 +203,7 @@ async fn sent_text(
     let flag = transport.request.optional_params.get("stream");
     if flag.is_some_and(|value| value.as_bool() == Some(true)) {
         transport.request.acompletion = asynchronous;
-        return stream::open(session, deployment, transport, false).await;
+        return stream::open(session, deployment, transport).await;
     }
     let mut logger = TracingCompletionLog;
     let answer = session

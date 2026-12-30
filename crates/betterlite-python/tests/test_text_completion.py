@@ -84,24 +84,20 @@ AUTH_BODY: Final[dict[str, JsonValue]] = {
 
 BODY: Final[TypeAdapter[dict[str, JsonValue]]] = TypeAdapter(dict[str, JsonValue])
 
-
 class RecordedCall(TypedDict):
     path: str
     headers: dict[str, str]
     body: dict[str, JsonValue]
-
 
 class ChoiceView(TypedDict):
     index: int
     text: str | None
     finish_reason: str | None
 
-
 class UsageView(TypedDict):
     prompt_tokens: int
     completion_tokens: int
     total_tokens: int
-
 
 class ResponseView(TypedDict):
     object: str
@@ -109,28 +105,22 @@ class ResponseView(TypedDict):
     choices: list[ChoiceView]
     usage: UsageView | None
 
-
 VIEW: Final[TypeAdapter[ResponseView]] = TypeAdapter(ResponseView)
 STREAM: Final[TypeAdapter[TextCompletionStreamWrapper]] = TypeAdapter(
     InstanceOf[TextCompletionStreamWrapper]
 )
 
-
 class ReferenceCall(Protocol):
     def __call__(self, *args: JsonValue, **kwargs: JsonValue) -> JsonValue: ...
 
-
 class ReferenceModule(Protocol):
     def __getattr__(self, name: str) -> ReferenceCall: ...
-
 
 class DefaultView(Protocol):
     @property
     def default(self) -> JsonValue: ...
 
-
 REFERENCE: ReferenceModule = importlib.import_module("litellm")
-
 
 def parameter_rows(signature: inspect.Signature) -> list[tuple[str, str, str]]:
     rows: list[tuple[str, str, str]] = []
@@ -139,14 +129,12 @@ def parameter_rows(signature: inspect.Signature) -> list[tuple[str, str, str]]:
         rows.append((parameter.name, parameter.kind.name, repr(default.default)))
     return rows
 
-
 def one_text(value: JsonValue) -> str:
     match value:
         case str():
             return value
         case object():
             return ""
-
 
 def is_token(value: JsonValue) -> bool:
     match value:
@@ -155,14 +143,12 @@ def is_token(value: JsonValue) -> bool:
         case str() | float() | None | list() | dict():
             return False
 
-
 def is_token_list(value: JsonValue) -> bool:
     match value:
         case [first, *_] if is_token(first):
             return True
         case bool() | int() | float() | str() | None | list() | dict():
             return False
-
 
 def list_prompts(items: list[JsonValue]) -> list[str]:
     match items:
@@ -172,7 +158,6 @@ def list_prompts(items: list[JsonValue]) -> list[str]:
             return [TOKENS_TEXT]
         case [*_]:
             return [one_text(item) for item in items]
-
 
 # the prompt as the wire carries it: a string, one per prompt, or one token prompt
 def prompt_texts(value: JsonValue) -> list[str]:
@@ -184,7 +169,6 @@ def prompt_texts(value: JsonValue) -> list[str]:
         case bool() | int() | float() | None | dict():
             return []
 
-
 def text_frame(index: int, text: str, finish_reason: str | None) -> dict[str, JsonValue]:
     choice: dict[str, JsonValue] = {
         "index": index, "text": text, "finish_reason": finish_reason, "logprobs": None,
@@ -194,14 +178,12 @@ def text_frame(index: int, text: str, finish_reason: str | None) -> dict[str, Js
         "choices": [choice],
     }
 
-
 def usage_frame() -> dict[str, JsonValue]:
     return {
         "id": COMPLETION_ID, "object": "text_completion", "created": CREATED, "model": TEXT_MODEL,
         "choices": [],
         "usage": USAGE,
     }
-
 
 def chat_frame(content: str | None, finish_reason: str | None) -> dict[str, JsonValue]:
     delta: dict[str, JsonValue] = {} if content is None else {"content": content}
@@ -212,7 +194,6 @@ def chat_frame(content: str | None, finish_reason: str | None) -> dict[str, Json
         "id": CHAT_ID, "object": "chat.completion.chunk", "created": CREATED, "model": CHAT_MODEL,
         "choices": [choice],
     }
-
 
 class TextServer(ThreadingHTTPServer):
     daemon_threads = True
@@ -239,7 +220,6 @@ class TextServer(ThreadingHTTPServer):
         self.shutdown()
         self.server_close()
         self.thread.join()
-
 
 class TextHandler(BaseHTTPRequestHandler):
     owner: ClassVar[TextServer]
@@ -346,7 +326,6 @@ class TextHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(encoded)
 
-
 def header_of(call: RecordedCall, name: str) -> str | None:
     lowered = name.lower()
     for header, value in call["headers"].items():
@@ -354,11 +333,9 @@ def header_of(call: RecordedCall, name: str) -> str | None:
             return value
     return None
 
-
 def view_of(response: TextCompletionResponse) -> ResponseView:
     dumped = response.model_dump()
     return VIEW.validate_python(dumped)
-
 
 def answer_of(
     outcome: TextCompletionResponse | TextCompletionStreamWrapper,
@@ -369,22 +346,18 @@ def answer_of(
         case TextCompletionStreamWrapper():
             raise AssertionError("a buffered call answered a stream")
 
-
 def chunk_views(stream: TextCompletionStreamWrapper) -> list[ResponseView]:
     chunks = [chunk.model_dump() for chunk in stream]
     return [VIEW.validate_python(chunk) for chunk in chunks]
-
 
 def first_choice(view: ResponseView) -> ChoiceView:
     choices = view.get("choices")
     assert choices is not None
     return choices[0]
 
-
 async def async_texts_of(stream: TextCompletionStreamWrapper) -> list[ResponseView]:
     chunks = [chunk.model_dump() async for chunk in stream]
     return [VIEW.validate_python(chunk) for chunk in chunks]
-
 
 # one server and one recorded call per request: the answer arrives as the kind the call asked for
 def requested(
@@ -404,7 +377,6 @@ def requested(
     if stream is True:
         return chunk_views(STREAM.validate_python(outcome)), call
     return [view_of(answer_of(outcome))], call
-
 
 def test_signature_matches_litellm() -> None:
     assert parameter_rows(inspect.signature(text_completion)) == parameter_rows(
@@ -829,10 +801,15 @@ NAMES: Final[dict[bool, tuple[str | None, str | None]]] = {
 }
 
 def opened_stream(
-    server: TextServer, call: StreamCall, *, asynchronous: bool
+    server: TextServer, call: StreamCall, *, asynchronous: bool, routed: bool = False,
 ) -> TextCompletionStreamWrapper:
-    call["api_base"] = server.url
     call.setdefault("api_key", GOOD_KEY)
+    if routed:
+        params = {"model": call.pop("model", None), "api_key": call.pop("api_key")}
+        params["api_base"] = server.url
+        router = Router(model_list=[{"model_name": "text", "litellm_params": params}], num_retries=0)
+        return STREAM.validate_python(router.text_completion("text", "hi", stream=True, **call))
+    call["api_base"] = server.url
     if asynchronous:
         outcome = asyncio.run(atext_completion(prompt="hi", stream=True, **call))
         return STREAM.validate_python(outcome)
@@ -917,16 +894,17 @@ def test_async_text_engine_error(message: str, expected: type[Exception], status
 class ProviderHeaders(Protocol):
     litellm_response_headers: Headers
 
-@pytest.mark.parametrize(("asynchronous", "requested"), [
-    (False, OPENAI_TEXT), (True, OPENAI_TEXT), (True, None),
+@pytest.mark.parametrize(("asynchronous", "requested", "routed"), [
+    (False, OPENAI_TEXT, False), (False, OPENAI_TEXT, True), (True, OPENAI_TEXT, False),
+    (True, None, False),
 ])
 def test_text_open_headers(
-    policy_server: TextServer, requested: str | None, *, asynchronous: bool,
+    policy_server: TextServer, requested: str | None, *, asynchronous: bool, routed: bool,
 ) -> None:
     call: StreamCall = {"model": requested, "api_key": BAD_KEY}
     if requested is None:
         call["engine"] = TOGETHER_MODEL
-    stream = opened_stream(policy_server, call, asynchronous=asynchronous)
+    stream = opened_stream(policy_server, call, asynchronous=asynchronous, routed=routed)
     model, provider = (requested, None) if asynchronous else NAMES[False]
     assert (stream.model, stream.custom_llm_provider) == (model, provider)
     with pytest.raises(AuthenticationError) as raised:
@@ -986,14 +964,15 @@ def test_router_text_before_error() -> None:
         assert next(stream, None) is None
         assert server.calls[0]["body"]["model"] == "model"
 
-@pytest.mark.parametrize(("asynchronous", "expected"), [
-    (False, InternalServerError), (True, APIConnectionError),
+@pytest.mark.parametrize(("asynchronous", "routed", "expected"), [
+    (False, False, InternalServerError), (False, True, InternalServerError),
+    (True, False, APIConnectionError),
 ])
 def test_text_keyword_failure(
-    policy_server: TextServer, expected: type[Exception], *, asynchronous: bool,
+    policy_server: TextServer, expected: type[Exception], *, asynchronous: bool, routed: bool,
 ) -> None:
     call: StreamCall = {"model": OPENAI_TEXT, "max_completion_tokens": 2}
     call["allowed_openai_params"] = ["max_completion_tokens"]
-    stream = opened_stream(policy_server, call, asynchronous=asynchronous)
+    stream = opened_stream(policy_server, call, asynchronous=asynchronous, routed=routed)
     assert_failure(stream, expected, CONNECTION_STATUS, asynchronous=asynchronous)
     assert not policy_server.calls

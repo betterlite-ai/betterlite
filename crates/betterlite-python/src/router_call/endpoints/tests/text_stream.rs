@@ -783,7 +783,7 @@ fn text_open_error(name: &str, model: &str, address: SocketAddr) -> super::Nativ
         assert_eq!(runtime.block_on(stream.next_chunk()).unwrap(), None);
         failed
     } else {
-        failure(name, args)
+        return blocking_open_error(args);
     };
     super::NativeErrorPayload::from_generic_error(&error)
 }

@@ -176,7 +176,6 @@ pub(crate) async fn open(
     session: &TextSession,
     deployment: &ChatDeployment,
     transport: PreparedText,
-    routed: bool,
 ) -> Result<TextAnswer, CallFailure> {
     let (model, provider) = wrapper(deployment, transport.request.acompletion);
     let facts = &CallFacts {
@@ -196,7 +195,7 @@ pub(crate) async fn open(
         named: facts,
         redactor,
     };
-    let (chunks, error) = reader.receive(pending, routed).await?;
+    let (chunks, error) = reader.receive(pending).await?;
     Ok(TextAnswer::Chunks {
         chunks,
         model,
@@ -217,20 +216,15 @@ impl Reader<'_> {
     async fn receive(
         &self,
         pending: http::PendingStream,
-        routed: bool,
     ) -> Result<(Vec<String>, Option<Box<NativeTextErrorPayload>>), CallFailure> {
-        let (mapped, payload) = match timeout(self.deadline, pending).await {
+        let payload = match timeout(self.deadline, pending).await {
             Ok(Ok(stream)) => return collect_stream(stream, self.named, self).await,
-            Ok(Err(failure)) => refused(failure, self.named, self.redactor),
+            Ok(Err(failure)) => refused(failure, self.named, self.redactor).1,
             Err(_elapsed) => {
                 let expired = self.timed_out("Request timed out.".to_owned());
-                let payload = NativeTextErrorPayload::from_class(&expired.0);
-                (expired, Box::new(payload))
+                Box::new(NativeTextErrorPayload::from_class(&expired.0))
             }
         };
-        if routed {
-            return Err(mapped);
-        }
         Ok((Vec::new(), Some(payload)))
     }
 

@@ -815,5 +815,33 @@ async fn endpoint_text_stream_open_wait(#[values(false, true)] asynchronous: boo
     assert!(items.next().unwrap().contains(r#""content":"i""#));
 }
 
+// A blocking stream's opening failure comes back inside the chunks wire.
+fn blocking_open_error(args: RequestMap) -> super::NativeErrorPayload {
+    let Ok(GenericOutcome::Json(body)) = dispatch("text_completion", args) else {
+        panic!("expected the blocking chunks wire")
+    };
+    assert_eq!(object_field(&body, "chunks"), Some(&Json::List(Vec::new())));
+    let error = object_field(&body, "error").unwrap();
+    let text = |key: &str| {
+        object_field(error, key)
+            .and_then(as_text)
+            .map(str::to_owned)
+    };
+    let fields = object_field(error, "response_headers");
+    super::NativeErrorPayload {
+        kind: text("type").unwrap(),
+        message: text("message").unwrap(),
+        status_code: object_field(error, "status_code").map(|code| convert(code).unwrap()),
+        llm_provider: text("llm_provider"),
+        model: text("model"),
+        body: object_field(error, "body").cloned(),
+        sdk_body: None,
+        headers: BTreeMap::new(),
+        response_headers: fields.map(|headers| convert(headers).unwrap()),
+        num_retries: None,
+        max_retries: None,
+    }
+}
+
 #[path = "../provider/text_options/tests.rs"]
 mod text;
