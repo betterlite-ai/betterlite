@@ -38,6 +38,8 @@ description: |-
 scope:
   paths:
     - crates/betterlite-python/src/moderation/text.rs
+    - crates/betterlite-python/src/moderation/text/stream.rs
+    - crates/betterlite-python/python/betterlite/exceptions/_server.py
     - crates/betterlite-python/src/moderation/text/tests.rs
     - crates/betterlite-python/src/router_call/endpoints/provider/text_stream.rs
     - crates/betterlite-python/src/router_call/endpoints/provider/text_stream/tests.rs
@@ -167,5 +169,5 @@ pitfalls:
   - Several scoped files are near their line limits. Reuse the existing fixtures and consolidate repeated assertions.
 review_level: standard
 budget:
-  max_changed_lines: 350
+  max_changed_lines: 450
   max_new_expects: 0
