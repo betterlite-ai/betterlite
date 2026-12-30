@@ -336,11 +336,8 @@ async fn eden_gateway_projects_buffered_provider_cost() {
 
 // the reply goes once whole through the mock upstream and once in the given reads, and the downstream parser takes each relayed chunk as it comes
 async fn eden_frames(reads: &[&str]) -> Vec<Vec<u8>> {
-    let response = reply(
-        "200 OK",
-        &[("content-type", "text/event-stream")],
-        &reads.concat(),
-    );
+    let headers = [("content-type", "text/event-stream")];
+    let response = reply("200 OK", &headers, &reads.concat());
     let upstream = serve(response, Duration::ZERO).unwrap();
     let mut row = deployment();
     row.api_base = format!("http://{}/v3", upstream.address);
@@ -362,17 +359,16 @@ async fn eden_frames(reads: &[&str]) -> Vec<Vec<u8>> {
         .iter()
         .map(|read| Ok(read.as_bytes().to_vec()))
         .collect();
-    let relayed = with_cost(StreamResponse::from_stream(
-        head,
-        lease,
-        stream::iter(parts),
-    ));
+    let source = StreamResponse::from_stream(head, lease, stream::iter(parts));
+    let relayed = with_cost(source);
     let split: Vec<Vec<u8>> = relayed.body_stream().try_collect().await.unwrap();
     assert_eq!(split.concat(), whole.concat());
     let mut downstream = SseParser::default();
     let mut frames = Vec::new();
     for chunk in &split {
-        frames.extend(downstream.push(chunk).unwrap());
+        let events = downstream.push(chunk).unwrap();
+        assert_eq!(events.len(), 1);
+        frames.extend(events);
     }
     frames
 }

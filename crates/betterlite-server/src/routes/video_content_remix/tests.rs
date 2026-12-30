@@ -966,7 +966,7 @@ async fn eden_chat_stream_cost(
         .unwrap();
     let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let body = to_bytes(response.into_body(), 16_384).await.unwrap();
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let frames: Vec<JsonValue> = SseParser::default()
         .push(&body)
         .unwrap()

@@ -979,10 +979,10 @@ async fn assert_eden_audio(response: Response, kind: EdenAudio) {
         return;
     }
     if let EdenAudio::Embedded(status) = kind {
-        let throttled = (status == 429).then_some("throttling_error");
+        let expected = JsonValue::from((status == 429).then_some("throttling_error"));
         assert_eq!(response.status().as_u16(), status);
         let error = body_json(response).await;
-        assert_eq!(error["error"]["type"].as_str(), throttled);
+        assert_eq!(error.pointer("/error/type"), Some(&expected));
         return;
     }
     assert_eq!(response.status(), StatusCode::OK);
