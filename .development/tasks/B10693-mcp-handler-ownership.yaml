@@ -155,5 +155,5 @@ pitfalls:
   - A display label can be shared, and a bare operation name can equal another handler's full name.
   - Capture surviving ownership before cleanup removes mappings matching a secondary name.
   - Reuse operation_spec and the database fixture in mcp/tests.rs. The registry_reload test files are included directly into registry_reload::tests.
-budget: {max_changed_lines: 700, max_new_expects: 0}
+budget: {max_changed_lines: 760, max_new_expects: 0}
 review_level: security
