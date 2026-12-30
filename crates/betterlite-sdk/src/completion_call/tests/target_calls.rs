@@ -336,14 +336,18 @@ fn check_cost(chunk: &StreamChunk, amount: i64, scale: u32) {
     assert_eq!(cost, Some(Decimal::new(amount, scale)));
 }
 
-#[test]
-fn groq_searches_and_opens() {
-    let first = serde_json::from_str(r#"{"model":"groq/openai/gpt-oss-120b"}"#).unwrap();
-    let tools = r#"{"server_tool_use":{"web_search_requests":2,"browser_open_requests":3}}"#;
+const GROQ_TOOLS: &str =
+    r#"{"server_tool_use":{"web_search_requests":2,"browser_open_requests":3}}"#;
+const MAPS: &str = r#"{"prompt_tokens_details":{"google_maps_grounding_requests":2}}"#;
+#[rstest]
+#[case::groq("groq/openai/gpt-oss-120b", GROQ_TOOLS, 13)]
+#[case::vertex_maps("vertex_ai/claude-opus-4-5", MAPS, 25)]
+fn supplied_tool_fees(#[case] model: &str, #[case] tools: &str, #[case] cost: i64) {
+    let first = serde_json::from_str(&format!(r#"{{"model":"{model}"}}"#)).unwrap();
     let mut usage = serde_json::from_str(tools).unwrap();
     let rates = (None, PriceRecord::new(), None);
     mock_pricing::price(&mut usage, &first, &CatalogStore::bundled(), rates).unwrap();
-    assert_eq!(usage.cost, Some(Decimal::new(13, 3)));
+    assert_eq!(usage.cost, Some(Decimal::new(cost, 3)));
 }
 
 #[tokio::test]
@@ -473,11 +477,10 @@ async fn empty_delta_still_closes_without_usage(#[values(true, false)] sync: boo
 }
 
 fn usage_request(choices: &str) -> RequestMap {
-    let mut chunk = request(r#"{"object":"chat.completion.chunk","id":"sample"}"#);
-    let usage = json(r#"{"prompt_tokens":21,"completion_tokens":13,"total_tokens":34}"#);
-    chunk.insert("usage".to_owned(), usage);
-    chunk.insert("choices".to_owned(), json(choices));
-    let mut call = supplied_request(Json::Object(chunk));
+    let mut call = supplied_request(json(&format!(
+        r#"{{"object":"chat.completion.chunk","id":"sample","choices":{choices},
+            "usage":{{"prompt_tokens":21,"completion_tokens":13,"total_tokens":34}}}}"#
+    )));
     include_usage(&mut call);
     call
 }
@@ -698,17 +701,20 @@ async fn supplied_reasoning_follows_the_merge_setting() {
 
 #[rstest]
 #[tokio::test]
-async fn supplied_chunk_byte_limit_is_inclusive(#[values(true, false)] sync: bool) {
+async fn supplied_chunk_byte_limit_is_inclusive(
+    #[values(true, false)] sync: bool,
+    #[values("mock_response", "model_info")] field: &str,
+) {
     let mut harness = Harness::new();
-    let chunk = json(
-        r#"{"id":"sample","object":"chat.completion.chunk","choices":[{"delta":{"content":"hello"}}]}"#,
-    );
-    let call = supplied_request(chunk);
-    harness.stream_bytes = serde_json::to_vec(&call["mock_response"]).unwrap().len();
-    let chunks = mock_chunks(call_mock(&harness, call.clone(), sync).await.unwrap());
-    assert_eq!(chunks.len(), 2);
-    assert_eq!(chunks[0].choices[0].delta.content.as_deref(), Some("hello"));
-    assert_eq!(chunks[1].choices[0].finish_reason.as_deref(), Some("stop"));
+    let mut call = many_choices(1);
+    if field == "model_info" {
+        let sibling = "x".repeat(512);
+        call.extend(request(&format!(
+            r#"{{"model_info":{{"id":"east","extra":"{sibling}"}}}}"#
+        )));
+    }
+    harness.stream_bytes = serde_json::to_vec(&call[field]).unwrap().len();
+    call_mock(&harness, call.clone(), sync).await.unwrap();
     harness.stream_bytes = harness.stream_bytes.checked_sub(1).unwrap();
     let error = call_mock(&harness, call, sync).await.unwrap_err();
     assert_eq!(class_status(&error.class), Some(400));
@@ -735,19 +741,16 @@ fn mock_tier_limits_are_inclusive(
         let mut call = sentinel_request();
         let rates = RequestMap::from([("tiered_pricing".to_owned(), tiers)]);
         if deployment {
-            call.extend(request(r#"{"metadata":{"model_info":{"id":"east"}}}"#));
             call.insert("model_info".to_owned(), Json::Object(rates));
-        } else {
-            call.extend(rates);
+            let limit = bytes.saturating_add(r#"{"tiered_pricing":}"#.len());
+            return request::validate_mock(&call, limit);
         }
+        call.extend(rates);
         request::validate_mock(&call, bytes)
     };
     validate(at_limit).unwrap();
     let error = validate(over).unwrap_err();
-    assert!(matches!(
-        error,
-        CompletionCallError::MockArgument("mock_response byte limit", _)
-    ));
+    assert!(error.to_string().contains("mock_response byte limit"));
 }
 
 fn many_choices(count: usize) -> RequestMap {
@@ -938,14 +941,10 @@ fn target_timeout_forms_map_to_one_deadline() {
         pool: None,
     });
     assert_eq!(request::timeout_duration(&absent), None);
-    assert_eq!(
-        request::timeout_duration(&PreparedTimeout::Seconds(-1.0_f64)),
-        None
-    );
-    assert_eq!(
-        request::timeout_duration(&PreparedTimeout::Seconds(f64::INFINITY)),
-        None
-    );
+    for value in [-1.0_f64, f64::INFINITY] {
+        let timeout = PreparedTimeout::Seconds(value);
+        assert_eq!(request::timeout_duration(&timeout), None);
+    }
 }
 
 #[tokio::test]

@@ -1,6 +1,6 @@
 task: B10663
 deviations:
   - what: Streaming mock chunks allow up to 128 choices, and each tier list allows up to 128 tiers and 64 KiB.
-    why: The mock path bounds the data it serializes, decodes and assembles, subject to the request byte limit.
+    why: The mock path applies the request byte limit to supplied chunks and model_info before SDK preparation.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L7425-L7427
 kept_bugs: []

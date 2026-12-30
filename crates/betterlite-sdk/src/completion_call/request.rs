@@ -39,14 +39,15 @@ const MAX_TIER_BYTES: usize = 64 * 1024;
 fn validate_mock_sizes(request: &RequestMap, body: &Json, bytes: usize) -> serde_json::Result<()> {
     let check = |data: &Json, limit| serde_json::to_writer(Vec::new().limit(limit).writer(), data);
     check(body, bytes)?;
-    let sources = once(request).chain(request.get("model_info").and_then(object));
+    let model_info = request.get("model_info");
+    let sources = once(request).chain(model_info.and_then(object));
     for tiers in sources.filter_map(|source| source.get("tiered_pricing")) {
         if list(tiers).is_some_and(|rows| rows.len() > MAX_MOCK_TIERS) {
             return Err(serde_json::Error::custom("too many pricing tiers"));
         }
         check(tiers, bytes.min(MAX_TIER_BYTES))?;
     }
-    Ok(())
+    model_info.map_or(Ok(()), |info| check(info, bytes))
 }
 pub(super) fn validate_mock(request: &RequestMap, bytes: usize) -> Result<(), CompletionCallError> {
     if matches!(request.get("stream"), Some(Json::Bool(true)))

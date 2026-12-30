@@ -65,21 +65,21 @@ fn tool_charges(usage: &Usage, entry: &CatalogEntry, mut amount: Decimal) -> Cha
         let fee = web_search_cost(calls.as_ref(), costs).map_err(|_error| CostError::Overflow)?;
         return amount.checked_add(fee).ok_or(CostError::Overflow);
     }
-    let google = name == "gemini"
-        || (name.starts_with("vertex_ai") && !entry.name.to_ascii_lowercase().contains("claude"));
+    let maps = name == "gemini" || name.starts_with("vertex_ai");
+    let google = maps && !entry.name.to_ascii_lowercase().contains("claude");
     let per_query = meta.web_search_billing_unit == Some(Unit::PerQuery);
-    let limit = if google && !per_query { 1 } else { i64::MAX };
-    let details = usage.prompt_tokens_details.as_ref().filter(|_| google);
+    let details = usage.prompt_tokens_details.as_ref().filter(|_| maps);
     let search = details.and_then(|data| data.web_search_requests);
     let tool = Option::as_ref(&usage.server_tool_use).and_then(|op| op.web_search_requests);
-    let web = search.filter(|count| *count > 0).or(tool);
-    let maps = details.and_then(|data| data.google_maps_grounding_requests);
+    let web = search.filter(|count| google && *count > 0).or(tool);
+    let map_queries = details.and_then(|data| data.google_maps_grounding_requests);
     let rate = costs.and_then(|cost| cost.search_context_size_medium);
     let maps_rate = entry.prices.values.other.google_maps_query;
     let web_price = rate.unwrap_or_else(|| Decimal::new(if google { 35 } else { 0 }, 3));
     let maps_price = maps_rate.unwrap_or_else(|| Decimal::new(if per_query { 14 } else { 25 }, 3));
-    for (requests, price) in [(web, web_price), (maps, maps_price)] {
-        let units = Decimal::from(requests.unwrap_or(0).clamp(0, limit));
+    for (count, price, grounded) in [(web, web_price, google), (map_queries, maps_price, true)] {
+        let limit = if grounded && !per_query { 1 } else { i64::MAX };
+        let units = Decimal::from(count.unwrap_or(0).clamp(0, limit));
         let fee = units.checked_mul(price).ok_or(CostError::Overflow)?;
         amount = amount.checked_add(fee).ok_or(CostError::Overflow)?;
     }

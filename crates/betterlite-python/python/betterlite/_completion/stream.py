@@ -156,7 +156,6 @@ class CustomStreamWrapper:
         wire = CHUNK.validate_json(text)
         if "usage" in wire:
             self._settle()
-        # The SDK seeds response_cost even on unpriced mock chunks.
         if "hidden_params" in wire and "response_cost" in wire["hidden_params"]:
             return self._mock_chunk(wire, first=first)
         chunk = chunk_from_wire(wire, first=first)
