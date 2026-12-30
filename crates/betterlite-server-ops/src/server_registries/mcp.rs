@@ -7,6 +7,7 @@ mod tests;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
+use std::vec::IntoIter;
 
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::mcp_env_values::StdioPolicy as ConfigStdioPolicy;
@@ -17,6 +18,7 @@ use betterlite_db::stored_cipher::DbCipher;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::user_url::validate::SystemResolver;
 use betterlite_mcp::config_loader::config::McpServerConfig;
+use betterlite_mcp::config_loader::error::ConfigError;
 use betterlite_mcp::config_loader::loader::ConfigLoader;
 use betterlite_mcp::credential_contracts::byok_cache::{
     BYOK_CREDENTIAL_CACHE_MAX_SIZE, BYOK_CREDENTIAL_CACHE_TTL_SECS, ByokCredentialCache,
@@ -26,11 +28,15 @@ use betterlite_mcp::dcr_hydration::DcrHydration;
 use betterlite_mcp::discovery_slots::clock::TokioClock;
 use betterlite_mcp::discovery_slots::settings::DiscoverySettings;
 use betterlite_mcp::oauth_metadata_cache::OAuthMetadataCache;
-use betterlite_mcp::registry::servers::SharedRegistry;
+use betterlite_mcp::registry::servers::{ServerRegistry, SharedRegistry};
 use betterlite_mcp::registry_reload::RegistryMutator;
-use betterlite_mcp::registry_reload::cleanup::ToolRoutingCleanup as _;
+use betterlite_mcp::registry_reload::cleanup::{
+    ConfigOrigin, ToolRoutingCleanup as _, server_names,
+};
 use betterlite_mcp::registry_reload::owners::ToolOwnerInitialization as _;
-use betterlite_mcp::registry_reload::ports::SharedToolOwners;
+use betterlite_mcp::registry_reload::ports::{
+    ServerRows, ServerTools, SharedToolOwners, ToolChange, ToolRegistrySink as _,
+};
 use betterlite_mcp::server_build::ServerBuilder;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
@@ -42,20 +48,20 @@ use tokio_util::task::TaskTracker;
 use self::error::McpRegistryError;
 use self::parts::{Collaborators, collaborators, prefix_policy, readers};
 use self::ports::{
-    DbClientStore, DbServerRows, DiscoveryInvalidator, HttpMetadataFetcher, InstructionsCacheCell,
-    McpSlots, RegistryToolSink, ToolListerCell,
+    DbClientStore, DiscoveryInvalidator, HttpMetadataFetcher, InstructionsCacheCell, McpSlots,
+    RegistryToolSink, ToolListerCell,
 };
 
 type McpBuilder<'registry> =
     ServerBuilder<'registry, DbCipher, HttpMetadataFetcher, ConfigStdioPolicy, McpSlots>;
-type McpMutator<'registry> = RegistryMutator<
+type McpMutator<'registry, Rows> = RegistryMutator<
     'registry,
     DbCipher,
     HttpMetadataFetcher,
     ConfigStdioPolicy,
     McpSlots,
     TokioClock,
-    DbServerRows,
+    Rows,
     DcrHydration<DbClientStore>,
     ToolListerCell,
     RegistryToolSink,
@@ -87,6 +93,16 @@ pub struct McpRegistry {
     pub slots: Arc<McpSlots>,
     pub prefixes: PrefixPolicy,
     pub parts: Collaborators,
+}
+
+struct ConfigLoad<'load> {
+    live: &'load McpRegistry,
+    batch: Mutex<ConfigBatch>,
+}
+
+struct ConfigBatch {
+    origins: IntoIter<Arc<ConfigOrigin>>,
+    staged: Vec<(String, ServerTools, Arc<ConfigOrigin>)>,
 }
 
 impl McpRegistry {
@@ -133,7 +149,9 @@ impl McpRegistry {
     // reload_servers_from_database, the startup sync and the periodic job's one entry point
     pub async fn reload_servers_from_database(&self) -> Result<(), McpRegistryError> {
         let builder = self.builder();
-        self.mutator(&builder).reload_and_prune_owners().await?;
+        self.mutator(&builder, &self.parts.rows)
+            .reload_and_prune_owners()
+            .await?;
         Ok(())
     }
 
@@ -150,23 +168,33 @@ impl McpRegistry {
                 .map_err(|source| McpRegistryError::AliasesShape { source })?;
         let builder = self.builder();
         let parts = &self.parts;
+        let origins = ConfigOrigin::from_config(&config, mcp_aliases.as_ref()).into_iter();
+        let batch = Mutex::new(ConfigBatch {
+            origins,
+            staged: Vec::new(),
+        });
+        let load = ConfigLoad { live: self, batch };
         let loader = ConfigLoader {
             builder: &builder,
             slots: &self.slots,
             registry: Arc::clone(&self.servers),
             dcr: &parts.dcr,
-            tools: &parts.sink,
+            tools: &load,
             instructions: self.instructions.as_ref(),
-            caches: &parts.invalidator,
+            caches: &load,
             spec_fetcher: &parts.spec_fetcher,
             client: parts.client.as_ref(),
             id_jag_gap: parts.id_jag_gap.as_deref(),
         };
-        loader.load(&config, mcp_aliases.as_ref()).await?;
+        let result = loader.load(&config, mcp_aliases.as_ref()).await;
+        let held = self.servers.read().await;
+        load.publish(&held, result.as_ref().err());
+        drop(held);
+        result?;
         self.snapshot_config_servers().await;
         // load_servers_from_config ends with initialize_tool_name_to_mcp_server_name_mapping
         if self.lister.lister.initialized() {
-            self.mutator(&builder).initialize_tool_owners();
+            self.mutator(&builder, &parts.rows).initialize_tool_owners();
         }
         Ok(())
     }
@@ -199,16 +227,20 @@ impl McpRegistry {
         }
     }
 
-    fn mutator<'registry>(
+    fn mutator<'registry, Rows>(
         &'registry self,
         builder: &'registry McpBuilder<'registry>,
-    ) -> McpMutator<'registry> {
+        rows: &'registry Rows,
+    ) -> McpMutator<'registry, Rows>
+    where
+        Rows: ServerRows,
+    {
         let parts = &self.parts;
         RegistryMutator {
             builder,
             registry: Arc::clone(&self.servers),
             slots: Arc::clone(&self.slots),
-            rows: &parts.rows,
+            rows,
             tools: &parts.sink,
             owners: Arc::clone(&self.owners),
             instructions: self.instructions.as_ref(),
@@ -221,5 +253,35 @@ impl McpRegistry {
             warned_shadowed: &parts.warned_shadowed,
             warned_capturing: &parts.warned_capturing,
         }
+    }
+}
+
+impl ConfigLoad<'_> {
+    fn publish(&self, held: &ServerRegistry, error: Option<&ConfigError>) {
+        let mut batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
+        let failed_spec = matches!(error, Some(ConfigError::OpenApi { .. }));
+        if failed_spec {
+            batch.staged.pop();
+        }
+        let sink = &self.live.parts.sink;
+        let mut latest = sink.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut specs = IndexMap::new();
+        for (id, tools, origin) in batch.staged.drain(..) {
+            // Invalidation precedes the registry write. Only identical definitions need a tie-breaker.
+            if origin.installed(held, &id)
+                && let Some(current) = latest.get_mut(&id)
+                && (Arc::ptr_eq(current, &origin) || current.as_ref() != origin.as_ref())
+            {
+                *current = origin;
+                specs.insert(id, tools);
+            }
+        }
+        drop(batch);
+        // Even a failed spec leaves its server installed, which can change how a shared alias resolves.
+        if failed_spec || !specs.is_empty() {
+            let change = ToolChange::Configure(specs, server_names(held, &self.live.prefixes));
+            sink.publish_tools(change, &self.live.owners);
+        }
+        drop(latest);
     }
 }

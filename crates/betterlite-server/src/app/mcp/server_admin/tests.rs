@@ -19,6 +19,7 @@ use betterlite_db::managed_resource_rows::mcp::McpServerTable;
 use betterlite_mcp::registry::lookup::ServerLookups as _;
 use betterlite_mcp::registry::public_list::PublicMcpServers as _;
 use betterlite_server_mcp::mcp::oauth_caches::per_user::PerUserToken;
+use betterlite_server_ops::server_registries::mcp::{McpRegistry, McpRegistryInputs};
 use futures_util::{FutureExt as _, stream};
 use rstest::rstest;
 use tokio::sync::Semaphore;
@@ -29,7 +30,7 @@ use super::{WriteGuard, guard_write, is_admin_write};
 use crate::app::mcp::state::McpState;
 use crate::auth::route_match::admit;
 use crate::routes::key_auth::with_key_auth;
-use crate::routes::tests::{router, state_for, state_over};
+use crate::routes::tests::{executor_and_shared, router, state_for};
 use crate::shared_ports::tests::support::AgentDatabase;
 use crate::state::ServerState;
 
@@ -49,10 +50,26 @@ pub(super) fn config() -> Config {
 }
 
 pub(super) fn database_state(db: &AgentDatabase) -> Arc<ServerState> {
+    let config = config();
     let stores = RoutedStores::writer_only(Arc::new(db.store()));
-    let state = state_over(&config(), Some(stores.clone()));
-    state.shared.mcp_registry.attach_database(stores).unwrap();
-    state
+    let (executor, mut shared) =
+        executor_and_shared(&config, BTreeMap::new(), Some(stores.clone()));
+    // startup builds the registry from the loaded config, so the stored globals decrypt with its cipher
+    let registry = McpRegistry::new(McpRegistryInputs {
+        config: &config,
+        db: None,
+        http: Arc::new(shared.http.clone()),
+        environment: &shared.environment,
+        tasks: shared.http.tracker.clone(),
+    })
+    .unwrap();
+    registry.attach_database(stores).unwrap();
+    shared.mcp_registry = Arc::new(registry);
+    Arc::new(ServerState::new(
+        &config,
+        Arc::new(executor),
+        Arc::new(shared),
+    ))
 }
 
 pub(super) async fn send(
