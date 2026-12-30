@@ -399,6 +399,22 @@ fn responses_listing_keeps_source() {
 }
 
 #[test]
+fn malformed_credential_is_typed() {
+    use betterlite_core::api::responses_create::error::ListingFailure;
+    use betterlite_core::api::responses_mcp_dispatch::interception::DispatchPolicy as _;
+    use betterlite_server_mcp::mcp::{ops_auth::HeaderError, upstream_auth::AuthError};
+
+    let malformed = serde_json::from_str::<String>("[]").unwrap_err();
+    let port_error = ListingError::from(OperationsError::Headers(HeaderError::Upstream(
+        AuthError::Admission(malformed),
+    )));
+    let ListingFailure::Json(source) = McpLlmTools::<UserAPIKeyAuth>::listing(port_error) else {
+        panic!("the credential decode error must remain typed");
+    };
+    assert!(source.is_data());
+}
+
+#[test]
 fn caller_facts_error() {
     use crate::api::mcp_rest_tools::error::ToolListError;
     use std::error::Error as _;

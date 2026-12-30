@@ -27,7 +27,7 @@ use betterlite_models::decisions::Json;
 use betterlite_sdk::{completion_call::error::CompletionCallError, mcp_loop::gateway_principal};
 use betterlite_server_mcp::mcp::{
     catalog_guard::headers::HeaderSanitizeContext,
-    ops_auth::HeaderInput,
+    ops_auth::{HeaderError, HeaderInput},
     ops_listing::{
         Request,
         error::OperationsError as Ops,
@@ -35,6 +35,7 @@ use betterlite_server_mcp::mcp::{
     },
     ops_scoping::{denial::Denial, resolution::ScopeError},
     tool_listing::error::ListingError::Failed,
+    upstream_auth::AuthError as HeaderAuthError,
 };
 use indexmap::indexmap;
 use secrecy::SecretString;
@@ -159,7 +160,10 @@ impl DispatchPolicy<RoundError, InterceptionError> for McpLlmTools {
                 Ops::Scope(Denial::Forbidden { detail }) => Failure::Forbidden(detail.error),
                 Ops::Scope(Denial::Probe(ScopeError::Permissions(err))) => Failure::Access(err),
                 Ops::Service(err) => Failure::Read(err),
-                Ops::Headers(_) => Failure::Headers,
+                Ops::Headers(HeaderError::Upstream(source)) => match source {
+                    HeaderAuthError::Admission(err) => Failure::Json(err),
+                    HeaderAuthError::Spec(_) | HeaderAuthError::Credential(_) => Failure::Headers,
+                },
                 Ops::Credential(_) => Failure::Credential,
                 Ops::Upstream(Failed { carrier, .. }) => Failure::Upstream(carrier),
             },
