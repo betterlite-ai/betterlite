@@ -10,7 +10,7 @@ use betterlite_auth::request_ban_catalog::RequestBanCatalog;
 use betterlite_auth::request_body_safety::SafetyError;
 use betterlite_auth::request_body_safety::metadata::coerce;
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_core::api::request_body::{MediaTypeKind, classify_media_type};
+use betterlite_core::api::request_body::{MediaTypeKind, RequestBodyError, classify_media_type};
 use betterlite_core::api::request_form::metadata::{MetadataValue, extract_nested_form_metadata};
 use betterlite_core::api::request_form::values::FormValue;
 use betterlite_models::decisions::Json;
@@ -24,6 +24,7 @@ use crate::auth::failures::unreadable_body_response;
 use crate::auth::request_body_safety::{request_object, scan_object};
 use crate::error_body::denial_response;
 use crate::key_persistence::json::decision_from;
+use crate::mcp::oauth_routes::body_failure;
 use crate::state::ServerState;
 
 const FALLBACK_FIELDS: [&str; 3] = [
@@ -49,8 +50,8 @@ pub(super) async fn checked(
     let Ok(body) = to_bytes(stream, limit).await else {
         return unreadable_body_response();
     };
-    let Ok(bytes) = form_json(&mut parts.headers, body) else {
-        return unreadable_body_response();
+    let Some(bytes) = form_json(&mut parts.headers, body) else {
+        return body_failure(&RequestBodyError::UndecodedForm);
     };
     let settings = &server.config.sections.request_body;
     match request_json(&parts, &bytes, settings, &ApiLimits::default()) {
@@ -74,22 +75,22 @@ pub(super) async fn checked(
 }
 
 // Vector dispatch reads raw JSON, so forward the same decoded form that admission checks.
-fn form_json(headers: &mut HeaderMap, bytes: Bytes) -> serde_json::Result<Bytes> {
+fn form_json(headers: &mut HeaderMap, bytes: Bytes) -> Option<Bytes> {
     let content_type = headers
         .get_all(CONTENT_TYPE)
         .iter()
         .rev()
         .find_map(|value| value.to_str().ok())
         .unwrap_or_default();
-    if matches!(classify_media_type(content_type), MediaTypeKind::Form)
-        && let Some(fields) = request_object(&bytes, content_type)
-    {
-        let encoded = serde_json::to_vec(&fields)?;
+    if matches!(classify_media_type(content_type), MediaTypeKind::Form) {
+        let fields = request_object(&bytes, content_type)
+            .or_else(|| request_object(&bytes, "application/json"))?;
+        let encoded = serde_json::to_vec(&fields).ok()?;
         headers.remove(CONTENT_LENGTH);
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-        return Ok(Bytes::from(encoded));
+        return Some(Bytes::from(encoded));
     }
-    Ok(bytes)
+    Some(bytes)
 }
 
 fn check_accounts(fields: &JsonObject, search: bool) -> Result<(), Box<Response>> {
@@ -125,16 +126,31 @@ fn bracket_accounts(fields: &JsonObject, prefix: &str, search: bool) -> Result<(
         .filter(|(name, _)| name.starts_with(prefix))
         .map(|(name, value)| (name.clone(), FormValue::Other(value.clone())))
         .collect();
-    let (tree, _warnings) = extract_nested_form_metadata(&form, prefix);
+    let (mut tree, _warnings) = extract_nested_form_metadata(&form, prefix);
     for field in ACCOUNT_FIELDS {
-        if let Some(node) = tree.get(field) {
-            let MetadataValue::Leaf(FormValue::Other(value)) = node else {
-                return Err(Box::new(reserved_account(field)));
-            };
-            account(field, value, search)?;
+        if let Some(node) = tree.shift_remove(field) {
+            account(field, &metadata_json(node), search)?;
         }
     }
     Ok(())
+}
+
+fn metadata_json(node: MetadataValue) -> Json {
+    match node {
+        MetadataValue::Leaf(FormValue::Other(value)) => value,
+        MetadataValue::Leaf(
+            FormValue::Text(_)
+            | FormValue::Upload(_)
+            | FormValue::Number(_)
+            | FormValue::List(_)
+            | FormValue::NonFinite(_),
+        ) => Json::Null,
+        MetadataValue::Object(tree) => Json::Object(
+            tree.into_iter()
+                .map(|(key, child)| (key, metadata_json(child)))
+                .collect(),
+        ),
+    }
 }
 
 fn fallback_fields(fields: &JsonObject, search: bool) -> Result<(), Box<Response>> {

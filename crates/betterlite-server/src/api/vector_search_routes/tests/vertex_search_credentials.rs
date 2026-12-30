@@ -379,6 +379,28 @@ async fn unknown_named_field_rejected() {
     assert!(matches!(finish(server).await, Err(FixtureError::NoRequest)));
 }
 
+#[rstest]
+#[case::missing_boundary("query=notes")]
+#[case::non_object("[]")]
+#[tokio::test]
+async fn malformed_vector_form(#[case] body: &str) {
+    let (server, settings) = store(RAG, "vertex_credentials: missing-server-account.json", "");
+    let app = gateway(&format!("{ALLOW}{settings}"), defaults());
+    let mut request = post(SEARCH, body);
+    request.headers_mut().insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("multipart/form-data"),
+    );
+    let (_, error) = send(&app, request, StatusCode::BAD_REQUEST).await;
+    assert_error(
+        &error,
+        "invalid_request_error",
+        "400",
+        &JsonValue::from("request_body"),
+    );
+    assert!(matches!(finish(server).await, Err(FixtureError::NoRequest)));
+}
+
 #[tokio::test]
 async fn form_cannot_bypass_opt_in() {
     let (server, settings) = store(RAG, "", "");
@@ -479,6 +501,36 @@ async fn unsafe_form_is_rejected(#[case] field: &str) {
     );
     assert!(!error.to_string().contains("bad.json"));
     assert!(matches!(finish(server).await, Err(FixtureError::NoRequest)));
+}
+
+#[rstest]
+#[case::canonical("metadata[vertex_credentials]")]
+#[case::alias("litellm_metadata[vertex_ai_credentials]")]
+#[tokio::test]
+async fn bracketed_inline_account(#[case] prefix: &str) {
+    let (server, settings) = store(RAG, "", "");
+    let app = gateway(&format!("{ALLOW}{settings}"), defaults());
+    let fields =
+        serde_json::from_str::<BTreeMap<String, String>>(&vertex_account("nested")).unwrap();
+    let pairs = fields
+        .into_iter()
+        .map(|(key, value)| (format!("{prefix}[{key}]"), value));
+    let body = Serializer::new(String::new())
+        .append_pair("query", "notes")
+        .extend_pairs(pairs)
+        .finish();
+    let mut request = post(SEARCH, &body);
+    request.headers_mut().insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("application/x-www-form-urlencoded"),
+    );
+    let _answer = send(&app, request, StatusCode::OK).await;
+    dispatched(
+        server,
+        "default",
+        Some("default-project/locations/us-east1"),
+    )
+    .await;
 }
 
 #[tokio::test]
