@@ -5,8 +5,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "../test-utils";
 import { jsonReply, stubFetch, type SentRequest } from "./costFetch";
 
-vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), fromError: vi.fn(), info: vi.fn() } }));
-
 // GET /cloudzero/settings answers 200 with every field null until CloudZero is set up.
 const UNCONFIGURED = { api_key_masked: null, connection_id: null, timezone: null, status: null };
 

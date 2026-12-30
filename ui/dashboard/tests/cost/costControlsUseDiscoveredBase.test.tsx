@@ -1,13 +1,17 @@
 import { useMultiCostEstimate } from "@/app/(dashboard)/cost-tracking/_components/pricing_calculator/use_multi_cost_estimate";
 import { useDiscountConfig } from "@/app/(dashboard)/cost-tracking/_components/use_discount_config";
 import { useMarginConfig } from "@/app/(dashboard)/cost-tracking/_components/use_margin_config";
-import { getUiConfig, setGlobalLitellmHeaderName } from "@/components/networking";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it } from "vitest";
 import { act, renderHook, waitFor } from "../test-utils";
-import { jsonReply, stubFetch, type SentRequest } from "./costFetch";
-
-const AUTH = { "Content-Type": "application/json", "x-litellm-api-key": "Bearer sk-cost-admin" };
-const GATEWAY = "https://gateway.example";
+import {
+  DISCOVERED_AUTH as AUTH,
+  discoverGatewayBase,
+  forgetGatewayBase,
+  GATEWAY,
+  jsonReply,
+  stubFetch,
+  type SentRequest,
+} from "./costFetch";
 
 // Each PATCH replaces the stored map and each GET reads it back under values, as the proxy does.
 const settingsStore = (initial: Record<string, unknown>) => {
@@ -18,17 +22,8 @@ const settingsStore = (initial: Record<string, unknown>) => {
   };
 };
 
-// The dashboard learns its API base and root path from the proxy's well-known UI config, as it does behind a reverse proxy.
-beforeEach(async () => {
-  stubFetch(() => jsonReply({ server_root_path: "/litellm", proxy_base_url: GATEWAY }));
-  await getUiConfig();
-  setGlobalLitellmHeaderName("x-litellm-api-key");
-});
-
-afterEach(() => {
-  setGlobalLitellmHeaderName();
-  vi.unstubAllGlobals();
-});
+beforeEach(discoverGatewayBase);
+afterEach(forgetGatewayBase);
 
 it("costControlsUseDiscoveredBase: a zero discount edit saves 0 and reads back", async () => {
   const sent = stubFetch(settingsStore({ openai: 0.25 }));
