@@ -982,7 +982,7 @@ model_list:
       litellm_credential_name: backup",
         named.address, inline.address
     );
-    let app = vertex::balanced(&source, BTreeMap::new());
+    let (app, _hooks) = vertex::balanced(&source, BTreeMap::new());
     let (logs, _guard) = capture_logs(tracing::Level::WARN);
     let (_, file) = Upload::batch(ROW.as_bytes()).send(app, 200).await;
     assert!(!logs.contents().contains("backup"));

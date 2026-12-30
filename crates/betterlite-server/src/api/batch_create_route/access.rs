@@ -14,6 +14,7 @@ use betterlite_core::api::model_credentials::{
 use betterlite_core::api::vertex_service_bindings::SLOT;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, resolve};
 use betterlite_router::deployment_credentials::params::CredentialParams;
 use betterlite_router::deployment_credentials::selection::credential_deployment;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -113,6 +114,7 @@ impl ModelAccess {
         &self,
         principal: &Principal,
         model: &str,
+        resolution: &ResolutionContext<'_>,
     ) -> Result<JsonObject, TuningError> {
         let installed = self.catalog.current();
         authorize_model_for_key(installed.as_deref(), &self.grants, model, principal)
@@ -124,15 +126,10 @@ impl ModelAccess {
             .map_err(|error| raised(&error, None))?
             .ok_or_else(missing)?;
         let mut params = row.deployment.litellm_params;
-        self.fill_missing(&mut params)?;
-        let provider = row
-            .model
-            .split_once('/')
-            .map_or("openai", |(prefix, _)| prefix);
-        params
-            .entry("custom_llm_provider".to_owned())
-            .or_insert_with(|| Json::Text(provider.to_owned()));
+        let provider = upload_provider(&params, &row.model, resolution)?;
+        params.insert("custom_llm_provider".to_owned(), Json::Text(provider));
         params.insert("model".to_owned(), Json::Text(row.model));
+        self.fill_missing(&mut params)?;
         params.shift_remove(SLOT);
         CredentialParams::project(&params).map_err(|error| raised(&error, None))?;
         Ok(params)
@@ -233,4 +230,29 @@ impl ModelAccess {
         check_fallback_unservable(requested, key, &self.fallback, message)
             .map_err(TuningError::Proxy)
     }
+}
+
+fn upload_provider(
+    params: &JsonObject,
+    model: &str,
+    resolution: &ResolutionContext<'_>,
+) -> Result<String, TuningError> {
+    let declared = match params.get("custom_llm_provider") {
+        Some(Json::Text(name)) => Some(name.as_str()),
+        Some(Json::Null) | None => None,
+        Some(Json::Bool(_) | Json::Object(_) | Json::List(_) | Json::Number(_)) => {
+            return Err(raised(&"custom_llm_provider must be a string", None));
+        }
+    };
+    let request = ResolutionRequest {
+        model,
+        custom_llm_provider: declared,
+        api_base: None,
+        api_key: None,
+    };
+    let inferred = resolve(&request, resolution).map_err(|error| raised(&error, None))?;
+    let provider = declared
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| inferred.provider.slug());
+    Ok(provider.to_owned())
 }

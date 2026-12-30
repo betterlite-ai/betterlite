@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
@@ -11,19 +12,25 @@ use betterlite_http_fixture::server::{Serving, serve};
 use rstest::rstest;
 use tokio::task::JoinSet;
 
-use super::{RECORD, ROW, Upload, capture_logs};
+use super::{RECORD, ROW, RecordingProxyHooks, Upload, capture_logs, install_hooks_service};
 use crate::api::batch_create_route::tests::{assert_issuer, state_with_entries, vertex_account};
 use crate::routes::tests::router;
 
 const INPUT: &str = r#"{"custom_id":"x","method":"POST","url":"/v1/chat/completions","body":{"model":"routing-alias","messages":[{"role":"user","content":"Explain"}]}}"#;
 const OBJECT: &str = r#"{"id":"inline-bucket/litellm-vertex-files/f/1","name":"litellm-vertex-files/f","size":"42","timeCreated":"2024-01-01T00:00:00.000000Z"}"#;
 
-pub(super) fn balanced(rows: &str, env: BTreeMap<String, String>) -> Router {
+pub(super) fn balanced(
+    rows: &str,
+    env: BTreeMap<String, String>,
+) -> (Router, Arc<RecordingProxyHooks>) {
     let source = format!(
         "general_settings: {{master_key: sk-test}}\nlitellm_settings: {{enable_loadbalancing_on_batch_endpoints: true}}\n{rows}"
     );
     let state = state_with_entries(&source, env);
-    router(state, Router::new(), Router::new())
+    let hooks = Arc::new(RecordingProxyHooks::default());
+    let service = Arc::clone(&hooks);
+    install_hooks_service(&state.shared.proxy_logging, service);
+    (router(state, Router::new(), Router::new()), hooks)
 }
 
 pub(super) async fn finish(server: Serving) -> Result<Request, FixtureError> {
@@ -63,7 +70,8 @@ fn upload(
         server.address,
         vertex_account("inline")
     );
-    (balanced(&rows, env), server)
+    let (app, _hooks) = balanced(&rows, env);
+    (app, server)
 }
 
 #[tokio::test]
@@ -107,6 +115,8 @@ async fn balanced_vertex_429() {
 #[rstest]
 #[case::seconds("timeout: 0.2")]
 #[case::fallback("request_timeout: 0.2")]
+#[case::text("timeout: '0.2'")]
+#[case::text_fallback("request_timeout: '0.2'")]
 #[tokio::test]
 async fn balanced_vertex_deadline(#[case] timeout: &str) {
     let (app, server) = upload(
@@ -119,6 +129,79 @@ async fn balanced_vertex_deadline(#[case] timeout: &str) {
     let (_, error) = Upload::batch(INPUT.as_bytes()).send(app, 500).await;
     assert!(error.get("error").is_some());
     let wire = finish(server).await.unwrap();
+    assert!(
+        wire.line
+            .starts_with("POST /upload/storage/v1/b/inline-bucket/o?")
+    );
+    assert_issuer(&wire.head, "inline");
+}
+
+#[rstest]
+#[case::headers("extra_headers", "'Bearer sk-private'")]
+#[case::timeout("timeout", "{read: 'Bearer sk-private'}")]
+#[case::fallback("request_timeout", "'Bearer sk-private'")]
+#[tokio::test]
+async fn private_option_error(#[case] field: &str, #[case] value: &str) {
+    let rows = format!(
+        "credential_list:
+  - credential_name: private
+    credential_info: {{}}
+    credential_values: {{{field}: {value}}}
+model_list:
+  - model_name: model_a
+    litellm_params:
+      model: openai/gpt-4o
+      api_base: http://127.0.0.1:1/v1
+      api_key: sk-local
+      litellm_credential_name: private"
+    );
+    let (app, hooks) = balanced(&rows, BTreeMap::new());
+    let (logs, _guard) = capture_logs(tracing::Level::ERROR);
+    let (_, body) = Upload::batch(ROW.as_bytes()).send(app, 500).await;
+    let errors = hooks.handed_failures();
+    assert_eq!(errors.len(), 1);
+    let hook = errors.first().unwrap().error.to_string();
+    assert!(hook.contains(field));
+    assert!(body.to_string().contains(field));
+    assert!(logs.contents().contains(field));
+    assert!(!format!("{body} {hook} {}", logs.contents()).contains("sk-private"));
+}
+
+#[rstest]
+#[case::unprefixed("gemini-2.5-flash", "")]
+#[case::prefixed("vertex_ai/gemini-2.5-flash", "")]
+#[case::explicit("openai/gpt-4o", "custom_llm_provider: vertex_ai")]
+#[case::empty("gemini-2.5-flash", "custom_llm_provider: ''")]
+#[tokio::test]
+async fn deployment_provider_wins(#[case] model: &str, #[case] explicit: &str) {
+    let response = reply("200 OK", &[("content-type", "application/json")], OBJECT);
+    let server = serve(response, Duration::ZERO).unwrap();
+    let rows = format!(
+        "credential_list:
+  - credential_name: other
+    credential_info: {{}}
+    credential_values: {{custom_llm_provider: openai}}
+model_list:
+  - model_name: routing-alias
+    litellm_params:
+      model: {model}
+      {explicit}
+      litellm_credential_name: other
+      api_base: http://{}
+      vertex_project: tenant-project
+      vertex_location: us-central1
+      gcs_bucket_name: inline-bucket
+      vertex_credentials: {}",
+        server.address,
+        vertex_account("inline")
+    );
+    let (app, _hooks) = balanced(&rows, BTreeMap::new());
+    let _answer = Upload::batch(INPUT.as_bytes()).send(app, 200).await;
+    let wire = finish(server).await.unwrap();
+    assert!(
+        wire.line
+            .starts_with("POST /upload/storage/v1/b/inline-bucket/o?")
+    );
     assert_issuer(&wire.head, "inline");
 }
 
@@ -136,7 +219,7 @@ async fn missing_credential_warns_once() {
       litellm_credential_name: missing",
         server.address
     );
-    let app = balanced(&source, BTreeMap::new());
+    let (app, _hooks) = balanced(&source, BTreeMap::new());
     let (logs, _guard) = capture_logs(tracing::Level::WARN);
     let _answer = Upload::batch(ROW.as_bytes()).send(app, 200).await;
     let output = logs.contents();

@@ -1,4 +1,4 @@
-use super::provider::Providers;
+use super::provider::{Providers, scalar_timeout};
 use super::{AzureSettings, Call, Failure, Provider, internal};
 use crate::api::batch_create_route::access::ModelAccess;
 use crate::api::batch_list_route::credentials::NoProviders;
@@ -194,7 +194,7 @@ impl RouterFileCreate<(), ()> for Balance<'_> {
     ) -> Result<FileObject, Failure> {
         let access = ModelAccess::new(self.0.server);
         let mut credentials = access
-            .upload_params(self.0.principal, model)
+            .upload_params(self.0.principal, model, self.1.resolution)
             .await
             .map_err(|issue| match issue {
                 TuningError::Proxy(proxy) => Failure::Proxy(proxy),
@@ -223,17 +223,19 @@ fn upload_options(
 ) -> Result<(), Failure> {
     apply_kwargs(&mut upload.params, credentials);
     if let Some(headers) = credentials.shift_remove("extra_headers") {
-        upload.extra_headers = transcode(&headers).map_err(internal)?;
+        upload.extra_headers =
+            transcode(&headers).map_err(|_| internal("Invalid extra_headers"))?;
     }
-    upload.params.timeout = match credentials.get("timeout") {
-        None | Some(Json::Null) => None,
+    upload.params.timeout = match credentials.shift_remove("timeout") {
         Some(value @ Json::Object(_)) => Some(WriteTimeout::Structured(
-            transcode(value).map_err(internal)?,
+            transcode(&value).map_err(|_| internal("Invalid timeout"))?,
         )),
-        Some(value) => Some(WriteTimeout::Value(transcode(value).map_err(internal)?)),
+        value => scalar_timeout("timeout", value)?.map(WriteTimeout::Value),
     };
-    upload.params.request_timeout =
-        transcode(&credentials.get("request_timeout")).map_err(internal)?;
+    upload.params.request_timeout = scalar_timeout(
+        "request_timeout",
+        credentials.shift_remove("request_timeout"),
+    )?;
     // The private snapshot takes text only, and apply_kwargs omits Vertex fields.
     for field in ["vertex_credentials", "vertex_ai_credentials"] {
         if let Some(value @ Json::Object(_)) = credentials.get_mut(field) {
@@ -277,6 +279,9 @@ fn route_error(error: RouteError<ProxyException, ProxyException, Failure, Failur
         RouteError::Policy(UploadPolicyError::Proxy(proxy))
         | RouteError::Storage(StorageServiceError::Proxy(proxy)) => Failure::Proxy(proxy),
         RouteError::Write(FileWriteError::Provider(issue)) | RouteError::Router(issue) => issue,
+        RouteError::Write(FileWriteError::TimeoutText { .. }) => {
+            internal("Invalid timeout or request_timeout")
+        }
         RouteError::Credentials(AuthorizedCredentialsError::Unauthorized(denial))
         | RouteError::Policy(UploadPolicyError::Unauthorized(denial)) => Failure::from(denial),
         other @ (RouteError::Credentials(_)
