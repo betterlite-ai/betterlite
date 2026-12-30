@@ -189,8 +189,6 @@ class TestCatalog:
         assert details.model == "green"
 
     def test_settings_order(self, router: Router | Peer) -> None:
-        router.update_settings(timeout=-0.5)
-        assert router.timeout == router.get_settings()["timeout"] == 0
         router.update_settings(timeout=5)
         router.timeout = direct = 13.5
         with pytest.raises(ValueError, match="bogus"):
@@ -199,6 +197,8 @@ class TestCatalog:
         with pytest.raises(ValueError, match="bogus"):
             router.update_settings(timeout=5, routing_strategy="bogus")
         assert (router.get_settings()["timeout"], router.timeout) == (5, 5)
+        router.update_settings(timeout=-0.5)
+        assert router.timeout == router.get_settings()["timeout"] == 0
 
     def reject_lar1(self) -> None:
         router = self.router
@@ -782,16 +782,17 @@ class TestMetadata:
         assert self.listed("blue-chat") == [global_row]
         assert self.listed("blue-chat", "team") == [global_row, best]
 
-    def test_pattern_edits(self) -> None:
-        broad = entry("openai/*", id="b", team_id="west", team_public_model_name="public")
+    @pytest.mark.parametrize(("base", "best"), [("**", "gpt-*"), ("gpt-*", "g**")])
+    def test_pattern_edits(self, base: str, best: str) -> None:
+        broad = entry(f"openai/{base}", id="b", team_id="west", team_public_model_name="public")
         self.load(self.red, broad)
         for team in ("east", "west"):
-            row = entry("openai/gpt-*", PROD, id="dev", team_id=team, team_public_model_name="h*")
+            row = entry(f"openai/{best}", PROD, id="dev", team_id=team, team_public_model_name="h*")
             self.upsert(row, changed=True)
             assert self.listed("gpt-4o") == self.listed("hit", team) == self.listed()[1:]
         for target in (self.router, self.peer):
             assert target.delete_deployment("dev") is not None
-        assert self.listed("gpt-4o") == self.listed() == self.listed("openai/*")
+        assert self.listed("gpt-4o") == self.listed() == self.listed(f"openai/{base}")
 
     @pytest.mark.parametrize("reverse", [False, True])
     @pytest.mark.parametrize("group", [POOL, cases.PRIORITY])
@@ -889,7 +890,7 @@ class TestMetadata:
         self.blue["model_info"] = {"id": "other", key: price}
         self.upsert(self.blue, changed=True)
         assert self.indexed("other")[0].model_info.model_dump()[key] == price
-        assert self.listed("nick")[0][key] == price
+        assert self.listed("nick")[0][key] == self.listed()[-1][key] == price
         self.upsert(self.blue, changed=False)
 
     @pytest.mark.parametrize("remove", [False, True])
@@ -906,9 +907,8 @@ class TestMetadata:
     @pytest.mark.parametrize("name", ["red", "red-*"])
     def test_settings_delete_metadata(self, name: str) -> None:
         row = entry(name, id="dev")
-        pair = self.load(row, self.blue)
-        stored = self.router.model_list[0]
-        for target in pair:
+        stored = self.load(row, self.blue)[0].model_list[0]
+        for target in (self.router, self.peer):
             before = deepcopy(public := target.model_list)
             assert target.delete_deployment("missing") is None
             assert target.model_list is public == before
