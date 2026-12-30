@@ -509,7 +509,7 @@ def test_settings_reset(routers: Pair, direct: float | None) -> None:
     reference = routers[1]
     reference.update_settings(timeout=5, retry_policy={"DefaultRetries": 1})
     assert router.early["retry_policy"] is not None
-    betterlite.cache = betterlite.Cache(type="local")
+    betterlite.update_cache(type="local")
     router.cache.set_cache("saved", "value")
     assert router.cache.get_cache("saved") == "value"
     betterlite.success_callback, betterlite.failure_callback = ["sentry"], ["sentry"]
