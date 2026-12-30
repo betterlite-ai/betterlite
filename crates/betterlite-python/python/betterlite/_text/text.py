@@ -2,10 +2,11 @@ from collections.abc import Awaitable, Mapping
 from typing import Annotated, Final, Literal, TypeAlias
 
 from pydantic import BaseModel, Field, JsonValue, TypeAdapter
-from typing_extensions import NotRequired, TypedDict
+from typing_extensions import NotRequired, TypedDict, override
 
 from betterlite._completion import CustomStreamWrapper
 from betterlite._completion.completion import completion_from_arguments, settle_outcome
+from betterlite._completion.errors import ErrorPayload, _build_error
 from betterlite._completion.stream import CompletionOutcome, usage_from_wire
 from betterlite._completion.wire import WireUsage
 from betterlite._cost.objects import hidden_params
@@ -20,6 +21,7 @@ from betterlite._endpoints import (
 )
 from betterlite._native import NativeTextError, NativeTextSession
 from betterlite._text.stream import ChunkList, TextCompletionStreamWrapper
+from betterlite.exceptions import APIConnectionError, InternalServerError, RateLimitError
 from betterlite.types.utils import ModelResponse, TextChoices, TextCompletionResponse
 from betterlite.types.utils.text_completion import HiddenParams
 
@@ -74,6 +76,25 @@ class ChatWire(BaseModel):
 class ChunksWire(BaseModel):
     kind: Literal["chunks"]
     chunks: list[str]
+    model: str
+    provider: str
+    error: ErrorPayload | None
+
+
+# a stream whose generator failed after its last chunk: the failure raises once, then it ends
+class FailedChunks(ChunkList):
+    def __init__(self, chunks: list[str], error: BaseException | None) -> None:
+        super().__init__(chunks)
+        self.error = error
+
+    @override
+    def next_chunk(self) -> str | None:
+        chunk = super().next_chunk()
+        error = self.error
+        if chunk is None and error is not None:
+            self.error = None
+            raise error
+        return chunk
 
 
 AnswerKind: TypeAlias = Annotated[TextWire | ChatWire | ChunksWire, Field(discriminator="kind")]
@@ -135,18 +156,23 @@ async def atext_completion(
     _ = model_from_arguments(args, kwargs)
     positional = dict(zip(NAMED_ARGUMENTS, args, strict=False))
     values: dict[str, CallValue] = {**kwargs, **positional}
+    # the async iterator names the model argument itself, before engine stands in for it
+    outer = TEXT.validate_python(values.get("model"))
     # main.py hands engine to text_completion, which reads it as the model when none was given
     engine = TEXT.validate_python(values.pop("engine", None))
     if engine is not None and values.get("model") is None:
         values["model"] = engine
     answer = await acall_native(
-        NativeTextSession("{}").atext_completion, text_payload(values), NativeTextError
+        NativeTextSession("{}").atext_completion,
+        text_payload(values, acompletion=True),
+        NativeTextError,
     )
-    return await async_answer(answer, values)
+    return await async_answer(answer, values, outer)
 
 
-def text_payload(values: Mapping[str, CallValue]) -> CallPayload:
+def text_payload(values: Mapping[str, CallValue], *, acompletion: bool = False) -> CallPayload:
     arguments = passing_arguments(values)
+    arguments["acompletion"] = acompletion
     # a missing prompt travels as null, the value main.py's dispatch refuses
     arguments["prompt"] = values.get("prompt")
     payload: dict[str, CallValue] = {"arguments": arguments, "settings": read_settings(SETTINGS)}
@@ -182,12 +208,12 @@ def sync_answer(
             return sync_outcome(outcome, values)
         case TextWire(response=response):
             return buffered_text(response)
-        case ChunksWire(chunks=chunks):
-            return text_stream(CustomStreamWrapper(ChunkList(chunks)), values)
+        case ChunksWire() as wire:
+            return chunk_stream(wire, values, wire.model, wire.provider)
 
 
 async def async_answer(
-    answer: JsonValue, values: Mapping[str, CallValue]
+    answer: JsonValue, values: Mapping[str, CallValue], outer: str | None
 ) -> TextCompletionResponse | TextCompletionStreamWrapper:
     match ANSWER.validate_python(answer):
         case ChatWire(messages=messages):
@@ -197,8 +223,8 @@ async def async_answer(
             return sync_outcome(settled, values)
         case TextWire(response=response):
             return buffered_text(response)
-        case ChunksWire(chunks=chunks):
-            return text_stream(CustomStreamWrapper(ChunkList(chunks)), values)
+        case ChunksWire() as wire:
+            return chunk_stream(wire, values, outer, None)
 
 
 def sync_outcome(
@@ -222,6 +248,24 @@ def text_stream(
         model=TEXT.validate_python(values.get("model")),
         stream_options=OPTIONS.validate_python(values.get("stream_options")),
         custom_llm_provider=TEXT.validate_python(values.get("custom_llm_provider")),
+    )
+
+
+def chunk_stream(
+    wire: ChunksWire, values: Mapping[str, CallValue], model: str | None, provider: str | None
+) -> TextCompletionStreamWrapper:
+    error = None if wire.error is None else _build_error(wire.error)
+    match error:
+        case InternalServerError() | APIConnectionError() | RateLimitError():
+            # the wrapper's model, which the async iterator leaves as None when engine stood in
+            error.model = model
+        case BaseException() | None:
+            pass
+    return TextCompletionStreamWrapper(
+        completion_stream=CustomStreamWrapper(FailedChunks(wire.chunks, error)),
+        model=model,
+        stream_options=OPTIONS.validate_python(values.get("stream_options")),
+        custom_llm_provider=provider,
     )
 
 

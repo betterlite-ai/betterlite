@@ -6,7 +6,7 @@ import threading
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import ClassVar, Final, Protocol, TypeVar
+from typing import ClassVar, Final, Protocol, TypeAlias, TypeVar
 
 import pytest
 from pydantic import InstanceOf, JsonValue, TypeAdapter
@@ -17,9 +17,11 @@ from betterlite._completion.errors import UnsupportedCallArgument
 from betterlite._settings.env import env_settings
 from betterlite._text import TextCompletionStreamWrapper
 from betterlite.exceptions import (
+    APIConnectionError,
     AuthenticationError,
     BadRequestError,
     InternalServerError,
+    RateLimitError,
     Timeout,
     UnsupportedParamsError,
 )
@@ -63,6 +65,9 @@ TOP_P: Final = 0.9
 CHAT_TEMPERATURE: Final = 0.1
 BAD_REQUEST: Final = 400
 CONNECTION_STATUS: Final = 500
+RATE_LIMITED: Final = 429
+TOGETHER_MODEL: Final = "together_ai/model"
+OPENAI_TEXT: Final = f"openai/{TEXT_MODEL}"
 TIMEOUT_STATUS: Final = 408
 USAGE: Final[dict[str, JsonValue]] = {
     "prompt_tokens": PROMPT_TOKENS,
@@ -228,9 +233,11 @@ class TextServer(ThreadingHTTPServer):
     daemon_threads = True
     calls: list[RecordedCall]
 
-    def __init__(self) -> None:
+    # events replace the streamed answer, so a test can end a stream with an SSE error
+    def __init__(self, events: list[dict[str, JsonValue]] | None = None) -> None:
         super().__init__((HOST, 0), TextHandler)
         self.calls = []
+        self.events = events
         TextHandler.owner = self
         self.thread = threading.Thread(target=self.serve_forever, daemon=True)
         self.thread.start()
@@ -269,6 +276,12 @@ class TextHandler(BaseHTTPRequestHandler):
 
     def text_answer(self, body: dict[str, JsonValue]) -> None:
         prompts = prompt_texts(body.get("prompt"))
+        events = self.owner.events
+        if body.get("stream") is True and events is not None:
+            self.start_stream()
+            for event in events:
+                self.frame(event)
+            return
         if body.get("stream") is True:
             self.text_stream(prompts)
             return
@@ -909,3 +922,142 @@ def test_text_stream_drop(policy_server: TextServer, *, asynchronous: bool) -> N
     assert first_choice(view_of(answer_of(result)))["text"] == "done hi"
     (sent,) = policy_server.calls
     assert "stream" not in sent["body"]
+
+
+class StreamCall(TypedDict, total=False):
+    model: str | None
+    engine: str
+    max_completion_tokens: int
+    allowed_openai_params: list[JsonValue]
+
+
+StreamError: TypeAlias = InternalServerError | APIConnectionError | RateLimitError
+# the sync wrapper names the rewritten model and its provider, the async one the model argument
+STREAM_NAMES: Final[dict[bool, tuple[str, str | None]]] = {
+    False: (f"{TEXT_PROVIDER}/{TEXT_MODEL}", "openai"),
+    True: (OPENAI_TEXT, None),
+}
+
+
+def failing_events(message: str, *texts: str) -> list[dict[str, JsonValue]]:
+    frames = [text_frame(0, text, None) for text in texts]
+    return [*frames, {"error": {"message": message}}]
+
+
+def opened_stream(
+    server: TextServer, call: StreamCall, *, asynchronous: bool
+) -> TextCompletionStreamWrapper:
+    if asynchronous:
+        outcome = asyncio.run(atext_completion(
+            prompt="hi", stream=True, api_base=server.url, api_key=GOOD_KEY, **call,
+        ))
+    else:
+        outcome = text_completion(
+            prompt="hi", stream=True, api_base=server.url, api_key=GOOD_KEY, **call,
+        )
+    return STREAM.validate_python(outcome)
+
+
+def next_chunk(
+    stream: TextCompletionStreamWrapper, *, asynchronous: bool
+) -> TextCompletionResponse:
+    if asynchronous:
+        return asyncio.run(anext(stream))
+    return next(stream)
+
+
+def assert_named(
+    stream: TextCompletionStreamWrapper, error: StreamError, *, asynchronous: bool
+) -> None:
+    model, provider = STREAM_NAMES[asynchronous]
+    assert (stream.model, stream.custom_llm_provider) == (model, provider)
+    assert (error.model, error.llm_provider) == (model, "openai")
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_text_before_error(*, asynchronous: bool) -> None:
+    with closing(TextServer(failing_events("stream failed", "hello", " world"))) as server:
+        stream = opened_stream(server, {"model": OPENAI_TEXT}, asynchronous=asynchronous)
+        first = next_chunk(stream, asynchronous=asynchronous)
+        second = next_chunk(stream, asynchronous=asynchronous)
+        with pytest.raises(InternalServerError) as raised:
+            next_chunk(stream, asynchronous=asynchronous)
+        with pytest.raises(StopAsyncIteration if asynchronous else StopIteration):
+            next_chunk(stream, asynchronous=asynchronous)
+    texts = [first_choice(view_of(chunk))["text"] for chunk in (first, second)]
+    assert texts == ["hello", " world"]
+    assert raised.value.status_code == CONNECTION_STATUS
+    assert_named(stream, raised.value, asynchronous=asynchronous)
+
+
+@pytest.mark.parametrize(("message", "expected", "status"), [
+    ("upstream returned 429", RateLimitError, RATE_LIMITED),
+    ("stream failed", InternalServerError, CONNECTION_STATUS),
+])
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_text_error_status(
+    message: str, expected: type[StreamError], status: int, *, asynchronous: bool,
+) -> None:
+    with closing(TextServer(failing_events(message))) as server:
+        stream = opened_stream(server, {"model": OPENAI_TEXT}, asynchronous=asynchronous)
+        with pytest.raises(expected) as raised:
+            next_chunk(stream, asynchronous=asynchronous)
+    assert raised.value.status_code == status
+    assert_named(stream, raised.value, asynchronous=asynchronous)
+
+
+# main.py#L7395 reads args[0] as the model, so LiteLLM names the prompt "hi" in both places
+@pytest.mark.parametrize("positional", [False, True])
+def test_async_text_outer_model(policy_server: TextServer, *, positional: bool) -> None:
+    if positional:
+        outcome = asyncio.run(atext_completion(
+            "hi", TOGETHER_MODEL, stream=True, max_completion_tokens=2,
+            api_base=policy_server.url, api_key=GOOD_KEY,
+        ))
+    else:
+        outcome = asyncio.run(atext_completion(
+            "hi", model=TOGETHER_MODEL, stream=True, max_completion_tokens=2,
+            api_base=policy_server.url, api_key=GOOD_KEY,
+        ))
+    stream = STREAM.validate_python(outcome)
+    with pytest.raises(APIConnectionError, match="max_completion_tokens") as raised:
+        next_chunk(stream, asynchronous=True)
+    assert (stream.model, stream.custom_llm_provider) == (TOGETHER_MODEL, None)
+    assert (raised.value.model, raised.value.llm_provider) == (TOGETHER_MODEL, "openai")
+    assert raised.value.status_code == CONNECTION_STATUS
+    assert not policy_server.calls
+
+
+def test_async_text_engine_error() -> None:
+    with closing(TextServer(failing_events("stream failed"))) as server:
+        call: StreamCall = {"model": None, "engine": TOGETHER_MODEL}
+        stream = opened_stream(server, call, asynchronous=True)
+        with pytest.raises(InternalServerError) as raised:
+            next_chunk(stream, asynchronous=True)
+        (sent,) = server.calls
+    assert sent["body"]["model"] == "model"
+    assert (stream.model, stream.custom_llm_provider) == (None, None)
+    assert (raised.value.model, raised.value.llm_provider) == (None, "openai")
+    assert raised.value.status_code == CONNECTION_STATUS
+    with pytest.raises(KeyError, match="model"):
+        asyncio.run(atext_completion(prompt="hi", engine=TOGETHER_MODEL, stream=True))
+
+
+@pytest.mark.parametrize(("asynchronous", "expected"), [
+    (False, InternalServerError),
+    (True, APIConnectionError),
+])
+def test_text_keyword_failure(
+    policy_server: TextServer, expected: type[StreamError], *, asynchronous: bool,
+) -> None:
+    call: StreamCall = {
+        "model": OPENAI_TEXT,
+        "max_completion_tokens": 2,
+        "allowed_openai_params": ["max_completion_tokens"],
+    }
+    stream = opened_stream(policy_server, call, asynchronous=asynchronous)
+    with pytest.raises(expected, match="max_completion_tokens") as raised:
+        next_chunk(stream, asynchronous=asynchronous)
+    assert raised.value.status_code == CONNECTION_STATUS
+    assert_named(stream, raised.value, asynchronous=asynchronous)
+    assert not policy_server.calls

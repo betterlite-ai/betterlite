@@ -1,0 +1,9 @@
+task: B10709
+deviations:
+  - what: A failed async text stream started as atext_completion("hi", "together_ai/model") names the model argument on the TextCompletionStreamWrapper and on the raised exception, where LiteLLM names the positional prompt "hi" in both places.
+    why: atext_completion reads args[0] as the model, and args[0] is the prompt in LiteLLM's own signature, so treating it as the model exposes prompt text in wrapper and exception metadata.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L7395
+kept_bugs:
+  - what: The async text stream wrapper reports custom_llm_provider None, and a failure raised while it is read reports llm_provider "openai", for every provider including together_ai.
+    why: atext_completion sets custom_llm_provider = None before it wraps the stream and maps the failure under that value, and a caller that reads either field today sees these values, so betterlite keeps them.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L7398

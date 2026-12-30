@@ -51,7 +51,7 @@ class Timeout(RetryText, base.APITimeoutError):
 class RateLimitError(RetryText, base.RateLimitError):
     message: str
     llm_provider: str
-    model: str
+    model: str | None
     response: Response | None = None
     litellm_debug_info: str | None = None
     max_retries: int | None = None
@@ -117,7 +117,7 @@ class BadGatewayError(_ServerError):
 class InternalServerError(RetryText, base.InternalServerError):
     message: str
     llm_provider: str
-    model: str
+    model: str | None
     response: Response | None = None
     litellm_debug_info: str | None = None
     max_retries: int | None = None
@@ -152,7 +152,7 @@ class APIError(RetryText, base.APIError):
 class APIConnectionError(RetryText, base.APIConnectionError):
     message: str
     llm_provider: str
-    model: str
+    model: str | None
     request: Request | None = None
     litellm_debug_info: str | None = None
     max_retries: int | None = None
