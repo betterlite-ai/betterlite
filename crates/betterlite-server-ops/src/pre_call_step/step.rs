@@ -34,6 +34,7 @@ use betterlite_server_management::pre_call::failure::PreCallFailure;
 use betterlite_server_management::pre_call::key::PreCallKey;
 use betterlite_server_management::pre_call::ports::PreCallPorts;
 use betterlite_server_management::pre_call::rewrites::write_queue_time;
+use betterlite_server_management::pre_call::route_type::RouteType;
 
 // Routes that log rejected requests keep the initialized state while callbacks run.
 #[derive(Clone, Default)]
