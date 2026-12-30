@@ -1,8 +1,10 @@
 use std::collections::BTreeMap;
+use std::error::Error as StdError;
 use std::future::ready;
 use std::sync::Arc;
 use tokio::sync::OnceCell;
 
+use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
 use async_trait::async_trait;
 use betterlite_config::api::vector_store_search::Settings;
 use betterlite_config::tls::TlsPolicyError;
@@ -10,6 +12,7 @@ use betterlite_context::resource_config_selection::vector_stores::VectorStoresCo
 use betterlite_core::api::vector_search_execution::config::{
     EmbeddingEntry, Params, QueryEmbeddingExecutor, SearchConfig, SearchQuery, StoreFailure,
 };
+use betterlite_core::api::vector_search_execution::error::{DirectFailure, SearchError};
 use betterlite_core::api::vector_search_execution::openai::OpenAiSearchConfig;
 use betterlite_core::api::vector_search_execution::service::signing::{
     SignFuture, SignInput, SigningSeam,
@@ -35,6 +38,7 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_openai::embedding::EmbeddingResponse;
 use betterlite_provider::studio_dispatch::file_search::FileSearch;
+use betterlite_provider::vertex_service_dispatch::retrieval::{Backend, Retrieval};
 use betterlite_transcribe::vector_store_contracts::filters::requested_create_params;
 use betterlite_vertex::studio_file_search::create::create_request;
 use secrecy::SecretString;
@@ -54,6 +58,7 @@ use crate::state::ServerState;
 #[derive(Deserialize)]
 pub(super) struct Arguments {
     query: Option<SearchQuery>,
+    extra_body: Option<Params>,
     vector_store_id: Option<String>,
     custom_llm_provider: Option<String>,
     timeout: Option<f64>,
@@ -82,6 +87,7 @@ pub(super) enum InvokeError {
 struct Runtime<'server> {
     transport: Pending<'server>,
     studio: &'server FileSearch,
+    vertex: Option<Retrieval>,
 }
 
 #[derive(Clone, Copy)]
@@ -128,12 +134,14 @@ impl Runtime<'_> {
 impl VectorStoreConfigs for Runtime<'_> {
     #[rustfmt::skip]
     fn create_config(&self, tag: Tag) -> Option<Box<dyn CreateReadConfig + '_>> {
+        if let Some(config) = &self.vertex { return Some(Box::new(config.clone())); }
         let credentials = &self.transport.server.config.sections.openai_credentials;
         self.provider::<Box<dyn CreateReadConfig + '_>, _, _>(tag, |studio| Box::new(studio), |globals, key, base| Box::new(OpenAiCreateReadConfig::new(credentials, globals, key, base)))
     }
 
     #[rustfmt::skip]
     fn search_config(&self, tag: Tag) -> Option<Arc<dyn SearchConfig>> {
+        if let Some(config) = &self.vertex { return Some(Arc::new(config.clone())); }
         let credentials = self.transport.server.config.sections.openai_credentials.clone();
         self.provider::<Arc<dyn SearchConfig>, _, _>(tag, |studio| Arc::new(studio), |globals, key, base| Arc::new(OpenAiSearchConfig::new(credentials, globals, key, base)))
     }
@@ -187,12 +195,18 @@ impl QueryEmbeddingExecutor for Runtime<'_> {
 }
 
 #[rustfmt::skip]
-pub(super) async fn execute(server: &ServerState, stores: &Stores, route: RouteType, data: Arguments, log: &mut LogContext<'_, '_>) -> Result<Json, InvokeError> {
+pub(super) async fn execute(server: &ServerState, stores: &Stores, route: RouteType, mut data: Arguments, log: &mut LogContext<'_, '_>) -> Result<Json, InvokeError> {
     let failure = OnceCell::new();
-    let payload = data.studio_payload(route)?;
+    let operation = if route == RouteType::VectorStoreCreate { "create" } else { "search" };
+    let tag = resolve_provider(operation, data.custom_llm_provider.as_deref())?.tag;
+    let vertex = if matches!(tag, Tag::Vertex | Tag::VertexSearchAPI) {
+        let backend = if tag == Tag::Vertex { Backend::Rag } else { Backend::Discovery };
+        data.vertex(server, stores, backend, route).await?
+    } else { None };
+    let payload = data.create_payload(route, tag, vertex.as_ref())?;
     let runtime = Runtime {
         transport: Pending { server, pool: &stores.clients, failure: &failure, studio_create: payload.as_deref(), verify: None },
-        studio: &stores.studio,
+        studio: &stores.studio, vertex,
     };
     let settings = Settings { request_timeout_seconds: server.config.sections.routing_timeouts.global.seconds };
     let deps = SdkDeps {
@@ -203,12 +217,50 @@ pub(super) async fn execute(server: &ServerState, stores: &Stores, route: RouteT
     failure.into_inner().map_or(result, Err)
 }
 
+fn vertex_failure<E>(error: E) -> SdkError
+where
+    E: StdError + Send + Sync + 'static,
+{
+    SdkError::Search {
+        provider: "vertex_ai".to_owned(),
+        source: SearchError::Direct(DirectFailure(Box::new(error))),
+    }
+}
+
 impl Arguments {
+    async fn vertex(
+        &mut self,
+        server: &ServerState,
+        stores: &Stores,
+        backend: Backend,
+        route: RouteType,
+    ) -> Result<Option<Retrieval>, SdkError> {
+        let defaults = &server.config.sections.vertex_credential_sources;
+        let search = route == RouteType::VectorStoreSearch;
+        let params = &mut self.params;
+        if let Some(id) = self.vector_store_id.as_ref().filter(|_| search) {
+            params.insert("vector_store_id".to_owned(), Json::Text(id.clone()));
+        }
+        match (search, params.get("mock_response")) {
+            (true, Some(Json::List(items))) if !items.is_empty() => return Ok(None),
+            (true, Some(Json::Text(text))) if !text.is_empty() => return Ok(None),
+            (false, Some(Json::Object(fields))) if !fields.is_empty() => return Ok(None),
+            _ => {}
+        }
+        let entry = Retrieval::deployment(defaults, params, search).map_err(vertex_failure)?;
+        let cache = vertex_credential_cache(server);
+        let auth = Retrieval::authorize(backend, entry, &cache, &stores.studio.local);
+        auth.await.map(Some).map_err(vertex_failure)
+    }
+
     #[rustfmt::skip]
-    fn studio_payload(&self, route: RouteType) -> Result<Option<Vec<u8>>, SdkError> {
+    fn create_payload(&self, route: RouteType, tag: Tag, vertex: Option<&Retrieval>) -> Result<Option<Vec<u8>>, SdkError> {
         if matches!(route, RouteType::VectorStoreSearch) { return Ok(None); }
-        let provider = resolve_provider("create", self.custom_llm_provider.as_deref())?;
-        if !matches!(provider.tag, Tag::Gemini) { return Ok(None); }
+        if let Some(config) = vertex {
+            let corpus = config.corpus(&requested_create_params(&self.params)).map_err(vertex_failure)?;
+            return Ok(Some(serde_json::to_vec(&corpus.body)?));
+        }
+        if !matches!(tag, Tag::Gemini) { return Ok(None); }
         let name = self.params.get("name").and_then(|value| match value {
             Json::Text(text) => Some(text.as_str()),
             Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
@@ -230,7 +282,7 @@ impl Arguments {
         let call = SearchCall {
             vector_store_id: self.vector_store_id.as_deref().ok_or(SdkError::Field { field: "vector_store_id", expected: "a string" })?,
             query: self.query.as_ref().ok_or(SdkError::Field { field: "query", expected: "a string or list of strings" })?,
-            optional: &optional, kwargs: &self.params, extra_headers: self.extra_headers.as_ref(), extra_body: None,
+            optional: &optional, kwargs: &self.params, extra_headers: self.extra_headers.as_ref(), extra_body: self.extra_body.as_ref(),
             timeout: self.timeout.or(self.request_timeout), custom_llm_provider: provider, executor: None, entry: Entry::Asynchronous,
         };
         search(deps, &call, log).await
