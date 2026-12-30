@@ -1,7 +1,10 @@
-use super::{error::CompletionCallError, request::pricing_tiers};
+use super::error::CompletionCallError;
+use super::request::{BillingLookup, pricing_tiers};
 use crate::completion_request::error::CompletionRequestError;
-use crate::completion_request::{args::JsonObject, call::MockCall, ports::PricingRegistration};
+use crate::completion_request::ports::{RetainedPricing as Prices, deployment_id};
+use crate::completion_request::{args::JsonObject, call::MockCall};
 use betterlite_core::api::response_id_traversal::response_id::transcode;
+use betterlite_core::cost::context::{IdentityRequest, billing_model_name};
 use betterlite_core::cost::{call_price::usage::UsageView, completion::usage::pricing};
 use betterlite_core::mock::chat::{Rates, mock_prices, stream_cost};
 use betterlite_logging::fields::usage::parse::usage_from_mapping;
@@ -10,7 +13,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::merge::update_dictionary;
 use betterlite_models::price_fields::{PriceFields, nested::SearchContextPricing as Sizes};
 use betterlite_models::price_lookup::PriceLookup as _;
-use betterlite_models::request_pricing::entry::{build_custom_pricing_entry, router_deployment_id};
+use betterlite_models::request_pricing::entry::build_custom_pricing_entry;
 use betterlite_models::tool_fees::model_info::{Rate, ToolModelInfo};
 use betterlite_models::tool_fees::scalar::web_search_rate;
 use betterlite_models::tool_signals::kwargs::{WebSearchOptions as Search, get_web_search_options};
@@ -29,22 +32,19 @@ const TIMED_RATES: [&str; 3] = [
 ];
 const SEARCH: &str = "search_context_cost_per_query";
 const MAPS: &str = "google_maps_grounding_cost_per_query";
-fn billed_entries(
-    call: &MockCall,
-    provider: &str,
-    pricing: &dyn PricingRegistration,
-) -> (JsonObject, JsonObject, bool) {
+type Entries = (JsonObject, JsonObject, bool);
+fn billed_entries(call: &MockCall, provider: &str, pricing: &Prices) -> Entries {
     let kwargs = &call.call.kwargs;
     let request = build_custom_pricing_entry(provider, kwargs, None);
     let mut registered = pricing.registered_pricing(&format!("{provider}/{}", call.call.model));
     let mut custom = request.len() > 1;
-    if let Ok(Some(id)) = router_deployment_id(kwargs) {
+    if let Ok(Some(id)) = deployment_id(kwargs) {
         let mut deployment = JsonObject::new();
         if let Some(Json::Object(info)) = kwargs.get("model_info") {
             deployment = build_custom_pricing_entry(provider, info, None);
             custom |= deployment.len() > 1;
         }
-        update_dictionary(&mut deployment, &pricing.registered_pricing(&id));
+        update_dictionary(&mut deployment, &pricing.registered_pricing(id));
         if custom
             && deployment.keys().any(|key| {
                 TIMED_RATES.contains(&key.as_str())
@@ -70,7 +70,6 @@ fn fill_missing_rates(deployment: &mut JsonObject) {
         deployment.entry(output).or_insert(zero);
     }
 }
-// request rates apply only as the set LiteLLM registers; tier rows keep their pricing keys and the rest keeps tool rates
 fn applied_rates(request: &JsonObject, registered: &JsonObject) -> (Option<Json>, JsonObject) {
     let has = |key: &str| request.contains_key(key);
     let pair = has("input_cost_per_token") && has("output_cost_per_token");
@@ -91,71 +90,56 @@ fn applied_rates(request: &JsonObject, registered: &JsonObject) -> (Option<Json>
     }
     (tiers, applied)
 }
-pub(super) struct Billing {
-    request: JsonObject,
-    registered: JsonObject,
-    reported: Option<(String, JsonObject)>,
-    options: Option<Search>,
-}
-pub(super) fn billing(
-    call: &MockCall,
-    first: Option<&Chunk>,
-    pricing: &dyn PricingRegistration,
-) -> Result<Billing, CompletionCallError> {
-    let provider = call.call.custom_llm_provider.as_deref().unwrap_or("openai");
-    let (request, registered, custom) = billed_entries(call, provider, pricing);
-    let reported = first.and_then(|chunk| {
-        let response = chunk.hidden_params.get("provider_response_model");
-        let base = call.call.base_model.as_deref();
-        let name = base.or_else(|| response?.as_str())?;
-        if custom || name == chunk.model {
-            return None;
-        }
-        let bare = name.strip_prefix(&format!("{provider}/")).unwrap_or(name);
-        let entry = pricing.registered_pricing(&format!("{provider}/{bare}"));
-        Some((name.to_owned(), entry))
-    });
-    let search = get_web_search_options(&call.call.non_default_params);
-    let options = search.map_err(CompletionRequestError::from)?;
-    Ok(Billing {
-        request,
-        registered,
-        reported,
-        options,
-    })
-}
-impl Billing {
-    pub(super) fn apply(
-        self,
-        usage: &mut Usage,
-        first: &Chunk,
-        store: &Store,
-        tier: Option<&str>,
-    ) -> Result<(), CompletionCallError> {
-        let origin = first.hidden_params.get("custom_llm_provider");
-        let provider = origin.and_then(JsonValue::as_str);
-        // An unknown response model falls back to the requested entry for tokens, tiers and tools together.
-        let mut registered = &self.registered;
-        let mut reported = None;
-        if let Some((name, entry)) = &self.reported {
-            let lookup = mock_prices(Store::from(store.load()));
-            if !entry.is_empty() || lookup.effective_priced_model(name, provider).is_some() {
-                registered = entry;
-                reported = Some(name.as_str());
-            }
-        }
-        let (tiers, applied) = applied_rates(&self.request, registered);
-        let rates = Rates {
-            service_tier: tier,
-            reported,
-            request: from_value(to_value(self.request)?)?,
-            registered: from_value(to_value(registered)?)?,
-            tiers: from_value(to_value(tiers)?)?,
-        };
-        let tools = from_value(to_value(applied)?)?;
-        price(usage, first, store, rates, (&tools, self.options.as_ref()))?;
-        Ok(())
+type Registration = (String, JsonObject);
+fn resolve(model: &str, provider: &str, store: &Store, pricing: &Prices) -> Option<Registration> {
+    let catalog = mock_prices(Store::from(store.load()));
+    let identity = IdentityRequest {
+        model: Some(model),
+        response: None,
+        base_model: None,
+        custom_pricing: None,
+        custom_llm_provider: Some(provider),
+        router_model_id: None,
+        region_name: None,
+    };
+    let lookup = BillingLookup(&catalog, pricing);
+    let key = billing_model_name(&identity, &lookup, &catalog)?;
+    let entry = pricing.registered_pricing(&key);
+    if entry.is_empty() {
+        lookup.effective_priced_model(&key, Some(provider))?;
     }
+    Some((key, entry))
+}
+pub(super) fn bill(
+    usage: &mut Usage,
+    first: &Chunk,
+    store: &Store,
+    call: &MockCall,
+    pricing: &Prices,
+) -> Result<(), CompletionCallError> {
+    let provider = call.call.custom_llm_provider.as_deref().unwrap_or("openai");
+    let (request, fallback, custom) = billed_entries(call, provider, pricing);
+    let response = first.hidden_params.get("provider_response_model");
+    let base = call.call.base_model.as_deref();
+    let (reported, registered) = base
+        .or_else(|| response?.as_str())
+        .filter(|_| !custom)
+        .and_then(|model| resolve(model, provider, store, pricing))
+        .map_or((None, fallback), |(key, entry)| (Some(key), entry));
+    let params = &call.call.non_default_params;
+    let options = get_web_search_options(params).map_err(CompletionRequestError::from)?;
+    let tier: Option<String> = from_value(to_value(params.get("service_tier"))?)?;
+    let (tiers, applied) = applied_rates(&request, &registered);
+    let rates = Rates {
+        service_tier: tier.as_deref(),
+        reported: reported.as_deref(),
+        request: from_value(to_value(request)?)?,
+        registered: from_value(to_value(registered)?)?,
+        tiers: from_value(to_value(tiers)?)?,
+    };
+    let tools = from_value(to_value(applied)?)?;
+    price(usage, first, store, rates, (&tools, options.as_ref()))?;
+    Ok(())
 }
 fn mock_usage(usage: &Usage) -> Option<UsageView> {
     let logged = usage_from_mapping(&transcode(usage).ok()?).ok()?;
@@ -178,12 +162,13 @@ fn mock_usage(usage: &Usage) -> Option<UsageView> {
 }
 type Charge<T = ()> = Result<T, CostError>;
 type Pick = fn(&Sizes) -> Option<Decimal>;
+type Fees<'call> = (&'call PriceFields, Option<&'call Search>);
 pub(super) fn price(
     usage: &mut Usage,
     first: &Chunk,
     store: &Store,
     rates: Rates<'_>,
-    tools: (&PriceFields, Option<&Search>),
+    tools: Fees<'_>,
 ) -> Charge {
     if let Some(view) = mock_usage(usage) {
         let (mut amount, record) = stream_cost(first, &view, store, rates)?;
@@ -210,7 +195,7 @@ pub(super) fn price(
 fn tool_charges(
     usage: &Usage,
     entry: &Entry,
-    (tools, options): (&PriceFields, Option<&Search>),
+    (tools, options): Fees<'_>,
     amount: Decimal,
     cited: bool,
 ) -> Charge<Decimal> {
@@ -284,12 +269,8 @@ fn web_price(
     let fallback = Decimal::new(if google { 35 } else { 0 }, 3);
     Ok(sizes.search_context_size_medium.unwrap_or(fallback))
 }
-// a grounded tool billed per prompt charges at most once
-fn add_fees(
-    mut amount: Decimal,
-    fees: [(Option<i64>, Decimal, bool); 2],
-    per_query: bool,
-) -> Charge<Decimal> {
+type Fee = (Option<i64>, Decimal, bool);
+fn add_fees(mut amount: Decimal, fees: [Fee; 2], per_query: bool) -> Charge<Decimal> {
     for (count, price, grounded) in fees {
         let limit = if grounded && !per_query { 1 } else { i64::MAX };
         let units = Decimal::from(count.unwrap_or(0).clamp(0, limit));

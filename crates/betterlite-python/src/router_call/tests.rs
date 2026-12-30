@@ -1,6 +1,5 @@
 #![cfg(test)]
 
-use betterlite_sdk::completion_request::ports::PricingRegistration as _;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 

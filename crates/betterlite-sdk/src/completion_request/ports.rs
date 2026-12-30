@@ -7,14 +7,13 @@ use betterlite_core::api::chat_response_stream_tools::fields::object;
 use betterlite_core::responses_bridge::ResponsesBridgeCapabilities;
 use betterlite_models::controls::call_params::CallParams;
 use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::merge::{
-    convert_stringified_numbers, update_dictionary,
-};
+use betterlite_models::model_registration::merge;
 use betterlite_models::params::{
     ChatParameters, ParameterError, ParameterMapping, ParameterPolicy,
 };
-use betterlite_models::request_pricing::custom_fields::CUSTOM_PRICING_FIELDS;
-use betterlite_models::request_pricing::entry::{build_custom_pricing_entry, router_deployment_id};
+use betterlite_models::request_pricing::custom_fields::CUSTOM_PRICING_FIELDS as FIELDS;
+use betterlite_models::request_pricing::entry::build_custom_pricing_entry;
+use betterlite_models::request_pricing::error::DeploymentIdError::NotScalar;
 use betterlite_models::request_pricing::register::CustomPricingRequest;
 use betterlite_models::resolution::{ResolutionError, ResolvedModel};
 use betterlite_prompts::message_content::Message;
@@ -22,8 +21,7 @@ use secrecy::SecretString;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::io::{self, Write};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use thiserror::Error;
 pub struct ProviderLookup<'request> {
     pub model: &'request str,
@@ -136,18 +134,17 @@ pub trait PricingRegistration: Sync {
         request: &CustomPricingRequest<'_>,
     ) -> Result<(), PricingFailure>;
     #[cfg_attr(test, mutants::skip)]
-    fn registered_pricing(&self, _key: &str) -> JsonObject {
-        JsonObject::new()
+    fn retained(&self) -> RetainedPricing {
+        RetainedPricing::default()
     }
 }
 pub const MAX_REGISTERED_PRICES: usize = 4096;
 // Cap aggregate UTF-8 keys and compact JSON entries, including nested tables that grow one update at a time.
 pub const MAX_REGISTERED_BYTES: usize = 0x0100_0000;
-// LiteLLM's model_cost outlives a call: a Router call registers under its deployment id, a direct one under provider/model
-#[derive(Debug, Default)]
+type Entries = BTreeMap<String, (JsonObject, usize)>;
+#[derive(Clone, Debug, Default)]
 pub struct RetainedPricing {
-    entries: Mutex<BTreeMap<String, (JsonObject, usize)>>,
-    pub(crate) bytes: AtomicUsize,
+    pub(crate) state: Arc<Mutex<(Entries, usize)>>,
 }
 const TOO_LARGE: PricingFailure = PricingFailure::TooLarge {
     limit: MAX_REGISTERED_BYTES,
@@ -155,26 +152,27 @@ const TOO_LARGE: PricingFailure = PricingFailure::TooLarge {
 type Checked<T = ()> = Result<T, PricingFailure>;
 struct Bytes(usize);
 impl Write for Bytes {
-    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        let left = self.0.checked_sub(data.len());
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let left = self.0.checked_sub(buf.len());
         self.0 = left.ok_or_else(|| io::Error::other(TOO_LARGE))?;
-        Ok(data.len())
+        Ok(buf.len())
     }
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
 }
 impl Bytes {
-    fn charge<T: Serialize>(&mut self, value: &T, separators: usize) -> Checked {
+    fn charge<T>(&mut self, value: &T, separators: usize) -> Checked
+    where
+        T: Serialize,
+    {
         self.0 = self.0.checked_sub(separators).ok_or(TOO_LARGE)?;
         serde_json::to_writer(self, value).map_err(|_encoding| TOO_LARGE)
     }
     fn preflight(&mut self, fields: &JsonObject, info: Option<&JsonObject>) -> Checked {
         let defaults = ["mode", "supports_prompt_caching", "max_tokens"];
-        let prices = CUSTOM_PRICING_FIELDS
-            .iter()
-            .map(|name| (*name, fields.get(*name)));
         let metadata = defaults.map(|name| (name, info.and_then(|data| data.get(name))));
+        let prices = FIELDS.iter().map(|&name| (name, fields.get(name)));
         for (field, item) in prices.chain(metadata) {
             if let Some(value) = item.filter(|value| !matches!(value, Json::Null)) {
                 self.charge(&field, 2)?;
@@ -185,18 +183,33 @@ impl Bytes {
     }
     // update_dictionary keeps absent keys. Count their separators only where the merged map needs them.
     fn keep(&mut self, old: &JsonObject, new: &JsonObject) -> Checked {
-        let mut comma = !new.is_empty();
+        self.keep_fields(old, new)?;
+        for (name, value) in new {
+            if let (Some(Json::Object(base)), Json::Object(fields)) = (old.get(name), value) {
+                self.keep_fields(base, fields)?;
+            }
+        }
+        Ok(())
+    }
+    fn keep_fields(&mut self, old: &JsonObject, new: &JsonObject) -> Checked {
+        let mut separators = if new.is_empty() { 1 } else { 2 };
         for (key, value) in old {
             if !new.contains_key(key) {
-                self.charge(key, if comma { 2 } else { 1 })?;
+                self.charge(key, separators)?;
                 self.charge(value, 0)?;
-                comma = true;
+                separators = 2;
             }
         }
         Ok(())
     }
 }
 impl RetainedPricing {
+    #[must_use]
+    pub fn registered_pricing(&self, key: &str) -> JsonObject {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let entry = state.0.get(key);
+        entry.map_or_else(JsonObject::new, |(row, _)| row.clone())
+    }
     pub fn retain(
         &self,
         key: &str,
@@ -213,77 +226,60 @@ impl RetainedPricing {
         }
         for value in update.values_mut() {
             if let Json::Text(text) = value {
-                *value = convert_stringified_numbers(text);
+                *value = merge::convert_stringified_numbers(text);
             }
         }
-        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let (entries, bytes) = &mut *state;
         if entries.len() >= MAX_REGISTERED_PRICES && !entries.contains_key(key) {
             let limit = MAX_REGISTERED_PRICES;
             return Err(PricingFailure::Full { limit });
         }
         let previous = entries.get(key);
-        let before = previous.map_or(0, |(_, size)| *size);
-        let total = self.bytes.load(Ordering::Relaxed).saturating_sub(before);
-        let size = merged_size(key, previous.map(|(old, _)| old), &update)?;
-        let after = total.saturating_add(size);
-        if after > MAX_REGISTERED_BYTES {
-            return Err(TOO_LARGE);
+        let total = bytes.saturating_sub(previous.map_or(0, |(_, size)| *size));
+        let mut budget = Bytes(MAX_REGISTERED_BYTES.saturating_sub(total));
+        budget.charge(&update, key.len())?;
+        if let Some((old, _)) = previous {
+            budget.keep(old, &update)?;
         }
+        let after = MAX_REGISTERED_BYTES.saturating_sub(budget.0);
         let (rates, stored) = entries.entry(key.to_owned()).or_default();
-        update_dictionary(rates, &update);
-        *stored = size;
-        self.bytes.store(after, Ordering::Relaxed);
+        merge::update_dictionary(rates, &update);
+        *stored = after.saturating_sub(total);
+        *bytes = after;
         Ok(())
     }
 }
-// Count the prospective one-level merge before copying any part of the retained entry.
-fn merged_size(key: &str, previous: Option<&JsonObject>, update: &JsonObject) -> Checked<usize> {
-    let mut budget = Bytes(MAX_REGISTERED_BYTES);
-    budget.charge(update, key.len())?;
-    if let Some(old) = previous {
-        budget.keep(old, update)?;
-        for (name, value) in update {
-            if let (Some(Json::Object(base)), Json::Object(new)) = (old.get(name), value) {
-                budget.keep(base, new)?;
+// Keep even arbitrary-precision numeric ids borrowed until retain has checked the key.
+pub(crate) fn deployment_id(kwargs: &JsonObject) -> Checked<Option<&str>> {
+    for bucket in ["litellm_metadata", "metadata"] {
+        let data = kwargs.get(bucket).and_then(object);
+        let info = data.and_then(|row| object(row.get("model_info")?));
+        match info.and_then(|row| row.get("id")) {
+            None | Some(Json::Null) => {}
+            Some(Json::Text(id)) => return Ok(Some(id)),
+            Some(Json::Number(id)) => return Ok(Some(id.as_str())),
+            Some(Json::Bool(_) | Json::Object(_) | Json::List(_)) => {
+                return Err(PricingFailure::from(NotScalar { bucket }));
             }
         }
     }
-    Ok(MAX_REGISTERED_BYTES.saturating_sub(budget.0))
+    Ok(None)
 }
 #[async_trait]
 impl PricingRegistration for RetainedPricing {
     async fn register_custom_pricing(&self, request: &CustomPricingRequest<'_>) -> Checked {
         let provider = request.custom_llm_provider;
-        // A text ID is already the complete key. Borrow it until the registration fits.
-        for bucket in ["litellm_metadata", "metadata"] {
-            if let Some(data) = request.kwargs.get(bucket).and_then(object)
-                && let Some(info) = data.get("model_info").and_then(object)
-            {
-                match info.get("id") {
-                    None | Some(Json::Null) => {}
-                    Some(Json::Text(id)) => {
-                        return self.retain(id, provider, request.kwargs, request.model_info);
-                    }
-                    Some(Json::Number(_) | Json::Bool(_) | Json::Object(_) | Json::List(_)) => {
-                        break;
-                    }
-                }
-            }
+        if let Some(id) = deployment_id(request.kwargs)? {
+            return self.retain(id, provider, request.kwargs, request.model_info);
         }
-        let key = if let Some(id) = router_deployment_id(request.kwargs)? {
-            id
-        } else {
-            let length = provider.len().saturating_add(request.model.len());
-            MAX_REGISTERED_BYTES.checked_sub(length).ok_or(TOO_LARGE)?;
-            format!("{provider}/{}", request.model)
-        };
+        let length = provider.len().saturating_add(request.model.len());
+        MAX_REGISTERED_BYTES.checked_sub(length).ok_or(TOO_LARGE)?;
+        let key = format!("{provider}/{}", request.model);
         self.retain(&key, provider, request.kwargs, request.model_info)
     }
-    fn registered_pricing(&self, key: &str) -> JsonObject {
-        let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        entries
-            .get(key)
-            .map_or_else(JsonObject::new, |(row, _)| row.clone())
+    fn retained(&self) -> RetainedPricing {
+        self.clone()
     }
 }
 pub trait CompletionLogging: Sync {

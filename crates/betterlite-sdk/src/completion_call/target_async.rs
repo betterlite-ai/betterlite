@@ -10,7 +10,7 @@ use crate::call_wrapper::state::LoggingHandle;
 use crate::call_wrapper::target::CallTarget;
 use crate::completion_request::args::CompletionArgs;
 use crate::completion_request::call::{FallbackCall, MockCall, PreparedCompletion};
-use crate::completion_request::ports::PricingRegistration;
+use crate::completion_request::ports::RetainedPricing as Prices;
 use crate::completion_request::prepare_acompletion;
 use crate::mcp_loop::enrich_prepared;
 use async_trait::async_trait;
@@ -211,16 +211,9 @@ pub(crate) fn provider_of(prepared: &PreparedCompletion) -> Option<&str> {
     }
 }
 type Chat<T = CallOutcome> = Result<T, CompletionCallError>;
-pub(super) async fn chunk_mock(
-    mut api: Wrap,
-    pricing: &dyn PricingRegistration,
-    call: &MockCall,
-    raw: &Json,
-    is_async: bool,
-) -> Chat {
+pub(super) async fn chunk_mock(mut api: Wrap, call: MockCall, raw: JsonValue, map: Prices) -> Chat {
     let provider = call.call.custom_llm_provider.as_deref().unwrap_or("openai");
-    let source = serde_json::from_value(serde_json::to_value(raw)?)?;
-    let delta = shape(&mut api, source, provider, is_async)?;
+    let delta = shape(&mut api, raw, provider, call.acompletion)?;
     let hidden = api.shaper.progress.sent_last_chunk && !api.has_stream_options;
     let stream = delta.map(Ok).into_iter().chain(from_fn(|| api.finish()));
     let mut chunks = stream.collect::<Result<Vec<_>, _>>()?;
@@ -232,7 +225,7 @@ pub(super) async fn chunk_mock(
     if let (Some(last), Some(first)) = (closing, history.first()) {
         creation::stamp_served_service_tier(last, first);
     }
-    let usage = bill_usage(history, call, hidden, pricing).await?;
+    let usage = bill_usage(history, call, hidden, map).await?;
     let price = usage.as_ref().and_then(|counts| counts.cost.clone());
     if let (true, Some(item), Some(cost)) = (shared, chunks.first_mut(), price) {
         item.hidden_params.insert("response_cost".to_owned(), cost);
@@ -275,15 +268,12 @@ fn shape(state: &mut Wrap, raw: JsonValue, provider: &str, is_async: bool) -> Ch
 type Priced = Result<Option<records::Usage>, CompletionCallError>;
 pub(super) async fn bill_usage(
     history: Vec<Chunk>,
-    call: &MockCall,
+    call: MockCall,
     hidden: bool,
-    pricing: &dyn PricingRegistration,
+    retained: Prices,
 ) -> Priced {
     let prompt = if hidden { Some(0) } else { call.prompt_tokens };
     let messages: Vec<_> = serde_json::from_value(serde_json::to_value(&call.call.messages)?)?;
-    let requested = call.call.non_default_params.get("service_tier");
-    let tier: Option<String> = serde_json::from_value(serde_json::to_value(requested)?)?;
-    let billing = mock_pricing::billing(call, history.first(), pricing)?;
     let mut jobs = JoinSet::new();
     jobs.spawn_blocking(move || {
         let store = CatalogStore::bundled();
@@ -291,7 +281,7 @@ pub(super) async fn bill_usage(
             return Ok(history.first().map(|_| calculate_total_usage(&history)));
         };
         if let (None, Some(first)) = (usage.cost, history.first()) {
-            billing.apply(&mut usage, first, &store, tier.as_deref())?;
+            mock_pricing::bill(&mut usage, first, &store, &call, &retained)?;
         }
         Ok(Some(serde_json::from_value(serde_json::to_value(usage)?)?))
     });

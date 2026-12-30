@@ -4,6 +4,7 @@ use crate::call_setup::correlation::{CallOutcome, ChatStream};
 use crate::call_wrapper::ports::IdSource;
 use crate::completion_request::args::CompletionArgs;
 use crate::completion_request::call::{PreparedCall, PreparedTimeout};
+use crate::completion_request::ports::RetainedPricing;
 use betterlite_config::sections::mock_response::failure::MockError::TooManyChoices;
 use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_core::api::chat_response_stream_tools::fields::{list, object};
@@ -22,6 +23,7 @@ use betterlite_models::call_helpers::headers::{
 };
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::price_lookup::{PriceLookup, PriceRecord, PricedModel};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::stream::SseParser;
 use bytes::BufMut as _;
@@ -32,6 +34,7 @@ use serde::ser::Error as _;
 use serde_json::Number;
 use std::iter::once;
 use std::sync::Arc;
+use std::sync::PoisonError;
 use std::time::{Duration, SystemTime};
 use uuid::Uuid;
 const MAX_MOCK_TIERS: usize = 128;
@@ -64,6 +67,30 @@ pub(super) fn validate_mock(request: &RequestMap, bytes: usize) -> Result<(), Co
             .map_err(|err| CompletionCallError::MockArgument("mock_response byte limit", err))?;
     }
     Ok(())
+}
+// The billing selector tests raw keys at each alias boundary before it looks up effective catalog prices.
+pub(super) struct BillingLookup<'call>(pub &'call dyn PriceLookup, pub &'call RetainedPricing);
+impl PriceLookup for BillingLookup<'_> {
+    fn raw_cost_map_entry(&self, key: &str) -> Option<PriceRecord> {
+        self.0.raw_cost_map_entry(key).or_else(|| {
+            let state = self.1.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state.0.contains_key(key).then(PriceRecord::new)
+        })
+    }
+    fn effective_model_info(
+        &self,
+        model: &str,
+        custom_llm_provider: Option<&str>,
+    ) -> Option<PriceRecord> {
+        self.0.effective_model_info(model, custom_llm_provider)
+    }
+    fn effective_priced_model(
+        &self,
+        model: &str,
+        custom_llm_provider: Option<&str>,
+    ) -> Option<PricedModel> {
+        self.0.effective_priced_model(model, custom_llm_provider)
+    }
 }
 // LiteLLM's tiered_pricing rows are open dictionaries, so a row keeps only the keys a tier prices with
 const TIER_FIELDS: [&str; 9] = [
