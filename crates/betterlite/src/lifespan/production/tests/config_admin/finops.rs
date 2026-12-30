@@ -330,9 +330,10 @@ async fn yaml_uses_database_credentials() {
     let variables = [("VANTAGE_BASE_URL", targets.environment.as_str())];
     let app = Gateway::start(&yaml, &variables).await;
     let environment = &app.started.environment;
-    for key in ["VANTAGE_API_KEY", "VANTAGE_INTEGRATION_TOKEN"] {
-        assert!(!environment.lock().await.contains_key(key));
-    }
+    let initial = environment.lock().await;
+    assert!(!initial.contains_key("VANTAGE_API_KEY"));
+    assert!(!initial.contains_key("VANTAGE_INTEGRATION_TOKEN"));
+    drop(initial);
     let store = &app.started.database.as_ref().unwrap().store;
     Destinations::callbacks(store, "{}").await;
     let sql = r#"INSERT INTO "LiteLLM_Config" (param_name, param_value) VALUES
@@ -431,13 +432,12 @@ async fn webhook_listing_uses_class(#[case] setting: CallbackSetting, #[case] da
     let listed = listed_callbacks(&app).await;
     let webhook = String::from("GenericAPILogger");
     let vantage = String::from("vantage");
-    for (names, expected) in [
-        (&listed.success, CallbackSetting::SuccessCallback),
-        (&listed.failure, CallbackSetting::FailureCallback),
-        (&listed.success_and_failure, CallbackSetting::Callbacks),
-    ] {
-        assert_eq!(names.contains(&webhook), setting == expected);
-    }
+    let in_success = listed.success.contains(&webhook);
+    assert_eq!(in_success, setting == CallbackSetting::SuccessCallback);
+    let in_failure = listed.failure.contains(&webhook);
+    assert_eq!(in_failure, setting == CallbackSetting::FailureCallback);
+    let in_both = listed.success_and_failure.contains(&webhook);
+    assert_eq!(in_both, setting == CallbackSetting::Callbacks);
     assert!(!listed.success.contains(&vantage));
     assert!(!listed.failure.contains(&vantage));
     assert!(listed.success_and_failure.contains(&vantage));
