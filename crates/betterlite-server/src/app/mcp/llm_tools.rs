@@ -1,13 +1,3 @@
-macro_rules! wire_fields {
-    ($target:ty, $value_type:ty; $($name:literal : $value:expr),+ $(,)?) => {{
-        use std::result::Result as WireResult;
-        [$(($name.to_owned(), serde_json::to_value(&$value).and_then(serde_json::from_value::<$value_type>))),+]
-            .into_iter()
-            .map(|(name, value)| value.map(|item| (name, item)))
-            .collect::<WireResult<$target, serde_json::Error>>()
-    }};
-}
-
 pub(crate) mod chat;
 mod execution;
 mod hooks;
@@ -18,8 +8,7 @@ mod tests;
 
 use super::rest::tools::{Ports, scan_settings};
 use super::state::McpState;
-use crate::api::mcp_rest_tools::ScanSettings;
-use crate::state::ServerState;
+use crate::{api::mcp_rest_tools::ScanSettings, state::ServerState};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::responses_mcp_execute::Settings;
 use betterlite_core::api::responses_mcp_discovery::records::DiscoverySettings;

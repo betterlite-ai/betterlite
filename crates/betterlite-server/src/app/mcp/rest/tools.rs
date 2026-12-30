@@ -41,19 +41,20 @@ use betterlite_core::skills::search::SkillSearchIndex;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_mcp::client::tools::result::{CallToolResult, ToolCallResult};
 use betterlite_mcp::discovery_slots::clock::TokioClock;
-use betterlite_mcp::{request_context::McpContext, rest_access::error::RestAccessError};
+use betterlite_mcp::rest_access::error::RestAccessError;
 use betterlite_semantic::SemanticTextIndex;
 use betterlite_server_mcp::mcp::catalog_guard::prefix::PrefixPolicy;
 use betterlite_server_mcp::mcp::tool_call::limits::CallLimits;
 use betterlite_server_mcp::mcp::tool_listing::alerts::CatalogAlerts;
 use betterlite_server_mcp::mcp::{
     catalog_guard::{guard::CallerContext, types::MCPTool},
-    ops_execution::{guardrails::PostCallGuardrails as _, types::RequestData},
-    ops_listing::{Operations, Request, error::OperationsError, logging::ListingLog},
-    tool_call::{
-        ToolCall, ToolCalls, credentials::OAuthRead, error::DispatchError, resolve::Lookup,
+    ops_execution::{
+        guardrails::PostCallGuardrails as _,
+        managed::{ManagedCall, ManagedError, ManagedTools as _},
+        types::RequestData,
     },
-    tool_precheck::{error::PreCheckError, records::RequestLogger},
+    ops_listing::{Operations, Request, error::OperationsError, logging::ListingLog},
+    tool_precheck::records::RequestLogger,
 };
 use betterlite_server_mcp::{
     agent_endpoints::search::index::AgentSearchIndex,
@@ -81,31 +82,18 @@ pub(in crate::app::mcp) struct Ports {
 impl Ports {
     pub(in crate::app::mcp) async fn model_call(
         &self,
-        request: ToolCall<'_, Self>,
-        oauth: &OAuthRead,
-    ) -> Result<ToolCallResult, DispatchError<RestAccessError>> {
-        let registry = &self.mcp.core.registry;
-        let (servers, owners) = direct::routing(self).await;
-        let store = tokens::rows(self).map_err(PreCheckError::Access)?;
-        let cipher = &registry.parts.cipher;
-        let db = store.as_ref().map(|rows| tokens::Database { rows, cipher });
-        let manager = ToolCalls {
-            lookup: Lookup {
-                registry: &servers,
-                owners: &owners,
-                policy: &registry.prefixes,
-                stdio: &self.mcp.core.payload.stdio,
-            },
-            clients: &self.upstream.clients,
-            byok: execution::byok(self, db.as_ref(), request.root_path),
-            oauth,
-            limits: &self.limits,
-            registry: &registry.tools,
-            runtime: Arc::clone(&self.upstream.runtime),
-            instructions: &self.upstream.listing.instructions,
-            tasks: registry.parts.tasks.clone(),
+        request: ManagedCall<'_>,
+        logger: Option<Arc<dyn RequestLogger>>,
+    ) -> Result<ToolCallResult, ManagedError> {
+        let hooks = Arc::new(guard::CallHooks {
+            proxy: Arc::clone(&self.hooks),
+            logger,
+        });
+        let managed = execution::Managed {
+            ports: self,
+            hooks: &hooks,
         };
-        Box::pin(manager.call_tool(request, self, &mut McpContext::default())).await
+        managed.call(request).await
     }
     pub(in crate::app::mcp) async fn model_tools<L>(
         &self,
@@ -117,9 +105,8 @@ impl Ports {
     {
         let key = request.headers.auth;
         let hook = guard::Guard(Arc::clone(&self.hooks), key);
-        let headers = request
-            .headers
-            .raw
+        let raw = request.headers.raw;
+        let headers = raw
             .iter()
             .map(|(name, value)| (name.clone(), value.expose_secret().to_owned()))
             .collect();

@@ -23,10 +23,10 @@ use crate::api::responses_mcp_selection::served::served_mcp_path_names;
 use crate::api::responses_mcp_selection::tools::{McpToolConfig, split_mcp_tools};
 
 use super::answer::discovery_input;
-use super::{DispatchInterception, input, live};
+use super::{DispatchInterception, DispatchPolicy, input, live};
 
-impl<Create, FollowUp, Searches, Listing, Permissions, Registry, Catalog>
-    DispatchInterception<Create, FollowUp, Searches, Listing, Permissions, Registry, Catalog>
+impl<Create, FollowUp, Searches, Listing, Permissions, Registry, Catalog, P>
+    DispatchInterception<Create, FollowUp, Searches, Listing, Permissions, Registry, Catalog, P>
 where
     Create: GatewayCreate,
     FollowUp: ResponsesFollowUp,
@@ -35,6 +35,7 @@ where
     Permissions: ToolsetPermissionSource,
     Registry: McpServerRegistry,
     Catalog: ToolsetCatalog,
+    P: DispatchPolicy<Listing::Error>,
 {
     // the dispatch over one file-search pair, borrowing the caller's own create and stream ports
     pub(super) fn service<'deps, F, S>(
@@ -58,7 +59,7 @@ where
             ids: Arc::clone(&self.ids),
             clock: Arc::clone(&self.clock),
             limits: self.limits,
-            settings: self.settings.clone(),
+            settings: self.settings.dispatch_settings(),
         }
     }
 
@@ -85,13 +86,9 @@ where
         args: &DispatchArgs<'_>,
     ) -> Result<ResponsesMcpDispatchInput, InterceptionError> {
         let configs = input::tool_configs(args.tools);
-        let guardrails = input::guardrail_context(
-            args.kwargs,
-            &configs,
-            args.metadata,
-            args.model,
-            &self.discovery.settings,
-        )?;
+        let settings = &self.discovery.settings;
+        let guardrails =
+            input::guardrail_context(args.kwargs, &configs, args.metadata, args.model, settings)?;
         let served = self.served_names(&configs).await;
         let split = split_mcp_tools(&configs, &served);
         let auth = input::discovery_auth(args.kwargs)?;
@@ -105,9 +102,12 @@ where
                 permission_context: None,
             })
             .await
-            .map_err(InterceptionError::caused_by)?;
+            .map_err(|error| InterceptionError::discovery(error, P::forbidden))?;
         let tags = input::tag_texts(&discovered.context.request_tags);
-        let execution = input::execution(args.kwargs, tags, guardrails, self.logging())?;
+        let mut execution = input::execution(args.kwargs, tags, guardrails, self.logging())?;
+        self.settings
+            .principal(&mut execution.principal)
+            .map_err(InterceptionError::caused_by)?;
         Ok(ResponsesMcpDispatchInput {
             request: input::dispatch_request(args),
             call: input::call_params(args),

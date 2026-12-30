@@ -1,4 +1,4 @@
-use super::json;
+use super::{JsonValue, json};
 use super::{
     McpLlmTools, McpState, Record, RecordingProxyHooks, UserAPIKeyAuth, boot, caller,
     install_hooks_service, post_gateway, proxy_logging, shutdown,
@@ -116,7 +116,9 @@ impl CallbackLogger for Capture {
             assert_eq!(spend["source"], "responses");
             assert_eq!(
                 spend.get("requested_mcp_servers").cloned(),
-                self.1.as_ref().map(|names| json!(names))
+                self.1
+                    .as_ref()
+                    .map(|names| serde_json::to_value(names).unwrap())
             );
             assert_eq!(spend["allowed_server_count"], 1_u64);
             assert_eq!(spend["tool_count_total"], 1_u64);
@@ -184,7 +186,8 @@ async fn logged_tools(#[case] url: &str, #[case] requested: Option<Vec<String>>)
         CallbackSink::Logger(Arc::<Capture>::clone(&capture)),
         CallbackList::Callbacks,
     );
-    let data = json!({"model":"mcp-model","input":"test","tools":[{"type":"mcp","server_label":"alpha","server_url":url,"require_approval":"never"}]});
+    let mut data = json!({"model":"mcp-model","input":"test","tools":[{"type":"mcp","server_label":"alpha","require_approval":"never"}]});
+    data["tools"][0]["server_url"] = JsonValue::from(url);
     attributed_call(&state, &data).await;
     {
         let requests = record.requests.lock().unwrap();
@@ -217,14 +220,15 @@ async fn logged_challenge(#[case] source: ExecuteError, #[case] status: u16) {
 
 async fn start_call(tools: &McpLlmTools) -> (LogRequest, CallContext) {
     let start = tools.now();
+    let mut data = json!({
+            "model":"MCP: alpha-echo","call_type":"call_mcp_tool",
+            "input":[{"role":"tool","content":"go"}]
+    });
+    data["litellm_call_id"] = JsonValue::from(tools.new_call_id());
     let request = LogRequest {
         start: Some(start),
         route: "/responses/mcp/call_tool",
-        data: serde_json::from_value(json!({
-            "model":"MCP: alpha-echo","call_type":"call_mcp_tool",
-            "litellm_call_id":(tools.new_call_id()),"input":[{"role":"tool","content":"go"}]
-        }))
-        .unwrap(),
+        data: serde_json::from_value(data).unwrap(),
     };
     let active = tools.initialize(&request).await.unwrap().unwrap();
     active.pre_call(&request).await.unwrap();
@@ -275,7 +279,7 @@ where
     assert!(details.start_time.is_some());
     assert_eq!(
         details.first_api_call_start_time,
-        Some(json!(DateTime::UNIX_EPOCH.to_rfc3339()))
+        Some(JsonValue::from(DateTime::UNIX_EPOCH.to_rfc3339()))
     );
     shutdown(&state, &mut tasks).await;
     errors.first().unwrap().error.clone()
@@ -317,7 +321,7 @@ async fn ordinary_function_failure() {
     shutdown(&state, &mut tasks).await;
 }
 
-pub(super) fn chosen_name(body: &super::JsonValue) -> &'static str {
+pub(super) fn chosen_name(body: &JsonValue) -> &'static str {
     if body["tools"].as_array().is_some_and(|tools| {
         tools
             .iter()
@@ -358,7 +362,7 @@ fn delegated_key() -> UserAPIKeyAuth {
     key
 }
 
-async fn attributed_call(state: &Arc<super::ServerState>, data: &super::JsonValue) {
+async fn attributed_call(state: &Arc<super::ServerState>, data: &JsonValue) {
     use crate::{auth_context::key_context, routes::tests::router};
     use axum::{
         Router,

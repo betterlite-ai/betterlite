@@ -5,6 +5,7 @@ mod live;
 
 mod tests;
 
+use crate::api::request_principal_metadata::PrincipalFacts;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,8 +18,9 @@ use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 use betterlite_openai::api::vector_store_records::records::vector::VectorStoreSearchResponse;
 
 use crate::api::api_boundaries::ApiLimits;
+use crate::api::response_id_traversal::response_id::ResponseRewriteError;
 use crate::api::responses_create::bridge::Created;
-use crate::api::responses_create::error::InterceptionError;
+use crate::api::responses_create::error::{InterceptionCause, InterceptionError};
 use crate::api::responses_create::interception::{
     CreateInterception, DispatchArgs, FileSearchArgs, Interception, InterceptionResult,
 };
@@ -49,9 +51,34 @@ use self::answer::file_search_answer;
 
 use super::{GatewayCreate, RefetchTools};
 
+pub trait DispatchPolicy<Port>: Send + Sync {
+    fn dispatch_settings(&self) -> DispatchSettings;
+    fn forbidden(error: &Port) -> Option<String>;
+    fn principal(&self, facts: &mut PrincipalFacts) -> Result<(), ResponseRewriteError>;
+}
+impl<Port> DispatchPolicy<Port> for DispatchSettings {
+    fn dispatch_settings(&self) -> DispatchSettings {
+        self.clone()
+    }
+    fn forbidden(_: &Port) -> Option<String> {
+        None
+    }
+    fn principal(&self, _: &mut PrincipalFacts) -> Result<(), ResponseRewriteError> {
+        Ok(())
+    }
+}
+
 // B1078's CreateInterception over B955's dispatch, with every port a caller may replace kept generic
-pub struct DispatchInterception<Create, FollowUp, Searches, Listing, Permissions, Registry, Catalog>
-{
+pub struct DispatchInterception<
+    Create,
+    FollowUp,
+    Searches,
+    Listing,
+    Permissions,
+    Registry,
+    Catalog,
+    P = DispatchSettings,
+> {
     pub create: Create,
     pub search: Option<(FollowUp, Searches)>,
     pub discovery: ResponsesMcpDiscovery<Listing, Permissions, Registry>,
@@ -62,7 +89,7 @@ pub struct DispatchInterception<Create, FollowUp, Searches, Listing, Permissions
     pub ids: IdSource,
     pub clock: ClockSource,
     pub limits: ApiLimits,
-    pub settings: DispatchSettings,
+    pub settings: P,
     pub proxy_logging: bool,
     pub key_header_name: Option<String>,
     pub upstream_header_names: Vec<String>,
@@ -70,8 +97,8 @@ pub struct DispatchInterception<Create, FollowUp, Searches, Listing, Permissions
 }
 
 #[async_trait]
-impl<Create, FollowUp, Searches, Listing, Permissions, Registry, Catalog> CreateInterception<()>
-    for DispatchInterception<Create, FollowUp, Searches, Listing, Permissions, Registry, Catalog>
+impl<Create, FollowUp, Searches, Listing, Permissions, Registry, Catalog, P> CreateInterception<()>
+    for DispatchInterception<Create, FollowUp, Searches, Listing, Permissions, Registry, Catalog, P>
 where
     Create: GatewayCreate,
     FollowUp: ResponsesFollowUp,
@@ -80,6 +107,7 @@ where
     Permissions: ToolsetPermissionSource,
     Registry: McpServerRegistry,
     Catalog: ToolsetCatalog,
+    P: DispatchPolicy<Listing::Error>,
 {
     fn mcp_requested(&self, tools: Option<&[JsonValue]>) -> bool {
         should_use_mcp_gateway(&input::tool_configs(tools))
@@ -93,7 +121,10 @@ where
         let result = service
             .run(&prepared)
             .await
-            .map_err(InterceptionError::caused_by)?;
+            .map_err(|error| InterceptionError {
+                message: error.to_string(),
+                source: Some(Box::new(InterceptionCause::from(error))),
+            })?;
         match result {
             ResponsesMcpDispatchResult::Direct => Ok(Interception::Continue(())),
             ResponsesMcpDispatchResult::Handled(handled) => match handled.answer {
@@ -125,8 +156,10 @@ where
         match service
             .run(&prepared)
             .await
-            .map_err(InterceptionError::caused_by)?
-        {
+            .map_err(|error| InterceptionError {
+                message: error.to_string(),
+                source: Some(Box::new(InterceptionCause::from(error))),
+            })? {
             ResponsesMcpDispatchResult::FileSearch(found) => {
                 Ok(Interception::Handled(Box::new(file_search_answer(*found))))
             }
@@ -141,8 +174,8 @@ where
 }
 
 #[async_trait]
-impl<Create, FollowUp, Searches, Listing, Permissions, Registry, Catalog> RefetchTools
-    for DispatchInterception<Create, FollowUp, Searches, Listing, Permissions, Registry, Catalog>
+impl<Create, FollowUp, Searches, Listing, Permissions, Registry, Catalog, P> RefetchTools
+    for DispatchInterception<Create, FollowUp, Searches, Listing, Permissions, Registry, Catalog, P>
 where
     Create: GatewayCreate,
     FollowUp: ResponsesFollowUp,
@@ -151,6 +184,7 @@ where
     Permissions: ToolsetPermissionSource,
     Registry: McpServerRegistry,
     Catalog: ToolsetCatalog,
+    P: DispatchPolicy<Listing::Error>,
 {
     type Error = InterceptionError;
 
@@ -179,7 +213,7 @@ where
                 permission_context: None,
             })
             .await
-            .map_err(InterceptionError::caused_by)?;
+            .map_err(|error| InterceptionError::discovery(error, P::forbidden))?;
         Ok(discovered.tools)
     }
 }
@@ -191,7 +225,10 @@ pub struct NoFileSearch;
 impl ResponsesFollowUp for NoFileSearch {
     type Error = InterceptionError;
 
-    async fn call(&self, _: FollowUpRequest<'_>) -> Result<ResponsesApiResponse, Self::Error> {
+    async fn call(
+        &self,
+        _request: FollowUpRequest<'_>,
+    ) -> Result<ResponsesApiResponse, InterceptionError> {
         Err(InterceptionError {
             message: String::from(FILE_SEARCH_ENTRY),
             source: None,

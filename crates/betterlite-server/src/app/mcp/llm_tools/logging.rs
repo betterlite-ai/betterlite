@@ -1,16 +1,14 @@
 use super::hooks::{log_error, rejected};
-use super::{McpLlmTools, Ports, execution::transport, listing::spend_data};
+use super::{DateTime, GuardrailLogWriter, McpLlmTools, Ports, ServerState as Server, Utc, Uuid};
+use super::{execution::transport, listing::spend_data};
 use crate::api::mcp_rest_tool_execution::ports::{CallLog, ToolCallLogs as _};
+use crate::api::responses_read_routes::processor::ServerProcessor;
 use crate::app::inference::success_logging::{FullReply, SuccessExit};
-use crate::{api::responses_read_routes::processor::ServerProcessor, state::ServerState};
 use async_trait::async_trait;
-use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::api::{
-    request_destination::RequestData,
-    responses_mcp_execute::{
-        error::ExecuteError,
-        logging::{ExecutionLog, LogRequest, ToolLog, ToolMetadata},
-    },
+use betterlite_core::api::request_destination::RequestData as Data;
+use betterlite_core::api::responses_mcp_execute::error::ExecuteError;
+use betterlite_core::api::responses_mcp_execute::logging::{
+    ExecutionLog, LogRequest, ToolLog, ToolMetadata,
 };
 use betterlite_logging::{
     logging_pre_post::{
@@ -20,12 +18,13 @@ use betterlite_logging::{
         pre_call::{PreCall, pre_call},
     },
     logging_state::{
-        LoggingState,
+        LoggingInit, LoggingState as Log,
         correlation::{CorrelationContext, CorrelationSettings, CorrelationSetup},
+        types::{CallbackPolicy, DynamicCallbacks, RequestLoggingFlags},
     },
     logging_success::types::SuccessResult,
 };
-use betterlite_mcp::client::tools::result::CallToolResult;
+use betterlite_mcp::client::tools::result::CallToolResult as Output;
 use betterlite_models::decisions::Json;
 use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
 use betterlite_server_mcp::mcp::{
@@ -34,23 +33,18 @@ use betterlite_server_mcp::mcp::{
         error::OperationsError,
         logging::{Counts, RequestData as Listing, Sink},
     },
-    tool_precheck::records::GuardrailLogWriter,
 };
-use chrono::{DateTime, Utc};
 use futures_util::FutureExt as _;
-use std::{
-    error::Error,
-    fmt::Display,
-    future::{Future, ready},
-    result::Result as StdResult,
-    sync::{Arc, Mutex, PoisonError},
-    time::Duration,
-};
+use indexmap::indexmap;
+use serde::{Serialize, de::DeserializeOwned};
+use std::future::{Future, ready};
+use std::result::Result as StdResult;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::{error::Error, fmt::Display, time::Duration};
 use tokio::sync::OnceCell;
-use uuid::Uuid;
 
 type Time = DateTime<Utc>;
-type Result<T> = StdResult<T, ExecuteError>;
+pub(super) type Result<T> = StdResult<T, ExecuteError>;
 
 async fn record(log: &dyn CallLog, event: CallRecord<'_>, start: Time, end: Time) -> Result<()> {
     log.logging()
@@ -67,30 +61,44 @@ where
     ExecuteError::Logging
 }
 
-pub(crate) fn state(
-    server: &ServerState,
-    data: &RequestData,
-    start: Time,
-    id: fn() -> Uuid,
-) -> Result<LoggingState> {
-    let encode = |source| ExecuteError::Metadata { source };
-    let init = serde_json::from_value(wire_fields! { JsonValue, JsonValue;
-        "model":data.get("model"),"call_type":data.get("call_type"),"stream":data.get("stream"),
-        "litellm_call_id":data.get("litellm_call_id"),"litellm_trace_id":data.get("litellm_trace_id"),
-        "function_id":id().to_string(),"start_time":start,"litellm_params":data,"kwargs":data
-    }.map_err(encode)?).map_err(encode)?;
+pub(super) fn log_value<T, U>(value: &T) -> Result<U>
+where
+    T: Serialize,
+    U: DeserializeOwned,
+{
+    serde_json::to_value(value)
+        .and_then(serde_json::from_value)
+        .map_err(|source| ExecuteError::Metadata { source })
+}
+
+pub(crate) fn state(server: &Server, data: &Data, start: Time, id: fn() -> Uuid) -> Result<Log> {
+    let next = || id().to_string();
+    let init = LoggingInit {
+        model: log_value(&data.get("model"))?,
+        call_type: log_value(&data.get("call_type"))?,
+        stream: log_value(&data.get("stream"))?,
+        litellm_call_id: log_value(&data.get("litellm_call_id"))?,
+        litellm_trace_id: log_value(&data.get("litellm_trace_id"))?,
+        start_time: start.fixed_offset(),
+        function_id: next(),
+        messages: None,
+        kwargs: data.clone(),
+        litellm_params: data.clone(),
+        callback_dynamic_params: Data::new(),
+        trusted_callback_vars: Vec::new(),
+        standard_built_in_tools_params: Data::new(),
+        dynamic_callbacks: DynamicCallbacks::default(),
+        applied_guardrails: None,
+        request_logging: RequestLoggingFlags::default(),
+        callback_policy: CallbackPolicy::default(),
+    };
     let setup = CorrelationSetup {
         context: &mut CorrelationContext::default(),
         settings: CorrelationSettings::default(),
     };
-    let mut active = LoggingState::new(
-        init,
-        setup,
-        &server.executor.redactor,
-        || id().to_string(),
-        || Duration::ZERO,
-    )
-    .map_err(logging_failed)?;
+    let redactor = &server.executor.redactor;
+    let mut active =
+        Log::new(init, setup, redactor, next, || Duration::ZERO).map_err(logging_failed)?;
     let details = &mut active.model_call_details;
     details.extend(data.clone());
     details.insert("start_time".to_owned(), Json::Text(start.to_rfc3339()));
@@ -99,7 +107,7 @@ pub(crate) fn state(
 
 struct Active {
     ports: Ports,
-    pending: Arc<Mutex<Option<LoggingState>>>,
+    pending: Arc<Mutex<Option<Log>>>,
     now: fn() -> Time,
     completed: OnceCell<Box<dyn CallLog>>,
     writer: Arc<GuardrailLogWriter>,
@@ -115,7 +123,7 @@ impl Active {
 
 #[async_trait]
 impl<A> ExecutionLog for McpLlmTools<A> {
-    fn now(&self) -> DateTime<Utc> {
+    fn now(&self) -> Time {
         (self.now)()
     }
     fn new_call_id(&self) -> String {
@@ -125,11 +133,8 @@ impl<A> ExecutionLog for McpLlmTools<A> {
         let ports = self.services().map_err(transport)?;
         let start = request.start.ok_or(ExecuteError::Logging)?;
         let log = state(&ports.state, &request.data, start, self.id)?;
-        let mut target = self
-            .writer
-            .target
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let writer = &self.writer.target;
+        let mut target = writer.lock().unwrap_or_else(PoisonError::into_inner);
         let params = convert(&log.litellm_params).map_err(rejected)?;
         target.model_call_params = Some(params.clone());
         target.litellm_params = Some(params);
@@ -146,11 +151,11 @@ impl<A> ExecutionLog for McpLlmTools<A> {
 }
 #[async_trait]
 impl ToolLog for Active {
-    fn model_call_details(&self) -> RequestData {
+    fn model_call_details(&self) -> Data {
         let pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         pending
             .as_ref()
-            .map_or_else(RequestData::new, |log| log.model_call_details.clone())
+            .map_or_else(Data::new, |log| log.model_call_details.clone())
     }
     fn set_tool_metadata(&self, metadata: ToolMetadata) {
         let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
@@ -173,12 +178,10 @@ impl ToolLog for Active {
         pre_call(log, &call, &self.env()).map_err(logging_failed)?;
         Ok(())
     }
-    async fn post_call(&self, result: &CallToolResult) -> Result<()> {
-        let pending = self.pending.lock();
-        let mut log = pending
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-            .ok_or(ExecuteError::Logging)?;
+    async fn post_call(&self, result: &Output) -> Result<()> {
+        let lock = self.pending.lock();
+        let pending = lock.unwrap_or_else(PoisonError::into_inner).take();
+        let mut log = pending.ok_or(ExecuteError::Logging)?;
         let call = PostCall {
             original_response: convert(result).map_err(rejected)?,
             input: Json::Null,
@@ -197,46 +200,36 @@ impl ToolLog for Active {
             .set(self.ports.call_log(log, &data))
             .map_err(logging_failed)
     }
-    async fn post_mcp_tool_call(
-        &self,
-        result: CallToolResult,
-        start: Time,
-        end: Time,
-    ) -> Result<CallToolResult> {
+    async fn post_mcp_tool_call(&self, result: Output, start: Time, end: Time) -> Result<Output> {
         let log = self.completed.get().ok_or(ExecuteError::Logging)?;
         log.logging()
             .post_mcp_tool_call_hook(result, start.fixed_offset(), end.fixed_offset())
             .await
             .map_err(log_error)
     }
-    async fn success(&self, result: &CallToolResult, start: Time, end: Time) -> Result<()> {
+    async fn success(&self, result: &Output, start: Time, end: Time) -> Result<()> {
         let log = self.completed.get().ok_or(ExecuteError::Logging)?;
         record(log.as_ref(), CallRecord::Success(result), start, end).await
     }
 }
 
 impl Sink for &Ports {
-    type State = LoggingState;
+    type State = Log;
     type Error = ExecuteError;
-    fn start(&self, data: Listing<'_>) -> impl Future<Output = Result<LoggingState>> + Send {
+    fn start(&self, data: Listing<'_>) -> impl Future<Output = Result<Log>> + Send {
         ready(data).map(|input| {
             let fields = spend_data(&input)?;
             state(&self.state, &fields, input.started_at, self.mcp.id)
         })
     }
-    fn success(
-        &self,
-        state: LoggingState,
-        counts: Counts<'_>,
-    ) -> impl Future<Output = Result<()>> + Send {
+    fn success(&self, state: Log, counts: Counts<'_>) -> impl Future<Output = Result<()>> + Send {
         ready(state).map(move |mut active| {
-            let outcome = wire_fields! { RequestData, Json;
-                "allowed_server_count":counts.allowed_server_count,
-                "tool_count_total":counts.tool_count_total,
-                "per_server_tool_counts":counts.per_server_tool_counts,
-                "per_server_list_outcomes":counts.per_server_list_outcomes
-            }
-            .map_err(|source| ExecuteError::Metadata { source })?;
+            let outcome: Data = indexmap! {
+                "allowed_server_count".to_owned() => log_value(&counts.allowed_server_count)?,
+                "tool_count_total".to_owned() => log_value(&counts.tool_count_total)?,
+                "per_server_tool_counts".to_owned() => log_value(&counts.per_server_tool_counts)?,
+                "per_server_list_outcomes".to_owned() => log_value(&counts.per_server_list_outcomes)?,
+            };
             let Some(Json::Object(metadata)) = active.litellm_params.get_mut("metadata") else {
                 return Err(ExecuteError::Logging);
             };
@@ -244,18 +237,13 @@ impl Sink for &Ports {
                 return Err(ExecuteError::Logging);
             };
             spend.extend(outcome);
-            active
-                .model_call_details
-                .extend(active.litellm_params.clone());
+            let params = active.litellm_params.clone();
+            active.model_call_details.extend(params);
             let result = SuccessResult::Typed(convert(&counts.tools).map_err(rejected)?);
             let exit = SuccessExit::for_server(&self.state).map_err(logging_failed)?;
-            exit.log_full_reply(
-                &Arc::new(Mutex::new(active)),
-                FullReply {
-                    result,
-                    answered_at: counts.ended_at.fixed_offset(),
-                },
-            );
+            let answered_at = counts.ended_at.fixed_offset();
+            let log = Arc::new(Mutex::new(active));
+            exit.log_full_reply(&log, FullReply { result, answered_at });
             Ok(())
         })
     }

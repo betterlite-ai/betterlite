@@ -4,6 +4,7 @@ mod fixture;
 mod logging;
 use super::listing::{effective, raw};
 use crate::app::mcp::state::McpState;
+use crate::routes::chat::call_hooks::tests::json;
 use crate::routes::tests::{ReplicaPair, empty_config, state_over};
 use betterlite_core::api::{
     responses_mcp_discovery::McpToolListing,
@@ -22,7 +23,7 @@ use betterlite_server_mcp::mcp::{
 use secrecy::ExposeSecret as _;
 use uuid::Uuid;
 
-use self::fixture::{TERMINAL_PROVIDER_FIELDS, json, model_reply};
+use self::fixture::{TERMINAL_PROVIDER_FIELDS, model_reply};
 use super::{MCPServer, McpLlmTools};
 use crate::state::shared::Shared;
 use crate::{
@@ -178,7 +179,7 @@ fn upstream_routes(record: &Arc<Record>, servers: SharedRegistry) -> Router {
         .nest_service("/mcp", service)
         .route("/v1/messages", post(|Json(body): Json<JsonValue>| async move {
             assert_eq!(body["mcp_servers"][0]["url"], "https://external.example/mcp/foreign");
-            Json(json!({"id":"msg_external","type":"message","role":"assistant","model":"claude-3-haiku-20240307","content":[{"type":"text","text":"anthropic answer"}],"stop_reason":"end_turn","usage":{"input_tokens":3_u64,"output_tokens":2_u64}}))
+            Json(json!({"id":"msg_external","type":"message","role":"assistant","model":"claude-3-haiku-20240307","content":[{"type":"text","text":"anthropic answer"}],"stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":2}}))
         }))
         .route("/chat/completions", model.clone())
         .route("/responses", model)
@@ -221,11 +222,10 @@ mcp_servers:
     .unwrap()
 }
 async fn register_alpha(values: &Shared, addr: SocketAddr, record: &Record) {
-    let mut servers = json!({"alpha":{"server_id":"alpha","transport":"http","url":(format!("http://{addr}/mcp")),"available_on_public_internet":true,"allow_all_keys":false}});
-    servers["alpha"]["extra_headers"] = json!(["x-extra"]);
-    servers["alpha"]["max_concurrent_requests"] = json!(1_u64);
+    let mut servers = json!({"alpha":{"server_id":"alpha","transport":"http","available_on_public_internet":true,"allow_all_keys":false,"extra_headers":["x-extra"],"max_concurrent_requests":1}});
+    servers["alpha"]["url"] = JsonValue::from(format!("http://{addr}/mcp"));
     if record.scenario == Scenario::SlowTool {
-        servers["alpha"]["timeout"] = json!(1.0_f64);
+        servers["alpha"]["timeout"] = json!(1.0);
     }
     values
         .mcp_registry
@@ -351,7 +351,8 @@ async fn exchange(path: &str, stream: bool, record: &Arc<Record>) -> String {
             Arc::new(CheckedHooks(Arc::clone(&recorded.hooks))),
         );
     }
-    let mut data = json!({"model":"mcp-model","stream":stream,"tools":[{"type":"mcp","server_label":"alpha","server_url":"litellm_proxy/mcp/alpha","require_approval":"never"}]});
+    let mut data = json!({"model":"mcp-model","tools":[{"type":"mcp","server_label":"alpha","server_url":"litellm_proxy/mcp/alpha","require_approval":"never"}]});
+    data["stream"] = JsonValue::Bool(stream);
     if record.scenario == Scenario::SlowTool {
         data["tools"][0]["headers"] =
             json!({"X-Company-Credential":"private-value", "x-visible":"kept"});
@@ -524,11 +525,13 @@ async fn manual(
     let mut tasks = JoinSet::new();
     let (app, state) = boot(&record, &mut tasks).await;
     let mut data = json!({
-        "model":"mcp-model", "stream":stream, "messages":[{"role":"user","content":"go"}],
-        "tools":[{"type":"mcp","server_label":"alpha","server_url":chat}]
+        "model":"mcp-model", "messages":[{"role":"user","content":"go"}],
+        "tools":[{"type":"mcp","server_label":"alpha","server_url":null}]
     });
+    data["stream"] = JsonValue::Bool(stream);
+    data["tools"][0]["server_url"] = JsonValue::from(chat);
     if let Some(name) = allowed {
-        data["tools"][0]["allowed_tools"] = json!([name]);
+        data["tools"][0]["allowed_tools"] = serde_json::to_value([name]).unwrap();
     }
     let (status, body) = post_gateway(app, "/v1/chat/completions", &data).await;
     shutdown(&state, &mut tasks).await;
@@ -587,9 +590,8 @@ async fn toolset_fixture(server: &str) -> (ReplicaPair, Arc<ServerState>) {
 #[tokio::test]
 async fn mixed_toolset_and_direct() {
     let (pair, state) = toolset_fixture("beta-id").await;
-    let direct = "d6067e63-d93f-46a1-9e45-7d7636db6875";
     let config = json!({
-        "alpha":{"server_id":direct,"transport":"http","url":"http://127.0.0.1:1/mcp","allow_all_keys":true},
+        "alpha":{"server_id":"d6067e63-d93f-46a1-9e45-7d7636db6875","transport":"http","url":"http://127.0.0.1:1/mcp","allow_all_keys":true},
         "beta":{"server_id":"beta-id","transport":"http","url":"http://127.0.0.1:2/mcp","allow_all_keys":true},
         "other":{"server_id":"other-id","transport":"http","url":"http://127.0.0.1:3/mcp","allow_all_keys":true}
     });
@@ -620,6 +622,7 @@ async fn mixed_toolset_and_direct() {
     let [alpha, beta] = allowed.as_slice() else {
         panic!("expected exactly the directly named server and the toolset server")
     };
+    let direct = config["alpha"]["server_id"].as_str().unwrap();
     assert_eq!(alpha.fields.server_id, direct);
     assert_eq!(beta.fields.server_id, "beta-id");
     Box::pin(assert_mixed_grants(&ports, &input, alpha, beta)).await;
@@ -816,16 +819,17 @@ async fn execution_log() {
     assert_ne!(first, Uuid::parse_str(&ports.new_call_id()).unwrap());
     let _area = McpState::shared(&state);
     assert!(ports.initialize(&LogRequest::default()).await.is_err());
+    let mut data = json!({
+            "model":"MCP: alpha-echo", "call_type":"call_mcp_tool",
+            "litellm_trace_id":"chat-trace",
+            "input":[{"role":"tool","content":"go"}],
+            "metadata":{"tool_name":"echo","tags":["request"]}
+    });
+    data["litellm_call_id"] = JsonValue::from(first.to_string());
     let request = LogRequest {
         start: Some(stamp),
         route: "/responses/mcp/call_tool",
-        data: serde_json::from_value(json!({
-            "model":"MCP: alpha-echo", "call_type":"call_mcp_tool",
-            "litellm_call_id":(first.to_string()),"litellm_trace_id":"chat-trace",
-            "input":[{"role":"tool","content":"go"}],
-            "metadata":{"tool_name":"echo","tags":["request"]}
-        }))
-        .unwrap(),
+        data: serde_json::from_value(data).unwrap(),
     };
     let active = ports.initialize(&request).await.unwrap().unwrap();
     active.pre_call(&request).await.unwrap();
@@ -873,10 +877,10 @@ async fn chat_gateway_selection() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body.contains("anthropic answer"), "{body}");
     data["model"] = json!("mcp-model");
-    data["tools"][0] = json!({"type":"mcp","server_label":"alpha","server_url":"litellm_proxy/mcp/alpha","allowed_tools":42_u64,"headers":{"x-secret":"never-send"}});
+    data["tools"][0] = json!({"type":"mcp","server_label":"alpha","server_url":"litellm_proxy/mcp/alpha","allowed_tools":42,"headers":{"x-secret":"never-send"}});
     let (rejected, reason) = post_gateway(app, path, &data).await;
     assert_eq!(rejected, StatusCode::BAD_REQUEST, "{reason}");
-    assert!(reason.contains("allowed_tools"), "{reason}");
+    assert!(reason.contains("tools[0].allowed_tools"), "{reason}");
     assert!(!reason.contains("never-send"));
     assert!(record.actions.lock().unwrap().is_empty());
     shutdown(&state, &mut tasks).await;
@@ -922,7 +926,7 @@ async fn chat_rejects_bad_controls() {
     let mut tasks = JoinSet::new();
     let (app, state) = boot(&record, &mut tasks).await;
     let data = json!({
-        "model":"mcp-model", "stream_chunk_size":0_u64, "messages":[{"role":"user","content":"go"}],
+        "model":"mcp-model", "stream_chunk_size":0, "messages":[{"role":"user","content":"go"}],
         "tools":[{"type":"mcp","server_label":"alpha","server_url":"litellm_proxy"}]
     });
     let (status, body) = post_gateway(app, "/v1/chat/completions", &data).await;

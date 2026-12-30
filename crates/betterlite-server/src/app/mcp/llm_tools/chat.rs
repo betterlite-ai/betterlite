@@ -1,7 +1,6 @@
-use super::McpLlmTools;
+use super::{McpLlmTools, ServerState};
 use crate::routes::chat::{PreparedChat, Stepped};
 use crate::server::chat_setup::provider_call::control_options;
-use crate::state::ServerState;
 use arc_swap::ArcSwap;
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
@@ -12,6 +11,7 @@ use betterlite_core::api::chat_mcp_loop::records::{
 use betterlite_core::api::chat_mcp_plans::records::{
     CallMode, ChatMcpPlansInput, ChatMcpPlansResult, InitialCall,
 };
+use betterlite_core::api::responses_mcp_discovery::records::DiscoveryRequest;
 use betterlite_core::api::responses_mcp_execute::records::CallContext;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::chat::{
@@ -75,23 +75,30 @@ fn plan_input(
     if !tools.iter().any(|tool| tool.kind == "mcp") {
         return Ok(None);
     }
-    let mut input: ChatMcpPlansInput<Json> = serde_path_to_error::deserialize(
-        wire_fields! { JsonValue, JsonValue;
-            "model":deployment.litellm_model,"messages":request.messages,
-            "tools":tools,"stream":request.stream,"request":step.hooked.data
-        }
-        .map_err(failure)?,
-    )
-    .map_err(|error| DispatchError::Rejected {
+    let invalid = |path: String| DispatchError::Rejected {
         status: 400,
         error_type: "invalid_request_error".to_owned(),
-        param: Some(error.path().to_string()),
+        message: format!("Invalid MCP field {path}"),
+        param: Some(path),
         code: "400".to_owned(),
-        message: format!("Invalid MCP field {}", error.path()),
-    })?;
+    };
+    let configs = serde_path_to_error::deserialize(serde_json::to_value(tools).map_err(failure)?)
+        .map_err(|error| invalid(format!("tools{}", error.path())))?;
+    let mut discovery: DiscoveryRequest<Json> =
+        serde_path_to_error::deserialize(JsonValue::Object(step.hooked.data.clone()))
+            .map_err(|error| invalid(format!("request.{}", error.path())))?;
     control_options(request).map_err(ChatFailure::from)?;
-    input.request.user_api_key_auth = Some(Json::Object(IndexMap::new()));
-    Ok(Some(input))
+    discovery.user_api_key_auth = Some(Json::Object(IndexMap::new()));
+    Ok(Some(ChatMcpPlansInput {
+        model: deployment.litellm_model.clone(),
+        messages: request.messages.clone(),
+        tools: Some(configs),
+        stream: request.stream,
+        request: discovery,
+        permission_context: None,
+        mock_tool_calls: None,
+        parameters: IndexMap::new(),
+    }))
 }
 impl McpLlmTools<Json> {
     async fn runner(mut self, timeout: Duration) -> Result<(Runner, GatewayCaller), DispatchError> {
@@ -171,8 +178,8 @@ impl CompletionTransport for ChatMcpCall {
             return Ok(Reply::Completion(serde_json::from_value(body)?));
         }
         let response = executor.stream(&self.deployment, &request).await?;
-        self.headers
-            .store(Arc::new(response.response.headers().clone()));
+        let headers = response.response.headers().clone();
+        self.headers.store(Arc::new(headers));
         let batches = async_stream::stream! {
             let _lease = response.lease;
             let mut chunks = response.response.bytes_stream();
@@ -188,11 +195,8 @@ impl CompletionTransport for ChatMcpCall {
             }
             yield Ok(parser.finish());
         };
-        let events = batches
-            .map_ok(|batch| iter(batch.into_iter().map(Ok::<_, ChatMcpError>)))
-            .try_flatten()
-            .boxed();
-        let stream = try_unfold(events, |mut frames| async move {
+        let events = batches.map_ok(|batch| iter(batch.into_iter().map(Ok::<_, ChatMcpError>)));
+        let stream = try_unfold(events.try_flatten().boxed(), |mut frames| async move {
             let batch = frames.try_next().await?;
             let payload = batch.as_deref().filter(|data| *data != b"[DONE]");
             let decoded = payload.map(serde_json::from_slice).transpose()?;
@@ -201,21 +205,20 @@ impl CompletionTransport for ChatMcpCall {
         Ok(Reply::Stream(stream.boxed()))
     }
 }
-fn add_listing(plan: &ChatMcpPlansResult<Json>, response: &mut Completion) {
+fn add_listing(plan: &ChatMcpPlansResult<Json>, response: &mut Completion) -> Answer<()> {
     if plan.follow_up.is_some() || plan.openai_tools.is_empty() {
-        return;
+        return Ok(());
     }
-    let tools = serde_json::json!(plan.openai_tools);
+    let tools = serde_json::to_value(&plan.openai_tools).map_err(failure)?;
     for choice in &mut response.choices {
-        let fields = choice
-            .message
-            .passthrough
-            .entry("provider_specific_fields".to_owned())
-            .or_insert_with(|| JsonValue::Object(JsonMap::new()));
-        if let Some(map) = fields.as_object_mut() {
+        let extra = &mut choice.message.passthrough;
+        let fields = extra.entry("provider_specific_fields".to_owned());
+        if let JsonValue::Object(map) = fields.or_insert_with(|| JsonValue::Object(JsonMap::new()))
+        {
             map.insert("mcp_list_tools".to_owned(), tools.clone());
         }
     }
+    Ok(())
 }
 #[async_trait]
 impl ChatCall for ChatMcpCall {
@@ -227,7 +230,7 @@ impl ChatCall for ChatMcpCall {
         let pending = self.runner.run_loop(&self.plan, reply, self, &self.context);
         match pending.await {
             Ok(Reply::Completion(mut response)) => {
-                add_listing(&self.plan, &mut response);
+                add_listing(&self.plan, &mut response)?;
                 Ok(Buffered {
                     body: serde_json::to_vec(&response).map_err(failure)?,
                     upstream_time: self.start.elapsed(),

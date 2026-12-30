@@ -2,7 +2,6 @@ use super::answer::RequestLog;
 use super::provider::Provider;
 use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::success_logging::SuccessExit;
-use crate::app::mcp::llm_tools::listing::ListingError;
 use async_trait::async_trait;
 use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_core::api::responses_create::{call::ResponsesCreateCall, error::CreateError};
@@ -19,9 +18,6 @@ use betterlite_logging::logging_pre_post::{
     env::{DebugSettings, GlobalFlags, PrePostEnv, TracingSink},
 };
 use betterlite_logging::{logging_privacy::request::Decision, logging_state::LoggingState};
-use betterlite_server_mcp::mcp::{
-    ops_listing::error::OperationsError, ops_scoping::denial::Denial,
-};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 use uuid::Uuid;
@@ -132,16 +128,13 @@ impl Pipeline {
         let not_built = if let AsyncCreateCause::Create(CreateError::Interception(cause)) =
             error.cause.as_ref()
         {
-            if let Some(ListingError::Operations(OperationsError::Scope(Denial::Forbidden {
-                detail,
-            }))) = cause.discovery_failure()
-            {
+            if let Some(detail) = cause.discovery_denial() {
                 return ResponsesFailure {
                     status: 403,
                     error_type: Some("permission_error".to_owned()),
                     param: None,
                     code: Some("403".to_owned()),
-                    message: detail.error.clone(),
+                    message: detail.to_owned(),
                     not_built: None,
                 };
             }

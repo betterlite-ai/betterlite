@@ -1,5 +1,5 @@
 use super::super::listing::ListingError;
-use super::json;
+use super::{JsonValue, json};
 use super::{
     McpLlmTools, McpState, McpToolListing, ToolListingRequest, ToolsetCatalog, ToolsetLookup,
     ToolsetLookupRequest, UserAPIKeyAuth,
@@ -49,11 +49,12 @@ async fn router_binds_caller(#[case] url: &str) {
     let allowed = caller(
         r#"{"user_id":"allowed","object_permission":{"object_permission_id":"grant","mcp_servers":["alpha"]}}"#,
     );
-    let request: RequestMap = serde_json::from_value(json!({
+    let mut data = json!({
         "model":"mcp-model","messages":[{"role":"user","content":"go"}],
-        "tools":[{"type":"mcp","server_label":"alpha","server_url":url,"require_approval":"never"}]
-    }))
-    .unwrap();
+        "tools":[{"type":"mcp","server_label":"alpha","require_approval":"never"}]
+    });
+    data["tools"][0]["server_url"] = JsonValue::from(url);
+    let request: RequestMap = serde_json::from_value(data).unwrap();
     let Err(error) = router
         .acompletion(request.clone(), None, Some(&denied))
         .await
@@ -94,14 +95,16 @@ async fn responses_dispatch_denied(
         &state.shared.proxy_logging,
         Arc::<RecordingProxyHooks>::clone(&logged.hooks),
     );
-    let data = json!({"model":"mcp-model","input":"go","tools":[{"type":"mcp","server_label":name,"server_url":(format!("litellm_proxy/mcp/{name}")),"require_approval":"never"}]});
+    let mut data = json!({"model":"mcp-model","input":"go","tools":[{"type":"mcp","require_approval":"never"}]});
+    data["tools"][0]["server_label"] = JsonValue::from(name);
+    data["tools"][0]["server_url"] = JsonValue::from(format!("litellm_proxy/mcp/{name}"));
     let (status, body) = post_gateway(app, "/responses", &data).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-    let response: super::JsonValue = serde_json::from_str(&body).unwrap();
+    let response: JsonValue = serde_json::from_str(&body).unwrap();
     let error = &response["error"];
     assert_eq!(error["type"], "permission_error", "{body}");
     assert_eq!(error["code"], "403", "{body}");
-    assert_eq!(error.get("param"), Some(&super::JsonValue::Null), "{body}");
+    assert_eq!(error.get("param"), Some(&JsonValue::Null), "{body}");
     assert!(error["message"].as_str().unwrap().contains(name), "{body}");
     assert!(
         logged
@@ -256,11 +259,13 @@ async fn gateway_call_id(#[case] parent: Option<&str>) {
         ports.execution,
         Duration::from_secs(30),
     );
-    let request = serde_json::from_value(json!({
+    let mut data = json!({
         "model":"mcp-model","messages":[{"role":"user","content":"go"}],
         "tools":[{"type":"mcp","server_label":"alpha","server_url":"litellm_proxy/mcp/alpha","require_approval":"never"}],
-        "request":{"user_api_key_auth":{},"litellm_call_id":parent}
-    })).unwrap();
+        "request":{"user_api_key_auth":{}}
+    });
+    data["request"]["litellm_call_id"] = serde_json::to_value(parent).unwrap();
+    let request = serde_json::from_value(data).unwrap();
     let plan = runner.plan(&request).await.unwrap();
     assert!(plan.discovery.is_some());
     let context = gateway_context(&plan, gateway).unwrap();

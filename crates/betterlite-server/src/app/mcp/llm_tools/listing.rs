@@ -1,15 +1,17 @@
-use super::{McpLlmTools, Ports, execution::transport, hooks::rejected};
+use super::{McpLlmTools, Ports, UserAPIKeyAuth as Auth, execution::transport, logging::log_value};
 use crate::api::mcp_rest_tools::error::ToolListError;
 use betterlite_auth::{
-    resolved_key::auth::UserAPIKeyAuth as Auth,
     source_auth::with_explicit_grants_only,
     toolset_scope::{scope_to_toolset, toolset_view},
 };
-use betterlite_core::api::chat_mcp_loop::error::ChatMcpError;
-use betterlite_core::api::responses_mcp_dispatch::interception::input::tag_texts;
 use betterlite_core::api::{
+    chat_mcp_loop::error::ChatMcpError,
     request_destination::RequestData,
-    responses_mcp_discovery::ToolListingRequest,
+    request_principal_metadata::PrincipalFacts,
+    response_id_traversal::response_id::ResponseRewriteError,
+    responses_mcp_discovery::ToolListingRequest as Tools,
+    responses_mcp_dispatch::interception::{DispatchPolicy, input::tag_texts},
+    responses_mcp_dispatch::records::DispatchSettings,
     responses_mcp_execute::error::ExecuteError,
     responses_mcp_selection::records::{McpPermissionContext, TOOLSET_SCOPE_ID},
 };
@@ -22,8 +24,7 @@ use betterlite_mcp::{
     tools::schemas::McpTool,
 };
 use betterlite_models::decisions::Json;
-use betterlite_sdk::completion_call::error::CompletionCallError;
-use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
+use betterlite_sdk::{completion_call::error::CompletionCallError, mcp_loop::gateway_principal};
 use betterlite_server_mcp::mcp::{
     catalog_guard::headers::HeaderSanitizeContext,
     ops_auth::HeaderInput,
@@ -34,9 +35,11 @@ use betterlite_server_mcp::mcp::{
     },
     ops_scoping::denial::Denial,
 };
+use indexmap::indexmap;
 use secrecy::SecretString;
 use std::collections::BTreeMap;
 
+pub(super) type Listed<T> = Result<T, ListingError>;
 pub(super) fn raw(headers: Option<&BTreeMap<String, String>>) -> Vec<(String, SecretString)> {
     headers
         .into_iter()
@@ -64,7 +67,7 @@ pub(super) async fn effective(
     ports: &Ports,
     key: Option<&Auth>,
     permissions: Option<&McpPermissionContext>,
-) -> Result<Option<Auth>, ListingError> {
+) -> Listed<Option<Auth>> {
     let Some(row) = permissions
         .filter(|scope| scope.explicit_grants_only)
         .and_then(|scope| scope.object_permission.as_ref())
@@ -117,10 +120,7 @@ pub(super) fn request<'call>(
     }
 }
 
-pub(super) async fn list<A>(
-    adapter: &McpLlmTools<A>,
-    input: &ToolListingRequest<'_, A>,
-) -> Result<Vec<McpTool>, ListingError>
+pub(super) async fn list<A>(adapter: &McpLlmTools<A>, input: &Tools<'_, A>) -> Listed<Vec<McpTool>>
 where
     A: Sync,
 {
@@ -147,10 +147,30 @@ where
     Ok(serde_json::from_value(serde_json::to_value(result)?)?)
 }
 
-impl From<ListingError> for CompletionCallError {
-    fn from(error: ListingError) -> Self {
+impl DispatchPolicy<ListingError> for McpLlmTools {
+    fn dispatch_settings(&self) -> DispatchSettings {
+        DispatchSettings {
+            client_side_auth_header_name: self.settings.header_name.clone(),
+        }
+    }
+    fn forbidden(error: &ListingError) -> Option<String> {
         let ListingError::Operations(OperationsError::Scope(Denial::Forbidden { detail })) = error
         else {
+            return None;
+        };
+        Some(detail.error.clone())
+    }
+    fn principal(&self, facts: &mut PrincipalFacts) -> Result<(), ResponseRewriteError> {
+        if let Some(key) = self.key.as_deref() {
+            *facts = gateway_principal(&mut key.clone())?;
+        }
+        Ok(())
+    }
+}
+
+impl From<ListingError> for CompletionCallError {
+    fn from(error: ListingError) -> Self {
+        let Some(message) = McpLlmTools::<Auth>::forbidden(&error) else {
             return Self::McpLoop(Box::new(ChatMcpError::Execute(transport(error))));
         };
         Self::Dispatch(DispatchError::Rejected {
@@ -158,42 +178,41 @@ impl From<ListingError> for CompletionCallError {
             error_type: "permission_error".to_owned(),
             param: None,
             code: "403".to_owned(),
-            message: detail.error,
+            message,
         })
     }
 }
 
 pub(super) fn spend_data(data: &Listing<'_>) -> Result<RequestData, ExecuteError> {
-    let encode = |source| ExecuteError::Metadata { source };
     let mut fields = data.principal_metadata.clone();
-    let metadata = fields
-        .entry("metadata".to_owned())
-        .or_insert_with(|| Json::Object(RequestData::new()));
-    if let Json::Object(values) = metadata {
-        let mut spend = wire_fields! { RequestData, Json;
-            "mcp_operation":data.operation,"source":data.source
-        }
-        .map_err(encode)?;
+    let bucket = fields.entry("metadata".to_owned());
+    if let Json::Object(values) = bucket.or_insert_with(|| Json::Object(RequestData::new())) {
+        let mut spend = indexmap! {
+            "mcp_operation".to_owned() => Json::Text(data.operation.to_owned()),
+            "source".to_owned() => log_value(&data.source)?,
+        };
         if let Some(servers) = data.requested_servers {
-            let names = convert(&servers).map_err(rejected)?;
-            spend.insert("requested_mcp_servers".to_owned(), names);
+            spend.insert("requested_mcp_servers".to_owned(), log_value(&servers)?);
         }
-        let listing = wire_fields! { RequestData, Json;
-            "headers":data.headers,"tags":data.tags,"spend_logs_metadata":spend
-        }
-        .map_err(encode)?;
-        values.extend(listing);
+        values.insert("headers".to_owned(), log_value(&data.headers)?);
+        values.insert("tags".to_owned(), log_value(&data.tags)?);
+        values.insert("spend_logs_metadata".to_owned(), Json::Object(spend));
     }
-    let content = wire_fields! { RequestData, Json;
-        "operation":data.input.operation,"requested_servers":data.input.requested_servers
-    }
-    .map_err(encode)?;
-    let input = wire_fields! { RequestData, Json; "role":data.input.role,"content":content }
-        .map_err(encode)?;
-    fields.extend(wire_fields! { RequestData, Json;
-        "model":data.model,"call_type":data.call_type,"litellm_call_id":data.call_id.to_string(),
-        "litellm_trace_id":data.trace_id,"user":data.user,"input":[input]
-    }
-    .map_err(encode)?);
+    let content = indexmap! {
+        "operation".to_owned() => Json::Text(data.input.operation.to_owned()),
+        "requested_servers".to_owned() => log_value(&data.input.requested_servers)?,
+    };
+    let input = indexmap! {
+        "role".to_owned() => Json::Text(data.input.role.to_owned()),
+        "content".to_owned() => Json::Object(content),
+    };
+    fields.extend(indexmap! {
+        "model".to_owned() => Json::Text(data.model.to_owned()),
+        "call_type".to_owned() => Json::Text(data.call_type.to_owned()),
+        "litellm_call_id".to_owned() => Json::Text(data.call_id.to_string()),
+        "litellm_trace_id".to_owned() => log_value(&data.trace_id)?,
+        "user".to_owned() => log_value(&data.user)?,
+        "input".to_owned() => Json::List(vec![Json::Object(input)]),
+    });
     Ok(fields)
 }

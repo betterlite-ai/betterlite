@@ -2,7 +2,6 @@ use super::{dispatch::Dispatched, handler::placed, provider::Provider};
 use crate::app::mcp::llm_tools::{McpLlmTools, logging::state};
 use crate::app::mcp::state::McpState;
 use async_trait::async_trait;
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::{
     api_boundaries::ApiLimits,
     responses_create::{
@@ -15,11 +14,9 @@ use betterlite_core::api::{
         adapter::FollowUpError,
         gateway_ports::{GatewayInitialProvider, OwnedMcpExecute},
         interception::{DispatchInterception, NoFileSearch},
-        records::{DispatchCall, DispatchSettings},
+        records::DispatchCall,
     },
-    responses_mcp_execute::{ResponsesMcpExecuteInput, error::ExecuteError, records::CallContext},
-    responses_mcp_results::McpToolResult,
-    responses_mcp_stream_loop::records::ToolExecutor,
+    responses_mcp_execute::error::ExecuteError,
     responses_mcp_stream_round::{
         error::StreamError,
         log::NoLog,
@@ -28,9 +25,7 @@ use betterlite_core::api::{
     responses_provider_selection::ParameterMap,
 };
 use betterlite_core::dispatch::error::DispatchError;
-use betterlite_models::controls::json_value::JsonValue;
-use betterlite_models::decisions::Json;
-use betterlite_sdk::mcp_loop::gateway_principal;
+use betterlite_models::{controls::json_value::JsonValue, decisions::Json};
 use indexmap::indexmap;
 use rust_decimal::Decimal;
 use std::sync::Arc;
@@ -65,9 +60,8 @@ impl GatewayCreate for Provider {
 #[async_trait]
 impl InitialProvider for Provider {
     async fn create_initial(&self, params: &ParameterMap) -> Result<InitialAnswer, StreamError> {
-        GatewayInitialProvider { create: self }
-            .create_initial(params)
-            .await
+        let provider = GatewayInitialProvider { create: self };
+        provider.create_initial(params).await
     }
 }
 
@@ -76,55 +70,19 @@ pub(super) fn admitted(
     call: &ResponsesCreateCall,
     gateway: &dyn CreateInterception<()>,
 ) -> Option<ResponsesCreateCall> {
-    let tools = call.tools.as_deref().unwrap_or_default();
-    if !tools
-        .iter()
-        .any(|tool| gateway.mcp_requested(Some(&[value_from_prompt(&tool.0)])))
-    {
+    let tools = call.tools.as_ref()?;
+    let mut configs = tools.iter().map(|tool| value_from_prompt(&tool.0));
+    if !configs.any(|tool| gateway.mcp_requested(Some(&[tool]))) {
         return None;
     }
     let mut copy = call.clone();
     copy.kwargs.shift_remove("user_api_key_auth");
     let empty = || JsonValue::Object(ParameterMap::new());
-    let bucket = copy
-        .kwargs
-        .entry("litellm_metadata".to_owned())
-        .or_insert_with(empty);
-    if let JsonValue::Object(fields) = bucket {
+    let bucket = copy.kwargs.entry("litellm_metadata".to_owned());
+    if let JsonValue::Object(fields) = bucket.or_insert_with(empty) {
         fields.insert("user_api_key_auth".to_owned(), empty());
     }
     Some(copy)
-}
-
-struct Execution(OwnedMcpExecute, UserAPIKeyAuth);
-
-#[async_trait]
-impl ToolExecutor for Execution {
-    async fn execute_tools(
-        &self,
-        input: &ResponsesMcpExecuteInput<'_>,
-    ) -> Result<Vec<McpToolResult>, ExecuteError> {
-        let original = input.context;
-        let mut key = self.1.clone();
-        let context = CallContext {
-            principal: gateway_principal(&mut key)
-                .map_err(|source| ExecuteError::Metadata { source })?,
-            auth: Some(key),
-            call_id: original.call_id.clone(),
-            trace_id: original.trace_id.clone(),
-            tags: original.tags.clone(),
-            guardrail_context: original.guardrail_context.clone(),
-            proxy_logging: original.proxy_logging,
-            key_header_name: original.key_header_name.clone(),
-            upstream_header_names: original.upstream_header_names.clone(),
-        };
-        self.0
-            .execute_tools(&ResponsesMcpExecuteInput {
-                context: &context,
-                ..*input
-            })
-            .await
-    }
 }
 
 pub(super) async fn interception(provider: &Provider) -> impl CreateInterception<()> {
@@ -148,14 +106,12 @@ pub(super) async fn interception(provider: &Provider) -> impl CreateInterception
         create: provider.clone(),
         search: None::<(NoFileSearch, NoFileSearch)>,
         discovery,
-        executor: Arc::new(Execution(execution, provider.auth.clone())),
+        executor: Arc::new(execution),
         provider: Arc::new(provider.clone()),
         round_log: Arc::new(NoLog),
         ids: Arc::new(move || id().simple().to_string()),
         clock: Arc::new(move || Decimal::from(now().timestamp())),
-        settings: DispatchSettings {
-            client_side_auth_header_name: ports.settings.header_name.clone(),
-        },
+        settings: ports.clone(),
         proxy_logging: true,
         key_header_name: ports.scan.custom_key_header_name.clone(),
         upstream_header_names: ports.scan.upstream_credential_names.clone(),

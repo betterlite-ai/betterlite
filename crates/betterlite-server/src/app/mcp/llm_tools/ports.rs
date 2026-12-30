@@ -1,19 +1,18 @@
-use super::listing::ListingError;
-use super::{McpLlmTools, listing};
+use super::listing::{self, Listed, ListingError};
+use super::{MCPServer, McpLlmTools};
 use crate::app::mcp::identity::access::registry::union;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::user_api_key_has_admin_view;
 use betterlite_config::sections::mcp_toolset_storage::MCPToolset;
 use betterlite_core::api::{
     responses_mcp_discovery::{
-        AllowedServersRequest, McpToolListing, ToolListingRequest, ToolsetLookup,
-        ToolsetLookupRequest,
+        AllowedServersRequest as Allowed, McpToolListing, ToolListingRequest as Listing,
+        ToolsetLookup, ToolsetLookupRequest as Lookup,
     },
     responses_mcp_selection::ports::{McpServerRegistry, ToolsetCatalog, ToolsetPermissionSource},
 };
 use betterlite_mcp::{
     allowed_union::{UnionError, toolsets::ToolsetPermissions as _},
-    server_record::MCPServer,
     tools::schemas::McpTool,
     toolset_cache::lookup::toolset_by_name_cached,
 };
@@ -80,26 +79,17 @@ where
     fn has_database(&self) -> bool {
         ToolsetCatalog::has_database(self)
     }
-    async fn list_tools(
-        &self,
-        request: &ToolListingRequest<'_, A>,
-    ) -> Result<Vec<McpTool>, ListingError> {
+    async fn list_tools(&self, request: &Listing<'_, A>) -> Listed<Vec<McpTool>> {
         listing::list(self, request).await
     }
-    async fn allowed_servers(
-        &self,
-        request: &AllowedServersRequest<'_, A>,
-    ) -> Result<Vec<MCPServer>, ListingError> {
+    async fn allowed_servers(&self, request: &Allowed<'_, A>) -> Listed<Vec<MCPServer>> {
         let ports = self.services()?;
         let key = listing::effective(&ports, self.key.as_deref(), request.permissions).await?;
         let scoped = listing::request(&ports, key.as_ref(), request.servers);
         let servers = (&ports).servers(&scoped).await;
         servers.map_err(|error| ListingError::Operations(OperationsError::Scope(error)))
     }
-    async fn lookup_toolset(
-        &self,
-        request: &ToolsetLookupRequest<'_, A>,
-    ) -> Result<ToolsetLookup, ListingError> {
+    async fn lookup_toolset(&self, request: &Lookup<'_, A>) -> Listed<ToolsetLookup> {
         let Some(row) = self.toolset_by_name_cached(request.name).await? else {
             return Ok(ToolsetLookup::Missing);
         };

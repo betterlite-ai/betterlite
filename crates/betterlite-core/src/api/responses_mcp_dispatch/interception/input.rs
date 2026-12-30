@@ -9,7 +9,7 @@ use betterlite_openai::response_input::ResponsesTool;
 
 use crate::api::request_principal_metadata::PrincipalFacts;
 use crate::api::response_id_traversal::response_id::transcode;
-use crate::api::responses_create::error::InterceptionError;
+use crate::api::responses_create::error::{InterceptionCause, InterceptionError};
 use crate::api::responses_create::interception::DispatchArgs;
 use crate::api::responses_file_search_loop::records::SearchAuthorization;
 use crate::api::responses_mcp_discovery::records::{
@@ -47,8 +47,8 @@ pub(super) fn request_tools(
     let mut converted: Vec<ResponsesTool> = Vec::with_capacity(found.len());
     for tool in found {
         converted.push(transcode(tool).map_err(|error| InterceptionError {
-            source: None,
             message: error.to_string(),
+            source: Some(Box::new(InterceptionCause::from(error))),
         })?);
     }
     Ok(Some(converted))
@@ -156,8 +156,8 @@ pub(super) fn execution(
 ) -> Result<DispatchExecution, InterceptionError> {
     let principal = match execution_auth(kwargs)? {
         Some(found) => transcode(&found).map_err(|error| InterceptionError {
-            source: None,
             message: error.to_string(),
+            source: Some(Box::new(InterceptionCause::from(error))),
         })?,
         None => PrincipalFacts::default(),
     };
@@ -206,8 +206,8 @@ pub(super) fn context(
     let auth = discovery_auth(kwargs)?;
     let request = discovery_request(kwargs, auth, model)?;
     McpRequestContext::resolve(&request, tools, settings).map_err(|error| InterceptionError {
-        source: None,
         message: error.to_string(),
+        source: Some(Box::new(InterceptionCause::from(error))),
     })
 }
 
@@ -223,8 +223,8 @@ pub(super) fn guardrail_context(
     request.metadata = named_metadata(metadata);
     let resolved = McpRequestContext::resolve(&request, tools, settings).map_err(|error| {
         InterceptionError {
-            source: None,
             message: error.to_string(),
+            source: Some(Box::new(InterceptionCause::from(error))),
         }
     })?;
     Ok(guardrail_fields(&resolved.guardrail_context))

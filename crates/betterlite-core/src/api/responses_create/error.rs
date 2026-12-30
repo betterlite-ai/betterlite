@@ -1,5 +1,6 @@
+use betterlite_auth::resolved_key::auth::AuthError;
 use std::error::Error as StdError;
-use std::iter::successors;
+use std::io;
 
 use crate::api::assistant_records::error::class_name;
 use crate::api::response_id_traversal::response_id::ResponseRewriteError;
@@ -7,7 +8,11 @@ use crate::api::responses_chat_call::error::AsyncCallError;
 use crate::api::responses_compact_call::error::CompactFailure;
 use crate::api::responses_create_http::error::CreateError as HttpCreateError;
 use crate::api::responses_create_http::error::ParamError as HttpParamError;
-use crate::api::responses_mcp_discovery::error::ResponsesMcpDiscoveryError as DiscoveryError;
+use crate::api::responses_mcp_discovery::error::{
+    DiscoveryPrepError, ResponsesMcpDiscoveryError as DiscoveryError,
+};
+use crate::api::responses_mcp_dispatch::error::DispatchError;
+use crate::api::responses_mcp_stream_loop::error::LoopError;
 use crate::api::responses_parameters::error::{
     ResponsesParametersError, UNSUPPORTED_PARAMS_STATUS,
 };
@@ -29,29 +34,73 @@ use thiserror::Error;
 #[error("{message}")]
 pub struct InterceptionError {
     pub message: String,
-    pub source: Option<Box<dyn StdError + Send + Sync>>,
+    pub source: Option<Box<InterceptionCause>>,
+}
+
+#[derive(Debug, Error)]
+pub enum InterceptionCause {
+    #[error("{0}")]
+    Input(#[from] ResponseRewriteError),
+    #[error("{0}")]
+    Auth(#[from] AuthError),
+    #[error("{0}")]
+    Preparation(#[from] DiscoveryPrepError),
+    #[error("{0}")]
+    Stream(#[from] LoopError),
+    #[error("{0}")]
+    Discovery(#[source] DiscoveryError<io::Error>, Option<String>),
+    #[error("the second gateway tool listing failed")]
+    Refetch(#[source] InterceptionError),
+    #[error("{0}")]
+    Dispatch(#[source] io::Error),
+}
+
+impl<C, F> From<DispatchError<C, F, InterceptionError>> for InterceptionCause
+where
+    C: StdError + Send + Sync + 'static,
+    F: StdError + Send + Sync + 'static,
+{
+    fn from(error: DispatchError<C, F, InterceptionError>) -> Self {
+        if let DispatchError::Refetch(source) = error {
+            Self::Refetch(source)
+        } else {
+            Self::Dispatch(io::Error::other(error))
+        }
+    }
 }
 
 impl InterceptionError {
-    pub(crate) fn caused_by<E>(source: E) -> Self
+    pub(crate) fn caused_by<E>(error: E) -> Self
+    where
+        InterceptionCause: From<E>,
+    {
+        let cause = InterceptionCause::from(error);
+        Self {
+            message: cause.to_string(),
+            source: Some(Box::new(cause)),
+        }
+    }
+    pub(crate) fn discovery<E>(error: DiscoveryError<E>, denied: fn(&E) -> Option<String>) -> Self
     where
         E: StdError + Send + Sync + 'static,
     {
-        Self {
-            message: source.to_string(),
-            source: Some(Box::new(source)),
-        }
+        let wrap = |source: E, kind: fn(io::Error) -> DiscoveryError<io::Error>| {
+            let detail = denied(&source);
+            InterceptionCause::Discovery(kind(io::Error::other(source)), detail)
+        };
+        Self::caused_by(match error {
+            DiscoveryError::Listing(source) => wrap(source, DiscoveryError::Listing),
+            DiscoveryError::AllowedServers(source) => wrap(source, DiscoveryError::AllowedServers),
+            DiscoveryError::Preparation(source) => InterceptionCause::Preparation(source),
+        })
     }
-
     #[must_use]
-    pub fn discovery_failure<Port>(&self) -> Option<&Port>
-    where
-        Port: StdError + Send + Sync + 'static,
-    {
-        let mut causes = successors(self.source(), |&cause| cause.source());
-        match causes.find_map(<dyn StdError>::downcast_ref::<DiscoveryError<Port>>)? {
-            DiscoveryError::Listing(error) | DiscoveryError::AllowedServers(error) => Some(error),
-            DiscoveryError::Preparation(_) => None,
+    pub fn discovery_denial(&self) -> Option<&str> {
+        use InterceptionCause::{Auth, Discovery, Dispatch, Input, Preparation, Refetch, Stream};
+        match self.source.as_deref()? {
+            Discovery(_, detail) => detail.as_deref(),
+            Refetch(error) => error.discovery_denial(),
+            Input(_) | Auth(_) | Preparation(_) | Stream(_) | Dispatch(_) => None,
         }
     }
 }

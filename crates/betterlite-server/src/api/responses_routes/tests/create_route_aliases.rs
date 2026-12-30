@@ -294,8 +294,6 @@ async fn invalid_discovery_input(
     #[case] metadata: &str,
     #[case] reason: &str,
 ) {
-    let provider = continuation_for("127.0.0.1:8000".parse().unwrap()).provider;
-    let gateway = mcp_calls::interception(&provider).await;
     let tools = [serde_json::from_str(GATEWAY_TOOL).unwrap()];
     let context = serde_json::from_str(metadata).unwrap();
     let args = DispatchArgs {
@@ -327,7 +325,13 @@ async fn invalid_discovery_input(
         timeout: None,
         custom_llm_provider: None,
     };
-    let Err(failure) = gateway.mcp(&args, ()).await else {
+    assert_discovery_error(&args, reason).await;
+}
+
+async fn assert_discovery_error(args: &DispatchArgs<'_>, reason: &str) {
+    let provider = continuation_for("127.0.0.1:8000".parse().unwrap()).provider;
+    let gateway = mcp_calls::interception(&provider).await;
+    let Err(failure) = gateway.mcp(args, ()).await else {
         panic!("malformed MCP context reached dispatch")
     };
     let cause = failure.source().unwrap().to_string();
@@ -338,6 +342,7 @@ async fn invalid_discovery_input(
 async fn mcp_execution_identity() {
     use crate::routes::chat::call_hooks::tests::json;
     use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+    use betterlite_config::sections::settings::JsonValue;
     use betterlite_core::api::responses_create::call::ResponsesCreateCall;
 
     let mut provider = continuation_for("127.0.0.1:8000".parse().unwrap()).provider;
