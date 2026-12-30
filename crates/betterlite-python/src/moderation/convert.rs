@@ -1,21 +1,22 @@
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_models::decisions::Json;
 use betterlite_openai::moderation_request::ModerationInput;
-use betterlite_openai::openai_base_config::Object;
-use betterlite_openai::text_completion_policy::SUPPORTED_PARAMS;
+use betterlite_openai::text_completion_execution::http::headers::{ExtraHeaders, ScopedHeaders};
+use betterlite_openai::text_completion_execution::request::{accepts, prepared::PreparedOptions};
 use betterlite_openai::text_completion_request::{CompletionPrompt, CompletionRequest};
 use betterlite_sdk::call_wrapper::error::{class_name, class_status};
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::fmt;
 
 use super::session::Entry;
 
 mod tests;
 
 // main.py reads these off the call and never hands them to completion as provider parameters
-const CONTROL_PARAMETERS: [&str; 12] = [
+const CONTROL_PARAMETERS: [&str; 11] = [
     "allowed_fails",
     "caching",
     "content_policy_fallbacks",
@@ -25,7 +26,6 @@ const CONTROL_PARAMETERS: [&str; 12] = [
     "litellm_call_id",
     "max_fallbacks",
     "metadata",
-    "model_info",
     "mock_response",
     "mock_tool_calls",
 ];
@@ -40,7 +40,7 @@ pub(crate) struct TextCallWire {
     pub(crate) settings: SettingsWire,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(default)]
 pub(crate) struct TextArguments {
     pub(crate) model: Option<String>,
@@ -51,10 +51,21 @@ pub(crate) struct TextArguments {
     pub(crate) api_version: Option<String>,
     pub(crate) api_key: Option<SecretString>,
     pub(crate) custom_llm_provider: Option<String>,
+    #[serde(rename = "_litellm_drop_params")]
+    pub(crate) global_drop_params: Option<Json>,
     #[serde(skip)]
-    pub(crate) provider_options: Object,
+    pub(crate) provider_options: PreparedOptions,
+    #[serde(flatten)]
+    pub(crate) scoped_headers: ScopedHeaders,
+    pub(crate) extra_headers: Option<ExtraHeaders>,
     #[serde(flatten)]
     pub(crate) extra: IndexMap<String, Json>,
+}
+
+impl fmt::Debug for TextArguments {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TextArguments").finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -63,6 +74,7 @@ pub(crate) struct SettingsWire {
     pub(crate) api_base: Option<String>,
     pub(crate) api_key: Option<SecretString>,
     pub(crate) openai_key: Option<SecretString>,
+    pub(crate) drop_params: Option<Json>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -149,9 +161,10 @@ pub(crate) fn body(arguments: &TextArguments) -> Result<IndexMap<String, Json>, 
     if let Some(stream) = arguments.stream {
         body.insert(String::from("stream"), Json::Bool(stream));
     }
+    let affinity = arguments.extra.contains_key("provider_affinity_header");
     for (name, value) in &arguments.extra {
         let field = name.as_str();
-        if CONTROL_PARAMETERS.contains(&field) {
+        if CONTROL_PARAMETERS.contains(&field) && !(affinity && field == "metadata") {
             continue;
         }
         // completion lets num_retries stand in for max_retries, and it wins when both are given
@@ -163,7 +176,7 @@ pub(crate) fn body(arguments: &TextArguments) -> Result<IndexMap<String, Json>, 
             continue;
         }
         // the policy's provider parameters, then the three settings fields the transport takes itself
-        if SUPPORTED_PARAMS.contains(&field) || ["best_of", "echo", "suffix"].contains(&field) {
+        if accepts(field) {
             body.insert(field.to_owned(), value.clone());
             continue;
         }

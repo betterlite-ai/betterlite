@@ -1,0 +1,589 @@
+use std::sync::atomic::AtomicBool;
+
+use axum::routing::MethodRouter;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_mcp::config_loader::error::ConfigError;
+use betterlite_mcp::server_utils::prefixes::compute_short_server_prefix;
+
+use super::error::McpRegistryError;
+
+#[derive(Clone, Copy)]
+enum Document {
+    OpenApi,
+    RefreshedSpec,
+    OAuth,
+}
+
+struct PendingDocument {
+    url: String,
+    started: Arc<Notify>,
+    resume: Arc<Notify>,
+}
+
+impl PendingDocument {
+    fn delayed_reply(&self, body: String, refresh: Option<&'static str>) -> MethodRouter {
+        let started = Arc::clone(&self.started);
+        let resume = Arc::clone(&self.resume);
+        let requested = Arc::new(AtomicBool::new(false));
+        get(move || async move {
+            if let Some(updated) = refresh
+                && requested.swap(true, Ordering::SeqCst)
+            {
+                return updated.to_owned();
+            }
+            started.notify_one();
+            resume.notified().await;
+            body
+        })
+    }
+
+    fn oauth_routes(&self) -> Router {
+        let base = &self.url;
+        let resource = format!(r#"{{"authorization_servers":["{base}"]}}"#);
+        let endpoints = format!(
+            r#"{{"authorization_endpoint":"{base}/authorize","token_endpoint":"{base}/token"}}"#
+        );
+        Router::new()
+            .route("/", get(|| async { "ok" }))
+            .route(
+                "/.well-known/oauth-protected-resource",
+                get(move || async move { resource }),
+            )
+            .route(
+                "/.well-known/oauth-authorization-server",
+                self.delayed_reply(endpoints, None),
+            )
+    }
+}
+
+async fn delayed_document(tasks: &mut JoinSet<()>, kind: Document) -> PendingDocument {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut pending = PendingDocument {
+        url: format!("http://{}", listener.local_addr().unwrap()),
+        started: Arc::new(Notify::new()),
+        resume: Arc::new(Notify::new()),
+    };
+    let app = match kind {
+        Document::OpenApi | Document::RefreshedSpec => {
+            let path = "/spec.json";
+            pending.url.push_str(path);
+            let spec = r#"{"paths":{"/tool":{"get":{"operationId":"read"}}}}"#;
+            let refresh = matches!(kind, Document::RefreshedSpec)
+                .then_some(r#"{"paths":{"/tool":{"get":{"operationId":"write"}}}}"#);
+            Router::new().route(path, pending.delayed_reply(spec.to_owned(), refresh))
+        }
+        Document::OAuth => pending.oauth_routes(),
+    };
+    tasks.spawn(async move { axum::serve(listener, app).await.unwrap() });
+    pending
+}
+
+async fn run_overlapping<F>(live: &McpRegistry, servers: &JsonValue, concurrent: F)
+where
+    F: Future<Output = ()>,
+{
+    let (result, ()) = Box::pin(timeout(Duration::from_secs(10), async {
+        tokio::join!(live.load_servers_from_config(servers, None), concurrent)
+    }))
+    .await
+    .unwrap();
+    result.unwrap();
+}
+
+async fn overlapping_configs(tasks: &mut JoinSet<()>, replacement_id: &str) -> McpRegistry {
+    let mut live = registry(&config());
+    live.parts.spec_fetcher.validation = false;
+    let dir = TempDir::new().unwrap();
+    let pending = delayed_document(tasks, Document::OpenApi).await;
+    let slow = &pending.url;
+    let fast = operation_spec(&dir, "write").await;
+    let (reader, _) = upstream(tasks, "reader").await;
+    let (writer, _) = upstream(tasks, "writer").await;
+    let first = serde_json::from_str(&format!(
+        r#"{{"reader":{{"server_id":"reader-id","alias":"shared","transport":"http","url":"{reader}","spec_path":"{slow}"}}}}"#
+    )).unwrap();
+    let second = serde_json::from_str(&format!(
+        r#"{{"writer":{{"server_id":"{replacement_id}","alias":"shared","transport":"http","url":"{writer}","spec_path":"{fast}"}}}}"#
+    )).unwrap();
+    let next = async {
+        pending.started.notified().await;
+        assert_server_name(&live, "reader-id", "shared").await;
+        live.load_servers_from_config(&second, None).await.unwrap();
+        assert_routes(&live, replacement_id, "shared", "write").await;
+        assert_eq!(invoke(&live, "shared-write").await, "writer");
+        assert!(live.tools.get_tool("shared-read").is_none());
+        pending.resume.notify_one();
+    };
+    run_overlapping(&live, &first, next).await;
+    assert_routes(&live, replacement_id, "shared", "write").await;
+    assert_eq!(invoke(&live, "shared-write").await, "writer");
+    live
+}
+
+#[tokio::test]
+async fn overlapping_loads_keep_tools() {
+    let mut tasks = JoinSet::new();
+    let live = overlapping_configs(&mut tasks, "writer-id").await;
+    assert_routes(&live, "reader-id", "shared", "read").await;
+    assert_eq!(invoke(&live, "shared-read").await, "reader");
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn newer_config_definition_wins() {
+    let mut tasks = JoinSet::new();
+    let live = overlapping_configs(&mut tasks, "reader-id").await;
+    assert_retired(&live, "shared", "read");
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn overlapping_short_prefixes() {
+    let mut live = registry(&config());
+    live.prefixes.short_prefix_enabled = true;
+    live.parts.spec_fetcher.validation = false;
+    let mut tasks = JoinSet::new();
+    let dir = TempDir::new().unwrap();
+    let local = operation_spec(&dir, "read").await;
+    let spec = delayed_document(&mut tasks, Document::OpenApi).await;
+    let pending = &spec.url;
+    let (slow, _) = upstream(&mut tasks, "slow").await;
+    let (fast, _) = upstream(&mut tasks, "fast").await;
+    let natural = compute_short_server_prefix("config-2", 0).unwrap();
+    assert_eq!(
+        compute_short_server_prefix("config-129", 0).unwrap(),
+        natural
+    );
+    let next = compute_short_server_prefix("config-129", 1).unwrap();
+    let first = serde_json::from_str(&format!(
+        r#"{{"slow":{{"server_id":"config-2","transport":"http","url":"{slow}","spec_path":"{pending}"}}}}"#
+    )).unwrap();
+    let second = serde_json::from_str(&format!(
+        r#"{{"fast":{{"server_id":"config-129","transport":"http","url":"{fast}","spec_path":"{local}"}}}}"#
+    )).unwrap();
+    let concurrent = async {
+        spec.started.notified().await;
+        live.load_servers_from_config(&second, None).await.unwrap();
+        assert_routes(&live, "config-129", &next, "read").await;
+        spec.resume.notify_one();
+    };
+    run_overlapping(&live, &first, concurrent).await;
+    assert_routes(&live, "config-2", &natural, "read").await;
+    let fast_name = format!("{next}-read");
+    assert_eq!(live.owners.read().unwrap().mapping[&fast_name], next);
+    assert_eq!(invoke(&live, &fast_name).await, "fast");
+    assert_eq!(invoke(&live, &format!("{natural}-read")).await, "slow");
+    tasks.shutdown().await;
+}
+
+fn docs_config(alias: &str, url: &str, path: &str) -> JsonValue {
+    serde_json::from_str(&format!(
+        r#"{{"docs":{{"server_id":"id","alias":"{alias}","transport":"http","url":"{url}","spec_path":"{path}"}}}}"#
+    )).unwrap()
+}
+
+#[tokio::test]
+async fn newer_spec_at_same_url_wins() {
+    let mut live = registry(&config());
+    live.parts.spec_fetcher.validation = false;
+    let mut tasks = JoinSet::new();
+    let spec = delayed_document(&mut tasks, Document::RefreshedSpec).await;
+    let definition = docs_config("docs", "https://docs.test", &spec.url);
+    let refresh = async {
+        spec.started.notified().await;
+        live.load_servers_from_config(&definition, None)
+            .await
+            .unwrap();
+        spec.resume.notify_one();
+    };
+    run_overlapping(&live, &definition, refresh).await;
+    assert_retired(&live, "docs", "read");
+    assert_routes(&live, "id", "docs", "write").await;
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn reversed_config_invalidations() {
+    let mut live = registry(&config());
+    live.parts.spec_fetcher.validation = false;
+    let mut tasks = JoinSet::new();
+    let dir = TempDir::new().unwrap();
+    let path = operation_spec(&dir, "read").await;
+    let (old, old_calls) = upstream(&mut tasks, "old").await;
+    let (new, _) = upstream(&mut tasks, "new").await;
+    let first = docs_config("docs", &old, &path);
+    live.load_servers_from_config(&first, None).await.unwrap();
+    let revisions = &live.parts.sink.latest;
+    let previous = Arc::clone(&revisions.lock().unwrap()["id"]);
+    let pending = delayed_document(&mut tasks, Document::OpenApi).await;
+    let replacement = docs_config("docs", &new, &pending.url);
+    let reversed = async {
+        pending.started.notified().await;
+        // The last invalidation can precede the other load's registry write.
+        revisions.lock().unwrap().insert("id".to_owned(), previous);
+        pending.resume.notify_one();
+    };
+    run_overlapping(&live, &replacement, reversed).await;
+    assert_eq!(registered_urls(&live).await, [Some(new)]);
+    let current = Arc::clone(&revisions.lock().unwrap()["id"]);
+    let registered = snapshot(&live).await;
+    assert!(current.installed(&registered, "id"));
+    assert_routes(&live, "id", "docs", "read").await;
+    assert_eq!(invoke(&live, "docs-read").await, "new");
+    assert_eq!(old_calls.load(Ordering::SeqCst), 0);
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn config_publishes_matched_pair() {
+    let mut live = registry(&config());
+    live.parts.spec_fetcher.validation = false;
+    let mut tasks = JoinSet::new();
+    let dir = TempDir::new().unwrap();
+    let spec = operation_spec(&dir, "write").await;
+    let (old_url, calls) = upstream(&mut tasks, "original").await;
+    let (new_url, _) = upstream(&mut tasks, "replacement").await;
+    let pending = delayed_document(&mut tasks, Document::OpenApi).await;
+    let initial = docs_config("old", &old_url, &spec);
+    live.load_servers_from_config(&initial, None).await.unwrap();
+    assert_eq!(invoke(&live, "old-write").await, "original");
+    let replacement = docs_config("new", &new_url, &pending.url);
+    let unrelated = async {
+        pending.started.notified().await;
+        assert_server_name(&live, "id", "new").await;
+        assert_retired(&live, "old", "write");
+        let other =
+            serde_json::from_str(r#"{"other":{"transport":"http","url":"https://other.test"}}"#)
+                .unwrap();
+        live.load_servers_from_config(&other, None).await.unwrap();
+        assert_retired(&live, "old", "write");
+        pending.resume.notify_one();
+    };
+    run_overlapping(&live, &replacement, unrelated).await;
+    assert_retired(&live, "old", "write");
+    assert_routes(&live, "id", "new", "read").await;
+    assert_eq!(invoke(&live, "new-read").await, "replacement");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    tasks.shutdown().await;
+}
+
+fn oauth_config(url: &str, path: &str) -> JsonValue {
+    serde_json::from_str(&format!(
+        r#"{{"docs":{{"server_id":"id","transport":"http","url":"{url}","spec_path":"{path}","auth_type":"oauth2","oauth2_flow":"authorization_code"}}}}"#
+    )).unwrap()
+}
+
+async fn start_old_provider(live: &McpRegistry, tasks: &mut JoinSet<()>) -> Arc<Notify> {
+    let old = delayed_document(tasks, Document::OAuth).await;
+    let first = oauth_config(&old.url, "");
+    live.load_servers_from_config(&first, None).await.unwrap();
+    timeout(Duration::from_secs(5), old.started.notified())
+        .await
+        .unwrap();
+    old.resume
+}
+
+#[tokio::test]
+async fn discovery_during_replacement() {
+    let mut live = registry(&config());
+    live.parts.spec_fetcher.validation = false;
+    let mut tasks = JoinSet::new();
+    let resume = start_old_provider(&live, &mut tasks).await;
+    let provider = delayed_document(&mut tasks, Document::OAuth).await;
+    provider.resume.notify_one();
+    let new = &provider.url;
+    let spec = delayed_document(&mut tasks, Document::OpenApi).await;
+    let replacement = oauth_config(new, &spec.url);
+    let request = async {
+        spec.started.notified().await;
+        let current = snapshot(&live).await;
+        let server = current.server_by_id("id", None).unwrap();
+        drop(live.slots.prime_one(server).unwrap());
+        provider.started.notified().await;
+        spec.resume.notify_one();
+    };
+    run_overlapping(&live, &replacement, request).await;
+    resume.notify_one();
+    live.parts.tasks.close();
+    timeout(Duration::from_secs(10), live.parts.tasks.wait())
+        .await
+        .unwrap();
+    let published = snapshot(&live).await;
+    let server = published.server_by_id("id", None).unwrap();
+    assert_eq!(server.fields.url.as_deref(), Some(new.as_str()));
+    assert_eq!(
+        server.fields.authorization_url,
+        Some(format!("{new}/authorize"))
+    );
+    assert_eq!(server.fields.token_url, Some(format!("{new}/token")));
+    assert_routes(&live, "id", "docs", "read").await;
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn exact_operation_precedes_bare() {
+    let live = registry(&config());
+    let dir = TempDir::new().unwrap();
+    let spec = dir.path().join("operations.json");
+    fs::write(
+        &spec,
+        r#"{"paths":{"/first":{"get":{"operationId":"read"}},"/second":{"get":{"operationId":"foo-read"}}}}"#,
+    )
+    .await
+    .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let app = Router::new()
+        .route("/first", get(|| async { "foo response" }))
+        .route("/second", get(|| async { "different operation" }));
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let path = spec.to_str().unwrap();
+    let config_file = serde_json::from_str(&format!(
+        r#"{{"foo":{{"server_id":"foo-id","transport":"http","url":"http://{address}","spec_path":"{path}"}}}}"#
+    )).unwrap();
+    live.load_servers_from_config(&config_file, None)
+        .await
+        .unwrap();
+    assert_routes(&live, "foo-id", "foo", "read").await;
+    virtual_read(&live).await;
+    assert_eq!(invoke(&live, "foo-foo-read").await, "different operation");
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn failed_refresh_keeps_handler() {
+    let live = registry(&config());
+    let dir = TempDir::new().unwrap();
+    let read = operation_spec(&dir, "read").await;
+    let write = operation_spec(&dir, "write").await;
+    let mut tasks = JoinSet::new();
+    let (url, _) = upstream(&mut tasks, "original").await;
+    let initial = docs_config("docs", &url, &read);
+    live.load_servers_from_config(&initial, None).await.unwrap();
+    let original = live.tools.get_tool("docs-read").unwrap();
+    assert_routes(&live, "id", "docs", "read").await;
+
+    fs::remove_file(&read).await.unwrap();
+    let docs = initial.get("docs").unwrap();
+    let refresh = serde_json::from_str(&format!(r#"{{
+        "archive":{{"server_id":"writer","transport":"http","url":"https://archive.test","spec_path":"{write}"}},
+        "docs":{docs}
+    }}"#)).unwrap();
+    let error = live
+        .load_servers_from_config(&refresh, None)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        McpRegistryError::Config(ConfigError::OpenApi { server, .. }) if server == "docs"
+    ));
+    assert!(live.tools.get_tool("archive-write").is_some());
+    assert_routes(&live, "writer", "archive", "write").await;
+    let kept = live.tools.get_tool("docs-read").unwrap();
+    assert!(Arc::ptr_eq(&original.handler, &kept.handler));
+    assert_routes(&live, "id", "docs", "read").await;
+    assert_eq!(invoke(&live, "docs-read").await, "original");
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn failed_spec_relabels_live_row() {
+    let live = registry(&config());
+    let dir = TempDir::new().unwrap();
+    let read = operation_spec(&dir, "read").await;
+    let mut tasks = JoinSet::new();
+    let (url, _) = upstream(&mut tasks, "database").await;
+    let mut row = server_row(&url);
+    row.alias = Some("docs".to_owned());
+    row.spec_path = Some(read.clone());
+    live.add(&row).await.unwrap();
+    assert_routes(&live, &row.server_id, "docs", "read").await;
+
+    fs::remove_file(&read).await.unwrap();
+    let config_file = docs_config("docs", "https://config.test", &read);
+    let error = live
+        .load_servers_from_config(&config_file, None)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        McpRegistryError::Config(ConfigError::OpenApi { .. })
+    ));
+    assert_server_name(&live, "id", "docs").await;
+    assert_routes(&live, &row.server_id, "docs", "read").await;
+    assert_eq!(invoke(&live, "docs-read").await, "database");
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn failed_replacement_retries() {
+    let live = registry(&config());
+    let dir = TempDir::new().unwrap();
+    let path = operation_spec(&dir, "read").await;
+    let mut tasks = JoinSet::new();
+    let (old, calls) = upstream(&mut tasks, "old").await;
+    let (new, _) = upstream(&mut tasks, "new").await;
+    let first = docs_config("docs", &old, &path);
+    live.load_servers_from_config(&first, None).await.unwrap();
+    assert_eq!(invoke(&live, "docs-read").await, "old");
+    let next = docs_config("docs", &new, &path);
+    fs::write(&path, "invalid").await.unwrap();
+    let error = live
+        .load_servers_from_config(&next, None)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        McpRegistryError::Config(ConfigError::OpenApi { .. })
+    ));
+    assert_retired(&live, "docs", "read");
+    operation_spec(&dir, "read").await;
+    live.load_servers_from_config(&next, None).await.unwrap();
+    assert_routes(&live, "id", "docs", "read").await;
+    assert_eq!(invoke(&live, "docs-read").await, "new");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    tasks.shutdown().await;
+}
+
+async fn failed_first_spec_keeps_position() {
+    let live = registry(&config());
+    let dir = TempDir::new().unwrap();
+    let mut tasks = JoinSet::new();
+    let (url, _) = upstream(&mut tasks, "foo response").await;
+    let archive_path = operation_spec(&dir, "foo-read").await;
+    let foo_path = operation_spec(&dir, "write").await;
+    let archive = format!(
+        r#""archive":{{"server_id":"archive-id","transport":"http","url":"https://archive.test","spec_path":"{archive_path}"}}"#
+    );
+    let foo = format!(
+        r#""foo":{{"server_id":"foo-id","transport":"http","url":"{url}","spec_path":"{foo_path}"}}"#
+    );
+    reject_first_archive_spec(&live, &archive, &archive_path).await;
+    let writer = serde_json::from_str(&format!("{{{foo}}}")).unwrap();
+    live.load_servers_from_config(&writer, None).await.unwrap();
+    assert_routes(&live, "foo-id", "foo", "write").await;
+
+    operation_spec(&dir, "foo-read").await;
+    let read = operation_spec(&dir, "read").await;
+    fs::copy(read, foo_path).await.unwrap();
+    let retry = serde_json::from_str(&format!("{{{archive},{foo}}}")).unwrap();
+    live.load_servers_from_config(&retry, None).await.unwrap();
+    assert!(live.tools.get_tool("archive-foo-read").is_some());
+    assert_routes(&live, "foo-id", "foo", "read").await;
+    virtual_read(&live).await;
+    tasks.shutdown().await;
+}
+
+async fn reject_first_archive_spec(live: &McpRegistry, entry: &str, path: &str) {
+    fs::remove_file(path).await.unwrap();
+    let broken = serde_json::from_str(&format!("{{{entry}}}")).unwrap();
+    let error = live
+        .load_servers_from_config(&broken, None)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        McpRegistryError::Config(ConfigError::OpenApi { .. })
+    ));
+    assert_server_name(live, "archive-id", "archive").await;
+    assert_retired(live, "archive", "foo-read");
+}
+
+async fn refreshed_exact_claim_beats_old_bare() {
+    let live = registry(&config());
+    let dir = TempDir::new().unwrap();
+    let mut tasks = JoinSet::new();
+    let (first, _) = upstream(&mut tasks, "first").await;
+    let (second, _) = upstream(&mut tasks, "second").await;
+    let write = operation_spec(&dir, "write").await;
+    let overlapping = operation_spec(&dir, "foo-read").await;
+    let servers = serde_json::from_str(&format!(r#"{{
+        "first":{{"server_id":"first-id","alias":"foo","transport":"http","url":"{first}","spec_path":"{write}"}},
+        "second":{{"server_id":"second-id","alias":"foo","transport":"http","url":"{second}","spec_path":"{overlapping}"}},
+        "archive":{{"server_id":"archive-id","transport":"http","url":"https://archive.test"}}
+    }}"#)).unwrap();
+    load_discovery_claim(&live, &servers).await;
+    refresh_shared_specs(&live, &servers, &dir, &write, &overlapping).await;
+    assert_routes(&live, "second-id", "foo", "read").await;
+    assert_eq!(invoke(&live, "foo-read").await, "second");
+    assert_retired(&live, "foo", "write");
+    assert!(live.tools.get_tool("foo-foo-read").is_none());
+    tasks.shutdown().await;
+}
+
+async fn refresh_shared_specs(
+    live: &McpRegistry,
+    servers: &JsonValue,
+    dir: &TempDir,
+    first: &str,
+    second: &str,
+) {
+    let read = operation_spec(dir, "read").await;
+    fs::copy(&read, first).await.unwrap();
+    fs::copy(&read, second).await.unwrap();
+    live.load_servers_from_config(servers, None).await.unwrap();
+    live.parts.tasks.close();
+    live.parts.tasks.wait().await;
+}
+
+async fn load_discovery_claim(live: &McpRegistry, servers: &JsonValue) {
+    live.load_servers_from_config(servers, None).await.unwrap();
+    assert_routes(live, "second-id", "foo", "foo-read").await;
+    start_discovery(live, Arc::new(LocalLister(Arc::clone(&live.tools))));
+    let tracker = &live.parts.tasks;
+    tracker.close();
+    tracker.wait().await;
+    tracker.reopen();
+    assert_eq!(live.owners.read().unwrap().mapping["foo-read"], "archive");
+}
+
+#[tokio::test]
+async fn ready_spec_precedes_next_fetch() {
+    let mut live = registry(&config());
+    live.parts.spec_fetcher.validation = false;
+    let mut tasks = JoinSet::new();
+    let dir = TempDir::new().unwrap();
+    let pending = delayed_document(&mut tasks, Document::OpenApi).await;
+    let (writer, _) = upstream(&mut tasks, "writer").await;
+    let write = operation_spec(&dir, "write").await;
+    let spec = &pending.url;
+    let servers = serde_json::from_str(&format!(r#"{{
+        "archive":{{"server_id":"writer","transport":"http","url":"{writer}","spec_path":"{write}"}},
+        "docs":{{"server_id":"reader","transport":"http","url":"https://docs.test","spec_path":"{spec}"}}
+    }}"#)).unwrap();
+    let dispatch = async {
+        pending.started.notified().await;
+        assert_routes(&live, "writer", "archive", "write").await;
+        assert_eq!(invoke(&live, "archive-write").await, "writer");
+        assert_retired(&live, "docs", "read");
+        pending.resume.notify_one();
+    };
+    run_overlapping(&live, &servers, dispatch).await;
+    assert_routes(&live, "reader", "docs", "read").await;
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn later_error_keeps_owned_tools() {
+    let live = registry(&config());
+    let mut existing = server_row("https://database.test/mcp");
+    existing.server_id = "id".to_owned();
+    live.add(&existing).await.unwrap();
+    let dir = TempDir::new().unwrap();
+    let read = operation_spec(&dir, "read").await;
+    let servers = serde_json::from_str(&format!(r#"{{
+        "docs":{{"server_id":"reader","transport":"http","url":"https://docs.test","spec_path":"{read}","upstream_token_header":" X-Upstream "}},
+        "other":{{"server_id":"id","transport":"http","url":"https://config.test"}}
+    }}"#)).unwrap();
+    let error = live
+        .load_servers_from_config(&servers, None)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        McpRegistryError::Config(ConfigError::CollisionDatabase { server_id, .. }) if server_id == "id"
+    ));
+    assert!(live.tools.get_tool("docs-read").is_some());
+    assert_routes(&live, "reader", "docs", "read").await;
+}
