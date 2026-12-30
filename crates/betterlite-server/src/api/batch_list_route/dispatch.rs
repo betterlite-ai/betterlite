@@ -12,9 +12,9 @@ use betterlite_core::api::batch_list_route::BatchListRouteInput;
 use betterlite_core::api::batch_list_route::page::BatchListRouteResult;
 use betterlite_core::api::file_credentials::routing::authorized_credentials;
 use betterlite_core::api::file_credentials::team::{TeamCredentialError, apply_team_credentials};
+use betterlite_core::api::model_credentials::CredentialSource as _;
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_openai::chat::deployment::Provider as DeploymentProvider;
-use std::convert::Infallible;
 use std::sync::Arc;
 pub(super) enum ModelListKind {
     Model,
@@ -41,16 +41,13 @@ pub(super) async fn list_model_or_target(
         max_recurse_depth,
         kind,
     } = request;
-    if matches!(&kind, ModelListKind::Target)
-        && !state
-            .server
-            .executor
-            .deployments
-            .iter()
-            .any(|deployment| deployment.model_group == model)
-    {
-        return Json(BatchListRouteResult::merged(Vec::new())).into_response();
-    }
+    let targets = match &kind {
+        ModelListKind::Model => Vec::new(),
+        ModelListKind::Target => match target_ids(state, model) {
+            Ok(ids) => ids,
+            Err(response) => return *response,
+        },
+    };
     let credentials = match authorized_model_credentials(
         state,
         principal,
@@ -64,49 +61,86 @@ pub(super) async fn list_model_or_target(
         Err(response) => return *response,
     };
     match kind {
-        ModelListKind::Target => list_target_deployments(state, input, model).await,
+        ModelListKind::Target => list_target_deployments(state, input, targets).await,
         ModelListKind::Model => list_model_page(state, input, model, credentials).await,
     }
+}
+// Router.alist_batches: get_model_list's rows for the first target group, each listed by its own ID; Err carries the reply to send now
+fn target_ids(state: &BatchListRouteState, model: &str) -> Result<Vec<String>, Box<Response>> {
+    let ids: Vec<String> = match state.server.shared.router.get() {
+        Some(router) => {
+            let (snapshot, indexes) = (router.catalog_snapshot(), router.indexes_snapshot());
+            let lookup = router.catalog_queries(&snapshot, &indexes).lookup;
+            let rows = lookup.get_model_list(Some(model), None).map_err(|error| {
+                let text = error.to_string();
+                Box::new(response::proxy_failure(
+                    "internal_server_error",
+                    None,
+                    "500",
+                    &text,
+                ))
+            })?;
+            rows.iter()
+                .filter_map(|row| row.id().map(str::to_owned))
+                .collect()
+        }
+        None => {
+            let rows = state.server.executor.deployments.iter();
+            let group = rows.filter(|deployment| deployment.model_group == model);
+            group
+                .map(|deployment| deployment.model_id.clone())
+                .collect()
+        }
+    };
+    if ids.is_empty() {
+        return Err(Box::new(
+            Json(BatchListRouteResult::merged(Vec::new())).into_response(),
+        ));
+    }
+    Ok(ids)
 }
 async fn list_target_deployments(
     state: &BatchListRouteState,
     input: &BatchListRouteInput,
-    model: &str,
+    ids: Vec<String>,
 ) -> Response {
-    let deployments: Vec<_> = state
-        .server
-        .executor
-        .deployments
-        .iter()
-        .filter(|deployment| deployment.model_group == model)
-        .collect();
-    let mut pages = Vec::with_capacity(deployments.len());
-    for deployment in deployments {
-        let provider = match &deployment.provider {
-            DeploymentProvider::OpenAi { .. } => "openai",
-            other if credentials::provider_name(other) == "vertex_ai" => "vertex_ai",
-            DeploymentProvider::Unsupported { .. } => continue,
+    let catalog = credentials::RouteCatalog {
+        server: &state.server,
+    };
+    let mut pages = Vec::with_capacity(ids.len());
+    for id in ids {
+        let Ok(Some(data)) = catalog.credentials_with_provider(&id, None) else {
+            continue;
         };
-        let mut provider_input = transport::provider_input(
-            provider,
-            input,
-            Some(deployment.api_base.clone()),
-            deployment.api_key.clone(),
-            deployment.organization.clone(),
-        );
-        if provider == "vertex_ai" {
-            let catalog = credentials::RouteCatalog {
-                server: &state.server,
-            };
-            let data = catalog.fields(deployment);
-            provider_input.vertex =
-                Some((batch_transport(&state.server, ApiLimits::default()), data));
-        }
+        let provider = match credentials::text_field(&data, "custom_llm_provider").as_deref() {
+            Some("openai") => "openai",
+            Some("vertex_ai") => "vertex_ai",
+            Some(_) | None => continue,
+        };
+        let provider_input = credential_input(state, input, provider, data);
         if let Ok(page) = run_provider_page(state, provider_input).await {
             pages.push(page);
         }
     }
     Json(BatchListRouteResult::merged(pages)).into_response()
+}
+fn credential_input(
+    state: &BatchListRouteState,
+    input: &BatchListRouteInput,
+    provider: &str,
+    data: JsonObject,
+) -> transport::ProviderInput {
+    let mut provider_input = transport::provider_input(
+        provider,
+        input,
+        credentials::text_field(&data, "api_base"),
+        credentials::text_field(&data, "api_key").map(secrecy::SecretString::from),
+        credentials::text_field(&data, "organization"),
+    );
+    if provider == "vertex_ai" {
+        provider_input.vertex = Some((batch_transport(&state.server, ApiLimits::default()), data));
+    }
+    provider_input
 }
 async fn list_model_page(
     state: &BatchListRouteState,
@@ -167,16 +201,7 @@ async fn list_credential_page(
     data: JsonObject,
     model: Option<&str>,
 ) -> Response {
-    let mut provider_input = transport::provider_input(
-        provider,
-        input,
-        credentials::text_field(&data, "api_base"),
-        credentials::text_field(&data, "api_key").map(secrecy::SecretString::from),
-        credentials::text_field(&data, "organization"),
-    );
-    if provider == "vertex_ai" {
-        provider_input.vertex = Some((batch_transport(&state.server, ApiLimits::default()), data));
-    }
+    let provider_input = credential_input(state, input, provider, data);
     match run_provider_page(state, provider_input).await {
         Ok(page) => match model {
             Some(model_name) => Json(page.encode_for_model(model_name)).into_response(),
@@ -210,7 +235,7 @@ fn provider_data(
 #[derive(Debug, thiserror::Error)]
 pub(super) enum ProviderDataError {
     #[error("team provider credential resolution failed")]
-    TeamCredentials(#[source] Box<TeamCredentialError<Infallible>>),
+    TeamCredentials(#[source] Box<TeamCredentialError<ProxyException>>),
 }
 async fn run_provider_page(
     state: &BatchListRouteState,

@@ -1,6 +1,7 @@
 mod tests;
 
 use super::response;
+use crate::api::file_content_route::catalog::{failed, vertex_fields};
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_model_patterns::{
     ModelAccessRejection, ModelPatternRule, ModelPatternStageInput, run_stage,
@@ -22,10 +23,10 @@ use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExce
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
+use betterlite_router::deployment_credentials::selection::credential_deployment;
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 use std::collections::BTreeMap;
-use std::convert::Infallible;
 use std::iter::once;
 use std::ptr;
 use std::sync::Arc;
@@ -34,14 +35,29 @@ pub(super) struct RouteCatalog<'state> {
 }
 
 impl CredentialSource for RouteCatalog<'_> {
-    type Error = Infallible;
+    type Error = ProxyException;
 
+    // the installed router selects the deployment, and only a Vertex one takes the live named account instead of the startup transport row
     fn credentials_with_provider(
         &self,
         model_id: &str,
-        _team_id: Option<&str>,
-    ) -> Result<Option<JsonObject>, Infallible> {
-        Ok(self.deployment(model_id).map(|row| self.fields(row)))
+        team_id: Option<&str>,
+    ) -> Result<Option<JsonObject>, ProxyException> {
+        let Some(router) = self.server.shared.router.get() else {
+            return Ok(self.deployment(model_id).map(|row| self.fields(row)));
+        };
+        let selected = credential_deployment(&router.catalog_snapshot(), model_id, team_id)
+            .map_err(|error| failed(&error))?;
+        let Some(id) = selected.as_ref().and_then(|row| row.deployment.id()) else {
+            return Ok(None);
+        };
+        let fields = vertex_fields(&self.server.shared, id).map_err(|error| *error)?;
+        if text_field(&fields, "custom_llm_provider").as_deref() == Some("vertex_ai") {
+            return Ok(Some(fields));
+        }
+        let rows = &self.server.executor.deployments;
+        let row = rows.iter().find(|deployment| deployment.model_id == id);
+        Ok(row.map(|deployment| self.fields(deployment)))
     }
 }
 
@@ -99,7 +115,7 @@ fn credentials_for_deployment(deployment: &ChatDeployment) -> JsonObject {
 }
 
 impl CredentialCatalog for RouteCatalog<'_> {
-    fn model_names(&self, _team_id: Option<&str>) -> Result<Vec<String>, Infallible> {
+    fn model_names(&self, _team_id: Option<&str>) -> Result<Vec<String>, ProxyException> {
         Ok(self
             .server
             .executor
@@ -108,10 +124,10 @@ impl CredentialCatalog for RouteCatalog<'_> {
             .map(|deployment| deployment.model_group.clone())
             .collect())
     }
-    fn model_access_groups(&self) -> Result<IndexMap<String, Vec<String>>, Infallible> {
+    fn model_access_groups(&self) -> Result<IndexMap<String, Vec<String>>, ProxyException> {
         Ok(IndexMap::default())
     }
-    fn deployments(&self) -> Result<Vec<DeploymentRow>, Infallible> {
+    fn deployments(&self) -> Result<Vec<DeploymentRow>, ProxyException> {
         Ok(self
             .server
             .executor
@@ -124,7 +140,7 @@ impl CredentialCatalog for RouteCatalog<'_> {
             })
             .collect())
     }
-    fn resolved_model_info(&self, _model_id: &str) -> Result<Option<JsonObject>, Infallible> {
+    fn resolved_model_info(&self, _model_id: &str) -> Result<Option<JsonObject>, ProxyException> {
         Ok(None)
     }
 }
@@ -180,11 +196,15 @@ impl ProviderModels for NoProviders {
     }
 }
 pub(super) fn failure_response(
-    error: AuthorizedCredentialsError<ProxyException, Infallible>,
+    error: AuthorizedCredentialsError<ProxyException, ProxyException>,
     model: &str,
 ) -> Response {
     match error {
-        AuthorizedCredentialsError::Unauthorized(exception) => {
+        AuthorizedCredentialsError::Unauthorized(exception)
+        | AuthorizedCredentialsError::Credentials(CredentialLookupError::Source {
+            source: exception,
+            ..
+        }) => {
             let status = response::status_from_code(&exception.code);
             (
                 status,
@@ -200,9 +220,6 @@ pub(super) fn failure_response(
         AuthorizedCredentialsError::Credentials(CredentialLookupError::ModelNotFound(_)) => {
             response::model_failure(model)
         }
-        AuthorizedCredentialsError::Credentials(CredentialLookupError::Source {
-            source, ..
-        }) => match source {},
     }
 }
 pub(super) fn text_field(credentials: &JsonObject, name: &str) -> Option<String> {
