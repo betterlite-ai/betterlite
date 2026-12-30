@@ -8,12 +8,12 @@ use betterlite_core::api::file_credentials::catalog::CredentialCatalog;
 use betterlite_core::api::file_credentials::routing::{
     ModelGrant, RoutingRequest, handle_model_based_routing,
 };
-use betterlite_core::api::file_credentials::team::apply_team_credentials;
 use betterlite_core::api::file_provider_read::target::ReadAnswer;
 use betterlite_core::api::file_read_route::restore_file_id;
 use betterlite_core::api::file_upload_options::error::ResourceKind;
 use betterlite_core::api::file_upload_options::managed;
 use betterlite_core::api::managed_resource_ids::is_base64_encoded_unified_id;
+use betterlite_core::api::model_credentials::apply_team_trusted;
 use betterlite_core::api::model_credentials::prepare_data_with_credentials;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::{
@@ -23,7 +23,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::errors;
 use super::flow::{self, Failure, Flow, Start};
-use super::ports::{FileReadFailure, FileReadState, Operation};
+use super::ports::{FileReadFailure, FileReadState, Operation, ReadCall};
 use super::request::{self, Query};
 use super::team::TeamContext;
 use crate::pre_call::route_type::RouteType;
@@ -114,8 +114,8 @@ where
 
     let selected = flow.provider(provider_path, query, Some("openai"))?;
     let provider = selected.as_deref().unwrap_or("openai");
-    prepare_team_read(flow, provider)?;
-    flow.finish_retrieve(file_id.to_owned(), provider, None, None)
+    let trusted = prepare_team_read(flow, provider)?;
+    flow.finish_retrieve(file_id.to_owned(), provider, trusted, None)
         .await
 }
 
@@ -172,7 +172,7 @@ where
 fn prepare_team_read<Catalog, Grants>(
     flow: &mut Flow<'_, Catalog, Grants>,
     custom_llm_provider: &str,
-) -> Result<(), Failure>
+) -> Result<Option<TrustedCredentials>, Failure>
 where
     Catalog: CredentialCatalog,
 {
@@ -181,7 +181,7 @@ where
     let team = TeamContext {
         credentials: CredentialSnapshot::new(Vec::new()),
     };
-    apply_team_credentials(
+    let trusted = apply_team_trusted(
         &mut data,
         flow.state.catalog.as_deref(),
         flow.principal,
@@ -190,7 +190,7 @@ where
     )
     .map_err(|error| Failure::Refused(FileReadFailure::Raised(error.to_string())))?;
     flow.data = request::untyped(&data);
-    Ok(())
+    Ok(trusted)
 }
 
 struct RoutedFile<'route> {
@@ -211,19 +211,18 @@ where
         trusted: Option<TrustedCredentials>,
         routed: Option<RoutedFile<'_>>,
     ) -> Result<Response, Failure> {
-        let answer = flow::dispatch::read(
-            self.state,
-            &self.data,
-            flow::dispatch::ReadRequest {
-                operation: Operation::Retrieve,
-                file_id,
-                purpose: None,
-                provider,
-                trusted,
-            },
-        )
-        .await
-        .map_err(Failure::Refused)?;
+        let mut kwargs = request::read_kwargs(&self.data, provider);
+        if let Some(key) = trusted.as_ref().and_then(|pins| pins.values.get("api_key")) {
+            kwargs.api_key = Some(key.clone());
+        }
+        let call = ReadCall {
+            operation: Operation::Retrieve,
+            file_id,
+            purpose: None,
+            kwargs,
+            trusted,
+        };
+        let answer = self.state.sdk.read(&call).await.map_err(Failure::Refused)?;
         if let Some(details) = &routed {
             flow::routed_debug(Operation::Retrieve, details.model, details.original);
         }

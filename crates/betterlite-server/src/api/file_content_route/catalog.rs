@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::sync::Arc;
 
+use super::ports::{OpenCall, OpenFailure};
+use crate::state::{request_setup, shared::Shared};
 use async_trait::async_trait;
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_auth::auth_model_patterns::decision::ModelAccessContext;
@@ -13,13 +15,19 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::file_credentials::catalog::{CredentialCatalog, DeploymentRow};
 use betterlite_core::api::file_credentials::routing::{GrantRequest, ModelGrant};
 use betterlite_core::api::model_credentials::CredentialSource;
+use betterlite_core::api::model_credentials::trusted_snapshot;
+use betterlite_core::api::vertex_service_bindings::SLOT;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use betterlite_logging::python_json::dumps_object;
+use betterlite_models::controls::call_params::TrustedCredentials as Trusted;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_router::deployment_credentials::params::CredentialParams;
 use betterlite_router::deployment_credentials::resolve::credentials_with_provider as resolve_credentials;
 use betterlite_router::deployment_credentials::selection::credential_deployment;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use indexmap::IndexMap;
+use secrecy::ExposeSecret as _;
 use secrecy::SecretString;
 
 use crate::api::proxy_endpoint_support::CREDENTIAL_FIELDS;
@@ -52,6 +60,13 @@ impl CredentialSource for ConfigCatalog {
         for field in CREDENTIAL_FIELDS {
             fields.shift_remove(field);
         }
+        if matches!(fields.get("custom_llm_provider"), Some(Json::Text(name)) if name=="vertex_ai")
+            && let Some(row) = credential_deployment(&snapshot, model_id, team_id)
+                .map_err(|error| failed(&error))?
+            && let Some(id) = row.deployment.id()
+        {
+            fields.insert(SLOT.to_owned(), Json::Text(id.to_owned()));
+        }
         Ok(Some(fields))
     }
 
@@ -64,6 +79,73 @@ impl CredentialSource for ConfigCatalog {
             Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
         }
     }
+}
+
+pub(super) fn resolve_call(shared: &Shared, call: &mut OpenCall) -> Result<(), OpenFailure> {
+    if let Some(snapshot) = &mut call.trusted
+        && file_pins(shared, snapshot).map_err(|error| OpenFailure::Failure(error.to_string()))?
+    {
+        call.data.shift_remove("api_key");
+    }
+    Ok(())
+}
+
+pub(crate) fn vertex_fields(shared: &Shared, id: &str) -> Result<JsonObject, Box<ProxyException>> {
+    let unavailable = || Box::new(failed(&"Vertex deployment no longer active"));
+    let router = shared.router.get().ok_or_else(unavailable)?;
+    let catalog = router.catalog_snapshot();
+    catalog.id_index.get(id).ok_or_else(unavailable)?;
+    let entries = request_setup::snapshot(&shared.credentials.credential_list());
+    let resolved =
+        resolve_credentials(&catalog, id, None, &entries).map_err(|error| failed(&error))?;
+    let mut fields = resolved.ok_or_else(unavailable)?.fields;
+    if let Some(Json::Object(account)) = fields.get("vertex_credentials") {
+        let document = dumps_object(account);
+        fields.insert("vertex_credentials".to_owned(), Json::Text(document));
+    }
+    Ok(fields)
+}
+
+pub(crate) fn file_pins(shared: &Shared, pins: &mut Trusted) -> Result<bool, Box<ProxyException>> {
+    const LEGACY: &str = "allow_legacy_cloud_file_ids";
+    let Some(id) = pins.values.remove(SLOT) else {
+        return Ok(false);
+    };
+    let mut fields = vertex_fields(shared, id.expose_secret())?;
+    CredentialParams::project(&fields).map_err(|error| failed(&error))?;
+    for key in [
+        "extra_headers",
+        "custom_endpoint",
+        LEGACY,
+        "vertex_ai_credentials",
+        "vertex_ai_project",
+        "vertex_ai_location",
+    ] {
+        let Some(value) = fields.get_mut(key) else {
+            continue;
+        };
+        let text = match (key, &*value) {
+            ("extra_headers", Json::Null) => "{}".to_owned(),
+            ("vertex_ai_credentials", Json::Object(map)) => dumps_object(map),
+            ("extra_headers", Json::Object(map))
+                if map.values().all(|header| matches!(header, Json::Text(_))) =>
+            {
+                dumps_object(map)
+            }
+            ("custom_endpoint" | LEGACY, Json::Bool(flag)) => flag.to_string(),
+            ("extra_headers" | "custom_endpoint", Json::Text(_))
+            | (_, Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
+                let error = format!("invalid Vertex file field {key}");
+                return Err(Box::new(failed(&error)));
+            }
+            (_, Json::Null | Json::Text(_)) => continue,
+        };
+        *value = Json::Text(text);
+    }
+    fields.shift_remove("model");
+    pins.values.retain(|name, _| name == "model");
+    pins.values.extend(trusted_snapshot(&fields).values);
+    Ok(true)
 }
 
 pub(crate) fn failed(error: &dyn Display) -> ProxyException {
