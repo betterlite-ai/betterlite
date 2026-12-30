@@ -14,6 +14,7 @@ use crate::cooldown_state::shared::{
     CooldownWriteFuture, HealthReadFuture, HealthWriteFuture, SharedCooldowns, SharedHealth,
 };
 use crate::deployment_identity::spec::DeploymentSpec;
+use crate::routing_read_batch::local::DEFAULT_MAX_LAST_READS;
 use crate::routing_read_batch::store::{BatchRead, BatchReadFuture, ReadWarning};
 use crate::routing_read_batch::{RequestReads, RoutingReadBatch};
 use crate::routing_value_store::{Clock, RouteKey};
@@ -284,6 +285,7 @@ pub(crate) fn settings() -> Settings {
         enable_health_check_routing: true,
         staleness_threshold: 10.0,
         ignore_transient_errors: false,
+        read_batch_capacity: DEFAULT_MAX_LAST_READS,
     }
 }
 
