@@ -237,10 +237,7 @@ impl ResponsesFollowUp for NoFileSearch {
         &self,
         _request: FollowUpRequest<'_>,
     ) -> Result<ResponsesApiResponse, InterceptionError> {
-        Err(InterceptionError {
-            message: String::from(FILE_SEARCH_ENTRY),
-            source: None,
-        })
+        Err(refusal(FILE_SEARCH_ENTRY))
     }
 }
 
@@ -252,9 +249,6 @@ impl VectorStoreSearches for NoFileSearch {
         &self,
         _request: SearchRequest<'_>,
     ) -> Result<VectorStoreSearchResponse, InterceptionError> {
-        Err(InterceptionError {
-            message: String::from(FILE_SEARCH_ENTRY),
-            source: None,
-        })
+        Err(refusal(FILE_SEARCH_ENTRY))
     }
 }

@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use super::super::interception::{FILE_SEARCH_ENTRY, refusal_entry};
+use super::super::interception::{FILE_SEARCH_ENTRY, refusal, refusal_entry};
 use crate::api::responses_create::error::{
     InterceptionCause, InterceptionError, ListingFailure, RoundError,
 };
@@ -27,17 +27,12 @@ impl<T: McpToolListing> DispatchPolicy<T::Error, T::Error> for T {
 
 #[test]
 fn only_file_search_is_refused() {
-    let file_search = InterceptionError {
-        message: String::from(FILE_SEARCH_ENTRY),
-        source: None,
-    };
+    let file_search = refusal(FILE_SEARCH_ENTRY);
+    assert_eq!(file_search.message, "responses_emulated_file_search");
     assert!(file_search.source.is_none());
     assert_eq!(refusal_entry(&file_search), Some(FILE_SEARCH_ENTRY));
     assert!(file_search.discovery_denial().is_none());
-    let other = InterceptionError {
-        message: String::from("responses_mcp_gateway"),
-        source: None,
-    };
+    let other = refusal("responses_mcp_gateway");
     assert_eq!(refusal_entry(&other), None);
 }
 

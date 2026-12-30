@@ -9,12 +9,14 @@ use betterlite_config::sections::responses_mcp_execute::Settings as ExecuteSetti
 use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_core::api::api_boundaries::{ApiLimits, JsonBoundary};
 use betterlite_core::api::chat_mcp_loop::ChatMcpLoop;
+use betterlite_core::api::chat_mcp_loop::records::CompletionTransport;
 use betterlite_core::api::chat_mcp_loop::records::{
-    ChatMcpLoopInput, ChatMcpLoopResult, Completion, CompletionTransport, ExecutionContext,
+    ChatMcpLoopInput, ChatMcpLoopResult, Completion, ExecutionContext,
 };
 use betterlite_core::api::chat_mcp_plans::ChatMcpPlans;
+use betterlite_core::api::chat_mcp_plans::records::ChatMcpPlansInput;
 use betterlite_core::api::chat_mcp_plans::records::{
-    ChatMcpPlansInput, ChatMcpPlansResult, InitialAction, InitialCall, InitialReply,
+    ChatMcpPlansResult, InitialAction, InitialCall, InitialReply,
 };
 use betterlite_core::api::responses_mcp_discovery::records::{
     DiscoverySettings, ResponsesMcpDiscoveryResult,
@@ -84,10 +86,7 @@ impl ChatMcpRunner {
     }
 }
 
-impl<P> PortRunner<P>
-where
-    P: Clone + Listing<Auth = Json> + Catalog + Grants + Registry + Execute + Log,
-{
+impl<P: Clone + Listing<Auth = Json> + Catalog + Grants + Registry + Execute + Log> PortRunner<P> {
     pub async fn plan(
         &self,
         input: &ChatMcpPlansInput<Json>,

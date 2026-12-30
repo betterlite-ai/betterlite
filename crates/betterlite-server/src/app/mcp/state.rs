@@ -8,7 +8,8 @@ use betterlite_server_mcp::mcp::{
 };
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use chrono::{DateTime, Utc};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::Mutex;
 use uuid::Uuid;
 
 use betterlite_mcp::config_loader::ports::InstructionsCache;
