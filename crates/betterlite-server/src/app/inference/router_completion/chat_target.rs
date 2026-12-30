@@ -4,9 +4,11 @@ pub(crate) mod tests;
 use std::sync::{Arc, PoisonError};
 
 use async_trait::async_trait;
+use betterlite_config::tls::TlsPolicyError;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_error::error::class_message;
 use betterlite_error::rate_limit::{RateLimitCategory, RateLimitDimension};
+use betterlite_http::proxy::pool::PoolError;
 use betterlite_logging::logging_failure::{FailureClock as _, FailureReport};
 use betterlite_logging::logging_metadata::exception::{ExceptionFacts, failure_facts};
 use betterlite_logging::logging_state::updates::update_environment_variables;
@@ -23,6 +25,7 @@ use betterlite_sdk::call_wrapper::error::{
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use secrecy::SecretString;
+use tokio::task::JoinError;
 
 use super::identity::{STARTUP_INDEX, position};
 use crate::app::inference::completion_target::targets::{Attempt, DeploymentPick};
@@ -45,6 +48,16 @@ pub(crate) struct ChatTarget {
     pub(crate) leg: Leg,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(super) enum TlsOverride {
+    #[error("invalid TLS policy: {0}")]
+    Policy(#[from] Arc<TlsPolicyError>),
+    #[error("could not initialize the TLS client: {0}")]
+    Client(#[from] PoolError),
+    #[error("TLS client initialization failed: {0}")]
+    Task(#[from] JoinError),
+}
+
 // Embeddings reuse the deployment picker without opening a chat failure exit.
 pub(super) struct LoggedTarget {
     pub(super) picker: ChatTarget,
@@ -64,28 +77,24 @@ impl LoggedTarget {
         let clock = &self.failure.runtime.clock;
         let start = clock.now();
         if let Some(handle) = logging {
-            request.insert(
-                "acompletion".to_owned(),
-                Json::Bool(matches!(self.picker.leg, Leg::Async)),
-            );
+            let asynchronous = Json::Bool(matches!(self.picker.leg, Leg::Async));
+            request.insert("acompletion".to_owned(), asynchronous);
             record_attempt(handle, &request)?;
         }
         let outcome = self.picker.dispatch(request, logging, attempt).await;
         if let (Some(handle), Err(error)) = (logging, &outcome) {
-            let end = clock.now();
             let mut exception = exception_facts(error);
+            let provider = &mut exception.llm_provider;
             // The blocking SDK can leave the provider empty, even on a timeout before headers.
-            if matches!(exception.llm_provider.as_deref(), None | Some("")) {
+            if matches!(provider.as_deref(), None | Some("")) {
                 let state = handle.state.lock().unwrap_or_else(PoisonError::into_inner);
-                exception
-                    .llm_provider
-                    .clone_from(&state.custom_llm_provider);
+                provider.clone_from(&state.custom_llm_provider);
             }
             let report = FailureReport {
                 exception: Arc::new(exception),
                 traceback: String::new(),
                 start_time: Some(start),
-                end_time: Some(end),
+                end_time: Some(clock.now()),
             };
             // The retry must see the cooldown before it picks a deployment and overwrites this attempt's state.
             self.failure.log_call(&handle.state, report).await;
@@ -121,37 +130,27 @@ impl CallTarget for LoggedTarget {
 }
 
 fn exception_facts(error: &CallError) -> ExceptionFacts {
-    let metadata = error.class.metadata();
-    let mut facts = failure_facts(
-        class_name(&error.class),
-        class_message(&error.class),
-        class_status(&error.class),
-    );
+    let class = &error.class;
+    let metadata = class.metadata();
+    let mut facts = failure_facts(class_name(class), class_message(class), class_status(class));
     facts.llm_provider = metadata.provider;
     facts.code = metadata.openai_code;
-    facts.category = metadata.rate_limit_category.map(|category| {
-        match category {
-            RateLimitCategory::VendorRateLimit => "vendor_rate_limit",
-            RateLimitCategory::VendorBatchRateLimit => "vendor_batch_rate_limit",
-            RateLimitCategory::LitellmRateLimit => "litellm_rate_limit",
-            RateLimitCategory::LitellmBatchRateLimit => "litellm_batch_rate_limit",
-        }
-        .to_owned()
+    let category_name = metadata.rate_limit_category.map(|category| match category {
+        RateLimitCategory::VendorRateLimit => "vendor_rate_limit",
+        RateLimitCategory::VendorBatchRateLimit => "vendor_batch_rate_limit",
+        RateLimitCategory::LitellmRateLimit => "litellm_rate_limit",
+        RateLimitCategory::LitellmBatchRateLimit => "litellm_batch_rate_limit",
     });
-    facts.rate_limit_type = metadata.rate_limit_dimension.map(|dimension| {
-        match dimension {
-            RateLimitDimension::Requests => "requests",
-            RateLimitDimension::Tokens => "tokens",
-            RateLimitDimension::ConcurrentRequests => "concurrent_requests",
-            RateLimitDimension::Budget => "budget",
-            RateLimitDimension::MaxIterations => "max_iterations",
-        }
-        .to_owned()
+    facts.category = category_name.map(str::to_owned);
+    let dimension_name = metadata.rate_limit_dimension.map(|limit| match limit {
+        RateLimitDimension::Requests => "requests",
+        RateLimitDimension::Tokens => "tokens",
+        RateLimitDimension::ConcurrentRequests => "concurrent_requests",
+        RateLimitDimension::Budget => "budget",
+        RateLimitDimension::MaxIterations => "max_iterations",
     });
-    facts.litellm_response_headers = error
-        .response_headers
-        .as_ref()
-        .map(|headers| headers.0.clone());
+    facts.rate_limit_type = dimension_name.map(str::to_owned);
+    facts.litellm_response_headers = error.response_headers.as_ref().map(|found| found.0.clone());
     facts
 }
 
@@ -184,7 +183,8 @@ impl DeploymentPick for ChatTarget {
             if !matches!(request.get("model_info"), Some(Json::Object(_))) {
                 row.model_info.id = Some(self.direct_key(request, &row.litellm_params)?);
             }
-            self.rows.resolve(&row, request).map_err(|error| {
+            let merged = self.effective(request);
+            self.rows.resolve(&row, &merged).map_err(|error| {
                 row_error(&self.client, &row.model_name, error, wanted.is_some())
             })?
         };

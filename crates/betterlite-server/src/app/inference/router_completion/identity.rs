@@ -1,10 +1,8 @@
 pub(super) mod catalog;
 
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use betterlite_config::tls::TlsPolicyError;
 use betterlite_config::types::Config;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::pool::PoolError;
@@ -12,6 +10,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::ptu_pricing::zeroed::{PtuZero, zeroed_ptu_pricing};
 use betterlite_models::ptu_pricing::{PtuInstantSource, PtuModelInfo};
+use betterlite_models::resolution::{ResolutionRequest, resolve};
 use betterlite_models::tiered_pricing::Scalar;
 use betterlite_openai::chat::MockSettings;
 use betterlite_openai::chat::deployment::ChatDeployment;
@@ -26,11 +25,9 @@ use betterlite_server_management::model_ptu_pricing::zeroed::write_ptu_pricing;
 use chrono::{DateTime, Utc};
 use rand::SeedableRng as _;
 use serde_json::Number;
-use thiserror::Error;
 use tokio::sync::Mutex as AsyncMutex;
-use tokio::task::JoinError;
 
-use super::chat_target::ChatTarget;
+use super::chat_target::{ChatTarget, TlsOverride};
 use crate::proxy_router::handle::chat_params;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::server::chat_setup::legacy_providers::{Configured, LegacyProviders};
@@ -62,9 +59,7 @@ pub(super) fn startup_ids(config: &Config) -> BTreeMap<String, StartupRow> {
             else {
                 continue;
             };
-            if reserved {
-                ids.entry(key).or_insert(StartupRow { index });
-            } else {
+            if !reserved || !ids.contains_key(&key) {
                 ids.insert(key, StartupRow { index });
             }
         }
@@ -135,17 +130,25 @@ pub(super) fn position(request: &JsonObject) -> Option<usize> {
     usize::try_from(index.as_u64()?).ok()
 }
 
-#[derive(Debug, Error)]
-pub(super) enum TlsOverride {
-    #[error("invalid TLS policy: {0}")]
-    Policy(#[from] Arc<TlsPolicyError>),
-    #[error("could not initialize the TLS client: {0}")]
-    Client(#[from] PoolError),
-    #[error("TLS client initialization failed: {0}")]
-    Task(#[from] JoinError),
-}
-
 impl ChatTarget {
+    // get_llm_provider renames the caller's provider for some models (anthropic to anthropic_text); resolve reports a failure.
+    pub(super) fn effective(&self, request: &JsonObject) -> JsonObject {
+        let mut merged = request.clone();
+        let asked = ResolutionRequest {
+            model: text(request, "model").unwrap_or_default(),
+            custom_llm_provider: text(request, "custom_llm_provider"),
+            api_base: None,
+            api_key: None,
+        };
+        if asked.custom_llm_provider.is_some()
+            && let Ok(resolved) = self.rows.with_context(|context| resolve(&asked, context))
+        {
+            let renamed = Json::Text(resolved.provider.slug().to_owned());
+            merged.insert("custom_llm_provider".to_owned(), renamed);
+        }
+        merged
+    }
+
     pub(super) async fn attempt_calls(
         &self,
         deployment: &ChatDeployment,
