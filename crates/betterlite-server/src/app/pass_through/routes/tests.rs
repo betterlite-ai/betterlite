@@ -733,11 +733,13 @@ mod registration {
         let initial = tracker.len();
         let app = bare(&state);
         let options = ListenerOptions {
+            keep_alive_seconds: 5,
+            limit_concurrency: None,
+            max_requests: None,
             tls: Some(TlsFiles {
                 certfile: PathBuf::new(),
                 keyfile: PathBuf::new(),
             }),
-            ..ListenerOptions::default()
         };
         let result = Listening::prepare(&options, Arc::clone(&state.shared.in_flight)).await;
         assert!(result.is_err());
