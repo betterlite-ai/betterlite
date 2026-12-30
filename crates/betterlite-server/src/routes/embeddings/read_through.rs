@@ -274,13 +274,9 @@ async fn installed(context: Context<'_>, pool: Pool<'_>, catalog: CatalogView<'_
     };
     match wildcard::resolved(server, found, selected, authority.team_id, catalog) {
         Ok((row, settings)) => Some(Ok((row, Some(settings)))),
-        Err(
-            error @ (Refused::Unregistered
-            | Refused::Provider
-            | Refused::Origin
-            | Refused::Host
-            | Refused::Path),
-        ) => Some(Err(rejected(400, error.to_string()))),
+        Err(error @ (Refused::Provider | Refused::Origin | Refused::Host | Refused::Path)) => {
+            Some(Err(rejected(400, error.to_string())))
+        }
         Err(Refused::Row(error)) => {
             tracing::warn!(cause = %chat.redactor.redact_internal_details(&error.to_string()));
             let message = "the embedding deployment could not be decoded".to_owned();

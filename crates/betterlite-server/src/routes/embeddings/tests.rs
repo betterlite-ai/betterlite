@@ -208,8 +208,6 @@ async fn adapter_groups_include_team_names_and_exclude_unrelated_models(#[case] 
     let router = adapters::routes(Arc::new(state)).layer(Extension(key));
     let body = r#"{"model":"served","input":"hello"}"#;
     assert_mock(router.clone(), body, "private", &[1.0_f64]).await;
-    let backend = body.replace("served", model);
-    assert_mock(router.clone(), &backend, "private", &[1.0_f64]).await;
     let missing = body.replace("served", "unrelated");
     let _answer = post(router, &missing, StatusCode::BAD_REQUEST).await;
 }

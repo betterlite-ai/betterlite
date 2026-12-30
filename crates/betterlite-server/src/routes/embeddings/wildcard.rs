@@ -7,7 +7,6 @@ use betterlite_provider::provider::embedding::Adapter;
 use betterlite_router::deployment_catalog::scope::litellm_model;
 use betterlite_router::deployment_catalog::types::{Candidates, CatalogMatch};
 use betterlite_router::deployment_identity::spec::DeploymentSpec as Spec;
-use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_router::wildcard_catalog::PatternCatalog;
 use betterlite_router_ports::router_caches::reads::CatalogView;
 use thiserror::Error;
@@ -20,8 +19,6 @@ type Resolved = (ChatDeployment, Settings);
 
 #[derive(Debug, Error)]
 pub(super) enum WildcardError {
-    #[error("the wildcard expansion matches no deployment its pattern registered")]
-    Unregistered,
     #[error("the wildcard expansion leaves the provider its deployment configures")]
     Provider,
     #[error("the wildcard expansion leaves the origin or path prefix its deployment configures")]
@@ -34,14 +31,6 @@ pub(super) enum WildcardError {
     Path,
     #[error(transparent)]
     Row(#[from] RowError),
-}
-
-// a row the request names, rather than one a wildcard pattern expanded for it
-fn plain(row: &Spec, group: &str) -> bool {
-    let public = text(&row.model_info, "team_public_model_name");
-    row.model_name == group
-        || (!row.model_name.contains('*')
-            && public.is_none_or(|name| name == group || !name.contains('*')))
 }
 
 // the registered row whose expansion is exactly this pool row, from the global patterns or, when those match nothing, the caller's team patterns
@@ -80,13 +69,12 @@ pub(super) fn retain_adapted(
 ) {
     let group = found.group.as_str();
     let costs = &server.executor.model_cost;
-    let unsupported = |template: Spec| {
-        resolve(server, &template)
-            .is_ok_and(|(deployment, _)| Adapter::select(&deployment, costs).is_none())
-    };
     if let Candidates::Pool(rows) = &mut found.candidates {
         rows.retain(|row| {
-            plain(row, group) || !registration(row, group, team, catalog).is_some_and(&unsupported)
+            !registration(row, group, team, catalog).is_some_and(|template| {
+                resolve(server, &template)
+                    .is_ok_and(|(deployment, _)| Adapter::select(&deployment, costs).is_none())
+            })
         });
     }
 }
@@ -99,11 +87,14 @@ pub(super) fn resolved(
     team: Option<&str>,
     catalog: CatalogView<'_>,
 ) -> Result<Resolved, WildcardError> {
-    let group = found.group.as_str();
-    if matches!(found.candidates, Candidates::Single(_)) || plain(row, group) {
+    let registered = match found.candidates {
+        Candidates::Single(_) => None,
+        Candidates::Pool(_) => registration(row, &found.group, team, catalog),
+    };
+    // a row no pattern expanded, found by name, backend model or id, carries only its own configuration
+    let Some(template) = registered else {
         return resolve(server, row).map_err(WildcardError::from);
-    }
-    let template = registration(row, group, team, catalog).ok_or(WildcardError::Unregistered)?;
+    };
     let (mut deployment, settings) = resolve(server, &template)?;
     let costs = &server.executor.model_cost;
     let (owner, pattern) = Adapter::select(&deployment, costs)

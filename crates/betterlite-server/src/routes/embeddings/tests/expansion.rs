@@ -41,7 +41,6 @@ fn serving(list: &str, settings: &str, hosts: &[(&str, SocketAddr)]) -> Arc<Serv
     state
 }
 
-// one request whose upstream host is a TLS listener that answers it; the request head comes back
 async fn tls_head(list: &str, settings: &str, host: &str, body: &str) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let hosts = [(host, listener.local_addr().unwrap())];
@@ -99,12 +98,17 @@ async fn undecodable_primary_reports_its_error() {
     assert_eq!(error.message, expected);
 }
 
+#[rstest]
+#[case::id("openai/embed", "pinned")]
+#[case::backend("azure_ai/embed", "azure_ai/embed")]
 #[tokio::test]
-async fn explicit_id_skips_wildcard_policy() {
-    let list = "- {model_name: emb-*, model_info: {id: pinned}, litellm_params: {model: openai/embed, api_key: own, mock_response: [1]}}";
-    let router = adapters::routes(installed(list, list));
-    let body = r#"{"model":"pinned","input":"hello"}"#;
-    assert_mock(router, body, "pinned", &[1.0_f64]).await;
+async fn direct_names_skip_wildcard_policy(#[case] backend: &str, #[case] model: &str) {
+    let list = format!(
+        "- {{model_name: emb-*, model_info: {{id: pinned}}, litellm_params: {{model: {backend}, api_key: own, mock_response: [1]}}}}"
+    );
+    let router = adapters::routes(installed(&list, &list));
+    let body = format!(r#"{{"model":"{model}","input":"hello"}}"#);
+    assert_mock(router, &body, "pinned", &[1.0_f64]).await;
 }
 
 #[tokio::test]
@@ -309,10 +313,17 @@ async fn unadapted_wildcards_stay_unrouted() {
     assert_refused(list, "", "emb-item", adapters::routes).await;
 }
 
+#[rstest]
+#[case::team("")]
+#[case::global_beside_team(
+    "\n- {model_name: 'tm-*', litellm_params: {model: huggingface/*, api_key: own}}"
+)]
 #[tokio::test]
-async fn team_patterns_are_checked() {
-    let list = "- {model_name: internal, model_info: {team_id: red, team_public_model_name: 'tm-*'}, litellm_params: {model: huggingface/*, api_key: own, api_base: 'https://hf.example/fallback'}}";
+async fn team_patterns_are_checked(#[case] global: &str) {
+    let list = format!(
+        "- {{model_name: internal, model_info: {{team_id: red, team_public_model_name: 'tm-*'}}, litellm_params: {{model: huggingface/*, api_key: own, api_base: 'https://hf.example/fallback'}}}}{global}"
+    );
     let key = caller_through_key_stage(r#"{"team_id":"red"}"#);
     let team = |state| adapters::routes(state).layer(Extension(key));
-    assert_refused(list, BOTH, "tm-https://other.example/x", team).await;
+    assert_refused(&list, BOTH, "tm-https://other.example/x", team).await;
 }
