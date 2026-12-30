@@ -15,8 +15,8 @@ use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_streaming::streamed_response_assembly::response::ChatResponse;
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
+use serde_json::value::to_raw_value;
 use std::{sync::Arc, time::SystemTime};
-
 mod tests;
 
 pub(in crate::router_call::endpoints) struct Route {
@@ -75,7 +75,7 @@ impl Route {
         // A caller override must never change prices for another stream.
         let mut catalog = shared.settings.lookup.model_cost.load();
         let snapshot = Arc::make_mut(&mut catalog);
-        let raw = serde_json::value::to_raw_value(&self.prices).map_err(internal)?;
+        let raw = to_raw_value(&self.prices).map_err(internal)?;
         let mut entries = snapshot.cost_map.entries.clone();
         entries.insert(id.clone(), raw);
         snapshot.cost_map = Arc::new(ModelCostMap {
