@@ -17,6 +17,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::router_batch_retrieve::RouterBatchRetrieve;
 use betterlite_sdk::router_call_contract::GenericCallExecutor;
+use futures_util::FutureExt as _;
 use serde::Deserialize;
 
 use self::front::{BatchIdCall, admitted};
@@ -138,7 +139,7 @@ impl Call<'_> {
             return Err(TuningError::Proxy(Box::new(exception)));
         }
         let mut fields: JsonObject = transcode(&*data).map_err(|error| raised(&error, None))?;
-        let outcome = Box::pin(branches::execute(self, ids, &mut fields)).await;
+        let outcome = branches::execute(self, ids, &mut fields).boxed().await;
         *data = transcode(&fields).map_err(|error| raised(&error, None))?;
         let read = outcome?;
         // update_batch_in_database returns before any write without the managed_files hook

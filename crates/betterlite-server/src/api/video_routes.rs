@@ -17,6 +17,7 @@ use betterlite_core::api::request_form::values::PartValue;
 use betterlite_core::api::video_router_calls::types::VideoUpload;
 use betterlite_core::operation::video_generation::Job;
 use betterlite_openai::openai_base_config::Object;
+use futures_util::FutureExt as _;
 
 use super::vector_file_routes::failure::detail_response;
 use super::video_content_remix_routes::processing::run;
@@ -168,7 +169,7 @@ async fn serve(
         return unauthenticated();
     };
     let call = (Endpoint::Call(job), id, uploads);
-    Box::pin(run(routes, parts, key, data, call)).await
+    run(routes, parts, key, data, call).boxed().await
 }
 
 mod tests;

@@ -15,6 +15,7 @@ use betterlite_server_management::team_fields::validation::TeamMetadataSchemaReg
 use betterlite_server_management::team_request_contracts::metadata::TeamMetadataFieldSchema;
 use betterlite_server_management::team_state::error::{TeamStateBody, TeamStateError};
 use betterlite_server_management::team_state::metadata::metadata_schema as read_metadata_schema;
+use futures_util::future::BoxFuture;
 use serde::Serialize;
 
 use crate::auth::auth_identity::AuthContext;
@@ -112,22 +113,22 @@ where
 }
 
 // The wrapper call itself, generic over the transports so a test can inject the recording ones
-pub(crate) async fn wrap<'call, R, Alert, Span, Cache, Handler>(
+pub(crate) fn wrap<'call, R, Alert, Span, Cache, Handler>(
     deps: ManagementDeps<'call, Alert, Span, Cache>,
     call: ManagementCall<'call>,
     handler: Handler,
-) -> Result<R, TeamStateError>
+) -> BoxFuture<'call, Result<R, TeamStateError>>
 where
-    R: Serialize + Send + Sync,
+    R: Serialize + Send + Sync + 'call,
     Alert: ManagementAlertTransport + Sync,
     Span: ManagementSpanTransport + Sync,
     Cache: ManagementCacheEviction + Sync,
-    Handler: Future<Output = Result<R, TeamStateError>> + Send,
+    Handler: Future<Output = Result<R, TeamStateError>> + Send + 'call,
 {
     // the wrapper future is past clippy's size limit, so it lives on the heap here
-    let wrapped =
-        management_endpoint_wrapper(call, deps, async move { handler.await.map_err(failure) });
-    Box::pin(wrapped).await
+    Box::pin(management_endpoint_wrapper(call, deps, async move {
+        handler.await.map_err(failure)
+    }))
 }
 
 // The failure facts LiteLLM's wrapper logs: an HTTPException carries its status, a plain Exception none

@@ -28,6 +28,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 use betterlite_openai::edenai_common::set_response_cost;
 use betterlite_openai::{chat::deployment::ChatDeployment, openai_base_config::Object};
+use futures_util::FutureExt as _;
 
 pub(super) async fn respond(
     state: Arc<CreateState>,
@@ -40,7 +41,7 @@ pub(super) async fn respond(
         Ok::<ProducedResponse, SseFailure>(Box::pin(execute(&state, prepared, caller)).await)
     };
     let mut response =
-        open_sse_before_first_byte(Box::pin(produced), interval, "text/event-stream", None)
+        open_sse_before_first_byte(produced.boxed(), interval, "text/event-stream", None)
             .await
             .unwrap_or_else(|error| sse_wrap_failure(&error));
     if let Ok(value) = HeaderValue::from_str(&call_id) {
