@@ -126,7 +126,7 @@ where
             missed.insert(key.clone(), remote.clone());
         }
     }
-    Some(tier.apply_in(keys, &local, fetched, &missed))
+    Some(tier.apply(keys, &local, &missed))
 }
 
 async fn fresh_read<S, V>(
