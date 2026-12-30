@@ -366,12 +366,14 @@ fn empty_token_before_bad_proxy() {
 }
 
 #[rstest]
-#[case::readable("mounted")]
-#[case::empty("")]
-fn unsupported_exchange_proxy(#[case] subject: &str) {
+#[case::readable("ftp", "mounted")]
+#[case::empty("ftp", "")]
+#[case::socks("socks5", "mounted")]
+#[case::empty_socks("socks5", "")]
+fn unsupported_exchange_proxy(#[case] scheme: &str, #[case] subject: &str) {
     let listener = ProxyListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
-    let proxy = format!("ftp://{}", listener.local_addr().unwrap());
+    let proxy = format!("{scheme}://{}", listener.local_addr().unwrap());
     let environment = BTreeMap::from([("HTTPS_PROXY".to_owned(), proxy)]);
     let error = exchange_failure(subject, environment);
     assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
