@@ -200,8 +200,8 @@ where
             if !Arc::ptr_eq(&revision, &latest.revision) || held.db_servers != previous {
                 return;
             }
-            latest.origins = ConfigOrigin::collect_db(&registered);
-        }
+            latest.origins = ConfigOrigin::collect_db(&registered)
+        };
         for (server_id, server) in &previous {
             if !registered.contains_key(server_id) {
                 self.slots.invalidate_state(&server.fields.server_id);
