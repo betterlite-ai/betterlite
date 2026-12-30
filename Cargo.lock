@@ -2674,6 +2674,7 @@ dependencies = [
  "betterlite-http",
  "betterlite-logging",
  "betterlite-models",
+ "betterlite-paths",
  "betterlite-prompts",
  "betterlite-redact",
  "betterlite-secret-managers",
