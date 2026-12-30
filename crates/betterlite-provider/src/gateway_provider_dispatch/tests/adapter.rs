@@ -335,6 +335,7 @@ async fn eden_stream_projects_usage_cost() {
         concat!(
             "data: {\"id\":\"chat-1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n",
             "data: {\"id\":\"chat-1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"!\"},\"finish_reason\":\"stop\"}],\"usage\":{\"total_tokens\":3},\"cost\":0.125,\"x-edenai-cost\":\"0.25\"}\n\n",
+            "data:  \ndata: {\"error\":{\"message\":\"slow down\",\"code\":429}}\n\n",
             "data: [DONE]\n\n"
         ),
     );
@@ -352,12 +353,15 @@ async fn eden_stream_projects_usage_cost() {
     };
     let bytes = stream.body_stream().try_concat().await.unwrap();
     let frames = SseParser::default().push(&bytes).unwrap();
-    let [message, usage, done] = frames.as_slice() else {
-        panic!("expected a message, usage and the end marker");
+    let [message, usage, error, done] = frames.as_slice() else {
+        panic!("expected a message, usage, an error and the end marker");
     };
     let message: Object = serde_json::from_slice(message).unwrap();
     let usage: Object = serde_json::from_slice(usage).unwrap();
+    let error: Object = serde_json::from_slice(error).unwrap();
     assert_eq!(message["choices"][0]["delta"]["content"], "hi");
+    assert_eq!(message["choices"][0]["delta"].get("audio"), None);
+    assert_eq!(error["error"]["code"], 429_u64);
     assert_eq!(usage["choices"][0]["delta"]["content"], "!");
     assert_eq!(usage["choices"][0]["finish_reason"], "stop");
     assert_eq!(usage["usage"]["cost"], serde_json::json!(0.125_f64));

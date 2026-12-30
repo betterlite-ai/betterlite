@@ -931,8 +931,21 @@ async fn assert_eden_generation(response: Response, video: bool) {
     }
 }
 
+#[rstest]
+#[case::chat("/v1/chat/completions", r#"{"model":"media","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"#, "/choices/0/delta/content", Some("0.125"))]
+#[case::text(
+    "/v1/completions",
+    r#"{"model":"media","prompt":"hi","stream":true}"#,
+    "/choices/0/text",
+    None
+)]
 #[tokio::test]
-async fn eden_chat_stream_cost() {
+async fn eden_chat_stream_cost(
+    #[case] path: &str,
+    #[case] sent: &str,
+    #[case] text: &str,
+    #[case] cost: Option<&str>,
+) {
     let response = reply(
         "200 OK",
         &[("content-type", "text/event-stream")],
@@ -946,10 +959,10 @@ async fn eden_chat_stream_cost() {
         "openai/gpt-4o-mini",
         &format!("http://{}/v3", upstream.address),
     );
-    let request = Request::post("/v1/chat/completions")
+    let request = Request::post(path)
         .header("authorization", "Bearer sk-test")
         .header("content-type", "application/json")
-        .body(Body::from(r#"{"model":"media","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"#))
+        .body(Body::from(sent.to_owned()))
         .unwrap();
     let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
@@ -960,16 +973,17 @@ async fn eden_chat_stream_cost() {
         .into_iter()
         .filter_map(|frame| serde_json::from_slice(&frame).ok())
         .collect();
-    assert!(frames.iter().any(|frame| {
-        frame
-            .pointer("/choices/0/delta/content")
-            .and_then(JsonValue::as_str)
-            == Some("hello")
-    }));
+    assert!(
+        frames
+            .iter()
+            .any(|frame| frame.pointer(text).and_then(JsonValue::as_str) == Some("hello"))
+    );
     let usage = frames
         .iter()
         .find_map(|frame| frame.pointer("/usage/cost").cloned());
-    assert_eq!(usage, Some(serde_json::from_str("0.125").unwrap()));
+    if let Some(expected) = cost {
+        assert_eq!(usage, Some(serde_json::from_str(expected).unwrap()));
+    }
     tokio::task::spawn_blocking(move || upstream.finish())
         .await
         .unwrap()

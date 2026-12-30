@@ -3,11 +3,10 @@ use std::io;
 use betterlite_http::proxy::StreamResponse;
 use betterlite_openai::chat_choices::stream::StreamError::{Chunk, Provider, ToolCallPayload};
 use betterlite_openai::compatible_wire::{NEW_ID, system_clock};
-use betterlite_openai::{edenai_chat::chunk_parser, stream::SseParser};
+use betterlite_openai::{edenai_chat::chunk_parser, stream::SseParser, text_completion_stream};
 use futures_util::StreamExt as _;
 use http::header::CONTENT_LENGTH;
 
-// The usage accumulator reads raw frames before the gateway's generic chunk projection.
 pub(super) fn with_cost(raw: StreamResponse) -> StreamResponse {
     let (mut head, lease, mut body) = raw.into_parts();
     head.headers_mut().remove(CONTENT_LENGTH);
@@ -32,10 +31,11 @@ fn frame(event: &[u8]) -> io::Result<Vec<u8>> {
     if event == b"[DONE]" {
         return Ok(b"data: [DONE]\n\n".to_vec());
     }
-    let data = match chunk_parser(&serde_json::from_slice(event)?, NEW_ID, system_clock) {
-        Ok(chunk) => serde_json::to_vec(&chunk)?,
-        Err(Provider { .. }) => event.to_vec(),
+    let payload = serde_json::from_slice(event)?;
+    let data = match chunk_parser(&payload, NEW_ID, system_clock) {
+        Ok(chunk) => text_completion_stream::without_nulls(serde_json::to_value(&chunk)?),
+        Err(Provider { .. }) => payload,
         Err(error @ (Chunk(_) | ToolCallPayload)) => return Err(io::Error::other(error)),
     };
-    Ok([b"data: ", data.as_slice(), b"\n\n"].concat())
+    Ok([b"data: ", serde_json::to_vec(&data)?.as_slice(), b"\n\n"].concat())
 }
