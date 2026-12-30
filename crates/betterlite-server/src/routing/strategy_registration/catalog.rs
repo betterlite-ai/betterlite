@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::loader::startup::process_environment;
 use betterlite_config::loader::{ConfigError, ConfigLoader};
+use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
@@ -21,7 +22,6 @@ use tokio::task::JoinError;
 use super::LiveStrategies;
 use crate::server::ServerError;
 use crate::server::shared_state::SharedStateError;
-use crate::state::ServerState;
 
 #[derive(Debug, Error)]
 pub enum CatalogError {
@@ -141,6 +141,14 @@ pub fn catalog_declarations<'spec, Specs>(specs: Specs) -> Result<Declarations, 
 where
     Specs: IntoIterator<Item = &'spec DeploymentSpec>,
 {
+    let config = catalog_config(specs)?;
+    declarations(&config).map_err(CatalogError::from)
+}
+
+pub(super) fn catalog_config<'spec, Specs>(specs: Specs) -> Result<Config, CatalogError>
+where
+    Specs: IntoIterator<Item = &'spec DeploymentSpec>,
+{
     let mut lookup = process_environment();
     let model_list = specs
         .into_iter()
@@ -151,26 +159,9 @@ where
         })
         .collect();
     let text = serde_json::to_string(&Document { model_list }).map_err(RegistrationError::from)?;
-    let config = ConfigLoader { lookup }.load(&text)?;
-    declarations(&config).map_err(CatalogError::from)
-}
-
-pub(super) fn startup_declarations(
-    state: &ServerState,
-) -> Result<Option<Declarations>, CatalogError> {
-    let Some(router) = state.shared.router.get() else {
-        return Ok(Some(declarations(&state.config)?));
-    };
-    let catalog = router.catalog_snapshot();
-    // Most catalogs have no strategy routers and need no second config load.
-    if !catalog
-        .models
-        .iter()
-        .any(|spec| strategy_model(spec).is_some())
-    {
-        return Ok(None);
-    }
-    catalog_declarations(&catalog.models).map(Some)
+    ConfigLoader { lookup }
+        .load(&text)
+        .map_err(CatalogError::from)
 }
 
 pub(super) fn strategy_model(spec: &DeploymentSpec) -> Option<(&str, StrategyRouterKind)> {

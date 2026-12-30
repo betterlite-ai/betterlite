@@ -20,6 +20,7 @@ use betterlite_router::llm_classifier::service::ClassifierRequest;
 use betterlite_router::strategy_registration::complexity::ComplexityDeclaration;
 use betterlite_router::strategy_registration::complexity::classifier::Classifier;
 use betterlite_router::strategy_registration::declarations::{Marker, declarations};
+use betterlite_router::strategy_registration::error::RegistrationError;
 use betterlite_router::tier_definitions::checks::ClassifierKind;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
@@ -111,6 +112,45 @@ async fn catalog_start_bad_adaptive() {
 }
 
 #[tokio::test]
+async fn catalog_start_bad_weights() {
+    let state = with_catalog(
+        r#"[{"model_name":"small","model_info":{"id":"backend"},"litellm_params":{"model":"openai/gpt-4o"}},
+            {"model_name":"bad","model_info":{"id":"invalid","db_model":true},
+            "litellm_params":{"model":"auto_router/adaptive_router","adaptive_router_config":{
+                "available_models":["small"],"weights":{"quality":0.6,"cost":0.6}}}},
+            {"model_name":"good","model_info":{"id":"valid","db_model":true},
+            "litellm_params":{"model":"auto_router/adaptive_router","adaptive_router_config":{
+                "available_models":["small"],"weights":{"quality":0.6,"cost":0.4}}}}]"#,
+    );
+    start(&state).await.unwrap();
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    assert_eq!(catalog.models.len(), 2);
+    assert_eq!(catalog.id_index.get("backend"), Some(&0));
+    assert_eq!(catalog.id_index.get("valid"), Some(&1));
+    assert!(!catalog.id_index.contains_key("invalid"));
+    let live = state.shared.strategies.get().unwrap();
+    let snapshots = live.registration.published.load().adaptive_snapshots();
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(snapshots[0][0].router_name, "good");
+}
+
+#[tokio::test]
+async fn catalog_start_strict_weights() {
+    let state = with_catalog(
+        r#"[{"model_name":"configured","model_info":{"id":"file","db_model":false},
+            "litellm_params":{"model":"auto_router/adaptive_router","adaptive_router_config":{
+                "available_models":["small"],"weights":{"quality":0.6,"cost":0.6}}}}]"#,
+    );
+    let ServerError::StrategyRegistration(error) = start(&state).await.unwrap_err() else {
+        panic!("expected invalid adaptive weights");
+    };
+    assert!(matches!(*error, RegistrationError::AdaptiveConfig(_)));
+    assert!(state.shared.strategies.get().is_none());
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    assert_eq!(catalog.id_index.get("file"), Some(&0));
+}
+
+#[tokio::test]
 async fn catalog_start_strict_adaptive() {
     let state = with_catalog(
         r#"[{"model_name":"configured","model_info":{"id":"a"},
@@ -178,6 +218,57 @@ async fn catalog_start_quality_facts() {
     let live = state.shared.strategies.get().unwrap();
     let published = live.registration.published.load_full();
     assert_eq!(published.quality.entries["chooser"].len(), 1);
+}
+
+#[tokio::test]
+async fn catalog_start_duplicate_facts() {
+    let state = with_catalog(
+        r#"[{"model_name":"judge","model_info":{"id":"first","db_model":true,
+                "litellm_routing_preferences":{"quality_tier":3}},
+              "litellm_params":{"model":"auto_router/quality_router","tags":["blue"],
+                "quality_router_config":{"available_models":[],"default_model":"small"}}},
+            {"model_name":"judge","model_info":{"id":"duplicate","db_model":true},
+              "litellm_params":{"model":"auto_router/quality_router","tags":["blue"],
+                "quality_router_config":{"available_models":["missing"],"default_model":"large"}}},
+            {"model_name":"chooser","model_info":{"id":"dependent","db_model":true},
+              "litellm_params":{"model":"auto_router/quality_router",
+                "quality_router_config":{"available_models":["judge"],"default_model":"judge"}}}]"#,
+    );
+    start(&state).await.unwrap();
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    assert_eq!(catalog.models.len(), 2);
+    assert_eq!(catalog.id_index.get("first"), Some(&0));
+    assert_eq!(catalog.id_index.get("dependent"), Some(&1));
+    assert!(!catalog.id_index.contains_key("duplicate"));
+    let live = state.shared.strategies.get().unwrap();
+    let registered = live.registration.published.load_full();
+    assert_eq!(registered.quality.entries["judge"].len(), 1);
+    assert_eq!(registered.quality.entries["chooser"].len(), 1);
+}
+
+#[tokio::test]
+async fn catalog_start_quality_slots() {
+    let state = with_catalog(
+        r#"[{"model_name":"judge","model_info":{"id":"missing-default","db_model":true},
+              "litellm_params":{"model":"auto_router/quality_router","tags":["blue"]}},
+            {"model_name":"judge","model_info":{"id":"blue","db_model":true},
+              "litellm_params":{"model":"auto_router/quality_router","tags":["blue"],
+                "quality_router_config":{"default_model":"small"}}},
+            {"model_name":"judge","model_info":{"id":"green","db_model":true},
+              "litellm_params":{"model":"auto_router/quality_router","tags":["green"],
+                "quality_router_config":{"default_model":"large"}}}]"#,
+    );
+    start(&state).await.unwrap();
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    assert_eq!(catalog.models.len(), 2);
+    assert_eq!(catalog.id_index.get("blue"), Some(&0));
+    assert_eq!(catalog.id_index.get("green"), Some(&1));
+    let live = state.shared.strategies.get().unwrap();
+    let registered = live.registration.published.load_full();
+    let tagged = &registered.quality.entries["judge"];
+    assert_eq!(tagged.len(), 2);
+    assert_eq!(tagged[0].tags, ["blue"]);
+    assert_eq!(tagged[1].tags, ["green"]);
 }
 
 #[tokio::test]
