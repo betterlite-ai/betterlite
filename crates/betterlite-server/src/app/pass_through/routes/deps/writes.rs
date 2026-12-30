@@ -82,11 +82,11 @@ impl GeneralSettingsStore for CallerSettings {
     }
 }
 
-struct Deferred {
-    inner: Arc<dyn AuditLogRepository>,
-    overlay: Arc<dyn ConfigOverlayPort>,
-    writer: Arc<Writer>,
-    endpoints: Mutex<Option<Vec<JsonValue>>>,
+pub struct Deferred {
+    pub inner: Arc<dyn AuditLogRepository>,
+    pub overlay: Arc<dyn ConfigOverlayPort>,
+    pub writer: Arc<Writer>,
+    pub endpoints: Mutex<Option<Vec<JsonValue>>>,
 }
 
 #[async_trait]

@@ -27,7 +27,7 @@ use tower::ServiceExt as _;
 use super::server_state;
 use crate::app::pass_through::configured::matching::{RouteMatch, match_route};
 use crate::app::pass_through::routes::deps::writes::{
-    AUDIT_SLOTS, CallerSettings, WriteBase, Writer, routes,
+    AUDIT_SLOTS, CallerSettings, Deferred, WriteBase, Writer, routes,
 };
 use crate::audit_events::record::AuditLogRecord;
 use crate::audit_events::sink::{AuditLogRepository, AuditRepositoryError};
@@ -341,6 +341,22 @@ async fn a_write_that_never_gets_the_turn_answers_internal_error() {
     assert!(fakes.store.inserted_rows().is_empty());
     assert!(overlay.served.lock().unwrap().is_empty());
     drop(held);
+}
+
+// the write defers only the publish; a reload still asks the server's own overlay
+#[tokio::test]
+async fn the_deferred_overlay_reloads_through_the_servers_overlay() {
+    let fakes = settings_fakes(true, Overlay::working());
+    let (store, overlay) = settings(&fakes);
+    let writer = writer_over(store, TaskTracker::new(), AUDIT_SLOTS);
+    let deferred = Deferred {
+        inner: Arc::clone(&writer.settings.state.audit.repository),
+        overlay,
+        writer,
+        endpoints: Mutex::new(None),
+    };
+    let reloaded = deferred.reload_config().await;
+    assert!(matches!(reloaded, Err(ConfigOverlayPortError::Reload)));
 }
 
 const STORED_SQL: &str =
