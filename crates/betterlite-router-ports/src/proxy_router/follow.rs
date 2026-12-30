@@ -3,18 +3,17 @@ use std::mem;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_context::bedrock_model::get_bedrock_base_model;
+use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_registration::error::RegistrationWarning;
 use betterlite_models::model_registration::{
     JsonObject, ModelInfoLookup, ModelRegistry, RegistrationEnvironment,
 };
-use betterlite_models::resolution::ResolutionContext;
 use betterlite_models::source::CatalogSnapshot;
-use betterlite_models::{catalog::ModelCatalog, model_catalog_keys::ModelCostKeys};
 use betterlite_router::catalog_updates::admission::{admit_provider, normalize};
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::catalog_updates::error::CatalogError;
 use betterlite_router::deployment_identity::construct::{
-    Construction, create_deployment, ignore_or_raise,
+    Construction, DeploymentInput, create_deployment, ignore_or_raise,
 };
 use betterlite_router::deployment_identity::error::DeploymentError;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
@@ -33,29 +32,13 @@ use super::construction::{
 };
 use super::error::ProxyRouterError;
 use super::model_info::{RouterMetadata, RouterModelInfo, live_snapshot::LiveCostSnapshot};
-use super::parameters::{hosted, pricing_input, provider_catalog, refresh_name};
+use super::parameters::{Replay, pricing_input, refresh_name};
 use super::router::ProxyRouter;
-use super::{Deployment, backend_cost_map_keys, memberships, text};
+use super::{Deployment, backend_cost_map_keys, text};
 
 type UpdateError = CatalogError<NoFetchError>;
 type Environment<'call, 'resolution> =
     RegistrationEnvironment<'call, RouterModelInfo<'call, 'resolution>, NoFetch>;
-
-struct Replay<'call> {
-    router: &'call ProxyRouter,
-    snapshot: &'call CatalogSnapshot,
-    providers: ModelCatalog,
-}
-
-impl Replay<'_> {
-    fn resolution(&self, model: &str, declared: Option<&str>) -> ResolutionContext<'_> {
-        let mut context = self.router.lookup.resolution(self.snapshot);
-        if !hosted(model, declared) {
-            context.catalog = &self.providers;
-        }
-        context
-    }
-}
 
 struct Registration<'call, 'router> {
     state: Mutex<(&'call mut Replay<'router>, Vec<String>)>,
@@ -101,8 +84,6 @@ pub(super) fn follow_snapshot(
         .catalog
         .write()
         .unwrap_or_else(PoisonError::into_inner);
-    let prior = &router.costs().history;
-    let history = memberships(prior, &next, &published, &snapshot.cost_map.vertex);
     let live = LiveCostSnapshot::new(None, MODEL_INFO_CAPACITY);
     let lookup = RouterModelInfo {
         cost_map: &snapshot.cost_map,
@@ -113,15 +94,12 @@ pub(super) fn follow_snapshot(
         metadata: &RouterMetadata::CostMapOnly,
     };
     let mut catalog = Arc::clone(&published);
-    let view = Replay {
-        router,
-        snapshot,
-        providers: provider_catalog(&snapshot.catalog, &history),
-    };
+    let view = Replay::new(router, snapshot, &next, &published);
     let replay = rebuild(view, &mut next, &mut catalog, &lookup);
     replay
         .now_or_never()
         .ok_or(ProxyRouterError::ConstructionPending)??;
+    let prior = &router.costs().history;
     let costs = registered_cost_map(&next, Arc::new(snapshot.clone()), prior, &catalog)?;
     publish_costs(router, costs, live);
     if !Arc::ptr_eq(&catalog, &published) {
@@ -167,7 +145,6 @@ async fn rebuild(
     catalog: &mut Arc<DeploymentCatalog>,
     lookup: &RouterModelInfo<'_, '_>,
 ) -> Result<(), UpdateError> {
-    let router = view.router;
     let environment = RegistrationEnvironment {
         lookup,
         fetcher: &NO_FETCH,
@@ -175,30 +152,54 @@ async fn rebuild(
         bedrock_base_model: get_bedrock_base_model,
     };
     let pricing = PricingInputs {
-        ptu_cost_attribution: router.ptu_cost_attribution,
+        ptu_cost_attribution: view.router.ptu_cost_attribution,
         is_strategy_router: |model| classify_strategy_router_model(model).is_some(),
     };
     if !catalog.provider_unresolved.is_empty() {
+        let waiting = Arc::make_mut(catalog);
+        retry_waiting(&mut view, registry, waiting, lookup, &pricing).await?;
+    }
+    reapply(registry, &environment, catalog, &pricing, &mut view).await
+}
+
+// Each attempt prices and resolves over the attempts before it. Reapply then prices the first served deployment.
+async fn retry_waiting(
+    view: &mut Replay<'_>,
+    registry: &mut ModelRegistry,
+    catalog: &mut DeploymentCatalog,
+    lookup: &RouterModelInfo<'_, '_>,
+    pricing: &PricingInputs,
+) -> Result<(), UpdateError> {
+    for input in mem::take(&mut catalog.provider_unresolved) {
+        let model = text(&input.litellm_params, "model").unwrap_or_default();
+        let declared = text(&input.litellm_params, "custom_llm_provider");
+        let priced = RouterModelInfo {
+            resolution: &view.resolution(model, declared),
+            ..*lookup
+        };
+        let environment = RegistrationEnvironment {
+            lookup: &priced,
+            fetcher: &NO_FETCH,
+            generalizations: &lookup.resolution.catalog.generalizations,
+            bedrock_base_model: get_bedrock_base_model,
+        };
         let policy = ConfigPolicy {
-            environment: router.environment.as_deref(),
-            timezones: router.timezones.clone(),
+            environment: view.router.environment.as_deref(),
+            timezones: view.router.timezones.clone(),
             resolution: &view.resolution("", None),
         };
         let mut construction = Construction {
-            registry,
+            registry: &mut *registry,
             environment: &environment,
-            pricing: &pricing,
+            pricing,
             policy: &policy,
             new_id: || Uuid::new_v4().to_string(),
             ignore_invalid_deployments: true,
         };
-        retry(Arc::make_mut(catalog), &mut construction).await?;
-        // Every retry registers before reapply prices the first served deployment.
-        let vertex = &view.snapshot.cost_map.vertex;
-        let learned = memberships(&router.costs().history, registry, catalog, vertex);
-        view.providers = provider_catalog(&view.snapshot.catalog, &learned);
+        retry(catalog, &mut construction, input).await?;
+        view.learn(registry, catalog);
     }
-    reapply(registry, &environment, catalog, &pricing, &mut view).await
+    Ok(())
 }
 
 async fn replay_price(
@@ -273,28 +274,27 @@ async fn reapply(
 async fn retry(
     catalog: &mut DeploymentCatalog,
     construction: &mut Construction<'_, RouterModelInfo<'_, '_>, NoFetch, ConfigPolicy<'_, '_>>,
+    input: DeploymentInput,
 ) -> Result<(), UpdateError> {
     let resolution = construction.policy.resolution;
-    for input in mem::take(&mut catalog.provider_unresolved) {
-        let created = create_deployment(construction, &input).await?;
-        let Some(mut spec) = created.deployment else {
-            if created.provider_unresolved {
-                catalog.provider_unresolved.push(input);
-            }
-            continue;
-        };
-        normalize(&mut spec, resolution.environment);
-        if let Err(error) = admit_provider(&spec, resolution) {
-            if ignore_or_raise::<NoFetchError>(true, DeploymentError::Invalid(error))? {
-                catalog.provider_unresolved.push(input);
-            }
-            continue;
+    let created = create_deployment(construction, &input).await?;
+    let Some(mut spec) = created.deployment else {
+        if created.provider_unresolved {
+            catalog.provider_unresolved.push(input);
         }
-        if let Err(error) = catalog.index_patterns(&spec) {
-            tracing::error!(%error, "could not index a retried deployment");
-            continue;
+        return Ok(());
+    };
+    normalize(&mut spec, resolution.environment);
+    if let Err(error) = admit_provider(&spec, resolution) {
+        if ignore_or_raise::<NoFetchError>(true, DeploymentError::Invalid(error))? {
+            catalog.provider_unresolved.push(input);
         }
-        catalog.push(spec);
+        return Ok(());
     }
+    if let Err(error) = catalog.index_patterns(&spec) {
+        tracing::error!(%error, "could not index a retried deployment");
+        return Ok(());
+    }
+    catalog.push(spec);
     Ok(())
 }

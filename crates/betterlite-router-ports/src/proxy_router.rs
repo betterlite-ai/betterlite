@@ -106,6 +106,19 @@ fn members(sets: &Memberships) -> impl Iterator<Item = (Set, &str)> + Clone {
         .flat_map(|(set, names)| names.iter().map(move |name| (*set, name.as_str())))
 }
 
+// The names OpenRouter registration adds for each OpenRouter price, folded the way cost keys match.
+fn priced_openrouter(registry: &ModelRegistry) -> BTreeSet<String> {
+    let rows = registry.model_cost.iter();
+    rows.filter_map(|(key, value)| {
+        let Json::Object(row) = value else {
+            return None;
+        };
+        let name = key.split_once('/').map_or(key.as_str(), |(_, rest)| rest);
+        (text(row, "litellm_provider") == Some("openrouter")).then(|| name.to_lowercase())
+    })
+    .collect()
+}
+
 fn memberships(
     prior: &Memberships,
     registry: &ModelRegistry,
@@ -121,23 +134,22 @@ fn memberships(
     kept = History::default();
     let live = live_keys(catalog, prior, registry, vertex);
     let active = all.filter(|(_, name)| live.contains(*name));
-    // Refresh precedes publication. Protect normalized registrations even if the pair already existed.
-    let registered: BTreeSet<&str> = registry
-        .model_cost
-        .iter()
-        .filter_map(|(key, value)| {
-            let Json::Object(row) = value else {
-                return None;
-            };
-            let name = key.split_once('/').map_or(key.as_str(), |(_, rest)| rest);
-            (text(row, "litellm_provider") == Some("openrouter")).then_some(name)
-        })
-        .collect();
+    // Refresh precedes publication. A pending deployment's OpenRouter names are new or priced under any casing.
+    let priced = priced_openrouter(registry);
     let renewed = now.clone().filter(|(set, _)| *set == Set::Openrouter);
+    let known = prior.get(&Set::Openrouter);
+    let unseen = renewed
+        .clone()
+        .filter(|(_, name)| known.is_none_or(|names| !names.contains(*name)));
     let pending = renewed
         .clone()
-        .filter(|(_, name)| registered.contains(name));
-    for (set, name) in active.chain(pending).chain(renewed).chain(now) {
+        .filter(|(_, name)| priced.contains(&name.to_lowercase()));
+    for (set, name) in active
+        .chain(unseen)
+        .chain(pending)
+        .chain(renewed)
+        .chain(now)
+    {
         kept.insert(set, name);
     }
     kept.sets
