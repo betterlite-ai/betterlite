@@ -1,14 +1,23 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
 
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_http_fixture::error::FixtureError;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_provider::bedrock_dispatch::runtime::identity;
 use betterlite_router::deployment_catalog::error::CatalogLookupError;
 use betterlite_router::deployment_catalog::lookup::CatalogResolver;
 use betterlite_router::deployment_catalog::types::{Authority, CandidateView, LookupRequest};
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::deployment_identity::stable_id::generated_ids;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_sdk::call_setup::RequestMap;
@@ -21,11 +30,14 @@ use serde_json::Number;
 use super::identities::assert_provider_reply;
 use super::{answering, target};
 use crate::app::inference::attempt_metadata::tests::logging;
+use crate::app::inference::completion_target::targets::DeploymentPick as _;
 use crate::app::inference::router_completion::identity::STARTUP_INDEX;
 use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::router_completion::tests::{chat_request, install_router, state_from};
 use crate::proxy_router::handle::restore_chat_params;
 use crate::state::ServerState;
+
+const MESSAGE: &str = r#"{"id":"answer","type":"message","role":"assistant","model":"openai/gpt-4o","content":[{"type":"text","text":"hello"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":2,"output_tokens":1}}"#;
 
 #[rstest]
 #[case::ordinary(0)]
@@ -81,14 +93,10 @@ fn router_uses_loaded_numbers_and_only_fills_omitted_limits() {
 }
 
 #[rstest]
-#[case::bare("gpt-4o", None)]
-#[case::alias("short", None)]
-#[case::override_provider("gpt-4o", Some("anthropic"))]
+#[case::bare("gpt-4o")]
+#[case::alias("short")]
 #[tokio::test]
-async fn bare_model_keeps_the_provider_wildcard_row(
-    #[case] model: &str,
-    #[case] provider_override: Option<&str>,
-) {
+async fn bare_model_keeps_the_provider_wildcard_row(#[case] model: &str) {
     let upstream = answering();
     let source = format!("model_list:
   - model_name: 'openai/*'
@@ -100,20 +108,64 @@ router_settings:
     assert!(install_router(&state, false));
     let router = router_completion(&state).unwrap().completion;
     let mut request = named_request(model);
-    let advertised_upstream = provider_override.map(|provider| {
-        let alternate = answering();
-        request.insert(
-            "api_base".to_owned(),
-            Json::Text(format!("http://{}/v1", alternate.address)),
-        );
-        request.insert(
-            "custom_llm_provider".to_owned(),
-            Json::Text(provider.to_owned()),
-        );
-        alternate
-    });
     let assembled_request = request.clone();
     let selection = Selection(model, &request["messages"], None, &request, None, None);
+    let selected = router.parts.routing.select(&selection).await.unwrap();
+    assert_eq!(
+        selected.litellm_params["model"],
+        Json::Text("openai/gpt-4o".to_owned())
+    );
+    router
+        .parts
+        .clients
+        .update(&selected, &mut request)
+        .unwrap();
+    assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(0_u32)));
+    let handle = logging(0.0);
+    let answer = router
+        .acompletion(assembled_request, Some(&handle), None)
+        .await
+        .unwrap();
+    assert_provider_reply(answer, "wildcard");
+    let sent = upstream.finish().unwrap();
+    assert_eq!(sent.line, "POST /v1/chat/completions HTTP/1.1");
+    assert!(sent.body.contains(r#""model":"gpt-4o""#));
+    let logged = handle.state.lock().unwrap();
+    assert!(!logged.optional_params.contains_key(STARTUP_INDEX));
+    assert_eq!(logged.custom_llm_provider.as_deref(), Some("openai"));
+}
+
+#[tokio::test]
+async fn wildcard_provider_override() {
+    let headers = [("content-type", "application/json")];
+    let upstream = serve(reply("200 OK", &headers, MESSAGE), Duration::ZERO).unwrap();
+    let sibling = answering();
+    let caller = answering();
+    let wildcard = format!("model_list:
+  - model_name: 'openai/*'
+    litellm_params: {{model: openai/*, ssl_verify: false, api_base: 'http://{}', api_key: trusted}}", upstream.address);
+    let shared = generated_id(&wildcard);
+    let source = format!(
+        "{wildcard}
+  - model_name: sibling
+    model_info: {{id: '{shared}'}}
+    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sibling}}",
+        sibling.address
+    );
+    let state = state_from(&source, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    let mut request = named_request("gpt-4o");
+    request.insert(
+        "api_base".to_owned(),
+        Json::Text(format!("http://{}/v1", caller.address)),
+    );
+    request.insert(
+        "custom_llm_provider".to_owned(),
+        Json::Text("anthropic".to_owned()),
+    );
+    let assembled_request = request.clone();
+    let selection = Selection("gpt-4o", &request["messages"], None, &request, None, None);
     let selected = router.parts.routing.select(&selection).await.unwrap();
     assert_eq!(
         selected.litellm_params["model"],
@@ -131,19 +183,96 @@ router_settings:
         .acompletion(assembled_request, Some(&handle), None)
         .await
         .unwrap();
-    assert_provider_reply(answer, "wildcard");
+    assert_provider_reply(answer, &shared);
     let sent = upstream.finish().unwrap();
-    assert_eq!(sent.line, "POST /v1/chat/completions HTTP/1.1");
-    assert!(sent.body.contains(r#""model":"gpt-4o""#));
-    if let Some(alternate) = advertised_upstream {
-        assert!(matches!(alternate.finish(), Err(FixtureError::NoRequest)));
-    }
+    assert_eq!(sent.line, "POST /v1/messages HTTP/1.1");
+    assert!(sent.body.contains(r#""model":"openai/gpt-4o""#));
+    assert!(matches!(sibling.finish(), Err(FixtureError::NoRequest)));
+    assert!(matches!(caller.finish(), Err(FixtureError::NoRequest)));
+    assert_eq!(state.executor.deployments[0].litellm_model, "openai/*");
     let logged = handle.state.lock().unwrap();
     assert!(!logged.optional_params.contains_key(STARTUP_INDEX));
+    assert_eq!(logged.custom_llm_provider.as_deref(), Some("anthropic"));
+}
+
+#[tokio::test]
+async fn ptu_keeps_startup_runtime() {
+    let upstream = answering();
+    let other = answering();
+    let public = format!("model_list:
+  - model_name: public
+    litellm_params: {{model: bedrock/chat_completions/test, api_base: 'http://{}', aws_access_key_id: public-access, aws_secret_access_key: public-secret, aws_region_name: us-west-2}}", other.address);
+    let shared = generated_id(&public);
+    let source = format!("{public}
+  - model_name: reserved
+    model_info: {{id: '{shared}', team_id: owner, ptu_count: 2, cost_per_ptu_per_hour: 3.5, ptu_effective_from: '2026-01-01T00:00:00Z'}}
+    litellm_params: {{model: bedrock/chat_completions/test, api_base: 'http://{}', aws_access_key_id: file-access, aws_secret_access_key: file-secret, aws_region_name: us-east-1}}
+router_settings: {{num_retries: 0}}", upstream.address);
+    let enabled = BTreeMap::from([(PTU_COST_ATTRIBUTION_ENV_VAR.to_owned(), "true".to_owned())]);
+    let state = state_from(&source, &enabled);
+    let construction = RouterConstruction::read(&state.shared.secrets, &state.shared.environment);
+    assert!(construction.ptu_cost_attribution);
+    let mut parts = RouterParts::from_config(&state.config, false, construction);
+    restore_chat_params(&mut parts, &state.config);
+    let terms: JsonObject = serde_json::from_str(
+        r#"{"team_id":"owner","ptu_count":2,"cost_per_ptu_per_hour":3.5,"ptu_effective_from":"2026-01-01T00:00:00Z"}"#,
+    )
+    .unwrap();
+    parts.entries[1].model_info.extend(terms);
+    let built = ProxyRouter::build(parts).unwrap();
+    assert!(state.shared.router.install(built));
+    let proxy = state.shared.router.get().unwrap();
+    let catalog = proxy.catalog_snapshot();
+    assert_eq!(catalog.models.len(), 2);
+    let zero = serde_json::from_str::<Json>("0.0").unwrap();
     assert_eq!(
-        logged.custom_llm_provider.as_deref(),
-        Some(provider_override.unwrap_or("openai"))
+        catalog.models[1].litellm_params["input_cost_per_token"],
+        zero
     );
+    let picked = resolve_for_team(&proxy, "reserved");
+    assert_eq!(picked.model_info["id"], Json::Text(shared.clone()));
+    let router = router_completion(&state).unwrap().completion;
+    let mut request = named_request("reserved");
+    router.parts.clients.update(&picked, &mut request).unwrap();
+    assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(1_u32)));
+    request.extend(picked.litellm_params);
+    let chat = target(&state);
+    let selected = chat.picker.pick(&request).unwrap();
+    assert_eq!(selected.model_id, shared);
+    let calls = chat
+        .picker
+        .attempt_calls(&selected, &request)
+        .await
+        .unwrap();
+    assert!(Arc::ptr_eq(
+        &calls.anthropic,
+        &chat.picker.client.calls.anthropic
+    ));
+    let runtime = calls.anthropic.bedrock.as_ref().unwrap();
+    let position = identity(&runtime.ids, calls.bedrock_key.as_deref()).unwrap();
+    assert_eq!(position, 1);
+    let region = runtime.settings.deployments[position]
+        .region_name
+        .as_deref();
+    assert_eq!(region, Some("us-east-1"));
+    let CallOutcome::Response(Json::Object(fields)) = chat.call(request, None).await.unwrap()
+    else {
+        panic!("expected a buffered reply");
+    };
+    assert_eq!(fields["id"], Json::Text("answer".to_owned()));
+    let sent = upstream.finish().unwrap();
+    assert!(
+        sent.head
+            .to_ascii_lowercase()
+            .contains("credential=file-access/")
+    );
+    assert!(matches!(other.finish(), Err(FixtureError::NoRequest)));
+}
+
+fn generated_id(source: &str) -> String {
+    let lookup = BTreeMap::new();
+    let config = ConfigLoader { lookup }.load(source).unwrap();
+    generated_ids(&config)[0].clone().unwrap()
 }
 
 #[tokio::test]
@@ -156,7 +285,7 @@ async fn team_wildcard_keeps_its_startup_runtime() {
     let state = state_from(&source, &BTreeMap::new());
     install_team_pattern(&state, &[0_usize]);
     let proxy = state.shared.router.get().unwrap();
-    let picked = resolve_team_wildcard(&proxy);
+    let picked = resolve_for_team(&proxy, "gpt-4o");
     let router = router_completion(&state).unwrap().completion;
     let mut request = named_request("gpt-4o");
     router.parts.clients.update(&picked, &mut request).unwrap();
@@ -177,7 +306,7 @@ async fn team_wildcard_keeps_its_startup_runtime() {
     );
 }
 
-fn resolve_team_wildcard(proxy: &ProxyRouter) -> Deployment {
+fn resolve_for_team(proxy: &ProxyRouter, model: &str) -> Deployment {
     let catalog = proxy.catalog_snapshot();
     let resolver = CatalogResolver {
         catalog: &catalog,
@@ -187,7 +316,7 @@ fn resolve_team_wildcard(proxy: &ProxyRouter) -> Deployment {
     };
     let matched = resolver
         .resolve(&LookupRequest {
-            model: "gpt-4o",
+            model,
             specific_deployment: false,
             authority: Authority {
                 team_id: Some("owner"),
@@ -196,7 +325,7 @@ fn resolve_team_wildcard(proxy: &ProxyRouter) -> Deployment {
         })
         .unwrap();
     let [row] = matched.candidates.deployments() else {
-        panic!("expected one team wildcard row");
+        panic!("expected one team row");
     };
     Deployment {
         model_name: row.model_name.clone(),
