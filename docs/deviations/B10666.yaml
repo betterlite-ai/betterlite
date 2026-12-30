@@ -1,0 +1,39 @@
+task: B10666
+deviations:
+  - what: Cluster discovery and request retries use redis-rs, with no separate COMMAND initialization or retry.
+    why: redis-rs maintains the cluster topology and routes commands directly.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L868-L874
+  - what: Concurrent callers share one cluster connection initialization. The dynamic_startup_nodes flag does not change redis-rs discovery or retries.
+    why: The shared client serializes opening, and redis-rs governs topology refresh.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L868-L874
+  - what: Cluster publish uses driver routing. Subscribing selects an advertised primary or falls back to the first seed if the primary probe fails.
+    why: Only subscription needs a direct endpoint from the driver's primary PING replies.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/redis_cache.py#L303
+  - what: Health probes share the driver's max_connections budget with commands. At capacity, requests wait for a permit.
+    why: redis-rs multiplexes requests on each node connection and enforces its own concurrency limit.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L871-L874
+  - what: Cluster discovery can succeed without COMMAND metadata in RESP2 and RESP3. Startup INFO uses a primary from the driver's PING replies or the first seed after a nonfatal probe error.
+    why: redis-rs uses its internal command table and sends READONLY during the handshake only when replica reads are enabled.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L705
+  - what: A successful credential-free HELLO 3 reply is accepted even if its proto field differs from 3.
+    why: redis-rs handles the protocol handshake and treats a non-error HELLO response as success.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L705
+  - what: A standalone connection can be reused after a health PING returns NOAUTH, WRONGPASS or LOADING.
+    why: The redis-rs connection manager owns reconnection and treats those replies as server errors.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/redis_cache.py#L1806-L1811
+  - what: Async cluster connections use the driver's RESP2 default when the protocol is omitted, invalid, or unsupported.
+    why: The port uses the shared decimal parser for explicit protocol values and lets redis-rs negotiate the selected version.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L871-L874
+  - what: Authenticated async cluster connections accept a successful HELLO 3 AUTH reply even if the server advertises proto=2.
+    why: redis-rs treats a successful HELLO AUTH reply as success without inspecting the protocol field.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L871-L874
+  - what: Coordination startup runs the synchronous health check and opens the cached async client on demand. The environment fallback performs its own async PING before attaching Redis.
+    why: redis-rs owns the async connection and its health. For standalone Redis the synchronous health check uses a separate connection.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/redis_cache.py#L680
+  - what: Concurrent async probes can share a multiplexed connection with spare capacity. A stalled reply can delay later commands even after the caller times out.
+    why: redis-rs owns reconnect decisions and associates each late reply with the command that sent it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/redis_cache.py#L1806-L1811
+  - what: With read_from_replicas enabled, eligible reads go to a random replica when available and otherwise to the primary.
+    why: Replica selection follows redis-rs. The redis-py rotation starts with the primary and cycles through the replicas.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L871-L874
+kept_bugs: []

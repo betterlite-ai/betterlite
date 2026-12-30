@@ -2,11 +2,16 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
+use betterlite_env::number;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_models::source::CatalogStore;
+use betterlite_reporting::safe_proxy_config::ConfigValue;
 use betterlite_router_ports::proxy_router::error::ProxyRouterError;
 use betterlite_router_ports::proxy_router::model_info::RouterMetadata;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
+use serde_json::Number;
 
 use super::router::ProxyRouter;
 use crate::routing::routing_budgets::Slot;
@@ -107,6 +112,7 @@ impl RouterHandle {
         construction: RouterConstruction,
     ) -> Result<bool, ProxyRouterError> {
         let mut parts = RouterParts::from_config(config, cache_enabled, construction);
+        restore_chat_params(&mut parts, config);
         let limits = &config.sections.auth_limit_inputs.deployments;
         for (entry, declared) in parts.entries.iter_mut().zip(limits) {
             if let Some(value) = &declared.default_api_key_rpm_limit {
@@ -124,4 +130,49 @@ impl RouterHandle {
             ProxyRouter::build_over(parts, self.cost_store(), RouterMetadata::CostMapOnly)?;
         Ok(self.install(router))
     }
+}
+
+pub(crate) fn restore_chat_params(parts: &mut RouterParts, config: &Config) {
+    let declarations = &config.sections.deployment_construction.deployments;
+    for (index, entry) in parts.entries.iter_mut().enumerate() {
+        if let Some(flag) = declarations.get(index).and_then(|row| row.db_model) {
+            entry
+                .model_info
+                .insert("db_model".to_owned(), Json::Bool(flag));
+        }
+        if let Some(loaded) = chat_params(config, index) {
+            entry.litellm_params = loaded;
+        }
+    }
+}
+
+pub(crate) fn chat_params(config: &Config, index: usize) -> Option<JsonObject> {
+    let identity = &config.sections.deployment_identity;
+    let mut params = identity.loaded_params(&config.document, index)?;
+    for (name, value) in &mut params {
+        let Json::Text(text) = value else { continue };
+        let numeric = match name.as_str() {
+            "timeout" | "stream_timeout" => number(name, text).ok()?.and_then(Number::from_f64),
+            "rpm" | "tpm" | "weight" | "max_retries" => {
+                number::<u32>(name, text).ok()?.map(Number::from)
+            }
+            "itpm" | "otpm" => number::<i64>(name, text).ok()?.map(Number::from),
+            _ => continue,
+        };
+        *value = numeric.map_or(Json::Null, Json::Number);
+    }
+    let ConfigValue::List(rows) = config.document.values.get("model_list")? else {
+        return None;
+    };
+    let ConfigValue::Object(row) = rows.get(index)? else {
+        return None;
+    };
+    for limit in ["rpm", "tpm"] {
+        if matches!(params.get(limit), None | Some(Json::Null))
+            && let Some(ConfigValue::Number(count)) = row.get(limit)
+        {
+            params.insert(limit.to_owned(), Json::Number(count.clone()));
+        }
+    }
+    Some(params)
 }

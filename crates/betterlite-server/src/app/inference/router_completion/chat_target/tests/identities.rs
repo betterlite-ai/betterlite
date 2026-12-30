@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -7,6 +8,8 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 use betterlite_http_fixture::error::FixtureError;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::{serve, serve_each};
 use betterlite_models::decisions::Json;
 use betterlite_provider::bedrock_dispatch::runtime::identity;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
@@ -16,16 +19,17 @@ use betterlite_router::router_observations::logged::model_info_id;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_sdk::router_completion::types::{AsyncAnswer, Deployment};
 use rstest::rstest;
 use tower::ServiceExt as _;
 
-use super::{ChatTarget, Leg, answering, assert_bearer, attempt, installed, target, upsert};
+use super::{
+    ANSWER, ChatTarget, Leg, answering, assert_bearer, attempt, installed, target, upsert,
+};
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::chat_stream::tests::booted;
 use crate::app::inference::completion_target::targets::DeploymentPick;
-use crate::app::inference::router_completion::identity::catalog::installed_rows;
-use crate::app::inference::router_completion::identity::startup_ids;
 use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::router_completion::tests::startup::{load_before_exports, loaded_state};
 use crate::app::inference::router_completion::tests::{chat_request, install_router, state_from};
@@ -307,7 +311,7 @@ model_list:
     let original =
         serde_json::from_str(&format!(r#"{{"model":"bedrock/m","{field}":"1200"}}"#)).unwrap();
     let id = generate_model_id("aws", &original);
-    assert_eq!(startup_ids(&config)[&id].index, 0);
+    assert_eq!(deployments[0].model_id, id);
 }
 
 fn bedrock_timeout_catalog(config: &Config) -> (Arc<DeploymentCatalog>, String, String) {
@@ -352,10 +356,7 @@ model_list:
     ]);
     let state = loaded_state(&config, &exported);
     let (catalog, first, second) = bedrock_timeout_catalog(&config);
-    let aliases = startup_ids(&config);
-    let rows = installed_rows(&config, &catalog, &aliases);
-    assert_eq!(rows[&first].index, 0);
-    assert_eq!(rows[&second].index, 1);
+    super::check_aws_rows(&config, &catalog, &first, &second);
     let runtime = state.anthropic_runtime.runtime.as_ref().unwrap();
     let ids = &runtime.bedrock.as_ref().unwrap().ids;
     let deployments = &state.executor.deployments;
@@ -390,10 +391,7 @@ async fn full_file_ids_select_the_correct_bedrock_runtime_despite_typed_alias_co
         Json::Text("us-east-1".to_owned()),
     );
     let router = ProxyRouter::build(parts).unwrap();
-    let aliases = startup_ids(&state.config);
-    let installed_ids = installed_rows(&state.config, &router.catalog_snapshot(), &aliases);
-    assert_eq!(installed_ids[&first].index, 0);
-    assert_eq!(installed_ids[&second].index, 1);
+    super::check_aws_rows(&state.config, &router.catalog_snapshot(), &first, &second);
     assert!(state.shared.router.install(router));
     let picker = target(&state).picker;
     let request = |id: &str| attempt(&format!(r#","model_info":{{"id":"{id}"}}"#));
@@ -557,8 +555,203 @@ async fn dynamic_rate_limiter_finds_the_mock_by_its_generated_id() {
     booted_proxy::stop(&proxy).await;
 }
 
+pub(super) fn assert_provider_reply(answer: AsyncAnswer, id: &str) {
+    let AsyncAnswer::Response(body) = answer else {
+        panic!("expected a buffered reply");
+    };
+    let Json::Object(fields) = *body else {
+        panic!("expected a chat completion");
+    };
+    assert_eq!(fields["id"], Json::Text("answer".to_owned()));
+    let Json::Object(hidden) = &fields["_hidden_params"] else {
+        panic!("missing router metadata");
+    };
+    assert_eq!(hidden["model_id"], Json::Text(id.to_owned()));
+}
+
+fn timed_attempt(router: &RouterCompletion, row: &DeploymentSpec, seconds: &str) -> RequestMap {
+    let deployment = Deployment {
+        model_name: row.model_name.clone(),
+        model_info: row.model_info.clone(),
+        litellm_params: row.litellm_params.clone(),
+    };
+    let mut request = chat_request();
+    router
+        .parts
+        .clients
+        .update(&deployment, &mut request)
+        .unwrap();
+    assert_eq!(
+        request["timeout"],
+        serde_json::from_str::<Json>(seconds).unwrap()
+    );
+    request
+}
+
 #[tokio::test]
-async fn startup_db_model_keeps_its_bedrock_runtime() {
+async fn real_row_beats_mock() {
+    let response = reply("200 OK", &[("content-type", "application/json")], ANSWER);
+    let upstream = serve(response, Duration::from_millis(500)).unwrap();
+    let base = format!("http://{}/v1", upstream.address);
+    let real = format!(
+        r#"{{"model":"openai/gpt-4o","api_base":"{base}","api_key":"real-key","weight":1,"request_timeout":5,"ssl_verify":false}}"#
+    );
+    let id = generate_model_id("chat", &serde_json::from_str(&real).unwrap());
+    let source = format!(
+        "model_list:
+  - model_name: chat
+    litellm_params: {real}
+  - model_name: chat
+    model_info: {{id: '{id}'}}
+    litellm_params: {{model: openai/gpt-4o, api_base: '{base}', api_key: mock-key, weight: 0, request_timeout: 0.1, ssl_verify: true, mock_response: intercepted}}
+router_settings: {{num_retries: 0}}"
+    );
+    let state = state_from(&source, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    assert_eq!(catalog.models.len(), 2);
+    assert_eq!(catalog.name_index["chat"], [0, 1]);
+    assert_eq!(catalog.id_index[&id], 1);
+    assert_eq!(catalog.models[0].id(), Some(id.as_str()));
+    assert_eq!(catalog.models[1].id(), Some(id.as_str()));
+    let router = router_completion(&state).unwrap().completion;
+    let handle = logging(0.0);
+    let answer = router
+        .acompletion(chat_request(), Some(&handle), None)
+        .await
+        .unwrap();
+    assert_provider_reply(answer, &id);
+    assert_bearer(upstream, "real-key");
+    assert_eq!(
+        model_info_id(&handle.state.lock().unwrap().litellm_params),
+        Some(id.as_str())
+    );
+    timed_attempt(&router, &catalog.models[0], "5.0");
+    timed_attempt(&router, &catalog.models[1], "0.1");
+}
+
+#[tokio::test]
+async fn declared_twins_keep_timeouts() {
+    let source = "model_list:
+  - model_name: chat
+    model_info: {id: shared}
+    litellm_params: {model: openai/gpt-4o, request_timeout: 2}
+  - model_name: chat
+    model_info: {id: shared}
+    litellm_params: {model: openai/gpt-4o, request_timeout: 7}";
+    let state = state_from(source, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    let [first, second] = catalog.models.as_slice() else {
+        panic!("both declarations belong in the catalog");
+    };
+    timed_attempt(&router, first, "2.0");
+    timed_attempt(&router, second, "7.0");
+}
+
+#[tokio::test]
+async fn shared_id_keeps_the_selected_endpoint_and_key_override() {
+    let first = answering();
+    let second = answering();
+    let source = format!(
+        "model_list:
+  - model_name: chat
+    model_info: {{id: shared}}
+    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: unused, weight: 0}}
+  - model_name: chat
+    model_info: {{id: shared}}
+    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: selected, weight: 1}}
+router_settings: {{num_retries: 0}}",
+        first.address, second.address
+    );
+    let state = state_from(&source, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    let mut request = chat_request();
+    request.insert("api_key".to_owned(), Json::Text("caller-key".to_owned()));
+    let answer = router.acompletion(request, None, None).await.unwrap();
+    assert_provider_reply(answer, "shared");
+    assert_bearer(second, "caller-key");
+    assert!(matches!(first.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
+async fn wildcard_keeps_upstream() {
+    let wildcard = answering();
+    let other = answering();
+    let params = format!(
+        r#"{{"model":"openai/*","api_base":"http://{}/v1","api_key":"pattern-key"}}"#,
+        wildcard.address
+    );
+    let id = generate_model_id("alias/*", &serde_json::from_str(&params).unwrap());
+    let source = format!(
+        "model_list:
+  - model_name: other
+    model_info: {{id: '{id}'}}
+    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: other-key}}
+  - model_name: alias/*
+    litellm_params: {params}
+router_settings: {{num_retries: 0}}",
+        other.address
+    );
+    let state = state_from(&source, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    let mut request = chat_request();
+    request.insert("model".to_owned(), Json::Text("alias/gpt-4o".to_owned()));
+    let answer = router.acompletion(request, None, None).await.unwrap();
+    assert_provider_reply(answer, &id);
+    let sent = wildcard.finish().unwrap();
+    let body: RequestMap = serde_json::from_str(&sent.body).unwrap();
+    assert_eq!(body["model"], Json::Text("gpt-4o".to_owned()));
+    assert!(
+        sent.head
+            .to_lowercase()
+            .contains("authorization: bearer pattern-key")
+    );
+    assert!(matches!(other.finish(), Err(FixtureError::NoRequest)));
+    assert_eq!(state.executor.deployments[1].litellm_model, "openai/*");
+}
+
+#[tokio::test]
+async fn live_row_owns_its_id() {
+    let startup = answering();
+    let live = answering();
+    let source = format!(
+        "model_list:
+  - model_name: chat
+    model_info: {{id: shared, db_model: true}}
+    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: startup-key, mock_response: intercepted}}
+router_settings: {{num_retries: 0}}",
+        startup.address
+    );
+    let state = state_from(&source, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    let params = format!(
+        r#"{{"model":"openai/gpt-4o","api_base":"http://{}/v1","api_key":"live-key"}}"#,
+        live.address
+    );
+    upsert(
+        &state.shared.router,
+        DeploymentSpec {
+            model_name: "live".to_owned(),
+            model_info: serde_json::from_str(r#"{"id":"shared","db_model":true}"#).unwrap(),
+            litellm_params: serde_json::from_str(&params).unwrap(),
+            extra: RequestMap::new(),
+        },
+    );
+    let mut request = chat_request();
+    request.insert("model".to_owned(), Json::Text("live".to_owned()));
+    let answer = router.acompletion(request, None, None).await.unwrap();
+    assert_provider_reply(answer, "shared");
+    assert_bearer(live, "live-key");
+    assert!(matches!(startup.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
+async fn startup_db_model_keeps_id() {
     let upstream = answering();
     let yaml = format!(
         "model_list:
@@ -569,22 +762,15 @@ router_settings: {{num_retries: 0}}",
         upstream.address
     );
     let state = state_from(&yaml, &BTreeMap::new());
-    let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
-    // The typed model list omits the db_model flag that file startup passes to the router.
-    parts.entries[0]
-        .model_info
-        .insert("db_model".to_owned(), Json::Bool(true));
-    assert!(
-        state
-            .shared
-            .router
-            .install(ProxyRouter::build(parts).unwrap())
-    );
+    assert!(install_router(&state, false));
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    assert_eq!(catalog.models[0].model_info["db_model"], Json::Bool(true));
     let router = router_completion(&state).unwrap().completion;
-    router
+    let answer = router
         .acompletion(chat_request(), None, None)
         .await
         .unwrap();
+    assert_provider_reply(answer, "configured");
     assert_eq!(
         upstream.finish().unwrap().line,
         "POST /openai/v1/chat/completions HTTP/1.1"
@@ -683,24 +869,115 @@ async fn each_router_id_keeps_its_endpoint_and_deadline(
     let row = &catalog.models[index];
     let startup = &state.executor.deployments[index];
     assert_eq!(row.id(), Some(startup.model_id.as_str()));
-    let deployment = Deployment {
-        model_name: row.model_name.clone(),
-        model_info: row.model_info.clone(),
-        litellm_params: row.litellm_params.clone(),
-    };
-    let mut request = chat_request();
     let router = router_completion(&state).unwrap().completion;
-    router
-        .parts
-        .clients
-        .update(&deployment, &mut request)
-        .unwrap();
-    assert_eq!(
-        request.get("timeout"),
-        Some(&serde_json::from_str::<Json>(seconds).unwrap())
-    );
+    let request = timed_attempt(&router, row, seconds);
     let picked = target(&state).picker.pick(&request).unwrap();
     assert_eq!(picked.endpoint, startup.endpoint);
     let clients = &state.executor.client.deployments;
     assert!(clients.contains_key(&picked.model_id));
+}
+
+#[tokio::test]
+async fn selected_mock_has_its_own_reply_and_tls_client() {
+    let source = "model_list:
+  - model_name: chat
+    model_info: {id: shared}
+    litellm_params: {model: openai/gpt-4o, timeout: 30, ssl_verify: false, mock_response: picked, weight: 1}
+  - model_name: chat
+    model_info: {id: shared}
+    litellm_params: {model: openai/gpt-4o, ssl_verify: true, mock_response: skipped, weight: 0}
+  - model_name: third
+    model_info: {id: control}
+    litellm_params: {model: openai/gpt-4o, ssl_verify: false}";
+    let state = state_from(source, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    let answer = router
+        .acompletion(chat_request(), None, None)
+        .await
+        .unwrap();
+    let AsyncAnswer::Response(body) = answer else {
+        panic!("expected the selected mock reply");
+    };
+    assert!(serde_json::to_string(&body).unwrap().contains("picked"));
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    let first = &catalog.models[0];
+    let mut request = first.litellm_params.clone();
+    request.extend(timed_attempt(&router, first, "30.0"));
+    let chat = target(&state);
+    let row = &state.executor.deployments[0];
+    let calls = chat.picker.attempt_calls(row, &request).await.unwrap();
+    let clients = &state.executor.client.deployments;
+    assert!(Arc::ptr_eq(
+        &calls.executor.client.deployments,
+        &clients["control"].deployments
+    ));
+    request.insert("ssl_verify".to_owned(), Json::Bool(true));
+    let verified = chat.picker.attempt_calls(row, &request).await.unwrap();
+    assert!(!Arc::ptr_eq(
+        &verified.executor.client.deployments,
+        &clients["control"].deployments
+    ));
+}
+
+#[tokio::test]
+async fn cached_clients_follow_the_selected_destination() {
+    let yaml = "model_list:
+  - model_name: chat
+    model_info: {id: shared}
+    litellm_params: {model: openai/gpt-4o, api_base: https://one.example}
+  - model_name: other
+    model_info: {id: shared}
+    litellm_params: {model: openai/gpt-4o, api_base: https://two.example}";
+    let state = state_from(yaml, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    let clients = &router.parts.clients;
+    let client = |row: &DeploymentSpec| {
+        let deployment = Deployment {
+            model_name: row.model_name.clone(),
+            model_info: row.model_info.clone(),
+            litellm_params: row.litellm_params.clone(),
+        };
+        let request = chat_request();
+        let cached = clients.async_client(&deployment, &request);
+        let Json::Object(fields) = cached else {
+            panic!("missing cached client")
+        };
+        assert_eq!(fields["model_id"], row.model_info["id"]);
+        assert_eq!(fields["model_group"], Json::Text(row.model_name.clone()));
+        assert_eq!(fields["api_base"], row.litellm_params["api_base"]);
+        let Json::Object(blocking) = clients.sync_client(&deployment, &request) else {
+            panic!("missing blocking client");
+        };
+        assert_eq!(blocking["api_base"], row.litellm_params["api_base"]);
+    };
+    client(&catalog.models[0]);
+    client(&catalog.models[1]);
+}
+
+#[tokio::test]
+async fn caller_key_applies_once_at_the_selected_endpoint() {
+    let response = reply("200 OK", &[("content-type", "application/json")], ANSWER);
+    let configured = serve_each(vec![response.clone(), response]).unwrap();
+    let alternate = answering();
+    let state = installed(configured.address);
+    let router = router_completion(&state).unwrap().completion;
+    let mut request = chat_request();
+    let base = format!("http://{}/v1", alternate.address);
+    request.insert("api_base".to_owned(), Json::Text(base));
+    request.insert("api_key".to_owned(), Json::Text("override-key".to_owned()));
+    let answer = router.acompletion(request, None, None).await.unwrap();
+    assert_provider_reply(answer, "dep-one");
+    router
+        .acompletion(chat_request(), None, None)
+        .await
+        .unwrap();
+    let sent = configured.finish().unwrap();
+    let first = sent[0].head.to_lowercase();
+    let second = sent[1].head.to_lowercase();
+    assert!(first.contains("authorization: bearer override-key"));
+    assert!(second.contains("authorization: bearer startup-key"));
+    assert!(matches!(alternate.finish(), Err(FixtureError::NoRequest)));
 }
