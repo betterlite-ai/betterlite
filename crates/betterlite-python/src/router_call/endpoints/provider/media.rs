@@ -268,7 +268,7 @@ where
     if let Some(identity) = auth {
         let exchange = Url::parse(TOKEN_EXCHANGE_URL).map_err(Invalid)?;
         let policy = resolve_httpx(&state.environment);
-        if !matches!(policy.route(&exchange), None | Some(ProxyRoute::Forward(_))) {
+        if let Some(ProxyRoute::Unsupported { .. }) = policy.route(&exchange) {
             return Err(argument("proxy", "a supported HTTP proxy URL"));
         }
         let token = match identity.get_token().await {
@@ -284,5 +284,9 @@ where
         request.headers.insert(AUTHORIZATION, field);
     }
     let response = request.send_with_redirect_cookies(&state.executor.client, 0x0200_0000);
-    Ok(response.await.map_err(IdentityError::Transport))
+    // A provider proxy rejection is separate from failure to build the exchange client.
+    match response.await {
+        Err(error @ TransportError::Rejected(_)) => Err(transport(error)),
+        result => Ok(result.map_err(IdentityError::Transport)),
+    }
 }

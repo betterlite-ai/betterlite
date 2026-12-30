@@ -6,15 +6,17 @@ use super::{
 };
 use crate::images::error::context as error_context;
 use IdentityError::{TokenUnusable, Transport as Network};
-use TransportError::{Body, Connect, ConnectTimeout, Deadline, Request, TooManyRedirects};
+use TransportError::{
+    Body, Connect, ConnectTimeout, Deadline, Rejected, Request, TooManyRedirects,
+};
 use betterlite_core::{email_date, retry_after::should_retry};
 use betterlite_error::error::ErrorClass::{ApiConnection, Timeout, Unclassified};
 use betterlite_error::error::details::{TimeoutDetails, TimeoutStatus};
+use betterlite_http::error::HttpError;
 use betterlite_http::proxy::limits::{TransportLimits, check_headers};
 use betterlite_http::proxy::multipart::{MultipartPart, encode};
 use betterlite_http::proxy::outbound::RequestBody;
 use betterlite_models::controls::multipart::{self, DEFAULT_MAX_RECURSE_DEPTH as DEPTH};
-use betterlite_sdk::call_wrapper::error::plain_error;
 use http::{
     HeaderName, HeaderValue,
     header::{AUTHORIZATION, CONTENT_TYPE, Entry},
@@ -108,7 +110,14 @@ where
 const fn connection_failure(error: &IdentityError) -> bool {
     matches!(
         error,
-        TokenUnusable | Network(Connect(_) | Request(_) | Body(_) | TooManyRedirects { .. })
+        TokenUnusable
+            | Network(
+                Connect(_)
+                    | Request(_)
+                    | Body(_)
+                    | TooManyRedirects { .. }
+                    | Rejected(HttpError::InvalidProxyUrl { .. })
+            )
     )
 }
 pub(super) fn finish(result: Reply, model: &str, state: &Session, mut url: Url) -> Parsed {
@@ -126,7 +135,12 @@ pub(super) fn finish(result: Reply, model: &str, state: &Session, mut url: Url) 
         } else if let Network(source) = error {
             return transport(source);
         } else {
-            plain_error(&state.redactor.redact_internal_details(&error.to_string()))
+            let message = state.redactor.redact_internal_details(&error.to_string());
+            let mut details = error_context(message, None, None);
+            if matches!(error, IdentityError::TokenFile { .. }) {
+                details.body_type = Some("SubjectTokenProviderError".to_owned());
+            }
+            Unclassified(Box::new(details))
         };
         GenericError::from(class)
     })?;
