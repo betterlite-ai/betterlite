@@ -301,6 +301,23 @@ fn supplied_model_selects_the_provider_price_entry() {
     assert!(matches!(prices.get("key"), Some(Scalar::Text(key)) if key == "claude-sonnet-4-6"));
 }
 
+#[test]
+fn registered_tiers_skip_the_reported_model() {
+    let first = serde_json::from_str(
+        r#"{"model":"gpt-4o","hidden_params":{"custom_llm_provider":"openai","provider_response_model":"gpt-4o-mini"}}"#,
+    )
+    .unwrap();
+    let usage = serde_json::from_str(r#"{"prompt_tokens":8,"completion_tokens":1}"#).unwrap();
+    let tiers = r#"[{"range":[0,100],"input_cost_per_token":0.5,"output_cost_per_token":0.7}]"#;
+    let rates = Rates {
+        tiers: Some(serde_json::from_str(tiers).unwrap()),
+        ..Rates::default()
+    };
+    let catalog = CatalogStore::bundled();
+    let (price, _) = stream_cost(&first, &reported_usage(&usage), &catalog, rates).unwrap();
+    assert_eq!(price, Decimal::new(18, 7));
+}
+
 const PAIR: &str = r#"{"input_cost_per_token":0.1,"output_cost_per_token":0.2}"#;
 #[rstest]
 #[case::no_rates("{}", "{}", None, Decimal::new(18, 7), "gpt-4o-mini")]

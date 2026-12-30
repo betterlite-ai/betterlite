@@ -86,7 +86,8 @@ pub fn stream_cost(first: &Chunk, view: &UsageView, store: &Store, rates: Rates<
     if tokens || seconds || has("cost_per_second") {
         pricing.record.extend(rates.request);
     }
-    pricing.tiered_pricing = rates.tiers.unwrap_or(pricing.tiered_pricing);
+    let tiers = rates.tiers.filter(|_| requested);
+    pricing.tiered_pricing = tiers.unwrap_or(pricing.tiered_pricing);
     let served = first.extra.get("service_tier").and_then(JsonValue::as_str);
     let billable = resolve_billable_service_tier(rates.service_tier, served);
     let request = GenericCostRequest {
