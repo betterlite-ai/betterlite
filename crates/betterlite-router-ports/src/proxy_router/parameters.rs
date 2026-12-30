@@ -99,7 +99,7 @@ fn release(catalog: &mut ModelCatalog, key: &str) {
         catalog.entries.insert(free, row);
     }
     for target in catalog.lookup.values_mut() {
-        if &**target == key {
+        if **target == *key {
             *target = Arc::clone(&moved);
         }
     }
