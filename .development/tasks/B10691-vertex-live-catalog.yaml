@@ -34,6 +34,10 @@ description: |-
   inputs independent of deployment selection.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes/file_read.rs"
+    - "crates/betterlite-server/src/api/file_read_route/production.rs"
+    - "crates/betterlite-server/src/api/file_content_route/catalog.rs"
+    - "crates/betterlite-provider/src/vertex_service_dispatch/files.rs"
     - crates/betterlite-server/src/api/file_read_route/production/catalog.rs
     - crates/betterlite-server/src/api/file_read_route/tests.rs
     - crates/betterlite-server/src/api/file_read_route/tests/live_catalog.rs
