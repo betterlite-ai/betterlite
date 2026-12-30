@@ -678,13 +678,13 @@ async fn agent_and_mcp_publications_at_once_keep_both_lists_in_the_file() {
     made_public.unwrap();
     assert_lists(&path, &["docs", "docs"], &["agent-1"]).await;
     let regrouped = vec![String::from("agent-2")];
-    let (made_public, published) = join(
+    let (regrouped_saved, cleared) = join(
         agents.save_public_groups(&regrouped),
         port.save_config(names_listed(&[])),
     )
     .await;
-    made_public.unwrap();
-    published.unwrap();
+    regrouped_saved.unwrap();
+    cleared.unwrap();
     assert_lists(&path, &[], &["agent-2"]).await;
 }
 
