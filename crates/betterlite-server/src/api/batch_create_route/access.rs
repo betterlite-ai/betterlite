@@ -9,11 +9,15 @@ use betterlite_core::api::batch_route_support::fallback::check_fallback_unservab
 use betterlite_core::api::file_credentials::routing::{
     authorize_model_for_key, authorized_credentials,
 };
-use betterlite_core::api::file_credentials::team::apply_team_credentials;
-use betterlite_core::api::model_credentials::CredentialSource as _;
+use betterlite_core::api::file_upload_routing::route::FILE_UPLOAD_CONTEXT;
+use betterlite_core::api::model_credentials::{
+    CredentialSource as _, apply_team_trusted, prepare_data_with_credentials,
+};
 use betterlite_core::api::vertex_service_bindings::SLOT;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_router::deployment_credentials::params::CredentialParams;
+use betterlite_router::deployment_credentials::selection::credential_deployment;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::failure::{credentials_error, raised};
@@ -22,8 +26,15 @@ use crate::api::file_content_route::catalog::{ConfigCatalog, ContentGrants, vert
 use crate::api::file_content_route::ports::CatalogSlot as _;
 use crate::api::fine_tuning_routes::ports::TuningError;
 use crate::routes::file_content::InstalledCatalog;
-use crate::state::ServerState;
 use crate::state::shared::Shared;
+use crate::state::{ServerState, request_setup};
+
+const VERTEX_TARGET: [&str; 4] = [
+    "api_base",
+    "vertex_project",
+    "vertex_location",
+    "vertex_credentials",
+];
 
 pub(in crate::api) enum CredentialUse {
     Upload,
@@ -79,11 +90,10 @@ impl ModelAccess {
             operation_context,
         );
         let mut credentials = Box::pin(authorized).await.map_err(credentials_error)?;
-        let slot = match usage {
-            CredentialUse::Upload => None,
-            CredentialUse::Batch => credentials.shift_remove(SLOT),
-        };
-        if let Some(Json::Text(id)) = slot {
+        if let CredentialUse::Upload = usage {
+            return Ok(credentials);
+        }
+        if let Some(Json::Text(id)) = credentials.shift_remove(SLOT) {
             return vertex_fields(&self.shared, &id).map_err(|error| raised(&error, None));
         }
         // the catalog keeps deployment keys out of its rows; get_deployment_credentials_with_provider answers with the key
@@ -92,6 +102,46 @@ impl ModelAccess {
             credentials.insert("api_key".to_owned(), key);
         }
         Ok(credentials)
+    }
+
+    // A balanced upload uses the router's deployment kwargs. Direct model
+    // calls instead use get_deployment_credentials_with_provider's overlay.
+    pub(in crate::api) async fn upload_params(
+        &self,
+        principal: &Principal,
+        model: &str,
+    ) -> Result<JsonObject, TuningError> {
+        let authorized = self
+            .credentials_for(principal, model, FILE_UPLOAD_CONTEXT, CredentialUse::Upload)
+            .await?;
+        let missing = || raised(&"Upload deployment no longer active", None);
+        let router = self.shared.router.get().ok_or_else(missing)?;
+        let catalog = router.catalog_snapshot();
+        let name = if let Some(Json::Text(id)) = authorized.get(SLOT) {
+            catalog.id_index.get(id).ok_or_else(missing)?;
+            id.as_str()
+        } else {
+            model
+        };
+        let row = credential_deployment(&catalog, name, None)
+            .map_err(|error| raised(&error, None))?
+            .ok_or_else(missing)?;
+        let mut params = row.deployment.litellm_params;
+        // The authorized model includes any wildcard substitution.
+        for key in ["model", "custom_llm_provider"] {
+            if let Some(value) = authorized.get(key) {
+                params.insert(key.to_owned(), value.clone());
+            }
+        }
+        if let Some(Json::Text(credential)) = params.shift_remove("litellm_credential_name") {
+            let entries = request_setup::snapshot(&self.shared.credentials.credential_list());
+            for (key, value) in entries.values(&credential) {
+                params.entry(key).or_insert(value);
+            }
+        }
+        params.shift_remove(SLOT);
+        CredentialParams::project(&params).map_err(|error| raised(&error, None))?;
+        Ok(params)
     }
 
     // a unified id's deployment: Router.resolve_model_name_from_model_id, falling back to the id, then authorize_model_for_key
@@ -113,22 +163,49 @@ impl ModelAccess {
             .map_err(|exception| TuningError::Proxy(Box::new(exception)))
     }
 
-    // apply_team_provider_credentials: the team's credentials for the fallback provider
-    pub(in crate::api) fn apply_team(
+    // Only the provider receives these kwargs. The original request remains
+    // the source of hook data and response headers on both success and failure.
+    pub(in crate::api) fn provider_args(
         &self,
-        data: &mut JsonObject,
         principal: &Principal,
         provider: &str,
-    ) -> Result<(), TuningError> {
-        let snapshot = CredentialSnapshot::new(Vec::new());
+        data: &JsonObject,
+    ) -> Result<JsonObject, TuningError> {
+        let snapshot = CredentialSnapshot::default();
         let expansion = ExpansionContext {
             providers: &NoProviders,
             credentials: &snapshot,
             deployments: None,
         };
+        let mut args = data.clone();
+        args.shift_remove(SLOT);
         let catalog = self.catalog.current();
-        apply_team_credentials(data, catalog.as_deref(), principal, provider, &expansion)
-            .map_err(|error| raised(&error, None))
+        let trusted = apply_team_trusted(
+            &mut args,
+            catalog.as_deref(),
+            principal,
+            provider,
+            &expansion,
+        )
+        .map_err(|error| raised(&error, None))?;
+        let Some(mut pins) = trusted else {
+            return Ok(args);
+        };
+        if let Some(id) = pins.values.remove(SLOT) {
+            let mut fields =
+                vertex_fields(&self.shared, id.expose_secret()).map_err(TuningError::Proxy)?;
+            fields.shift_remove("model");
+            for key in VERTEX_TARGET {
+                args.shift_remove(key);
+            }
+            let _snapshot = prepare_data_with_credentials(&mut args, &fields, None, false);
+        } else if let Some(key) = pins.values.remove("api_key") {
+            args.insert(
+                "api_key".to_owned(),
+                Json::Text(key.expose_secret().to_owned()),
+            );
+        }
+        Ok(args)
     }
 
     // _raise_not_found_when_openai_fallback_unservable over the data's api_key

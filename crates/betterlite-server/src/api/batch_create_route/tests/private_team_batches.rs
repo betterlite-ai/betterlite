@@ -7,21 +7,17 @@ use std::sync::{Arc, Mutex};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
-use betterlite_config::loader::parse_view;
-use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::vertex_service_bindings::SLOT;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object;
-use betterlite_router::catalog_updates::entries::ModelEntry;
-use betterlite_router_ports::proxy_router::{parts::RouterParts, router::ProxyRouter};
 use futures_util::future::BoxFuture;
 use rstest::rstest;
-use serde::Deserialize;
 use tower::ServiceExt as _;
 
 use super::{
-    BATCH, CREATE, Seen, answer_of, assert_issuer, config, seen_lines, upstream, vertex_account,
+    BATCH, CREATE, Seen, answer_of, assert_issuer, config, seen_lines, state_with_entries,
+    upstream, vertex_account,
 };
 use crate::api::batch_create_route::access::ModelAccess;
 use crate::api::batch_read_routes::tests::openai_fallback;
@@ -90,26 +86,11 @@ impl ProxyHooks for Capture {
     fn set_prompt_templates(&self, _: Arc<dyn PromptTemplates>) {}
 }
 
-#[derive(Deserialize)]
-struct Deployments {
-    model_list: Vec<ModelEntry>,
-}
-
 fn installed(rows: &str) -> Arc<ServerState> {
-    let source =
-        format!("litellm_settings: {{user_url_allowed_hosts: ['127.0.0.1']}}\nmodel_list:\n{rows}");
-    let settings = config(&source);
-    let server = state_for(&settings);
-    let (models, _) = parse_view::<Deployments>(&source).unwrap();
-    let mut parts = RouterParts::from_config(&settings, false, RouterConstruction::default());
-    parts.entries = models.model_list;
-    assert!(
-        server
-            .shared
-            .router
-            .install(ProxyRouter::build(parts).unwrap())
+    let source = format!(
+        "general_settings: {{master_key: sk-test}}\nlitellm_settings: {{user_url_allowed_hosts: ['127.0.0.1']}}\nmodel_list:\n{rows}"
     );
-    server
+    state_with_entries(&source, BTreeMap::new())
 }
 
 fn app(rows: &str) -> (Router, Arc<Capture>) {
@@ -278,7 +259,7 @@ async fn caller_slot_is_never_trusted() {
         caller_through_key_stage(r#"{"api_key":"sk-user","team_id":"outside","models":["other"]}"#);
     let raw = format!(r#"{{"{SLOT}":"private-north","input_file_id":"file"}}"#);
     let fields = serde_json::from_str::<JsonObject>(&raw).unwrap();
-    let Ok(args) = access.provider_args(&server, &caller.principal, "vertex_ai", &fields) else {
+    let Ok(args) = access.provider_args(&caller.principal, "vertex_ai", &fields) else {
         panic!("no authorized deployment should leave the fallback available");
     };
     assert_eq!(

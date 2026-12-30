@@ -14,13 +14,16 @@ use axum::routing::post;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_config::loader::ConfigLoader;
+use betterlite_config::loader::{ConfigLoader, parse_view};
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_core::api::file_routing_ids::routing::get_original_file_id;
 use betterlite_error::rate_limit::{ProxyRateLimitError, ProxyRateLimitErrorInit};
+use betterlite_router::catalog_updates::entries::ModelEntry;
+use betterlite_router_ports::proxy_router::{parts::RouterParts, router::ProxyRouter};
 use rstest::rstest;
+use serde::Deserialize;
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 use tower::ServiceExt as _;
@@ -32,7 +35,7 @@ use crate::auth_context::testing::caller_through_key_stage;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
 use crate::routes;
-use crate::routes::tests::state_for;
+use crate::routes::tests::{state_for, state_in};
 use crate::state::ServerState;
 
 const MASTER: &str = "batch-create-test-key";
@@ -419,4 +422,29 @@ pub(in crate::api) fn assert_issuer(headers: &str, identity: &str) {
         .unwrap();
     let fields = serde_json::from_slice::<JsonValue>(&claims).unwrap();
     assert_eq!(fields["iss"], format!("{identity}@example.com"));
+}
+
+#[derive(Deserialize)]
+struct Deployments {
+    model_list: Vec<ModelEntry>,
+}
+
+// Keep the full deployment rows, including credentials and buckets omitted by the minimal test router.
+pub(in crate::api) fn state_with_entries(
+    source: &str,
+    env: BTreeMap<String, String>,
+) -> Arc<ServerState> {
+    let settings = ConfigLoader {
+        lookup: env.clone(),
+    }
+    .load(source)
+    .unwrap();
+    let server = state_in(&settings, env);
+    let (models, _) = parse_view::<Deployments>(source).unwrap();
+    let shared = &server.shared;
+    let construction = RouterConstruction::read(&shared.live_secrets.lookup, &shared.environment);
+    let mut parts = RouterParts::from_config(&settings, false, construction);
+    parts.entries = models.model_list;
+    assert!(shared.router.install(ProxyRouter::build(parts).unwrap()));
+    server
 }

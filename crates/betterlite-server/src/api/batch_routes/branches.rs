@@ -155,10 +155,9 @@ async fn by_provider(
     let route = call.route;
     data.shift_remove(PROVIDER);
     data.shift_remove("batch_id");
-    let mut request =
-        route
-            .access
-            .provider_args(&route.server, call.front.principal, provider, data)?;
+    let mut request = route
+        .access
+        .provider_args(call.front.principal, provider, data)?;
     route
         .access
         .unservable(&request, requested, &call.not_found)?;

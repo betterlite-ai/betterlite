@@ -1,6 +1,3 @@
-use betterlite_auth::auth_identity::records::Principal;
-use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
-use betterlite_auth::auth_model_lists::wildcard::ExpansionContext;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::batch_create_route::text_of;
 use betterlite_core::api::batch_read_routes::input::model_read_data;
@@ -12,27 +9,20 @@ use betterlite_core::api::file_credentials::accounting::{
 };
 use betterlite_core::api::file_routing_ids::batch::encode_batch_response_ids;
 use betterlite_core::api::file_routing_ids::routing::get_original_file_id;
-use betterlite_core::api::model_credentials::{apply_team_trusted, prepare_data_with_credentials};
+use betterlite_core::api::model_credentials::prepare_data_with_credentials;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
-use betterlite_core::api::vertex_service_bindings::SLOT;
-use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::batches::records::BatchObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::router_batch_retrieve::BatchRetrieveError;
-use secrecy::ExposeSecret as _;
 
 use super::Call;
-use crate::api::batch_create_route::access::ModelAccess;
 use crate::api::batch_create_route::answer::{hidden_params, split_answer};
 use crate::api::batch_create_route::failure::{detail_error, raised};
 use crate::api::batch_create_route::provider::generic_status;
-use crate::api::batch_list_route::credentials::NoProviders;
-use crate::api::file_content_route::catalog::vertex_fields;
 use crate::api::file_content_route::ports::CatalogSlot as _;
 use crate::api::fine_tuning_routes::ports::TuningError;
 use crate::api::vector_file_resolution::{header_text, last_query_value};
-use crate::state::ServerState;
 
 const PROVIDER: &str = "custom_llm_provider";
 const ROUTER_MISSING: &str = "LLM Router not initialized. Ensure models added to proxy.";
@@ -145,7 +135,7 @@ async fn by_provider(
     let route = call.route;
     let args = route
         .access
-        .provider_args(&route.server, call.front.principal, provider, data)?;
+        .provider_args(call.front.principal, provider, data)?;
     route.access.unservable(&args, requested, &call.not_found)?;
     let read = Box::pin(route.provider.read(&args, provider, None)).await;
     let batch = read.map_err(|error| raised(&error, error.status()))?;
@@ -166,63 +156,4 @@ fn retrieve_error(error: &BatchRetrieveError) -> TuningError {
         | BatchRetrieveError::MissingModel(_) => None,
     };
     raised(error, status)
-}
-
-impl ModelAccess {
-    // Hooks and response headers read the original data even if the provider fails.
-    pub(in crate::api) fn provider_args(
-        &self,
-        server: &ServerState,
-        principal: &Principal,
-        provider: &str,
-        data: &JsonObject,
-    ) -> Result<JsonObject, TuningError> {
-        let mut args = data.clone();
-        args.shift_remove(SLOT);
-        if provider == "vertex_ai" {
-            // Only an authorized catalog result can supply the deployment id.
-            let mut selected = JsonObject::new();
-            self.apply_team(&mut selected, principal, provider)?;
-            if let Some(Json::Text(id)) = selected.get(SLOT) {
-                let mut fields = vertex_fields(&server.shared, id).map_err(TuningError::Proxy)?;
-                fields.shift_remove("model");
-                for key in [
-                    "api_base",
-                    "vertex_project",
-                    "vertex_location",
-                    "vertex_credentials",
-                ] {
-                    args.shift_remove(key);
-                }
-                let _snapshot = prepare_data_with_credentials(&mut args, &fields, None, false);
-            }
-        } else {
-            self.team_options(&mut args, principal, provider)?;
-        }
-        Ok(args)
-    }
-
-    fn team_options(
-        &self,
-        args: &mut JsonObject,
-        principal: &Principal,
-        provider: &str,
-    ) -> Result<(), TuningError> {
-        let snapshot = CredentialSnapshot::new(Vec::new());
-        let expansion = ExpansionContext {
-            providers: &NoProviders,
-            credentials: &snapshot,
-            deployments: None,
-        };
-        let catalog = self.catalog.current();
-        let trusted = apply_team_trusted(args, catalog.as_deref(), principal, provider, &expansion)
-            .map_err(|error| raised(&error, None))?;
-        if let Some(key) = trusted.and_then(|mut pins| pins.values.remove("api_key")) {
-            args.insert(
-                "api_key".to_owned(),
-                Json::Text(key.expose_secret().to_owned()),
-            );
-        }
-        Ok(())
-    }
 }

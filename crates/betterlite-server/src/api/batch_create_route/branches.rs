@@ -179,9 +179,7 @@ async fn by_provider(
     provider: &str,
 ) -> Result<BatchObject, TuningError> {
     let route = call.route;
-    let args = route
-        .access
-        .provider_args(&route.server, call.principal, provider, data)?;
+    let args = route.access.provider_args(call.principal, provider, data)?;
     let message = format!(
         "No such File object: {}",
         text_of(data, "input_file_id").unwrap_or_default()
