@@ -710,9 +710,8 @@ class TestMetadata:
                     target.reset()
                 assert target.model_names == ({"red", "blue"} if include_inactive else {"red"})
             assert self.router.model_list == self.peer.model_list
-            (info,) = self.listed("red")
-            assert self.listed() == self.listed("nick") * 2 == [info, info]
-            assert info == self.router.model_list[0]["model_info"]
+            info = self.router.model_list[0]["model_info"]
+            assert self.listed() == self.listed("red") * 2 == self.listed("nick") * 2 == [info] * 2
             assert (info["id"], info[ENV]) == ("dev", ["development"])
             assert info["blocked"] is False
             assert "team_id" not in info
@@ -883,10 +882,14 @@ class TestMetadata:
         assert self.router.upsert_deployment(ours) is self.peer.upsert_deployment(theirs) is None
         assert self.listed() == shadowed == [self.listed("red")[0]] * 3
 
-    def test_settings_price_upsert(self) -> None:
+    @pytest.mark.parametrize("tags", [{}, {"aws_session_tags": ({"Key": "env", "Value": "dev"},)}])
+    def test_settings_price_upsert(self, tags: dict[str, tuple[Row]]) -> None:
         key, price = "input_cost_per_token", 0.002
-        self.blue["litellm_params"] = {**PARAMS, key: 0.001}
+        params = catalog.LiteLLM_Params.model_validate({**PARAMS, key: 0.001, **tags})
+        self.blue["litellm_params"] = params.model_dump(mode="json", exclude_none=True)
         self.load(self.blue, model_group_alias={"nick": "blue"})
+        assert (self.indexed("other")[0].litellm_params != params) == bool(tags)
+        self.blue["litellm_params"] = params.model_dump(exclude_none=True)
         self.blue["model_info"] = {"id": "other", key: price}
         self.upsert(self.blue, changed=True)
         assert self.indexed("other")[0].model_info.model_dump()[key] == price
@@ -895,10 +898,8 @@ class TestMetadata:
 
     @pytest.mark.parametrize("remove", [False, True])
     def test_settings_env_upsert(self, shadowed: list[Row], *, remove: bool) -> None:
-        row = entry("red", id="r")
-        if remove:
-            row["model_info"] = {"id": "r"}
-        self.upsert(row, changed=remove)
+        plain: Row = {**self.red, "model_info": {"id": "r"}}
+        self.upsert(plain if remove else entry("red", id="r"), changed=remove)
         assert (ENV in self.indexed("r")[0].model_info.model_dump()) != remove
         (alias,) = self.listed("pool")
         assert (ENV in alias) != remove
@@ -921,8 +922,7 @@ class TestMetadata:
     @pytest.mark.parametrize("replace", [False, True])
     def test_settings_reuse_id(self, *, replace: bool) -> None:
         router, reference = self.load(self.red, self.blue)
-        new = cases.deployment("red", "dev", {}, **PARAMS)
-        data = new.model_dump(exclude_none=True)
+        data = (new := cases.deployment("red", "dev", {}, **PARAMS)).model_dump(exclude_none=True)
         if replace:
             for target in (router, reference):
                 target.set_model_list([deepcopy(data)])
