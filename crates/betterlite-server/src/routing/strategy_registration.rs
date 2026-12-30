@@ -6,7 +6,7 @@ mod startup;
 mod tests;
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use arc_swap::ArcSwap;
 use betterlite_router::bandit_math::sampler::QualitySampler;
@@ -33,7 +33,6 @@ use crate::state::ServerState;
 // the one router's strategy registries; the state is weak because Shared holds this registration
 pub struct LiveStrategies {
     pub registration: StrategyRegistration<RouterRouteEmbedder>,
-    state: Weak<ServerState>,
     runtime: Handle,
     tasks: TaskTracker,
     persistence: Persistence,
@@ -61,7 +60,6 @@ fn live_strategies(state: &Arc<ServerState>, tasks: TaskTracker) -> LiveStrategi
             published: ArcSwap::from_pointee(Registries::default()),
             writes: Mutex::new(()),
         },
-        state: Arc::downgrade(state),
         runtime: Handle::current(),
         tasks,
         persistence: Persistence::default(),

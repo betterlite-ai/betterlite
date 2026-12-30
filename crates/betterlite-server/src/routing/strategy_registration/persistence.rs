@@ -98,7 +98,7 @@ impl LiveStrategies {
     }
 
     async fn reconcile_services(&self) -> Result<(), AdaptivePersistenceError> {
-        let Some(state) = self.state.upgrade() else {
+        let Some(state) = self.registration.ports.embedder.state.upgrade() else {
             return Ok(());
         };
         let published = self.registration.published.load_full();
