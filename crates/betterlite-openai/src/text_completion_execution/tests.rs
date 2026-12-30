@@ -30,7 +30,7 @@ use tracing::subscriber::with_default;
 
 use super::catalog::{CompletionCatalog, CompletionRoute, route_for};
 use super::failure::{CompletionFailure, exception_text, wrapped_failure};
-use super::http::{HttpCompletionConstructor, HttpCompletionSdk, UpstreamFacts};
+use super::http::{HttpCompletionConstructor, HttpCompletionSdk, UpstreamFacts, prepare_stream};
 use super::log::TracingCompletionLog;
 use super::transport_request;
 use super::{CompletionCallAnswer, CompletionExecutor, CompletionSend, status_failure};
@@ -48,6 +48,8 @@ use crate::text_completion_transport::sdk::{
 use betterlite_http::client_kind::ClientKind;
 
 mod hosted;
+mod logging;
+mod protected_headers;
 
 fn deployment(model: &str) -> ChatDeployment {
     let listed = ModelDeployment {
@@ -807,6 +809,7 @@ async fn a_buffered_completion_keeps_the_provider_headers() {
     let CompletionCallAnswer::Buffered(buffered) = answer else {
         panic!("a buffered request never streams");
     };
+    assert!(!buffered.upstream_time.is_zero());
     assert_eq!(
         buffered
             .upstream_headers
@@ -928,4 +931,68 @@ fn completion_executor_follows_a_swapped_cost_map() {
     store.store(text_map("second-text-model"));
     assert_eq!(executor.endpoint(&second), CompletionEndpoint::Text);
     assert_eq!(executor.endpoint(&first), CompletionEndpoint::Text);
+}
+
+#[rstest]
+#[case::exact_count(256, 1, false)]
+#[case::over_count(257, 1, true)]
+#[case::exact_bytes(1, 0x0001_0000, false)]
+#[case::over_bytes(1, 0x0001_0001, true)]
+#[tokio::test]
+async fn list_limits_before_conversion(
+    #[values("allowed_openai_params", "additional_drop_params")] key: &str,
+    #[case] count: usize,
+    #[case] size: usize,
+    #[case] oversized: bool,
+) {
+    let mut request = completion(r#""hi""#);
+    // Construct this after parsing so only the conversion to Params hits the recursion limit.
+    let nested = (0_u8..128).fold(Value::Null, |value, _| Value::Array(vec![value]));
+    request.passthrough.insert("extra_body".to_owned(), nested);
+    let items = vec![Value::String("x".repeat(size)); count];
+    request
+        .passthrough
+        .insert(key.to_owned(), Value::Array(items));
+    let target = deployment("openai/gpt-3.5-turbo-instruct");
+    let error = executor()
+        .text_transport(&target, &request, false, &Settings::default())
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.status, 400);
+    if oversized {
+        assert_eq!(
+            error.message,
+            format!("{key} exceeds 256 entries or 64 KiB")
+        );
+    } else {
+        assert!(error.message.contains("recursion limit"), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn routed_stream_requires_success() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let executor = executor();
+    let mut deployment = deployment("openai/gpt-3.5-turbo-instruct");
+    deployment.api_base = format!("http://{address}/v1");
+    let input = completion(r#""hi""#);
+    let request = executor
+        .text_transport(&deployment, &input, true, &Settings::default())
+        .await
+        .unwrap();
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
+    let send = CompletionSend {
+        deployment: &deployment,
+        request,
+        streamed: true,
+        redactor: &redactor,
+        logger: &mut TracingCompletionLog,
+    };
+    let pending = prepare_stream(&executor, send).unwrap();
+    let reply = "HTTP/1.1 304 Not Modified\r\nconnection: close\r\n\r\n";
+    let (result, _head) = tokio::join!(pending, serve(&listener, reply));
+    let failure = result.err().unwrap();
+    assert!(failure.to_string().contains("304"));
 }
