@@ -23,7 +23,7 @@ use betterlite_router::deployment_model_info::metadata::{
 use futures_util::FutureExt as _;
 
 use super::construction::RouterCosts;
-use super::parameters::hosted;
+use super::parameters::{hosted, hosted_catalog};
 use super::router::ProxyRouter;
 use live_snapshot::LiveCostSnapshot;
 use record::{RecordTables, full_model_info};
@@ -219,9 +219,11 @@ async fn router_model_info(
         api_base: None,
         api_key: None,
     };
+    let retained;
     let mut resolution = router.lookup.resolution(&costs.providers);
     if hosted(model, custom_llm_provider) {
-        resolution.catalog = &costs.snapshot.catalog;
+        retained = hosted_catalog(&costs.snapshot.catalog, &costs.history, model);
+        resolution.catalog = retained.as_ref().unwrap_or(&costs.snapshot.catalog);
     }
     let static_cost = snapshot.entries.as_deref().unwrap_or(&costs.map.entries);
     let tables = ModelInfoTables {

@@ -33,7 +33,7 @@ use super::construction::{
 };
 use super::error::ProxyRouterError;
 use super::model_info::{RouterMetadata, RouterModelInfo, live_snapshot::LiveCostSnapshot};
-use super::parameters::{hosted, provider_catalog, refresh_name};
+use super::parameters::{hosted, pricing_input, provider_catalog, refresh_name};
 use super::router::ProxyRouter;
 use super::{Deployment, backend_cost_map_keys, memberships, text};
 
@@ -61,6 +61,7 @@ struct Registration<'call, 'router> {
     state: Mutex<(&'call mut Replay<'router>, Vec<String>)>,
     lookup: &'call RouterModelInfo<'call, 'call>,
     provider: Option<&'call str>,
+    declared: Option<&'call str>,
 }
 
 impl ModelInfoLookup for Registration<'_, '_> {
@@ -72,7 +73,7 @@ impl ModelInfoLookup for Registration<'_, '_> {
     ) -> impl Future<Output = Option<JsonObject>> + Send {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let lookup = RouterModelInfo {
-            resolution: &state.0.resolution(model, None),
+            resolution: &state.0.resolution(model, self.declared),
             ..*self.lookup
         };
         let read = lookup.get_model_info(model, model_cost, keys);
@@ -192,6 +193,10 @@ async fn rebuild(
             ignore_invalid_deployments: true,
         };
         retry(Arc::make_mut(catalog), &mut construction).await?;
+        // Every retry registers before reapply prices the first served deployment.
+        let vertex = &view.snapshot.cost_map.vertex;
+        let learned = memberships(&router.costs().history, registry, catalog, vertex);
+        view.providers = provider_catalog(&view.snapshot.catalog, &learned);
     }
     reapply(registry, &environment, catalog, &pricing, &mut view).await
 }
@@ -204,17 +209,19 @@ async fn replay_price(
     view: &mut Replay<'_>,
 ) -> Result<(), DeploymentPricingError<NoFetchError>> {
     let target = Deployment::read(&spec.litellm_params, &spec.model_info)?.target;
-    // BackendSource otherwise folds the declaration into both backend names before lookup.
-    let mut params = spec.litellm_params.clone();
-    params.shift_remove("custom_llm_provider");
-    let declared = target.custom_llm_provider.map(str::to_owned);
-    let lookup = RouterModelInfo {
-        resolution: &view.resolution(target.model, target.custom_llm_provider),
-        metadata: &declared.map_or(RouterMetadata::CostMapOnly, RouterMetadata::Declared),
-        ..*environment.lookup
+    let (params, metadata) = pricing_input(&spec.litellm_params, target.custom_llm_provider);
+    let lookup = Registration {
+        state: Mutex::new((&mut *view, Vec::new())),
+        lookup: &RouterModelInfo {
+            metadata: &metadata,
+            ..*environment.lookup
+        },
+        provider: None,
+        declared: target.custom_llm_provider,
     };
     let payload =
         deployment_cost_payload(&params, &spec.model_info, registry, &lookup, pricing).await?;
+    drop(lookup);
     let mut keys = backend_cost_map_keys(target.model, target.custom_llm_provider);
     keys.reverse();
     keys.extend(target.model_id.map(str::to_owned));
@@ -223,6 +230,7 @@ async fn replay_price(
             state: Mutex::new((view, keys)),
             lookup: environment.lookup,
             provider: text(&payload, "litellm_provider"),
+            declared: None,
         },
         fetcher: environment.fetcher,
         generalizations: environment.generalizations,
