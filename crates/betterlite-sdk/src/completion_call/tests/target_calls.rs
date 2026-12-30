@@ -2,12 +2,13 @@ use std::error::Error as _;
 use std::time::Duration;
 
 use betterlite_core::dispatch::error::DispatchError;
+use betterlite_core::mock::chat::Rates;
 use betterlite_error::error::class_message;
 use betterlite_http::error::HttpError;
 use betterlite_models::billed_tokens::BilledTokenError;
 use betterlite_models::decisions::Json;
-use betterlite_models::price_lookup::PriceRecord;
-use betterlite_models::source::CatalogStore;
+use betterlite_models::request_pricing::register::CustomPricingRequest;
+use betterlite_models::{price_fields::PriceFields, source::CatalogStore};
 use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError;
 use betterlite_streaming::provider_chunk_decode::wrapper::WrapperError;
 use betterlite_streaming::stream_chunk_shaping::records::{
@@ -31,13 +32,13 @@ use crate::completion_request::call::{
     MockCall, ModelListCall, PreparedCall, PreparedCompletion, PreparedTimeout,
     PreparedTimeoutPhases,
 };
+use crate::completion_request::ports::{PricingRegistration as _, RetainedPricing};
 
 fn streaming_call() -> PreparedCall {
     let mut call = prepared_call("gpt-4o");
     call.stream = true;
     call
 }
-
 #[tokio::test]
 async fn target_dispatch_returns_the_finished_response() {
     let harness = Harness::new();
@@ -57,7 +58,6 @@ async fn target_dispatch_returns_the_finished_response() {
     assert!(!seen[0].stream);
     assert_eq!(seen[0].model.as_deref(), Some("gpt-4o"));
 }
-
 #[tokio::test]
 async fn target_stream_call_returns_the_chat_stream() {
     let harness = Harness::new();
@@ -85,7 +85,6 @@ async fn target_stream_call_returns_the_chat_stream() {
     );
     assert!(harness.chat.seen()[0].stream);
 }
-
 #[tokio::test]
 async fn target_unknown_model_fails_as_a_bad_request() {
     let harness = Harness::new();
@@ -97,17 +96,13 @@ async fn target_unknown_model_fails_as_a_bad_request() {
     assert_eq!(class_name(&error.class), "BadRequestError");
     assert_eq!(class_status(&error.class), Some(400));
 }
-
 #[tokio::test]
 async fn target_model_list_skips_a_failed_deployment() {
     let harness = Harness::new();
     let target = harness.target();
     let deployments = vec![
-        JsonObject::from([(
-            String::from("model"),
-            Json::Text(String::from("missing-model")),
-        )]),
-        JsonObject::from([(String::from("model"), Json::Text(String::from("gpt-4o")))]),
+        JsonObject::from([(String::from("model"), json(r#""missing-model""#))]),
+        JsonObject::from([(String::from("model"), json(r#""gpt-4o""#))]),
     ];
     let call = ModelListCall {
         deployments,
@@ -119,12 +114,8 @@ async fn target_model_list_skips_a_failed_deployment() {
     let Some(answer) = body_text(&outcome) else {
         panic!("the second deployment answers");
     };
-    assert_eq!(
-        dig(answer, &["id"]),
-        Some(&Json::Text(String::from("chatcmpl-1")))
-    );
+    assert_eq!(dig(answer, &["id"]), Some(&json(r#""chatcmpl-1""#)));
 }
-
 #[tokio::test]
 async fn target_model_list_without_an_answer_names_the_failure() {
     let harness = Harness::new();
@@ -143,13 +134,11 @@ async fn target_model_list_without_an_answer_names_the_failure() {
     assert!(matches!(&error, CompletionCallError::Call(_)));
     assert!(error.to_string().contains("missing-model"));
 }
-
 #[tokio::test]
 async fn target_model_list_at_the_deployment_cap_runs_the_race() {
     let harness = Harness::new();
     let target = harness.target();
-    let deployment =
-        JsonObject::from([(String::from("model"), Json::Text(String::from("gpt-4o")))]);
+    let deployment = JsonObject::from([(String::from("model"), json(r#""gpt-4o""#))]);
     let deployments = vec![deployment; MAX_MODEL_LIST_DEPLOYMENTS];
     let call = ModelListCall {
         deployments,
@@ -160,14 +149,12 @@ async fn target_model_list_at_the_deployment_cap_runs_the_race() {
         .unwrap();
     assert!(body_text(&outcome).is_some());
 }
-
 #[tokio::test]
 async fn target_model_list_over_the_deployment_cap_is_refused() {
     let harness = Harness::new();
     let target = harness.target();
     let too_many = MAX_MODEL_LIST_DEPLOYMENTS.saturating_add(1);
-    let deployment =
-        JsonObject::from([(String::from("model"), Json::Text(String::from("gpt-4o")))]);
+    let deployment = JsonObject::from([(String::from("model"), json(r#""gpt-4o""#))]);
     let deployments = vec![deployment; too_many];
     let call = ModelListCall {
         deployments,
@@ -185,7 +172,6 @@ async fn target_model_list_over_the_deployment_cap_is_refused() {
     let mapped = into_call_error(&error, "gpt-4o", "", &target.redactor);
     assert_eq!(class_status(&mapped.class), Some(400));
 }
-
 async fn run_prepared(
     mut call: PreparedCall,
     kwargs: RequestMap,
@@ -202,7 +188,6 @@ async fn run_prepared(
     };
     Box::pin(target.run(PreparedCompletion::Mock(mock), &target, acompletion, None)).await
 }
-
 #[tokio::test]
 async fn target_mock_answers_from_the_mock_response() {
     let kwargs = request(r#"{"mock_response":"hi"}"#);
@@ -217,7 +202,6 @@ async fn target_mock_answers_from_the_mock_response() {
         Some(Json::Number(number)) if number.as_u64() == Some(1_700_000_000)
     ));
 }
-
 async fn mock_error(kwargs: RequestMap) -> (CompletionCallError, String) {
     let error = Box::pin(run_prepared(streaming_call(), kwargs, false))
         .await
@@ -226,7 +210,6 @@ async fn mock_error(kwargs: RequestMap) -> (CompletionCallError, String) {
     assert_eq!(class_status(&failure.class), Some(400));
     (error, class_message(&failure.class))
 }
-
 #[rstest]
 #[case::response("mock_response")]
 #[case::tool_calls("mock_tool_calls")]
@@ -237,7 +220,6 @@ async fn malformed_mock_names_the_argument(#[case] field: &str) {
     assert!(error.source().unwrap().is::<serde_json::Error>());
     assert!(message.contains(field));
 }
-
 #[tokio::test]
 async fn target_mock_stream_is_a_chat_stream() {
     let kwargs = request(r#"{"mock_response":"hello"}"#);
@@ -251,14 +233,12 @@ async fn target_mock_stream_is_a_chat_stream() {
     };
     assert_eq!(chunks.len(), 2, "five characters in three-character deltas");
 }
-
 fn supplied_request(chunk: Json) -> RequestMap {
     let mut call =
         request(r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"stream":true}"#);
     call.insert(String::from("mock_response"), Json::List(vec![chunk]));
     call
 }
-
 async fn call_mock(
     harness: &Harness,
     call: RequestMap,
@@ -270,7 +250,6 @@ async fn call_mock(
         harness.async_target().call(call, None).await
     }
 }
-
 fn sentinel_request() -> RequestMap {
     let mut call = supplied_request(json(
         r#"{
@@ -282,16 +261,13 @@ fn sentinel_request() -> RequestMap {
     call.insert(String::from("n"), json("2"));
     call
 }
-
 fn include_usage(call: &mut RequestMap) {
     let options = json(r#"{"include_usage":true}"#);
     call.insert("stream_options".to_owned(), options);
 }
-
 const BOTH: &str =
     r#""prompt_tokens_details":{"web_search_requests":2,"google_maps_grounding_requests":2}"#;
 const SEARCH_USAGE: &str = r#""server_tool_use":{"web_search_requests":2}"#;
-
 #[rstest]
 #[case::one_hour_writes("claude-sonnet-4-5",
     r#""prompt_tokens_details":{"cache_write_tokens":80,"cache_creation_token_details":{"ephemeral_1h_input_tokens":80}}"#, 555, 6)]
@@ -329,29 +305,42 @@ async fn supplied_cache_breakdown(
     let chunks = mock_chunks(harness.target().call(call, None).await.unwrap());
     check_cost(&chunks[2], amount, scale);
 }
-
 fn check_cost(chunk: &StreamChunk, amount: i64, scale: u32) {
     let usage = chunk.usage.as_ref().unwrap();
     let cost = resolve_provider_reported_cost(usage.cost.as_ref().unwrap());
     assert_eq!(cost, Some(Decimal::new(amount, scale)));
 }
-
 const GROQ_TOOLS: &str =
     r#"{"server_tool_use":{"web_search_requests":2,"browser_open_requests":3}}"#;
 const GROQ_PROMPT: &str = r#"{"server_tool_use":{"browser_open_requests":3},"prompt_tokens_details":{"web_search_requests":0}}"#;
+const CITED: &str = r#"{"annotations":[{"type":"url_citation"}]}"#;
+const GROUNDED: &str =
+    r#"{"prompt_tokens_details":{"web_search_requests":2,"google_maps_grounding_requests":2}}"#;
 const MAPS: &str = r#"{"prompt_tokens_details":{"google_maps_grounding_requests":2}}"#;
 #[rstest]
-#[case::groq("groq/openai/gpt-oss-120b", GROQ_TOOLS, 13)]
-#[case::groq_prompt("groq/openai/gpt-oss-120b", GROQ_PROMPT, 3)]
-#[case::vertex_maps("vertex_ai/claude-opus-4-5", MAPS, 25)]
-fn supplied_tool_fees(#[case] model: &str, #[case] tools: &str, #[case] cost: i64) {
-    let first = serde_json::from_str(&format!(r#"{{"model":"{model}"}}"#)).unwrap();
+#[case::groq("groq/openai/gpt-oss-120b", GROQ_TOOLS, "{}", "{}", Some(13))]
+#[case::groq_prompt("groq/openai/gpt-oss-120b", GROQ_PROMPT, "{}", "{}", Some(3))]
+#[case::vertex_maps("vertex_ai/claude-opus-4-5", MAPS, "{}", "{}", Some(25))]
+#[case::preview_count("gpt-4o-search-preview", GROQ_TOOLS, "{}", "{}", Some(25))]
+#[case::preview_cited("gpt-4o-search-preview", "{}", CITED, "{}", Some(25))]
+#[case::preview_unsearched("gpt-4o-search-preview", "{}", "{}", "{}", None)]
+#[case::grounding_overrides("gemini/gemini-2.5-flash", GROUNDED, "{}", r#"{"search_context_cost_per_query":{"search_context_size_medium":0.4},"google_maps_grounding_cost_per_query":0.3}"#, Some(700))]
+#[case::grounding_catalog("gemini/gemini-2.5-flash", GROUNDED, "{}", "{}", Some(60))]
+fn supplied_tool_fees(
+    #[case] model: &str,
+    #[case] tools: &str,
+    #[case] delta: &str,
+    #[case] rates: &str,
+    #[case] cost: Option<i64>,
+) {
+    let chunk = format!(r#"{{"model":"{model}","choices":[{{"index":0,"delta":{delta}}}]}}"#);
+    let first = serde_json::from_str(&chunk).unwrap();
     let mut usage = serde_json::from_str(tools).unwrap();
-    let rates = (None, PriceRecord::new(), None);
-    mock_pricing::price(&mut usage, &first, &CatalogStore::bundled(), rates).unwrap();
-    assert_eq!(usage.cost, Some(Decimal::new(cost, 3)));
+    let overrides: PriceFields = serde_json::from_str(rates).unwrap();
+    let store = CatalogStore::bundled();
+    mock_pricing::price(&mut usage, &first, &store, Rates::default(), &overrides).unwrap();
+    assert_eq!(usage.cost, cost.map(|amount| Decimal::new(amount, 3)));
 }
-
 #[tokio::test]
 async fn supplied_stream_keeps_the_delta_and_adds_stop() {
     let mut harness = Harness::new();
@@ -388,7 +377,6 @@ async fn supplied_stream_keeps_the_delta_and_adds_stop() {
     assert!(chunks.iter().all(|chunk| chunk.model == "gpt-4o"));
     assert!(harness.chat.seen().is_empty());
 }
-
 fn mock_chunks(outcome: CallOutcome) -> Vec<StreamChunk> {
     let CallOutcome::ChatStream(stream) = outcome else {
         panic!("expected a mock stream");
@@ -402,7 +390,6 @@ fn mock_chunks(outcome: CallOutcome) -> Vec<StreamChunk> {
         && chunk.object == "chat.completion.chunk"));
     chunks
 }
-
 #[tokio::test]
 async fn finished_mock_has_no_second_finish() {
     let harness = Harness::new();
@@ -426,7 +413,6 @@ async fn finished_mock_has_no_second_finish() {
     let finish = &chunks[0].choices[0];
     assert_eq!(finish.finish_reason.as_deref(), Some("length"));
 }
-
 #[test]
 fn pricing_error_keeps_its_source() {
     let error = CompletionCallError::from(BilledTokenError::Overflow);
@@ -435,7 +421,6 @@ fn pricing_error_keeps_its_source() {
     assert_eq!(class_status(&failure.class), Some(400));
     assert!(class_message(&failure.class).contains("billed token arithmetic overflowed"));
 }
-
 #[rstest]
 #[tokio::test]
 async fn supplied_finish_has_final_hidden_cost(#[values(true, false)] sync: bool) {
@@ -463,7 +448,6 @@ async fn supplied_finish_has_final_hidden_cost(#[values(true, false)] sync: bool
     };
     assert_eq!(details["text_tokens"].as_i64(), Some(13));
 }
-
 #[rstest]
 #[tokio::test]
 async fn empty_delta_still_closes_without_usage(#[values(true, false)] sync: bool) {
@@ -476,7 +460,6 @@ async fn empty_delta_still_closes_without_usage(#[values(true, false)] sync: boo
     assert_eq!(chunks[1].choices, [StreamChoice::default()]);
     assert!(chunks[1].usage.is_none());
 }
-
 fn usage_request(choices: &str) -> RequestMap {
     let mut call = supplied_request(json(&format!(
         r#"{{"object":"chat.completion.chunk","id":"sample","choices":{choices},
@@ -485,7 +468,6 @@ fn usage_request(choices: &str) -> RequestMap {
     include_usage(&mut call);
     call
 }
-
 #[tokio::test]
 async fn supplied_usage_moves_to_the_last_chunk() {
     let harness = Harness::new();
@@ -506,7 +488,6 @@ async fn supplied_usage_moves_to_the_last_chunk() {
     assert!(!asynchronous[0].hidden_params.contains_key("usage"));
     assert_eq!(asynchronous[2].usage.as_ref(), Some(usage));
 }
-
 #[tokio::test]
 async fn supplied_finish_error_names_the_cause() {
     let kwargs = supplied_request(json(
@@ -522,7 +503,6 @@ async fn supplied_finish_error_names_the_cause() {
     ));
     assert!(message.contains("finish_reason: error"));
 }
-
 #[tokio::test]
 async fn usage_alone_is_suppressed_until_the_end() {
     let harness = Harness::new();
@@ -532,9 +512,49 @@ async fn usage_alone_is_suppressed_until_the_end() {
     assert_eq!(chunks[0].choices[0].finish_reason.as_deref(), Some("stop"));
     assert_eq!(chunks[1].usage.as_ref().unwrap().total_tokens, 34);
 }
-
+const PAIR: &str = r#""input_cost_per_token":0.1,"output_cost_per_token":0.2"#;
+const EAST: &str = r#""metadata":{"model_info":{"id":"east"}}"#;
+const TIER: &str = r#""tiered_pricing":[{"range":[0,100],"input_cost_per_token":0.5,"output_cost_per_token":0.7,"name":"standard"}]"#;
+#[rstest]
+#[case::direct(&[PAIR], &[], 56, 1)]
+#[case::router_isolated(&[PAIR, EAST], &[], 175, 6)]
+#[case::router_retained(&[PAIR, EAST], &[EAST], 56, 1)]
+#[case::unpriced_deployment(&[PAIR], &[EAST, r#""model_info":{"search_context_cost_per_query":{"search_context_size_medium":0.5}}"#], 56, 1)]
+#[case::deployment_tier(&[], &[EAST, r#""model_info":{"tiered_pricing":[{"range":[0,100],"input_cost_per_token":0.5,"output_cost_per_token":0.7}]}"#], 259, 1)]
+#[case::lone_rate_tier(&[], &[r#""input_cost_per_token":0.1"#, TIER], 175, 6)]
+#[case::pair_tier(&[], &[PAIR, TIER], 259, 1)]
+#[tokio::test]
+async fn retained_prices_follow_the_billed_entry(
+    #[case] earlier: &[&str],
+    #[case] billed: &[&str],
+    #[case] amount: i64,
+    #[case] scale: u32,
+) {
+    let object = |parts: &[&str]| request(&format!("{{{}}}", parts.join(",")));
+    let (pricing, kwargs) = (RetainedPricing::default(), object(earlier));
+    let registration = CustomPricingRequest {
+        model: "gpt-4o",
+        custom_llm_provider: "openai",
+        kwargs: &kwargs,
+        model_info: None,
+    };
+    let registered = pricing.register_custom_pricing(&registration);
+    registered.await.unwrap();
+    let mut call = prepared_call("gpt-4o");
+    call.kwargs = object(billed);
+    let mock = MockCall {
+        call,
+        acompletion: false,
+        mock_delay: None,
+        prompt_tokens: Some(42),
+    };
+    let first = serde_json::from_str(r#"{"id":"sample","model":"gpt-4o","choices":[{"index":0,"delta":{"content":"litellm.RateLimitError"}}]}"#).unwrap();
+    let billing = mock_pricing::bill_usage(vec![first], &mock, false, &pricing);
+    let usage = billing.await.unwrap().unwrap();
+    let cost = resolve_provider_reported_cost(usage.cost.as_ref().unwrap());
+    assert_eq!(cost, Some(Decimal::new(amount, scale)));
+}
 const MODEL_RATES: &str = r#"{"model_info":{"input_cost_per_token":1,"output_cost_per_token":2}}"#;
-
 #[rstest]
 #[case::catalog("{}", 175, 6)]
 #[case::input_only(r#"{"input_cost_per_token":0.1}"#, 175, 6)]
@@ -568,7 +588,6 @@ async fn admission_count_prices_the_supplied_delta(
     assert_eq!(usage.total_tokens, 49);
     check_cost(&chunks[2], amount, scale);
 }
-
 #[tokio::test]
 async fn generated_chunks_use_the_resolved_provider() {
     let mut harness = Harness::new();
@@ -591,7 +610,6 @@ async fn generated_chunks_use_the_resolved_provider() {
             && hidden["model_id"] == JsonValue::Null
     }));
 }
-
 #[tokio::test]
 async fn mock_without_id_uses_target_ids() {
     let harness = Harness::new();
@@ -607,7 +625,6 @@ async fn mock_without_id_uses_target_ids() {
     assert_eq!(chunks.len(), 2);
     assert!(chunks.iter().all(|chunk| chunk.id == "chatcmpl-call-1"));
 }
-
 #[rstest]
 #[tokio::test]
 async fn usage_rebuilds_the_delta_with_provider(#[values(true, false)] sync: bool) {
@@ -635,7 +652,6 @@ async fn usage_rebuilds_the_delta_with_provider(#[values(true, false)] sync: boo
             && hidden["custom_llm_provider"].as_str() == Some("anthropic")
     }));
 }
-
 #[tokio::test]
 async fn stripped_metadata_and_reported_cost_survive() {
     let harness = Harness::new();
@@ -658,7 +674,6 @@ async fn stripped_metadata_and_reported_cost_survive() {
     assert_eq!(chunks[1].choices[0].finish_reason.as_deref(), Some("stop"));
     check_cost(&chunks[2], 25, 2);
 }
-
 #[tokio::test]
 async fn priority_tier_is_priced_and_stamped() {
     let harness = Harness::new();
@@ -677,7 +692,6 @@ async fn priority_tier_is_priced_and_stamped() {
     assert_eq!(chunks[2].extra["service_tier"].as_str(), Some("priority"));
     check_cost(&chunks[2], 51, 6);
 }
-
 #[tokio::test]
 async fn supplied_reasoning_follows_the_merge_setting() {
     let harness = Harness::new();
@@ -699,7 +713,6 @@ async fn supplied_reasoning_follows_the_merge_setting() {
     assert_eq!(delta.content.as_deref(), Some("<think>think"));
     assert_eq!(delta.reasoning_content, None);
 }
-
 #[rstest]
 #[tokio::test]
 async fn supplied_chunk_byte_limit_is_inclusive(
@@ -721,13 +734,11 @@ async fn supplied_chunk_byte_limit_is_inclusive(
     assert_eq!(class_status(&error.class), Some(400));
     assert!(class_message(&error.class).contains("byte limit"));
 }
-
 fn tier_bytes(bytes: usize) -> Json {
     let empty = r#"[{"input_cost_per_token":""}]"#;
     let rate = "0".repeat(bytes.checked_sub(empty.len()).unwrap());
     json(&format!(r#"[{{"input_cost_per_token":"{rate}"}}]"#))
 }
-
 #[rstest]
 #[case::count(Json::List(vec![json("{}"); 128]), Json::List(vec![json("{}"); 129]), 100_000)]
 #[case::bytes(tier_bytes(0x0001_0000), tier_bytes(0x0001_0001), 100_000)]
@@ -753,14 +764,12 @@ fn mock_tier_limits_are_inclusive(
     let error = validate(over).unwrap_err();
     assert!(error.to_string().contains("mock_response byte limit"));
 }
-
 fn many_choices(count: usize) -> RequestMap {
     let mut fields = request(r#"{"id":"sample","object":"chat.completion.chunk"}"#);
     let choice = json(r#"{"delta":{"content":"hi"}}"#);
     fields.insert(String::from("choices"), Json::List(vec![choice; count]));
     supplied_request(Json::Object(fields))
 }
-
 #[rstest]
 #[tokio::test]
 async fn supplied_chunk_choice_limit_is_inclusive(#[values(true, false)] sync: bool) {
@@ -775,7 +784,6 @@ async fn supplied_chunk_choice_limit_is_inclusive(#[values(true, false)] sync: b
     assert_eq!(class_status(&error.class), Some(400));
     assert!(class_message(&error.class).contains("129 choices"));
 }
-
 #[rstest]
 #[case::choices(129, 100_000, "129 choices")]
 #[case::outer_choices(129, 8, "129 choices")]
@@ -805,7 +813,6 @@ async fn oversized_mock_precedes_preparation(
     assert_eq!(class_status(&error.class), Some(400));
     assert!(class_message(&error.class).contains(message));
 }
-
 #[tokio::test]
 async fn mapping_mock_returns_the_finished_mapping() {
     let harness = Harness::new();
@@ -816,7 +823,6 @@ async fn mapping_mock_returns_the_finished_mapping() {
     let result = harness.target().call(call, None).await.unwrap();
     assert_eq!(body_text(&result), Some(&expected));
 }
-
 #[rstest]
 #[tokio::test]
 async fn nonstream_mapping_uses_the_mock_decoder(#[values(true, false)] sync: bool) {
@@ -835,7 +841,6 @@ async fn nonstream_mapping_uses_the_mock_decoder(#[values(true, false)] sync: bo
     assert_eq!(dig(answer, &["object"]), Some(&object));
     assert!(answer_choices(answer).is_empty());
 }
-
 #[tokio::test]
 async fn finished_response_is_not_a_stream_mock() {
     let harness = Harness::new();
@@ -849,7 +854,6 @@ async fn finished_response_is_not_a_stream_mock() {
     let error = harness.target().call(call, None).await.unwrap_err();
     assert_eq!(class_status(&error.class), Some(400));
 }
-
 #[tokio::test]
 async fn streaming_text_sentinel_is_still_rate_limited() {
     let harness = Harness::new();
@@ -859,7 +863,6 @@ async fn streaming_text_sentinel_is_still_rate_limited() {
     let error = harness.target().call(call, None).await.unwrap_err();
     assert_eq!(class_status(&error.class), Some(429));
 }
-
 #[tokio::test]
 async fn target_palm_raises_its_value_error() {
     let harness = Harness::new();
@@ -877,7 +880,6 @@ async fn target_palm_raises_its_value_error() {
             .contains("Palm was decommi\u{73}ioned on October 2024")
     );
 }
-
 #[tokio::test]
 async fn target_mcp_loop_without_a_runner_fails_by_name() {
     let harness = Harness::new();
@@ -888,7 +890,6 @@ async fn target_mcp_loop_without_a_runner_fails_by_name() {
         .unwrap_err();
     assert!(matches!(&error, CompletionCallError::NoMcpLoop));
 }
-
 #[tokio::test]
 async fn target_responses_bridge_reaches_the_responses_entry() {
     let harness = Harness::new();
@@ -902,7 +903,6 @@ async fn target_responses_bridge_reaches_the_responses_entry() {
     };
     assert_eq!(entry, "responses");
 }
-
 #[tokio::test]
 async fn target_prepared_timeout_bounds_the_call() {
     let harness = Harness::new();
@@ -917,7 +917,6 @@ async fn target_prepared_timeout_bounds_the_call() {
         CompletionCallError::Dispatch(DispatchError::DeadlineExpired { .. })
     ));
 }
-
 #[test]
 fn target_timeout_forms_map_to_one_deadline() {
     let seconds = request::timeout_duration(&PreparedTimeout::Seconds(2.5));
@@ -938,7 +937,6 @@ fn target_timeout_forms_map_to_one_deadline() {
     });
     assert_eq!(request::timeout_duration(&absent), None);
 }
-
 #[rstest]
 #[case::negative(-1.0_f64)]
 #[case::infinite(f64::INFINITY)]
@@ -946,7 +944,6 @@ fn invalid_timeout_seconds_have_no_deadline(#[case] value: f64) {
     let timeout = PreparedTimeout::Seconds(value);
     assert_eq!(request::timeout_duration(&timeout), None);
 }
-
 #[tokio::test]
 async fn target_stream_over_the_body_limit_fails_typed() {
     let frame = "data: {\"id\":\"chunk-1\"}\n\n";
@@ -987,7 +984,6 @@ async fn target_stream_over_the_body_limit_fails_typed() {
         CompletionCallError::Http(HttpError::TooLarge { limit }) if limit == room
     ));
 }
-
 #[tokio::test]
 async fn target_missing_model_answers_a_bad_request() {
     let harness = Harness::new();

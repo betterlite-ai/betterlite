@@ -5,7 +5,9 @@ use super::convert::{
 use super::deployments;
 use super::error::SessionError;
 use super::facts::{CatalogFacts, SessionMetadata};
-use super::ports::{IdentityStream, LocalCounter, SystemClock, SystemIds, TokioSleeper};
+use super::ports::{
+    IdentityStream, LocalCounter, REGISTERED_PRICES, SystemClock, SystemIds, TokioSleeper,
+};
 use super::setup::{
     DEFAULT_MEDIUM_THINKING_BUDGET, global_credentials, mcp_transports, openai_defaults,
     outbound_client, redactor, runtime_config,
@@ -38,7 +40,7 @@ use betterlite_sdk::completion_call::tokens::{
     TokenCountRequest, TokenCountResponse, count_tokens,
 };
 use betterlite_sdk::completion_request::args::CompletionSettings;
-use betterlite_sdk::completion_request::ports::ProviderLookup;
+use betterlite_sdk::completion_request::ports::{ProviderLookup, RetainedPricing};
 use betterlite_sdk::mcp_loop::runner::ChatMcpRunner;
 use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::runtime::runtime_counter;
@@ -80,6 +82,7 @@ pub(crate) struct SessionCore {
     ids: Arc<dyn IdSource>,
     clock: Arc<dyn WrapperClock>,
     sleeper: TokioSleeper,
+    pricing: &'static RetainedPricing,
     medium_thinking_budget: u32,
     pub(crate) mcp: ChatMcpRunner,
 }
@@ -119,6 +122,7 @@ impl SessionCore {
             ids: Arc::new(SystemIds),
             clock: Arc::new(SystemClock::new()),
             sleeper: TokioSleeper,
+            pricing: &REGISTERED_PRICES,
             medium_thinking_budget: wire
                 .medium_thinking_budget
                 .unwrap_or(DEFAULT_MEDIUM_THINKING_BUDGET),
@@ -161,6 +165,7 @@ impl SessionCore {
             bridge: targets::bridge(&self.facts),
             mcp: &self.mcp,
             sleeper: &self.sleeper,
+            pricing: self.pricing,
         }
     }
     fn target<'scope>(

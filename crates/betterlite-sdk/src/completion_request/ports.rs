@@ -6,13 +6,17 @@ use betterlite_context::non_default_params::mapper::OptionalParamsMapper;
 use betterlite_core::responses_bridge::ResponsesBridgeCapabilities;
 use betterlite_models::controls::call_params::CallParams;
 use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::merge::update_dictionary;
 use betterlite_models::params::{
     ChatParameters, ParameterError, ParameterMapping, ParameterPolicy,
 };
+use betterlite_models::request_pricing::entry::{build_custom_pricing_entry, router_deployment_id};
 use betterlite_models::request_pricing::register::CustomPricingRequest;
 use betterlite_models::resolution::{ResolutionError, ResolvedModel};
 use betterlite_prompts::message_content::Message;
 use secrecy::SecretString;
+use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
 use thiserror::Error;
 pub struct ProviderLookup<'request> {
     pub model: &'request str,
@@ -124,6 +128,35 @@ pub trait PricingRegistration: Sync {
         &self,
         request: &CustomPricingRequest<'_>,
     ) -> Result<(), PricingFailure>;
+    // the entry earlier registrations left under a cost map key, which a mock stream bills with
+    #[cfg_attr(test, mutants::skip)]
+    fn registered_pricing(&self, _key: &str) -> JsonObject {
+        JsonObject::new()
+    }
+}
+// LiteLLM's model_cost outlives a call: a Router call registers under its deployment id, a direct one under provider/model
+#[derive(Debug, Default)]
+pub struct RetainedPricing {
+    pub entries: Mutex<BTreeMap<String, JsonObject>>,
+}
+#[async_trait]
+impl PricingRegistration for RetainedPricing {
+    async fn register_custom_pricing(
+        &self,
+        request: &CustomPricingRequest<'_>,
+    ) -> Result<(), PricingFailure> {
+        let provider = request.custom_llm_provider;
+        let entry = build_custom_pricing_entry(provider, request.kwargs, request.model_info);
+        let shared = || format!("{provider}/{}", request.model);
+        let key = router_deployment_id(request.kwargs)?.unwrap_or_else(shared);
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        update_dictionary(entries.entry(key).or_default(), &entry);
+        Ok(())
+    }
+    fn registered_pricing(&self, key: &str) -> JsonObject {
+        let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        entries.get(key).cloned().unwrap_or_default()
+    }
 }
 pub trait CompletionLogging: Sync {
     fn update_environment(&self, update: &EnvironmentUpdate<'_>);

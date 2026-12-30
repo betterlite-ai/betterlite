@@ -66,7 +66,7 @@ impl CompletionTarget<'_> {
                 let mock = call.call.kwargs.get("mock_response");
                 if let Some([raw @ Json::Object(_)]) = mock.and_then(list) {
                     let wrapper = self.mock_wrapper(&call.call)?;
-                    return chunk_mock(wrapper, &call, raw, acompletion).await;
+                    return chunk_mock(wrapper, self.ports.pricing, &call, raw, acompletion).await;
                 }
                 if let Some(data @ Json::Object(fields)) = mock
                     && (fields.contains_key("model_response_stream")

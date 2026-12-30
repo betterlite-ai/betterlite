@@ -9,7 +9,6 @@ use betterlite_config::sections::mock_response::{
 use betterlite_logging::fields::usage::parse::usage_from_mapping;
 use betterlite_models::billed_tokens::BilledTokenError;
 use betterlite_models::cost_usage::CostUsage;
-use betterlite_models::price_fields::PriceFields;
 use betterlite_models::price_lookup::PriceRecord;
 use betterlite_models::source::CatalogStore;
 use betterlite_models::tiered_pricing::Scalar;
@@ -54,7 +53,6 @@ fn catalog_cost(
             request: PriceRecord::new(),
             registered: PriceRecord::new(),
             tiers: None,
-            tools: PriceFields::default(),
         },
     )
     .map(|(amount, _)| amount)
@@ -269,7 +267,6 @@ fn timed_registration_applies_custom_token_costs(#[case] time_key: &str) {
             request: rates,
             registered: PriceRecord::new(),
             tiers: None,
-            tools: PriceFields::default(),
         },
     )
     .unwrap();
@@ -294,7 +291,6 @@ fn supplied_model_selects_the_provider_price_entry() {
             request: PriceRecord::new(),
             registered: PriceRecord::new(),
             tiers: None,
-            tools: PriceFields::default(),
         },
     )
     .unwrap();
@@ -349,7 +345,6 @@ fn request_rates_select_the_requested_model(
             request: serde_json::from_str(rates).unwrap(),
             registered: serde_json::from_str(registered).unwrap(),
             tiers: None,
-            tools: PriceFields::default(),
         },
     )
     .unwrap();

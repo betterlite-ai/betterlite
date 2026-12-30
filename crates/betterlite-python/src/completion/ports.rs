@@ -4,22 +4,21 @@ use betterlite_core::api::chat_agentic_loop::{
     ChatLoopResult, LoggingHandle as AgenticLoggingHandle,
 };
 use betterlite_models::decisions::Json;
-use betterlite_models::request_pricing::register::CustomPricingRequest;
 use betterlite_sdk::call_wrapper::ports::{IdSource, WrapperClock};
 use betterlite_sdk::completion_call::ports::{LocalTokenCountRequest, LocalTokenCounter, Sleeper};
 use betterlite_sdk::completion_request::args::JsonObject;
 use betterlite_sdk::completion_request::call::PreparedTimeout;
-use betterlite_sdk::completion_request::error::{
-    CompletionRequestError, PricingFailure, RequestResult,
-};
+use betterlite_sdk::completion_request::error::{CompletionRequestError, RequestResult};
 use betterlite_sdk::completion_request::ports::{
-    CacheSeedRequest, CompletionLogging, CompletionTimeout, EnvironmentUpdate, PricingRegistration,
-    PromptManagement, PromptManagementError, PromptOutcome, PromptRequest, TimeoutRequest,
+    CacheSeedRequest, CompletionLogging, CompletionTimeout, EnvironmentUpdate, PromptManagement,
+    PromptManagementError, PromptOutcome, PromptRequest, RetainedPricing, TimeoutRequest,
 };
 use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::request::{Message, TokenRequest};
 use chrono::{DateTime, FixedOffset, Utc};
 use serde_json::value::RawValue;
+use std::collections::BTreeMap;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tokio::time;
 use uuid::Uuid;
@@ -69,7 +68,7 @@ impl FakeStreamPort for IdentityStream {
         ChatLoopResult::Response(response)
     }
 }
-// prompt management, the proxy's custom pricing and the logging callbacks belong to other tasks
+// prompt management and the logging callbacks belong to other tasks
 pub(crate) struct NoPrompt;
 #[async_trait]
 impl PromptManagement for NoPrompt {
@@ -107,16 +106,10 @@ fn prompt_outcome(request: PromptRequest) -> PromptOutcome {
         non_default_params: request.non_default_params,
     }
 }
-pub(crate) struct NoPricing;
-#[async_trait]
-impl PricingRegistration for NoPricing {
-    async fn register_custom_pricing(
-        &self,
-        _request: &CustomPricingRequest<'_>,
-    ) -> Result<(), PricingFailure> {
-        Ok(())
-    }
-}
+// litellm.model_cost lives as long as the interpreter, so every session in the process bills with one registry
+pub(crate) static REGISTERED_PRICES: RetainedPricing = RetainedPricing {
+    entries: Mutex::new(BTreeMap::new()),
+};
 pub(crate) struct NoLogging;
 impl CompletionLogging for NoLogging {
     fn update_environment(&self, _update: &EnvironmentUpdate<'_>) {}

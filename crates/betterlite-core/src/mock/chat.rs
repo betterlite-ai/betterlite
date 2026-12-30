@@ -8,7 +8,6 @@ use betterlite_config::sections::mock_response::{
 };
 use betterlite_context::bedrock_model::regions::AmazonBedrockGlobalConfig;
 use betterlite_models::model_metadata_resolution::names::NameNormalizers;
-use betterlite_models::price_fields::PriceFields;
 use betterlite_models::price_lookup::{PriceLookup as _, PriceRecord};
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
@@ -65,7 +64,6 @@ pub struct Rates<'tier> {
     pub request: PriceRecord,
     pub registered: PriceRecord,
     pub tiers: Option<Vec<Tier>>,
-    pub tools: PriceFields,
 }
 pub fn stream_cost(first: &Chunk, view: &UsageView, store: &Store, rates: Rates<'_>) -> Cost {
     let field = |key: &str| first.hidden_params.get(key).and_then(JsonValue::as_str);

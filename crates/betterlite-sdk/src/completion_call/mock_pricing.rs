@@ -1,15 +1,119 @@
+use super::error::CompletionCallError;
+use crate::completion_request::{args::JsonObject, call::MockCall, ports::PricingRegistration};
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::cost::{call_price::usage::UsageView, completion::usage::pricing};
-use betterlite_core::mock::chat::{Rates, stream_cost};
+use betterlite_core::mock::chat::{Rates, assembled_usage as assemble, stream_cost};
 use betterlite_logging::fields::usage::parse::usage_from_mapping;
 use betterlite_models::catalog::CatalogEntry as Entry;
+use betterlite_models::request_pricing::entry::{build_custom_pricing_entry, router_deployment_id};
 use betterlite_models::{billed_tokens::BilledTokenError as CostError, tiered_pricing::Scalar};
 use betterlite_models::{cost_usage::CostUsage, metadata::vendor::WebSearchBillingUnit as Unit};
+use betterlite_models::{decisions::Json, price_fields::PriceFields};
 use betterlite_models::{source::CatalogStore as Store, token_cost::prompt_overlap::PromptExtras};
 use betterlite_openai::groq_cost::{ServerToolUse, web_search_cost};
-use betterlite_streaming::stream_chunk_shaping::records::{JsonValue, StreamChunk as Chunk};
+use betterlite_streaming::stream_chunk_shaping::records::{self, JsonValue, StreamChunk as Chunk};
+use betterlite_streaming::stream_chunk_shaping::usage_totals::calculate_total_usage;
 use betterlite_streaming::stream_usage_assembly::wire::Usage;
 use rust_decimal::Decimal;
+use serde_json::{from_value, to_value};
+use tokio::task::JoinSet;
+// _cost_map_entry_prices_anything counts these and any per-token rate as a priced deployment entry
+const NON_TOKEN_RATES: [&str; 5] = [
+    "cost_per_second",
+    "input_cost_per_second",
+    "output_cost_per_second",
+    "input_cost_per_query",
+    "tiered_pricing",
+];
+const TIMED_RATES: [&str; 3] = [
+    "input_cost_per_second",
+    "output_cost_per_second",
+    "cost_per_second",
+];
+// LiteLLM's tiered_pricing rows are open dictionaries, so a row keeps only the keys a tier prices with
+const TIER_FIELDS: [&str; 9] = [
+    "input_cost_per_token",
+    "output_cost_per_token",
+    "output_cost_per_reasoning_token",
+    "cache_read_input_token_cost",
+    "cache_creation_input_token_cost",
+    "cache_creation_input_token_cost_above_1hr",
+    "input_cost_per_query",
+    "range",
+    "max_results_range",
+];
+const TOOL_RATES: [&str; 2] = [
+    "search_context_cost_per_query",
+    "google_maps_grounding_cost_per_query",
+];
+type Priced = Result<Option<records::Usage>, CompletionCallError>;
+// a Router call bills its deployment entry when that entry prices anything, else the shared model key
+pub(super) async fn bill_usage(
+    history: Vec<Chunk>,
+    call: &MockCall,
+    hidden: bool,
+    pricing: &dyn PricingRegistration,
+) -> Priced {
+    let provider = call.call.custom_llm_provider.as_deref().unwrap_or("openai");
+    let prompt = if hidden { Some(0) } else { call.prompt_tokens };
+    let messages: Vec<_> = from_value(to_value(&call.call.messages)?)?;
+    let requested = call.call.non_default_params.get("service_tier");
+    let tier: Option<String> = from_value(to_value(requested)?)?;
+    let kwargs = &call.call.kwargs;
+    let mut request = build_custom_pricing_entry(provider, kwargs, None);
+    let mut registered = pricing.registered_pricing(&format!("{provider}/{}", call.call.model));
+    if let Ok(Some(id)) = router_deployment_id(kwargs) {
+        let mut deployment = JsonObject::new();
+        if let Some(Json::Object(info)) = kwargs.get("model_info") {
+            deployment.extend(build_custom_pricing_entry(provider, info, None));
+        }
+        request.extend(deployment.clone());
+        deployment.extend(pricing.registered_pricing(&id));
+        let rated = |name: &str| name.contains("cost_per") && name.contains("token");
+        let priced = |name: &str| NON_TOKEN_RATES.contains(&name) || rated(name);
+        if deployment
+            .iter()
+            .any(|(name, value)| priced(name.as_str()) && !matches!(value, Json::Null))
+        {
+            registered = deployment;
+        }
+    }
+    let has = |key: &str| request.contains_key(key);
+    let pair = has("input_cost_per_token") && has("output_cost_per_token");
+    let mut applied = registered.clone();
+    if pair || TIMED_RATES.into_iter().any(has) {
+        applied.extend(request.clone());
+    }
+    let mut tiers = applied.get("tiered_pricing").cloned();
+    if let Some(Json::List(rows)) = &mut tiers {
+        for row in rows {
+            if let Json::Object(fields) = row {
+                fields.retain(|key, _| TIER_FIELDS.contains(&key.as_str()));
+            }
+        }
+    }
+    applied.retain(|key, _| TOOL_RATES.contains(&key.as_str()));
+    let mut jobs = JoinSet::new();
+    jobs.spawn_blocking(move || {
+        let store = Store::bundled();
+        let Some(mut usage) = assemble(&history, (&messages, prompt), &store.load()) else {
+            return Ok(history.first().map(|_| calculate_total_usage(&history)));
+        };
+        if let (None, Some(first)) = (usage.cost, history.first()) {
+            let rates = Rates {
+                service_tier: tier.as_deref(),
+                request: from_value(to_value(request)?)?,
+                registered: from_value(to_value(registered)?)?,
+                tiers: from_value(to_value(tiers)?)?,
+            };
+            let tools = from_value(to_value(applied)?)?;
+            price(&mut usage, first, &store, rates, &tools)?;
+        }
+        Ok(Some(from_value(to_value(usage)?)?))
+    });
+    let result = jobs.join_next().await.and_then(Result::ok);
+    result.unwrap_or(Ok(None))
+}
 fn mock_usage(usage: &Usage) -> Option<UsageView> {
     let logged = usage_from_mapping(&transcode(usage).ok()?).ok()?;
     let counts = pricing::pricing_usage(&logged).ok()?;
@@ -30,7 +134,13 @@ fn mock_usage(usage: &Usage) -> Option<UsageView> {
     Some(UsageView { cost, extras })
 }
 type Charge<T = ()> = Result<T, CostError>;
-pub(super) fn price(usage: &mut Usage, first: &Chunk, store: &Store, rates: Rates<'_>) -> Charge {
+pub(super) fn price(
+    usage: &mut Usage,
+    first: &Chunk,
+    store: &Store,
+    rates: Rates<'_>,
+    tools: &PriceFields,
+) -> Charge {
     if let Some(view) = mock_usage(usage) {
         let (mut amount, record) = stream_cost(first, &view, store, rates)?;
         if let Some(Scalar::Text(key)) = record.get("key")
@@ -46,20 +156,31 @@ pub(super) fn price(usage: &mut Usage, first: &Chunk, store: &Store, rates: Rate
             let notes = first.choices.first().map(|row| &row.delta.annotations);
             let cited = matches!(notes, Some(Some(JsonValue::Array(items))) if items.iter().any(|item|
                 matches!(item, JsonValue::Object(data) if data.get("type").and_then(JsonValue::as_str) == Some("url_citation"))));
-            amount = tool_charges(usage, entry, amount, cited)?;
+            amount = tool_charges(usage, entry, tools, amount, cited)?;
         }
         usage.cost = (amount > Decimal::ZERO).then_some(amount);
     }
     Ok(())
 }
-fn tool_charges(usage: &Usage, entry: &Entry, mut amount: Decimal, cited: bool) -> Charge<Decimal> {
+// request tool rates override the catalog's, and a provider without its own search calculator bills one search
+fn tool_charges(
+    usage: &Usage,
+    entry: &Entry,
+    tools: &PriceFields,
+    mut amount: Decimal,
+    cited: bool,
+) -> Charge<Decimal> {
     let meta = &entry.fields.metadata;
     let name = meta.litellm_provider.as_str();
-    let costs = entry.prices.search_context.as_ref();
+    let costs = tools
+        .search_context
+        .as_ref()
+        .or(entry.prices.search_context.as_ref());
     let details = usage.prompt_tokens_details.as_ref();
     let search = details.and_then(|data| data.web_search_requests);
     let server = Option::as_ref(&usage.server_tool_use).and_then(|op| op.web_search_requests);
-    if name == "groq" && (cited || search.is_some() || server.is_some()) {
+    let signal = cited || search.is_some() || server.is_some();
+    if name == "groq" && signal {
         let count = |value: i64| u64::try_from(value).ok();
         let calls = usage.server_tool_use.as_ref().map(|tool| ServerToolUse {
             web_search_requests: server.and_then(count),
@@ -70,11 +191,22 @@ fn tool_charges(usage: &Usage, entry: &Entry, mut amount: Decimal, cited: bool) 
     }
     let maps = name == "gemini" || name.starts_with("vertex_ai");
     let google = maps && !entry.name.to_ascii_lowercase().contains("claude");
+    let generic = !maps && !matches!(name, "anthropic" | "perplexity" | "xai");
     let per_query = meta.web_search_billing_unit == Some(Unit::PerQuery);
-    let web = search.filter(|count| google && *count > 0).or(server);
+    let reported = search.filter(|count| google && *count > 0).or(server);
+    let web = if generic {
+        signal.then_some(1)
+    } else {
+        reported
+    };
     let map_queries = details.and_then(|data| data.google_maps_grounding_requests.filter(|_| maps));
     let rate = costs.and_then(|cost| cost.search_context_size_medium);
-    let maps_rate = entry.prices.values.other.google_maps_query;
+    let other = &entry.prices.values.other;
+    let maps_rate = tools
+        .values
+        .other
+        .google_maps_query
+        .or(other.google_maps_query);
     let web_price = rate.unwrap_or_else(|| Decimal::new(if google { 35 } else { 0 }, 3));
     let maps_price = maps_rate.unwrap_or_else(|| Decimal::new(if per_query { 14 } else { 25 }, 3));
     for (count, price, grounded) in [(web, web_price, google), (map_queries, maps_price, true)] {
