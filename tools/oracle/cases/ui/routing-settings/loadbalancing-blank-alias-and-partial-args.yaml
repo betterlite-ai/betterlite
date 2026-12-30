@@ -1,0 +1,70 @@
+# The Loadbalancing save with blank inputs. With latency-based-routing picked, only the latency inputs that hold a value go into routing_strategy_args, so a filled TTL alone sends {ttl} and two blank inputs send {}. A blank alias field parses to null, and /config/update drops null keys, so the stored alias map and the router's stay as they were.
+name: ui-routing-settings-loadbalancing-blank-alias-and-partial-args
+config: |
+  general_settings:
+    master_key: oracle-master
+    store_model_in_db: true
+  model_list:
+    - model_name: route-fast
+      litellm_params: {model: openai/route-fast-upstream, api_base: "{{upstream}}", api_key: oracle-key}
+    - model_name: route-smart
+      litellm_params: {model: openai/route-smart-upstream, api_base: "{{upstream}}", api_key: oracle-key}
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: ui-admin}]
+    keys: [{token: sk-ui-admin, user_id: ui-admin, role: proxy_admin}]
+steps:
+  - request: {method: GET, path: &callbacks /get/config/callbacks, headers: &admin {content-type: application/json, authorization: Bearer sk-ui-admin}, body: null}
+    compare: &same {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # the buffer input is blank and the TTL input holds 60
+  - request:
+      method: POST
+      path: &update /config/update
+      headers: *admin
+      body:
+        router_settings:
+          routing_strategy: latency-based-routing
+          routing_strategy_args: {ttl: 60}
+          allowed_fails: 3
+          cooldown_time: 5
+          num_retries: 2
+          timeout: 60
+          max_retries: null
+          retry_after: 0
+          fallbacks: []
+          context_window_fallbacks: []
+          model_group_alias: {fast: route-fast}
+          enable_weighted_failover: false
+          enable_tag_filtering: false
+          tag_routing_prefix: ""
+    compare: *same
+  - request: {method: GET, path: *callbacks, headers: *admin, body: null}
+    compare: *same
+  # both latency inputs and the alias field are blank
+  - request:
+      method: POST
+      path: *update
+      headers: *admin
+      body:
+        router_settings:
+          routing_strategy: latency-based-routing
+          routing_strategy_args: {}
+          allowed_fails: 3
+          cooldown_time: 5
+          num_retries: 2
+          timeout: 60
+          max_retries: null
+          retry_after: 0
+          fallbacks: []
+          context_window_fallbacks: []
+          model_group_alias: null
+          enable_weighted_failover: false
+          enable_tag_filtering: false
+          tag_routing_prefix: ""
+    compare: *same
+  - request: {method: GET, path: *callbacks, headers: *admin, body: null}
+    compare: *same
+  - request: {method: GET, path: /router/settings, headers: *admin, body: null}
+    compare: *same
