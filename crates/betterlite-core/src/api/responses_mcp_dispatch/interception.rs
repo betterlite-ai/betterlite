@@ -20,9 +20,8 @@ use betterlite_openai::api::vector_store_records::records::vector::VectorStoreSe
 use crate::api::api_boundaries::ApiLimits;
 use crate::api::response_id_traversal::response_id::ResponseRewriteError;
 use crate::api::responses_create::bridge::Created;
-use crate::api::responses_create::error::{
-    InterceptionCause, InterceptionError, ListingFailure, RoundError,
-};
+use crate::api::responses_create::error::InterceptionError;
+use crate::api::responses_create::error::{InterceptionCause, ListingFailure, RoundError};
 use crate::api::responses_create::interception::{
     CreateInterception, DispatchArgs, FileSearchArgs, Interception, InterceptionResult,
 };
@@ -130,10 +129,16 @@ where
 
     async fn mcp(&self, args: &DispatchArgs<'_>, _context: ()) -> InterceptionResult<()> {
         let prepared = Box::pin(self.prepare(args)).await?;
-        let service = self.service((&NoFileSearch, &NoFileSearch));
-        let result = service.run(&prepared).await.map_err(|error| {
-            InterceptionError::caused_by(adapt(error, Listing::CREATE, RoundError::Search))
-        })?;
+        let follow_up = NoFileSearch;
+        let searches = NoFileSearch;
+        let service = self.service((&follow_up, &searches));
+        let result = service
+            .run(&prepared)
+            .await
+            .map_err(|error| InterceptionError {
+                message: error.to_string(),
+                source: Some(Box::new(adapt(error, Listing::CREATE, RoundError::Search))),
+            })?;
         match result {
             ResponsesMcpDispatchResult::Direct => Ok(Interception::Continue(())),
             ResponsesMcpDispatchResult::Handled(handled) => match handled.answer {
@@ -162,22 +167,21 @@ where
         };
         let prepared = self.search_input(args).await?;
         let service = self.service((follow_up, searches));
-        match service
-            .run(&prepared)
-            .await
-            .map_err(|error| InterceptionError {
-                message: error.to_string(),
-                source: Some(Box::new(adapt(error, Listing::CREATE, Listing::FOLLOW))),
-            })? {
-            ResponsesMcpDispatchResult::FileSearch(found) => {
+        match service.run(&prepared).await {
+            Ok(ResponsesMcpDispatchResult::FileSearch(found)) => {
                 Ok(Interception::Handled(Box::new(file_search_answer(*found))))
             }
-            ResponsesMcpDispatchResult::Direct | ResponsesMcpDispatchResult::Handled(_) => {
+            Ok(ResponsesMcpDispatchResult::Direct | ResponsesMcpDispatchResult::Handled(_)) => {
                 Err(InterceptionError {
                     source: None,
                     message: String::from("the emulated file search dispatch did not run its loop"),
                 })
             }
+            Err(error) => Err(InterceptionError::caused_by(adapt(
+                error,
+                Listing::CREATE,
+                Listing::FOLLOW,
+            ))),
         }
     }
 }
