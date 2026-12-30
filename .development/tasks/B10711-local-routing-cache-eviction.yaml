@@ -164,5 +164,5 @@ pitfalls:
   - An LRU cache that moves a key on every hit changes the next victim even though its deadline stayed fixed.
   - Read expiry uses a strict comparison while writes prune at the deadline.
   - Using the incoming CooldownRecord.timestamp as now during TTL correction lets a fast writer expire another deployment.
-budget: {max_changed_lines: 250, max_new_expects: 0}
+budget: {max_changed_lines: 400, max_new_expects: 0}
 review_level: standard
