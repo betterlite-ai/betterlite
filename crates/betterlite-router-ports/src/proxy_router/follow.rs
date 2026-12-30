@@ -12,7 +12,7 @@ use betterlite_models::{catalog::ModelCatalog, model_catalog_keys::ModelCostKeys
 use betterlite_router::catalog_updates::admission::{admit_provider, normalize};
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::catalog_updates::error::CatalogError;
-use betterlite_router::deployment_identity::construct::ignore_or_raise;
+use betterlite_router::deployment_identity::construct::{Created, ignore_or_raise};
 use betterlite_router::deployment_identity::error::DeploymentError;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::deployment_pricing::PricingInputs;
@@ -174,7 +174,12 @@ async fn rebuild(
     };
     if !catalog.provider_unresolved.is_empty() {
         let waiting = Arc::make_mut(catalog);
-        let verdicts = retry(&mut view, registry, waiting, &environment, &pricing).await?;
+        // Keep the entire queue visible to membership retention until every attempt has a verdict.
+        let mut verdicts = Vec::with_capacity(waiting.provider_unresolved.len());
+        while let Some(input) = waiting.provider_unresolved.get(verdicts.len()) {
+            let created = attempt(&view, registry, &environment, input, &pricing).await?;
+            verdicts.push(admit_retry(&mut view, registry, waiting, created)?);
+        }
         let mut kept = verdicts.into_iter();
         let queue = &mut waiting.provider_unresolved;
         queue.retain(|_| kept.next() == Some(true));
@@ -251,38 +256,28 @@ async fn reapply(
     Ok(())
 }
 
-async fn retry(
+fn admit_retry(
     view: &mut Replay<'_>,
-    registry: &mut ModelRegistry,
+    registry: &ModelRegistry,
     catalog: &mut DeploymentCatalog,
-    shared: &Environment<'_, '_>,
-    pricing: &PricingInputs,
-) -> Result<Vec<bool>, DeploymentError<NoFetchError>> {
-    let mut waiting = Vec::new();
-    // Every attempt records one verdict, so the verdict count is the next queue index.
-    while let Some(input) = catalog.provider_unresolved.get(waiting.len()) {
-        let created = attempt(view, registry, shared, input, pricing).await?;
-        let prior = &view.router.costs().history;
-        let vertex = &view.snapshot.cost_map.vertex;
-        let history = memberships(prior, registry, catalog, vertex, None);
-        view.providers = provider_catalog(&view.snapshot.catalog, &history);
-        let Some(mut spec) = created.deployment else {
-            waiting.push(created.provider_unresolved);
-            continue;
-        };
-        let resolution = &view.resolution("", None);
-        normalize(&mut spec, resolution.environment);
-        if let Err(error) = admit_provider(&spec, resolution) {
-            let raised = ignore_or_raise::<NoFetchError>(true, DeploymentError::Invalid(error))?;
-            waiting.push(raised);
-            continue;
-        }
-        waiting.push(false);
-        if let Err(error) = catalog.index_patterns(&spec) {
-            tracing::error!(%error, "could not index a retried deployment");
-            continue;
-        }
+    created: Created,
+) -> Result<bool, DeploymentError<NoFetchError>> {
+    let prior = &view.router.costs().history;
+    let vertex = &view.snapshot.cost_map.vertex;
+    let history = memberships(prior, registry, catalog, vertex, None);
+    view.providers = provider_catalog(&view.snapshot.catalog, &history);
+    let Some(mut spec) = created.deployment else {
+        return Ok(created.provider_unresolved);
+    };
+    let resolution = &view.resolution("", None);
+    normalize(&mut spec, resolution.environment);
+    if let Err(error) = admit_provider(&spec, resolution) {
+        return ignore_or_raise(true, DeploymentError::Invalid(error));
+    }
+    if let Err(error) = catalog.index_patterns(&spec) {
+        tracing::error!(%error, "could not index a retried deployment");
+    } else {
         catalog.push(spec);
     }
-    Ok(waiting)
+    Ok(false)
 }

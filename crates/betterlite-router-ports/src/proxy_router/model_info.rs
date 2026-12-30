@@ -81,36 +81,29 @@ pub struct LiveMetadata {
     pub(super) pending: Mutex<History>,
 }
 
-impl ModelInfoLookup for RouterModelInfo<'_, '_, LiveMetadata> {
-    async fn get_model_info(
-        &self,
-        model: &str,
-        model_cost: &JsonObject,
-        keys: &mut ModelCostKeys,
-    ) -> Option<JsonObject> {
-        // Live registration looks up the literal ID and each backend key before merging into a possibly differently cased price.
-        let name = model.split_once('/').map_or(model, |(_, rest)| rest);
-        self.metadata
-            .pending
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(Set::Openrouter, name);
-        let lookup = RouterModelInfo {
-            cost_map: self.cost_map,
-            resolution: self.resolution,
-            hf: self.hf,
-            snapshot: self.snapshot,
-            metadata: &self.metadata.source,
-        };
-        lookup.get_model_info(model, model_cost, keys).await
-    }
+trait RegistrationMetadata: Sync {
+    fn for_model(&self, model: &str) -> &RouterMetadata;
+}
 
-    fn clear_caches(&self) {
-        self.snapshot.clear_caches();
+impl RegistrationMetadata for RouterMetadata {
+    fn for_model(&self, _model: &str) -> &Self {
+        self
     }
 }
 
-impl ModelInfoLookup for RouterModelInfo<'_, '_> {
+impl RegistrationMetadata for LiveMetadata {
+    fn for_model(&self, model: &str) -> &RouterMetadata {
+        // Live registration looks up the literal ID and each backend key before merging into a possibly differently cased price.
+        let name = model.split_once('/').map_or(model, |(_, rest)| rest);
+        self.pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(Set::Openrouter, name);
+        &self.source
+    }
+}
+
+impl<Metadata: RegistrationMetadata> ModelInfoLookup for RouterModelInfo<'_, '_, Metadata> {
     async fn get_model_info(
         &self,
         model: &str,
@@ -118,7 +111,8 @@ impl ModelInfoLookup for RouterModelInfo<'_, '_> {
         keys: &mut ModelCostKeys,
     ) -> Option<JsonObject> {
         keys.lowercase_index = None;
-        let declared = match self.metadata {
+        let metadata = self.metadata.for_model(model);
+        let declared = match metadata {
             RouterMetadata::Declared(provider) => Some(provider.as_str()),
             RouterMetadata::SelfHosted(_) | RouterMetadata::CostMapOnly => None,
         };
@@ -137,7 +131,7 @@ impl ModelInfoLookup for RouterModelInfo<'_, '_> {
                 resolution: self.resolution,
                 hf: self.hf,
             },
-            metadata: self.metadata,
+            metadata,
             known: model_cost,
         };
         // registration reads keep their own empty caches; each registration clears the router's read caches
