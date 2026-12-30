@@ -1,13 +1,8 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use super::super::dump::redacted_registry_dump;
 use super::super::ports::DcrHydrator;
-use crate::discovery_slots::DiscoverySlots;
-use crate::discovery_slots::clock::Clock;
-use crate::oauth_discovery::fetch::MetadataFetcher;
 use crate::registry::servers::{ServerRegistry, SharedRegistry};
-use crate::server_record::MCPServer;
 
 pub(super) async fn hydrate_dcr_clients<H>(registry: &SharedRegistry, dcr: &H)
 where
@@ -65,21 +60,4 @@ pub(super) async fn log_redacted_dump(registry: &SharedRegistry) {
     let dump = redacted_registry_dump(&registry.read().await.config_servers);
     let text = serde_json::to_string_pretty(&dump).unwrap_or_default();
     tracing::debug!("Loaded MCP Servers: {text}");
-}
-
-pub(super) async fn prime_discovery<F, C>(
-    registry: &SharedRegistry,
-    slots: &Arc<DiscoverySlots<F, C>>,
-) where
-    F: MetadataFetcher + 'static,
-    C: Clock + 'static,
-{
-    let servers: Vec<MCPServer> = registry
-        .read()
-        .await
-        .config_servers
-        .values()
-        .cloned()
-        .collect();
-    slots.prime(&servers);
 }

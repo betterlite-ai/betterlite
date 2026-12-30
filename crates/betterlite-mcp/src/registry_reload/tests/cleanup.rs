@@ -541,7 +541,7 @@ impl OpenApiToolSink for ConfigStage {
 
 impl ServerDefinitionCaches for ConfigStage {
     fn invalidate(&self, server_id: &str) {
-        // An overlapping load installs its server after this load picked a prefix and before it writes.
+        // An overlapping load installs its server while this one waits for the registry write lock.
         let rival = self.rival.lock().unwrap().take();
         if let Some((registry, server)) = rival {
             let mut held = registry.try_write().unwrap();
@@ -692,4 +692,54 @@ async fn config_rechecks_prefix_at_install() {
     assert_eq!(owners.mapping["HwV-read"], "HwV");
     drop(owners);
     tasks.shutdown().await;
+}
+
+async fn second_takes_o5v(fixture: &Fixture, rival: Option<(SharedRegistry, MCPServer)>) {
+    let mut tasks = JoinSet::new();
+    let second = spec_upstream(&mut tasks, "second upstream").await;
+    let stage = ConfigStage {
+        transport: Arc::new(ProxiedTransport(Arc::new(test_client()))),
+        staged: Mutex::default(),
+        rival: Mutex::new(rival),
+    };
+    let source = spec_entry("second", "config-129#1", &second);
+    load_stage(fixture, &stage, &source).await;
+    publish_stage(fixture, stage, &[("config-129#1", "o5V")]).await;
+    assert_eq!(reply_of(fixture, "o5V-read").await, "second upstream");
+    assert!(fixture.tools.registry.get_tool("kzJ-read").is_none());
+    let owners = fixture.owners.read().unwrap();
+    assert_eq!(owners.mapping["o5V-read"], "o5V");
+    assert!(!owners.mapping.contains_key("kzJ-read"));
+    drop(owners);
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn config_takes_freed_prefix() {
+    let mut fixture = test_fixture();
+    fixture.prefixes.short_prefix_enabled = true;
+    let holder =
+        r#"{"server_id":"config-129","name":"first","transport":"http","short_prefix":"o5V"}"#;
+    fixture.put_config_server(server(holder)).await;
+    // The competing replacement moves config-129 off o5V once config-129#1 is waiting to install.
+    let replacement =
+        r#"{"server_id":"config-129","name":"first","transport":"http","short_prefix":"HwV"}"#;
+    let rival = (Arc::clone(&fixture.registry), server(replacement));
+    second_takes_o5v(&fixture, Some(rival)).await;
+    let held = fixture.registry.read().await;
+    let first = &held.config_servers["config-129"];
+    assert_eq!(first.fields.short_prefix.as_deref(), Some("HwV"));
+}
+
+#[tokio::test]
+async fn config_ignores_shadowed_prefix() {
+    let mut fixture = test_fixture();
+    fixture.prefixes.short_prefix_enabled = true;
+    let hidden =
+        r#"{"server_id":"config-129","name":"first","transport":"http","short_prefix":"o5V"}"#;
+    fixture.put_config_server(server(hidden)).await;
+    let row =
+        r#"{"server_id":"config-129","name":"first","transport":"http","short_prefix":"HwV"}"#;
+    fixture.put_db_server(server(row)).await;
+    second_takes_o5v(&fixture, None).await;
 }

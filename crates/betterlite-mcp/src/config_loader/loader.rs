@@ -13,7 +13,7 @@ use indexmap::IndexMap;
 use self::prepare::{
     display_name, resolve_server_id, select_alias, warn_oauth_unresolved, warn_stdio_blocked,
 };
-use self::state::{hydrate_dcr_clients, log_redacted_dump, prime_discovery, used_prefixes};
+use self::state::{hydrate_dcr_clients, log_redacted_dump, used_prefixes};
 use super::checks::{config_identifier_owners, validate_config, validate_config_server_names};
 use super::config::McpServerConfig;
 use super::error::ConfigError;
@@ -106,7 +106,6 @@ where
         }
         log_redacted_dump(&self.registry).await;
         hydrate_dcr_clients(&self.registry, self.dcr).await;
-        prime_discovery(&self.registry, self.slots).await;
         self.tools.rebuild_tool_name_mapping();
         Ok(())
     }

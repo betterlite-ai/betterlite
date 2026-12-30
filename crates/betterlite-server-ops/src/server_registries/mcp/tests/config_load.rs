@@ -702,6 +702,86 @@ async fn startup_fetch_keeps_database_row() {
         provider.resume.notify_one();
     };
     run_overlapping(&live, &servers, admin).await.unwrap();
+    assert!(live.servers.read().await.config_servers.contains_key("id"));
     assert_server_name(&live, "id", "github").await;
     tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn superseded_load_skips_discovery() {
+    let mut live = registry(&config());
+    live.parts.spec_fetcher.validation = false;
+    let mut tasks = JoinSet::new();
+    let (url, probes) = upstream(&mut tasks, "no metadata").await;
+    let earlier = delayed_document(&mut tasks, Document::OpenApi).await;
+    let later = delayed_document(&mut tasks, Document::OpenApi).await;
+    let pending = &earlier.url;
+    let plain: JsonValue = serde_json::from_str(&format!(r#"{{
+        "plain":{{"server_id":"id","transport":"http","url":"https://plain.test"}},
+        "archive":{{"server_id":"archive-id","transport":"http","url":"https://archive.test","spec_path":"{pending}"}}
+    }}"#)).unwrap();
+    let oauth = oauth_config(&format!("{url}/tool"), &later.url);
+    let finished = Notify::new();
+    let first = async {
+        let result = live.load_servers_from_config(&plain, None).await;
+        finished.notify_one();
+        result
+    };
+    let second = async {
+        earlier.started.notified().await;
+        live.load_servers_from_config(&oauth, None).await
+    };
+    // The earlier load ends while the later one still stages its OAuth2 replacement of id.
+    let control = async {
+        later.started.notified().await;
+        earlier.resume.notify_one();
+        finished.notified().await;
+        drain(&live).await;
+        assert_eq!(probes.load(Ordering::SeqCst), 0);
+        later.resume.notify_one();
+    };
+    let (first_result, second_result, ()) = Box::pin(timeout(Duration::from_secs(10), async {
+        tokio::join!(first, second, control)
+    }))
+    .await
+    .unwrap();
+    first_result.unwrap();
+    second_result.unwrap();
+    drain(&live).await;
+    assert_eq!(probes.load(Ordering::SeqCst), 1);
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn rejected_reload_keeps_config_tools() {
+    let (database, live) = db_registry().await;
+    let dir = TempDir::new().unwrap();
+    let mut tasks = JoinSet::new();
+    let (url, _) = upstream(&mut tasks, "original").await;
+    let read = operation_spec(&dir, "read").await;
+    let servers = serde_json::from_str(&format!(
+        r#"{{"docs":{{"server_id":"pinned","transport":"http","url":"{url}","spec_path":"{read}"}}}}"#
+    ))
+    .unwrap();
+    live.load_servers_from_config(&servers, None).await.unwrap();
+    let original = live.tools.get_tool("docs-read").unwrap();
+    let write = operation_spec(&dir, "write").await;
+    insert_server(&database, "pinned", "override", "https://api.test", &write).await;
+    live.reload().await.unwrap();
+    // The database row claims the pinned ID, so the replacement is rejected before it touches any handler.
+    let error = live
+        .load_servers_from_config(&servers, None)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        McpRegistryError::Config(ConfigError::CollisionDatabase { server_id, .. }) if server_id == "pinned"
+    ));
+    delete_server(&database, "pinned").await;
+    live.reload().await.unwrap();
+    let restored = live.tools.get_tool("docs-read").unwrap();
+    assert!(Arc::ptr_eq(&original.handler, &restored.handler));
+    assert_eq!(invoke(&live, "docs-read").await, "original");
+    tasks.shutdown().await;
+    database.close().await.unwrap();
 }
