@@ -850,10 +850,7 @@ async fn nonstream_mapping_uses_the_mock_decoder(#[values(true, false)] sync: bo
     let mut harness = Harness::new();
     harness.stream_bytes = 1;
     let call = request(
-        r#"{
-        "model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"stream":false,
-        "mock_response":{"object":"chat.completion.chunk","model":"custom","choices":[]}
-    }"#,
+        r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"stream":false,"mock_response":{"object":"chat.completion.chunk","model":"custom","choices":[]}}"#,
     );
     let result = call_mock(&harness, call, sync).await.unwrap();
     let answer = body_text(&result).unwrap();
@@ -865,16 +862,17 @@ async fn nonstream_mapping_uses_the_mock_decoder(#[values(true, false)] sync: bo
 #[tokio::test]
 async fn finished_dictionary_streams_as_a_response() {
     let harness = Harness::new();
-    let call = request(
-        r#"{
-        "model":"gpt-4o","stream":true,"messages":[{"role":"user","content":"hi"}],
-        "mock_response":{"object":"chat.completion","id":"sample",
-            "choices":[{"index":0,"message":{"role":"assistant","content":"done"}}]}
-    }"#,
+    let mut call = sentinel_request();
+    let data = json(
+        r#"{"object":"chat.completion","id":"sample","usage":{"cost":0.25},"choices":[{"message":{"content":"done","reasoning_content":"think"}}]}"#,
     );
+    call.insert("mock_response".to_owned(), data);
     let result = harness.target().call(call, None).await.unwrap();
-    let object = json(r#""chat.completion""#);
-    assert_eq!(dig(body_text(&result).unwrap(), &["object"]), Some(&object));
+    let body = body_text(&result).unwrap();
+    let reason = dig(&answer_choices(body)[0], &["message", "reasoning_content"]);
+    assert_eq!(dig(body, &["object"]), Some(&json(r#""chat.completion""#)));
+    assert_eq!(dig(body, &["usage", "cost"]), Some(&json("0.25")));
+    assert_eq!(reason, Some(&json(r#""think""#)));
 }
 #[tokio::test]
 async fn streaming_text_sentinel_is_still_rate_limited() {

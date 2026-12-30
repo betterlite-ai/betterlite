@@ -15,8 +15,8 @@ use crate::completion_request::ports::CompletionPorts;
 use crate::completion_request::prepare_completion;
 use crate::mcp_loop::enrich_prepared;
 use async_trait::async_trait;
+use betterlite_config::sections::mock_response::MockToolCall;
 use betterlite_config::sections::mock_response::selection::resolve_mock;
-use betterlite_config::sections::mock_response::{MockResponse, MockToolCall};
 use betterlite_core::api::chat_response_stream_tools::fields::list;
 use betterlite_core::dispatch::Dispatch;
 use betterlite_core::dispatch::error::DispatchError;
@@ -36,6 +36,10 @@ use std::sync::Arc;
 use uuid::Uuid;
 pub(crate) const MAX_MODEL_LIST_DEPLOYMENTS: usize = 100;
 const MODEL_LIST_CONCURRENCY: usize = 10;
+#[derive(serde::Serialize)]
+struct ReportedCost(
+    #[serde(with = "rust_decimal::serde::arbitrary_precision")] rust_decimal::Decimal,
+);
 pub struct CompletionTarget<'ports> {
     pub settings: CompletionSettings,
     pub ports: CompletionPorts<'ports>,
@@ -110,7 +114,8 @@ impl CompletionTarget<'_> {
         }))
     }
     fn mock_call(&self, call: &MockCall) -> Result<CallOutcome, CompletionCallError> {
-        let mock_response: Option<MockResponse> = optional_kwarg(&call.call, "mock_response")?;
+        let finished = request::finished_mock(&call.call)
+            .map_err(|source| CompletionCallError::MockArgument("mock_response", source))?;
         let tool_calls: Option<Vec<MockToolCall>> = optional_kwarg(&call.call, "mock_tool_calls")?;
         let choice_count = call
             .call
@@ -118,7 +123,7 @@ impl CompletionTarget<'_> {
             .and_then(|count| u32::try_from(count).ok());
         let Some(mut plan) = resolve_mock(
             None,
-            mock_response.as_ref(),
+            finished.response.as_ref(),
             tool_calls.as_deref(),
             choice_count,
         ) else {
@@ -131,23 +136,17 @@ impl CompletionTarget<'_> {
         if call.call.stream
             && let mock::chat::ChatAnswer::Content(content) = mock::chat::answer(&plan)?
         {
-            let spec = mock::stream::StreamSpec {
-                content,
-                choice_count: plan.choice_count,
-                model: &call.call.model,
-                id: &id,
-                created,
-            };
-            let chunks: Vec<_> = mock::stream::chunks(&spec).collect();
-            return Ok(CallOutcome::ChatStream(ChatStream {
-                model_response: serde_json::from_value(serde_json::to_value(&chunks)?)?,
-                json_mode: false,
-                converted_from_mock: true,
-                additional_headers: AdditionalHeaders::new(),
-            }));
+            return text_stream(content, plan.choice_count, &call.call.model, &id, created);
         }
-        let response =
-            mock::chat::response(&plan, self.mock.usage, &call.call.model, &id, created)?;
+        let mut response =
+            mock::chat::response(&plan, self.mock.usage, &call.call.model, &id, created)?
+                .with_reasoning(finished.reasoning);
+        if let Some(cost) = finished.cost {
+            response
+                .usage
+                .passthrough
+                .insert("cost".to_owned(), serde_json::to_value(ReportedCost(cost))?);
+        }
         let encoded = serde_json::to_value(&response)?;
         Ok(CallOutcome::Response(serde_json::from_value(encoded)?))
     }
@@ -262,6 +261,28 @@ impl CallTarget for CompletionTarget<'_> {
     ) -> Result<CallOutcome, CallError> {
         retry::with_retries(self, request, logging, self.sleeper).await
     }
+}
+fn text_stream(
+    content: &str,
+    choice_count: Option<u32>,
+    model: &str,
+    id: &str,
+    created: u64,
+) -> Result<CallOutcome, CompletionCallError> {
+    let spec = mock::stream::StreamSpec {
+        content,
+        choice_count,
+        model,
+        id,
+        created,
+    };
+    let chunks: Vec<_> = mock::stream::chunks(&spec).collect();
+    Ok(CallOutcome::ChatStream(ChatStream {
+        model_response: serde_json::from_value(serde_json::to_value(&chunks)?)?,
+        json_mode: false,
+        converted_from_mock: true,
+        additional_headers: AdditionalHeaders::new(),
+    }))
 }
 fn optional_kwarg<T>(
     call: &PreparedCall,
