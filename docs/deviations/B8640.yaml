@@ -12,4 +12,7 @@ deviations:
   - what: A request to a configured pass-through endpoint whose body sends nothing for 30 seconds fails its body read instead of waiting.
     why: LiteLLM reads the body without a deadline. The bound covers only the intake, so the endpoint's own upstream timeout and a streamed reply keep their length.
     link: ""
+  - what: Pass-through success and cost callbacks already queued when the server shuts down still run, up to the worker's drain window, once the connections and outbound tasks have closed.
+    why: LiteLLM's shutdown event never flushes GLOBAL_LOGGING_WORKER, so queued spend logs are lost on a restart.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1122-L1165
 kept_bugs: []
