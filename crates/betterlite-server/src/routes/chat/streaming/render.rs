@@ -6,9 +6,9 @@ use betterlite_openai::stream::SseParser;
 use betterlite_provider::stream_frames::reported_usage::Accumulator;
 use betterlite_tokenizer::count::Counter;
 use futures_util::stream::BoxStream;
+use std::io;
 use std::sync::Arc;
 use std::time::SystemTime;
-use std::{io, mem};
 use tokio::runtime::Handle;
 use tokio_util::task::TaskTracker;
 
@@ -218,11 +218,10 @@ pub(super) async fn next_batch(
 }
 
 pub(super) async fn close(
-    usage: &mut Accumulator,
+    mut collected: Accumulator,
     counter: &Arc<Counter>,
     tracker: &TaskTracker,
 ) -> io::Result<Vec<JsonObject>> {
-    let mut collected = mem::take(usage);
     let tokens = Arc::clone(counter);
     tracker
         .spawn_blocking(move || Handle::current().block_on(collected.finish(tokens.as_ref())))
@@ -231,13 +230,13 @@ pub(super) async fn close(
         .map_err(io::Error::other)
 }
 
-pub(super) fn assembly_model(deployment: &ChatDeployment) -> &str {
+pub(super) fn stream_models(deployment: &ChatDeployment) -> (&str, Option<&str>) {
     match &deployment.provider {
-        Provider::OpenAi { model } => model,
+        Provider::OpenAi { model } => (model, None),
         Provider::Unsupported { model } => match model.split_once('/') {
-            Some(("azure" | "azure_ai", _)) => "",
-            Some((_, name)) => name,
-            None => model,
+            Some(("azure" | "azure_ai", name)) => ("", Some(name)),
+            Some((_, name)) => (name, None),
+            None => (model, None),
         },
     }
 }

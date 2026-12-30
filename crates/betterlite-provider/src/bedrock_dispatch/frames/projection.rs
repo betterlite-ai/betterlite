@@ -1,33 +1,26 @@
-use super::failure::Failure;
-use super::usage::UsageRecord;
+use super::{failure::Failure, usage::UsageRecord};
 use crate::openai_dispatch::{Incoming, Report};
-use crate::stream_frames::reported_usage::extensions_of;
 use crate::stream_frames::{Projected, StreamUsageState};
 use betterlite_bedrock::{
     converse_events::response::{ConverseChunk, ConverseDelta},
     converse_usage::Usage as ConverseUsage,
     invoke_events::DecoderClock,
 };
-use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
+use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_openai::chat::response::ChatUsage;
-use betterlite_openai::chat_choices::{
-    stream::chunk_parser,
-    wire::{StreamDelta, StreamReply},
-};
+use betterlite_openai::chat_choices::stream::chunk_parser;
+use betterlite_openai::chat_choices::wire::{StreamDelta, StreamReply};
 use betterlite_openai::stream::chunk::{Chunk, ChunkError};
-use betterlite_streaming::stream_chunk_shaping::records::{GenericChunk, JsonValue, Usage};
 use betterlite_streaming::stream_chunk_shaping::{
     ChunkShaper,
     decision::{is_chunk_non_empty, strip_role_from_delta},
     extras::has_special_delta_content,
-    records::{ChunkResponseObject, StreamChunk},
+    records::{ChunkResponseObject, GenericChunk, JsonValue, StreamChunk, Usage},
     usage_totals::{calculate_total_usage, record_usage_only_chunk},
 };
 use betterlite_streaming::stream_usage_assembly::accumulate::{UsageCounts, absorb_usage_counts};
 use betterlite_streaming::streamed_response_assembly::records::Chunk as StreamRecord;
-use serde::Serialize;
-use serde::de::DeserializeOwned;
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Number;
 #[derive(Serialize)]
 pub(super) struct Frame<Delta, Tokens> {
@@ -271,6 +264,15 @@ where
     Ok(Some(Json::Object(body)))
 }
 
+fn extensions_of(delta: &mut JsonObject) -> JsonObject {
+    let extracted = delta.extract_if(.., |key, value| {
+        matches!(
+            key.as_str(),
+            "provider_specific_fields" | "annotations" | "images" | "audio" | "reasoning_items"
+        ) && !matches!(value, Json::Null)
+    });
+    extracted.collect()
+}
 pub(crate) fn parse_body(
     mut body: JsonObject,
     model: &str,

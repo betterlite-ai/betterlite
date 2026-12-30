@@ -726,7 +726,7 @@ fn configured_body_limit_counts_successive_events() {
     let first = event(r#"[{"index":0,"delta":{"content":"paid"}}]"#, "null");
     let second = event(r#"[{"index":0,"delta":{"content":"more text"}}]"#, "null");
     let limit = first.len().checked_add(second.len()).unwrap();
-    let mut usage = Accumulator::new(true, &None::<()>, None, limit, "");
+    let mut usage = Accumulator::new(true, &None::<()>, None, limit, ("", None));
     usage
         .push(first.as_bytes(), "up", UsageMode::Typed)
         .unwrap();
@@ -739,10 +739,13 @@ fn configured_body_limit_counts_successive_events() {
 }
 
 #[rstest]
-#[case::openai("gpt-3.5-turbo", "gpt-3.5-turbo")]
-#[case::azure("", "up")]
-fn private_usage_keeps_the_assembly_model(#[case] model: &str, #[case] expected: &str) {
-    let mut usage = Accumulator::new(true, &None::<()>, None, 0x1_0000, model);
+#[case::openai(("gpt-3.5-turbo", None), "gpt-3.5-turbo")]
+#[case::azure(("", Some("production")), "up")]
+fn private_usage_keeps_the_assembly_model(
+    #[case] models: (&str, Option<&str>),
+    #[case] expected: &str,
+) {
+    let mut usage = Accumulator::new(true, &None::<()>, None, 0x1_0000, models);
     let report = event("[]", r#"{"cost":0.01}"#);
     let (visible, held) = usage
         .push(report.as_bytes(), "chat", UsageMode::Typed)
@@ -758,7 +761,13 @@ fn private_usage_keeps_the_assembly_model(#[case] model: &str, #[case] expected:
 #[case::negative(-1,false)]
 #[case::positive(1, true)]
 fn only_positive_header_prices_are_stamped(#[case] cost: i64, #[case] expected: bool) {
-    let mut usage = Accumulator::new(true, &["message"], Some(Decimal::from(cost)), 0x1_0000, "");
+    let mut usage = Accumulator::new(
+        true,
+        &["message"],
+        Some(Decimal::from(cost)),
+        0x1_0000,
+        ("", None),
+    );
     let stop = event(r#"[{"index":0,"delta":{},"finish_reason":"stop"}]"#, "null");
     usage
         .push(stop.as_bytes(), "up", UsageMode::Typed)
@@ -797,7 +806,13 @@ fn empty_extensions_do_not_make_a_priced_delta_visible() {
 #[case::unasked_unpriced(false, "null")]
 #[case::requested_unpriced(true, "null")]
 fn separate_stop_when_assembling_usage(#[case] include_usage: bool, #[case] report: &str) {
-    let mut usage = Accumulator::new(include_usage, &Vec::<String>::new(), None, 0x1_0000, "");
+    let mut usage = Accumulator::new(
+        include_usage,
+        &Vec::<String>::new(),
+        None,
+        0x1_0000,
+        ("", None),
+    );
     let combined = event(
         r#"[{"index":0,"delta":{"content":"hi"},"finish_reason":"length"}]"#,
         report,

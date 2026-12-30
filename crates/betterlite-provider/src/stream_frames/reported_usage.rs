@@ -2,17 +2,16 @@ use std::mem;
 
 use betterlite_http::{error::HttpError, proxy::limits::TransportLimits};
 use betterlite_logging::fields::usage::{parse::usage_from_mapping, project::usage_json};
-use betterlite_openai::{
-    stream::chunk::{Choice, Chunk, ChunkError, Delta},
-    text_completion_stream::without_nulls,
-};
+use betterlite_openai::stream::chunk::{Choice, Chunk, ChunkError, Delta};
+use betterlite_openai::text_completion_stream::without_nulls;
 use betterlite_redact::error::RedactionError;
 use betterlite_streaming::collected_assembly::silent::{NoCosts, silent_hooks};
 use betterlite_streaming::stream_chunk_shaping::usage_totals::{
     calculate_total_usage, resolve_provider_reported_cost,
 };
+use betterlite_streaming::stream_usage_assembly::UsageAssemblyError::ServerToolUse;
+use betterlite_streaming::stream_usage_assembly::UsageTokenCounter;
 use betterlite_streaming::stream_usage_assembly::wire::{Usage, UsageRecord as StreamTokens};
-use betterlite_streaming::stream_usage_assembly::{UsageAssemblyError, UsageTokenCounter};
 use betterlite_streaming::streamed_response_assembly::{
     AssemblyError, Request, response::Response, stream_chunk_builder,
 };
@@ -36,8 +35,11 @@ pub enum ClosingError {
     Assembly(#[from] AssemblyError),
 }
 
+type ClosingFrames = Result<Vec<JsonObject>, ClosingError>;
+
 pub struct Accumulator {
     assembly_model: String,
+    wrapper_model: Option<String>,
     chunks: Option<Vec<StreamRecord>>,
     cost: Option<Decimal>,
     closing: Option<Chunk>,
@@ -51,7 +53,7 @@ pub struct Accumulator {
 impl Default for Accumulator {
     fn default() -> Self {
         let limit = TransportLimits::DEFAULT.body_bytes;
-        Self::new(true, &None::<()>, None, limit, "")
+        Self::new(true, &None::<()>, None, limit, ("", None))
     }
 }
 
@@ -62,7 +64,7 @@ impl Accumulator {
         messages: &M,
         header: Option<Decimal>,
         limit: usize,
-        model: &str,
+        (model, wrapper_model): (&str, Option<&str>),
     ) -> Self
     where
         M: Serialize,
@@ -70,6 +72,7 @@ impl Accumulator {
         let decoded = serde_json::to_value(messages).and_then(serde_json::from_value);
         Self {
             assembly_model: model.to_owned(),
+            wrapper_model: wrapper_model.map(str::to_owned),
             messages: decoded.ok(),
             chunks: include_usage.then(Vec::new),
             cost: header.filter(|cost| *cost > Decimal::ZERO),
@@ -87,9 +90,8 @@ impl Accumulator {
         alias: &str,
         mode: UsageMode,
     ) -> Result<(Option<JsonObject>, Option<JsonObject>), ChunkError> {
-        self.remaining = self
-            .remaining
-            .checked_sub(event.len())
+        let remaining = self.remaining.checked_sub(event.len());
+        self.remaining = remaining
             .ok_or_else(|| serde_json::Error::custom("chat stream exceeded the body limit"))?;
         let incoming: Incoming<StreamTokens> = serde_json::from_slice(event)?;
         let Some(mut projected) = parse_body(incoming.body, &self.assembly_model, true)? else {
@@ -103,17 +105,10 @@ impl Accumulator {
             return Ok((None, None));
         }
         let mut body = projected.render(mode)?;
-        let usage = incoming.usage.map(|report| {
-            let price = match report.cost {
-                Some(ReportedCost::Number(price)) => Some(price),
-                Some(ReportedCost::Breakdown(cost)) => cost.total_cost,
-                Some(ReportedCost::Text(_)) | None => None,
-            };
-            self.cost = price.or(self.cost);
-            report.tokens
-        });
+        let usage = incoming.usage.map(|report| self.record_usage(report));
+        let rebuilt = usage.is_some();
         let model = &projected.chunk.model;
-        let private = if usage.is_some() {
+        let private = if rebuilt {
             Some(log_frame(event, show.then_some(&body), model)?)
         } else {
             show.then(|| body.clone())
@@ -123,8 +118,21 @@ impl Accumulator {
             chunks.push(serde_json::from_slice(&record)?);
         }
         let _discarded = projected.chunk.service_tier.take_if(|_| !show);
+        if rebuilt && let Some(wrapper) = &self.wrapper_model {
+            body.insert("model".to_owned(), Json::Text(wrapper.clone()));
+        }
         self.keep_identity(projected.chunk, alias, &mut body);
         Ok((show.then_some(body), private))
+    }
+
+    fn record_usage(&mut self, report: ReportedUsage<StreamTokens>) -> StreamTokens {
+        let price = match report.cost {
+            Some(ReportedCost::Number(price)) => Some(price),
+            Some(ReportedCost::Breakdown(cost)) => cost.total_cost,
+            Some(ReportedCost::Text(_)) | None => None,
+        };
+        self.cost = price.or(self.cost);
+        report.tokens
     }
 
     fn visible(&mut self, projected: &mut Projected) -> Result<bool, ChunkError> {
@@ -179,17 +187,19 @@ impl Accumulator {
 
     pub fn refresh_retained_fingerprint(&self, retained: &mut [StreamRecord]) {
         if let Some(last) = retained.last_mut() {
-            last.system_fingerprint = self
-                .closing
-                .as_ref()
-                .and_then(|closing| closing.system_fingerprint.clone());
+            let closing = self.closing.as_ref();
+            last.system_fingerprint = closing.and_then(|chunk| chunk.system_fingerprint.clone());
         }
     }
 
-    pub async fn finish(
-        &mut self,
-        counter: &dyn UsageTokenCounter,
-    ) -> Result<Vec<JsonObject>, ClosingError> {
+    // The generator logs the served model before stamping the client's closing report.
+    pub fn take_for_logging(&mut self) -> (Self, Option<String>) {
+        let mut collected = mem::take(self);
+        let wrapper = collected.wrapper_model.take();
+        (collected, wrapper)
+    }
+
+    pub async fn finish(&mut self, counter: &dyn UsageTokenCounter) -> ClosingFrames {
         let mut finished = mem::take(self);
         let Some(mut body) = finished.closing.take() else {
             return Ok(Vec::new());
@@ -210,13 +220,12 @@ impl Accumulator {
             return Ok(frames);
         };
         body.choices = vec![empty(None)];
+        body.model = finished.wrapper_model.take().unwrap_or(body.model);
         let mut assembled = match finished.assemble(counter, body.created).await {
             Ok(usage) => usage,
-            Err(
-                error @ ClosingError::Assembly(AssemblyError::Usage(
-                    UsageAssemblyError::ServerToolUse { .. },
-                )),
-            ) => return Err(error),
+            Err(error @ ClosingError::Assembly(AssemblyError::Usage(ServerToolUse { .. }))) => {
+                return Err(error);
+            }
             Err(error) => {
                 tracing::warn!(%error, "using reported totals after stream assembly failed");
                 body.service_tier = None;
@@ -287,14 +296,4 @@ fn log_frame(event: &[u8], visible: Option<&JsonObject>, model: &str) -> JsonRes
         raw.insert("model".to_owned(), Json::Text(model.to_owned()));
     }
     Ok(raw)
-}
-
-pub(crate) fn extensions_of(delta: &mut JsonObject) -> JsonObject {
-    let extracted = delta.extract_if(.., |key, value| {
-        matches!(
-            key.as_str(),
-            "provider_specific_fields" | "annotations" | "images" | "audio" | "reasoning_items"
-        ) && !matches!(value, Json::Null)
-    });
-    extracted.collect()
 }

@@ -1,4 +1,4 @@
-use std::{collections::VecDeque, io, sync::Arc, time::Duration};
+use std::{collections::VecDeque, io, mem, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use axum::body::Bytes;
@@ -31,7 +31,7 @@ use betterlite_tokenizer::count::Counter;
 use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
 
-use super::render::{RelayModel, assembly_model, close, next_batch};
+use super::render::{RelayModel, close, next_batch, stream_models};
 use crate::app::inference::chat_stream::hidden_params;
 // ast-grep-ignore: no-long-names
 use crate::model_listing::response::model_dump_with_preserved_fields;
@@ -60,7 +60,7 @@ impl FrameSource<io::Error> for RelaySource {
         for event in events {
             if event == b"[DONE]" {
                 let tracker = &self.executor.client.tracker;
-                for frame in close(&mut self.usage, &self.counter, tracker).await? {
+                for frame in close(mem::take(&mut self.usage), &self.counter, tracker).await? {
                     pending.push_back(self.model.frame(frame)?);
                 }
                 pending.push_back(Bytes::from_static(b"data: [DONE]\n\n"));
@@ -132,7 +132,7 @@ pub(super) fn relay_bytes(
     let hidden = hidden_params(deployment, &answer.upstream_headers);
     let header = hidden_response_cost(Some(&hidden)).ok().flatten();
     let limit = executor.client.limits.body_bytes;
-    let model = assembly_model(deployment);
+    let model = stream_models(deployment);
     let source = RelaySource {
         upstream: answer.body,
         origin: Origin::from(deployment),

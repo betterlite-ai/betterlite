@@ -6,6 +6,7 @@ use betterlite_http_fixture::{reply::reply, server::serve};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::ChatRequest;
+use betterlite_openai::stream::chunk::Chunk;
 use betterlite_streaming::stream_usage_assembly::wire::Usage;
 use futures_util::{FutureExt as _, StreamExt as _, TryStreamExt as _};
 use rstest::rstest;
@@ -23,6 +24,7 @@ use super::{
     ChunkLog, DONE, FIRST, LAST, WITH_USAGE, booted, config, item_source, priced_items, sse,
 };
 use crate::routes::chat::call_hooks::tests::{exchanged, posted};
+use crate::routes::chat::chat_routes_with_call_id;
 use crate::routes::chat::streaming::items::upstream_items;
 use crate::sse_data_generator::types::StreamSnapshot as _;
 use crate::stream_chunks::StreamItem;
@@ -81,28 +83,48 @@ struct Closing {
     service_tier: Option<String>,
 }
 
+#[rstest]
+#[case::openai(false, "openai/gpt-4o-mini", "gpt-4o-mini", "gpt-4o-mini")]
+#[case::azure_generator(false, "azure/production", "up", "production")]
+#[case::azure_bare(true, "azure/production", "up", "production")]
 #[tokio::test]
-async fn router_path_keeps_served_model() {
-    let frames = format!("{EARLY}{STOP}{DONE}");
+async fn router_path_keeps_served_model(
+    #[case] bare: bool,
+    #[case] deployment: &str,
+    #[case] served: &str,
+    #[case] wrapper: &str,
+) {
+    let frames = format!("{FIRST}{EARLY}{STOP}{DONE}").replace("gpt-4o-mini", "up");
     let answer = reply("200 OK", &[("content-type", "text/event-stream")], &frames);
     let upstream = serve(answer, Duration::ZERO).unwrap();
     let yaml = config(&upstream.address.to_string(), "")
-        .replace("model_name: chat", "model_name: model-router");
-    let (app, _state) = booted(&yaml).await;
+        .replace("model_name: chat", "model_name: model-router")
+        .replace("openai/gpt-4o-mini", deployment);
+    let (app, state) = booted(&yaml).await;
+    let router = if bare {
+        chat_routes_with_call_id(state.chat_calls().unwrap(), false).unwrap()
+    } else {
+        app
+    };
     let request = posted(
         "/openai/deployments/model-router/chat/completions",
         r#"{"messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"#,
     );
-    let response = exchanged(app, request, upstream).await;
+    let response = exchanged(router, request, upstream).await;
     assert_eq!(response.status, StatusCode::OK, "{}", response.body);
     let data = response.body.strip_suffix(DONE).unwrap();
-    let closing = data
-        .lines()
-        .rev()
-        .find_map(|line| line.strip_prefix("data: "))
-        .unwrap();
-    let report: Closing = serde_json::from_str(closing).unwrap();
-    assert_eq!(report.model, "gpt-4o-mini");
+    let mut events = data.lines().filter_map(|line| line.strip_prefix("data: "));
+    let report: Closing = serde_json::from_str(events.next_back().unwrap()).unwrap();
+    let chunks: Vec<Chunk> = events
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(chunks.len(), 3);
+    assert_eq!(chunks[0].choices[0].delta.content.as_deref(), Some("good"));
+    assert_eq!(chunks[0].model, served);
+    assert_eq!(chunks[1].choices[0].delta.content.as_deref(), Some("paid"));
+    assert_eq!(chunks[1].model, wrapper);
+    assert!(chunks[1].usage.is_none());
+    assert_eq!(report.model, wrapper);
     assert_eq!(report.usage.cost, Some(Decimal::new(125, 4)));
 }
 

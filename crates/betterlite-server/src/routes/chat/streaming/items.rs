@@ -1,4 +1,4 @@
-use super::render::{assembly_model, close, next_batch};
+use super::render::{close, next_batch, stream_models};
 use crate::sse_data_generator::types::StreamSnapshot as _;
 use betterlite_core::cost::usage::provider_cost::hidden_response_cost;
 use betterlite_provider::stream_frames::reported_usage::Accumulator;
@@ -70,15 +70,11 @@ where
     let (source, billing) = RelaySource::from(input);
     let header = hidden_response_cost(Some(&source.hidden)).ok().flatten();
     let messages = source.end.log.collected().messages;
+    let limit = source.executor.client.limits.body_bytes;
+    let models = stream_models(deployment);
     let mut reader = Reader {
         report: None,
-        usage: Accumulator::new(
-            billing.pricing.is_none(),
-            &messages,
-            header,
-            source.executor.client.limits.body_bytes,
-            assembly_model(deployment),
-        ),
+        usage: Accumulator::new(billing.pricing.is_none(), &messages, header, limit, models),
         source,
         origin: Origin::from(deployment),
         parser: SseParser::default(),
@@ -122,7 +118,7 @@ impl Reader {
         if self.billing.pricing.is_some()
             && let Some((body, cost)) = finish_billing(&self.billing).await
         {
-            let _logged = self.logged_chunk(body);
+            let _logged = self.logged_chunk(body, None);
             if let Some(exit) = &mut self.source.end.failure {
                 *exit = Arc::new(FailureExit {
                     runtime: Arc::clone(&exit.runtime),
@@ -146,12 +142,13 @@ impl Reader {
                 continue;
             };
             match self.decode(&event) {
-                Decoded::Chunk(body) => return Read::Visible(self.logged_chunk(body)),
+                Decoded::Chunk(body) => return Read::Visible(self.logged_chunk(body, None)),
                 Decoded::Skipped => {}
                 Decoded::Done => {
+                    let (collected, wrapper) = self.usage.take_for_logging();
                     let source = &self.source;
                     let mut frames =
-                        match close(&mut self.usage, &source.counter, &source.end.tracker).await {
+                        match close(collected, &source.counter, &source.end.tracker).await {
                             Ok(frames) => frames,
                             Err(error) => return Read::Failed(relay_failure(&error)),
                         };
@@ -161,9 +158,9 @@ impl Reader {
                     };
                     let mut items: Vec<_> = frames
                         .into_iter()
-                        .map(|frame| Ok(self.logged_chunk(frame)))
+                        .map(|frame| Ok(self.logged_chunk(frame, None)))
                         .collect();
-                    let item = report.map(|body| self.logged_chunk(body));
+                    let item = report.map(|body| self.logged_chunk(body, wrapper));
                     items.extend(item.filter(|_| self.source.include_usage).map(Ok));
                     return Read::Finished(items);
                 }
@@ -203,11 +200,11 @@ impl Reader {
             self.report = Some(record);
             return Decoded::Chunk(body);
         }
-        let _logged = self.logged_chunk(record);
+        let _logged = self.logged_chunk(record, None);
         Decoded::Skipped
     }
 
-    fn logged_chunk(&mut self, mut body: JsonObject) -> StreamItem {
+    fn logged_chunk(&mut self, mut body: JsonObject, wrapper: Option<String>) -> StreamItem {
         let mut logged = self.report.take().unwrap_or_else(|| body.clone());
         if !self.source.hidden.is_empty() && !logged.contains_key("_hidden_params") {
             let hidden = Json::Object(self.source.hidden.clone());
@@ -221,8 +218,13 @@ impl Reader {
             .unwrap_or_else(PoisonError::into_inner)
             .chunks
             .push(logged);
-        if !self.source.model.is_empty() {
-            body.insert("model".to_owned(), Json::Text(self.source.model.clone()));
+        let model = if self.source.model.is_empty() {
+            wrapper
+        } else {
+            Some(self.source.model.clone())
+        };
+        if let Some(name) = model {
+            body.insert("model".to_owned(), Json::Text(name));
         }
         body.shift_remove("_hidden_params");
         StreamItem::Chunk(StreamChunk {
