@@ -8,7 +8,7 @@ use std::future::{Ready, ready};
 use std::sync::{Arc, PoisonError};
 
 use axum::Router;
-use axum::extract::Request;
+use axum::extract::{MatchedPath, Request};
 use axum::handler::Handler as _;
 
 use self::configured::configured_fallback;
@@ -38,7 +38,7 @@ pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
     // the only fallback in the app: a configured endpoint, or the 404 Not Found body for a miss
     with_saas
         .merge(configured_routes)
-        .fallback_service(configured_fallback.with_state(ps.dispatch.clone()))
+        .fallback_service(configured_fallback.with_state(ps.dispatch))
 }
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
@@ -55,15 +55,13 @@ pub fn start(_state: &Arc<ServerState>) -> Ready<()> {
     ready(())
 }
 
-// the route gate admits every path the shared route table holds, so the configured fallback answers it
-pub(crate) fn is_mounted(request: &Request) -> bool {
-    request
-        .extensions()
-        .get::<Arc<ServerState>>()
-        .is_some_and(|server| configured(server, request))
-}
-
-fn configured(server: &ServerState, request: &Request) -> bool {
+// what the shared route table holds for a request no router matched, so the route gate answers it before key auth runs
+pub(crate) fn configured_route(request: &Request) -> Option<RouteMatch> {
+    let extensions = request.extensions();
+    if extensions.get::<MatchedPath>().is_some() {
+        return None;
+    }
+    let server = extensions.get::<Arc<ServerState>>()?;
     let routes = server
         .shared
         .config_sync
@@ -73,7 +71,7 @@ fn configured(server: &ServerState, request: &Request) -> bool {
         .unwrap_or_else(PoisonError::into_inner);
     let found = match_route(&routes, request.uri().path(), request.method().as_str());
     drop(routes);
-    !matches!(found, RouteMatch::Missing)
+    (!matches!(found, RouteMatch::Missing)).then_some(found)
 }
 
 // a failed build leaves the families and the configured fallback unmounted, and says why
