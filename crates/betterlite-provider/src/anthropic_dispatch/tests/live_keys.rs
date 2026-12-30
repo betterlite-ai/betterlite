@@ -354,7 +354,6 @@ async fn live_an_oauth_first_authorization_replaces_every_casing(
 }
 
 // LiteLLM would send both plain values upstream, and one header map carries one, so the call is refused naming the header
-// the chat route answers this request error as a 400 carrying its message
 #[rstest]
 #[case::lower_first("authorization", "Authorization")]
 #[case::upper_first("Authorization", "authorization")]

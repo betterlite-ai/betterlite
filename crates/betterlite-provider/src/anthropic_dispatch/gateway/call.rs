@@ -69,7 +69,6 @@ pub(crate) async fn execute(
     let entries = chat_request
         .supplied_header_entries()
         .map_err(supplied_error)?;
-    // the request error keeps the cause, so the caller's 400 names Authorization
     let supplied_headers = live_credentials::caller_headers(entries)
         .map_err(|source| supplied_error(JsonError::io(IoError::other(source))))?;
     let request = Request {

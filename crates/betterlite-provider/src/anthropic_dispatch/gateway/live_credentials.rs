@@ -128,7 +128,7 @@ fn oauth_bearer(headers: &BTreeMap<String, SecretString>) -> bool {
 }
 
 // an OAuth first authorization replaces every casing, as optionally_handle_anthropic_oauth does; plain ones would all go upstream
-pub(crate) fn caller_headers(mut entries: HeaderEntries) -> Result<Headers, CallerHeaderError> {
+pub(crate) fn caller_headers(entries: HeaderEntries) -> Result<Headers, CallerHeaderError> {
     let oauth = format!("Bearer {OAUTH_TOKEN_PREFIX}");
     let mut casings = entries
         .iter()
@@ -141,17 +141,22 @@ pub(crate) fn caller_headers(mut entries: HeaderEntries) -> Result<Headers, Call
     if !repeated {
         return Ok(entries.into_iter().collect());
     }
-    let Some((index, true)) = first else {
+    let Some((bearer, true)) = first else {
         return Err(CallerHeaderError::RepeatedAuthorization);
     };
-    let bearer = entries
-        .shift_remove_index(index)
-        .map(|(_, value)| (AUTHORIZATION.to_owned(), value));
-    let mut headers: Headers = entries
+    let headers: Headers = entries
         .into_iter()
-        .filter(|(name, _)| !name.eq_ignore_ascii_case(AUTHORIZATION))
+        .enumerate()
+        .filter_map(|(position, (name, value))| {
+            if position == bearer {
+                Some((AUTHORIZATION.to_owned(), value))
+            } else if name.eq_ignore_ascii_case(AUTHORIZATION) {
+                None
+            } else {
+                Some((name, value))
+            }
+        })
         .collect();
-    headers.extend(bearer);
     Ok(headers)
 }
 
