@@ -6,6 +6,7 @@ use std::{io, str};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
+use betterlite_http::proxy::stream::Lease;
 use betterlite_http::proxy::{ProxiedClient, StreamResponse, UpstreamResponse};
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
@@ -19,7 +20,7 @@ use betterlite_openai::openai_base_config::{CatalogCapabilities, Object};
 use betterlite_openai::stream::SseParser;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
-use futures_util::{TryStreamExt as _, stream};
+use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use http::{HeaderMap, Method};
 use indexmap::IndexMap;
 use rstest::rstest;
@@ -334,10 +335,10 @@ async fn eden_gateway_projects_buffered_provider_cost() {
     assert_eq!(row.api_key.as_ref().unwrap().expose_secret(), "seller-key");
 }
 
-// the reply goes once whole through the mock upstream and once in the given reads, and the downstream parser takes each relayed chunk as it comes
-async fn eden_frames(reads: &[&str]) -> Vec<Vec<u8>> {
+// the mock upstream serves the body through the Eden adapter, so its head and lease can carry a second, hand-split relay
+async fn eden_served(reply_body: &str) -> (http::Response<()>, Lease, Vec<Vec<u8>>) {
     let headers = [("content-type", "text/event-stream")];
-    let response = reply("200 OK", &headers, &reads.concat());
+    let response = reply("200 OK", &headers, reply_body);
     let upstream = serve(response, Duration::ZERO).unwrap();
     let mut row = deployment();
     row.api_base = format!("http://{}/v3", upstream.address);
@@ -355,6 +356,12 @@ async fn eden_frames(reads: &[&str]) -> Vec<Vec<u8>> {
     let mut tasks = JoinSet::new();
     tasks.spawn_blocking(move || upstream.finish());
     tasks.join_next().await.unwrap().unwrap().unwrap();
+    (head, lease, whole)
+}
+
+// the downstream parser takes each relayed chunk as it comes
+async fn eden_frames(reads: &[&str]) -> Vec<Vec<u8>> {
+    let (head, lease, whole) = eden_served(&reads.concat()).await;
     let parts: Vec<io::Result<Vec<u8>>> = reads
         .iter()
         .map(|read| Ok(read.as_bytes().to_vec()))
@@ -428,4 +435,14 @@ async fn eden_stream_relays_each_joined_line_as_its_own_chunk() {
     let frames = eden_frames(&[joined.as_str(), "data: [DONE]\n\n"]).await;
     assert_eq!(frames.len(), 10_002);
     assert_eq!(frames.last().unwrap().as_slice(), b"[DONE]");
+}
+
+#[tokio::test]
+async fn eden_stream_refuses_a_provider_event_over_the_cap_before_any_frame() {
+    let (head, lease, _) = eden_served("data: [DONE]\n\n").await;
+    let oversized = [io::Result::Ok(vec![b'a'; 0x0010_0001])];
+    let source = StreamResponse::from_stream(head, lease, stream::iter(oversized));
+    let mut relayed = with_cost(source).body_stream();
+    let error = relayed.next().await.unwrap().unwrap_err();
+    assert!(format!("{error:?}").contains("TooLarge"));
 }
