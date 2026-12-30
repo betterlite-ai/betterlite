@@ -45,10 +45,7 @@ pub(crate) struct ChatMcpCall {
     request: ChatRequest,
     start: Instant,
 }
-pub(crate) fn failure<E>(error: E) -> ChatFailure
-where
-    E: Display,
-{
+pub(crate) fn failure<E: Display>(error: E) -> ChatFailure {
     tracing::warn!(%error, "MCP chat request failed");
     ChatFailure::Internal {
         message: error.to_string(),
@@ -285,10 +282,7 @@ fn stream_answer(transport: ChatMcpCall, first: Reply<'static>) -> ChatStreamAns
         upstream_time,
     }
 }
-fn stream_error<E>(error: E) -> HttpError
-where
-    E: Display,
-{
+fn stream_error<E: Display>(error: E) -> HttpError {
     tracing::warn!(%error,"MCP stream stopped");
     HttpError::Timeout
 }

@@ -8,7 +8,6 @@ use crate::api::responses_create::error::InterceptionError;
 use crate::api::responses_create::interception::{DispatchArgs, FileSearchArgs};
 use crate::api::responses_create_http::service::CreateLive;
 use crate::api::responses_file_search_loop::ports::{ResponsesFollowUp, VectorStoreSearches};
-use crate::api::responses_mcp_discovery::McpToolListing;
 use crate::api::responses_mcp_discovery::records::ResponsesMcpDiscoveryInput;
 use crate::api::responses_mcp_dispatch::execute::call_context;
 use crate::api::responses_mcp_dispatch::records::{
@@ -25,17 +24,16 @@ use crate::api::responses_mcp_selection::tools::{McpToolConfig, split_mcp_tools}
 use super::answer::discovery_input;
 use super::{DispatchInterception, DispatchPolicy, input, live};
 
-impl<Create, FollowUp, Searches, Listing, Permissions, Registry, Catalog, P>
-    DispatchInterception<Create, FollowUp, Searches, Listing, Permissions, Registry, Catalog, P>
+impl<Create, FollowUp, Searches, Listing, Permissions, Registry, Catalog>
+    DispatchInterception<Create, FollowUp, Searches, Listing, Permissions, Registry, Catalog>
 where
     Create: GatewayCreate,
     FollowUp: ResponsesFollowUp,
     Searches: VectorStoreSearches,
-    Listing: McpToolListing<Auth = UserAPIKeyAuth>,
+    Listing: DispatchPolicy<Create::Error, FollowUp::Error, Auth = UserAPIKeyAuth>,
     Permissions: ToolsetPermissionSource,
     Registry: McpServerRegistry,
     Catalog: ToolsetCatalog,
-    P: DispatchPolicy<Listing::Error>,
 {
     // the dispatch over one file-search pair, borrowing the caller's own create and stream ports
     pub(super) fn service<'deps, F, S>(
@@ -59,7 +57,7 @@ where
             ids: Arc::clone(&self.ids),
             clock: Arc::clone(&self.clock),
             limits: self.limits,
-            settings: self.settings.dispatch_settings(),
+            settings: self.settings.clone(),
         }
     }
 
@@ -106,10 +104,11 @@ where
                 permission_context: None,
             })
             .await
-            .map_err(|error| InterceptionError::discovery(error, P::forbidden))?;
+            .map_err(|error| InterceptionError::discovery(error, Listing::listing))?;
         let tags = input::tag_texts(&discovered.context.request_tags);
         let mut execution = input::execution(args.kwargs, tags, guardrails, self.logging())?;
-        self.settings
+        self.discovery
+            .listing
             .principal(&mut execution.principal)
             .map_err(InterceptionError::caused_by)?;
         Ok(ResponsesMcpDispatchInput {

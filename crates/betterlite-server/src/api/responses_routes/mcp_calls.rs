@@ -5,7 +5,8 @@ use async_trait::async_trait;
 use betterlite_core::api::{
     api_boundaries::ApiLimits,
     responses_create::{
-        bridge::Created, call::ResponsesCreateCall, interception::CreateInterception,
+        bridge::Created, call::ResponsesCreateCall as Call, error::RoundError,
+        interception::CreateInterception as Intercept,
     },
     responses_json::value_from_prompt,
     responses_mcp_discovery::service::ResponsesMcpDiscovery as Discovery,
@@ -14,9 +15,8 @@ use betterlite_core::api::{
         adapter::FollowUpError,
         gateway_ports::{GatewayInitialProvider, OwnedMcpExecute},
         interception::{DispatchInterception, NoFileSearch},
-        records::DispatchCall,
+        records::{DispatchCall, DispatchSettings},
     },
-    responses_mcp_execute::error::ExecuteError,
     responses_mcp_stream_round::{
         error::StreamError,
         log::NoLog,
@@ -24,21 +24,10 @@ use betterlite_core::api::{
     },
     responses_provider_selection::ParameterMap,
 };
-use betterlite_core::dispatch::error::DispatchError;
 use betterlite_models::{controls::json_value::JsonValue, decisions::Json};
 use indexmap::indexmap;
 use rust_decimal::Decimal;
 use std::sync::Arc;
-
-#[derive(Debug, thiserror::Error)]
-pub(super) enum RoundError {
-    #[error(transparent)]
-    Request(#[from] FollowUpError),
-    #[error(transparent)]
-    Dispatch(#[from] DispatchError),
-    #[error(transparent)]
-    Logging(#[from] ExecuteError),
-}
 
 #[async_trait]
 impl GatewayCreate for Provider {
@@ -66,10 +55,7 @@ impl InitialProvider for Provider {
 }
 
 // B955 reads presence from metadata. The key itself, including its non-serializable access markers, stays on the ports.
-pub(super) fn admitted(
-    call: &ResponsesCreateCall,
-    gateway: &dyn CreateInterception<()>,
-) -> Option<ResponsesCreateCall> {
+pub(super) fn admitted(call: &Call, gateway: &dyn Intercept<()>) -> Option<Call> {
     let tools = call.tools.as_ref()?;
     let mut configs = tools.iter().map(|tool| value_from_prompt(&tool.0));
     if !configs.any(|tool| gateway.mcp_requested(Some(&[tool]))) {
@@ -85,7 +71,7 @@ pub(super) fn admitted(
     Some(copy)
 }
 
-pub(super) async fn interception(provider: &Provider) -> impl CreateInterception<()> {
+pub(super) async fn interception(provider: &Provider) -> impl Intercept<()> {
     let area = McpState::shared(&provider.server);
     let mut ports: McpLlmTools = McpLlmTools::from_state(&provider.server);
     ports.snapshot(&area).await;
@@ -99,6 +85,7 @@ pub(super) async fn interception(provider: &Provider) -> impl CreateInterception
         prefixes: area.core.registry.prefixes.clone(),
         timeout: provider.deployment.timeout,
     };
+    let client_side_auth_header_name = ports.settings.header_name.clone();
     let (id, now) = (area.id, area.now);
     let (listing, registry, settings) = (ports.clone(), ports.clone(), ports.settings.clone());
     let discovery = Discovery::new(listing, ports.clone(), registry, settings, limits);
@@ -111,7 +98,9 @@ pub(super) async fn interception(provider: &Provider) -> impl CreateInterception
         round_log: Arc::new(NoLog),
         ids: Arc::new(move || id().simple().to_string()),
         clock: Arc::new(move || Decimal::from(now().timestamp())),
-        settings: ports.clone(),
+        settings: DispatchSettings {
+            client_side_auth_header_name,
+        },
         proxy_logging: true,
         key_header_name: ports.scan.custom_key_header_name.clone(),
         upstream_header_names: ports.scan.upstream_credential_names.clone(),

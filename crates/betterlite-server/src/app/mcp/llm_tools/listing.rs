@@ -1,5 +1,5 @@
 use super::{McpLlmTools, Ports, UserAPIKeyAuth as Auth, execution::transport, logging::log_value};
-use crate::api::mcp_rest_tools::error::ToolListError;
+use crate::api::mcp_rest_tools::error::ToolListError as Tool;
 use betterlite_auth::{
     source_auth::with_explicit_grants_only,
     toolset_scope::{scope_to_toolset, toolset_view},
@@ -9,9 +9,9 @@ use betterlite_core::api::{
     request_destination::RequestData,
     request_principal_metadata::PrincipalFacts,
     response_id_traversal::response_id::ResponseRewriteError,
+    responses_create::error::{InterceptionError, ListingFailure as Failure, RoundError},
     responses_mcp_discovery::ToolListingRequest as Tools,
     responses_mcp_dispatch::interception::{DispatchPolicy, input::tag_texts},
-    responses_mcp_dispatch::records::DispatchSettings,
     responses_mcp_execute::error::ExecuteError,
     responses_mcp_selection::records::{McpPermissionContext, TOOLSET_SCOPE_ID},
 };
@@ -30,14 +30,15 @@ use betterlite_server_mcp::mcp::{
     ops_auth::HeaderInput,
     ops_listing::{
         Request,
-        error::OperationsError,
+        error::OperationsError as Ops,
         logging::{Disabled, RequestData as Listing, SpendLog},
     },
-    ops_scoping::denial::Denial,
+    ops_scoping::{denial::Denial, resolution::ScopeError},
+    tool_listing::error::ListingError::Failed,
 };
 use indexmap::indexmap;
 use secrecy::SecretString;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, convert::identity};
 
 pub(super) type Listed<T> = Result<T, ListingError>;
 pub(super) fn raw(headers: Option<&BTreeMap<String, String>>) -> Vec<(String, SecretString)> {
@@ -56,9 +57,9 @@ pub(crate) enum ListingError {
     #[error(transparent)]
     Decode(#[from] AuthDecodeError),
     #[error("MCP caller facts unavailable")]
-    Caller(#[from] ToolListError),
+    Caller(#[from] Tool),
     #[error("MCP listing failed")]
-    Operations(#[from] OperationsError<RestAccessError>),
+    Operations(#[from] Ops<RestAccessError>),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
 }
@@ -68,16 +69,12 @@ pub(super) async fn effective(
     key: Option<&Auth>,
     permissions: Option<&McpPermissionContext>,
 ) -> Listed<Option<Auth>> {
-    let Some(row) = permissions
-        .filter(|scope| scope.explicit_grants_only)
-        .and_then(|scope| scope.object_permission.as_ref())
-    else {
+    let Some(auth) = key else { return Ok(None) };
+    let scope = permissions.filter(|selection| selection.explicit_grants_only);
+    let permission = scope.and_then(|entry| entry.object_permission.as_ref());
+    let Some(row) = permission.filter(|_| !toolset_view(auth).opts_out_of_mcp.0) else {
         return Ok(key.cloned());
     };
-    let Some(auth) = key else { return Ok(None) };
-    if toolset_view(auth).opts_out_of_mcp.0 {
-        return Ok(key.cloned());
-    }
     // A directly named server still requires access independent of the selected toolset.
     let allowed = ports.allowed_servers(auth).await?;
     let own = McpAuth::from_auth(auth)?
@@ -120,12 +117,10 @@ pub(super) fn request<'call>(
     }
 }
 
-pub(super) async fn list<A>(adapter: &McpLlmTools<A>, input: &Tools<'_, A>) -> Listed<Vec<McpTool>>
-where
-    A: Sync,
-{
-    let services = adapter.services()?;
-    let key = effective(&services, adapter.key.as_deref(), input.permissions).await?;
+type ToolsList = Listed<Vec<McpTool>>;
+pub(super) async fn list<A: Sync>(ports: &McpLlmTools<A>, input: &Tools<'_, A>) -> ToolsList {
+    let services = ports.services()?;
+    let key = effective(&services, ports.key.as_deref(), input.permissions).await?;
     let mut request = request(&services, key.as_ref(), input.servers);
     request.headers.per_server = input.mcp_server_auth_headers;
     request.headers.fallback = input.mcp_auth_header;
@@ -138,7 +133,7 @@ where
             source: Some(input.list_tools_log_source),
             trace_id: input.litellm_trace_id,
             tags: Some(&tags),
-            header_policy: HeaderSanitizeContext::from(&adapter.scan),
+            header_policy: HeaderSanitizeContext::from(&ports.scan),
         };
         Box::pin(services.model_tools(&request, log)).await
     } else {
@@ -147,18 +142,26 @@ where
     Ok(serde_json::from_value(serde_json::to_value(result)?)?)
 }
 
-impl DispatchPolicy<ListingError> for McpLlmTools {
-    fn dispatch_settings(&self) -> DispatchSettings {
-        DispatchSettings {
-            client_side_auth_header_name: self.settings.header_name.clone(),
+impl DispatchPolicy<RoundError, InterceptionError> for McpLlmTools {
+    const CREATE: fn(RoundError) -> RoundError = identity;
+    const FOLLOW: fn(InterceptionError) -> RoundError = RoundError::Search;
+    fn listing(error: ListingError) -> Failure {
+        use ListingError::{Access, Caller, Decode, Json as Payload, Operations, Read};
+        match error {
+            Access(err) => Failure::Access(err),
+            Read(err) | Caller(Tool::Access(err)) => Failure::Read(err),
+            Decode(err) | Caller(Tool::AuthDecode(err)) => Failure::Decode(err),
+            Payload(err) | Caller(Tool::Serde(err)) => Failure::Json(err),
+            Caller(Tool::Filter(_) | Tool::Fetch(_) | Tool::Pinned(_)) => Failure::Caller,
+            Operations(operation) => match operation {
+                Ops::Scope(Denial::Forbidden { detail }) => Failure::Forbidden(detail.error),
+                Ops::Scope(Denial::Probe(ScopeError::Permissions(err))) => Failure::Access(err),
+                Ops::Service(err) => Failure::Read(err),
+                Ops::Headers(_) => Failure::Headers,
+                Ops::Credential(_) => Failure::Credential,
+                Ops::Upstream(Failed { carrier, .. }) => Failure::Upstream(carrier),
+            },
         }
-    }
-    fn forbidden(error: &ListingError) -> Option<String> {
-        let ListingError::Operations(OperationsError::Scope(Denial::Forbidden { detail })) = error
-        else {
-            return None;
-        };
-        Some(detail.error.clone())
     }
     fn principal(&self, facts: &mut PrincipalFacts) -> Result<(), ResponseRewriteError> {
         if let Some(key) = self.key.as_deref() {
@@ -170,7 +173,7 @@ impl DispatchPolicy<ListingError> for McpLlmTools {
 
 impl From<ListingError> for CompletionCallError {
     fn from(error: ListingError) -> Self {
-        let Some(message) = McpLlmTools::<Auth>::forbidden(&error) else {
+        let ListingError::Operations(Ops::Scope(Denial::Forbidden { detail })) = error else {
             return Self::McpLoop(Box::new(ChatMcpError::Execute(transport(error))));
         };
         Self::Dispatch(DispatchError::Rejected {
@@ -178,7 +181,7 @@ impl From<ListingError> for CompletionCallError {
             error_type: "permission_error".to_owned(),
             param: None,
             code: "403".to_owned(),
-            message,
+            message: detail.error,
         })
     }
 }

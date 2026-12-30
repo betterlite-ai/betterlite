@@ -21,9 +21,11 @@ use crate::api::api_boundaries::ApiLimits;
 use crate::api::response_id_traversal::response_id::ResponseRewriteError;
 use crate::api::responses_create::bridge::Created;
 use crate::api::responses_create::error::{InterceptionCause, InterceptionError};
+use crate::api::responses_create::error::{ListingFailure, RoundError};
 use crate::api::responses_create::interception::{
     CreateInterception, DispatchArgs, FileSearchArgs, Interception, InterceptionResult,
 };
+use crate::api::responses_file_search_loop::error::FileSearchLoopError as Search;
 use crate::api::responses_file_search_loop::ports::{
     FollowUpRequest, ResponsesFollowUp, SearchRequest, VectorStoreSearches,
 };
@@ -31,6 +33,7 @@ use crate::api::responses_file_search_loop::records::ClockSource;
 use crate::api::responses_mcp_discovery::McpToolListing;
 use crate::api::responses_mcp_discovery::records::ResponsesMcpDiscoveryInput;
 use crate::api::responses_mcp_discovery::service::ResponsesMcpDiscovery;
+use crate::api::responses_mcp_dispatch::error::DispatchError as Failure;
 use crate::api::responses_mcp_dispatch::prepare::config_or_other;
 use crate::api::responses_mcp_dispatch::records::{
     DispatchSettings, ResponsesMcpAnswer, ResponsesMcpDispatchInput, ResponsesMcpDispatchResult,
@@ -51,32 +54,46 @@ use self::answer::file_search_answer;
 
 use super::{GatewayCreate, RefetchTools};
 
-pub trait DispatchPolicy<Port>: Send + Sync {
-    fn dispatch_settings(&self) -> DispatchSettings;
-    fn forbidden(_: &Port) -> Option<String> {
-        None
-    }
+pub trait DispatchPolicy<C, F>: McpToolListing {
+    const CREATE: fn(C) -> RoundError;
+    const FOLLOW: fn(F) -> RoundError;
+    fn listing(error: Self::Error) -> ListingFailure;
     fn principal(&self, _: &mut PrincipalFacts) -> Result<(), ResponseRewriteError> {
         Ok(())
     }
 }
-impl<Port> DispatchPolicy<Port> for DispatchSettings {
-    fn dispatch_settings(&self) -> DispatchSettings {
-        self.clone()
-    }
+
+pub(crate) fn adapt<C, F>(
+    error: Failure<C, F, InterceptionError>,
+    create: fn(C) -> RoundError,
+    follow: fn(F) -> RoundError,
+) -> InterceptionCause {
+    InterceptionCause::Dispatch(match error {
+        Failure::Rewrite(cause) => Failure::Rewrite(cause),
+        Failure::Parameters(cause) => Failure::Parameters(cause),
+        Failure::Execution(cause) => Failure::Execution(cause),
+        Failure::FollowUpInput(cause) => Failure::FollowUpInput(cause),
+        Failure::Round(cause) => Failure::Round(cause),
+        Failure::InitialStream(cause) => Failure::InitialStream(cause),
+        Failure::InitialCall(cause) => Failure::InitialCall(create(cause)),
+        Failure::FollowUpCall(cause) => Failure::FollowUpCall(create(cause)),
+        Failure::Refetch(cause) => Failure::Refetch(cause),
+        Failure::FileSearch(cause) => Failure::FileSearch(match cause {
+            Search::Tools(source) => Search::Tools(source),
+            Search::Limit(source) => Search::Limit(source),
+            Search::FirstCall(source) => Search::FirstCall(follow(source)),
+            Search::FollowUp(source) => Search::FollowUp(follow(source)),
+            Search::ArgumentsNotObject => Search::ArgumentsNotObject,
+            Search::Wire { source } => Search::Wire { source },
+        }),
+        Failure::MetadataNotMapping => Failure::MetadataNotMapping,
+        Failure::CreateCall(cause) => Failure::CreateCall(cause),
+    })
 }
 
 // B1078's CreateInterception over B955's dispatch, with every port a caller may replace kept generic
-pub struct DispatchInterception<
-    Create,
-    FollowUp,
-    Searches,
-    Listing,
-    Permissions,
-    Registry,
-    Catalog,
-    P = DispatchSettings,
-> {
+pub struct DispatchInterception<Create, FollowUp, Searches, Listing, Permissions, Registry, Catalog>
+{
     pub create: Create,
     pub search: Option<(FollowUp, Searches)>,
     pub discovery: ResponsesMcpDiscovery<Listing, Permissions, Registry>,
@@ -87,7 +104,7 @@ pub struct DispatchInterception<
     pub ids: IdSource,
     pub clock: ClockSource,
     pub limits: ApiLimits,
-    pub settings: P,
+    pub settings: DispatchSettings,
     pub proxy_logging: bool,
     pub key_header_name: Option<String>,
     pub upstream_header_names: Vec<String>,
@@ -95,17 +112,16 @@ pub struct DispatchInterception<
 }
 
 #[async_trait]
-impl<Create, FollowUp, Searches, Listing, Permissions, Registry, Catalog, P> CreateInterception<()>
-    for DispatchInterception<Create, FollowUp, Searches, Listing, Permissions, Registry, Catalog, P>
+impl<Create, FollowUp, Searches, Listing, Permissions, Registry, Catalog> CreateInterception<()>
+    for DispatchInterception<Create, FollowUp, Searches, Listing, Permissions, Registry, Catalog>
 where
     Create: GatewayCreate,
     FollowUp: ResponsesFollowUp,
     Searches: VectorStoreSearches,
-    Listing: McpToolListing<Auth = UserAPIKeyAuth>,
+    Listing: DispatchPolicy<Create::Error, FollowUp::Error, Auth = UserAPIKeyAuth>,
     Permissions: ToolsetPermissionSource,
     Registry: McpServerRegistry,
     Catalog: ToolsetCatalog,
-    P: DispatchPolicy<Listing::Error>,
 {
     fn mcp_requested(&self, tools: Option<&[JsonValue]>) -> bool {
         should_use_mcp_gateway(&input::tool_configs(tools))
@@ -121,7 +137,7 @@ where
             .await
             .map_err(|error| InterceptionError {
                 message: error.to_string(),
-                source: Some(Box::new(InterceptionCause::from(error))),
+                source: Some(Box::new(adapt(error, Listing::CREATE, RoundError::from))),
             })?;
         match result {
             ResponsesMcpDispatchResult::Direct => Ok(Interception::Continue(())),
@@ -156,7 +172,7 @@ where
             .await
             .map_err(|error| InterceptionError {
                 message: error.to_string(),
-                source: Some(Box::new(InterceptionCause::from(error))),
+                source: Some(Box::new(adapt(error, Listing::CREATE, Listing::FOLLOW))),
             })? {
             ResponsesMcpDispatchResult::FileSearch(found) => {
                 Ok(Interception::Handled(Box::new(file_search_answer(*found))))
@@ -172,17 +188,16 @@ where
 }
 
 #[async_trait]
-impl<Create, FollowUp, Searches, Listing, Permissions, Registry, Catalog, P> RefetchTools
-    for DispatchInterception<Create, FollowUp, Searches, Listing, Permissions, Registry, Catalog, P>
+impl<Create, FollowUp, Searches, Listing, Permissions, Registry, Catalog> RefetchTools
+    for DispatchInterception<Create, FollowUp, Searches, Listing, Permissions, Registry, Catalog>
 where
     Create: GatewayCreate,
     FollowUp: ResponsesFollowUp,
     Searches: VectorStoreSearches,
-    Listing: McpToolListing<Auth = UserAPIKeyAuth>,
+    Listing: DispatchPolicy<Create::Error, FollowUp::Error, Auth = UserAPIKeyAuth>,
     Permissions: ToolsetPermissionSource,
     Registry: McpServerRegistry,
     Catalog: ToolsetCatalog,
-    P: DispatchPolicy<Listing::Error>,
 {
     type Error = InterceptionError;
 
@@ -211,7 +226,7 @@ where
                 permission_context: None,
             })
             .await
-            .map_err(|error| InterceptionError::discovery(error, P::forbidden))?;
+            .map_err(|error| InterceptionError::discovery(error, Listing::listing))?;
         Ok(discovered.tools)
     }
 }
@@ -223,7 +238,10 @@ pub struct NoFileSearch;
 impl ResponsesFollowUp for NoFileSearch {
     type Error = InterceptionError;
 
-    async fn call(&self, _: FollowUpRequest<'_>) -> Result<ResponsesApiResponse, Self::Error> {
+    async fn call(
+        &self,
+        _request: FollowUpRequest<'_>,
+    ) -> Result<ResponsesApiResponse, InterceptionError> {
         Err(InterceptionError {
             message: String::from(FILE_SEARCH_ENTRY),
             source: None,

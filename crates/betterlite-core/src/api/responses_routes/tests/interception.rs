@@ -1,15 +1,29 @@
 #![cfg(test)]
 
 use super::super::interception::{FILE_SEARCH_ENTRY, refusal_entry};
-use crate::api::responses_create::error::InterceptionError;
+use crate::api::responses_create::error::{
+    InterceptionCause, InterceptionError, ListingFailure, RoundError,
+};
+use crate::api::responses_file_search_loop::error::FileSearchLoopError as Search;
+use crate::api::responses_mcp_discovery::McpToolListing;
 use crate::api::responses_mcp_discovery::error::{
     DiscoveryPrepError, ResponsesMcpDiscoveryError as Discovery,
 };
 use crate::api::responses_mcp_dispatch::error::ResponsesMcpDispatchError as Dispatch;
-use crate::api::responses_mcp_dispatch::interception::DispatchPolicy;
-use crate::api::responses_mcp_dispatch::records::DispatchSettings;
+use crate::api::responses_mcp_dispatch::interception::{DispatchPolicy, adapt};
+use crate::api::responses_mcp_execute::error::ExecuteError;
+use betterlite_mcp::allowed_union::UnionError;
+use std::convert::identity;
 use std::error::Error as _;
-use std::io::{Error, ErrorKind};
+
+// The scripted core ports use the same failure for all three calls.
+impl<T: McpToolListing> DispatchPolicy<T::Error, T::Error> for T {
+    const CREATE: fn(Self::Error) -> RoundError = |_| RoundError::Session;
+    const FOLLOW: fn(Self::Error) -> RoundError = |_| RoundError::Session;
+    fn listing(_: Self::Error) -> ListingFailure {
+        ListingFailure::Caller
+    }
+}
 
 #[test]
 fn only_file_search_is_refused() {
@@ -29,20 +43,14 @@ fn only_file_search_is_refused() {
 
 #[test]
 fn discovery_cause_survives_refetch() {
-    let listing = Discovery::Listing(Error::from(ErrorKind::PermissionDenied));
-    let failure = InterceptionError::discovery(listing, |error| Some(error.to_string()));
+    let listing = Discovery::Listing(ListingFailure::Forbidden("blocked".to_owned()));
+    let failure = InterceptionError::discovery(listing, identity);
     assert_eq!(failure.message, "the mcp tool listing failed");
-    assert_eq!(
-        failure.discovery_denial().unwrap(),
-        Error::from(ErrorKind::PermissionDenied).to_string()
-    );
-    let dispatch = Dispatch::<Error, Error, _>::Refetch(failure);
-    let repeated = InterceptionError::caused_by(dispatch);
+    assert_eq!(failure.discovery_denial(), Some("blocked"));
+    let cause = adapt(Dispatch::Refetch(failure), identity, RoundError::Search);
+    let repeated = InterceptionError::caused_by(cause);
     assert_eq!(repeated.message, "the second gateway tool listing failed");
-    assert_eq!(
-        repeated.discovery_denial().unwrap(),
-        Error::from(ErrorKind::PermissionDenied).to_string()
-    );
+    assert_eq!(repeated.discovery_denial(), Some("blocked"));
     assert_eq!(refusal_entry(&repeated), None);
     assert_eq!(
         repeated.source().unwrap().source().unwrap().to_string(),
@@ -51,37 +59,66 @@ fn discovery_cause_survives_refetch() {
 }
 
 #[test]
-fn only_discovery_ports_report_listing_failures() {
-    let allowed = Discovery::AllowedServers(Error::from(ErrorKind::TimedOut));
-    let failure = InterceptionError::discovery(allowed, |error| Some(error.to_string()));
-    assert_eq!(
-        failure.discovery_denial().unwrap(),
-        Error::from(ErrorKind::TimedOut).to_string()
-    );
-    let invalid = Discovery::<Error>::Preparation(DiscoveryPrepError::GuardrailsNotList {
+fn only_gateway_denial_applies() {
+    let allowed = Discovery::AllowedServers(ListingFailure::Forbidden("restricted".to_owned()));
+    let failure = InterceptionError::discovery(allowed, identity);
+    assert_eq!(failure.discovery_denial(), Some("restricted"));
+    let invalid = Discovery::Preparation(DiscoveryPrepError::GuardrailsNotList {
         field: "guardrails",
     });
     assert!(
-        InterceptionError::discovery(invalid, |error| Some(error.to_string()))
+        InterceptionError::discovery(invalid, identity)
             .discovery_denial()
             .is_none()
     );
-    let initial = Dispatch::<Error, Error, InterceptionError>::InitialCall(Error::from(
-        ErrorKind::PermissionDenied,
-    ));
-    let model = InterceptionError::caused_by(initial);
-    assert_eq!(model.message, "the initial Responses call failed");
-    assert!(model.discovery_denial().is_none());
+    let session = Discovery::Listing(ListingFailure::SessionDenied("restricted".to_owned()));
+    let denied = InterceptionError::discovery(session, identity);
+    assert!(denied.discovery_denial().is_none());
 }
 
 #[test]
-fn default_policy_keeps_listing_error_unclassified() {
-    let listing = Discovery::Listing(Error::from(ErrorKind::PermissionDenied));
-    let classify = <DispatchSettings as DispatchPolicy<Error>>::forbidden;
-    let failure = InterceptionError::discovery(listing, classify);
+fn initial_call_keeps_its_source() {
+    let initial = Dispatch::InitialCall(RoundError::Logging(ExecuteError::Logging));
+    let model = InterceptionError::caused_by(adapt(initial, identity, RoundError::Search));
+    assert_eq!(model.message, "the initial Responses call failed");
+    assert!(model.discovery_denial().is_none());
+    assert!(matches!(
+        model.source.as_deref(),
+        Some(InterceptionCause::Dispatch(Dispatch::InitialCall(
+            RoundError::Logging(ExecuteError::Logging)
+        )))
+    ));
+}
+
+#[test]
+fn listing_keeps_access_error() {
+    let listing = Discovery::Listing(UnionError::CacheShape);
+    let failure = InterceptionError::discovery(listing, ListingFailure::Access);
     assert_eq!(
         failure.source().unwrap().to_string(),
         "the mcp tool listing failed"
     );
     assert!(failure.discovery_denial().is_none());
+    assert!(matches!(
+        failure.source.as_deref(),
+        Some(InterceptionCause::Discovery(Discovery::Listing(
+            ListingFailure::Access(UnionError::CacheShape)
+        )))
+    ));
+}
+
+#[test]
+fn follow_up_is_not_refetch() {
+    let listing = Discovery::Listing(ListingFailure::Forbidden("blocked".to_owned()));
+    let failure = InterceptionError::discovery(listing, identity);
+    let search = Dispatch::FileSearch(Search::FollowUp(failure));
+    let cause = adapt(search, identity, RoundError::Search);
+    let error = InterceptionError::caused_by(cause);
+    assert!(error.discovery_denial().is_none());
+    assert!(matches!(
+        error.source.as_deref(),
+        Some(InterceptionCause::Dispatch(Dispatch::FileSearch(
+            Search::FollowUp(RoundError::Search(source))
+        ))) if source.discovery_denial() == Some("blocked")
+    ));
 }

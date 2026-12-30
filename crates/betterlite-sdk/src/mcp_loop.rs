@@ -1,4 +1,4 @@
-use self::{outcome::execute_context, service::McpServiceError};
+use self::{outcome::execute_context, service::McpServiceError::Denied};
 use crate::completion_call::error::CompletionCallError;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::responses_mcp_execute::Settings;
@@ -6,9 +6,14 @@ use betterlite_core::api::{
     api_boundaries::ApiLimits,
     chat_mcp_plans::{ChatMcpPlanError, records::ChatMcpPlansResult},
     request_principal_metadata::PrincipalFacts,
+    responses_create::error::{ListingFailure, RoundError},
     responses_mcp_discovery::{
         McpToolListing as Listing, error::ResponsesMcpDiscoveryError as DiscoveryError,
         records::DiscoverySettings,
+    },
+    responses_mcp_dispatch::{
+        adapter::FollowUpError, gateway_ports::GatewayPortError as Port,
+        interception::DispatchPolicy,
     },
     responses_mcp_execute::{
         McpToolExecution as Execute, logging::ExecutionLog as Log, records::CallContext,
@@ -38,6 +43,22 @@ mod service_ports;
 mod transport;
 
 mod tests;
+
+use self::responses_ports::{ResponsesMcpPorts, ResponsesPortsError as PortError};
+impl<C> DispatchPolicy<C, Port<C>> for ResponsesMcpPorts {
+    const CREATE: fn(C) -> RoundError = |_| RoundError::Session;
+    const FOLLOW: fn(Port<C>) -> RoundError = |error| match error {
+        Port::Create(_) => RoundError::Session,
+        Port::Rewrite(source) => RoundError::Request(FollowUpError::Rewrite(source)),
+        Port::UnexpectedAnswer => RoundError::Request(FollowUpError::UnexpectedAnswer),
+    };
+    fn listing(error: PortError) -> ListingFailure {
+        match error {
+            PortError::Service(Denied(names)) => ListingFailure::SessionDenied(names),
+            PortError::Auth(source) => ListingFailure::Json(source),
+        }
+    }
+}
 
 // The keys the plan reads as its own fields; everything else travels as provider parameters.
 const STRUCTURAL_KEYS: [&str; 7] = [
@@ -85,10 +106,7 @@ pub struct GatewayCaller {
 
 // A gateway already owns the transport, cancellation and session cleanup.
 #[derive(Clone)]
-pub struct PortRunner<P>
-where
-    P: Listing,
-{
+pub struct PortRunner<P: Listing> {
     service: P,
     discovery: DiscoverySettings,
     settings: Settings,
@@ -103,7 +121,7 @@ where
 }
 impl GatewayRuntime {
     #[must_use]
-    pub fn with_ports<P>(
+    pub fn with_ports<P: Listing>(
         &self,
         service: P,
         discovery: DiscoverySettings,
@@ -111,7 +129,6 @@ impl GatewayRuntime {
         timeout: Duration,
     ) -> PortRunner<P>
     where
-        P: Listing,
         CompletionCallError: From<P::Error>,
     {
         PortRunner {
@@ -129,7 +146,7 @@ impl GatewayRuntime {
             plan_timeout: timeout,
             loop_timeout: timeout,
             error: |failure| {
-                let sdk_error: ChatMcpPlanError<McpServiceError> = match failure {
+                let sdk_error = match failure {
                     ChatMcpPlanError::Discovery(
                         DiscoveryError::Listing(source) | DiscoveryError::AllowedServers(source),
                     ) => return CompletionCallError::from(source),

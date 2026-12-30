@@ -19,10 +19,7 @@ use betterlite_mcp::{
 use betterlite_server_mcp::mcp::ops_listing::{error::OperationsError, scope::Scope as _};
 use std::{collections::BTreeMap, fmt::Display};
 
-pub(super) fn failed<E>(error: E) -> UnionError
-where
-    E: Display,
-{
+pub(super) fn failed<E: Display>(error: E) -> UnionError {
     tracing::warn!(%error, "MCP access or listing failed");
     UnionError::Failed(error.to_string())
 }
@@ -66,10 +63,7 @@ impl<A> ToolsetPermissionSource for McpLlmTools<A> {
     }
 }
 #[async_trait]
-impl<A> McpToolListing for McpLlmTools<A>
-where
-    A: Clone + Send + Sync,
-{
+impl<A: Clone + Send + Sync> McpToolListing for McpLlmTools<A> {
     type Auth = A;
     type Error = ListingError;
     fn has_database(&self) -> bool {
