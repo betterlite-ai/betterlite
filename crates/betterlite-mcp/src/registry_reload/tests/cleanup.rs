@@ -156,8 +156,8 @@ async fn config_checks_upstream_headers() {
     let source = ConfigOrigin::from_config(&entries, None).pop().unwrap();
     fixture.put_config_server(docs.clone()).await;
     let held = fixture.registry.read().await;
-    assert!(source.installed(&held, "id"));
-    assert!(!source.installed(&held, "missing"));
+    assert!(source.installed(&held, "id").is_some());
+    assert!(source.installed(&held, "missing").is_none());
     drop(held);
     docs.fields.static_headers = Some(BTreeMap::from([(
         "X-Tenant".to_owned(),
@@ -165,12 +165,12 @@ async fn config_checks_upstream_headers() {
     )]));
     fixture.put_config_server(docs.clone()).await;
     let replacement = fixture.registry.read().await;
-    assert!(!source.installed(&replacement, "id"));
+    assert!(source.installed(&replacement, "id").is_none());
     drop(replacement);
     docs.fields.static_headers = None;
     fixture.put_config_server(docs).await;
     let removed = fixture.registry.read().await;
-    assert!(!source.installed(&removed, "id"));
+    assert!(source.installed(&removed, "id").is_none());
 }
 
 #[tokio::test]
@@ -821,32 +821,14 @@ async fn probed_urls(fixture: &Fixture) -> Vec<String> {
     fixture.fetcher.calls()
 }
 
+// The caller primes discovery once the whole load is published.
 #[tokio::test]
-async fn config_primes_installed_definition() {
+async fn config_load_stays_passive() {
     let fixture = test_fixture();
     let stage = ConfigStage::new(None);
     load_stage(&fixture, &stage, OAUTH_DOCS).await.unwrap();
     assert!(fixture.discovery.slot_exists("docs-id"));
-    assert!(!probed_urls(&fixture).await.is_empty());
-}
-
-#[tokio::test]
-async fn replaced_definition_skips_discovery() {
-    let mut tasks = JoinSet::new();
-    let upstream = spec_upstream(&mut tasks, "docs upstream").await;
-    let fixture = test_fixture();
-    // Another load replaces docs-id while this one registers its tools.
-    let replacement = server(
-        r#"{"server_id":"docs-id","name":"docs","transport":"http","url":"https://other.test","auth_type":"oauth2"}"#,
-    );
-    let stage = ConfigStage::new(Some((Arc::clone(&fixture.registry), replacement)));
-    let source = format!(
-        r#"{{"docs":{{"server_id":"docs-id","transport":"http","url":"{upstream}","spec_path":"{upstream}/spec.json","auth_type":"oauth2","oauth2_flow":"authorization_code"}}}}"#
-    );
-    load_stage(&fixture, &stage, &source).await.unwrap();
-    assert!(fixture.discovery.slot_exists("docs-id"));
     assert!(probed_urls(&fixture).await.is_empty());
-    tasks.shutdown().await;
 }
 
 fn generated_id(server_name: &str, url: &str) -> String {

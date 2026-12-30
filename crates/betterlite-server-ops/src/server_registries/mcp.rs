@@ -49,7 +49,7 @@ use self::error::McpRegistryError;
 use self::parts::{Collaborators, collaborators, prefix_policy, readers};
 use self::ports::{
     DbClientStore, DiscoveryInvalidator, HttpMetadataFetcher, InstructionsCacheCell, McpSlots,
-    RegistryToolSink, ToolListerCell,
+    RegistryToolSink, ToolListerCell, prime_accepted,
 };
 
 type McpBuilder<'registry> =
@@ -103,6 +103,7 @@ struct ConfigLoad<'load> {
 struct ConfigBatch {
     origins: IntoIter<Arc<ConfigOrigin>>,
     staged: Vec<(String, ServerTools, Arc<ConfigOrigin>)>,
+    accepted: Vec<(String, Arc<ConfigOrigin>)>,
 }
 
 impl McpRegistry {
@@ -172,6 +173,7 @@ impl McpRegistry {
         let batch = Mutex::new(ConfigBatch {
             origins,
             staged: Vec::new(),
+            accepted: Vec::new(),
         });
         let load = ConfigLoad { live: self, batch };
         let loader = ConfigLoader {
@@ -189,6 +191,10 @@ impl McpRegistry {
         let result = loader.load(&config, mcp_aliases.as_ref()).await;
         let held = self.servers.read().await;
         load.publish(&held, result.as_ref().err());
+        // A failed load never primes, and a later install or a database row keeps this load from priming the ID.
+        if result.is_ok() {
+            prime_accepted(&load, &held);
+        }
         drop(held);
         result?;
         self.snapshot_config_servers().await;
@@ -268,7 +274,7 @@ impl ConfigLoad<'_> {
         let mut specs = IndexMap::new();
         for (id, tools, origin) in batch.staged.drain(..) {
             // Invalidation follows a successful registry write. Only identical definitions need a tie-breaker.
-            if origin.installed(held, &id)
+            if origin.installed(held, &id).is_some()
                 && let Some(current) = latest.get_mut(&id)
                 && (Arc::ptr_eq(current, &origin) || current.as_ref() != origin.as_ref())
             {

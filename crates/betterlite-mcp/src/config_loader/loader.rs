@@ -13,7 +13,7 @@ use indexmap::IndexMap;
 use self::prepare::{
     display_name, resolve_server_id, select_alias, warn_oauth_unresolved, warn_stdio_blocked,
 };
-use self::state::{hydrate_dcr_clients, log_redacted_dump, prime_discovery, used_prefixes};
+use self::state::{hydrate_dcr_clients, log_redacted_dump, used_prefixes};
 use super::checks::{config_identifier_owners, validate_config, validate_config_server_names};
 use super::config::McpServerConfig;
 use super::error::ConfigError;
@@ -68,7 +68,6 @@ struct LoadState {
     used_aliases: BTreeSet<String>,
     assigned_server_ids: BTreeMap<String, String>,
     identifier_owners: BTreeMap<String, BTreeSet<String>>,
-    installed: Vec<MCPServer>,
 }
 
 impl<D, F, S, R, C, H, T, I, X, U> ConfigLoader<'_, D, F, S, R, C, H, T, I, X, U>
@@ -96,7 +95,6 @@ where
             used_aliases: BTreeSet::new(),
             assigned_server_ids: BTreeMap::new(),
             identifier_owners: config_identifier_owners(config, mcp_aliases),
-            installed: Vec::new(),
         };
         for (server_name, server_config) in config {
             let entry = Entry {
@@ -108,7 +106,6 @@ where
         }
         log_redacted_dump(&self.registry).await;
         hydrate_dcr_clients(&self.registry, self.dcr).await;
-        prime_discovery(&self.registry, self.slots, &state.installed).await;
         self.tools.rebuild_tool_name_mapping();
         Ok(())
     }
@@ -140,9 +137,7 @@ where
             per_server_oauth_discovery,
             dcr_bridge,
         })?;
-        let installed = self
-            .install_server(server, &plan, &mut state.installed)
-            .await?;
+        let installed = self.install_server(server, &plan).await?;
         self.register_configured_spec(entry, &installed).await
     }
 
@@ -213,7 +208,6 @@ where
         &self,
         mut server: MCPServer,
         plan: &OAuthPlan,
-        installed: &mut Vec<MCPServer>,
     ) -> Result<MCPServer, ConfigError> {
         let mut held = self.registry.write().await;
         let used = used_prefixes(&held, &server.fields.server_id);
@@ -232,7 +226,6 @@ where
                 ),
             );
         }
-        installed.push(server.clone());
         warn_delegate_auth(&server, "config", &self.builder.prefixes);
         warn_id_jag_gap(&server, self.id_jag_gap, &self.builder.prefixes);
         // Invalidation runs once the install can't fail, in install order, while readers may still publish.

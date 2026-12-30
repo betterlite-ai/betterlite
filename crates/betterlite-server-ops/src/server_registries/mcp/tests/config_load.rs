@@ -2,12 +2,9 @@ use std::sync::atomic::AtomicBool;
 
 use axum::routing::MethodRouter;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_mcp::config_loader::config::McpServerConfig;
 use betterlite_mcp::config_loader::error::ConfigError;
 use betterlite_mcp::discovery_slots::settings::ON_STARTUP_VARIABLE;
-use betterlite_mcp::registry_reload::cleanup::ConfigOrigin;
 use betterlite_mcp::server_utils::prefixes::compute_short_server_prefix;
-use indexmap::IndexMap;
 
 use super::error::McpRegistryError;
 
@@ -237,7 +234,7 @@ async fn reversed_config_invalidations() {
     assert_eq!(registered_urls(&live).await, [Some(new)]);
     let current = Arc::clone(&revisions.lock().unwrap()["id"]);
     let registered = snapshot(&live).await;
-    assert!(current.installed(&registered, "id"));
+    assert!(current.installed(&registered, "id").is_some());
     assert_routes(&live, "id", "docs", "read").await;
     assert_eq!(invoke(&live, "docs-read").await, "new");
     assert_eq!(old_calls.load(Ordering::SeqCst), 0);
@@ -755,14 +752,13 @@ async fn superseded_load_skips_discovery() {
     tasks.shutdown().await;
 }
 
-fn endpoint_configs(url: &str, archive: &str, tail: &str) -> (JsonValue, JsonValue) {
+fn endpoint_configs(url: &str, archive: &str) -> (JsonValue, JsonValue) {
     let docs = format!(
         r#""docs":{{"server_id":"id","transport":"http","url":"{url}/tool","auth_type":"oauth2","oauth2_flow":"authorization_code""#
     );
     let unresolved = serde_json::from_str(&format!(r#"{{
         "archive":{{"server_id":"archive-id","transport":"http","url":"https://archive.test","spec_path":"{archive}"}},
-        {docs}}},
-        "tail":{{"server_id":"tail-id","transport":"http","url":"https://tail.test","spec_path":"{tail}"}}
+        {docs}}}
     }}"#)).unwrap();
     let explicit = serde_json::from_str(&format!(
         r#"{{{docs},"authorization_url":"https://auth.test/authorize","token_url":"https://auth.test/token"}}}}"#
@@ -778,14 +774,7 @@ async fn reversed_install_discovers_live() {
     let mut tasks = JoinSet::new();
     let (url, probes) = upstream(&mut tasks, "no metadata").await;
     let archive = delayed_document(&mut tasks, Document::OpenApi).await;
-    let tail = delayed_document(&mut tasks, Document::OpenApi).await;
-    let (unresolved, explicit) = endpoint_configs(&url, &archive.url, &tail.url);
-    let parsed: IndexMap<String, McpServerConfig> =
-        serde_json::from_value(unresolved.clone()).unwrap();
-    let equal = ConfigOrigin::from_config(&parsed, None)
-        .into_iter()
-        .nth(1)
-        .unwrap();
+    let (unresolved, explicit) = endpoint_configs(&url, &archive.url);
     // The later load installs id first, then the earlier one replaces it with a definition that needs discovery.
     let later = async {
         archive.started.notified().await;
@@ -795,19 +784,79 @@ async fn reversed_install_discovers_live() {
         drain(&live).await;
         assert_eq!(probes.load(Ordering::SeqCst), 0);
         archive.resume.notify_one();
-        tail.started.notified().await;
-        // An equal revision recorded after that install doesn't decide whether its discovery starts.
-        live.parts
-            .sink
-            .latest
-            .lock()
-            .unwrap()
-            .insert("id".to_owned(), equal);
-        tail.resume.notify_one();
     };
     run_overlapping(&live, &unresolved, later).await.unwrap();
     drain(&live).await;
     assert_eq!(probes.load(Ordering::SeqCst), 1);
+    tasks.shutdown().await;
+}
+
+fn staged_oauth(url: &str, spec: &str) -> JsonValue {
+    serde_json::from_str(&format!(r#"{{
+        "docs":{{"server_id":"id","transport":"http","url":"{url}/tool","auth_type":"oauth2","oauth2_flow":"authorization_code"}},
+        "archive":{{"server_id":"archive-id","transport":"http","url":"https://archive.test","spec_path":"{spec}"}}
+    }}"#)).unwrap()
+}
+
+#[tokio::test]
+async fn identical_load_skips_discovery() {
+    let mut live = registry(&config());
+    live.parts.spec_fetcher.validation = false;
+    let mut tasks = JoinSet::new();
+    let (url, probes) = upstream(&mut tasks, "no metadata").await;
+    let earlier = delayed_document(&mut tasks, Document::OpenApi).await;
+    let later = delayed_document(&mut tasks, Document::OpenApi).await;
+    let first = staged_oauth(&url, &earlier.url);
+    let second = staged_oauth(&url, &later.url);
+    let finished = Notify::new();
+    let older = async {
+        let result = live.load_servers_from_config(&first, None).await;
+        finished.notify_one();
+        result
+    };
+    let newer = async {
+        earlier.started.notified().await;
+        live.load_servers_from_config(&second, None).await
+    };
+    // The older load ends while the newer one, which installed the same definition of id, still fetches a spec.
+    let control = async {
+        later.started.notified().await;
+        earlier.resume.notify_one();
+        finished.notified().await;
+        drain(&live).await;
+        assert_eq!(probes.load(Ordering::SeqCst), 0);
+        later.resume.notify_one();
+    };
+    let (older_result, newer_result, ()) = Box::pin(timeout(Duration::from_secs(10), async {
+        tokio::join!(older, newer, control)
+    }))
+    .await
+    .unwrap();
+    older_result.unwrap();
+    newer_result.unwrap();
+    drain(&live).await;
+    assert_eq!(probes.load(Ordering::SeqCst), 1);
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn failed_load_skips_discovery() {
+    let live = registry(&config());
+    let mut tasks = JoinSet::new();
+    let (url, probes) = upstream(&mut tasks, "no metadata").await;
+    let dir = TempDir::new().unwrap();
+    let missing = dir.path().join("missing.json");
+    let servers = staged_oauth(&url, missing.to_str().unwrap());
+    let error = live
+        .load_servers_from_config(&servers, None)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        McpRegistryError::Config(ConfigError::OpenApi { .. })
+    ));
+    drain(&live).await;
+    assert_eq!(probes.load(Ordering::SeqCst), 0);
     tasks.shutdown().await;
 }
 

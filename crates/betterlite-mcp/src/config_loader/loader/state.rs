@@ -1,13 +1,8 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use super::super::dump::redacted_registry_dump;
 use super::super::ports::DcrHydrator;
-use crate::discovery_slots::DiscoverySlots;
-use crate::discovery_slots::clock::Clock;
-use crate::oauth_discovery::fetch::MetadataFetcher;
 use crate::registry::servers::{ServerRegistry, SharedRegistry};
-use crate::server_record::MCPServer;
 
 pub(super) async fn hydrate_dcr_clients<H>(registry: &SharedRegistry, dcr: &H)
 where
@@ -65,39 +60,4 @@ pub(super) async fn log_redacted_dump(registry: &SharedRegistry) {
     let dump = redacted_registry_dump(&registry.read().await.config_servers);
     let text = serde_json::to_string_pretty(&dump).unwrap_or_default();
     tracing::debug!("Loaded MCP Servers: {text}");
-}
-
-// DCR hydration fills only the client credentials, so a hydrated record is still the one this load installed.
-fn same_install(ours: &MCPServer, live: &MCPServer) -> bool {
-    let mut restored = live.fields.clone();
-    restored.client_id.clone_from(&ours.fields.client_id);
-    restored
-        .client_secret
-        .clone_from(&ours.fields.client_secret);
-    restored
-        .token_endpoint_auth_method
-        .clone_from(&ours.fields.token_endpoint_auth_method);
-    restored == ours.fields
-}
-
-// A definition another load replaced, or one a database row shadows, leaves the live slot alone.
-pub(super) async fn prime_discovery<F, C>(
-    registry: &SharedRegistry,
-    slots: &Arc<DiscoverySlots<F, C>>,
-    installed: &[MCPServer],
-) where
-    F: MetadataFetcher + 'static,
-    C: Clock + 'static,
-{
-    let held = registry.read().await;
-    for ours in installed {
-        let server_id = &ours.fields.server_id;
-        if let Some(current) = held.config_servers.get(server_id)
-            && !held.db_servers.contains_key(server_id)
-            && same_install(ours, current)
-        {
-            drop(slots.prime_one(current));
-        }
-    }
-    drop(held);
 }
