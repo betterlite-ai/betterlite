@@ -1,9 +1,12 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::ffi::CStr;
 use std::io::ErrorKind;
 use std::iter::once;
 use std::net::TcpListener as ProxyListener;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -15,6 +18,8 @@ use betterlite_http_fixture::server::serve;
 use betterlite_logging::payload::response::object_field;
 use betterlite_sdk::router_call_contract::executors::GenericExecutors;
 use betterlite_sdk::router_generic::ANTHROPIC_MESSAGES;
+use pyo3::types::{PyDict, PyDictMethods as _};
+use pyo3::{Python, wrap_pymodule};
 use pyo3_async_runtimes::tokio::get_runtime;
 use rstest::rstest;
 use std::fs;
@@ -22,6 +27,7 @@ use std::time::Duration;
 use tempfile::{Builder, NamedTempFile};
 
 use super::{generic_executors, payload_bytes, video_entries};
+use crate::_native as native_module;
 use crate::completion::setup::outbound_client;
 use crate::messages::session::MessagesCore;
 use crate::responses::tool_calls::NativeToolCalls;
@@ -284,12 +290,10 @@ async fn api_key_router_bad_proxy() {
     assert!(matches!(answer, GenericOutcome::Json(Json::List(items)) if items.is_empty()));
 }
 
-fn exchange_failure(
-    subject: &str,
+fn identity_environment(
+    token: &NamedTempFile,
     mut environment: BTreeMap<String, String>,
-) -> NativeErrorPayload {
-    let token = NamedTempFile::new().unwrap();
-    fs::write(token.path(), subject).unwrap();
+) -> BTreeMap<String, String> {
     environment.extend([
         ("DEFAULT_MAX_RETRIES".to_owned(), "0".to_owned()),
         (
@@ -302,6 +306,13 @@ fn exchange_failure(
             token.path().to_str().unwrap().to_owned(),
         ),
     ]);
+    environment
+}
+
+fn exchange_failure(subject: &str, proxies: BTreeMap<String, String>) -> NativeErrorPayload {
+    let token = NamedTempFile::new().unwrap();
+    fs::write(token.path(), subject).unwrap();
+    let environment = identity_environment(&token, proxies);
     get_runtime().block_on(async {
         let router = configured_router(r#"{"num_retries":0}"#, environment);
         let entries = GenericExecutors::new(router.endpoints.entries).unwrap();
@@ -336,6 +347,87 @@ fn exchange_rejects_bad_proxy() {
     let error = exchange_failure("mounted", bad_http);
     assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
     assert_proxy_failure(&error);
+    check_python_proxy_errors();
+}
+
+const PYTHON_PROXY_ERRORS: &CStr = c"import asyncio
+import os
+import sys
+from pathlib import Path
+from unittest import TestCase
+from unittest.mock import patch
+
+with (
+    patch.object(sys, 'path', [source, packages, *sys.path]),
+    patch.dict(sys.modules, {'betterlite._native': native}),
+    patch.dict(os.environ, settings, clear=True),
+):
+    from betterlite import Router
+    from betterlite.exceptions._openai_base import APIConnectionError, SubjectTokenProviderError
+
+    router = Router(num_retries=0)
+    check = TestCase()
+    with check.assertRaises(SubjectTokenProviderError) as raised:
+        asyncio.run(asyncio.wait_for(router.amoderation(input='hi'), timeout=5))
+    check.assertIsNone(raised.exception.response)
+
+    Path(settings['OPENAI_IDENTITY_TOKEN_FILE']).write_text('mounted', encoding='utf-8')
+    with check.assertRaises(APIConnectionError) as rejected:
+        asyncio.run(asyncio.wait_for(router.amoderation(input='hi'), timeout=5))
+    check.assertEqual(rejected.exception.request.url, 'https://api.openai.com/v1/moderations')
+";
+
+fn check_python_proxy_errors() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("python");
+    let packages = python_packages();
+    let token = NamedTempFile::new().unwrap();
+    let settings = identity_environment(
+        &token,
+        BTreeMap::from([
+            ("HTTPS_PROXY".to_owned(), "http://proxy:bad".to_owned()),
+            ("LITELLM_MODE".to_owned(), "PRODUCTION".to_owned()),
+        ]),
+    );
+    Python::initialize();
+    Python::attach(|py| {
+        let globals = PyDict::new(py);
+        globals
+            .set_item("source", source.to_str().unwrap())
+            .unwrap();
+        globals
+            .set_item("packages", packages.to_str().unwrap())
+            .unwrap();
+        globals.set_item("settings", settings).unwrap();
+        let native = wrap_pymodule!(native_module)(py);
+        globals.set_item("native", native).unwrap();
+        py.run(PYTHON_PROXY_ERRORS, Some(&globals), None).unwrap();
+    });
+}
+
+fn python_packages() -> PathBuf {
+    let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/oracle/litellm");
+    let version = fs::read_to_string(project.join(".python-version")).unwrap();
+    let packages = project.join(format!(".venv/lib/python{}/site-packages", version.trim()));
+    // The guardrail tests use the same lock when nextest starts with no oracle environment.
+    let lock = fs::File::open(project.join("uv.lock")).unwrap();
+    lock.lock().unwrap();
+    if !packages.join("pydantic_core").is_dir() {
+        #[cfg(target_os = "linux")]
+        let mut sync = {
+            let mut owned = Command::new("setpriv");
+            owned.args(["--pdeathsig", "KILL", "--", "uv"]);
+            owned
+        };
+        #[cfg(not(target_os = "linux"))]
+        let mut sync = Command::new("uv");
+        let status = sync
+            .current_dir(project)
+            .args(["sync", "--locked", "--inexact"])
+            .status()
+            .unwrap();
+        assert!(status.success(), "oracle dependency sync failed: {status}");
+    }
+    packages
 }
 
 #[rstest]
