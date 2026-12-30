@@ -1,7 +1,9 @@
 use std::sync::Arc;
+use std::sync::PoisonError;
 
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::request_pricing::entry::build_custom_pricing_entry;
 use betterlite_router::deployment_clients::clients::{
     CachedClient, CachedClients, ClientDeployment, ClientKind, ClientLookup,
 };
@@ -18,6 +20,20 @@ use super::errors::{EXCLUDED_IDS, RETRY_SKIPPED, integer, list, object, text};
 use crate::call_ports::deployments::GenericDeploymentsAdapter;
 use crate::router_source::RouterSource;
 
+fn stream_rates(deployment: &Deployment, request: &RequestMap, mut prices: JsonObject) -> Json {
+    let provider = text(&prices, "litellm_provider").unwrap_or("openai");
+    let mut rates = build_custom_pricing_entry(provider, &deployment.litellm_params, None);
+    rates.extend(build_custom_pricing_entry(provider, request, None));
+    let seconds = ["input_cost_per_second", "output_cost_per_second"];
+    if rates.contains_key("input_cost_per_token") && rates.contains_key("output_cost_per_token")
+        || rates.contains_key("cost_per_second")
+        || seconds.iter().any(|key| rates.contains_key(*key))
+    {
+        prices.extend(rates);
+    }
+    Json::Object(prices)
+}
+pub const TEXT_PRICING: &str = "_router_text_pricing";
 pub const ASYNC_TEXT_ATTEMPT: &str = "_routed_async_text";
 
 // B303's cached clients and deployment slot plus the kwargs update with the chosen deployment.
@@ -210,7 +226,7 @@ impl ClientsAdapter {
 
 impl DeploymentClients for ClientsAdapter {
     fn update(&self, deployment: &Deployment, request: &mut RequestMap) -> Result<(), RouterError> {
-        let _router = self.source.current()?;
+        let router = self.source.current()?;
         let key = router_metadata_key(text(request, "original_function"));
         let text_attempt = request.shift_remove(ASYNC_TEXT_ATTEMPT);
         let stream = request
@@ -218,6 +234,13 @@ impl DeploymentClients for ClientsAdapter {
             .or_else(|| deployment.litellm_params.get("stream"));
         let adjusted =
             if text_attempt == Some(Json::Bool(true)) && stream == Some(&Json::Bool(true)) {
+                let id = text(&deployment.model_info, "id").unwrap_or_default();
+                let guard = router.registry.lock();
+                let registry = guard.unwrap_or_else(PoisonError::into_inner);
+                let prices = object(&registry.model_cost, id);
+                drop(registry);
+                let effective = stream_rates(deployment, request, prices);
+                request.insert(TEXT_PRICING.to_owned(), effective);
                 GenericDeploymentsAdapter::credential_deployment(deployment, request, key)?
             } else {
                 None
