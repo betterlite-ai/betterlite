@@ -35,6 +35,10 @@ description: |-
   routes/embeddings/tests/routing.rs using B10700's FakeRedis replicas.
 scope:
   paths:
+    - "crates/betterlite-router/src/routing_read_batch/read.rs"
+    - "crates/betterlite-router/src/cooldown_state/cooldown.rs"
+    - "crates/betterlite-router/src/cooldown_state/cooldown/local_reads.rs"
+    - "crates/betterlite-router/src/cooldown_state/settings.rs"
     - crates/betterlite-router/src/routing_read_batch/local.rs
     - crates/betterlite-router/src/routing_read_batch/tests/boundaries.rs
     - crates/betterlite-router/Cargo.toml
