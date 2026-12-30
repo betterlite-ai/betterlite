@@ -41,6 +41,7 @@ pub(in crate::api) enum CredentialUse {
 pub(in crate::api) struct ProviderArgs {
     pub(in crate::api) fields: JsonObject,
     pub(in crate::api) key: Option<SecretString>,
+    pub(in crate::api) team: bool,
 }
 
 // the installed router as the credential catalog, the caller's grants and the fallback settings every batch route resolves a model or provider through
@@ -190,36 +191,32 @@ impl ModelAccess {
             credentials: &snapshot,
             deployments: None,
         };
-        let mut args = data.clone();
-        args.shift_remove(SLOT);
         let catalog = self.catalog.current();
-        let trusted = apply_team_trusted(
-            &mut args,
-            catalog.as_deref(),
-            principal,
-            provider,
-            &expansion,
-        )
-        .map_err(|error| raised(&error, None))?;
+        let source = catalog.as_deref();
+        let mut fields = data.clone();
+        fields.shift_remove(SLOT);
+        let trusted = apply_team_trusted(&mut fields, source, principal, provider, &expansion)
+            .map_err(|error| raised(&error, None))?;
+        let team = trusted.is_some();
         let mut pins = trusted.unwrap_or_default().values;
         let mut key = pins.remove("api_key");
         if let Some(id) = pins.remove(SLOT) {
-            let mut fields =
+            let mut vertex =
                 vertex_fields(&self.shared, id.expose_secret()).map_err(TuningError::Proxy)?;
-            fields.shift_remove("model");
-            if let Some(Json::Text(value)) = fields.shift_remove("api_key") {
+            vertex.shift_remove("model");
+            if let Some(Json::Text(value)) = vertex.shift_remove("api_key") {
                 key = Some(SecretString::from(value));
             }
-            args.shift_remove("api_base");
-            args.shift_remove("vertex_project");
-            args.shift_remove("vertex_location");
-            args.shift_remove("vertex_credentials");
-            let _snapshot = prepare_data_with_credentials(&mut args, &fields, None, false);
+            fields.shift_remove("api_base");
+            fields.shift_remove("vertex_project");
+            fields.shift_remove("vertex_location");
+            fields.shift_remove("vertex_credentials");
+            let _snapshot = prepare_data_with_credentials(&mut fields, &vertex, None, false);
         }
-        if let Some(Json::Text(value)) = args.shift_remove("api_key") {
+        if let Some(Json::Text(value)) = fields.shift_remove("api_key") {
             key.get_or_insert_with(|| SecretString::from(value));
         }
-        Ok(ProviderArgs { fields: args, key })
+        Ok(ProviderArgs { fields, key, team })
     }
 
     pub(in crate::api) fn unservable(

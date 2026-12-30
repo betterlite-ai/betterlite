@@ -146,7 +146,8 @@ pub(in crate::api) async fn upstream(
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(line);
-            (status, [(CONTENT_TYPE, "application/json")], body).into_response()
+            let reply = body.replace("{authorization}", &authorization);
+            (status, [(CONTENT_TYPE, "application/json")], reply).into_response()
         }
     });
     let listener = TcpListener::bind("127.0.0.1:0")

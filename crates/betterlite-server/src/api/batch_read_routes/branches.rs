@@ -133,14 +133,15 @@ async fn by_provider(
     provider: &str,
 ) -> Result<BatchRead, TuningError> {
     let route = call.route;
-    let args = route
-        .access
-        .provider_args(call.front.principal, provider, data)?;
-    route
-        .access
-        .unservable(args.key.as_ref(), requested, &call.not_found)?;
+    let access = &route.access;
+    let args = access.provider_args(call.front.principal, provider, data)?;
+    access.unservable(args.key.as_ref(), requested, &call.not_found)?;
     let read = Box::pin(route.provider.read(&args.fields, provider, args.key)).await;
-    let batch = read.map_err(|error| raised(&error, error.status()))?;
+    let batch = match read {
+        Ok(batch) => batch,
+        Err(error) if args.team => return Err(raised(&"Batch retrieval failed", error.status())),
+        Err(error) => return Err(raised(&error, error.status())),
+    };
     let model = text_of(data, "model");
     let hidden = transcode(&hidden_params(data, provider, model.as_deref()))
         .map_err(|error| raised(&error, None))?;

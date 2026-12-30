@@ -16,8 +16,8 @@ use rstest::rstest;
 use tower::ServiceExt as _;
 
 use super::{
-    BATCH, CREATE, Seen, answer_of, assert_issuer, config, seen_lines, state_with_entries,
-    upstream, vertex_account,
+    BATCH, CREATE, Seen, answer_of, assert_issuer, config, error_text, seen_lines,
+    state_with_entries, upstream, vertex_account,
 };
 use crate::api::batch_create_route::access::ModelAccess;
 use crate::api::batch_read_routes::tests::openai_fallback;
@@ -25,6 +25,7 @@ use crate::auth_context::testing::caller_through_key_stage;
 use crate::failure_hook::hook::FailureHookInput;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::guardrails::pre_call_hook::prompt::PromptTemplates;
+use crate::health_readiness::tests::support::capture_logs;
 use crate::proxy_logging::ports::{DuringCall, HeadersCall, PreCall, ProxyHooks, SuccessCall};
 use crate::proxy_logging::state::callbacks::install_hooks_service;
 use crate::routes::tests::{router, state_for};
@@ -70,9 +71,9 @@ impl ProxyHooks for Capture {
         &'call self,
         input: FailureHookInput<'call>,
     ) -> BoxFuture<'call, Option<HttpException>> {
-        public(&input.error.to_string());
         let request = serde_json::to_string(input.request_data).unwrap();
-        assert!(self.failure.lock().unwrap().replace(request).is_none());
+        let payload = format!("{} {request}", input.error);
+        assert!(self.failure.lock().unwrap().replace(payload).is_none());
         Box::pin(ready(None))
     }
 
@@ -268,6 +269,7 @@ async fn caller_slot_is_never_trusted() {
         r#"{"input_file_id":"file"}"#
     );
     assert_eq!(serde_json::to_string(&fields).unwrap(), raw);
+    assert!(!args.team);
     assert!(args.key.is_none());
 }
 
@@ -282,14 +284,21 @@ async fn team_key_stays_typed() {
     let Ok(args) = access.provider_args(&caller.principal, "vertex_ai", &fields) else {
         panic!("authorized deployment should supply a key");
     };
+    assert!(args.team);
     assert!(args.key.is_some());
     assert!(!args.fields.contains_key("api_key"));
     assert!(!format!("{:?}", args.fields).contains("sk-hidden"));
 }
 
+#[rstest]
+#[case::bad_job(StatusCode::BAD_REQUEST, "bad job")]
+#[case::echoed_bearer(
+    StatusCode::FORBIDDEN,
+    r#"{"error":"private-north rejected {authorization}"}"#
+)]
 #[tokio::test]
-async fn private_on_provider_error() {
-    let (base, seen, _tasks) = upstream(StatusCode::BAD_REQUEST, "bad job").await;
+async fn private_on_provider_error(#[case] expected: StatusCode, #[case] body: &'static str) {
+    let (base, seen, _tasks) = upstream(expected, body).await;
     let (gateway, hooks) = app(&row("north", &base, "us-east1"));
     let caller = caller_through_key_stage(
         r#"{"api_key":"sk-user","team_id":"north","models":["model-north"]}"#,
@@ -298,11 +307,25 @@ async fn private_on_provider_error() {
         .extension(caller)
         .body(Body::empty())
         .unwrap();
+    let (logs, _guard) = capture_logs(tracing::Level::ERROR);
     let response = gateway.oneshot(request).await.unwrap();
+    let headers = format!("{:?}", response.headers());
     let (status, json) = answer_of(response).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    public(&json.to_string());
-    assert_eq!(seen_lines(&seen).len(), 1);
+    assert_eq!(status, expected);
+    let lines = seen_lines(&seen);
+    assert_eq!(lines.len(), 1);
+    let line = lines.first().unwrap();
+    assert_issuer(line, "north");
+    let (_, token) = line.split_once(" Bearer ").unwrap();
     assert!(hooks.successes.lock().unwrap().is_empty());
-    public(hooks.failure.lock().unwrap().as_deref().unwrap());
+    let failure = hooks.failure.lock().unwrap().take().unwrap();
+    let output = logs.contents();
+    let observed = format!("{headers} {json} {failure} {output}");
+    public(&observed);
+    assert!(!observed.contains(token));
+    let message = "Batch retrieval failed";
+    assert_eq!(error_text(&json, "code"), expected.as_str());
+    assert_eq!(error_text(&json, "message"), message);
+    assert!(failure.contains(message));
+    assert!(output.contains(message));
 }
