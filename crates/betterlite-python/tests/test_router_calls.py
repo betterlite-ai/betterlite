@@ -373,7 +373,8 @@ def test_streams_mock_default(*, finished: bool) -> None:
             completion(STREAM_MODEL, PROMPT, stream=True, mock_response=default)
 
 # the SDK counts a tier table as compact UTF-8 JSON, so PAD more name bytes reach exactly 64 KiB
-PAD: Final = 64 * 1024 - len(json.dumps([TIER | {"name": ""}], separators=(",", ":")))
+UNNAMED: Final[list[JsonValue]] = [{**TIER, "name": ""}]
+PAD: Final = 64 * 1024 - len(json.dumps(UNNAMED, separators=(",", ":")))
 
 @pytest.mark.parametrize("entry", [None, ROUTED])
 @pytest.mark.parametrize("nested", [False, True])
