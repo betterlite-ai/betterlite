@@ -1,4 +1,5 @@
 use betterlite_error::error::{ErrorClass, class_message};
+use betterlite_error::openai::OpenaiSdkBody;
 use betterlite_models::decisions::Json;
 use betterlite_openai::moderation_request::ModerationInput;
 use betterlite_openai::text_completion_execution::http::headers::{ExtraHeaders, ScopedHeaders};
@@ -133,6 +134,10 @@ pub(crate) struct NativeTextErrorPayload {
     pub(crate) llm_provider: Option<String>,
     pub(crate) model: Option<String>,
     pub(crate) headers: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) sdk_body: Option<OpenaiSdkBody>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) response_headers: Option<IndexMap<String, String>>,
 }
 
 impl NativeTextErrorPayload {
@@ -150,6 +155,8 @@ impl NativeTextErrorPayload {
             llm_provider: metadata.provider,
             model: metadata.model,
             headers,
+            sdk_body: None,
+            response_headers: None,
         }
     }
 }

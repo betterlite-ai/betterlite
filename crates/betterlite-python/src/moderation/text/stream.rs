@@ -1,6 +1,8 @@
 use super::{StreamBudget, internal_failure};
+use crate::moderation::convert::NativeTextErrorPayload;
 use crate::moderation::error::{CallFacts, CallFailure, RawSource, provider_failure};
-use betterlite_error::error::class_message;
+use betterlite_error::error::{ErrorClass, class_message};
+use betterlite_error::openai::sdk_body;
 use betterlite_openai::text_completion_execution::failure::CompletionFailure;
 use betterlite_openai::text_completion_stream::shaped_chunk;
 use betterlite_openai::text_completion_transport::error::{
@@ -12,9 +14,9 @@ use betterlite_openai::text_completion_transport::stream::{
 };
 use betterlite_redact::secret::Redactor;
 use betterlite_router::chat_stream_fallback::ports::mid_stream_failure;
+use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError::Shape;
-use betterlite_streaming::stream_chunk_shaping::StreamShapeError;
-use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
+use betterlite_streaming::stream_chunk_shaping::{StreamShapeError, records::StreamChunk};
 use std::time::{Duration, Instant};
 use tokio::time::timeout;
 
@@ -23,7 +25,7 @@ pub(super) fn refused(
     failure: TextCompletionFailure,
     named: &CallFacts<'_>,
     redactor: &Redactor,
-) -> CallFailure {
+) -> (CallFailure, Box<NativeTextErrorPayload>) {
     let error = match failure {
         TextCompletionFailure::Wrapped(mut error) => {
             if error.status == ErrorStatus::Missing {
@@ -38,7 +40,16 @@ pub(super) fn refused(
                 param: details.param,
                 message: details.message,
             };
-            return provider_failure(&RawSource::Completion(&completion), named, redactor);
+            let mapped = provider_failure(&RawSource::Completion(&completion), named, redactor);
+            let mut payload = NativeTextErrorPayload::from_class(&mapped.0);
+            if matches!(*mapped.0, ErrorClass::BadRequest(_)) {
+                payload.sdk_body = sdk_body(&mapped.0);
+            }
+            if let Some(body) = payload.sdk_body.as_mut() {
+                body.code = details.code;
+            }
+            payload.response_headers = Some(ResponseHeaders::from(&details.headers).0);
+            return (mapped, Box::new(payload));
         }
         TextCompletionFailure::Raw(source) => TextCompletionError {
             status: ErrorStatus::Missing,
@@ -47,7 +58,10 @@ pub(super) fn refused(
             source: Box::new(ErrorSource::Sdk(Box::new(source))),
         },
     };
-    provider_failure(&RawSource::Stream(&error), named, redactor)
+    let mapped = provider_failure(&RawSource::Stream(&error), named, redactor);
+    let mut payload = NativeTextErrorPayload::from_class(&mapped.0);
+    payload.response_headers = error.headers.map(|fields| fields.0.into_iter().collect());
+    (mapped, Box::new(payload))
 }
 
 // The inner stream maps the raw failure as text-completion-openai, then handler.py's OpenAIError hands that status to the caller's mapping
@@ -84,7 +98,6 @@ pub(super) fn caught(
     provider_failure(&RawSource::Completion(&failure), named, redactor)
 }
 
-// The call's deadline bounds the whole collection, reads that bring only comments included, so the chunks before it survive.
 pub(super) struct Reader<'call> {
     pub(super) started: Instant,
     pub(super) deadline: Duration,
@@ -100,7 +113,6 @@ impl Reader<'_> {
         first: bool,
     ) -> Result<Option<StreamChunk>, CallFailure> {
         let elapsed = self.started.elapsed().as_secs_f64();
-        // streaming_handler.py checks LITELLM_MAX_STREAMING_DURATION_SECONDS before each read
         if let Some(limit) = self.longest
             && elapsed > limit
         {
@@ -133,7 +145,7 @@ pub(super) async fn collect_stream(
     mut stream: StreamState<TextCompletionError>,
     facts: &CallFacts<'_>,
     reader: &Reader<'_>,
-) -> Result<(Vec<String>, Option<CallFailure>), CallFailure> {
+) -> Result<(Vec<String>, Option<Box<NativeTextErrorPayload>>), CallFailure> {
     let mut kept: Vec<StreamChunk> = Vec::new();
     let mut budget = StreamBudget::default();
     let mut failed = None;
@@ -142,7 +154,7 @@ pub(super) async fn collect_stream(
             Ok(Some(chunk)) => chunk,
             Ok(None) => break,
             Err(failure) => {
-                failed = Some(failure);
+                failed = Some(Box::new(NativeTextErrorPayload::from_class(&failure.0)));
                 break;
             }
         };

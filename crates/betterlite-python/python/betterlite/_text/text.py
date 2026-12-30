@@ -148,7 +148,6 @@ async def atext_completion(
     _ = model_from_arguments(args, kwargs)
     positional = dict(zip(NAMED_ARGUMENTS, args, strict=False))
     values: dict[str, CallValue] = {**kwargs, **positional}
-    # the async iterator names the model argument itself, before engine stands in for it
     outer = TEXT.validate_python(values.get("model"))
     # main.py hands engine to text_completion, which reads it as the model when none was given
     engine = TEXT.validate_python(values.pop("engine", None))
@@ -197,9 +196,8 @@ def sync_answer(
             return sync_outcome(outcome, values)
         case TextWire(response=response):
             return buffered_text(response)
-        # the blocking router's chunk list names no model, so the wrapper keeps the caller's
-        case ChunksWire(model=None) as wire:
-            return text_stream(CustomStreamWrapper(ChunkList(wire.chunks)), values)
+        case ChunksWire(chunks=chunks, model=None):
+            return text_stream(CustomStreamWrapper(ChunkList(chunks)), values)
         case ChunksWire() as wire:
             return chunk_stream(wire, values, wire.model, wire.provider)
 

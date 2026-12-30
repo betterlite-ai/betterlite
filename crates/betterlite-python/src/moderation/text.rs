@@ -264,8 +264,7 @@ async fn streamed_text(
         logger: &mut TracingCompletionLog,
     };
     let pending = http::prepare_stream(&session.executor, call)
-        .map_err(|failure| refused(failure, facts, redactor))?;
-    // the SDK client and create() run inside the handler's generator, so they fail on the first read
+        .map_err(|failure| refused(failure, facts, redactor).0)?;
     let (chunks, failed) = match pending.await {
         Ok(stream) => {
             let reader = Reader {
@@ -277,13 +276,13 @@ async fn streamed_text(
             };
             collect_stream(stream, facts, &reader).await?
         }
-        Err(failure) => (Vec::new(), Some(refused(failure, named, redactor))),
+        Err(failure) => (Vec::new(), Some(refused(failure, named, redactor).1)),
     };
     Ok(TextAnswer::Chunks {
         chunks,
         model: named.model.to_owned(),
         provider: named.provider.to_owned(),
-        error: failed.map(|failure| Box::new(NativeTextErrorPayload::from_class(&failure.0))),
+        error: failed,
     })
 }
 

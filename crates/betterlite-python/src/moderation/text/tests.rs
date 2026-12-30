@@ -8,11 +8,13 @@ use crate::moderation::session::TextSession;
 use betterlite_openai::text_completion_transport::error::{
     ErrorSource, ErrorStatus, TextCompletionError, TextCompletionFailure,
 };
+use betterlite_openai::text_completion_transport::logging::SecretHeaders;
 use betterlite_openai::text_completion_transport::sdk::{SdkError, StatusError};
 use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError;
 use betterlite_streaming::stream_chunk_shaping::StreamShapeError;
-use http::HeaderMap;
+use http::{HeaderMap, HeaderValue};
 use rstest::rstest;
+use std::collections::BTreeMap;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
@@ -86,15 +88,24 @@ fn iteration_status(#[case] error: TextCompletionError, #[case] kind: &str, #[ca
     assert_failure(&failure, kind, code);
 }
 
-fn status_error() -> TextCompletionFailure {
+fn status_error(status: u16) -> TextCompletionFailure {
+    let mut headers = HeaderMap::new();
+    headers.insert("retry-after", HeaderValue::from_static("7"));
     TextCompletionFailure::Raw(SdkError::Status(Box::new(StatusError {
-        status: Some(400),
+        status: Some(status),
         message: "invalid prompt".to_owned(),
-        headers: HeaderMap::new(),
+        headers,
         error_type: Some("invalid_request_error".to_owned()),
         param: Some("prompt".to_owned()),
-        code: None,
+        code: Some("invalid_value".to_owned()),
     })))
+}
+
+fn wrapped_headers() -> TextCompletionFailure {
+    let mut error = sdk_error(ErrorStatus::Code(429), "slow down");
+    let fields = BTreeMap::from([("retry-after".to_owned(), "7".to_owned())]);
+    error.headers = Some(SecretHeaders(fields));
+    TextCompletionFailure::Wrapped(error)
 }
 
 #[rstest]
@@ -108,12 +119,35 @@ fn status_error() -> TextCompletionFailure {
     "APIConnectionError",
     500
 )]
-#[case::status(status_error(), "BadRequestError", 400)]
+#[case::status(status_error(400), "BadRequestError", 400)]
 fn open_failure(#[case] failure: TextCompletionFailure, #[case] kind: &str, #[case] code: u16) {
     let redactor = TextSession::build(r#"{"environment":{}}"#)
         .unwrap()
         .redactor;
-    assert_failure(&refused(failure, &NAMED, &redactor), kind, code);
+    assert_failure(&refused(failure, &NAMED, &redactor).0, kind, code);
+}
+
+// Only a BadRequestError hands the SDK body to the client's exception; every opening error keeps its headers
+#[rstest]
+#[case::bad_request(status_error(400), Some(("invalid_request_error", "prompt", "invalid_value")))]
+#[case::authentication(status_error(401), None)]
+#[case::wrapped(wrapped_headers(), None)]
+fn open_payload(#[case] failure: TextCompletionFailure, #[case] body: Option<(&str, &str, &str)>) {
+    let redactor = TextSession::build(r#"{"environment":{}}"#)
+        .unwrap()
+        .redactor;
+    let (_mapped, payload) = refused(failure, &NAMED, &redactor);
+    let found = payload.sdk_body.as_ref().map(|sent| {
+        (
+            sent.kind.as_deref(),
+            sent.param.as_deref(),
+            sent.code.as_deref(),
+        )
+    });
+    let expected = body.map(|(kind, param, code)| (Some(kind), Some(param), Some(code)));
+    assert_eq!(found, expected);
+    let headers = payload.response_headers.unwrap();
+    assert_eq!(headers.get("retry-after").map(String::as_str), Some("7"));
 }
 
 // One text event, then a frame every 50 ms for two seconds: comments alone never end a read.
