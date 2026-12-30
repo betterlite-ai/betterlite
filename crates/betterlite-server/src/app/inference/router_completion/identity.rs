@@ -44,34 +44,41 @@ pub(super) struct StartupRow {
 pub(super) fn startup_ids(config: &Config) -> BTreeMap<String, StartupRow> {
     let declarations = &config.sections.deployment_construction.deployments;
     let mut ids = BTreeMap::new();
-    let rows = config.model_list.iter().zip(generated_ids(config).iter());
+    let fallback_ids = generated_ids(config);
+    let rows = config.model_list.iter().zip(fallback_ids.iter());
     for (index, (row, generated)) in rows.enumerate() {
         let identity = row.model_info.id.as_ref().or(generated.as_ref());
         let db_model = declarations.get(index).and_then(|entry| entry.db_model) == Some(true);
         let (Some(id), Some(loaded)) = (identity, chat_params(config, index)) else {
             continue;
         };
-        let fingerprint = |raw: &JsonObject| {
-            catalog::row_key((id, db_model), &row.model_name, &litellm_params(raw).ok()?)
-        };
-        if let Some(key) = fingerprint(&loaded) {
-            ids.insert(key, StartupRow { index });
-        }
-        // The router reads the PTU flag only when it is built, so a reservation keeps both fingerprints.
-        if !db_model
-            && let Some(priced) = ptu_priced(config, index, loaded)
-            && let Some(key) = fingerprint(&priced)
-        {
-            ids.entry(key).or_insert(StartupRow { index });
+        // The router reads the PTU flag only once built, so a reservation keeps both fingerprints and takes no other row's.
+        let priced = ptu_priced(config, index, loaded.clone());
+        let reserved = priced.is_some();
+        for raw in [Some(loaded), priced].into_iter().flatten() {
+            let Some(key) = litellm_params(&raw)
+                .ok()
+                .and_then(|params| catalog::row_key((id, db_model), &row.model_name, &params))
+            else {
+                continue;
+            };
+            if reserved {
+                ids.entry(key).or_insert(StartupRow { index });
+            } else {
+                ids.insert(key, StartupRow { index });
+            }
         }
     }
     ids
 }
 
-// _create_deployment merges an enabled reservation's zeroed rates, written as the float 0.0, before LiteLLM_Params.
+// _create_deployment merges an enabled file reservation's zeroed rates, written as the float 0.0, before LiteLLM_Params.
 fn ptu_priced(config: &Config, index: usize, mut loaded: JsonObject) -> Option<JsonObject> {
     let sections = &config.sections;
-    let declared = sections.deployment_construction.deployments.get(index)?;
+    let declarations = &sections.deployment_construction.deployments;
+    let declared = declarations
+        .get(index)
+        .filter(|entry| entry.db_model != Some(true))?;
     let owner = sections.model_info_v1.deployments.get(index)?;
     let team = owner.team_id.clone().map(Scalar::Text);
     let count = declared.ptu_count.map(Number::from).map(Scalar::Number);

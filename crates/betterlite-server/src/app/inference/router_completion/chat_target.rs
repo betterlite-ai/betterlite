@@ -12,7 +12,7 @@ use betterlite_logging::logging_metadata::exception::{ExceptionFacts, failure_fa
 use betterlite_logging::logging_state::updates::update_environment_variables;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError, Provider};
-use betterlite_provider::provider::Provider as Adapter;
+use betterlite_router::deployment_affinity::json::request_model_info;
 use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_router::router_observations::logged::model_info_id;
 use betterlite_sdk::call_setup::RequestMap;
@@ -169,13 +169,14 @@ impl DeploymentPick for ChatTarget {
         } else {
             wanted.and_then(|id| startup.iter().find(|row| row.model_id == id))
         };
-        // The merged kwargs carry the caller's custom_llm_provider over the row's, so the expanded model resolves again.
-        let provider = text(request, "custom_llm_provider");
-        let pinned = matching.filter(|row| {
-            !row.litellm_model.contains('*')
-                || provider.is_none_or(|slug| slug == Adapter::slug(row))
-        });
-        let mut picked = if let Some(found) = pinned {
+        // The merged kwargs carry the caller's custom_llm_provider over a wildcard row's, so the expanded model resolves again.
+        let team =
+            request_model_info(request).and_then(|info| text(info, "team_public_model_name"));
+        let mut picked = if let Some(found) = matching.filter(|row| {
+            let names = [row.model_group.as_str(), row.litellm_model.as_str()];
+            let wildcard = names.iter().chain(&team).any(|name| name.contains('*'));
+            text(request, "custom_llm_provider").is_none() || !wildcard
+        }) {
             for_attempt(found, request)
         } else {
             let mut row = row_of(request, wanted);
