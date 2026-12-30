@@ -1,15 +1,14 @@
 import asyncio
-import importlib
 from collections.abc import Iterator
 from contextlib import ExitStack
 from copy import deepcopy
-from enum import Enum
-from typing import Final
+from typing import Final, TypedDict
 
 import litellm
 import pytest
 import test_router_catalog as cases
 from litellm.exceptions import BadRequestError as ReferenceBadRequest
+from litellm.types import router as spec
 from opentelemetry.trace import INVALID_SPAN_CONTEXT, NonRecordingSpan
 from pydantic import BaseModel, Field, JsonValue, TypeAdapter
 from test_model_info import REFERENCE_COST
@@ -30,9 +29,6 @@ Row = dict[str, JsonValue]
 Snapshot = tuple[list[JsonValue], set[str], Row]
 routers, red_pair, provider = cases.routers, cases.red_pair, cases.provider
 SPAN: Final = "litellm_parent_otel_span"
-REFERENCE_BAD_REQUEST: Final[type[ReferenceBadRequest]] = ReferenceBadRequest
-STRATEGIES: Final[cases.Module[Enum]] = importlib.import_module("litellm.types.router")
-REFERENCE_LATENCY: Final = STRATEGIES.RoutingStrategy["LATENCY_BASED"]
 BAD_ARGS: Final[dict[str, JsonValue]] = {"confidence_threshold_low": 0.8}
 LISTS: Final = ("fallbacks", "context_window_fallbacks")
 CHAIN: Final[list[JsonValue]] = [{"red": ["blue"]}]
@@ -52,7 +48,7 @@ class TestCatalog:
         ours = package == "betterlite"
         self.router = routers[0] if ours else routers[1]
         self.error = RouterRateLimitError if ours else cases.ERRORS.RouterRateLimitError
-        self.bad_request = BadRequestError if ours else REFERENCE_BAD_REQUEST
+        self.bad_request = BadRequestError if ours else ReferenceBadRequest
         yield self.router
         del self.router
 
@@ -395,7 +391,7 @@ class TestCatalog:
         if latency is routers[0]:
             routers[0].routing_strategy = RoutingStrategy.LATENCY_BASED
         else:
-            routers[1].routing_strategy = REFERENCE_LATENCY
+            routers[1].routing_strategy = spec.RoutingStrategy.LATENCY_BASED
         assert latency.get_settings()["routing_strategy_args"] == {"ttl": 10}
         latency.update_settings(routing_strategy=LATENCY)
         assert latency.routing_strategy_args == {"ttl": 10}
@@ -425,7 +421,7 @@ class TestCatalog:
         if latency is routers[0]:
             routers[0].update_settings(routing_strategy=RoutingStrategy.LATENCY_BASED, **args)
         else:
-            routers[1].update_settings(routing_strategy=REFERENCE_LATENCY, **args)
+            routers[1].update_settings(routing_strategy=spec.RoutingStrategy.LATENCY_BASED, **args)
         assert latency.routing_strategy_args == {"ttl": 42}
         self.assert_latency(10)
 
@@ -639,6 +635,9 @@ def entry(name: str, *extra: str, model: str = cases.GPT, restricted: bool = Tru
     return {"model_name": name, "litellm_params": {**PARAMS, "model": model},
             "model_info": {ENV: ["development", *extra], **info} if restricted else info}
 
+class ModelId(TypedDict):
+    id: str
+
 class Patterns(BaseModel):
     patterns: dict[str, list[Row]]
 
@@ -729,10 +728,11 @@ class TestMetadata:
         first, second = ids = self.peer.get_model_ids()
         assert first != second
         assert self.router.get_model_ids() == ids
-        for target in pair:
-            found = [target.get_deployment(key) for key in ids]
-            assert [JSON_OBJECT.validate_python(row.model_dump()["model_info"])["id"]
-                    for row in found if row is not None] == ids
+        reader: TypeAdapter[ModelId] = TypeAdapter(ModelId)
+        for key in ids:
+            ours = Deployment.model_validate(self.router.get_deployment(key))
+            info = spec.Deployment.model_validate(self.peer.get_deployment(key)).model_info
+            assert ours.model_info.id == reader.validate_json(info.model_dump_json())["id"] == key
 
     @pytest.mark.parametrize("lookup", ["nick", "team", "group"])
     def test_settings_shared_id(self, lookup: str) -> None:
