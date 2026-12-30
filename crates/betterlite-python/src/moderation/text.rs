@@ -217,11 +217,11 @@ async fn sent_text(
     transport: PreparedText,
     names: (&CallFacts<'_>, &CallFacts<'_>, bool),
 ) -> Result<TextAnswer, CallFailure> {
-    let (facts, redactor) = (names.0, &session.redactor);
     let flag = transport.request.optional_params.get("stream");
     if flag.is_some_and(|value| value.as_bool() == Some(true)) {
         return streamed_text(session, deployment, transport, names).await;
     }
+    let (facts, redactor) = (names.0, &session.redactor);
     let call = CompletionSend {
         deployment,
         streamed: false,
@@ -229,17 +229,18 @@ async fn sent_text(
         redactor,
         logger: &mut TracingCompletionLog,
     };
-    let answer =
-        session.executor.send(call).await.map_err(|failure| {
-            provider_failure(&RawSource::Completion(&failure), facts, redactor)
-        })?;
-    match answer {
-        CompletionCallAnswer::Buffered(buffered) => Ok(TextAnswer::Text {
+    match session.executor.send(call).await {
+        Ok(CompletionCallAnswer::Buffered(buffered)) => Ok(TextAnswer::Text {
             response: buffered.response,
         }),
-        CompletionCallAnswer::Streamed(_) => {
+        Ok(CompletionCallAnswer::Streamed(_)) => {
             Err(internal_failure(&"a buffered call streamed", facts))
         }
+        Err(failure) => Err(provider_failure(
+            &RawSource::Completion(&failure),
+            facts,
+            redactor,
+        )),
     }
 }
 

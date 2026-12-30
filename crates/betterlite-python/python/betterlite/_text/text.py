@@ -4,6 +4,7 @@ from typing import Annotated, Final, Literal, TypeAlias
 from pydantic import BaseModel, Field, JsonValue, TypeAdapter
 from typing_extensions import NotRequired, TypedDict, override
 
+from betterlite import exceptions
 from betterlite._completion import CustomStreamWrapper
 from betterlite._completion.completion import completion_from_arguments, settle_outcome
 from betterlite._completion.errors import ErrorPayload, _build_error
@@ -21,7 +22,6 @@ from betterlite._endpoints import (
 )
 from betterlite._native import NativeTextError, NativeTextSession
 from betterlite._text.stream import ChunkList, TextCompletionStreamWrapper
-from betterlite import exceptions
 from betterlite.types.utils import ModelResponse, TextChoices, TextCompletionResponse
 from betterlite.types.utils.text_completion import HiddenParams
 
