@@ -35,7 +35,8 @@ const SUBMIT: &str = r#"{"input_file_id":"gs://bucket/publishers/google/models/g
 
 #[derive(Default)]
 struct Capture {
-    after: Mutex<Vec<String>>,
+    successes: Mutex<Vec<String>>,
+    failure: Mutex<Option<String>>,
 }
 
 impl ProxyHooks for Capture {
@@ -58,7 +59,7 @@ impl ProxyHooks for Capture {
         &'call self,
         call: SuccessCall<'call>,
     ) -> BoxFuture<'call, Result<JsonValue, ProxyHookError>> {
-        self.after
+        self.successes
             .lock()
             .unwrap()
             .push(serde_json::to_string(call.data).unwrap());
@@ -69,10 +70,9 @@ impl ProxyHooks for Capture {
         &'call self,
         input: FailureHookInput<'call>,
     ) -> BoxFuture<'call, Option<HttpException>> {
-        self.after
-            .lock()
-            .unwrap()
-            .push(serde_json::to_string(input.request_data).unwrap());
+        public(&input.error.to_string());
+        let request = serde_json::to_string(input.request_data).unwrap();
+        assert!(self.failure.lock().unwrap().replace(request).is_none());
         Box::pin(ready(None))
     }
 
@@ -146,10 +146,11 @@ async fn send(app: &Router, team: &str, method: Method, path: &str, body: &'stat
     assert_eq!(status, StatusCode::OK, "{json}");
 }
 
-fn assert_hooks(capture: &Capture, count: usize) {
-    let after = capture.after.lock().unwrap();
-    assert_eq!(after.len(), count);
-    public(&after.join("\n"));
+fn assert_success_hooks(capture: &Capture) {
+    assert!(capture.failure.lock().unwrap().is_none());
+    let successes = capture.successes.lock().unwrap();
+    assert_eq!(successes.len(), 3);
+    public(&successes.join("\n"));
 }
 
 fn assert_dispatch(seen: &Seen, team: &str, location: &str) {
@@ -210,7 +211,7 @@ async fn selected_team_owns_every_call(#[case] team: &str, #[case] location: &st
     };
     assert_dispatch(selected, team, location);
     assert!(seen_lines(other).is_empty());
-    assert_hooks(&hooks, 3);
+    assert_success_hooks(&hooks);
 }
 
 #[tokio::test]
@@ -239,7 +240,7 @@ async fn team_key_serves_default() {
             "POST /v1/batches/777/cancel Bearer sk-hidden-east"
         ]
     );
-    assert_hooks(&hooks, 3);
+    assert_success_hooks(&hooks);
 }
 
 #[tokio::test]
@@ -285,5 +286,6 @@ async fn private_on_provider_error() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     public(&json.to_string());
     assert_eq!(seen_lines(&seen).len(), 1);
-    assert_hooks(&hooks, 1);
+    assert!(hooks.successes.lock().unwrap().is_empty());
+    public(hooks.failure.lock().unwrap().as_deref().unwrap());
 }

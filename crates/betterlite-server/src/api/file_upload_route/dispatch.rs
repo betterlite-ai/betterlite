@@ -206,8 +206,7 @@ impl RouterFileCreate<(), ()> for Balance<'_> {
             upload.custom_llm_provider = Some(Some(name.clone()));
         }
         apply_kwargs(&mut upload.params, &credentials);
-        // apply_kwargs only carries the common SDK options. Vertex also needs
-        // the private account, bucket and resolved deployment model.
+        // The private snapshot takes text only, and apply_kwargs omits Vertex fields.
         for field in [
             "vertex_credentials",
             "vertex_ai_credentials",

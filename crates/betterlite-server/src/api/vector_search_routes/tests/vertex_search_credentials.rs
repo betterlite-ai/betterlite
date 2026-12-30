@@ -355,15 +355,16 @@ fn standard_account_at_limit() {
     text.push_str(&" ".repeat(padding));
     let mut fields =
         serde_json::from_str(&format!(r#"{{"vertex_credentials":{document}}}"#)).unwrap();
-    assert!(validate_destination(&fields).is_ok());
+    validate_destination(&fields).unwrap();
     fields.insert(
         "vertex_ai_credentials".to_owned(),
         JsonValue::from(text.clone()),
     );
-    assert!(validate_destination(&fields).is_ok());
+    validate_destination(&fields).unwrap();
     text.push(' ');
     fields.insert("vertex_ai_credentials".to_owned(), JsonValue::from(text));
-    assert!(validate_destination(&fields).is_err());
+    let response = validate_destination(&fields).unwrap_err();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

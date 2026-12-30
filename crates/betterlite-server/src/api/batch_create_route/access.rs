@@ -104,8 +104,7 @@ impl ModelAccess {
         Ok(credentials)
     }
 
-    // A balanced upload uses the router's deployment kwargs. Direct model
-    // calls instead use get_deployment_credentials_with_provider's overlay.
+    // Balanced uploads give inline deployment fields precedence over named credentials.
     pub(in crate::api) async fn upload_params(
         &self,
         principal: &Principal,
@@ -163,8 +162,7 @@ impl ModelAccess {
             .map_err(|exception| TuningError::Proxy(Box::new(exception)))
     }
 
-    // Only the provider receives these kwargs. The original request remains
-    // the source of hook data and response headers on both success and failure.
+    // Hooks and response headers read the original request, so team secrets need a private copy.
     pub(in crate::api) fn provider_args(
         &self,
         principal: &Principal,

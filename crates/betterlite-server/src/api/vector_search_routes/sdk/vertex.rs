@@ -3,8 +3,7 @@ use betterlite_models::decisions::Json;
 use super::{Arguments, SdkError, Stores};
 
 impl Arguments {
-    // Registration and named credentials are already present. Apply the
-    // SDK's final registry overlay here so authorization sees the same values.
+    // Authorization must see the SDK's final registry overlay before it selects an account.
     pub(super) fn search_credentials(&mut self, stores: &Stores) -> Result<(), SdkError> {
         if let Some(id) = &self.vector_store_id {
             self.params
