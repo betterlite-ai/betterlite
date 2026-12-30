@@ -950,3 +950,19 @@ litellm_settings:
     let names = r#"{"success_callback":["vantage"]}"#;
     assert_eq!(first_sync_in(&settings, &[], names, registry), [true; 2]);
 }
+
+// A configured webhook no YAML list names still takes the slot the registry holds it in
+#[test]
+fn unlisted_webhook_entry_counts() {
+    let source = "callback_settings:
+  two: {callback_type: generic_api, endpoint: https://example.test, headers: {}}
+";
+    let (raw, _) = Raw::parse(source).unwrap();
+    let mut settings = raw.convert(&BTreeMap::new()).unwrap();
+    settings.max_callbacks = 5;
+    let mut registry = CallbackRegistry::new(100);
+    register_logger(&mut registry, "two", RegistryList::Success);
+    let names = r#"{"success_callback":["vantage"]}"#;
+    let lists = first_sync_in(&settings, &[], names, registry);
+    assert_eq!(lists, [false, true]);
+}
