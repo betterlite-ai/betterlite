@@ -647,6 +647,7 @@ class Patterns(BaseModel):
     patterns: dict[str, list[Row]]
 
 class Indexes(BaseModel):
+    ids: dict[str, int] = Field(alias="model_id_to_deployment_index_map")
     names: dict[str, list[int]] = Field(alias="model_name_to_deployment_indices")
     teams: dict[tuple[str, str], list[int]] = Field(alias="team_model_to_deployment_indices")
     team_public_model_names: frozenset[str]
@@ -716,12 +717,11 @@ class TestMetadata:
 
     def test_settings_tag_ids(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("ROUTER_MODEL", cases.MINI)
-        params = catalog.LiteLLM_Params.model_validate(PARAMS)
-        params.aws_session_tags = ({"Key": "env", "Value": "dev"},)
+        tags = catalog.CredentialLiteLLMParams(aws_session_tags=({"Key": "env", "Value": "dev"},))
         rows = (("json", cases.MINI), ("python", cases.MINI), ("python", "os.environ/ROUTER_MODEL"))
         for target in self.load(self.blue):
-            target.set_model_list([Row(model_name="blue", litellm_params={**params.model_dump(
-                mode=mode, exclude_none=True), "model": model}) for mode, model in rows])
+            target.set_model_list([Row(model_name="blue", litellm_params={**PARAMS, "model": model,
+                **tags.model_dump(mode=mode, exclude_none=True)}) for mode, model in rows])
         as_list, direct, indirect = self.listed()
         assert as_list["id"] != direct["id"] == indirect["id"]
         self.indexed(str(as_list["id"]))
