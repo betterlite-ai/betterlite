@@ -136,12 +136,23 @@ router_settings:
     assert_eq!(logged.custom_llm_provider.as_deref(), Some("openai"));
 }
 
+#[tokio::test]
+async fn wildcard_provider_override() {
+    let body = override_on_wildcard("openai/*", "openai/*", "gpt-4o").await;
+    assert!(body.contains(r#""model":"openai/gpt-4o""#));
+}
+
 #[rstest]
-#[case::wildcard_backend("openai/*", "openai/*")]
 #[case::fixed_backend("openai/*", "openai/gpt-4o")]
 #[case::captures_over_wildcards("openai/*-*", "anthropic/*")]
 #[tokio::test]
-async fn wildcard_provider_override(#[case] group: &str, #[case] backend: &str) {
+async fn wildcard_backends_take_the_provider_override(#[case] group: &str, #[case] backend: &str) {
+    let body = override_on_wildcard(group, backend, "openai/gpt-4o").await;
+    assert!(body.contains(r#""model":"openai/gpt-4o""#));
+}
+
+// The caller's api_base and custom_llm_provider ride along, and only the selected row's upstream may answer.
+async fn override_on_wildcard(group: &str, backend: &str, requested: &str) -> String {
     let headers = [("content-type", "application/json")];
     let upstream = serve(reply("200 OK", &headers, MESSAGE), Duration::ZERO).unwrap();
     let sibling = answering();
@@ -160,7 +171,7 @@ async fn wildcard_provider_override(#[case] group: &str, #[case] backend: &str) 
     let state = state_from(&source, &BTreeMap::new());
     assert!(install_router(&state, false));
     let router = router_completion(&state).unwrap().completion;
-    let mut request = named_request("openai/gpt-4o");
+    let mut request = named_request(requested);
     request.insert(
         "api_base".to_owned(),
         Json::Text(format!("http://{}/v1", caller.address)),
@@ -171,7 +182,7 @@ async fn wildcard_provider_override(#[case] group: &str, #[case] backend: &str) 
     );
     let assembled_request = request.clone();
     let messages = &request["messages"];
-    let selection = Selection("openai/gpt-4o", messages, None, &request, None, None);
+    let selection = Selection(requested, messages, None, &request, None, None);
     let selected = router.parts.routing.select(&selection).await.unwrap();
     assert_eq!(
         selected.litellm_params["model"],
@@ -192,13 +203,13 @@ async fn wildcard_provider_override(#[case] group: &str, #[case] backend: &str) 
     assert_provider_reply(answer, &shared);
     let sent = upstream.finish().unwrap();
     assert_eq!(sent.line, "POST /v1/messages HTTP/1.1");
-    assert!(sent.body.contains(r#""model":"openai/gpt-4o""#));
     assert!(matches!(sibling.finish(), Err(FixtureError::NoRequest)));
     assert!(matches!(caller.finish(), Err(FixtureError::NoRequest)));
     assert_eq!(state.executor.deployments[0].litellm_model, backend);
     let logged = handle.state.lock().unwrap();
     assert!(!logged.optional_params.contains_key(STARTUP_INDEX));
     assert_eq!(logged.custom_llm_provider.as_deref(), Some("anthropic"));
+    sent.body
 }
 
 #[tokio::test]
@@ -255,22 +266,49 @@ async fn startup_row_serves_unless_a_wildcard_meets_a_provider(
     assert_eq!(picked.litellm_model, "openai/gpt-4o");
 }
 
+#[rstest]
+#[case::anthropic_text(
+    "alias/*",
+    "'*', custom_llm_provider: openai",
+    "claude-2",
+    "anthropic",
+    "claude-2",
+    "anthropic_text"
+)]
+#[case::cohere_chat(
+    "cohere/*",
+    "cohere/*",
+    "cohere/command-r-08-2024",
+    "cohere",
+    "command-r-08-2024",
+    "cohere_chat"
+)]
 #[tokio::test]
-async fn wildcard_override_takes_the_renamed_provider() {
-    let source = "model_list:
-  - model_name: alias/*
-    model_info: {id: pattern}
-    litellm_params: {model: '*', custom_llm_provider: openai}";
-    let state = state_from(source, &BTreeMap::new());
-    let mut request =
-        attempt(r#","model_info":{"id":"pattern"},"custom_llm_provider":"anthropic""#);
-    request.insert("model".to_owned(), Json::Text("claude-2".to_owned()));
+async fn wildcard_override_takes_the_renamed_provider(
+    #[case] group: &str,
+    #[case] backend: &str,
+    #[case] requested: &str,
+    #[case] provider: &str,
+    #[case] upstream_model: &str,
+    #[case] renamed: &str,
+) {
+    let source = format!(
+        "model_list:
+  - model_name: '{group}'
+    model_info: {{id: pattern}}
+    litellm_params: {{model: {backend}, api_key: trusted}}"
+    );
+    let state = state_from(&source, &BTreeMap::new());
+    let mut request = attempt(&format!(
+        r#","model_info":{{"id":"pattern"}},"custom_llm_provider":"{provider}""#
+    ));
+    request.insert("model".to_owned(), Json::Text(requested.to_owned()));
     let picked = target(&state).picker.pick(&request).unwrap();
     let Provider::Unsupported { model } = picked.provider else {
         panic!("the override leaves the OpenAI adapter");
     };
-    assert_eq!(model, "anthropic_text/claude-2");
-    assert_eq!(picked.litellm_model, "claude-2");
+    assert_eq!(model, format!("{renamed}/{upstream_model}"));
+    assert_eq!(picked.litellm_model, upstream_model);
 }
 
 #[rstest]
@@ -305,11 +343,24 @@ async fn reservation_leaves_the_ordinary_rows_fingerprint(#[case] index: usize) 
     assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(index)));
 }
 
-#[rstest]
-#[case::attributed(true, "0.0")]
-#[case::unattributed(false, "0.25")]
 #[tokio::test]
-async fn ptu_keeps_startup_runtime(#[case] attributed: bool, #[case] rate: &str) {
+async fn ptu_keeps_startup_runtime() {
+    let reserved = reserved_runtime(true).await;
+    let zero = serde_json::from_str::<Json>("0.0").unwrap();
+    assert_eq!(reserved["cost_per_second"], zero);
+    assert_eq!(reserved["input_cost_per_token"], zero);
+}
+
+#[tokio::test]
+async fn ptu_without_attribution_keeps_its_rates() {
+    let reserved = reserved_runtime(false).await;
+    let rate = serde_json::from_str::<Json>("0.25").unwrap();
+    assert_eq!(reserved["cost_per_second"], rate);
+    assert!(!reserved.contains_key("input_cost_per_token"));
+}
+
+// The reservation shares the public row's generated ID but keeps its own index, TLS client, region and upstream.
+async fn reserved_runtime(attributed: bool) -> JsonObject {
     let upstream = answering();
     let other = answering();
     let public = format!("model_list:
@@ -326,10 +377,6 @@ router_settings: {{num_retries: 0}}", upstream.address);
     let proxy = state.shared.router.get().unwrap();
     let catalog = proxy.catalog_snapshot();
     assert_eq!(catalog.models.len(), 2);
-    let reserved = &catalog.models[1].litellm_params;
-    let expected = serde_json::from_str::<Json>(rate).unwrap();
-    assert_eq!(reserved["cost_per_second"], expected);
-    assert_eq!(reserved.contains_key("input_cost_per_token"), attributed);
     let picked = resolve_for_team(&proxy, "reserved");
     assert_eq!(picked.model_info["id"], Json::Text(shared.clone()));
     let router = router_completion(&state).unwrap().completion;
@@ -368,6 +415,7 @@ router_settings: {{num_retries: 0}}", upstream.address);
             .contains("credential=file-access/")
     );
     assert!(matches!(other.finish(), Err(FixtureError::NoRequest)));
+    catalog.models[1].litellm_params.clone()
 }
 
 const RESERVATION: &str = "team_id: owner, ptu_count: 2, cost_per_ptu_per_hour: 3.5, ptu_effective_from: '2026-01-01T00:00:00Z'";
