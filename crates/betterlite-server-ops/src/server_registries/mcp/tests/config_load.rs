@@ -480,7 +480,7 @@ async fn failed_spec_retry_keeps_order() {
 
 async fn owner_id(live: &McpRegistry, name: &str) -> String {
     let held = live.servers.read().await;
-    let owners = live.owners.read().unwrap().clone();
+    let owners = live.owners.read().unwrap();
     let server = held
         .server_for_tool_name(name, &owners, &live.prefixes, &live.parts.stdio)
         .unwrap();
@@ -614,11 +614,19 @@ async fn drain(live: &McpRegistry) {
 
 #[tokio::test]
 async fn config_discovers_once() {
-    let live = registry(&config());
+    let mut live = registry(&config());
+    live.parts.spec_fetcher.validation = false;
     let mut tasks = JoinSet::new();
     let (url, probes) = upstream(&mut tasks, "no metadata").await;
-    let servers = oauth_config(&format!("{url}/tool"), "");
-    live.load_servers_from_config(&servers, None).await.unwrap();
+    let spec = delayed_document(&mut tasks, Document::OpenApi).await;
+    let servers = oauth_config(&format!("{url}/tool"), &spec.url);
+    let passive = async {
+        spec.started.notified().await;
+        drain(&live).await;
+        assert_eq!(probes.load(Ordering::SeqCst), 0);
+        spec.resume.notify_one();
+    };
+    run_overlapping(&live, &servers, passive).await;
     drain(&live).await;
     assert_eq!(probes.load(Ordering::SeqCst), 1);
     // A second caller inside the failure backoff shares the finished attempt.

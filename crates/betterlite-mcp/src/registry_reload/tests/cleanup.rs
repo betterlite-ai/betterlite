@@ -498,30 +498,62 @@ async fn reversed_rows_keep_handler() {
 use crate::config_loader::config::McpServerConfig;
 use crate::config_loader::loader::ConfigLoader;
 use crate::config_loader::ports::ServerDefinitionCaches;
+use crate::openapi_tools::tool::OpenApiTool;
+use crate::openapi_tools::transport::{OpenApiTransport, ProxiedTransport};
+use crate::tool_registry::openapi_handler::OpenApiToolHandler;
 use indexmap::IndexMap;
 
-impl ServerDefinitionCaches for FakeCaches {
+// Mirrors the server's configuration load: stage each definition's handlers, then publish once.
+struct ConfigStage {
+    transport: Arc<ProxiedTransport>,
+    staged: Mutex<StagedTools>,
+}
+
+impl OpenApiToolSink for ConfigStage {
+    fn register_tool(
+        &self,
+        name: &str,
+        description: &str,
+        input_schema: Object,
+        config: OpenApiToolConfig,
+    ) {
+        let transport: Arc<dyn OpenApiTransport> = Arc::<ProxiedTransport>::clone(&self.transport);
+        let handler = OpenApiToolHandler {
+            tool: OpenApiTool::new(config),
+            transport,
+        };
+        let tool = LocalTool {
+            name: name.to_owned(),
+            description: description.to_owned(),
+            input_schema,
+            handler: Arc::new(handler),
+        };
+        let mut staged = self.staged.lock().unwrap();
+        let (_, tools) = staged.last_mut().unwrap();
+        tools.insert(name.to_owned(), Arc::new(tool));
+    }
+
+    fn set_tool_owner(&self, _: &str, _: &str) {}
+
+    fn rebuild_tool_name_mapping(&self) {}
+}
+
+impl ServerDefinitionCaches for ConfigStage {
     fn invalidate(&self, server_id: &str) {
-        self.invalidate_server(server_id);
+        let mut staged = self.staged.lock().unwrap();
+        staged.insert(server_id.to_owned(), ServerTools::new());
     }
 }
 
-async fn labeled_specs(tasks: &mut JoinSet<()>) -> String {
+async fn spec_upstream(tasks: &mut JoinSet<()>, reply: &'static str) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let app = Router::new()
         .route(
-            "/first.json",
-            get(|| async {
-                r#"{"paths":{"/tool":{"get":{"operationId":"read","summary":"first"}}}}"#
-            }),
+            "/spec.json",
+            get(|| async { r#"{"paths":{"/tool":{"get":{"operationId":"read"}}}}"# }),
         )
-        .route(
-            "/second.json",
-            get(|| async {
-                r#"{"paths":{"/tool":{"get":{"operationId":"read","summary":"second"}}}}"#
-            }),
-        );
+        .route("/tool", get(move || async move { reply }));
     tasks.spawn(async move { axum::serve(listener, app).await.unwrap() });
     format!("http://{address}")
 }
@@ -540,22 +572,42 @@ async fn vacate_config_two(fixture: &Fixture) {
     assert!(fixture.db_ids().await.is_empty());
 }
 
-fn assert_vacated_tools(fixture: &Fixture) {
-    let tools = &fixture.tools.registry;
-    assert_eq!(tools.get_tool("HwV-read").unwrap().description, "first");
-    assert_eq!(tools.get_tool("o5V-read").unwrap().description, "second");
-    assert!(tools.get_tool("kzJ-read").is_none());
-    let owners = fixture.tools.owners();
-    assert_eq!(owners["HwV-read"], "HwV");
-    assert_eq!(owners["o5V-read"], "o5V");
-    assert_eq!(owners["read"], "o5V");
-    assert!(!owners.contains_key("kzJ-read"));
+async fn publish_stage(fixture: &Fixture, stage: ConfigStage) {
+    let held = fixture.registry.read().await;
+    let prefix = |id: &str| held.config_servers[id].fields.short_prefix.as_deref();
+    assert_eq!(prefix("config-129"), Some("HwV"));
+    assert_eq!(prefix("config-129#1"), Some("o5V"));
+    let specs = stage.staged.into_inner().unwrap();
+    let change = ToolChange::Configure(specs, server_names(&held, &fixture.prefixes));
+    fixture.tools.publish_tools(change, &fixture.owners);
+}
+
+async fn reply_of(fixture: &Fixture, name: &str) -> String {
+    let tool = fixture.tools.registry.get_tool(name).unwrap();
+    let context = OpenApiCallContext::default();
+    let output = tool.handler.call(&Object::new(), &context).await.unwrap();
+    let OpenApiToolOutput::Text(text) = output else {
+        panic!("expected text from {name}")
+    };
+    text
+}
+
+async fn assert_vacated_routes(fixture: &Fixture) {
+    assert_eq!(reply_of(fixture, "HwV-read").await, "first upstream");
+    assert_eq!(reply_of(fixture, "o5V-read").await, "second upstream");
+    assert!(fixture.tools.registry.get_tool("kzJ-read").is_none());
+    let owners = fixture.owners.read().unwrap();
+    assert_eq!(owners.mapping["HwV-read"], "HwV");
+    assert_eq!(owners.mapping["o5V-read"], "o5V");
+    assert_eq!(owners.mapping["read"], "o5V");
+    assert!(!owners.mapping.contains_key("kzJ-read"));
 }
 
 #[tokio::test]
 async fn config_reuses_vacated_prefix() {
     let mut tasks = JoinSet::new();
-    let specs = labeled_specs(&mut tasks).await;
+    let first = spec_upstream(&mut tasks, "first upstream").await;
+    let second = spec_upstream(&mut tasks, "second upstream").await;
     let mut fixture = test_fixture();
     fixture.prefixes.short_prefix_enabled = true;
     assert_eq!(compute_short_server_prefix("config-129", 0).unwrap(), "HwV");
@@ -564,29 +616,29 @@ async fn config_reuses_vacated_prefix() {
         "kzJ"
     );
     vacate_config_two(&fixture).await;
-    let builder = fixture.builder();
     let config: IndexMap<String, McpServerConfig> = serde_json::from_str(&format!(r#"{{
-        "first":{{"server_id":"config-129","transport":"http","url":"https://first.test","spec_path":"{specs}/first.json"}},
-        "second":{{"server_id":"config-129#1","transport":"http","url":"https://second.test","spec_path":"{specs}/second.json"}}
+        "first":{{"server_id":"config-129","transport":"http","url":"{first}","spec_path":"{first}/spec.json"}},
+        "second":{{"server_id":"config-129#1","transport":"http","url":"{second}","spec_path":"{second}/spec.json"}}
     }}"#)).unwrap();
+    let stage = ConfigStage {
+        transport: Arc::new(ProxiedTransport(Arc::new(test_client()))),
+        staged: Mutex::default(),
+    };
+    let builder = fixture.builder();
     let loader = ConfigLoader {
         builder: &builder,
         slots: &fixture.discovery,
         registry: Arc::clone(&fixture.registry),
         dcr: &fixture.hydrator,
-        tools: &fixture.tools,
+        tools: &stage,
         instructions: &fixture.instructions,
-        caches: &fixture.caches,
+        caches: &stage,
         spec_fetcher: &fixture.spec_fetcher,
         client: &fixture.client,
         id_jag_gap: None,
     };
     loader.load(&config, None).await.unwrap();
-    let held = fixture.registry.read().await;
-    let prefix = |id: &str| held.config_servers[id].fields.short_prefix.clone();
-    assert_eq!(prefix("config-129").as_deref(), Some("HwV"));
-    assert_eq!(prefix("config-129#1").as_deref(), Some("o5V"));
-    drop(held);
-    assert_vacated_tools(&fixture);
+    publish_stage(&fixture, stage).await;
+    assert_vacated_routes(&fixture).await;
     tasks.shutdown().await;
 }
