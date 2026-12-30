@@ -80,3 +80,15 @@ steps:
       upstream_headers: [authorization, content-type]
       ignore: [{pointer: /error/message, why: Each gateway writes its own provider error message.}]
       body: whole
+  - name: embedded-mistral-streaming-error
+    request: *generate
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {error: {message: Mistral API raised a streaming error}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: [{pointer: /error/message, why: Each gateway writes its own provider error message.}]
+      body: whole
