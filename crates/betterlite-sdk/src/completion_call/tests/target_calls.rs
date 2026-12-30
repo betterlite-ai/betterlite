@@ -338,9 +338,11 @@ fn check_cost(chunk: &StreamChunk, amount: i64, scale: u32) {
 
 const GROQ_TOOLS: &str =
     r#"{"server_tool_use":{"web_search_requests":2,"browser_open_requests":3}}"#;
+const GROQ_PROMPT: &str = r#"{"server_tool_use":{"browser_open_requests":3},"prompt_tokens_details":{"web_search_requests":0}}"#;
 const MAPS: &str = r#"{"prompt_tokens_details":{"google_maps_grounding_requests":2}}"#;
 #[rstest]
 #[case::groq("groq/openai/gpt-oss-120b", GROQ_TOOLS, 13)]
+#[case::groq_prompt("groq/openai/gpt-oss-120b", GROQ_PROMPT, 3)]
 #[case::vertex_maps("vertex_ai/claude-opus-4-5", MAPS, 25)]
 fn supplied_tool_fees(#[case] model: &str, #[case] tools: &str, #[case] cost: i64) {
     let first = serde_json::from_str(&format!(r#"{{"model":"{model}"}}"#)).unwrap();
@@ -355,8 +357,7 @@ async fn supplied_stream_keeps_the_delta_and_adds_stop() {
     let mut harness = Harness::new();
     harness.metadata = FakeMetadata::resolving("gpt-4o");
     let call = sentinel_request();
-    let plain = harness.target().call(call.clone(), None).await.unwrap();
-    let chunks = mock_chunks(plain);
+    let chunks = mock_chunks(harness.target().call(call.clone(), None).await.unwrap());
     assert_eq!(chunks.len(), 2);
     let delta = &chunks[0].choices[0].delta;
     assert_eq!(delta.content.as_deref(), Some("litellm.RateLimitError"));
@@ -764,8 +765,7 @@ fn many_choices(count: usize) -> RequestMap {
 #[tokio::test]
 async fn supplied_chunk_choice_limit_is_inclusive(#[values(true, false)] sync: bool) {
     let harness = Harness::new();
-    let accepted = call_mock(&harness, many_choices(128), sync).await.unwrap();
-    let chunks = mock_chunks(accepted);
+    let chunks = mock_chunks(call_mock(&harness, many_choices(128), sync).await.unwrap());
     assert_eq!(chunks[0].choices.len(), 128);
     let first = &chunks[0].choices[0].delta;
     assert_eq!(first.role.as_deref(), Some("assistant"));
@@ -928,8 +928,8 @@ fn target_timeout_forms_map_to_one_deadline() {
         write: None,
         pool: Some(0.5_f64),
     });
-    let phased = request::timeout_duration(&phases);
-    assert_eq!(phased, Some(Duration::from_millis(3_500)));
+    let combined = request::timeout_duration(&phases);
+    assert_eq!(combined, Some(Duration::from_millis(3_500)));
     let absent = PreparedTimeout::Phases(PreparedTimeoutPhases {
         connect: None,
         read: None,
