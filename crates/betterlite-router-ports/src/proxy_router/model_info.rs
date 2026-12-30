@@ -5,7 +5,6 @@ use std::sync::{Arc, MutexGuard, PoisonError};
 use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::self_hosted_metadata::{SelfHostedCredentials, SelfHostedMetadata};
-use betterlite_models::decisions::Json;
 use betterlite_models::full_model_metadata::cache::{MetadataCaches, ModelInfoCache};
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_metadata_resolution::MetadataRequest;
@@ -15,7 +14,6 @@ use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::model_registration::{JsonObject, ModelInfoLookup, ModelRegistry};
 use betterlite_models::ollama_model_metadata::KnownModelNames;
 use betterlite_models::resolution::ResolutionContext;
-use betterlite_models::resolution::inferred::inferred_provider;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_model_info::cache::DiscoveryCache;
 use betterlite_router::deployment_model_info::discovery::CatalogSnapshot;
@@ -25,7 +23,6 @@ use betterlite_router::deployment_model_info::metadata::{
 use futures_util::FutureExt as _;
 
 use super::construction::RouterCosts;
-use super::parameters::{hosted, select_params};
 use super::router::ProxyRouter;
 use live_snapshot::LiveCostSnapshot;
 use record::{RecordTables, full_model_info};
@@ -99,6 +96,7 @@ impl ModelInfoLookup for RouterModelInfo<'_, '_> {
             static_cost_entries(model, declared, self.resolution, self.cost_map, model_cost);
         let tables = ModelInfoTables {
             record: RecordTables {
+                openai: None,
                 cost_map: self.cost_map,
                 model_cost: &static_cost,
                 resolution: self.resolution,
@@ -221,13 +219,12 @@ async fn router_model_info(
         api_base: None,
         api_key: None,
     };
-    let mut resolution = router.lookup.resolution(&costs.providers);
-    if hosted(model, custom_llm_provider) {
-        resolution.catalog = &costs.snapshot.catalog;
-    }
+    let catalog = costs.metadata_snapshot(model, custom_llm_provider);
+    let resolution = router.lookup.resolution(catalog);
     let static_cost = snapshot.entries.as_deref().unwrap_or(&costs.map.entries);
     let tables = ModelInfoTables {
         record: RecordTables {
+            openai: Some(&costs.openai),
             cost_map: &costs.map,
             model_cost: static_cost,
             resolution: &resolution,
@@ -236,21 +233,7 @@ async fn router_model_info(
         metadata: &router.metadata,
         known: static_cost,
     };
-    let mut info =
-        model_info_from_tables(&tables, &request, keys, &snapshot.metadata_caches).await?;
-    if let Some(Json::List(params)) = info.get_mut("supported_openai_params")
-        && let Some(name) = provider(custom_llm_provider, model, &resolution)
-    {
-        select_params(&name, model, &costs.openai, &tables.record, params);
-    }
-    Some(info)
-}
-
-fn provider(named: Option<&str>, model: &str, context: &ResolutionContext<'_>) -> Option<String> {
-    let declared = named.filter(|name| !name.is_empty());
-    declared
-        .map(str::to_owned)
-        .or_else(|| inferred_provider(model, context).map(|id| id.slug().to_owned()))
+    model_info_from_tables(&tables, &request, keys, &snapshot.metadata_caches).await
 }
 
 // The full record from one table set, over the router's self-hosted source or no dynamic source at all.

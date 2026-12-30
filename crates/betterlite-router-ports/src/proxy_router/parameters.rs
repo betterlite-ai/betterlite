@@ -2,7 +2,6 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use betterlite_context::chat_config_selection::{foundry, tags::ChatConfigTag};
 use betterlite_models::catalog::{CatalogEntry, ModelCatalog};
 use betterlite_models::catalog_generalizations::CatalogGeneralizations;
 use betterlite_models::decisions::Json;
@@ -11,12 +10,9 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_models::price_fields::PriceFields;
 use betterlite_models::provider_model_sets::ProviderModelSet as Set;
 use betterlite_models::resolution::inference::is_finetune_key;
-use betterlite_openai::openai_base_config::{CatalogCapabilities, ModelFamily, model_family};
-use betterlite_openai::reasoning_models::audio;
-use betterlite_provider::api::chat_params::ChatParams;
 
 use super::Memberships;
-use super::model_info::{RouterMetadata, record::RecordTables};
+use super::model_info::RouterMetadata;
 
 // Inference order matters across reloads. Only marked providers also learn from register_model.
 const INFERENCE: &[(Set, &str, bool)] = &[
@@ -173,55 +169,6 @@ pub(super) fn provider_catalog(source: &ModelCatalog, history: &Memberships) -> 
     }
     prefix_members(&mut catalog, source, history);
     catalog
-}
-
-fn openai_series(model: &str, tables: &RecordTables<'_, '_>) -> Option<Vec<String>> {
-    let source = ChatParams {
-        resolution: tables.resolution,
-        cost_map: tables.cost_map,
-    };
-    source.supported(model, Some("openai"), None)
-}
-
-pub(super) fn select_params(
-    effective: &str,
-    model: &str,
-    catalog: &CatalogCapabilities,
-    tables: &RecordTables<'_, '_>,
-    params: &mut Vec<Json>,
-) {
-    let provider = effective.split('/').next().unwrap_or(effective);
-    let family = model_family(model, catalog);
-    let parent = match provider {
-        "azure_ai" if foundry::select_config(model) == ChatConfigTag::AzureAnthropic => return,
-        "azure_ai" if family == ModelFamily::OSeries => openai_series(model, tables),
-        "azure_ai" | "ragflow" | "chatgpt" | "github_copilot" if family == ModelFamily::Audio => {
-            let names = audio::supported_params(model, catalog);
-            Some(names.into_iter().map(str::to_owned).collect())
-        }
-        "openai" | "together_ai" | "groq" | "azure_ai" | "ragflow" | "chatgpt"
-        | "github_copilot" => None,
-        _ => return,
-    };
-    let tail = params.iter().position(
-        |key| matches!(key, Json::Text(text) if text == "thinking" || text == "reasoning_effort"),
-    );
-    let end = tail.unwrap_or(params.len());
-    let user = Json::Text("user".to_owned());
-    if let Some(names) = parent {
-        let mut selected: Vec<_> = names.into_iter().map(Json::Text).collect();
-        selected.retain(|key| {
-            !matches!(key, Json::Text(text) if text == "tool_choice" || text == "stop")
-                || params.contains(key)
-        });
-        selected.extend(params.drain(end..));
-        *params = selected;
-    } else if catalog.is_catalog_model(model) && !params.contains(&user) {
-        if provider == "openai" && matches!(family, ModelFamily::Gpt | ModelFamily::Audio) {
-            params.truncate(end);
-        }
-        params.insert(end, user);
-    }
 }
 
 // BackendSource otherwise folds the declaration into both backend names before lookup.

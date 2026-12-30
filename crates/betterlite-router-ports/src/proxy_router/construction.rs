@@ -33,7 +33,7 @@ use uuid::Uuid;
 use super::error::ProxyRouterError;
 use super::follow::Replay;
 use super::model_info::RouterModelInfo;
-use super::parameters::provider_catalog;
+use super::parameters::{hosted, provider_catalog};
 use super::parts::RouterParts;
 use super::{Memberships, memberships, text};
 
@@ -223,6 +223,17 @@ pub struct RouterCosts {
     pub snapshot: Arc<CatalogSnapshot>,
     pub map: Arc<ModelCostMap>,
     pub fast_mode: Arc<RawCatalog>,
+}
+
+impl RouterCosts {
+    #[must_use]
+    pub fn metadata_snapshot(&self, model: &str, declared: Option<&str>) -> &CatalogSnapshot {
+        if hosted(model, declared) {
+            &self.snapshot
+        } else {
+            &self.providers
+        }
+    }
 }
 
 // Only inbound maps have a byte limit. Runtime registrations can extend an already validated map.

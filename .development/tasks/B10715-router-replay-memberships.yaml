@@ -37,6 +37,15 @@ scope:
     - crates/betterlite-router-ports/src/proxy_router/model_info.rs
     - crates/betterlite-router-ports/src/proxy_router/tests/follow/membership.rs
     - crates/betterlite-models/src/resolution/inference.rs
+    - crates/betterlite-foundry/src/chat/capabilities.rs
+    - crates/betterlite-provider/src/api/chat_params.rs
+    - crates/betterlite-provider/src/api/chat_params/openai.rs
+    - crates/betterlite-provider/src/api/chat_params/platform.rs
+    - crates/betterlite-router-ports/src/proxy_router/model_info/parameters.rs
+    - crates/betterlite-router-ports/src/proxy_router/model_info/record.rs
+    - crates/betterlite-server/src/utility_routes/metadata.rs
+    - crates/betterlite-server/src/utility_routes/model_info.rs
+    - crates/betterlite-router-ports/src/proxy_router/tests/follow/membership/parameters.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_model_cost_map.py#L562-L566

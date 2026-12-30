@@ -28,6 +28,7 @@ use crate::proxy_router::pre_call_inputs::RouterTokenLimits;
 use crate::proxy_router::router::ProxyRouter;
 use crate::proxy_router::{History, Memberships, live_keys};
 
+mod parameters;
 mod registration;
 
 const CACHE: &str = "cache_read_input_token_cost";
@@ -752,13 +753,11 @@ const SERIES: &str = "audio user reasoning_effort";
 const TEXT: &str = "top_p user tool_choice";
 const UNKNOWN: &str = "top_p tool_choice audio";
 
-fn check_list(mut params: Vec<Json>, expected: &str) {
+fn check_list(params: Vec<Json>, expected: &str) {
     let markers = ["top_p", "audio", "user", "reasoning_effort", "tool_choice"];
     let last_audio = params.last() == Some(&Json::Text("audio".to_owned()));
     assert_eq!(last_audio, expected.ends_with("user audio"));
-    params.retain(|key| matches!(key, Json::Text(text) if markers.contains(&text.as_str())));
-    let keys = expected.split(' ').map(|key| Json::Text(key.to_owned()));
-    assert_eq!(params, keys.collect::<Vec<_>>());
+    parameters::check_markers(params, &markers, expected);
 }
 
 #[rstest]
@@ -835,9 +834,8 @@ fn follow_known_openai_params(
 #[case::ordinary("demo")]
 #[case::registered("ft:demo")]
 fn follow_text_target(#[case] name: &str) {
-    let entries = r#"[{"model_name":"tuned","litellm_params":{"model":"openai/x"},
-        "model_info":{"id":"ft:demo","litellm_provider":"openai"}}]"#;
-    let router = build(entries, r#"{"demo":{"litellm_provider":"openai"}}"#);
+    let initial = r#"{"demo":{"litellm_provider":"openai"}}"#;
+    let router = build(parameters::TUNED, initial);
     let text = format!(r#"{{"{name}":{{"litellm_provider":"{OPENAI_TEXT}"}}}}"#);
     swap(&router, &text);
     let costs = router.costs();
