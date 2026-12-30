@@ -282,10 +282,7 @@ fn stream_answer(transport: ChatMcpCall, first: Reply<'static>) -> ChatStreamAns
         upstream_time,
     }
 }
-fn stream_error<E>(error: E) -> HttpError
-where
-    E: Display,
-{
-    tracing::warn!(%error,"MCP stream stopped");
+fn stream_error<E: Display>(error: E) -> HttpError {
+    tracing::warn!(%error, "MCP stream stopped");
     HttpError::Timeout
 }

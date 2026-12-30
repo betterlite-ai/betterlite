@@ -65,11 +65,12 @@ use std::sync::{Arc, PoisonError};
 use tokio::runtime::Handle;
 use tokio::sync::Mutex;
 use tokio_util::task::LocalPoolHandle;
+
 pub(in crate::app::mcp) struct Ports {
     index: Mutex<SemanticTextIndex>,
     agent_index: AgentSearchIndex,
     skill_index: SkillSearchIndex,
-    discovery: Arc<Discovery<LiveClients>>,
+    pub(in crate::app::mcp) discovery: Arc<Discovery<LiveClients>>,
     pub(in crate::app::mcp) state: Arc<ServerState>,
     pub(in crate::app::mcp) mcp: Arc<McpState>,
     pub(in crate::app::mcp) upstream: Arc<McpUpstream>,
@@ -95,14 +96,11 @@ impl Ports {
         };
         managed.call(request).await
     }
-    pub(in crate::app::mcp) async fn model_tools<L>(
+    pub(in crate::app::mcp) async fn model_tools<L: ListingLog>(
         &self,
         request: &Request<'_>,
         log: L,
-    ) -> Result<Vec<MCPTool>, ListingError>
-    where
-        L: ListingLog,
-    {
+    ) -> Result<Vec<MCPTool>, ListingError> {
         let key = request.headers.auth;
         let hook = guard::Guard(Arc::clone(&self.hooks), key);
         let raw = request.headers.raw;

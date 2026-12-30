@@ -63,7 +63,8 @@ impl<A> McpLlmTools<A> {
                 tags: SelectionSettings {
                     separator: sections.mcp_env_values.prefix_separator.clone(),
                     short_prefix_enabled: sections.mcp_gateway_env.short_tool_prefix,
-                    ..SelectionSettings::default()
+                    disable_user_agent_tags: false,
+                    extra_spend_tag_headers: Vec::new(),
                 },
             },
             scan: scan_settings(state),
@@ -80,8 +81,7 @@ impl<A> McpLlmTools<A> {
     pub(crate) async fn snapshot(&mut self, area: &McpState) {
         self.pending = Arc::default();
         self.rejection = Arc::default();
-        self.id = area.id;
-        self.now = area.now;
+        (self.id, self.now) = (area.id, area.now);
         self.writer = Arc::new(GuardrailLogWriter {
             target: Mutex::default(),
         });

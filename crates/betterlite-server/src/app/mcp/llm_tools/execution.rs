@@ -25,10 +25,7 @@ use betterlite_server_mcp::mcp::{
 use std::sync::{Arc, Mutex, PoisonError};
 use std::{error::Error, io, slice::from_ref};
 
-pub(super) fn transport<E>(error: E) -> ExecuteError
-where
-    E: Error + Send + Sync + 'static,
-{
+pub(super) fn transport<E: Error + Send + Sync + 'static>(error: E) -> ExecuteError {
     tracing::warn!(%error, "Gateway MCP call failed");
     ExecuteError::Transport {
         source: io::Error::other(error),

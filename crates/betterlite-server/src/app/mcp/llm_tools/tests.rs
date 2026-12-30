@@ -782,11 +782,10 @@ async fn discovery_is_shared_across_calls() {
     let mut ports = McpLlmTools::<UserAPIKeyAuth>::from_state(&state);
     ports.snapshot(&area).await;
     let first = ports.services().unwrap();
-    let discovery = area.discovery.lock().unwrap().clone().unwrap();
+    let discovery = Arc::clone(&first.discovery);
     drop(first);
-    let _next = ports.services().unwrap();
-    let current = area.discovery.lock().unwrap();
-    assert!(Arc::ptr_eq(&discovery, current.as_ref().unwrap()));
+    let next = ports.services().unwrap();
+    assert!(Arc::ptr_eq(&discovery, &next.discovery));
 }
 
 #[tokio::test]
