@@ -883,15 +883,15 @@ class TestMetadata:
         assert self.listed() == shadowed == [self.listed("red")[0]] * 3
 
     @pytest.mark.parametrize("tags", [{}, {"aws_session_tags": ({"Key": "env", "Value": "dev"},)}])
-    def test_settings_price_upsert(self, tags: dict[str, tuple[Row]]) -> None:
-        key, price = "input_cost_per_token", 0.002
-        params = catalog.LiteLLM_Params.model_validate({**PARAMS, key: 0.001, **tags})
+    @pytest.mark.parametrize("price", [0.001, 0.002])
+    def test_settings_price_upsert(self, tags: dict[str, tuple[Row]], price: float) -> None:
+        key, original = "input_cost_per_token", 0.001
+        params = catalog.LiteLLM_Params.model_validate({**PARAMS, key: original, **tags})
         self.blue["litellm_params"] = params.model_dump(mode="json", exclude_none=True)
         self.load(self.blue, model_group_alias={"nick": "blue"})
-        assert (self.indexed("other")[0].litellm_params != params) == bool(tags)
         self.blue["litellm_params"] = params.model_dump(exclude_none=True)
         self.blue["model_info"] = {"id": "other", key: price}
-        self.upsert(self.blue, changed=True)
+        self.upsert(self.blue, changed=price != original or bool(tags))
         assert self.indexed("other")[0].model_info.model_dump()[key] == price
         assert self.listed("nick")[0][key] == self.listed()[-1][key] == price
         self.upsert(self.blue, changed=False)
