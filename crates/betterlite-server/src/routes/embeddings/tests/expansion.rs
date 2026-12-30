@@ -8,6 +8,9 @@ use betterlite_http::proxy::base_builder;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
+use betterlite_models::decisions::Json;
+use betterlite_router::deployment_catalog::types::{Candidates, CatalogMatch};
+use betterlite_router_ports::router_caches::reads::CatalogView;
 use futures_util::future::join;
 use rstest::rstest;
 use serde_json::json;
@@ -16,6 +19,7 @@ use tokio::time::timeout;
 
 use super::adapters::{self, AWS, FOUNDRY, SAGEMAKER, VECTOR, check_body, sagemaker_request};
 use super::{ErrorEnvelope, assert_mock, caller_through_key_stage, exchange, installed, post};
+use crate::routes::embeddings::wildcard::{WildcardError, resolved};
 use crate::state::ServerState;
 
 const HUB: &str = "huggingface.co";
@@ -101,6 +105,7 @@ async fn undecodable_primary_reports_its_error() {
 #[rstest]
 #[case::id("openai/embed", "pinned")]
 #[case::backend("azure_ai/embed", "azure_ai/embed")]
+#[case::literal("openai/embed", "emb-*")]
 #[tokio::test]
 async fn direct_names_skip_wildcard_policy(#[case] backend: &str, #[case] model: &str) {
     let list = format!(
@@ -109,6 +114,25 @@ async fn direct_names_skip_wildcard_policy(#[case] backend: &str, #[case] model:
     let router = adapters::routes(installed(&list, &list));
     let body = format!(r#"{{"model":"{model}","input":"hello"}}"#);
     assert_mock(router, &body, "pinned", &[1.0_f64]).await;
+}
+
+#[tokio::test]
+async fn provider_change_refuses_unpaired_expansion() {
+    let state = installed(TEMPLATE, TEMPLATE);
+    let router = state.shared.router.get().unwrap();
+    let (view, indexes) = (router.catalog_snapshot(), router.indexes_snapshot());
+    let mut row = view.models.first().unwrap().clone();
+    let model = Json::Text("huggingface/https://other.example/item".to_owned());
+    row.litellm_params.insert("model".to_owned(), model);
+    // the lookup qualified "item" with a provider a reloaded cost map no longer infers, so no pattern rebuilds the row
+    let found = CatalogMatch {
+        group: "item".to_owned(),
+        candidates: Candidates::Pool(vec![row.clone()]),
+        aliases: Vec::new(),
+    };
+    let catalog: CatalogView<'_> = (&router, &view, &indexes);
+    let refused = resolved(&state, &found, &row, None, catalog);
+    assert!(matches!(refused, Err(WildcardError::Unregistered)));
 }
 
 #[tokio::test]

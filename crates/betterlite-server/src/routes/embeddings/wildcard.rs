@@ -7,6 +7,7 @@ use betterlite_provider::provider::embedding::Adapter;
 use betterlite_router::deployment_catalog::scope::litellm_model;
 use betterlite_router::deployment_catalog::types::{Candidates, CatalogMatch};
 use betterlite_router::deployment_identity::spec::DeploymentSpec as Spec;
+use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_router::wildcard_catalog::PatternCatalog;
 use betterlite_router_ports::router_caches::reads::CatalogView;
 use thiserror::Error;
@@ -29,6 +30,8 @@ pub(super) enum WildcardError {
     Host,
     #[error("the wildcard expansion holds a dot segment that would leave its deployment's path")]
     Path,
+    #[error("the wildcard expansion matches no deployment its pattern registered")]
+    Unregistered,
     #[error(transparent)]
     Row(#[from] RowError),
 }
@@ -61,7 +64,15 @@ fn registration(
         })
 }
 
-// an expansion leaves the pool only when its registered row decodes to a provider no embedding adapter serves; a decoding failure stays so its error is reported if it wins
+// the lookups before the pattern stage return a row under the requested public name, any row with a fixed public name, or a configured row by its backend model, all unchanged
+fn expansion(group: &str, row: &Spec, (_, view, _): CatalogView<'_>) -> bool {
+    let public = text(&row.model_info, "team_public_model_name").unwrap_or(&row.model_name);
+    let named = public == group || !public.contains('*');
+    let backend = litellm_model(row) == group && view.models.contains(row);
+    !named && !backend
+}
+
+// an expansion leaves the pool only when its registered row decodes to a provider no embedding adapter serves; a decoding failure or a missing registration stays so its error is reported if it wins
 pub(super) fn retain_adapted(
     found: &mut CatalogMatch,
     team: Option<&str>,
@@ -72,10 +83,11 @@ pub(super) fn retain_adapted(
     let costs = &server.executor.model_cost;
     if let Candidates::Pool(rows) = &mut found.candidates {
         rows.retain(|row| {
-            !registration(row, group, team, catalog).is_some_and(|template| {
-                resolve(server, &template)
-                    .is_ok_and(|(deployment, _)| Adapter::select(&deployment, costs).is_none())
-            })
+            !(expansion(group, row, catalog)
+                && registration(row, group, team, catalog).is_some_and(|template| {
+                    resolve(server, &template)
+                        .is_ok_and(|(deployment, _)| Adapter::select(&deployment, costs).is_none())
+                }))
         });
     }
 }
@@ -88,14 +100,16 @@ pub(super) fn resolved(
     team: Option<&str>,
     catalog: CatalogView<'_>,
 ) -> Result<Resolved, WildcardError> {
-    let registered = match found.candidates {
-        Candidates::Single(_) => None,
-        Candidates::Pool(_) => registration(row, &found.group, team, catalog),
+    let expanded_row = match found.candidates {
+        Candidates::Single(_) => false,
+        Candidates::Pool(_) => expansion(&found.group, row, catalog),
     };
-    // a row no pattern expanded, found by name, backend model or id, carries only its own configuration
-    let Some(template) = registered else {
+    if !expanded_row {
         return resolve(server, row).map_err(WildcardError::from);
-    };
+    }
+    // a cost-map reload can change the provider the pattern lookup qualified the request with, so an unpaired expansion is refused rather than trusted
+    let template =
+        registration(row, &found.group, team, catalog).ok_or(WildcardError::Unregistered)?;
     let (mut deployment, settings) = resolve(server, &template)?;
     let costs = &server.executor.model_cost;
     let (owner, pattern) = Adapter::select(&deployment, costs)
