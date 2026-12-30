@@ -245,10 +245,10 @@ pub(crate) fn metadata_map(entries: &[(&str, JsonData)]) -> BTreeMap<String, Jso
         .collect()
 }
 
-fn priority_entries(priority: Option<&str>) -> IndexMap<String, String> {
+fn priority_entries(priority: Option<&str>) -> IndexMap<String, Json> {
     let mut entries = IndexMap::new();
     if let Some(name) = priority {
-        entries.insert("priority".to_owned(), name.to_owned());
+        entries.insert("priority".to_owned(), text(name));
     }
     entries
 }

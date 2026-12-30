@@ -100,12 +100,13 @@ pub async fn log_success_event(
             return;
         }
     };
-    let key_priority = event
-        .metadata
-        .user_api_key_auth_metadata
-        .as_ref()
-        .and_then(|metadata| metadata.get(PRIORITY_FIELD))
-        .map(String::as_str);
+    let auth_metadata = event.metadata.user_api_key_auth_metadata.as_ref();
+    // priority_reservation is keyed by name, so a priority that is no text matches no pool
+    let key_priority = match auth_metadata.and_then(|metadata| metadata.get(PRIORITY_FIELD)) {
+        Some(Json::Text(name)) => Some(name.as_str()),
+        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
+        | None => None,
+    };
     let operations =
         priority_token_operations(policy, model_group, key_priority, amount, event.window_size);
     increment_tokens_keeping_ttl(adjustments, &operations).await;
