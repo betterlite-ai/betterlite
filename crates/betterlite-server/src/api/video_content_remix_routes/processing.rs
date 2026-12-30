@@ -143,7 +143,7 @@ async fn prepare_call(
         version: Some(env!("CARGO_PKG_VERSION")),
         skip_guardrails: false,
     };
-    let prepared = run_step(routes, input).await?;
+    let prepared = run_step(routes, input, route).await?;
     let headers = headers(routes, key, &prepared).ok_or_else(|| Box::new(internal_error()))?;
     let reject = |message| {
         Box::new(failure(
@@ -170,15 +170,12 @@ async fn prepare_call(
 async fn run_step(
     routes: &Routes,
     input: PreCallInput<'_, UserAPIKeyAuth>,
+    endpoint: Endpoint,
 ) -> Result<PreCallOutput, Box<Response>> {
-    let guarded = matches!(
-        input.route_type,
-        RouteType::VideoGeneration | RouteType::VideoRemix
-    );
     let key = input.key;
     let mut parts = input.request.clone();
     let mut context = Context::current();
-    if guarded {
+    if matches!(endpoint, Endpoint::Remix | Endpoint::Call(Job::Generation)) {
         let slot = HookLog::default();
         parts.extensions.insert(slot.clone());
         context = context.with_value(slot);
@@ -193,8 +190,14 @@ async fn run_step(
         .await
     {
         Ok(prepared) => Ok(prepared),
-        Err(error) if guarded => Err(Box::new(step_failure(&routes.server, key, error).await)),
-        Err(error) => Err(Box::new(pre_call_failure(error))),
+        Err(error) => match endpoint {
+            Endpoint::Remix | Endpoint::Call(Job::Generation) => {
+                Err(Box::new(step_failure(&routes.server, key, error).await))
+            }
+            Endpoint::Content | Endpoint::Call(Job::List | Job::Status) => {
+                Err(Box::new(pre_call_failure(error)))
+            }
+        },
     }
 }
 
