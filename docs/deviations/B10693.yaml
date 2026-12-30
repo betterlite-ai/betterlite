@@ -15,11 +15,8 @@ deviations:
   - what: Discard staged rows when a newer database reload starts or an admin changes the registry.
     why: An older reload could republish a deleted server.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L6831-L6860
-  - what: Retire configured OpenAPI handlers before replacing their upstream and publish only handlers matching the installed definition.
-    why: A delayed spec could send calls for the replacement server to the previous upstream.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2682-L2697
-  - what: Reconcile surviving routes with newly installed server names even when a configured spec fails.
-    why: The new definition can claim a shared alias and shift authorization for an existing handler to the wrong server.
+  - what: Retire handlers before replacing a configured upstream, publish only handlers matching the installed definition, and reconcile surviving routes with installed names even if a spec fails.
+    why: Delayed specs can restore a previous upstream, and a new definition can claim a shared alias used to authorize an existing handler.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2682-L2697
   - what: On a failed admin spec fetch, retire OpenAPI handlers if the server naming, upstream URL, spec location or authorization settings changed.
     why: Those changes can leave stale routes, operations or credentials in use. An unchanged registration remains callable during a spec outage.

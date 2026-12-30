@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::future::Future;
+use std::mem::replace;
 use std::sync::{Arc, PoisonError};
 
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
@@ -194,14 +195,14 @@ where
         openapi_tools: StagedTools,
     ) {
         let mut held = self.registry.write().await;
-        {
+        drop({
             let store = self.tools.registrations();
             let mut latest = store.lock().unwrap_or_else(PoisonError::into_inner);
             if !Arc::ptr_eq(&revision, &latest.revision) || held.db_servers != previous {
                 return;
             }
-            latest.origins = ConfigOrigin::collect_db(&registered)
-        };
+            replace(&mut latest.origins, ConfigOrigin::collect_db(&registered))
+        });
         for (server_id, server) in &previous {
             if !registered.contains_key(server_id) {
                 self.slots.invalidate_state(&server.fields.server_id);
