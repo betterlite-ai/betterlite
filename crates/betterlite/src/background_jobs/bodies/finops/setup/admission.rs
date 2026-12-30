@@ -9,7 +9,6 @@ use betterlite_logging::finops::pointfive::logger::client::{
     ENV_REFERENCE_PREFIX, POINTFIVE_API_KEY_VARIABLE,
 };
 use betterlite_router::prompt_dispatch::known_callbacks::KNOWN_CALLBACKS;
-use betterlite_server_spend::finops::vantage_settings::VANTAGE_CALLBACK;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize as _;
 
@@ -176,22 +175,15 @@ pub(crate) fn occupancy(
     pending: &Pending<'_>,
     name: &str,
 ) -> [usize; 2] {
+    // A count decides only while the event lists no logger of the name, so a webhook named vantage counts like any other logger
     let startup = replayed(vantage, entries);
-    // A webhook named vantage is another logger, so only the registration's own Vantage identity is left out
-    let own = |entry: &CallbackEntry| match entry {
-        CallbackEntry::Logger(found) => {
-            found.class_name == name
-                && (name != VANTAGE_CALLBACK || found.attributes == vantage.identity.attributes)
-        }
-        CallbackEntry::Name(_) => false,
-    };
     event.lists().map(|list| {
         let listed: Vec<&str> = startup
             .iter()
             .filter(|(at, item)| {
                 let removed = (event, item.entry.class().to_owned());
                 let gone = item.text && pending.removed.contains(&removed);
-                *at == list && !own(&item.entry) && !gone
+                *at == list && !gone
             })
             .map(|(_, item)| item.entry.class())
             .collect();
@@ -203,10 +195,7 @@ pub(crate) fn occupancy(
             .collect();
         let registered = entries.iter().filter(|(at, entry)| {
             let class = entry.class();
-            holds(*at, entry, list, event)
-                && !own(entry)
-                && !listed.contains(&class)
-                && !waiting.contains(&class)
+            holds(*at, entry, list, event) && !listed.contains(&class) && !waiting.contains(&class)
         });
         let count = registered.count();
         count

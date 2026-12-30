@@ -543,6 +543,61 @@ fn first_sync_counts_yaml_general_loggers() {
     assert_eq!(first_sync(&settings, &invalid, success), [true, true]);
     settings.max_callbacks = 6;
     assert_eq!(first_sync(&settings, &[], success), [true, true]);
+    // Focus is already in the event lists, so the database name takes no further slot.
+    let both = r#"{"success_callback":["focus","vantage"]}"#;
+    assert_eq!(first_sync(&settings, &[], both), [true, true]);
+}
+
+// utils.py:601-614 drops the YAML string of a logger the database sync builds, and keeps it when the event already lists the class
+#[test]
+fn yaml_event_strings_follow_database_builds() {
+    let mut settings = Settings::default();
+    settings.max_callbacks = 6;
+    settings.success_callback.push("focus".to_owned());
+    let both = r#"{"success_callback":["focus","vantage"]}"#;
+    let invalid = [("FOCUS_CRON_OFFSET", "soon")];
+    assert_eq!(first_sync(&settings, &invalid, both), [true, true]);
+    settings.callbacks.push("focus".to_owned());
+    assert_eq!(first_sync(&settings, &[], both), [false, true]);
+}
+
+// A database try whose logger fails to build leaves the stranded YAML name holding its slot on the next sync
+#[test]
+fn failed_try_keeps_stranded_slot() {
+    let mut settings = Settings::default();
+    settings.success_callback.push("vantage".to_owned());
+    settings.max_callbacks = 5;
+    let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
+    let source = events(&exports, CallbackRegistry::new(100));
+    let lists = Arc::new(RegistryCallbackLists::new(Arc::clone(&source.registry)));
+    let mut state = CallbackState::new(lists);
+    let invalid = environment_from(&[("FOCUS_CRON_OFFSET", "soon")]);
+    state.vantage = Some(bind(source, &settings, &invalid));
+    let config = serde_json::from_str(r#"{"success_callback":["vantage"]}"#).unwrap();
+    state
+        .sync_with_environment(Some(&config), &invalid)
+        .unwrap();
+    let loggers = &exports.vantage_loggers;
+    assert!(loggers.snapshot().is_empty());
+    let corrected = environment_from(&[("FOCUS_CRON_OFFSET", "5")]);
+    state
+        .sync_with_environment(Some(&config), &corrected)
+        .unwrap();
+    assert!(!loggers.has_registered_in(VantageCallbackList::Success));
+    assert!(loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
+}
+
+// Only the registry's general loggers fan out at startup, so a success-only logger leaves the failure lists free
+#[test]
+fn success_logger_leaves_failure_room() {
+    let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
+    let mut state = limited_state(5, &exports, webhook_registry());
+    let config = serde_json::from_str(r#"{"failure_callback":["vantage"]}"#).unwrap();
+    let env = &exports.environment;
+    state.sync_with_environment(Some(&config), env).unwrap();
+    let loggers = &exports.vantage_loggers;
+    assert!(loggers.has_registered_in(VantageCallbackList::Failure));
+    assert!(loggers.has_registered_in(VantageCallbackList::AsyncFailure));
 }
 
 // logging_callback_manager.py:165-212 keeps a webhook named vantage as a GenericAPILogger in the synchronous list, so the database logger counts it there and never removes it

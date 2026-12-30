@@ -128,6 +128,10 @@ fn event_names_route_and_dedupe() {
     );
     let failure = listed(&lists, CallbackList::FailureCallback);
     assert_eq!(failure[..2], ["athina'".to_owned(), COOLED.to_owned()]);
+    // Only the synchronous strings build, so an openmeter string stays in the asynchronous list.
+    let routed = replay(&settings(100, &[], &["openmeter"], &[]), &all, &[]);
+    let stored = listed(&routed, CallbackList::AsyncSuccessCallback);
+    assert_eq!(stored.first().map(String::as_str), Some("openmeter'"));
     let mut names = vec!["athina"; 99];
     names.push("vantage");
     let crowded = replay(&settings(100, &[], &names, &[]), &all, &[]);

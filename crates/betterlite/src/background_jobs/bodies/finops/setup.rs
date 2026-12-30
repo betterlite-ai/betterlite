@@ -130,9 +130,8 @@ impl VantageRegistration {
         let before = lists.entries();
         let [sync, _] = event.lists();
         let marks = &mut registration.marks;
-        // LiteLLM skips a logger class an event already lists, so the logger keeps the lists its owning registration joined
-        let owner = marks.admitted.contains(&event);
-        let kept = self.database.contains(&event) && (owner || pending.admitted.contains(&event));
+        // LiteLLM skips a logger class an event already lists, so the logger keeps the lists a kept registration admitted it to
+        let kept = self.database.contains(&event) && pending.admitted.contains(&event);
         let held = occupancy(self, &before, event, pending, VANTAGE_CALLBACK);
         let room = held.map(|count| count < self.capacity);
         let removed = (event, VANTAGE_CALLBACK.to_owned());
@@ -150,11 +149,13 @@ impl VantageRegistration {
             let after = lists.entries();
             registration.displaced.extend(missing_from(&before, &after));
         }
-        if self.database.contains(&event) && (owner || !kept) {
-            marks.admitted.insert(event);
-            pending.admitted.insert(event);
-        } else {
-            marks.admitted.remove(&event);
+        if !kept {
+            if self.database.contains(&event) {
+                marks.admitted.insert(event);
+                pending.admitted.insert(event);
+            } else {
+                marks.admitted.remove(&event);
+            }
         }
         if let Some(identity) = self.publish(event) {
             let published = (sync, CallbackEntry::Logger(identity));
