@@ -82,11 +82,12 @@ class TestCatalog:
                 asyncio.run(select("public", options))
 
     def test_select_team_ambiguity(self) -> None:
-        self.router.set_model_list([
+        rows: list[Row] = [
             {"model_name": team, "litellm_params": PARAMS.copy(),
              "model_info": {"id": team, "team_id": team, "team_public_model_name": "public"}}
             for team in ("east", "west")
-        ])
+        ]
+        self.router.set_model_list(rows)
         admin = cases.PROXY_TYPES.UserAPIKeyAuth(user_role="proxy_admin")
         options: dict[str, JsonValue | AuthBucket] = {"metadata": {"user_api_key_auth": admin}}
         options["model"] = "public"
@@ -518,12 +519,6 @@ def test_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     router.set_model_list([])
     assert (router.allowed_fails, router.cooldown_time) == (fails, cooldown_seconds)
 
-def check_cache_reset(router: cases.EarlyReader) -> None:
-    assert betterlite.success_callback == betterlite.failure_callback == []
-    assert betterlite.cache is None
-    assert JSON_OBJECT.validate_json(router.reader.get_settings())["retry_policy"] is None
-    assert router.cache.get_cache("saved") is None
-
 @pytest.mark.parametrize("direct", [13.5, None])
 def test_settings_reset(routers: Pair, direct: float | None) -> None:
     router = cases.EarlyReader(timeout=5, retry_policy=RetryPolicy(DefaultRetries=1))
@@ -537,7 +532,10 @@ def test_settings_reset(routers: Pair, direct: float | None) -> None:
     for target in (router, reference):
         target.timeout, target.routing_strategy_args = direct, {"ttl": 42}
         target.reset()
-    check_cache_reset(router)
+    assert betterlite.success_callback == betterlite.failure_callback == []
+    assert betterlite.cache is None
+    assert JSON_OBJECT.validate_json(router.reader.get_settings())["retry_policy"] is None
+    assert router.cache.get_cache("saved") is None
     for edit in (False, True):
         if edit:
             router.set_model_list([])
@@ -580,11 +578,9 @@ def test_settings_models(routers: Pair) -> None:
     router.model_group_retry_policy = {"red": RetryPolicy(DefaultRetries=1)}
     reference.model_group_retry_policy = {"red": MODELS.RetryPolicy(DefaultRetries=1)}
     assert router.get_settings()["model_group_retry_policy"] == router.model_group_retry_policy
-    changes: dict[str, JsonValue] = {
-        "model_group_alias": {"nick": "red"}, "routing_strategy_args": {"ttl": 80},
-        "enable_tag_filtering": True, "enable_weighted_failover": True,
-        "tag_routing_prefix": "route:",
-    }
+    changes: Row = {"model_group_alias": {"nick": "red"}, "routing_strategy_args": {"ttl": 80},
+                    "enable_tag_filtering": True, "enable_weighted_failover": True,
+                    "tag_routing_prefix": "route:"}
     router.update_settings(**changes)
     reference.update_settings(**changes)
     compare_settings(router, reference)
@@ -600,8 +596,9 @@ def test_settings_models(routers: Pair) -> None:
     assert router.model_group_retry_policy == {"red": RetryPolicy(DefaultRetries=1)}
 
 def listings(pair: Pair) -> list[str]:
-    cases.compare_catalog(*pair)
-    return pair[0].get_model_names()
+    assert pair[0].get_model_list() == pair[1].get_model_list()
+    assert (names := pair[0].get_model_names()) == pair[1].get_model_names()
+    return names
 
 def test_settings_alias_order(routers: Pair) -> None:
     for target in routers:
@@ -698,20 +695,18 @@ class TestMetadata:
         monkeypatch.setenv("LITELLM_ENVIRONMENT", "development")
         self.red, self.blue = deepcopy(cases.DEVELOPMENT_ROWS)
         self.shared = entry("blue", PROD, id="dev")
-        prices = deepcopy(REFERENCE_COST.model_cost)
-        with ExitStack() as cleanup:
-            self.cleanup = cleanup
-            cleanup.callback(REFERENCE_COST.model_cost.update, prices)
-            cleanup.callback(REFERENCE_COST.model_cost.clear)
+        costs = REFERENCE_COST.model_cost
+        with ExitStack() as self.cleanup:
+            self.cleanup.callback(costs.update, deepcopy(costs))
+            self.cleanup.callback(costs.clear)
             yield
 
     def load(self, *rows: Row, **settings: JsonValue) -> Pair:
         self.router = Router(deepcopy(rows))
         self.peer = cases.REFERENCE.Router(deepcopy(list(rows)))
         self.cleanup.callback(self.peer.discard)
-        if settings:
-            self.router.update_settings(**deepcopy(settings))
-            self.peer.update_settings(**deepcopy(settings))
+        for target in (self.router, self.peer):
+            target.update_settings(**deepcopy(settings))
         assert self.router.model_list == self.peer.model_list
         return self.router, self.peer
 
@@ -733,14 +728,13 @@ class TestMetadata:
                 elif action == "reset":
                     target.reset()
                 assert target.model_names == ({"red", "blue"} if include_inactive else {"red"})
-                (active,) = target.model_list
-                info = active["model_info"]
-                assert (active["model_name"], info["id"]) == ("red", "dev")
-                assert info["blocked"] is False
-                assert "team_id" not in info
-            (red_info,) = self.listed("red")
-            assert red_info[ENV] == ["development"]
-            assert self.listed() == self.listed("nick") * 2 == [red_info, red_info]
+            assert self.router.model_list == self.peer.model_list
+            (info,) = self.listed("red")
+            assert self.listed() == self.listed("nick") * 2 == [info, info]
+            assert info == self.router.model_list[0]["model_info"]
+            assert (info["id"], info[ENV]) == ("dev", ["development"])
+            assert info["blocked"] is False
+            assert "team_id" not in info
         for target in pair:
             target.set_model_list([])
             assert (target.model_list, target.model_names) == ([], set())
@@ -766,22 +760,26 @@ class TestMetadata:
             group = lookup == "group"
             alias: JsonValue = {"model": "pool", "hidden": False} if group else "blue"
             groups: JsonValue = [{**POOL.model_dump(), "models": ["blue"]}] if group else []
-            self.load(self.red, self.shared, routing_groups=groups,
-                      model_group_alias={"nick": alias})
-            assert self.listed()[:1] == self.listed("nick") == self.listed("blue")
+            aliases: Row = {"nick": alias, "hide": {"model": "blue", "hidden": True}}
+            self.load(self.red, self.shared, routing_groups=groups, model_group_alias=aliases)
+            assert self.listed()[:1] == self.listed("nick") == self.listed("hide")
 
     def test_team_alias_collision(self) -> None:
         local = entry("private", "staging", id="dev", team_id="team", team_public_model_name="red")
         self.load(self.red, self.shared, local, model_group_alias={"red": "blue"})
         assert self.listed("red", "team") == self.listed("private") + self.listed("blue")
 
-    def test_pattern_source(self) -> None:
-        self.load(entry("red-*", id="dev"), entry("blue-*", PROD, id="dev", model="openai/*"))
+    @pytest.mark.parametrize(("pattern", "model", "result"), [
+        ("blue-*", "openai/*", "openai/chat"), ("*-*", "openai/*/*", "openai/blue/chat"),
+        ("*-*", "openai/*", "blue-chat"), ("blue-*", cases.GPT, cases.GPT),
+    ])
+    def test_pattern_source(self, pattern: str, model: str, result: str) -> None:
+        self.load(entry("red-*", id="dev"), entry(pattern, PROD, id="dev", model=model))
         before = deepcopy(self.router.model_list)
         assert self.listed("blue-chat") == [before[1]["model_info"]]
         (row,) = self.router.get_model_list("blue-chat")
         assert row["model_name"] == "blue-chat"
-        assert JSON_OBJECT.validate_python(row["litellm_params"])["model"] == "openai/chat"
+        assert JSON_OBJECT.validate_python(row["litellm_params"])["model"] == result
         assert self.router.model_list == before
 
     @pytest.mark.parametrize("early", ["*", "*-chat"])
@@ -801,9 +799,10 @@ class TestMetadata:
         assert self.listed("blue-chat", "team") == [global_row, best]
 
     @pytest.mark.parametrize("reverse", [False, True])
-    def test_group_member_order(self, *, reverse: bool) -> None:
+    @pytest.mark.parametrize("group", [POOL, cases.PRIORITY])
+    def test_group_member_order(self, group: catalog.RoutingGroup, *, reverse: bool) -> None:
         outer = {**POOL.model_dump(), "group_name": "outer", "models": ["pool"]}
-        groups: list[JsonValue] = [outer, POOL.model_dump()]
+        groups: list[JsonValue] = [outer, group.model_dump()]
         self.load(entry("red", id="dev", access_groups=["staff"]),
                   routing_groups=groups[::-1] if reverse else groups,
                   model_group_alias={"nick": "pool"})
@@ -852,13 +851,13 @@ class TestMetadata:
 
     def test_shared_id_reinsert(self) -> None:
         pair = self.load(self.red, self.shared, model_group_alias=NICK)
-        self.indexed("dev")
+        assert self.indexed("dev")[0].model_name == "blue"
         for target in pair:
             assert target.delete_deployment("dev") is not None
             assert target.get_deployment("dev") is None
         (red,) = self.listed("red")
         self.upsert(self.red, changed=True)
-        self.indexed("dev")
+        assert self.indexed("dev")[0].model_name == "red"
         assert self.listed("red") == self.listed("nick") == [red, red]
         assert self.router.get_model_names() == ["nick", "nick", "red", "red"]
         assert self.listed() == [red] * 4
@@ -903,14 +902,15 @@ class TestMetadata:
     @pytest.mark.parametrize("name", ["red", "red-*"])
     def test_settings_delete_metadata(self, name: str) -> None:
         row = entry(name, id="dev")
-        for target in self.load(row, self.blue):
+        pair = self.load(row, self.blue)
+        stored = self.router.model_list[0]
+        for target in pair:
             before = deepcopy(public := target.model_list)
             assert target.delete_deployment("missing") is None
             assert target.model_list is public
             assert public == before
             assert target.delete_deployment("other") is not None
             assert target.model_list == before[:1]
-        stored = self.router.model_list[0]
         self.upsert(row, changed=False)
         assert self.router.model_list[0] is stored
         assert self.listed(name) == self.listed() == [stored["model_info"]]
