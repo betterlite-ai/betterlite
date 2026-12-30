@@ -576,18 +576,18 @@ async fn same_id_uses_selected_slot(#[case] slot: usize, #[case] expected: i32) 
     let address = upstream.address.to_string();
     let first = config(
         &address,
-        "      input_cost_per_token: 1\n      output_cost_per_token: 2\n",
+        "      input_cost_per_token: 1\n      output_cost_per_token: 2\n    model_info: {id: shared}\n",
     );
     let other = config(
         &address,
-        "      input_cost_per_token: 3\n      output_cost_per_token: 4\n",
+        "      input_cost_per_token: 3\n      output_cost_per_token: 4\n    model_info: {id: shared}\n",
     );
     let second = other.strip_prefix("model_list:\n").unwrap();
     let (app, state) = booted(&format!("{first}{second}")).await;
     let executor = &state.executor;
     let rows = &executor.deployments;
     assert_eq!(rows[0].model_id, rows[1].model_id);
-    // Replay the shuffle that chose this row, keeping both the generated IDs and the weights identical.
+    // Replay the shuffle so identical public IDs and weights still exercise each startup slot.
     let target = &rows[slot];
     let seed = (0..64_u64)
         .find(|seed| {
