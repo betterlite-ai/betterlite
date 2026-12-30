@@ -19,6 +19,7 @@ from betterlite._completion.arguments import (
 from betterlite._completion.errors import UnsupportedCallArgument, raise_native_error
 from betterlite._completion.mock import (
     araise_mock_timeout,
+    charge_mock,
     mock_response_value,
     provider_name,
     raise_mock_timeout,
@@ -31,7 +32,7 @@ from betterlite._completion.stream import (
 from betterlite._completion.wire import RESPONSE
 from betterlite._native import NativeChatStream, NativeError, NativeSession
 from betterlite.llms.base_llm.base_utils import ResponseFormatModel
-from betterlite.types.utils import Message, ModelResponse
+from betterlite.types.utils import Message, ModelResponse, ModelResponseStream, StreamingChoices
 
 LOGGER: Final = logging.getLogger("LiteLLM")
 # LiteLLM's own bookkeeping, never a provider argument: the flag, the Python clients and the loggers
@@ -39,6 +40,53 @@ SKIPPED_KWARGS: Final[tuple[str, ...]] = (
     "acompletion", "client", "litellm_logging_obj", "logger_fn", "mock_response",
 )
 MODEL: Final[TypeAdapter[str | None]] = TypeAdapter(str | None)
+# the SDK's limits on a streamed mock's tier tables, checked before Python validates or encodes them
+MAX_MOCK_TIERS: Final = 128
+MAX_TIER_BYTES: Final = 64 * 1024
+
+
+def check_mock_tiers(values: Mapping[str, CallValue]) -> None:
+    match values:
+        case {
+            "stream": True,
+            "mock_response": ModelResponse() | ModelResponseStream() | dict() | list(),
+        }:
+            pass
+        case object():
+            return
+    sources: list[CallValue] = [values.get("tiered_pricing")]
+    match values.get("model_info"):
+        case {"tiered_pricing": nested}:
+            sources.append(nested)
+        case object():
+            pass
+    for tiers in sources:
+        match tiers:
+            case list() if len(tiers) > MAX_MOCK_TIERS:
+                raise ValueError("too many pricing tiers")
+            case list() | dict():
+                charge_mock(tiers, MAX_TIER_BYTES)
+            case object():
+                pass
+
+
+def mock_value(value: CallValue, model: str, provider: str, *, stream: bool) -> JsonValue:
+    # mock_completion streams a ModelResponse as the chunk convert_model_response_to_streaming builds
+    match value:
+        case ModelResponse() if stream:
+            choices = [
+                StreamingChoices(
+                    index=choice.index, delta=choice.message, finish_reason=choice.finish_reason,
+                )
+                for choice in value.choices
+            ]
+            chunk = ModelResponseStream(
+                choices=choices, id=value.id, created=value.created, model=value.model,
+                usage=value.get("usage"),
+            )
+            return mock_response_value(chunk, model, provider)
+        case object():
+            return mock_response_value(value, model, provider)
 
 
 async def settle_outcome(
@@ -101,6 +149,7 @@ def completion_from_arguments(
     if model is None:
         raise ValueError("model param not passed in.")
     reject_unsupported_arguments(values)
+    check_mock_tiers(values)
     logger_fn = values.pop("logger_fn", None)
     if logger_fn is not None:
         LOGGER.warning("logger_fn is not called: the completion runs in Rust")
@@ -123,7 +172,8 @@ def completion_from_arguments(
         forwarded["timeout"] = forwarded_timeout
     mock_response = values.pop("mock_response", None)
     if mock_response is not None:
-        forwarded["mock_response"] = mock_response_value(mock_response, model, provider)
+        stream = values.get("stream") is True
+        forwarded["mock_response"] = mock_value(mock_response, model, provider, stream=stream)
     forwarded |= {
         name: JSON.validate_python(value)
         for name, value in values.items()

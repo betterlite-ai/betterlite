@@ -14,7 +14,13 @@ from betterlite._completion.arguments import (
     response_format_value,
     timeout_value,
 )
-from betterlite._completion.completion import LOGGER, SKIPPED_KWARGS, reject_unsupported_arguments
+from betterlite._completion.completion import (
+    LOGGER,
+    SKIPPED_KWARGS,
+    check_mock_tiers,
+    mock_value,
+    reject_unsupported_arguments,
+)
 from betterlite._completion.errors import ErrorPayload, raise_native_error
 from betterlite._completion.mock import mock_response_value, provider_name
 from betterlite._completion.stream import ChunkSource, CustomStreamWrapper, response_from_wire
@@ -53,15 +59,21 @@ BATCH: Final[TypeAdapter[list[ItemFailure | RouterReply]]] = TypeAdapter(
 
 def request_text(model: str, messages: JsonValue, kwargs: dict[str, CallValue]) -> str:
     reject_unsupported_arguments(kwargs)
+    check_mock_tiers(kwargs)
     if kwargs.get("logger_fn") is not None:
         LOGGER.warning("logger_fn is not called: the completion runs in Rust")
     request: dict[str, JsonValue] = {"model": model, "messages": messages}
+    stream = kwargs.get("stream") is True
     for name, value in kwargs.items():
         if value is None:
             continue
         if name == "mock_response":
             provider = provider_name(kwargs.get("custom_llm_provider"))
-            request[name] = mock_response_value(value, model, provider)
+            match value:
+                case ModelResponseStream():
+                    request[name] = mock_response_value(value, model, provider)
+                case object():
+                    request[name] = mock_value(value, model, provider, stream=stream)
         elif name == "response_format":
             request[name] = response_format_value(value)
         elif name == "timeout":

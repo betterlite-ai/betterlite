@@ -108,14 +108,12 @@ class RouterOptions(TypedDict, closed=True):
     provider_budget_config: dict[str, JsonValue] | None
     alerting_config: models.AlertingConfig | None
 
-
 def fallback_list(
     default: list[JsonValue], supplied: list[JsonValue], configured: list[JsonValue] | None
 ) -> list[JsonValue]:
     # Only the omitted argument inherits the global list. A caller can explicitly pass [].
     rows = configured if supplied is default else supplied
     return Omitted() if rows is None else deepcopy(rows)
-
 
 def timeouts(timeout: float | None) -> tuple[float, float | None, float | None, float | None]:
     configured: float | None = betterlite.request_timeout
@@ -130,7 +128,6 @@ def timeouts(timeout: float | None) -> tuple[float, float | None, float | None, 
         return DEFAULT_TIMEOUT if configured is None else configured, None, native, None
     return timeout, configured, native, configured
 
-
 def ptu_pricing(info: dict[str, JsonValue], group: str | None = None) -> bool:
     enabled = env_str("LITELLM_ENABLE_PTU_COST_ATTRIBUTION", "").lower() == "true"
     terms = ("ptu_count", "cost_per_ptu_per_hour", "ptu_effective_from", "team_id")
@@ -138,7 +135,6 @@ def ptu_pricing(info: dict[str, JsonValue], group: str | None = None) -> bool:
     if group is not None and missing and ("ptu_count" in info or "cost_per_ptu_per_hour" in info):
         raise ValueError(f"PTU model {group!r} requires {missing}")
     return enabled and missing is None
-
 
 def _stable_name(value: CallValue) -> str:
     kind = type(value)
@@ -231,7 +227,11 @@ def call_values(params: Mapping[str, CallValue]) -> dict[str, JsonValue]:
     try:
         for key, value in params.items():
             match key, value:
-                case "mock_response", ModelResponseStream() | Exception():
+                # a chunk mock waits for the call, whose encoder checks its size before validation
+                case "mock_response", (
+                    ModelResponseStream() | Exception()
+                    | {"model_response_stream": _} | {"object": "chat.completion.chunk"}
+                ):
                     continue
                 case "mock_response", ModelResponse() as mock:
                     fields[key] = _model_value(mock)
