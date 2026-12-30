@@ -247,12 +247,13 @@ def test_streams_mock_response(*, routed: bool) -> None:
         assert not any("usage" in view for view in views[0])
     router = Router(model_list=[ROUTED], default_litellm_params={"stream": True}) if entry else None
     detail: list[JsonValue] = [{"message": {"content": "known", "reasoning_content": "think"}}]
-    original = ModelResponse(id="chatcmpl-known", choices=detail, usage={**usage, "cost": 0.25})
+    reported = 0.25
+    original = ModelResponse(id="chatcmpl-known", choices=detail, usage={**usage, "cost": reported})
     for answer in mock_replies(router, original, stream=False):
         assert answer.id == "chatcmpl-known"
         assert answer.choices[0].message.content == "known"
         assert answer.choices[0].message.reasoning_content == "think"
-        assert JSON_OBJECT.validate_python(answer.model_dump()["usage"])["cost"] == 0.25
+        assert JSON_OBJECT.validate_python(answer.model_dump()["usage"])["cost"] == reported
     marker: dict[str, JsonValue] = {"model_response_stream": {}}
     for mock in (marker, finished):
         for answer in mock_replies(router, mock, stream=True):
@@ -628,11 +629,12 @@ def test_streams_raised_prices(*, sync: bool) -> None:
     entry: dict[str, JsonValue] = {**ROUTED, "model_info": info}
     router = Router(model_list=[entry], num_retries=0)
     rates: dict[str, CallValue] = {"input_cost_per_token": 0.1, "output_cost_per_token": 0.2}
-    with pytest.raises(RateLimitError):
-        if sync:
+    if sync:
+        with pytest.raises(RateLimitError):
             router.completion(CHAT, PROMPT, mock_response="litellm.RateLimitError", **rates)
-        else:
-            error = RateLimitError("slow down", "openai", CHAT)
+    else:
+        error = RateLimitError("slow down", "openai", CHAT)
+        with pytest.raises(RateLimitError):
             asyncio.run(router.acompletion(CHAT, PROMPT, mock_response=error, **rates))
     with pytest.raises(RateLimitError):
         router.completion("no-such-group", PROMPT, mock_response="litellm.RateLimitError", **rates)
