@@ -160,9 +160,14 @@ fn the_redis_read_interval_defaults_to_one_second(
     assert!(!settings.enable_health_check_routing);
 }
 
+#[test]
+fn a_batch_cache_size_of_two_is_read() {
+    let settings = loaded("{}", &[("DEFAULT_MAX_REDIS_BATCH_CACHE_SIZE", "2")]);
+    assert_eq!(settings.read_batch_capacity, 2);
+}
+
 #[rstest]
 #[case::unset(&[], 1000)]
-#[case::reads_the_environment(&[("DEFAULT_MAX_REDIS_BATCH_CACHE_SIZE", "2")], 2)]
 #[case::the_smallest_size(&[("DEFAULT_MAX_REDIS_BATCH_CACHE_SIZE", "1")], 1)]
 #[case::zero_is_out_of_range(&[("DEFAULT_MAX_REDIS_BATCH_CACHE_SIZE", "0")], 1000)]
 #[case::not_a_number(&[("DEFAULT_MAX_REDIS_BATCH_CACHE_SIZE", "abc")], 1000)]
