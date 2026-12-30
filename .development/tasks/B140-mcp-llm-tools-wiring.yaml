@@ -70,6 +70,7 @@ scope:
     - tools/oracle/cases/mcp-llm-tools/**
     - tools/oracle/fuzz/corpus/http_case/mcp-llm-tools-*
     - tools/oracle/cases/ui/playground/chat-mcp-tools.yaml
+    - crates/betterlite-python/src/responses/error.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5258-L5300
