@@ -180,16 +180,17 @@ async fn live_consecutive_probes_keep_the_resolved_async_target() {
     };
     let mut bridge = JoinSet::new();
     let fixture = RedisFixture::start().await.unwrap();
-    {
+    let completed = {
         let forwarding = forward_connections(&listener, &fixture, &mut bridge);
         let deadline = Duration::from_secs(3);
-        assert!(matches!(
+        matches!(
             timeout(deadline, select(pin!(checks), pin!(forwarding)))
                 .await
                 .unwrap(),
             Either::Left(((), _))
-        ))
+        )
     };
+    assert!(completed);
     assert!(bridge.len() >= 2);
     let _closed = timeout(Duration::from_secs(3), bridge.join_all())
         .await

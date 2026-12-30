@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use betterlite_redis::cache_primitives::version::RedisVersionValue;
 use betterlite_redis::list_operations::RedisListOperationsSettings;
+use betterlite_redis::redis_client_factories::dispatch::build_client;
 use betterlite_redis::redis_client_factories::pool::{PoolConfig, build_connection_pool};
-use betterlite_redis::redis_client_factories::{RedisClient, dispatch::build_client};
 use betterlite_redis::redis_client_reuse::error::{ClientReuseError, InitializationError};
 use betterlite_redis::redis_client_reuse::store::{AsyncTarget, ClientInitializer};
 use betterlite_redis::redis_client_reuse::transport::{RedisCacheFamily, RedisTransport};
