@@ -4,7 +4,6 @@ use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_logging::callback_logger::resolver::LoggerResolver;
 use betterlite_logging::logging_failure::FailureReport;
 use betterlite_logging::logging_metadata::exception::failure_facts;
-use betterlite_logging::logging_state::correlation::CorrelationContext;
 use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -56,8 +55,8 @@ impl LegLogging {
         })?;
         Ok(LoggingHandle {
             state: Arc::new(Mutex::new(state)),
-            correlation: Arc::new(Mutex::new(CorrelationContext::default())),
-            deferred: Arc::new(Mutex::new(None)),
+            correlation: Arc::default(),
+            deferred: Arc::default(),
         })
     }
 
@@ -73,8 +72,8 @@ impl LegLogging {
             state
                 .litellm_params
                 .insert("litellm_call_id".to_owned(), call_id.clone());
-            arguments.insert("litellm_call_id".to_owned(), call_id);
-        }
+            arguments.insert("litellm_call_id".to_owned(), call_id)
+        };
         Ok(handle)
     }
 
