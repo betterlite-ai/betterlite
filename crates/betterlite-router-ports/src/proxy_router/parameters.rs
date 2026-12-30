@@ -1,13 +1,18 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_models::catalog::{CatalogEntry, ModelCatalog};
 use betterlite_models::catalog_generalizations::CatalogGeneralizations;
+use betterlite_models::decisions::Json;
 use betterlite_models::entry::ModelFields;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_models::price_fields::PriceFields;
 use betterlite_models::provider_model_sets::ProviderModelSet as Set;
+use betterlite_models::resolution::inference::is_finetune_key;
 
 use super::Memberships;
+use super::model_info::RouterMetadata;
 
 // Inference order matters across reloads. Only marked providers also learn from register_model.
 const INFERENCE: &[(Set, &str, bool)] = &[
@@ -52,6 +57,7 @@ pub(super) fn refresh_name(catalog: &mut ModelCatalog, key: &str, incoming: Opti
     if model.starts_with("mistral/") {
         return;
     }
+    release(catalog, model);
     let current = catalog.entries.get(model);
     for &(_, provider, registered) in INFERENCE {
         if current.is_some_and(|row| row.fields.metadata.litellm_provider == provider) {
@@ -75,6 +81,32 @@ fn hint<'map>(map: &'map mut ModelCatalog, name: &str, provider: &str) -> &'map 
     entry
 }
 
+fn free_key(catalog: &ModelCatalog, index: &mut usize) -> String {
+    let mut key = format!("cohere_chat/{index}");
+    while catalog.entries.contains_key(&key) {
+        *index = index.saturating_add(1);
+        key = format!("cohere_chat/{index}");
+    }
+    key
+}
+
+// Only a synthetic prefix target sits under a key other than its name. Move it before a real name writes there.
+fn release(catalog: &mut ModelCatalog, key: &str) {
+    if catalog.entries.get(key).is_none_or(|row| row.name == key) {
+        return;
+    }
+    let free = free_key(catalog, &mut 0_usize);
+    let moved = Arc::<str>::from(free.as_str());
+    if let Some(row) = catalog.entries.remove(key) {
+        catalog.entries.insert(free, row);
+    }
+    for target in catalog.lookup.values_mut() {
+        if **target == *key {
+            *target = Arc::clone(&moved);
+        }
+    }
+}
+
 // Prefix checks use metadata aliases. Keep their targets separate from mutable bare-name inference.
 fn prefix_members(catalog: &mut ModelCatalog, source: &ModelCatalog, history: &Memberships) {
     let chat = history.get(&Set::CohereChat);
@@ -85,16 +117,12 @@ fn prefix_members(catalog: &mut ModelCatalog, source: &ModelCatalog, history: &M
     for name in source.lookup.keys().chain(aliases) {
         let row = source.metadata(name);
         let cohere = chat.is_some_and(|names| names.contains(name));
-        if !cohere && catalog.metadata(name) == row {
+        if !cohere && !is_finetune_key(name) && catalog.metadata(name) == row {
             continue;
         }
         let canonical = row.map_or(name.as_str(), |model| model.model);
         let target = targets.entry((canonical, cohere)).or_insert_with(|| {
-            let mut key = format!("cohere_chat/{index}");
-            while catalog.entries.contains_key(&key) {
-                index = index.saturating_add(1);
-                key = format!("cohere_chat/{index}");
-            }
+            let key = free_key(catalog, &mut index);
             if let Some(original) = source.entries.get(canonical) {
                 catalog.entries.insert(key.clone(), original.clone());
             }
@@ -126,6 +154,10 @@ pub(super) fn provider_catalog(source: &ModelCatalog, history: &Memberships) -> 
     let mut catalog = expanded(source);
     catalog.generalizations =
         CatalogGeneralizations::install(source.generalizations.rules.clone()).0;
+    // Keep fine-tune prices behind metadata aliases so only registered names occupy their bare inference keys.
+    catalog.entries.retain(|name, row| {
+        row.fields.metadata.litellm_provider != "openai" || !is_finetune_key(name)
+    });
     for &(set, provider, _) in INFERENCE.iter().rev() {
         for name in history.get(&set).into_iter().flatten() {
             hint(&mut catalog, name, provider);
@@ -137,4 +169,20 @@ pub(super) fn provider_catalog(source: &ModelCatalog, history: &Memberships) -> 
     }
     prefix_members(&mut catalog, source, history);
     catalog
+}
+
+// BackendSource otherwise folds the declaration into both backend names before lookup.
+pub(super) fn pricing_input<'params>(
+    params: &'params JsonObject,
+    declared: Option<&str>,
+) -> (Cow<'params, JsonObject>, RouterMetadata) {
+    let mut pricing = Cow::Borrowed(params);
+    let metadata = if declared.is_some()
+        && let Some(Json::Text(provider)) = pricing.to_mut().shift_remove("custom_llm_provider")
+    {
+        RouterMetadata::Declared(provider)
+    } else {
+        RouterMetadata::CostMapOnly
+    };
+    (pricing, metadata)
 }
