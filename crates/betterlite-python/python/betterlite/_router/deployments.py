@@ -28,7 +28,7 @@ _Sources: TypeAlias = dict[str, list[CatalogRow]]
 _ROWS: Final[TypeAdapter[_Rows]] = TypeAdapter(_Rows)
 _CATALOG: Final[TypeAdapter[_Catalog]] = TypeAdapter(_Catalog)
 _GROUPS: Final[TypeAdapter[list[RoutingGroup]]] = TypeAdapter(list[RoutingGroup])
-DEPLOYMENT: Final[TypeAdapter[Deployment | None]] = TypeAdapter(Deployment | None)
+_DEPLOYMENT: Final[TypeAdapter[Deployment | None]] = TypeAdapter(Deployment | None)
 
 
 class AliasSettings(BaseModel):
@@ -126,7 +126,7 @@ class RouterDeployments:
             index.patterns = {key: index.patterns[key] for key in ordered}
 
     def _edited(self, answer: str, *, deleted: bool = False) -> Deployment | None:
-        changed = DEPLOYMENT.validate_json(answer)
+        changed = _DEPLOYMENT.validate_json(answer)
         if changed is None:
             return None
         key = str(changed.model_info.id)
@@ -169,17 +169,15 @@ class RouterDeployments:
             payload = deployment.model_dump_json(exclude_none=True)
             return self._edited(self._catalog.add_deployment(payload))
 
-    def _indexed_deployment(self, model_id: str) -> Deployment | None:
-        with native_errors():
-            current = DEPLOYMENT.validate_json(self._catalog.deployment(json.dumps(model_id)))
+    def get_deployment(self, model_id: str) -> Deployment | None:
         position = self.model_id_to_deployment_index_map.get(model_id)
-        if current is None or position is None:
-            return current
+        if position is None:
+            return None
         return Deployment.model_validate(deepcopy(self.model_list[position]))
 
     def upsert_deployment(self, deployment: Deployment) -> Deployment | None:
         key = deployment.model_info.id
-        previous = self._indexed_deployment(key) if key is not None else None
+        previous = self.get_deployment(key) if key is not None else None
         if (
             previous is not None
             and previous.model_name == deployment.model_name
