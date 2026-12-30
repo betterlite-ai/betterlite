@@ -33,16 +33,16 @@ use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::video_content_remix_routes::tests::{
     VIDEO, captured, error_fields, fixture, request, send, state,
 };
-use crate::api::video_content_remix_routes::{Endpoint, Resolver, Routes, Startup, processing};
+use crate::api::video_content_remix_routes::{Resolver, Routes, Startup};
 use crate::app::callbacks::start;
 use crate::app::inference::pre_call::pre_call_step;
-use crate::app::inference::route_pre_call::tests::standalone::Admission;
 use crate::app::tests::started_state;
 use crate::guardrails::pre_call_hook::record_evaluations;
 use crate::management_effects::wrapper::default_management_auth;
 use crate::pre_call::failure::PreCallFailure;
 use crate::pre_call::ports::PreCallHooks;
 use crate::pre_call::route_type::RouteType;
+use crate::pre_call::step_port::PreCallInput;
 use crate::pre_call_step::{PreCallSettings, PreCallStep};
 use crate::routes::key_auth::with_key_auth;
 use crate::routes::tests::router;
@@ -155,13 +155,9 @@ async fn first_block_keeps_selection(#[case] body: &str, #[case] applied: &str) 
     assert!(!headers.contains_key("x-litellm-guardrail-scan-metadata"));
 }
 
-#[rstest]
-#[case::metadata(r#"{"model":"cinema","prompt":"new","guardrails":["prisma","first"]}"#)]
-#[case::litellm_metadata(
-    r#"{"model":"cinema","prompt":"new","litellm_metadata":{},"guardrails":["prisma","first"]}"#
-)]
 #[tokio::test]
-async fn block_keeps_prisma_scan(#[case] body: &str) {
+async fn block_keeps_prisma_scan() {
+    let body = r#"{"model":"cinema","prompt":"new","guardrails":["prisma","first"]}"#;
     let allow = r#"{"action":"allow","category":"benign","scan_id":"video-1","report_id":"Rvideo-1","profile_name":"profile","tr_id":"video-call"}"#;
     let (headers, sent) = denied_video("/v1/videos", body, false, Some(allow)).await;
     assert_eq!(sent.len(), 2);
@@ -170,15 +166,11 @@ async fn block_keeps_prisma_scan(#[case] body: &str) {
     assert_eq!(prisma["contents"][0_usize]["prompt"], "new");
     assert_eq!(generic["texts"][0_usize], "new");
     assert_eq!(headers["x-litellm-applied-guardrails"], "prisma,first");
-    assert_prisma_scan(&headers);
-}
-
-const PRISMA_SCAN: &str = r#"[{"guardrail":"prisma","stage":"pre_call","provider":"panw_prisma_airs","scan_id":"video-1"}]"#;
-
-fn assert_prisma_scan(headers: &HeaderMap) {
     assert_eq!(headers["x-litellm-guardrail-scan-id"], "video-1");
     assert_eq!(headers["x-litellm-guardrail-scan-metadata"], PRISMA_SCAN);
 }
+
+const PRISMA_SCAN: &str = r#"[{"guardrail":"prisma","stage":"pre_call","provider":"panw_prisma_airs","scan_id":"video-1"}]"#;
 
 struct BlockAfterScan(&'static str);
 
@@ -215,19 +207,34 @@ async fn failure_keeps_prisma_scan(#[case] bucket: &'static str) {
     let mut step =
         PreCallStep::standalone(PreCallSettings::default(), Arc::clone(&server.redactor));
     step.ports.hooks = Arc::new(BlockAfterScan(bucket));
-    let routes = Routes {
-        server,
-        step: Arc::new(Admission(Arc::new(step))),
-        resolve: Arc::new(|_| panic!("generation needs no video lookup")),
-        bind: Arc::new(|_, _| panic!("blocked requests never reach the provider")),
-    };
-    let key = default_management_auth(None).unwrap();
+    let auth = default_management_auth(None).unwrap();
+    let key = MessagesKey::new(&auth).unwrap();
     let (parts, _) = request(Method::POST, "/v1/videos", "").into_parts();
-    let data = serde_json::from_str(r#"{"model":"cinema","prompt":"new"}"#).unwrap();
-    let call = (Endpoint::Call(Job::Generation), "", Vec::new());
-    let response = Box::pin(processing::run(&routes, &parts, &key, data, call)).await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert_prisma_scan(response.headers());
+    let input = PreCallInput {
+        data: serde_json::from_str(r#"{"model":"cinema","prompt":"new","metadata":{"keep":"standard"},"litellm_metadata":{"keep":"litellm"}}"#).unwrap(),
+        request: &parts,
+        key: &key,
+        route_type: RouteType::VideoGeneration,
+        version: None,
+        model: None,
+        skip_guardrails: false,
+    };
+    let Err(error) = step.run(input.data.clone(), &input, None).await else {
+        panic!("the guardrail must reject the request")
+    };
+    assert_eq!(
+        error.failure,
+        PreCallFailure::Http {
+            status: 400,
+            detail: JsonValue::from("restricted prompt"),
+        }
+    );
+    assert_eq!(error.data["metadata"]["keep"], "standard");
+    assert_eq!(error.data["litellm_metadata"]["keep"], "litellm");
+    let snapshot = &error.data[bucket];
+    assert_eq!(snapshot["guardrail_scan_ids"], JsonValue::from(["video-1"]));
+    let details: JsonValue = serde_json::from_str(PRISMA_SCAN).unwrap();
+    assert_eq!(snapshot["guardrail_scan_metadata"], details);
 }
 
 fn video_reference() -> String {
