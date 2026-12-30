@@ -302,6 +302,28 @@ async fn swap_hydration_merges_live_entry(
     assert!(survived(&held.fields));
 }
 
+#[tokio::test]
+async fn live_hydration_keeps_caller_clone() {
+    let fixture = test_fixture();
+    fixture
+        .put_config_server(server(
+            r#"{"server_id":"srv-cfg","name":"cfg","transport":"http"}"#,
+        ))
+        .await;
+    let hydrator = FakeHydrator::returning(true);
+    let live = LiveHydration {
+        inner: &hydrator,
+        registry: Arc::clone(&fixture.registry),
+    };
+    let mut copy = fixture.registry.read().await.config_servers["srv-cfg"].clone();
+    assert!(!live.hydrate(&mut copy).await);
+    assert_eq!(copy.fields.client_id, None);
+    let held = fixture.registry.read().await;
+    let entry = &held.config_servers["srv-cfg"];
+    assert_eq!(entry.fields.client_id.as_deref(), Some("hydrated"));
+}
+
+use super::ports::LiveHydration;
 use axum::Router;
 use axum::routing::get;
 use tokio::net::TcpListener;
