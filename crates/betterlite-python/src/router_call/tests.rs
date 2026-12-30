@@ -74,6 +74,26 @@ fn routed_registration_uses_only_the_picked_id() {
             east.get("input_cost_per_token"),
             shared.get("input_cost_per_token")
         );
+        let settings = EAST.replace(
+            r#""id":"east""#,
+            r#""id":"east","input_cost_per_token":0.1"#,
+        );
+        let tools = Bound::new(py, NativeToolCalls::new().unwrap()).unwrap();
+        router.get_type().call1((settings, tools, &prices)).unwrap();
+        let rebuilt = retained.registered_pricing("east");
+        assert_eq!(
+            rebuilt.get("input_cost_per_token"),
+            shared.get("input_cost_per_token")
+        );
+        assert_eq!(
+            rebuilt.get("output_cost_per_token"),
+            east.get("output_cost_per_token")
+        );
+        let missing = request.replace("openai/gpt-4o", "no-such-group");
+        let failure = register_call
+            .call_method1("register_prices", (missing,))
+            .unwrap_err();
+        assert!(failure.to_string().contains("BadRequestError"));
         assert_eq!(retained.registered_pricing("openai/gpt-4o"), shared);
     });
 }

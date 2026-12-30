@@ -38,9 +38,7 @@ use betterlite_sdk::completion_call::tokens::{
     TokenCountRequest, TokenCountResponse, count_tokens,
 };
 use betterlite_sdk::completion_request::args::{CompletionArgs, CompletionSettings};
-use betterlite_sdk::completion_request::ports::{
-    PricingRegistration, ProviderLookup, RetainedPricing,
-};
+use betterlite_sdk::completion_request::ports::{ProviderLookup, RetainedPricing};
 use betterlite_sdk::completion_request::prepare_completion;
 use betterlite_sdk::mcp_loop::runner::ChatMcpRunner;
 use betterlite_tokenizer::count::Counter;
@@ -83,7 +81,7 @@ pub(crate) struct SessionCore {
     ids: Arc<dyn IdSource>,
     clock: Arc<dyn WrapperClock>,
     sleeper: TokioSleeper,
-    pub(crate) pricing: Arc<dyn PricingRegistration + Send>,
+    pub(crate) pricing: Arc<RetainedPricing>,
     medium_thinking_budget: u32,
     pub(crate) mcp: ChatMcpRunner,
 }
@@ -123,7 +121,7 @@ impl SessionCore {
             ids: Arc::new(SystemIds),
             clock: Arc::new(SystemClock::new()),
             sleeper: TokioSleeper,
-            pricing: Arc::new(RetainedPricing::default()),
+            pricing: Arc::default(),
             medium_thinking_budget: wire
                 .medium_thinking_budget
                 .unwrap_or(DEFAULT_MEDIUM_THINKING_BUDGET),

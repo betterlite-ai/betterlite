@@ -17,7 +17,7 @@ use betterlite_sdk::completion_call::bridge_facts::ModelBridgeFacts;
 use betterlite_sdk::completion_call::ports::{McpLoopRunner, NoFoundryRules, Sleeper};
 use betterlite_sdk::completion_call::target::CompletionTarget;
 use betterlite_sdk::completion_request::args::CompletionSettings;
-use betterlite_sdk::completion_request::ports::{CompletionPorts, PricingRegistration};
+use betterlite_sdk::completion_request::ports::{CompletionPorts, RetainedPricing};
 use std::sync::Arc;
 // What a finished target needs from the session: the deployments it may dispatch to and the ports around it.
 pub(crate) struct TargetSpec {
@@ -35,7 +35,7 @@ pub(crate) struct CallScope<'core> {
     pub(crate) bridge: ModelBridgeFacts<'core, NoFoundryRules>,
     pub(crate) mcp: &'core dyn McpLoopRunner,
     pub(crate) sleeper: &'core dyn Sleeper,
-    pub(crate) pricing: &'core dyn PricingRegistration,
+    pub(crate) pricing: &'core RetainedPricing,
 }
 // One place builds every target, so the call path and the probes run through the same port set.
 pub(crate) fn build<'scope>(

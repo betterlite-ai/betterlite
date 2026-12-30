@@ -1,9 +1,10 @@
 mod ports;
 
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
-use super::native::prices::RouterPrices;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::decisions::Json;
+use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_router::request_scheduler::service::RequestScheduler;
 use betterlite_router::router_compaction::armings::ArmingsError;
 use betterlite_router::routing_timeouts::error::TimeoutError;
@@ -13,6 +14,7 @@ use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_router_ports::router_caches::RouterCaches;
 use betterlite_router_ports::router_source::{CallSource, draw_random};
 use betterlite_sdk::call_wrapper::ports::WrapperClock;
+use betterlite_sdk::completion_request::error::PricingFailure;
 use betterlite_sdk::completion_request::ports::RetainedPricing;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::executors::DuplicateCallType;
@@ -32,6 +34,8 @@ use crate::responses::session::SessionState;
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum BuildError {
+    #[error("deployment pricing failed: {0}")]
+    Pricing(#[from] PricingFailure),
     #[error("router endpoint initialization failed: {0}")]
     Endpoint(#[source] Box<GenericError>),
     #[error("the router could not be built: {0}")]
@@ -88,13 +92,9 @@ pub(super) fn assemble(input: AssemblyInput) -> Result<Assembled, BuildError> {
     };
     let shared = Arc::clone(&input.pricing);
     let wiring = Wiring::new(input, calls)?;
-    let prices = RouterPrices {
-        shared,
-        router: Arc::clone(&wiring.router),
-    };
+    register_deployments(&wiring.router, &shared)?;
     let target = Arc::new(
-        RagCompletion::router(Arc::new(prices))
-            .map_err(|source| BuildError::Target(Box::new(source)))?,
+        RagCompletion::router(shared).map_err(|source| BuildError::Target(Box::new(source)))?,
     );
     let calls_target = Arc::clone(&target);
     let completion = ports::completion::build(&wiring, calls_target);
@@ -109,4 +109,22 @@ pub(super) fn assemble(input: AssemblyInput) -> Result<Assembled, BuildError> {
         generic,
         endpoints,
     })
+}
+// set_model_list registers each deployment again, overwriting only the rates configured this time.
+fn register_deployments(
+    router: &ProxyRouter,
+    pricing: &RetainedPricing,
+) -> Result<(), PricingFailure> {
+    let catalog = router.catalog_snapshot();
+    let registry = router
+        .registry
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    for id in catalog.id_index.keys() {
+        if let Some(Json::Object(info)) = registry.model_cost.get(id) {
+            let provider = text(info, "litellm_provider").unwrap_or("openai");
+            pricing.retain(id, provider, info, None)?;
+        }
+    }
+    Ok(())
 }

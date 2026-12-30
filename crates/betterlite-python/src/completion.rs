@@ -23,7 +23,7 @@ use betterlite_sdk::call_setup::correlation::{CallOutcome, ChatStream};
 use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
-use betterlite_sdk::completion_request::ports::PricingRegistration;
+use betterlite_sdk::completion_request::ports::RetainedPricing;
 use pyo3::prelude::*;
 use std::sync::Arc;
 // The classes litellm.main reaches for: one session, its streams and the exception every failure carries.
@@ -41,9 +41,7 @@ pub(crate) struct RagCompletion {
     settings_text: String,
 }
 impl RagCompletion {
-    pub(crate) fn router(
-        pricing: Arc<dyn PricingRegistration + Send>,
-    ) -> Result<Self, error::SessionError> {
+    pub(crate) fn router(pricing: Arc<RetainedPricing>) -> Result<Self, error::SessionError> {
         let mut target = Self::build("{}", "{}")?;
         target.core.pricing = pricing;
         Ok(target)
