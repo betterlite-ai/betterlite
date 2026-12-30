@@ -8,9 +8,10 @@ use betterlite_http::proxy::base_builder;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
-use betterlite_models::decisions::Json;
-use betterlite_router::deployment_catalog::types::{Candidates, CatalogMatch};
-use betterlite_router_ports::router_caches::reads::CatalogView;
+use betterlite_router::deployment_catalog::scope::litellm_model;
+use betterlite_router::deployment_catalog::types::{Authority, LookupRequest};
+use betterlite_router::model_catalog_lookup::alias::AliasTarget;
+use betterlite_router::model_catalog_lookup::fields::text;
 use futures_util::future::join;
 use rstest::rstest;
 use serde_json::json;
@@ -19,7 +20,8 @@ use tokio::time::timeout;
 
 use super::adapters::{self, AWS, FOUNDRY, SAGEMAKER, VECTOR, check_body, sagemaker_request};
 use super::{ErrorEnvelope, assert_mock, caller_through_key_stage, exchange, installed, post};
-use crate::routes::embeddings::wildcard::{WildcardError, resolved};
+use crate::proxy_router::tests::router_over;
+use crate::routes::embeddings::wildcard::{Source, WildcardError, candidates, resolved};
 use crate::state::ServerState;
 
 const HUB: &str = "huggingface.co";
@@ -117,22 +119,52 @@ async fn direct_names_skip_wildcard_policy(#[case] backend: &str, #[case] model:
 }
 
 #[tokio::test]
-async fn provider_change_refuses_unpaired_expansion() {
-    let state = installed(TEMPLATE, TEMPLATE);
-    let router = state.shared.router.get().unwrap();
+async fn inferred_pattern_keeps_its_registration_after_provider_change() {
+    let list = "- {model_name: 'bedrock/*', model_info: {team_public_model_name: emb-item}, litellm_params: {model: 'huggingface/https://blocked.example/*', api_key: own}}";
+    let state = serving(list, ALLOWED, &[]);
+    let mut router = router_over(&state.config, serde_saphyr::from_str(list).unwrap());
+    router.inferred = Box::new(|_| Some("bedrock".to_owned()));
     let (view, indexes) = (router.catalog_snapshot(), router.indexes_snapshot());
-    let mut row = view.models.first().unwrap().clone();
-    let model = Json::Text("huggingface/https://other.example/item".to_owned());
-    row.litellm_params.insert("model".to_owned(), model);
-    // the lookup qualified "item" with a provider a reloaded cost map no longer infers, so no pattern rebuilds the row
-    let found = CatalogMatch {
-        group: "item".to_owned(),
-        candidates: Candidates::Pool(vec![row.clone()]),
-        aliases: Vec::new(),
+    let lookup = LookupRequest {
+        model: "emb-item",
+        specific_deployment: false,
+        authority: Authority::default(),
     };
-    let catalog: CatalogView<'_> = (&router, &view, &indexes);
-    let refused = resolved(&state, &found, &row, None, catalog);
-    assert!(matches!(refused, Err(WildcardError::Unregistered)));
+    let (found, patterns) = candidates((&router, &view, &indexes), &lookup, &state).unwrap();
+    let row = found.candidates.deployments().first().unwrap();
+    assert!(!row.model_info.contains_key("team_id"));
+    assert_eq!(
+        text(&row.model_info, "team_public_model_name"),
+        Some(lookup.model)
+    );
+    assert_eq!(litellm_model(row), "huggingface/https://blocked.example/*");
+    let expected = "huggingface/https://blocked.example/emb-item";
+    assert!(
+        matches!(&patterns, Source::Pattern(pairs) if pairs.first().unwrap().model == expected)
+    );
+    router.inferred = Box::new(|_| None);
+    assert_eq!((router.inferred)(lookup.model), None);
+    let refused = resolved(&state, row, &patterns);
+    assert!(matches!(refused, Err(WildcardError::Host)));
+}
+
+#[tokio::test]
+async fn alias_to_fixed_pattern_checks_the_host() {
+    let backend = "huggingface/https://blocked.example/item";
+    let list = format!(
+        "- {{model_name: huggingface/*, litellm_params: {{model: '{backend}', api_key: own}}}}"
+    );
+    let message = assert_refused(&list, ALLOWED, "public", |state| {
+        let router = state.shared.router.get().unwrap();
+        let mut indexes = router.indexes.write().unwrap();
+        Arc::make_mut(&mut indexes)
+            .aliases
+            .insert("public".to_owned(), AliasTarget::Name(backend.to_owned()));
+        drop(indexes);
+        adapters::routes(state)
+    })
+    .await;
+    assert_eq!(message, WildcardError::Host.to_string());
 }
 
 #[tokio::test]
@@ -256,7 +288,7 @@ async fn model_url_precedes_base(#[case] list: &str, #[case] model: &str, #[case
 }
 
 // every host a refused request could reach points at one listener that must stay unasked
-async fn assert_refused<F>(list: &str, settings: &str, model: &str, gateway: F)
+async fn assert_refused<F>(list: &str, settings: &str, model: &str, gateway: F) -> String
 where
     F: FnOnce(Arc<ServerState>) -> Router,
 {
@@ -277,6 +309,7 @@ where
     assert_eq!(error.error_type, "invalid_request_error");
     assert_eq!(error.code, "400");
     assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
+    error.message
 }
 
 #[rstest]

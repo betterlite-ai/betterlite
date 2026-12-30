@@ -1,13 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 use std::sync::{Arc, PoisonError};
+use std::{cell::Cell, fmt};
 
+use betterlite_bedrock::model_name_normalizers::name_normalizers;
 use betterlite_config::sections::routing_groups::RoutingGroupSettings;
 use betterlite_core::cost::completion::lookup::{
     CatalogLookup as ModelCostLookup, LookupSettings, NoHfConfig,
 };
-use betterlite_models::decisions::Json;
-use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
 use betterlite_models::model_registration::{JsonObject, ModelCostEntries, ModelRegistry};
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
@@ -15,32 +14,27 @@ use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::provider_model_sets::ProviderModelSets;
 use betterlite_models::resolution::inferred::inferred_provider;
 use betterlite_models::source::{CatalogSnapshot, CatalogStore};
-use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
-use betterlite_router::catalog_updates::entries::ModelEntry;
+use betterlite_models::{decisions::Json, model_catalog_keys::ModelCostKeys};
+use betterlite_router::catalog_updates::{catalog::DeploymentCatalog, entries::ModelEntry};
 use betterlite_router::deployment_catalog::error::CatalogLookupError as LookupError;
-use betterlite_router::deployment_catalog::lookup::CatalogResolver;
-use betterlite_router::deployment_catalog::scope::all_deployments;
 use betterlite_router::deployment_catalog::types::{CandidateView, CatalogMatch, LookupRequest};
+use betterlite_router::deployment_catalog::{lookup::CatalogResolver, scope::all_deployments};
 use betterlite_router::deployment_identity::spec::DeploymentSpec as Spec;
 use betterlite_router::deployment_model_info::cache::DiscoveryCache;
 use betterlite_router::fallback_attempts::targets::target_model_group;
 use betterlite_router::model_catalog_lookup::alias;
 use betterlite_router::retry_policy::fallback::first_default_fallback;
 use betterlite_router::router_predicates::JsonMap;
-use betterlite_router::routing_groups::error::RoutingGroupError;
 use betterlite_router::routing_groups::group::parse_routing_groups;
-use betterlite_router::routing_groups::index::RoutingGroupIndex;
+use betterlite_router::routing_groups::{error::RoutingGroupError, index::RoutingGroupIndex};
+use betterlite_router::wildcard_catalog::{Candidate, PatternCatalog};
 use serde_json::Number;
 
-use betterlite_bedrock::model_name_normalizers::name_normalizers;
-
-use super::construction::build_catalog;
-use super::error::ProxyRouterError;
-use super::indexes::RouterIndexes;
 use super::model_info::{RouterMetadata, RouterModelInfo, live_snapshot::LiveCostSnapshot};
-use super::parameters::expanded;
-use super::parts::RouterParts;
 use super::router::{InferredProvider, LiveCosts, ProxyRouter, RouterSources};
+use super::{construction::build_catalog, error::ProxyRouterError, indexes::RouterIndexes};
+use super::{parameters::expanded, parts::RouterParts};
+use crate::router_caches::reads::CatalogView;
 
 impl fmt::Debug for ProxyRouter {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -61,8 +55,6 @@ impl From<Arc<CatalogStore>> for RouterSources {
 
 // LiteLLM's DEFAULT_MAX_LRU_CACHE_SIZE bounds the model group info cache.
 pub(super) const GROUP_INFO_CAPACITY: i64 = 64;
-
-// The resolved deployment metadata uses the same default LRU capacity.
 pub(super) const MODEL_INFO_CAPACITY: i64 = 64;
 
 // load_config's green block: the header once, then every model name it read, invalid entries included.
@@ -102,32 +94,18 @@ fn routing_group_index(
     Ok(built.index)
 }
 
-// One typed group as the raw entry parse_routing_groups reads, with every key the loader resolved.
 fn raw_group(group: &RoutingGroupSettings) -> JsonMap {
-    let mut raw = JsonMap::new();
-    raw.insert(
-        "group_name".to_owned(),
-        Json::Text(group.group_name.clone()),
-    );
-    raw.insert(
-        "models".to_owned(),
-        Json::List(
-            group
-                .models
-                .iter()
-                .map(|model| Json::Text(model.clone()))
-                .collect(),
-        ),
-    );
-    raw.insert(
-        "routing_strategy".to_owned(),
-        Json::Text(group.routing_strategy.clone()),
-    );
+    let name = Json::Text(group.group_name.clone());
+    let models = group.models.iter().cloned().map(Json::Text).collect();
+    let strategy = Json::Text(group.routing_strategy.clone());
+    let mut raw = JsonMap::from([
+        ("group_name".to_owned(), name),
+        ("models".to_owned(), Json::List(models)),
+        ("routing_strategy".to_owned(), strategy),
+    ]);
     if let Some(args) = &group.routing_strategy_args {
-        raw.insert(
-            "routing_strategy_args".to_owned(),
-            Json::Object(args.clone()),
-        );
+        let options = Json::Object(args.clone());
+        raw.insert("routing_strategy_args".to_owned(), options);
     }
     if let Some(priorities) = &group.model_priorities {
         let mut numbers = JsonMap::new();
@@ -162,12 +140,9 @@ pub(super) fn seeded_registry(
 
 fn model_cost_lookup(sources: RouterSources, parts: &RouterParts) -> ModelCostLookup {
     log_initialized_models(&parts.entries);
+    let names = parts.entries.iter().map(|entry| entry.model_name.clone());
     let settings = LookupSettings {
-        known_model_names: parts
-            .entries
-            .iter()
-            .map(|entry| entry.model_name.clone())
-            .collect(),
+        known_model_names: names.collect(),
         custom_providers: sources.custom_providers.into_iter().collect(),
         environment: parts.environment.clone(),
         policies: ProviderPolicies::default(),
@@ -241,24 +216,26 @@ impl Tables {
     }
 }
 
-struct EmbeddingView<'router>(
-    &'router RouterIndexes,
-    &'router ProxyRouter,
-    &'router DeploymentCatalog,
-    bool,
-);
+type PatternRows = Vec<(Candidate, Option<Spec>)>;
+
+struct EmbeddingView<'router> {
+    source: CatalogView<'router>,
+    admitted: bool,
+    team: Option<&'router str>,
+    patterns: Cell<Option<PatternRows>>,
+}
 impl CandidateView for EmbeddingView<'_> {
     fn routing_group(&self, model: &str, team_id: Option<&str>) -> Option<Vec<Spec>> {
-        let group = self.0.routing_groups.callable_group(model)?;
+        let group = self.source.2.routing_groups.callable_group(model)?;
         let priorities = group.model_priorities.as_ref();
         let rows = group.models.iter().flat_map(|name| {
-            let mut deployments = all_deployments(self.2, name, team_id);
+            let mut deployments = all_deployments(self.source.1, name, team_id);
             let Some(order) = priorities.and_then(|levels| levels.get(name)) else {
                 return deployments;
             };
             for row in &mut deployments {
-                row.litellm_params
-                    .insert("order".to_owned(), Json::Number(Number::from(*order)));
+                let value = Json::Number(Number::from(*order));
+                row.litellm_params.insert("order".to_owned(), value);
             }
             deployments
         });
@@ -267,20 +244,25 @@ impl CandidateView for EmbeddingView<'_> {
     fn filter_access_groups(&self, _: &str, deployments: Vec<Spec>, _: Option<&str>) -> Vec<Spec> {
         deployments
     }
-    fn filter_reserved(
-        &self,
-        deployments: Vec<Spec>,
-        _: Option<&str>,
-    ) -> Result<Vec<Spec>, LookupError> {
-        Ok(deployments)
+    fn filter_reserved(&self, rows: Vec<Spec>, _: Option<&str>) -> Result<Vec<Spec>, LookupError> {
+        Ok(rows)
     }
     fn default_fallback(&self) -> Option<String> {
-        let configured = || first_default_fallback(&self.1.settings.fallbacks);
-        let first = self.3.then(configured).flatten()?;
+        let configured = || first_default_fallback(&self.source.0.settings.fallbacks);
+        let first = self.admitted.then(configured).flatten()?;
         Some(target_model_group(first).to_owned())
     }
     fn inferred_provider(&self, model: &str) -> Option<String> {
-        (self.1.inferred)(model)
+        // The resolver asks for inference only at the pattern stage. Pin its registrations before a cost reload.
+        let (router, catalog, _) = self.source;
+        let provider = (router.inferred)(model);
+        let rows = |index: &PatternCatalog| index.get_pattern_rows(model, provider.as_deref());
+        let matched = rows(&catalog.pattern_router).or_else(|| {
+            let team = catalog.team_pattern_routers.get(self.team?)?;
+            rows(&team.router)
+        });
+        self.patterns.set(matched);
+        provider
     }
 }
 pub(super) fn resolve_embedding_candidates(
@@ -290,11 +272,29 @@ pub(super) fn resolve_embedding_candidates(
     request: &LookupRequest<'_>,
     admitted: bool,
 ) -> Result<CatalogMatch, LookupError> {
-    CatalogResolver {
-        catalog,
-        model_group_alias: &indexes.alias_targets(),
-        model_alias_map: &BTreeMap::new(),
-        view: &EmbeddingView(indexes, router, catalog, admitted),
+    ProxyRouter::resolve_with_patterns((router, catalog, indexes), request, admitted)
+        .map(|(found, _)| found)
+}
+
+impl ProxyRouter {
+    pub fn resolve_with_patterns(
+        source @ (_, catalog, indexes): CatalogView<'_>,
+        request: &LookupRequest<'_>,
+        admitted: bool,
+    ) -> Result<(CatalogMatch, Option<PatternRows>), LookupError> {
+        let view = EmbeddingView {
+            source,
+            admitted,
+            team: request.authority.team_id.filter(|team| !team.is_empty()),
+            patterns: Cell::new(None),
+        };
+        let found = CatalogResolver {
+            catalog,
+            model_group_alias: &indexes.alias_targets(),
+            model_alias_map: &BTreeMap::new(),
+            view: &view,
+        }
+        .resolve(request)?;
+        Ok((found, view.patterns.into_inner()))
     }
-    .resolve(request)
 }

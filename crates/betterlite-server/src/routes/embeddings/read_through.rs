@@ -25,7 +25,7 @@ use betterlite_router_ports::router_caches::reads::{CatalogView, CooldownReads};
 
 use super::cached::selected_input_type;
 use super::vertex::{Selected, Settings, startup_settings};
-use super::wildcard::{self, WildcardError as Refused};
+use super::wildcard::{self, Source, WildcardError as Refused};
 use super::{Dispatch, EmbeddingState, Hooked, NoRules, TracingCallLog, internal_message, render};
 use crate::api::llm_api_exception::{self as api, convert::Raised};
 use crate::api::request_intake::IntakeCaller;
@@ -189,11 +189,8 @@ async fn admitted(target: Selection, name: &str, scope: &router_weights::Scope) 
     };
     let query = || router.catalog_queries(&view, &indexes);
     let catalog: CatalogView<'_> = (&router, &view, &indexes);
-    let mut resolved = router.resolve_candidates(&view, &indexes, &lookup);
-    if let Ok(found) = resolved.as_mut() {
-        wildcard::retain_adapted(found, authority.team_id, catalog, &server);
-    }
-    let allowed = resolved.as_mut().map_or(Some(Vec::new()), |found| {
+    let resolved = wildcard::candidates(catalog, &lookup, &server);
+    let allowed = resolved.as_ref().map_or(Some(Vec::new()), |(found, _)| {
         grant(found, (lookup, grants), &query())
     })?;
     let listed = query().lookup.get_model_list(Some(name), authority.team_id);
@@ -201,18 +198,19 @@ async fn admitted(target: Selection, name: &str, scope: &router_weights::Scope) 
         let (model, status) = (name.to_owned(), Blocked::STATUS.as_u16());
         return Some(Err(rejected(status, Blocked { model }.to_string())));
     }
-    let found = match resolved {
+    let (found, source) = match resolved {
         Ok(found) => found,
         Err(LookupError::NoHealthyDeployments { .. }) => return None,
         Err(error) => return Some(Err(rejected(400, error.to_string()))),
     };
-    installed((&server, saved), (&found, &allowed, lookup), catalog).await
+    let context = (server.as_ref(), saved, &source);
+    installed(context, (&found, &allowed, lookup), catalog).await
 }
 
 type Grants<'key> = (LookupRequest<'key>, access::KeyGrants);
 
-fn grant(found: &mut CatalogMatch, (req, key): Grants<'_>, db: &Queries<'_>) -> Option<Vec<Spec>> {
-    let model = match &mut found.candidates {
+fn grant(found: &CatalogMatch, (req, key): Grants<'_>, db: &Queries<'_>) -> Option<Vec<Spec>> {
+    let model = match &found.candidates {
         Candidates::Single(row) => (req.authority.proxy_admin
             || credentials::deployment_usable_by_team(row, req.authority.team_id))
         .then_some(req.model)?,
@@ -239,11 +237,11 @@ async fn exhausted(server: &ServerState, group: &str, catalog: CatalogView<'_>) 
     plain
 }
 
-type Context<'req> = (&'req ServerState, Option<JsonValue>);
+type Context<'req> = (&'req ServerState, Option<JsonValue>, &'req Source);
 type Pool<'pool> = (&'pool CatalogMatch, &'pool [Spec], LookupRequest<'pool>);
 
 async fn installed(context: Context<'_>, pool: Pool<'_>, catalog: CatalogView<'_>) -> Option<Pick> {
-    let (server, raw) = context;
+    let (server, raw, source) = context;
     let ((found, allowed, lookup), chat) = (pool, &server.executor);
     allowed.first()?;
     let ((now, zones), group, authority) = (period_inputs(server), &found.group, lookup.authority);
@@ -272,19 +270,23 @@ async fn installed(context: Context<'_>, pool: Pool<'_>, catalog: CatalogView<'_
         Candidates::Single(row) => row.as_ref(),
         Candidates::Pool(_) => open.get(pick_pool(chat, saved, &open)?)?,
     };
-    match wildcard::resolved(server, found, selected, authority.team_id, catalog) {
-        Ok((row, settings)) => Some(Ok((row, Some(settings)))),
+    Some(decode(server, selected, source))
+}
+
+fn decode(server: &ServerState, selected: &Spec, source: &Source) -> Pick {
+    match wildcard::resolved(server, selected, source) {
+        Ok((row, settings)) => Ok((row, Some(settings))),
         Err(
             error @ (Refused::Provider
             | Refused::Origin
             | Refused::Host
             | Refused::Path
             | Refused::Unregistered),
-        ) => Some(Err(rejected(400, error.to_string()))),
+        ) => Err(rejected(400, error.to_string())),
         Err(Refused::Row(error)) => {
-            tracing::warn!(cause = %chat.redactor.redact_internal_details(&error.to_string()));
+            tracing::warn!(cause = %server.executor.redactor.redact_internal_details(&error.to_string()));
             let message = "the embedding deployment could not be decoded".to_owned();
-            Some(Err(rejected(500, message)))
+            Err(rejected(500, message))
         }
     }
 }

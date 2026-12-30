@@ -4,11 +4,13 @@ use betterlite_http::url_policy::destination::destination_allowed;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider as Sent};
 use betterlite_provider::provider::embedding::Adapter;
+use betterlite_router::deployment_catalog::error::CatalogLookupError as LookupError;
 use betterlite_router::deployment_catalog::scope::litellm_model;
-use betterlite_router::deployment_catalog::types::{Candidates, CatalogMatch};
+use betterlite_router::deployment_catalog::types::{Candidates, CatalogMatch, LookupRequest};
+use betterlite_router::deployment_credentials::selection::SelectedDeployment;
 use betterlite_router::deployment_identity::spec::DeploymentSpec as Spec;
-use betterlite_router::model_catalog_lookup::fields::text;
-use betterlite_router::wildcard_catalog::PatternCatalog;
+use betterlite_router::wildcard_catalog::Candidate;
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_router_ports::router_caches::reads::CatalogView;
 use thiserror::Error;
 
@@ -36,90 +38,79 @@ pub(super) enum WildcardError {
     Row(#[from] RowError),
 }
 
-// the pool filters only drop rows, so a row equal to a registration's expansion is that expansion, whichever router the resolver took it from
-fn registration(
-    row: &Spec,
-    group: &str,
-    team: Option<&str>,
-    (router, view, _): CatalogView<'_>,
-) -> Option<Spec> {
-    let provider = (router.inferred)(group);
-    let matched = |patterns: &PatternCatalog| {
-        patterns
-            .get_pattern_rows(group, provider.as_deref())
-            .unwrap_or_default()
-    };
-    let team_patterns = team.and_then(|id| view.team_pattern_routers.get(id));
-    let team_rows = team_patterns.map_or_else(Vec::new, |patterns| matched(&patterns.router));
-    let global = matched(&view.pattern_router);
-    global
-        .into_iter()
-        .chain(team_rows)
-        .find_map(|(candidate, registered)| {
-            let template = registered?;
-            let mut expanded = template.clone();
-            let model = Json::Text(candidate.model);
-            expanded.litellm_params.insert("model".to_owned(), model);
-            (expanded == *row).then_some(template)
-        })
+pub(super) enum Source {
+    Direct,
+    Pattern(Vec<SelectedDeployment>),
 }
 
-// the lookups before the pattern stage return a row under a requested name, a row with no starred name, or a configured row by its backend model, all unchanged; a starred model_name registers a global pattern even beside a fixed team public name
-fn expansion(group: &str, row: &Spec, (_, view, _): CatalogView<'_>) -> bool {
-    let names = [
-        Some(row.model_name.as_str()),
-        text(&row.model_info, "team_public_model_name"),
-    ];
-    let named =
-        names.contains(&Some(group)) || names.iter().flatten().all(|name| !name.contains('*'));
-    let backend = litellm_model(row) == group && view.models.contains(row);
-    !named && !backend
-}
-
-// an expansion leaves the pool only when its registered row decodes to a provider no embedding adapter serves; a decoding failure or a missing registration stays so its error is reported if it wins
-pub(super) fn retain_adapted(
-    found: &mut CatalogMatch,
-    team: Option<&str>,
-    catalog: CatalogView<'_>,
+pub(super) fn candidates(
+    catalog @ (router, view, indexes): CatalogView<'_>,
+    lookup: &LookupRequest<'_>,
     server: &ServerState,
-) {
-    let group = found.group.as_str();
-    let costs = &server.executor.model_cost;
+) -> Result<(CatalogMatch, Source), LookupError> {
+    let queries = router.catalog_queries(view, indexes);
+    let admitted = queries.is_recognized_model(lookup.model)
+        || view.model_names.iter().any(|name| name.contains('*'));
+    let (mut found, pattern) = ProxyRouter::resolve_with_patterns(catalog, lookup, admitted)?;
+    let Some(matches) = pattern else {
+        return Ok((found, Source::Direct));
+    };
+    let mut pairs = Vec::new();
+    let mut registrations = matches.into_iter();
     if let Candidates::Pool(rows) = &mut found.candidates {
+        // Only strategy markers can have dropped out of the catalog's ordered matches.
+        for row in &mut *rows {
+            let pair = registrations
+                .find_map(|entry| registration(row, entry))
+                .ok_or_else(|| LookupError::UnindexedCandidate {
+                    model_id: row.id().map(str::to_owned),
+                })?;
+            // Filter and shuffle registrations so identical expansions cannot swap templates.
+            row.clone_from(&pair.deployment);
+            pairs.push(pair);
+        }
+        let costs = &server.executor.model_cost;
         rows.retain(|row| {
-            !(expansion(group, row, catalog)
-                && registration(row, group, team, catalog).is_some_and(|template| {
-                    resolve(server, &template)
-                        .is_ok_and(|(deployment, _)| Adapter::select(&deployment, costs).is_none())
-                }))
+            !resolve(server, row)
+                .is_ok_and(|(deployment, _)| Adapter::select(&deployment, costs).is_none())
         });
     }
+    Ok((found, Source::Pattern(pairs)))
 }
 
-// resolving the registered row instead of the expanded one keeps a captured os.environ/ reference literal
+fn registration(
+    row: &Spec,
+    (candidate, registered): (Candidate, Option<Spec>),
+) -> Option<SelectedDeployment> {
+    let template = registered?;
+    let mut expanded = template.clone();
+    let model = Json::Text(candidate.model.clone());
+    expanded.litellm_params.insert("model".to_owned(), model);
+    (expanded == *row).then_some(SelectedDeployment {
+        deployment: template,
+        model: candidate.model,
+    })
+}
+
+// Resolving the registered row keeps a captured os.environ/ reference literal.
 pub(super) fn resolved(
     server: &ServerState,
-    found: &CatalogMatch,
     row: &Spec,
-    team: Option<&str>,
-    catalog: CatalogView<'_>,
+    source: &Source,
 ) -> Result<Resolved, WildcardError> {
-    let expanded_row = match found.candidates {
-        Candidates::Single(_) => false,
-        Candidates::Pool(_) => expansion(&found.group, row, catalog),
-    };
-    if !expanded_row {
+    let Source::Pattern(pairs) = source else {
         return resolve(server, row).map_err(WildcardError::from);
-    }
-    // a cost-map reload can change the provider the pattern lookup qualified the request with, so an unpaired expansion is refused rather than trusted
-    let template =
-        registration(row, &found.group, team, catalog).ok_or(WildcardError::Unregistered)?;
-    let (mut deployment, settings) = resolve(server, &template)?;
+    };
+    let pair = pairs
+        .iter()
+        .find(|pair| &pair.deployment == row)
+        .ok_or(WildcardError::Unregistered)?;
+    let (mut deployment, settings) = resolve(server, row)?;
     let costs = &server.executor.model_cost;
     let (owner, pattern) = Adapter::select(&deployment, costs)
         .map(|(adapter, name)| (adapter, name.to_owned()))
         .ok_or(WildcardError::Provider)?;
-    let (configured, expanded) = (litellm_model(&template), litellm_model(row));
+    let (configured, expanded) = (litellm_model(row), pair.model.as_str());
     let Sent::Unsupported { model } = &mut deployment.provider else {
         return Err(WildcardError::Provider);
     };
@@ -134,6 +125,15 @@ pub(super) fn resolved(
     };
     expanded.clone_into(&mut deployment.litellm_model);
     let (adapter, name) = Adapter::select(&deployment, costs).ok_or(WildcardError::Provider)?;
+    validate(server, (owner, &pattern), (adapter, name))?;
+    Ok((deployment, settings))
+}
+
+fn validate(
+    server: &ServerState,
+    (owner, pattern): (Adapter, &str),
+    (adapter, name): (Adapter, &str),
+) -> Result<(), WildcardError> {
     let (overrides, sections) = (&server.shared.config_sync, &server.config.sections);
     let live = overrides.runtime_overrides.provider_url_allowed_hosts();
     let startup = sections.provider_url_destination.allowed_hosts.as_slice();
@@ -149,14 +149,13 @@ pub(super) fn resolved(
             }
         }
         (Adapter::HuggingFace, Adapter::HuggingFace) => {
-            hub(&pattern, name, hosts).and_then(|()| dots(name))
+            hub(pattern, name, hosts).and_then(|()| dots(name))
         }
         (
             Adapter::Foundry | Adapter::Bedrock | Adapter::Sagemaker | Adapter::HuggingFace,
             Adapter::Foundry | Adapter::Bedrock | Adapter::Sagemaker | Adapter::HuggingFace,
         ) => Err(WildcardError::Provider),
-    }?;
-    Ok((deployment, settings))
+    }
 }
 
 // URL parsing drops tabs and newlines, trims trailing controls and spaces, and reads %2e as a dot and a backslash as a slash

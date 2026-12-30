@@ -621,6 +621,22 @@ async fn team_screening_keeps_the_weights_of_the_remaining_public_rows() {
 }
 
 #[tokio::test]
+async fn shuffle_group_uses_literal_starred_member() {
+    let upstream = serve(reply("200 OK", &[], adapters::FOUNDRY), Duration::ZERO).unwrap();
+    let rows = format!(
+        "- {{model_name: emb-*, litellm_params: {{model: azure_ai/embed, api_key: own, api_base: 'http://{}'}}}}",
+        upstream.address
+    );
+    let settings = "router_settings:\n  routing_groups:\n  - {group_name: vectors, models: [emb-*], routing_strategy: simple-shuffle}";
+    let app = catalog_app(&rows, settings, "{}");
+    let body = r#"{"model":"vectors","input":"hello"}"#;
+    let _answer = exchange(app, body, StatusCode::OK).await;
+    let sent = upstream.finish().unwrap();
+    assert_eq!(sent.line, "POST /embeddings HTTP/1.1");
+    adapters::check_body(&sent.body, r#"{"model":"embed","input":"hello"}"#);
+}
+
+#[tokio::test]
 async fn routing_group_resolves_a_members_team_public_name() {
     let global = GLOBAL
         .replace("emb-*", "served")
