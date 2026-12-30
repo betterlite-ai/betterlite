@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use axum::Json;
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse as _, Response};
 use betterlite_core::agents::AgentMakePublicResponse;
 
 use super::AgentAdminState;
@@ -19,21 +19,11 @@ pub(super) async fn make_single(
     agent_id: &str,
     caller: &AdminCaller,
 ) -> Response {
-    match appended_groups(state, database, agent_id).await {
-        Ok(updated) => Json(make_public_response(updated, caller)).into_response(),
-        Err(refused) => refused,
-    }
-}
-
-// the writer checks and extends the list it saves, and publishes it once saved
-async fn appended_groups(
-    state: &AgentAdminState,
-    database: &dyn AgentRowLookup,
-    agent_id: &str,
-) -> Result<Vec<String>, Response> {
-    let agent = known_agent(state, database, agent_id)
-        .await
-        .map_err(IntoResponse::into_response)?;
+    let agent = match known_agent(state, database, agent_id).await {
+        Ok(found) => found,
+        Err(missing) => return missing.into_response(),
+    };
+    // the writer checks and extends the list it saves, and publishes it once saved
     let append = GroupAppend {
         known_ids: state.registry.ids_for_agent(&agent.agent_id),
         agent_id: agent.agent_id,
@@ -43,9 +33,9 @@ async fn appended_groups(
         .append_public_group(append, Arc::clone(&state.public_groups))
         .await;
     match appended {
-        Ok(Some(updated)) => Ok(updated),
-        Ok(None) => Err(already_public(&agent.agent_name).into_response()),
-        Err(error) => Err(save_failure(error)),
+        Ok(Some(updated)) => Json(make_public_response(updated, caller)).into_response(),
+        Ok(None) => already_public(&agent.agent_name).into_response(),
+        Err(error) => save_failure(error),
     }
 }
 

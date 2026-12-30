@@ -47,42 +47,34 @@ fn failure(source: PostgresError) -> ConfigStateError {
 
 impl Row {
     async fn read(transaction: &DbSession<'_>) -> Result<Self, ConfigStateError> {
-        let Some(row) = transaction
-            .query_opt(READ, &[&SECTION.name()])
-            .await
-            .map_err(failure)?
-        else {
+        let found = transaction.query_opt(READ, &[&SECTION.name()]).await;
+        let Some(row) = found.map_err(failure)? else {
             return Ok(Self::default());
         };
-        let version = row.try_get(0).map_err(failure)?;
         let text: Option<String> = row.try_get(1).map_err(failure)?;
-        let values = text
-            .as_deref()
-            .map(|value| decode_section_values(SECTION, value))
-            .transpose()?
-            .unwrap_or_default();
+        let values = match text {
+            Some(stored) => decode_section_values(SECTION, &stored)?,
+            None => ConfigMap::new(),
+        };
         Ok(Self {
-            version: Some(version),
+            version: Some(row.try_get(0).map_err(failure)?),
             values,
         })
     }
 
     async fn write(&self, transaction: &DbSession<'_>) -> Result<bool, ConfigStateError> {
-        let encoded = encode_config_value(
-            &serde_json::to_value(&self.values)
-                .map_err(|source| ConfigStateError::Encode { source })?,
-        )?;
+        let value = serde_json::to_value(&self.values);
+        let encoded =
+            encode_config_value(&value.map_err(|source| ConfigStateError::Encode { source })?)?;
         let name = SECTION.name();
-        let affected = match &self.version {
-            Some(version) => {
-                transaction
-                    .execute(UPDATE, &[&name, &encoded, version])
-                    .await
-            }
-            None => transaction.execute(CREATE, &[&name, &encoded]).await,
-        }
-        .map_err(failure)?;
-        Ok(affected == 1)
+        let written = if let Some(version) = &self.version {
+            transaction
+                .execute(UPDATE, &[&name, &encoded, version])
+                .await
+        } else {
+            transaction.execute(CREATE, &[&name, &encoded]).await
+        };
+        Ok(written.map_err(failure)? == 1)
     }
 }
 
