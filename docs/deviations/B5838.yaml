@@ -1,5 +1,8 @@
 task: B5838
 deviations:
+  - what: An Eden stream event whose normalized frame is larger than 1 MiB ends the stream with the SSE size error, the same as a raw provider event over 1 MiB.
+    why: The gateway caps every SSE event at 1 MiB so one event cannot hold unbounded memory. LiteLLM reads events of any size, and filling Eden's missing usage details or tool-call types can grow an event just under the cap past it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/base_llm/base_model_iterator.py#L170-L197
   - what: A video status, content or list reply with a non-2xx status returns EdenAiError with that status, the body text and the reply headers.
     why: LiteLLM calls raise_for_status and lets httpx.HTTPStatusError escape; the status reaches the client the same way, and a typed error carries the provider body without Python's exception text.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/edenai/videos/transformation.py#L116-L137
