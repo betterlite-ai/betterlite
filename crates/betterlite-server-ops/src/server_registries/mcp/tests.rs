@@ -48,7 +48,7 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::http::StatusCode as AxumStatus;
-use axum::routing::get;
+use axum::routing::{any, get};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::{Config, ProxyTrust};
@@ -522,7 +522,7 @@ async fn upstream(tasks: &mut JoinSet<()>, body: &'static str) -> (String, Arc<A
     let counter = Arc::clone(&calls);
     let router = Router::new().route(
         "/tool",
-        get(move || {
+        any(move || {
             counter.fetch_add(1, Ordering::SeqCst);
             async move { body }
         }),
@@ -989,3 +989,4 @@ async fn removal_keeps_longer_name() {
 
 include!("tests/config_load.rs");
 include!("tests/route_precedence.rs");
+include!("tests/config_generations.rs");

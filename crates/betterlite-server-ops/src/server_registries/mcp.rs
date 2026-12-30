@@ -35,7 +35,7 @@ use betterlite_mcp::registry_reload::cleanup::{
 };
 use betterlite_mcp::registry_reload::owners::ToolOwnerInitialization as _;
 use betterlite_mcp::registry_reload::ports::{
-    ServerRows, ServerTools, SharedToolOwners, ToolChange, ToolRegistrySink as _,
+    LiveHydration, ServerRows, ServerTools, SharedToolOwners, ToolChange, ToolRegistrySink as _,
 };
 use betterlite_mcp::server_build::ServerBuilder;
 use betterlite_mcp::server_record::MCPServer;
@@ -81,8 +81,6 @@ pub struct McpRegistryInputs<'inputs, L> {
 // LiteLLM's global_mcp_server_manager and global_mcp_tool_registry: one value per process, every reader holds this Arc
 pub struct McpRegistry {
     pub servers: SharedRegistry,
-    // Tool publication can reconcile an older origin, but only installation owns the discovery slot.
-    pub installs: Mutex<BTreeMap<String, Arc<ConfigOrigin>>>,
     // Access group routes mount synchronously after a database reload can already have shadowed a config id.
     pub config_servers: RwLock<BTreeMap<String, MCPServer>>,
     pub tools: Arc<ToolRegistry>,
@@ -122,7 +120,6 @@ impl McpRegistry {
         let parts = collaborators(inputs, fetcher, discovery, &held);
         Ok(Self {
             servers: held.servers,
-            installs: Mutex::default(),
             config_servers: RwLock::default(),
             tools: held.tools,
             owners: held.owners,
@@ -178,11 +175,15 @@ impl McpRegistry {
             accepted: Vec::new(),
         });
         let load = ConfigLoad { live: self, batch };
+        let dcr = LiveHydration {
+            inner: &parts.dcr,
+            registry: Arc::clone(&self.servers),
+        };
         let loader = ConfigLoader {
             builder: &builder,
             slots: &self.slots,
             registry: Arc::clone(&self.servers),
-            dcr: &parts.dcr,
+            dcr: &dcr,
             tools: &load,
             instructions: self.instructions.as_ref(),
             caches: &load,
@@ -267,29 +268,26 @@ impl McpRegistry {
 impl ConfigLoad<'_> {
     fn publish(&self, held: &ServerRegistry, error: Option<&ConfigError>) {
         let mut batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
-        let failed_spec = matches!(error, Some(ConfigError::OpenApi { .. }));
-        if failed_spec {
+        if matches!(error, Some(ConfigError::OpenApi { .. })) {
             batch.staged.pop();
         }
         let sink = &self.live.parts.sink;
-        let mut latest = sink.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        let latest = sink.latest.lock().unwrap_or_else(PoisonError::into_inner);
         let mut specs = IndexMap::new();
         for (id, tools, origin) in batch.staged.drain(..) {
-            // Invalidation follows a successful registry write. Only identical definitions need a tie-breaker.
-            if origin.installed(held, &id).is_some()
-                && let Some(current) = latest.get_mut(&id)
-                && (Arc::ptr_eq(current, &origin) || current.as_ref() != origin.as_ref())
+            // A later write of the ID owns its routes, even when its definition looks identical.
+            if latest
+                .get(&id)
+                .is_some_and(|current| Arc::ptr_eq(current, &origin))
+                && origin.installed(held, &id).is_some()
             {
-                *current = origin;
                 specs.insert(id, tools);
             }
         }
         drop(batch);
-        // Even a failed spec leaves its server installed, which can change how a shared alias resolves.
-        if failed_spec || !specs.is_empty() {
-            let change = ToolChange::Configure(specs, server_names(held, &self.live.prefixes));
-            sink.publish_tools(change, &self.live.owners);
-        }
+        // Every installed definition, even one whose spec failed, can change how a shared prefix resolves.
+        let change = ToolChange::Configure(specs, server_names(held, &self.live.prefixes));
+        sink.publish_tools(change, &self.live.owners);
         drop(latest);
     }
 }

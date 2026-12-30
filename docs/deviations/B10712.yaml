@@ -1,0 +1,12 @@
+task: B10712
+deviations:
+  - what: When a config load installs a server that takes a prefix a database server's tools use, those tools move to the database server's next free prefix in the same registry write, so they keep routing to the server whose handler runs.
+    why: LiteLLM leaves the mapping on the shared prefix, so while the configured spec loads, dispatch picks the configured server and the handler still calls the database upstream.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L6726-L6737
+  - what: A config load's spec publishes only while that load's definition is still the latest one installed for its server ID, even when a newer load installed an identical definition.
+    why: LiteLLM registers every fetched spec, so a delayed fetch from an older load can bring back handlers that call the replaced upstream.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2758-L2768
+  - what: A stored DCR client read during a config load or a database reload is dropped when the live entry's registration changed or it now has a client_id, and otherwise only client_id, client_secret and token_endpoint_auth_method are written into the live entry.
+    why: LiteLLM hydrates the server object it started with, so a replacement or a discovery update made during the store read is overwritten by the older copy.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/discoverable_endpoints.py#L1450-L1461
+kept_bugs: []

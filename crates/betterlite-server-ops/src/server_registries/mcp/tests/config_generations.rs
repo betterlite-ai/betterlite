@@ -1,0 +1,202 @@
+use std::pin::Pin;
+use std::sync::Mutex;
+
+use betterlite_db::mcp_stored_contracts::MCPTokenEndpointAuthMethod;
+use deadpool_postgres::{Object, Pool};
+use secrecy::ExposeSecret as _;
+
+use super::{ConfigBatch, ConfigLoad};
+
+#[tokio::test]
+async fn config_publishes_each_spec() {
+    let mut live = registry(&config());
+    live.parts.spec_fetcher.validation = false;
+    let mut tasks = JoinSet::new();
+    let dir = TempDir::new().unwrap();
+    let (database_url, _) = upstream(&mut tasks, "database").await;
+    let (config_url, _) = upstream(&mut tasks, "config").await;
+    let mut row = server_row(&database_url);
+    row.alias = Some("docs".to_owned());
+    row.spec_path = Some(operation_spec(&dir, "read").await);
+    live.add(&row).await.unwrap();
+    let first = delayed_document(&mut tasks, Document::Search).await;
+    let second = delayed_document(&mut tasks, Document::OpenApi).await;
+    let (search, archive) = (&first.url, &second.url);
+    let servers = serde_json::from_str(&format!(r#"{{
+        "docs":{{"server_id":"config-id","transport":"http","url":"{config_url}","spec_path":"{search}"}},
+        "archive":{{"server_id":"archive-id","transport":"http","url":"https://archive.test","spec_path":"{archive}"}}
+    }}"#)).unwrap();
+    let paused = async {
+        first.started.notified().await;
+        assert!(
+            live.servers
+                .read()
+                .await
+                .is_config_declared_server("config-id")
+        );
+        assert_routes(&live, "github-id", "docs", "read").await;
+        assert_eq!(invoke(&live, "docs-read").await, "database");
+        first.resume.notify_one();
+        second.started.notified().await;
+        assert_routes(&live, "config-id", "docs", "search").await;
+        assert_eq!(invoke(&live, "docs-search").await, "config");
+        second.resume.notify_one();
+    };
+    run_overlapping(&live, &servers, paused).await.unwrap();
+    let owner = owner_id(&live, "docs-read").await;
+    assert_eq!(owner_id(&live, "read").await, owner);
+    let served = if owner == "github-id" {
+        "database"
+    } else {
+        "config"
+    };
+    assert_eq!(invoke(&live, "docs-read").await, served);
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn config_generation_guards_tools() {
+    let mut live = registry(&config());
+    live.parts.spec_fetcher.validation = false;
+    let mut tasks = JoinSet::new();
+    let dir = TempDir::new().unwrap();
+    let path = operation_spec(&dir, "read").await;
+    let (old, old_calls) = upstream(&mut tasks, "old").await;
+    let (new, _) = upstream(&mut tasks, "new").await;
+    let initial = docs_config("docs", &old, &path);
+    live.load_servers_from_config(&initial, None).await.unwrap();
+    let before_write = snapshot(&live).await;
+    let older = Arc::clone(&live.parts.sink.latest.lock().unwrap()["id"]);
+    let registrations = &live.parts.sink.registrations;
+    let staged = registrations.lock().unwrap().configured["id"].clone();
+    let stale_publish = |held: &ServerRegistry| {
+        let batch = ConfigBatch {
+            origins: Vec::new().into_iter(),
+            staged: vec![("id".to_owned(), staged.clone(), Arc::clone(&older))],
+            accepted: Vec::new(),
+        };
+        let load = ConfigLoad {
+            live: &live,
+            batch: Mutex::new(batch),
+        };
+        load.publish(held, None);
+    };
+    let pending = delayed_document(&mut tasks, Document::OpenApi).await;
+    let replacement = docs_config("docs", &new, &pending.url);
+    let racing = async {
+        pending.started.notified().await;
+        // The older load still finds its own URL installed, as it would before the replacement's write.
+        stale_publish(&before_write);
+        assert_eq!(registered_urls(&live).await, [Some(new.clone())]);
+        assert_retired(&live, "docs", "read");
+        stale_publish(&live.servers.read().await);
+        assert!(live.tools.get_tool("docs-read").is_none());
+        assert_retired(&live, "docs", "read");
+        pending.resume.notify_one();
+    };
+    run_overlapping(&live, &replacement, racing).await.unwrap();
+    assert_routes(&live, "id", "docs", "read").await;
+    assert_eq!(invoke(&live, "docs-read").await, "new");
+    assert_eq!(old_calls.load(Ordering::SeqCst), 0);
+    tasks.shutdown().await;
+}
+
+async fn exhaust(pool: &Pool) -> Vec<Object> {
+    let mut held = Vec::new();
+    while held.len() < pool.status().max_size {
+        held.push(pool.get().await.unwrap());
+    }
+    held
+}
+
+// Drives the load until its stored-client lookup waits for a pooled connection.
+async fn until_lookup<F>(mut load: Pin<&mut F>, pool: &Pool)
+where
+    F: Future,
+{
+    poll_fn(|context| {
+        assert!(load.as_mut().poll(context).is_pending());
+        if pool.status().waiting == 0 {
+            return Poll::Pending;
+        }
+        Poll::Ready(())
+    })
+    .await;
+}
+
+fn secret(server: &MCPServer) -> &str {
+    let stored = server.fields.client_secret.as_ref().unwrap();
+    stored.0.0.expose_secret()
+}
+
+#[tokio::test]
+async fn dcr_respects_replacement() {
+    let (database, mut live) = db_registry().await;
+    live.parts.spec_fetcher.validation = false;
+    let seed = r#"INSERT INTO "LiteLLM_MCPServerOAuthClient" (server_id, credentials)
+        VALUES ('id', '{"client_id":"persisted","client_secret":"stored","token_endpoint_auth_method":"client_secret_post"}')"#;
+    database.execute(seed, &[]).await.unwrap();
+    let pool = database.store().pool.clone().unwrap();
+    let mut tasks = JoinSet::new();
+    let dir = TempDir::new().unwrap();
+    let (old, old_calls) = upstream(&mut tasks, "old").await;
+    let (new, _) = upstream(&mut tasks, "new").await;
+    let read = operation_spec(&dir, "read").await;
+    let write = operation_spec(&dir, "write").await;
+    let first = oauth_config(&old, &read);
+    let replacement = serde_json::from_str(&format!(
+        r#"{{"docs":{{"server_id":"id","transport":"http","url":"{new}","spec_path":"{write}","auth_type":"oauth2","oauth2_flow":"authorization_code","client_id":"explicit","client_secret":"explicit-secret"}}}}"#
+    )).unwrap();
+    let connections = exhaust(&pool).await;
+    let mut older = Box::pin(live.load_servers_from_config(&first, None));
+    until_lookup(older.as_mut(), &pool).await;
+    live.load_servers_from_config(&replacement, None)
+        .await
+        .unwrap();
+    drop(connections);
+    older.await.unwrap();
+    let current = snapshot(&live).await;
+    let server = current.server_by_id("id", None).unwrap();
+    assert_eq!(server.fields.url.as_deref(), Some(new.as_str()));
+    assert_eq!(server.fields.client_id.as_deref(), Some("explicit"));
+    assert_eq!(secret(server), "explicit-secret");
+    assert_routes(&live, "id", "docs", "write").await;
+    assert_eq!(invoke(&live, "docs-write").await, "new");
+    assert_retired(&live, "docs", "read");
+    assert_eq!(old_calls.load(Ordering::SeqCst), 0);
+    hydrate_beside_discovery(&live, &pool, &mut tasks).await;
+    tasks.shutdown().await;
+    database.close().await.unwrap();
+}
+
+async fn hydrate_beside_discovery(live: &McpRegistry, pool: &Pool, tasks: &mut JoinSet<()>) {
+    let provider = delayed_document(tasks, Document::OAuth).await;
+    let matching = oauth_config(&provider.url, "");
+    let connections = exhaust(pool).await;
+    let mut load = Box::pin(live.load_servers_from_config(&matching, None));
+    until_lookup(load.as_mut(), pool).await;
+    // Discovery writes the endpoints into the same registration while the stored client is read.
+    let installed = snapshot(live).await;
+    drop(
+        live.slots
+            .prime_one(installed.server_by_id("id", None).unwrap()),
+    );
+    provider.started.notified().await;
+    provider.resume.notify_one();
+    drain(live).await;
+    drop(connections);
+    load.await.unwrap();
+    let current = snapshot(live).await;
+    let server = current.server_by_id("id", None).unwrap();
+    let base = &provider.url;
+    assert_eq!(
+        server.fields.authorization_url,
+        Some(format!("{base}/authorize"))
+    );
+    assert_eq!(server.fields.client_id.as_deref(), Some("persisted"));
+    assert_eq!(secret(server), "stored");
+    assert_eq!(
+        server.fields.token_endpoint_auth_method,
+        Some(MCPTokenEndpointAuthMethod::ClientSecretPost)
+    );
+}

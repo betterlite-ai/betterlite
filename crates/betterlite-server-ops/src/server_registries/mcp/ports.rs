@@ -93,31 +93,31 @@ impl ServerDefinitionCaches for ConfigLoad<'_> {
     type Revision = ConfigOrigin;
 
     fn revision(&self, server_id: &str) -> Option<Arc<ConfigOrigin>> {
-        let live = self.live;
-        let revisions = live.installs.lock().unwrap_or_else(PoisonError::into_inner);
-        revisions.get(server_id).map(Arc::clone)
+        let latest = &self.live.parts.sink.latest;
+        let generations = latest.lock().unwrap_or_else(PoisonError::into_inner);
+        generations.get(server_id).map(Arc::clone)
     }
 
     fn invalidate(&self, held: &ServerRegistry, server_id: &str) {
-        let live = self.live;
-        // Completed specs go live before the next fetch.
-        self.publish(held, None);
-        live.parts.invalidator.invalidate_server(server_id);
-        let mut batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(origin) = batch.origins.next() else {
+        self.live.parts.invalidator.invalidate_server(server_id);
+        let mut pending = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(origin) = pending.origins.next() else {
             tracing::error!("Missing MCP configuration for {server_id}");
             return;
         };
-        let sink = &live.parts.sink;
+        drop(pending);
+        let sink = &self.live.parts.sink;
         let mut latest = sink.latest.lock().unwrap_or_else(PoisonError::into_inner);
         let id = server_id.to_owned();
+        // The write this guard holds starts the ID's generation, and an older definition's handlers leave with it.
         let previous = latest.insert(id.clone(), Arc::clone(&origin));
         if previous.is_some_and(|prior| prior != origin) {
-            sink.publish_tools(ToolChange::RetireConfig(id.clone()), &live.owners);
+            sink.publish_tools(ToolChange::RetireConfig(id.clone()), &self.live.owners);
         }
         drop(latest);
-        let mut revisions = live.installs.lock().unwrap_or_else(PoisonError::into_inner);
-        revisions.insert(id.clone(), Arc::clone(&origin));
+        // Completed specs and the routes this definition moves go live before its own fetch.
+        self.publish(held, None);
+        let mut batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
         batch.accepted.push((id.clone(), Arc::clone(&origin)));
         batch.staged.push((id, ServerTools::new(), origin));
     }

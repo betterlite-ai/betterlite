@@ -14,6 +14,7 @@ use super::error::McpRegistryError;
 #[derive(Clone, Copy)]
 enum Document {
     OpenApi,
+    Search,
     RefreshedSpec,
     OAuth,
 }
@@ -68,10 +69,14 @@ async fn delayed_document(tasks: &mut JoinSet<()>, kind: Document) -> PendingDoc
         resume: Arc::new(Notify::new()),
     };
     let app = match kind {
-        Document::OpenApi | Document::RefreshedSpec => {
+        Document::OpenApi | Document::Search | Document::RefreshedSpec => {
             let path = "/spec.json";
             pending.url.push_str(path);
-            let spec = r#"{"paths":{"/tool":{"get":{"operationId":"read"}}}}"#;
+            let spec = if matches!(kind, Document::Search) {
+                r#"{"paths":{"/tool":{"get":{"operationId":"read"},"post":{"operationId":"search"}}}}"#
+            } else {
+                r#"{"paths":{"/tool":{"get":{"operationId":"read"}}}}"#
+            };
             let refresh = matches!(kind, Document::RefreshedSpec)
                 .then_some(r#"{"paths":{"/tool":{"get":{"operationId":"write"}}}}"#);
             Router::new().route(path, pending.delayed_reply(spec.to_owned(), refresh))
@@ -207,40 +212,6 @@ async fn newer_spec_at_same_url_wins() {
     run_overlapping(&live, &definition, refresh).await.unwrap();
     assert_retired(&live, "docs", "read");
     assert_routes(&live, "id", "docs", "write").await;
-    tasks.shutdown().await;
-}
-
-#[tokio::test]
-async fn reversed_config_invalidations() {
-    let mut live = registry(&config());
-    live.parts.spec_fetcher.validation = false;
-    let mut tasks = JoinSet::new();
-    let dir = TempDir::new().unwrap();
-    let path = operation_spec(&dir, "read").await;
-    let (old, old_calls) = upstream(&mut tasks, "old").await;
-    let (new, _) = upstream(&mut tasks, "new").await;
-    let first = docs_config("docs", &old, &path);
-    live.load_servers_from_config(&first, None).await.unwrap();
-    let revisions = &live.parts.sink.latest;
-    let previous = Arc::clone(&revisions.lock().unwrap()["id"]);
-    let pending = delayed_document(&mut tasks, Document::OpenApi).await;
-    let replacement = docs_config("docs", &new, &pending.url);
-    let reversed = async {
-        pending.started.notified().await;
-        // The last invalidation can precede the other load's registry write.
-        revisions.lock().unwrap().insert("id".to_owned(), previous);
-        pending.resume.notify_one();
-    };
-    run_overlapping(&live, &replacement, reversed)
-        .await
-        .unwrap();
-    assert_eq!(registered_urls(&live).await, [Some(new)]);
-    let current = Arc::clone(&revisions.lock().unwrap()["id"]);
-    let registered = snapshot(&live).await;
-    assert!(current.installed(&registered, "id").is_some());
-    assert_routes(&live, "id", "docs", "read").await;
-    assert_eq!(invoke(&live, "docs-read").await, "new");
-    assert_eq!(old_calls.load(Ordering::SeqCst), 0);
     tasks.shutdown().await;
 }
 
