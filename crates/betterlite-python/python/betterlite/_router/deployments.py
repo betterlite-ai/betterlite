@@ -10,6 +10,7 @@ from pydantic import AliasPath, BaseModel, Field, InstanceOf, JsonValue, TypeAda
 from pydantic.types import OnErrorOmit, StrictStr
 from pydantic_core import to_json
 
+from betterlite._completion import arguments
 from betterlite._completion.arguments import JSON_OBJECT, CallValue, response_format_value
 from betterlite._native import NativeRouterCatalog
 from betterlite._provider.lookup import inferred_provider
@@ -86,34 +87,35 @@ def _restore(rows: _Rows, sources: list[CatalogRow]) -> None:
 
 def _list_payload(entries: list[Mapping[str, CallValue]]) -> tuple[str, _ParamQueues]:
     queues: _ParamQueues = defaultdict(deque)
-    sources: dict[int, _ListRow] = {}
+    sources: dict[int, tuple[_ListRow, GenericLiteLLMParams]] = {}
     for position, entry in enumerate(entries):
         params = (source := _ListRow.model_validate(entry)).litellm_params
-        values = {key: params[key] for key in _PRESERVED if params.get(key) is not None}
-        if not values:
-            continue
-        sources[position] = source
-        selected = GenericLiteLLMParams.model_validate(values)
-        saved = queues[source.model_name, source.environments]
-        match source.organization:
-            case list() as names:
-                saved.extend(selected.model_dump(exclude_unset=True) for _name in names)
-            case str() | None:
-                saved.append(selected.model_dump(exclude_unset=True))
-        wire = selected.model_dump(mode="json", exclude_unset=True, exclude={"response_format"})
-        entries[position] = {**entry, "litellm_params": {**params, **wire}}
+        if values := {key: params[key] for key in _PRESERVED if params.get(key) is not None}:
+            selected = GenericLiteLLMParams.model_validate(values)
+            sources[position] = source, selected
+            wire = selected.model_dump(mode="json", exclude_unset=True, exclude={"response_format"})
+            entries[position] = {**entry, "litellm_params": {**params, **wire}}
     text = settings.settings_text(inspect.Signature(), model_list=entries)
     incoming = _ROWS.validate_python(JSON_OBJECT.validate_json(text)["model_list"])
-    for position, source in sources.items():
+    for position, (source, selected) in sources.items():
         raw = (item := incoming[position]).get("model_info")
         info: dict[str, JsonValue] = {} if raw is None else JSON_OBJECT.validate_python(raw)
+        wire_params = JSON_OBJECT.validate_python(item["litellm_params"])
         if "id" not in info:
-            wire_params = JSON_OBJECT.validate_python(item["litellm_params"])
             resolved = dict(source.litellm_params)
-            for key, param in _TEXT_PARAMS.validate_python(resolved).items():
-                if param.startswith("os.environ/"):
-                    resolved[key] = wire_params[key]
+            strings = _TEXT_PARAMS.validate_python(resolved)
+            resolved.update({key: wire_params[key] for key, value in strings.items()
+                             if value.startswith("os.environ/")})
             item["model_info"] = {**info, "id": settings.deployment_id(source.model_name, resolved)}
+        if not arguments.is_response_format_class(source.litellm_params.get("response_format")):
+            selected["response_format"] = wire_params.get("response_format")
+        if fields := selected.model_dump(include=_PRESERVED, exclude_none=True):
+            saved = queues[source.model_name, source.environments]
+            match source.organization:
+                case list() as names:
+                    saved.extend(deepcopy(fields) for _name in names)
+                case str() | None:
+                    saved.append(fields)
     return json.dumps(incoming), queues
 
 class RouterDeployments:
@@ -246,9 +248,8 @@ class RouterDeployments:
         return named, group_rows | {alias: targets[name] for alias, item in aliases.items()
                                     if (name := _alias_target(item)) in targets}
 
-    def _named_sources(
-        self, name: str, team: str | None, concrete: _Sources, virtual: _Sources,
-    ) -> list[CatalogRow]:
+    def _named_sources(self, name: str, team: str | None, concrete: _Sources,
+                       virtual: _Sources) -> list[CatalogRow]:
         teams = self.team_model_to_deployment_indices
         indices = teams.get((team, name)) if team is not None else None
         public: list[CatalogRow] = [self.model_list[index] for index in indices] if indices else []
