@@ -112,9 +112,9 @@ fn follow_bare_mistral() {
 }
 
 fn fill_history(router: &ProxyRouter) {
-    let count = total(router);
+    let remaining = total(router)..20_000;
     let mut registry = router.registry.lock().unwrap();
-    let filler = (count..20_000).map(|i| format!("old-{i}")).collect();
+    let filler = remaining.map(|index| format!("old-{index}")).collect();
     let set = Set::Groq;
     registry.provider_sets.sets.insert(set, filler);
     router.refresh_cost_map(&registry).unwrap();
