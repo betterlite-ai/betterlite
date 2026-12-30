@@ -23,7 +23,10 @@ pub(super) async fn make_single(
         Ok(agent) => agent,
         Err(error) => return error.into_response(),
     };
-    let current = state.public_groups.groups().unwrap_or_default();
+    let current = match current_groups(state).await {
+        Ok(current) => current,
+        Err(error) => return error.into_response(),
+    };
     let listed: BTreeSet<String> = current.iter().cloned().collect();
     if !state
         .registry
@@ -65,6 +68,19 @@ pub(super) async fn make_bulk(
         return save_failure(error);
     }
     Json(make_public_response(groups, caller)).into_response()
+}
+
+// make_agent_public calls get_config first, so a list another replica saved is the one the agent joins
+async fn current_groups(state: &AgentAdminState) -> Result<Vec<String>, IdentityAdminError> {
+    let refreshed = state
+        .config
+        .reload_public_groups()
+        .await
+        .map_err(unexpected_failure)?;
+    if let Some(groups) = refreshed {
+        state.public_groups.set_groups(groups);
+    }
+    Ok(state.public_groups.groups().unwrap_or_default())
 }
 
 // AGENT_REGISTRY.get_agent_by_id first, then the row the agents table holds for an id the registry does not know

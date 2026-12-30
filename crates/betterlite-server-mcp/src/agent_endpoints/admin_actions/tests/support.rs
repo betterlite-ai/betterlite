@@ -230,6 +230,7 @@ impl PublicGroupStore for FakeGroups {
 pub(super) struct FakeConfig {
     saved: Arc<Mutex<Option<Vec<String>>>>,
     failure: Arc<Mutex<Option<String>>>,
+    refreshed: Arc<Mutex<Option<Vec<String>>>>,
     steps: Trace,
 }
 
@@ -238,8 +239,14 @@ impl FakeConfig {
         Self {
             saved: Arc::new(Mutex::new(None)),
             failure: Arc::new(Mutex::new(None)),
+            refreshed: Arc::new(Mutex::new(None)),
             steps: Arc::clone(steps),
         }
+    }
+
+    // the list get_config finds after another replica saved it
+    pub(super) fn reload_with(&self, groups: &[&str]) {
+        *lock(&self.refreshed) = Some(groups.iter().map(|group| (*group).to_owned()).collect());
     }
 
     pub(super) fn fail_with(&self, message: &str) {
@@ -253,6 +260,10 @@ impl FakeConfig {
 
 #[async_trait]
 impl PublicGroupConfigWriter for FakeConfig {
+    async fn reload_public_groups(&self) -> Result<Option<Vec<String>>, PortFailure> {
+        Ok(lock(&self.refreshed).clone())
+    }
+
     async fn save_public_groups(&self, groups: &[String]) -> Result<(), PortFailure> {
         log_step(&self.steps, "config");
         let failure = lock(&self.failure).clone();
