@@ -506,8 +506,7 @@ def test_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize("direct", [13.5, None])
 def test_settings_reset(routers: Pair, direct: float | None) -> None:
     router = cases.EarlyReader(timeout=5, retry_policy=RetryPolicy(DefaultRetries=1))
-    reference = routers[1]
-    reference.update_settings(timeout=5, retry_policy={"DefaultRetries": 1})
+    (reference := routers[1]).update_settings(timeout=5, retry_policy={"DefaultRetries": 1})
     assert router.early["retry_policy"] is not None
     betterlite.update_cache(type="local")
     router.cache.set_cache("saved", "value")
@@ -886,7 +885,8 @@ class TestMetadata:
     @pytest.mark.parametrize("price", [0.001, 0.002])
     def test_settings_price_upsert(self, tags: dict[str, tuple[Row]], price: float) -> None:
         key, original = "input_cost_per_token", 0.001
-        params = catalog.LiteLLM_Params.model_validate(PARAMS | {key: original} | tags)
+        fields: dict[str, JsonValue | tuple[Row]] = {**PARAMS, key: original, **tags}
+        params = catalog.LiteLLM_Params.model_validate(fields)
         self.blue["litellm_params"] = params.model_dump(mode="json", exclude_none=True)
         self.load(self.blue, model_group_alias={"nick": "blue"})
         self.blue["litellm_params"] = params.model_dump(exclude_none=True)
