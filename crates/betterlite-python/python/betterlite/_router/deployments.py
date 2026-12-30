@@ -30,14 +30,10 @@ _TAGS: Final = "aws_session_tags"
 class _ListRow(BaseModel, hide_input_in_errors=True):
     model_name: str
     litellm_params: InstanceOf[Mapping[str, CallValue]]
-    environments: Annotated[
-        tuple[str, ...] | None,
-        Field(validation_alias=AliasPath("model_info", "supported_environments")),
-    ] = None
-    organization: Annotated[
-        str | list[str | None] | None,
-        Field(validation_alias=AliasPath("litellm_params", "organization")),
-    ] = None
+    environments: Annotated[tuple[str, ...] | None,
+        Field(validation_alias=AliasPath("model_info", "supported_environments"))] = None
+    organization: Annotated[str | list[str | None] | None,
+        Field(validation_alias=AliasPath("litellm_params", "organization"))] = None
 
 class AliasSettings(BaseModel):
     model_group_alias: _Aliases | None = None
@@ -101,7 +97,6 @@ def _restore(rows: _Rows, sources: list[CatalogRow]) -> None:
             params = JSON_OBJECT.validate_python(row["litellm_params"])
             row["litellm_params"] = {**params, _TAGS: deepcopy(tags)}
 
-
 class RouterDeployments:
     model_list: list[CatalogRow]
     pattern_router: PatternIndex
@@ -127,8 +122,7 @@ class RouterDeployments:
                 self.team_model_to_deployment_indices.setdefault(key, []).append(position)
         teams = self.team_model_to_deployment_indices
         self.team_public_model_names = frozenset(name for _, name in teams)
-        self.model_list = rows
-        self._groups = None
+        self.model_list, self._groups = rows, None
 
     def _register_patterns(self, rows: list[CatalogRow]) -> None:
         for row in rows:
@@ -180,11 +174,13 @@ class RouterDeployments:
     def set_model_list(self, model_list: Sequence[Mapping[str, CallValue]]) -> None:
         # Native construction can skip environments or expand one input per organization.
         tags: defaultdict[tuple[str, tuple[str, ...] | None], deque[JsonValue]] = defaultdict(deque)
+        generated: dict[int, str] = {}
         entries = list(model_list)
         for position, entry in enumerate(entries):
             params = (source := _ListRow.model_validate(entry)).litellm_params
             if (value := params.get(_TAGS)) is None:
                 continue
+            generated[position] = settings.deployment_id(source.model_name, params)
             field: dict[str, CallValue] = {_TAGS: value}
             creds = CredentialLiteLLMParams.model_validate(field)
             saved = tags[source.model_name, source.environments]
@@ -196,17 +192,21 @@ class RouterDeployments:
             wire: dict[str, CallValue] = {**params, _TAGS: creds.model_dump(mode="json")[_TAGS]}
             entries[position] = {**entry, "litellm_params": wire}
         text = settings.settings_text(inspect.Signature(), model_list=entries)
+        incoming = _ROWS.validate_python(JSON_OBJECT.validate_json(text)["model_list"])
+        for position, identifier in generated.items():
+            raw = incoming[position].get("model_info")
+            info: dict[str, JsonValue] = {} if raw is None else JSON_OBJECT.validate_python(raw)
+            incoming[position]["model_info"] = {"id": identifier, **info}
         with native_errors():
-            self._catalog.set_model_list(json.dumps(JSON_OBJECT.validate_json(text)["model_list"]))
+            self._catalog.set_model_list(json.dumps(incoming))
             rows, self.model_names, _ = _CATALOG.validate_json(self._catalog.attributes())
             self._retained = bool(tags)
             self.model_id_to_deployment_index_map: dict[str, int] = {}
             for position, row in enumerate(rows):
                 self.model_id_to_deployment_index_map[str(row["model_info"]["id"])] = position
-                if _TAGS in row["litellm_params"]:
+                if _TAGS in (restored := row["litellm_params"]):
                     source = _ListRow.model_validate(row)
-                    saved = tags[source.model_name, source.environments]
-                    row["litellm_params"][_TAGS] = saved.popleft()
+                    restored[_TAGS] = tags[source.model_name, source.environments].popleft()
             self._index_rows(rows)
             self.pattern_router, self.team_pattern_routers = PatternIndex(), {}
             self._register_patterns(rows)
