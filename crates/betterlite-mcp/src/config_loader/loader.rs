@@ -13,7 +13,9 @@ use indexmap::IndexMap;
 use self::prepare::{
     display_name, resolve_server_id, select_alias, warn_oauth_unresolved, warn_stdio_blocked,
 };
-use self::state::{hydrate_dcr_clients, log_redacted_dump, prime_discovery, used_prefixes};
+use self::state::{
+    hydrate_dcr_clients, log_redacted_dump, prime_discovery, reserve_prefix, used_prefixes,
+};
 use super::checks::{config_identifier_owners, validate_config, validate_config_server_names};
 use super::config::McpServerConfig;
 use super::error::ConfigError;
@@ -95,14 +97,7 @@ where
         let mut state = LoadState {
             used_aliases: BTreeSet::new(),
             assigned_server_ids: BTreeMap::new(),
-            db_backed_server_ids: self
-                .registry
-                .read()
-                .await
-                .db_servers
-                .keys()
-                .cloned()
-                .collect(),
+            db_backed_server_ids: BTreeSet::new(),
             identifier_owners: config_identifier_owners(config, mcp_aliases),
         };
         for (server_name, server_config) in config {
@@ -121,6 +116,10 @@ where
     }
 
     async fn load_entry(&self, entry: Entry<'_>, state: &mut LoadState) -> Result<(), ConfigError> {
+        // A database row can claim a configured ID while an earlier entry's spec is fetched.
+        let held = self.registry.read().await;
+        state.db_backed_server_ids = held.db_servers.keys().cloned().collect();
+        drop(held);
         let prepared = self.prepare_entry(entry, state)?;
         let plan = plan::oauth_plan(
             entry.config,
@@ -215,17 +214,17 @@ where
         mut server: MCPServer,
         plan: &OAuthPlan,
     ) -> Result<MCPServer, ConfigError> {
-        let used = used_prefixes(&self.registry, &server.fields.server_id).await;
+        let used = used_prefixes(&self.registry.read().await, &server.fields.server_id);
         self.builder
             .assign_unique_short_prefix(&mut server, &used)?;
         warn_delegate_auth(&server, "config", &self.builder.prefixes);
         warn_id_jag_gap(&server, self.id_jag_gap, &self.builder.prefixes);
         self.caches.invalidate(&server.fields.server_id);
-        self.registry
-            .write()
-            .await
-            .config_servers
+        let mut held = self.registry.write().await;
+        reserve_prefix(self.builder, &held, &mut server)?;
+        held.config_servers
             .insert(server.fields.server_id.clone(), server.clone());
+        drop(held);
         self.slots.set_deferred(
             &server.fields.server_id,
             requires_discovery(

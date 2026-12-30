@@ -507,6 +507,7 @@ use indexmap::IndexMap;
 struct ConfigStage {
     transport: Arc<ProxiedTransport>,
     staged: Mutex<StagedTools>,
+    rival: Mutex<Option<(SharedRegistry, MCPServer)>>,
 }
 
 impl OpenApiToolSink for ConfigStage {
@@ -540,6 +541,13 @@ impl OpenApiToolSink for ConfigStage {
 
 impl ServerDefinitionCaches for ConfigStage {
     fn invalidate(&self, server_id: &str) {
+        // An overlapping load installs its server after this load picked a prefix and before it writes.
+        let rival = self.rival.lock().unwrap().take();
+        if let Some((registry, server)) = rival {
+            let mut held = registry.try_write().unwrap();
+            held.config_servers
+                .insert(server.fields.server_id.clone(), server);
+        }
         let mut staged = self.staged.lock().unwrap();
         staged.insert(server_id.to_owned(), ServerTools::new());
     }
@@ -572,11 +580,30 @@ async fn vacate_config_two(fixture: &Fixture) {
     assert!(fixture.db_ids().await.is_empty());
 }
 
-async fn publish_stage(fixture: &Fixture, stage: ConfigStage) {
+async fn load_stage(fixture: &Fixture, stage: &ConfigStage, source: &str) {
+    let config: IndexMap<String, McpServerConfig> = serde_json::from_str(source).unwrap();
+    let builder = fixture.builder();
+    let loader = ConfigLoader {
+        builder: &builder,
+        slots: &fixture.discovery,
+        registry: Arc::clone(&fixture.registry),
+        dcr: &fixture.hydrator,
+        tools: stage,
+        instructions: &fixture.instructions,
+        caches: stage,
+        spec_fetcher: &fixture.spec_fetcher,
+        client: &fixture.client,
+        id_jag_gap: None,
+    };
+    loader.load(&config, None).await.unwrap();
+}
+
+async fn publish_stage(fixture: &Fixture, stage: ConfigStage, prefixes: &[(&str, &str)]) {
     let held = fixture.registry.read().await;
-    let prefix = |id: &str| held.config_servers[id].fields.short_prefix.as_deref();
-    assert_eq!(prefix("config-129"), Some("HwV"));
-    assert_eq!(prefix("config-129#1"), Some("o5V"));
+    for (id, prefix) in prefixes {
+        let server = &held.config_servers[*id];
+        assert_eq!(server.fields.short_prefix.as_deref(), Some(*prefix));
+    }
     let specs = stage.staged.into_inner().unwrap();
     let change = ToolChange::Configure(specs, server_names(&held, &fixture.prefixes));
     fixture.tools.publish_tools(change, &fixture.owners);
@@ -616,29 +643,54 @@ async fn config_reuses_vacated_prefix() {
         "kzJ"
     );
     vacate_config_two(&fixture).await;
-    let config: IndexMap<String, McpServerConfig> = serde_json::from_str(&format!(r#"{{
-        "first":{{"server_id":"config-129","transport":"http","url":"{first}","spec_path":"{first}/spec.json"}},
-        "second":{{"server_id":"config-129#1","transport":"http","url":"{second}","spec_path":"{second}/spec.json"}}
-    }}"#)).unwrap();
     let stage = ConfigStage {
         transport: Arc::new(ProxiedTransport(Arc::new(test_client()))),
         staged: Mutex::default(),
+        rival: Mutex::default(),
     };
-    let builder = fixture.builder();
-    let loader = ConfigLoader {
-        builder: &builder,
-        slots: &fixture.discovery,
-        registry: Arc::clone(&fixture.registry),
-        dcr: &fixture.hydrator,
-        tools: &stage,
-        instructions: &fixture.instructions,
-        caches: &stage,
-        spec_fetcher: &fixture.spec_fetcher,
-        client: &fixture.client,
-        id_jag_gap: None,
-    };
-    loader.load(&config, None).await.unwrap();
-    publish_stage(&fixture, stage).await;
+    let source = format!(
+        r#"{{
+        "first":{{"server_id":"config-129","transport":"http","url":"{first}","spec_path":"{first}/spec.json"}},
+        "second":{{"server_id":"config-129#1","transport":"http","url":"{second}","spec_path":"{second}/spec.json"}}
+    }}"#
+    );
+    load_stage(&fixture, &stage, &source).await;
+    let prefixes = [("config-129", "HwV"), ("config-129#1", "o5V")];
+    publish_stage(&fixture, stage, &prefixes).await;
     assert_vacated_routes(&fixture).await;
+    tasks.shutdown().await;
+}
+
+fn spec_entry(name: &str, server_id: &str, upstream: &str) -> String {
+    format!(
+        r#"{{"{name}":{{"server_id":"{server_id}","transport":"http","url":"{upstream}","spec_path":"{upstream}/spec.json"}}}}"#
+    )
+}
+
+#[tokio::test]
+async fn config_rechecks_prefix_at_install() {
+    let mut tasks = JoinSet::new();
+    let fast = spec_upstream(&mut tasks, "fast upstream").await;
+    let slow = spec_upstream(&mut tasks, "slow upstream").await;
+    let mut fixture = test_fixture();
+    fixture.prefixes.short_prefix_enabled = true;
+    assert_eq!(compute_short_server_prefix("config-2", 0).unwrap(), "HwV");
+    let rival =
+        server(r#"{"server_id":"config-2","name":"slow","transport":"http","short_prefix":"HwV"}"#);
+    let stage = ConfigStage {
+        transport: Arc::new(ProxiedTransport(Arc::new(test_client()))),
+        staged: Mutex::default(),
+        rival: Mutex::new(Some((Arc::clone(&fixture.registry), rival))),
+    };
+    load_stage(&fixture, &stage, &spec_entry("fast", "config-129", &fast)).await;
+    load_stage(&fixture, &stage, &spec_entry("slow", "config-2", &slow)).await;
+    let prefixes = [("config-129", "o5V"), ("config-2", "HwV")];
+    publish_stage(&fixture, stage, &prefixes).await;
+    assert_eq!(reply_of(&fixture, "o5V-read").await, "fast upstream");
+    assert_eq!(reply_of(&fixture, "HwV-read").await, "slow upstream");
+    let owners = fixture.owners.read().unwrap();
+    assert_eq!(owners.mapping["o5V-read"], "o5V");
+    assert_eq!(owners.mapping["HwV-read"], "HwV");
+    drop(owners);
     tasks.shutdown().await;
 }

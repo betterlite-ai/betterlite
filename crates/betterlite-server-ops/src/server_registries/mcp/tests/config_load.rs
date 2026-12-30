@@ -637,3 +637,41 @@ async fn config_discovers_once() {
     assert_eq!(probes.load(Ordering::SeqCst), 1);
     tasks.shutdown().await;
 }
+
+#[tokio::test]
+async fn database_row_keeps_discovery() {
+    let mut live = registry(&config());
+    live.parts.spec_fetcher.validation = false;
+    let mut tasks = JoinSet::new();
+    let (provider, probes) = upstream(&mut tasks, "no metadata").await;
+    let spec = delayed_document(&mut tasks, Document::OpenApi).await;
+    let pending = &spec.url;
+    let tool = format!("{provider}/tool");
+    // Both point at one provider, so a config entry that shadows the row would probe it again.
+    let servers = serde_json::from_str(&format!(r#"{{
+        "docs":{{"server_id":"docs-id","transport":"http","url":"https://docs.test","spec_path":"{pending}"}},
+        "shadowed":{{"server_id":"github-id","transport":"http","url":"{tool}","auth_type":"oauth2","oauth2_flow":"authorization_code"}}
+    }}"#)).unwrap();
+    let mut row = server_row(&tool);
+    row.auth_type = Some(MCPAuth::Oauth2);
+    let admin = async {
+        spec.started.notified().await;
+        live.add(&row).await.unwrap();
+        drain(&live).await;
+        assert_eq!(probes.load(Ordering::SeqCst), 1);
+        spec.resume.notify_one();
+    };
+    let (result, ()) = Box::pin(timeout(Duration::from_secs(10), async {
+        tokio::join!(live.load_servers_from_config(&servers, None), admin)
+    }))
+    .await
+    .unwrap();
+    assert!(matches!(
+        result,
+        Err(McpRegistryError::Config(ConfigError::CollisionDatabase { server_id, .. })) if server_id == "github-id"
+    ));
+    drain(&live).await;
+    assert_eq!(probes.load(Ordering::SeqCst), 1);
+    assert_server_name(&live, "github-id", "github").await;
+    tasks.shutdown().await;
+}
