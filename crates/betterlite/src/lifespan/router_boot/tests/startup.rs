@@ -105,7 +105,7 @@ fn assert_access_window_info(spec: &DeploymentSpec) {
 
 #[test]
 fn loader_metadata_survives_router_installation() {
-    let source = "model_list:\n  - model_name: private-gpt\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      team_id: team-a\n      team_public_model_name: team-private\n      access_groups:\n        - group-a\n      access_windows:\n        - start: \"09:00\"\n          end: \"17:00\"\n          timezone: UTC\n          team_ids:\n            - team-a\n";
+    let source = "model_list:\n  - model_name: private-gpt\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      max_input_tokens: 200000\n      max_output_tokens: 64000\n      team_id: team-a\n      team_public_model_name: team-private\n      access_groups:\n        - group-a\n      access_windows:\n        - start: \"09:00\"\n          end: \"17:00\"\n          timezone: UTC\n          team_ids:\n            - team-a\n";
     let env = BootEnv::new(environment(&[]));
     let mut config = config_from(source);
     run_without_cache(&env, &mut config).expect("the router installs");
@@ -113,6 +113,14 @@ fn loader_metadata_survives_router_installation() {
     let snapshot = router.catalog_snapshot();
     assert_eq!(snapshot.models.len(), 1);
     let spec = &snapshot.models[0];
+    assert_eq!(
+        spec.model_info["max_input_tokens"],
+        Json::Number(Number::from(200_000_i64))
+    );
+    assert_eq!(
+        spec.model_info["max_output_tokens"],
+        Json::Number(Number::from(64_000_i64))
+    );
     assert_team_metadata(spec, &snapshot);
     assert_access_window_info(spec);
 }
