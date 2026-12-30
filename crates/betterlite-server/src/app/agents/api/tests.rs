@@ -540,6 +540,8 @@ async fn a_settings_save_between_the_edit_and_the_save_survives() {
 }
 
 const OWNED_LIST: &str = r#"{"public_agent_groups":["agent-1"]}"#;
+// a file value the routes' ["agent-1"] differs from, so the save changes a key the file owns
+const OTHER_OWNED_LIST: &str = r#"{"public_agent_groups":["agent-9"]}"#;
 
 // a reload that finds the YAML file setting these litellm_settings keys, as get_config does after the file changed
 struct ReloadedOwnership {
@@ -614,7 +616,7 @@ async fn both_make_public_routes_answer_400_for_a_list_the_file_owns(
     #[case] body: Option<&str>,
 ) {
     let (fixture, pool) = database().await;
-    let state = reloading_state(pool.clone(), OWNED_LIST).await;
+    let state = reloading_state(pool.clone(), OTHER_OWNED_LIST).await;
     let agent: PolicyAgent = serde_json::from_str(POLICY_AGENT).unwrap();
     state.shared.agents.registry.register_agent(agent);
     let application = router(Arc::clone(&state), Router::new(), Router::new());

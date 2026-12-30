@@ -15,4 +15,7 @@ deviations:
   - what: Saving the YAML file refuses a result over MAX_CONFIG_BYTES (10 MiB) and leaves the file as it was. LiteLLM writes any size.
     why: betterlite refuses to start from a config file over that limit, so writing it would report success and leave a proxy that cannot restart.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5587-L5588
+  - what: Without store_model_in_db, a make_public file save and a public_mcp_servers file save hold the live config lock from their read of the file to their write, so two saves at once keep both lists. LiteLLM reads the config, awaits, then writes it back, so a second save in between is lost.
+    why: Both requests answer success, so a lost list is silent data loss. Serializing the two writers keeps every answer the same and only orders the writes.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L1194-L1209
 kept_bugs: []
