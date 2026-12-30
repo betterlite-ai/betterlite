@@ -333,7 +333,7 @@ const SEARCH_USAGE: &str = r#""server_tool_use":{"web_search_requests":2}"#;
 #[case::fast("claude-opus-4-8", r#""speed":"fast""#, 105, 5)]
 #[case::standard("claude-opus-4-8", r#""speed":"standard""#, 525, 6)]
 #[case::search("claude-sonnet-4-5", SEARCH_USAGE, 20_315, 6)]
-#[case::google_search("gemini-2.5-flash", SEARCH_USAGE, 350_325, 7)]
+#[case::google_search_fallback("gemini-2.5-flash", r#""prompt_tokens_details":{"web_search_requests":0},"server_tool_use":{"web_search_requests":2}"#, 350_325, 7)]
 #[case::google_maps("gemini-2.5-flash", MAPS, 250_325, 7)]
 #[case::per_query("gemini-3-flash-preview", BOTH, 56_053, 6)]
 #[tokio::test]
