@@ -942,16 +942,10 @@ fn prefetched_promotion_follows_request_order() {
 
 #[tokio::test]
 async fn configured_reservation_capacity_spans_requests() {
-    let lookup = BTreeMap::from([
-        (
-            "DEFAULT_MAX_REDIS_BATCH_CACHE_SIZE".to_owned(),
-            "2".to_owned(),
-        ),
-        (
-            "DEFAULT_COOLDOWN_REDIS_READ_INTERVAL_SECONDS".to_owned(),
-            "10".to_owned(),
-        ),
-    ]);
+    let size = ("DEFAULT_MAX_REDIS_BATCH_CACHE_SIZE", "2");
+    let interval = ("DEFAULT_COOLDOWN_REDIS_READ_INTERVAL_SECONDS", "10");
+    let lookup =
+        BTreeMap::from([size, interval].map(|(name, value)| (name.to_owned(), value.to_owned())));
     let config = ConfigLoader { lookup }.load("{}").unwrap();
     let settings = cooldown_settings(&config.sections.cooldown_state, 5.0_f64);
     let server = FakeRedis::try_start().await.unwrap();
