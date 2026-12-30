@@ -13,12 +13,12 @@ from litellm.exceptions import BadRequestError as ReferenceBadRequest
 from opentelemetry.trace import INVALID_SPAN_CONTEXT, NonRecordingSpan
 from pydantic import BaseModel, Field, JsonValue, TypeAdapter
 from test_model_info import REFERENCE_COST
-from test_router_calls import PROMPT, hidden
+from test_router_calls import PROMPT, Answer, hidden
 from test_router_catalog import LATENCY, MODELS, PARAMS, POOL, REFERENCE, AuthBucket, Peer
 
 import betterlite
 from betterlite import Router
-from betterlite._completion.arguments import JSON_OBJECT
+from betterlite._completion.arguments import JSON_OBJECT, CallValue, response_format_value
 from betterlite._router.settings import CallbackLists
 from betterlite.exceptions import BadRequestError
 from betterlite.types import router as catalog
@@ -354,9 +354,8 @@ class TestCatalog:
                 latency.update_settings(routing_groups=groups)
             self.assert_latency(20)
 
-    @pytest.mark.parametrize("strategy", [
-        "simple-shuffle", "least-busy", "cost-based-routing", "provider-budget-routing",
-    ])
+    @pytest.mark.parametrize("strategy", ["simple-shuffle", "least-busy", "cost-based-routing",
+                                          "provider-budget-routing"])
     def test_settings_switch_selector(self, latency: Router | Peer, strategy: str) -> None:
         latency.update_settings(routing_strategy=strategy, routing_strategy_args=None)
         assert latency.get_settings()["routing_strategy"] == strategy
@@ -639,9 +638,10 @@ PROD: Final = "production"
 NICK: Final[Row] = {"nick": "red"}
 EXPANDED: Final[Row] = {**PARAMS, "organization": ["east", "west"], "aws_session_tags": []}
 
-def entry(name: str, *extra: str, model: str = cases.GPT, **info: JsonValue) -> Row:
+def entry(name: str, *extra: str, model: str = cases.GPT, restricted: bool = True,
+          **info: JsonValue) -> Row:
     return {"model_name": name, "litellm_params": {**PARAMS, "model": model},
-            "model_info": {ENV: ["development", *extra], **info}}
+            "model_info": {ENV: ["development", *extra], **info} if restricted else info}
 
 class Patterns(BaseModel):
     patterns: dict[str, list[Row]]
@@ -710,22 +710,30 @@ class TestMetadata:
         assert (first[ENV], last[ENV]) == (["development"], ["development", PROD])
         assert self.listed()[:2] == self.listed("nick") == [first, last]
         assert self.indexed(str(last["id"]))[0].model_info.model_dump(exclude_none=True) == last
-        for target in pair:
-            assert target.delete_deployment("other") is not None
+        assert all(target.delete_deployment("other") is not None for target in pair)
         assert self.listed()[:2] == self.listed("nick") == [first, last]
         assert self.indexed(str(last["id"]))[0].model_info.model_dump(exclude_none=True) == last
 
     def test_settings_tag_ids(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("ROUTER_MODEL", cases.MINI)
-        tags = catalog.CredentialLiteLLMParams(aws_session_tags=({"Key": "env", "Value": "dev"},))
+        params = catalog.LiteLLM_Params.model_validate(PARAMS)
+        params.aws_session_tags = ({"Key": "env", "Value": "dev"},)
         rows = (("json", cases.MINI), ("python", cases.MINI), ("python", "os.environ/ROUTER_MODEL"))
-        for target in self.load(self.blue):
-            target.set_model_list([Row(model_name="blue", litellm_params={**PARAMS, "model": model,
-                **tags.model_dump(mode=mode, exclude_none=True)}) for mode, model in rows])
+        for target in (pair := self.load(self.blue)):
+            target.set_model_list([Row(model_name="blue", litellm_params={**params.model_dump(
+                mode=mode, exclude_unset=True), "model": model}) for mode, model in rows])
         as_list, direct, indirect = self.listed()
         assert as_list["id"] != direct["id"] == indirect["id"]
         self.indexed(str(as_list["id"]))
         self.indexed(str(direct["id"]))
+        for target in pair:
+            target.set_model_list([Row(model_name="blue", litellm_params=params.model_copy(
+                update=dict[str, CallValue](response_format=fmt)).model_dump(exclude_unset=True))
+                for fmt in (Answer, response_format_value(Answer))])
+        first, second = ids = self.peer.get_model_ids()
+        assert first != second
+        assert self.router.get_model_ids() == ids
+        assert all(target.get_deployment(key) is not None for target in pair for key in ids)
 
     @pytest.mark.parametrize("lookup", ["nick", "team", "group"])
     def test_settings_shared_id(self, lookup: str) -> None:
@@ -748,8 +756,7 @@ class TestMetadata:
 
     @pytest.mark.parametrize(("pattern", "model", "result"), [
         ("blue-*", "openai/*", "openai/chat"), ("*-*", "openai/*/*", "openai/blue/chat"),
-        ("*-*", "openai/*", "blue-chat"), ("blue-*", cases.GPT, cases.GPT),
-    ])
+        ("*-*", "openai/*", "blue-chat"), ("blue-*", cases.GPT, cases.GPT)])
     def test_pattern_source(self, pattern: str, model: str, result: str) -> None:
         self.load(entry("red-*", id="dev"), entry(pattern, PROD, id="dev", model=model))
         before = deepcopy(self.router.model_list)
@@ -779,13 +786,12 @@ class TestMetadata:
     @pytest.mark.parametrize(("base", "best"), [("**", "gpt-*"), ("gpt-*", "g**")])
     def test_pattern_edits(self, base: str, best: str) -> None:
         broad = entry(f"openai/{base}", id="b", team_id="west", team_public_model_name="public")
-        self.load(self.red, broad)
+        pair = self.load(self.red, broad)
         for team in ("east", "west"):
             row = entry(f"openai/{best}", PROD, id="dev", team_id=team, team_public_model_name="h*")
             self.upsert(row, changed=True)
             assert self.listed("gpt-4o") == self.listed("hit", team) == self.listed()[1:]
-        for target in (self.router, self.peer):
-            assert target.delete_deployment("dev") is not None
+        assert all(target.delete_deployment("dev") is not None for target in pair)
         assert self.listed("gpt-4o") == self.listed() == self.listed(f"openai/{base}")
 
     @pytest.mark.parametrize("reverse", [False, True])
@@ -793,9 +799,8 @@ class TestMetadata:
     def test_group_member_order(self, group: catalog.RoutingGroup, *, reverse: bool) -> None:
         outer: Row = {**POOL.model_dump(), "group_name": "outer", "models": ["pool"]}
         groups: list[JsonValue] = [outer, group.model_dump()]
-        self.load(entry("red", id="dev", access_groups=["staff"]),
-                  routing_groups=groups[::-1] if reverse else groups,
-                  model_group_alias={"nick": "pool"})
+        self.load(entry("red", id="dev", access_groups=["staff"]), routing_groups=(
+            groups[::-1] if reverse else groups), model_group_alias={"nick": "pool"})
         nick, pool, red = self.listed()
         assert self.listed("outer") == []
         assert red.pop("access_groups") == ["staff"]
@@ -899,11 +904,9 @@ class TestMetadata:
 
     @pytest.mark.parametrize("remove", [False, True])
     def test_settings_env_upsert(self, shadowed: list[Row], *, remove: bool) -> None:
-        plain: Row = {**self.red, "model_info": {"id": "r"}}
-        self.upsert(plain if remove else entry("red", id="r"), changed=remove)
-        assert (ENV in self.indexed("r")[0].model_info.model_dump()) != remove
+        self.upsert(entry("red", id="r", restricted=not remove), changed=remove)
         (alias,) = self.listed("pool")
-        assert (ENV in alias) != remove
+        assert (ENV in self.indexed("r")[0].model_info.model_dump()) == (ENV in alias) != remove
         assert self.listed() == ([alias, alias] if remove else shadowed)
 
     @pytest.mark.parametrize("name", ["red", "red-*"])
@@ -927,8 +930,7 @@ class TestMetadata:
             for target in (router, reference):
                 target.set_model_list([deepcopy({**data, "litellm_params": params})])
         else:
-            removed = router.delete_deployment("dev")
-            assert removed is not None
+            assert (removed := router.delete_deployment("dev")) is not None
             assert removed.model_dump(exclude_none=True) == reference.delete_deployment("dev")
             assert router.add_deployment(new) is not None
             assert reference.add_deployment(MODELS.Deployment(**data)) is not None
@@ -944,10 +946,8 @@ class TestMetadata:
         assert router.model_list is public == reference.model_list == before
         assert router.get_model_names() == reference.get_model_names() == ["red", "blue"]
         name = "green" if field == "name" else "red"
-        row = entry(name, id="dev", model=cases.MINI if field == "params" else cases.GPT)
-        if field == "restriction":
-            row["model_info"] = {"id": "dev"}
-        self.upsert(row, changed=True)
+        self.upsert(entry(name, id="dev", model=cases.MINI if field == "params" else cases.GPT,
+                          restricted=field != "restriction"), changed=True)
         cases.compare_catalog(router, reference)
         assert router.get_model_names() == ["blue", name]
         assert (ENV in router.model_list[-1]["model_info"]) == (field != "restriction")

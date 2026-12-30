@@ -67,11 +67,8 @@ def _winning_rows(index: PatternIndex, name: str) -> list[CatalogRow]:
     return []
 
 def _drop_patterns(index: PatternIndex, key: str) -> None:
-    index.patterns = {
-        pattern: kept
-        for pattern, rows in index.patterns.items()
-        if (kept := [row for row in rows if row["model_info"]["id"] != key])
-    }
+    index.patterns = {pattern: kept for pattern, rows in index.patterns.items()
+                      if (kept := [row for row in rows if row["model_info"]["id"] != key])}
 
 def _restore(rows: _Rows, sources: list[CatalogRow]) -> None:
     for row, source in zip(rows, sources, strict=True):
@@ -86,30 +83,36 @@ def _restore(rows: _Rows, sources: list[CatalogRow]) -> None:
 
 def _list_payload(entries: list[Mapping[str, CallValue]]) -> tuple[str, _TagQueues]:
     tags: _TagQueues = defaultdict(deque)
-    tagged: dict[int, tuple[str, CallValue]] = {}
+    tagged: dict[int, _ListRow] = {}
     for position, entry in enumerate(entries):
-        params = (source := _ListRow.model_validate(entry)).litellm_params
-        if (value := params.get(_TAGS)) is None:
+        source = _ListRow.model_validate(entry)
+        if (value := source.litellm_params.get(_TAGS)) is None:
             continue
-        tagged[position] = source.model_name, value
-        field: dict[str, CallValue] = {_TAGS: value}
-        creds = CredentialLiteLLMParams.model_validate(field)
+        tagged[position] = source
+        creds = CredentialLiteLLMParams.model_validate(dict[str, CallValue](aws_session_tags=value))
         saved = tags[source.model_name, source.environments]
         match source.organization:
             case list() as names:
                 saved.extend(creds.model_dump()[_TAGS] for _name in names)
             case str() | None:
                 saved.append(creds.model_dump()[_TAGS])
-        wire: dict[str, CallValue] = {**params, _TAGS: creds.model_dump(mode="json")[_TAGS]}
+        wire = {**source.litellm_params, _TAGS: creds.model_dump(mode="json")[_TAGS]}
         entries[position] = {**entry, "litellm_params": wire}
     text = settings.settings_text(inspect.Signature(), model_list=entries)
     incoming = _ROWS.validate_python(JSON_OBJECT.validate_json(text)["model_list"])
-    for position, (name, value) in tagged.items():
+    for position, source in tagged.items():
         raw = (item := incoming[position]).get("model_info")
         info: dict[str, JsonValue] = {} if raw is None else JSON_OBJECT.validate_python(raw)
         if "id" not in info:
-            resolved = {**JSON_OBJECT.validate_python(item["litellm_params"]), _TAGS: value}
-            item["model_info"] = {**info, "id": settings.deployment_id(name, resolved)}
+            wire_params = JSON_OBJECT.validate_python(item["litellm_params"])
+            resolved = dict(source.litellm_params)
+            for key, param in source.litellm_params.items():
+                match key, param:
+                    case str(), str() as ref if ref.startswith("os.environ/"):
+                        resolved[key] = wire_params[key]
+                    case object():
+                        pass
+            item["model_info"] = {**info, "id": settings.deployment_id(source.model_name, resolved)}
     return json.dumps(incoming), tags
 
 class RouterDeployments:
@@ -204,9 +207,8 @@ class RouterDeployments:
         self.get_model_list()
 
     def get_deployment(self, model_id: str) -> Deployment | None:
-        if (index := self.model_id_to_deployment_index_map.get(model_id)) is None:
-            return None
-        return Deployment.model_validate(deepcopy(self.model_list[index]))
+        pos = self.model_id_to_deployment_index_map.get(model_id)
+        return None if pos is None else Deployment.model_validate(deepcopy(self.model_list[pos]))
 
     def upsert_deployment(self, deployment: Deployment) -> Deployment | None:
         key = deployment.model_info.id
@@ -231,10 +233,8 @@ class RouterDeployments:
         return _Aliases() if aliases is None else aliases
 
     def _listing_sources(self, aliases: _Aliases) -> tuple[_Sources, _Sources]:
-        named = {
-            key: [self.model_list[index] for index in indices]
-            for key, indices in self.model_name_to_deployment_indices.items()
-        }
+        named = {key: [self.model_list[index] for index in indices]
+                 for key, indices in self.model_name_to_deployment_indices.items()}
         settings_view = JSON_OBJECT.validate_json(self._snapshot())
         groups = _GROUPS.validate_python(settings_view["routing_groups"])
         group_rows = {
