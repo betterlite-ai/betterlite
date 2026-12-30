@@ -1,15 +1,15 @@
+use std::future::{Future, ready};
 use std::mem;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_context::bedrock_model::get_bedrock_base_model;
-use betterlite_models::catalog::ModelCatalog;
-use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_registration::error::RegistrationWarning;
 use betterlite_models::model_registration::{
     JsonObject, ModelInfoLookup, ModelRegistry, RegistrationEnvironment,
 };
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_models::source::CatalogSnapshot;
+use betterlite_models::{catalog::ModelCatalog, model_catalog_keys::ModelCostKeys};
 use betterlite_router::catalog_updates::admission::{admit_provider, normalize};
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::catalog_updates::error::CatalogError;
@@ -64,19 +64,19 @@ struct Registration<'call, 'router> {
 }
 
 impl ModelInfoLookup for Registration<'_, '_> {
-    async fn get_model_info(
+    fn get_model_info(
         &self,
         model: &str,
-        costs: &JsonObject,
+        model_cost: &JsonObject,
         keys: &mut ModelCostKeys,
-    ) -> Option<JsonObject> {
+    ) -> impl Future<Output = Option<JsonObject>> + Send {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let lookup = RouterModelInfo {
             resolution: &state.0.resolution(model, None),
             ..*self.lookup
         };
-        let read = lookup.get_model_info(model, costs, keys);
-        read.now_or_never().flatten()
+        let read = lookup.get_model_info(model, model_cost, keys);
+        ready(read.now_or_never().flatten())
     }
 
     fn clear_caches(&self) {
