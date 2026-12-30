@@ -44,7 +44,7 @@ pub(crate) struct Request {
     pub(crate) messages: Vec<Json>,
     pub(crate) params: IndexMap<String, JsonValue>,
     pub(crate) stream: bool,
-    pub(crate) supplied_headers: Option<Headers>,
+    pub(crate) supplied_headers: Headers,
 }
 
 pub(crate) async fn execute(
@@ -67,7 +67,7 @@ pub(crate) async fn execute(
     let entries = chat_request
         .supplied_header_entries()
         .map_err(supplied_error)?;
-    let supplied_headers = Some(live_credentials::caller_headers(entries));
+    let supplied_headers = live_credentials::caller_headers(entries)?;
     let request = Request {
         messages,
         params: fields.params,
@@ -153,7 +153,7 @@ async fn mapped_request<'call>(
             environment: &mut capabilities,
             catalogs: &catalogs,
             model: &deployment.model,
-            supplied_headers: supplied_headers.as_ref(),
+            supplied_headers: Some(&supplied_headers),
         };
         map(&mut sources, params, stream).await?
     };

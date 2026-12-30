@@ -8,6 +8,7 @@ use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::live::error::SecretTextError;
 use secrecy::{ExposeSecret as _, SecretString};
 
+use self::error::CallerHeaderError;
 use crate::anthropic_dispatch::base::{
     API_BASE_VARIABLE, API_KEY_VARIABLE, BASE_URL_VARIABLE, Environment, Globals, Surface,
     resolve_base,
@@ -16,6 +17,8 @@ use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use crate::operation::OperationError;
 use crate::prepared::deployment::Deployment;
 use crate::provider::credentials::read_failure;
+
+pub(crate) mod error;
 
 const DISABLE_SUFFIX_VARIABLE: &str = "LITELLM_ANTHROPIC_DISABLE_URL_SUFFIX";
 const FALLBACK_VARIABLES: &str = "ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN";
@@ -124,19 +127,26 @@ fn oauth_bearer(headers: &BTreeMap<String, SecretString>) -> bool {
         .is_some_and(|(_, value)| value.expose_secret().starts_with(&oauth))
 }
 
-// LiteLLM's OAuth check and its handler read the first authorization in any casing, and the outbound map keeps one value per name
-pub(crate) fn caller_headers(entries: HeaderEntries) -> Headers {
-    let mut headers = Headers::new();
-    for (name, value) in entries {
-        let repeated = name.eq_ignore_ascii_case(AUTHORIZATION)
-            && headers
-                .keys()
-                .any(|known| known.eq_ignore_ascii_case(AUTHORIZATION));
-        if !repeated {
-            headers.insert(name, value);
-        }
+// an OAuth first authorization replaces every casing, as optionally_handle_anthropic_oauth does; plain ones would all go upstream
+pub(crate) fn caller_headers(entries: HeaderEntries) -> Result<Headers, CallerHeaderError> {
+    let oauth = format!("Bearer {OAUTH_TOKEN_PREFIX}");
+    let mut authorizations = entries
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case(AUTHORIZATION))
+        .map(|(_, value)| value.clone());
+    let first = authorizations.next();
+    if authorizations.next().is_none() {
+        return Ok(entries.into_iter().collect());
     }
-    headers
+    let Some(bearer) = first.filter(|value| value.starts_with(&oauth)) else {
+        return Err(CallerHeaderError::RepeatedAuthorization);
+    };
+    let mut headers: Headers = entries
+        .into_iter()
+        .filter(|(name, _)| !name.eq_ignore_ascii_case(AUTHORIZATION))
+        .collect();
+    headers.insert(AUTHORIZATION.to_owned(), bearer);
+    Ok(headers)
 }
 
 async fn suffix_disabled(secrets: &LiveSecrets) -> Result<bool, OperationError> {

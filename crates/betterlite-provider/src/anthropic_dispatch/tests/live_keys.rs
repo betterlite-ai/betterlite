@@ -160,10 +160,10 @@ async fn live_boolean_api_base_answers_an_error_naming_it() {
 #[tokio::test]
 async fn live_manager_key_fills_an_unset_stage_one_key() {
     let mut live = live_harness(&[API_KEY, AUTH_TOKEN], 2).await;
-    let mut answers = live.reader.answers.lock().unwrap();
-    answers.insert(API_KEY.to_owned(), "vault-first".to_owned());
-    answers.insert(AUTH_TOKEN.to_owned(), "vault-token".to_owned());
-    drop(answers);
+    live.reader.answers.lock().unwrap().extend([
+        (API_KEY.to_owned(), "vault-first".to_owned()),
+        (AUTH_TOKEN.to_owned(), "vault-token".to_owned()),
+    ]);
     let base = live.harness.base.clone();
     live.environment
         .lock()
@@ -237,10 +237,10 @@ async fn live_auth_token_is_asked_only_past_an_unset_key() {
 #[tokio::test]
 async fn live_empty_manager_key_is_sent_and_the_token_stays_unasked() {
     let mut live = live_harness(&[API_KEY, AUTH_TOKEN], 1).await;
-    let mut answers = live.reader.answers.lock().unwrap();
-    answers.insert(API_KEY.to_owned(), String::new());
-    answers.insert(AUTH_TOKEN.to_owned(), "vault-token".to_owned());
-    drop(answers);
+    live.reader.answers.lock().unwrap().extend([
+        (API_KEY.to_owned(), String::new()),
+        (AUTH_TOKEN.to_owned(), "vault-token".to_owned()),
+    ]);
     let base = live.harness.base.clone();
     live.environment
         .lock()
@@ -271,10 +271,10 @@ async fn live_no_key_and_no_token_is_the_missing_key_error() {
 #[tokio::test]
 async fn live_litellm_api_key_leaves_both_names_unasked() {
     let mut live = live_harness(&[API_KEY, AUTH_TOKEN], 1).await;
-    let mut answers = live.reader.answers.lock().unwrap();
-    answers.insert(API_KEY.to_owned(), "vault-key".to_owned());
-    answers.insert(AUTH_TOKEN.to_owned(), "vault-token".to_owned());
-    drop(answers);
+    live.reader.answers.lock().unwrap().extend([
+        (API_KEY.to_owned(), "vault-key".to_owned()),
+        (AUTH_TOKEN.to_owned(), "vault-token".to_owned()),
+    ]);
     let runtime = live.harness.deployment.anthropic.as_mut().unwrap();
     Arc::get_mut(runtime).unwrap().bases.globals.api_key = Some(SecretString::from("sk-global"));
     let base = live.harness.base.clone();
@@ -320,36 +320,57 @@ async fn live_caller_authorization_decides_the_manager_read(
     assert_eq!(*live.reader.reads.lock().unwrap(), reads);
 }
 
-// headers then extra_headers, in the order LiteLLM merges them; the first authorization in any casing decides
+// headers then extra_headers, in the order LiteLLM merges them, each carrying authorization under its own casing
+fn two_casings(first_name: &str, first: &str, second_name: &str, second: &str) -> String {
+    format!(
+        r#"{{"model":"claude-3-haiku-20240307","messages":[{{"role":"user","content":"hi"}}],"headers":{{"{first_name}":"{first}"}},"extra_headers":{{"{second_name}":"{second}"}}}}"#
+    )
+}
+
+// optionally_handle_anthropic_oauth pops every casing and sends the first OAuth bearer alone
 #[rstest]
-#[case::oauth_first(OAUTH, PLAIN, &[], None)]
-#[case::plain_first(PLAIN, OAUTH, &[API_KEY], Some("vault-key"))]
+#[case::lower_first("authorization", "Authorization")]
+#[case::upper_first("Authorization", "authorization")]
 #[tokio::test]
-async fn live_first_authorization_in_any_casing_decides(
-    #[case] first: &str,
-    #[case] second: &str,
-    #[case] reads: &[&str],
-    #[case] api_key: Option<&str>,
+async fn live_an_oauth_first_authorization_replaces_every_casing(
+    #[case] first_name: &str,
+    #[case] second_name: &str,
 ) {
     let mut live = live_harness(&[API_KEY], 1).await;
-    live.reader
-        .answers
-        .lock()
-        .unwrap()
-        .insert(API_KEY.to_owned(), "vault-key".to_owned());
     let base = live.harness.base.clone();
     live.environment
         .lock()
         .await
         .insert(API_BASE.to_owned(), base);
-    let body = format!(
-        r#"{{"model":"claude-3-haiku-20240307","messages":[{{"role":"user","content":"hi"}}],"headers":{{"authorization":"{first}"}},"extra_headers":{{"Authorization":"{second}"}}}}"#
-    );
+    let body = two_casings(first_name, OAUTH, second_name, PLAIN);
     support::complete(&live.harness, support::chat(&body))
         .await
         .unwrap();
     let requests = live.harness.requests().await;
-    assert_eq!(requests[0].header("authorization"), Some(first));
-    assert_eq!(requests[0].header("x-api-key"), api_key);
-    assert_eq!(*live.reader.reads.lock().unwrap(), reads);
+    assert_eq!(requests[0].header("authorization"), Some(OAUTH));
+    assert_eq!(requests[0].header("x-api-key"), None);
+    assert!(live.reader.reads.lock().unwrap().is_empty());
+}
+
+// LiteLLM would send both plain values upstream, and one header map carries one, so the call is refused naming the header
+#[rstest]
+#[case::lower_first("authorization", "Authorization")]
+#[case::upper_first("Authorization", "authorization")]
+#[tokio::test]
+async fn live_a_plain_first_authorization_beside_another_casing_is_refused(
+    #[case] first_name: &str,
+    #[case] second_name: &str,
+) {
+    let live = live_harness(&[API_KEY], 0).await;
+    let body = two_casings(first_name, PLAIN, second_name, OAUTH);
+    let Err(OperationError::Provider { response }) =
+        support::complete(&live.harness, support::chat(&body)).await
+    else {
+        panic!("two authorization casings behind a plain bearer are refused");
+    };
+    assert_eq!(response.status, 400);
+    let message = String::from_utf8(response.body).unwrap();
+    assert!(message.contains("Authorization"), "{message}");
+    assert!(!message.contains("plain-token"), "{message}");
+    assert!(live.reader.reads.lock().unwrap().is_empty());
 }
