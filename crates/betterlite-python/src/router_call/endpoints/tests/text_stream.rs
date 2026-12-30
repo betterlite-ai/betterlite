@@ -169,14 +169,15 @@ async fn endpoint_direct_text_stream(
         server.address
     );
     let request = serde_json::from_str(&args).unwrap();
-    let answer = direct_text(&session, request).await;
+    let answer = direct_text(&session, request).await.unwrap();
+    let (chunks, error) = collect_direct(&session, answer).await;
     let upstream = server.finish().unwrap();
-    let TextAnswer::Chunks { chunks, error, .. } = answer.unwrap() else {
-        panic!("direct stream returned a buffered answer");
-    };
     if failed.is_some() {
         assert!(chunks.is_empty());
-        assert_eq!(error.unwrap().status_code, failed);
+        let failure = error.unwrap();
+        assert_eq!(failure.status_code, failed);
+        let sdk = asynchronous && failed == Some(400);
+        assert_eq!(failure.sdk_body.is_some(), sdk);
         return;
     }
     let last = arguments(chunks.last().unwrap());

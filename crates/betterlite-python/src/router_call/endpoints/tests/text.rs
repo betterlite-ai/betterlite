@@ -1,6 +1,7 @@
 use super::provider::{convert, text_options, text_reply};
 use crate::moderation::convert::{NativeTextErrorPayload, TextCallWire};
 use crate::moderation::session::TextSession;
+use crate::moderation::text::{collect_stream, stream::Reader};
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_sdk::router_single_calls::support::JsonStream;
@@ -805,14 +806,27 @@ async fn endpoint_text_stream_open_wait(#[values(false, true)] asynchronous: boo
     let wire = RequestMap::from([("arguments".to_owned(), Json::Object(args))]);
     let request = convert(&wire).unwrap();
     let answer = direct_text(&session, request).await.unwrap();
+    let (chunks, error) = collect_direct(&session, answer).await;
     server.finish().unwrap();
-    let TextAnswer::Chunks { chunks, error, .. } = answer else {
-        panic!("expected streamed text")
-    };
     assert_eq!(error.map(|payload| payload.message), None);
     let mut items = chunks.iter();
     assert!(items.next().unwrap().contains(r#""content":"h""#));
     assert!(items.next().unwrap().contains(r#""content":"i""#));
+}
+
+async fn collect_direct(
+    session: &TextSession,
+    answer: TextAnswer,
+) -> (Vec<String>, Option<Box<NativeTextErrorPayload>>) {
+    let TextAnswer::Pending(pending) = answer else {
+        panic!("direct stream returned a buffered answer")
+    };
+    let (deployment, request) = *pending;
+    let reader = Reader::new(session, &deployment, request).unwrap();
+    let TextAnswer::Chunks { chunks, error, .. } = collect_stream(reader).await else {
+        panic!("missing chunks wire")
+    };
+    (chunks, error)
 }
 
 // A blocking stream's opening failure comes back inside the chunks wire.

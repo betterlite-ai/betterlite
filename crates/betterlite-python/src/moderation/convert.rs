@@ -1,11 +1,14 @@
+use super::error::CallFailure;
 use betterlite_error::error::{ErrorClass, class_message};
-use betterlite_error::openai::OpenaiSdkBody;
+use betterlite_http::proxy::outbound::text_headers;
 use betterlite_models::decisions::Json;
 use betterlite_openai::moderation_request::ModerationInput;
 use betterlite_openai::text_completion_execution::http::headers::{ExtraHeaders, ScopedHeaders};
 use betterlite_openai::text_completion_execution::request::{accepts, prepared::PreparedOptions};
 use betterlite_openai::text_completion_request::{CompletionPrompt, CompletionRequest};
 use betterlite_sdk::call_wrapper::error::{class_name, class_status};
+use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
+use http::HeaderMap;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
@@ -136,16 +139,56 @@ pub(crate) struct NativeTextErrorPayload {
     pub(crate) model: Option<String>,
     pub(crate) headers: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) sdk_body: Option<OpenaiSdkBody>,
+    pub(crate) sdk_body: Option<IndexMap<String, Json>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) body: Option<OpenaiSdkBody>,
+    pub(crate) body: Option<Json>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) response_content: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) response_headers: Option<IndexMap<String, String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) provider_headers: Option<Vec<(String, String)>>,
 }
 
+impl From<CallFailure> for Box<NativeTextErrorPayload> {
+    fn from(error: CallFailure) -> Self {
+        Self::new(NativeTextErrorPayload::from_class(&error.0))
+    }
+}
+
 impl NativeTextErrorPayload {
+    pub(super) fn set_headers(&mut self, headers: &HeaderMap) {
+        if headers.is_empty() {
+            return;
+        }
+        self.response_headers = Some(ResponseHeaders::from(headers).0);
+        self.provider_headers = Some(text_headers(headers));
+    }
+
+    pub(super) fn set_body(&mut self, class: &ErrorClass, content: String) {
+        use ErrorClass::{
+            Authentication, BadRequest, ContentPolicyViolation, InternalServer, NotFound, RateLimit,
+        };
+        let sdk = matches!(class, BadRequest(_) | ContentPolicyViolation(_));
+        if sdk || matches!(class, RateLimit(_) | InternalServer(_)) {
+            let mut body = serde_json::from_str(&content)
+                .unwrap_or_else(|_source| Json::Text(content.clone()));
+            if let Json::Object(fields) = &mut body
+                && let Some(inner) = fields.shift_remove("error")
+            {
+                body = inner;
+            }
+            if sdk && let Json::Object(fields) = body {
+                self.sdk_body = Some(fields);
+            } else {
+                self.body = Some(body);
+            }
+        }
+        if sdk || matches!(class, RateLimit(_) | Authentication(_) | NotFound(_)) {
+            self.response_content = Some(content);
+        }
+    }
+
     #[must_use]
     pub(crate) fn from_class(class: &ErrorClass) -> Self {
         let mut headers = BTreeMap::new();
@@ -162,6 +205,7 @@ impl NativeTextErrorPayload {
             headers,
             sdk_body: None,
             body: None,
+            response_content: None,
             response_headers: None,
             provider_headers: None,
         }

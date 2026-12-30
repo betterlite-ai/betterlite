@@ -2,7 +2,7 @@ use super::response_usage::ResponseTokens;
 use super::{Answer, GenericError, GenericOutcome, Json, convert, error::internal, relay::Relay};
 use crate::cost::engine::Engine;
 use crate::images::error::context;
-use crate::moderation::text::stream;
+use crate::moderation::text::{collect_stream, stream};
 use crate::moderation::{session::TextSession, text::StreamBudget};
 use async_trait::async_trait;
 use betterlite_config::api::responses_stream_primitives::loads_stream_duration_settings;
@@ -84,6 +84,7 @@ impl Errors {
                 (wrapped.message, code, None, headers)
             }
             TextCompletionFailure::Raw(SdkError::Status(details)) => {
+                let message = details.stream_message();
                 let headers = ResponseHeaders::from(&details.headers);
                 let body = ErrorBody {
                     kind: details.error_type,
@@ -92,7 +93,7 @@ impl Errors {
                     message: None,
                     error: None,
                 };
-                (details.message, details.status, Some(body), Some(headers))
+                (message, details.status, Some(body), Some(headers))
             }
             TextCompletionFailure::Raw(source) => (source.to_string(), None, None, None),
         };
@@ -167,9 +168,9 @@ pub(super) async fn open(
     output: Output,
 ) -> Answer {
     if !prepared.request.acompletion && !output.complete {
-        let answer = stream::open(session, deployment, prepared)
-            .await
+        let reader = stream::Reader::new(session, deployment, prepared)
             .map_err(|failure| GenericError::from(*failure.0))?;
+        let answer = collect_stream(reader).await;
         return Ok(GenericOutcome::Json(convert(&answer)?));
     }
     let errors = Errors {

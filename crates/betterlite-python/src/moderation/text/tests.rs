@@ -1,11 +1,12 @@
 #![cfg(test)]
 
-use super::stream::{caught, refused};
-use super::{TextAnswer, call};
+use super::stream::{Reader, caught, duration_error, refused};
+use super::{Output, StreamBudget, TextAnswer, call};
 use crate::moderation::convert::NativeTextErrorPayload;
-use crate::moderation::error::{CallFacts, CallFailure};
+use crate::moderation::error::{CallFacts, CallFailure, NativeTextError};
+use crate::moderation::register;
 use crate::moderation::session::TextSession;
-use betterlite_error::openai::OpenaiSdkBody;
+use betterlite_models::decisions::Json;
 use betterlite_openai::text_completion_transport::error::{
     ErrorSource, ErrorStatus, TextCompletionError, TextCompletionFailure,
 };
@@ -13,8 +14,12 @@ use betterlite_openai::text_completion_transport::logging::SecretHeaders;
 use betterlite_openai::text_completion_transport::sdk::{self, SdkError, StatusError};
 use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError;
 use betterlite_streaming::stream_chunk_shaping::StreamShapeError;
+use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
 use http::header::{RETRY_AFTER, WWW_AUTHENTICATE};
 use http::{HeaderMap, HeaderValue};
+use pyo3::prelude::*;
+use pyo3::types::PyList;
+use pyo3_async_runtimes::tokio::{into_future, run};
 use rstest::rstest;
 use std::collections::BTreeMap;
 use std::iter::once;
@@ -98,14 +103,10 @@ fn iteration_status(#[case] error: TextCompletionError, #[case] kind: &str, #[ca
 
 fn status_error(status: u16, message: &str) -> TextCompletionFailure {
     let retry = (RETRY_AFTER, HeaderValue::from_static("7"));
-    let details = StatusError {
-        status: Some(status),
-        message: message.to_owned(),
-        headers: once(retry).collect(),
-        error_type: Some("invalid_request_error".to_owned()),
-        param: Some("prompt".to_owned()),
-        code: Some("invalid_value".to_owned()),
-    };
+    let body = format!(
+        r#"{{"error":{{"message":"{message}","type":"vendor","param":"prompt","code":"invalid_value","metadata":{{"attempt":2}}}}}}"#
+    );
+    let details = StatusError::from_body(status, once(retry).collect(), body.as_bytes());
     TextCompletionFailure::Raw(SdkError::Status(Box::new(details)))
 }
 
@@ -183,20 +184,27 @@ fn open_payload(#[case] failure: TextCompletionFailure, #[case] body: Body) {
     let redactor = TextSession::build(r#"{"environment":{}}"#)
         .unwrap()
         .redactor;
-    let (_mapped, payload) = refused(failure, &NAMED, &redactor);
-    let fields = OpenaiSdkBody {
-        kind: Some("invalid_request_error".to_owned()),
-        param: Some("prompt".to_owned()),
-        code: Some("invalid_value".to_owned()),
+    let original = if let TextCompletionFailure::Raw(SdkError::Status(details)) = &failure {
+        Some(details.message.clone())
+    } else {
+        None
     };
-    assert_eq!(
-        payload.sdk_body.as_ref(),
-        (body == Body::Sdk).then_some(&fields)
-    );
-    assert_eq!(
-        payload.body.as_ref(),
-        (body == Body::Constructor).then_some(&fields)
-    );
+    let (_mapped, payload) = refused(failure, &NAMED, &redactor);
+    let sdk = payload.sdk_body.map(Json::Object);
+    assert_eq!(sdk.is_some(), body == Body::Sdk);
+    assert_eq!(payload.body.is_some(), body == Body::Constructor);
+    if let Some(content) = original {
+        let wrapped: Json = serde_json::from_str(&content).unwrap();
+        let Json::Object(mut fields) = wrapped else {
+            panic!("expected the provider response")
+        };
+        let expected = fields.shift_remove("error");
+        if body != Body::Absent {
+            assert_eq!(sdk.or(payload.body), expected);
+        }
+        let visible = payload.kind != "InternalServerError" && payload.kind != "APIError";
+        assert_eq!(payload.response_content, visible.then_some(content));
+    }
     let headers = payload.response_headers.unwrap();
     assert_eq!(headers.get("retry-after").map(String::as_str), Some("7"));
     if repeated {
@@ -258,10 +266,20 @@ async fn stream_time_limit(
         r#"{{"arguments":{{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat","api_base":"http://{address}/v1","stream":true,"timeout":{seconds},"acompletion":{asynchronous}}},"settings":{{"openai_key":"sk-test"}}}}"#
     );
     let answer = call(&session, serde_json::from_str(&wire).unwrap()).await;
-    let TextAnswer::Chunks { chunks, error, .. } = answer.unwrap() else {
+    let TextAnswer::Pending(pending) = answer.unwrap() else {
         panic!("the stream returned another answer");
     };
-    let failure = error.unwrap();
+    let (deployment, request) = *pending;
+    let mut reader = Reader::new(&session, &deployment, request).unwrap();
+    let mut chunks = Vec::new();
+    let failure = loop {
+        match reader.next_text().await {
+            Ok(Some(chunk)) => chunks.push(chunk),
+            Ok(None) => panic!("missing timeout"),
+            Err(error) => break error,
+        }
+    };
+    assert!(matches!(reader.next_text().await, Ok(None)));
     assert_eq!(chunks.is_empty(), head == BAD_HEAD);
     assert!(chunks.len() < 40);
     assert_eq!(
@@ -269,4 +287,182 @@ async fn stream_time_limit(
         ("Timeout", Some(408))
     );
     assert!(failure.message.contains(message), "{}", failure.message);
+}
+
+fn native_session(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+    let module = PyModule::new(py, "native")?;
+    register(&module)?;
+    let _stream = module.getattr("NativeTextStream")?;
+    module
+        .getattr("NativeTextSession")?
+        .call1((r#"{"environment":{}}"#,))
+}
+
+fn keyword_wire(asynchronous: bool) -> String {
+    format!(
+        r#"{{"arguments":{{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat","api_base":"http://127.0.0.1:1/v1","stream":true,"acompletion":{asynchronous},"max_completion_tokens":2,"allowed_openai_params":["max_completion_tokens"]}},"settings":{{"openai_key":"sk-test"}}}}"#
+    )
+}
+
+#[test]
+fn native_text_sync() {
+    Python::initialize();
+    Python::attach(|py| {
+        let session = native_session(py).unwrap();
+        let args = (keyword_wire(false), PyList::empty(py));
+        let stream = session.call_method1("text_completion", args).unwrap();
+        let model = stream
+            .getattr("model")
+            .unwrap()
+            .extract::<String>()
+            .unwrap();
+        assert_eq!(model, "text-completion-openai/gpt-3.5-turbo-instruct");
+        let error = stream.call_method0("next_chunk").unwrap_err();
+        assert!(error.is_instance_of::<NativeTextError>(py));
+        assert!(error.to_string().contains("InternalServerError"));
+        assert!(stream.call_method0("next_chunk").unwrap().is_none());
+    });
+}
+
+async fn async_stream(text: &str) -> PyResult<Py<PyAny>> {
+    let pending = Python::attach(|py| {
+        let session = native_session(py)?;
+        into_future(session.call_method1("atext_completion", (text, PyList::empty(py)))?)
+    })?;
+    pending.await
+}
+
+async fn stream_method(stream: &Py<PyAny>, method: &str) -> PyResult<Py<PyAny>> {
+    let call = Python::attach(|py| into_future(stream.bind(py).call_method0(method)?))?;
+    call.await
+}
+
+#[test]
+fn native_text_async() {
+    Python::initialize();
+    let operation = async {
+        let wire = keyword_wire(true);
+        let unread = async_stream(&wire).await?;
+        drop(stream_method(&unread, "aclose").await?);
+        let closed = stream_method(&unread, "anext_chunk").await?;
+        assert!(Python::attach(|py| closed.is_none(py)));
+        let stream = async_stream(&wire).await?;
+        let error = stream_method(&stream, "anext_chunk").await.unwrap_err();
+        assert!(Python::attach(
+            |py| error.is_instance_of::<NativeTextError>(py)
+        ));
+        assert!(error.to_string().contains("APIConnectionError"));
+        let end = stream_method(&stream, "anext_chunk").await?;
+        assert!(Python::attach(|py| end.is_none(py)));
+        Ok(())
+    };
+    Python::attach(|py| run(py, operation)).unwrap();
+}
+
+#[test]
+fn native_text_order() {
+    Python::initialize();
+    let operation = async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut server = JoinSet::new();
+        server.spawn(ticking(listener, OK_HEAD, true));
+        let wire = format!(
+            r#"{{"arguments":{{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat","api_base":"http://{address}/v1","stream":true,"acompletion":true}},"settings":{{"openai_key":"sk-test"}}}}"#
+        );
+        let stream = async_stream(&wire).await?;
+        for expected in [r#""content":"t0""#, r#""content":"t1""#] {
+            let chunk = stream_method(&stream, "anext_chunk").await?;
+            let text = Python::attach(|py| chunk.extract::<String>(py))?;
+            assert!(text.contains(expected), "{text}");
+        }
+        drop(stream_method(&stream, "aclose").await?);
+        let closed = stream_method(&stream, "anext_chunk").await?;
+        assert!(Python::attach(|py| closed.is_none(py)));
+        Ok(())
+    };
+    Python::attach(|py| run(py, operation)).unwrap();
+}
+
+#[test]
+fn duration_boundary() {
+    assert_eq!(duration_error(None, 2.0), None);
+    assert_eq!(duration_error(Some(1.0), 0.9), None);
+    assert_eq!(duration_error(Some(1.0), 1.0), None);
+    let message = duration_error(Some(1.0), 1.1).unwrap();
+    assert_eq!(
+        message,
+        "Stream exceeded max streaming duration of 1.0s (elapsed 1.1s)"
+    );
+}
+
+#[test]
+fn finish_usage() {
+    let mut output = Output::default();
+    let text: StreamChunk = serde_json::from_str(r#"{"choices":[{"index":1}]}"#).unwrap();
+    let stop: StreamChunk =
+        serde_json::from_str(r#"{"choices":[{"finish_reason":"stop"}]}"#).unwrap();
+    let usage: StreamChunk = serde_json::from_str(
+        r#"{"usage":{"prompt_tokens":3,"completion_tokens":9,"total_tokens":12}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        output.push(stop.clone(), false, &NAMED).unwrap(),
+        Some(stop.clone())
+    );
+    assert_eq!(
+        output.push(text.clone(), true, &NAMED).unwrap(),
+        Some(text.clone())
+    );
+    assert_eq!(output.push(stop.clone(), true, &NAMED).unwrap(), None);
+    assert_eq!(output.push(text.clone(), true, &NAMED).unwrap(), Some(stop));
+    assert_eq!(output.push(usage.clone(), true, &NAMED).unwrap(), None);
+    let mut expected = text;
+    expected.usage = usage.usage;
+    assert_eq!(output.finish, Some(expected));
+}
+
+#[test]
+fn output_limits() {
+    let chunk = StreamChunk::default();
+    let size = serde_json::to_vec(&chunk).unwrap().len();
+    let mut output = Output::default();
+    output.budget.bytes = size;
+    assert_eq!(output.push(chunk.clone(), false, &NAMED).unwrap(), None);
+    assert_eq!(output.budget.bytes, 0);
+    let failure = output.push(chunk, false, &NAMED).unwrap_err();
+    let error = Box::<NativeTextErrorPayload>::from(failure);
+    assert_eq!(error.status_code, Some(500));
+    assert!(error.message.contains("4096 chunks or 16 MiB"));
+    let mut budget = StreamBudget::default();
+    for _index in 0..4096_u16 {
+        budget.charge(0).unwrap();
+    }
+    budget.charge(0).unwrap_err();
+    let mut bytes = StreamBudget::default();
+    bytes.charge(0x0100_0000).unwrap();
+    bytes.charge(1).unwrap_err();
+}
+
+#[test]
+fn stream_diagnostic() {
+    let response = StatusError::from_body(429, HeaderMap::new(), br#"{"message":"slow"}"#);
+    assert_eq!(
+        response.stream_message(),
+        r#"Error code: 429 - {"message":"slow"}"#
+    );
+    assert_eq!(response.message, r#"{"message":"slow"}"#);
+    let retry = (RETRY_AFTER, HeaderValue::from_static("7"));
+    let upstream = StatusError::from_body(408, once(retry).collect(), b"slow upstream");
+    assert_eq!(upstream.stream_message(), "Error code: 408 - slow upstream");
+    for (status, message) in [(302, "redirect"), (408, "Request timed out.")] {
+        let error = sdk::status_error(status, HeaderMap::new(), message.as_bytes());
+        let SdkError::Status(details) = error else {
+            panic!("expected an SDK status error")
+        };
+        assert_eq!(
+            details.stream_message(),
+            format!("Error code: {status} - {message}")
+        );
+    }
 }

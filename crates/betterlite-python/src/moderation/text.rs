@@ -23,14 +23,10 @@ use betterlite_openai::text_completion_execution::{CompletionCallAnswer, Complet
 use betterlite_openai::text_completion_request::{CompletionPrompt, PromptRefusal};
 use betterlite_openai::text_completion_response::CompletionResponse;
 use betterlite_openai::text_completion_stream::shaped_chunk;
-use betterlite_openai::text_completion_transport::{
-    error::TextCompletionError, stream::StreamState,
-};
 use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
 use secrecy::SecretString;
 use serde::Serialize;
 use std::fmt::Display;
-use std::time::Instant;
 
 pub(crate) mod stream;
 mod tests;
@@ -177,7 +173,7 @@ async fn answer_for(
     let streamed = arguments.stream == Some(true);
     let options = (streamed, routed.then_some(&arguments.provider_options));
     let prepared = executor.prepare_text(deployment, &request, &session.agent_hosts, options);
-    let transport = prepared.await.map_err(|failure| {
+    let mut transport = prepared.await.map_err(|failure| {
         if let PreparationError::Request(error) = failure {
             return provider_failure(&RawSource::Completion(&error), facts, &session.redactor);
         }
@@ -185,26 +181,27 @@ async fn answer_for(
         let tag = Some(facts.provider.to_owned());
         raised(Raised::UnsupportedParams, failure.to_string(), model, tag)
     })?;
-    if routed && streamed {
+    let stream = transport.request.optional_params.get("stream");
+    let pending_stream = if routed {
+        streamed
+    } else {
+        stream.is_some_and(|value| value.as_bool() == Some(true))
+    };
+    if pending_stream {
+        transport.request.acompletion = arguments.acompletion;
         let pending = Box::new((deployment.clone(), transport));
         return Ok(TextAnswer::Pending(pending));
     }
-    sent_text(session, deployment, transport, facts, arguments.acompletion).await
+    sent_text(session, deployment, transport, facts).await
 }
 
 async fn sent_text(
     session: &TextSession,
     deployment: &ChatDeployment,
-    mut transport: PreparedText,
+    transport: PreparedText,
     facts: &CallFacts<'_>,
-    asynchronous: bool,
 ) -> Result<TextAnswer, CallFailure> {
     let redactor = &session.redactor;
-    let flag = transport.request.optional_params.get("stream");
-    if flag.is_some_and(|value| value.as_bool() == Some(true)) {
-        transport.request.acompletion = asynchronous;
-        return stream::open(session, deployment, transport).await;
-    }
     let mut logger = TracingCompletionLog;
     let answer = session
         .executor
@@ -227,44 +224,65 @@ async fn sent_text(
     }
 }
 
-async fn collect_stream(
-    mut stream: StreamState<TextCompletionError>,
-    facts: &CallFacts<'_>,
-    reader: &Reader<'_>,
-) -> Result<(Vec<String>, Option<Box<NativeTextErrorPayload>>), CallFailure> {
-    let opened = Instant::now();
-    let mut kept: Vec<StreamChunk> = Vec::new();
-    let mut budget = StreamBudget::default();
-    let failed = loop {
-        let chunk = match reader.read(&mut stream, kept.is_empty(), opened).await {
-            Ok(Some(chunk)) => chunk,
+pub(crate) async fn collect_stream(mut reader: Reader) -> TextAnswer {
+    let mut chunks = Vec::new();
+    let error = loop {
+        match reader.next_text().await {
+            Ok(Some(chunk)) => chunks.push(chunk),
             Ok(None) => break None,
-            Err(error) => break Some(Box::new(NativeTextErrorPayload::from_class(&error.0))),
-        };
-        let bytes =
-            serde_json::to_vec(&chunk).map_err(|source| internal_failure(&source, facts))?;
-        budget
-            .charge(bytes.len())
-            .map_err(|limit| internal_failure(&limit, facts))?;
-        if !chunk.choices.is_empty() {
-            kept.push(chunk);
-            continue;
-        }
-        let Some(usage) = chunk.usage else {
-            continue;
-        };
-        if let Some(last) = kept.last_mut() {
-            last.usage = Some(usage);
+            Err(error) => break Some(error),
         }
     };
-    let mut chunks = Vec::with_capacity(kept.len());
-    for chunk in kept {
-        let shaped = shaped_chunk(chunk, "").map_err(|source| internal_failure(&source, facts))?;
-        let text =
-            serde_json::to_string(&shaped).map_err(|source| internal_failure(&source, facts))?;
-        chunks.push(text);
+    TextAnswer::Chunks {
+        chunks,
+        model: reader.model,
+        provider: reader.provider,
+        error,
     }
-    Ok((chunks, failed))
+}
+
+#[derive(Default)]
+struct Output {
+    budget: StreamBudget,
+    finish: Option<StreamChunk>,
+}
+
+impl Output {
+    fn push(
+        &mut self,
+        chunk: StreamChunk,
+        include_usage: bool,
+        facts: &CallFacts<'_>,
+    ) -> Result<Option<StreamChunk>, CallFailure> {
+        let bytes =
+            serde_json::to_vec(&chunk).map_err(|source| internal_failure(&source, facts))?;
+        self.budget
+            .charge(bytes.len())
+            .map_err(|limit| internal_failure(&limit, facts))?;
+        if chunk.choices.is_empty() {
+            if let Some(usage) = chunk.usage
+                && let Some(last) = &mut self.finish
+            {
+                last.usage = Some(usage);
+            }
+            return Ok(None);
+        }
+        // Only a finish chunk needs to wait for the separate usage report.
+        let finished = chunk
+            .choices
+            .iter()
+            .any(|choice| choice.finish_reason.is_some());
+        if include_usage && (finished || self.finish.is_some()) {
+            return Ok(self.finish.replace(chunk));
+        }
+        Ok(Some(chunk))
+    }
+
+    fn encode(chunk: StreamChunk, facts: &CallFacts<'_>) -> Result<String, CallFailure> {
+        shaped_chunk(chunk, "")
+            .and_then(|shaped| serde_json::to_string(&shaped))
+            .map_err(|source| internal_failure(&source, facts))
+    }
 }
 
 fn internal_failure<Source>(source: &Source, facts: &CallFacts<'_>) -> CallFailure
