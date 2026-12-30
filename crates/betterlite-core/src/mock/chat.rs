@@ -1,6 +1,5 @@
-use crate::cost::call_price::usage::UsageView;
 use crate::cost::completion::lookup::{CatalogLookup, LookupSettings};
-use crate::cost::usage::tiers::resolve_billable_service_tier;
+use crate::cost::{call_price::usage::UsageView, usage::tiers::resolve_billable_service_tier};
 use betterlite_config::sections::mock_response::failure::MockError;
 use betterlite_config::sections::mock_response::selection::MockPlan;
 use betterlite_config::sections::mock_response::{
@@ -8,14 +7,13 @@ use betterlite_config::sections::mock_response::{
     UsageDefaults,
 };
 use betterlite_context::bedrock_model::regions::AmazonBedrockGlobalConfig;
-use betterlite_models::billed_tokens::BilledTokenError;
 use betterlite_models::model_metadata_resolution::names::NameNormalizers;
 use betterlite_models::price_lookup::{PriceLookup as _, PriceRecord};
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::source::{CatalogSnapshot as Catalog, CatalogStore as Store};
-use betterlite_models::tiered_pricing::Tier;
 use betterlite_models::token_cost::{GenericCostRequest, generic_cost_per_token};
+use betterlite_models::{billed_tokens::BilledTokenError, tiered_pricing::Tier};
 use betterlite_openai::chat::response::{
     AssistantMessage, ChatChoice, ChatResponse, ChatUsage, MessageProviderFields,
 };
@@ -25,17 +23,15 @@ use betterlite_streaming::collected_assembly::counter::{CollectedCounter, count_
 use betterlite_streaming::stream_chunk_shaping::records::{JsonValue, StreamChunk as Chunk};
 use betterlite_streaming::stream_usage_assembly::wire::Usage;
 use betterlite_streaming::streamed_response_assembly::{records, response::Response};
-use betterlite_tokenizer::count::request::Message;
 use betterlite_tokenizer::engine::{Engine, assets, tiktoken::TiktokenEngine};
-use betterlite_tokenizer::model_capabilities::BEDROCK_NAMES;
 use betterlite_tokenizer::selection::openai_tokenizer_encoding_name;
+use betterlite_tokenizer::{count::request::Message, model_capabilities::BEDROCK_NAMES};
 use chrono::DateTime;
 use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
 use serde_json::{from_value, to_value};
 use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 use uuid::Uuid;
 
 // LiteLLM's mock_completion answer when the caller and the operator both leave mock_response unset

@@ -437,6 +437,37 @@ def test_streams_billed_model(
         assert billed["cost"] == pytest.approx(price)
 
 
+@pytest.mark.parametrize(
+    ("model", "tools", "details", "price"),
+    [
+        ("gemini-2.5-flash", 2, None, 0.0350049),
+        ("gemini-2.5-flash", 0, {"google_maps_grounding_requests": 2}, 0.0250049),
+        ("gemini-2.5-flash", 2, {"web_search_requests": 0}, 0.0350049),
+        (
+            "gemini-3-flash-preview",
+            4,
+            {"web_search_requests": 2, "google_maps_grounding_requests": 1},
+            0.042007,
+        ),
+    ],
+)
+def test_streams_grounding_cost(
+    model: str, tools: int, details: dict[str, JsonValue] | None, price: float,
+) -> None:
+    usage: dict[str, JsonValue] = {
+        "prompt_tokens": 8, "completion_tokens": 1, "prompt_tokens_details": details,
+        "server_tool_use": {"web_search_requests": tools},
+    }
+    choices: list[JsonValue] = [{"delta": {"content": "hi"}}]
+    mock = ModelResponseStream(choices=choices, usage=usage)
+    sequences = mock_sequences(mock, {"include_usage": True}, model=f"gemini/{model}")
+    for delta, finish, closing in sequences:
+        assert delta.choices[0].delta.content == "hi"
+        assert finish.choices[0].finish_reason == "stop"
+        billed = JSON_OBJECT.validate_python(closing.model_dump()["usage"])
+        assert billed["cost"] == pytest.approx(price)
+
+
 def test_streams_custom_tier() -> None:
     tiers: list[JsonValue] = [
         {"range": [0, 100], "input_cost_per_token": 0.5, "output_cost_per_token": 0.7},

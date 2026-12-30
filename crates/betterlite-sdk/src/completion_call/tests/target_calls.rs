@@ -319,6 +319,9 @@ fn include_usage(call: &mut RequestMap) {
     call.insert("stream_options".to_owned(), options);
 }
 
+const MAPS: &str = r#""prompt_tokens_details":{"google_maps_grounding_requests":2}"#;
+const BOTH: &str =
+    r#""prompt_tokens_details":{"web_search_requests":2,"google_maps_grounding_requests":2}"#;
 const SEARCH_USAGE: &str = r#""server_tool_use":{"web_search_requests":2}"#;
 
 #[rstest]
@@ -330,6 +333,9 @@ const SEARCH_USAGE: &str = r#""server_tool_use":{"web_search_requests":2}"#;
 #[case::fast("claude-opus-4-8", r#""speed":"fast""#, 105, 5)]
 #[case::standard("claude-opus-4-8", r#""speed":"standard""#, 525, 6)]
 #[case::search("claude-sonnet-4-5", SEARCH_USAGE, 20_315, 6)]
+#[case::google_search("gemini-2.5-flash", SEARCH_USAGE, 350_325, 7)]
+#[case::google_maps("gemini-2.5-flash", MAPS, 250_325, 7)]
+#[case::per_query("gemini-3-flash-preview", BOTH, 56_053, 6)]
 #[tokio::test]
 async fn supplied_cache_breakdown(
     #[case] model: &str,
@@ -341,6 +347,8 @@ async fn supplied_cache_breakdown(
     harness.metadata = FakeMetadata::resolving(model);
     if model.starts_with("claude") {
         harness.metadata.resolved_provider = Some("anthropic");
+    } else if model.starts_with("gemini") {
+        harness.metadata.resolved_provider = Some("gemini");
     }
     let mut chunk = request(r#"{"id":"sample","choices":[{"delta":{"content":"hi"}}]}"#);
     let usage = json(&format!(
@@ -549,15 +557,13 @@ async fn usage_alone_is_suppressed_until_the_end() {
     assert_eq!(chunks[1].usage.as_ref().unwrap().total_tokens, 34);
 }
 
+const MODEL_RATES: &str = r#"{"model_info":{"input_cost_per_token":1,"output_cost_per_token":2}}"#;
+
 #[rstest]
 #[case::catalog("{}", 175, 6)]
 #[case::input_only(r#"{"input_cost_per_token":0.1}"#, 175, 6)]
 #[case::output_only(r#"{"output_cost_per_token":0.2}"#, 175, 6)]
-#[case::info(
-    r#"{"model_info":{"input_cost_per_token":1,"output_cost_per_token":2}}"#,
-    56,
-    0
-)]
+#[case::info(MODEL_RATES, 56, 0)]
 #[case::custom(r#"{"input_cost_per_token":0.1,"output_cost_per_token":0.2}"#, 56, 1)]
 #[case::timed(r#"{"cost_per_second":0.5,"input_cost_per_token":0.1}"#, 420_007, 5)]
 #[case::tier(

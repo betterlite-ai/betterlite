@@ -42,8 +42,6 @@ pub enum CompletionCallError {
     MockStream(#[from] WrapperError),
     #[error("the {0} value is not valid here")]
     MockArgument(&'static str, #[source] serde_json::Error),
-    #[error("the mock_response chunk exceeds the {0} byte limit: {1}")]
-    MockChunkBytes(usize, #[source] serde_json::Error),
     #[error(transparent)]
     Resolution(#[from] ResolutionError),
     #[error(transparent)]
@@ -170,7 +168,6 @@ fn status_of(error: &CompletionCallError) -> Option<u16> {
         | CompletionCallError::MockArgument(..)
         | CompletionCallError::MockPricing(_)
         | CompletionCallError::MockStream(_)
-        | CompletionCallError::MockChunkBytes(..)
         | CompletionCallError::MissingMock
         | CompletionCallError::TooManyDeployments { .. }
         | CompletionCallError::NoMcpLoop => Some(400),
