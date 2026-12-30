@@ -246,6 +246,11 @@ async fn team_pattern_takes_the_provider_override() {
 
 #[rstest]
 #[case::fixed_row_with_its_provider("chat", "openai/gpt-4o", r#","custom_llm_provider":"openai""#)]
+#[case::fixed_row_with_another_provider(
+    "chat",
+    "openai/gpt-4o",
+    r#","custom_llm_provider":"anthropic""#
+)]
 #[case::wildcard_row_without_a_provider("openai/*", "openai/*", "")]
 #[case::wildcard_row_with_its_own_provider(
     "openai/*",
@@ -337,7 +342,7 @@ async fn matching_provider_keeps_the_qualified_model() {
     let source = "model_list:
   - model_name: 'openai/*'
     model_info: {id: pattern}
-    litellm_params: {model: 'openai/*', api_key: trusted}";
+    litellm_params: {model: 'anthropic/*', api_key: trusted}";
     let state = state_from(source, &BTreeMap::new());
     let request = attempt(r#","model_info":{"id":"pattern"},"custom_llm_provider":"openai""#);
     let picked = target(&state).picker.pick(&request).unwrap();
@@ -386,7 +391,7 @@ async fn wildcard_override_takes_the_renamed_provider(
     );
     let state = state_from(&source, &BTreeMap::new());
     let mut request = attempt(&format!(
-        r#","model_info":{{"id":"pattern"}},"custom_llm_provider":"{provider}""#
+        r#","model_info":{{"id":"pattern"}},"custom_llm_provider":"{provider}","user":"os.environ/UNSET_USER""#
     ));
     request.insert("model".to_owned(), Json::Text(requested.to_owned()));
     let picked = target(&state).picker.pick(&request).unwrap();
@@ -395,6 +400,23 @@ async fn wildcard_override_takes_the_renamed_provider(
     };
     assert_eq!(model, format!("{renamed}/{upstream_model}"));
     assert_eq!(picked.litellm_model, upstream_model);
+}
+
+#[tokio::test]
+async fn renamed_provider_without_a_startup_row() {
+    let source = "model_list:
+  - model_name: chat
+    model_info: {id: elsewhere}
+    litellm_params: {model: openai/gpt-4o, api_key: trusted}";
+    let state = state_from(source, &BTreeMap::new());
+    let mut request =
+        attempt(r#","model_info":{"id":"database-row"},"custom_llm_provider":"anthropic""#);
+    request.insert("model".to_owned(), Json::Text("claude-2".to_owned()));
+    let picked = target(&state).picker.pick(&request).unwrap();
+    let Provider::Unsupported { model } = picked.provider else {
+        panic!("the override leaves the OpenAI adapter");
+    };
+    assert_eq!(model, "anthropic_text/claude-2");
 }
 
 #[rstest]

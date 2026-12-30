@@ -64,11 +64,10 @@ impl ChatTarget {
         } else if deployment.is_some() {
             params.model = Some(model);
         }
-        let mut kwargs = match startup {
-            Some(_) => JsonObject::new(),
-            None if text(kw, "custom_llm_provider") == Some(slug) => return None,
-            None => kw.clone(),
-        };
+        if startup.is_none() && text(kw, "custom_llm_provider") == Some(slug) {
+            return None;
+        }
+        let mut kwargs = startup.map_or_else(|| kw.clone(), |_| JsonObject::new());
         let chosen = Json::Text(slug.to_owned());
         kwargs.insert("custom_llm_provider".to_owned(), chosen);
         if startup.is_some_and(|row| row.use_xai_oauth) {
