@@ -39,12 +39,10 @@ pub struct StoreIdentityStatus {
 
 impl IdentityStatusReads for StoreIdentityStatus {
     async fn agent(&self, agent_id: &str) -> Result<Option<PolicyAgent>, AgentIdentityFailure> {
-        let Some(store) = self.store.as_ref() else {
-            return Err(AgentIdentityFailure {
-                code: FailureCode::PolicyUnavailable,
-                message: String::from("Agent policy could not be loaded"),
-            });
-        };
+        let store = self.store.as_ref().ok_or_else(|| AgentIdentityFailure {
+            code: FailureCode::PolicyUnavailable,
+            message: String::from("Agent policy could not be loaded"),
+        })?;
         load(store, agent_id).await
     }
 }
