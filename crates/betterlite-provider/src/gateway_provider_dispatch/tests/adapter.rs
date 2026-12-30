@@ -1,11 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
+use std::{io, str};
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
-use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
+use betterlite_http::proxy::{ProxiedClient, StreamResponse, UpstreamResponse};
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::catalog::ModelCatalog;
@@ -18,7 +19,7 @@ use betterlite_openai::openai_base_config::{CatalogCapabilities, Object};
 use betterlite_openai::stream::SseParser;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
-use futures_util::TryStreamExt as _;
+use futures_util::{TryStreamExt as _, stream};
 use http::{HeaderMap, Method};
 use indexmap::IndexMap;
 use rstest::rstest;
@@ -28,6 +29,7 @@ use tokio::task::JoinSet;
 
 use crate::azure_dispatch::call::Composition;
 use crate::azure_dispatch::call_environment::PrepareWithSecrets as _;
+use crate::gateway_provider_dispatch::adapter::stream::with_cost;
 use crate::operation::{
     ChatOperation, EmbeddingOperation, OperationError, OperationRequest, OperationResult,
 };
@@ -135,12 +137,11 @@ fn eden_chat_authorization(#[case] stream: bool, #[case] keyed: bool, #[case] ex
         "Bearer configured".to_owned(),
     )]));
     target.regional = Some(runtime);
-    let call = match adapter()
+    let (PreparedRequest::Chat(call) | PreparedRequest::Stream(call)) = adapter()
         .prepare(&chat(stream), &target, &catalog())
         .unwrap()
-    {
-        PreparedRequest::Chat(call) | PreparedRequest::Stream(call) => call,
-        _ => panic!("expected chat preparation"),
+    else {
+        panic!("expected chat preparation")
     };
     assert_eq!(call.http.headers["authorization"], expected);
     assert_eq!(call.http.headers.get_all("authorization").iter().count(), 1);
@@ -172,16 +173,17 @@ fn eden_embedding() -> OperationRequest {
 }
 
 #[rstest]
-#[case::count(serde_json::Value::Object((0..1024).map(|id| (format!("x-header-{id}"), serde_json::json!("value"))).collect()))]
-#[case::bytes(serde_json::json!({"long": "a".repeat(0x0000_F000)}))]
-fn eden_embedding_rejects_headers(#[case] supplied: serde_json::Value) {
+#[case::count((0_i32..1_024_i32).map(|id| format!(r#""x-header-{id}":"value""#)).collect::<Vec<_>>().join(","))]
+#[case::bytes(format!(r#""long":"{}""#, "a".repeat(0x0000_F000)))]
+fn eden_embedding_rejects_headers(#[case] supplied: String) {
     let mut operation = eden_embedding();
     let OperationRequest::Embedding(call) = &mut operation else {
         panic!("expected embedding request");
     };
-    call.request
-        .passthrough
-        .insert("headers".to_owned(), supplied);
+    call.request.passthrough.insert(
+        "headers".to_owned(),
+        serde_json::from_str(&format!("{{{supplied}}}")).unwrap(),
+    );
     let Err(OperationError::Provider { response }) =
         adapter().prepare(&operation, &deployment(), &catalog())
     else {
@@ -237,18 +239,22 @@ fn eden_embedding_keeps_provider_error_status_and_text() {
     let prepared = provider
         .prepare(&eden_embedding(), &deployment(), &catalog())
         .unwrap();
-    let response = UpstreamResponse {
+    let upstream = UpstreamResponse {
         status: 200,
         headers: HeaderMap::new(),
         body: br#"{"error":{"code":429,"message":"slow down"}}"#.to_vec(),
     };
     let Err(OperationError::Provider { response }) =
-        provider.decode(&prepared, Upstream::Buffered(response))
+        provider.decode(&prepared, Upstream::Buffered(upstream))
     else {
         panic!("expected an Eden embedding error")
     };
     assert_eq!(response.status, 429_u16);
-    assert!(String::from_utf8_lossy(&response.body).contains("slow down"));
+    assert!(
+        str::from_utf8(&response.body)
+            .unwrap()
+            .contains("slow down")
+    );
 }
 
 #[rstest]
@@ -328,18 +334,12 @@ async fn eden_gateway_projects_buffered_provider_cost() {
     assert_eq!(row.api_key.as_ref().unwrap().expose_secret(), "seller-key");
 }
 
-#[tokio::test]
-async fn eden_stream_projects_usage_cost() {
+// the reply goes once whole through the mock upstream and once in the given reads, and both relay the same frames
+async fn eden_frames(reads: &[&str]) -> Vec<Vec<u8>> {
     let response = reply(
         "200 OK",
         &[("content-type", "text/event-stream")],
-        concat!(
-            "data: {\"id\":\"chat-1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n",
-            "data:  \n\n",
-            "data: {\"id\":\"chat-1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"!\"},\"finish_reason\":\"stop\"}],\"usage\":{\"total_tokens\":3},\"cost\":0.125,\"x-edenai-cost\":\"0.25\"}\n\n",
-            "data:  \ndata: {\"error\":{\"message\":\"slow down\",\"code\":429}}\n\n",
-            "data: [DONE] \n\n"
-        ),
+        &reads.concat(),
     );
     let upstream = serve(response, Duration::ZERO).unwrap();
     let mut row = deployment();
@@ -350,29 +350,72 @@ async fn eden_stream_projects_usage_cost() {
         .execute(&eden_client(), &prepared, &row)
         .await
         .unwrap();
-    let OperationResult::Stream(stream) = provider.decode(&prepared, answer).unwrap() else {
+    let OperationResult::Stream(served) = provider.decode(&prepared, answer).unwrap() else {
         panic!("expected an Eden stream");
     };
-    let bytes = stream.body_stream().try_concat().await.unwrap();
-    let frames = SseParser::default().push(&bytes).unwrap();
-    let [message, usage, error, done] = frames.as_slice() else {
+    let (head, lease, body) = served.into_parts();
+    let whole = body.try_concat().await.unwrap();
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || upstream.finish());
+    tasks.join_next().await.unwrap().unwrap().unwrap();
+    let parts: Vec<io::Result<Vec<u8>>> = reads
+        .iter()
+        .map(|read| Ok(read.as_bytes().to_vec()))
+        .collect();
+    let relayed = with_cost(StreamResponse::from_stream(
+        head,
+        lease,
+        stream::iter(parts),
+    ));
+    let split = relayed.body_stream().try_concat().await.unwrap();
+    assert_eq!(split, whole);
+    SseParser::default().push(&split).unwrap()
+}
+
+#[tokio::test]
+async fn eden_stream_projects_usage_cost() {
+    let late =
+        "data: {\"id\":\"late\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"late\"}}]}\n\n";
+    let ended = format!("data: [DONE] \n\n{late}");
+    let frames = eden_frames(&[
+        "data: {\"id\":\"chat-1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\ndata:  \n\n",
+        "data: {\"id\":\"chat-1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"!\"},\"finish_reason\":\"stop\"}],\"usage\":{\"total_tokens\":3},\"cost\":0.125,\"x-edenai-cost\":\"0.25\"}\n\n",
+        "data:  \ndata: {\"error\":{\"message\":\"slow down\",\"code\":429}}\n\n",
+        ended.as_str(),
+        late,
+    ])
+    .await;
+    let [first, second, third, done] = frames.as_slice() else {
         panic!("expected a message, usage, an error and the end marker");
     };
-    let message: Object = serde_json::from_slice(message).unwrap();
-    let usage: Object = serde_json::from_slice(usage).unwrap();
-    let error: Object = serde_json::from_slice(error).unwrap();
+    let message: Object = serde_json::from_slice(first).unwrap();
+    let usage: Object = serde_json::from_slice(second).unwrap();
+    let error: Object = serde_json::from_slice(third).unwrap();
     assert_eq!(message["choices"][0]["delta"]["content"], "hi");
     assert_eq!(message["choices"][0]["delta"].get("audio"), None);
     assert_eq!(error["error"]["code"], 429_u64);
     assert_eq!(usage["choices"][0]["delta"]["content"], "!");
     assert_eq!(usage["choices"][0]["finish_reason"], "stop");
-    assert_eq!(usage["usage"]["cost"], serde_json::json!(0.125_f64));
+    assert_eq!(usage["usage"]["cost"].as_f64(), Some(0.125_f64));
     assert_eq!(usage["usage"]["total_tokens"], 3_u64);
     assert!(!usage.contains_key("cost"));
     assert!(!usage.contains_key("x-edenai-cost"));
     assert_eq!(done.as_slice(), b"[DONE]");
-    tokio::task::spawn_blocking(move || upstream.finish())
-        .await
-        .unwrap()
-        .unwrap();
+}
+
+#[tokio::test]
+async fn eden_stream_keeps_data_lines_one_newline_apart() {
+    let frames = eden_frames(&[
+        "data: {\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\ndata: {\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"total_tokens\":3},\"cost\":0.5}\n\n",
+        "data: [DONE]\n\n",
+    ])
+    .await;
+    let [content, usage, done] = frames.as_slice() else {
+        panic!("expected the content line, the usage line and the end marker");
+    };
+    let text: Object = serde_json::from_slice(content).unwrap();
+    let cost: Object = serde_json::from_slice(usage).unwrap();
+    assert_eq!(text["choices"][0]["delta"]["content"], "hi");
+    assert_eq!(cost["usage"]["cost"].as_f64(), Some(0.5_f64));
+    assert_eq!(done.as_slice(), b"[DONE]");
 }
