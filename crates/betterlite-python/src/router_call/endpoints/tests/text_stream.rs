@@ -14,6 +14,7 @@ use tokio::net::{TcpListener as AsyncListener, TcpStream as AsyncSocket};
 use tokio::task::JoinSet;
 use tokio::time::sleep;
 include!("text_stream/options.rs");
+include!("text_stream/pricing.rs");
 
 const TEXT_MODEL: &str = "openai/gpt-3.5-turbo-instruct";
 const TEXT_DELTA: &str = r#"data: {"id":"cmpl-1","object":"text_completion","model":"gpt-3.5-turbo-instruct","created":1,"choices":[{"text":"h","index":0,"finish_reason":null}]}"#;
@@ -58,9 +59,10 @@ async fn run_async_text(
                 return Ok(arguments(&text));
             }
             let mut chunks = Vec::new();
+            let mut finish = None;
             let next = stream.bind(py).getattr("next_chunk")?;
             while let Some(text) = next.call0()?.extract::<Option<String>>()? {
-                chunks.push(Json::Text(text));
+                collect_text_frame(text, &mut chunks, &mut finish);
             }
             let raw = stream
                 .bind(py)
@@ -68,6 +70,10 @@ async fn run_async_text(
                 .extract::<String>()?;
             Ok(RequestMap::from([
                 ("chunks".to_owned(), Json::List(chunks)),
+                (
+                    "finish_usage".to_owned(),
+                    finish.map_or(Json::Null, Json::Text),
+                ),
                 ("_hidden_params".to_owned(), Json::Object(arguments(&raw))),
             ]))
         })

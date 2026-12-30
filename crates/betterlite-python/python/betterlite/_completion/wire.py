@@ -87,8 +87,9 @@ class WireChunk(TypedDict):
     created: int
     model: str
     object: str
-    choices: NotRequired[list[WireStreamChoice]]
     hidden_params: NotRequired[dict[str, JsonValue]]
+    service_tier: NotRequired[str | None]
+    choices: NotRequired[list[WireStreamChoice]]
     usage: NotRequired[WireUsage]
     system_fingerprint: NotRequired[str | None]
     provider_specific_fields: NotRequired[dict[str, JsonValue] | None]
