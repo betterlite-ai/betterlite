@@ -1,11 +1,18 @@
-use axum::body::{Body, to_bytes};
+use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::Request;
+use axum::http::{
+    HeaderMap, HeaderValue,
+    header::{CONTENT_LENGTH, CONTENT_TYPE},
+};
 use axum::middleware::Next;
 use axum::response::Response;
 use betterlite_auth::request_ban_catalog::RequestBanCatalog;
 use betterlite_auth::request_body_safety::SafetyError;
 use betterlite_auth::request_body_safety::metadata::coerce;
 use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::api::request_body::{MediaTypeKind, classify_media_type};
+use betterlite_core::api::request_form::metadata::{MetadataValue, extract_nested_form_metadata};
+use betterlite_core::api::request_form::values::FormValue;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
@@ -14,16 +21,15 @@ use crate::api::vector_search_routes::search_id;
 use crate::api::vector_store_routes::{ACCOUNT_FIELDS, reserved_account, valid_account};
 use crate::auth::body_buffering::max_body_bytes;
 use crate::auth::failures::unreadable_body_response;
-use crate::auth::request_body_safety::scan_object;
+use crate::auth::request_body_safety::{request_object, scan_object};
 use crate::error_body::denial_response;
 use crate::key_persistence::json::decision_from;
 use crate::state::ServerState;
 
-const FALLBACK_FIELDS: [&str; 4] = [
+const FALLBACK_FIELDS: [&str; 3] = [
     "fallbacks",
     "context_window_fallbacks",
     "content_policy_fallbacks",
-    "router_settings_override",
 ];
 
 // Auth can see an empty form while the vector handler falls back to the original JSON bytes.
@@ -39,8 +45,11 @@ pub(super) async fn checked(
         _ => return next.run(request).await,
     };
     let limit = max_body_bytes(&request);
-    let (parts, stream) = request.into_parts();
-    let Ok(bytes) = to_bytes(stream, limit).await else {
+    let (mut parts, stream) = request.into_parts();
+    let Ok(body) = to_bytes(stream, limit).await else {
+        return unreadable_body_response();
+    };
+    let Ok(bytes) = form_json(&mut parts.headers, body) else {
         return unreadable_body_response();
     };
     let settings = &server.config.sections.request_body;
@@ -64,6 +73,25 @@ pub(super) async fn checked(
         .await
 }
 
+// Vector dispatch reads raw JSON, so forward the same decoded form that admission checks.
+fn form_json(headers: &mut HeaderMap, bytes: Bytes) -> serde_json::Result<Bytes> {
+    let content_type = headers
+        .get_all(CONTENT_TYPE)
+        .iter()
+        .rev()
+        .find_map(|value| value.to_str().ok())
+        .unwrap_or_default();
+    if matches!(classify_media_type(content_type), MediaTypeKind::Form)
+        && let Some(fields) = request_object(&bytes, content_type)
+    {
+        let encoded = serde_json::to_vec(&fields)?;
+        headers.remove(CONTENT_LENGTH);
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        return Ok(Bytes::from(encoded));
+    }
+    Ok(bytes)
+}
+
 fn check_accounts(fields: &JsonObject, search: bool) -> Result<(), Box<Response>> {
     if !search {
         accounts(fields, search)?;
@@ -77,44 +105,64 @@ fn check_accounts(fields: &JsonObject, search: bool) -> Result<(), Box<Response>
         }
     }
     for key in catalog.metadata {
-        for field in ACCOUNT_FIELDS {
-            let prefix = format!("{key}[{field}]");
-            if let Some(value) = fields.get(&prefix) {
-                account(field, value, search)?;
-            }
-            let nested = format!("{prefix}[");
-            if fields.keys().any(|name| name.starts_with(&nested)) {
-                return Err(Box::new(reserved_account(field)));
-            }
-        }
+        bracket_accounts(fields, &format!("{key}["), search)?;
     }
     if let Some(params) = coerce(fields.get("litellm_params")).map_err(invalid_metadata)?
         && let Some(metadata) = coerce(params.get("metadata")).map_err(invalid_metadata)?
     {
         accounts(&metadata, search)?;
     }
-    for key in FALLBACK_FIELDS {
-        if let Some(value) = fields.get(key) {
-            fallback_accounts(value, search)?;
+    fallback_fields(fields, search)?;
+    if let Some(Json::Object(settings)) = fields.get("router_settings_override") {
+        fallback_fields(settings, search)?;
+    }
+    Ok(())
+}
+
+fn bracket_accounts(fields: &JsonObject, prefix: &str, search: bool) -> Result<(), Box<Response>> {
+    let form = fields
+        .iter()
+        .filter(|(name, _)| name.starts_with(prefix))
+        .map(|(name, value)| (name.clone(), FormValue::Other(value.clone())))
+        .collect();
+    let (tree, _warnings) = extract_nested_form_metadata(&form, prefix);
+    for field in ACCOUNT_FIELDS {
+        if let Some(node) = tree.get(field) {
+            let MetadataValue::Leaf(FormValue::Other(value)) = node else {
+                return Err(Box::new(reserved_account(field)));
+            };
+            account(field, value, search)?;
         }
     }
     Ok(())
 }
 
+fn fallback_fields(fields: &JsonObject, search: bool) -> Result<(), Box<Response>> {
+    FALLBACK_FIELDS
+        .into_iter()
+        .filter_map(|key| fields.get(key))
+        .try_for_each(|value| fallback_accounts(value, search))
+}
+
+// The shared safety scan already bounds the depth and skips group names in all-list mappings.
 fn fallback_accounts(value: &Json, search: bool) -> Result<(), Box<Response>> {
-    match value {
-        Json::Object(fields) => {
-            accounts(fields, search)?;
-            for child in fields.values() {
+    let Json::List(items) = value else {
+        return Ok(());
+    };
+    for item in items {
+        let Json::Object(target) = item else {
+            continue;
+        };
+        if !target.values().all(|child| matches!(child, Json::List(_))) {
+            accounts(target, search)?;
+        }
+        if matches!(target.get("model"), Some(Json::Text(_))) {
+            fallback_fields(target, search)?;
+        } else {
+            for child in target.values() {
                 fallback_accounts(child, search)?;
             }
         }
-        Json::List(items) => {
-            for item in items {
-                fallback_accounts(item, search)?;
-            }
-        }
-        Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) => {}
     }
     Ok(())
 }

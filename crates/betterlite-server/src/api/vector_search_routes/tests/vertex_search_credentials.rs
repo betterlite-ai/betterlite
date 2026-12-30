@@ -16,6 +16,7 @@ use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_server_base::auth_context::testing::master_caller;
+use form_urlencoded::Serializer;
 use rstest::rstest;
 use tempfile::tempdir;
 
@@ -415,6 +416,19 @@ async fn form_cannot_bypass_opt_in() {
         vertex_account("valid")
     )
 )]
+#[case::normalized(RAG, r#""metadata[vertex_ai_credentials]]":"secret.json""#)]
+#[case::group_target(
+    DISCOVERY,
+    r#""fallbacks":[{"vertex_credentials":[{"model":"backup","vertex_ai_credentials":"secret.json"}]}]"#
+)]
+#[case::override_target(
+    RAG,
+    r#""router_settings_override":{"content_policy_fallbacks":[{"vertex_ai_credentials":"secret.json"}]}"#
+)]
+#[case::nested_target(
+    RAG,
+    r#""fallbacks":[{"model":"backup","context_window_fallbacks":[{"vertex_ai_credentials":"secret.json"}]}]"#
+)]
 #[tokio::test]
 async fn nested_source_is_rejected(#[case] provider: &str, #[case] fields: &str) {
     let (server, settings) = store(provider, "", "");
@@ -424,6 +438,67 @@ async fn nested_source_is_rejected(#[case] provider: &str, #[case] fields: &str)
     assert!(error.to_string().contains("vertex_ai_credentials"));
     assert!(!error.to_string().contains("secret"));
     assert!(matches!(finish(server).await, Err(FixtureError::NoRequest)));
+}
+
+#[rstest]
+#[case::group(r#""fallbacks":[{"vertex_credentials":["backup"]}]"#)]
+#[case::settings(r#""router_settings_override":{"vertex_ai_credentials":"ignored"}"#)]
+#[case::model(r#""fallbacks":[{"model":"backup","data":[{"vertex_credentials":"ignored"}]}]"#)]
+#[tokio::test]
+async fn only_fallback_targets_count(#[case] fields: &str) {
+    let (server, settings) = store(RAG, "", "");
+    let app = gateway(&settings, defaults());
+    let body = format!(r#"{{"query":"notes",{fields}}}"#);
+    let _answer = send(&app, post(SEARCH, &body), StatusCode::OK).await;
+    dispatched(
+        server,
+        "default",
+        Some("default-project/locations/us-east1"),
+    )
+    .await;
+}
+
+#[rstest]
+#[case::path("vertex_credentials")]
+#[case::alias("vertex_ai_credentials")]
+#[case::brackets("metadata[vertex_ai_credentials]]")]
+#[tokio::test]
+async fn unsafe_form_is_rejected(#[case] field: &str) {
+    let (server, settings) = store(RAG, "vertex_credentials: missing-server-account.json", "");
+    let app = gateway(&format!("{ALLOW}{settings}"), defaults());
+    let mut request = post(SEARCH, &format!("query=notes&{field}=bad.json"));
+    request.headers_mut().insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("application/x-www-form-urlencoded"),
+    );
+    let (_, error) = send(&app, request, StatusCode::BAD_REQUEST).await;
+    assert!(
+        error
+            .to_string()
+            .contains(field.trim_start_matches("metadata[").trim_end_matches(']'))
+    );
+    assert!(!error.to_string().contains("bad.json"));
+    assert!(matches!(finish(server).await, Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
+async fn checked_form_reaches_search() {
+    let (server, settings) = store(DISCOVERY, "", "");
+    let app = gateway(&format!("{ALLOW}{settings}"), defaults());
+    let body = Serializer::new(String::new())
+        .append_pair("query", "form notes")
+        .append_pair("vertex_credentials", &vertex_account("form"))
+        .finish();
+    let mut request = post(SEARCH, &body);
+    request.headers_mut().insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("application/x-www-form-urlencoded"),
+    );
+    let _answer = send(&app, request, StatusCode::OK).await;
+    let wire = finish(server).await.unwrap();
+    assert_issuer(&wire.head, "form");
+    assert!(wire.body.contains("form notes"));
+    assert!(!wire.body.contains("PRIVATE KEY"));
 }
 
 #[rstest]
