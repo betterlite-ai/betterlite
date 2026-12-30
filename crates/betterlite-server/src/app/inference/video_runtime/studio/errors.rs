@@ -7,12 +7,15 @@ use betterlite_vertex::studio_veo_operation::error::StudioVeoOperationError;
 use super::Providers;
 
 impl Providers {
-    pub(super) fn failure<Cause: Display>(
+    pub(super) fn failure<Cause>(
         &self,
         cause: Cause,
         kind: &str,
         status: Option<u16>,
-    ) -> VideoRouterError {
+    ) -> VideoRouterError
+    where
+        Cause: Display,
+    {
         let message = self.state.redactor.redact_string(&cause.to_string());
         let raw = RawException {
             model: String::new(),

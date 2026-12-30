@@ -189,11 +189,11 @@ impl ClientSource for Studio<'_> {
 impl VideoGenerationConfig for Studio<'_> {
     fn map_openai_params(&self, options: &Options, _model: &str, _drop_params: bool) -> Params {
         let mut params = openai_video_params(options);
-        params.shift_remove("size");
-        params.shift_remove("seconds");
+        params.retain(|name, _| !matches!(name.as_str(), "size" | "seconds"));
         if let Some(image) = &self.image {
             params.insert("image".to_owned(), image.clone());
-        } else if let Some(SuppliedMedia::Text(text)) = &options.input_reference {
+        }
+        if let (None, Some(SuppliedMedia::Text(text))) = (&self.image, &options.input_reference) {
             params.insert("image".to_owned(), Field::Text(text.clone()));
         }
         let mapped = map_openai_params(MapInput {
@@ -232,10 +232,10 @@ impl VideoHttpConfig for Studio<'_> {
         &self,
         _model: &str,
         prompt: &str,
-        params: &Params,
+        optional_params: &Params,
         context: VideoRequestContext<'_>,
     ) -> Result<(Params, RequestFiles, String), Failure> {
-        let options: Parameters = transcode(params)?;
+        let options: Parameters = transcode(optional_params)?;
         let mapped = MappedParams {
             image: options.image.map(ImageInput::Json),
             options: options.options,
@@ -279,10 +279,10 @@ impl VideoHttpConfig for Studio<'_> {
     // ast-grep-ignore: no-long-names - required by VideoHttpConfig
     fn transform_video_content_response(
         &self,
-        response: &UpstreamResponse,
-        _logging: &mut VideoLogging,
+        raw_response: &UpstreamResponse,
+        _logging_obj: &mut VideoLogging,
     ) -> Result<Vec<u8>, Failure> {
-        Ok(response.body.clone())
+        Ok(raw_response.body.clone())
     }
 }
 

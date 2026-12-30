@@ -117,7 +117,7 @@ pub(crate) trait EditSession: Send + Sync {
 #[async_trait]
 impl EditSession for Session {
     async fn invoke(&self, job: Job, args: VideoCallArgs) -> Result<VideoReply, VideoRouterError> {
-        let session = Session {
+        let session = Self {
             server: Arc::clone(&self.server),
             logging: Arc::clone(&self.logging),
             filename: self.filename.clone(),

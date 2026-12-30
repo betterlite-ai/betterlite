@@ -59,13 +59,13 @@ impl Entry {
             .and_then(|item| item.get("team_id"))
             .and_then(JsonValue::as_str)
         {
-            let allowed = self
-                .caller
-                .as_deref()
-                .is_some_and(|key| match team_id(key) {
-                    Some(team) => team == owner,
-                    None => auth_is_proxy_admin(key),
-                });
+            let allowed = self.caller.as_deref().is_some_and(|key| {
+                // Only an unscoped proxy admin can cross team boundaries.
+                team_id(key).map_or_else(
+                    || auth_is_proxy_admin(key),
+                    |caller_team| caller_team == owner,
+                )
+            });
             if !allowed {
                 return Err(unavailable(model_id.unwrap_or_default(), 403));
             }
@@ -102,9 +102,8 @@ impl VideoEntry for Entry {
                 Edits(_),
                 CreateCharacter | GetCharacter | Generation | List | Status | Content | Remix,
             )
-            | (Characters(_), Edit | Extension)
-            | (Jobs(_), CreateCharacter | GetCharacter | Edit | Extension)
-            | (Characters(_), Generation | List | Status | Content | Remix) => {
+            | (Characters(_), Edit | Extension | Generation | List | Status | Content | Remix)
+            | (Jobs(_), CreateCharacter | GetCharacter | Edit | Extension) => {
                 return Err(GenericError::from(plain_error(
                     "video call has no matching request session",
                 )));
