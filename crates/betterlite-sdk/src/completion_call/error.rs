@@ -11,9 +11,11 @@ use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::chat::ChatFailure;
 use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
 use betterlite_http::error::HttpError;
+use betterlite_models::billed_tokens::BilledTokenError;
 use betterlite_models::resolution::ResolutionError;
 use betterlite_openai::chat::{RequestError, execution::ChatError};
 use betterlite_redact::secret::Redactor;
+use betterlite_streaming::provider_chunk_decode::wrapper::WrapperError;
 use thiserror::Error;
 use tokio::task::JoinError;
 #[derive(Debug, Error)]
@@ -34,6 +36,12 @@ pub enum CompletionCallError {
     Agentic(#[from] AgenticLoopError),
     #[error(transparent)]
     Mock(#[from] MockError),
+    #[error("mock_response pricing failed: {0}")]
+    MockPricing(#[from] BilledTokenError),
+    #[error("invalid mock_response stream: {0}")]
+    MockStream(#[from] WrapperError),
+    #[error("the {0} value is not valid here")]
+    MockArgument(&'static str, #[source] serde_json::Error),
     #[error(transparent)]
     Resolution(#[from] ResolutionError),
     #[error(transparent)]
@@ -157,6 +165,9 @@ fn status_of(error: &CompletionCallError) -> Option<u16> {
         CompletionCallError::Request(_)
         | CompletionCallError::ChatRequest(_)
         | CompletionCallError::Field { .. }
+        | CompletionCallError::MockArgument(..)
+        | CompletionCallError::MockPricing(_)
+        | CompletionCallError::MockStream(_)
         | CompletionCallError::MissingMock
         | CompletionCallError::TooManyDeployments { .. }
         | CompletionCallError::NoMcpLoop => Some(400),

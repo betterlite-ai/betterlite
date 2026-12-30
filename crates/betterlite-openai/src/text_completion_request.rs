@@ -11,6 +11,8 @@ use crate::chat::{
     FunctionDefinition, FunctionName, ResponseFormat, Stop, StreamOptions, Tool, ToolChoice,
 };
 use crate::codestral_records::options::SUPPORTED_PARAMS as FIM_PARAMS;
+use crate::text_completion_execution::http::headers::{ExtraHeaders, ScopedHeaders};
+use crate::text_completion_execution::request::{accepts, usage};
 use crate::text_completion_policy::SUPPORTED_PARAMS;
 
 use self::extra_body::{EXTRA_BODY_PARAMS, attach_extra_body};
@@ -27,13 +29,12 @@ pub const CUSTOM_PROMPT_PARAMS: [&str; 5] = [
 ];
 
 // main.py's text_completion reads these off the request and never forwards them to a provider
-const CONTROL_PARAMS: [&str; 11] = [
+pub(crate) const CONTROL_PARAMS: [&str; 10] = [
     "api_base",
     "api_version",
     "base_url",
     "engine",
     "litellm_params",
-    "metadata",
     "mock_delay",
     "mock_response",
     "mock_timeout",
@@ -208,14 +209,13 @@ fn user_message(content: Value) -> Value {
 
 // The completion body the proxy accepts; params betterlite does not model stay in passthrough until parse refuses them
 #[skip_serializing_none]
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
 pub struct CompletionRequest {
     pub model: Option<String>,
     // the prompt is never part of optional_params; it reaches the provider as the message the transport builds
     #[serde(skip_serializing)]
     pub prompt: CompletionPrompt,
     pub stream: Option<bool>,
-    pub stream_options: Option<StreamOptions>,
     pub max_tokens: Option<i64>,
     pub temperature: Option<serde_json::Number>,
     pub top_p: Option<serde_json::Number>,
@@ -237,9 +237,14 @@ pub struct CompletionRequest {
     pub max_retries: Option<i64>,
     // the completion call's own deadline, which replaces the deployment's timeout
     pub timeout: Option<f64>,
-    pub extra_headers: Option<BTreeMap<String, String>>,
+    #[serde(flatten, skip_serializing)]
+    pub scoped_headers: ScopedHeaders,
+    #[serde(skip_serializing)]
+    pub extra_headers: Option<ExtraHeaders>,
     #[serde(flatten)]
     pub passthrough: IndexMap<String, Value>,
+    #[serde(flatten, skip_serializing, deserialize_with = "usage")]
+    pub stream_options: Option<StreamOptions>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -259,7 +264,6 @@ impl CompletionRequest {
         Ok(request)
     }
 
-    // every key the provider request would carry must be one the text config supports; controls never reach it
     fn check_params(&self) -> Result<(), CompletionRequestError> {
         for name in self.passthrough.keys() {
             if CONTROL_PARAMS.contains(&name.as_str())
@@ -267,6 +271,7 @@ impl CompletionRequest {
                 || FIM_PARAMS.contains(&name.as_str())
                 || CUSTOM_PROMPT_PARAMS.contains(&name.as_str())
                 || EXTRA_BODY_PARAMS.contains(&name.as_str())
+                || accepts(name)
             {
                 continue;
             }
@@ -275,7 +280,6 @@ impl CompletionRequest {
         Ok(())
     }
 
-    // the transform overlays these onto model/prompt; a stream request never reaches the text endpoint
     pub fn optional_params(&self) -> Result<Map<String, Value>, CompletionRequestError> {
         let Value::Object(mut params) = serde_json::to_value(self)
             .map_err(|source| CompletionRequestError::Encode { source })?
@@ -286,8 +290,6 @@ impl CompletionRequest {
                 )),
             });
         };
-        params.remove("model");
-        // a stream request goes to the not-built TextStream entry; an explicit false reaches the provider like LiteLLM's optional_params
         if self.stream == Some(true) {
             params.remove("stream");
         }
