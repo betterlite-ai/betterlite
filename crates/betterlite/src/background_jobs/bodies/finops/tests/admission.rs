@@ -515,8 +515,17 @@ fn owned_events_decide_again() {
 
 // The first database sync runs before the server registers anything, against the lists startup left
 fn first_sync(settings: &Settings, bind_env: &[(&str, &str)], names: &str) -> [bool; 2] {
+    first_sync_in(settings, bind_env, names, CallbackRegistry::new(100))
+}
+
+fn first_sync_in(
+    settings: &Settings,
+    bind_env: &[(&str, &str)],
+    names: &str,
+    registry: CallbackRegistry,
+) -> [bool; 2] {
     let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
-    let source = events(&exports, CallbackRegistry::new(100));
+    let source = events(&exports, registry);
     let lists = Arc::new(RegistryCallbackLists::new(Arc::clone(&source.registry)));
     let mut state = CallbackState::new(lists);
     state.vantage = Some(bind(source, settings, &environment_from(bind_env)));
@@ -669,6 +678,96 @@ fn kept_pending_logger_keeps_its_lists() {
     state.sync_with_environment(Some(&freed), &keyed).unwrap();
     assert!(loggers.has_registered_in(VantageCallbackList::Success));
     assert!(!loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
+}
+
+// callback_utils.py:177-181 turns a YAML general webhook named vantage into a GenericAPILogger, and proxy/utils.py:1412-1417 fans it into every event list
+#[test]
+fn general_webhook_fills_event_slots() {
+    let source = "callback_settings:
+  vantage:
+    callback_type: generic_api
+    endpoint: https://webhook.test
+    headers: {X-Callback: generic}
+litellm_settings:
+  callbacks: [vantage]
+";
+    let (raw, _) = Raw::parse(source).unwrap();
+    let mut settings = raw.convert(&BTreeMap::new()).unwrap();
+    settings.max_callbacks = 5;
+    let success = r#"{"success_callback":["vantage"]}"#;
+    assert_eq!(first_sync(&settings, &[], success), [false, false]);
+    settings.max_callbacks = 6;
+    assert_eq!(first_sync(&settings, &[], success), [true, true]);
+}
+
+// litellm_logging.py:4590-4599 builds Prometheus with its startup settings, and LangsmithLogger raises only on a batch size int() refuses
+#[test]
+fn prometheus_and_langsmith_take_first_sync_slots() {
+    let fresh = || CallbackRegistry::new(100);
+    let prometheus = r#"{"success_callback":["prometheus","vantage"]}"#;
+    assert_eq!(admitted_at(5, prometheus, fresh()), [false, false]);
+    let langsmith = r#"{"success_callback":["langsmith","vantage"]}"#;
+    assert_eq!(admitted_at(5, langsmith, fresh()), [false, false]);
+    let sized = [("LANGSMITH_BATCH_SIZE", "64")];
+    assert_eq!(admitted_with(5, langsmith, fresh(), &sized), [false, false]);
+    let refused = [("LANGSMITH_BATCH_SIZE", "many")];
+    assert_eq!(admitted_with(5, langsmith, fresh(), &refused), [true, true]);
+}
+
+// litellm_logging.py:4861-4864 hands back the Mavvrik logger an earlier sync built before reading its settings again
+#[test]
+fn built_mavvrik_survives_later_settings() {
+    let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
+    let resolved = CallbackRegistry::new(100).with_resolver(Arc::new(TestResolver));
+    let mut state = limited_state(5, &exports, resolved);
+    let config = serde_json::from_str(r#"{"success_callback":["mavvrik","vantage"]}"#).unwrap();
+    let valid = environment_from(&[]);
+    state.sync_with_environment(Some(&config), &valid).unwrap();
+    let loggers = &exports.vantage_loggers;
+    assert!(loggers.snapshot().is_empty());
+    let weekly = environment_from(&[("MAVVRIK_FOCUS_FREQUENCY", "weekly")]);
+    state.sync_with_environment(Some(&config), &weekly).unwrap();
+    assert!(loggers.snapshot().is_empty());
+}
+
+// A YAML Mavvrik logger startup refused takes no slot, even after the catalog built one without its settings
+#[test]
+fn refused_yaml_mavvrik_leaves_slots() {
+    let mut settings = Settings::default();
+    settings.max_callbacks = 5;
+    settings.callbacks.push("mavvrik".to_owned());
+    let catalog = || {
+        let mut registry = CallbackRegistry::new(100).with_resolver(Arc::new(TestResolver));
+        register_logger(&mut registry, "mavvrik", RegistryList::Callbacks);
+        registry
+    };
+    let success = r#"{"success_callback":["vantage"]}"#;
+    let weekly = [("MAVVRIK_FOCUS_FREQUENCY", "weekly")];
+    assert_eq!(
+        first_sync_in(&settings, &weekly, success, catalog()),
+        [true, true]
+    );
+    assert_eq!(
+        first_sync_in(&settings, &[], success, catalog()),
+        [false, false]
+    );
+}
+
+// utils.py:601-605 gives the v3 limiter no usage cache, so only one startup built is reused and a database-only one takes no slot
+#[test]
+fn database_rate_limiter_needs_startup_instance() {
+    let resolved = || CallbackRegistry::new(100).with_resolver(Arc::new(TestResolver));
+    let limiter = r#"{"success_callback":["dynamic_rate_limiter_v3","vantage"]}"#;
+    assert_eq!(admitted_at(5, limiter, resolved()), [true, true]);
+    let mut settings = Settings::default();
+    settings.max_callbacks = 5;
+    settings
+        .callbacks
+        .push("dynamic_rate_limiter_v3".to_owned());
+    assert_eq!(
+        first_sync_in(&settings, &[], limiter, resolved()),
+        [false, false]
+    );
 }
 
 // The registration that admitted an event owns it, so removing that registration lets the next one decide the event again

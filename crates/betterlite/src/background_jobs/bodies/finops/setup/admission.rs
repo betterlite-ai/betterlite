@@ -13,7 +13,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize as _;
 
 use super::VantageRegistration;
-use super::startup::replayed;
+use super::startup::{Lists, replayed};
 use crate::deployment_sync::callbacks::{
     CallbackEntry, CallbackEvent, CallbackList, CallbackLists, CallbackSetting,
     DatabaseRegistration,
@@ -81,13 +81,18 @@ impl<'env> Pending<'env> {
                 && rows.is_none_or(|raw| number::<i64>("MAVVRIK_FOCUS_MAX_ROWS", raw).is_ok())
                 && FocusSchedule::from_environment(environment).is_ok();
         }
-        // CloudZero falls back to its defaults, either OTel logger starts with the console exporter, and the three hooks take no settings.
+        if named == Some(CallbackName::Langsmith) {
+            let size = environment.get("LANGSMITH_BATCH_SIZE");
+            return size.is_none_or(|raw| number::<i64>("LANGSMITH_BATCH_SIZE", raw).is_ok());
+        }
+        // CloudZero falls back to its defaults, either OTel logger starts with the console exporter, Prometheus reads settings startup validated, and the three hooks take none.
         (named == Some(CallbackName::Pointfive) && self.pointfive_key)
             || matches!(
                 named,
                 Some(
                     CallbackName::Cloudzero
                         | CallbackName::Otel
+                        | CallbackName::Prometheus
                         | CallbackName::AnthropicCacheControlHook
                         | CallbackName::VectorStorePreCallHook
                         | CallbackName::LitellmAgent
@@ -95,7 +100,15 @@ impl<'env> Pending<'env> {
             )
     }
 
-    // _add_custom_logger_callback_to_specific_event adds the logger to each list of the event that still has room, and a kept logger keeps its lists
+    // _in_memory_loggers hands back a logger startup built, or one an earlier database build marked, before any constructor runs again
+    fn existing(&self, name: &str, startup: &Lists) -> bool {
+        let listed = startup.iter().any(|(_, item)| {
+            matches!(&item.entry, CallbackEntry::Logger(logger) if logger.class_name == name)
+        });
+        listed || self.removed.iter().any(|(_, held)| held == name)
+    }
+
+    // _add_custom_logger_callback_to_specific_event adds the logger to each list of the event that still has room and a started logger, and a kept logger keeps its lists
     pub(crate) fn hold(
         &mut self,
         name: &str,
@@ -106,10 +119,9 @@ impl<'env> Pending<'env> {
         let Some(fits) = room else {
             return;
         };
-        let starts = self.initializes(name);
         for (list, open) in event.lists().into_iter().zip(fits) {
             let slot = (list, name.to_owned());
-            if starts && open {
+            if open {
                 self.slots.insert(slot);
                 marks.reserved.insert(list);
             } else {
@@ -128,24 +140,18 @@ impl<'env> Pending<'env> {
         marks: &mut Marks,
     ) {
         lists.add_custom_logger(name, event);
-        let starts = self.initializes(name);
         let class = |list: &CallbackList, entry: &CallbackEntry| {
             event.lists().contains(list)
                 && matches!(entry, CallbackEntry::Logger(found) if found.class_name == name)
         };
-        if CallbackName::from_name(name) == Some(CallbackName::Mavvrik) && !starts {
-            // MavvrikFocusLogger raises on its settings, so an entry the registry built anyway goes
-            for (list, entry) in lists.entries() {
-                if class(&list, &entry) {
-                    lists.remove_entry(list, &entry);
-                }
-            }
+        let found = lists.entries();
+        let startup = vantage.map(|own| replayed(own, &found)).unwrap_or_default();
+        let starts = self.existing(name, &startup) || self.initializes(name);
+        if !starts {
+            drop_refused(lists, &found, name, &class);
         }
         let entries = lists.entries();
         let built = entries.iter().any(|(list, entry)| class(list, entry));
-        let startup = vantage
-            .map(|own| replayed(own, &entries))
-            .unwrap_or_default();
         let exists = startup.iter().any(|(list, item)| class(list, &item.entry));
         let waiting = event
             .lists()
@@ -155,7 +161,7 @@ impl<'env> Pending<'env> {
             Some(_) if waiting && !built && !exists => None,
             Some(own) if !built && !exists => {
                 let held = occupancy(own, &entries, event, self, name);
-                Some(held.map(|count| count < own.capacity))
+                Some(held.map(|count| starts && count < own.capacity))
             }
             Some(_) | None => Some([false; 2]),
         };
@@ -163,6 +169,24 @@ impl<'env> Pending<'env> {
         let removed = (event, name.to_owned());
         if (built || starts) && !exists && self.removed.insert(removed.clone()) {
             marks.removed.insert(removed);
+        }
+    }
+}
+
+// MavvrikFocusLogger raises on its settings and event setup gives the v3 limiter no usage cache, so an entry the registry built anyway goes
+fn drop_refused(
+    lists: &dyn CallbackLists,
+    found: &[(CallbackList, CallbackEntry)],
+    name: &str,
+    class: &dyn Fn(&CallbackList, &CallbackEntry) -> bool,
+) {
+    let refused = matches!(
+        CallbackName::from_name(name),
+        Some(CallbackName::Mavvrik | CallbackName::DynamicRateLimiterV3)
+    );
+    for (list, entry) in found {
+        if refused && class(list, entry) {
+            lists.remove_entry(*list, entry);
         }
     }
 }

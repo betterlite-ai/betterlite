@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use betterlite_config::sections::callback_settings::Settings as CallbackSettings;
+use betterlite_config::sections::callback_settings::names::CallbackName;
 use betterlite_logging::generic_api_logger::compat_callbacks::{
     CompatibleCallbacks, is_callback_compatible,
 };
@@ -9,7 +10,6 @@ use betterlite_router::prompt_dispatch::known_callbacks::KNOWN_CALLBACKS;
 use betterlite_server::routing::router_observations::SUCCESS_CALLBACK_NAME;
 use betterlite_server::spend::callbacks::logger::CALLBACK_NAME as COST_LOGGER;
 use betterlite_server_inference::shadow_eval_logger::logger::SHADOW_EVAL_CALLBACK_NAME;
-use betterlite_server_spend::finops::vantage_settings::VANTAGE_CALLBACK;
 use indexmap::IndexMap;
 
 use super::VantageRegistration;
@@ -107,16 +107,6 @@ impl Replay {
 
     // initialize_callbacks_on_proxy extends litellm.callbacks past the limit, while each event name goes through the manager
     fn yaml(&mut self, settings: &CallbackSettings) {
-        for name in &settings.callbacks {
-            let text = KNOWN_CALLBACKS.contains(&name.as_str());
-            let entry = CallbackEntry::Name(name.clone());
-            let item = if text {
-                Item { entry, text }
-            } else {
-                built(name)
-            };
-            self.lists.push((CallbackList::Callbacks, item));
-        }
         let webhooks = settings.generic_api_entries();
         let compatible = CompatibleCallbacks::embedded().ok();
         // _add_custom_callback_generic_api_str makes a GenericAPILogger of a webhook with an endpoint and headers, or of a name the compatible file lists
@@ -134,6 +124,13 @@ impl Replay {
                 text: !object,
             }
         };
+        // A general name the generic API check leaves a string stays one when LiteLLM knows it, and any other name is imported as a logger
+        for name in &settings.callbacks {
+            let found = named(name);
+            let general = found.text && !KNOWN_CALLBACKS.contains(&name.as_str());
+            let item = if general { built(name) } else { found };
+            self.lists.push((CallbackList::Callbacks, item));
+        }
         for name in &settings.success_callback {
             let asynchronous = matches!(name.as_str(), "dynamodb" | "openmeter");
             let list = if asynchronous {
@@ -159,7 +156,7 @@ impl Replay {
                 let replaced = built(item.entry.class());
                 *item = replaced;
             }
-            if matches!(item.entry, CallbackEntry::Logger(_)) {
+            if !item.text {
                 general.push(item.clone());
             }
         }
@@ -215,10 +212,11 @@ pub(crate) fn replayed(
         )
     };
     let starts = |name: &str| {
-        if name == VANTAGE_CALLBACK {
-            vantage.built
-        } else {
-            pending.initializes(name) || registered(name)
+        // The catalog builds Mavvrik without its settings, so only the constructor rules decide whether startup had it
+        match CallbackName::from_name(name) {
+            Some(CallbackName::Vantage) => vantage.built,
+            Some(CallbackName::Mavvrik) => pending.initializes(name),
+            Some(_) | None => pending.initializes(name) || registered(name),
         }
     };
     let extra: Vec<CallbackEntry> = entries
