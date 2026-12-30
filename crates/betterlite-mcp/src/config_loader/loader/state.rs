@@ -1,26 +1,25 @@
 use std::collections::BTreeMap;
 
 use super::super::dump::redacted_registry_dump;
-use super::super::ports::DcrHydrator;
+use super::super::ports::{DcrHydrator, ServerDefinitionCaches};
 use crate::registry::servers::{ServerRegistry, SharedRegistry};
 
-pub(super) async fn hydrate_dcr_clients<H>(registry: &SharedRegistry, dcr: &H)
+pub(super) async fn hydrate_dcr_clients<H, X>(registry: &SharedRegistry, dcr: &H, caches: &X)
 where
     H: DcrHydrator,
+    X: ServerDefinitionCaches,
 {
-    let server_ids: Vec<String> = registry
-        .read()
-        .await
-        .config_servers
-        .keys()
-        .cloned()
-        .collect();
+    let server_ids: Vec<String> = {
+        let held = registry.read().await;
+        held.config_servers.keys().cloned().collect()
+    };
     for server_id in server_ids {
         let stored = {
             let held = registry.read().await;
-            held.config_servers.get(&server_id).cloned()
+            let snapshot = held.config_servers.get(&server_id).cloned();
+            snapshot.zip(caches.revision(&server_id))
         };
-        let Some(original) = stored else {
+        let Some((original, revision)) = stored else {
             continue;
         };
         let mut server = original.clone();
@@ -28,10 +27,13 @@ where
             continue;
         }
         let mut table = registry.write().await;
-        // A replacement may have installed while the persisted client lookup was in flight.
+        if !caches.is_current(&server_id, &revision) {
+            continue;
+        }
         let Some(entry) = table.config_servers.get_mut(&server_id) else {
             continue;
         };
+        // Discovery can also update the same installation while hydration is in flight.
         if *entry != original {
             continue;
         }

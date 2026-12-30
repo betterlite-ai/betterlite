@@ -105,7 +105,7 @@ where
             self.load_entry(entry, &mut state).await?;
         }
         log_redacted_dump(&self.registry).await;
-        hydrate_dcr_clients(&self.registry, self.dcr).await;
+        hydrate_dcr_clients(&self.registry, self.dcr, self.caches).await;
         self.tools.rebuild_tool_name_mapping();
         Ok(())
     }

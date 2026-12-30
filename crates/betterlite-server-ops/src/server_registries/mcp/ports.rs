@@ -53,7 +53,6 @@ pub type DatabaseSlot = Arc<OnceCell<RoutedStores>>;
 type ListingResult = Result<Vec<McpTool>, ToolListError<ListingError>>;
 pub type ListedTools<'call> = Pin<Box<dyn Future<Output = ListingResult> + Send + 'call>>;
 
-// reload_servers_from_database reads every loadable row; a proxy without a database has none
 pub struct DbServerRows {
     pub db: DatabaseSlot,
     pub cipher: Arc<DbCipher>,
@@ -78,7 +77,6 @@ impl ServerRows for DbServerRows {
     }
 }
 
-// _invalidate_server_definition_caches: the three discovery lists and the OAuth metadata cache
 pub struct DiscoveryInvalidator {
     pub lists: Arc<Lists>,
     pub oauth_metadata: OAuthMetadataCache,
@@ -92,6 +90,14 @@ impl CacheInvalidator for DiscoveryInvalidator {
 }
 
 impl ServerDefinitionCaches for ConfigLoad<'_> {
+    type Revision = ConfigOrigin;
+
+    fn revision(&self, server_id: &str) -> Option<Arc<ConfigOrigin>> {
+        let live = self.live;
+        let revisions = live.installs.lock().unwrap_or_else(PoisonError::into_inner);
+        revisions.get(server_id).map(Arc::clone)
+    }
+
     fn invalidate(&self, held: &ServerRegistry, server_id: &str) {
         let live = self.live;
         // Completed specs go live before the next fetch.
@@ -119,12 +125,9 @@ impl ServerDefinitionCaches for ConfigLoad<'_> {
 
 pub(super) fn prime_accepted(load: &ConfigLoad<'_>, held: &ServerRegistry) {
     let batch = load.batch.lock().unwrap_or_else(PoisonError::into_inner);
-    let latest = &load.live.installs;
-    let revisions = latest.lock().unwrap_or_else(PoisonError::into_inner);
     let served = held.get_registry();
     for (id, origin) in &batch.accepted {
-        if let Some(current) = revisions.get(id)
-            && Arc::ptr_eq(current, origin)
+        if load.is_current(id, origin)
             && let Some(server) = origin.installed(held, id)
             && served.iter().any(|live| ptr::addr_eq(*live, server))
         {
@@ -175,7 +178,6 @@ impl MetadataFetcher for HttpMetadataFetcher {
     }
 }
 
-// the registry's OpenAPI tools call out through the shared proxied client, and their owners land in the one tool name map
 pub struct RegistryToolSink {
     pub registrations: SharedRegistrations,
     pub latest: Mutex<BTreeMap<String, Arc<ConfigOrigin>>>,
@@ -201,10 +203,8 @@ impl OpenApiToolSink for ConfigLoad<'_> {
         }
     }
 
-    // Publication derives both spellings from the configured prefix.
+    // Publication resolves both spellings, and the registry initializes owners after the load.
     fn set_tool_owner(&self, _: &str, _: &str) {}
-
-    // McpRegistry runs initialize_tool_owners once the config load returns, since that pass needs the mutator
     fn rebuild_tool_name_mapping(&self) {}
 }
 

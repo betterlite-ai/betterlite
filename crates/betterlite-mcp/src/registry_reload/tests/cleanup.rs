@@ -566,6 +566,8 @@ impl OpenApiToolSink for ConfigStage {
 }
 
 impl ServerDefinitionCaches for ConfigStage {
+    type Revision = ();
+
     fn invalidate(&self, held: &ServerRegistry, server_id: &str) {
         let url = held.config_servers[server_id].fields.url.clone();
         let watched = self.watched.as_ref();

@@ -62,6 +62,8 @@ impl<X> ServerDefinitionCaches for CacheSink<'_, X>
 where
     X: CacheInvalidator,
 {
+    type Revision = ();
+
     // only the config load path invalidates through the loader; the reload invalidates in publish
     #[cfg_attr(test, mutants::skip)]
     fn invalidate(&self, _: &ServerRegistry, server_id: &str) {
