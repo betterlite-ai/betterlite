@@ -19,6 +19,8 @@ from betterlite._completion.arguments import (
 )
 from betterlite._completion.errors import UnsupportedCallArgument, raise_native_error
 from betterlite._completion.mock import (
+    MAX_MOCK_BYTES,
+    MAX_MOCK_CHOICES,
     araise_mock_timeout,
     charge_mock,
     mock_response_value,
@@ -50,20 +52,41 @@ class MockInfo(TypedDict, total=False):
     tiered_pricing: SkipValidation[JsonValue]
 
 
-MOCK_INFO: Final[TypeAdapter[MockInfo | None]] = TypeAdapter(MockInfo | None)
+class MockTiers(MockInfo, total=False):
+    model_info: MockInfo | None
+
+
+MOCK_TIERS: Final[TypeAdapter[MockTiers]] = TypeAdapter(MockTiers)
+
+
+def tier_bytes(value: JsonValue, remaining: int) -> int:
+    # the SDK's size of compact UTF-8 JSON, given up as soon as it passes the limit
+    match value:
+        case dict():
+            remaining -= 2 * len(value) + 1 if value else 2
+            for key, item in value.items():
+                remaining = tier_bytes(item, tier_bytes(key, remaining))
+        case list():
+            remaining -= len(value) + 1 if value else 2
+            for item in value:
+                remaining = tier_bytes(item, remaining)
+        case str() if len(value) > remaining:
+            remaining = -1
+        case str() | int() | float() | None:
+            text = json.dumps(value, ensure_ascii=False)
+            remaining -= len(text.encode(errors="surrogatepass"))
+    if remaining < 0:
+        raise ValueError("mock_response exceeds byte limit")
+    return remaining
 
 
 def check_mock_tiers(values: Mapping[str, CallValue]) -> None:
-    match values:
-        case {
-            "stream": True,
-            "mock_response": ModelResponse() | ModelResponseStream() | dict() | list(),
-        }:
-            pass
-        case object():
-            return
-    sources: list[CallValue] = [values.get("tiered_pricing")]
-    info = MOCK_INFO.validate_python(values.get("model_info"))
+    mocked = values.get("mock_response") is not None or values.get("mock_tool_calls") is not None
+    if values.get("stream") is not True or not mocked:
+        return
+    tables = MOCK_TIERS.validate_python(values)
+    sources = [tables.get("tiered_pricing")]
+    info = tables.get("model_info")
     if info is not None:
         sources.append(info.get("tiered_pricing"))
     for tiers in sources:
@@ -71,8 +94,8 @@ def check_mock_tiers(values: Mapping[str, CallValue]) -> None:
             case list() if len(tiers) > MAX_MOCK_TIERS:
                 raise ValueError("too many pricing tiers")
             case list() | dict():
-                charge_mock(tiers, MAX_TIER_BYTES)
-            case object():
+                tier_bytes(tiers, MAX_TIER_BYTES)
+            case str() | int() | float() | None:
                 pass
 
 
@@ -80,6 +103,9 @@ def mock_value(value: CallValue, model: str, provider: str, *, stream: bool) -> 
     # mock_completion streams a ModelResponse as convert_model_response_to_streaming builds it
     match value:
         case ModelResponse() if stream:
+            if len(value.choices) > MAX_MOCK_CHOICES:
+                raise ValueError("mock_response exceeds choice limit")
+            charge_mock(value, MAX_MOCK_BYTES)
             choices = [
                 StreamingChoices(
                     index=choice.index, delta=choice.message, finish_reason=choice.finish_reason,

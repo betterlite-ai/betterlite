@@ -248,7 +248,7 @@ async def streamed(
     kind = data.get("object")
     build = types.ModelResponse if kind == "chat.completion" else types.ModelResponseStream
     mock = build(**data)
-    kwargs: dict[str, CallArgument] = {**options, "messages": PROMPT, "mock_response": mock}
+    kwargs: dict[str, CallArgument] = {"messages": PROMPT, "mock_response": mock, **options}
     kwargs.update(stream=True, stream_options={"include_usage": True})
     calls: ReferenceRouter
     if entry is None:
@@ -266,11 +266,9 @@ async def final_usage(
     library: str, entry: dict[str, JsonValue] | None, data: dict[str, JsonValue],
     options: dict[str, CallArgument],
 ) -> list[Billed]:
-    usages: list[Billed] = []
-    for sync in (True, False):
-        chunks = await streamed(library, entry, data, options, sync=sync)
-        usages.append(CLOSING.validate_json(chunks[-1].model_dump_json(exclude_none=True))["usage"])
-    return usages
+    runs = [await streamed(library, entry, data, options, sync=sync) for sync in (True, False)]
+    dumps = [chunks[-1].model_dump_json(exclude_none=True) for chunks in runs]
+    return [CLOSING.validate_json(text)["usage"] for text in dumps]
 
 def mock_replies(router: Router | None, mock: CallValue, *, stream: bool) -> list[ModelResponse]:
     if router is None:
@@ -284,15 +282,15 @@ def mock_replies(router: Router | None, mock: CallValue, *, stream: bool) -> lis
 @pytest.mark.parametrize("routed", [False, True])
 def test_streams_mock_response(*, routed: bool) -> None:
     entry = ROUTED if routed else None
-    choices: list[JsonValue] = [{"index": 1, "finish_reason": "length", "message": {"content": "known"}}]
+    choice: dict[str, JsonValue] = {"index": 1, "finish_reason": "length"}
+    choices: list[JsonValue] = [{**choice, "message": {"content": "known"}}]
     finished: dict[str, JsonValue] = {"id": "chatcmpl-known", "choices": choices}
     usage: dict[str, JsonValue] = {"prompt_tokens": 8, "completion_tokens": 1, "total_tokens": 9}
     data: dict[str, JsonValue] = {**finished, "usage": usage, "object": "chat.completion"}
-    options: dict[str, CallArgument] = {"model": STREAM_MODEL}
     for sync in (True, False):
         views: list[list[dict[str, JsonValue]]] = []
         for library in ("betterlite", "litellm"):
-            chunks = asyncio.run(streamed(library, entry, data, options, sync=sync))
+            chunks = asyncio.run(streamed(library, entry, data, {"model": STREAM_MODEL}, sync=sync))
             dumps = [item.model_dump_json(exclude_none=True) for item in chunks]
             views.append([JSON_OBJECT.validate_json(text) for text in dumps])
         for view in views[0] + views[1]:
@@ -303,7 +301,7 @@ def test_streams_mock_response(*, routed: bool) -> None:
         assert views[0] == views[1]
         assert views[0][0]["id"] == "chatcmpl-known"
         assert not any("usage" in view for view in views[0])
-    router = Router(model_list=[ROUTED], default_litellm_params={"stream": True}) if routed else None
+    router = Router(model_list=[ROUTED], default_litellm_params={"stream": True}) if entry else None
     original = ModelResponse(id="chatcmpl-known", choices=choices)
     for answer in mock_replies(router, original, stream=False):
         assert answer.id == "chatcmpl-known"
@@ -357,9 +355,12 @@ def guarded(target: CallValue) -> Iterator[None]:
     finally:
         encoder.dumps, validator.validate_python = dumps, validate
 
-def test_streams_mock_default() -> None:
+@pytest.mark.parametrize("finished", [False, True])
+def test_streams_mock_default(*, finished: bool) -> None:
     outer = "x" * 16 * 1024 * 1024
-    default: dict[str, JsonValue] = {"model_response_stream": {}, "outer": outer}
+    default: CallValue = {"model_response_stream": {}, "outer": outer}
+    if finished:
+        default = ModelResponse(choices=[{"message": {"content": outer}}])
     with guarded(outer):
         router = Router(model_list=[ROUTED], default_litellm_params={"mock_response": default})
         override = router.completion(CHAT, PROMPT, stream=True, mock_response=stream_mock())
@@ -368,21 +369,32 @@ def test_streams_mock_default() -> None:
             router.completion(CHAT, PROMPT, stream=True)
         with pytest.raises(ValueError, match=r"^mock_response exceeds byte limit$"):
             asyncio.run(router.acompletion(CHAT, PROMPT, stream=True))
+        with pytest.raises(ValueError, match=r"^mock_response exceeds byte limit$"):
+            completion(STREAM_MODEL, PROMPT, stream=True, mock_response=default)
 
-@pytest.mark.parametrize("routed", [False, True])
+# the SDK counts a tier table as compact UTF-8 JSON, so PAD more name bytes reach exactly 64 KiB
+PAD: Final = 64 * 1024 - len(json.dumps([{**TIER, "name": ""}], separators=(",", ":")))
+
+@pytest.mark.parametrize("entry", [None, ROUTED])
 @pytest.mark.parametrize("nested", [False, True])
-@pytest.mark.parametrize("bulky", [False, True])
-def test_streams_tier_limits(*, routed: bool, nested: bool, bulky: bool) -> None:
-    tiers: list[JsonValue] = [{**TIER, "name": "x" * 64 * 1024}] if bulky else [TIER] * 129
+@pytest.mark.parametrize(("name", "count", "message"), [
+    ("standard", 129, "too many pricing tiers"), ("x" * (PAD + 1), 1, "byte limit"),
+    ("中" * 9000 + "x" * (PAD - 26999), 1, "byte limit"), ("x" * PAD, 1, None),
+    ("中" * 9000 + "x" * (PAD - 27000), 1, None)])
+def test_streams_tier_limits(entry: dict[str, JsonValue] | None, *, nested: bool, name: str,
+                             count: int, message: str | None) -> None:
+    tiers: list[JsonValue] = [{**TIER, "name": name}] * count
     options: dict[str, CallArgument] = {"model": STREAM_MODEL, "tiered_pricing": tiers}
     if nested:
         options = {"model": STREAM_MODEL, "model_info": {"tiered_pricing": tiers}}
-    entry = ROUTED if routed else None
-    message = "byte limit" if bulky else "too many pricing tiers"
-    with guarded(tiers):
-        for sync in (True, False):
-            with pytest.raises(ValueError, match=message):
-                asyncio.run(streamed("betterlite", entry, HI, options, sync=sync))
+    forms: list[dict[str, CallArgument]] = [
+        {}, {"mock_response": "hi"}, {"mock_response": None, "mock_tool_calls": [{"id": "x"}]}]
+    for sync in (True, False):
+        if message is None:
+            asyncio.run(streamed("betterlite", None, HI, options, sync=sync))
+        for form in forms if message is not None else []:
+            with guarded(tiers), pytest.raises(ValueError, match=message):
+                asyncio.run(streamed("betterlite", entry, HI, {**options, **form}, sync=sync))
 
 @pytest.mark.parametrize("options", STREAM_OPTIONS)
 @pytest.mark.parametrize("model", ["custom", None])
@@ -562,10 +574,8 @@ def test_streams_billed_model(
 
 @pytest.mark.parametrize("routed", [False, True])
 def test_streams_claude_search(*, routed: bool) -> None:
-    usage: dict[str, JsonValue] = {
-        "prompt_tokens": 0, "completion_tokens": 0,
-        "server_tool_use": {"web_search_requests": 2},
-    }
+    usage: dict[str, JsonValue] = {"prompt_tokens": 0, "completion_tokens": 0}
+    usage["server_tool_use"] = {"web_search_requests": 2}
     choices: list[JsonValue] = [{"delta": {}, "finish_reason": "length"}]
     model = "vertex_ai/claude-opus-4-5"
     entry: dict[str, JsonValue] = {"model_name": CLAUDE, "litellm_params": {"model": model}}
@@ -635,9 +645,8 @@ def test_streams_grounding_cost(
 
 def test_streams_custom_tier() -> None:
     # the pair stays registered for the interpreter, so it goes on a model no other test bills
-    model = "openai/gpt-4o-2024-08-06"
-    options: dict[str, CallArgument] = {"model": model, "tiered_pricing": [TIER]}
-    options.update(input_cost_per_token=0.1, output_cost_per_token=0.2)
+    options: dict[str, CallArgument] = {"model": "openai/gpt-4o-2024-08-06"}
+    options.update(tiered_pricing=[TIER], input_cost_per_token=0.1, output_cost_per_token=0.2)
     billed = asyncio.run(final_usage("betterlite", None, HI, options))
     assert [(row["prompt_tokens"], row["completion_tokens"]) for row in billed] == [(8, 1)] * 2
     assert [row["cost"] for row in billed] == pytest.approx((4.7, 4.7))
@@ -668,28 +677,19 @@ def test_streams_direct_info() -> None:
     assert costs == pytest.approx((0.00003, 0.00003, 1.0, 1.0))
 
 def test_streams_custom_grounding() -> None:
-    usage: dict[str, JsonValue] = {
-        "prompt_tokens": 8, "completion_tokens": 1, "server_tool_use": {"web_search_requests": 2},
-        "prompt_tokens_details": {"google_maps_grounding_requests": 2},
-    }
+    usage: dict[str, JsonValue] = {"prompt_tokens": 8, "completion_tokens": 1}
+    usage["server_tool_use"] = {"web_search_requests": 2}
+    usage["prompt_tokens_details"] = {"google_maps_grounding_requests": 2}
     data: dict[str, JsonValue] = {"choices": [{"delta": {"content": "hi"}}], "usage": usage}
-    model = "gemini/gemini-2.5-flash"
-    options: dict[str, CallArgument] = {
-        "model": model, "input_cost_per_token": 0.1, "output_cost_per_token": 0.2,
-        "search_context_cost_per_query": {"search_context_size_medium": 0.4},
-        "google_maps_grounding_cost_per_query": 0.3,
-    }
-    catalog: dict[str, CallArgument] = {
-        "model": model, "input_cost_per_token": 3e-7, "output_cost_per_token": 2.5e-6,
-        "search_context_cost_per_query": {"search_context_size_medium": 0.035},
-        "google_maps_grounding_cost_per_query": 0.025,
-    }
-    # registered rates outlive the call, so the catalog's go back for the other gemini cases
-    try:
+    # registered rates outlive the call, so the second pass puts the catalog's back
+    cases = ((0.1, 0.2, 0.4, 0.3, 1.7), (3e-7, 2.5e-6, 0.035, 0.025, 0.0600049))
+    for given, taken, search, maps, total in cases:
+        options: dict[str, CallArgument] = {
+            "model": "gemini/gemini-2.5-flash", "input_cost_per_token": given,
+            "output_cost_per_token": taken, "google_maps_grounding_cost_per_query": maps,
+            "search_context_cost_per_query": {"search_context_size_medium": search}}
         billed = asyncio.run(final_usage("betterlite", None, data, options))
-        assert [row["cost"] for row in billed] == pytest.approx((1.7, 1.7))
-    finally:
-        asyncio.run(final_usage("betterlite", None, data, catalog))
+        assert [row["cost"] for row in billed] == pytest.approx((total, total))
 
 def test_streams_search_preview() -> None:
     counts: dict[str, JsonValue] = {"prompt_tokens": 8, "completion_tokens": 1}

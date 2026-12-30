@@ -227,14 +227,12 @@ def call_values(params: Mapping[str, CallValue]) -> dict[str, JsonValue]:
     try:
         for key, value in params.items():
             match key, value:
-                # a chunk mock waits for the call, whose encoder checks its size before validation
+                # a mock object waits for the call, whose encoder checks its size before validation
                 case "mock_response", (
-                    ModelResponseStream() | Exception()
+                    ModelResponse() | ModelResponseStream() | Exception()
                     | {"model_response_stream": _} | {"object": "chat.completion.chunk"}
                 ):
                     continue
-                case "mock_response", ModelResponse() as mock:
-                    fields[key] = _model_value(mock)
                 case object():
                     convert = None if value is None else converters.get(key)
                     fields[key] = JSON.validate_python(value) if convert is None else convert(value)
