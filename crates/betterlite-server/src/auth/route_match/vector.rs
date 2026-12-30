@@ -120,12 +120,10 @@ fn fallback_accounts(value: &Json, search: bool) -> Result<(), Box<Response>> {
 }
 
 fn accounts(fields: &JsonObject, search: bool) -> Result<(), Box<Response>> {
-    for name in ACCOUNT_FIELDS {
-        if let Some(value) = fields.get(name) {
-            account(name, value, search)?;
-        }
-    }
-    Ok(())
+    ACCOUNT_FIELDS
+        .into_iter()
+        .filter_map(|name| fields.get_key_value(name))
+        .try_for_each(|(name, value)| account(name, value, search))
 }
 
 fn account(name: &str, value: &Json, search: bool) -> Result<(), Box<Response>> {

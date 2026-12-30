@@ -408,6 +408,13 @@ async fn form_cannot_bypass_opt_in() {
 )]
 #[case::tree(RAG, r#""metadata[vertex_ai_credentials][file]":"secret""#)]
 #[case::brackets(DISCOVERY, r#""litellm_metadata[vertex_ai_credentials]":"secret""#)]
+#[case::both(
+    DISCOVERY,
+    &format!(
+        r#""extra_body":{{"vertex_credentials":{},"vertex_ai_credentials":"secret.json"}}"#,
+        vertex_account("valid")
+    )
+)]
 #[tokio::test]
 async fn nested_source_is_rejected(#[case] provider: &str, #[case] fields: &str) {
     let (server, settings) = store(provider, "", "");
