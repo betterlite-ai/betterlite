@@ -1,27 +1,32 @@
 use std::time::Duration;
 
+use axum::Router;
 use axum::http::StatusCode;
+use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::server::serve;
+use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::deployment_filters::OrderedDeployment;
-use rstest::rstest;
 
 use super::adapters::{self, FOUNDRY, check_body};
-use super::{assert_mock, config_for, exchange, installed};
+use super::{ErrorEnvelope, assert_mock, config_for, exchange, installed, post};
 use crate::proxy_router::tests::router_over;
 
 const PRIORITIZED: &str = "- {model_name: emb-*, model_info: {id: starred}, litellm_params: {model: huggingface/org/embed, api_key: own, order: 2, mock_response: [1]}}
 - {model_name: spare, model_info: {id: spare}, litellm_params: {model: huggingface/org/spare, api_key: own, order: 1, mock_response: [2]}}";
 const GROUP: &str = "router_settings:\n  routing_groups:\n  - {group_name: vectors, models: [emb-*, spare], routing_strategy: priority, model_priorities: {emb-*: 1, spare: 2}}";
 
-// The answer echoes the requested model, so only the body the loopback Foundry receives shows what was sent.
-async fn foundry_model(pattern: &str, backend: &str, extra: &str, model: &str) -> String {
+fn foundry(pattern: &str, backend: &str, extra: &str) -> (Router, Serving) {
     let upstream = serve(reply("200 OK", &[], FOUNDRY), Duration::ZERO).unwrap();
     let list = format!(
         "- {{model_name: '{pattern}', litellm_params: {{model: '{backend}', {extra}api_key: own, api_base: 'http://{}'}}}}",
         upstream.address
     );
-    let router = adapters::routes(installed(&list, &list));
+    (adapters::routes(installed(&list, &list)), upstream)
+}
+
+// The answer echoes the requested model, so only the body the loopback Foundry receives shows what was sent.
+async fn foundry_model(pattern: &str, backend: &str, extra: &str, model: &str) -> String {
+    let (router, upstream) = foundry(pattern, backend, extra);
     let body = format!(r#"{{"model":"{model}","input":"hello"}}"#);
     let _answer = exchange(router, &body, StatusCode::OK).await;
     let sent = upstream.finish().unwrap();
@@ -43,20 +48,23 @@ async fn excess_captures_use_request() {
     check_body(&sent, r#"{"model":"org/embed","input":"hello"}"#);
 }
 
-// get_llm_provider qualifies the fallback once and leaves a bare provider name as the model it sends
-#[rstest]
-#[case::qualified_template("*/*", "azure_ai/deployments/*", "org/embed", "org/embed")]
-#[case::bare_provider("*", "*", "azure_ai", "azure_ai")]
 #[tokio::test]
-async fn declared_provider_qualifies_expansion(
-    #[case] pattern: &str,
-    #[case] backend: &str,
-    #[case] model: &str,
-    #[case] sent: &str,
-) {
+async fn declared_provider_qualifies_fallback() {
     let provider = "custom_llm_provider: azure_ai, ";
-    let body = foundry_model(pattern, backend, provider, model).await;
-    check_body(&body, &format!(r#"{{"model":"{sent}","input":"hello"}}"#));
+    let sent = foundry_model("*/*", "azure_ai/deployments/*", provider, "org/embed").await;
+    check_body(&sent, r#"{"model":"org/embed","input":"hello"}"#);
+}
+
+#[tokio::test]
+async fn bare_provider_is_refused() {
+    let (router, upstream) = foundry("*", "*", "custom_llm_provider: azure_ai, ");
+    let body = r#"{"model":"azure_ai","input":"hello"}"#;
+    let answer = post(router, body, StatusCode::BAD_REQUEST).await;
+    let ErrorEnvelope { error } = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(error.error_type, "invalid_request_error");
+    assert!(error.param.is_none());
+    assert_eq!(error.code, "400");
+    assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
 }
 
 #[tokio::test]

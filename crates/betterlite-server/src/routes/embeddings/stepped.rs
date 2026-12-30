@@ -225,19 +225,26 @@ pub(super) async fn answered(
 pub(super) fn qualified(source: Source) -> Source {
     match source {
         Source::Direct => Source::Direct,
-        Source::Pattern(mut pairs) => {
-            for pair in &mut pairs {
+        Source::Pattern(pairs) => {
+            let mut kept = Vec::with_capacity(pairs.len());
+            for mut pair in pairs {
                 let declared = text(&pair.deployment.litellm_params, "custom_llm_provider");
-                if let Some(provider) = declared.filter(|provider| !provider.is_empty())
-                    && pair
-                        .model
-                        .split_once('/')
-                        .is_none_or(|(head, _)| head != provider)
-                {
-                    pair.model = format!("{provider}/{}", pair.model);
+                match declared.filter(|provider| !provider.is_empty()) {
+                    // LiteLLM answers 400 for a bare provider name, so its row keeps no registration and decode refuses it
+                    Some(provider) if pair.model == provider => continue,
+                    Some(provider)
+                        if pair
+                            .model
+                            .split_once('/')
+                            .is_none_or(|(head, _)| head != provider) =>
+                    {
+                        pair.model = format!("{provider}/{}", pair.model);
+                    }
+                    Some(_) | None => {}
                 }
+                kept.push(pair);
             }
-            Source::Pattern(pairs)
+            Source::Pattern(kept)
         }
     }
 }

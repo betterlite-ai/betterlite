@@ -44,13 +44,10 @@ async fn shared_id_expands_each_row() {
         let (row, _) = picked.unwrap().ok().unwrap();
         // the adapter sends the provider model, so it must carry this row's own expansion too
         let costs = &server.executor.model_cost;
-        let (adapter, name) = Adapter::select(&row, costs).unwrap();
+        let (adapter, expansion) = Adapter::select(&row, costs).unwrap();
         assert!(matches!(adapter, Adapter::HuggingFace));
-        (
-            row.model_id.clone(),
-            row.litellm_model.clone(),
-            name.to_owned(),
-        )
+        let sent = expansion.to_owned();
+        (row.model_id, row.litellm_model, sent)
     };
     let first = pick(0_usize).await;
     assert_eq!(
