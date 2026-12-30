@@ -188,9 +188,10 @@ async fn admitted(target: Selection, name: &str, scope: &router_weights::Scope) 
         authority,
     };
     let query = || router.catalog_queries(&view, &indexes);
+    let catalog: CatalogView<'_> = (&router, &view, &indexes);
     let mut resolved = router.resolve_candidates(&view, &indexes, &lookup);
     if let Ok(found) = resolved.as_mut() {
-        wildcard::retain_adapted(found, &server, &view);
+        wildcard::retain_adapted(found, authority.team_id, catalog, &server);
     }
     let allowed = resolved.as_mut().map_or(Some(Vec::new()), |found| {
         grant(found, (lookup, grants), &query())
@@ -205,7 +206,6 @@ async fn admitted(target: Selection, name: &str, scope: &router_weights::Scope) 
         Err(LookupError::NoHealthyDeployments { .. }) => return None,
         Err(error) => return Some(Err(rejected(400, error.to_string()))),
     };
-    let catalog: CatalogView<'_> = (&router, &view, &indexes);
     installed((&server, saved), (&found, &allowed, lookup), catalog).await
 }
 
@@ -272,12 +272,15 @@ async fn installed(context: Context<'_>, pool: Pool<'_>, catalog: CatalogView<'_
         Candidates::Single(row) => row.as_ref(),
         Candidates::Pool(_) => open.get(pick_pool(chat, saved, &open)?)?,
     };
-    let (_, view, _) = catalog;
-    match wildcard::resolved(server, view, selected, group) {
+    match wildcard::resolved(server, found, selected, authority.team_id, catalog) {
         Ok((row, settings)) => Some(Ok((row, Some(settings)))),
-        Err(error @ (Refused::Provider | Refused::Origin | Refused::Host | Refused::Path)) => {
-            Some(Err(rejected(400, error.to_string())))
-        }
+        Err(
+            error @ (Refused::Unregistered
+            | Refused::Provider
+            | Refused::Origin
+            | Refused::Host
+            | Refused::Path),
+        ) => Some(Err(rejected(400, error.to_string()))),
         Err(Refused::Row(error)) => {
             tracing::warn!(cause = %chat.redactor.redact_internal_details(&error.to_string()));
             let message = "the embedding deployment could not be decoded".to_owned();

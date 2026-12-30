@@ -665,12 +665,9 @@ async fn priority_uses_the_team_public_member_name() {
 #[rstest]
 #[case::global(GLOBAL, "global", 1.0_f64)]
 #[case::team(&PRIVATE.replace("blue", "red").replace("served", "emb-*"), "private", 2.0_f64)]
+#[case::global_before_team(&format!("{GLOBAL}\n{}", PRIVATE.replace("blue", "red").replace("served", "emb-*")), "global", 1.0_f64)]
 #[tokio::test]
-async fn wildcard_matches_dispatch_embeddings(
-    #[case] rows: &str,
-    #[case] id: &str,
-    #[case] vector: f64,
-) {
+async fn wildcard_matches_dispatch(#[case] rows: &str, #[case] id: &str, #[case] vector: f64) {
     let app = catalog_app(rows, "", RED);
     let request = r#"{"model":"emb-item","input":"hello"}"#;
     assert_mock(app, request, id, &[vector]).await;

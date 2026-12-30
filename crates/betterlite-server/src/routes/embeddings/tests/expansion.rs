@@ -15,7 +15,7 @@ use tokio::net::TcpListener;
 use tokio::time::timeout;
 
 use super::adapters::{self, AWS, FOUNDRY, SAGEMAKER, VECTOR, check_body, sagemaker_request};
-use super::{ErrorEnvelope, caller_through_key_stage, exchange, installed};
+use super::{ErrorEnvelope, assert_mock, caller_through_key_stage, exchange, installed, post};
 use crate::state::ServerState;
 
 const HUB: &str = "huggingface.co";
@@ -25,6 +25,7 @@ const TEMPLATE: &str = "- {model_name: emb-*, litellm_params: {model: 'huggingfa
 const ALLOWED: &str = "provider_url_destination_allowed_hosts: [hf.example]";
 const BOTH: &str = "provider_url_destination_allowed_hosts: [hf.example, other.example]";
 const TITAN: &str = r#"{"embedding":[0.25,0.5],"inputTextTokenCount":1}"#;
+const ORDERED: &str = "- {model_name: emb-*, litellm_params: {model: azure_ai/embed, api_key: own, order: 1}}\n- {model_name: emb-*, litellm_params: {model: azure_ai/embed, api_key: own, order: 2, mock_response: [2]}}";
 
 // the installed catalog, with each upstream host resolved to a loopback listener whose certificate is accepted
 fn serving(list: &str, settings: &str, hosts: &[(&str, SocketAddr)]) -> Arc<ServerState> {
@@ -38,6 +39,17 @@ fn serving(list: &str, settings: &str, hosts: &[(&str, SocketAddr)]) -> Arc<Serv
     }
     Arc::get_mut(&mut server.executor).unwrap().client.client = builder.build().unwrap();
     state
+}
+
+// one request whose upstream host is a TLS listener that answers it; the request head comes back
+async fn tls_head(list: &str, settings: &str, host: &str, body: &str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hosts = [(host, listener.local_addr().unwrap())];
+    let router = adapters::routes(serving(list, settings, &hosts));
+    let call = exchange(router, body, StatusCode::OK);
+    let served = sagemaker_request(listener, reply("200 OK", &[], VECTOR));
+    let ((head, _), _) = timeout(LIMIT, join(served, call)).await.unwrap();
+    head
 }
 
 #[rstest]
@@ -60,68 +72,64 @@ async fn foundry_expands_in_order(#[case] backend: &str, #[case] expected: &str)
 }
 
 #[rstest]
-#[case::disallowed_backup(
-    1,
-    "'huggingface/https://blocked.example/models/*', api_key: own, order: 2"
-)]
-#[case::unadapted_primary(2, "openai/*, api_key: own, order: 1")]
+#[case::disallowed_backup(1, "'huggingface/https://blocked.example/models/*', order: 2")]
+#[case::unadapted_primary(2, "openai/*, order: 1")]
 #[tokio::test]
 async fn foundry_serves_beside_another_row(#[case] order: u8, #[case] other: &str) {
     let upstream = serve(reply("200 OK", &[], FOUNDRY), Duration::ZERO).unwrap();
     let list = format!(
-        "- {{model_name: emb-*, litellm_params: {{model: azure_ai/embed, api_key: own, api_base: 'http://{}', order: {order}}}}}\n- {{model_name: emb-*, litellm_params: {{model: {other}}}}}",
+        "- {{model_name: emb-*, litellm_params: {{model: azure_ai/embed, api_key: own, api_base: 'http://{}', order: {order}}}}}\n- {{model_name: emb-*, litellm_params: {{model: {other}, api_key: own}}}}",
         upstream.address
     );
     let body = r#"{"model":"emb-item","input":"hello"}"#;
     let router = adapters::routes(serving(&list, ALLOWED, &[]));
     let _answer = exchange(router, body, StatusCode::OK).await;
-    check_body(
-        &upstream.finish().unwrap().body,
-        r#"{"model":"embed","input":"hello"}"#,
-    );
+    let sent = upstream.finish().unwrap();
+    check_body(&sent.body, r#"{"model":"embed","input":"hello"}"#);
+}
+
+#[tokio::test]
+async fn undecodable_primary_reports_its_error() {
+    let live = ORDERED.replace("order: 1", "order: 1, timeout: private-value");
+    let router = adapters::routes(installed(ORDERED, &live));
+    let request = r#"{"model":"emb-item","input":"hello"}"#;
+    let answer = post(router, request, StatusCode::INTERNAL_SERVER_ERROR).await;
+    let ErrorEnvelope { error } = serde_json::from_slice(&answer).unwrap();
+    let expected = "the embedding deployment could not be decoded";
+    assert_eq!(error.message, expected);
+}
+
+#[tokio::test]
+async fn explicit_id_skips_wildcard_policy() {
+    let list = "- {model_name: emb-*, model_info: {id: pinned}, litellm_params: {model: openai/embed, api_key: own, mock_response: [1]}}";
+    let router = adapters::routes(installed(list, list));
+    let body = r#"{"model":"pinned","input":"hello"}"#;
+    assert_mock(router, body, "pinned", &[1.0_f64]).await;
 }
 
 #[tokio::test]
 async fn captured_reference_stays_literal() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let hosts = [(ROUTER, listener.local_addr().unwrap())];
     let list = "- {model_name: emb-*, litellm_params: {model: '*', custom_llm_provider: huggingface, api_key: own}}";
     let body =
         r#"{"model":"emb-os.environ/MODEL","input":"hello","input_type":"feature-extraction"}"#;
-    let call = exchange(
-        adapters::routes(serving(list, "", &hosts)),
-        body,
-        StatusCode::OK,
-    );
-    let served = sagemaker_request(listener, reply("200 OK", &[], VECTOR));
-    let ((head, _), _) = timeout(LIMIT, join(served, call)).await.unwrap();
+    let head = tls_head(list, "", ROUTER, body).await;
     let line = "POST /hf-inference/pipeline/feature-extraction/os.environ/MODEL HTTP/1.1";
     assert!(head.starts_with(line), "{head}");
 }
 
 #[tokio::test]
 async fn empty_capture_is_valid() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let hosts = [(ROUTER, listener.local_addr().unwrap())];
     let list =
         "- {model_name: emb*, litellm_params: {model: huggingface/org/embed*, api_key: own}}";
     let body = r#"{"model":"emb","input":"hello","input_type":"feature-extraction"}"#;
-    let call = exchange(
-        adapters::routes(serving(list, "", &hosts)),
-        body,
-        StatusCode::OK,
-    );
-    let served = sagemaker_request(listener, reply("200 OK", &[], VECTOR));
-    let ((head, _), _) = timeout(LIMIT, join(served, call)).await.unwrap();
+    let head = tls_head(list, "", ROUTER, body).await;
     let line = head.lines().next().unwrap();
     assert!(line.ends_with("/org/embed HTTP/1.1"), "{line}");
-    assert!(
-        line.starts_with("POST /hf-inference/pipeline/feature-extraction/"),
-        "{line}"
-    );
+    let inference = "POST /hf-inference/pipeline/feature-extraction/";
+    assert!(line.starts_with(inference), "{line}");
 }
 
-async fn bedrock_line(backend: &str, model: &str) -> String {
+async fn assert_bedrock_line(backend: &str, model: &str, line: &str) {
     let upstream = serve(reply("200 OK", &[], TITAN), Duration::ZERO).unwrap();
     let list = format!(
         "- {{model_name: emb-*, litellm_params: {{model: {backend}, {AWS}, api_base: 'http://{}'}}}}",
@@ -130,39 +138,25 @@ async fn bedrock_line(backend: &str, model: &str) -> String {
     let body = format!(r#"{{"model":"{model}","input":"hello"}}"#);
     let router = adapters::routes(serving(&list, "", &[]));
     let _answer = exchange(router, &body, StatusCode::OK).await;
-    upstream.finish().unwrap().line
+    assert_eq!(upstream.finish().unwrap().line, line);
 }
 
 #[tokio::test]
 async fn bedrock_quotes_model_once() {
-    let line = bedrock_line("'bedrock/amazon.titan-embed-text-*'", "emb-v2:0").await;
-    assert_eq!(
-        line,
-        "POST /model/amazon.titan-embed-text-v2%3A0/invoke HTTP/1.1"
-    );
+    let line = "POST /model/amazon.titan-embed-text-v2%3A0/invoke HTTP/1.1";
+    assert_bedrock_line("'bedrock/amazon.titan-embed-text-*'", "emb-v2:0", line).await;
 }
 
 #[tokio::test]
 async fn bedrock_infers_a_fixed_model() {
-    let line = bedrock_line("amazon.titan-embed-text-v1", "emb-any").await;
-    assert_eq!(
-        line,
-        "POST /model/amazon.titan-embed-text-v1/invoke HTTP/1.1"
-    );
+    let line = "POST /model/amazon.titan-embed-text-v1/invoke HTTP/1.1";
+    assert_bedrock_line("amazon.titan-embed-text-v1", "emb-any", line).await;
 }
 
 async fn sagemaker_head(model: &str) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let hosts = [(SAGEMAKER, listener.local_addr().unwrap())];
     let list = format!("- {{model_name: emb-*, litellm_params: {{model: sagemaker/*, {AWS}}}}}");
     let body = format!(r#"{{"model":"{model}","input":"hello"}}"#);
-    let call = exchange(
-        adapters::routes(serving(&list, "", &hosts)),
-        &body,
-        StatusCode::OK,
-    );
-    let served = sagemaker_request(listener, reply("200 OK", &[], VECTOR));
-    let ((head, _), _) = timeout(LIMIT, join(served, call)).await.unwrap();
+    let head = tls_head(&list, "", SAGEMAKER, &body).await;
     assert!(head.contains("authorization: AWS4-HMAC-SHA256 Credential=route-access/"));
     head
 }
@@ -174,11 +168,13 @@ async fn sagemaker_quotes_endpoint() {
     assert!(head.starts_with(line), "{head}");
 }
 
+#[rstest]
+#[case::prefix("emb-sagemaker/team", "/endpoints/sagemaker%2Fteam/invocations")]
+#[case::delimiters("emb-team/..#v", "/endpoints/team%2F..%23v/invocations")]
 #[tokio::test]
-async fn sagemaker_keeps_a_captured_prefix() {
-    let head = sagemaker_head("emb-sagemaker/team").await;
-    let line = "POST /endpoints/sagemaker%2Fteam/invocations HTTP/1.1";
-    assert!(head.starts_with(line), "{head}");
+async fn sagemaker_keeps_captured_text(#[case] model: &str, #[case] path: &str) {
+    let head = sagemaker_head(model).await;
+    assert!(head.starts_with(&format!("POST {path} HTTP/1.1")), "{head}");
 }
 
 #[tokio::test]
@@ -191,20 +187,15 @@ async fn hub_keeps_organization() {
     ];
     let list = "- {model_name: emb-*, litellm_params: {model: huggingface/*, api_key: own}}";
     let body = r#"{"model":"emb-org/embed","input":"hello"}"#;
-    let call = exchange(
-        adapters::routes(serving(list, "", &hosts)),
-        body,
-        StatusCode::OK,
-    );
+    let router = adapters::routes(serving(list, "", &hosts));
+    let call = exchange(router, body, StatusCode::OK);
     let tag = r#"{"pipeline_tag":"feature-extraction"}"#;
     let described = sagemaker_request(lookup, reply("200 OK", &[], tag));
     let served = sagemaker_request(inference, reply("200 OK", &[], VECTOR));
     let upstream = join(described, served);
     let (((asked, _), (posted, _)), _) = timeout(LIMIT, join(upstream, call)).await.unwrap();
-    assert!(
-        asked.starts_with("GET /api/models/org/embed HTTP/1.1"),
-        "{asked}"
-    );
+    let lookup_line = "GET /api/models/org/embed HTTP/1.1";
+    assert!(asked.starts_with(lookup_line), "{asked}");
     let inferred = "POST /hf-inference/pipeline/feature-extraction/org/embed HTTP/1.1";
     assert!(posted.starts_with(inferred), "{posted}");
 }
@@ -222,16 +213,17 @@ async fn hub_keeps_organization() {
     "emb-1",
     "POST /?rev=1 HTTP/1.1"
 )]
+#[case::fixed_root(
+    "- {model_name: emb-*, litellm_params: {model: 'huggingface/https://hf.example', api_key: own}}",
+    "emb-x",
+    "POST / HTTP/1.1"
+)]
+#[case::spaced_dots(TEMPLATE, "emb-.. ?rev=1", "POST /models/..%20?rev=1 HTTP/1.1")]
 #[tokio::test]
 async fn model_url_precedes_base(#[case] list: &str, #[case] model: &str, #[case] line: &str) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let hosts = [("hf.example", listener.local_addr().unwrap())];
     let body =
         format!(r#"{{"model":"{model}","input":"hello","input_type":"feature-extraction"}}"#);
-    let router = adapters::routes(serving(list, ALLOWED, &hosts));
-    let call = exchange(router, &body, StatusCode::OK);
-    let served = sagemaker_request(listener, reply("200 OK", &[], VECTOR));
-    let ((head, _), _) = timeout(LIMIT, join(served, call)).await.unwrap();
+    let head = tls_head(list, ALLOWED, "hf.example", &body).await;
     assert!(head.starts_with(line), "{head}");
 }
 
