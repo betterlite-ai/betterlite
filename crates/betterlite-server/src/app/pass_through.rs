@@ -14,6 +14,7 @@ use axum::body::Body;
 use axum::extract::{MatchedPath, Request, State};
 use axum::handler::Handler as _;
 use axum::http::StatusCode;
+use axum::http::header::{ALLOW, HeaderValue};
 use axum::response::{IntoResponse as _, Response};
 use futures_util::future::{Either, select};
 use tokio::sync::Notify;
@@ -26,7 +27,7 @@ use self::routes::deps::PassThroughState;
 use self::routes::deps::adapters::factory_parts;
 use self::routes::deps::config;
 use self::routes::{aws_speech, langfuse, openai_common, saas_vgw, vertex_azure};
-use crate::auth::route_match::RouteMatchError;
+use crate::api::vector_file_routes::failure::detail_response;
 use crate::error_body::json_error;
 use crate::passthrough::route_registration::{PassThroughRoutes, SharedPassThroughRoutes};
 use crate::passthrough_route_factory::read_request_body;
@@ -56,14 +57,24 @@ pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
         .fallback_service(bound_fallback.with_state(ps))
 }
 
-fn snapshot(
-    table: &SharedPassThroughRoutes,
-    request: &Request,
-) -> Option<(bool, SharedPassThroughRoutes)> {
+fn bound_fallback(
+    State(ps): State<Arc<PassThroughState>>,
+    request: Request,
+) -> impl Future<Output = Response> {
+    let table = &ps.registries.routes;
     let live = table.lock().unwrap_or_else(PoisonError::into_inner);
     let found = match_route(&live, request.uri().path(), request.method().as_str());
     if matches!(found, RouteMatch::Missing) {
-        return None;
+        return Either::Left(ready(detail_response(404, "Not Found")));
+    }
+    if let RouteMatch::WrongMethod { allow } = found {
+        drop(live);
+        let refusal = detail_response(405, "Method Not Allowed");
+        match HeaderValue::try_from(allow.join(", ")) {
+            Ok(value) => return Either::Left(ready(([(ALLOW, value)], refusal).into_response())),
+            Err(error) => tracing::warn!(%error, "invalid pass-through Allow header"),
+        }
+        return Either::Left(ready(refusal));
     }
     // The fallback matches internally. Give it exactly the table used for intake.
     let frozen = PassThroughRoutes {
@@ -74,40 +85,35 @@ fn snapshot(
         openai_routes: Vec::new(),
     };
     drop(live);
-    Some((
-        matches!(found, RouteMatch::Found { .. }),
-        Arc::new(Mutex::new(frozen)),
-    ))
+    let read_body = matches!(found, RouteMatch::Found { .. });
+    let routes = Arc::new(Mutex::new(frozen));
+    Either::Right(dispatch_configured(ps, request, read_body, routes))
 }
 
-fn bound_fallback(
-    State(ps): State<Arc<PassThroughState>>,
+async fn dispatch_configured(
+    ps: Arc<PassThroughState>,
     mut request: Request,
-) -> impl Future<Output = Response> {
-    let lookup = snapshot(&ps.registries.routes, &request);
-    async move {
-        let Some((read_body, table)) = lookup else {
-            return RouteMatchError::Unrecognized.into_response();
-        };
-        if read_body {
-            let read = timeout(CONFIGURED_INTAKE, read_request_body(&mut request)).await;
-            if let Some(IntakeDone(done)) = request.extensions().get::<IntakeDone>() {
-                done.notify_one();
-            }
-            match read {
-                Ok(Ok(body)) => *request.body_mut() = Body::from(body),
-                Ok(Err(failure)) => return exception_response(&failure),
-                Err(_elapsed) => return intake_timeout(),
-            }
+    read_body: bool,
+    table: SharedPassThroughRoutes,
+) -> Response {
+    if read_body {
+        let read = timeout(CONFIGURED_INTAKE, read_request_body(&mut request)).await;
+        if let Some(IntakeDone(done)) = request.extensions().get::<IntakeDone>() {
+            done.notify_one();
         }
-        let (routes, held) = match ps.routes.bound(request.extensions()) {
-            Ok(bound) => bound,
-            Err(error) => return exception_response(&error),
-        };
-        let (handler, parts) = factory_parts(routes);
-        let dispatch = ConfiguredDispatch::new(handler, parts, table);
-        held.attach(configured_fallback(State(dispatch), request).await)
+        match read {
+            Ok(Ok(body)) => *request.body_mut() = Body::from(body),
+            Ok(Err(failure)) => return exception_response(&failure),
+            Err(_elapsed) => return intake_timeout(),
+        }
     }
+    let (routes, held) = match ps.routes.bound(request.extensions()) {
+        Ok(bound) => bound,
+        Err(error) => return exception_response(&error),
+    };
+    let (handler, parts) = factory_parts(routes);
+    let dispatch = ConfiguredDispatch::new(handler, parts, table);
+    held.attach(configured_fallback(State(dispatch), request).await)
 }
 
 fn intake_timeout() -> Response {

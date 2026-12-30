@@ -746,16 +746,42 @@ mod registration {
         assert_eq!(tracker.len(), initial);
     }
 
+    #[rstest]
+    #[case::miss(None, StatusCode::NOT_FOUND, None)]
+    #[case::wrong_method(Some("GET"), StatusCode::METHOD_NOT_ALLOWED, Some("GET, HEAD"))]
+    #[case::invalid_allow(Some("GET\n"), StatusCode::METHOD_NOT_ALLOWED, None)]
     #[tokio::test(start_paused = true)]
-    async fn a_late_install_cannot_take_a_stalled_body_after_a_miss() {
+    async fn a_late_install_cannot_take_a_stalled_body_after_a_miss(
+        #[case] initial: Option<&str>,
+        #[case] status: StatusCode,
+        #[case] allow: Option<&str>,
+    ) {
         let state = server();
+        let path = "/registration-post-only";
+        if let Some(method) = initial {
+            let verbs = serde_json::to_string(&[method]).unwrap();
+            let endpoint = format!(
+                r#"{{"path":"{path}","target":"http://127.0.0.1:9/old","methods":{verbs}}}"#
+            );
+            install(&state, &endpoint);
+        }
         let ps = PassThroughState::new(&state).unwrap();
         let body = Body::from_stream(pending::<Result<Bytes, io::Error>>());
-        let request = Request::post("/registration-post-only").body(body).unwrap();
+        let request = Request::post(path).body(body).unwrap();
         let dispatch = bound_fallback(State(Arc::new(ps)), request);
         install(&state, POST_ONLY);
         let reply = timeout(Duration::from_secs(1), dispatch).await.unwrap();
-        assert_eq!(reply.status(), StatusCode::NOT_FOUND);
+        assert_eq!(reply.status(), status);
+        let methods = reply.headers().get(header::ALLOW);
+        assert_eq!(methods.map(|value| value.to_str().unwrap()), allow);
+        let bytes = to_bytes(reply.into_body(), 1024).await.unwrap();
+        let answer: Detail = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(Some(answer.detail.as_str()), status.canonical_reason());
+        assert!(state.shared.pass_through_logging.get().is_none());
+        assert_eq!(
+            stalled(bare(&state), path).await,
+            StatusCode::REQUEST_TIMEOUT
+        );
     }
 
     async fn stalled(app: Router, path: &str) -> StatusCode {
