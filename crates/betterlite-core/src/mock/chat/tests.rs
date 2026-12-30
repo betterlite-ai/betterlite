@@ -283,6 +283,30 @@ fn supplied_model_selects_the_provider_price_entry() {
     assert!(matches!(prices.get("key"), Some(Scalar::Text(key)) if key == "claude-sonnet-4-6"));
 }
 
+#[rstest]
+#[case::no_rates("{}", Decimal::new(18, 7))]
+#[case::partial(r#"{"input_cost_per_token":0.1}"#, Decimal::new(3, 5))]
+#[case::complete(
+    r#"{"input_cost_per_token":0.1,"output_cost_per_token":0.2}"#,
+    Decimal::ONE
+)]
+fn request_rates_select_the_requested_model(#[case] rates: &str, #[case] expected: Decimal) {
+    let first = serde_json::from_str(
+        r#"{"model":"gpt-4o","hidden_params":{"custom_llm_provider":"openai","provider_response_model":"gpt-4o-mini"}}"#,
+    )
+    .unwrap();
+    let usage = serde_json::from_str(r#"{"prompt_tokens":8,"completion_tokens":1}"#).unwrap();
+    let record = serde_json::from_str(rates).unwrap();
+    let (price, _) = stream_cost(
+        &first,
+        &reported_usage(&usage),
+        CatalogStore::bundled(),
+        (None, record, None),
+    )
+    .unwrap();
+    assert_eq!(price, expected);
+}
+
 #[test]
 fn supplied_cost_retains_token_overflow() {
     let catalog = CatalogStore::bundled();

@@ -563,7 +563,7 @@ const MODEL_RATES: &str = r#"{"model_info":{"input_cost_per_token":1,"output_cos
 #[case::catalog("{}", 175, 6)]
 #[case::input_only(r#"{"input_cost_per_token":0.1}"#, 175, 6)]
 #[case::output_only(r#"{"output_cost_per_token":0.2}"#, 175, 6)]
-#[case::info(MODEL_RATES, 56, 0)]
+#[case::info(MODEL_RATES, 175, 6)]
 #[case::custom(r#"{"input_cost_per_token":0.1,"output_cost_per_token":0.2}"#, 56, 1)]
 #[case::timed(r#"{"cost_per_second":0.5,"input_cost_per_token":0.1}"#, 420_007, 5)]
 #[case::tier(
@@ -577,6 +577,7 @@ async fn admission_count_prices_the_supplied_delta(
     #[case] rates: &str,
     #[case] amount: i64,
     #[case] scale: u32,
+    #[values(true, false)] sync: bool,
 ) {
     let mut harness = Harness::new();
     harness.metadata = FakeMetadata::resolving("gpt-4o");
@@ -585,10 +586,9 @@ async fn admission_count_prices_the_supplied_delta(
     let reservation = json(r#"{"user_api_key_budget_reservation":{"input_tokens":42}}"#);
     call.insert("metadata".to_owned(), reservation);
     call.extend(request(rates));
-    let chunks = mock_chunks(harness.target().call(call, None).await.unwrap());
+    let chunks = mock_chunks(call_mock(&harness, call, sync).await.unwrap());
     let usage = chunks[2].usage.as_ref().unwrap();
-    assert_eq!(usage.prompt_tokens, 42);
-    assert_eq!(usage.completion_tokens, 7);
+    assert_eq!((usage.prompt_tokens, usage.completion_tokens), (42, 7));
     assert_eq!(usage.total_tokens, 49);
     check_cost(&chunks[2], amount, scale);
 }

@@ -63,7 +63,8 @@ pub type Rates<'tier> = (Option<&'tier str>, PriceRecord, Option<Vec<Tier>>);
 pub fn stream_cost(first: &Chunk, view: &UsageView, store: Store, rates: Rates<'_>) -> Cost {
     let field = |key: &str| first.hidden_params.get(key).and_then(JsonValue::as_str);
     let provider = field("custom_llm_provider");
-    let reported = field("provider_response_model");
+    let reported = field("provider_response_model")
+        .filter(|_| rates.1.keys().all(|key| key == "litellm_provider"));
     let prices = mock_prices(store);
     let lookup = |model: &str| prices.effective_priced_model(model, provider);
     let resolved = reported.and_then(lookup).or_else(|| lookup(&first.model));

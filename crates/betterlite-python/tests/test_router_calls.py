@@ -455,6 +455,19 @@ def test_streams_billed_model(
         assert billed["cost"] == pytest.approx(price)
 
 
+def test_streams_claude_search() -> None:
+    usage: dict[str, JsonValue] = {
+        "prompt_tokens": 0, "completion_tokens": 0,
+        "server_tool_use": {"web_search_requests": 2},
+    }
+    choices: list[JsonValue] = [{"delta": {}, "finish_reason": "length"}]
+    mock = ModelResponseStream(choices=choices, usage=usage)
+    model = "vertex_ai/claude-opus-4-5"
+    for _, closing in mock_sequences(mock, {"include_usage": True}, model=model):
+        billed = JSON_OBJECT.validate_python(closing.model_dump()["usage"])
+        assert billed["cost"] == pytest.approx(0.02)
+
+
 @pytest.mark.parametrize(
     ("model", "tools", "details", "price"),
     [
@@ -528,32 +541,39 @@ class OversizedMock(ModelResponseStream):
 
 
 @pytest.mark.parametrize(
-    ("count", "size", "mapping"),
-    [(1, 16 * 1024 * 1024, False), (129, 2, False), (1, 16 * 1024 * 1024, True)],
+    ("count", "size", "shape"),
+    [
+        (1, 16 * 1024 * 1024, None), (129, 2, None),
+        (1, 16 * 1024 * 1024, "marker"), (1, 16 * 1024 * 1024, "chunk"),
+    ],
 )
-def test_streams_mock_limits(live: Live, count: int, size: int, *, mapping: bool) -> None:
+def test_streams_mock_limits(live: Live, count: int, size: int, shape: str | None) -> None:
     mock: dict[str, JsonValue] | OversizedMock
-    if mapping:
-        marker: dict[str, JsonValue] = {}
-        mock = {"model_response_stream": marker, "outer": "x" * size}
+    if shape is not None:
+        mock = {"outer": "x" * size}
+        if shape == "chunk":
+            mock["object"] = "chat.completion.chunk"
+        else:
+            mock["model_response_stream"] = {}
     else:
         choice: JsonValue = {"delta": {"content": "x" * size}}
         choices: list[JsonValue] = [choice] * count
         payload: dict[str, JsonValue] = {"choices": choices}
         mock = OversizedMock.model_validate(payload)
-    defaults: dict[str, CallValue] = {} if mapping else {"mock_response": mock}
-    overrides: dict[str, CallValue] = {"mock_response": mock} if mapping else {}
+    defaults: dict[str, CallValue] = {"mock_response": mock} if shape is None else {}
+    overrides: dict[str, CallValue] = {} if shape is None else {"mock_response": mock}
     router = Router(
         model_list=[deployment(CHAT, STREAM_MODEL, live.chat_url, GOOD_KEY)],
         default_litellm_params=defaults, num_retries=0,
     )
-    with pytest.raises(ValueError, match="mock_response"):
+    message = "mock_response" if shape is None else "^mock_response exceeds byte limit$"
+    with pytest.raises(ValueError, match=message):
         completion(STREAM_MODEL, PROMPT, stream=True, mock_response=mock)
-    with pytest.raises(ValueError, match="mock_response"):
+    with pytest.raises(ValueError, match=message):
         router.completion(CHAT, PROMPT, stream=True, **overrides)
-    with pytest.raises(ValueError, match="mock_response"):
+    with pytest.raises(ValueError, match=message):
         asyncio.run(acompletion(STREAM_MODEL, PROMPT, stream=True, mock_response=mock))
-    with pytest.raises(ValueError, match="mock_response"):
+    with pytest.raises(ValueError, match=message):
         asyncio.run(router.acompletion(CHAT, PROMPT, stream=True, **overrides))
 
 

@@ -272,7 +272,8 @@ pub(super) fn price(usage: &mut Usage, first: &Chunk, store: Store, rates: Rates
             }
             let meta = &entry.fields.metadata;
             let name = meta.litellm_provider.as_str();
-            let google = name == "gemini" || name.starts_with("vertex_ai");
+            let google = name == "gemini"
+                || (name.starts_with("vertex_ai") && !key.to_ascii_lowercase().contains("claude"));
             let per_query = meta.web_search_billing_unit == Some(Unit::PerQuery);
             let limit = if google && !per_query { 1 } else { i64::MAX };
             let details = usage.prompt_tokens_details.as_ref().filter(|_| google);

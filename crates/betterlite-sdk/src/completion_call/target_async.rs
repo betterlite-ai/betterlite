@@ -17,7 +17,8 @@ use betterlite_core::api::chat_agentic_loop::fake_stream::FakeStreamPort;
 use betterlite_core::mock::chat::assembled_usage as assemble;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
-use betterlite_models::{request_pricing::entry::build_custom_pricing_entry, source::CatalogStore};
+use betterlite_models::request_pricing::entry::{build_custom_pricing_entry, router_deployment_id};
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::completion_chat_bridge::answer::chat_completion_body;
 use betterlite_openai::text_completion_response::CompletionResponse;
 use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
@@ -274,7 +275,9 @@ async fn bill_usage(history: Vec<Chunk>, call: &MockCall, hidden: bool, provider
     let requested = call.call.non_default_params.get("service_tier");
     let tier: Option<String> = serde_json::from_value(serde_json::to_value(requested)?)?;
     let mut rates = build_custom_pricing_entry(provider, &call.call.kwargs, None);
-    if let Some(Json::Object(info)) = call.call.kwargs.get("model_info") {
+    if router_deployment_id(&call.call.kwargs).is_ok_and(|id| id.is_some())
+        && let Some(Json::Object(info)) = call.call.kwargs.get("model_info")
+    {
         rates.extend(build_custom_pricing_entry(provider, info, None));
     }
     let mut jobs = JoinSet::new();
