@@ -51,6 +51,11 @@ pub(super) struct RawParams {
 #[derive(Debug, Deserialize, Default)]
 pub(super) struct RawInfo {
     pub(super) id: Option<String>,
+    // Router boot keeps the original scalars from the document for token limit coercion.
+    #[serde(rename = "max_input_tokens")]
+    _max_input_tokens: Option<RawNumber>,
+    #[serde(rename = "max_output_tokens")]
+    _max_output_tokens: Option<RawNumber>,
     #[serde(default, deserialize_with = "As::<DefaultOnNull>::deserialize")]
     pub(super) access_groups: Vec<String>,
 }
