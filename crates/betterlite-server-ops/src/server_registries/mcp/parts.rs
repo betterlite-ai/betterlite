@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, PoisonError, RwLock as StdRwLock};
+use std::sync::{Arc, Mutex, RwLock as StdRwLock};
 
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::mcp_env_values::StdioPolicy as ConfigStdioPolicy;
@@ -9,23 +9,19 @@ use betterlite_db::stored_cipher::DbCipher;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::user_url::fetch::UserUrlFetcher;
 use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
-use betterlite_mcp::config_loader::ports::OpenApiToolSink;
+use betterlite_mcp::config_loader::ports::InstructionsCache;
 use betterlite_mcp::dcr_hydration::DcrHydration;
 use betterlite_mcp::discovery_slots::DiscoverySlots;
 use betterlite_mcp::discovery_slots::clock::TokioClock;
 use betterlite_mcp::discovery_slots::settings::DiscoverySettings;
 use betterlite_mcp::oauth_metadata_cache::OAuthMetadataCache;
-use betterlite_mcp::openapi_tools::tool::OpenApiToolConfig;
 use betterlite_mcp::openapi_tools::transport::ProxiedTransport;
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry, SharedRegistry};
 use betterlite_mcp::registry::tool_owner::ToolOwners;
 use betterlite_mcp::registry_reload::WarnedIds;
-use betterlite_mcp::registry_reload::ports::{
-    ServerTools, SharedToolOwners, ToolChange, ToolRegistrySink as _,
-};
+use betterlite_mcp::registry_reload::ports::SharedToolOwners;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use betterlite_mcp::tool_registry::registry::ToolRegistry;
-use betterlite_prompts::arguments::json::Object;
 use betterlite_reporting::safe_proxy_config::ConfigValue;
 use betterlite_secrets::secret_codec::OsNonces;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
@@ -35,12 +31,12 @@ use betterlite_server_mcp::mcp::upstream_discovery::Lists;
 use tokio::sync::{OnceCell, RwLock as AsyncRwLock};
 use tokio_util::task::TaskTracker;
 
+use super::McpRegistryInputs;
 use super::error::McpRegistryError;
 use super::ports::{
     DatabaseSlot, DbClientStore, DbServerRows, DiscoveryInvalidator, HttpMetadataFetcher, McpSlots,
     RegistryToolSink,
 };
-use super::{ConfigLoad, McpRegistryInputs};
 use crate::cache_settings_read::route::stored_cipher;
 
 // RegistryMutator and ConfigLoader borrow these, so the registry owns them and lends them per call
@@ -196,42 +192,23 @@ fn registry_settings(config: &Config) -> RegistrySettings {
     }
 }
 
-impl OpenApiToolSink for ConfigLoad<'_> {
-    fn register_tool(
-        &self,
-        name: &str,
-        description: &str,
-        input_schema: Object,
-        config: OpenApiToolConfig,
-    ) {
-        let sink = &self.live.parts.sink;
-        let tool = sink.prepare(name, description, input_schema, config);
-        let mut batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some((id, entry, origin)) = batch.staged.last_mut() else {
-            tracing::error!("MCP configuration supplied an operation without a server definition");
-            return;
-        };
-        entry.insert(name.to_owned(), Arc::clone(&tool));
-        let latest = sink.latest.lock().unwrap_or_else(PoisonError::into_inner);
-        // Each handler goes live as it registers, as LiteLLM's does, unless a later write of the ID took over.
-        if latest
-            .get(id.as_str())
-            .is_some_and(|current| Arc::ptr_eq(current, origin))
-        {
-            let staged = ServerTools::from([(name.to_owned(), tool)]);
-            sink.publish_tools(ToolChange::Stage(id.clone(), staged), &self.live.owners);
-        }
-        drop(latest);
-    }
-
-    // Publication resolves both spellings, and the registry initializes owners after the load.
-    fn set_tool_owner(&self, _: &str, _: &str) {}
-    fn rebuild_tool_name_mapping(&self) {}
-}
-
 pub(super) fn prefix_policy(config: &Config) -> PrefixPolicy {
     PrefixPolicy {
         separator: config.sections.mcp_env_values.prefix_separator.clone(),
         short_prefix_enabled: config.sections.mcp_gateway_env.short_tool_prefix,
+    }
+}
+
+// B8620's HealthService owns the instructions; until it installs itself nothing is cached, so a clear has nothing to drop
+#[derive(Default)]
+pub struct InstructionsCacheCell {
+    pub cache: OnceCell<Arc<dyn InstructionsCache>>,
+}
+
+impl InstructionsCache for InstructionsCacheCell {
+    fn clear(&self) {
+        if let Some(cache) = self.cache.get() {
+            cache.clear();
+        }
     }
 }

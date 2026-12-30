@@ -61,7 +61,8 @@ pub type StagedTools = IndexMap<String, ServerTools>;
 pub enum ToolChange {
     RetireConfig(String),
     Configure(StagedTools, ServerNames),
-    Stage(String, ServerTools),
+    Stage(StagedTools),
+    Names(ServerNames),
     Reload(StagedTools, ServerNames),
     Install(String, ServerTools, ServerNames),
     Remove { id: String, names: BTreeSet<String> },

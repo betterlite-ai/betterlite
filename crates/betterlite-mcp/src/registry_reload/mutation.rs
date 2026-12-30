@@ -4,10 +4,10 @@ use betterlite_db::managed_resource_rows::mcp::McpServerTable;
 use betterlite_http::user_url::validate::Resolve;
 use indexmap::IndexMap;
 
-use super::cleanup::ToolRoutingCleanup as _;
+use super::cleanup::{ToolRoutingCleanup as _, server_names};
 use super::error::MutationError;
 use super::owners::ToolOwnerInitialization as _;
-use super::ports::{CacheInvalidator, ServerRows, ToolLister, ToolRegistrySink};
+use super::ports::{CacheInvalidator, ServerRows, ToolChange, ToolLister, ToolRegistrySink};
 use super::prefix_owners::prefix_owners;
 use super::registration::OpenApiRegistration as _;
 use super::{PLAIN_DB_ENV_VARS, RegistryMutator};
@@ -162,11 +162,16 @@ where
         self.builder
             .assign_unique_short_prefix(&mut server, &used)?;
         self.caches.invalidate_server(&server.fields.server_id);
-        self.registry
-            .write()
-            .await
-            .db_servers
+        let mut held = self.registry.write().await;
+        held.db_servers
             .insert(server.fields.server_id.clone(), server.clone());
+        // Lookup prefers a new row over the config server with its ID from this write on, so its routes leave in it too.
+        if carry.is_none() {
+            let names = server_names(&held, &self.builder.prefixes);
+            self.tools
+                .publish_tools(ToolChange::Names(names), &self.owners);
+        }
+        drop(held);
         if self.register_openapi_tools(&server).await? {
             self.initialize_tool_owners();
         }

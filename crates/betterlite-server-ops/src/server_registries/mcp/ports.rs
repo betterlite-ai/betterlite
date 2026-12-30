@@ -16,7 +16,7 @@ use betterlite_db::mcp::table_access::{McpRows, db_find_mcp_server_rows, readabl
 use betterlite_db::mcp_stored_contracts::JsonValue;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_mcp::config_loader::ports::{InstructionsCache, ServerDefinitionCaches};
+use betterlite_mcp::config_loader::ports::{OpenApiToolSink, ServerDefinitionCaches};
 use betterlite_mcp::dcr_hydration::{DcrClientStore, StoreReadError};
 use betterlite_mcp::discovery_slots::DiscoverySlots;
 use betterlite_mcp::discovery_slots::clock::TokioClock;
@@ -27,8 +27,8 @@ use betterlite_mcp::openapi_tools::transport::{OpenApiTransport, ProxiedTranspor
 use betterlite_mcp::registry::servers::ServerRegistry;
 use betterlite_mcp::registry_reload::cleanup::ConfigOrigin;
 use betterlite_mcp::registry_reload::ports::{
-    CacheInvalidator, ServerRows, ServerTools, SharedRegistrations, SharedToolOwners, ToolChange,
-    ToolListError, ToolLister, ToolRegistrySink,
+    CacheInvalidator, ServerRows, ServerTools, SharedRegistrations, SharedToolOwners, StagedTools,
+    ToolChange, ToolListError, ToolLister, ToolRegistrySink,
 };
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::tool_registry::handler::LocalTool;
@@ -181,6 +181,39 @@ pub struct RegistryToolSink {
     pub transport: Arc<ProxiedTransport>,
 }
 
+impl OpenApiToolSink for ConfigLoad<'_> {
+    fn register_tool(
+        &self,
+        name: &str,
+        description: &str,
+        input_schema: Object,
+        config: OpenApiToolConfig,
+    ) {
+        let sink = &self.live.parts.sink;
+        let tool = sink.prepare(name, description, input_schema, config);
+        let mut batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some((id, entry, origin)) = batch.staged.last_mut() else {
+            tracing::error!("MCP configuration supplied an operation without a server definition");
+            return;
+        };
+        entry.insert(name.to_owned(), tool);
+        let latest = sink.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        // The spec so far replaces the ID's handlers as each one registers, unless a later write of the ID took over.
+        if latest
+            .get(id.as_str())
+            .is_some_and(|current| Arc::ptr_eq(current, origin))
+        {
+            let staged = StagedTools::from([(id.clone(), entry.clone())]);
+            sink.publish_tools(ToolChange::Stage(staged), &self.live.owners);
+        }
+        drop(latest);
+    }
+
+    // Publication resolves both spellings, and the registry initializes owners after the load.
+    fn set_tool_owner(&self, _: &str, _: &str) {}
+    fn rebuild_tool_name_mapping(&self) {}
+}
+
 impl ToolRegistrySink for RegistryToolSink {
     fn prepare(
         &self,
@@ -236,20 +269,6 @@ impl DcrClientStore for DbClientStore {
         db_find_dcr_client_blob(stores.read_target(), server_id)
             .await
             .map_err(|source| StoreReadError::Read { source })
-    }
-}
-
-// B8620's HealthService owns the instructions; until it installs itself nothing is cached, so a clear has nothing to drop
-#[derive(Default)]
-pub struct InstructionsCacheCell {
-    pub cache: OnceCell<Arc<dyn InstructionsCache>>,
-}
-
-impl InstructionsCache for InstructionsCacheCell {
-    fn clear(&self) {
-        if let Some(cache) = self.cache.get() {
-            cache.clear();
-        }
     }
 }
 

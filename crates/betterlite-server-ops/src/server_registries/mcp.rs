@@ -46,10 +46,10 @@ use indexmap::IndexMap;
 use tokio_util::task::TaskTracker;
 
 use self::error::McpRegistryError;
-use self::parts::{Collaborators, collaborators, prefix_policy, readers};
+use self::parts::{Collaborators, InstructionsCacheCell, collaborators, prefix_policy, readers};
 use self::ports::{
-    DbClientStore, DiscoveryInvalidator, HttpMetadataFetcher, InstructionsCacheCell, McpSlots,
-    RegistryToolSink, ToolListerCell, prime_accepted,
+    DbClientStore, DiscoveryInvalidator, HttpMetadataFetcher, McpSlots, RegistryToolSink,
+    ToolListerCell, prime_accepted,
 };
 
 type McpBuilder<'registry> =

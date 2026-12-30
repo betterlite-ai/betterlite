@@ -2,7 +2,7 @@ use std::pin::Pin;
 use std::sync::Mutex;
 
 use betterlite_db::mcp_stored_contracts::MCPTokenEndpointAuthMethod;
-use deadpool_postgres::{Object, Pool};
+use deadpool_postgres::Pool;
 use secrecy::ExposeSecret as _;
 
 use super::{ConfigBatch, ConfigLoad};
@@ -89,7 +89,7 @@ async fn config_generation_guards_tools() {
         stale_publish(&before_write);
         assert_eq!(registered_urls(&live).await, [Some(new.clone())]);
         assert_retired(&live, "docs", "read");
-        stale_publish(&live.servers.read().await);
+        stale_publish(&*live.servers.read().await);
         assert!(live.tools.get_tool("docs-read").is_none());
         assert_retired(&live, "docs", "read");
         pending.resume.notify_one();
@@ -101,7 +101,7 @@ async fn config_generation_guards_tools() {
     tasks.shutdown().await;
 }
 
-async fn exhaust(pool: &Pool) -> Vec<Object> {
+async fn exhaust(pool: &Pool) -> Vec<deadpool_postgres::Object> {
     let mut held = Vec::new();
     while held.len() < pool.status().max_size {
         held.push(pool.get().await.unwrap());
@@ -120,6 +120,19 @@ where
             return Poll::Pending;
         }
         Poll::Ready(())
+    })
+    .await;
+}
+
+// Drives the work until the signal fires, so a delayed document has its request.
+async fn until_notified<F>(mut work: Pin<&mut F>, signal: &Notify)
+where
+    F: Future,
+{
+    let mut fired = Box::pin(signal.notified());
+    poll_fn(|context| {
+        assert!(work.as_mut().poll(context).is_pending());
+        fired.as_mut().poll(context)
     })
     .await;
 }
@@ -280,4 +293,68 @@ async fn spec_live_during_next_oauth_fetch() {
     run_overlapping(&live, &servers, fetching).await.unwrap();
     assert_routes(&live, "writer", "archive", "write").await;
     tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn refresh_drops_removed_operation() {
+    let (database, live) = db_registry().await;
+    let pool = database.store().pool.clone().unwrap();
+    let mut tasks = JoinSet::new();
+    let dir = TempDir::new().unwrap();
+    let (docs, _) = upstream(&mut tasks, "docs").await;
+    let file = dir.path().join("docs.json");
+    let both =
+        r#"{"paths":{"/tool":{"get":{"operationId":"read"},"post":{"operationId":"search"}}}}"#;
+    fs::write(&file, both).await.unwrap();
+    let servers = docs_config("docs", &docs, file.to_str().unwrap());
+    live.load_servers_from_config(&servers, None).await.unwrap();
+    assert_routes(&live, "id", "docs", "search").await;
+    let read = r#"{"paths":{"/tool":{"get":{"operationId":"read"}}}}"#;
+    fs::write(&file, read).await.unwrap();
+    let connections = exhaust(&pool).await;
+    let mut refresh = Box::pin(live.load_servers_from_config(&servers, None));
+    until_lookup(refresh.as_mut(), &pool, 1).await;
+    assert_retired(&live, "docs", "search");
+    assert_routes(&live, "id", "docs", "read").await;
+    drop(connections);
+    refresh.await.unwrap();
+    assert_retired(&live, "docs", "search");
+    tasks.shutdown().await;
+    database.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn database_add_hides_config_spec() {
+    let (database, mut live) = db_registry().await;
+    live.parts.spec_fetcher.validation = false;
+    let pool = database.store().pool.clone().unwrap();
+    let mut tasks = JoinSet::new();
+    let (configured, config_calls) = upstream(&mut tasks, "config").await;
+    let (stored, _) = upstream(&mut tasks, "database").await;
+    let config_spec = delayed_document(&mut tasks, Document::OpenApi).await;
+    let row_spec = delayed_document(&mut tasks, Document::OpenApi).await;
+    let servers = docs_config("docs", &configured, &config_spec.url);
+    let mut row = server_row(&stored);
+    row.server_id = "id".to_owned();
+    row.alias = Some("docs".to_owned());
+    row.spec_path = Some(row_spec.url.clone());
+    let connections = exhaust(&pool).await;
+    let mut load = Box::pin(live.load_servers_from_config(&servers, None));
+    until_notified(load.as_mut(), &config_spec.started).await;
+    let mut add = Box::pin(live.add(&row));
+    until_notified(add.as_mut(), &row_spec.started).await;
+    config_spec.resume.notify_one();
+    until_lookup(load.as_mut(), &pool, 1).await;
+    // Lookup already picks the row, so the configured handler must not answer either spelling.
+    assert_retired(&live, "docs", "read");
+    drop(connections);
+    load.await.unwrap();
+    assert_retired(&live, "docs", "read");
+    row_spec.resume.notify_one();
+    add.await.unwrap();
+    assert_routes(&live, "id", "docs", "read").await;
+    assert_eq!(invoke(&live, "docs-read").await, "database");
+    assert_eq!(config_calls.load(Ordering::SeqCst), 0);
+    tasks.shutdown().await;
+    database.close().await.unwrap();
 }

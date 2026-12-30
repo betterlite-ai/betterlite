@@ -158,9 +158,8 @@ impl Registrations {
                 self.configured.extend(specs);
                 self.names = names;
             }
-            ToolChange::Stage(id, tools) => {
-                self.configured.entry(id).or_default().extend(tools);
-            }
+            ToolChange::Stage(specs) => self.configured.extend(specs),
+            ToolChange::Names(names) => self.names = names,
             ToolChange::Reload(staged, names) => {
                 self.database = staged;
                 self.names = names;
