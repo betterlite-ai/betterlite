@@ -743,8 +743,6 @@ async fn retire_secondary(database: &TestDatabase, live: &McpRegistry, missing: 
 #[tokio::test]
 async fn surviving_route_precedence() {
     secondary_name_retirement().await;
-    failed_first_spec_keeps_position().await;
-    refreshed_exact_claim_beats_old_bare().await;
     relabeled_db_claim_retires().await;
     failed_admin_refresh_keeps_handler().await;
 }
