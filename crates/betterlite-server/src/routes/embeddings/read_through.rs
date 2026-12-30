@@ -18,7 +18,6 @@ use betterlite_router::deployment_catalog::error::CatalogLookupError as LookupEr
 use betterlite_router::deployment_catalog::types::{self, Candidates, CatalogMatch, LookupRequest};
 use betterlite_router::deployment_credentials::selection as credentials;
 use betterlite_router::deployment_identity::spec::DeploymentSpec as Spec;
-use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_router::model_group_usage::access_filter as access;
 use betterlite_router::router_core::candidates;
 use betterlite_router::simple_shuffle::scoped::select;
@@ -26,6 +25,7 @@ use betterlite_router_ports::router_caches::reads::{CatalogView, CooldownReads};
 
 use super::cached::selected_input_type;
 use super::vertex::{Selected, Settings, resolve, startup_settings};
+use super::wildcard;
 use super::{Dispatch, EmbeddingState, Hooked, NoRules, TracingCallLog, internal_message, render};
 use crate::api::llm_api_exception::{self as api, convert::Raised};
 use crate::api::request_intake::IntakeCaller;
@@ -213,15 +213,9 @@ fn grant(found: &mut CatalogMatch, (req, key): Grants<'_>, db: &Queries<'_>) -> 
         Candidates::Single(row) => (req.authority.proxy_admin
             || credentials::deployment_usable_by_team(row, req.authority.team_id))
         .then_some(req.model)?,
-        // Pattern lookup substitutes request text into the provider model before dispatch.
         Candidates::Pool(rows) => {
             let group = found.group.as_str();
-            rows.retain(|row| {
-                let public = text(&row.model_info, "team_public_model_name");
-                row.model_name == group
-                    || (!row.model_name.contains('*')
-                        && public.is_none_or(|name| name == group || !name.contains('*')))
-            });
+            wildcard::retain_adapted(rows, group);
             group
         }
     };
@@ -254,6 +248,9 @@ async fn installed(context: Context<'_>, pool: Pool<'_>, catalog: CatalogView<'_
     let ((found, allowed, lookup), chat) = (pool, &server.executor);
     allowed.first()?;
     let ((now, zones), group, authority) = (period_inputs(server), &found.group, lookup.authority);
+    if let Err(error) = wildcard::checked(found, authority.team_id, catalog, server) {
+        return Some(Err(rejected(400, error.to_string())));
+    }
     let unreserved = reserved_deployments(group, allowed, authority.team_id, now, &zones);
     let available = match &found.candidates {
         Candidates::Single(_) => unreserved,

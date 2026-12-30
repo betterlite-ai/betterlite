@@ -1,0 +1,6 @@
+task: B10690
+deviations:
+  - what: LiteLLM sends the expanded Hugging Face model URL. Betterlite rejects a request that changes the configured origin or escapes the template path through literal or encoded dot segments. A wildcard expansion for the Azure AI, Bedrock, SageMaker or Hugging Face embedding adapters answers 400 invalid_request_error before any Hub lookup or provider call when it names a provider other than the registered row's, when a Hugging Face model URL comes from a template that is not one, does not start with the template's text before the first star, or uses a template whose first star sits inside the host, when that URL's host is not in provider_url_destination_allowed_hosts, or when a path segment of the expanded model is a dot segment, counting tabs, newlines and %2e spellings that URL parsing would turn into one. A model without a star is sent as configured.
+    why: Wildcard text must never redirect authenticated embedding requests to another origin or outside the configured path.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/huggingface/embedding/handler.py#L319-L332
+kept_bugs: []
