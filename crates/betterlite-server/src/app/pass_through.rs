@@ -79,10 +79,10 @@ async fn bound_fallback(State(ps): State<Arc<PassThroughState>>, mut request: Re
 }
 
 // the route gate's wait on a configured request: 408 if key auth and the body read outlast the deadline, then no limit
-pub(crate) async fn within_intake(
-    serving: impl Future<Output = Response>,
-    done: &Notify,
-) -> Response {
+pub(crate) async fn within_intake<Serving>(serving: Serving, done: &Notify) -> Response
+where
+    Serving: Future<Output = Response>,
+{
     let running = pin!(serving);
     let intake = pin!(timeout(CONFIGURED_INTAKE, done.notified()));
     match select(running, intake).await {
