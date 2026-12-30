@@ -23,6 +23,7 @@ description: >-
   Guardrail on a configured endpoint. B3680 (https://github.com/betterlite-ai/betterlite/pull/2838) wrote tools/oracle/cases/guardrails/unified-lifecycle/passthrough-pre-call-block.yaml: a `general_settings.pass_through_endpoints` entry at /guarded-scan with `guardrails: [word-filter]`, a pre_call `litellm_content_filter` guardrail (B3693, run as a held guardrail by B10304), and a body holding the blocked word, so no request reaches the target. LiteLLM's pass_through_request collects the endpoint's guardrails into the body's metadata and runs ProxyLogging.pre_call_hook with call type pass_through_endpoint (pass_through_endpoints.py L1137-L1190), which runs B3680's UnifiedGuardrailHooks through the allm_passthrough translation. In betterlite that hook call is B3613's handler reaching B8641's HooksAdapter, and the HandlerDeps this task fills is where the adapter enters, so the case runs here. Make it pass as it is.
 scope:
   paths:
+    - crates/betterlite-server-ops/src/config_fields/write.rs
     - crates/betterlite-server-ops/src/config_fields/rows.rs
     - crates/betterlite-server-mcp/src/proxy_config_state/database.rs
     - crates/betterlite-server/src/app/pass_through.rs
