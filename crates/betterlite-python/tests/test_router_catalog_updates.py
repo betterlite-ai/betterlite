@@ -29,6 +29,8 @@ Row = dict[str, JsonValue]
 Snapshot = tuple[list[JsonValue], set[str], Row]
 routers, red_pair, provider = cases.routers, cases.red_pair, cases.provider
 SPAN: Final = "litellm_parent_otel_span"
+REFERENCE_BAD_REQUEST: Final[type[ReferenceBadRequest]] = ReferenceBadRequest
+REFERENCE_DEPLOYMENT: Final[type[spec.Deployment]] = spec.Deployment
 BAD_ARGS: Final[dict[str, JsonValue]] = {"confidence_threshold_low": 0.8}
 LISTS: Final = ("fallbacks", "context_window_fallbacks")
 CHAIN: Final[list[JsonValue]] = [{"red": ["blue"]}]
@@ -48,15 +50,14 @@ class TestCatalog:
         ours = package == "betterlite"
         self.router = routers[0] if ours else routers[1]
         self.error = RouterRateLimitError if ours else cases.ERRORS.RouterRateLimitError
-        self.bad_request = BadRequestError if ours else ReferenceBadRequest
+        self.bad_request = BadRequestError if ours else REFERENCE_BAD_REQUEST
         yield self.router
         del self.router
 
     @pytest.mark.parametrize(("model", "group", "sdk", "allowed"), [
         (None, None, None, False), ("public", None, None, True), (None, "public", None, True),
         (None, None, "public", True), ("blue", "wrong", "wrong", True),
-        ("wrong", "public", "public", False), (None, "wrong", "public", False),
-    ])
+        ("wrong", "public", "public", False), (None, "wrong", "public", False)])
     def test_select_team(self, model: str | None, group: str | None, sdk: str | None,
                          *, allowed: bool) -> None:
         admin = cases.PROXY_TYPES.UserAPIKeyAuth(user_role="proxy_admin")
@@ -87,8 +88,7 @@ class TestCatalog:
         select = self.router.async_get_available_deployment
         # Looking up "public" directly would reject the shared name before the team filter.
         with pytest.RaisesExc[BadRequestError | ReferenceBadRequest](
-            self.bad_request, match="'public' matches deployments from multiple teams",
-        ):
+            self.bad_request, match="'public' matches deployments from multiple teams"):
             asyncio.run(select(cases.GPT, deepcopy(options), specific_deployment=True))
         del options["model"]
         with pytest.RaisesExc[ValueError](self.error):
@@ -107,9 +107,8 @@ class TestCatalog:
     def test_select_mixed_grants(self, models: list[str | int], team_models: list[str | int],
                                  expected: str) -> None:
         grants = cases.PROXY_TYPES.UserAPIKeyAuth(models=models, team_models=team_models)
-        options: dict[str, AuthBucket] = {
-            "metadata": {"user_api_key_auth": grants}, "_router_weights": {"red": {"two": 1}},
-        }
+        options: dict[str, AuthBucket] = {"metadata": {"user_api_key_auth": grants},
+                                          "_router_weights": {"red": {"two": 1}}}
         sync = self.router.get_available_deployment("red", request_kwargs=deepcopy(options))
         result = asyncio.run(self.router.async_get_available_deployment("red", options))
         assert sync["model_info"]["id"] == result["model_info"]["id"] == expected
@@ -730,8 +729,9 @@ class TestMetadata:
         assert self.router.get_model_ids() == ids
         reader: TypeAdapter[ModelId] = TypeAdapter(ModelId)
         for key in ids:
-            ours = Deployment.model_validate(self.router.get_deployment(key))
-            info = spec.Deployment.model_validate(self.peer.get_deployment(key)).model_info
+            ours = self.router.get_deployment(key)
+            assert ours is not None
+            info = REFERENCE_DEPLOYMENT.model_validate(self.peer.get_deployment(key)).model_info
             assert ours.model_info.id == reader.validate_json(info.model_dump_json())["id"] == key
 
     @pytest.mark.parametrize("lookup", ["nick", "team", "group"])
