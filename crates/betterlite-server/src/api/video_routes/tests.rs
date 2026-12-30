@@ -1,32 +1,121 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::video_router_calls::calls::VideoRouterError;
 use betterlite_core::api::video_router_calls::types::VideoCallArgs;
 use betterlite_core::operation::video_content::{Direct, VideoContentRequest};
 use betterlite_core::operation::video_generation::Job;
+use betterlite_guardrails::guardrail_startup::from_config::start_from_config;
 use betterlite_http_fixture::error::FixtureError;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve_each;
 use betterlite_openai::openai_video_identifiers::ids::encode_video_id_with_provider;
 use betterlite_openai::videos::VideoOptions;
 use betterlite_router::model_catalog_lookup::error::LookupError;
 use rstest::rstest;
 use tokio::sync::OnceCell;
+use tokio::task::JoinSet;
+use uuid::Uuid;
 
 use super::mount;
 use crate::api::video_content_remix_routes::tests::{
     VIDEO, captured, error_fields, fixture, request, send, state,
 };
 use crate::api::video_content_remix_routes::{Resolver, Routes, Startup};
+use crate::app::callbacks::start;
 use crate::app::inference::pre_call::pre_call_step;
+use crate::app::tests::started_state;
 use crate::routes::key_auth::with_key_auth;
+use crate::routes::tests::router;
 
 mod create_upload;
+
+async fn guardrailed_app(address: SocketAddr, include_call_id: bool) -> Router {
+    let source = format!(
+        "general_settings: {{master_key: sk-master, include_call_id_in_error_body: {include_call_id}}}
+model_list:
+  - model_name: cinema
+    litellm_params: {{model: openai/sora-2, api_key: deployed, api_base: 'http://{address}'}}
+    model_info: {{id: cinema}}
+guardrails:
+  - guardrail_name: first
+    litellm_params: {{guardrail: generic_guardrail_api, mode: pre_call, default_on: true, api_base: 'http://{address}', api_key: sk-first}}
+  - guardrail_name: second
+    litellm_params: {{guardrail: generic_guardrail_api, mode: pre_call, default_on: true, api_base: 'http://{address}', api_key: sk-second}}"
+    );
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(&source)
+    .unwrap();
+    let state = started_state(&config).await;
+    start_from_config(
+        &state.shared.guardrails.runtime,
+        &config.sections.guardrail_params,
+    )
+    .await
+    .unwrap();
+    start(&state).await.unwrap();
+    router(state, Router::new(), Router::new())
+}
+
+#[rstest]
+#[case::generation("/v1/videos".to_owned())]
+#[case::remix(format!(
+    "/v1/videos/{}/remix",
+    encode_video_id_with_provider("video_123", "openai", Some("cinema"))
+))]
+#[tokio::test]
+async fn guardrail_denial(#[case] path: String, #[values(false, true)] include_call_id: bool) {
+    let fields = [("content-type", "application/json")];
+    let upstream = serve_each(vec![
+        reply("200 OK", &fields, r#"{"action":"NONE"}"#),
+        reply(
+            "200 OK",
+            &fields,
+            r#"{"action":"BLOCKED","blocked_reason":"restricted prompt"}"#,
+        ),
+    ])
+    .unwrap();
+    let app = guardrailed_app(upstream.address, include_call_id).await;
+    let mut input = request(Method::POST, &path, r#"{"model":"cinema","prompt":"new"}"#);
+    input
+        .headers_mut()
+        .insert("x-litellm-call-id", "video-call".parse().unwrap());
+    let (headers, bytes) = send(app, input, StatusCode::BAD_REQUEST).await;
+    assert_eq!(headers["x-litellm-call-id"], "video-call");
+    assert_eq!(headers["x-litellm-response-cost"], "0");
+    assert_eq!(headers["x-litellm-key-spend"], "0");
+    error_fields(&bytes, "invalid_request_error", None, "400");
+    let body: JsonValue = serde_json::from_slice(&bytes).unwrap();
+    let returned = body
+        .pointer("/error/litellm_call_id")
+        .and_then(JsonValue::as_str);
+    assert_eq!(returned, include_call_id.then_some("video-call"));
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || upstream.finish());
+    let sent = tasks.join_next().await.unwrap().unwrap().unwrap();
+    assert_eq!(sent.len(), 2);
+    let first = scan_trace(&sent[0].body);
+    assert_eq!(first, scan_trace(&sent[1].body));
+}
+
+fn scan_trace(body: &str) -> Uuid {
+    let scan: JsonValue = serde_json::from_str(body).unwrap();
+    let trace = Uuid::parse_str(scan["litellm_trace_id"].as_str().unwrap()).unwrap();
+    assert_eq!(trace.get_version_num(), 4_usize);
+    assert_eq!(scan["litellm_call_id"], "video-call");
+    trace
+}
 
 // The pre-call step routes every call to the cinema deployment at the mock provider.
 const DEFAULTS: &str = "  completion_model: cinema\n";
