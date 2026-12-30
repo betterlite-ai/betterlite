@@ -9,7 +9,6 @@ use axum::response::Response;
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::auth_headers::credential::SECURITY_KEY_HEADERS;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use futures_util::FutureExt as _;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::auth::auth_errors::raised_exception;
@@ -56,8 +55,8 @@ impl VertexKeyAuth for KeyAuthAdapter {
         keyed.extensions_mut().insert(Arc::clone(&self.state));
         let master = self.state.config.general_settings.master_key.clone();
         let state = Arc::clone(&self.state);
-        let check = authorize(state, master, keyed, stage_failure_response);
-        let authenticated = match check.boxed().await {
+        let checked = Box::pin(authorize(state, master, keyed, stage_failure_response)).await;
+        let authenticated = match checked {
             Ok(authenticated) => authenticated,
             Err(denied) => {
                 *request = Request::from_parts(parts, Body::empty());

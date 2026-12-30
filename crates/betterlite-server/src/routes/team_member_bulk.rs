@@ -26,7 +26,6 @@ use betterlite_server_management::team_member_resets::postgres::PostgresMemberRe
 use betterlite_server_management::team_member_writes::error::MemberWriteError;
 use betterlite_server_management::team_request_contracts::decode_team_request;
 use betterlite_server_management::team_request_contracts::shared::decode_request;
-use futures_util::future::BoxFuture;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio_util::task::TaskTracker;
@@ -155,34 +154,32 @@ fn team_id_query(uri: &Uri) -> Option<String> {
 }
 
 // B865 runs around the three decorated routes and never around update_team_member_permissions.
-fn managed<'call, R, Handler>(
+async fn managed<R, Handler>(
     function_name: &'static str,
-    source: Option<&'call UserAPIKeyAuth>,
-    default_auth: &'call UserAPIKeyAuth,
+    source: Option<&UserAPIKeyAuth>,
+    default_auth: &UserAPIKeyAuth,
     handler: Handler,
-) -> BoxFuture<'call, Response>
+) -> Response
 where
-    R: Serialize + Send + Sync + 'call,
-    Handler: Future<Output = Result<R, MemberWriteError>> + Send + 'call,
+    R: Serialize + Send + Sync,
+    Handler: Future<Output = Result<R, MemberWriteError>> + Send,
 {
-    Box::pin(async move {
-        let settings = RequestBodySettings::default();
-        let limits = ApiLimits::default();
-        let effects = NoEffects;
-        let deps = no_effect_deps(&settings, &limits, &effects, default_auth);
-        let management = management_call(function_name, source);
-        let wrapped = management_endpoint_wrapper(management, deps, async move {
-            handler.await.map_err(|error| ManagementFailure {
-                exception: error.facts(),
-                error,
-            })
-        });
-        // the wrapper future outgrows clippy's size limit once the handler is inside it
-        match Box::pin(wrapped).await {
-            Ok(response) => Json(response).into_response(),
-            Err(error) => respond_error(&error),
-        }
-    })
+    let settings = RequestBodySettings::default();
+    let limits = ApiLimits::default();
+    let effects = NoEffects;
+    let deps = no_effect_deps(&settings, &limits, &effects, default_auth);
+    let management = management_call(function_name, source);
+    let wrapped = management_endpoint_wrapper(management, deps, async move {
+        handler.await.map_err(|error| ManagementFailure {
+            exception: error.facts(),
+            error,
+        })
+    });
+    // the wrapper future outgrows clippy's size limit once the handler is inside it
+    match Box::pin(wrapped).await {
+        Ok(response) => Json(response).into_response(),
+        Err(error) => respond_error(&error),
+    }
 }
 
 fn management_call<'call>(

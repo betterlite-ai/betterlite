@@ -30,7 +30,6 @@ use betterlite_server_mcp::mcp::ops_execution::types::{
 };
 use betterlite_server_mcp::mcp::tool_call::error::CallError;
 use betterlite_server_mcp::mcp::upstream_client::environment::EnvError;
-use futures_util::future::BoxFuture;
 use std::{
     mem::take,
     sync::{Arc, Mutex, PoisonError},
@@ -148,11 +147,10 @@ pub(super) async fn execute(ports: &Ports, input: Invocation<'_>, log: Log<'_>) 
         request_logger: hooks.logger.as_deref(),
         header_context: &HeaderSanitizeContext::from(&scan),
     };
-    let execution: BoxFuture<'_, Reply> = match input {
-        Invocation::Direct(call) => Box::pin(ops.execute_mcp_tool(call)),
-        Invocation::Logged(call) => Box::pin(ops.call_mcp_tool(call)),
+    let result = match input {
+        Invocation::Direct(call) => Box::pin(ops.execute_mcp_tool(call)).await,
+        Invocation::Logged(call) => Box::pin(ops.call_mcp_tool(call)).await,
     };
-    let result = execution.await;
     let saved = ops.local.failure.into_inner();
     result.map_err(|error| saved.unwrap_or(error))
 }

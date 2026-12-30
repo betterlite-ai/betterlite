@@ -35,7 +35,6 @@ use betterlite_models::resolution::{
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_provider::api::responses_provider_contract::records::normalize_responses_request;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
-use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 
 use self::configs::RouteConfigs;
@@ -146,7 +145,6 @@ impl Provider {
             (),
             log,
         )
-        .boxed()
         .await
     }
 

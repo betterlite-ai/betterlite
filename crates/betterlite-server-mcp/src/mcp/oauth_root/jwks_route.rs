@@ -8,7 +8,6 @@ use betterlite_guardrails::mcp_jwt_signer::jwks_document::JwksDocument;
 use betterlite_mcp::gateway_dcr::ports::{MintProxyCredential, ReloadUser};
 use betterlite_mcp::gateway_dcr::single_use::ClaimBackend;
 use betterlite_mcp::gateway_dcr::subject_token::ExchangeSubjectToken;
-use futures_util::future::BoxFuture;
 
 use super::{JwtSigner, RootState};
 use crate::mcp::oauth_routes::ports::{OauthFlows, RouteAuth};
@@ -28,9 +27,9 @@ fn with_cache_control(mut response: Response, max_age: u32) -> Response {
 }
 
 #[rustfmt::skip]
-pub(crate) fn jwks_json<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>(
+pub(crate) async fn jwks_json<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>(
     State(root): RootState<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>,
-) -> BoxFuture<'static, Response>
+) -> Response
 where
     Flows: OauthFlows + 'static,
     Signer: JwtSigner + 'static,
@@ -41,10 +40,8 @@ where
     Context: Send + Sync + 'static,
     Auth: RouteAuth + 'static,
 {
-    Box::pin(async move {
-        let Some(document) = root.signer.jwks() else {
-            return with_cache_control(Json(JwksDocument { keys: Vec::new() }).into_response(), EMPTY_KEY_SET_MAX_AGE);
-        };
-        with_cache_control(Json(document).into_response(), root.signer.jwks_max_age())
-    })
+    let Some(document) = root.signer.jwks() else {
+        return with_cache_control(Json(JwksDocument { keys: Vec::new() }).into_response(), EMPTY_KEY_SET_MAX_AGE);
+    };
+    with_cache_control(Json(document).into_response(), root.signer.jwks_max_age())
 }
