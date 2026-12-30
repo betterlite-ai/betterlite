@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use betterlite_logging::logging_failure::FailureReport;
 use betterlite_logging::logging_metadata::exception::failure_facts;
@@ -37,7 +37,7 @@ impl StreamFailureDispatch for StreamFailures {
     }
 }
 
-// the handlers await while edit holds the object's std lock, so a blocking thread runs them on the stream's state
+// the handlers block on async callbacks, so the stream's state leaves its slot for them and no lock is held while they run
 async fn dispatch(
     runtime: Arc<FailureRuntime>,
     logging_obj: Arc<StreamLoggingObject>,
@@ -47,11 +47,32 @@ async fn dispatch(
         tracing::error!("the pass-through stream failure handlers need a running tokio runtime");
         return;
     };
+    let taken = logging_obj
+        .slot
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    let Some(mut held) = taken else {
+        return;
+    };
     let tasks = runtime.executor.tasks.clone();
     let handlers = move || {
-        logging_obj.edit(&mut |logging| run_failure(&runtime, logging, &report, Some(&handle)));
+        run_failure(&runtime, &mut held.logging, &report, Some(&handle));
+        held
     };
-    if let Err(stopped) = tasks.spawn_blocking(handlers).await {
-        tracing::error!(error = %stopped, "the pass-through stream failure handlers stopped before they finished");
+    match tasks.spawn_blocking(handlers).await {
+        Ok(finished) => {
+            let mut slot = logging_obj
+                .slot
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            // a state another owner put back meanwhile stays
+            if slot.is_none() {
+                *slot = Some(finished);
+            }
+        }
+        Err(stopped) => {
+            tracing::error!(error = %stopped, "the pass-through stream failure handlers stopped before they finished");
+        }
     }
 }

@@ -104,18 +104,22 @@ fn built(state: &Arc<ServerState>) -> Result<Built, DepsError> {
         .as_ref()
         .map_err(|_unbuilt| DepsError::CostService)?;
     let wiring = Slot::wiring(state).map_err(|error| DepsError::Logging(Box::new(error)))?;
+    let counted = counters(state)?;
+    let sts = sts_kwargs(&shared.environment).map_err(|error| DepsError::Sts(Box::new(error)))?;
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
+        .map_err(|error| DepsError::Redaction(Box::new(error)))?;
+    // the worker starts its tasks, so it starts only once nothing after it can fail
     let worker = LoggingWorker::start(wiring.worker_settings)
         .map_err(|error| DepsError::Worker(Box::new(error)))?;
     Ok(Built {
         service: Arc::clone(service),
         wiring,
-        counters: counters(state)?,
+        counters: counted,
         worker,
         credentials: credentials(shared),
-        sts: sts_kwargs(&shared.environment).map_err(|error| DepsError::Sts(Box::new(error)))?,
+        sts,
         tinyfish: tinyfish(&shared.environment),
-        redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
-            .map_err(|error| DepsError::Redaction(Box::new(error)))?,
+        redactor,
         globals: GlobalFlags {
             log_raw_request_response: false,
             turn_off_message_logging: privacy.turn_off_message_logging,
