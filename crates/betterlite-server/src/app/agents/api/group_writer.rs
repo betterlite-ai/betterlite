@@ -75,16 +75,16 @@ impl PublicGroupConfigWriter for SettingsGroupWriter {
         match self.submit(Some(append), Vec::new(), groups).await {
             Err(GroupWriteError::Duplicate) => Ok(None),
             Ok(saved) => Ok(Some(saved)),
-            Err(error) => Err(port_failure(error)),
+            Err(error) => Err(PortFailure::from(error)),
         }
     }
 
     async fn save_public_groups(
         &self,
-        list: Vec<String>,
-        store: Arc<dyn PublicGroupStore>,
+        groups: Vec<String>,
+        running: Arc<dyn PublicGroupStore>,
     ) -> Result<Vec<String>, PortFailure> {
-        self.submit(None, list, store).await.map_err(port_failure)
+        Ok(self.submit(None, groups, running).await?)
     }
 }
 
@@ -206,17 +206,19 @@ pub(super) fn checked_yaml(values: &ConfigMap) -> Result<String, GroupWriteError
 }
 
 // The route downcasts ConfigOwned to preserve its structured 400 response.
-fn port_failure(error: GroupWriteError) -> PortFailure {
-    let source: Box<dyn StdError + Send + Sync> = match error {
-        GroupWriteError::Save(saved) => Box::new(saved),
-        other @ (GroupWriteError::Settings(_)
-        | GroupWriteError::Read(_)
-        | GroupWriteError::Reload(_)
-        | GroupWriteError::TooLarge { .. }
-        | GroupWriteError::Groups(_)
-        | GroupWriteError::Duplicate
-        | GroupWriteError::Cancelled
-        | GroupWriteError::Stopped(_)) => Box::new(other),
-    };
-    PortFailure { source }
+impl From<GroupWriteError> for PortFailure {
+    fn from(error: GroupWriteError) -> Self {
+        let source: Box<dyn StdError + Send + Sync> = match error {
+            GroupWriteError::Save(saved) => Box::new(saved),
+            other @ (GroupWriteError::Settings(_)
+            | GroupWriteError::Read(_)
+            | GroupWriteError::Reload(_)
+            | GroupWriteError::TooLarge { .. }
+            | GroupWriteError::Groups(_)
+            | GroupWriteError::Duplicate
+            | GroupWriteError::Cancelled
+            | GroupWriteError::Stopped(_)) => Box::new(other),
+        };
+        Self { source }
+    }
 }
