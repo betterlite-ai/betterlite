@@ -16,12 +16,14 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::loader::{ConfigLoader, parse_view};
 use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_config::sections::routing_timeouts::Settings as TimeoutSettings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_core::api::file_routing_ids::routing::get_original_file_id;
 use betterlite_error::rate_limit::{ProxyRateLimitError, ProxyRateLimitErrorInit};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::openai_base_config::Object;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router_ports::proxy_router::{parts::RouterParts, router::ProxyRouter};
 use rstest::rstest;
@@ -445,7 +447,23 @@ fn inherited_upload_seconds(#[case] source: &str, #[case] env: &str, #[case] exp
     let mut params = JsonObject::new();
     params.insert("timeout".to_owned(), Json::Text(String::new()));
     params.insert("request_timeout".to_owned(), Json::Null);
-    let deadline = upload_timeout(&params, &settings.sections.routing_timeouts);
+    let deadline = upload_timeout(&Object::new(), &params, &settings.sections.routing_timeouts);
+    assert_eq!(deadline, Json::Text(expected.to_owned()));
+}
+
+#[rstest]
+#[case::timeout(Some("30"), "30")]
+#[case::request_timeout(None, "12")]
+fn caller_upload_seconds(#[case] timeout: Option<&str>, #[case] expected: &str) {
+    let settings = TimeoutSettings::default();
+    let mut request = Object::new();
+    request.insert("request_timeout".to_owned(), JsonValue::from("12"));
+    if let Some(seconds) = timeout {
+        request.insert("timeout".to_owned(), JsonValue::from(seconds));
+    }
+    let mut params = JsonObject::new();
+    params.insert("timeout".to_owned(), Json::Text("0.2".to_owned()));
+    let deadline = upload_timeout(&request, &params, &settings);
     assert_eq!(deadline, Json::Text(expected.to_owned()));
 }
 

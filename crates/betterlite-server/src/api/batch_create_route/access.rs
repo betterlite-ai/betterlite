@@ -17,11 +17,13 @@ use betterlite_core::api::vertex_service_bindings::SLOT;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, resolve};
+use betterlite_openai::openai_base_config::Object;
 use betterlite_router::deployment_credentials::params::CredentialParams;
 use betterlite_router::deployment_credentials::selection::credential_deployment;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::failure::{credentials_error, raised};
+use crate::api::anthropic_messages_routes::errors::blocked::decision_json;
 use crate::api::batch_list_route::credentials::NoProviders;
 use crate::api::file_content_route::catalog::{ConfigCatalog, ContentGrants, vertex_fields};
 use crate::api::file_content_route::ports::CatalogSlot as _;
@@ -110,7 +112,7 @@ impl ModelAccess {
         principal: &Principal,
         model: &str,
         resolution: &ResolutionContext<'_>,
-        timeouts: &TimeoutSettings,
+        (data, settings): (&Object, &TimeoutSettings),
     ) -> Result<JsonObject, TuningError> {
         let installed = self.catalog.current();
         authorize_model_for_key(installed.as_deref(), &self.grants, model, principal)
@@ -125,7 +127,8 @@ impl ModelAccess {
         let provider = upload_provider(&params, &row.model, resolution)?;
         params.insert("custom_llm_provider".to_owned(), Json::Text(provider));
         params.insert("model".to_owned(), Json::Text(row.model));
-        params.insert("timeout".to_owned(), upload_timeout(&params, timeouts));
+        let timeout = upload_timeout(data, &params, settings);
+        params.insert("timeout".to_owned(), timeout);
         self.fill_missing(&mut params)?;
         params.shift_remove(SLOT);
         CredentialParams::project(&params).map_err(|error| raised(&error, None))?;
@@ -256,9 +259,12 @@ fn upload_provider(
     Ok(provider.to_owned())
 }
 
-pub(super) fn upload_timeout(params: &JsonObject, settings: &TimeoutSettings) -> Json {
-    for field in ["timeout", "request_timeout"] {
-        match params.get(field) {
+pub(super) fn upload_timeout(data: &Object, row: &JsonObject, settings: &TimeoutSettings) -> Json {
+    let fields = ["timeout", "request_timeout"];
+    let caller = fields.map(|key| data.get(key).map(decision_json));
+    let deployment = fields.map(|key| row.get(key));
+    for value in caller.iter().map(Option::as_ref).chain(deployment) {
+        match value {
             None | Some(Json::Null) => {}
             Some(Json::Number(number)) if number.as_f64() == Some(0.0_f64) => {}
             Some(Json::Text(text)) if text.is_empty() => {}

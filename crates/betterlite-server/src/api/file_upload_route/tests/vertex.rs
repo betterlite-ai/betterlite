@@ -5,12 +5,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
+use axum::http::{HeaderName, HeaderValue};
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request;
 use betterlite_http_fixture::server::{Serving, serve};
 use rstest::rstest;
 use tokio::task::JoinSet;
+use tower_http::set_header::SetRequestHeaderLayer;
 
 use super::{RECORD, ROW, RecordingProxyHooks, Upload, capture_logs, install_hooks_service};
 use crate::api::batch_create_route::tests::{assert_issuer, state_with_entries, vertex_account};
@@ -97,6 +99,7 @@ async fn balanced_vertex_jsonl() {
     assert!(!wire.line.contains("routing-alias"));
     assert_issuer(&wire.head, "inline");
     assert!(wire.body.contains("Explain"));
+    assert_caller_deadline().await;
 }
 
 #[tokio::test]
@@ -148,6 +151,26 @@ async fn inherited_vertex_deadline(
 ) {
     let fields = format!("{inline}\n      {SLOW}\nrouter_settings: {{{router_settings}}}");
     assert_deadline(global, &fields).await;
+}
+
+async fn assert_caller_deadline() {
+    let (app, server) = upload(
+        "200 OK",
+        OBJECT,
+        "bucket_name",
+        ("", "\nrouter_settings: {timeout: 0.2}"),
+        Duration::from_secs(1),
+    );
+    let header = SetRequestHeaderLayer::overriding(
+        HeaderName::from_static("x-litellm-timeout"),
+        HeaderValue::from_static("30"),
+    );
+    let (_, body) = Upload::batch(INPUT.as_bytes())
+        .send(app.layer(header), 200)
+        .await;
+    assert_eq!(body["status"], "uploaded");
+    let wire = finish(server).await.unwrap();
+    assert_issuer(&wire.head, "inline");
 }
 
 async fn assert_deadline(global: &str, timeout: &str) {

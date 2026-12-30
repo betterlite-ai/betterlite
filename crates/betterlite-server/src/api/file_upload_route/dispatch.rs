@@ -193,8 +193,9 @@ impl RouterFileCreate<(), ()> for Balance<'_> {
         request: &UploadInput<(), ()>,
     ) -> Result<FileObject, Failure> {
         let access = ModelAccess::new(self.0.server);
-        let timeouts = &self.0.server.config.sections.routing_timeouts;
-        let mut credentials = access
+        let sections = &self.0.server.config.sections;
+        let timeouts = (&self.0.data, &sections.routing_timeouts);
+        let credentials = access
             .upload_params(self.0.principal, model, self.1.resolution, timeouts)
             .await
             .map_err(|issue| match issue {
@@ -209,7 +210,7 @@ impl RouterFileCreate<(), ()> for Balance<'_> {
                 .map_err(|error| Failure::Proxy(error.exception()))?;
             upload.custom_llm_provider = Some(Some(name.clone()));
         }
-        upload_options(&mut upload, &mut credentials)?;
+        upload_options(&mut upload, credentials)?;
         self.1
             .create_file(ClientKind::Asynchronous, &upload)
             .boxed()
@@ -218,35 +219,30 @@ impl RouterFileCreate<(), ()> for Balance<'_> {
     }
 }
 
-fn upload_options(
-    upload: &mut UploadInput<(), ()>,
-    credentials: &mut JsonObject,
-) -> Result<(), Failure> {
-    apply_kwargs(&mut upload.params, credentials);
-    if let Some(headers) = credentials.shift_remove("extra_headers") {
+fn upload_options(upload: &mut UploadInput<(), ()>, mut params: JsonObject) -> Result<(), Failure> {
+    apply_kwargs(&mut upload.params, &params);
+    if let Some(headers) = params.shift_remove("extra_headers") {
         upload.extra_headers =
             transcode(&headers).map_err(|_| internal("Invalid extra_headers"))?;
     }
-    upload.params.timeout = match credentials.shift_remove("timeout") {
+    upload.params.timeout = match params.shift_remove("timeout") {
         Some(value @ Json::Object(_)) => Some(WriteTimeout::Structured(
             transcode(&value).map_err(|_| internal("Invalid timeout"))?,
         )),
         value => scalar_timeout("timeout", value)?.map(WriteTimeout::Value),
     };
-    upload.params.request_timeout = scalar_timeout(
-        "request_timeout",
-        credentials.shift_remove("request_timeout"),
-    )?;
+    let fallback = params.shift_remove("request_timeout");
+    upload.params.request_timeout = scalar_timeout("request_timeout", fallback)?;
     // The private snapshot takes text only, and apply_kwargs omits Vertex fields.
     for field in ["vertex_credentials", "vertex_ai_credentials"] {
-        if let Some(value @ Json::Object(_)) = credentials.get_mut(field) {
+        if let Some(value @ Json::Object(_)) = params.get_mut(field) {
             *value = Json::Text(serde_json::to_string(value).map_err(internal)?);
         }
     }
-    if let Some(Json::Bool(flag)) = credentials.get("custom_endpoint") {
-        credentials.insert("custom_endpoint".to_owned(), Json::Text(flag.to_string()));
+    if let Some(Json::Bool(flag)) = params.get("custom_endpoint") {
+        params.insert("custom_endpoint".to_owned(), Json::Text(flag.to_string()));
     }
-    upload.params.credentials = Some(trusted_snapshot(credentials));
+    upload.params.credentials = Some(trusted_snapshot(&params));
     Ok(())
 }
 
