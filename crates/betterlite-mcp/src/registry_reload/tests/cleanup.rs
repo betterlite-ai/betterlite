@@ -129,10 +129,10 @@ fn admin_openapi_identity(#[case] change: fn(&mut ServerFields)) {
     let mut docs = server(
         r#"{"server_id":"id","name":"docs","transport":"http","url":"https://docs.test","spec_path":"openapi.json","static_headers":{"X-Tenant":"first"}}"#,
     );
-    let (_, origin) = ConfigOrigin::database(&docs);
-    assert!(origin == ConfigOrigin::database(&docs).1);
+    let origin = ConfigOrigin::from_fields(&docs.fields, Some(&docs.fields.name));
+    assert!(origin == ConfigOrigin::from_fields(&docs.fields, Some(&docs.fields.name)));
     change(&mut docs.fields);
-    assert!(origin != ConfigOrigin::database(&docs).1);
+    assert!(origin != ConfigOrigin::from_fields(&docs.fields, Some(&docs.fields.name)));
 }
 
 #[test]

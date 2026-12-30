@@ -152,9 +152,7 @@ impl Registrations {
         let configuring = matches!(change, ToolChange::Configure(_, _));
         match change {
             ToolChange::RetireConfig(id) => {
-                if let Some(handlers) = self.configured.get_mut(&id) {
-                    handlers.clear();
-                }
+                self.configured.entry(id).and_modify(ServerTools::clear);
             }
             ToolChange::Configure(specs, names) => {
                 self.configured.extend(specs);
@@ -269,15 +267,17 @@ impl ConfigOrigin {
         origins
     }
 
-    pub(super) fn database(server: &MCPServer) -> (String, Self) {
-        let origin = Self::from_fields(&server.fields, Some(server.fields.name.clone()));
-        (server.fields.server_id.clone(), origin)
+    pub(super) fn collect_db(rows: &IndexMap<String, MCPServer>) -> IndexMap<String, Self> {
+        IndexMap::from_iter(rows.iter().map(|(id, row)| {
+            let origin = Self::from_fields(&row.fields, Some(&row.fields.name));
+            (id.clone(), origin)
+        }))
     }
 
-    fn from_fields(fields: &ServerFields, label: Option<String>) -> Self {
+    pub(super) fn from_fields(fields: &ServerFields, label: Option<&str>) -> Self {
         Self {
             server_name: fields.server_name.clone(),
-            label,
+            label: label.map(str::to_owned),
             url: fields.url.clone().unwrap_or_default(),
             spec: fields.spec_path.clone(),
             auth: fields.auth_type,
@@ -291,7 +291,7 @@ impl ConfigOrigin {
     pub fn installed(&self, registry: &ServerRegistry, id: &str) -> bool {
         registry.config_servers.get(id).is_some_and(|server| {
             server.fields.url.is_some()
-                && *self == Self::from_fields(&server.fields, server.fields.alias.clone())
+                && *self == Self::from_fields(&server.fields, server.fields.alias.as_deref())
         })
     }
 }

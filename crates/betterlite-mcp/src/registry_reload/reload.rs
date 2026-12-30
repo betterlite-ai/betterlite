@@ -200,7 +200,7 @@ where
             if !Arc::ptr_eq(&revision, &latest.revision) || held.db_servers != previous {
                 return;
             }
-            let origins = registered.values().map(ConfigOrigin::database).collect();
+            let origins = ConfigOrigin::collect_db(&registered);
             replace(&mut latest.origins, origins)
         });
         for (server_id, server) in &previous {

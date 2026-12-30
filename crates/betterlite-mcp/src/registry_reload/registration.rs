@@ -105,7 +105,8 @@ where
         if held.db_servers.get(&server.fields.server_id) != Some(server) {
             return staged.map(|_| false);
         }
-        let (id, origin) = ConfigOrigin::database(server);
+        let id = server.fields.server_id.clone();
+        let origin = ConfigOrigin::from_fields(&server.fields, Some(&server.fields.name));
         let store = self.tools.registrations();
         let mut latest = store.lock().unwrap_or_else(PoisonError::into_inner);
         latest.revision = Arc::default();
@@ -118,8 +119,7 @@ where
             Err(error) if unchanged => return Err(error),
             Err(error) => (ServerTools::new(), Err(error)),
         };
-        let names = server_names(&held, &self.builder.prefixes);
-        let change = ToolChange::Install(id, tools, names);
+        let change = ToolChange::Install(id, tools, server_names(&held, &self.builder.prefixes));
         self.tools.publish_tools(change, &self.owners);
         drop(held);
         result
