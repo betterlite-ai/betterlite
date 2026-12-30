@@ -141,6 +141,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
+  - "B10715 owns the six membership replay cases the last review found: OpenRouter filler eviction, per-lookup catalog choice, synthetic Cohere targets, retry memberships in the replay resolver, historical OpenAI membership for hosted providers, and the borrowed parameter map."
   - B10428 owns the reload hook, replay orchestration, registry publication and cache invalidation.
   - Leave shared catalog and deployment pricing code, deployment sync and the history limits unchanged.
 pitfalls:
