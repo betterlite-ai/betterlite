@@ -18,9 +18,7 @@ use betterlite_router::catalog_updates::updater::CatalogEffects as _;
 use betterlite_router::strategy_registration::declarations::{Marker, declarations};
 use betterlite_router::strategy_registration::error::RegistrationError;
 use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
-use betterlite_server::routing::strategy_registration::catalog::{
-    CatalogError, catalog_declarations,
-};
+use betterlite_server::routing::strategy_registration::catalog::{CatalogError, catalog_config};
 use betterlite_server::routing::strategy_registration::start;
 use betterlite_server::server::chat_setup::chat_executor;
 use betterlite_server::server::shared_state::shared_from_process;
@@ -103,7 +101,8 @@ fn catalog_marker_matches_config() {
     let (handle, port) = router();
     port.build(build(vec![deployment("small", "base"), audited_router()]));
     let snapshot = handle.get().unwrap().catalog_snapshot();
-    let actual = catalog_declarations(&snapshot.models).unwrap();
+    let catalog = catalog_config(&snapshot.models).unwrap();
+    let actual = declarations(&catalog).unwrap();
     let lookup = BTreeMap::<String, String>::new();
     let config = ConfigLoader { lookup }
         .load(

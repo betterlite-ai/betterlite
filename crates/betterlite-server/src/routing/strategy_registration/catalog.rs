@@ -137,15 +137,7 @@ fn protect_strings(root: &mut Json, bare: bool, lookup: &mut BTreeMap<String, St
     }
 }
 
-pub fn catalog_declarations<'spec, Specs>(specs: Specs) -> Result<Declarations, CatalogError>
-where
-    Specs: IntoIterator<Item = &'spec DeploymentSpec>,
-{
-    let config = catalog_config(specs)?;
-    declarations(&config).map_err(CatalogError::from)
-}
-
-pub(super) fn catalog_config<'spec, Specs>(specs: Specs) -> Result<Config, CatalogError>
+pub fn catalog_config<'spec, Specs>(specs: Specs) -> Result<Config, CatalogError>
 where
     Specs: IntoIterator<Item = &'spec DeploymentSpec>,
 {
@@ -212,7 +204,7 @@ impl Admission {
             .iter()
             .enumerate()
             .filter_map(|(index, row)| (Some(&index) != replaced).then_some(row));
-        let declared = catalog_declarations(others.chain([spec]))?;
+        let declared = declarations(&catalog_config(others.chain([spec]))?)?;
         let Some(candidate) = declared.markers.last() else {
             return Ok(());
         };
@@ -245,7 +237,7 @@ impl Admission {
         let declared = match staged {
             Some(prepared) => prepared,
             // An ordinary deployment replacing an adaptive one also triggers this pass.
-            None => catalog_declarations(&catalog.models)?,
+            None => declarations(&catalog_config(&catalog.models)?)?,
         };
         let before = live.registration.published.load_full();
         live.registration
