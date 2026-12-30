@@ -116,6 +116,7 @@ oracle_cases: []
 deviations: []
 out_of_scope:
   - B8356 owns the Router constructor. Leave provider streams and non-streaming mocks unchanged.
+  - "Python callers that still call mock_response_value without the stream flag (_completion/completion.py, _router/calls.py), Router default validation before the mock encoder applies its limits (_router/settings.py), and mock pricing that persists across fresh sessions: B10713. This task keeps main's behavior there."
 pitfalls:
   - The iterator in utils.py yields once. The wrapper adds the finish and usage chunks.
   - Replace the one-chunk assertion from B8356's review when updating check_stream_mock.
