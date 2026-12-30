@@ -526,6 +526,32 @@ async fn labeled_specs(tasks: &mut JoinSet<()>) -> String {
     format!("http://{address}")
 }
 
+async fn vacate_config_two(fixture: &Fixture) {
+    let vacating =
+        r#"{"server_id":"config-2","name":"vacating","transport":"http","short_prefix":"HwV"}"#;
+    fixture.put_db_server(server(vacating)).await;
+    let previous =
+        r#"{"server_id":"config-129","name":"first","transport":"http","short_prefix":"o5V"}"#;
+    fixture.put_config_server(server(previous)).await;
+    let mut removed = row(PLAIN_ROW);
+    removed.server_id = "config-2".to_owned();
+    let builder = fixture.builder();
+    fixture.mutator(&builder).remove(&removed).await;
+    assert!(fixture.db_ids().await.is_empty());
+}
+
+fn assert_vacated_tools(fixture: &Fixture) {
+    let tools = &fixture.tools.registry;
+    assert_eq!(tools.get_tool("HwV-read").unwrap().description, "first");
+    assert_eq!(tools.get_tool("o5V-read").unwrap().description, "second");
+    assert!(tools.get_tool("kzJ-read").is_none());
+    let owners = fixture.tools.owners();
+    assert_eq!(owners["HwV-read"], "HwV");
+    assert_eq!(owners["o5V-read"], "o5V");
+    assert_eq!(owners["read"], "o5V");
+    assert!(!owners.contains_key("kzJ-read"));
+}
+
 #[tokio::test]
 async fn config_reuses_vacated_prefix() {
     let mut tasks = JoinSet::new();
@@ -537,15 +563,8 @@ async fn config_reuses_vacated_prefix() {
         compute_short_server_prefix("config-129#1", 1).unwrap(),
         "kzJ"
     );
-    let vacating =
-        r#"{"server_id":"config-2","name":"vacating","transport":"http","short_prefix":"HwV"}"#;
-    fixture.put_db_server(server(vacating)).await;
-    let previous =
-        r#"{"server_id":"config-129","name":"first","transport":"http","short_prefix":"o5V"}"#;
-    fixture.put_config_server(server(previous)).await;
+    vacate_config_two(&fixture).await;
     let builder = fixture.builder();
-    let removed = row(r#"{"server_id":"config-2","transport":"http"}"#);
-    fixture.mutator(&builder).remove(&removed).await;
     let config: IndexMap<String, McpServerConfig> = serde_json::from_str(&format!(r#"{{
         "first":{{"server_id":"config-129","transport":"http","url":"https://first.test","spec_path":"{specs}/first.json"}},
         "second":{{"server_id":"config-129#1","transport":"http","url":"https://second.test","spec_path":"{specs}/second.json"}}
@@ -568,14 +587,6 @@ async fn config_reuses_vacated_prefix() {
     assert_eq!(prefix("config-129").as_deref(), Some("HwV"));
     assert_eq!(prefix("config-129#1").as_deref(), Some("o5V"));
     drop(held);
-    let tools = &fixture.tools.registry;
-    assert_eq!(tools.get_tool("HwV-read").unwrap().description, "first");
-    assert_eq!(tools.get_tool("o5V-read").unwrap().description, "second");
-    assert!(tools.get_tool("kzJ-read").is_none());
-    let owners = fixture.tools.owners();
-    assert_eq!(owners["HwV-read"], "HwV");
-    assert_eq!(owners["o5V-read"], "o5V");
-    assert_eq!(owners["read"], "o5V");
-    assert!(!owners.contains_key("kzJ-read"));
+    assert_vacated_tools(&fixture);
     tasks.shutdown().await;
 }
