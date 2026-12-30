@@ -920,20 +920,16 @@ async fn target_prepared_timeout_bounds_the_call() {
 
 #[test]
 fn target_timeout_forms_map_to_one_deadline() {
-    assert_eq!(
-        request::timeout_duration(&PreparedTimeout::Seconds(2.5)),
-        Some(Duration::from_millis(2_500))
-    );
+    let seconds = request::timeout_duration(&PreparedTimeout::Seconds(2.5));
+    assert_eq!(seconds, Some(Duration::from_millis(2_500)));
     let phases = PreparedTimeout::Phases(PreparedTimeoutPhases {
         connect: Some(1.0_f64),
         read: Some(2.0_f64),
         write: None,
         pool: Some(0.5_f64),
     });
-    assert_eq!(
-        request::timeout_duration(&phases),
-        Some(Duration::from_millis(3_500))
-    );
+    let phased = request::timeout_duration(&phases);
+    assert_eq!(phased, Some(Duration::from_millis(3_500)));
     let absent = PreparedTimeout::Phases(PreparedTimeoutPhases {
         connect: None,
         read: None,
@@ -941,10 +937,14 @@ fn target_timeout_forms_map_to_one_deadline() {
         pool: None,
     });
     assert_eq!(request::timeout_duration(&absent), None);
-    for value in [-1.0_f64, f64::INFINITY] {
-        let timeout = PreparedTimeout::Seconds(value);
-        assert_eq!(request::timeout_duration(&timeout), None);
-    }
+}
+
+#[rstest]
+#[case::negative(-1.0_f64)]
+#[case::infinite(f64::INFINITY)]
+fn invalid_timeout_seconds_have_no_deadline(#[case] value: f64) {
+    let timeout = PreparedTimeout::Seconds(value);
+    assert_eq!(request::timeout_duration(&timeout), None);
 }
 
 #[tokio::test]
