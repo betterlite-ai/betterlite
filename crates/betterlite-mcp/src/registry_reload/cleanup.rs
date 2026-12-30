@@ -23,7 +23,7 @@ use crate::registry::servers::ServerRegistry;
 use crate::registry::tool_owner::ToolOwners;
 use crate::server_build::{Decryptor, DeferredSlots, StdioPolicy};
 use crate::server_oauth::basics::blank_to_none;
-use crate::server_record::{MCPServer, SecretCredential};
+use crate::server_record::{MCPServer, SecretCredential, ServerFields};
 use crate::server_utils::names::add_server_prefix_to_name;
 use crate::server_utils::prefixes::{PrefixPolicy, get_server_prefix, iter_known_server_prefixes};
 use crate::tool_registry::registry::ToolRegistry;
@@ -270,13 +270,11 @@ impl ConfigOrigin {
     }
 
     pub(super) fn database(server: &MCPServer) -> (String, Self) {
-        let fields = &server.fields;
-        let origin = Self::from_server(server, Some(fields.name.clone()));
-        (fields.server_id.clone(), origin)
+        let origin = Self::from_fields(&server.fields, Some(server.fields.name.clone()));
+        (server.fields.server_id.clone(), origin)
     }
 
-    fn from_server(server: &MCPServer, label: Option<String>) -> Self {
-        let fields = &server.fields;
+    fn from_fields(fields: &ServerFields, label: Option<String>) -> Self {
         Self {
             server_name: fields.server_name.clone(),
             label,
@@ -293,7 +291,7 @@ impl ConfigOrigin {
     pub fn installed(&self, registry: &ServerRegistry, id: &str) -> bool {
         registry.config_servers.get(id).is_some_and(|server| {
             server.fields.url.is_some()
-                && *self == Self::from_server(server, server.fields.alias.clone())
+                && *self == Self::from_fields(&server.fields, server.fields.alias.clone())
         })
     }
 }
