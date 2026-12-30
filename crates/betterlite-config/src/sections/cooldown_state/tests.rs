@@ -179,34 +179,15 @@ fn the_read_batch_capacity_defaults_to_a_thousand(
 }
 
 #[rstest]
-#[case::not_a_number("abc")]
-#[case::negative("-1")]
-#[case::fractional("2.5")]
-fn a_malformed_batch_cache_size_names_the_variable(#[case] value: &str) {
-    let error = load("{}", &[("DEFAULT_MAX_REDIS_BATCH_CACHE_SIZE", value)]).unwrap_err();
+#[case::interval_not_a_number("DEFAULT_COOLDOWN_REDIS_READ_INTERVAL_SECONDS", "abc")]
+#[case::interval_with_a_colon("DEFAULT_COOLDOWN_REDIS_READ_INTERVAL_SECONDS", "12:30")]
+#[case::batch_size_not_a_number("DEFAULT_MAX_REDIS_BATCH_CACHE_SIZE", "abc")]
+#[case::batch_size_negative("DEFAULT_MAX_REDIS_BATCH_CACHE_SIZE", "-1")]
+#[case::batch_size_fractional("DEFAULT_MAX_REDIS_BATCH_CACHE_SIZE", "2.5")]
+fn a_malformed_cooldown_variable_names_itself(#[case] variable: &str, #[case] value: &str) {
+    let error = load("{}", &[(variable, value)]).unwrap_err();
     assert_eq!(error.category(), "environment");
-    assert!(
-        error
-            .to_string()
-            .contains("DEFAULT_MAX_REDIS_BATCH_CACHE_SIZE")
-    );
-}
-
-#[rstest]
-#[case::not_a_number("abc")]
-#[case::a_colon("12:30")]
-fn a_malformed_redis_read_interval_names_the_variable(#[case] value: &str) {
-    let error = load(
-        "{}",
-        &[("DEFAULT_COOLDOWN_REDIS_READ_INTERVAL_SECONDS", value)],
-    )
-    .unwrap_err();
-    assert_eq!(error.category(), "environment");
-    assert!(
-        error
-            .to_string()
-            .contains("DEFAULT_COOLDOWN_REDIS_READ_INTERVAL_SECONDS")
-    );
+    assert!(error.to_string().contains(variable));
 }
 
 #[rstest]
