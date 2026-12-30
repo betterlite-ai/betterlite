@@ -24,8 +24,7 @@ use betterlite_error::envelope::DetailBody;
 use betterlite_server_management::access_group_read::http::{GET_PATH, LIST_PATH};
 use betterlite_server_mcp::agent_daily_activity::request::PATH as AGENT_ACTIVITY;
 use std::sync::Arc;
-use std::time::Duration;
-use tower_http::timeout::TimeoutBody;
+use tokio::sync::Notify;
 
 mod agents;
 #[path = "../routes/credentials/admission.rs"]
@@ -40,9 +39,6 @@ mod tests;
 
 // B1709's callback-ingest path: the route and this gate must admit exactly the same string
 pub(crate) const CALLBACK_LOGS_PATH: &str = "/v1/rust_control_plane/logs";
-
-// a configured endpoint's body may stall between frames this long before key auth or the relay gives up reading it
-const CONFIGURED_INTAKE_IDLE: Duration = Duration::from_secs(30);
 
 // Probes and the kubelet preStop hook reach these without a key, in LiteLLM and in betterlite
 pub const PUBLIC_HEALTH_PATHS: [&str; 4] = [
@@ -124,10 +120,10 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     dispatch_admitted(request, next, &route, &method, deadline).await
 }
 
-// Starlette answers a configured path's other methods before any dependency runs; a hit reaches key auth with its intake bounded
+// Starlette answers a configured path's other methods before any dependency runs; a hit reaches key auth under the intake deadline
 async fn admit_configured(
     found: RouteMatch,
-    request: Request,
+    mut request: Request,
     next: Next,
     route: &str,
 ) -> Response {
@@ -141,9 +137,11 @@ async fn admit_configured(
         | RouteMatch::UnregisteredMethod { .. }
         | RouteMatch::Found { .. } => {
             let method = request.method().as_str().to_owned();
-            let bounded =
-                request.map(|body| Body::new(TimeoutBody::new(CONFIGURED_INTAKE_IDLE, body)));
-            dispatch_admitted(bounded, next, route, &method, false).await
+            let done = Arc::new(Notify::new());
+            let mark = pass_through::IntakeDone(Arc::clone(&done));
+            request.extensions_mut().insert(mark);
+            let serving = dispatch_admitted(request, next, route, &method, false);
+            pass_through::within_intake(serving, &done).await
         }
     }
 }

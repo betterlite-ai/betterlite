@@ -9,7 +9,7 @@ deviations:
   - what: The /config/pass_through_endpoint routes answer 408 "request timed out" when key auth, the body read and the settings call together take longer than 30 seconds.
     why: LiteLLM sets no inbound deadline, so a stalled body holds the authentication and settings stack open forever; the 30 seconds and the 408 body are the ones the other management writes use.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L3750-L3790
-  - what: A request to a configured pass-through endpoint whose body sends nothing for 30 seconds fails its body read instead of waiting.
-    why: LiteLLM reads the body without a deadline. The bound covers only the intake, so the endpoint's own upstream timeout and a streamed reply keep their length.
-    link: ""
+  - what: A request to a configured pass-through endpoint answers 408 "request timed out" when key auth and the body read together take longer than 90 seconds.
+    why: LiteLLM awaits the body with no deadline, so a client that trickles bytes holds the request open forever. The deadline ends once the body is in, so the endpoint's own upstream timeout and a streamed reply keep their length.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L1128
 kept_bugs: []
