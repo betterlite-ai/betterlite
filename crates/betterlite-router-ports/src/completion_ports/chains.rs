@@ -109,7 +109,7 @@ impl ParsedChains {
             return Arc::default();
         };
         let ready = entries.iter().filter_map(|(_, cell)| cell.get());
-        ready.flatten().cloned().collect()
+        ready.flat_map(|items| items.iter()).cloned().collect()
     }
 }
 
@@ -208,7 +208,7 @@ pub(super) fn parse_chain(field: &'static str, value: &Json) -> Result<Entries, 
 }
 
 pub(super) struct Found<'chain> {
-    pub(super) targets: Vec<&'chain Candidate>,
+    pub(super) targets: &'chain Targets,
     decoded: Vec<&'chain FallbackTarget>,
     decided: Vec<PolicyTarget>,
     has_unattempted: bool,
@@ -248,10 +248,10 @@ impl ChainState<'_> {
         }
     }
 
-    pub(super) fn targets(&self) -> &[&Candidate] {
+    pub(super) fn targets(&self) -> Targets {
         match self {
-            Self::Resolved(found) => &found.targets,
-            Self::Absent | Self::Unresolved => &[],
+            Self::Resolved(found) => Arc::clone(found.targets),
+            Self::Absent | Self::Unresolved => Arc::default(),
         }
     }
 }
@@ -267,10 +267,10 @@ pub(super) fn resolve<'chain>(
         return ChainState::Absent;
     };
     let found = chains::resolve_for_lookup_groups(keys, lookup_groups, names);
-    let Some(selected) = found.and_then(|entry| values.get(entry.index)) else {
+    let selected = found.and_then(|entry| values.get(entry.index));
+    let Some(targets) = selected.and_then(|row| Found::selected(row, field)) else {
         return ChainState::Unresolved;
     };
-    let targets = Found::selected(selected, field);
     let valid: Vec<_> = targets.iter().flatten().map(|(target, _)| target).collect();
     // Keep failed lookups in the order plan so exhausted levels cannot fall through to weighted retry.
     let decided = targets
@@ -283,7 +283,7 @@ pub(super) fn resolve<'chain>(
         })
         .collect();
     ChainState::Resolved(Found {
-        targets: targets.iter().collect(),
+        targets,
         decided,
         has_unattempted: has_unattempted_targets(&valid, attempted),
         decoded: valid,
