@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod publication;
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
@@ -15,7 +17,7 @@ use betterlite_auth::identity::FailureCode;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::includes::{ConfigMap, MAX_CONFIG_BYTES};
-use betterlite_config::sections::settings::{JsonValue, Section, SettingsStore};
+use betterlite_config::sections::settings::{DbRow, JsonValue, Section, SettingsStore};
 use betterlite_config::types::Config;
 use betterlite_core::agents::json::AgentJson;
 use betterlite_core::agents::{AgentKillSwitchAuth, AgentKillSwitchMethod};
@@ -38,6 +40,7 @@ use betterlite_server_mcp::proxy_config_state::error::ConfigStateError;
 use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::callback_config::ports::ConfigSaver;
+use betterlite_server_ops::config_fields::ports::object_entries;
 use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
 use betterlite_server_ops::signup_defaults_routes::state::SettingsSource as _;
 use clap::Parser;
@@ -52,12 +55,10 @@ use tower::ServiceExt as _;
 
 use super::ActivityPrivileges;
 use super::embedder::InferenceAgentEmbedders;
+use super::group_writer::{GroupWriteError, SettingsGroupWriter, checked_yaml, database_edit};
 use super::public_groups::{PublicAgentGroups, ServerAgentListSettings};
 use super::settings::{identity_settings, jwt_agent_settings};
-use super::stores::{
-    DatabaseAgentRows, GroupWriteError, SettingsGroupWriter, StoreIdentityStatus, checked_yaml,
-    database_edit,
-};
+use super::stores::{DatabaseAgentRows, StoreIdentityStatus};
 use crate::app::inference::router_calls::embedder::router_embedder;
 use crate::proxy_logging::ports::ProxyHooks;
 use crate::proxy_logging::state::callbacks::install_hooks_service;
@@ -459,6 +460,7 @@ const FILE_CONFIG: &str = "general_settings:\n  master_key: os.environ/PROXY_KEY
 fn writer_over(state: &Arc<ServerState>) -> SettingsGroupWriter {
     SettingsGroupWriter {
         policy: Arc::clone(&state.settings.policy),
+        turns: Arc::default(),
     }
 }
 
@@ -570,6 +572,8 @@ impl ConfigOverlayPort for ReloadedOwnership {
         let mut live = self.live.lock().await;
         let mut settings = SettingsStore::from(Section::LitellmSettings);
         settings.load_yaml(self.yaml.clone());
+        let stored = object_entries(self.stored.get("litellm_settings")).unwrap();
+        settings.apply_db_row(DbRow::from(Section::LitellmSettings), stored);
         live.litellm_settings = settings;
         let mut general = SettingsStore::from(Section::GeneralSettings);
         general.load_yaml(self.general.clone());
@@ -705,8 +709,6 @@ async fn a_single_make_public_joins_the_list_another_replica_saved() {
     let state = reloading_state(pool.clone(), replica).await;
     let agent: PolicyAgent = serde_json::from_str(POLICY_AGENT).unwrap();
     state.shared.agents.registry.register_agent(agent);
-    let reloaded = writer_over(&state).reload_public_groups().await.unwrap();
-    assert_eq!(reloaded, Some(names(&["agent-2"])));
     let application = router(Arc::clone(&state), Router::new(), Router::new());
     let path = "/v1/agents/agent-1/make_public";
     let (status, made) = call(&application, Method::POST, path, None).await;
@@ -719,16 +721,22 @@ async fn a_single_make_public_joins_the_list_another_replica_saved() {
     fixture.close_async().await.unwrap();
 }
 
+// only a database row refreshes litellm.public_agent_groups, so an agent the file lists since startup is not public yet
 #[tokio::test]
-async fn a_reload_without_the_list_leaves_the_groups_as_they_are() {
+async fn an_agent_the_file_lists_after_startup_can_still_be_made_public() {
     let (fixture, pool) = database().await;
-    let unset = Reload {
-        yaml: "{}",
-        ..OWNED_ONLY
-    };
-    let state = reloading_state(pool.clone(), unset).await;
-    let reloaded = writer_over(&state).reload_public_groups().await.unwrap();
-    assert_eq!(reloaded, None);
+    let state = reloading_state(pool.clone(), OWNED_ONLY).await;
+    let agent: PolicyAgent = serde_json::from_str(POLICY_AGENT).unwrap();
+    state.shared.agents.registry.register_agent(agent);
+    let application = router(Arc::clone(&state), Router::new(), Router::new());
+    let path = "/v1/agents/agent-1/make_public";
+    let (status, made) = call(&application, Method::POST, path, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        made["public_agent_groups"],
+        JsonValue::from(vec!["agent-1"])
+    );
+    drop(application);
     drop(state);
     pool.close();
     fixture.close_async().await.unwrap();

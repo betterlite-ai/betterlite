@@ -1,5 +1,6 @@
 pub mod config_file;
 pub mod embedder;
+pub mod group_writer;
 pub mod kill_switch;
 pub mod public_groups;
 pub mod settings;
@@ -44,10 +45,11 @@ use betterlite_server_mcp::agent_persistence::AgentStore;
 use betterlite_server_mcp::agent_persistence::change_publisher::ConfigSyncAgentPublisher;
 
 use self::embedder::InferenceAgentEmbedders;
+use self::group_writer::SettingsGroupWriter;
 use self::kill_switch::ServerKillSwitchClient;
 use self::public_groups::{PublicAgentGroups, ServerAgentListSettings};
 use self::settings::{identity_settings, jwt_agent_settings};
-use self::stores::{DatabaseAgentRows, SettingsGroupWriter, StoreIdentityStatus};
+use self::stores::{DatabaseAgentRows, StoreIdentityStatus};
 use super::services::{AgentServices, ServerAccess};
 use crate::app::inference::router_calls::embedder::router_embedder;
 use crate::app::inference::router_calls::error::RouterCallsError;
@@ -186,6 +188,7 @@ fn admin_state(mounted: &MountedAgents<'_>) -> AgentAdminState {
         public_groups: Arc::new(mounted.groups.clone()),
         config: Arc::new(SettingsGroupWriter {
             policy: Arc::clone(&mounted.state.settings.policy),
+            turns: Arc::default(),
         }),
         kill_switch: Arc::new(DeliveringTrigger {
             client: ServerKillSwitchClient {

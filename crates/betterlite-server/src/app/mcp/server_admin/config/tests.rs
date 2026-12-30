@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error as _;
 use std::fs::File;
 use std::future::pending;
@@ -22,7 +22,9 @@ use betterlite_core::environment_validation::config_args::MAX_CONFIG_BYTES;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_mcp::registry::public_list::PublicMcpServers as _;
-use betterlite_server_mcp::agent_endpoints::admin_actions::ports::PublicGroupConfigWriter as _;
+use betterlite_server_mcp::agent_endpoints::admin_actions::ports::{
+    GroupAppend, PublicGroupConfigWriter as _,
+};
 use betterlite_server_mcp::mcp::server_admin::ports::{ConfigStore as _, StoredConfig};
 use betterlite_server_mcp::proxy_config_state::database::postgres::{
     READ_CONFIG_SQL, decode_section_values,
@@ -39,10 +41,12 @@ use rstest::rstest;
 use tempfile::tempdir;
 use tokio::fs;
 use tokio::sync::Notify;
+use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 
 use super::{ProxyConfig, check_file_size, read_values, stage};
-use crate::app::agents::api::stores::SettingsGroupWriter;
+use crate::app::agents::api::group_writer::SettingsGroupWriter;
+use crate::app::agents::api::public_groups::PublicAgentGroups;
 use crate::app::mcp::server_admin::tests::{CREATE, PUBLIC, SERVER, config, send};
 use crate::routes::tests::{executor_and_shared, router, state_for};
 use crate::shared_ports::tests::support::AgentDatabase;
@@ -398,11 +402,11 @@ async fn publication_reads_the_config_at_the_byte_limit_only(#[case] name: &str)
     let mut source = b"model_list: []\n# ".to_vec();
     source.resize(remaining, b'x');
     fs::write(&target, &source).await.unwrap();
-    let values = read_values(&path).unwrap();
+    let values = values_at(&path).await.unwrap();
     assert_eq!(values["model_list"], JsonValue::Array(Vec::new()));
     source.push(b'x');
     fs::write(&target, source).await.unwrap();
-    let error = read_values(&path).unwrap_err();
+    let error = values_at(&path).await.unwrap_err();
     assert!(
         matches!(error, ConfigStateError::WriteConfigFile { path: failed, source: cause }
         if failed == target && cause.kind() == ErrorKind::FileTooLarge)
@@ -431,7 +435,7 @@ async fn publication_merges_two_includes_and_reloads_the_root() {
     send(&app, "POST", PUBLIC, clear, StatusCode::ACCEPTED).await;
     let text = fs::read_to_string(&path).await.unwrap();
     assert!(!text.contains("include"));
-    let saved = read_values(&path).unwrap();
+    let saved = values_at(&path).await.unwrap();
     assert_eq!(saved["model_list"], JsonValue::Array(Vec::new()));
     assert_eq!(
         saved["litellm_settings"]["drop_params"],
@@ -464,7 +468,7 @@ async fn expanded_includes_leave_the_original_root_reloadable() {
     fs::write(folder.path().join("second.yaml"), second)
         .await
         .unwrap();
-    let initial = read_values(&path).unwrap();
+    let initial = values_at(&path).await.unwrap();
     assert_eq!(initial["model_list"].as_array().unwrap().len(), 1026);
     let state = publication_file_state(path.clone());
     let app = router(state, Router::new(), Router::new());
@@ -477,7 +481,7 @@ async fn expanded_includes_leave_the_original_root_reloadable() {
     )
     .await;
     assert_eq!(fs::read_to_string(&path).await.unwrap(), root);
-    assert_eq!(read_values(&path).unwrap(), initial);
+    assert_eq!(values_at(&path).await.unwrap(), initial);
 }
 
 #[test]
@@ -507,7 +511,8 @@ async fn publication_refuses_to_write_an_oversized_root() {
     source.resize(usize::try_from(MAX_CONFIG_BYTES).unwrap(), b'x');
     fs::write(&path, &source).await.unwrap();
     assert!(
-        read_values(&path)
+        values_at(&path)
+            .await
             .unwrap()
             .contains_key("environment_variables")
     );
@@ -556,7 +561,7 @@ async fn publication_keeps_unresolved_secrets_in_the_file(#[case] root: Option<&
         fs::write(&path, FILE_CONFIG).await.unwrap();
     }
     let initial: StoredConfig = serde_saphyr::from_str(FILE_CONFIG).unwrap();
-    assert_eq!(read_values(&path).unwrap(), initial);
+    assert_eq!(values_at(&path).await.unwrap(), initial);
     let state = publication_file_state(path.clone());
     state
         .shared
@@ -588,7 +593,7 @@ async fn assert_publication_file(path: &Path, list: &str) {
     let expected: StoredConfig =
         serde_saphyr::from_str(&FILE_CONFIG.replace("[docs]", list)).unwrap();
     assert_eq!(saved, expected);
-    assert_eq!(read_values(path).unwrap(), expected);
+    assert_eq!(values_at(path).await.unwrap(), expected);
 }
 
 fn publication_file_state(path: PathBuf) -> Arc<ServerState> {
@@ -668,6 +673,7 @@ async fn agent_and_mcp_publications_at_once_keep_both_lists_in_the_file() {
     };
     let agents = SettingsGroupWriter {
         policy: Arc::clone(&state.settings.policy),
+        turns: Arc::default(),
     };
     port.get_config().await.unwrap();
     let first = names_listed(&["docs", "docs"]);
@@ -703,23 +709,87 @@ async fn a_save_waiting_on_the_file_lock_leaves_the_live_config_free() {
         database: None,
     };
     port.get_config().await.unwrap();
-    let holder = File::open(&path).unwrap();
-    holder.lock().unwrap();
-    let mut saving = pin!(port.save_config(names_listed(&[])));
+    let holder = held(&path).await;
+    let mut saving = Box::pin(port.save_config(names_listed(&[])));
     assert!(saving.as_mut().now_or_never().is_none());
     sleep(Duration::from_millis(50)).await;
     assert!(saving.as_mut().now_or_never().is_none());
     drop(live.try_lock().unwrap());
-    holder.unlock().unwrap();
+    drop(holder);
     timeout(Duration::from_secs(10), saving)
         .await
         .unwrap()
         .unwrap();
-    let saved = read_values(&path).unwrap();
+    let saved = values_at(&path).await.unwrap();
     assert_eq!(
         saved["litellm_settings"]["public_mcp_servers"],
         JsonValue::Array(Vec::new())
     );
+}
+
+// read_values blocks on the file, so the async tests read it on a blocking worker
+async fn values_at(path: &Path) -> Result<StoredConfig, ConfigStateError> {
+    let target = path.to_path_buf();
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || read_values(&target));
+    tasks.join_next().await.unwrap().unwrap()
+}
+
+// another writer's lock on the config file, taken on a blocking worker the way a second process holds it
+async fn held(path: &Path) -> File {
+    let target = path.to_path_buf();
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || {
+        let file = File::open(target).unwrap();
+        file.lock().unwrap();
+        file
+    });
+    tasks.join_next().await.unwrap().unwrap()
+}
+
+// two proxies on one file, each with its own running list, append at once and the file keeps both agents
+#[tokio::test]
+async fn two_single_agent_publications_at_once_keep_both_agents_in_the_file() {
+    let folder = tempdir().unwrap();
+    let path = folder.path().join("proxy.yaml");
+    fs::write(&path, FILE_CONFIG).await.unwrap();
+    let state = publication_file_state(path.clone());
+    let first = SettingsGroupWriter {
+        policy: Arc::clone(&state.settings.policy),
+        turns: Arc::default(),
+    };
+    let second = SettingsGroupWriter {
+        policy: Arc::clone(&state.settings.policy),
+        turns: Arc::default(),
+    };
+    let (first_groups, second_groups) =
+        (PublicAgentGroups::default(), PublicAgentGroups::default());
+    let one = GroupAppend {
+        agent_id: String::from("agent-1"),
+        known_ids: BTreeSet::from([String::from("agent-1")]),
+    };
+    let two = GroupAppend {
+        agent_id: String::from("agent-2"),
+        known_ids: BTreeSet::from([String::from("agent-2")]),
+    };
+    let (appended_one, appended_two) = join(
+        first.append_public_group(&one, &first_groups),
+        second.append_public_group(&two, &second_groups),
+    )
+    .await;
+    appended_one.unwrap().unwrap();
+    appended_two.unwrap().unwrap();
+    let saved = values_at(&path).await.unwrap();
+    let listed = saved["litellm_settings"]["public_agent_groups"].clone();
+    let mut names: Vec<String> = serde_json::from_value(listed).unwrap();
+    names.sort();
+    assert_eq!(names, ["agent-1", "agent-2"]);
+    let again = first
+        .append_public_group(&two, &first_groups)
+        .await
+        .unwrap();
+    assert_eq!(again, None);
+    assert_eq!(values_at(&path).await.unwrap(), saved);
 }
 
 fn names_listed(servers: &[&str]) -> StoredConfig {
@@ -735,7 +805,7 @@ fn names_listed(servers: &[&str]) -> StoredConfig {
 }
 
 async fn assert_lists(path: &Path, servers: &[&str], groups: &[&str]) {
-    let saved = read_values(path).unwrap();
+    let saved = values_at(path).await.unwrap();
     let settings = &saved["litellm_settings"];
     assert_eq!(
         settings["public_mcp_servers"],

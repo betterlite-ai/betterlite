@@ -15,7 +15,13 @@ deviations:
   - what: Saving the YAML file refuses a result over MAX_CONFIG_BYTES (10 MiB) and leaves the file as it was. LiteLLM writes any size.
     why: betterlite refuses to start from a config file over that limit, so writing it would report success and leave a proxy that cannot restart.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5587-L5588
-  - what: Without store_model_in_db, a make_public file save and a public_mcp_servers file save each read, edit and rewrite the config file under an exclusive lock on that file, so two saves at once keep both lists. LiteLLM reads the config, awaits, then writes it back, so a second save in between is lost.
-    why: Both requests answer success, so a lost list is silent data loss. The lock is taken in a blocking task off the runtime and is held only for the file edit, so it orders the two writes without holding the live config while the file is read or written, and it also orders betterlite processes that share the file.
+  - what: Without store_model_in_db, a make_public file save and a public_mcp_servers file save each read, edit and rewrite the config file under an exclusive lock on that file, so two saves at once keep both lists. A single-agent make_public appends to the list the file holds once the lock is held. A save that cannot get the lock within 10 seconds fails with a 500 and leaves the file as it was. LiteLLM reads the config, awaits, then writes it back, so a second save in between is lost.
+    why: Both requests answer success, so a lost list is silent data loss. The lock is only ever tried, never waited on in a blocking call, so a request dropped while it waits never writes the file later and never holds up shutdown. It also orders betterlite processes that share the file.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L1194-L1209
-kept_bugs: []
+  - what: Two make_public calls on one proxy take turns from the reload to the save, so the second appends to the list the first saved. LiteLLM runs them interleaved and the later save drops the earlier agent.
+    why: Both requests answer success, so the dropped agent is silent data loss.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L1194-L1211
+kept_bugs:
+  - what: With store_model_in_db on, two replicas that make different agents public at the same moment can still lose one, since each reads the list on its reload and writes the whole list back in a later statement.
+    why: The database merge writes public_agent_groups as one value, and an append inside its transaction needs a list merge in the shared section saver, which this task does not own. Within one proxy the turns above already keep both agents.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L1194-L1209

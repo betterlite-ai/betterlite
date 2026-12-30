@@ -21,7 +21,7 @@ use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverla
 use thiserror::Error;
 use tokio::sync::Mutex;
 
-use crate::app::agents::api::config_file::edit_config_file;
+use crate::app::agents::api::config_file::{FileEdit, LOCK_WAIT, edit_config_file};
 
 const SETTINGS: &str = Section::LitellmSettings.name();
 const PUBLIC: &str = "public_mcp_servers";
@@ -151,10 +151,14 @@ impl ConfigStore for ProxyConfig {
         } else {
             // Merge includes before editing, while environment references are still safe to persist.
             let listed = list.clone();
-            edit_config_file(staged.config_file_path.clone(), move |path| {
+            let root = staged.config_file_path.clone();
+            edit_config_file::<ConfigStateError, _, _>(root, LOCK_WAIT, move |path| {
                 let mut values = read_values(path)?;
                 set_list(&mut values, listed)?;
-                check_file_size(path, &values)
+                Ok(FileEdit {
+                    yaml: Some(check_file_size(path, &values)?),
+                    outcome: (),
+                })
             })
             .await?;
         }
