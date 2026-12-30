@@ -24,6 +24,12 @@ use jiff::tz::TimeZone;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::vertex_service_dispatch::Services;
+use betterlite_vertex::gemini_media::gcs_metadata::{GcsTransport, MetadataFuture};
+impl GcsTransport for Scripted {
+    fn get(&self, request: OutboundRequest) -> MetadataFuture<'_> {
+        Box::pin(self.send(request))
+    }
+}
 
 #[derive(Clone, Debug)]
 pub(super) struct Recorded {
@@ -32,6 +38,7 @@ pub(super) struct Recorded {
     pub(super) query: Vec<(String, String)>,
     pub(super) authorization: String,
     pub(super) sensitive: bool,
+    pub(super) billing: Option<String>,
     pub(super) body: Vec<u8>,
     pub(super) deadline: Duration,
     // true when the call went through the SSRF-checked GET rather than the pooled client
@@ -66,13 +73,19 @@ impl CacheTransport for Scripted {
         &self,
         request: OutboundRequest,
     ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send {
-        let body = if let RequestBody::Json(bytes) = request.body {
+        let body = if let RequestBody::Json(bytes) | RequestBody::Bytes { data: bytes, .. } =
+            request.body
+        {
             bytes
         } else {
             Vec::new()
         };
         let (authorization, sensitive) = bearer(&request.headers);
         let reply = self.answer(Recorded {
+            billing: request
+                .headers
+                .get("x-goog-user-project")
+                .map(|value| value.to_str().unwrap().to_owned()),
             method: request.method,
             url: request.url.to_string(),
             query: request.query,
@@ -95,6 +108,7 @@ impl ProtectedGet for Scripted {
     ) -> impl Future<Output = Result<UpstreamResponse, VertexBatchCreateError>> + Send {
         let (authorization, sensitive) = bearer(headers);
         let reply = self.answer(Recorded {
+            billing: None,
             method: Method::GET,
             url: url.to_owned(),
             query: Vec::new(),
@@ -175,7 +189,7 @@ impl CredentialExecutor for TokenPerCredential {
 pub(super) struct Fixture {
     pub(super) transport: Scripted,
     pub(super) executor: Arc<TokenPerCredential>,
-    credentials: CredentialCache,
+    pub(super) credentials: CredentialCache,
     local: LocalTimeContext,
 }
 

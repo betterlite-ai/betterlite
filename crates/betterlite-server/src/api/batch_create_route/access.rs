@@ -11,22 +11,30 @@ use betterlite_core::api::file_credentials::routing::{
 };
 use betterlite_core::api::file_credentials::team::apply_team_credentials;
 use betterlite_core::api::model_credentials::CredentialSource as _;
+use betterlite_core::api::vertex_service_bindings::SLOT;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::failure::{credentials_error, raised};
 use crate::api::batch_list_route::credentials::NoProviders;
-use crate::api::file_content_route::catalog::{ConfigCatalog, ContentGrants};
+use crate::api::file_content_route::catalog::{ConfigCatalog, ContentGrants, vertex_fields};
 use crate::api::file_content_route::ports::CatalogSlot as _;
 use crate::api::fine_tuning_routes::ports::TuningError;
 use crate::routes::file_content::InstalledCatalog;
 use crate::state::ServerState;
+use crate::state::shared::Shared;
+
+pub(in crate::api) enum CredentialUse {
+    Upload,
+    Batch,
+}
 
 // the installed router as the credential catalog, the caller's grants and the fallback settings every batch route resolves a model or provider through
 pub(in crate::api) struct ModelAccess {
     pub(in crate::api) catalog: InstalledCatalog,
     pub(in crate::api) grants: ContentGrants<'static, ConfigCatalog>,
+    shared: Arc<Shared>,
     fallback: FallbackSettings,
 }
 
@@ -39,6 +47,7 @@ impl ModelAccess {
             grants: ContentGrants::Configured {
                 max_recurse_depth: server.auth_model_patterns.max_recurse_depth,
             },
+            shared: Arc::clone(&server.shared),
             fallback: server.config.sections.batch_route_support.clone(),
         }
     }
@@ -50,6 +59,17 @@ impl ModelAccess {
         model: &str,
         operation_context: &str,
     ) -> Result<JsonObject, TuningError> {
+        self.credentials_for(principal, model, operation_context, CredentialUse::Batch)
+            .await
+    }
+
+    pub(in crate::api) async fn credentials_for(
+        &self,
+        principal: &Principal,
+        model: &str,
+        operation_context: &str,
+        usage: CredentialUse,
+    ) -> Result<JsonObject, TuningError> {
         let catalog = self.catalog.current();
         let authorized = authorized_credentials(
             catalog.as_deref(),
@@ -59,6 +79,13 @@ impl ModelAccess {
             operation_context,
         );
         let mut credentials = Box::pin(authorized).await.map_err(credentials_error)?;
+        let slot = match usage {
+            CredentialUse::Upload => None,
+            CredentialUse::Batch => credentials.shift_remove(SLOT),
+        };
+        if let Some(Json::Text(id)) = slot {
+            return vertex_fields(&self.shared, &id).map_err(|error| raised(&error, None));
+        }
         // the catalog keeps deployment keys out of its rows; get_deployment_credentials_with_provider answers with the key
         if let Some(secret) = catalog.and_then(|installed| installed.provider_secret(model, None)) {
             let key = Json::Text(secret.expose_secret().to_owned());
