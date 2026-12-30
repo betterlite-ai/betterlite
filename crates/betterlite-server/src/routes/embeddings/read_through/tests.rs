@@ -19,7 +19,7 @@ const DECLARED: &str = "- {model_name: emb-*, model_info: {id: shared}, litellm_
 - {model_name: emb-*, model_info: {id: shared}, litellm_params: {model: 'azure_ai/*', custom_llm_provider: azure_ai, api_key: own, api_base: 'http://127.0.0.1:1'}}";
 
 // The deployment id, the model name the response reports, the adapter and the model it sends.
-type Picked = (String, String, &'static str, String);
+type Picked = [String; 4];
 
 async fn picks(rows: &str, model: &str) -> [Picked; 2] {
     let state = fixtures::installed(rows, rows);
@@ -58,25 +58,26 @@ async fn picks(rows: &str, model: &str) -> [Picked; 2] {
             Adapter::HuggingFace => "huggingface",
         };
         let sent = expansion.to_owned();
-        (row.model_id, row.litellm_model, label, sent)
+        [row.model_id, row.litellm_model, label.to_owned(), sent]
     };
     [pick(0_usize).await, pick(1_usize).await]
-}
-
-fn picked(named: &str, label: &'static str, sent: &str) -> Picked {
-    (
-        "shared".to_owned(),
-        named.to_owned(),
-        label,
-        sent.to_owned(),
-    )
 }
 
 #[tokio::test]
 async fn shared_id_expands_each_row() {
     let expected = [
-        picked("huggingface/org-a/query", "huggingface", "org-a/query"),
-        picked("huggingface/org-b/query", "huggingface", "org-b/query"),
+        [
+            "shared",
+            "huggingface/org-a/query",
+            "huggingface",
+            "org-a/query",
+        ],
+        [
+            "shared",
+            "huggingface/org-b/query",
+            "huggingface",
+            "org-b/query",
+        ],
     ];
     assert_eq!(picks(SHARED, "emb-query").await, expected);
 }
@@ -84,8 +85,13 @@ async fn shared_id_expands_each_row() {
 #[tokio::test]
 async fn shared_id_qualifies_each_row() {
     let expected = [
-        picked("azure_ai/embed", "foundry", "embed"),
-        picked("azure_ai/azure_ai/embed", "foundry", "azure_ai/embed"),
+        ["shared", "azure_ai/embed", "foundry", "embed"],
+        [
+            "shared",
+            "azure_ai/azure_ai/embed",
+            "foundry",
+            "azure_ai/embed",
+        ],
     ];
     assert_eq!(picks(DECLARED, "emb-azure_ai/embed").await, expected);
 }
