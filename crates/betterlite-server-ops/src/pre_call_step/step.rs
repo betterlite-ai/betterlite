@@ -13,8 +13,11 @@ use betterlite_logging::datadog::apm::NullTracer;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::secret::Redactor;
+use betterlite_server_guardrails::guardrails::hook_execution::bridge::merge_metadata;
+use betterlite_server_guardrails::guardrails::pre_call_hook::EvaluationSink;
 use chrono::{DateTime, Utc};
 use http::request::Parts;
+use opentelemetry::{Context, context::FutureExt as _};
 
 use super::call_logging::{build_logging, identify, stream_usage};
 use super::guardrail_phase::{attach, check_added_tags, finish, hook, merge_guardrails, prefetch};
@@ -91,7 +94,7 @@ impl<K: PreCallKey> PreCallStep<K> {
         if let Some(log) = slot {
             *log.0.lock().unwrap_or_else(PoisonError::into_inner) = local.take();
         }
-        final_data = hook(self, final_data, input).await?;
+        final_data = self.run_hook(final_data, input).await?;
         check_added_tags(self, &final_data, input, tags_before).await?;
         attach(self, &mut final_data, input).await;
         let mut guard = slot.map(|log| log.0.lock().unwrap_or_else(PoisonError::into_inner));
@@ -133,13 +136,7 @@ impl<K: PreCallKey> PreCallStep<K> {
         stream_usage(self, &mut data, input.route_type, input.key.team_id());
         let wall_clock = DateTime::<Utc>::from(started).fixed_offset();
         let logging = build_logging(self, &mut data, input, &call_id, wall_clock)?;
-        if matches!(
-            input.route_type,
-            RouteType::VideoGeneration
-                | RouteType::VideoRemix
-                | RouteType::VideoEdit
-                | RouteType::VideoExtension
-        ) {
+        if is_video_prompt_route(input.route_type) {
             // Video translations read correlation IDs from the request when the hook has no logging object.
             data.insert(
                 String::from("litellm_trace_id"),
@@ -148,6 +145,48 @@ impl<K: PreCallKey> PreCallStep<K> {
         }
         Ok((data, logging))
     }
+
+    async fn run_hook(
+        &self,
+        data: JsonMap,
+        input: &PreCallInput<'_, K>,
+    ) -> Result<JsonMap, PreCallError> {
+        let pending = hook(self, data, input);
+        if !is_video_prompt_route(input.route_type) {
+            return pending.await;
+        }
+        // The last evaluation includes the blocking guardrail, while the error holds the pre-hook request.
+        let applied = Arc::new(Mutex::new(JsonMap::new()));
+        let recorded = Arc::clone(&applied);
+        let sink = EvaluationSink(Arc::new(move |request| {
+            let buckets = ["metadata", "litellm_metadata"];
+            let latest = buckets.into_iter().filter_map(|bucket| {
+                let fields = request.get(bucket)?.as_object()?;
+                let (key, names) = fields.get_key_value("applied_guardrails")?;
+                let entry = JsonMap::from_iter([(key.clone(), names.clone())]);
+                Some((bucket.to_owned(), JsonValue::Object(entry)))
+            });
+            *recorded.lock().unwrap_or_else(PoisonError::into_inner) = latest.collect();
+        }));
+        pending
+            .with_context(Context::current_with_value(sink))
+            .await
+            .map_err(|mut error| {
+                let latest = applied.lock().unwrap_or_else(PoisonError::into_inner);
+                merge_metadata(&mut error.data, &JsonMap::new(), &latest);
+                error
+            })
+    }
+}
+
+const fn is_video_prompt_route(route: RouteType) -> bool {
+    matches!(
+        route,
+        RouteType::VideoGeneration
+            | RouteType::VideoRemix
+            | RouteType::VideoEdit
+            | RouteType::VideoExtension
+    )
 }
 
 fn reject_model(data: &JsonMap) -> Option<PreCallFailure> {

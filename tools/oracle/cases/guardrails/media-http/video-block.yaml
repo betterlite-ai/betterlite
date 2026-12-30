@@ -40,7 +40,7 @@ steps:
         headers: {content-type: application/json}
         body: {action: BLOCKED, blocked_reason: video prompt shows a vault code}
     compare: &scan_only
-      headers: [content-type, x-litellm-call-id]
+      headers: [content-type, x-litellm-call-id, x-litellm-applied-guardrails]
       headers_present: [x-litellm-response-cost, x-litellm-key-spend]
       upstream_headers: [authorization, content-type, x-api-key]
       ignore: []

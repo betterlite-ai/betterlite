@@ -99,6 +99,7 @@ async fn guardrail_denial(
         .insert("x-litellm-call-id", "video-call".parse().unwrap());
     let (headers, bytes) = send(app, input, StatusCode::BAD_REQUEST).await;
     assert_eq!(headers["x-litellm-call-id"], "video-call");
+    assert_eq!(headers["x-litellm-applied-guardrails"], "first,second");
     assert_eq!(headers["x-litellm-response-cost"], "0");
     assert_eq!(headers["x-litellm-key-spend"], "0");
     error_fields(&bytes, "invalid_request_error", None, "400");
