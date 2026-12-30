@@ -16,6 +16,7 @@ use tower::ServiceExt as _;
 
 use crate::server::chat_setup::chat_executor;
 use crate::server::inputs::{ServerInputs, StartupOutputs};
+use crate::server::listener::ListenerOptions;
 use crate::server::shared_state::shared_from_process;
 use crate::server::tests::run_with_listener;
 use crate::server::{ServerError, application};
@@ -29,12 +30,14 @@ async fn intake_service_requires_valid_logging() {
     let chat =
         chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).expect("executor");
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let startup = StartupOutputs::in_memory(&chat.model_cost).expect("startup outputs");
     let inputs = ServerInputs {
         config,
         chat,
         host: "127.0.0.1".to_owned(),
         port: 0,
-        startup: StartupOutputs::in_memory().expect("startup outputs"),
+        listener: ListenerOptions::default(),
+        startup,
     };
     let error = run_with_listener(inputs, listener)
         .await

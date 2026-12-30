@@ -1,26 +1,37 @@
 #![cfg(test)]
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, VecDeque};
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
 
-use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
-use axum::http::{Method, Request, StatusCode, header};
-use axum::response::Response;
+use axum::extract::State;
+use axum::http::{HeaderMap, Method, Request, StatusCode, Uri, header};
+use axum::response::{IntoResponse as _, Response};
+use axum::{Json, Router, serve};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::guardrail_params::records::GuardrailDefinitionLocation;
 use betterlite_guardrails::guardrail_registry::handler::locked::initialize_guardrail;
+use betterlite_openai::chat::{ChatRequest, MessageContent, Role};
+use betterlite_policy::competitor_enrich::prompts::build_variations_prompt;
 use betterlite_policy::records::db::PolicyListDBResponse;
 use betterlite_policy::records::inspection::{
     PolicyInfoResponse, PolicyListResponse, PolicyTestResponse,
 };
 use betterlite_policy::validation::types::PolicyValidationResponse;
+use betterlite_streaming::passthrough_reconstruction::events::{
+    RawSseChunk, split_sse_chunk_into_events,
+};
 use rstest::rstest;
 use serde::Deserialize;
+use subtle::ConstantTimeEq as _;
+use tokio::net::TcpListener;
+use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
 use super::{GuardrailRouteState, mount};
 use crate::app::guardrails::policy_mount;
+use crate::app::inference::router_completion::tests::{install_router, state_from};
 use crate::auth::route_match::admit;
 use crate::routes::key_auth::with_key_auth;
 use crate::routes::tests::router;
@@ -235,4 +246,219 @@ async fn stream_checks_template_first() {
     assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
     assert!(!response.headers().contains_key(header::CACHE_CONTROL));
     assert!(!response.headers().contains_key("x-accel-buffering"));
+}
+
+const DISCOVERED: &str = "Skyline\nAeroJet\n";
+const VARIATIONS: &str = "Skyline: Sky Line, Skyliner\nAeroJet: Aero Jet";
+
+struct Provider {
+    requests: Vec<ChatRequest>,
+    replies: VecDeque<Response>,
+}
+
+async fn answer(
+    State(provider): State<Arc<Mutex<Provider>>>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Json(chat): Json<ChatRequest>,
+) -> Response {
+    let mut script = provider.lock().unwrap();
+    script.requests.push(chat);
+    if method != Method::POST || uri.path() != "/v1/chat/completions" {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let authorization = headers.get_all(header::AUTHORIZATION);
+    let mut values = authorization.iter();
+    let valid = values
+        .next()
+        .is_some_and(|value| bool::from(value.as_bytes().ct_eq(b"Bearer oracle-key")));
+    if !valid || values.next().is_some() {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    script
+        .replies
+        .pop_front()
+        .unwrap_or_else(|| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+async fn serve_airlines(
+    discovery: Response,
+) -> (Arc<ServerState>, Arc<Mutex<Provider>>, JoinSet<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let state = airline_state(listener.local_addr().unwrap());
+    let provider = Arc::new(Mutex::new(Provider {
+        requests: Vec::new(),
+        replies: VecDeque::from([discovery, completion(VARIATIONS)]),
+    }));
+    let app = Router::new()
+        .fallback(answer)
+        .with_state(Arc::clone(&provider));
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move {
+        serve(listener, app).await.unwrap();
+    });
+    (state, provider, tasks)
+}
+
+// the airlines deployment on the local provider; OPENAI_BASE_URL points at its /wrong path, so a call past the deployment fails there
+fn airline_state(address: SocketAddr) -> Arc<ServerState> {
+    let source = format!(
+        "general_settings: {{master_key: oracle-master}}\nmodel_list:\n  - model_name: airlines\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://{address}/v1\n      api_key: oracle-key\nrouter_settings:\n  num_retries: 0\n"
+    );
+    let environment = BTreeMap::from([
+        (
+            String::from("OPENAI_BASE_URL"),
+            format!("http://{address}/wrong"),
+        ),
+        (
+            String::from("OPENAI_API_KEY"),
+            String::from("environment-key"),
+        ),
+        (String::from("MAX_COMPETITOR_NAMES"), String::from("1")),
+        (
+            String::from("COMPETITOR_LLM_TEMPERATURE"),
+            String::from("0.7"),
+        ),
+    ]);
+    state_from(&source, &environment)
+}
+
+// a second choice rides on every answer, and its text must never reach the result
+fn completion(content: &str) -> Response {
+    let text = serde_json::to_string(content).unwrap();
+    let body = format!(
+        r#"{{"id":"chatcmpl-1","object":"chat.completion","created":1,"model":"gpt-4o","choices":[{{"index":0,"message":{{"role":"assistant","content":{text}}},"finish_reason":"stop"}},{{"index":1,"message":{{"role":"assistant","content":"Decoy Air\nSkyline: Decoy"}},"finish_reason":"stop"}}]}}"#
+    );
+    ([(header::CONTENT_TYPE, "application/json")], body).into_response()
+}
+
+fn streamed(parts: &[&str]) -> Response {
+    let mut frames: Vec<String> = parts
+        .iter()
+        .map(|part| {
+            let text = serde_json::to_string(part).unwrap();
+            format!(
+                "data: {{\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"gpt-4o\",\"choices\":[{{\"index\":0,\"delta\":{{\"content\":{text}}},\"finish_reason\":null}},{{\"index\":1,\"delta\":{{\"content\":\"Decoy Air\\n\"}},\"finish_reason\":null}}]}}\n\n"
+            )
+        })
+        .collect();
+    frames.push(String::from("data: [DONE]\n\n"));
+    (
+        [(header::CONTENT_TYPE, "text/event-stream")],
+        frames.concat(),
+    )
+        .into_response()
+}
+
+fn variations() -> BTreeMap<String, Vec<String>> {
+    let spellings = vec![String::from("Sky Line"), String::from("Skyliner")];
+    BTreeMap::from([(String::from("Skyline"), spellings)])
+}
+
+fn user_prompt(call: &ChatRequest, stream: bool) -> &str {
+    assert_eq!(call.model.as_deref(), Some("gpt-4o"));
+    let temperature = call.temperature.as_ref().map(ToString::to_string);
+    assert_eq!(temperature.as_deref(), Some("0.7"));
+    assert_eq!(call.stream, stream);
+    let [message] = call.messages.as_slice() else {
+        panic!("expected one message");
+    };
+    assert_eq!(message.role, Role::User);
+    let Some(MessageContent::Text(prompt)) = &message.content else {
+        panic!("expected a text prompt");
+    };
+    prompt
+}
+
+fn assert_calls(state: &ServerState, requests: &[ChatRequest], streaming: bool) {
+    let [discovery, spellings] = requests else {
+        panic!("expected two provider calls, got {}", requests.len());
+    };
+    let prompt = user_prompt(discovery, streaming);
+    assert!(prompt.contains("direct competitors of Example Air in the airline industry"));
+    assert_eq!(
+        user_prompt(spellings, false),
+        build_variations_prompt(&[String::from("Skyline")])
+    );
+    // Both attempts must be visible to the same completion the chat routes use.
+    let shared = state.shared.router_completion.get().unwrap();
+    let counts = shared.completion.counters.lock().unwrap();
+    assert_eq!(counts.len(), 1);
+    assert_eq!(counts.values().next().unwrap().success, 2);
+}
+
+#[tokio::test]
+async fn enrichment_uses_deployment() {
+    let (state, provider, mut tasks) = serve_airlines(completion(DISCOVERED)).await;
+    assert!(install_router(&state, false));
+    let app = application(&state);
+    let enriched: Enriched =
+        serde_json::from_slice(&success(&app, ENRICH, DISCOVER).await).unwrap();
+    assert_eq!(enriched.competitors, ["Skyline"]);
+    assert_eq!(enriched.competitor_variations, variations());
+    tasks.shutdown().await;
+    assert_calls(&state, &provider.lock().unwrap().requests, false);
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+enum EnrichmentEvent {
+    Competitor { name: String },
+    Status { message: String },
+    Done(Enriched),
+}
+
+fn assert_events(body: &[u8]) {
+    let frames = split_sse_chunk_into_events(&RawSseChunk::Bytes(body.to_vec())).unwrap();
+    let events: Vec<EnrichmentEvent> = frames
+        .iter()
+        .filter(|frame| !frame.starts_with(':'))
+        .map(|frame| serde_json::from_str(frame.strip_prefix("data: ").unwrap()).unwrap())
+        .collect();
+    let [
+        EnrichmentEvent::Competitor { name },
+        EnrichmentEvent::Status {
+            message: generating,
+        },
+        EnrichmentEvent::Status { message: building },
+        EnrichmentEvent::Done(done),
+    ] = events.as_slice()
+    else {
+        panic!("expected one competitor, two statuses and a done event");
+    };
+    assert_eq!(name, "Skyline");
+    assert_eq!(
+        generating,
+        "Generating alternate spellings for 1 competitors..."
+    );
+    assert_eq!(
+        building,
+        "Building guardrail definitions with 2 variations..."
+    );
+    assert_eq!(done.competitors, ["Skyline"]);
+    assert_eq!(done.competitor_variations, variations());
+}
+
+#[tokio::test]
+async fn router_reload_is_observed() {
+    let stream_reply = streamed(&["Sky", "line\nAero", "Jet\n"]);
+    let (state, provider, mut tasks) = serve_airlines(stream_reply).await;
+    let app = application(&state);
+    assert_eq!(success(&app, STREAM, DISCOVER).await, ROUTER_ERROR);
+    assert!(provider.lock().unwrap().requests.is_empty());
+    assert!(install_router(&state, false));
+    let response = send(&app, STREAM, DISCOVER).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let headers = response.headers();
+    assert_eq!(
+        headers[header::CONTENT_TYPE],
+        "text/event-stream; charset=utf-8"
+    );
+    assert_eq!(headers[header::CACHE_CONTROL], "no-cache");
+    assert_eq!(headers["x-accel-buffering"], "no");
+    let body = to_bytes(response.into_body(), 0x0010_0000).await.unwrap();
+    assert_events(&body);
+    tasks.shutdown().await;
+    assert_calls(&state, &provider.lock().unwrap().requests, true);
 }

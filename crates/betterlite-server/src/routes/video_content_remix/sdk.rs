@@ -30,18 +30,19 @@ use betterlite_logging::logging_pre_post::env::{
 };
 use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_logging::logging_state::LoggingState;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::json_value::JsonValue as Metadata;
 use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::videos::VideoOptions;
 use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use super::creation::HostedVllm;
+use super::creation::{Creators, HostedVllm};
 use super::openai::{Failure as TransformError, OpenAi};
+use super::provider_headers::ProviderHeadersHandler;
 use super::status::status;
 use super::videos::{generation, list};
 
@@ -82,7 +83,7 @@ pub(super) struct Calls {
     pub(super) logging: Mutex<Option<Box<LoggingState>>>,
     pub(super) now: DateTime<FixedOffset>,
     // get_llm_provider's tables, which a create or list call with no provider reads
-    pub(super) catalog: Arc<ModelCatalog>,
+    pub(super) model_cost: Arc<CatalogStore>,
     pub(super) drop_params: bool,
     // the hosted vLLM create config, which keeps the OpenAI parts it inherits from the content caller
     pub(super) hosted: HostedVllm,
@@ -184,6 +185,31 @@ impl Calls {
         }
     }
 
+    fn content_call(
+        &self,
+        input: Content,
+    ) -> (
+        VideoContentCaller<Creators, ProviderHeadersHandler>,
+        VideoContentRequest,
+    ) {
+        let caller = VideoContentCaller {
+            providers: Creators::for_call(self.hosted.clone(), self.now.timestamp(), &input.kwargs),
+            handler: ProviderHeadersHandler,
+            redactor: self.caller.redactor.clone(),
+            request_timeout: self.caller.request_timeout,
+        };
+        let request = VideoContentRequest {
+            video_id: input.video_id,
+            custom_llm_provider: input.custom_llm_provider,
+            extra_headers: input.extra_headers,
+            variant: None,
+            extra_body: None,
+            extra_query: None,
+            timeout: None,
+            kwargs: input.kwargs,
+        };
+        (caller, request)
+    }
     // Remix and list read the same configs, redactor and timeout
     pub(super) fn deps<'deps, 'env>(
         &'deps self,
@@ -204,21 +230,21 @@ impl Calls {
 impl Direct for Calls {
     async fn content(&self, fields: VideoOptions) -> Result<Vec<u8>, VideoRouterError> {
         let (input, mut logging) = self.prepare::<Content>(fields)?;
-        let call = VideoContentRequest {
-            video_id: input.video_id,
-            custom_llm_provider: input.custom_llm_provider,
-            extra_headers: input.extra_headers,
-            variant: None,
-            extra_body: None,
-            extra_query: None,
-            timeout: None,
-            kwargs: input.kwargs,
-        };
-        match Box::pin(self.caller.avideo_content(call, None, &mut logging)).await {
+        let (caller, request) = self.content_call(input);
+        match Box::pin(caller.avideo_content(request, None, &mut logging)).await {
             Ok(bytes) => Ok(bytes),
             Err(VideoContentCallError::Mapped { class, message }) => {
                 Err(VideoRouterError::Mapped { class, message })
             }
+            Err(VideoContentCallError::MappedWithHeaders {
+                class,
+                message,
+                headers,
+            }) => Err(VideoRouterError::MappedWithHeaders {
+                class,
+                message,
+                headers,
+            }),
             Err(error) => Err(rejected(error.to_string())),
         }
     }

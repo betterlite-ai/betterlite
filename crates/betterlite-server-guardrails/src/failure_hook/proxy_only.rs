@@ -231,6 +231,7 @@ fn is_expected_client_error(error: &ProxyHookError) -> bool {
         ProxyHookError::SensitiveDataRoute(_)
         | ProxyHookError::ModifyResponse(_)
         | ProxyHookError::RejectedRequest { .. }
+        | ProxyHookError::Provider { .. }
         | ProxyHookError::Other(_) => false,
     }
 }

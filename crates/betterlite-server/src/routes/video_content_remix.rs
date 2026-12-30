@@ -1,6 +1,8 @@
 mod creation;
 mod deployments;
 mod openai;
+mod provider_headers;
+mod queue;
 mod sdk;
 mod status;
 mod videos;
@@ -16,7 +18,7 @@ use betterlite_core::api::video_content_call::{
     VideoContentCaller, handler::ContentTransportHandler,
 };
 use betterlite_core::operation::video_content::VideoContentRequest;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_redact::secret::Redactor;
 use secrecy::SecretString;
 use tokio::sync::OnceCell;
 
@@ -58,7 +60,7 @@ pub(super) fn services(state: &Arc<ServerState>) -> Routes {
             };
             let snapshot = router.catalog_snapshot();
             router
-                .catalog_queries(&snapshot)
+                .catalog_queries(&snapshot, &router.indexes_snapshot())
                 .lookup
                 .resolve_model_name(Some(id))
         }),
@@ -94,13 +96,10 @@ fn caller(server: &ServerState) -> Option<Arc<Caller>> {
         Duration::try_from_secs_f64(server.config.sections.routing_timeouts.global.seconds)
             .inspect_err(|error| tracing::error!(%error,"invalid video timeout"))
             .ok()?;
-    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
-        .inspect_err(|error| tracing::error!(%error,"video redaction unavailable"))
-        .ok()?;
     Some(Arc::new(VideoContentCaller {
         providers,
         handler: ContentTransportHandler,
-        redactor,
+        redactor: Redactor::clone(&server.redactor),
         request_timeout,
     }))
 }
@@ -117,7 +116,7 @@ fn bind(
         caller: Arc::clone(caller),
         logging: Mutex::new(Some(Box::new(output.logging))),
         now: state.virtual_key_auth.clock.now().fixed_offset(),
-        catalog: Arc::clone(&state.shared.bundled_catalog),
+        model_cost: Arc::clone(&state.shared.model_cost),
         drop_params: state.config.sections.drop_params.policy.global_drop_params,
         hosted: HostedVllm {
             openai: caller.providers.clone(),

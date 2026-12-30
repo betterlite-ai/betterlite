@@ -1,0 +1,36 @@
+task: B6022
+deviations:
+  - what: A settings key the router does not know raises `ValueError` at build time.
+    why: LiteLLM's `Router.__init__` takes keyword arguments and a wrong name is a `TypeError`; the native text has no signature, so the check is by key and has the same effect.
+    link: ''
+  - what: Unknown retry_policy fields raise a ValueError that names the field.
+    why: The native bridge uses the strict router retry policy so a misspelled retry count cannot silently change which calls are retried.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1194-L1204
+  - what: The router takes no Python callables (callbacks, custom routing functions, `client`).
+    why: A Python object cannot drive the Rust call; B165 handles hooks that config names.
+    link: ''
+  - what: The messages stream class is named `NativeRouterMessagesStream`; the task text calls it `NativeMessagesStream`.
+    why: B5659 already registers `NativeMessagesStream` for the messages family, and two classes of that name cannot share the module.
+    link: ''
+  - what: A batch item that answers with a stream becomes an error object in the JSON list, with type `ValueError` and `error` set true.
+    why: The batch answer is one JSON list of response bodies, and a stream object has no JSON form; LiteLLM would put a stream iterator in the list, which a caller can only consume once.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4281-L4300
+  - what: A generic call that answers an HTTP passthrough reply raises `ValueError` naming the unbuilt carry instead of returning a reply object.
+    why: The Python bridge has no passthrough reply type; every other outcome is JSON or bytes.
+    link: ''
+  - what: The messages stream reports header adoption when the shared stream signals it or its hidden parameters change. A fallback with identical hidden parameters can leave the flag false.
+    why: B10552 exposes the current hidden parameters through GenericStream. The underlying fallback's adoption flag is private to the adapter.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L663
+  - what: A routing_strategy other than simple-shuffle is rejected by name at startup.
+    why: The Python router uses local cache services without strategy state for other routing algorithms.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1098
+  - what: The router applies pre-call cooldowns but does not record deployment successes or failures through Python callbacks.
+    why: B10617 owns the attempt counters and failure cooldown writes. The shared cache already serves cooldown reads and pre-call rate limits.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1165-L1183
+  - what: The messages bridge leaves cache-control injection, MCP expansion and the responses/chat bridges in their empty case.
+    why: B4126 owns cache-control injection, and B982 owns the MCP expansion and responses/chat bridge legs; this router has no Python callables or configured MCP gateway.
+    link: ''
+  - what: router_settings.timeout, max_retries and the caching_groups metadata bucket are applied as LiteLLM's defaults, but a null default_litellm_params.metadata is read as an absent map and replaced by an object.
+    why: docs/compatibility.md says a null value takes the default; LiteLLM's kwargs.setdefault(...).update(...) would raise on the null.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1129-L1133
+kept_bugs: []

@@ -44,7 +44,7 @@ use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
 // a recognized route, so the auth chain runs before the marking handler
-const MODEL_ROUTE: &str = "/v1/files";
+const MODEL_ROUTE: &str = "/v1/chat/completions";
 const AGENT_KEY: &str = r#"{"token":"sk-agent","agent_id":"agent-1"}"#;
 
 fn config_with_master_key() -> Config {
@@ -219,7 +219,13 @@ async fn missing_source_is_initialization_error() {
         .body(Body::empty())
         .expect("the request builds");
     request.extensions_mut().insert(rule("claude"));
-    request.extensions_mut().insert(state_for(&config));
+    // the slot installs B8646's source, so this state drops it to stand for a composition without one
+    let mut state = state_for(&config);
+    Arc::get_mut(&mut state)
+        .expect("the state is unique")
+        .auth_model_grants
+        .source = None;
+    request.extensions_mut().insert(state);
     let Ok(staged) = stage_input(&request, Some(&context)) else {
         panic!("the stage input builds");
     };

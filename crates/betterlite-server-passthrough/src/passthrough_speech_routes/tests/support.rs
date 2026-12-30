@@ -25,6 +25,7 @@ use serde::Deserialize;
 use tower::ServiceExt as _;
 
 use crate::pass_through_credentials::PassthroughEndpointRouter;
+use crate::pass_through_credentials::shared::SharedEndpointRouter;
 use crate::pass_through_logging::transcribe_logging::TranscribeRates;
 use crate::passthrough_openai_routes::ports::RouteCall;
 use crate::passthrough_openai_routes::tests::testing::credentials;
@@ -284,7 +285,7 @@ pub(super) fn harness_over(credentials: PassthroughEndpointRouter, options: Opti
     let deps = SpeechRouteDeps {
         relay: relay_port,
         bodies: bodies_port,
-        credentials: Arc::new(credentials),
+        credentials: Arc::new(SharedEndpointRouter::from(credentials)),
         signer: signer_port,
         lookups: lookups_port,
         rates: Arc::new(RatesFake(options.rate)),

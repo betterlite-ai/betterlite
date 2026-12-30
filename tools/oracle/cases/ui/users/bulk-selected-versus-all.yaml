@@ -1,0 +1,60 @@
+name: ui-users-bulk-selected-versus-all
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-users-bulk-selected-versus-all}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users:
+      - {user_id: operator, user_email: staff@example.org}
+      - {user_id: ann, user_email: ann@example.org}
+      - {user_id: ben, user_email: ben@example.org}
+    keys: [{token: sk-operator, user_id: operator, role: proxy_admin}]
+    scim:
+      users:
+        - {user_id: operator, created_at: '2025-01-01T00:00:00'}
+        - {user_id: ann, created_at: '2025-01-02T00:00:00'}
+        - {user_id: ben, created_at: '2025-01-03T00:00:00'}
+steps:
+  - request:
+      method: POST
+      path: /user/bulk_update
+      headers: &admin {authorization: Bearer sk-operator, content-type: application/json}
+      body:
+        users:
+          - {user_id: ann, metadata: &patch {office: Oslo}}
+          - {user_id: "", metadata: *patch}
+          - {user_id: ben, metadata: *patch}
+    captures:
+      - {name: failed, source: {body: {pointer: /results/1/error}}}
+      - {name: last, source: {body: {pointer: /results/2/updated_user/data/user_id}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /results/0/updated_user/data/updated_at, why: &clock Each gateway stamps the update independently}
+        - {pointer: /results/2/updated_user/data/updated_at, why: *clock}
+      expected_difference:
+        - {pointer: /total_requested, reference: 3, rust: 3, why: Count every selected ID,
+            link: &counts "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L1825"}
+        - {pointer: /successful_updates, reference: 2, rust: 2, why: Continue after a failed row, link: *counts}
+        - {pointer: /failed_updates, reference: 1, rust: 1, why: Reject the empty ID in place, link: *counts}
+        - {pointer: /results/2/user_id, reference: ben, rust: ben, why: Preserve request order,
+            link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L1796"}
+  - request: {method: GET, path: "/v2/user/info?user_id={{capture:last:query}}", headers: *admin, body: null}
+    captures: [{name: office, source: {body: {pointer: /metadata/office}}}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /updated_at, why: *clock}]}
+  - request: {method: POST, path: /user/bulk_update, headers: *admin, body: {all_users: true, user_updates: {max_budget: 12.5}}}
+    captures: [{name: email, source: {body: {pointer: /results/0/user_email}}}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [],
+      expected_difference: [
+        {pointer: /successful_updates, reference: 3, rust: 3, why: Include the operator outside the original selection,
+          link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L1938"},
+        {pointer: /results/0/updated_user/max_budget, reference: 12.5, rust: 12.5, why: All users returns the patch directly,
+          link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L1997"}]}
+  - request: {method: GET, path: "/v2/user/info?user_id=operator", headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /updated_at, why: *clock}],
+      expected_difference: [{pointer: /max_budget, reference: 12.5, rust: 12.5, why: The unselected operator was updated,
+        link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L1150"}]}

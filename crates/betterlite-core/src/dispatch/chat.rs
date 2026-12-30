@@ -64,6 +64,7 @@ where
     let call = ChatCallInput {
         deployment,
         request: &request.request,
+        logging: request.logging.as_deref(),
     };
     // main.py sends a text-completion deployment's chat request through the text endpoint
     match endpoint {

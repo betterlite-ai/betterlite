@@ -6,7 +6,7 @@ use betterlite_anthropic::native_compaction::protocol::{CompactionProtocol, Mapp
 use betterlite_config::loader::ConfigLoader;
 use betterlite_core::api::messages_native_call::records::MessagesNativeCallInput;
 use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
-use betterlite_error::error::{ErrorClass, class_message};
+use betterlite_error::error::class_message;
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_router::compaction_executor::{CompactionExecutor, CompactionExecutorError};
 use betterlite_router::router_compaction::armings::Armings;
@@ -119,14 +119,17 @@ impl MessagesEntry for Upstream {
         call: MessagesEntryCall<'_>,
     ) -> Result<GenericOutcome, GenericError> {
         call.router
-            .generic_call_with_fallbacks(call.call_type, call.executor, None, call.request)
+            .generic_call_with_fallbacks(call.executor, None, call.request)
             .await
     }
 }
 
 #[async_trait]
 impl MessagesCall for Upstream {
-    async fn call(&self, input: MessagesNativeCallInput) -> Result<MessagesCallAnswer, ErrorClass> {
+    async fn call(
+        &self,
+        input: MessagesNativeCallInput,
+    ) -> Result<MessagesCallAnswer, GenericError> {
         // the summary child carries the compaction kwargs of the native compactor request
         let reply = if input.forwarded.contains_key("compaction") {
             SUMMARY_REPLY

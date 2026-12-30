@@ -51,7 +51,7 @@ const fn error_type_name(error: &ProxyHookError) -> &'static str {
         ProxyHookError::SensitiveDataRoute(_) => "SensitiveDataRouteException",
         ProxyHookError::ModifyResponse(_) => "ModifyResponseException",
         ProxyHookError::RejectedRequest { .. } => "RejectedRequestError",
-        ProxyHookError::Other(_) => "Exception",
+        ProxyHookError::Provider { .. } | ProxyHookError::Other(_) => "Exception",
     }
 }
 

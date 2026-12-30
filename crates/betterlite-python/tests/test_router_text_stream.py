@@ -1,0 +1,181 @@
+import asyncio
+import json
+from contextlib import closing
+from http import HTTPStatus
+
+import pytest
+import test_text_completion as text
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from typing_extensions import override
+
+from betterlite._native import NativeRouter, NativeRouterEndpoints
+from betterlite._router.endpoint_table import Answer
+from betterlite._router.endpoints import RouterEndpoints
+from betterlite._text.stream import TextCompletionStreamWrapper
+from betterlite._tool_calls import TOOL_CALLS
+from betterlite.exceptions import (
+    BadGatewayError,
+    InternalServerError,
+    RateLimitError,
+    ServiceUnavailableError,
+)
+from betterlite.exceptions._openai_base import APIStatusError
+from betterlite.types.utils import TextCompletionResponse
+
+
+class StreamMetadata(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    hidden: dict[str, JsonValue] = Field(alias="_hidden_params")
+
+
+@pytest.mark.parametrize("override", [True, False, None])
+def test_deployment_stream_options(*, override: bool | None) -> None:
+    with closing(text.TextServer()) as server:
+        asyncio.run(check_stream_options(server, override=override))
+
+
+async def check_stream_options(server: text.TextServer, *, override: bool | None) -> None:
+    params: dict[str, JsonValue] = {"stream_options": {"include_usage": True}}
+    router = text_router(server, params)
+    expected = {"include_usage": override is not False}
+    if override is None:
+        answer = await router.atext_completion("public", "hello", stream=True)
+    else:
+        answer = await router.atext_completion(
+            "public", "hello", stream=True, stream_options={"include_usage": override},
+        )
+    stream = require_text_stream(answer)
+    assert stream.stream_options == expected
+    chunks = [chunk async for chunk in stream]
+    usage = chunks[-1].usage
+    total = text.TOTAL_TOKENS if override is not False else 0
+    assert (0 if usage is None else usage.total_tokens) == total
+    (sent,) = server.calls
+    assert sent["body"]["stream_options"] == expected
+
+
+def require_text_stream(answer: Answer) -> TextCompletionStreamWrapper:
+    match answer:
+        case TextCompletionStreamWrapper():
+            return answer
+        case object():
+            pytest.fail("expected a text stream")
+
+
+def text_router(server: text.TextServer, params: dict[str, JsonValue]) -> RouterEndpoints:
+    deployment: dict[str, JsonValue] = {
+        "model_name": "public",
+        "model_info": {"id": "east"},
+        "litellm_params": {
+            "model": f"openai/{text.TEXT_MODEL}",
+            "api_key": text.GOOD_KEY,
+            "api_base": server.url,
+            **params,
+        },
+    }
+    settings: dict[str, JsonValue] = {"model_list": [deployment], "num_retries": 0}
+    return RouterEndpoints(NativeRouterEndpoints(NativeRouter(json.dumps(settings), TOOL_CALLS)))
+
+
+def test_deployment_response() -> None:
+    with closing(text.TextServer()) as server:
+        router = text_router(server, {"complete_response": True})
+        answer = asyncio.run(router.atext_completion("public", "hello", stream=True))
+        match answer:
+            case TextCompletionResponse(choices=[choice]):
+                assert choice.text == "".join(f"hello {part}" for part in text.STREAM_PARTS)
+            case object():
+                pytest.fail("expected the assembled text response")
+
+
+def test_stream_credential_id() -> None:
+    with closing(text.TextServer()) as server:
+        router = text_router(server, {})
+        asyncio.run(check_credential_identity(router))
+
+
+async def check_credential_identity(router: RouterEndpoints) -> None:
+    configured = await router.atext_completion("public", "hello", stream=True)
+    stream = require_text_stream(configured)
+    assert StreamMetadata.model_validate(stream).hidden["model_id"] == "east"
+    await stream.aclose()
+    first = await credential_id(router, "sk-override")
+    assert first != "east"
+    assert await credential_id(router, "sk-override") == first
+    second = await credential_id(router, "sk-different")
+    assert second not in ("east", first)
+
+
+async def credential_id(router: RouterEndpoints, key: str) -> JsonValue:
+    answer = await router.atext_completion("public", "hello", stream=True, api_key=key)
+    stream = require_text_stream(answer)
+    hidden = StreamMetadata.model_validate(stream).hidden
+    await stream.aclose()
+    return hidden["model_id"]
+
+
+def test_complete_override() -> None:
+    with closing(text.TextServer()) as server:
+        router = text_router(server, {"complete_response": True})
+        assert asyncio.run(text_parts(router)) == [f"hello {part}" for part in text.STREAM_PARTS]
+
+
+async def text_parts(router: RouterEndpoints) -> list[str]:
+    answer = await router.atext_completion("public", "hello", stream=True, complete_response=False)
+    stream = require_text_stream(answer)
+    parts = [chunk.choices[0].text async for chunk in stream]
+    assert "usage" not in StreamMetadata.model_validate(stream).hidden
+    return [part for part in parts if part]
+
+
+class OpeningErrorHandler(text.TextHandler):
+    @override
+    def reply(self, status: int, payload: dict[str, JsonValue]) -> None:
+        rejected = self.headers.get("Authorization")
+        if rejected is None or not rejected.startswith("Bearer sk-rejected-"):
+            super().reply(status, payload)
+            return
+        code = int(rejected.rsplit("-", 1)[1])
+        body = b'{"error":{"message":"provider rejected request"}}'
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Retry-After", "7")
+        self.send_header("X-Vendor", "vendor")
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class ErrorHeaders(BaseModel):
+    headers: dict[str, str] | None = None
+
+
+@pytest.mark.parametrize(("status", "error_type"), [
+    (HTTPStatus.TOO_MANY_REQUESTS, RateLimitError),
+    (HTTPStatus.INTERNAL_SERVER_ERROR, InternalServerError),
+    (HTTPStatus.BAD_GATEWAY, BadGatewayError),
+    (HTTPStatus.SERVICE_UNAVAILABLE, ServiceUnavailableError),
+])
+def test_opening_error_headers(status: HTTPStatus, error_type: type[APIStatusError]) -> None:
+    with closing(text.TextServer()) as server:
+        server.RequestHandlerClass = OpeningErrorHandler
+        router = text_router(server, {"api_key": f"sk-rejected-{status.value}"})
+        error = asyncio.run(read_opening_error(router, error_type))
+        assert len(server.calls) == 1
+    assert error.status_code == status
+    assert error.response is not None
+    assert error.response.headers["retry-after"] == "7"
+    assert error.response.headers["x-vendor"] == "vendor"
+    headers = ErrorHeaders.model_validate(error, from_attributes=True).headers
+    if headers is not None:
+        assert "x-vendor" not in {name.lower() for name in headers}
+
+
+async def read_opening_error(
+    router: RouterEndpoints, error_type: type[APIStatusError],
+) -> APIStatusError:
+    answer = await router.atext_completion("public", "hello", stream=True, max_retries=0)
+    stream = require_text_stream(answer)
+    with pytest.raises(error_type, match="provider rejected request") as raised:
+        await anext(stream)
+    return raised.value

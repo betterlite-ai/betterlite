@@ -1,0 +1,44 @@
+id: B10645
+title: The public model groups database override test is red on main
+description: >-
+  main's scheduled run 52049522632 (https://github.com/betterlite-ai/betterlite/actions/runs/52049522632) at a8582f794
+  fails routes::model_public_settings::tests::db_override_public_model_groups_make_public, which no other R2 task owns.
+  The module's last change on main was lane 41's #4522 (3ddf0695fcf, merged 2026-12-26 20:22), which the architect
+  patched twice by hand for lint; start there. Find the cause and fix it where it was introduced.
+
+
+  The failing tests: `routes::model_public_settings::tests::db_override_public_model_groups_make_public` (betterlite-server).
+
+
+  A test changes only where the owning task's DoD or the pinned LiteLLM source shows that the test is wrong; name that
+  source in the report. A security fix or a LiteLLM bug fixed on the way gets a docs/deviations/B10645.yaml entry with
+  a pinned LiteLLM link.
+scope:
+  paths:
+    - crates/betterlite-server/src/routes/model_public_settings/**
+    - crates/betterlite-server/src/routes/model_public_settings.rs
+    - docs/deviations/B10645.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/betterlite-ai/betterlite/actions/runs/51966913627
+    why: The red scheduled run at 88d53afcce3 with these failures.
+dod:
+  - text: Every test the checks name passes on the branch, at its cause, with no assertion weakened.
+    proof: [red-betterlite-server]
+checks:
+  optional: []
+  commands:
+    - id: red-betterlite-server
+      why: a test of betterlite-server that main's scheduled run 51966913627 reported red still fails
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::model_public_settings::tests::db_override_public_model_groups_make_public(::|$)/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The other red tests of run 51966913627: B10637 (chat error key leak) and the other R2 tasks B10638 to B10641."
+pitfalls:
+  - Several causes may sit in one task; fix each where it was introduced, one commit per cause, and keep the window's other behavior.
+review_level: standard
+budget:
+  max_changed_lines: 400
+  max_new_expects: 0

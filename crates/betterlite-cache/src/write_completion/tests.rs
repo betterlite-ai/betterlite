@@ -27,9 +27,7 @@ use crate::write_completion::request::add_parent_otel_span;
 use crate::write_completion::store::{
     CacheContext, StoreRequest, WriteContext, store_response, store_response_sync,
 };
-use crate::write_completion::stream::{
-    add_streaming_response_to_cache, add_sync_streaming_to_cache,
-};
+use crate::write_completion::stream::{add_async_streaming_to_cache, add_sync_streaming_to_cache};
 use crate::write_completion::tracker::{
     CACHE_WRITE_FLUSH_TIMEOUT, CacheWriteFuture, CacheWriteOutcome,
 };
@@ -572,7 +570,7 @@ async fn stream_chunks_wait_for_final_chunk() {
         failure: false,
         calls: Mutex::new(Vec::new()),
     };
-    add_streaming_response_to_cache(
+    add_async_streaming_to_cache(
         &chunk("hello", None),
         &mut handler,
         &assembler,
@@ -611,7 +609,7 @@ async fn stream_assembly_receives_the_call_times() {
         failure: false,
         calls: Mutex::new(Vec::new()),
     };
-    add_streaming_response_to_cache(
+    add_async_streaming_to_cache(
         &chunk("done", Some("stop")),
         &mut handler,
         &assembler,
@@ -642,11 +640,11 @@ async fn stream_writes_assembled_response_once() {
         failure: false,
         calls: Mutex::new(Vec::new()),
     };
-    add_streaming_response_to_cache(&chunk("one", None), &mut handler, &assembler, 1.0, &context)
+    add_async_streaming_to_cache(&chunk("one", None), &mut handler, &assembler, 1.0, &context)
         .expect("a chunk without a finish reason is only buffered");
-    add_streaming_response_to_cache(&chunk("two", None), &mut handler, &assembler, 2.0, &context)
+    add_async_streaming_to_cache(&chunk("two", None), &mut handler, &assembler, 2.0, &context)
         .expect("a chunk without a finish reason is only buffered");
-    add_streaming_response_to_cache(
+    add_async_streaming_to_cache(
         &chunk("three", Some("stop")),
         &mut handler,
         &assembler,
@@ -687,7 +685,7 @@ async fn stream_writes_text_completion_without_dual_cache() {
         failure: false,
         calls: Mutex::new(Vec::new()),
     };
-    add_streaming_response_to_cache(
+    add_async_streaming_to_cache(
         &chunk("", Some("stop")),
         &mut handler,
         &assembler,
@@ -725,7 +723,7 @@ fn stream_without_assembly_writes_nothing(#[case] failure: bool) {
         failure,
         calls: Mutex::new(Vec::new()),
     };
-    add_streaming_response_to_cache(
+    add_async_streaming_to_cache(
         &chunk("done", Some("stop")),
         &mut handler,
         &assembler,

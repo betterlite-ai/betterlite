@@ -26,29 +26,30 @@ impl BulkEffects for PostgresBulk<'_> {
         self.users.database_connected()
     }
 
+    // _user_table(prisma_client).find_many reads the reader, the update_many below writes the writer
     async fn snapshot(&self) -> Result<Vec<SnapshotUser>, BulkError> {
         let database = self
             .users
-            .store
-            .as_deref()
+            .stores
+            .as_ref()
             .ok_or_else(|| BulkError::HttpError {
                 status: 500,
                 message: String::from("Database not connected"),
             })?;
-        store::snapshot(database).await
+        store::snapshot(database.read_target()).await
     }
 
     async fn write_all(&self, patch: &Row) -> Result<(), BulkError> {
         let database = self
             .users
-            .store
-            .as_deref()
+            .stores
+            .as_ref()
             .ok_or_else(|| BulkError::HttpError {
                 status: 500,
                 message: String::from("Database not connected"),
             })?;
         let columns = (self.users.write_fields)(patch).map_err(UserUpdateError::from)?;
-        store::update_all(database, &columns, patch).await
+        store::update_all(&database.writer, &columns, patch).await
     }
 
     async fn evict_user(&self, id: &str) -> Result<(), BulkError> {

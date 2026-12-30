@@ -24,9 +24,9 @@ use crate::routes;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
-mod database;
+pub(in crate::api) mod database;
 
-const MASTER: &str = "batch-read-test-key";
+pub(in crate::api) const MASTER: &str = "batch-read-test-key";
 const IN_PROGRESS: &str = r#"{"id":"batch_a","object":"batch","endpoint":"/v1/chat/completions","input_file_id":"file-in","completion_window":"24h","status":"in_progress","created_at":1700000000}"#;
 const WITH_FILES: &str = r#"{"id":"batch_a","object":"batch","endpoint":"/v1/chat/completions","input_file_id":"file-in","output_file_id":"file-out","error_file_id":"file-err","completion_window":"24h","status":"completed","created_at":1700000000}"#;
 // an in-progress batch whose input id has a managed mapping in the database tests and whose output id has none
@@ -38,7 +38,7 @@ const EXECUTED_BATCH: &str = "litellm_proxy;model_id:deploy_a;llm_batch_id:litel
 const OTHER_KEY: &str = r#"{"api_key":"sk-other","models":["other"]}"#;
 const TEAM_KEY: &str = r#"{"api_key":"sk-team","team_id":"team-1","models":["team-model"]}"#;
 
-fn config(source: &str) -> Config {
+pub(in crate::api) fn config(source: &str) -> Config {
     ConfigLoader {
         lookup: BTreeMap::default(),
     }
@@ -49,18 +49,18 @@ fn config(source: &str) -> Config {
 }
 
 // one deployment with its own id, so a unified batch id can address it
-fn deployment(name: &str, id: &str, api_base: &str) -> String {
+pub(in crate::api) fn deployment(name: &str, id: &str, api_base: &str) -> String {
     format!(
         "model_list:\n  - model_name: {name}\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: {api_base}\n      api_key: sk-batch-read\n    model_info:\n      id: {id}\n"
     )
 }
 
 // the provider fallback's OpenAI base and key, from litellm_settings
-fn openai_fallback(api_base: &str) -> String {
+pub(in crate::api) fn openai_fallback(api_base: &str) -> String {
     format!("litellm_settings:\n  api_base: {api_base}\n  api_key: sk-env\n")
 }
 
-fn unified(text: &str) -> String {
+pub(in crate::api) fn unified(text: &str) -> String {
     URL_SAFE_NO_PAD.encode(text)
 }
 
@@ -113,7 +113,7 @@ async fn fetch_as(server: &Arc<ServerState>, key: &str, path: &str) -> (StatusCo
     answer_of(response).await
 }
 
-fn header_text<'map>(headers: &'map HeaderMap, name: &str) -> &'map str {
+pub(in crate::api) fn header_text<'map>(headers: &'map HeaderMap, name: &str) -> &'map str {
     headers
         .get(name)
         .and_then(|value| value.to_str().ok())
@@ -194,14 +194,17 @@ async fn batch_provider_fallback_ignores_the_body() {
     );
 }
 
+#[rstest]
+#[case::explicit("/openai/v1/batches/batch_a")]
+#[case::implicit("/v1/batches/batch_a")]
 #[tokio::test]
-async fn batch_provider_fallback_uses_team_credentials() {
+async fn batch_provider_fallback_uses_team_credentials(#[case] path: &str) {
     let (api_base, seen, _tasks) = upstream(StatusCode::OK, IN_PROGRESS).await;
     let team = format!(
         "model_list:\n  - model_name: team-model\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: {api_base}\n      api_key: sk-team-deploy\n    model_info:\n      id: team-deploy\n      team_id: team-1\n"
     );
     let server = routed_state(&config(&team));
-    let (status, answer) = fetch_as(&server, TEAM_KEY, "/openai/v1/batches/batch_a").await;
+    let (status, answer) = fetch_as(&server, TEAM_KEY, path).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(
         seen_lines(&seen),
@@ -232,7 +235,8 @@ async fn batch_output_file_rewrite(
     );
     assert_eq!(answer["output_file_id"].as_str().map(str::to_owned), output);
     assert_eq!(answer["error_file_id"].as_str().map(str::to_owned), error);
-    assert_eq!(header_text(&headers, "x-litellm-model-id"), "deploy_b");
+    // A direct read puts model_info under litellm_metadata, outside the top-level kwargs used for headers.
+    assert!(!headers.contains_key("x-litellm-model-id"));
     assert_eq!(header_text(&headers, "x-litellm-model-api-base"), api_base);
     assert_eq!(
         seen_lines(&seen),

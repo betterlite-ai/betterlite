@@ -6,13 +6,12 @@ use betterlite_config::env_integer::timeout::RequestTimeout;
 use betterlite_config::sections::openai_credentials::Settings as OpenAiCredentialsSettings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::responses_lifecycle_call::error::LifecycleFailure;
-use betterlite_core::api::responses_lifecycle_write::error::ResponsesLifecycleWriteError;
 use betterlite_core::api::responses_write_http::service::ClientSource as WriteClientSource;
 use betterlite_core::api::responses_write_http::service::SharedSession;
 use betterlite_core::api::vector_store_http_write::error::ClientError;
 use betterlite_core::api::vector_store_http_write::service::ClientSource as ReadClientSource;
 use betterlite_error::envelope::WireField;
-use betterlite_error::error::class_message;
+use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
@@ -24,7 +23,7 @@ use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 use betterlite_openai::api::responses_shapes::DeleteResponseResult;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_redact::secret::Redactor;
 use chrono::Utc;
 use std::collections::BTreeMap;
 
@@ -79,11 +78,10 @@ impl ProviderFailure {
         }
     }
 
-    pub(crate) fn from_write(error: &ResponsesLifecycleWriteError, redactor: &Redactor) -> Self {
-        let class = error.error_class(redactor);
+    pub(crate) fn from_class(class: &ErrorClass) -> Self {
         let metadata = class.metadata();
         Self {
-            message: class_message(&class),
+            message: class_message(class),
             status: metadata.status_code,
             error_type: metadata.error_type,
             param: metadata.param,
@@ -264,11 +262,6 @@ pub(super) fn provider_label(deployment: &ChatDeployment) -> String {
             |(label, _model)| label.to_owned(),
         ),
     }
-}
-
-pub(super) fn new_redactor() -> Result<Redactor, Box<ProviderFailure>> {
-    Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
-        .map_err(|error| Box::new(ProviderFailure::status(500, error.to_string())))
 }
 
 pub(super) fn answered(deployment: &ChatDeployment, body: ProviderBody) -> ProviderOutcome {

@@ -9,7 +9,6 @@ use axum::http::StatusCode;
 use axum::routing::{get, post};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
-use betterlite_config::sections::team_state::AvailableTeams;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_management::team_fields::validation::TeamMetadataSchemaRegistry;
@@ -28,6 +27,7 @@ use crate::management_effects::wrapper::{
 use crate::management_payload::alerts::ManagementAlertTransport;
 use crate::management_payload::otel_span::ManagementSpanTransport;
 use crate::state::ServerState;
+use crate::state::creation_defaults::CreationDefaults;
 use betterlite_logging::logging_metadata::exception::failure_facts;
 
 use self::live::LiveDeps;
@@ -44,7 +44,8 @@ mod tests;
 pub(crate) struct TeamStateRoutes {
     live: Arc<LiveDeps>,
     metadata: Arc<TeamMetadataSchemaRegistry>,
-    available_teams: AvailableTeams,
+    // list_available_teams reads default_internal_user_params.available_teams per call, which a stored row sets
+    defaults: Arc<CreationDefaults>,
 }
 
 // team_endpoints.py serves these five management routes behind user_api_key_auth
@@ -63,7 +64,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let routes = TeamStateRoutes {
         live: Arc::new(LiveDeps::resolve(state)),
         metadata: Arc::new(metadata),
-        available_teams: state.config.sections.team_state.available_teams.clone(),
+        defaults: Arc::clone(&state.creation_defaults),
     };
     Router::new()
         .route("/team/{team_id}/members/me", get(handlers::team_state_get))

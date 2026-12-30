@@ -178,7 +178,7 @@ async fn edit_route_bedrock_edit_reaches_the_invoke_path() {
     assert!(reads(&reader).is_empty());
 }
 
-// a tag the route has no provider for answers B999's missing-config error before any send
+// Gemini bypasses the SDK provider source in production because Studio handles it first.
 #[tokio::test]
 async fn edit_route_gemini_edit_answers_the_missing_config_error() {
     let config = loaded(
@@ -187,8 +187,25 @@ async fn edit_route_gemini_edit_answers_the_missing_config_error() {
         Some("sk-gemini"),
     );
     let (route, _reader) = recorded(&config, &[]);
-    let Err(failure) = edited(&route, &one_image()).await else {
-        panic!("gemini edits are not on this route");
+    let deployment = pick_deployment(&route.executor, "image-model").expect("the deployment");
+    let image = [ImageEditFile {
+        content: b"abc".to_vec(),
+        name: None,
+    }];
+    let files = ImageEditFiles {
+        image: Some(&image),
+        mask: None,
+    };
+    let result = super::edit(
+        &route,
+        deployment,
+        Some("repaint the door"),
+        files,
+        &one_image(),
+    )
+    .await;
+    let Err(failure) = result else {
+        panic!("the SDK provider source does not serve Gemini edits");
     };
     assert!(
         failure
@@ -228,7 +245,7 @@ async fn edit_route_recraft_edit_reads_its_key_and_base_and_posts_the_form() {
     assert!(sent.body.contains(&field("strength", "0.2")));
     assert!(sent.body.contains(&field("prompt", "repaint the door")));
     assert!(sent.body.contains(&field("n", "1")));
-    assert!(sent.body.contains(&field("style", "digital_illustration")));
+    assert!(!sent.body.contains(r#"name="style""#), "{}", sent.body);
     assert!(
         sent.body.contains("name=\"image\"; filename=\"image.png\""),
         "{}",
@@ -305,30 +322,6 @@ fn fal_reply_that_is_not_an_object_raises_a_plain_exception() {
         ImageEditError::from(failure),
         ImageEditError::Raised(_)
     ));
-}
-
-// a hosted vLLM edit posts OpenAI's form under the base's /v1 with the deployment's key, and reads no secret
-#[tokio::test]
-async fn edit_route_hosted_vllm_edit_posts_the_openai_form_under_v1() {
-    let serving = answering(OPENAI_REPLY);
-    let base = format!("http://{}", serving.address);
-    let config = loaded("hosted_vllm/qwen-image-edit", Some(&base), Some("vllm-key"));
-    let (route, reader) = recorded(&config, &[]);
-    let answer = edited(&route, &one_image()).await.expect("the edit");
-    assert_eq!(answer.body, body(OPENAI_ANSWER));
-    let sent = serving.finish().expect("the request");
-    assert_eq!(sent.line, "POST /v1/images/edits HTTP/1.1");
-    let head = sent.head.to_lowercase();
-    assert!(head.contains("authorization: bearer vllm-key"), "{head}");
-    assert!(head.contains("multipart/form-data"), "{head}");
-    assert!(sent.body.contains(&field("model", "qwen-image-edit")));
-    assert!(sent.body.contains(&field("prompt", "repaint the door")));
-    assert!(sent.body.contains(&field("n", "1")));
-    assert!(
-        sent.body
-            .contains("name=\"image[]\"; filename=\"image.png\"")
-    );
-    assert!(reads(&reader).is_empty());
 }
 
 // without a base of its own the edit reads HOSTED_VLLM_API_BASE, appends no second /v1, and sends the placeholder key the deployment resolved to
@@ -415,12 +408,14 @@ async fn edit_route_fal_edit_posts_json_with_the_uploads_as_data_urls() {
         fields["content_type"],
         Json::Text(String::from("image/png"))
     );
-    let answered = serde_json::to_string(&answer.body).expect("the answer serializes");
-    assert!(
-        answered.contains(
-            r#""provider_specific_fields":{"width":1024,"height":768,"content_type":"image/png"}"#
-        ),
-        "{answered}"
+    let Json::Object(answered) = &answer.body else {
+        panic!("expected an image response object");
+    };
+    assert_eq!(
+        answered["data"],
+        body(
+            r#"[{"b64_json":null,"provider_specific_fields":{"width":1024,"height":768,"content_type":"image/png"},"revised_prompt":null,"url":"https://fal.media/1.png"}]"#
+        )
     );
     let sent = serving.finish().expect("the request");
     assert_eq!(sent.line, "POST /openai/gpt-image-2.5/flare/edit HTTP/1.1");
@@ -521,3 +516,5 @@ async fn edit_route_bfl_edit_without_a_key_raises_before_the_base_read() {
     );
     assert_eq!(reads(&reader), ["BFL_API_KEY", "BLACK_FOREST_LABS_API_KEY"]);
 }
+
+mod media_providers;

@@ -1,3 +1,6 @@
+use std::sync::Arc;
+
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use chrono::{TimeZone as _, Utc};
@@ -73,7 +76,7 @@ async fn database(rows: &str) -> (PostgresFixture, PostgresScopedReportStore) {
     let manager = Manager::new(fixture.options.url.expose_secret().parse().unwrap(), NoTls);
     let pool = Pool::builder(manager).max_size(1).build().unwrap();
     let store = PostgresScopedReportStore {
-        store: PostgresStore { pool: Some(pool) },
+        stores: RoutedStores::writer_only(Arc::new(PostgresStore { pool: Some(pool) })),
     };
     (fixture, store)
 }
@@ -289,7 +292,7 @@ INSERT INTO "LiteLLM_SpendLogs" (request_id, api_key, spend, total_tokens, "star
 async fn spend_by_team_groups_days_teams_models_and_keys() {
     let (_fixture, store) = database(TEAM_DAILY_ROWS_SQL).await;
     let rows = get_spend_by_team(
-        &store.store,
+        &store.stores.writer,
         &midnight(2024, 1, 1),
         &midnight(2024, 1, 2),
         None,
@@ -330,7 +333,7 @@ async fn spend_by_team_groups_days_teams_models_and_keys() {
 async fn spend_by_team_applies_the_optional_team_filter() {
     let (_fixture, store) = database(TEAM_DAILY_ROWS_SQL).await;
     let rows = get_spend_by_team(
-        &store.store,
+        &store.stores.writer,
         &midnight(2024, 1, 1),
         &midnight(2024, 1, 2),
         Some("team-1"),

@@ -4,6 +4,10 @@ use std::process;
 use betterlite_logging::metrics_cleanup::mark_worker_exit;
 use betterlite_server_management::python_hooks::PythonHooks;
 
+use tokio::sync::Mutex as AsyncMutex;
+
+use crate::background_jobs::ADD_DEPLOYMENT_JOB_ID;
+use crate::job_scheduler::ProxyScheduler;
 use crate::lifespan::error::{LifespanError, StepError};
 use crate::lifespan::ports::ShutdownSteps;
 use crate::lifespan::ports::shutdown_step::ShutdownStep;
@@ -25,6 +29,7 @@ pub struct ShutdownInputs<'steps> {
 pub async fn stop(inputs: ShutdownInputs<'_>, started: Started) -> Result<(), LifespanError> {
     let mut runner = Runner { inputs, started };
     let mut first = runner.sequence().await.err();
+    release_scheduler(runner.started.stop.scheduler.as_deref()).await;
     if let Some(tracing) = runner.started.stop.tracing.take() {
         match tracing.close().await {
             Ok(()) => {}
@@ -40,6 +45,20 @@ pub async fn stop(inputs: ShutdownInputs<'_>, started: Started) -> Result<(), Li
         runner.started.stop.prometheus_directory.as_deref(),
     );
     first.map_or(Ok(()), Err)
+}
+
+// The deployment job owns the sync whose cleanup slot points back to this scheduler.
+pub(super) async fn release_scheduler(scheduler: Option<&AsyncMutex<ProxyScheduler>>) {
+    let Some(live) = scheduler else {
+        return;
+    };
+    let mut jobs = live.lock().await;
+    jobs.shutdown();
+    if jobs.get_job(ADD_DEPLOYMENT_JOB_ID).is_some()
+        && let Err(error) = jobs.remove_job(ADD_DEPLOYMENT_JOB_ID)
+    {
+        tracing::error!("failed to remove the deployment job: {error}");
+    }
 }
 
 struct Runner<'steps> {
@@ -89,9 +108,9 @@ impl Runner<'_> {
     async fn start_steps(&mut self) -> Result<(), LifespanError> {
         let steps = self.inputs.steps;
         if let Some(job) = self.started.stop.model_info.as_mut() {
-            step!(RemoveModelInfoJob => steps.remove_info_job(job, self.started.stop.scheduler.as_mut()));
+            step!(RemoveModelInfoJob => steps.remove_info_job(job, self.started.stop.scheduler.as_deref()));
         }
-        step!(PauseScheduledJobs => steps.pause_scheduled_jobs(self.started.stop.scheduler.as_mut()));
+        step!(PauseScheduledJobs => steps.pause_scheduled_jobs(self.started.stop.scheduler.as_deref()));
         step!(StartShutdown => steps.start_shutdown(&self.started.shutdown));
         step!(WaitForDrain => steps.wait_for_drain(&self.started.shutdown));
         Ok(())
@@ -103,7 +122,7 @@ impl Runner<'_> {
         self.started.tasks.wait().await;
     }
 
-    async fn finish_steps(&mut self, database: bool) -> Result<(), LifespanError> {
+    async fn finish_steps(&self, database: bool) -> Result<(), LifespanError> {
         let steps = self.inputs.steps;
         step!(DrainSpendProducer => steps.drain_spend_producer(self.started.spend_producer.get()));
         if database {
@@ -134,9 +153,9 @@ impl Runner<'_> {
         Ok(())
     }
 
-    async fn database_spend_steps(&mut self) -> Result<(), LifespanError> {
+    async fn database_spend_steps(&self) -> Result<(), LifespanError> {
         let steps = self.inputs.steps;
-        let scheduler = self.started.stop.scheduler.as_mut();
+        let scheduler = self.started.stop.scheduler.as_deref();
         let environment = &self.started.stop.environment;
         step!(StopInFlightJobs => steps.stop_in_flight_jobs(scheduler, environment));
         let runtime = self.started.spend_runtime.get();
@@ -147,8 +166,8 @@ impl Runner<'_> {
 
     async fn shutdown_database(&mut self) -> Result<(), LifespanError> {
         let steps = self.inputs.steps;
-        if let Some(running) = self.started.stop.running.as_mut() {
-            step!(DeregisterHeartbeat => steps.deregister_heartbeat(running));
+        if let Some(heartbeat) = self.started.stop.heartbeat.as_deref() {
+            step!(DeregisterHeartbeat => steps.deregister_heartbeat(heartbeat));
         }
         if let Some(handle) = self.started.database.as_ref() {
             step!(FlushGatewayRequests => steps.flush_gateway_requests(handle, &self.started.gateway_requests));

@@ -1,0 +1,58 @@
+# a default_on guardrail scans a request that names no guardrails, and a NONE action lets the model answer
+name: guardrails-cloud-http-bedrock-default-on
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/gpt-oracle
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: bedrock-check
+      litellm_params:
+        guardrail: bedrock
+        mode: pre_call
+        guardrailIdentifier: gr-oracle
+        guardrailVersion: "1"
+        aws_region_name: us-east-1
+        aws_access_key_id: oracle-access-key
+        aws_secret_access_key: oracle-secret-key
+        aws_bedrock_runtime_endpoint: "{{upstream}}"
+        default_on: true
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-call-id: oracle-call-bedrock-default-on
+  body:
+    model: chat
+    messages:
+      - {role: user, content: Recommend a good book.}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {action: NONE, outputs: [], assessments: []}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-oracle-bedrock-default-on
+      object: chat.completion
+      created: 1700000000
+      model: gpt-oracle-2024
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: Try a classic novel., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 6, completion_tokens: 5, total_tokens: 11}
+compare:
+  headers: [content-type, x-litellm-applied-guardrails]
+  headers_present: []
+  upstream_headers: [content-type]
+  ignore: []

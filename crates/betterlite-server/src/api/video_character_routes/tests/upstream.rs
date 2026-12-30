@@ -60,8 +60,11 @@ model_list:
     if credential == "api_key: null" {
         lookup.insert("AZURE_AD_TOKEN".to_owned(), "ambient".to_owned());
     }
-    let config = ConfigLoader { lookup }.load(&source).unwrap();
-    (application(state_for(&config)), upstream)
+    let loader = ConfigLoader { lookup };
+    let config = loader.load(&source).unwrap();
+    let server = state_for(&config);
+    *server.shared.live_secrets.environment.try_lock().unwrap() = loader.lookup;
+    (application(server), upstream)
 }
 
 pub(super) fn unresolved_gateway(model: &str) -> (Router, Serving) {
@@ -85,8 +88,8 @@ model_list:
     deployment
         .override_base(&format!("http://{}/v1", upstream.address))
         .unwrap();
-    let catalog = Arc::clone(&executor.bundled_catalog);
-    let runtime = shared(catalog, executor.client.clone(), BTreeMap::new()).unwrap();
+    let model_cost = Arc::clone(&executor.model_cost);
+    let runtime = shared(model_cost, executor.client.clone(), BTreeMap::new()).unwrap();
     let state = ServerState::new(&config, Arc::new(executor), Arc::new(runtime));
     (application(Arc::new(state)), upstream)
 }

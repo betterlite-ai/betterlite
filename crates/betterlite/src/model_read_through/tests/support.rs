@@ -29,6 +29,7 @@ use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces, StoredValue};
 use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server::shared_ports::agents::ProxyDbObjects;
+use betterlite_server::state::auth_request_policy::RunningSettings;
 use betterlite_server_base::registry_read_through::RegistryReadThrough;
 use betterlite_server_base::registry_read_through::resyncs::ModelResync;
 use betterlite_server_management::db_row_decrypt::warnings::Warnings;
@@ -63,8 +64,9 @@ use crate::deployment_sync::callbacks::{
     CallbackEntry, CallbackEvent, CallbackList, CallbackLists,
 };
 use crate::deployment_sync::ports::{
-    ConfigParamError, ConfigParams, CredentialRows, DeploymentRouter, DeploymentSyncPorts,
-    GeneralSettingsEffects, ModelRows, NonLlmSync, ReconcileData, RouterBuild, UiSettingsSync,
+    CleanupSchedulerSlot, ConfigParamError, ConfigParams, CredentialRows, DeploymentRouter,
+    DeploymentSyncPorts, GeneralSettingsEffects, LiveCleanupScheduler, ModelRows, NonLlmSync,
+    ReconcileData, RouterBuild, UiSettingsSync,
 };
 use crate::job_scheduler::{BoxFuture, JobFn, JobSpec, SchedulerError, SchedulerState};
 use crate::model_read_through::{DeploymentModelSync, ModelsReadThrough};
@@ -530,6 +532,7 @@ fn overlay_state() -> OverlayState {
     let runtime: Arc<dyn RuntimeSink> = Arc::new(NoopRuntime);
     let config = ProxyConfigState::new(PathBuf::from("/etc/betterlite/config.yaml"), true);
     OverlayState {
+        policy: Arc::new(RunningSettings::from(&config)),
         config: Arc::new(AsyncMutex::new(config)),
         secrets: RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None))),
         runtime,
@@ -542,7 +545,7 @@ fn overlay_state() -> OverlayState {
 fn reconcile_data(environment: Arc<AsyncMutex<BTreeMap<String, String>>>) -> ReconcileData {
     let installer: Arc<dyn PassThroughInstaller> = Arc::new(NoopInstaller);
     let cache: Arc<dyn CacheMaxSize + Send + Sync> = Arc::new(NoopCache);
-    let scheduler: Box<dyn CleanupScheduler + Send> = Box::new(NoopScheduler);
+    let scheduler: LiveCleanupScheduler = Arc::new(AsyncMutex::new(NoopScheduler));
     ReconcileData {
         cipher: Arc::new(cipher()),
         warnings: Arc::new(Warnings::default()),
@@ -550,7 +553,7 @@ fn reconcile_data(environment: Arc<AsyncMutex<BTreeMap<String, String>>>) -> Rec
         secrets: secret_lookup(None),
         installer,
         effects: GeneralSettingsEffects {
-            scheduler: Some(Arc::new(AsyncMutex::new(scheduler))),
+            scheduler: Arc::new(CleanupSchedulerSlot::from(scheduler)),
             cache,
             plugins: Arc::new(PluginRegistry::default()),
             stagger: StaggerSettings::default(),

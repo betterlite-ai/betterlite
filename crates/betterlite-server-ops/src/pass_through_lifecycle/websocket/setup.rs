@@ -5,19 +5,13 @@ use betterlite_auth::auth_request_models::sources::DispatchContext;
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_core::api::request_principal_metadata::Metadata;
 use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
-use betterlite_logging::logging_pre_post::env::{
-    DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
-};
-use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
-use betterlite_logging::logging_privacy::request::Decision;
+use betterlite_logging::logging_pre_post::pre_call::PreCall;
 use betterlite_logging::logging_state::types::Messages;
 use betterlite_logging::logging_state::updates::{CallUpdate, update_environment_variables};
 use betterlite_logging::passthrough_logging_state::usage::PassThroughCallState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_redact::error::RedactionError;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
-use chrono::{DateTime, FixedOffset, Utc};
+use chrono::{DateTime, FixedOffset};
 use http::HeaderMap;
 use indexmap::IndexMap;
 
@@ -27,7 +21,7 @@ use super::failure::SessionFailure;
 use super::session::Session;
 use crate::pass_through_lifecycle::request_prep::errors::{LoggingFailure, PassThroughError};
 use crate::pass_through_lifecycle::request_prep::logging::{
-    LoggingObjectSpec, PassThroughLoggingObject,
+    LoggingObjectSpec, PassThroughLoggingObject, log_pre_call,
 };
 use betterlite_server_guardrails::failure_hook::lift::PASS_THROUGH_CALL_TYPE;
 use betterlite_server_passthrough::pass_through_logging::log_payload::PassthroughLogPayload;
@@ -82,7 +76,7 @@ pub(super) fn setup(
     apply_details(&logging, &details);
     apply_environment(&logging, &kwargs, &start.call_id).map_err(SessionFailure::from)?;
     let call_log = pre_call_of(&call.args.target, &headers);
-    log_pre_call(&logging, &call_log).map_err(SessionFailure::from)?;
+    log_pre_call(&logging, &call_log, &relay.deps.redactor).map_err(SessionFailure::from)?;
     Ok(session_of(start.start_time, headers, logging, kwargs))
 }
 
@@ -178,48 +172,6 @@ fn pre_call_of(target: &str, headers: &IndexMap<String, String>) -> PreCall {
             openai_sdk: None,
             passthrough: IndexMap::new(),
         },
-    }
-}
-
-fn log_pre_call(
-    logging: &PassThroughLoggingObject,
-    call: &PreCall,
-) -> Result<(), PassThroughError> {
-    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(redactor_error)?;
-    let sink = TracingSink;
-    let environment = PrePostEnv {
-        debug: DebugSettings::default(),
-        globals: GlobalFlags::default(),
-        decision: Decision {
-            content: false,
-            key_info: false,
-        },
-        redactor: &redactor,
-        log: &sink,
-        input_callbacks: &[],
-        sentry: None,
-        logger_fn: None,
-        now: Utc::now().fixed_offset(),
-    };
-    let mut failure = None;
-    logging.object.edit(&mut |state| {
-        if let Err(error) = pre_call(state, call, &environment) {
-            failure = Some(error);
-        }
-    });
-    failure.map_or_else(
-        || Ok(()),
-        |source| {
-            Err(PassThroughError::Logging {
-                source: LoggingFailure::PreCall { source },
-            })
-        },
-    )
-}
-
-const fn redactor_error(source: RedactionError) -> PassThroughError {
-    PassThroughError::Logging {
-        source: LoggingFailure::Redactor { source },
     }
 }
 

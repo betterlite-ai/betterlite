@@ -18,6 +18,8 @@ use betterlite_db::migration_recovery::RecoveryError;
 use betterlite_http::health_probe::{HealthTransport, TransportError};
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use betterlite_server::app::admin::roi::RoiSlot;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
 use betterlite_server::server::chat_setup::chat_executor;
 use betterlite_server::server::inputs::StartupOutputs;
@@ -31,7 +33,9 @@ use betterlite_server_ops::worker_options::LaunchPlan;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rust_decimal::Decimal;
+use tokio::sync::Mutex as AsyncMutex;
 
+use crate::background_jobs::ports::WorkerHeartbeat;
 use crate::background_jobs::{BackgroundJobInputs, ModelInfoRefresh, RegisteredJobs};
 use crate::deployment_sync::DeploymentSync;
 use crate::deployment_sync::ports::DatabaseHandle;
@@ -297,7 +301,7 @@ impl LifespanRunner for RecordingRunner {
             shutdown.stop_view_setup().await.unwrap();
             let random = StdRng::seed_from_u64(0_u64);
             let chat = chat_executor(&inputs.config, &inputs.environment, random).unwrap();
-            let mut outputs = StartupOutputs::in_memory().unwrap();
+            let mut outputs = StartupOutputs::in_memory(&chat.model_cost).unwrap();
             outputs.python_hooks = Arc::clone(&inputs.python_hooks);
             let app = ServeApp {
                 config: inputs.config,
@@ -400,7 +404,7 @@ impl StartupSteps for RecordingStartup {
         build_buffer_redis,
         _usage_redis: Option<&'run Arc<RedisCache>>,
         _config: &'run Config,
-        _environment: &'run BTreeMap<String, String>,
+        _secrets: &'run LiveSecrets,
         _factory: &'run Arc<LiveClientFactory>
     );
 
@@ -493,8 +497,8 @@ impl StartupSteps for RecordingStartup {
 
     fn roi_scheduled_sync<'run>(
         &'run self,
-        _database: &'run DatabaseHandle,
-        _config: &'run Config,
+        _scheduler: &'run AsyncMutex<ProxyScheduler>,
+        _roi: Arc<RoiSlot>,
     ) -> StepFuture<'run, ()> {
         self.record_step("RoiScheduledSync")
     }
@@ -520,14 +524,14 @@ impl ShutdownSteps for RecordingShutdown {
     fn remove_info_job<'run>(
         &'run self,
         _job: &'run mut ModelInfoRefresh,
-        _scheduler: Option<&'run mut ProxyScheduler>,
+        _scheduler: Option<&'run AsyncMutex<ProxyScheduler>>,
     ) -> StepFuture<'run, ()> {
         self.record_step("RemoveModelInfoJob")
     }
 
     fn pause_scheduled_jobs<'run>(
         &'run self,
-        _scheduler: Option<&'run mut ProxyScheduler>,
+        _scheduler: Option<&'run AsyncMutex<ProxyScheduler>>,
     ) -> StepFuture<'run, ()> {
         self.record_step("PauseScheduledJobs")
     }
@@ -564,7 +568,7 @@ impl ShutdownSteps for RecordingShutdown {
 
     fn stop_in_flight_jobs<'run>(
         &'run self,
-        _scheduler: Option<&'run mut ProxyScheduler>,
+        _scheduler: Option<&'run AsyncMutex<ProxyScheduler>>,
         _environment: &'run BTreeMap<String, String>,
     ) -> StepFuture<'run, ()> {
         self.record_step("StopInFlightJobs")
@@ -598,7 +602,10 @@ impl ShutdownSteps for RecordingShutdown {
         self.record_step("StopAuthInvalidation")
     }
 
-    fn deregister_heartbeat<'run>(&'run self, _running: &'run mut Running) -> StepFuture<'run, ()> {
+    fn deregister_heartbeat<'run>(
+        &'run self,
+        _heartbeat: &'run dyn WorkerHeartbeat,
+    ) -> StepFuture<'run, ()> {
         self.record_step("DeregisterHeartbeat")
     }
 

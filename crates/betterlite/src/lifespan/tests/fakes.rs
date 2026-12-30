@@ -15,6 +15,8 @@ use betterlite_db::gateway_request_tracking::gateway_request_accumulator::Gatewa
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use betterlite_server::app::admin::roi::RoiSlot;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
 use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::proxy_router::handle::RouterHandle;
@@ -26,9 +28,11 @@ use betterlite_server_management::proxy_request_contracts::coordination_redis::B
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationGeneralSettings;
 use betterlite_server_ops::database_startup::native::Running;
 use rust_decimal::Decimal;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
+use crate::background_jobs::ports::WorkerHeartbeat;
 use crate::background_jobs::{BackgroundJobInputs, ModelInfoRefresh, RegisteredJobs};
 use crate::db_config_overlay::environ::Workers;
 use crate::deployment_sync::DeploymentSync;
@@ -49,7 +53,7 @@ use super::super::ports::{
     AgentGrantMigration, DatabaseSetupInputs, ModelInfoRefreshRequest, ShutdownSteps, StartupSteps,
     StepFuture, StepUnit, TracingSession, UsageRedisInputs,
 };
-use super::handoff_support::{address, address_of};
+use super::handoff_support::{address, address_of, registered_jobs};
 use super::support;
 use super::{Answer, GrantAnswer, Langfuse, Log};
 
@@ -144,6 +148,7 @@ pub(super) struct RecordingStartup {
     pub(super) track_worker_task: bool,
     pub(super) opened_store: Mutex<Option<Arc<PostgresStore>>>,
     pub(super) audit_token: Mutex<Option<CancellationToken>>,
+    pub(super) job_inputs: Mutex<Option<BackgroundJobInputs>>,
     fixtures: Mutex<Vec<PostgresFixture>>,
 }
 
@@ -166,6 +171,7 @@ impl RecordingStartup {
             track_worker_task: false,
             opened_store: Mutex::new(None),
             audit_token: Mutex::new(None),
+            job_inputs: Mutex::new(None),
             fixtures: Mutex::new(Vec::new()),
         }
     }
@@ -385,7 +391,7 @@ impl StartupSteps for RecordingStartup {
         &'run self,
         _usage_redis: Option<&'run Arc<RedisCache>>,
         _config: &'run Config,
-        _environment: &'run BTreeMap<String, String>,
+        _secrets: &'run LiveSecrets,
         factory: &'run Arc<LiveClientFactory>,
     ) -> StepFuture<'run, Option<Arc<RedisCache>>> {
         self.point("build_buffer_redis factory", address(factory));
@@ -450,23 +456,12 @@ impl StartupSteps for RecordingStartup {
         self.log_step(StartupStep::WarmSpend)
     }
 
-    fn register_jobs(
-        &self,
-        _inputs: BackgroundJobInputs,
-    ) -> BoxFuture<'_, Result<RegisteredJobs, StepError>> {
-        Box::pin(async {
-            Err(StepError::new(
-                "register_jobs",
-                io::Error::other("background job inputs are not built yet"),
-            ))
-        })
-    }
-
-    fn background_jobs(&self) -> StepFuture<'_, Option<RegisteredJobs>> {
+    fn register_jobs(&self, inputs: BackgroundJobInputs) -> StepFuture<'_, RegisteredJobs> {
         let logged = self.log_step(StartupStep::BackgroundJobs);
         Box::pin(async move {
             logged.await?;
-            Ok(None)
+            *self.job_inputs.lock().unwrap() = Some(inputs);
+            Ok(registered_jobs())
         })
     }
 
@@ -513,9 +508,10 @@ impl StartupSteps for RecordingStartup {
 
     fn roi_scheduled_sync<'run>(
         &'run self,
-        _database: &'run DatabaseHandle,
-        _config: &'run Config,
+        _scheduler: &'run AsyncMutex<ProxyScheduler>,
+        roi: Arc<RoiSlot>,
     ) -> BoxFuture<'run, Result<(), StepError>> {
+        self.point("roi_scheduled_sync roi", address(&roi));
         self.log_step(StartupStep::RoiScheduledSync)
     }
 
@@ -572,14 +568,14 @@ impl ShutdownSteps for RecordingShutdown {
     fn remove_info_job<'run>(
         &'run self,
         _job: &'run mut ModelInfoRefresh,
-        _scheduler: Option<&'run mut ProxyScheduler>,
+        _scheduler: Option<&'run AsyncMutex<ProxyScheduler>>,
     ) -> BoxFuture<'run, Result<(), StepError>> {
         self.trace_step(ShutdownStep::RemoveModelInfoJob, async {})
     }
 
     fn pause_scheduled_jobs<'run>(
         &'run self,
-        _scheduler: Option<&'run mut ProxyScheduler>,
+        _scheduler: Option<&'run AsyncMutex<ProxyScheduler>>,
     ) -> BoxFuture<'run, Result<(), StepError>> {
         self.trace_step(ShutdownStep::PauseScheduledJobs, async {})
     }
@@ -634,7 +630,7 @@ impl ShutdownSteps for RecordingShutdown {
 
     fn stop_in_flight_jobs<'run>(
         &'run self,
-        _scheduler: Option<&'run mut ProxyScheduler>,
+        _scheduler: Option<&'run AsyncMutex<ProxyScheduler>>,
         _environment: &'run BTreeMap<String, String>,
     ) -> BoxFuture<'run, Result<(), StepError>> {
         self.trace_step(ShutdownStep::StopInFlightJobs, async {})
@@ -674,8 +670,11 @@ impl ShutdownSteps for RecordingShutdown {
         })
     }
 
-    fn deregister_heartbeat<'run>(&'run self, running: &'run mut Running) -> StepUnit<'run> {
-        self.trace_step(ShutdownStep::DeregisterHeartbeat, running.stop_heartbeat())
+    fn deregister_heartbeat<'run>(
+        &'run self,
+        heartbeat: &'run dyn WorkerHeartbeat,
+    ) -> StepUnit<'run> {
+        self.trace_step(ShutdownStep::DeregisterHeartbeat, heartbeat.deregister())
     }
 
     fn flush_gateway_requests<'run>(

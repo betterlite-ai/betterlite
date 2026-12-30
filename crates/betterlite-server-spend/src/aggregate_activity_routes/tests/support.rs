@@ -22,6 +22,7 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::daily_activity_contracts::{DailyActivityScope, DailyActivityScopeInput};
 use betterlite_db::daily_activity_repository::DailyActivityRepositoryError;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
@@ -40,7 +41,7 @@ use tracing_subscriber::fmt::MakeWriter;
 use crate::aggregate_activity_routes::routes;
 use crate::aggregate_activity_routes::state::{ActivityReports, AggregateActivityState};
 use crate::daily_activity::rollups::EntityMetadata;
-use crate::daily_activity_entities::testing::user_lookup;
+use crate::daily_activity_entities::testing::{DisabledAgents, user_lookup};
 use crate::daily_activity_scopes::resolvers::Entity;
 
 pub(super) const RANGE: &str = "start_date=2026-09-01&end_date=2026-09-02";
@@ -197,7 +198,7 @@ fn empty_page() -> DailySpendPage {
 }
 
 fn aggregate_state(
-    database: Option<Arc<PostgresStore>>,
+    database: Option<RoutedStores>,
     reports: &Arc<FakeReports>,
 ) -> AggregateActivityState {
     let reporter: Arc<dyn ActivityReports> = Arc::<FakeReports>::clone(reports);
@@ -206,7 +207,11 @@ fn aggregate_state(
 }
 
 pub(super) fn app(entity: Entity, reports: &Arc<FakeReports>) -> Router {
-    routes(entity, aggregate_state(None, reports))
+    routes(
+        entity,
+        aggregate_state(None, reports),
+        Arc::new(DisabledAgents),
+    )
 }
 
 pub(super) fn merged_app(reports: &Arc<FakeReports>) -> Router {
@@ -219,7 +224,11 @@ pub(super) fn merged_app(reports: &Arc<FakeReports>) -> Router {
         Entity::Customer,
         Entity::Agent,
     ] {
-        router = router.merge(routes(entity, aggregate_state(None, reports)));
+        router = router.merge(routes(
+            entity,
+            aggregate_state(None, reports),
+            Arc::new(DisabledAgents),
+        ));
     }
     router
 }
@@ -229,13 +238,21 @@ pub(super) fn database_app(
     store: Arc<PostgresStore>,
     reports: &Arc<FakeReports>,
 ) -> Router {
-    routes(entity, aggregate_state(Some(store), reports))
+    routes(
+        entity,
+        aggregate_state(Some(RoutedStores::writer_only(store)), reports),
+        Arc::new(DisabledAgents),
+    )
 }
 
 // production's dependency order: no reporter means the database handle is checked before any parameter
 pub(super) fn app_without_database(entity: Entity) -> Router {
     let lookup = Arc::new(user_lookup().unwrap());
-    routes(entity, AggregateActivityState::new(None, Some(lookup)))
+    routes(
+        entity,
+        AggregateActivityState::new(None, Some(lookup)),
+        Arc::new(DisabledAgents),
+    )
 }
 
 pub(super) struct Reply {

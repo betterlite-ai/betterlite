@@ -55,7 +55,7 @@ fn attachment_impact(
     state: &ServerState,
     routes: &GuardrailRouteState,
 ) -> Option<AttachmentImpact> {
-    let store = &routes.policies.as_ref()?.client.store;
+    let store = &routes.policies.as_ref()?.client.stores.writer;
     let pool = store.pool.as_ref()?;
     let configured = state.shared.environment.get(ROW_LIMIT).map(String::as_str);
     let row_limit = row_limit_from_env(configured)
@@ -155,7 +155,8 @@ pub fn mount(
 pub fn start(state: &Arc<ServerState>) -> Ready<()> {
     let classes = &state.shared.guardrails.classes;
     let bare = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new()));
-    match (router_embedder(state), bare) {
+    let inputs = (router_embedder(state), bare);
+    match inputs {
         (Ok(router), Ok(caller)) => {
             let embedder: Arc<dyn GuardEmbedder> = Arc::new(RouterGuardEmbedder { router, caller });
             if classes.embedder().set(embedder).is_err() {

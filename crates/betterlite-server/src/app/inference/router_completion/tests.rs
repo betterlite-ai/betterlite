@@ -4,8 +4,10 @@ pub(crate) mod applied_checks;
 mod budget_selection;
 pub(crate) mod check_loggers;
 mod compaction;
-mod cooldown_selection;
+pub(crate) mod cooldown_selection;
+mod fallback_errors;
 mod runtime_settings;
+pub(crate) mod startup;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -41,15 +43,11 @@ use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_sdk::router_completion::ports::Routing as _;
 use betterlite_sdk::router_completion::types::{AsyncAnswer, RouterStream, Selection};
 use betterlite_tokenizer::count::request::{Message, MessageContent};
-use rand::SeedableRng as _;
-use rand::rngs::StdRng;
 use tokio::task::yield_now;
 
 use super::inputs::Inputs;
-use super::{RouterPortError, assemble_with_targets, router_completion};
+use super::{RouterPortError, assemble_with_targets, proxy_seam, router_completion};
 use crate::routing::retry_policy;
-use crate::server::chat_setup::chat_executor;
-use crate::server::shared_state::shared;
 use crate::state::ServerState;
 
 const BASE_CONFIG: &str = "model_list:\n  - model_name: chat\n    model_info:\n      id: dep-one\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\n      weight: 1\n  - model_name: chat\n    model_info:\n      id: dep-two\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\n      weight: 0\nrouter_settings:\n  routing_strategy: simple-shuffle\n";
@@ -116,16 +114,7 @@ fn server_state(source: &str, variables: &BTreeMap<String, String>) -> ServerSta
     }
     .load(source)
     .unwrap();
-    let executor = chat_executor(&config, variables, StdRng::seed_from_u64(5)).unwrap();
-    let memory = shared(
-        Arc::clone(&executor.bundled_catalog),
-        executor.client.clone(),
-        variables.clone(),
-    )
-    .unwrap();
-    let state = ServerState::new(&config, Arc::new(executor), Arc::new(memory));
-    assert!(state.token_limits.is_some(), "the routing runtime builds");
-    state
+    startup::loaded_state(&config, variables)
 }
 
 pub(crate) fn state_from(source: &str, variables: &BTreeMap<String, String>) -> Arc<ServerState> {
@@ -248,13 +237,14 @@ impl StandIn {
 }
 
 fn assembled(state: &Arc<ServerState>, target: &Arc<StandIn>) -> RouterCompletion {
-    let runtime = state.token_limits.as_ref().unwrap();
+    let seam = proxy_seam(state).unwrap();
     let async_stand_in = Arc::clone(target);
     let sync_stand_in = Arc::clone(target);
     let async_target: Arc<dyn CallTarget> = async_stand_in;
     let sync_target: Arc<dyn CallTarget> = sync_stand_in;
-    assemble_with_targets(state, runtime, async_target, sync_target)
+    assemble_with_targets(state, &seam, async_target, sync_target)
         .unwrap()
+        .assembled
         .completion
 }
 
@@ -611,8 +601,8 @@ async fn rich_router_settings_reach_the_completion() {
 fn routing_config_wires_the_configured_inputs() {
     let state = rich_state();
     let runtime = state.token_limits.as_ref().unwrap();
-    let inputs = Inputs::load(&state).unwrap();
-    let config = inputs.routing_config(state.as_ref(), runtime).unwrap();
+    let inputs = Inputs::load(&state, &proxy_seam(&state).unwrap()).unwrap();
+    let config = inputs.routing_config(&state.config, runtime).unwrap();
     assert!(Arc::ptr_eq(&config.services, &inputs.services));
     assert!(Arc::ptr_eq(&config.limits, &inputs.limits));
     assert!(Arc::ptr_eq(&config.params, &inputs.params));
@@ -635,8 +625,8 @@ fn routing_config_wires_the_configured_inputs() {
 #[test]
 fn fallbacks_config_wires_retry_and_timeouts() {
     let state = rich_state();
-    let inputs = Inputs::load(&state).unwrap();
-    let config = inputs.fallbacks_config(&state);
+    let inputs = Inputs::load(&state, &proxy_seam(&state).unwrap()).unwrap();
+    let config = inputs.fallbacks_config(&state, &state.config);
     let retries = retry_policy::resolve(&state.config.sections.retry_policy);
     assert_eq!(config.policies, retries.policies);
     assert_eq!(config.num_retries, retries.num_retries);
@@ -650,6 +640,7 @@ fn fallbacks_config_wires_retry_and_timeouts() {
         config.timeouts,
         RouterTimeouts {
             timeout: TimeoutSeconds(30.0_f64),
+            explicitly_set: true,
             stream_timeout: Some(TimeoutSeconds(20.0_f64)),
             request_timeout: None,
             default_stream_timeout: Some(TimeoutSeconds(9.0_f64)),
@@ -660,11 +651,11 @@ fn fallbacks_config_wires_retry_and_timeouts() {
 #[test]
 fn clients_and_scheduler_configs_share_their_inputs() {
     let state = rich_state();
-    let inputs = Inputs::load(&state).unwrap();
-    let clients = Inputs::clients_config(state.as_ref());
+    let inputs = Inputs::load(&state, &proxy_seam(&state).unwrap()).unwrap();
+    let clients = Inputs::clients_config(&state.config);
     assert_eq!(clients.default_max_parallel_requests, Some(4));
     let scheduler = inputs.scheduler_config();
-    assert_eq!(scheduler.timeouts, inputs.timeouts);
+    assert_eq!(scheduler.timeouts, inputs.timeouts.router);
     let expected = inputs.scheduler.as_ref().expect("the queue builds");
     let kept = scheduler.scheduler.as_ref().expect("the queue is wired");
     assert!(Arc::ptr_eq(kept, expected));
@@ -674,26 +665,27 @@ fn clients_and_scheduler_configs_share_their_inputs() {
 fn base_config_inputs_take_the_defaults() {
     let state = base_state();
     let runtime = state.token_limits.as_ref().unwrap();
-    let inputs = Inputs::load(&state).unwrap();
-    let routing = inputs.routing_config(state.as_ref(), runtime).unwrap();
+    let inputs = Inputs::load(&state, &proxy_seam(&state).unwrap()).unwrap();
+    let routing = inputs.routing_config(&state.config, runtime).unwrap();
     assert_eq!(routing.strategy, RoutingStrategy::SimpleShuffle);
     assert!(!routing.enable_pre_call_checks);
     assert!(!routing.drop_params);
     assert_eq!(routing.cooldown_time, Seconds(5.0_f64));
     assert_eq!(routing.content_policy_fallbacks, Json::Null);
     assert!(routing.fallback_groups.is_empty());
-    let fallbacks = inputs.fallbacks_config(&state);
+    let fallbacks = inputs.fallbacks_config(&state, &state.config);
     assert_eq!(fallbacks.max_fallbacks, 5);
     assert_eq!(
         fallbacks.timeouts,
         RouterTimeouts {
             timeout: TimeoutSeconds(6000.0_f64),
+            explicitly_set: false,
             stream_timeout: None,
             request_timeout: None,
             default_stream_timeout: None,
         }
     );
-    let clients = Inputs::clients_config(state.as_ref());
+    let clients = Inputs::clients_config(&state.config);
     assert_eq!(clients.default_max_parallel_requests, None);
 }
 
@@ -734,8 +726,8 @@ async fn count_for(
     request: &RequestMap,
 ) -> Vec<Vec<Message>> {
     let runtime = state.token_limits.as_ref().unwrap();
-    let inputs = Inputs::load(state).unwrap();
-    let mut config = inputs.routing_config(state.as_ref(), runtime).unwrap();
+    let inputs = Inputs::load(state, &proxy_seam(state).unwrap()).unwrap();
+    let mut config = inputs.routing_config(&state.config, runtime).unwrap();
     let limits: Arc<dyn TokenLimits + Send + Sync> = Arc::new(Window);
     config.limits = limits;
     let counter = Arc::new(Recorded::default());
@@ -779,8 +771,8 @@ fn cached_weather_call() -> CacheValue {
 
 fn store_tool_call(state: &Arc<ServerState>, caller: Option<&UserAPIKeyAuth>) {
     let runtime = state.token_limits.as_ref().unwrap();
-    let inputs = Inputs::load(state).unwrap();
-    let config = inputs.routing_config(state.as_ref(), runtime).unwrap();
+    let inputs = Inputs::load(state, &proxy_seam(state).unwrap()).unwrap();
+    let config = inputs.routing_config(&state.config, runtime).unwrap();
     let view = ToolCallViews::view(config.tool_calls.as_ref(), caller);
     view.set("c1", cached_weather_call(), Ttl::Absent);
 }
@@ -848,8 +840,8 @@ async fn master_key_state_keeps_unidentified_tool_calls_unshared() {
 
 fn routing_adapter(state: &Arc<ServerState>) -> RoutingAdapter {
     let runtime = state.token_limits.as_ref().unwrap();
-    let inputs = Inputs::load(state).unwrap();
-    let config = inputs.routing_config(state.as_ref(), runtime).unwrap();
+    let inputs = Inputs::load(state, &proxy_seam(state).unwrap()).unwrap();
+    let config = inputs.routing_config(&state.config, runtime).unwrap();
     let router_handle = Arc::clone(&state.shared.router);
     let source: Arc<dyn RouterSource> = router_handle;
     RoutingAdapter {
@@ -910,7 +902,9 @@ async fn rate_limited_deployment_is_cooled_and_the_retry_answers_from_the_other(
         ]
     );
     let ids = vec![String::from("dep-one"), String::from("dep-two")];
-    let services = Inputs::load(&state).unwrap().services;
+    let services = Inputs::load(&state, &proxy_seam(&state).unwrap())
+        .unwrap()
+        .services;
     assert_eq!(
         services.cooling_deployments(&ids).await,
         vec![String::from("dep-one")]

@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use arc_swap::ArcSwap;
 use async_trait::async_trait;
 use betterlite_context::local_ttl_cache::{CacheValue, LocalTtlCache};
 use indexmap::IndexMap;
@@ -250,7 +251,7 @@ fn harness_with(
                 queue: Arc::default(),
                 flush_lock: Arc::default(),
             },
-            windows,
+            windows: ArcSwap::from_pointee(windows),
             sync: Mutex::new(JoinSet::new()),
             flushes: TaskTracker::new(),
         }),

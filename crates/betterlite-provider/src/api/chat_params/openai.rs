@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use betterlite_bedrock::model_name_normalizers::name_normalizers;
-use betterlite_models::entry::ModelFields;
+use betterlite_models::capabilities::CapabilityFields;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::lookup::capabilities::{CapabilityFlag, CapabilityView};
 use betterlite_models::model_catalog_keys::{
@@ -84,12 +84,12 @@ fn capabilities(
 }
 
 pub(super) fn entry_capabilities(
-    matched: Option<&ModelFields>,
-    bare: Option<&ModelFields>,
+    matched: Option<&CapabilityFields>,
+    bare: Option<&CapabilityFields>,
 ) -> BTreeSet<OpenAiCapability> {
     let mut capabilities = BTreeSet::new();
-    let matched_view = matched.map(|fields| CapabilityView::from_fields(&fields.capabilities));
-    let bare_view = bare.map(|fields| CapabilityView::from_fields(&fields.capabilities));
+    let matched_view = matched.map(CapabilityView::from_fields);
+    let bare_view = bare.map(CapabilityView::from_fields);
     let flags = matched_view
         .unwrap_or_default()
         .or(bare_view.unwrap_or_default());
@@ -108,16 +108,13 @@ pub(super) fn entry_capabilities(
             capabilities.insert(capability);
         }
     }
-    let matched_parallel =
-        matched.and_then(|fields| fields.capabilities.tooling.supports_parallel_calls);
-    let bare_parallel = bare.and_then(|fields| fields.capabilities.tooling.supports_parallel_calls);
+    let matched_parallel = matched.and_then(|fields| fields.tooling.supports_parallel_calls);
+    let bare_parallel = bare.and_then(|fields| fields.tooling.supports_parallel_calls);
     if matched_parallel.or(bare_parallel) == Some(true) {
         capabilities.insert(OpenAiCapability::ParallelToolCalls);
     }
-    let matched_none =
-        matched.and_then(|fields| fields.capabilities.reasoning.supports_none_reasoning_effort);
-    let bare_none =
-        bare.and_then(|fields| fields.capabilities.reasoning.supports_none_reasoning_effort);
+    let matched_none = matched.and_then(|fields| fields.reasoning.supports_none_reasoning_effort);
+    let bare_none = bare.and_then(|fields| fields.reasoning.supports_none_reasoning_effort);
     if matched_none.or(bare_none) == Some(true) {
         capabilities.insert(OpenAiCapability::NoneReasoningEffort);
     }
@@ -130,7 +127,7 @@ pub(super) fn capability_entries(
     model: &str,
     names: &PotentialModelNames,
     provider: Option<&str>,
-) -> (Option<ModelFields>, Option<ModelFields>) {
+) -> (Option<CapabilityFields>, Option<CapabilityFields>) {
     let mut keys = ModelCostKeys::default();
     let ladder = [
         &names.combined_model_name,
@@ -146,13 +143,13 @@ pub(super) fn capability_entries(
         if !provider_matches(raw, provider) {
             return None;
         }
-        ModelFields::parse(raw).ok().map(|parsed| parsed.0)
+        // Registered entries can have null metadata lists alongside valid capability flags.
+        serde_json::from_str(raw.get()).ok()
     });
     let bare = keys
         .get_model_cost_key(entries, &names.split_model)
         .and_then(|key| entries.get(&key))
-        .and_then(|raw| ModelFields::parse(raw).ok())
-        .map(|parsed| parsed.0);
+        .and_then(|raw| serde_json::from_str(raw.get()).ok());
     (matched, bare)
 }
 

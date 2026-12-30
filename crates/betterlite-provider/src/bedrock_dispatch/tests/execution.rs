@@ -266,7 +266,8 @@ model_list:
     );
 }
 
-pub(super) fn prepare(inputs: &Deployment, stream: bool) -> PreparedRequest {
+// the one chat request every prepare here sends, its extra_headers and dropped top_k included
+pub(super) fn chat_operation(inputs: &Deployment, stream: bool) -> OperationRequest {
     let source = br#"{"model":"client","messages":[{"role":"user","content":"hello"}],"additional_drop_params":["top_k"],"top_k":3,"max_tokens":5}"#;
     let mut request = ChatRequest::parse(source).unwrap();
     request.passthrough.insert(
@@ -278,13 +279,16 @@ pub(super) fn prepare(inputs: &Deployment, stream: bool) -> PreparedRequest {
         model: inputs.model.clone(),
         control: ControlOptions::default(),
     });
-    let operation = if stream {
+    if stream {
         OperationRequest::Stream(chat)
     } else {
         OperationRequest::Chat(chat)
-    };
+    }
+}
+
+pub(super) fn prepare(inputs: &Deployment, stream: bool) -> PreparedRequest {
     BedrockChat::Runtime
-        .prepare(&operation, inputs, &catalog())
+        .prepare(&chat_operation(inputs, stream), inputs, &catalog())
         .unwrap()
 }
 

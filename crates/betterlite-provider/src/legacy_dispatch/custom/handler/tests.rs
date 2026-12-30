@@ -38,6 +38,7 @@ fn deployment(legacy: Option<LegacyInputs>) -> Deployment {
         self_hosted: None,
         subscription: None,
         model_id: Some(String::from("handler-id")),
+        aws_environment: None,
     }
 }
 

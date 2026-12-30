@@ -2,14 +2,24 @@ mod tests;
 
 use std::sync::Arc;
 
+use betterlite_mcp::config_loader::ports::InstructionsCache;
 use betterlite_server_mcp::mcp::startup_diagnostics::check_separator;
 
 use crate::app::mcp::core::McpCore;
+use crate::app::mcp::core::health::McpHealth;
+use crate::app::mcp::identity::McpIdentity;
+use crate::app::mcp::oauth_flows::McpOauth;
+use crate::app::mcp::tokens::McpTokens;
+use crate::app::mcp::upstream::{McpUpstream, UpstreamBuildError};
 use crate::state::ServerState;
 
 // LiteLLM's MCP module globals: one value per process that the keyed routes, the public routes and start all read
 pub struct McpState {
     pub core: McpCore,
+    pub identity: McpIdentity,
+    pub tokens: McpTokens,
+    pub oauth: McpOauth,
+    pub upstream: Result<Arc<McpUpstream>, Arc<UpstreamBuildError>>,
 }
 
 impl McpState {
@@ -25,8 +35,28 @@ impl McpState {
 
     fn build(state: &Arc<ServerState>) -> Self {
         let core = McpCore::build(&state.config, &state.shared);
+        let instructions: Arc<dyn InstructionsCache> = Arc::<McpHealth>::clone(&core.health);
+        if let Err(error) = core.registry.instructions.cache.set(instructions) {
+            tracing::error!(%error, "MCP registry already has an instructions cache");
+        }
         // LiteLLM probes the separator at import time, so an invalid one warns once per process
         check_separator(&core.settings.prefix_separator);
-        Self { core }
+        let identity = McpIdentity::build(&core, &state.config, &state.shared);
+        identity.gateway.bind(state);
+        let tokens = McpTokens::build(&core, &identity, &state.shared);
+        let oauth = McpOauth::build(&core, &identity, &tokens, &state.config, &state.shared);
+        if oauth.route_auth.state.set(Arc::downgrade(state)).is_err() {
+            tracing::error!("MCP OAuth authentication already bound");
+        }
+        let upstream = McpUpstream::build(&core, &tokens, state)
+            .map(Arc::new)
+            .map_err(Arc::new);
+        Self {
+            core,
+            identity,
+            tokens,
+            oauth,
+            upstream,
+        }
     }
 }

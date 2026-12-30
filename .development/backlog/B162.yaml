@@ -1,7 +1,7 @@
 id: B162
 milestone: M12 python
 title: Python Router catalog and settings methods
-status: todo
+status: done
 depends_on: [B8356, B6022, B9711, B844, B845, B846, B847, B368, B016, B8584, B5659, B364, B395, B350, B323]
 file: tasks/B162-python-router-catalog.yaml
 covers:
@@ -9,7 +9,7 @@ covers:
   - "litellm/types/router.py"
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4826

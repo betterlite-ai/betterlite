@@ -88,7 +88,7 @@ fn times() -> CallTimes {
 }
 
 // a logging object whose callbacks took the given time
-fn logging(callback_ms: f64) -> LoggingHandle {
+pub(crate) fn logging(callback_ms: f64) -> LoggingHandle {
     let init = LoggingInit {
         model: "gpt-4o".to_owned(),
         call_type: "acompletion".to_owned(),

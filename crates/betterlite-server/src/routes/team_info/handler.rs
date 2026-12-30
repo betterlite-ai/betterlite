@@ -151,10 +151,10 @@ async fn run(
         },
         TeamAccess::from,
     );
-    let database = state.store.as_deref().map(|store| PostgresTeamInfoStore {
-        store,
-        availability: &state.availability,
-    });
+    let database = state
+        .stores
+        .as_ref()
+        .map(|stores| PostgresTeamInfoStore { stores });
     let zones = TimeZoneDatabase::from_env();
     let durations = ZoneDurations { database: &zones };
     let runtime = BudgetRuntime {

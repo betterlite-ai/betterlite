@@ -1,0 +1,25 @@
+kind: http_scenario
+name: claude-gateway-oauth-device-authorization
+config: |
+  general_settings:
+    master_key: sk-gateway-oracle
+    enable_claude_code_gateway: true
+    allow_cli_sso_verification_uri_complete: true
+env:
+  PROXY_BASE_URL: https://proxy.example/edge
+steps:
+  - name: device-authorization
+    request: {method: POST, path: /claude_code_gateway/oauth/device_authorization}
+    capture:
+      - {name: device, pointer: /body/device_code, secret: true}
+      - {name: user, pointer: /body/user_code, secret: true}
+      - {name: verification, pointer: /body/verification_uri}
+      - {name: complete, pointer: /body/verification_uri_complete, secret: true}
+    compare:
+      body: whole
+      headers: [content-type]
+      ignore:
+        - {pointer: /device_code, why: Each proxy generates its own login ID and polling secret.}
+        - {pointer: /user_code, why: Each proxy generates an independent confirmation code.}
+        - {pointer: /verification_uri, why: The link embeds the random login ID.}
+        - {pointer: /verification_uri_complete, why: This opt-in link embeds both the handle and the confirmation code.}

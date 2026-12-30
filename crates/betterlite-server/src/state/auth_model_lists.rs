@@ -1,38 +1,65 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::future::ready;
+use std::slice;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_auth::auth_model_lists::complete_list::ListingRequest;
 use betterlite_auth::auth_model_lists::listing::ListingService;
 use betterlite_auth::auth_model_lists::parameters::ModelParameters;
-use betterlite_auth::auth_model_lists::providers::{ProviderModels, provider_list};
-use betterlite_auth::auth_model_lists::wildcard::WildcardError;
+use betterlite_auth::auth_model_lists::providers::provider_list;
+use betterlite_auth::auth_model_lists::wildcard::{DeploymentLookup, WildcardError};
 use betterlite_config::types::Config;
-use betterlite_models::available_models::cache::AvailableModelsCache;
+use betterlite_models::available_models::cache::{AvailableModelsCache, CacheError};
 use betterlite_models::available_models::environment::EnvironmentSnapshot;
+use betterlite_models::available_models::listing::{ListingCredentials, ModelListing as _};
 use betterlite_models::available_models::parameters::LiteLlmParams;
 use betterlite_models::available_models::{EnumerationRequest, get_valid_models};
 use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_models::provider_metadata_factory::selection::select;
 use betterlite_models::provider_model_sets::ProviderModelSets;
-use secrecy::{ExposeSecret as _, SecretString};
+use betterlite_models::source::derived::CatalogDerived;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
+use futures_util::FutureExt as _;
+use secrecy::ExposeSecret as _;
+use tokio::time::Instant;
+use tokio_util::task::TaskTracker;
 
+use crate::model_list::discovery::fetch::{CachedEndpoint, Fetch, ListingError};
+use crate::model_list::discovery::{Execution, Flights, Listing};
+use crate::proxy_router::handle::RouterHandle;
 use crate::state::shared::Shared;
 
-use self::endpoint::ProviderEndpointListing;
+use self::deployments::{RouterListing, available_parameters};
+use self::endpoint::{EndpointCall, ProviderEndpointListing, ollama_catalog};
 
+pub(crate) mod deployments;
 mod endpoint;
 mod tests;
 
 pub struct Slot {
     pub(crate) service: ListingService,
+    router: Arc<RouterHandle>,
+    // the one models_by_provider of the process, which the model_info_v1 listing reads too
+    pub(crate) sets: Arc<ProviderSets>,
     // the one provider listing of the process, which /model_group/info expands its wildcards through too
     pub(crate) providers: Arc<CatalogModels>,
 }
 impl Slot {
     #[must_use]
     pub fn new(config: &Config, shared: &Shared) -> Self {
+        let sets = Arc::new(ProviderSets {
+            model_cost: Arc::clone(&shared.model_cost),
+            listings: CatalogDerived::default(),
+        });
         Self {
             service: ListingService::from_config(config),
-            providers: Arc::new(CatalogModels::from_config(config, shared)),
+            router: Arc::clone(&shared.router),
+            providers: Arc::new(CatalogModels::from_config(
+                config,
+                shared,
+                Arc::clone(&sets),
+            )),
+            sets,
         }
     }
 
@@ -40,51 +67,125 @@ impl Slot {
         &self,
         request: &ListingRequest<'_>,
     ) -> Result<Vec<String>, WildcardError> {
-        self.service
-            .authorized_models(request, &*self.providers, None)
+        let listing = RouterListing::current(&self.router);
+        let deployments = listing
+            .as_ref()
+            .map(|router| -> &dyn DeploymentLookup { router });
+        let providers = Listing::from(&self.providers);
+        // Inline discovery never waits for a permit or another caller.
+        providers
+            .expand(Execution::Inline, || {
+                ready(
+                    self.service
+                        .authorized_models(request, &providers, deployments),
+                )
+            })
+            .now_or_never()
+            .unwrap_or(Err(WildcardError::Lookup))
     }
 }
+
+// what one listing reads: add_known_models grows the sets on each swap, and the ollama names come from the map itself
+pub(crate) struct ProviderListings {
+    sets: ProviderModelSets,
+    pub(crate) models_by_provider: BTreeMap<ProviderId, Vec<String>>,
+    ollama: Vec<String>,
+}
+
+// the store and the listings grown over each snapshot it held; a reader loads once and calls grown_listings through get
+pub(crate) struct ProviderSets {
+    pub(crate) model_cost: Arc<CatalogStore>,
+    pub(crate) listings: CatalogDerived<ProviderListings>,
+}
+
 pub(crate) struct CatalogModels {
-    models_by_provider: BTreeMap<ProviderId, Vec<String>>,
+    sets: Arc<ProviderSets>,
     provider_list: Vec<ProviderId>,
     environment: EnvironmentSnapshot,
     check_provider_endpoint: bool,
     endpoint: ProviderEndpointListing,
+    cache: Mutex<AvailableModelsCache>,
+    clock: Arc<dyn Fn() -> f64 + Send + Sync>,
+    pub(crate) flights: Flights,
+    pub(crate) tasks: TaskTracker,
 }
 impl CatalogModels {
-    fn from_config(config: &Config, shared: &Shared) -> Self {
-        let mut sets = ProviderModelSets::default();
-        sets.add_known_models(&shared.bundled_catalog);
+    fn from_config(config: &Config, shared: &Shared, sets: Arc<ProviderSets>) -> Self {
+        let started = Instant::now();
+        let clock: Arc<dyn Fn() -> f64 + Send + Sync> =
+            Arc::new(move || started.elapsed().as_secs_f64());
         Self {
-            models_by_provider: sets
-                .models_by_provider
-                .iter()
-                .filter_map(|(name, models)| {
-                    let provider = name.parse::<ProviderId>().ok()?;
-                    Some((provider, models.iter().cloned().collect()))
-                })
-                .collect(),
+            sets,
             provider_list: provider_list(),
             environment: EnvironmentSnapshot::from(&environment_variables(config)),
             check_provider_endpoint: config.sections.available_models.check_provider_endpoint,
             endpoint: ProviderEndpointListing::new(config, shared),
+            cache: Mutex::new(AvailableModelsCache::with_clock(Arc::clone(&clock))),
+            clock,
+            flights: Flights::default(),
+            // Shared's audit spawner holds the server tracker drained before the HTTP client shuts down.
+            tasks: shared
+                .audit
+                .tasks
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
         }
     }
-}
-impl ProviderModels for CatalogModels {
-    fn valid_models(
+
+    pub(crate) fn fetch(&self, fetch: &Fetch) -> Result<Vec<String>, ListingError> {
+        // Another owner may have populated the cache while this caller waited for a worker.
+        let provider = fetch.provider;
+        let params = &fetch.cache_params;
+        if let Some(models) = self.lookup(provider, params)? {
+            return Ok(models);
+        }
+        let adapter = select(None, provider).ok_or(ListingError::MissingAdapter)?;
+        let credentials = ListingCredentials {
+            api_key: fetch.api_key.as_ref(),
+            api_base: params.api_base.as_deref(),
+        };
+        let endpoint = EndpointCall {
+            endpoint: &self.endpoint,
+            ollama_catalog: &fetch.listings.ollama,
+        };
+        let models = endpoint.get_models(&adapter, credentials)?;
+        self.cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .set(provider, Some(params), &models)?;
+        Ok(models)
+    }
+
+    pub(crate) fn lookup(
+        &self,
+        provider: ProviderId,
+        params: &LiteLlmParams,
+    ) -> Result<Option<Vec<String>>, CacheError> {
+        self.cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(Some(provider), Some(params), &self.environment)
+    }
+
+    pub(crate) fn models(
         &self,
         provider: Option<&str>,
         parameters: Option<&ModelParameters>,
+        queue: &Listing<'_>,
     ) -> Option<Vec<String>> {
-        if let Some(requested) = provider
-            && !self
-                .models_by_provider
-                .keys()
-                .any(|known| known.to_string() == requested)
-        {
-            return None;
-        }
+        let snapshot = self.sets.model_cost.load();
+        let listings = self.sets.listings.get(&snapshot, grown_listings);
+        let providers = match provider {
+            Some(name) => {
+                let known = listings
+                    .models_by_provider
+                    .keys()
+                    .find(|id| id.to_string() == name)?;
+                slice::from_ref(known)
+            }
+            None => self.provider_list.as_slice(),
+        };
         let request = EnumerationRequest {
             check_provider_endpoint: self.check_provider_endpoint,
             global_check_provider_endpoint: false,
@@ -92,27 +193,53 @@ impl ProviderModels for CatalogModels {
             parameters: parameters.map_or_else(LiteLlmParams::default, available_parameters),
             api_key: None,
             api_base: None,
-            provider_list: &self.provider_list,
-            models_by_provider: &self.models_by_provider,
+            provider_list: providers,
+            models_by_provider: &listings.models_by_provider,
             environment: &self.environment,
         };
-        // the cache lives for one enumeration, so the clock never has to advance for an entry to live
-        let mut cache = AvailableModelsCache::with_clock(Arc::new(|| 0.0_f64));
-        let enumeration = get_valid_models(&request, &mut cache, &self.endpoint);
-        Some(enumeration.models)
+        Some(self.enumerate(request, &listings, queue))
+    }
+
+    fn enumerate(
+        &self,
+        mut request: EnumerationRequest<'_>,
+        listings: &Arc<ProviderListings>,
+        queue: &Listing<'_>,
+    ) -> Vec<String> {
+        // Keep the credential out of the scratch cache. Only the transport needs it.
+        let api_key = request.parameters.api_key.take();
+        let mut local = AvailableModelsCache::with_clock(Arc::clone(&self.clock));
+        let mut models = Vec::new();
+        // Some providers share an adapter. Infer eligibility one id at a time so each gets its own cache entry.
+        for provider in request.provider_list {
+            request.provider_list = slice::from_ref(provider);
+            let cached = CachedEndpoint {
+                provider: *provider,
+                parameters: &request.parameters,
+                api_key: api_key.as_ref(),
+                listings,
+                queue,
+            };
+            models.extend(get_valid_models(&request, &mut local, &cached).models);
+        }
+        models
     }
 }
-fn available_parameters(parameters: &ModelParameters) -> LiteLlmParams {
-    LiteLlmParams {
-        model: parameters.model().to_owned(),
-        api_key: parameters.text("api_key").map(SecretString::from),
-        api_base: parameters.text("api_base").map(str::to_owned),
-        api_version: parameters.text("api_version").map(str::to_owned),
-        custom_llm_provider: parameters
-            .text("custom_llm_provider")
-            .and_then(|provider| provider.parse().ok()),
+
+// LiteLLM's adopt_model_cost_map calls add_known_models over the sets it already has, so a swap never drops a model
+pub(crate) fn grown_listings(
+    snapshot: &CatalogSnapshot,
+    previous: Option<&ProviderListings>,
+) -> ProviderListings {
+    let mut sets = previous.map_or_else(ProviderModelSets::default, |kept| kept.sets.clone());
+    sets.add_known_models(&snapshot.catalog);
+    ProviderListings {
+        models_by_provider: sets.by_provider_id(),
+        sets,
+        ollama: ollama_catalog(&snapshot.catalog),
     }
 }
+
 // `environment_variables:` is the proxy's own env source; an unset reference keeps the name only.
 fn environment_variables(config: &Config) -> BTreeMap<String, String> {
     config

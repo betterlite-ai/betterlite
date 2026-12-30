@@ -62,7 +62,7 @@ struct ConfigParamTables<'store> {
 impl<'store> ConfigParamTables<'store> {
     fn new(stores: &'store RoutedStores) -> Self {
         Self {
-            routing: stores.routing(&[CONFIG_ATTRIBUTE, USER_ATTRIBUTE]),
+            routing: stores.client().routing(&[CONFIG_ATTRIBUTE, USER_ATTRIBUTE]),
             clock: SystemWriteClock,
             jitter: ZeroJitter,
             pause: TokioPause,

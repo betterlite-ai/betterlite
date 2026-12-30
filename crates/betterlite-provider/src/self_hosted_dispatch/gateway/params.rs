@@ -21,6 +21,7 @@ use crate::ollama_generate::config as generate_config;
 use crate::operation::{ChatOperation, OperationError};
 use crate::petals::config as petals_config;
 use crate::prepared::body;
+use crate::prepared::body::stream_options::sdk_stream_options;
 use crate::prepared::deployment::Deployment;
 use crate::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT as STREAM_ABSENT;
 use crate::self_hosted_dispatch::SelfHosted;
@@ -30,32 +31,21 @@ use crate::triton::config as triton_config;
 use super::{TEXT_COMPLETION_ROUTE, dispatch_error, raised};
 
 pub(crate) mod embedding;
-mod stream_usage;
 
-use self::stream_usage::apply_stream_usage;
-
-// The chat route's stream values for get_optional_params: whether the call streams, and general_settings.always_include_stream_usage.
-#[derive(Clone, Copy)]
-pub(super) struct StreamUsage {
-    pub(super) stream: bool,
-    pub(super) always_include: Option<bool>,
-}
-
-// get_optional_params for the member: the stream usage policy, the supported list, the member's map, the provider names, the allowed overrides, then the nested drops.
+// get_optional_params for the member: the supported list, the member's map, the provider names, the allowed overrides, then the nested drops.
 pub(super) fn chat_options(
     member: SelfHosted,
     operation: &ChatOperation,
     deployment: &Deployment,
     catalog: &CatalogCapabilities,
-    usage: StreamUsage,
+    stream: bool,
 ) -> Result<Object, OperationError> {
     let mut fields = body::chat_request_fields(&operation.request)?;
-    // the text route's streaming path names this key, so the policy never mistakes /v1/completions for the chat route
-    let text_route = fields.params.shift_remove(TEXT_COMPLETION_ROUTE).is_some();
+    // the text route's streaming path names this key for native Lemonade, and no body carries it
+    fields.params.shift_remove(TEXT_COMPLETION_ROUTE);
     // the bridge names this when the text arm's client sent no stream, and LiteLLM's text arm then sends none
     let absent = fields.params.shift_remove(STREAM_ABSENT).is_some();
     let supported = supported_names(member, &deployment.model, catalog);
-    apply_stream_usage(&mut fields.params, usage, text_route, &supported);
     let (policy, _call_drop) = body::parameter_policy(&fields.params, deployment)?;
     let mapping =
         body::listed_parameters(&fields.params, &supported, &deployment.model, deployment)?;
@@ -64,7 +54,7 @@ pub(super) fn chat_options(
     if !absent {
         standard.insert(
             String::from("stream"),
-            body::convert(JsonValue::Bool(usage.stream))?,
+            body::convert(JsonValue::Bool(stream))?,
         );
     }
     let mut optional_params: Params =
@@ -88,6 +78,25 @@ pub(super) fn chat_options(
     let mut ordered: IndexMap<String, JsonValue> = body::convert(optional_params)?;
     body::drop_nested_paths(&mut ordered, &policy.additional_drop_params)?;
     logging::convert(&ordered).map_err(dispatch_error)
+}
+
+// _complete_custom_openai's members stream through openai_chat_completions; hosted_vllm, vllm, lemonade and oobabooga post through other handlers
+pub(super) fn custom_openai_stream_options(
+    member: SelfHosted,
+    deployment: &Deployment,
+    url: &str,
+    optional: &mut Object,
+) -> Result<(), OperationError> {
+    if matches!(
+        member,
+        SelfHosted::LmStudio
+            | SelfHosted::Xinference
+            | SelfHosted::Llamafile
+            | SelfHosted::DockerModelRunner
+    ) {
+        return sdk_stream_options(deployment, url, optional);
+    }
+    Ok(())
 }
 
 // the member config's get_supported_openai_params, which ChatParams answers for the same tags

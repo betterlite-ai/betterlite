@@ -114,6 +114,7 @@ pub(super) fn hook_failure(error: ProxyHookError) -> PreCallFailure {
         raised @ (ProxyHookError::SensitiveDataRoute(_)
         | ProxyHookError::ModifyResponse(_)
         | ProxyHookError::RejectedRequest { .. }
+        | ProxyHookError::Provider { .. }
         | ProxyHookError::Other(_)) => PreCallFailure::Proxy(Box::new(proxy_exception(
             raised.to_string(),
             openai_error_type_for(RAISED_STATUS),
@@ -128,8 +129,13 @@ fn rate_limited(exception: ProxyException) -> PreCallFailure {
         .iter()
         .map(|(name, value)| (name.clone(), JsonValue::String(value.clone())))
         .collect();
+    let detail = if exception.provider_specific_fields.is_empty() {
+        JsonValue::String(exception.message.clone())
+    } else {
+        JsonValue::from_iter(exception.provider_specific_fields.clone())
+    };
     let init = ProxyRateLimitErrorInit {
-        detail: JsonValue::String(exception.message.clone()),
+        detail,
         headers: Some(headers),
         category: None,
         rate_limit_type: None,
@@ -137,7 +143,10 @@ fn rate_limited(exception: ProxyException) -> PreCallFailure {
         llm_provider: None,
     };
     match ProxyRateLimitError::new(init) {
-        Ok(limited) => PreCallFailure::RateLimited(Box::new(limited)),
+        Ok(mut limited) => {
+            limited.message = exception.message;
+            PreCallFailure::RateLimited(Box::new(limited))
+        }
         Err(error) => {
             tracing::warn!(%error, "the rate limit rejection keeps its proxy exception form");
             PreCallFailure::Proxy(Box::new(exception))

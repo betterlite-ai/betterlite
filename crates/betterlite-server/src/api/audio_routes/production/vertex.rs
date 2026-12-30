@@ -1,7 +1,7 @@
 use betterlite_core::api::vertex_media_bindings::SpeechInput;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_pre_post::context::LogContext;
-use betterlite_openai::api::speech_provider_contract::SpeechVoice;
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_provider::vertex_media_dispatch::audio::{Audio, AudioError};
 use betterlite_vertex::token_cache::CredentialCache;
@@ -29,18 +29,18 @@ pub(super) async fn speech(
         state: &mut logging,
         env: &env,
     };
-    let voice = SpeechVoice::Name(call.voice.to_owned());
     let input = SpeechInput {
         model,
         input: call.input,
-        voice: Some(&voice),
-        options: call.options,
+        voice: call.voice.as_ref(),
+        options: &call.options,
         api_key: deployment.api_key.as_ref(),
         client: None,
         aspeech: true,
         timeout: deployment.timeout,
     };
-    let response = bind(server, deployment, mint)
+    let snapshot = server.executor.model_cost.load();
+    let response = bind(server, &snapshot.catalog, deployment, mint)
         .speech(input, &mut log)
         .await
         .map_err(|error| AudioFailure::Other(AudioError::exception(error)))?;
@@ -69,8 +69,10 @@ pub(super) async fn transcription(
     Ok(answer)
 }
 
+// the caller loads the cost map once per call and holds it while the binding borrows its catalog
 pub(super) fn bind<'call>(
     server: &'call ServerState,
+    catalog: &'call ModelCatalog,
     deployment: &ChatDeployment,
     mint: &'call CredentialCache,
 ) -> Audio<'call, ProxiedClient> {
@@ -78,7 +80,7 @@ pub(super) fn bind<'call>(
         deployment,
         &server.config.sections.vertex_credential_sources,
         &server.executor.client,
-        &server.executor.bundled_catalog,
+        catalog,
         mint,
     )
 }

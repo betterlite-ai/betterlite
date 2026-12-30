@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod leg_logging;
 mod support;
 
 use std::collections::BTreeMap;
@@ -255,6 +256,7 @@ async fn shadow_routers_sdk_judge_reaches_the_public_model() {
     let provider = upstream(json_reply(StatusCode::OK, ANSWER)).await;
     let state = bare_state(&SDK_BASES, &provider.base);
     let body = judge_sdk(&state)
+        .unwrap()
         .acompletion(judge_call("openai/gpt-4o", None))
         .await
         .unwrap();
@@ -272,6 +274,7 @@ async fn shadow_routers_sdk_judge_reports_an_upstream_rejection() {
     let provider = upstream(rejecting).await;
     let state = bare_state(&SDK_BASES, &provider.base);
     let error = judge_sdk(&state)
+        .unwrap()
         .acompletion(judge_call("openai/gpt-4o", None))
         .await
         .unwrap_err();

@@ -12,7 +12,7 @@ use super::super::call::EmbeddingOperation;
 use super::{LogContext, Services};
 
 // LiteLLM's arm wraps a string input, then hands the leaf the same fields it was given
-pub(super) async fn embedding<Source, Factory, Transport, Files>(
+pub(crate) async fn embedding<Source, Factory, Transport, Files>(
     operation: EmbeddingOperation<'_>,
     services: &Services<'_, Source, Factory, Transport, Files>,
     log: &mut LogContext<'_, '_>,

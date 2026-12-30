@@ -22,6 +22,7 @@ use betterlite_auth::auth_pubsub::publish::PublishTasks;
 use betterlite_auth::auth_read::jwt_rows::{JwtMappingFilter, JwtMappingRow};
 use betterlite_cache::backend::BackendError;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_logging::end_user::EndUserCostTrackingSettings;
@@ -747,8 +748,9 @@ pub(super) async fn delete_with(
         timeout: MEMBER_TX_TIMEOUT,
     };
     let members = harness.removal(&member_delete);
+    let stores = RoutedStores::writer_only(Arc::new(store.clone()));
     let deletion = ScimUserDeletion {
-        lookups: ScimLookups { store },
+        lookups: ScimLookups { stores: &stores },
         members: &members,
         keys: &key_rows,
         key_eviction: &key_eviction,

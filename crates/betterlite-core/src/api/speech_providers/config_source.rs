@@ -1,5 +1,7 @@
 use betterlite_context::media_config_selection::text_to_speech::TextToSpeechConfigTag;
 
+use super::minimax_config::MinimaxConfig;
+use super::runway_config::RunwayConfig;
 use crate::api::polly::speech::config::PollySpeechConfig;
 use crate::api::speech_call::operations::{SpeechConfigOperation, SpeechConfigSource};
 use crate::api::speech_providers::elevenlabs::ElevenLabsSpeechConfig;
@@ -24,11 +26,11 @@ impl SpeechConfigSource for SpeechProviderConfigs {
         match tag {
             TextToSpeechConfigTag::ElevenLabs => Some(&self.elevenlabs),
             TextToSpeechConfigTag::AWSPolly => Some(&self.polly),
+            TextToSpeechConfigTag::RunwayML => Some(&RunwayConfig),
+            TextToSpeechConfigTag::Minimax => Some(&MinimaxConfig),
             TextToSpeechConfigTag::AzureAVA
-            | TextToSpeechConfigTag::RunwayML
             | TextToSpeechConfigTag::VertexAILyria
             | TextToSpeechConfigTag::VertexAI
-            | TextToSpeechConfigTag::Minimax
             | TextToSpeechConfigTag::Mistral
             | TextToSpeechConfigTag::EdenAI => None,
         }

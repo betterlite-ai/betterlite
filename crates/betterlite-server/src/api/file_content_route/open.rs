@@ -3,14 +3,13 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_azure::azure_files::error::AzureFilesError;
-use betterlite_config::sections::azure_endpoints::Settings as EndpointSettings;
 use betterlite_config::sections::resource_sdk_settings::Settings as ResourceSettings;
+use betterlite_config::types::Config;
 use betterlite_core::api::file_content_stream::error::FileContentError;
 use betterlite_core::api::file_content_stream::{
     ContentCall, ContentContext, ContentEntry, ContentKwargs, FileContentStream,
 };
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::call_params::TrustedCredentials;
 use betterlite_models::decisions::Json;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
@@ -18,11 +17,12 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_openai::files::FilesApi;
 use betterlite_openai::files::error::{FilesError, StatusError};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use chrono::Utc;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::SecretString;
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
@@ -33,15 +33,19 @@ use crate::state::ServerState;
 pub(super) mod environment;
 mod opened;
 
-use self::environment::resource_settings;
+use self::environment::{environment_variables, resource_settings};
 use self::opened::opened;
+
+pub(in crate::api) struct NoCache;
+pub(in crate::api) struct NoMaterializer;
 
 pub(crate) struct ProductionOpener {
     client: ProxiedClient,
     environment: BTreeMap<String, String>,
-    endpoints: EndpointSettings,
+    config: Arc<Config>,
     settings: ResourceSettings,
-    catalog: Arc<ModelCatalog>,
+    // each open resolves the provider over the map this store holds when the call starts
+    pub(super) model_cost: Arc<CatalogStore>,
     api_key: Option<SecretString>,
     api_base: Option<String>,
     secrets: LiveSecrets,
@@ -53,22 +57,23 @@ impl ProductionOpener {
         Self {
             client: state.shared.client.clone(),
             environment: environment_variables(state),
-            endpoints: state.config.sections.azure_endpoints.clone(),
+            config: Arc::new(state.config.clone()),
             api_key: settings.api_key.clone(),
             api_base: settings.api_base.clone(),
             settings,
-            catalog: Arc::clone(&state.shared.bundled_catalog),
+            model_cost: Arc::clone(&state.shared.model_cost),
             secrets: state.shared.live_secrets.clone(),
         }
     }
 
-    fn resolution<'deps>(
+    pub(super) fn resolution<'deps>(
         &'deps self,
+        snapshot: &'deps CatalogSnapshot,
         known_models: &'deps BTreeSet<String>,
         custom_providers: &'deps BTreeSet<String>,
     ) -> ResolutionContext<'deps> {
         ResolutionContext {
-            catalog: self.catalog.as_ref(),
+            catalog: snapshot.catalog.as_ref(),
             known_model_names: known_models,
             custom_providers,
             environment: &self.environment,
@@ -92,23 +97,9 @@ impl ProductionOpener {
             },
             client: self.client.clone(),
             environment: self.environment.clone(),
-            endpoints: self.endpoints.clone(),
+            config: Arc::clone(&self.config),
         }
     }
-}
-
-pub(super) fn environment_variables(state: &ServerState) -> BTreeMap<String, String> {
-    state
-        .config
-        .environment_variables
-        .iter()
-        .map(|(name, value)| {
-            let text = value
-                .as_ref()
-                .map_or_else(String::new, |secret| secret.expose_secret().to_owned());
-            (name.clone(), text)
-        })
-        .collect()
 }
 
 #[async_trait]
@@ -116,7 +107,8 @@ impl ContentOpener for ProductionOpener {
     async fn open(&self, call: OpenCall) -> Result<OpenedContent, OpenFailure> {
         let known_models = BTreeSet::new();
         let custom_providers = BTreeSet::new();
-        let resolution = self.resolution(&known_models, &custom_providers);
+        let model_cost = self.model_cost.load();
+        let resolution = self.resolution(&model_cost, &known_models, &custom_providers);
         let sdk_kwargs = kwargs(&call.data, call.trusted.as_ref())
             .map_err(|error| OpenFailure::Kwargs(Box::new(error)))?;
         // afile_content(**data) applies data last, so a pre-call rewrite of the id wins over the route's own
@@ -148,13 +140,12 @@ impl ContentOpener for ProductionOpener {
             logger: None,
             logging: None,
         };
-        match service
+        let answer = service
             .run(ContentEntry::Async, &content_call, context)
-            .await
-        {
-            Ok(answer) => Ok(opened(&call.data, answer)),
-            Err(error) => Err(failure(error)),
-        }
+            .await;
+        answer
+            .map(|content| opened(&call.data, content))
+            .map_err(failure)
     }
 }
 

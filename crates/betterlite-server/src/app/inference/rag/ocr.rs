@@ -6,6 +6,7 @@ use betterlite_core::routes::CallType;
 use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::GenericOutcome;
+use betterlite_sdk::router_completion::types::AttemptScope;
 use serde::Deserialize;
 
 use crate::app::inference::router_calls::router_calls;
@@ -39,9 +40,14 @@ impl OcrOperation for RouterOcr {
             (String::from("document"), Json::Object(document)),
         ]);
         let aocr = <&str>::from(CallType::Aocr);
-        let outcome = Box::pin(calls.generic.dispatch_generic_call_type(aocr, arguments))
-            .await
-            .map_err(|error| failed(error.to_string()))?;
+        let scope = AttemptScope::default();
+        let outcome = Box::pin(
+            calls
+                .generic
+                .dispatch_generic_call_type(aocr, arguments, &scope),
+        )
+        .await
+        .map_err(|error| failed(error.to_string()))?;
         let GenericOutcome::Json(body) = outcome else {
             return Err(failed(String::from(
                 "the router answered aocr without a JSON body",

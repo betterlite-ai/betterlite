@@ -42,7 +42,8 @@ fn gate(router: Arc<ProxyRouter>, configured: &str) -> RoutingAdapter {
 #[case::listed_group(r#"[{"chat":["backup"]}]"#, BLOCKED, None, true)]
 #[case::not_a_list(r#"{"chat":"backup"}"#, BLOCKED, None, false)]
 #[case::wildcard(r#"[{"*":["backup"]}]"#, BLOCKED, None, true)]
-#[case::model_entry(r#"[{"model":"backup"}]"#, BLOCKED, None, true)]
+#[case::model_entry(r#"[{"model":"backup"}]"#, BLOCKED, None, false)]
+#[case::grouped_model(r#"[{"chat":[{"model":"backup"}]}]"#, BLOCKED, None, true)]
 #[case::other_group(r#"[{"other":["backup"]}]"#, BLOCKED, None, false)]
 #[case::no_chain("null", BLOCKED, None, false)]
 #[case::finished(

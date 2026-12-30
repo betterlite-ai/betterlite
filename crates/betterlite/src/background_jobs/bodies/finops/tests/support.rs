@@ -33,7 +33,7 @@ use tokio::task::yield_now;
 use tokio_postgres::NoTls;
 use tokio_util::task::TaskTracker;
 
-use super::super::{CallbackNames, FinopsExports};
+use super::super::{CallbackNames, ExportCallbacks, FinopsExports};
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::job_scheduler::BoxFuture;
 
@@ -331,9 +331,9 @@ impl NameList {
 
     pub(super) fn reader(&self) -> CallbackNames {
         let names = Arc::clone(&self.names);
-        let read = move || -> BoxFuture<'static, Vec<String>> {
+        let read = move || -> BoxFuture<'static, ExportCallbacks> {
             let current = names.lock().unwrap_or_else(PoisonError::into_inner).clone();
-            Box::pin(async move { current })
+            Box::pin(async move { ExportCallbacks::from(current) })
         };
         Arc::new(read)
     }

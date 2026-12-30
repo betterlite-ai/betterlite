@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use betterlite_auth::auth_route_patterns::canonical::{RequestRouteSource, get_request_route};
@@ -9,11 +9,10 @@ use betterlite_core::api::request_destination::parameters::tags_from_request_bod
 use betterlite_core::api::request_metadata_safety::metadata;
 use betterlite_error::proxy_error_types::ProxyErrorTypes;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
-use betterlite_logging::callback_logger::resolver::LoggerResolver;
 use betterlite_logging::datadog::apm::NullTracer;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_redact::secret::Redactor;
 use chrono::{DateTime, Utc};
 use http::request::Parts;
 
@@ -33,24 +32,14 @@ use betterlite_server_management::pre_call::key::PreCallKey;
 use betterlite_server_management::pre_call::ports::PreCallPorts;
 use betterlite_server_management::pre_call::rewrites::write_queue_time;
 
-impl<K: PreCallKey> PreCallStep<K> {
-    #[must_use]
-    pub fn new(
-        ports: PreCallPorts<K>,
-        settings: PreCallSettings,
-        loggers: Arc<dyn LoggerResolver>,
-    ) -> Self {
-        Self {
-            ports,
-            settings,
-            loggers,
-            redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH),
-        }
-    }
+// Routes that log rejected requests keep the initialized state while callbacks run.
+#[derive(Clone, Default)]
+pub struct HookLog(pub Arc<Mutex<Option<LoggingState>>>);
 
+impl<K: PreCallKey> PreCallStep<K> {
     // the stand-in every B1100 route module builds until B8804 hands it the production ports
     #[must_use]
-    pub fn standalone(settings: PreCallSettings) -> Self {
+    pub fn standalone(settings: PreCallSettings, redactor: Arc<Redactor>) -> Self {
         let ports: PreCallPorts<K> = PreCallPorts {
             preparer: Arc::new(PassthroughPreparer),
             vector_stores: Arc::new(AllowAllStores),
@@ -64,7 +53,12 @@ impl<K: PreCallKey> PreCallStep<K> {
             retrieval: Arc::new(NoRetrieval),
             tracer: Arc::new(NullTracer),
         };
-        Self::new(ports, settings, Arc::new(NoLoggers))
+        Self {
+            ports,
+            settings,
+            loggers: Arc::new(NoLoggers),
+            redactor,
+        }
     }
 
     pub async fn run(
@@ -87,18 +81,32 @@ impl<K: PreCallKey> PreCallStep<K> {
         tags_before: &mut Option<BTreeSet<String>>,
     ) -> Result<PreCallOutput, PreCallError> {
         let started = SystemTime::now();
-        let (mut final_data, mut logging) = self.front_half(data, input, started).await?;
+        let (mut final_data, logging) = self.front_half(data, input, started).await?;
         final_data = merge_guardrails(self, final_data, rate_limited_model).await;
         self.ports.compression.arm(&mut final_data).await;
         record_tags(&final_data, tags_before);
         prefetch(self, &final_data);
+        let mut local = Some(logging);
+        let slot = input.request.extensions.get::<HookLog>();
+        if let Some(log) = slot {
+            *log.0.lock().unwrap_or_else(PoisonError::into_inner) = local.take();
+        }
         final_data = hook(self, final_data, input).await?;
         check_added_tags(self, &final_data, input, tags_before).await?;
         attach(self, &mut final_data, input).await;
-        finish(self, &mut final_data, &mut logging)?;
+        let mut guard = slot.map(|log| log.0.lock().unwrap_or_else(PoisonError::into_inner));
+        let pending = guard.as_deref_mut().unwrap_or(&mut local);
+        let mut state = pending.take().ok_or_else(|| PreCallError {
+            failure: internal(String::from("Missing pre-call logging state")),
+            data: final_data.clone(),
+        })?;
+        if let Err(error) = finish(self, &mut final_data, &mut state) {
+            *pending = Some(state);
+            return Err(error);
+        }
         Ok(PreCallOutput {
             data: final_data,
-            logging,
+            logging: state,
         })
     }
 

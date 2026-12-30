@@ -9,8 +9,8 @@ use super::arguments::{merge_router_defaults, text_arguments};
 use super::attempts::{prepare_request, run_attempt};
 use super::ports::BlockingFallbacks;
 use super::support::{
-    bind_arguments, carry_json, generic_from_router, merge_metadata_into, retry_skip_id,
-    router_from_generic, take_specific, user_message,
+    JsonStream, bind_arguments, carry_json, generic_from_router, merge_metadata_into,
+    retry_skip_id, router_from_generic, take_specific, user_message,
 };
 use super::types::{CallType, CallValues};
 use super::{
@@ -22,7 +22,7 @@ use crate::router_call_contract::GenericRequest;
 use crate::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
 use crate::router_completion::ports::Routing;
 use crate::router_completion::types::{
-    Deployment, RouterError, Selection, SyncAnswer, SyncAttempt,
+    AsyncAnswer, AttemptScope, Deployment, RouterError, Selection, SyncAnswer, SyncAttempt,
 };
 
 // Router.text_completion: one pick, the router's defaults filled in, and one call, no retries.
@@ -52,10 +52,14 @@ pub(super) async fn text_completion(
     let call = GenericRequest {
         call_type: String::from(TEXT_COMPLETION),
         args: arguments,
+        logging: None,
+        caller: None,
     };
     let outcome = executor.call(call).await?;
-    let body = carry_json(TEXT_COMPLETION, outcome)?;
-    Ok(SyncAnswer::Response(Box::new(body)))
+    let answer = carry_json(TEXT_COMPLETION, outcome)?;
+    JsonStream::collect_text(answer)
+        .await
+        .map(SyncAnswer::Response)
 }
 
 fn text_retries(calls: &RouterSingleCalls, request: &RequestMap) -> Result<i64, GenericError> {
@@ -144,10 +148,46 @@ pub(crate) struct SyncExecutorAttempt {
 #[async_trait]
 impl SyncAttempt for SyncExecutorAttempt {
     async fn call(&self, request: RequestMap) -> Result<SyncAnswer, RouterError> {
-        let outcome = run_attempt(&self.calls, self.call, self.executor.as_ref(), request)
+        // no gateway route makes a blocking call with a request state
+        let scope = AttemptScope::default();
+        let executor = self.executor.as_ref();
+        let outcome = run_attempt(&self.calls, self.call, executor, request, &scope)
             .await
             .map_err(router_from_generic)?;
-        let body = carry_json(self.call.executor, outcome).map_err(router_from_generic)?;
-        Ok(SyncAnswer::Response(Box::new(body)))
+        let answer = carry_json(self.call.executor, outcome).map_err(router_from_generic)?;
+        let body = JsonStream::collect_text(answer)
+            .await
+            .map_err(router_from_generic)?;
+        Ok(SyncAnswer::Response(body))
+    }
+}
+
+// Python receives the provider's bounded text chunks or one assembled response.
+impl JsonStream {
+    pub async fn collect_text(answer: AsyncAnswer) -> Result<Box<Json>, GenericError> {
+        let mut stream = match answer {
+            AsyncAnswer::Response(body) => return Ok(body),
+            AsyncAnswer::Stream(source) => source,
+        };
+        let mut chunks = Vec::new();
+        let mut complete = None;
+        while let Some(item) = stream
+            .next_chunk()
+            .await
+            .map_err(|error| generic_from_router(error, None))?
+        {
+            if matches!(item, Json::Text(_)) {
+                chunks.push(item);
+            } else {
+                complete = Some(item);
+            }
+        }
+        let body = complete.unwrap_or_else(|| {
+            Json::Object(JsonObject::from([
+                ("kind".to_owned(), Json::Text("chunks".to_owned())),
+                ("chunks".to_owned(), Json::List(chunks)),
+            ]))
+        });
+        Ok(Box::new(body))
     }
 }

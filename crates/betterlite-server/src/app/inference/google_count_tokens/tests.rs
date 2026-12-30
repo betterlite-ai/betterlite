@@ -81,7 +81,12 @@ fn gemini(status: &str, body: &str) -> (Arc<ServerState>, Serving) {
 }
 
 async fn post(state: &Arc<ServerState>, path: &str, body: &str) -> (StatusCode, Json) {
-    let call = GoogleSdkCall::new(state, &state.shared.environment).unwrap();
+    let call = GoogleSdkCall::new(
+        state,
+        &state.shared.environment,
+        Arc::clone(&state.executor),
+    )
+    .unwrap();
     let router = routes::<AuthContext>(GenaiRoutesState {
         generation: Arc::new(NoGeneration),
         translator: ContentTranslator::new(Arc::new(call)),
@@ -102,7 +107,12 @@ async fn post(state: &Arc<ServerState>, path: &str, body: &str) -> (StatusCode, 
 #[test]
 fn translates_user_and_model_turns_into_chat_messages() {
     let state = state_for(&empty_config());
-    let call = GoogleSdkCall::new(&state, &state.shared.environment).unwrap();
+    let call = GoogleSdkCall::new(
+        &state,
+        &state.shared.environment,
+        Arc::clone(&state.executor),
+    )
+    .unwrap();
     let translator = ContentTranslator::new(Arc::new(call));
     let contents = serde_json::from_str(TURNS).unwrap();
     let messages = translator.messages("flash", &contents).unwrap();

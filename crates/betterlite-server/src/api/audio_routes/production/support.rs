@@ -5,6 +5,7 @@ use betterlite_logging::logging_pre_post::env::{
 };
 use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_logging::logging_state::{LoggingState, LoggingStateError};
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
@@ -45,12 +46,13 @@ impl Routing {
             globals,
         }
     }
+    // the caller loads the cost map once per call and holds it while the context borrows its catalog
     pub(super) fn context<'state>(
         &'state self,
-        state: &'state ServerState,
+        catalog: &'state ModelCatalog,
     ) -> ResolutionContext<'state> {
         ResolutionContext {
-            catalog: state.shared.bundled_catalog.as_ref(),
+            catalog,
             known_model_names: &self.names,
             custom_providers: &self.custom_providers,
             environment: &self.environment,

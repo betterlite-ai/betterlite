@@ -1,0 +1,12 @@
+task: B8634
+deviations:
+  - what: POST /v1/decisions with a top-level JSON list returns 400 invalid_request_error with param request_body during authentication.
+    why: LiteLLM calls get on the list while resolving the end user and raises an unhandled exception before decisions validation. B1100 rejects non-object request bodies as client errors.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_utils.py#L1658
+  - what: The proxy checks grants for a search tool selected by model or by a fallback, even when the endpoint has already checked a different name.
+    why: A caller could otherwise use a configured tool's credentials without permission to use that tool.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/search_endpoints/endpoints.py#L137
+  - what: A direct search rejects a request-supplied api_base when the server has no CLI override.
+    why: Direct searches must use a server-controlled destination to keep the proxy from sending secrets to an arbitrary host.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/search/main.py#L132
+kept_bugs: []

@@ -14,6 +14,7 @@ use betterlite_http::proxy::base_builder;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
+use betterlite_prompts::media_fetch::error::ImageFetchError;
 use betterlite_vertex::google_token_counter::counter::StudioTokenCounter;
 use rcgen::{CertificateParams, KeyPair};
 use rustls::ServerConfig;
@@ -26,7 +27,7 @@ use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
 use tower::ServiceExt as _;
 
-use super::{VertexCounter, VertexPin, first_credential, first_text};
+use super::{VertexCounter, VertexPin, first_credential, first_text, route_runtime};
 use crate::routes::tests::{empty_config, state_for};
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
@@ -38,6 +39,32 @@ use crate::utility_routes::routes;
 
 const VERTEX_HOST: &str = "us-central1-aiplatform.googleapis.com";
 const SERVICE_ACCOUNT_KEY: &str = include_str!("fixtures/service_account_key.pem");
+
+#[tokio::test]
+async fn db_override_user_url_validation_vertex_media() {
+    let state = state_for(&empty_config());
+    let (_, _, fetcher) = route_runtime(&state).unwrap();
+    let server = serve(
+        reply("200 OK", &[("content-type", "image/png")], "abc"),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let url = format!("http://{}/counter.png", server.address);
+    assert!(matches!(
+        fetcher.convert(&url).await,
+        Err(ImageFetchError::Rejected { .. })
+    ));
+    state
+        .shared
+        .config_sync
+        .runtime_overrides
+        .set_user_url_validation(false);
+    assert_eq!(
+        fetcher.convert(&url).await.unwrap(),
+        "data:image/png;base64,YWJj"
+    );
+    server.finish().unwrap();
+}
 
 fn config(yaml: &str) -> Config {
     ConfigLoader {
@@ -119,7 +146,7 @@ fn state_with_resolved_client(
         .build()
         .expect("the resolving test client builds");
     let mut resolved_shared = shared(
-        Arc::clone(&state.shared.bundled_catalog),
+        Arc::clone(&state.shared.model_cost),
         state.shared.client.clone(),
         BTreeMap::new(),
     )
@@ -444,12 +471,7 @@ fn a_registry_only_provider_falls_back_to_the_anthropic_counter() {
 #[test]
 fn the_counter_table_separates_counterless_from_unlisted_providers() {
     let state = state_for(&empty_config());
-    let metadata = MetadataState::build(
-        &state.config,
-        Arc::clone(&state.executor.bundled_catalog),
-        None,
-    )
-    .expect("the metadata builds");
+    let metadata = MetadataState::build(&state.config, &state.executor.model_cost.load(), None);
     assert!(matches!(
         counter_for(&state, &metadata, "xai", 0),
         CounterLookup::WithoutCounter
@@ -463,12 +485,7 @@ fn the_counter_table_separates_counterless_from_unlisted_providers() {
 #[test]
 fn the_studio_and_vertex_providers_get_their_counters() {
     let state = state_for(&empty_config());
-    let metadata = MetadataState::build(
-        &state.config,
-        Arc::clone(&state.executor.bundled_catalog),
-        None,
-    )
-    .expect("the metadata builds");
+    let metadata = MetadataState::build(&state.config, &state.executor.model_cost.load(), None);
     assert!(matches!(
         counter_for(&state, &metadata, "gemini", 0),
         CounterLookup::Counter(_)

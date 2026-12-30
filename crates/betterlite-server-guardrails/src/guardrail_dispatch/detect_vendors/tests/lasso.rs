@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::lasso::ConversationCache as _;
-use tokio::time::sleep;
+use tokio::time::advance;
 
 use super::super::lasso::MemoryCache;
 use super::fixtures;
@@ -272,17 +272,18 @@ async fn detect_lasso_maps_invalid_call_id_and_upstream_status_to_http() {
     assert_eq!(ok.requests(), 0);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn detect_lasso_memory_cache_expires_entries_and_caps_size() {
     let cache = MemoryCache::default();
     cache
         .set_cache("expiring", "value", Duration::from_millis(100))
         .unwrap();
+    advance(Duration::from_millis(99)).await;
     assert_eq!(
         cache.get_cache("expiring").unwrap(),
         Some("value".to_owned())
     );
-    sleep(Duration::from_millis(150)).await;
+    advance(Duration::from_millis(1)).await;
     assert_eq!(cache.get_cache("expiring").unwrap(), None);
 
     let ttl = Duration::from_secs(60);

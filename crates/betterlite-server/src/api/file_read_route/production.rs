@@ -23,6 +23,8 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_provider::api::file_provider_selection::{
     FileProviderConfig, file_config_selection,
 };
+use betterlite_redact::secret::Redactor;
+use betterlite_vertex::studio_files::RequestParams;
 use chrono::Utc;
 use thiserror::Error;
 use uuid::Uuid;
@@ -33,6 +35,7 @@ use super::ports::{
     FileReadFailure, FileReadHooks, FileReadSdk, FileReadState, FileReply, Operation, ReadCall,
     ReadKey,
 };
+use crate::api::managed_file_routes::native::{NativeFiles, SYSTEM, native_name};
 use crate::pre_call_step::{PreCallSettings, PreCallStep};
 use crate::state::shared::Shared;
 
@@ -41,7 +44,7 @@ pub(crate) mod catalog;
 pub(crate) type ProductionState = FileReadState<ConfigCatalog, ConfigGrants>;
 
 #[cfg_attr(test, mutants::skip)]
-pub(crate) fn state(config: &Config, shared: &Shared) -> ProductionState {
+pub(crate) fn state(config: &Config, shared: &Shared, redactor: Arc<Redactor>) -> ProductionState {
     // LiteLLM leaves llm_router None when the model list is empty, and every router-based branch answers for that
     let catalog = (!config.model_list.is_empty()).then(|| {
         Arc::new(ConfigCatalog {
@@ -51,6 +54,7 @@ pub(crate) fn state(config: &Config, shared: &Shared) -> ProductionState {
     FileReadState {
         pre_call: Arc::new(PreCallStep::<ReadKey>::standalone(
             PreCallSettings::default(),
+            redactor,
         )),
         sdk: Arc::new(server_sdk(config, shared)),
         catalog,
@@ -71,6 +75,7 @@ pub(super) fn server_sdk(config: &Config, shared: &Shared) -> ServerSdk {
     ServerSdk {
         reads: FileProviderRead {
             dispatch: ServerReadDispatch {
+                config: config.clone(),
                 files: FilesApi {
                     transport: shared.client.clone(),
                     boundaries: Uuid::new_v4,
@@ -98,6 +103,7 @@ pub(super) enum ServerReadError {
 }
 
 pub(super) struct ServerReadDispatch {
+    config: Config,
     files: FilesApi<ProxiedClient>,
 }
 
@@ -140,6 +146,19 @@ impl FileReadDispatch for ServerReadDispatch {
         match target {
             ReadTarget::Compatible(read) => self.read_compatible(&read, operation).await,
             ReadTarget::Azure(_) => Err(ServerReadError::Unbuilt { config: "azure" }),
+            ReadTarget::Generic(read) if native_name(read.config, false).is_some() => {
+                let api_key = read.api_key;
+                let api_base = read.api_base;
+                let files = NativeFiles {
+                    runtime: SYSTEM,
+                    config: &self.config,
+                    client: &self.files.transport,
+                    provider: read.config,
+                    params: RequestParams { api_key, api_base },
+                    timeout: read.mode.timeout,
+                };
+                Ok(files.read(operation).await.map_err(FilesError::from)?)
+            }
             ReadTarget::Generic(read) => Err(ServerReadError::Unbuilt {
                 config: read.config.class_name(),
             }),

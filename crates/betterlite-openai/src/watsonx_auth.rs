@@ -19,6 +19,7 @@ pub mod environment;
 pub mod error;
 pub mod headers;
 pub mod iam;
+pub mod live_reads;
 pub mod payload;
 pub mod transport;
 pub mod types;

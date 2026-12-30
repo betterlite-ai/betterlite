@@ -7,6 +7,8 @@ mod tests;
 use std::sync::Arc;
 
 use axum::Router;
+use betterlite_db::database_replica::stores::RoutedStores;
+use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 
 use self::rows::PostgresWorkflows;
 use crate::state::ServerState;
@@ -24,11 +26,12 @@ pub(crate) const WORKFLOW_ROUTES: [&str; 4] = [
     "/v1/workflows/runs/{run_id}/messages",
 ];
 
-// proxy_server.py L19994 includes workflow_management_router; B3159 owns the run routes and B3160 the event and message routes
 pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
     let (runs, events) = state.shared.db.as_ref().map_or((None, None), |store| {
         let tables = Arc::new(PostgresWorkflows {
-            store: Arc::clone(store),
+            // Ownership checks and sequence allocation must see the preceding commit.
+            stores: RoutedStores::writer_only(Arc::clone(store)),
+            publish: redis_config_change_publisher(state.shared.redis.usage.clone()),
         });
         let run_store: Arc<dyn WorkflowRunStore> = Arc::<PostgresWorkflows>::clone(&tables);
         let event_store: Arc<dyn WorkflowEventStore> = tables;

@@ -1,8 +1,10 @@
 use std::collections::BTreeMap;
 use std::io::{Result as IoResult, Write};
+use std::mem;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use crate::lifespan::router_boot::tests::support::test_client;
 use async_trait::async_trait;
 use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_billing::active_recorder::ActiveRecorderRegistry;
@@ -10,6 +12,7 @@ use betterlite_cache::disk::Clock as CacheClock;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
 use betterlite_config::collector::TracebackPolicy;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::catalog_source::LOCAL_MODEL_COST_MAP_ENV;
 use betterlite_config::sections::prometheus_budget_refresh::Settings as PrometheusBudgetSettings;
 use betterlite_config::sections::scheduled_job_stagger::Settings as StaggerSettings;
 use betterlite_config::sections::settings::{JsonValue, Section, SettingsStore};
@@ -34,8 +37,12 @@ use betterlite_models::capture_rate::settings::SpendCaptureRateCheckSettings;
 use betterlite_models::price_lookup::{PriceLookup, PriceRecord, PricedModel};
 use betterlite_models::savings_pricing::context::ModelIdentity;
 use betterlite_postgres_fixture::connection::PostgresFixture;
+use betterlite_prompts::redis_semantic_cache::ports::SemanticIndexConnector;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
+use betterlite_redis::redis_live_client::credentials::{
+    RedisCredentialError, RedisCredentialSource, RedisCredentials,
+};
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
@@ -52,15 +59,18 @@ use betterlite_server_management::jobs::ptu::PtuRollupRegistration;
 use betterlite_server_ops::coord_redis_boot::attach::{ConfigCacheTarget, UsageCacheTarget};
 use betterlite_server_ops::database_startup::native::Running;
 use betterlite_server_ops::database_startup::state::DatabaseState;
+use betterlite_server_ops::semantic_cache::SemanticBackend;
 use betterlite_test_ports::refused_port::RefusedPort;
 use clap::Parser;
 use futures_util::future::ready;
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::watch;
-use tokio::task::yield_now;
+use tokio::task::{JoinSet, yield_now};
 use tokio_postgres::types::{FromSql, ToSql};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -93,6 +103,7 @@ use crate::lifespan::ports::{DatabaseSetupInputs, Env, StartupSteps as _};
 use crate::lifespan::production::{ProductionStartup, StartupResources};
 use crate::proxy_state::ProxyState;
 use crate::scheduled_job_stagger::NextRunTime;
+use crate::startup_checks::database_steps::settings::StartupMasterKey;
 use crate::startup_checks::database_steps::{OpenDatabase, RedisWiringInputs, build_redis_wiring};
 use crate::startup_checks::error::StartupCheckError;
 
@@ -132,10 +143,12 @@ pub(super) fn database_environment(fixture: &PostgresFixture) -> Env {
 }
 
 pub(super) fn load_config(source: &str, pairs: &[(&str, &str)]) -> Config {
-    let lookup = pairs
+    let mut lookup = pairs
         .iter()
         .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
         .collect::<BTreeMap<String, String>>();
+    // ProductionStartup seeds the cost map at start, so a case reads the bundled map instead of reaching GitHub
+    lookup.insert(LOCAL_MODEL_COST_MAP_ENV.to_owned(), "True".to_owned());
     ConfigLoader { lookup }.load(source).unwrap()
 }
 
@@ -152,6 +165,7 @@ pub(super) fn setup_inputs<'run>(
         config,
         env,
         lookup,
+        master_key: StartupMasterKey::Resolve,
         reporter: reporter(),
         state: Arc::new(ProxyState::default()),
         availability: Arc::new(Availability::default()),
@@ -167,6 +181,173 @@ pub(super) fn detached_startup() -> ProductionStartup {
     let (layer, handle) = reload::Layer::new(Targets::new());
     drop(layer);
     ProductionStartup::new(handle)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn coordination_selection_rebinds_the_semantic_redis_origin() {
+    use crate::lifespan::ports::UsageRedisInputs;
+    use crate::lifespan::router_boot::tests::support::{BootEnv, config_with_lookup, environment};
+
+    let configured = RedisRecording::listen().await;
+    let fallback = RedisRecording::listen().await;
+    let variables = [("REDIS_URL", fallback.url.as_str())];
+    let source = format!(
+        "general_settings:\n  coordination_redis: {{url: '{}'}}\n\
+        litellm_settings:\n  cache: true\n  cache_params: {{type: redis-semantic, redis_url: '{}', similarity_threshold: 1}}\n",
+        configured.url, fallback.url,
+    );
+    let config = config_with_lookup(&source, &variables);
+    let mut env = BootEnv::new(environment(&variables));
+    Arc::get_mut(&mut env.wiring).unwrap().factory =
+        Arc::new(LiveClientFactory::new(Some(Arc::new(TestRedisCredentials))));
+    let boot = env.boot(&config).unwrap();
+    let before = semantic_connector(&boot.runtime);
+    let usage = detached_startup()
+        .select_usage_redis(UsageRedisInputs {
+            db: None,
+            config: &config,
+            secrets: &env.live_secrets,
+            previous: boot.usage_redis.as_ref(),
+            targets: Some(&boot.runtime.reinit.attach),
+            factory: &env.wiring.factory,
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(Arc::ptr_eq(&usage, &boot.runtime.usage_redis().unwrap()));
+    assert_redis_selection(before.as_ref(), &configured, &fallback).await;
+    let after = reload_semantic_connector(&boot.runtime, &fallback.url);
+    assert!(!Arc::ptr_eq(&before, &after));
+    assert_redis_selection(after.as_ref(), &configured, &fallback).await;
+}
+
+fn semantic_connector(runtime: &CacheRuntime) -> Arc<dyn SemanticIndexConnector> {
+    let backend = runtime.slot.snapshot().unwrap().1.unwrap();
+    let SemanticBackend::Redis(cache, _) = backend.as_ref() else {
+        panic!("expected Redis semantic cache");
+    };
+    Arc::clone(&cache.connector)
+}
+
+fn reload_semantic_connector(runtime: &CacheRuntime, url: &str) -> Arc<dyn SemanticIndexConnector> {
+    use betterlite_server_ops::cache_settings_update::manager::CacheReinit as _;
+
+    let params = serde_json::from_str(&format!(
+        r#"{{"type":"redis-semantic","redis_url":"{url}","similarity_threshold":1}}"#
+    ))
+    .unwrap();
+    runtime.reinit.init_cache(&params).unwrap();
+    semantic_connector(runtime)
+}
+
+async fn assert_redis_selection(
+    connector: &dyn SemanticIndexConnector,
+    configured: &RedisRecording,
+    fallback: &RedisRecording,
+) {
+    connector
+        .connect(&fallback.url)
+        .await
+        .unwrap()
+        .ft_info("books")
+        .await
+        .unwrap();
+    connector
+        .connect(&configured.url)
+        .await
+        .unwrap()
+        .ft_info("books")
+        .await
+        .unwrap();
+    assert!(fallback.take_auth().is_empty());
+    assert_eq!(
+        configured.take_auth(),
+        [vec!["cache-service", "coordination-token"]]
+    );
+}
+
+struct TestRedisCredentials;
+
+impl RedisCredentialSource for TestRedisCredentials {
+    fn fetch(&self) -> Result<RedisCredentials, RedisCredentialError> {
+        Ok(RedisCredentials {
+            username: Some("cache-service".to_owned()),
+            password: SecretString::from("coordination-token"),
+        })
+    }
+
+    fn refresh_after(&self) -> Duration {
+        Duration::from_secs(3600)
+    }
+}
+
+struct RedisRecording {
+    url: String,
+    auth: Arc<Mutex<Vec<Vec<String>>>>,
+    _servers: JoinSet<()>,
+}
+
+impl RedisRecording {
+    async fn listen() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("redis://{}", listener.local_addr().unwrap());
+        let auth = Arc::new(Mutex::new(Vec::new()));
+        let mut servers = JoinSet::new();
+        servers.spawn(record_redis_connections(listener, Arc::clone(&auth)));
+        Self {
+            url,
+            auth,
+            _servers: servers,
+        }
+    }
+
+    fn take_auth(&self) -> Vec<Vec<String>> {
+        let mut calls = self.auth.lock().unwrap();
+        mem::take(&mut *calls)
+    }
+}
+
+async fn record_redis_connections(listener: TcpListener, auth: Arc<Mutex<Vec<Vec<String>>>>) {
+    let mut connections = JoinSet::new();
+    while let Ok((stream, _peer)) = listener.accept().await {
+        let wire = Arc::clone(&auth);
+        connections.spawn(async move { redis_wire(stream, wire.as_ref()).await.unwrap() });
+    }
+}
+
+async fn redis_wire(stream: TcpStream, auth: &Mutex<Vec<Vec<String>>>) -> IoResult<()> {
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    while reader.read_line(&mut line).await? != 0 {
+        let count = line.strip_prefix('*').unwrap().trim_end().parse().unwrap();
+        let args = redis_args(&mut reader, count).await?;
+        let reply = match args[0].as_str() {
+            "AUTH" => {
+                auth.lock().unwrap().push(args[1..].to_vec());
+                "+OK\r\n"
+            }
+            "PING" => "+PONG\r\n",
+            "FT.INFO" => "*0\r\n",
+            _ => "+OK\r\n",
+        };
+        reader.get_mut().write_all(reply.as_bytes()).await?;
+        line.clear();
+    }
+    Ok(())
+}
+
+async fn redis_args(reader: &mut BufReader<TcpStream>, count: usize) -> IoResult<Vec<String>> {
+    let mut args = Vec::with_capacity(count);
+    let mut line = String::new();
+    for _ in 0..count {
+        assert_ne!(reader.read_line(&mut line).await?, 0);
+        assert!(line.starts_with('$'));
+        line.clear();
+        assert_ne!(reader.read_line(&mut line).await?, 0);
+        args.push(line.trim_end_matches("\r\n").to_owned());
+        line.clear();
+    }
+    Ok(args)
 }
 
 pub(super) fn empty_resources() -> StartupResources {
@@ -185,6 +366,13 @@ pub(super) fn empty_handle() -> DatabaseHandle {
 
 pub(super) fn no_agents() -> Arc<AgentRegistry> {
     Arc::new(AgentRegistry::default())
+}
+
+pub(super) fn live_secrets(env: Env) -> LiveSecrets {
+    LiveSecrets {
+        lookup: Arc::new(secret_lookup()),
+        environment: Arc::new(AsyncMutex::new(env)),
+    }
 }
 
 pub(super) fn secret_lookup() -> SecretLookup {
@@ -368,10 +556,10 @@ pub(super) fn shutdown_state() -> ShutdownState {
 }
 
 pub(super) fn empty_running() -> Running {
+    let state = DatabaseState { configured: false };
     Running {
-        state: DatabaseState { configured: false },
+        state,
         startup: None,
-        heartbeat: None,
         refresh: None,
         pool: None,
     }
@@ -472,7 +660,8 @@ pub(super) fn cache_runtime() -> Arc<CacheRuntime> {
         enable_redis_auth_cache: false,
         clock,
     };
-    Arc::new(CacheRuntime::new(None, attach, env))
+    let deps = env.semantic_deps(test_client(), None);
+    Arc::new(CacheRuntime::new(None, attach, env, deps))
 }
 
 struct TestPricing {
@@ -710,8 +899,6 @@ fn noop_job_handles() -> BackgroundJobHandles {
         spend_logs_monitor: Some(start),
         periodic_reload: Arc::clone(&tick),
         fallback_stats: Arc::clone(&factory),
-        key_rotation: Arc::clone(&factory),
-        ui_session_cleanup: Arc::clone(&factory),
         cleanup: tick,
     }
 }
@@ -753,6 +940,8 @@ pub(super) fn job_inputs(tuning: Arc<dyn TuningGate>) -> BackgroundJobInputs {
         },
         ptu_rollup: Arc::new(NoopPtu),
         router: Arc::new(RouterHandle::default()),
+        current_environment: Arc::default(),
+        current_alerting: Arc::new(|| None),
         slack_alerting: None,
         spend_capture_rate: Arc::new(NoopCapture),
         spend_exports: Arc::new(NoopExports),

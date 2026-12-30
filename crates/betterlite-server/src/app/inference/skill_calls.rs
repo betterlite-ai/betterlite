@@ -3,10 +3,10 @@ pub mod error;
 mod tests;
 use self::binding::{CreateArguments, ListArguments, SkillArguments, bind};
 use self::error::SkillCallError;
-use crate::app::spend::cli_writer_store;
 use crate::proxy_logging::adapters::skills::repository::OwnedSkillRepository;
 use crate::server::chat_setup::vertex_embedding::media_clock;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use betterlite_anthropic::credentials::AnthropicSettings;
 use betterlite_context::core_settings::CoreSettings;
@@ -98,7 +98,7 @@ impl SkillCalls {
                 .collect(),
         };
         let hosted = HostedSkillStore::new(
-            OwnedSkillRepository::new(cli_writer_store(state)),
+            OwnedSkillRepository::new(routed_stores(state)),
             Arc::new(|| Uuid::new_v4().to_string()),
             media_clock(),
         )

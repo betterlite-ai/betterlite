@@ -1,9 +1,8 @@
 use std::collections::BTreeMap;
-use std::mem;
-use std::sync::Arc;
 use std::time::Duration;
+use std::{mem, sync::Arc};
 
-use betterlite_config::proxy::{ProxyPolicy, ProxyRoute};
+use betterlite_config::proxy::{ProxyPolicy, ProxyRoute, bypass::endpoint::httpx_proxy_error};
 use betterlite_config::tls::TlsPolicy;
 use betterlite_config::types::{Config, ModelDeployment};
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap};
@@ -17,6 +16,7 @@ use tokio_util::task::TaskTracker;
 use crate::error::HttpError;
 use crate::proxy::limits::{ReadError, TransportLimits, check_headers, read_bounded};
 use crate::proxy::outbound::OutboundRequest;
+use crate::proxy::redirect::RedirectCookies;
 use crate::proxy::transport_error::TransportError;
 use crate::tls::{TlsError, apply_policy};
 
@@ -115,6 +115,9 @@ impl ProxiedClient {
         proxy_policy: &Arc<ProxyPolicy>,
         transport_limits: TransportLimits,
     ) -> Result<Self, HttpError> {
+        if let Some(name) = httpx_proxy_error(proxy_policy) {
+            return Err(HttpError::InvalidProxyUrl { name });
+        }
         let client = policy_builder(client_builder, proxy_policy, transport_limits)
             .build()
             .map_err(HttpError::Client)?;
@@ -129,14 +132,12 @@ impl ProxiedClient {
     }
 
     pub(crate) fn rejected(&self, url: &Url) -> Option<HttpError> {
-        match self.policy.route(url) {
-            Some(ProxyRoute::Unsupported { scheme }) => Some(HttpError::UnsupportedProxyScheme {
+        match self.policy.route(url)? {
+            ProxyRoute::Unsupported { scheme } => Some(HttpError::UnsupportedProxyScheme {
                 scheme: scheme.clone(),
             }),
-            Some(ProxyRoute::Invalid { name }) => {
-                Some(HttpError::InvalidProxyUrl { name: name.clone() })
-            }
-            Some(ProxyRoute::Forward(_)) | None => None,
+            ProxyRoute::Invalid { name } => Some(HttpError::InvalidProxyUrl { name: name.clone() }),
+            ProxyRoute::Forward(server) => routing::host_error(&self.policy, url, server),
         }
     }
 
@@ -144,10 +145,8 @@ impl ProxiedClient {
         if let Some(rejection) = self.rejected(request.url()) {
             return Err(rejection);
         }
-        self.client
-            .execute(request)
-            .await
-            .map_err(HttpError::Request)
+        let response = self.client.execute(request).await;
+        response.map_err(HttpError::Request)
     }
 
     // Buffers a request the caller built on this client, with the caller's own cap: a management answer is small and the caller knows how small.
@@ -207,11 +206,12 @@ impl ProxiedClient {
         built: Request,
         lease: stream::Lease,
         follow: Follow,
+        cookies: Option<RedirectCookies>,
     ) -> Result<StreamResponse, TransportError> {
         let response = match (self.network_mock, follow) {
             (true, _) => mock::respond(&built).map_err(TransportError::Mock)?,
             // boxed so the hop state machine does not ride inside every caller's future
-            (false, Follow::Redirects) => Box::pin(redirect::send(self, built)).await?,
+            (false, Follow::Redirects) => Box::pin(redirect::follow(self, built, cookies)).await?,
             (false, Follow::Never) => self
                 .client
                 .execute(built)
@@ -224,7 +224,8 @@ impl ProxiedClient {
 
     pub async fn send(&self, request: OutboundRequest) -> Result<StreamResponse, TransportError> {
         let (built, lease) = self.lease(request)?;
-        self.exchange(built, lease, Follow::Never).await
+        routing::check_send(self, built.url())?;
+        self.exchange(built, lease, Follow::Never, None).await
     }
 
     // provider calls follow redirects the way LiteLLM's httpx clients do, with each hop re-checked
@@ -233,7 +234,7 @@ impl ProxiedClient {
         request: OutboundRequest,
     ) -> Result<StreamResponse, TransportError> {
         let (built, lease) = self.lease(request)?;
-        self.exchange(built, lease, Follow::Redirects).await
+        self.exchange(built, lease, Follow::Redirects, None).await
     }
 
     pub async fn send_buffered(

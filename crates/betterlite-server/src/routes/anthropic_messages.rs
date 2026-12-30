@@ -2,28 +2,25 @@ use std::sync::{Arc, Mutex, Weak};
 
 use async_trait::async_trait;
 use axum::Router;
+use axum::http::StatusCode;
+use axum::routing::post;
 use betterlite_config::ptu_pricing::load_ptu_cost_flag;
-use betterlite_config::tls::Verification;
-use betterlite_core::api::messages_advisor::handler::AdvisorOrchestrationHandler;
 use betterlite_core::api::messages_advisor::settings::AdvisorSettings;
 use betterlite_core::api::messages_advisor::sub_call::{
-    AdvisorRequestIds, AdvisorSubCall, AdvisorSubCalls, install, status_class, wired_port,
+    AdvisorSubCall, AdvisorSubCalls, install, status_class, wired_port,
 };
 use betterlite_core::api::messages_native_execute::error::{MessagesExecuteError, RaisedException};
 use betterlite_core::api::messages_native_transform::error::TransformError;
 use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use secrecy::ExposeSecret as _;
-use uuid::Uuid;
 
 use crate::api::anthropic_messages_routes::errors::diagnostics::TracingDiagnostics;
 use crate::api::anthropic_messages_routes::handler;
 use crate::api::anthropic_messages_routes::state::{
     MessagesRouteParts, MessagesRouteServices, MessagesSettings,
 };
-use betterlite_core::api::messages_native_execute::seams::MessagesInterceptor;
 
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::route_pre_call::MessagesStep;
@@ -31,16 +28,30 @@ use crate::app::inference::route_pre_call::messages_hooks::ProxyMessagesHooks;
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_routing::router_routing;
 use crate::app::inference::shared_stream_ports::ProxyMessagesStreams;
+use crate::app::inference::success_logging::SuccessExit;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
 use crate::messages_call::{MessagesCallError, MessagesCallParts};
 use crate::state::ServerState;
 
-use self::gateway::GatewayMessagesDispatch;
+use self::gateway::GatewayParts;
 
 pub(crate) mod gateway;
 mod tests;
 
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
+    match SuccessExit::for_server(state) {
+        Ok(exit) => messages_router(state, exit),
+        Err(error) => {
+            tracing::error!(%error, "could not initialize messages logging");
+            let unavailable = post(|| async { StatusCode::INTERNAL_SERVER_ERROR });
+            Router::new()
+                .route(handler::MESSAGES_PATH, unavailable.clone())
+                .route(handler::GATEWAY_PATH, unavailable)
+        }
+    }
+}
+
+fn messages_router(state: &Arc<ServerState>, success: SuccessExit) -> Router {
     let config = &state.config;
     let (dispatch, routing) = dispatch_and_routing(state);
     let calls = MessagesCallParts {
@@ -50,12 +61,12 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         mock: config.sections.mock_testing_params,
         user_model: None,
     };
-    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).ok().map(Arc::new);
     let parts = MessagesRouteParts {
+        success,
         pre_call: Arc::new(MessagesStep(pre_call_step(state))),
         streams: Arc::new(ProxyMessagesStreams {
             state: Arc::clone(state),
-            redactor,
+            redactor: Some(Arc::clone(&state.redactor)),
             ptu_cost_attribution: load_ptu_cost_flag(
                 &state.shared.secrets,
                 &state.shared.environment,
@@ -75,6 +86,21 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     handler::router(Arc::new(route_services))
 }
 
+struct AdvisorPolicy {
+    validator: UrlValidator<SystemResolver>,
+    parts: Arc<GatewayParts>,
+    state: Arc<ServerState>,
+}
+
+fn advisor_policy(state: &ServerState) -> (AdvisorSettings, UrlValidator<SystemResolver>) {
+    let (validator, _) = state
+        .shared
+        .config_sync
+        .runtime_overrides
+        .user_url_validator(&state.config, &state.shared.environment);
+    (AdvisorSettings::from_config(&state.config), validator)
+}
+
 fn dispatch_and_routing(
     state: &Arc<ServerState>,
 ) -> (Arc<dyn MessagesDispatch>, Option<Arc<dyn MessagesRouting>>) {
@@ -85,22 +111,7 @@ fn dispatch_and_routing(
         dispatch: Arc::clone(&dispatch_slot),
         routing: Arc::clone(&routing_slot),
     });
-    let validator = UrlValidator::new(
-        SystemResolver,
-        &state.config.sections.user_url_policy.user_url_allowed_hosts,
-        &Verification::Enabled,
-    );
-    let ids: AdvisorRequestIds = Arc::new(|| Uuid::new_v4().to_string());
-    let advisor: Arc<dyn MessagesInterceptor> = Arc::new(AdvisorOrchestrationHandler {
-        settings: AdvisorSettings::from_config(&state.config),
-        transports: gateway,
-        ids,
-        url_validation: Arc::new(validator),
-    });
-    let interceptors: Arc<[Arc<dyn MessagesInterceptor>]> = Arc::from(vec![advisor]);
-    let clock = Arc::new(|| chrono::Utc::now().fixed_offset());
-    let dispatch: Arc<dyn MessagesDispatch> =
-        Arc::new(GatewayMessagesDispatch::new(state, interceptors, clock));
+    let dispatch = AdvisorPolicy::dispatch(state, gateway);
     install(&dispatch_slot, Arc::downgrade(&dispatch));
     let routing = messages_routing(state);
     if let Some(active) = &routing {
@@ -175,9 +186,10 @@ impl AdvisorGateway {
                 serde_json::to_value(api_key.expose_secret()).map_err(TransformError::from)?;
             data.insert("api_key".to_owned(), exposed);
         }
+        // an advisor sub-call is its own anthropic_messages call, so the outer request's state stays out of it
         let outcome = match path {
-            SubCallPath::Dispatch => wired(&self.dispatch)?.dispatch(data).await,
-            SubCallPath::Router => wired(&self.routing)?.route_call(data, false).await,
+            SubCallPath::Dispatch => wired(&self.dispatch)?.dispatch(data, None).await,
+            SubCallPath::Router => wired(&self.routing)?.route_call(data, false, None).await,
         }
         .map_err(sub_call_failure)?;
         response_json(outcome)

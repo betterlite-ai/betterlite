@@ -1,0 +1,167 @@
+id: B10681
+title: "Fix embedding team and reservation checks and preserve Hugging Face and Bedrock deployment options"
+description: |-
+  B10654's review found three routing errors on POST /v1/embeddings.
+  In read_through.rs:177, admitted treats every empty result as an unknown
+  model. When team filtering removes the last member of a known pool,
+  return the router exhaustion error through the existing failure path.
+  Keep the 400 and read-through behavior for a genuinely unknown model.
+
+  At read_through.rs:231-232, candidate_pool turns Candidates::Single
+  into a list and checks for a pause before installed checks reservations.
+  Keep an explicit deployment ID distinct from a public name. A proxy admin
+  without a team can resolve a unique ID even when two teams share the
+  public name. Keep the existing team restrictions for ordinary callers
+  and record the security deviation below in docs/deviations/B10681.yaml.
+  Keep the proxy's blocked-name check first. For an authorized ID, check
+  the reservation before reporting a paused deployment.
+
+  In deployment_request_params.rs:113-119, EmbeddingDefaults treats
+  truncate as text and omits the native Titan and Nova keys. Preserve the
+  integer or string type and the provider's exact key spelling through
+  both startup and catalog conversion. The provider already merges
+  non-null request fields over serialized deployment defaults. Keep the
+  separate Cohere embedding_types key and Bedrock string modes intact.
+
+  Put the first three tests in routes/embeddings/tests/routing.rs and the
+  last two in tests/deployment_defaults.rs. Use named rstest cases for
+  the two outbound tests and capture the JSON at a loopback provider.
+  Give the installed catalog different defaults from startup so that
+  reading stale settings fails the test.
+scope:
+  paths:
+    - crates/betterlite-server/src/routes/embeddings/read_through.rs
+    - crates/betterlite-server/src/routes/embeddings/tests/routing.rs
+    - crates/betterlite-server/src/routes/embeddings/tests/deployment_defaults.rs
+    - crates/betterlite-config/src/sections/deployment_request_params.rs
+    - crates/betterlite-config/src/sections/deployment_request_params/tests.rs
+    - docs/deviations/B10681.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13022-L13027
+    why: The router applies team filtering to resolved deployments.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13152-L13158
+    why: An empty list of healthy deployments raises the router exhaustion error.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/handle_error.py#L91-L97
+    why: Exhaustion produces RouterRateLimitError.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4354-L4357
+    why: The proxy maps exhaustion to code "429".
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/common_utils.py#L180-L194
+    why: An ambiguous team name directs the admin to use an ID. A single deployment passes through the list filter.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12767-L12782
+    why: An explicit ID resolves to one deployment after reservation checks unless the model name takes precedence.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12923-L12939
+    why: An active reservation for another team raises BadRequestError.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13040-L13047
+    why: Only a single deployment that survives those checks can raise the paused error.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/huggingface/embedding/transformation.py#L65-L82
+    why: Both the Hugging Face field and its constructor accept integer truncate values.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/huggingface/embedding/handler.py#L116-L138
+    why: The handler puts truncate at the top level of the request body.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/huggingface/embedding/handler.py#L245-L252
+    why: The embedding call supplies optional parameters to the input transform.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5966-L5984
+    why: Request arguments override the selected deployment's embedding defaults.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/embed/amazon_titan_v2_transformation.py#L76-L77
+    why: Titan v2 takes embeddingTypes alongside inputText.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/embed/amazon_nova_transformation.py#L119-L136
+    why: Nova supplies GENERIC_INDEX only when embeddingPurpose is absent.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/embed/amazon_nova_transformation.py#L191-L193
+    why: A single Nova invocation nests the purpose under singleEmbeddingParams.
+dod:
+  - text: >-
+      Update screened_pool_cannot_reuse_startup_mock. Keep the startup
+      mock and replace its registered pool with a deployment owned by
+      another team. The teamless request returns HTTP 429 with type
+      rate_limit_error, null param and string code "429".
+    proof: [screened-pool, gateway-embeddings]
+  - text: >-
+      Extend proxy_admin_resolves_only_unambiguous_team_public_names.
+      After the teamless proxy admin gets 400 for served across two teams,
+      request private by ID against the same catalog. Assert HTTP 200,
+      x-litellm-model-id private and its distinct vector. Assert HTTP 400
+      for the same ID from an ordinary teamless caller or another team.
+    proof: [admin-id, gateway-embeddings, deviation]
+  - text: >-
+      reserved_id_precedes_pause requests a blocked deployment by ID.
+      Give the caller access to the deployment but reserve it for another
+      team using the existing RESERVED windows. Assert HTTP 400, a message
+      naming the reserved backend and end time, type invalid_request_error,
+      null param and string code "400". Keep 503 for a paused ID without a
+      reservation and 403 for a blocked name.
+    proof: [reserved-id, gateway-embeddings]
+  - text: >-
+      hub_integer_truncate sets truncate to 128 on a Hugging Face
+      feature-extraction deployment. Cover startup and installed catalog
+      cases. Assert the outbound top-level truncate is the JSON number 128.
+      Keep the existing Bedrock START and END string assertions green.
+    proof: [hub-truncate, gateway-embeddings, config-tests, huggingface-embedding]
+  - text: >-
+      bedrock_native_options covers plain text at startup and through the
+      installed catalog, with and without request overrides. Configure
+      Titan v2 embeddingTypes as [binary] and Nova embeddingPurpose as
+      TEXT_RETRIEVAL. Assert those values at /embeddingTypes and
+      /singleEmbeddingParams/embeddingPurpose in the respective outbound
+      bodies. Override each native key in the request and assert only the
+      replacement value reaches that path.
+    proof: [native-options, gateway-embeddings, config-tests, bedrock-embedding]
+checks:
+  optional: []
+  commands:
+    - id: screened-pool
+      why: A filtered pool can fall through to a startup mock or return model-not-found.
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::embeddings::tests::routing::screened_pool_cannot_reuse_startup_mock$/)'
+    - id: admin-id
+      why: Filtering a single ID as a public name prevents the admin from resolving ambiguity.
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::embeddings::tests::routing::proxy_admin_resolves_only_unambiguous_team_public_names$/)'
+    - id: reserved-id
+      why: Reporting the pause first hides an active reservation.
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::embeddings::tests::routing::reserved_id_precedes_pause$/)'
+    - id: hub-truncate
+      why: A string-only deployment field rejects numeric truncation or changes its JSON type.
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::embeddings::tests::deployment_defaults::hub_integer_truncate::/)'
+    - id: native-options
+      why: The adapter's own defaults can hide missing deployment options.
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::embeddings::tests::deployment_defaults::bedrock_native_options::/)'
+    - id: gateway-embeddings
+      why: Keep unknown models, blocked names, private IDs and existing deployment options covered.
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::embeddings::tests::/) | test(/^server::chat_setup::provider_call::embedding::tests::/)'
+    - id: config-tests
+      why: The same config section resolves chat and embedding parameters.
+      run: >-
+        cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::deployment_request_params::tests::/)'
+    - id: bedrock-embedding
+      why: Keep Bedrock dispatch and input handling covered.
+      run: >-
+        cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^bedrock_other_dispatch::tests::bedrock_other_dispatch_cases::case_[0-9]+_bedrock_embedding_dispatch$/)'
+    - id: huggingface-embedding
+      why: Keep Hugging Face input and parameter placement covered.
+      run: >-
+        cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^model_hub_dispatch::tests::embedding::/)'
+    - id: deviation
+      why: The restriction on ordinary callers needs a record of the upstream single-deployment behavior.
+      run: >-
+        grep -Fq 'https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/common_utils.py#L193-L194' docs/deviations/B10681.yaml
+oracle_cases: []
+deviations:
+  - what: Ordinary callers must belong to the owning team to select a private embedding deployment by ID. LiteLLM's team filter returns a single deployment unchanged.
+    why: Knowing a deployment ID must not grant access to another team's deployment.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/common_utils.py#L193-L194
+out_of_scope:
+  - "The actual cooldown in the embedding exhaustion error (group minimum read through the throttled router cooldown cache across replicas, Redis read reservations for other groups, oversized IDs, local cache eviction, the all_deployments_in_cooldown class): B10700. This task reports team-filtered exhaustion with the configured cooldown_time and no cooling list."
+  - B10654 owns mixed-provider legacy selection and routing-group priority fixtures.
+  - Leave provider transforms, shared router and auth code, chat defaults and successful embedding responses unchanged.
+pitfalls:
+  - A blanket 429 for empty lists changes unknown-model and unauthorized ID errors.
+  - The two teams in the current ambiguity fixture share a mock vector, so give them different vectors.
+  - Titan encoding_format can produce embeddingTypes by itself and mask a dropped native key.
+review_level: security
+budget:
+  max_changed_lines: 500
+  max_new_expects: 0

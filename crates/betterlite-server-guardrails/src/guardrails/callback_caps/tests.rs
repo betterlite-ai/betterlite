@@ -564,6 +564,7 @@ fn combined_callback_list_puts_dynamic_first_and_drops_later_duplicates() {
 #[case::sensitive_route(sensitive_route(), false)]
 #[case::modified_response(modified_response(), false)]
 #[case::rejected_request(rejected_request(), false)]
+#[case::provider_rate_limit(ProxyHookError::Provider { status: 429, message: "rate limited".to_owned() }, false)]
 #[case::other(ProxyHookError::Other("boom".to_owned()), false)]
 fn is_client_error_classifies_every_variant(#[case] error: ProxyHookError, #[case] expected: bool) {
     assert_eq!(is_client_error(&error), expected);

@@ -1,8 +1,11 @@
 #![cfg(test)]
 
+use super::access_group_read;
 use crate::app::inference::router_calls::router_calls;
 use crate::server::chat_setup::chat_executor;
-use crate::server::shared_state::shared;
+use crate::server::inputs::StartupOutputs;
+use crate::server::shared_state::shared_from_startup;
+use crate::server::shared_state::tests::shared_for;
 use crate::state::ServerState;
 use crate::state::shared::Shared;
 use axum::Router;
@@ -14,19 +17,27 @@ use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_models::catalog::{ModelCatalog, UnknownFields};
+use betterlite_models::source::CatalogSnapshot;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_postgres_fixture::connection::PostgresFixture;
+use betterlite_server_base::auth_context::testing::master_caller;
+use betterlite_server_management::access_group_read::types::AccessGroupResource;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
+use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use tokio_postgres::NoTls;
+use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
+
+pub(crate) mod xai_failure;
 
 #[must_use]
 pub(crate) fn empty_config() -> Config {
@@ -35,6 +46,13 @@ pub(crate) fn empty_config() -> Config {
     }
     .load("")
     .unwrap()
+}
+
+// the snapshot a swap test stores, over a cost map given as JSON text
+#[must_use]
+pub(crate) fn snapshot_over(json: &str) -> Arc<CatalogSnapshot> {
+    let catalog = ModelCatalog::parse(json.as_bytes(), UnknownFields::Warn).unwrap();
+    Arc::new(CatalogSnapshot::from(Arc::new(catalog)))
 }
 
 #[must_use]
@@ -48,26 +66,45 @@ pub(crate) fn router(state: Arc<ServerState>, chat: Router, embeddings: Router) 
     super::router(state, chat, embeddings, &calls)
 }
 
-// a server whose startup handed over routed stores, as a lifespan with a read replica does
+// a server whose startup handed over routed stores, as a lifespan with a read replica does; the writer is the database the audit rows and every shared store reach
 #[must_use]
 pub(crate) fn state_over(config: &Config, routed_db: Option<RoutedStores>) -> Arc<ServerState> {
-    let (executor, mut memory) = executor_and_shared(config);
-    memory.routed_db = routed_db;
+    assembled(config, routed_db, BTreeMap::new())
+}
+
+// a server whose process environment holds these variables, which the callback builders read at startup
+#[must_use]
+pub(crate) fn state_in(config: &Config, environment: BTreeMap<String, String>) -> Arc<ServerState> {
+    assembled(config, None, environment)
+}
+
+fn assembled(
+    config: &Config,
+    routed_db: Option<RoutedStores>,
+    environment: BTreeMap<String, String>,
+) -> Arc<ServerState> {
+    let (executor, shared) = executor_and_shared(config, environment, routed_db);
     Arc::new(ServerState::new(
         config,
         Arc::new(executor),
-        Arc::new(memory),
+        Arc::new(shared),
     ))
 }
 
-// the executor and the in-memory Shared state_over builds, so a test can set a Shared field before the state exists
+// the executor and the in-memory Shared state_over builds over the process environment and routed stores, so a test can set a Shared field before the state exists
 #[must_use]
-pub(crate) fn executor_and_shared(config: &Config) -> (ChatExecutor, Shared) {
+pub(crate) fn executor_and_shared(
+    config: &Config,
+    environment: BTreeMap<String, String>,
+    routed_db: Option<RoutedStores>,
+) -> (ChatExecutor, Shared) {
     let executor = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
-    let values = shared(
-        Arc::clone(&executor.bundled_catalog),
+    let values = shared_for(
+        config,
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
-        BTreeMap::new(),
+        environment,
+        routed_db,
     )
     .unwrap();
     (executor, values)
@@ -156,6 +193,76 @@ impl ReplicaPair {
             .await
             .expect("the replica fixture closes");
     }
+}
+
+// a state over outputs a test filled first (its hooks, database or audit service), built as the server's start builds it
+pub(crate) async fn state_from(config: &Config, startup: StartupOutputs) -> Arc<ServerState> {
+    let executor = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
+    let shared = shared_from_startup(config, &executor, startup, &TaskTracker::new(), false)
+        .await
+        .unwrap();
+    Arc::new(ServerState::new(config, Arc::new(executor), shared))
+}
+
+#[derive(Deserialize)]
+struct ListedGroup {
+    access_group_id: String,
+    access_mcp_servers: [AccessGroupResource; 2],
+}
+
+async fn access_group_state(fixture: &PostgresFixture) -> Arc<ServerState> {
+    let url = fixture.options.url.expose_secret();
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(&format!("general_settings:\n  database_url: '{url}'\n"))
+    .unwrap();
+    let state = state_for(&config);
+    let servers = serde_json::from_str(
+        r#"{
+            "docs": {"server_id": "m1", "url": "https://docs.example.org/mcp", "transport": "http"},
+            "issues": {"server_id": "m2", "url": "https://issues.example.org/mcp", "transport": "http"}
+        }"#,
+    )
+    .unwrap();
+    let aliases = serde_json::from_str(r#"{"help": "docs"}"#).unwrap();
+    state
+        .shared
+        .mcp_registry
+        .load_servers_from_config(&servers, Some(&aliases))
+        .await
+        .unwrap();
+    let session = store_over(fixture).session().await.unwrap();
+    session.batch_execute(
+        r#"INSERT INTO "LiteLLM_AccessGroupTable" (access_group_id, access_group_name, access_mcp_server_ids)
+           VALUES ('g1', 'Readers', ARRAY['m1', 'm2'])"#,
+    ).await.unwrap();
+    state
+}
+
+#[tokio::test]
+async fn access_group_lists_configured_mcp_names() {
+    let fixture = catalog_database().await;
+    let state = access_group_state(&fixture).await;
+    // B821's outer route admission refuses this path, so exercise the read router directly.
+    let request = Request::get("/v1/access_group")
+        .extension(master_caller())
+        .body(Body::empty())
+        .unwrap();
+    let response = access_group_read::routes(&state)
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let [group]: [ListedGroup; 1] = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(group.access_group_id, "g1");
+    let [docs, issues] = group.access_mcp_servers;
+    assert_eq!(docs.id, "m1");
+    assert_eq!(docs.name.as_deref(), Some("help"));
+    assert_eq!(issues.id, "m2");
+    assert_eq!(issues.name.as_deref(), Some("issues"));
+    fixture.close_async().await.unwrap();
 }
 
 #[tokio::test]
@@ -250,4 +357,17 @@ async fn health_area_unknown_path_answers_not_found() {
     assert_eq!(health.status(), StatusCode::NOT_FOUND);
     let body = to_bytes(health.into_body(), usize::MAX).await.unwrap();
     assert_eq!(&*body, br#"{"detail":"Not Found"}"#);
+}
+
+#[tokio::test]
+async fn the_state_builds_its_chat_calls_once() {
+    let state = state_for(&empty_config());
+    let first = state.chat_calls().unwrap();
+    let second = state.chat_calls().unwrap();
+    assert!(Arc::ptr_eq(&first, &second));
+    assert!(Arc::ptr_eq(&first.executor, &state.executor));
+    assert!(Arc::ptr_eq(
+        &first.subscription,
+        &state.subscription_runtime
+    ));
 }

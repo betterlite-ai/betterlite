@@ -34,8 +34,9 @@ use betterlite_server_mcp::mcp::upstream_discovery::key::DiscoveryKey;
 use secrecy::SecretString;
 use serde_json::json;
 use tokio::net::TcpListener;
-use tokio::sync::OnceCell;
+use tokio::sync::{Notify, OnceCell};
 use tokio::task::JoinSet;
+use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
 
 use super::ports::{BoxedToolLister, DbServerRows, HttpMetadataFetcher, ListedTools};
@@ -95,6 +96,37 @@ fn registry(config: &Config) -> McpRegistry {
     .unwrap()
 }
 
+#[test]
+fn byok_cache_has_litellm_limits() {
+    let loaded = config();
+    let worker = Arc::new(registry(&loaded));
+    let reader = Arc::clone(&worker);
+    let subscriber = Arc::clone(&worker);
+    assert_eq!(worker.byok_credentials.max_size, 4096_usize);
+    assert_eq!(worker.byok_credentials.ttl, Duration::from_secs(60));
+    assert!(worker.byok_credentials.entries.lock().unwrap().is_empty());
+    assert!(Arc::ptr_eq(
+        &reader.byok_credentials,
+        &subscriber.byok_credentials
+    ));
+
+    reader
+        .byok_credentials
+        .cache_byok_credential("user", "server", None);
+    let peer = registry(&loaded);
+    assert!(
+        peer.byok_credentials
+            .get_cached_byok_credential("user", "server")
+            .is_none()
+    );
+    assert!(
+        subscriber
+            .byok_credentials
+            .get_cached_byok_credential("user", "server")
+            .is_some()
+    );
+}
+
 #[tokio::test]
 async fn mcp_config_load_and_reload_share_the_readers_registry() {
     let loaded = config();
@@ -119,6 +151,10 @@ async fn mcp_config_load_and_reload_share_the_readers_registry() {
         .map(|server| server.fields.name.as_str())
         .collect();
     assert_eq!(names.len(), 1, "{names:?}");
+    let configured = registry.config_servers.read().unwrap();
+    let server = configured.values().next().unwrap();
+    assert_eq!(server.fields.alias.as_deref(), Some("gh"));
+    assert_eq!(server.fields.server_name.as_deref(), Some("github"));
     assert_eq!(instructions.clears.load(Ordering::SeqCst), 2);
 }
 
@@ -228,7 +264,7 @@ async fn mcp_tool_lister_cell_fails_until_a_lister_is_installed() {
     let loaded = config();
     let registry = registry(&loaded);
     let server: MCPServer = serde_json::from_str(
-        r#"{"server_id":"srv-1","transport":"http","url":"https://mcp.test"}"#,
+        r#"{"server_id":"srv-1","name":"docs","transport":"http","url":"https://mcp.test"}"#,
     )
     .unwrap();
     let missing = registry.lister.list_tools(&server).await.unwrap_err();
@@ -311,4 +347,110 @@ async fn mcp_admin_reload_replaces_the_servers_with_the_database_rows() {
         .unwrap();
     registry.reload().await.unwrap();
     assert!(registered_urls(&registry).await.is_empty());
+}
+
+#[tokio::test]
+async fn mcp_display_names_exclude_database_only_servers() {
+    let registry = registry(&config());
+    registry
+        .add(&server_row("https://db.example.org/mcp"))
+        .await
+        .unwrap();
+    let config_servers: JsonValue = serde_json::from_str(
+        r#"{"docs":{"transport":"http","url":"https://docs.example.org/mcp"}}"#,
+    )
+    .unwrap();
+    registry
+        .load_servers_from_config(&config_servers, None)
+        .await
+        .unwrap();
+    assert_eq!(registry.servers.read().await.get_registry().len(), 2);
+    let names = registry.config_servers.read().unwrap();
+    assert_eq!(names.len(), 1);
+    assert_eq!(
+        names.values().next().unwrap().fields.server_name.as_deref(),
+        Some("docs")
+    );
+    assert!(!names.contains_key("github-id"));
+}
+
+struct Pending(Notify, Notify);
+
+impl BoxedToolLister for Pending {
+    fn list_tools<'call>(&'call self, _server: &'call MCPServer) -> ListedTools<'call> {
+        Box::pin(async {
+            self.0.notify_one();
+            self.1.notified().await;
+            Ok(serde_json::from_str(r#"[{"name":"github-late"}]"#).unwrap())
+        })
+    }
+}
+
+#[tokio::test]
+async fn discovery_drains_after_removal() {
+    let registry = registry(&config());
+    registry
+        .add(&server_row("https://one.example.com/mcp"))
+        .await
+        .unwrap();
+    let pending = Arc::new(Pending(Notify::new(), Notify::new()));
+    start_discovery(&registry, Arc::<Pending>::clone(&pending));
+    timeout(Duration::from_secs(5), pending.0.notified())
+        .await
+        .unwrap();
+    start_discovery(&registry, Arc::new(EmptyLister));
+    let tracker = &registry.parts.tasks;
+    assert_eq!(tracker.len(), 1);
+    let mut owners = BTreeMap::from([
+        ("github-old".to_owned(), "github".to_owned()),
+        ("keep".to_owned(), "elsewhere".to_owned()),
+    ]);
+    registry.owners.write().unwrap().mapping.clone_from(&owners);
+    registry.reload_servers_from_database().await.unwrap();
+    owners.remove("github-old");
+    pending.1.notify_one();
+    tracker.close();
+    timeout(Duration::from_secs(5), tracker.wait())
+        .await
+        .unwrap();
+    assert_eq!(registry.owners.read().unwrap().mapping, owners);
+}
+
+struct Count(AtomicUsize);
+
+impl BoxedToolLister for Count {
+    fn list_tools<'call>(&'call self, _server: &'call MCPServer) -> ListedTools<'call> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(Vec::new()) })
+    }
+}
+
+#[tokio::test]
+async fn config_refresh_uses_installed_lister() {
+    let registry = registry(&config());
+    let count = Arc::new(Count(AtomicUsize::new(0)));
+    start_discovery(&registry, Arc::<Count>::clone(&count));
+    let tracker = &registry.parts.tasks;
+    tracker.close();
+    tracker.wait().await;
+    tracker.reopen();
+    let servers = serde_json::from_str(
+        r#"{"github":{"url":"https://mcp.example.com/mcp","transport":"http"}}"#,
+    )
+    .unwrap();
+    registry
+        .load_servers_from_config(&servers, None)
+        .await
+        .unwrap();
+    registry.parts.tasks.close();
+    registry.parts.tasks.wait().await;
+    assert_eq!(count.0.load(Ordering::SeqCst), 1);
+}
+
+fn start_discovery(registry: &McpRegistry, lister: Arc<dyn BoxedToolLister>) {
+    use betterlite_mcp::registry_reload::owners::ToolOwnerInitialization as _;
+    if registry.lister.lister.set(lister).is_ok() {
+        let builder = registry.builder();
+        registry.mutator(&builder).initialize_tool_owners();
+    }
 }

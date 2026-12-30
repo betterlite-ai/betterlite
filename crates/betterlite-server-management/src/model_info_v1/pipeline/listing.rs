@@ -16,7 +16,7 @@ use betterlite_models::model_registration::JsonObject;
 use indexmap::IndexMap;
 
 use super::rows::{RowLookup, model_access_groups, proxy_model_names, row_fields};
-use super::{Effects, Query, Settings};
+use super::{Effects, Query, Request};
 use crate::model_info_v1::error::ModelInfoError;
 use crate::model_info_v1::providers::CatalogProviders;
 use crate::model_info_v1::public_name::translate_for_response;
@@ -98,10 +98,9 @@ fn complete_model_names(
 // The allowed names and the wildcard-expanded rows, both read from one expansion context.
 pub(super) fn visible_models(
     all_models: &[JsonObject],
-    caller: &UserAPIKeyAuth,
-    settings: Settings,
+    request: &Request<'_>,
 ) -> Result<(Option<BTreeSet<String>>, Vec<JsonObject>), ModelInfoError> {
-    let providers = CatalogProviders::bundled();
+    let providers = CatalogProviders::over(request.provider_models);
     let credentials = CredentialSnapshot::new(Vec::new());
     let lookup = RowLookup { rows: all_models };
     let context = ExpansionContext {
@@ -112,10 +111,10 @@ pub(super) fn visible_models(
     let proxy_model_list = proxy_model_names(all_models);
     let access_groups = model_access_groups(all_models);
     let allowed = allowed_model_names(
-        caller,
+        request.caller,
         &proxy_model_list,
         &access_groups,
-        settings.infer_model_from_keys,
+        request.settings.infer_model_from_keys,
         &context,
     )?;
     Ok((allowed, expand_wildcard_deployments(all_models, &context)))

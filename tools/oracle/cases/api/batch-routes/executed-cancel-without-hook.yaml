@@ -1,0 +1,28 @@
+name: batch-executed-cancel-without-hook
+# an executed-batch unified id with a router reaches the runner's factory, which wants the enterprise ManagedBatchStore hook: 400 even on a database, with no row read and no provider call
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: batch-model
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: sk-batch-cancel
+      model_info:
+        id: deploy_a
+env: {}
+database: {}
+request:
+  method: POST
+  path: /v1/batches/bGl0ZWxsbV9wcm94eTttb2RlbF9pZDpkZXBsb3lfYTtsbG1fYmF0Y2hfaWQ6bGl0ZWxsbV9iYXRjaF9taXNzaW5n/cancel
+  body: null
+  headers:
+    authorization: Bearer oracle-master
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: [x-litellm-call-id]
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: "the message names the product that keeps the batch, LiteLLM or betterlite"}

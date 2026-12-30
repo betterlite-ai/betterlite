@@ -10,7 +10,11 @@ config: |
         model: openai/gpt-4o-mini
         api_base: "{{upstream}}"
         api_key: oracle-key
-  router_settings: {num_retries: 0}
+  # A unique include isolates the proxy pair and keeps num_retries an integer during database setup.
+  include: [model-team-tags-router.yaml]
+config_files:
+  model-team-tags-router.yaml: |
+    router_settings: {num_retries: 0, fallbacks: []}
 env: {}
 database:
   seed:
@@ -33,7 +37,14 @@ steps:
       method: POST
       path: /team/new
       headers: {authorization: Bearer oracle-master, content-type: application/json}
-      body: {team_id: limits-team, metadata: {model_rpm_limit: {limited-chat: 2}}}
+      body:
+        team_id: limits-team
+        team_alias: limits-team
+        models: [limited-chat]
+        members_with_roles: [{user_id: limits-owner, role: user}]
+        metadata: {model_rpm_limit: {limited-chat: 2}}
+    captures:
+      - {name: team, source: {body: {pointer: /team_id}}}
     compare:
       headers: [content-type]
       headers_present: []
@@ -51,10 +62,13 @@ steps:
       method: POST
       path: /key/generate
       headers: {authorization: Bearer oracle-master, content-type: application/json}
-      body: {team_id: limits-team}
+      body:
+        team_id: "{{capture:team:raw}}"
+        user_id: limits-owner
+        models: [limited-chat]
     captures:
       - {name: inherited-key, source: {body: {pointer: /key}}, secret: true}
-    compare:
+    compare: &key-response
       headers: [content-type]
       headers_present: []
       upstream_headers: []
@@ -65,26 +79,28 @@ steps:
         - {pointer: /token_id, why: token_id hashes the minted key}
         - {pointer: /created_at, why: each proxy stamps its own creation time}
         - {pointer: /updated_at, why: each proxy stamps its own update time}
-        - {pointer: /router_settings, why: B770 keeps the caller's JSON object where LiteLLM expands UpdateRouterConfig defaults (docs/deviations/B770.yaml)}
+      expected_difference:
+        - pointer: /router_settings
+          reference: {routing_strategy_args: null, routing_strategy: null, routing_groups: null,
+            retry_policy: null, model_group_retry_policy: null, model_group_affinity_config: null,
+            allowed_fails: null, cooldown_time: null, num_retries: null, timeout: null, max_retries: null,
+            retry_after: null, fallbacks: null, context_window_fallbacks: null, model_group_alias: {},
+            enable_tag_filtering: null, weights: null, tag_routing_prefix: null, optional_pre_call_checks: null}
+          rust: {}
+          why: B770 preserves the supplied object while LiteLLM expands UpdateRouterConfig defaults
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L147
   - request:
       method: POST
       path: /key/generate
       headers: {authorization: Bearer oracle-master, content-type: application/json}
-      body: {team_id: limits-team, metadata: {model_rpm_limit: {limited-chat: 5}, tag_rpm_limit: {batch: 2}}}
+      body:
+        team_id: "{{capture:team:raw}}"
+        user_id: limits-owner
+        models: [limited-chat]
+        metadata: {model_rpm_limit: {limited-chat: 5}, tag_rpm_limit: {batch: 2}}
     captures:
       - {name: own-key, source: {body: {pointer: /key}}, secret: true}
-    compare:
-      headers: [content-type]
-      headers_present: []
-      upstream_headers: []
-      ignore:
-        - {pointer: /key, why: each proxy mints its own key value}
-        - {pointer: /key_name, why: key_name abbreviates the minted key}
-        - {pointer: /token, why: token hashes the minted key}
-        - {pointer: /token_id, why: token_id hashes the minted key}
-        - {pointer: /created_at, why: each proxy stamps its own creation time}
-        - {pointer: /updated_at, why: each proxy stamps its own update time}
-        - {pointer: /router_settings, why: B770 keeps the caller's JSON object where LiteLLM expands UpdateRouterConfig defaults (docs/deviations/B770.yaml)}
+    compare: *key-response
   # the inheriting key carries the team's 2 on its own model counter and on the team's shared counter
   - request:
       method: POST

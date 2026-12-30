@@ -5,7 +5,6 @@ use betterlite_bedrock::mantle_inputs::records::MantleGlobals;
 use betterlite_bedrock::signing::target::RegionInputs;
 use betterlite_provider::bedrock_dispatch::runtime::mantle_globals;
 use betterlite_router_ports::completion_ports::api_base::RuntimeApiBase;
-use betterlite_router_ports::completion_ports::clients::ClientsAdapter;
 use betterlite_router_ports::completion_ports::compaction::summary::RouterSummary;
 use betterlite_router_ports::completion_ports::fallbacks::FallbacksAdapter;
 use betterlite_router_ports::completion_ports::metrics::MetricsAdapter;
@@ -28,9 +27,10 @@ use betterlite_sdk::silent_experiment::SilentExperiments;
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime as SdkRuntime;
 use tokio::runtime::Handle;
 
-use super::RouterPortError;
+use super::deadlines::TimedClients;
 use super::inputs::Inputs;
 use super::source::CheckedSource;
+use super::{RouterPortError, RouterSeam};
 use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::routing::io_token_limits::Runtime as RoutingRuntime;
 use crate::routing::router_core::RouterServices;
@@ -58,33 +58,31 @@ struct SourcePorts {
 
 fn base_adapters(
     state: &Arc<ServerState>,
+    seam: &RouterSeam<'_>,
     runtime: &RoutingRuntime,
     inputs: &Inputs,
 ) -> Result<Base, RouterPortError> {
-    let router_handle = Arc::clone(&state.shared.router);
+    let router_handle = Arc::clone(&seam.router);
     let source: Arc<dyn RouterSource> = router_handle;
     let routing: Arc<dyn Routing> = Arc::new(RoutingAdapter {
         // the selection reads the router through its optional checks, reconciled before each pick
         source: Arc::new(CheckedSource {
-            handle: Arc::clone(&state.shared.router),
+            handle: Arc::clone(&seam.router),
             services: Arc::clone(&inputs.router_services),
             state: Arc::downgrade(state),
             runtime: Handle::current(),
         }),
-        config: Arc::new(inputs.routing_config(state, runtime)?),
+        config: Arc::new(inputs.routing_config(seam.config, runtime)?),
     });
     let fallbacks: Arc<dyn FallbackRuns> = Arc::new(FallbacksAdapter {
         source: Arc::clone(&source),
-        config: Arc::new(inputs.fallbacks_config(state)),
+        config: Arc::new(inputs.fallbacks_config(state, seam.config)),
     });
-    let clients: Arc<dyn DeploymentClients> = Arc::new(ClientsAdapter {
-        source: Arc::clone(&source),
-        config: Arc::new(Inputs::clients_config(state)),
-    });
-    let scheduler: Arc<dyn Schedulers> = Arc::new(SchedulerAdapter {
-        source: Arc::clone(&source),
-        config: Arc::new(inputs.scheduler_config()),
-    });
+    let clients: Arc<dyn DeploymentClients> = Arc::new(TimedClients::new(
+        Arc::clone(&source),
+        seam.config,
+        &inputs.timeouts,
+    ));
     let prompts: Arc<dyn PromptManagement> = Arc::new(PromptsAdapter {
         source: Arc::clone(&source),
         routing: Arc::clone(&routing),
@@ -92,11 +90,14 @@ fn base_adapters(
         compiler: Arc::new(UnmanagedPrompts),
     });
     Ok(Base {
+        scheduler: Arc::new(SchedulerAdapter {
+            source: Arc::clone(&source),
+            config: Arc::new(inputs.scheduler_config()),
+        }),
         source,
         routing,
         fallbacks,
         clients,
-        scheduler,
         prompts,
     })
 }
@@ -177,13 +178,14 @@ fn parts_from(
 
 pub(super) fn parts(
     state: &Arc<ServerState>,
-    runtime: &RoutingRuntime,
+    seam: &RouterSeam<'_>,
     async_target: Arc<dyn CallTarget>,
     sync_target: Arc<dyn CallTarget>,
     summary: &Arc<RouterSummary>,
 ) -> Result<(RouterCompletionParts, Arc<RouterServices>), RouterPortError> {
-    let inputs = Inputs::load(state)?;
-    let base = base_adapters(state, runtime, &inputs)?;
+    let runtime = seam.runtime.ok_or(RouterPortError::MissingTokenLimits)?;
+    let inputs = Inputs::load(state, seam)?;
+    let base = base_adapters(state, seam, runtime, &inputs)?;
     let ports = source_ports(state, &base, &inputs, runtime, summary);
     let built = parts_from(base, ports, async_target, sync_target);
     Ok((built, inputs.router_services))

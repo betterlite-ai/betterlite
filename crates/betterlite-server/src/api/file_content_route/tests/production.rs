@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,29 +9,36 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::file_content_stream::error::FileContentError;
 use betterlite_core::api::file_content_stream::target::{
-    ContentLogging as _, FileContentDispatch as _, StreamIdentity,
+    ContentLogger, ContentLogging as _, ContentMode, ContentOperation, ContentTarget,
+    FileContentDispatch as _, GenericContent, NewLogger, StreamIdentity,
 };
+use betterlite_core::api::file_http_content::config::ContentParams;
 use betterlite_core::api::fine_tuning_read::{ReadTimeout, ReadTimeoutValue};
 use betterlite_core::api::resource_sdk_settings::timeout::{FineTuningTimeout, StructuredTimeout};
 use betterlite_models::controls::call_params::TrustedCredentials;
 use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::resolution::{ResolutionRequest, resolve};
 use betterlite_openai::files::FilesApi;
 use betterlite_openai::files::error::{FilesError, StatusError};
+use betterlite_openai::files::records::FileContentRequest;
+use betterlite_provider::api::file_provider_selection::FileProviderConfig;
 use chrono::Utc;
+use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
 use super::super::dispatch::{ContentDispatch, DispatchError, SilentLogging, deadline};
 use super::super::flow::support::{NoProviders, pre_call_envelope};
-use super::super::open::{environment_variables, failure, integer, kwargs, stream, text, text_map};
+use super::super::open::environment::environment_variables;
+use super::super::open::{ProductionOpener, failure, integer, kwargs, stream, text, text_map};
 use super::super::ports::{OpenCall, OpenFailure};
 use super::support;
 use crate::auth::entity_model_access::EntityModelRule;
 use crate::pre_call::failure::PreCallFailure;
-use crate::routes::tests::state_for;
+use crate::routes::tests::{snapshot_over, state_for};
 use crate::state::entity_model_access::content::production_rule;
 
 fn dispatch() -> ContentDispatch {
@@ -48,8 +55,47 @@ fn dispatch() -> ContentDispatch {
         },
         client: state.shared.client.clone(),
         environment: BTreeMap::new(),
-        endpoints: state.config.sections.azure_endpoints.clone(),
+        config: Arc::new(config),
     }
+}
+
+#[tokio::test]
+async fn studio_content_remains_unsupported() {
+    let target = GenericContent {
+        config: FileProviderConfig::GoogleAiStudio,
+        params: ContentParams::default(),
+        trusted: None,
+        headers: BTreeMap::new(),
+        logger: ContentLogger::Created(Box::new(NewLogger {
+            call_type: "afile_content",
+            start_time: Utc::now().fixed_offset(),
+            litellm_call_id: "call".to_owned(),
+            function_id: "content".to_owned(),
+        })),
+        client: None,
+        mode: ContentMode {
+            is_async: true,
+            timeout: FineTuningTimeout::Seconds(10.0),
+        },
+    };
+    let request = FileContentRequest {
+        file_id: "files/f".to_owned(),
+        extra_headers: IndexMap::new(),
+        extra_body: IndexMap::new(),
+        timeout: None,
+    };
+    let result = dispatch()
+        .content(
+            ContentTarget::Generic(Box::new(target)),
+            ContentOperation::Buffered { request: &request },
+        )
+        .await;
+    assert!(matches!(
+        result,
+        Err(DispatchError::Unbuilt {
+            config: "GoogleAIStudioFilesHandler"
+        })
+    ));
 }
 
 #[tokio::test]
@@ -431,4 +477,39 @@ fn azure_catalog() -> support::Catalog {
         "azure-model",
         r#"{"model":"azure-model","custom_llm_provider":"azure","api_base":"https://az.test","api_key":"sk-az","api_version":"2024-01-01"}"#,
     )])
+}
+
+fn opener_provider(opener: &ProductionOpener, model: &str) -> Option<String> {
+    let model_cost = opener.model_cost.load();
+    let known = BTreeSet::new();
+    let custom = BTreeSet::new();
+    let request = ResolutionRequest {
+        model,
+        custom_llm_provider: None,
+        api_base: None,
+        api_key: None,
+    };
+    let context = opener.resolution(&model_cost, &known, &custom);
+    let resolved = resolve(&request, &context).ok()?;
+    Some(resolved.provider.slug().to_owned())
+}
+
+#[test]
+fn production_opener_follows_a_swapped_cost_map() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("")
+    .unwrap();
+    let state = state_for(&config);
+    let opener = ProductionOpener::new(&state);
+    let model = "file-model-only-the-new-map-lists";
+    assert_eq!(opener_provider(&opener, model), None);
+    state.shared.model_cost.store(snapshot_over(
+        r#"{"file-model-only-the-new-map-lists": {"litellm_provider": "anthropic"}}"#,
+    ));
+    assert_eq!(
+        opener_provider(&opener, model).as_deref(),
+        Some("anthropic")
+    );
 }

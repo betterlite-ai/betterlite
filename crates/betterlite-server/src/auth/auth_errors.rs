@@ -23,10 +23,12 @@ use secrecy::SecretString;
 
 use super::extract_key;
 use crate::auth::failures::StageFailure;
+use crate::auth::stage_request::StageRequest;
 use crate::error_body::AuthenticationFailure;
 use crate::error_body::denial_response;
 use crate::state::ServerState;
 use crate::state::auth_errors::AuthFailureHook;
+use crate::virtual_key_auth::BrowserKey;
 
 mod tests;
 
@@ -91,21 +93,21 @@ pub(crate) struct FailureContext {
     headers: HeaderMap,
     route: String,
     api_key: SecretString,
-    // a body that is not a JSON object reaches the callbacks as an empty request
     request_data: JsonObject,
 }
 
 impl FailureContext {
     pub(crate) fn of(request: &Request<Body>, body: Option<&Bytes>) -> Self {
+        let facts = StageRequest::read(request, body);
         Self {
             state: request.extensions().get::<Arc<ServerState>>().cloned(),
-            headers: request.headers().clone(),
-            route: request.uri().path().to_owned(),
-            api_key: extract_key(request.headers())
-                .unwrap_or_else(|| SecretString::from(String::new())),
-            request_data: body
-                .and_then(|bytes| serde_json::from_slice::<JsonObject>(bytes).ok())
-                .unwrap_or_default(),
+            headers: facts.headers,
+            route: facts.route,
+            api_key: request.extensions().get::<BrowserKey>().map_or_else(
+                || extract_key(request.headers()).unwrap_or_default(),
+                |key| key.1.get().unwrap_or(&key.0).clone(),
+            ),
+            request_data: facts.body,
         }
     }
 
@@ -131,7 +133,7 @@ impl FailureContext {
             // the gateway reads no key from a database, so a rejected key never earns the outage identity
             settings: AuthErrorSettings {
                 allow_on_outage: false,
-                ..slot.settings
+                ..slot.current_settings(&state.shared)
             },
             routes,
             redactor,

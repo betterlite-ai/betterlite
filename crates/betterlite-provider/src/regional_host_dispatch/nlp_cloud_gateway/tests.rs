@@ -101,6 +101,7 @@ fn entry(model: &str, api_base: &str) -> Deployment {
         self_hosted: None,
         subscription: None,
         model_id: Some(String::from("dep-nlp-cloud")),
+        aws_environment: None,
     }
 }
 

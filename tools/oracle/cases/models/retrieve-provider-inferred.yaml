@@ -1,0 +1,16 @@
+name: models-retrieve-provider-inferred
+config: |
+  model_list:
+    - {model_name: gpt-4o, litellm_params: {model: gpt-4o}}
+env: {}
+request:
+  method: GET
+  path: /models/gpt-4o
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

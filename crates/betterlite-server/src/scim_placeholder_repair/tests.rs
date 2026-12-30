@@ -110,7 +110,7 @@ async fn mounted(address: &str, pool: Pool) -> Router {
     .load(&format!("general_settings:\n  database_url: '{address}'\n"))
     .unwrap();
     let executor = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
-    let mut startup = StartupOutputs::in_memory().unwrap();
+    let mut startup = StartupOutputs::in_memory(&executor.model_cost).unwrap();
     startup.db = Some(Arc::new(PostgresStore { pool: Some(pool) }));
     let proxy = Arc::get_mut(&mut startup.proxy_config).unwrap();
     proxy
@@ -122,7 +122,7 @@ async fn mounted(address: &str, pool: Pool) -> Router {
         )
         .unwrap(),
     );
-    let shared = shared_from_startup(&executor, startup, &TaskTracker::new(), false)
+    let shared = shared_from_startup(&config, &executor, startup, &TaskTracker::new(), false)
         .await
         .unwrap();
     let state = Arc::new(ServerState::new(&config, Arc::new(executor), shared));

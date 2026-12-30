@@ -1,11 +1,9 @@
 use std::collections::BTreeMap;
 
 use betterlite_core::agents::permissions::AgentObjectPermission;
-use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::DbSession;
-use betterlite_db::postgres_store::session::PostgresStore;
 
 use betterlite_server_management::object_permissions::prepare::PreparedUpsert;
 // ast-grep-ignore: no-long-names
@@ -101,7 +99,7 @@ pub(super) fn permission_fields(
 }
 
 pub(super) async fn prepare(
-    store: &PostgresStore,
+    stores: &RoutedStores,
     permission: Option<&AgentObjectPermission>,
     existing_id: Option<&str>,
 ) -> Result<Option<PreparedUpsert>, AgentPersistenceError> {
@@ -109,12 +107,7 @@ pub(super) async fn prepare(
         return Ok(None);
     };
     let fields = permission_fields(wanted)?;
-    let availability = Availability::default();
-    let client = PrismaClient {
-        writer: store,
-        reader: store,
-        availability: &availability,
-    };
+    let client = stores.client();
     // ast-grep-ignore: no-long-names
     let prepared = prepare_object_permission_upsert(&fields, existing_id, client, &[]).await?;
     Ok(Some(prepared))

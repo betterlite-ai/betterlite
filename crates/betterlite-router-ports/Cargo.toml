@@ -18,18 +18,21 @@ betterlite-http = { path = "../betterlite-http" }
 betterlite-logging = { path = "../betterlite-logging" }
 betterlite-models = { path = "../betterlite-models" }
 betterlite-openai = { path = "../betterlite-openai" }
+betterlite-prompts = { path = "../betterlite-prompts" }
 betterlite-provider = { path = "../betterlite-provider" }
 betterlite-redact = { path = "../betterlite-redact" }
 betterlite-redis = { path = "../betterlite-redis" }
 betterlite-router = { path = "../betterlite-router" }
 betterlite-sdk = { path = "../betterlite-sdk" }
 betterlite-tokenizer = { path = "../betterlite-tokenizer" }
+betterlite-transcribe = { path = "../betterlite-transcribe" }
 betterlite-vertex = { path = "../betterlite-vertex" }
 bytes = "1.12.1"
 chrono = { workspace = true, features = ["clock"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 indexmap = { version = "2.14.2", features = ["serde"] }
 jiff = { version = "0.2.38", default-features = false, features = ["std", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
+opentelemetry = { version = "0.33.1", default-features = false, features = ["trace"] }
 rand = { version = "0.10.3", default-features = false, features = ["std_rng", "sys_rng"] }
 rust_decimal.workspace = true
 secrecy = { workspace = true, features = ["serde"] }
@@ -44,6 +47,7 @@ betterlite-secret-managers = { path = "../betterlite-secret-managers" }
 jiff-tzdb = "0.1.9"
 mutants = "0.0.4"
 rstest = "=0.27.0"
+stats_alloc = "0.1.10"
 tempfile = "3.27.0"
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber.workspace = true

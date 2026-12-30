@@ -7,12 +7,15 @@ use std::sync::PoisonError;
 use std::sync::atomic::AtomicUsize;
 
 use betterlite_bedrock::mantle_inputs::records::MantleGlobals;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::sections::vertex_credential_sources::VertexSettings;
+use betterlite_core::api::media_relay_logging::deepgram::DeepgramListenRequest;
 use betterlite_core::cost::call_price::policy::error::PolicyError;
 use betterlite_core::cost::call_price::policy::{
     ProviderPricePolicy, TokenPriceRequest, VertexRoute,
 };
 use betterlite_core::cost::prepare::TypedResponse;
+use betterlite_core::cost::recording::success::success_response;
 use betterlite_core::cost::recording::{RecordInput, RecordResponse};
 use betterlite_core::cost::usage::{BillingUsage, ResponseKind};
 use betterlite_core::openai_pricing::{
@@ -22,7 +25,10 @@ use betterlite_core::openai_pricing::{
 use betterlite_core::routes::CallType;
 use betterlite_core::shadow_evidence::cost::PriceMap;
 use betterlite_logging::fields::usage::Usage;
-use betterlite_models::catalog::BundledCatalog;
+use betterlite_logging::logging_success::types::SuccessResult;
+use betterlite_logging::passthrough_logging_state::dispatch::PassThroughLoggingKwargs;
+use betterlite_logging::passthrough_stream_logging::object::StreamLoggingObject;
+use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
 use betterlite_models::cost_usage::CostUsage;
 use betterlite_models::decisions::Json;
 use betterlite_models::token_cost::GenericCostResult;
@@ -36,11 +42,12 @@ use betterlite_vertex::vertex_relay_metadata::types::{
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 
-use super::CountingBilling;
+use super::{CountingBilling, RecordingDispatch};
 use crate::cost_estimate_route::testing::service_from;
 use crate::pass_through_logging::gemini_passthrough_logging::cost::{
     CostRequest, CostResponse, PassthroughCompletionCost,
 };
+use crate::pass_through_logging::provider_dispatch::deepgram::DeepgramListenLogger as _;
 use crate::pass_through_logging::response_costing::{ResponseCostRequest, ResponseCostService};
 use crate::pass_through_logging::vertex_batch_logging::testing::logging_state;
 use crate::passthrough_runtime::cost::B068Costs;
@@ -111,7 +118,12 @@ struct RecordedTokens {
 struct RecordedPolicy(Arc<VertexRecords>);
 
 impl ProviderPricePolicy for RecordedPolicy {
-    fn vertex_route(&self, model: &str, call_type: CallType) -> Result<VertexRoute, PolicyError> {
+    fn vertex_route(
+        &self,
+        model: &str,
+        call_type: CallType,
+        _catalog: &ModelCatalog,
+    ) -> Result<VertexRoute, PolicyError> {
         self.0
             .routes
             .lock()
@@ -146,8 +158,7 @@ impl ProviderPricePolicy for RecordedPolicy {
 }
 
 // The OpenAI chat shape the payload builder prices: usage, model and provider come from the reply.
-#[test]
-fn a_chat_reply_with_tokens_is_priced_through_the_response_cost_service() {
+fn chat_cost(costs: &B068Costs) -> Decimal {
     let body: Json = serde_json::from_str(
         r#"{"id":"chat-1","model":"gpt-4o","usage":{"prompt_tokens":1000,"completion_tokens":500,"total_tokens":1500}}"#,
     )
@@ -159,8 +170,12 @@ fn a_chat_reply_with_tokens_is_priced_through_the_response_cost_service() {
         custom_pricing: Some(false),
         router_model_id: None,
     };
-    let cost =
-        ResponseCostService::completion_cost(&costs(), &request).expect("a chat reply prices");
+    ResponseCostService::completion_cost(costs, &request).expect("a chat reply prices")
+}
+
+#[test]
+fn a_chat_reply_with_tokens_is_priced_through_the_response_cost_service() {
+    let cost = chat_cost(&costs());
     assert!(cost > Decimal::ZERO, "charged: {cost}");
 }
 
@@ -300,6 +315,112 @@ fn a_video_reply_with_a_duration_is_priced() {
     );
 }
 
+fn stored(text: &str) -> JsonValue {
+    serde_json::from_str(text).expect("the stored row is JSON")
+}
+
+// Two seconds of nova-3 streaming at the bundled 0.00008 per second, priced by the Deepgram listen leaf.
+async fn listen_reply(costs: &B068Costs) -> Json {
+    let logging_obj = StreamLoggingObject {
+        slot: Mutex::new(None),
+        dispatch: Arc::new(RecordingDispatch::default()),
+    };
+    let frames: Vec<Json> =
+        serde_json::from_str(r#"[{"type": "Metadata", "duration": 2, "channels": 1}]"#)
+            .expect("the listen frames decode");
+    let kwargs = PassThroughLoggingKwargs {
+        entries: IndexMap::new(),
+    };
+    let cost_snapshot = costs.service.lookup.model_cost.load();
+    let resolution = costs.service.lookup.resolution(&cost_snapshot);
+    let request = DeepgramListenRequest {
+        upstream_url: "https://api.deepgram.com/v1/listen?model=nova-3",
+        messages: &frames,
+        kwargs: &kwargs,
+        catalog: resolution.catalog,
+    };
+    let outcome = costs
+        .listen_outcome(&logging_obj, &request)
+        .await
+        .expect("the listen leaf runs");
+    outcome.result.expect("a transcription result").into_json()
+}
+
+fn listen_cost(cost: &str) -> Json {
+    serde_json::from_str(&format!(
+        r#"{{"text": "", "_hidden_params": {{"audio_transcription_duration": 2, "response_cost": {cost}}}}}"#
+    ))
+    .expect("the expected reply decodes")
+}
+
+#[test]
+fn db_override_cost_discount_config_completion() {
+    let costs = costs();
+    let configured = chat_cost(&costs);
+    costs
+        .service
+        .overrides
+        .set("cost_discount_config", stored(r#"{"openai": 0.5}"#));
+    assert_eq!(
+        chat_cost(&costs),
+        configured.checked_mul(Decimal::new(5, 1)).unwrap(),
+        "the next completion charge takes the stored discount"
+    );
+}
+
+#[test]
+fn db_override_cost_margin_config_completion() {
+    let costs = costs();
+    let configured = chat_cost(&costs);
+    costs
+        .service
+        .overrides
+        .set("cost_margin_config", stored(r#"{"openai": 0.1}"#));
+    assert_eq!(
+        chat_cost(&costs),
+        configured.checked_mul(Decimal::new(11, 1)).unwrap(),
+        "the next completion charge adds the stored margin"
+    );
+}
+
+#[tokio::test]
+async fn db_override_cost_discount_config_media() {
+    let costs = costs();
+    assert_eq!(listen_reply(&costs).await, listen_cost("0.00016"));
+    costs
+        .service
+        .overrides
+        .set("cost_discount_config", stored(r#"{"deepgram": 0.25}"#));
+    assert_eq!(
+        listen_reply(&costs).await,
+        listen_cost("0.00012"),
+        "the next listen session takes the stored discount"
+    );
+}
+
+#[tokio::test]
+async fn db_override_cost_margin_config_media() {
+    let costs = costs();
+    costs
+        .service
+        .overrides
+        .set("cost_margin_config", stored(r#"{"global": 0.1}"#));
+    assert_eq!(
+        listen_reply(&costs).await,
+        listen_cost("0.000176"),
+        "the next listen session adds the stored global margin"
+    );
+    costs
+        .service
+        .overrides
+        .set("cost_margin_config", stored("{}"));
+    assert_eq!(
+        listen_reply(&costs).await,
+        listen_cost("0.00016"),
+        "a stored empty map replaces the margin, it is not merged"
+    );
+}
+
 // LiteLLM's _price_map_cost over the bundled map: gpt-4o's 2.5e-06 and 1e-05 per token, an unmapped model unpriced.
 #[rstest::rstest]
 #[case::mapped("gpt-4o", Some(Decimal::new(125, 4)))]
@@ -343,17 +464,22 @@ fn the_stream_fallback_prices_a_frame_by_its_model_name(
     );
 }
 
-// B1717's recorder over the same service prices a frame's chat record under the logged model.
-#[test]
-fn the_service_recorder_prices_a_chat_record_under_the_logged_model() {
-    let costs = costs();
-    let recorder = ServiceRecorder {
-        service: Arc::clone(&costs.service),
-        counter: Arc::clone(&costs.counter),
+// B1717's recorder over the same service, with no Vertex, Mantle or PTU settings.
+fn service_recorder() -> ServiceRecorder {
+    let B068Costs { service, counter } = costs();
+    ServiceRecorder {
+        service,
+        counter,
         vertex: VertexSettings::default(),
         mantle: MantleGlobals::default(),
         ptu_cost_attribution: false,
-    };
+    }
+}
+
+// B1717's recorder over the same service prices a frame's chat record under the logged model.
+#[test]
+fn the_service_recorder_prices_a_chat_record_under_the_logged_model() {
+    let recorder = service_recorder();
     let mut log = logging_state().expect("the logging state builds");
     log.model = "gpt-4o".to_owned();
     let usage = frame_usage();
@@ -376,4 +502,36 @@ fn the_service_recorder_prices_a_chat_record_under_the_logged_model() {
         .response_cost(&mut log, input)
         .expect("a chat record with tokens prices");
     assert!(cost > Decimal::ZERO, "charged: {cost}");
+}
+
+const TYPED_IMAGE_MODEL: &str = "azure/standard/1024-x-1024/dall-e-3";
+const TYPED_IMAGE_ANSWER: &str = r#"{"created":1700000000,"data":[{"url":"https://example.invalid/1.png"}],"size":"1024x1024","quality":"standard","_hidden_params":{}}"#;
+
+// The success bodies' _response_cost_calculator(result=...) over the server's recorder, for an aimage_generation log.
+fn typed_image_cost(result: &SuccessResult) -> Option<Decimal> {
+    let mut log = logging_state()?;
+    log.model = TYPED_IMAGE_MODEL.to_owned();
+    log.call_type = "aimage_generation".to_owned();
+    log.model_call_details.insert(
+        "custom_llm_provider".to_owned(),
+        Json::Text("azure".to_owned()),
+    );
+    let input = RecordInput {
+        response: success_response(&log.call_type, result),
+        cache_hit: None,
+        litellm_model_name: None,
+        router_model_id: None,
+    };
+    service_recorder().response_cost(&mut log, input)
+}
+
+// B10578: a Typed image answer is priced by the log's call type through the image branch; as Other it reads as a mapping.
+#[test]
+fn typed_image_answer_is_priced_by_the_image_branch_and_other_is_not() {
+    let answer: Json = serde_json::from_str(TYPED_IMAGE_ANSWER).expect("the answer is JSON");
+    let typed = typed_image_cost(&SuccessResult::Typed(answer.clone()));
+    let other = typed_image_cost(&SuccessResult::Other(answer));
+    let charged = typed.expect("the typed image answer is priced");
+    assert!(charged > Decimal::ZERO, "charged: {charged}");
+    assert_ne!(other, typed);
 }

@@ -43,7 +43,7 @@ async fn agent_route_types_skip_model_routing(
     let routing = Arc::new(routing_with_groups(&["gemini-group"]));
     let steps = routed_steps(route_type, &dispatch, &routing);
     let answer = steps
-        .call(object(&[("name", text("agents/helper"))]), false)
+        .call(object(&[("name", text("agents/helper"))]), false, None)
         .await;
     assert_eq!(answer.is_ok(), skips);
     assert_eq!(
@@ -62,7 +62,7 @@ async fn a_fully_blocked_model_refuses_an_agent_route_before_its_call() {
     let routing = Arc::new(blocked);
     let steps = routed_steps("acreate_agent", &dispatch, &routing);
     let answer = steps
-        .call(object(&[("model", text("gemini-group"))]), false)
+        .call(object(&[("model", text("gemini-group"))]), false, None)
         .await;
     assert!(matches!(answer, Err(MessagesCallError::Blocked)));
     assert!(dispatch.calls.lock().unwrap().is_empty());
@@ -74,7 +74,7 @@ async fn an_agent_route_with_an_api_key_runs_its_call_past_the_router() {
     let routing = Arc::new(routing_with_groups(&["gemini-group"]));
     let steps = routed_steps("aget_agent", &dispatch, &routing);
     steps
-        .call(object(&[("api_key", text("studio-key"))]), false)
+        .call(object(&[("api_key", text("studio-key"))]), false, None)
         .await
         .unwrap();
     assert_eq!(dispatch.calls.lock().unwrap().len(), 1);

@@ -153,6 +153,7 @@ pub(super) async fn finish_outcome(
     answered: Answered,
 ) -> Result<AsyncAnswer, RouterError> {
     let parts = router.parts.as_ref();
+    let deployed = text_field(&context.deployment.litellm_params, "model")?;
     let model_name = context.model_name.clone().unwrap_or_default();
     let (outcome, hidden) = stamped(parts, context, answered).await;
     match outcome {
@@ -164,11 +165,11 @@ pub(super) async fn finish_outcome(
             {
                 return Err(content_policy_error(&context.group));
             }
-            router.record_count(&model_name, CountKind::Success);
+            router.record_count(deployed, CountKind::Success);
             Ok(AsyncAnswer::Response(Box::new(response)))
         }
         CallOutcome::ChatStream(stream) => {
-            router.record_count(&model_name, CountKind::Success);
+            router.record_count(deployed, CountKind::Success);
             let provider = provider_name(&context.deployment.litellm_params, &model_name);
             let takeover = StreamTakeover {
                 hidden,
@@ -185,7 +186,7 @@ pub(super) async fn finish_outcome(
         }
         CallOutcome::ResponsesStream(body) => {
             release_slot(slot);
-            router.record_count(&model_name, CountKind::Success);
+            router.record_count(deployed, CountKind::Success);
             Ok(AsyncAnswer::Response(Box::new(body)))
         }
     }
@@ -201,16 +202,10 @@ async fn attempt_arguments(
     let deployment = context.deployment.clone();
     let mut params = parts.reasoning.params(&deployment, &context.request);
     start_async_mirrors(router, &mut params, context)?;
-    let model_name = text_field(&params, "model")?.to_owned();
-    context.model_name = Some(model_name.clone());
-    let mut arguments = finish_arguments(
-        &mut params,
-        parts.clients.as_ref(),
-        context,
-        ClientKind::Async,
-        router.settings.cache_responses,
-    )?;
-    router.record_count(&model_name, CountKind::Total);
+    let model_name = text_field(&deployment.litellm_params, "model")?;
+    let mut arguments = finish_arguments(router, &mut params, context, ClientKind::Async)?;
+    context.model_name = Some(text_field(&arguments, "model")?.to_owned());
+    router.record_count(model_name, CountKind::Total);
     arguments.shift_remove(SILENT_MODEL);
     arguments.shift_remove(INCLUDE_FALLBACK_ERRORS);
     let compacted = compaction.compact(&deployment, arguments).await?;

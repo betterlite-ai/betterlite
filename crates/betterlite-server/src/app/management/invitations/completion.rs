@@ -39,7 +39,7 @@ pub(super) struct ScheduledChat {
     pub(super) state: Arc<ServerState>,
     pub(super) registry: JSONProviderRegistry,
     pub(super) catalog: CatalogCapabilities,
-    pub(super) calls: Result<Arc<ChatCalls>, ChatCallsError>,
+    pub(super) calls: Result<Arc<ChatCalls>, Arc<ChatCallsError>>,
 }
 
 fn provider_request(data: &JsonMap) -> Result<(ChatRequest, bool), RequestError> {
@@ -124,6 +124,7 @@ impl ScheduledChat {
             request: Box::new(request),
             first_message_has_content: has_content,
             calls: Arc::<ChatCalls>::clone(calls),
+            logging: None,
         };
         chat::execute(&dispatch, operation, &context)
             .await

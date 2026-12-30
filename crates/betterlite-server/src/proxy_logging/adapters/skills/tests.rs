@@ -28,7 +28,6 @@ use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_core::skills::store::SkillPage;
 use betterlite_core::skills::store::repository::{SkillRepository as _, SkillWrite};
 use betterlite_db::auxiliary_repository::repository::TableError;
-use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http_fixture::reply::reply;
@@ -92,8 +91,7 @@ fn skills_advisor_transport_serves_no_routed_models() {
 #[tokio::test]
 async fn skills_owned_repository_without_database_answers_no_db_connected() {
     let repository = OwnedSkillRepository {
-        database: None,
-        replica_availability: Availability::default(),
+        stores: None,
         lookup_timeout: SKILL_LOOKUP_TIMEOUT,
     };
     assert!(matches!(
@@ -119,8 +117,7 @@ async fn skills_owned_repository_without_database_answers_no_db_connected() {
 #[tokio::test]
 async fn skills_owned_repository_without_database_refuses_writes() {
     let repository = OwnedSkillRepository {
-        database: None,
-        replica_availability: Availability::default(),
+        stores: None,
         lookup_timeout: SKILL_LOOKUP_TIMEOUT,
     };
     let write = SkillWrite {

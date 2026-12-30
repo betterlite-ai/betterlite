@@ -13,7 +13,7 @@ use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use betterlite_server_base::auth_context::AuthContext;
 use betterlite_transcribe::live::signing::AwsSigner;
 
-use crate::pass_through_credentials::PassthroughEndpointRouter;
+use crate::pass_through_credentials::shared::SharedEndpointRouter;
 use crate::pass_through_logging::transcribe_logging::TranscribeRates;
 use crate::passthrough_openai_routes::helpers::{MISSING_AUTHENTICATION, internal_error};
 
@@ -39,7 +39,7 @@ pub struct SpeechRouteDeps {
     pub relay: Arc<dyn SpeechRelay>,
     pub bodies: Arc<dyn SpeechBodies>,
     // B3602's get_credentials, and through its secrets the get_secret_str both routes read their settings with
-    pub credentials: Arc<PassthroughEndpointRouter>,
+    pub credentials: Arc<SharedEndpointRouter>,
     // B594's credentials for the region with B595's SigV4 signature, the same signer the job lookups use
     pub signer: Arc<dyn AwsSigner>,
     pub lookups: Arc<dyn JobLookups>,

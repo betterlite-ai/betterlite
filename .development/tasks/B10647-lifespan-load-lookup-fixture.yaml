@@ -1,0 +1,43 @@
+id: B10647
+title: "The lifespan load lookup test is red on main"
+description: >-
+  The startup_reuses_the_load_lookup fixture at crates/betterlite/src/lifespan/tests.rs
+  (managed_state(Some("sk-managed")) with a FixedReader that answers every name) also hands REDIS_SSL the master key,
+  so the test reads more than the load lookup. Restrict the fixture's hosted_keys to LOAD_LOOKUP_SECRET so only the
+  load lookup answers. Test code only.
+
+
+  The failing tests: `lifespan::tests::startup_reuses_the_load_lookup` (betterlite).
+
+
+  A test changes only where the owning task's DoD or the pinned LiteLLM source shows that the test is wrong; name that
+  source in the report. A security fix or a LiteLLM bug fixed on the way gets a docs/deviations/B10647.yaml entry with
+  a pinned LiteLLM link.
+scope:
+  paths:
+    - crates/betterlite/src/lifespan/tests.rs
+    - docs/deviations/B10647.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/betterlite-ai/betterlite/actions/runs/51966913627
+    why: The red scheduled run at 88d53afcce3 with these failures.
+dod:
+  - text: Every test the checks name passes on the branch, at its cause, with no assertion weakened.
+    proof: [red-betterlite]
+checks:
+  optional: []
+  commands:
+    - id: red-betterlite
+      why: a test of betterlite that main's scheduled run 51966913627 reported red still fails
+      run: >-
+        cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::tests::startup_reuses_the_load_lookup(::|$)/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The other red tests of run 51966913627: B10637 (chat error key leak) and the other R2 tasks B10638 to B10641."
+pitfalls:
+  - Several causes may sit in one task; fix each where it was introduced, one commit per cause, and keep the window's other behavior.
+review_level: standard
+budget:
+  max_changed_lines: 80
+  max_new_expects: 0

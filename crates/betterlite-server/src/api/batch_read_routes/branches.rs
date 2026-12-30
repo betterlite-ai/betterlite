@@ -1,25 +1,30 @@
+use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
+use betterlite_auth::auth_model_lists::wildcard::ExpansionContext;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::batch_create_route::text_of;
 use betterlite_core::api::batch_read_routes::input::model_read_data;
 use betterlite_core::api::batch_read_routes::{
     BatchReadIds, BatchReadPlan, BatchReadProviders, MODEL_OPERATION_CONTEXT, plan,
 };
+use betterlite_core::api::batch_route_support::fallback::check_fallback_unservable;
 use betterlite_core::api::file_credentials::accounting::{
     add_deployment_model_info, add_internal_model_credentials,
 };
 use betterlite_core::api::file_routing_ids::batch::encode_batch_response_ids;
 use betterlite_core::api::file_routing_ids::routing::get_original_file_id;
-use betterlite_core::api::model_credentials::prepare_data_with_credentials;
+use betterlite_core::api::model_credentials::{apply_team_trusted, prepare_data_with_credentials};
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::batches::records::BatchObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::router_batch_retrieve::BatchRetrieveError;
+use secrecy::SecretString;
 
 use super::Call;
 use crate::api::batch_create_route::answer::{hidden_params, split_answer};
 use crate::api::batch_create_route::failure::{detail_error, raised};
 use crate::api::batch_create_route::provider::generic_status;
+use crate::api::batch_list_route::credentials::NoProviders;
 use crate::api::file_content_route::ports::CatalogSlot as _;
 use crate::api::fine_tuning_routes::ports::TuningError;
 use crate::api::vector_file_resolution::{header_text, last_query_value};
@@ -40,14 +45,14 @@ pub(super) async fn execute(
     data: &mut JsonObject,
 ) -> Result<BatchRead, TuningError> {
     let sections = &call.route.server.config.sections;
-    let query = call.parts.uri.query();
+    let query = call.front.parts.uri.query();
     let providers = BatchReadProviders {
         // FastAPI reads retrieve_batch's provider parameter from the query on the two routes without a provider segment
         path: call
             .provider
             .clone()
             .or_else(|| last_query_value(query, "provider")),
-        header: header_text(&call.parts.headers, "custom-llm-provider"),
+        header: header_text(&call.front.parts.headers, "custom-llm-provider"),
         query: last_query_value(query, PROVIDER),
     };
     match plan(ids, sections.batch_read_routes.loadbalancing, providers) {
@@ -69,9 +74,9 @@ async fn by_model(
     let route = call.route;
     let access = &route.access;
     let credentials = access
-        .credentials(call.principal, model, MODEL_OPERATION_CONTEXT)
+        .credentials(call.front.principal, model, MODEL_OPERATION_CONTEXT)
         .await?;
-    let original_batch_id = get_original_file_id(&call.batch_id);
+    let original_batch_id = get_original_file_id(call.front.batch_id);
     let _snapshot =
         prepare_data_with_credentials(data, &credentials, Some(original_batch_id.as_str()), false);
     model_read_data(data, &original_batch_id, model).map_err(|error| raised(&error, None))?;
@@ -79,7 +84,7 @@ async fn by_model(
         .map_err(|error| raised(&error, None))?;
     let provider =
         text_of(&credentials, PROVIDER).ok_or_else(|| raised(&format!("'{PROVIDER}'"), None))?;
-    let read = Box::pin(route.provider.read(data, &provider)).await;
+    let read = Box::pin(route.provider.read(data, &provider, None)).await;
     let mut batch = read.map_err(|error| raised(&error, error.status()))?;
     encode_batch_response_ids(&mut batch, model);
     tracing::debug!("Retrieved batch using model: {model}, original_id: {original_batch_id}");
@@ -133,9 +138,31 @@ async fn by_provider(
     provider: &str,
 ) -> Result<BatchRead, TuningError> {
     let route = call.route;
-    route.access.apply_team(data, call.principal, provider)?;
-    route.access.unservable(data, requested, &call.not_found)?;
-    let read = Box::pin(route.provider.read(data, provider)).await;
+    let snapshot = CredentialSnapshot::new(Vec::new());
+    let expansion = ExpansionContext {
+        providers: &NoProviders,
+        credentials: &snapshot,
+        deployments: None,
+    };
+    // The catalog keeps the selected key separate from the fields passed to hooks.
+    let trusted = apply_team_trusted(
+        data,
+        route.access.catalog.current().as_deref(),
+        call.front.principal,
+        provider,
+        &expansion,
+    )
+    .map_err(|error| raised(&error, None))?;
+    let team_key = trusted.and_then(|mut credentials| credentials.values.remove("api_key"));
+    let request_key = text_of(data, "api_key").map(SecretString::from);
+    check_fallback_unservable(
+        requested,
+        team_key.as_ref().or(request_key.as_ref()),
+        &route.server.config.sections.batch_route_support,
+        &call.not_found,
+    )
+    .map_err(TuningError::Proxy)?;
+    let read = Box::pin(route.provider.read(data, provider, team_key)).await;
     let batch = read.map_err(|error| raised(&error, error.status()))?;
     let model = text_of(data, "model");
     let hidden = transcode(&hidden_params(data, provider, model.as_deref()))

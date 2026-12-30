@@ -13,8 +13,9 @@ use indexmap::IndexMap;
 use serde_json::Number;
 use uuid::Uuid;
 
-use crate::api::vector_search_routes::leg::search_leg;
+use crate::api::vector_search_routes::leg::sdk_leg;
 use crate::api::vector_search_routes::registry::Stores;
+use crate::pre_call::route_type::RouteType;
 use crate::state::ServerState;
 
 // aquery's litellm.vector_stores.asearch over the stores and transport the search route uses
@@ -54,7 +55,8 @@ impl VectorStoreSearch for RagSearch {
         let mut logging = logging_state(redactor, "asearch", "", &id, &IndexMap::new())
             .map_err(|error| plain_error(&error.to_string()))?;
         let server = self.server.as_ref();
-        let body = search_leg(server, &self.stores, arguments, &mut logging).await?;
+        let route = RouteType::VectorStoreSearch;
+        let body = sdk_leg(server, &self.stores, route, arguments, &mut logging).await?;
         serde_json::to_value(&body)
             .and_then(serde_json::from_value)
             .map_err(|error| plain_error(&error.to_string()))

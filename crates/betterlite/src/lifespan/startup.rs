@@ -25,6 +25,7 @@ pub mod filter;
 mod first;
 mod guardrails;
 mod handoff;
+mod jobs;
 mod limiter;
 mod loading;
 pub mod migrations;
@@ -32,6 +33,7 @@ pub mod model_sync;
 mod non_llm;
 pub mod redis;
 mod runner;
+mod scheduler;
 mod shared;
 mod spend;
 mod sync;
@@ -67,11 +69,19 @@ pub(super) async fn start_with_secrets(
     let mut booting = runner::Booting {
         runner: &mut runner,
         opened: None,
+        registration: scheduler::Registration::default(),
     };
     // boot's state is about 16 KB, so it lives on the heap instead of in every caller's future
     match Box::pin(booting.boot(&first)).await {
         Ok(startup) => Ok(startup),
         Err(error) => {
+            booting
+                .registration
+                .rollback(
+                    booting.runner.inputs.shutdown.as_ref(),
+                    &first.spend_runtime,
+                )
+                .await;
             database::stop_tracked(&tasks, &health_cancel).await;
             if let Some(opened) = booting.opened.take() {
                 database::close_opened(opened).await;

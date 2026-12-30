@@ -2,7 +2,10 @@ use crate::{
     auth::auth_identity::AuthContext,
     error_body::{denial_response, unauthenticated},
     routes::{team_create::engine::fresh_cipher, with_request_timeout},
-    state::{ServerState, central_auth_checks::fetches::now, jwt_provisioning::build::build},
+    state::{
+        ServerState, central_auth_checks::fetches::now, jwt_provisioning::build::build,
+        shared::shared_stores,
+    },
 };
 use axum::{
     Json, Router,
@@ -15,11 +18,8 @@ use axum::{
 use betterlite_auth::{
     auth_model_patterns::decision::ModelAccessContext, resolved_key::auth::UserAPIKeyAuth,
 };
+use betterlite_db::resource_repository::config::ConfigRepository;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
-use betterlite_db::{
-    auxiliary_repository::repository::PrismaClient, database_replica::availability::Availability,
-    resource_repository::config::ConfigRepository,
-};
 use betterlite_error::envelope::DetailBody;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_base::team_access::caller::TeamCaller;
@@ -136,7 +136,7 @@ async fn run(
     let caller = TeamCaller::try_from(key).map_err(|_source| PreviewError::NoAccess)?;
     let state = &preview.server;
     let shared = &state.shared;
-    let teams = shared.db.clone().map(|writer| WriterTeamRows { writer });
+    let teams = shared_stores(shared).map(|stores| WriterTeamRows { stores });
     let rows = teams.as_ref().map(|source| -> &dyn TeamRows { source });
     if uri.path() == AVAILABILITY {
         let request: Request = parse(&bytes)?;
@@ -165,13 +165,8 @@ async fn available(
         .and_then(|_router| shared.model_sync.auto_router_catalog.catalog())
         .ok_or(PreviewError::Unavailable)?;
     let mut baseline = None;
-    if let (Some(_), Some(writer)) = (&request.saved_model_id, shared.db.as_deref()) {
-        let client = PrismaClient {
-            writer,
-            reader: writer,
-            availability: &Availability::default(),
-        };
-        match ConfigRepository::new(Some(client), true)
+    if let (Some(_), Some(stores)) = (&request.saved_model_id, shared_stores(shared)) {
+        match ConfigRepository::new(Some(stores.client()), true)
             .get_param("auto_router_tuning_baseline_v3")
             .await
         {
@@ -211,6 +206,7 @@ async fn check(
     config: &JsonObject,
 ) -> Result<(), PreviewError> {
     let router = state.shared.router.get().ok_or(PreviewError::NoAccess)?;
+    let indexes = router.indexes_snapshot();
     let ports = build(state).map_err(|_source| PreviewError::NoAccess)?;
     let shared = &ports.central.collaborators;
     let models = ModelAccessContext {
@@ -225,8 +221,8 @@ async fn check(
         admission: &shared.teams.admission(&models),
         catalog: MemberCatalog {
             catalog: &router.catalog_snapshot(),
-            model_group_alias: &router.aliases,
-            routing_groups: &router.routing_groups,
+            model_group_alias: &indexes.aliases,
+            routing_groups: &indexes.routing_groups,
             inferred_provider: router.inferred.as_ref(),
         },
         lookup: Some(&ports.teams),

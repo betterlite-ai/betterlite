@@ -35,7 +35,7 @@ use crate::routing::cooldown_policy::listener::RouterFailures;
 use crate::state::ServerState;
 
 // two deployments in one group, so a failure of one leaves the other to serve and the decision may cool it
-const TWO_DEPLOYMENTS: &str = "model_list:\n  - model_name: chat\n    model_info:\n      id: dep-a\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\n      tpm: 1000\n  - model_name: chat\n    model_info:\n      id: dep-b\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\nrouter_settings:\n  allowed_fails: 0\n";
+pub(crate) const TWO_DEPLOYMENTS: &str = "model_list:\n  - model_name: chat\n    model_info:\n      id: dep-a\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\n      tpm: 1000\n  - model_name: chat\n    model_info:\n      id: dep-b\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\nrouter_settings:\n  allowed_fails: 0\n";
 
 pub(crate) const STAMPED: &str = r#"{"acompletion": true, "metadata": {"model_group": "chat", "deployment": "openai/gpt-4o"}, "model_info": {"id": "dep-a"}}"#;
 
@@ -45,11 +45,11 @@ pub(crate) fn fixed_now() -> DateTime<Utc> {
         .with_timezone(&Utc)
 }
 
-pub(crate) fn routed_state() -> Arc<ServerState> {
+pub(crate) fn routed_state(source: &str) -> Arc<ServerState> {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
-    .load(TWO_DEPLOYMENTS)
+    .load(source)
     .unwrap();
     let state = state_for(&config);
     assert!(
@@ -183,7 +183,7 @@ fn both() -> Vec<String> {
 
 #[tokio::test]
 async fn a_rate_limited_failure_counts_a_minute_failure_and_cools_the_deployment() {
-    let state = routed_state();
+    let state = routed_state(TWO_DEPLOYMENTS);
     let exception = failure_facts("RateLimitError", "slow down".to_owned(), Some(429));
     fail(&state, STAMPED, exception).await;
     let runtime = state.token_limits.as_ref().unwrap();
@@ -199,7 +199,7 @@ async fn a_rate_limited_failure_counts_a_minute_failure_and_cools_the_deployment
 
 #[tokio::test]
 async fn a_retry_after_response_header_sets_the_cooldown_time() {
-    let state = routed_state();
+    let state = routed_state(TWO_DEPLOYMENTS);
     let mut exception = failure_facts("AuthenticationError", "bad key".to_owned(), Some(401));
     exception.response_headers = Some(IndexMap::from([(
         "retry-after".to_owned(),
@@ -220,7 +220,7 @@ async fn a_retry_after_response_header_sets_the_cooldown_time() {
 
 #[tokio::test]
 async fn a_failure_without_a_picked_deployment_cools_nothing() {
-    let state = routed_state();
+    let state = routed_state(TWO_DEPLOYMENTS);
     let exception = failure_facts("RateLimitError", "slow down".to_owned(), Some(429));
     fail(
         &state,
@@ -241,7 +241,7 @@ async fn a_failure_without_a_picked_deployment_cools_nothing() {
 
 #[tokio::test]
 async fn the_listener_exists_only_with_the_routing_runtime() {
-    let state = routed_state();
+    let state = routed_state(TWO_DEPLOYMENTS);
     assert!(RouterFailures::of_server(&state).is_some());
     let mut bare = Arc::try_unwrap(state).ok().unwrap();
     bare.token_limits = None;

@@ -1,4 +1,5 @@
 pub mod handle;
+pub mod registrations;
 
 pub(crate) mod source;
 

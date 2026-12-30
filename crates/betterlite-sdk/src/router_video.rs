@@ -1,3 +1,4 @@
+pub mod client;
 pub mod executor;
 mod upload;
 
@@ -16,6 +17,7 @@ use crate::call_setup::RequestMap;
 use crate::call_wrapper::error::plain_error;
 use crate::router_call_contract::GenericOutcome;
 use crate::router_call_contract::error::GenericError;
+use crate::router_completion::types::AttemptScope;
 use crate::router_generic::{CUSTOM_LLM_PROVIDER, MODEL, RouterGeneric, SPECIFIC_DEPLOYMENT};
 use crate::router_single_calls::support::router_from_generic;
 
@@ -29,6 +31,7 @@ pub trait GenericDispatch: Send + Sync {
         &self,
         call_type: &str,
         request: RequestMap,
+        scope: &AttemptScope,
     ) -> Result<GenericOutcome, GenericError>;
 }
 
@@ -38,14 +41,17 @@ impl GenericDispatch for RouterGeneric {
         &self,
         call_type: &str,
         request: RequestMap,
+        scope: &AttemptScope,
     ) -> Result<GenericOutcome, GenericError> {
-        self.dispatch_generic_call_type(call_type, request).await
+        self.dispatch_generic_call_type(call_type, request, scope)
+            .await
     }
 }
 
 // B9944's VideoRouterCalls over the router's generic call, as factory_function's async_wrapper sends the nine video call types.
 pub struct RouterVideo {
-    pub generic: Arc<dyn GenericDispatch>,
+    generic: Arc<dyn GenericDispatch>,
+    scope: AttemptScope,
 }
 
 macro_rules! video_router_calls {
@@ -76,6 +82,17 @@ video_router_calls!(
 );
 
 impl RouterVideo {
+    #[must_use]
+    pub fn new<Router>(generic: Arc<Router>) -> Self
+    where
+        Router: GenericDispatch + 'static,
+    {
+        Self {
+            generic,
+            scope: AttemptScope::default(),
+        }
+    }
+
     // A failure keeps the class it reached the router with and never becomes NotFound, which only the route plan answers.
     async fn route(
         &self,
@@ -86,7 +103,7 @@ impl RouterVideo {
         let request = generic_request(model, args)?;
         let outcome = self
             .generic
-            .dispatch(kind.name(), request)
+            .dispatch(kind.name(), request, &self.scope)
             .await
             .map_err(|error| {
                 let message = error.to_string();

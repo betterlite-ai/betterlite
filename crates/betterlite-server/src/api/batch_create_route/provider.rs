@@ -17,7 +17,7 @@ use betterlite_error::error::ErrorClass;
 use betterlite_error::openai::{OpenaiExceptionInput, map_openai_exception};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_models::resolution::CatalogTables;
+use betterlite_models::resolution::{CatalogTables, ResolutionContext};
 use betterlite_openai::api::batch_records::WireDecodeLimits;
 use betterlite_openai::batches::records::BatchObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -66,7 +66,7 @@ impl ProviderCreate {
         Self {
             settings: sections.batch_provider_create.clone(),
             transport: batch_transport(server, limits),
-            tables: CatalogTables::new(Arc::clone(&server.shared.bundled_catalog)),
+            tables: CatalogTables::new(Arc::clone(&server.shared.model_cost)),
             secrets: server.shared.live_secrets.clone(),
             limits,
         }
@@ -77,13 +77,13 @@ impl ProviderCreate {
         &self,
         data: &JsonObject,
         provider: &str,
+        resolution: &ResolutionContext<'_>,
     ) -> Result<BatchObject, CreateError> {
         let input =
             create_input(data, provider).map_err(|error| CreateError::Input(Box::new(error)))?;
-        let resolution = self.tables.context();
         let service = BatchProviderCreate {
             settings: self.settings.clone(),
-            resolution: &resolution,
+            resolution,
             transport: self.transport.clone(),
             limits: self.limits,
             secrets: self.secrets.clone(),
@@ -117,7 +117,9 @@ impl ProviderBatchCall for ProviderCreate {
         data: &JsonObject,
         provider: &str,
     ) -> Result<BatchObject, CreateError> {
-        Box::pin(self.create(data, provider)).await
+        let snapshot = self.tables.model_cost.load();
+        let resolution = self.tables.context(&snapshot);
+        Box::pin(self.create(data, provider, &resolution)).await
     }
 
     fn failure_status(error: &CreateError) -> u16 {
@@ -137,9 +139,23 @@ pub(in crate::api) trait ProviderBatchCall: Send + Sync {
     ) -> Result<BatchObject, Self::Error>;
 
     fn failure_status(error: &Self::Error) -> u16;
+
+    // set_hidden_params hangs the kwargs' provider, model and base on the batch a @client call answers
+    fn answer(
+        batch: &BatchObject,
+        args: &JsonObject,
+        provider: &str,
+    ) -> Result<Json, ResponseRewriteError> {
+        let model = text_of(args, MODEL);
+        let answer = BatchAnswer {
+            batch,
+            hidden_params: hidden_params(args, provider, model.as_deref()),
+        };
+        transcode(&answer)
+    }
 }
 
-// the call type Router runs over each deployment's merged map, acreate_batch or aretrieve_batch by its provider call
+// the call type Router runs over each deployment's merged map: acreate_batch, aretrieve_batch or acancel_batch by its provider call
 pub(in crate::api) struct BatchExecutor<Provider> {
     pub(in crate::api) provider: Arc<Provider>,
 }
@@ -161,12 +177,7 @@ where
                 )));
             }
         };
-        let model = text_of(args, MODEL);
-        let answer = BatchAnswer {
-            batch: &batch,
-            hidden_params: hidden_params(args, &provider, model.as_deref()),
-        };
-        match transcode::<BatchAnswer<'_>, Json>(&answer) {
+        match Provider::answer(&batch, args, &provider) {
             Ok(json) => Ok(GenericOutcome::Json(json)),
             Err(error) => Err(GenericError::from(provider_class(
                 &error, 500, args, &provider,
@@ -231,7 +242,8 @@ pub(in crate::api) fn generic_status(error: &GenericError) -> Option<u16> {
     match &failure.cause {
         FailureCause::Class(class)
         | FailureCause::Messages { class, .. }
-        | FailureCause::Hop { class, .. } => Some(class.metadata().status_code),
+        | FailureCause::Hop { class, .. }
+        | FailureCause::Context { class, .. } => Some(class.metadata().status_code),
         FailureCause::Passthrough(_) | FailureCause::Argument { .. } => None,
     }
 }

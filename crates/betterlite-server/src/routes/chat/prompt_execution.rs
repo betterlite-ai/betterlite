@@ -14,13 +14,13 @@ use betterlite_error::proxy_model_not_found::ProxyModelNotFoundError;
 use betterlite_models::prompt_contracts::PromptParams;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_redact::secret::Redactor;
 use secrecy::SecretString;
 use thiserror::Error;
 use tokio::sync::OnceCell;
 
 use self::options::provider_request;
 use super::intake::routed_deployment;
-use super::streaming::ChatCalls;
 use super::{CallContext, ChatRouteState, ErrorLayer, PreparedChat, execute_chat};
 use crate::api::request_intake::IntakeCaller;
 use crate::app::inference::chat_stream::stream_caller;
@@ -36,7 +36,7 @@ use crate::state::ServerState;
 #[derive(Error)]
 pub(crate) enum ExecutionError {
     #[error("chat transport is unavailable")]
-    Calls(#[source] Box<ChatCallsError>),
+    Calls(#[source] Arc<ChatCallsError>),
     #[error("chat error handling is unavailable")]
     Envelope(#[from] EnvelopeError),
     #[error("chat setup failed")]
@@ -129,7 +129,7 @@ async fn send(
         errors: &chat.errors,
     };
     let model = data.get("model").and_then(JsonValue::as_str);
-    let mut deployment = match routed_deployment(chat, model, caller).await {
+    let (mut deployment, slot) = match routed_deployment(chat, model, caller).await {
         Ok(deployment) => deployment,
         Err(error) => {
             let body = BTreeMap::from([("detail", error.detail)]);
@@ -137,7 +137,7 @@ async fn send(
         }
     };
     apply_transport(&mut deployment, &mut data)?;
-    let prepared = prepare(caller, original, &data)?;
+    let prepared = prepare(caller, original, &data)?.routed(slot, call.started);
     Ok(Box::pin(execute_chat(chat, prepared, &deployment, &call)).await)
 }
 
@@ -181,21 +181,19 @@ fn take_text(data: &mut Object, name: &'static str) -> Result<Option<String>, Ex
     }
 }
 
-fn chat_state(state: &ServerState) -> Result<ChatRouteState, ExecutionError> {
-    let executor = Arc::clone(&state.executor);
-    let calls = ChatCalls::new(&state.config, Arc::clone(&executor), state)
-        .map_err(|source| ExecutionError::Calls(Box::new(source)))?;
+pub(super) fn chat_state(state: &ServerState) -> Result<ChatRouteState, ExecutionError> {
+    let calls = state.chat_calls().map_err(ExecutionError::Calls)?;
     let counter = Arc::clone(&calls.counter);
     Ok(ChatRouteState {
-        executor,
+        executor: Arc::clone(&state.executor),
         counter,
-        calls: Arc::new(calls),
+        calls,
         include_call_id: state
             .config
             .sections
             .error_body_call_id
             .include_call_id_in_error_body,
-        errors: Arc::new(ErrorLayer::new()?),
+        errors: Arc::new(ErrorLayer::new(Redactor::clone(&state.redactor))?),
         step: Arc::new(OnceCell::new()),
         cache: Arc::new(OnceCell::new()),
         failure: Arc::new(OnceCell::new()),

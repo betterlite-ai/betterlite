@@ -10,13 +10,15 @@ use betterlite_router::cooldown_decisions::failure::{
 };
 use betterlite_router::cooldown_policy::service::{CooldownCall, CooldownSource};
 use betterlite_router::router_core::services::DEFAULT_MIN_COOLDOWN;
+use betterlite_router_ports::call_ports::fallbacks::GenericFallbacksAdapter;
 use betterlite_router_ports::router_caches::RouterCaches;
 use betterlite_sdk::router_completion::ports::Routing as _;
 use betterlite_sdk::router_completion::types::{NoDeploymentFacts, Selection};
 
 use super::{chat_request, environment, install_router, routing_adapter, server_state};
 use crate::app::inference::router_completion::inputs::Inputs;
-use crate::app::inference::router_completion::router_completion;
+use crate::app::inference::router_completion::{proxy_seam, router_completion};
+use crate::routing::router_core::startup::startup_services;
 use crate::state::ServerState;
 
 fn fixture_answer() -> Serving {
@@ -60,7 +62,7 @@ fn unreachable_groups(id_suffix: &str, second_weight: &str) -> Arc<ServerState> 
     cooldown_state(&source)
 }
 
-async fn cool(state: &Arc<ServerState>, deployment_id: &str, seconds: f64) {
+pub(crate) async fn cool(state: &Arc<ServerState>, deployment_id: &str, seconds: f64) {
     let runtime = state.token_limits.as_ref().unwrap();
     let failure = FailureFacts {
         class: FailureClass::RateLimit,
@@ -80,7 +82,8 @@ async fn cool(state: &Arc<ServerState>, deployment_id: &str, seconds: f64) {
     let cooling = {
         let router = state.shared.router.get().unwrap();
         let snapshot = router.catalog_snapshot();
-        let lookup = router.catalog_queries(&snapshot).lookup;
+        let indexes = router.indexes_snapshot();
+        let lookup = router.catalog_queries(&snapshot, &indexes).lookup;
         runtime
             .cooldowns
             .cool_deployment(&lookup, CooldownSource::Direct(&call))
@@ -164,7 +167,9 @@ async fn cooldown_reads_exist_only_with_the_routing_runtime() {
         String::from("dep-one-runtime-check"),
         String::from("dep-two-runtime-check"),
     ];
-    let services = Inputs::load(&state).unwrap().services;
+    let services = Inputs::load(&state, &proxy_seam(&state).unwrap())
+        .unwrap()
+        .services;
     assert_eq!(
         services.cooling_deployments(&ids).await,
         vec![String::from("dep-one-runtime-check")]
@@ -182,10 +187,30 @@ async fn cooldown_reads_exist_only_with_the_routing_runtime() {
     );
     raw_state.token_limits = None;
     let bare = Arc::new(raw_state);
-    let bare_services = Inputs::load(&bare).unwrap().services;
+    let bare_services = Inputs::load(&bare, &proxy_seam(&bare).unwrap())
+        .unwrap()
+        .services;
     assert!(bare_services.cooling_deployments(&ids).await.is_empty());
     assert_eq!(
         bare_services.min_cooldown(&ids).to_bits(),
         DEFAULT_MIN_COOLDOWN.to_bits()
     );
+}
+
+pub(crate) fn weighted_walk() -> (Arc<ServerState>, GenericFallbacksAdapter) {
+    let base = "http://127.0.0.1:1/v1";
+    let groups = two_groups("weighted", base, base, base, "");
+    let state = cooldown_state(&format!(
+        "{groups}  enable_weighted_failover: true\n  num_retries: 0\n"
+    ));
+    let seam = proxy_seam(&state).unwrap();
+    let inputs = Inputs::load(&state, &seam).unwrap();
+    let mut config = inputs.fallbacks_config(&state, seam.config);
+    config.services =
+        Arc::new(startup_services(&state, seam.config, seam.runtime, &seam.cache).unwrap());
+    let walk = GenericFallbacksAdapter {
+        source: seam.router,
+        config: Arc::new(config),
+    };
+    (state, walk)
 }

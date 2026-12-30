@@ -1,3 +1,6 @@
+use std::collections::BTreeMap;
+
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::agent_host_settings::Settings;
 use betterlite_config::sections::drop_params::DeploymentDropPolicy;
 use betterlite_models::identity::provider_id::ProviderId;
@@ -10,13 +13,13 @@ use tokio::net::TcpListener;
 use super::super::catalog::{CompletionRoute, route_for};
 use super::super::failure::CompletionFailure;
 use super::super::log::TracingCompletionLog;
-use super::super::{CompletionCallAnswer, CompletionSend, TRANSFORMS};
-use super::{catalog, executor, serve_text_completion, unsupported};
-use crate::chat::deployment::ChatDeployment;
+use super::super::{CompletionCallAnswer, CompletionExecutor, CompletionSend, TRANSFORMS};
+use super::{catalog, completion, executor, serve_text_completion, unsupported};
+use crate::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use crate::text_completion_request::CompletionRequest;
 use crate::text_completion_transport::call::TextCompletionRequest;
 use crate::text_completion_transport::error::TransformError;
-use crate::together_ai_completion::TogetherCompletionError;
+use crate::text_completion_transport::sdk::missing_api_key;
 
 const TOGETHER_MODEL: &str = "together_ai/meta-llama/Llama-3.3-70B-Instruct-Turbo";
 const FIREWORKS_MODEL: &str = "fireworks_ai/llama-v3p1-8b-instruct";
@@ -48,12 +51,26 @@ const UNMAPPED_BODY: &str = r#"{"model":"hosted","prompt":"def f(","temperature"
 )]
 #[case::groq_stays_on_chat(
     "groq/llama-3.1-8b-instant",
-    CompletionRoute::Unsupported {
-        provider: String::from("groq/llama-3.1-8b-instant"),
-    }
+    CompletionRoute::Chat { model: String::from("llama-3.1-8b-instant") }
+)]
+#[case::perplexity_stays_on_chat(
+    "perplexity/sonar",
+    CompletionRoute::Chat { model: String::from("sonar") }
+)]
+#[case::nvidia_stays_on_chat(
+    "nvidia_nim/nvidia/nemotron-4-340b-instruct",
+    CompletionRoute::Chat { model: String::from("nvidia/nemotron-4-340b-instruct") }
+)]
+#[case::cloudflare_stays_on_chat(
+    "cloudflare/@cf/meta/llama-3.1-8b-instruct",
+    CompletionRoute::Chat { model: String::from("@cf/meta/llama-3.1-8b-instruct") }
 )]
 fn hosted_text_routes(#[case] model: &str, #[case] expected: CompletionRoute) {
-    assert_eq!(route_for(&unsupported(model), &catalog()), expected);
+    let deployment = unsupported(model);
+    let mut models = catalog();
+    assert_eq!(route_for(&deployment, &models), expected);
+    models.text_models.insert(model.to_owned());
+    assert_eq!(route_for(&deployment, &models), expected);
 }
 
 #[rstest]
@@ -92,7 +109,7 @@ async fn hosted_body(model: &str, body: &str) -> Result<Map<String, Value>, Tran
         .text_transport(&deployment, &request, false, &Settings::default())
         .await
         .expect("transport request");
-    let transform = TRANSFORMS.selected(executor.route(&deployment).await.text_provider());
+    let transform = TRANSFORMS.selected(executor.route(&deployment).text_provider());
     transform(
         built.model.as_deref().expect("model"),
         built.messages.as_deref().expect("messages"),
@@ -104,43 +121,133 @@ async fn hosted_body(model: &str, body: &str) -> Result<Map<String, Value>, Tran
 #[case::together_prompt(
     TOGETHER_MODEL,
     r#"{"model":"hosted","prompt":"hello"}"#,
-    r#"{"model":"meta-llama/Llama-3.3-70B-Instruct-Turbo","prompt":"hello"}"#
+    Ok(r#"{"model":"meta-llama/Llama-3.3-70B-Instruct-Turbo","prompt":"hello"}"#)
+)]
+#[case::together_singleton(
+    TOGETHER_MODEL,
+    r#"{"model":"hosted","prompt":["hello"],"max_tokens":8}"#,
+    Ok(r#"{"model":"meta-llama/Llama-3.3-70B-Instruct-Turbo","prompt":"hello","max_tokens":8}"#)
+)]
+#[case::together_multiple(
+    TOGETHER_MODEL,
+    r#"{"model":"hosted","prompt":["first","second"]}"#,
+    Err("TogetherAI does not support multiple prompts.")
+)]
+#[case::together_token_lists(
+    TOGETHER_MODEL,
+    r#"{"model":"hosted","prompt":[[1,2],[3]]}"#,
+    Err("TogetherAI does not support integers as input")
+)]
+#[case::together_token_ids(
+    TOGETHER_MODEL,
+    r#"{"model":"hosted","prompt":[1,2]}"#,
+    Err("TogetherAI does not support integers as input")
 )]
 #[case::together_keeps_guided_json(
     TOGETHER_MODEL,
     r#"{"model":"hosted","prompt":"hello","guided_json":{"type":"object"}}"#,
-    r#"{"model":"meta-llama/Llama-3.3-70B-Instruct-Turbo","prompt":"hello","extra_body":{"guided_json":{"type":"object"}}}"#
+    Ok(r#"{"model":"meta-llama/Llama-3.3-70B-Instruct-Turbo","prompt":"hello","extra_body":{"guided_json":{"type":"object"}}}"#)
 )]
 #[case::together_drops_a_null_guided_param(
     TOGETHER_MODEL,
     r#"{"model":"hosted","prompt":"hello","guided_choice":null}"#,
-    r#"{"model":"meta-llama/Llama-3.3-70B-Instruct-Turbo","prompt":"hello"}"#
+    Ok(r#"{"model":"meta-llama/Llama-3.3-70B-Instruct-Turbo","prompt":"hello"}"#)
 )]
 #[case::fireworks_translates_guided_json(
     FIREWORKS_MODEL,
     r#"{"model":"hosted","prompt":"hello","guided_json":{"type":"object"}}"#,
-    r#"{"model":"accounts/fireworks/models/llama-v3p1-8b-instruct","prompt":"hello","extra_body":{"response_format":{"type":"json_schema","json_schema":{"name":"response","schema":{"type":"object"}}}}}"#
+    Ok(r#"{"model":"accounts/fireworks/models/llama-v3p1-8b-instruct","prompt":"hello","extra_body":{"response_format":{"type":"json_schema","json_schema":{"name":"response","schema":{"type":"object"}}}}}"#)
 )]
 #[tokio::test]
-async fn hosted_text_bodies(#[case] model: &str, #[case] body: &str, #[case] expected: &str) {
-    let sent = hosted_body(model, body).await.expect("provider body");
-    let expected_body: Value = serde_json::from_str(expected).expect("expected body");
-    assert_eq!(Value::Object(sent), expected_body);
+async fn hosted_text_bodies(
+    #[case] model: &str,
+    #[case] body: &str,
+    #[case] expected: Result<&str, &str>,
+) {
+    let result = hosted_body(model, body).await;
+    match expected {
+        Ok(json) => {
+            let expected_body: Value = serde_json::from_str(json).expect("expected body");
+            assert_eq!(Value::Object(result.expect("provider body")), expected_body);
+        }
+        Err(message) => {
+            let refused = result.expect_err("unsupported prompt");
+            assert!(matches!(refused, TransformError::Together(_)));
+            assert_eq!(refused.to_string(), message);
+        }
+    }
+}
+
+async fn refused_call(
+    executor: &CompletionExecutor,
+    deployment: &ChatDeployment,
+    request: TextCompletionRequest,
+) -> CompletionFailure {
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("redactor");
+    let mut logger = TracingCompletionLog;
+    executor
+        .send(CompletionSend {
+            deployment,
+            request,
+            streamed: false,
+            redactor: &redactor,
+            logger: &mut logger,
+        })
+        .await
+        .err()
+        .expect("the call must fail before sending")
 }
 
 #[tokio::test]
 async fn together_refuses_token_prompts() {
-    let refused = hosted_body(TOGETHER_MODEL, r#"{"model":"hosted","prompt":[1,2]}"#)
+    let executor = executor();
+    let deployment = unsupported(TOGETHER_MODEL);
+    let request = completion("[1,2]");
+    let built = executor
+        .text_transport(&deployment, &request, false, &Settings::default())
         .await
-        .expect_err("token prompt");
-    assert!(matches!(
-        refused,
-        TransformError::Together(TogetherCompletionError::Integers)
-    ));
+        .expect("transport request");
+    let refused = refused_call(&executor, &deployment, built).await;
     assert_eq!(
-        refused.to_string(),
+        refused.message,
         "TogetherAI does not support integers as input"
     );
+}
+
+#[rstest]
+#[case::together(TOGETHER_MODEL, "https://api.together.ai/v1")]
+#[case::fireworks(FIREWORKS_MODEL, "https://api.fireworks.ai/inference/v1")]
+#[tokio::test]
+async fn hosted_text_never_inherits_openai_credentials(#[case] model: &str, #[case] base: &str) {
+    let loader = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    };
+    let config = loader
+        .load(&format!(
+            "model_list:\n  - model_name: hosted\n    litellm_params: {{model: {model}}}\n"
+        ))
+        .expect("hosted config");
+    let defaults = OpenAiDefaults {
+        request_timeout: None,
+        api_bases: vec![String::from("https://openai.example/v1")],
+        api_keys: vec![SecretString::from("openai-only")],
+        organization: Some(String::from("openai-org")),
+        global_drop_params: false,
+    };
+    let listed = config.model_list.first().expect("deployment");
+    let deployment = ChatDeployment::resolve(listed, &defaults).expect("hosted deployment");
+    let executor = executor();
+    let request = completion(r#""hello""#);
+    let built = executor
+        .text_transport(&deployment, &request, false, &Settings::default())
+        .await
+        .expect("transport request");
+    assert_eq!(built.api_base.as_deref(), Some(base));
+    assert!(built.api_key.is_none());
+    assert!(built.organization.is_none());
+    assert!(deployment.credential().is_none());
+    let failure = refused_call(&executor, &deployment, built).await;
+    assert_eq!(failure.message, missing_api_key().to_string());
 }
 
 // litellm.inception_key and INCEPTION_API_BASE, the two server values main.py's inception branch reads
@@ -298,19 +405,7 @@ async fn a_guided_param_fails_the_fim_call_as_the_sdk_keyword_error() {
     let built = inception_transport(&deployment, GUIDED_BODY)
         .await
         .expect("transport request");
-    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("redactor");
-    let mut logger = TracingCompletionLog;
-    let failure = executor
-        .send(CompletionSend {
-            deployment: &deployment,
-            request: built,
-            streamed: false,
-            redactor: &redactor,
-            logger: &mut logger,
-        })
-        .await
-        .err()
-        .expect("unexpected keyword");
+    let failure = refused_call(&executor, &deployment, built).await;
     assert_eq!(
         failure.message,
         "AsyncCompletions.create() got an unexpected keyword argument 'guided_json'"

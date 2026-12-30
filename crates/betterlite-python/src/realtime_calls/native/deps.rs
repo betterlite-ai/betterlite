@@ -15,8 +15,8 @@ use betterlite_provider::api::realtime_websocket_session::RealtimeLoggingPorts;
 use betterlite_provider::api::realtime_websocket_session::RealtimeSessionDeps;
 use tokio_util::sync::CancellationToken;
 
+use super::super::credentials::ChainCredentials;
 use super::super::session::RealtimeSession;
-use super::super::wiring::ChainCredentials;
 
 // B10215's object, its queue and the object's failure dispatch, over the state one call recorded
 #[cfg_attr(test, mutants::skip)]

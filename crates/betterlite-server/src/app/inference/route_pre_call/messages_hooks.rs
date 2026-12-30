@@ -146,6 +146,7 @@ fn hook_error(error: ProxyHookError, data: &JsonMap) -> HookError {
         }
         unmapped @ (ProxyHookError::SensitiveDataRoute(_)
         | ProxyHookError::RejectedRequest { .. }
+        | ProxyHookError::Provider { .. }
         | ProxyHookError::Other(_)) => HookError::Other {
             message: unmapped.to_string(),
         },

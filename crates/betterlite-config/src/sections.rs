@@ -168,7 +168,6 @@ pub mod database_urls;
 pub mod db_watchdog;
 pub mod deepinfra_settings;
 pub mod deepkeep_firewall;
-pub mod deepseek_identity;
 pub mod default_user_teams;
 pub mod deployment_affinity;
 pub mod deployment_catalog;
@@ -223,7 +222,6 @@ pub mod health_readiness;
 pub mod health_services;
 pub mod hiddenlayer_evaluation;
 pub mod hook_callback_args;
-pub mod host_identity_settings;
 pub mod hosted_chat_settings;
 pub mod hosted_platform_keys;
 pub mod huggingface_hub;
@@ -266,7 +264,6 @@ pub mod local_ttl_cache;
 pub mod logging_privacy;
 pub mod login_form;
 pub mod login_return;
-pub mod login_routes;
 pub mod login_throttle;
 pub mod management_rbac;
 pub mod mcp_access_requirements;
@@ -620,7 +617,7 @@ sections! {
     credential_list, current_spend, custom_auth, custom_dimensions, dashboard_assets, database_availability, database_diagnostics,
     database_failures, database_reencryption, database_refresh_loop, database_startup,
     database_tls, database_tokens, database_urls, deepinfra_settings, deepkeep_firewall,
-    deepseek_identity, default_user_teams, deployment_affinity, deployment_catalog,
+    default_user_teams, deployment_affinity, deployment_catalog,
     deployment_clients, deployment_construction, deployment_identity, deployment_pricing_params, deployment_request_params, detailed_timing,
     drop_params, dynamic_rate_limit_health, dynamic_rate_limit_policy, dynamoai_moderation,
     embedding_host_settings,
@@ -631,14 +628,14 @@ sections! {
     gcs_response_cache, gdc_settings, gemini_cache_create, gemini_cache_prefix, generic_guardrail_api, grayswan,
     guardrail_identity, guardrail_judge, guardrail_message_skip, guardrail_modes, guardrail_params, guardrail_scan_cache, guardrail_translation,
     headroom_compression, headroom_hiddenlayer_support, health_check_settings, health_probe_policy, health_readiness,
-    health_services, hiddenlayer_evaluation, hook_callback_args, host_identity_settings, hosted_chat_settings, huggingface_hub,
+    health_services, hiddenlayer_evaluation, hook_callback_args, hosted_chat_settings, huggingface_hub,
     huggingface_oidc, ibm_guardrails, image_edit_call, image_generation_call, image_url_download,
     image_variations, includes, io_token_reservations, jev_classifier, jina_infinity_rerank,
     jwt_keys, jwt_settings, jwt_team_authorization, jwt_verification, key_access, key_context, key_create, key_event_sinks, key_limit_policy,
     key_management_settings, key_persistence, key_policy_fields, key_rotation, key_rotation_write, lakera_callback,
     langfuse_settings, langsmith_settings, lar1_routing, lasso_classification, latency_observations, latency_routing, least_busy, legacy_guardrails,
     lemonade_model_metadata, llm_classifier, local_ttl_cache, logging_privacy, login_form,
-    login_return, login_routes, login_throttle, management_rbac, mcp_access_requirements,
+    login_return, login_throttle, management_rbac, mcp_access_requirements,
     mcp_allow_all_scope, mcp_bearer_credentials, mcp_client_side_auth, mcp_env_values,
     mcp_gateway_env, mcp_management_mode, mcp_redirect_trust, mcp_registry, mcp_required_fields, mcp_sso_assertion_cache, mcp_tool_helpers, mcp_tools, mcp_toolset_storage, member_row_write, messages_advisor, messages_dispatch, messages_mcp,
     messages_native_call, messages_native_stream, messages_response_call,

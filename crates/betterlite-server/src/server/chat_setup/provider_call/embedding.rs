@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use axum::http::HeaderMap;
 use betterlite_config::vertex::VertexDispatchSettings;
 use betterlite_http::error::HttpError;
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest, EmbeddingResponse};
@@ -17,7 +18,7 @@ use betterlite_provider::provider::Provider;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 
 use super::{CallError, Runtimes};
-use crate::server::chat_setup::legacy_providers::handler;
+use crate::server::chat_setup::legacy_providers::{Configured, handler};
 
 pub(crate) fn embedding_error(error: OperationError) -> CallError<EmbeddingError> {
     let route = match error {
@@ -68,11 +69,44 @@ pub(crate) async fn provider_embedding(
             self_hosted: None,
             subscription: None,
             azure,
+            logging: None,
             legacy: None,
             system_messages_first: false,
         },
+        Source::Startup,
     )
     .await
+}
+
+pub(crate) enum Source<'client> {
+    Startup,
+    Catalog {
+        client: &'client ProxiedClient,
+        configured: Configured,
+    },
+}
+
+impl<'client> Source<'client> {
+    fn inputs(
+        self,
+        base: &'client ProxiedClient,
+        deployment: &ChatDeployment,
+        mut runtimes: Runtimes<'_>,
+    ) -> (&'client ProxiedClient, Deployment) {
+        match self {
+            Self::Startup => {
+                let client = base.deployments.get(&deployment.model_id).unwrap_or(base);
+                (client, runtimes.inputs(deployment))
+            }
+            Self::Catalog { client, configured } => {
+                // Runtimes::inputs would otherwise read the startup credential flags by ID.
+                let legacy = runtimes.legacy.take();
+                let mut row = runtimes.inputs(deployment);
+                row.legacy = legacy.map(|all| all.inputs_for(configured));
+                (client, row)
+            }
+        }
+    }
 }
 
 pub(crate) async fn provider_embedding_with(
@@ -80,12 +114,13 @@ pub(crate) async fn provider_embedding_with(
     deployment: &ChatDeployment,
     request: &EmbeddingRequest,
     runtimes: Runtimes<'_>,
+    source: Source<'_>,
 ) -> Result<(EmbeddingResponse, HeaderMap, Duration), CallError<EmbeddingError>> {
+    let (client, mut inputs) = source.inputs(&executor.client, deployment, runtimes);
     let provider = match Provider::from_deployment(deployment, runtimes.azure) {
         Ok(provider) => provider,
-        Err(missing) => return handler::embed(runtimes.legacy, missing, deployment, request).await,
+        Err(missing) => return handler::embed(runtimes.legacy, missing, inputs, request).await,
     };
-    let mut inputs = runtimes.inputs(deployment);
     if matches!(&provider, Provider::Gemini(_)) {
         studio_embedding_settings(&mut inputs, &executor.vertex_dispatch_settings);
     }
@@ -98,11 +133,6 @@ pub(crate) async fn provider_embedding_with(
         .await
         .map_err(embedding_error)?;
     let started = Instant::now();
-    let client = executor
-        .client
-        .deployments
-        .get(&deployment.model_id)
-        .unwrap_or(&executor.client);
     let upstream = provider
         .execute(client, &prepared, &inputs)
         .await

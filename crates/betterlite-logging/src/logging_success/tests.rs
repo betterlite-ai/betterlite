@@ -16,6 +16,7 @@ mod redaction;
 mod request_slot;
 mod response_shapes;
 mod support;
+mod typed;
 
 use std::sync::Arc;
 

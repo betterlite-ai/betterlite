@@ -113,6 +113,7 @@ fn payload_value(payload: &EmbeddingPayload) -> Value {
             Value::Array(values.iter().cloned().map(Value::Number).collect())
         }
         EmbeddingPayload::Text(text) => Value::String(text.clone()),
+        EmbeddingPayload::Score(score) => Value::Number(score.clone()),
     }
 }
 

@@ -117,8 +117,27 @@ async fn live_secret_bool_reads_the_environment(
 async fn live_manager_text_true_is_a_text_and_a_flag() {
     let live = live_with_reader(reader(&[("ORACLE_A", "true")]), None, environment(&[]));
     assert_eq!(live.secret_bool("ORACLE_A").await.unwrap(), Some(true));
+    assert_eq!(text(&live, "ORACLE_A").await, "true");
     let written = live.secret_if_text("ORACLE_A").await.unwrap();
     assert_eq!(written.as_deref(), Some("true"));
+}
+
+#[tokio::test]
+async fn live_unhosted_names_still_use_manager_literals() {
+    let map = environment(&[("FLAG", "False"), ("WORD", "false")]);
+    let manager = reader(&[]);
+    let live = live_with_reader(Arc::clone(&manager), Some(Vec::new()), map);
+    assert_eq!(live.secret_bool("FLAG").await.unwrap(), Some(false));
+    assert!(live.secret_str("FLAG").await.unwrap().is_none());
+    assert!(matches!(
+        live.secret_text("FLAG").await.unwrap_err(),
+        SecretTextError::NotText { name } if name == "FLAG"
+    ));
+    assert_eq!(live.secret_bool("WORD").await.unwrap(), Some(false));
+    assert_eq!(text(&live, "WORD").await, "false");
+    let value = live.secret_text("WORD").await.unwrap().unwrap();
+    assert_eq!(value.expose_secret(), "false");
+    assert!(reads(&manager).is_empty());
 }
 
 #[tokio::test]

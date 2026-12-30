@@ -21,7 +21,7 @@ use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::Deserialize;
 
-use super::creation::{Creator, Creators};
+use super::creation::Creators;
 use super::sdk::{Calls, rejected};
 
 // video_generation's declared arguments; every other key is one of its loose keywords
@@ -113,23 +113,22 @@ pub(super) async fn generation(
     let mut hosted = calls.hosted.clone();
     hosted.openai.upload = upload;
     let caller = VideoGenerationCaller {
-        providers: Creators {
-            openai: Creator::OpenAi(hosted.openai.clone()),
-            hosted: Creator::Hosted(hosted),
-        },
+        providers: Creators::for_call(hosted, calls.now.timestamp(), &request.kwargs),
         handler: TransportGenerationHandler,
         redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
             .map_err(|error| rejected(error.to_string()))?,
         request_timeout: calls.caller.request_timeout,
         drop_params: calls.drop_params,
     };
-    let tables = CatalogTables::new(Arc::clone(&calls.catalog));
+    let tables = CatalogTables::new(Arc::clone(&calls.model_cost));
+    let snapshot = tables.model_cost.load();
+    let resolution = tables.context(&snapshot);
     let env = calls.env();
     let context = LogContext {
         state: &mut logging,
         env: &env,
     };
-    let video = Box::pin(caller.avideo_generation(request, None, &tables.context(), context))
+    let video = Box::pin(caller.avideo_generation(request, None, &resolution, context))
         .await
         .map_err(|failure| VideoRouterError::Mapped {
             class: failure.class,
@@ -147,14 +146,16 @@ pub(super) async fn list(
         source: calls.caller.providers.clone(),
     };
     let env = calls.env();
-    let tables = CatalogTables::new(Arc::clone(&calls.catalog));
+    let tables = CatalogTables::new(Arc::clone(&calls.model_cost));
+    let snapshot = tables.model_cost.load();
+    let resolution = tables.context(&snapshot);
     let request = ListRequest {
         transport: &transport,
         deps: calls.deps(&mut logging, &env),
         call: &VideoListCall::from(input),
         client: None,
     };
-    let page = Box::pin(avideo_list(request, &tables.context()))
+    let page = Box::pin(avideo_list(request, &resolution))
         .await
         .map_err(|failure| VideoRouterError::Mapped {
             class: failure.class,

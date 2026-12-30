@@ -33,6 +33,7 @@ use super::providers::GenericProvidersAdapter;
 use crate::completion_ports::affinity_parts::AffinityParts;
 use crate::completion_ports::error_classes::routing_error;
 use crate::completion_ports::errors::{integer, list, sdk_deployment, text};
+use crate::proxy_router::indexes::RouterIndexes;
 use crate::proxy_router::pre_call_inputs::{RouterParams, RouterTokenLimits};
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::RouterSource;
@@ -55,7 +56,7 @@ impl ModelDeploymentList for ModelListAdapter {
         let router = self.source.current().map_err(RouterError::from)?;
         let snapshot = router.catalog_snapshot();
         let rows = router
-            .catalog_queries(&snapshot)
+            .catalog_queries(&snapshot, &router.indexes_snapshot())
             .lookup
             .get_model_list(model_name, None)
             .map_err(catalog_error)?;
@@ -152,7 +153,7 @@ fn candidates(
 ) -> Result<CatalogMatch, RouterError> {
     if model.is_none() {
         let rows = router
-            .catalog_queries(snapshot)
+            .catalog_queries(snapshot, &router.indexes_snapshot())
             .lookup
             .get_model_list(None, None)
             .map_err(catalog_error)?;
@@ -162,23 +163,29 @@ fn candidates(
             aliases: Vec::new(),
         });
     }
+    let indexes = router.indexes_snapshot();
     let resolver = CatalogResolver {
         catalog: snapshot,
-        model_group_alias: &router.model_group_aliases().into_iter().collect(),
+        model_group_alias: &indexes.alias_targets(),
         model_alias_map: &BTreeMap::new(),
-        view: &BatchCatalog { router, snapshot },
+        view: &BatchCatalog {
+            router,
+            snapshot,
+            indexes: &indexes,
+        },
     };
     resolve_catalog(&resolver, request).map_err(routing_error)
 }
 
 struct BatchCatalog<'catalog> {
+    indexes: &'catalog RouterIndexes,
     router: &'catalog ProxyRouter,
     snapshot: &'catalog DeploymentCatalog,
 }
 
 impl CandidateView for BatchCatalog<'_> {
     fn routing_group(&self, model: &str, team_id: Option<&str>) -> Option<Vec<DeploymentSpec>> {
-        let group = self.router.routing_groups.callable_group(model)?;
+        let group = self.indexes.routing_groups.callable_group(model)?;
         let mut deployments = Vec::new();
         for name in &group.models {
             for member in all_deployments(self.snapshot, name, team_id) {

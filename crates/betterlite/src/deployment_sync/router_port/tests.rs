@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod applied;
+mod budgets;
 mod settings;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,6 +18,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::full_model_metadata::parameters::SupportedParameterSource;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_registration::{JsonObject, ModelInfoLookup as _};
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::compatible_models::TokenLimits;
 use betterlite_router::deployment_identity::construct::ConstructionPolicy as _;
 use betterlite_router::deployment_model_info::types::DiscoveredDeploymentModelInfo;
@@ -37,6 +39,7 @@ use betterlite_server::proxy_router::handle::RouterHandle;
 use futures_util::FutureExt as _;
 use jiff::tz::TimeZoneDatabase;
 use rstest::rstest;
+use rust_decimal::Decimal;
 use serde_json::value::RawValue;
 use tokio::sync::Mutex;
 use tokio::task::JoinSet;
@@ -96,7 +99,7 @@ pub(super) fn port_with_lookups(
     variables: BTreeMap<String, String>,
     lookups: SelfHostedLookups,
 ) -> (Arc<RouterHandle>, HandleRouter) {
-    let handle = Arc::new(RouterHandle::new(None));
+    let handle = Arc::new(RouterHandle::from(Arc::new(CatalogStore::bundled())));
     let environment = Arc::new(Mutex::new(variables));
     let port = HandleRouter::new(
         Arc::clone(&handle),
@@ -216,7 +219,8 @@ fn assert_groups_error(port: &HandleRouter, groups: &str, expected: &str) {
 
 fn access_groups(router: &ProxyRouter) -> AccessGroupMap {
     let snapshot = router.catalog_snapshot();
-    let queries = router.catalog_queries(&snapshot);
+    let indexes = router.indexes_snapshot();
+    let queries = router.catalog_queries(&snapshot, &indexes);
     queries
         .access_groups
         .get_model_access_groups(&queries.lookup, None, None, None)
@@ -277,13 +281,15 @@ fn group_info_present(router: &ProxyRouter, info: &CountingInfo) -> bool {
     let providers = StubProviders;
     let parameters = NoParameters;
     let snapshot = router.catalog_snapshot();
-    let queries = router.catalog_queries(&snapshot);
+    let indexes = router.indexes_snapshot();
+    let queries = router.catalog_queries(&snapshot, &indexes);
+    let costs = router.costs();
     let sources = GroupSources {
         deployment_info: info,
         providers: &providers,
         parameters: &parameters,
-        cost_map: &router.cost_map_snapshot(),
-        fast_mode_catalog: &router.fast_mode,
+        cost_map: &costs.map,
+        fast_mode_catalog: &costs.fast_mode,
     };
     let mut keys = ModelCostKeys::default();
     queries
@@ -297,6 +303,7 @@ fn group_info_present(router: &ProxyRouter, info: &CountingInfo) -> bool {
 #[test]
 fn build_installs_a_router_the_handle_returns() {
     let (handle, port) = router();
+    let store = handle.cost_store();
     let (logs, _guard) = capture_logs();
     assert!(!port.exists());
     assert!(port.model_ids().is_empty());
@@ -310,7 +317,8 @@ fn build_installs_a_router_the_handle_returns() {
             .text()
             .contains("another load installed the router first")
     );
-    assert!(handle.get().is_some());
+    let installed = handle.get().unwrap();
+    assert!(Arc::ptr_eq(&installed.lookup.model_cost, &store));
     assert_eq!(port.model_ids(), BTreeSet::from(["dep-1".to_owned()]));
     assert_eq!(port.db_model("dep-1"), Some(false));
     assert_eq!(port.db_model("missing"), None);
@@ -654,8 +662,10 @@ fn construction_policy_checks_windows_and_environment_before_admission() {
     let (handle, port) = router();
     port.build(build(Vec::new()));
     let installed = handle.get().unwrap();
-    let resolution = installed.lookup.resolution();
+    let cost_snapshot = installed.lookup.model_cost.load();
+    let resolution = installed.lookup.resolution(&cost_snapshot);
     let policy = LiveRuntime {
+        router_handle: &handle,
         router: &installed,
         environment: Some("production"),
         timezones: &port.timezones,
@@ -942,4 +952,44 @@ fn cost_map_follows_an_upserted_deployment() {
     );
     assert!(!port.upsert_deployment(acme_deployment()));
     assert!(Arc::ptr_eq(&refreshed, &installed.cost_map_snapshot()));
+}
+
+#[tokio::test]
+async fn budget_upsert_refreshes_only_changes_and_delete_releases() {
+    let (state, port, tasks) = budgets::installed().await;
+    port.build(build(Vec::new()));
+    let installed = state.shared.router.budgets.current().unwrap();
+    let windows = &installed.runtime.windows;
+    assert!(port.upsert_deployment(budgets::entry("1")));
+    let added = windows.load_full();
+    assert_eq!(
+        added
+            .deployment
+            .as_ref()
+            .unwrap()
+            .get("live")
+            .unwrap()
+            .max_budget,
+        Decimal::ONE
+    );
+    assert!(!port.upsert_deployment(budgets::entry("1")));
+    assert!(Arc::ptr_eq(&added, &windows.load_full()));
+    assert!(port.upsert_deployment(budgets::entry("2")));
+    let updated = windows.load_full();
+    assert_eq!(
+        updated
+            .deployment
+            .as_ref()
+            .unwrap()
+            .get("live")
+            .unwrap()
+            .max_budget,
+        Decimal::TWO
+    );
+    port.delete_deployment("unknown");
+    assert!(Arc::ptr_eq(&updated, &windows.load_full()));
+    port.delete_deployment("live");
+    assert!(windows.load().deployment.is_none());
+    tasks.close();
+    timeout(Duration::from_secs(2), tasks.wait()).await.unwrap();
 }

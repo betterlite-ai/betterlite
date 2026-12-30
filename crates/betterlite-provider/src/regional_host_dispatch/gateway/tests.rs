@@ -30,7 +30,9 @@ use crate::operation::{ChatOperation, OperationError, OperationRequest};
 use crate::prepared::PreparedRequest;
 use crate::prepared::deployment::Deployment;
 use crate::provider::Provider;
-use crate::regional_host_dispatch::gigachat::GigachatFilesSettings;
+use crate::regional_host_dispatch::gigachat::{
+    GigachatFilesSettings, GigachatTokenBearer, chat_config,
+};
 
 use super::Regional;
 use super::decode::client_reply;
@@ -65,6 +67,7 @@ fn deployment() -> Deployment {
         self_hosted: None,
         subscription: None,
         model_id: None,
+        aws_environment: None,
     }
 }
 
@@ -187,21 +190,12 @@ fn gigachat_without_an_id_answers_unavailable() {
     assert_eq!(provider, "gigachat");
 }
 
-// The uploader map is keyed by the model_list entry id, so one deployment reuses its uploader and another builds its own.
 #[test]
-fn one_uploader_per_deployment() {
-    let runtime = RegionalRuntime::new(
-        &config(),
-        &client(),
-        Arc::new(ModelCatalog::default()),
-        LiveSecrets {
-            lookup: Arc::new(SecretLookup::environment_only()),
-            environment: Arc::default(),
-        },
-    )
-    .expect("the runtime");
+fn standalone_handles_share_the_default_downloader() {
+    let reader = live_gigachat::manager(&[]);
+    let runtime = live_gigachat::live_runtime(&config(), &reader, None, BTreeMap::new());
     let settings = GigachatFilesSettings {
-        api_base: Some("https://gigachat.example/api/v1"),
+        api_base: None,
         api_base_env: None,
         credentials: None,
     };
@@ -210,6 +204,37 @@ fn one_uploader_per_deployment() {
     let other = runtime.uploader("deployment-2", &settings);
     assert!(Arc::ptr_eq(&first, &second));
     assert!(!Arc::ptr_eq(&first, &other));
+}
+
+// Authentication chooses the cached uploader, while each pending request stays private.
+#[tokio::test]
+async fn one_uploader_per_deployment() {
+    let reader = live_gigachat::manager(&[("GIGACHAT_ACCESS_TOKEN", "same-account")]);
+    let runtime = live_gigachat::live_runtime(&config(), &reader, None, BTreeMap::new());
+    let settings = GigachatFilesSettings {
+        api_base: Some("https://gigachat.example/api/v1"),
+        api_base_env: None,
+        credentials: None,
+    };
+    let bearer = GigachatTokenBearer {
+        tokens: Arc::clone(&runtime.tokens),
+    };
+    let latest = || {
+        let cached = runtime.uploaders.lock().unwrap();
+        Arc::clone(cached.last().unwrap().1)
+    };
+    let first = runtime.uploader("deployment-1", &settings);
+    let initial = chat_config(&bearer, &*first);
+    initial.bearer.access_token(None).await.unwrap();
+    let stored = latest();
+    let second = runtime.uploader("deployment-1", &settings);
+    let repeated = chat_config(&bearer, &*second);
+    repeated.bearer.access_token(None).await.unwrap();
+    assert!(Arc::ptr_eq(&stored, &latest()));
+    let other = runtime.uploader("deployment-2", &settings);
+    let distinct = chat_config(&bearer, &*other);
+    distinct.bearer.access_token(None).await.unwrap();
+    assert!(!Arc::ptr_eq(&stored, &latest()));
 }
 
 // The hand-written Debug names the type and stops there: the token cache and the uploaders never print.

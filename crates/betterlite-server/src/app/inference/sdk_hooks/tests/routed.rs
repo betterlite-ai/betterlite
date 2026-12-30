@@ -51,19 +51,17 @@ impl MessagesEntry for Walk {
         call: MessagesEntryCall<'_>,
     ) -> Result<GenericOutcome, GenericError> {
         let first = GenericRequest {
-            call_type: ANTHROPIC_MESSAGES.to_owned(),
-            args: call.request.clone(),
+            call_type: call.request.call_type.clone(),
+            args: call.request.args.clone(),
+            logging: None,
+            caller: None,
         };
         let answered = call.executor.call(first).await;
         if !self.fallback {
             return answered;
         }
         self.state.sdk_callbacks.replace("scripted", None).unwrap();
-        let hop = GenericRequest {
-            call_type: ANTHROPIC_MESSAGES.to_owned(),
-            args: call.request,
-        };
-        call.executor.call(hop).await
+        call.executor.call(call.request).await
     }
 }
 
@@ -90,9 +88,13 @@ async fn walked(
     let executor: Arc<dyn GenericCallExecutor> = Arc::<Deployment>::clone(called);
     let call = MessagesEntryCall {
         router: calls.generic.as_ref(),
-        call_type: ANTHROPIC_MESSAGES,
         executor,
-        request: serde_json::from_str(args).unwrap(),
+        request: GenericRequest {
+            call_type: ANTHROPIC_MESSAGES.to_owned(),
+            args: serde_json::from_str(args).unwrap(),
+            logging: None,
+            caller: None,
+        },
     };
     entry.with_streaming_fallbacks(call).await
 }

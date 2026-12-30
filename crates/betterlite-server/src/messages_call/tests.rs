@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use betterlite_config::sections::mock_testing_params::Settings as MockTestingParams;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use rstest::rstest;
 
@@ -39,14 +40,25 @@ pub(super) struct FakeDispatch {
     calls: Mutex<Vec<JsonMap>>,
 }
 
-#[async_trait]
-impl MessagesDispatch for FakeDispatch {
-    async fn dispatch(&self, data: JsonMap) -> Result<MessagesOutcome, MessagesCallError> {
+impl FakeDispatch {
+    // records the request and answers it back as the reply body
+    fn echo(&self, data: JsonMap) -> MessagesOutcome {
         self.calls.lock().unwrap().push(data.clone());
-        Ok(MessagesOutcome::Message {
+        MessagesOutcome::Message {
             body: data,
             hidden: JsonMap::new(),
-        })
+        }
+    }
+}
+
+#[async_trait]
+impl MessagesDispatch for FakeDispatch {
+    async fn dispatch(
+        &self,
+        data: JsonMap,
+        _logging: Option<Arc<Mutex<LoggingState>>>,
+    ) -> Result<MessagesOutcome, MessagesCallError> {
+        Ok(self.echo(data))
     }
 }
 
@@ -149,6 +161,7 @@ impl MessagesRouting for FakeRouting {
         &self,
         data: JsonMap,
         specific_deployment: bool,
+        _logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError> {
         self.router_calls
             .lock()
@@ -233,7 +246,7 @@ async fn steps_name_their_route_type_in_not_found() {
         },
     );
     let Err(error) = steps
-        .call(object(&[("model", text("mystery"))]), false)
+        .call(object(&[("model", text("mystery"))]), false, None)
         .await
     else {
         panic!("an unserved model is refused");
@@ -400,7 +413,7 @@ async fn tag_filtering_is_gone_from_the_data_the_callee_gets() {
         ("model", text("m")),
         ("enable_tag_filtering", JsonValue::Bool(true)),
     ]);
-    steps.call(data, false).await.unwrap();
+    steps.call(data, false, None).await.unwrap();
     let sent = dispatch.calls.lock().unwrap()[0].clone();
     assert!(!sent.contains_key("enable_tag_filtering"));
 }
@@ -660,7 +673,7 @@ async fn call_reaches_the_dispatch_for_the_direct_plan() {
     let dispatch = Arc::new(FakeDispatch::default());
     let steps = call_steps(Arc::clone(&dispatch), None, None, false, Some("cli-model"));
     let outcome = steps
-        .call(object(&[("model", text("m"))]), false)
+        .call(object(&[("model", text("m"))]), false, None)
         .await
         .unwrap();
     assert!(matches!(outcome, MessagesOutcome::Message { .. }));
@@ -686,7 +699,7 @@ async fn call_reaches_the_router_for_the_router_plan(
         None,
     );
     steps
-        .call(object(&[("model", text(model))]), false)
+        .call(object(&[("model", text(model))]), false, None)
         .await
         .unwrap();
     let calls = routing.router_calls.lock().unwrap();
@@ -707,7 +720,7 @@ async fn call_reaches_the_a2a_port_and_not_found_when_it_answers_none() {
         None,
     );
     steps
-        .call(object(&[("model", text("a2a/agent"))]), false)
+        .call(object(&[("model", text("a2a/agent"))]), false, None)
         .await
         .unwrap();
     assert_eq!(answering.a2a_calls.lock().unwrap().len(), 1);
@@ -720,7 +733,7 @@ async fn call_reaches_the_a2a_port_and_not_found_when_it_answers_none() {
         None,
     );
     let Err(error) = silent_steps
-        .call(object(&[("model", text("a2a/agent"))]), false)
+        .call(object(&[("model", text("a2a/agent"))]), false, None)
         .await
     else {
         panic!("an a2a agent that answers none is not found");
@@ -740,7 +753,10 @@ async fn a_blocked_call_answers_the_permission_denied_text() {
         false,
         None,
     );
-    let Err(error) = steps.call(object(&[("model", text("m"))]), false).await else {
+    let Err(error) = steps
+        .call(object(&[("model", text("m"))]), false, None)
+        .await
+    else {
         panic!("a blocked model is refused");
     };
     assert_eq!(error.status(), 403);
@@ -763,7 +779,11 @@ async fn a_missing_model_answers_a_bad_request_naming_the_field() {
         None,
     );
     let Err(error) = steps
-        .call(object(&[("max_tokens", JsonValue::from(10_i64))]), false)
+        .call(
+            object(&[("max_tokens", JsonValue::from(10_i64))]),
+            false,
+            None,
+        )
         .await
     else {
         panic!("a body without a model is refused");
@@ -790,6 +810,7 @@ async fn a_user_config_body_answers_the_deviation() {
                 ("user_config", JsonValue::Object(JsonMap::new())),
             ]),
             false,
+            None,
         )
         .await
     else {
@@ -813,7 +834,7 @@ async fn an_unserved_model_answers_the_litellm_not_found() {
         None,
     );
     let Err(error) = steps
-        .call(object(&[("model", text("mystery"))]), false)
+        .call(object(&[("model", text("mystery"))]), false, None)
         .await
     else {
         panic!("an unserved model is refused");
@@ -843,7 +864,10 @@ async fn an_unserved_model_answers_the_litellm_not_found() {
 #[tokio::test]
 async fn the_not_found_of_an_empty_model_names_the_empty_string() {
     let steps = call_steps(Arc::new(FakeDispatch::default()), None, None, false, None);
-    let Err(error) = steps.call(object(&[("model", text(""))]), false).await else {
+    let Err(error) = steps
+        .call(object(&[("model", text(""))]), false, None)
+        .await
+    else {
         panic!("an empty model is refused");
     };
     assert_eq!(error.status(), 400);
@@ -869,7 +893,7 @@ async fn a_read_through_that_answers_true_runs_the_attempt_again() {
         None,
     );
     steps
-        .call(object(&[("model", text("m"))]), false)
+        .call(object(&[("model", text("m"))]), false, None)
         .await
         .unwrap();
     assert_eq!(
@@ -895,7 +919,10 @@ async fn a_read_through_that_answers_false_keeps_the_first_error() {
         false,
         None,
     );
-    let Err(error) = steps.call(object(&[("model", text("m"))]), false).await else {
+    let Err(error) = steps
+        .call(object(&[("model", text("m"))]), false, None)
+        .await
+    else {
         panic!("the read-through did not grant the model");
     };
     assert_eq!(error.status(), 400);

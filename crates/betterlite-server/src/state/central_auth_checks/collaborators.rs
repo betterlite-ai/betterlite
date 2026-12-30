@@ -7,7 +7,7 @@ use betterlite_auth::auth_common_checks::context::{
 use betterlite_auth::auth_key_budgets::alerts::BudgetAlertSink;
 use betterlite_auth::auth_key_budgets::spend::SpendReader;
 use betterlite_auth::auth_model_patterns::pattern::ProviderInference;
-use betterlite_auth::auth_model_patterns::view::{ModelAccessView, ModelGroupAlias};
+use betterlite_auth::auth_model_patterns::view::ModelAccessView;
 use betterlite_auth::auth_org_lookup::organization::OrgLookup;
 use betterlite_auth::auth_pricing::catalog::PricingCatalog;
 use betterlite_auth::auth_request_models::RequestedModels;
@@ -22,23 +22,22 @@ use betterlite_auth::team_budget_admission::alerts::TeamAlertSink;
 use betterlite_auth::team_budget_admission::sources::{
     DefaultBudgetSource, Membership, MembershipSource,
 };
-use betterlite_config::types::Config;
 use betterlite_db::managed_resource_rows::tag::TagTable;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server_management::key_info::spend::OwnedDurations;
 use chrono::Utc;
-use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
 use tokio_util::task::TaskTracker;
 
 use crate::auth::team_budget_admission::TeamBudgetRule;
 use crate::state::ServerState;
+use crate::state::entity_model_access::content::view::ProviderCatalog;
 
 use super::PortsInstall;
 use super::alerts::CommonAlerts;
 use super::budget_rows;
 use super::grants::{GrantReads, RouterServing, TeamOrganizations};
-use super::model_access::{BundledProvider, RouterDeployments};
+use super::model_access::RouterDeployments;
 use super::pricing::RouterPricing;
 use super::resources::ObjectPermissions;
 use super::spend::{CentralSpend, EndUserBudgets};
@@ -101,15 +100,14 @@ struct AlertParts {
 }
 pub(super) fn build(parts: Parts<'_>) -> Arc<CheckCollaborators> {
     let views = Arc::clone(&parts.slot.router);
-    let catalog = &parts.state.shared.bundled_catalog;
-    let model_group_alias = model_group_alias(&parts.state.config);
+    let snapshot = parts.state.shared.model_cost.load();
+    let catalog = &snapshot.catalog;
     let router = RouterParts {
         pricing: Arc::new(RouterPricing::new(Arc::clone(&views), catalog)),
-        view: Arc::new(RouterDeployments::new(
-            Arc::clone(&views),
-            model_group_alias,
-        )),
-        provider: Arc::new(BundledProvider(Arc::clone(catalog))),
+        view: Arc::new(RouterDeployments {
+            views: Arc::clone(&views),
+        }),
+        provider: Arc::new(ProviderCatalog(Arc::clone(&parts.state.shared.model_cost))),
         serving: Arc::new(RouterServing { views }),
         global_model_aliases: parts.state.config.sections.pre_call.model_alias_map.clone(),
     };
@@ -204,23 +202,4 @@ fn durations() -> Arc<dyn DurationParser + Send + Sync> {
     Arc::new(OwnedDurations {
         zones: TimeZoneDatabase::from_env(),
     })
-}
-
-// deployment_catalog.model_group_alias as the model checks read it
-fn model_group_alias(config: &Config) -> IndexMap<String, ModelGroupAlias> {
-    config
-        .sections
-        .deployment_catalog
-        .model_group_alias
-        .iter()
-        .map(|(name, alias)| {
-            (
-                name.clone(),
-                ModelGroupAlias {
-                    model: alias.model.clone(),
-                    hidden: alias.hidden,
-                },
-            )
-        })
-        .collect()
 }

@@ -31,7 +31,8 @@ impl CacheConfigRepository for DatabaseCacheConfigStore {
 
     async fn upsert_cache_settings(&self, settings_json: &str) -> Result<(), DbError> {
         let client = self
-            .store
+            .stores
+            .writer
             .session()
             .await
             .map_err(|source| database_fault(&TableError::Database(source)))?;

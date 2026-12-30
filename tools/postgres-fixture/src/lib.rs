@@ -1,3 +1,4 @@
+pub mod config_overrides;
 pub mod connection;
 pub mod credentials;
 pub mod daily_usage;
