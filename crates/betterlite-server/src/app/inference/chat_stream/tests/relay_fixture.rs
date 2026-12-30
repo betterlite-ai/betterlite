@@ -56,6 +56,7 @@ impl StreamLogging for Calculator {
 }
 
 pub(crate) fn assert_visible(events: &[String], cost: Option<&str>) {
+    assert!(events.len() >= 2, "{events:?}");
     assert!(events[0].contains(r#""content":"paid""#), "{events:?}");
     assert!(events[1].contains(r#""finish_reason":"stop""#));
     assert!(!events[0].contains("usage"));

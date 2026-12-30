@@ -10,6 +10,7 @@ use rstest::rstest;
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use tokio::sync::oneshot;
+use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
 
 use super::relay_fixture::{
@@ -54,7 +55,7 @@ async fn deployment_assembly_runs_on_the_tracker() {
     let collector = TaskTracker::new();
     let collecting = collector.spawn(items.try_collect::<Vec<_>>());
 
-    tokio::time::timeout(Duration::from_secs(5), running)
+    timeout(Duration::from_secs(5), running)
         .await
         .unwrap()
         .unwrap();

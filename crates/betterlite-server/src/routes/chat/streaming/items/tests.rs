@@ -389,14 +389,14 @@ async fn timeout_after_stop_still_fails(#[case] generator: bool) {
 }
 
 async fn read_error(state: &ServerState, timeout: bool) -> HttpError {
-    let mut response = reply("200 OK", &[], "truncated");
-    response.pop().unwrap();
+    let mut truncated = reply("200 OK", &[], "truncated");
+    truncated.pop().unwrap();
     let pause = if timeout {
         Duration::from_secs(1)
     } else {
         Duration::ZERO
     };
-    let serving = serve(response, pause).unwrap();
+    let serving = serve(truncated, pause).unwrap();
     let post = JsonPost {
         url: format!("http://{}/v1/chat/completions", serving.address)
             .parse()
@@ -411,12 +411,9 @@ async fn read_error(state: &ServerState, timeout: bool) -> HttpError {
         },
         body_limit: 1024,
     };
-    let request = state
-        .executor
-        .client
-        .json_request(post, "text/event-stream")
-        .unwrap();
-    let response = state.executor.client.execute(request).await;
+    let client = &state.executor.client;
+    let request = client.json_request(post, "text/event-stream").unwrap();
+    let response = client.execute(request).await;
     let error = if timeout {
         response.unwrap_err()
     } else {
@@ -660,6 +657,10 @@ async fn converse_trace_follows_stop_before_usage() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{text}");
+    assert_converse_trace_order(&text);
+}
+
+fn assert_converse_trace_order(text: &str) {
     let frames: Vec<_> = text
         .lines()
         .filter_map(|line| line.strip_prefix("data: ").filter(|body| *body != "[DONE]"))
@@ -676,7 +677,7 @@ async fn converse_trace_follows_stop_before_usage() {
                 .is_some_and(|reason| reason == "stop")
         })
         .unwrap();
-    let trace = &frames[stop.saturating_add(1)];
+    let trace = frames.get(stop.saturating_add(1)).unwrap();
     assert_eq!(trace.pointer("/trace/guardrail/action").unwrap(), "NONE");
     assert_eq!(
         trace
@@ -684,10 +685,8 @@ async fn converse_trace_follows_stop_before_usage() {
             .unwrap(),
         "NONE"
     );
-    let usage = frames[stop.saturating_add(2)]
-        .pointer("/usage/total_tokens")
-        .unwrap();
-    assert_eq!(usage, 5_i64);
+    let closing = frames.get(stop.saturating_add(2)).unwrap();
+    assert_eq!(closing.pointer("/usage/total_tokens").unwrap(), 5_i64);
     assert_eq!(
         frames
             .iter()

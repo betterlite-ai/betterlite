@@ -36,12 +36,8 @@ pub(crate) async fn render_stream(
     state: &ChatRouteState,
     prepared: PreparedChat,
 ) -> Response {
-    let PreparedChat {
-        request,
-        stream,
-        stepped,
-        ..
-    } = prepared;
+    let request = prepared.request;
+    let (stepped, stream) = (prepared.stepped, prepared.stream);
     let mut resolved = route_headers(&answer, deployment, call);
     let built = match Box::pin(resolved_caller(stepped, stream, &mut resolved)).await {
         Ok(built) => built,

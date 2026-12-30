@@ -18,6 +18,7 @@ use futures_util::stream::BoxStream;
 
 use crate::app::inference::chat_stream::assembly::{PartialCharge, StreamBilling as Billing};
 use crate::app::inference::chat_stream::end_of_stream::{StreamEnd, fail_stream, finish_stream};
+use crate::app::inference::chat_stream::logging::finish_billing;
 use crate::app::inference::failure_logging::FailureExit;
 use crate::routes::completions::streaming::chunks::{Event, Origin, client_frame};
 use crate::server::error::STREAM_FAILURE_MESSAGE;
@@ -119,7 +120,7 @@ struct Reader {
 impl Reader {
     async fn fail(&mut self, failure: &StreamFailure) {
         if self.billing.pricing.is_some()
-            && let Some((body, cost)) = self.billing.finish().await
+            && let Some((body, cost)) = finish_billing(&self.billing).await
         {
             let _logged = self.logged_chunk(body);
             if let Some(exit) = &mut self.source.end.failure {
@@ -155,7 +156,7 @@ impl Reader {
                             Err(error) => return Read::Failed(relay_failure(&error)),
                         };
                     let report = match &self.billing.pricing {
-                        Some(_) => self.billing.finish().await.unzip().0,
+                        Some(_) => finish_billing(&self.billing).await.unzip().0,
                         None => frames.pop(),
                     };
                     let mut items: Vec<_> = frames

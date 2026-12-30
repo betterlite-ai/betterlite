@@ -26,6 +26,7 @@ use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::request::Message;
 use rust_decimal::Decimal;
 
+use super::logging::finish_billing;
 use super::{logging::ChatRequestLogging, snapshot::ChunkLog};
 use crate::cost_service::deployment::CUSTOM_LLM_PROVIDER;
 use crate::cost_service::stream_billing::{Charge, cost, record_charge};
@@ -283,7 +284,7 @@ impl StreamCleanup<UserAPIKeyAuth> for BilledCleanup {
         let _cleanup = self.0.tracker.spawn(async move {
             if outcome.client_disconnected
                 && let Some(active) = billing
-                && let Some((body, _)) = active.finish().await
+                && let Some((body, _)) = finish_billing(&active).await
             {
                 let stream = &active.log.stream;
                 let mut log = stream.lock().unwrap_or_else(PoisonError::into_inner);

@@ -20,16 +20,14 @@ use crate::stream_cleanup::cleanup::DisconnectCleanup;
 use crate::stream_cleanup::ports::{CleanupError, CleanupFuture, RequestLogging};
 use rust_decimal::Decimal;
 
-impl StreamBilling {
-    pub(crate) async fn finish(self: &Arc<Self>) -> Option<(JsonObject, Decimal)> {
-        let billing = Arc::clone(self);
-        let tracker = &self.logging.tracker;
-        let job = tracker.spawn_blocking(move || Handle::current().block_on(billing.bill()));
-        job.await.unwrap_or_else(|error| {
-            tracing::warn!(?error, "stream billing stopped");
-            None
-        })
-    }
+pub(crate) async fn finish_billing(active: &Arc<StreamBilling>) -> Option<(JsonObject, Decimal)> {
+    let billing = Arc::clone(active);
+    let tracker = &active.logging.tracker;
+    let job = tracker.spawn_blocking(move || Handle::current().block_on(billing.bill()));
+    job.await.unwrap_or_else(|error| {
+        tracing::warn!(?error, "stream billing stopped");
+        None
+    })
 }
 
 // The request's logging object and what logs it; B10346 hands the chat route's state in
