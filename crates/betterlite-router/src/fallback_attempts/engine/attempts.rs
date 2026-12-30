@@ -73,7 +73,7 @@ impl Level {
 pub async fn run_async_fallback<S, D, R, Targets>(
     source: &mut S,
     successors: &mut D,
-    hop: ChainHop<'_, Targets>,
+    ChainHop { failed, chain }: ChainHop<'_, Targets>,
     walk: &mut Walk<'_, '_>,
     random: &mut R,
 ) -> Result<Response, FallbackError>
@@ -83,7 +83,6 @@ where
     R: Rng + Send,
     Targets: IntoIterator<IntoIter: Send, Item: TargetRef + Send> + Send,
 {
-    let ChainHop { failed, chain } = hop;
     if failed.depth >= failed.max_fallbacks {
         return Err(failed.error);
     }
@@ -101,6 +100,7 @@ where
         }
         depth = depth.saturating_add(1);
         let changes = prepare_target(target, failed.request, depth, &level)?;
+        drop(entry);
         let result = try_target(&mut runner, failed.request, depth, &mut level, walk).await;
         changes.restore(failed.request);
         match result {

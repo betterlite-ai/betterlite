@@ -46,7 +46,6 @@ use crate::completion_ports::error_classes;
 use crate::completion_ports::errors::{EXCLUDED_IDS, integer, list as values, object};
 use crate::completion_ports::fallback_helpers::{AttemptKind, Source};
 use crate::completion_ports::fallback_support::NameTables;
-use crate::completion_ports::successors::Successors;
 use crate::proxy_router::router::ProxyRouter;
 
 fn json(source: &str) -> Json {
@@ -684,21 +683,20 @@ fn changed_order_levels_keep_the_previous_hops_intact() {
 
 #[test]
 fn wildcard_groups_share_the_same_target_storage() {
-    let list = r#"[{"*":["a","b","c"]}]"#;
-    let run = run_of(chat_request("chat"), [list, "null", "null"]);
-    let source = Arc::new(walk_source(&run));
+    let list = r#"[{"*":[{"model":"a","messages":["hello"]},"b","c"]}]"#;
+    let source = walk_source(&run_of(chat_request("chat"), [list, "null", "null"]));
     let tables = NameTables::new(&source.snapshot);
-    let chains = Arc::clone(&source.chains);
-    let mut successors = Successors::new(source, Arc::default(), false);
+    let entries = source.chains.fallbacks.as_deref();
     let attempts = AttemptedTargets::default();
-    let mut targets = |group: &str| {
-        let entries = chains.fallbacks.as_deref();
-        let state = resolve(entries, &[group], &tables.names(), &attempts);
-        successors.shared(&state)
-    };
+    let targets = |group: &str| resolve(entries, &[group], &tables.names(), &attempts).targets();
     let initial = targets("chat");
     assert_eq!(initial.len(), 3);
     assert!(Arc::ptr_eq(&initial, &targets("a")));
+    let View::Present(_, rows, ..) = entries else {
+        panic!("missing wildcard");
+    };
+    assert!(Arc::ptr_eq(&initial, rows[0].1.get().unwrap()));
+    assert_eq!(initial[0].as_ref().unwrap().1, json("{}"));
 }
 
 const LEVELS: i64 = 64;
@@ -838,13 +836,13 @@ fn selected(lists: &ParsedChains, key: &str, groups: &[&str], tables: &NameTable
         ChainState::Unresolved => return (Mode::Unresolved, Json::Null),
         ChainState::Resolved(found) => found,
     };
-    if matches!(found.targets.as_slice(), [Err(InvalidList(None))]) {
+    if matches!(found.targets.as_ref(), [Err(InvalidList(None))]) {
         return (Mode::LookupFailed, Json::Null);
     }
     let entries = chain.as_deref().unwrap_or_default();
     let matched = resolve_for_lookup_groups(entries, groups, &names).unwrap();
     let mode = if matched.generic { Generic } else { Specific };
-    (mode, bound(found.targets.into_iter(), model))
+    (mode, bound(found.targets.iter(), model))
 }
 
 const MESSAGES: &str = r#"["web",{"messages":[{"role":"user","content":"q"}],"model":"other"}]"#;
@@ -976,7 +974,9 @@ fn inherited_models_share_storage() {
         FallbackChainEntry::Group(_) => panic!("expected direct target"),
     });
     assert_eq!(names.sum::<usize>(), long.len());
-    let stored = entries.iter().flat_map(|(_, cell)| cell.get().unwrap());
+    let stored = entries
+        .iter()
+        .flat_map(|(_, cell)| cell.get().unwrap().iter());
     let models = stored
         .chain(targets.iter())
         .map(|item| target_model_group(&item.as_ref().unwrap().0).len());

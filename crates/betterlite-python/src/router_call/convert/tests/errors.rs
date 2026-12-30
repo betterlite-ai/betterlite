@@ -33,6 +33,18 @@ fn error_router_error_without_original_uses_the_class() {
 }
 
 #[test]
+fn error_router_rate_limit_keeps_supplied_body() {
+    let mut error = RouterError::from(rate_limited());
+    let ErrorClass::RateLimit(details) = &mut error.class else {
+        panic!("expected a rate limit");
+    };
+    details.context.body_param = Some("input".to_owned());
+    let payload = NativeErrorPayload::from_router_error(&error);
+    let body = object_of(payload.body.as_ref().unwrap());
+    assert_eq!(body.get("param"), Some(&Json::Text("input".to_owned())));
+}
+
+#[test]
 fn error_generic_unknown_call_type_is_a_value_error_naming_it() {
     let payload = NativeErrorPayload::from_generic_error(&GenericError::UnknownCallType(
         String::from("video_generation"),

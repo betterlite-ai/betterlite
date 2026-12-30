@@ -377,14 +377,14 @@ fn cache_conversions_preserve_embedding_shape(
 fn cached_score_preserves_the_provider_index() {
     let score = Embedding {
         embedding: EmbeddingPayload::Score(Number::from(0_u32)),
-        index: 4_294_967_296,
+        index: 0x0001_0000_0000,
     };
     let response = client_answer(None, vec![score], &Usage::default()).unwrap();
-    assert_eq!(response.data[0].wire().index, 4_294_967_296);
+    assert_eq!(response.data[0].wire().index, 0x0001_0000_0000);
     let CacheableResult::Embedding(stored) = stored_embeddings(&response).unwrap() else {
         panic!("expected an embedding cache record");
     };
-    assert_eq!(stored.data[0].index, Some(4_294_967_296));
+    assert_eq!(stored.data[0].index, Some(0x0001_0000_0000));
 }
 
 #[rstest]
