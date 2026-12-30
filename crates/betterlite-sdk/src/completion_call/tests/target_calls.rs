@@ -16,7 +16,7 @@ use rstest::rstest;
 use rust_decimal::Decimal;
 
 use super::support::{FakeMetadata, Harness, args_from, dig, json, prepared_call, request};
-use super::{USER, answer_choices, body_text};
+use super::{USER, answer_choices, body_text, mapped as map_error};
 use crate::call_setup::RequestMap;
 use crate::call_setup::correlation::CallOutcome;
 use crate::call_wrapper::error::{CallError, class_name, class_status};
@@ -184,38 +184,32 @@ async fn target_model_list_over_the_deployment_cap_is_refused() {
     assert_eq!(class_status(&mapped.class), Some(400));
 }
 
-#[tokio::test]
-async fn target_mock_answers_from_the_mock_response() {
+async fn run_prepared(
+    mut call: PreparedCall,
+    kwargs: RequestMap,
+    acompletion: bool,
+) -> Result<CallOutcome, CompletionCallError> {
     let harness = Harness::new();
     let target = harness.target();
-    let mut kwargs = JsonObject::new();
-    kwargs.insert(
-        String::from("mock_response"),
-        Json::Text(String::from("hi")),
-    );
-    let mut prepared = prepared_call("gpt-4o");
-    prepared.kwargs = kwargs;
-    let call = MockCall {
-        call: prepared,
-        acompletion: false,
+    call.kwargs = kwargs;
+    let mock = MockCall {
+        call,
+        acompletion,
         mock_delay: None,
         prompt_tokens: None,
     };
-    let outcome = Box::pin(target.run(PreparedCompletion::Mock(call), &target, false, None))
-        .await
-        .unwrap();
-    let Some(answer) = body_text(&outcome) else {
-        panic!("a mock answers a finished response");
-    };
-    let choices = answer_choices(answer);
-    assert_eq!(
-        dig(&choices[0], &["message", "content"]),
-        Some(&Json::Text(String::from("hi")))
-    );
-    assert_eq!(
-        dig(answer, &["id"]),
-        Some(&Json::Text(String::from("chatcmpl-call-1")))
-    );
+    Box::pin(target.run(PreparedCompletion::Mock(mock), &target, acompletion, None)).await
+}
+
+#[tokio::test]
+async fn target_mock_answers_from_the_mock_response() {
+    let kwargs = request(r#"{"mock_response":"hi"}"#);
+    let call = prepared_call("gpt-4o");
+    let outcome = run_prepared(call, kwargs, false).await.unwrap();
+    let answer = body_text(&outcome).unwrap();
+    let first = &answer_choices(answer)[0];
+    assert_eq!(dig(first, &["message", "content"]), Some(&json(r#""hi""#)));
+    assert_eq!(dig(answer, &["id"]), Some(&json(r#""chatcmpl-call-1""#)));
     assert!(matches!(
         dig(answer, &["created"]),
         Some(Json::Number(number)) if number.as_u64() == Some(1_700_000_000)
@@ -223,22 +217,12 @@ async fn target_mock_answers_from_the_mock_response() {
 }
 
 async fn mock_error(kwargs: RequestMap) -> (CompletionCallError, String) {
-    let harness = Harness::new();
-    let target = harness.target();
-    let mut prepared = streaming_call();
-    prepared.kwargs = kwargs;
-    let call = MockCall {
-        call: prepared,
-        acompletion: false,
-        mock_delay: None,
-        prompt_tokens: None,
-    };
-    let error = Box::pin(target.run(PreparedCompletion::Mock(call), &target, false, None))
+    let error = run_prepared(streaming_call(), kwargs, false)
         .await
         .unwrap_err();
-    let mapped = into_call_error(&error, "gpt-4o", "openai", &target.redactor);
-    assert_eq!(class_status(&mapped.class), Some(400));
-    (error, class_message(&mapped.class))
+    let failure = map_error(&error);
+    assert_eq!(class_status(&failure.class), Some(400));
+    (error, class_message(&failure.class))
 }
 
 #[rstest]
@@ -254,25 +238,8 @@ async fn malformed_mock_names_the_argument(#[case] field: &str) {
 
 #[tokio::test]
 async fn target_mock_stream_is_a_chat_stream() {
-    let harness = Harness::new();
-    let target = harness.target();
-    let mut kwargs = JsonObject::new();
-    kwargs.insert(
-        String::from("mock_response"),
-        Json::Text(String::from("hello")),
-    );
-    let mut prepared = prepared_call("gpt-4o");
-    prepared.kwargs = kwargs;
-    prepared.stream = true;
-    let call = MockCall {
-        call: prepared,
-        acompletion: true,
-        mock_delay: None,
-        prompt_tokens: None,
-    };
-    let outcome = Box::pin(target.run(PreparedCompletion::Mock(call), &target, true, None))
-        .await
-        .unwrap();
+    let kwargs = request(r#"{"mock_response":"hello"}"#);
+    let outcome = run_prepared(streaming_call(), kwargs, true).await.unwrap();
     let CallOutcome::ChatStream(stream) = outcome else {
         panic!("a streaming mock answers a chat stream");
     };
@@ -449,9 +416,7 @@ async fn finished_mock_has_no_second_finish() {
 fn pricing_error_keeps_its_source() {
     let error = CompletionCallError::from(BilledTokenError::Overflow);
     assert!(error.source().unwrap().is::<BilledTokenError>());
-    let harness = Harness::new();
-    let redactor = &harness.target().redactor;
-    let failure = into_call_error(&error, "gpt-4o", "openai", redactor);
+    let failure = map_error(&error);
     assert_eq!(class_status(&failure.class), Some(400));
     assert!(class_message(&failure.class).contains("billed token arithmetic overflowed"));
 }
@@ -748,6 +713,41 @@ async fn supplied_chunk_byte_limit_is_inclusive(#[values(true, false)] sync: boo
     let error = call_mock(&harness, call, sync).await.unwrap_err();
     assert_eq!(class_status(&error.class), Some(400));
     assert!(class_message(&error.class).contains("byte limit"));
+}
+
+fn tier_bytes(bytes: usize) -> Json {
+    let empty = r#"[{"input_cost_per_token":""}]"#;
+    let rate = "0".repeat(bytes.checked_sub(empty.len()).unwrap());
+    json(&format!(r#"[{{"input_cost_per_token":"{rate}"}}]"#))
+}
+
+#[rstest]
+#[case::count(Json::List(vec![json("{}"); 128]), Json::List(vec![json("{}"); 129]), 100_000)]
+#[case::bytes(tier_bytes(65_536), tier_bytes(65_537), 100_000)]
+#[case::stream_limit(tier_bytes(512), tier_bytes(513), 512)]
+fn mock_tier_limits_are_inclusive(
+    #[case] at_limit: Json,
+    #[case] over: Json,
+    #[case] bytes: usize,
+    #[values(true, false)] deployment: bool,
+) {
+    let validate = |tiers| {
+        let mut call = sentinel_request();
+        let rates = RequestMap::from([("tiered_pricing".to_owned(), tiers)]);
+        if deployment {
+            call.extend(request(r#"{"metadata":{"model_info":{"id":"east"}}}"#));
+            call.insert("model_info".to_owned(), Json::Object(rates));
+        } else {
+            call.extend(rates);
+        }
+        request::validate_mock(&call, bytes)
+    };
+    validate(at_limit).unwrap();
+    let error = validate(over).unwrap_err();
+    assert!(matches!(
+        error,
+        CompletionCallError::MockArgument("mock_response byte limit", _)
+    ));
 }
 
 fn many_choices(count: usize) -> RequestMap {

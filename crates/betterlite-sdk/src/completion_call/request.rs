@@ -28,10 +28,37 @@ use bytes::BufMut as _;
 use futures_util::StreamExt as _;
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
+use serde::ser::Error as _;
 use serde_json::Number;
+use std::iter::once;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use uuid::Uuid;
+
+const MAX_MOCK_TIERS: usize = 128;
+const MAX_TIER_BYTES: usize = 64 * 1024;
+
+fn validate_mock_sizes(
+    request: &RequestMap,
+    body: &Json,
+    bytes: usize,
+) -> Result<(), serde_json::Error> {
+    let check_bytes =
+        |value: &Json, limit| serde_json::to_writer(Vec::new().limit(limit).writer(), value);
+    check_bytes(body, bytes)?;
+    let deployment = request.get("model_info").and_then(object);
+    for source in once(request).chain(deployment) {
+        let Some(tiers) = source.get("tiered_pricing") else {
+            continue;
+        };
+        if list(tiers).is_some_and(|rows| rows.len() > MAX_MOCK_TIERS) {
+            return Err(serde_json::Error::custom("too many pricing tiers"));
+        }
+        check_bytes(tiers, bytes.min(MAX_TIER_BYTES))?;
+    }
+    Ok(())
+}
+
 pub(super) fn validate_mock(request: &RequestMap, bytes: usize) -> Result<(), CompletionCallError> {
     if matches!(request.get("stream"), Some(Json::Bool(true)))
         && let Some(body @ (Json::Object(_) | Json::List(_))) = request.get("mock_response")
@@ -43,7 +70,7 @@ pub(super) fn validate_mock(request: &RequestMap, bytes: usize) -> Result<(), Co
         if count > limit {
             return Err(CompletionCallError::from(TooManyChoices { count, limit }));
         }
-        serde_json::to_writer(Vec::new().limit(bytes).writer(), body)
+        validate_mock_sizes(request, body, bytes)
             .map_err(|err| CompletionCallError::MockArgument("mock_response byte limit", err))?;
     }
     Ok(())
