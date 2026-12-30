@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use betterlite_models::catalog::{CatalogEntry, ModelCatalog};
 use betterlite_models::catalog_generalizations::CatalogGeneralizations;
+use betterlite_models::decisions::Json;
 use betterlite_models::entry::ModelFields;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::price_fields::PriceFields;
@@ -199,9 +200,11 @@ pub(super) fn pricing_input<'params>(
     declared: Option<&str>,
 ) -> (Cow<'params, JsonObject>, RouterMetadata) {
     let mut pricing = Cow::Borrowed(params);
-    let metadata = declared.map_or(RouterMetadata::CostMapOnly, |provider| {
-        pricing.to_mut().shift_remove("custom_llm_provider");
-        RouterMetadata::Declared(provider.to_owned())
-    });
+    let mut metadata = RouterMetadata::CostMapOnly;
+    if declared.is_some()
+        && let Some(Json::Text(provider)) = pricing.to_mut().shift_remove("custom_llm_provider")
+    {
+        metadata = RouterMetadata::Declared(provider);
+    }
     (pricing, metadata)
 }

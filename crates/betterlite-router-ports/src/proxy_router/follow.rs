@@ -122,7 +122,7 @@ pub(super) fn follow_snapshot(
     replay
         .now_or_never()
         .ok_or(ProxyRouterError::ConstructionPending)??;
-    let costs = registered_cost_map(&next, Arc::new(snapshot.clone()), &history, &catalog)?;
+    let costs = registered_cost_map(&next, Arc::new(snapshot.clone()), prior, &catalog)?;
     publish_costs(router, costs, live);
     if !Arc::ptr_eq(&catalog, &published) {
         update_indexes(router, &catalog);
