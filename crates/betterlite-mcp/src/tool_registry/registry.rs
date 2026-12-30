@@ -50,6 +50,22 @@ impl ToolRegistry {
         debug!("Registered tool: {name}");
     }
 
+    pub(crate) fn reconcile_tools(
+        &self,
+        previous: &IndexMap<String, Arc<LocalTool>>,
+        current: &IndexMap<String, Arc<LocalTool>>,
+    ) {
+        let mut tools = self.tools.write().unwrap_or_else(PoisonError::into_inner);
+        tools.retain(|name, _| !previous.contains_key(name) || current.contains_key(name));
+        for (name, tool) in current {
+            if previous.get(name).is_some_and(|old| Arc::ptr_eq(old, tool)) {
+                continue;
+            }
+            tools.insert(name.clone(), tool.as_ref().clone());
+            debug!("Registered tool: {name}");
+        }
+    }
+
     #[must_use]
     pub fn get_tool(&self, name: &str) -> Option<LocalTool> {
         self.tools
