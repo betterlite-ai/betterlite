@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use super::stream::{caught, refused};
+use super::{TextAnswer, call};
 use crate::moderation::convert::NativeTextErrorPayload;
 use crate::moderation::error::{CallFacts, CallFailure};
 use crate::moderation::session::TextSession;
@@ -8,8 +9,15 @@ use betterlite_openai::text_completion_transport::error::{
     ErrorSource, ErrorStatus, TextCompletionError, TextCompletionFailure,
 };
 use betterlite_openai::text_completion_transport::sdk::{SdkError, StatusError};
+use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError;
+use betterlite_streaming::stream_chunk_shaping::StreamShapeError;
 use http::HeaderMap;
 use rstest::rstest;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpListener;
+use tokio::task::JoinSet;
+use tokio::time::sleep;
 
 const NAMED: CallFacts<'static> = CallFacts {
     model: "together_ai/model",
@@ -30,6 +38,20 @@ fn sdk_error(status: ErrorStatus, message: &str) -> TextCompletionError {
     }
 }
 
+fn repeated(content: &str) -> TextCompletionError {
+    let source = StreamShapeError::Repetition {
+        last_content: content.to_owned(),
+        model: String::new(),
+        provider: String::new(),
+    };
+    TextCompletionError {
+        status: ErrorStatus::Missing,
+        message: source.to_string(),
+        headers: None,
+        source: Box::new(ErrorSource::Chunk(ProviderChunkError::Shape { source })),
+    }
+}
+
 fn assert_failure(failure: &CallFailure, kind: &str, status: u16) {
     let payload = NativeTextErrorPayload::from_class(&failure.0);
     assert_eq!(payload.kind, kind);
@@ -39,24 +61,28 @@ fn assert_failure(failure: &CallFailure, kind: &str, status: u16) {
 }
 
 #[rstest]
-#[case::missing(ErrorStatus::Missing, "upstream returned 429", "RateLimitError", 429)]
+#[case::missing(
+    sdk_error(ErrorStatus::Missing, "upstream returned 429"),
+    "RateLimitError",
+    429
+)]
 #[case::explicit(
-    ErrorStatus::Code(500),
-    "upstream returned 429",
+    sdk_error(ErrorStatus::Code(500), "upstream returned 429"),
     "InternalServerError",
     500
 )]
-#[case::plain(ErrorStatus::Missing, "stream failed", "InternalServerError", 500)]
-fn iteration_status(
-    #[case] status: ErrorStatus,
-    #[case] message: &str,
-    #[case] kind: &str,
-    #[case] code: u16,
-) {
+#[case::plain(
+    sdk_error(ErrorStatus::Missing, "stream failed"),
+    "InternalServerError",
+    500
+)]
+#[case::repeated_status(repeated("429"), "InternalServerError", 500)]
+#[case::repeated_phrase(repeated("rate limit reached"), "RateLimitError", 429)]
+fn iteration_status(#[case] error: TextCompletionError, #[case] kind: &str, #[case] code: u16) {
     let redactor = TextSession::build(r#"{"environment":{}}"#)
         .unwrap()
         .redactor;
-    let failure = caught(&sdk_error(status, message), true, &NAMED, &redactor);
+    let failure = caught(&error, true, &NAMED, &redactor);
     assert_failure(&failure, kind, code);
 }
 
@@ -88,4 +114,62 @@ fn open_failure(#[case] failure: TextCompletionFailure, #[case] kind: &str, #[ca
         .unwrap()
         .redactor;
     assert_failure(&refused(failure, &NAMED, &redactor), kind, code);
+}
+
+// One text event, then a frame every 50 ms for two seconds: comments alone never end a read.
+async fn ticking(listener: TcpListener, data: bool) {
+    let (mut socket, _peer) = listener.accept().await.unwrap();
+    let mut request = [0_u8; 8192];
+    let _read = socket.read(&mut request).await.unwrap();
+    let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
+    socket.write_all(head.as_bytes()).await.unwrap();
+    for tick in 0..40_u8 {
+        let frame = if data || tick == 0 {
+            format!(
+                "data: {{\"id\":\"cmpl-1\",\"object\":\"text_completion\",\"created\":1,\"model\":\"gpt-3.5-turbo-instruct\",\"choices\":[{{\"text\":\"t{tick}\",\"index\":0,\"finish_reason\":null,\"logprobs\":null}}]}}\n\n"
+            )
+        } else {
+            ": ping\n\n".to_owned()
+        };
+        if socket.write_all(frame.as_bytes()).await.is_err() {
+            return;
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[rstest]
+#[case::deadline("", 0.5_f64, false, true, "Request timed out.")]
+#[case::sync_duration("0.2", 30.0_f64, true, false, "max streaming duration of 0.2s")]
+#[case::async_duration("0.2", 30.0_f64, true, true, "max streaming duration of 0.2s")]
+#[tokio::test]
+async fn stream_time_limit(
+    #[case] longest: &str,
+    #[case] seconds: f64,
+    #[case] data: bool,
+    #[case] asynchronous: bool,
+    #[case] message: &str,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut server = JoinSet::new();
+    server.spawn(ticking(listener, data));
+    let session = TextSession::build(&format!(
+        r#"{{"environment":{{"LITELLM_MAX_STREAMING_DURATION_SECONDS":"{longest}"}}}}"#
+    ))
+    .unwrap();
+    let wire = format!(
+        r#"{{"arguments":{{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat","api_base":"http://{address}/v1","stream":true,"timeout":{seconds},"acompletion":{asynchronous}}},"settings":{{"openai_key":"sk-test"}}}}"#
+    );
+    let answer = call(&session, serde_json::from_str(&wire).unwrap()).await;
+    let TextAnswer::Chunks { chunks, error, .. } = answer.unwrap() else {
+        panic!("the stream returned another answer");
+    };
+    let error = error.unwrap();
+    assert!(!chunks.is_empty() && chunks.len() < 40);
+    assert_eq!(
+        (error.kind.as_str(), error.status_code),
+        ("Timeout", Some(408))
+    );
+    assert!(error.message.contains(message), "{}", error.message);
 }

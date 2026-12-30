@@ -17,7 +17,7 @@ def _vertex_response(status_code: int, response: Response | None) -> Response:
     return Response(status_code=status_code, headers=headers, request=request)
 class Timeout(RetryText, base.APITimeoutError):
     status_code: int
-    model: str
+    model: str | None
     llm_provider: str
     litellm_debug_info: str | None
     headers: dict[str, str] | None

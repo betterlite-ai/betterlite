@@ -21,7 +21,7 @@ from betterlite._endpoints import (
 )
 from betterlite._native import NativeTextError, NativeTextSession
 from betterlite._text.stream import ChunkList, TextCompletionStreamWrapper
-from betterlite.exceptions import APIConnectionError, InternalServerError, RateLimitError
+from betterlite import exceptions
 from betterlite.types.utils import ModelResponse, TextChoices, TextCompletionResponse
 from betterlite.types.utils.text_completion import HiddenParams
 
@@ -33,14 +33,8 @@ NAMED_ARGUMENTS: Final[tuple[str, ...]] = (
     "custom_llm_provider",
 )
 SKIPPED_KWARGS: Final[tuple[str, ...]] = (
-    "acompletion",
-    "client",
-    "litellm_logging_obj",
-    "logger_fn",
-    "model_list",
-    "prompt",
-    "shared_session",
-    "text_completion",
+    "acompletion", "client", "litellm_logging_obj", "logger_fn", "model_list", "prompt",
+    "shared_session", "text_completion",
 )
 CHAT_AWAITABLE: Final = "the chat fallback answered an awaitable to a synchronous call"
 
@@ -76,9 +70,9 @@ class ChatWire(BaseModel):
 class ChunksWire(BaseModel):
     kind: Literal["chunks"]
     chunks: list[str]
-    model: str
-    provider: str
-    error: ErrorPayload | None
+    model: str | None = None
+    provider: str | None = None
+    error: ErrorPayload | None = None
 
 
 class FailedChunks(ChunkList):
@@ -203,6 +197,9 @@ def sync_answer(
             return sync_outcome(outcome, values)
         case TextWire(response=response):
             return buffered_text(response)
+        # the blocking router's chunk list names no model, so the wrapper keeps the caller's
+        case ChunksWire(model=None) as wire:
+            return text_stream(CustomStreamWrapper(ChunkList(wire.chunks)), values)
         case ChunksWire() as wire:
             return chunk_stream(wire, values, wire.model, wire.provider)
 
@@ -251,7 +248,10 @@ def chunk_stream(
 ) -> TextCompletionStreamWrapper:
     error = None if wire.error is None else _build_error(wire.error)
     match error:
-        case InternalServerError() | APIConnectionError() | RateLimitError():
+        case (
+            exceptions.InternalServerError() | exceptions.APIConnectionError()
+            | exceptions.RateLimitError() | exceptions.Timeout() | exceptions.BadRequestError()
+        ):
             error.model = model
         case BaseException() | None:
             pass

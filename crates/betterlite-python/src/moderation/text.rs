@@ -1,4 +1,4 @@
-use self::stream::{collect_stream, refused};
+use self::stream::{Reader, collect_stream, refused};
 use super::convert::{
     ConvertError, NativeTextErrorPayload, TextArguments, TextCallWire, chat_messages,
     completion_request,
@@ -8,6 +8,7 @@ use super::error::{
 };
 use super::session::{DeploymentFacts, TextSession, declared, secret_text};
 use crate::completion::setup::global_credentials;
+use betterlite_config::api::responses_stream_primitives::loads_stream_duration_settings;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_logging::datadog_llm_obs::values::as_text;
 use betterlite_models::call_helpers::drop_params::{drop_params_env_flag, normalize_drop_params};
@@ -25,6 +26,7 @@ use betterlite_openai::text_completion_response::CompletionResponse;
 use secrecy::SecretString;
 use serde::Serialize;
 use std::fmt::Display;
+use std::time::{Duration, Instant};
 
 mod stream;
 mod tests;
@@ -35,7 +37,6 @@ pub(crate) enum TextAnswer {
     Text {
         response: Box<CompletionResponse>,
     },
-    // the model and provider the synchronous wrapper and its failure carry
     Chunks {
         chunks: Vec<String>,
         model: String,
@@ -213,47 +214,68 @@ async fn answer_for(
 async fn sent_text(
     session: &TextSession,
     deployment: &ChatDeployment,
+    transport: PreparedText,
+    names: (&CallFacts<'_>, &CallFacts<'_>, bool),
+) -> Result<TextAnswer, CallFailure> {
+    let (facts, redactor) = (names.0, &session.redactor);
+    let flag = transport.request.optional_params.get("stream");
+    if flag.is_some_and(|value| value.as_bool() == Some(true)) {
+        return streamed_text(session, deployment, transport, names).await;
+    }
+    let call = CompletionSend {
+        deployment,
+        streamed: false,
+        request: transport,
+        redactor,
+        logger: &mut TracingCompletionLog,
+    };
+    let answer =
+        session.executor.send(call).await.map_err(|failure| {
+            provider_failure(&RawSource::Completion(&failure), facts, redactor)
+        })?;
+    match answer {
+        CompletionCallAnswer::Buffered(buffered) => Ok(TextAnswer::Text {
+            response: buffered.response,
+        }),
+        CompletionCallAnswer::Streamed(_) => {
+            Err(internal_failure(&"a buffered call streamed", facts))
+        }
+    }
+}
+
+async fn streamed_text(
+    session: &TextSession,
+    deployment: &ChatDeployment,
     mut transport: PreparedText,
     (facts, named, asynchronous): (&CallFacts<'_>, &CallFacts<'_>, bool),
 ) -> Result<TextAnswer, CallFailure> {
     let redactor = &session.redactor;
-    let flag = transport.request.optional_params.get("stream");
-    let streamed = flag.is_some_and(|value| value.as_bool() == Some(true));
-    let mut logger = TracingCompletionLog;
-    if !streamed {
-        let call = CompletionSend {
-            deployment,
-            streamed,
-            request: transport,
-            redactor,
-            logger: &mut logger,
-        };
-        let answer = session.executor.send(call).await.map_err(|failure| {
-            provider_failure(&RawSource::Completion(&failure), facts, redactor)
-        })?;
-        return match answer {
-            CompletionCallAnswer::Buffered(buffered) => Ok(TextAnswer::Text {
-                response: buffered.response,
-            }),
-            CompletionCallAnswer::Streamed(_) => {
-                Err(internal_failure(&"a buffered call streamed", facts))
-            }
-        };
-    }
+    let settings = loads_stream_duration_settings(&session.environment)
+        .map_err(|error| internal_failure(&error, facts))?;
+    let deadline = Duration::try_from_secs_f64(transport.request.timeout).unwrap_or(Duration::MAX);
     // the sync and async SDK clients name themselves in a refused keyword and map a failed send apart
     transport.request.acompletion = asynchronous;
     let call = CompletionSend {
         deployment,
-        streamed,
+        streamed: true,
         request: transport,
         redactor,
-        logger: &mut logger,
+        logger: &mut TracingCompletionLog,
     };
     let pending = http::prepare_stream(&session.executor, call)
         .map_err(|failure| refused(failure, facts, redactor))?;
     // the SDK client and create() run inside the handler's generator, so they fail on the first read
     let (chunks, failed) = match pending.await {
-        Ok(stream) => collect_stream(stream, (facts, named), redactor).await?,
+        Ok(stream) => {
+            let reader = Reader {
+                started: Instant::now(),
+                deadline,
+                longest: settings.max_streaming_duration_seconds,
+                named,
+                redactor,
+            };
+            collect_stream(stream, facts, &reader).await?
+        }
         Err(failure) => (Vec::new(), Some(refused(failure, named, redactor))),
     };
     Ok(TextAnswer::Chunks {

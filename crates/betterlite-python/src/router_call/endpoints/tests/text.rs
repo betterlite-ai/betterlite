@@ -764,8 +764,23 @@ async fn routed_text_error_model(#[case] model: &str, #[case] upstream_model: &s
     ));
     let base = format!("http://{}/v1", server.address);
     let args = r#"{"model":"g","prompt":"cat","stream":true,"max_retries":0}"#;
-    let (_router, result) = run_async_text(endpoint_assembly(model, &base), args).await;
-    let payload = text_error_payload(&result.unwrap_err(), message);
+    let (assembled, caches) = endpoint_assembly(model, &base);
+    let router = from_assembled(assembled, caches).unwrap();
+    let endpoints = NativeRouterEndpoints::new(&router).unwrap();
+    let request = endpoints.0.parse("atext_completion", args).unwrap();
+    let stream = endpoints.0.run(request).await.unwrap();
+    let mut reads = JoinSet::new();
+    reads.spawn_blocking(move || {
+        Python::attach(|py| {
+            let next = stream.bind(py).getattr("next_chunk").unwrap();
+            let failed = next.call0().unwrap_err();
+            let after = next.call0().unwrap().extract::<Option<String>>().unwrap();
+            (failed, after)
+        })
+    });
+    let (failed, after) = reads.join_next().await.unwrap().unwrap();
+    assert_eq!(after, None);
+    let payload = text_error_payload(&failed, message);
     assert_text_error(&payload, "InternalServerError", 500, "");
     let text = |key: &str| payload.get(key).and_then(as_text);
     assert_eq!(text("model"), Some(model));

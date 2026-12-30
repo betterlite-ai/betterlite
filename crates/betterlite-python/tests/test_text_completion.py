@@ -463,36 +463,18 @@ def test_prompts_join_indexes() -> None:
 
 
 def test_prompts_parameters_reach() -> None:
+    expected: dict[str, JsonValue] = {
+        "best_of": BEST_OF, "echo": True, "logit_bias": {"50256": -100}, "logprobs": 1,
+        "max_tokens": MAX_TOKENS, "n": 1, "stop": ["\n"], "suffix": "end",
+        "temperature": TEMPERATURE, "top_p": TOP_P, "user": "reader",
+    }
     with closing(TextServer()) as server:
         outcome = text_completion(
-            model=TEXT_MODEL,
-            prompt="hi",
-            best_of=2,
-            echo=True,
-            logit_bias={"50256": -100},
-            logprobs=1,
-            max_tokens=5,
-            n=1,
-            stop=["\n"],
-            suffix="end",
-            temperature=0.2,
-            top_p=0.9,
-            user="reader",
-            api_base=server.url,
-            api_key=GOOD_KEY,
+            model=TEXT_MODEL, prompt="hi", best_of=2, echo=True, logit_bias={"50256": -100},
+            logprobs=1, max_tokens=5, n=1, stop=["\n"], suffix="end", temperature=0.2, top_p=0.9,
+            user="reader", api_base=server.url, api_key=GOOD_KEY,
         )
-        body = server.calls[-1]["body"]
-    assert body["best_of"] == BEST_OF
-    assert body["echo"] is True
-    assert body["logit_bias"] == {"50256": -100}
-    assert body["logprobs"] == 1
-    assert body["max_tokens"] == MAX_TOKENS
-    assert body["n"] == 1
-    assert body["stop"] == ["\n"]
-    assert body["suffix"] == "end"
-    assert body["temperature"] == TEMPERATURE
-    assert body["top_p"] == TOP_P
-    assert body["user"] == "reader"
+        assert expected.items() <= server.calls[-1]["body"].items()
     assert answer_of(outcome).model_dump()["object"] == "text_completion"
 
 
@@ -536,17 +518,8 @@ def test_prompts_unmapped_plain() -> None:
 
 
 def test_prompts_auth_error() -> None:
-    server = TextServer()
-    try:
-        with pytest.raises(AuthenticationError) as caught:
-            text_completion(
-                model=TEXT_MODEL,
-                prompt="hi",
-                api_base=server.url,
-                api_key=BAD_KEY,
-            )
-    finally:
-        server.close()
+    with closing(TextServer()) as server, pytest.raises(AuthenticationError) as caught:
+        text_completion(model=TEXT_MODEL, prompt="hi", api_base=server.url, api_key=BAD_KEY)
     error = caught.value
     assert error.status_code == UNAUTHORIZED
     assert error.model == TEXT_MODEL
@@ -642,14 +615,8 @@ def test_chat_string_messages() -> None:
 def test_chat_parameters_sent() -> None:
     with closing(TextServer()) as server:
         _ = text_completion(
-            model=CHAT_MODEL,
-            prompt="hello",
-            max_tokens=5,
-            stop=["x"],
-            temperature=0.1,
-            user="reader",
-            api_base=server.url,
-            api_key=GOOD_KEY,
+            model=CHAT_MODEL, prompt="hello", max_tokens=5, stop=["x"], temperature=0.1,
+            user="reader", api_base=server.url, api_key=GOOD_KEY,
         )
         body = server.calls[-1]["body"]
     assert body["max_tokens"] == MAX_TOKENS
@@ -784,6 +751,20 @@ def test_text_unsupported(policy_server: TextServer) -> None:
             prompt="hi", model=f"{TEXT_PROVIDER}/{TEXT_MODEL}", max_completion_tokens=2,
             drop_params=False, api_key=GOOD_KEY, api_base=policy_server.url,
         )
+
+
+class ToolMock(TypedDict):
+    tool_choice: str
+    mock_response: str
+
+
+class TextOptions(TypedDict, total=False):
+    mock_response: str
+    mock_tool_calls: JsonValue
+    max_completion_tokens: int
+    drop_params: bool
+    stream: bool
+    allowed_openai_params: list[str]
 
 
 class InceptionCall(TypedDict):
@@ -936,7 +917,10 @@ def assert_failure(
     assert (stream.model, stream.custom_llm_provider) == (model, provider)
     seen = raised.value
     match seen:
-        case InternalServerError() | APIConnectionError() | RateLimitError():
+        case (
+            InternalServerError() | APIConnectionError() | RateLimitError() | Timeout()
+            | BadRequestError()
+        ):
             assert (seen.model, seen.llm_provider, seen.status_code) == (model, "openai", status)
         case Exception():
             raise AssertionError(seen)
@@ -977,12 +961,17 @@ def test_async_text_outer_model(policy_server: TextServer, *, positional: bool) 
     assert_failure(stream, APIConnectionError, CONNECTION_STATUS, names, asynchronous=True)
     assert not policy_server.calls
 
-def test_async_text_engine_error() -> None:
-    with closing(TextServer("stream failed")) as server:
+@pytest.mark.parametrize(("message", "expected", "status"), [
+    ("stream failed", InternalServerError, CONNECTION_STATUS),
+    ("Request timed out.", Timeout, TIMEOUT_STATUS),
+    ("invalid_request_error", BadRequestError, BAD_REQUEST),
+])
+def test_async_text_engine_error(message: str, expected: type[Exception], status: int) -> None:
+    with closing(TextServer(message)) as server:
         stream = opened_stream(server, {"model": None, "engine": TOGETHER_MODEL}, asynchronous=True)
         (sent,) = server.calls
     assert sent["body"]["model"] == "model"
-    assert_failure(stream, InternalServerError, CONNECTION_STATUS, (None, None), asynchronous=True)
+    assert_failure(stream, expected, status, (None, None), asynchronous=True)
     with pytest.raises(KeyError, match="model"):
         asyncio.run(atext_completion(prompt="hi", engine=TOGETHER_MODEL, stream=True))
 

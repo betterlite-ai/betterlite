@@ -155,6 +155,8 @@ fn text_chunks(fields: &RequestMap) -> Vec<StreamChunk> {
 #[case::chunks(complete_sse(&text_stream_body(TEXT_USAGE, true)), false, None)]
 #[case::large_error(invalid_text(0x0010_0001), false, Some(400))]
 #[case::async_error(invalid_text(0), true, Some(400))]
+#[case::async_limit(invalid_text(0x0010_0000), true, Some(400))]
+#[case::async_large(invalid_text(0x0010_0001), true, Some(500))]
 #[tokio::test]
 async fn endpoint_direct_text_stream(
     #[case] server: Serving,

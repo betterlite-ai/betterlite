@@ -12,7 +12,11 @@ use betterlite_openai::text_completion_transport::stream::{
 };
 use betterlite_redact::secret::Redactor;
 use betterlite_router::chat_stream_fallback::ports::mid_stream_failure;
+use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError::Shape;
+use betterlite_streaming::stream_chunk_shaping::StreamShapeError;
 use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
+use std::time::{Duration, Instant};
+use tokio::time::timeout;
 
 // handler.py wraps a failed create() in OpenAIError with status 500 unless it has one; a raw status error keeps the body the SDK parsed
 pub(super) fn refused(
@@ -28,13 +32,13 @@ pub(super) fn refused(
             error
         }
         TextCompletionFailure::Raw(SdkError::Status(details)) => {
-            let failure = CompletionFailure {
+            let completion = CompletionFailure {
                 status: details.status.unwrap_or(500),
                 error_type: details.error_type,
                 param: details.param,
                 message: details.message,
             };
-            return provider_failure(&RawSource::Completion(&failure), named, redactor);
+            return provider_failure(&RawSource::Completion(&completion), named, redactor);
         }
         TextCompletionFailure::Raw(source) => TextCompletionError {
             status: ErrorStatus::Missing,
@@ -57,7 +61,18 @@ pub(super) fn caught(
         model: named.model,
         provider: TEXT_COMPLETION_PROVIDER,
     };
-    let mapped = provider_failure(&RawSource::Stream(error), &inner, redactor);
+    // streaming_handler.py raises a repeating chunk as an InternalServerError, whose 500 hides any number in it
+    let repeated = matches!(
+        error.source.as_ref(),
+        ErrorSource::Chunk(Shape {
+            source: StreamShapeError::Repetition { .. }
+        })
+    );
+    let mapped = if repeated {
+        internal_failure(&redactor.redact_string(&error.message), &inner)
+    } else {
+        provider_failure(&RawSource::Stream(error), &inner, redactor)
+    };
     let provider = Some(TEXT_COMPLETION_PROVIDER);
     let class = mid_stream_failure(*mapped.0, String::new(), first, named.model, provider).class;
     let failure = CompletionFailure {
@@ -69,20 +84,65 @@ pub(super) fn caught(
     provider_failure(&RawSource::Completion(&failure), named, redactor)
 }
 
+// The call's deadline bounds the whole collection, reads that bring only comments included, so the chunks before it survive.
+pub(super) struct Reader<'call> {
+    pub(super) started: Instant,
+    pub(super) deadline: Duration,
+    pub(super) longest: Option<f64>,
+    pub(super) named: &'call CallFacts<'call>,
+    pub(super) redactor: &'call Redactor,
+}
+
+impl Reader<'_> {
+    async fn read(
+        &self,
+        stream: &mut StreamState<TextCompletionError>,
+        first: bool,
+    ) -> Result<Option<StreamChunk>, CallFailure> {
+        let elapsed = self.started.elapsed().as_secs_f64();
+        // streaming_handler.py checks LITELLM_MAX_STREAMING_DURATION_SECONDS before each read
+        if let Some(limit) = self.longest
+            && elapsed > limit
+        {
+            let message = format!(
+                "Stream exceeded max streaming duration of {limit:?}s (elapsed {elapsed:.1}s)"
+            );
+            return Err(self.timed_out(message));
+        }
+        let left = self.deadline.saturating_sub(self.started.elapsed());
+        let Ok(item) = timeout(left, next_chunk(stream)).await else {
+            return Err(self.timed_out("Request timed out.".to_owned()));
+        };
+        item.transpose()
+            .map_err(|error| caught(&error, first, self.named, self.redactor))
+    }
+
+    fn timed_out(&self, message: String) -> CallFailure {
+        let failure = CompletionFailure {
+            status: 408,
+            error_type: None,
+            param: None,
+            message,
+        };
+        provider_failure(&RawSource::Completion(&failure), self.named, self.redactor)
+    }
+}
+
 // The provider's stream, read until it ends or fails: a trailing usage-only chunk moves its usage onto the last chunk LiteLLM can convert.
 pub(super) async fn collect_stream(
     mut stream: StreamState<TextCompletionError>,
-    (facts, named): (&CallFacts<'_>, &CallFacts<'_>),
-    redactor: &Redactor,
+    facts: &CallFacts<'_>,
+    reader: &Reader<'_>,
 ) -> Result<(Vec<String>, Option<CallFailure>), CallFailure> {
     let mut kept: Vec<StreamChunk> = Vec::new();
     let mut budget = StreamBudget::default();
     let mut failed = None;
-    while let Some(item) = next_chunk(&mut stream).await {
-        let chunk = match item {
-            Ok(chunk) => chunk,
-            Err(error) => {
-                failed = Some(caught(&error, kept.is_empty(), named, redactor));
+    loop {
+        let chunk = match reader.read(&mut stream, kept.is_empty()).await {
+            Ok(Some(chunk)) => chunk,
+            Ok(None) => break,
+            Err(failure) => {
+                failed = Some(failure);
                 break;
             }
         };
