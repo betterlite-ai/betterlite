@@ -2,8 +2,8 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::Router;
 use axum::http::StatusCode;
+use axum::{Extension, Router};
 use betterlite_http::proxy::base_builder;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
@@ -14,7 +14,7 @@ use tokio::net::TcpListener;
 use tokio::time::timeout;
 
 use super::adapters::{self, AWS, FOUNDRY, SAGEMAKER, VECTOR, check_body, sagemaker_request};
-use super::{ErrorEnvelope, exchange, installed};
+use super::{ErrorEnvelope, caller_through_key_stage, exchange, installed};
 
 const HUB: &str = "huggingface.co";
 const ROUTER: &str = "router.huggingface.co";
@@ -162,7 +162,7 @@ async fn model_url_precedes_base(
 }
 
 // every host a refused request could reach points at one listener that must stay unasked
-async fn assert_refused(list: &str, settings: &str, model: &str) {
+async fn assert_refused(list: &str, settings: &str, model: &str, key: Option<&str>) {
     let upstream = serve(reply("200 OK", &[], VECTOR), Duration::ZERO).unwrap();
     let names = [
         HUB,
@@ -173,7 +173,10 @@ async fn assert_refused(list: &str, settings: &str, model: &str) {
     ];
     let hosts = names.map(|host| (host, upstream.address));
     let body = format!(r#"{{"model":"{model}","input":"hello"}}"#);
-    let router = gateway(list, settings, &hosts);
+    let mut router = gateway(list, settings, &hosts);
+    if let Some(grant) = key {
+        router = router.layer(Extension(caller_through_key_stage(grant)));
+    }
     let (_, answer) = exchange(router, &body, StatusCode::BAD_REQUEST).await;
     let ErrorEnvelope { error } = serde_json::from_slice(&answer).unwrap();
     assert_eq!(error.error_type, "invalid_request_error");
@@ -196,7 +199,7 @@ async fn rejects_origin_change(#[case] pattern: &str, #[case] backend: &str, #[c
     let list = format!(
         "- {{model_name: {pattern}, litellm_params: {{model: {backend}, api_key: own, api_base: 'https://hf.example/fallback'}}}}"
     );
-    assert_refused(&list, BOTH, model).await;
+    assert_refused(&list, BOTH, model, None).await;
 }
 
 #[rstest]
@@ -205,11 +208,18 @@ async fn rejects_origin_change(#[case] pattern: &str, #[case] backend: &str, #[c
 #[case::mixed(".%2e/private")]
 #[tokio::test]
 async fn rejects_path_escape(#[case] capture: &str) {
-    assert_refused(TEMPLATE, ALLOWED, &format!("emb-{capture}")).await;
+    assert_refused(TEMPLATE, ALLOWED, &format!("emb-{capture}"), None).await;
 }
 
 #[tokio::test]
 async fn unadapted_wildcards_stay_unrouted() {
     let list = "- {model_name: emb-*, litellm_params: {model: openai/*, api_key: own, api_base: 'https://hf.example/fallback'}}";
-    assert_refused(list, "", "emb-item").await;
+    assert_refused(list, "", "emb-item", None).await;
+}
+
+#[tokio::test]
+async fn team_patterns_are_checked() {
+    let list = "- {model_name: internal, model_info: {team_id: red, team_public_model_name: 'tm-*'}, litellm_params: {model: huggingface/*, api_key: own, api_base: 'https://hf.example/fallback'}}";
+    let key = Some(r#"{"team_id":"red"}"#);
+    assert_refused(list, BOTH, "tm-https://other.example/x", key).await;
 }
