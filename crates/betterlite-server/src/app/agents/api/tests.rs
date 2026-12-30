@@ -46,6 +46,7 @@ use betterlite_server_ops::config_fields::ports::object_entries;
 use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
+use futures_util::FutureExt as _;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use tempfile::tempdir;
@@ -281,12 +282,16 @@ async fn database() -> (PostgresFixture, Pool) {
         .resolve()
         .await
         .unwrap();
-    let options = fixture.options.url.expose_secret().parse().unwrap();
-    let pool = Pool::builder(Manager::new(options, NoTls))
-        .max_size(2)
-        .build()
-        .unwrap();
+    let pool = fixture_pool(&fixture, 2);
     (fixture, pool)
+}
+
+fn fixture_pool(fixture: &PostgresFixture, capacity: usize) -> Pool {
+    let options = fixture.options.url.expose_secret().parse().unwrap();
+    Pool::builder(Manager::new(options, NoTls))
+        .max_size(capacity)
+        .build()
+        .unwrap()
 }
 
 // a state whose registry holds agent-1, as boot loads a config.yaml agent
@@ -532,24 +537,33 @@ async fn a_config_file_that_cannot_be_read_fails_the_save() {
 #[tokio::test]
 async fn a_settings_save_between_the_edit_and_the_save_survives() {
     let (fixture, pool) = database().await;
-    let state = gateway_state("", Some(pool.clone()));
-    point_config(&state, PathBuf::from("proxy.yaml"), true).await;
+    let group_pool = fixture_pool(&fixture, 1);
+    let state = publication::split_pools(pool.clone(), group_pool.clone()).await;
     let policy = state.settings.policy.as_ref();
     let writer = writer_over(&state);
-    let publication =
-        writer.save_public_groups(names(&["agent-1"]), Arc::new(PublicAgentGroups::default()));
+    let running = PublicAgentGroups::default();
+    let groups = names(&["agent-1"]);
+    let held = group_pool.get().await.unwrap();
+    let mut publication = writer.save_public_groups(groups.clone(), Arc::new(running.clone()));
+    assert!(publication.as_mut().now_or_never().is_none());
+    publication::wait_for_pool(&group_pool).await;
     let other = serde_json::from_str(r#"{"litellm_settings":{"drop_params":true}}"#).unwrap();
     ConfigSaver::save_config(policy, ConfigWithBaseline::from_values(other))
         .await
         .unwrap();
-    publication.await.unwrap();
+    let intervening = publication::stored_settings(&pool).await;
+    assert_eq!(intervening["drop_params"], true);
+    assert!(!intervening.contains_key("public_agent_groups"));
+    assert_eq!(running.groups(), Some(groups.clone()));
+    drop(held);
+    assert_eq!(publication.await.unwrap(), groups);
     let live = policy.store.state.config.lock().await.snapshot();
-    assert_eq!(live["litellm_settings"]["drop_params"], true);
-    assert_eq!(
-        live["litellm_settings"]["public_agent_groups"][0],
-        "agent-1"
-    );
+    let row = publication::stored_settings(&pool).await;
+    assert_eq!(row["drop_params"], true);
+    assert_eq!(row["public_agent_groups"][0], "agent-1");
+    assert_eq!(live["litellm_settings"], serde_json::to_value(row).unwrap());
     drop(state);
+    group_pool.close();
     pool.close();
     fixture.close_async().await.unwrap();
 }

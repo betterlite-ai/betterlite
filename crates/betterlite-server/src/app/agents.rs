@@ -9,11 +9,13 @@ pub mod skills;
 use std::future::{Ready, ready};
 use std::sync::Arc;
 
+use axum::middleware::from_fn_with_state;
 use axum::{Extension, Router};
 use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_server_mcp::agent_endpoints::agent_models::AgentModelRows;
 
 use self::api::agent_routes;
+use self::api::config_file::mcp::track_publication;
 use self::services::ServerAccess;
 use crate::public_endpoints::agent_fields::agent_fields_routes;
 use crate::routes::with_request_timeout;
@@ -27,8 +29,12 @@ pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
         access: Arc::<ServerAccess>::clone(&services.access),
         registry: Arc::<AgentRegistry>::clone(&services.agents.registry),
     };
-    // /model_group/info and /v2/model/info are on the router already, so the layer reaches both
-    let listed = router.layer(Extension(rows));
+    // MCP is already mounted here, including its writer permit and registry update.
+    let tracker = state.shared.http.tracker.clone();
+    // The model info routes are already mounted, so the extension reaches both.
+    let listed = router
+        .layer(Extension(rows))
+        .layer(from_fn_with_state(tracker, track_publication));
     match agent_routes(state, services) {
         Ok(agents) => listed.merge(with_request_timeout(agents)),
         Err(error) => {

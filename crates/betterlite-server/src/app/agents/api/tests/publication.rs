@@ -11,7 +11,8 @@ use betterlite_auth::agent_registry::AgentRegistryApi as _;
 use betterlite_cache::dual_cache::CacheOptions;
 use betterlite_config::sections::settings::settings_store::Resolution;
 use betterlite_config::sections::settings::{DbRow, JsonValue, Section, SettingsStore};
-use betterlite_db::postgres_store::session::DbSession;
+use betterlite_db::database_replica::stores::RoutedStores;
+use betterlite_db::postgres_store::session::{DbSession, PostgresStore};
 use betterlite_models::decisions::Json;
 use betterlite_server_mcp::agent_endpoints::admin_actions::ports::{
     GroupAppend, PublicGroupConfigWriter as _, PublicGroupStore as _,
@@ -20,6 +21,7 @@ use betterlite_server_mcp::proxy_config_state::database::ConfigSectionTransactio
 use betterlite_server_mcp::proxy_config_state::database::postgres::{
     READ_CONFIG_SQL, decode_section_values,
 };
+use betterlite_server_mcp::proxy_config_state::error::ConfigStateError;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use deadpool_postgres::Pool;
 use futures_util::FutureExt as _;
@@ -31,14 +33,19 @@ use tokio::task::yield_now;
 use tokio::time::timeout;
 
 use super::{
-    OWNED_ONLY, POLICY_AGENT, PUBLIC_AGENT, Reload, call, database, gateway_state, names,
-    point_config, reloading_state, router, write_error, writer_over,
+    MASTER, OTHER_OWNED_LIST, OWNED_ONLY, POLICY_AGENT, PUBLIC_AGENT, Reload, call, config,
+    database, gateway_state, names, point_config, reloading_state, router, write_error,
+    writer_over,
 };
 use crate::app::agents::api::config_file::tests::held;
 use crate::app::agents::api::config_file::{LOCK_WAIT, LockedConfig};
-use crate::app::agents::api::group_writer::database::CommitOrder;
-use crate::app::agents::api::group_writer::{GroupWriteError, Publication, settle_groups};
+use crate::app::agents::api::group_writer::database::{CommitOrder, locked_row};
+use crate::app::agents::api::group_writer::{
+    GroupWriteError, Publication, SettingsGroupWriter, settle_groups,
+};
 use crate::app::agents::api::public_groups::PublicAgentGroups;
+use crate::routes::tests::executor_and_shared;
+use crate::state::ServerState;
 
 // A blocked database statement or file lock must fail the test instead of hanging it.
 const LIMIT: Duration = Duration::from_secs(10);
@@ -148,14 +155,18 @@ const EMPTY: Reload<'static> = Reload {
     stored: "{}",
 };
 
-async fn persisted(pool: &Pool) -> Vec<String> {
+pub(super) async fn stored_settings(pool: &Pool) -> BTreeMap<String, JsonValue> {
     let client = pool.get().await.unwrap();
     let row = client
         .query_one(READ_CONFIG_SQL, &[&"litellm_settings"])
         .await
         .unwrap();
     let text: String = row.try_get(0).unwrap();
-    let settings = decode_section_values(Section::LitellmSettings, &text).unwrap();
+    decode_section_values(Section::LitellmSettings, &text).unwrap()
+}
+
+async fn persisted(pool: &Pool) -> Vec<String> {
+    let settings = stored_settings(pool).await;
     serde_json::from_value(settings["public_agent_groups"].clone()).unwrap()
 }
 
@@ -487,6 +498,7 @@ async fn identical_bulk_after_stale_reload_keeps_the_overlapping_mcp_row() {
     let mut bulk = writer.save_public_groups(list.clone(), Arc::new(running.clone()));
     assert!(bulk.as_mut().now_or_never().is_none());
     timeout(LIMIT, wait_for_writer(&mcp)).await.unwrap();
+    assert_eq!(running.groups(), Some(list.clone()));
     let row = litellm_row(&[
         ("public_agent_groups", JsonValue::from(list.clone())),
         ("public_mcp_servers", JsonValue::from(vec!["docs"])),
@@ -524,22 +536,255 @@ fn a_delayed_commit_cannot_undo_a_later_publication() {
         groups: names(&[id]),
         running: Arc::new(running.clone()),
     };
-    let committed = |id: &str| {
+    let commit = |state: &mut ProxyConfigState, revision: u64, id: &str| {
         let row = litellm_row(&[("public_agent_groups", JsonValue::from(vec![id]))]);
-        Some((&before, row))
+        let saved = publication(id);
+        order.install(revision, state, &saved, (&before, row));
+        order.show(revision, &saved, &saved.groups);
     };
-    order.install(2, &mut live, &publication("second"), committed("second"));
-    order.install(1, &mut live, &publication("first"), committed("first"));
+    commit(&mut live, 2, "second");
+    commit(&mut live, 1, "first");
     assert_eq!(running.groups(), Some(names(&["second"])));
     assert_eq!(
         live.snapshot["litellm_settings"]["public_agent_groups"][0],
         "second"
     );
-    order.install(4, &mut live, &publication("failed"), None);
-    order.install(3, &mut live, &publication("third"), committed("third"));
+    let failed = publication("failed");
+    order.show(4, &failed, &failed.groups);
+    commit(&mut live, 3, "third");
     assert_eq!(running.groups(), Some(names(&["failed"])));
     assert_eq!(
         live.snapshot["litellm_settings"]["public_agent_groups"][0],
         "third"
     );
+}
+
+// Separate checkout limits let the settings saver use the same database while publication waits.
+pub(super) async fn split_pools(settings: Pool, writes: Pool) -> Arc<ServerState> {
+    let loaded = config(MASTER, &[]);
+    let stores = RoutedStores::writer_only(Arc::new(PostgresStore {
+        pool: Some(settings),
+    }));
+    let (executor, mut shared) = executor_and_shared(&loaded, BTreeMap::new(), Some(stores));
+    shared.db = Some(Arc::new(PostgresStore { pool: Some(writes) }));
+    let state = Arc::new(ServerState::new(
+        &loaded,
+        Arc::new(executor),
+        Arc::new(shared),
+    ));
+    point_config(&state, PathBuf::from("proxy.yaml"), true).await;
+    state
+}
+
+pub(super) async fn wait_for_pool(pool: &Pool) {
+    timeout(LIMIT, async {
+        while pool.status().waiting == 0 {
+            yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn get_sees_a_bulk_replacement_before_the_database_save() {
+    let (fixture, pool) = database().await;
+    pool.resize(3);
+    let state = reloading_state(pool.clone(), EMPTY).await;
+    let agent: PolicyAgent = serde_json::from_str(POLICY_AGENT).unwrap();
+    state.shared.agents.registry.register_agent(agent);
+    let app = router(state, Router::new(), Router::new());
+    let path = "/v1/agents/make_public";
+    let body = Some(r#"{"agent_ids":["agent-1"]}"#);
+    assert_eq!(call(&app, Method::POST, path, body).await.0, StatusCode::OK);
+    let mut client = pool.get().await.unwrap();
+    let blocker = client.transaction().await.unwrap();
+    blocker
+        .lock_section(Section::LitellmSettings)
+        .await
+        .unwrap();
+    let clear = call(&app, Method::POST, path, Some(r#"{"agent_ids":[]}"#));
+    let during = async {
+        wait_for_writer(&blocker).await;
+        let (status, listed) = call(&app, Method::GET, "/v1/agents", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(listed[0]["litellm_params"]["is_public"], false);
+        assert_eq!(persisted(&pool).await, names(&["agent-1"]));
+        blocker.commit().await.unwrap();
+    };
+    let ((status, _body), ()) = timeout(LIMIT, join(clear, during)).await.unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert!(persisted(&pool).await.is_empty());
+    drop(app);
+    drop(client);
+    pool.close();
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_refused_append_refreshes_yaml_after_a_refused_bulk_save() {
+    let (fixture, pool) = database().await;
+    let shadowed = Reload {
+        yaml: OTHER_OWNED_LIST,
+        ..STALE
+    };
+    let state = reloading_state(pool.clone(), shadowed).await;
+    let agent: PolicyAgent = serde_json::from_str(POLICY_AGENT).unwrap();
+    state.shared.agents.registry.register_agent(agent);
+    let app = router(state, Router::new(), Router::new());
+    let body = Some(r#"{"agent_ids":["agent-1"]}"#);
+    let (bulk, _) = call(&app, Method::POST, "/v1/agents/make_public", body).await;
+    assert_eq!(bulk, StatusCode::BAD_REQUEST);
+    let (_, replaced) = call(&app, Method::GET, "/v1/agents", None).await;
+    assert_eq!(replaced[0]["litellm_params"]["is_public"], true);
+    let path = "/v1/agents/agent-1/make_public";
+    let (single, refused) = call(&app, Method::POST, path, None).await;
+    assert_eq!(single, StatusCode::BAD_REQUEST);
+    assert_eq!(refused["detail"]["keys"][0], "public_agent_groups");
+    let (_, refreshed) = call(&app, Method::GET, "/v1/agents", None).await;
+    assert_eq!(refreshed[0]["litellm_params"]["is_public"], false);
+    assert_eq!(persisted(&pool).await, names(&["old"]));
+    drop(app);
+    pool.close();
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn identical_bulk_keeps_the_row_version_and_cached_settings() {
+    let (fixture, pool) = database().await;
+    let state = reloading_state(pool.clone(), STALE).await;
+    let writer = writer_over(&state);
+    let cache = &state.shared.config_sync.config_cache;
+    cache
+        .async_set_cache(CACHED, &Json::Bool(true), LOCAL)
+        .await;
+    let client = pool.get().await.unwrap();
+    let version =
+        r#"SELECT xmin::text FROM "LiteLLM_Config" WHERE param_name = 'litellm_settings'"#;
+    let before: String = client.query_one(version, &[]).await.unwrap().get(0);
+    let running = PublicAgentGroups::default();
+    let list = names(&["old"]);
+    let saved = writer
+        .save_public_groups(list.clone(), Arc::new(running.clone()))
+        .await
+        .unwrap();
+    assert_eq!(saved, list);
+    let after: String = client.query_one(version, &[]).await.unwrap().get(0);
+    assert_eq!(before, after);
+    assert_eq!(
+        cache.async_get_cache(CACHED, true).await,
+        Some(Json::Bool(true))
+    );
+    assert_eq!(running.groups(), Some(list));
+    drop(client);
+    pool.close();
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn cancelled_waiters_release_capacity_without_starting_persistence() {
+    let (fixture, pool) = database().await;
+    let state = reloading_state(pool.clone(), EMPTY).await;
+    let writer = SettingsGroupWriter {
+        shared: Arc::clone(&state.shared),
+        order: Arc::new(CommitOrder::with_queue_limit(1)),
+    };
+    let running = PublicAgentGroups::default();
+    let live = state.shared.config_sync.live_config.lock().await;
+    let active = state.shared.http.tracker.len();
+    let submit = || writer.save_public_groups(Vec::new(), Arc::new(running.clone()));
+    let mut loading = submit();
+    assert!(loading.as_mut().now_or_never().is_none());
+    let mut queued = submit();
+    assert!(queued.as_mut().now_or_never().is_none());
+    let busy = submit().now_or_never().unwrap().unwrap_err();
+    assert!(matches!(write_error(&busy), GroupWriteError::Busy(_)));
+    drop(queued);
+    assert!(submit().now_or_never().is_none());
+    drop(loading);
+    assert_eq!(state.shared.http.tracker.len(), active);
+    drop(live);
+    assert_eq!(running.groups(), None);
+    assert!(submit().await.unwrap().is_empty());
+    pool.close();
+    fixture.close_async().await.unwrap();
+}
+
+#[rstest]
+#[case::section(true)]
+#[case::row(false)]
+#[tokio::test]
+async fn blocked_database_publication_fails_within_the_lock_deadline(#[case] section: bool) {
+    let (fixture, pool) = database().await;
+    let state = reloading_state(pool.clone(), STALE).await;
+    let mut client = pool.get().await.unwrap();
+    let blocker = client.transaction().await.unwrap();
+    if section {
+        blocker
+            .lock_section(Section::LitellmSettings)
+            .await
+            .unwrap();
+    } else {
+        blocker
+            .query_one(
+                &format!("{READ_CONFIG_SQL} FOR UPDATE"),
+                &[&"litellm_settings"],
+            )
+            .await
+            .unwrap();
+    }
+    let writer = writer_over(&state);
+    let running = PublicAgentGroups::default();
+    let save = writer.save_public_groups(Vec::new(), Arc::new(running.clone()));
+    let error = timeout(LIMIT, save).await.unwrap().unwrap_err();
+    assert!(matches!(
+        error.source.downcast_ref::<ConfigStateError>(),
+        Some(ConfigStateError::Database { .. })
+    ));
+    assert_eq!(running.groups(), Some(Vec::new()));
+    blocker.rollback().await.unwrap();
+    drop(client);
+    assert_eq!(persisted(&pool).await, names(&["old"]));
+    pool.close();
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn exhausted_pool_times_out_before_the_caller_deadline() {
+    let (fixture, pool) = database().await;
+    let state = reloading_state(pool.clone(), EMPTY).await;
+    let writer = writer_over(&state);
+    let held = (pool.get().await.unwrap(), pool.get().await.unwrap());
+    let save = writer.save_public_groups(Vec::new(), Arc::new(PublicAgentGroups::default()));
+    let error = timeout(LIMIT, save).await.unwrap().unwrap_err();
+    assert!(matches!(
+        write_error(&error),
+        GroupWriteError::PoolTimeout(_)
+    ));
+    drop(held);
+    pool.close();
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn transaction_limits_preserve_shorter_timeouts_and_reset_on_commit() {
+    let (fixture, pool) = database().await;
+    let mut client = pool.get().await.unwrap();
+    client
+        .batch_execute("SET lock_timeout = '800ms'; SET statement_timeout = '12s'")
+        .await
+        .unwrap();
+    let transaction = client.transaction().await.unwrap();
+    locked_row(&transaction).await.unwrap();
+    let limits = "SELECT current_setting('lock_timeout'), current_setting('statement_timeout')";
+    let local = transaction.query_one(limits, &[]).await.unwrap();
+    assert_eq!(local.get::<_, String>(0), "800ms");
+    assert_eq!(local.get::<_, String>(1), "5s");
+    transaction.commit().await.unwrap();
+    let restored = client.query_one(limits, &[]).await.unwrap();
+    assert_eq!(restored.get::<_, String>(0), "800ms");
+    assert_eq!(restored.get::<_, String>(1), "12s");
+    drop(client);
+    pool.close();
+    fixture.close_async().await.unwrap();
 }

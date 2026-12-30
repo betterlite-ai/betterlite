@@ -46,6 +46,7 @@ use betterlite_server_mcp::agent_persistence::change_publisher::ConfigSyncAgentP
 
 use self::embedder::InferenceAgentEmbedders;
 use self::group_writer::SettingsGroupWriter;
+use self::group_writer::database::CommitOrder;
 use self::kill_switch::ServerKillSwitchClient;
 use self::public_groups::{PublicAgentGroups, ServerAgentListSettings};
 use self::settings::{identity_settings, jwt_agent_settings};
@@ -182,13 +183,17 @@ fn admin_state(mounted: &MountedAgents<'_>) -> AgentAdminState {
             reads: Arc::clone(&mounted.reads),
         })
     });
+    let limits = mounted.state.config.sections.admission_control.limits;
+    let order = limits.map_or_else(CommitOrder::default, |configured| {
+        CommitOrder::with_queue_limit(configured.max_queued_requests)
+    });
     AgentAdminState {
         database,
         registry: Arc::<AgentRegistry>::clone(&mounted.services.agents.registry),
         public_groups: Arc::new(mounted.groups.clone()),
         config: Arc::new(SettingsGroupWriter {
             shared: Arc::clone(shared),
-            order: Arc::default(),
+            order: Arc::new(order),
         }),
         kill_switch: Arc::new(DeliveringTrigger {
             client: ServerKillSwitchClient {

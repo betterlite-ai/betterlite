@@ -1,3 +1,4 @@
+pub(crate) mod mcp;
 pub(crate) mod tests;
 
 use std::fs::{self, File, TryLockError};

@@ -18,10 +18,10 @@ use betterlite_server_ops::config_fields::error::ConfigFieldError;
 use betterlite_server_ops::config_fields::ports::object_entries;
 use betterlite_server_ops::config_overlay_port::ConfigOverlayPortError;
 use betterlite_server_ops::signup_defaults_routes::state::SettingsSource as _;
-use futures_util::future::{Either, select};
 use thiserror::Error;
-use tokio::sync::oneshot;
-use tokio::sync::oneshot::error::RecvError;
+use tokio::sync::{AcquireError, TryAcquireError};
+use tokio::task::JoinError;
+use tokio::time::error::Elapsed;
 
 use super::config_file::{LOCK_WAIT, LockedConfig, write_config};
 use crate::state::shared::Shared;
@@ -45,10 +45,14 @@ pub enum GroupWriteError {
     Groups(#[from] serde_json::Error),
     #[error("agent is already public")]
     Duplicate,
-    #[error("publication cancelled before opening the file")]
-    Cancelled,
+    #[error("the public agent group queue is full")]
+    Busy(#[from] TryAcquireError),
+    #[error("the public agent group queue is closed")]
+    Closed(#[from] AcquireError),
+    #[error("timed out acquiring a settings database connection")]
+    PoolTimeout(#[from] Elapsed),
     #[error("the public agent group save stopped")]
-    Stopped(#[from] RecvError),
+    Stopped(#[from] JoinError),
 }
 
 #[derive(Clone)]
@@ -95,40 +99,38 @@ impl SettingsGroupWriter {
         groups: Vec<String>,
         running: Arc<dyn PublicGroupStore>,
     ) -> Saved {
+        let slot = Arc::clone(&self.order.slots).try_acquire_owned()?;
+        let turn = Arc::clone(&self.order.turn).acquire_owned().await?;
+        let store = &self.shared.general_settings;
+        let loaded = store.overlay.reload_config().await?;
+        let staged = store.state.config.settings_snapshot().await;
         let publication = Publication {
             append,
             groups,
             running,
         };
-        let (mut reply, result) = oneshot::channel();
-        let writer = self.clone();
-        let _task = self.shared.http.tracker.spawn(async move {
-            let saved = writer.publish(publication, &mut reply).await;
-            let _sent = reply.send(saved);
-        });
-        result.await?
-    }
-
-    async fn publish(&self, publication: Publication, reply: &mut oneshot::Sender<Saved>) -> Saved {
-        let store = &self.shared.general_settings;
-        let loaded = store.overlay.reload_config().await?;
-        let staged = store.state.config.settings_snapshot().await;
-        if store.state.database.is_some() && staged.store_model_in_db_enabled() {
+        let tracker = &self.shared.http.tracker;
+        // The request owns all cancellable waits. Persistence keeps its slot until the task finishes.
+        let task = if store.state.database.is_some() && staged.store_model_in_db_enabled() {
             let settings = object_entries(loaded.values.get(SECTION.name()))?;
             let _validated = listed_groups(settings.get(PUBLIC_AGENT_GROUPS))?;
-            return self.save_database(publication, staged).await;
-        }
-        // Only waiting for the file is cancellable. The blocking edit owns the lock through publication.
-        let opening = LockedConfig::open(staged.config_file_path, LOCK_WAIT);
-        let file = match select(Box::pin(reply.closed()), Box::pin(opening)).await {
-            Either::Left(((), _opening)) => return Err(GroupWriteError::Cancelled),
-            Either::Right((opened, _closed)) => opened?,
+            let writer = self.clone();
+            tracker.spawn(async move {
+                let _slot = slot;
+                writer.save_database(publication, staged, turn).await
+            })
+        } else {
+            let file = LockedConfig::open(staged.config_file_path, LOCK_WAIT).await?;
+            tracker.spawn(async move {
+                let _permits = (slot, turn);
+                file.edit(move |path| {
+                    let values = resolve_includes(read_config(path)?, path)?;
+                    publication.save_file(path, values)
+                })
+                .await
+            })
         };
-        file.edit(move |path| {
-            let values = resolve_includes(read_config(path)?, path)?;
-            publication.save_file(path, values)
-        })
-        .await
+        task.await?
     }
 }
 
@@ -149,6 +151,9 @@ impl Publication {
         let mut settings = object_entries(values.get(SECTION.name()))?;
         let bulk = self.append.is_none();
         self.merge(listed_groups(settings.get(PUBLIC_AGENT_GROUPS))?)?;
+        if bulk {
+            self.running.set_groups(self.groups.clone());
+        }
         settings.insert(
             PUBLIC_AGENT_GROUPS.to_owned(),
             JsonValue::from(self.groups.as_slice()),
@@ -157,12 +162,10 @@ impl Publication {
             SECTION.name().to_owned(),
             JsonValue::Object(settings.into_iter().collect()),
         );
-        let saved = checked_yaml(&values)
-            .and_then(|yaml| write_config(path, &yaml).map_err(GroupWriteError::Save));
-        if saved.is_ok() || bulk {
+        write_config(path, &checked_yaml(&values)?)?;
+        if !bulk {
             self.running.set_groups(self.groups.clone());
         }
-        saved?;
         Ok(self.groups)
     }
 }
@@ -216,7 +219,9 @@ impl From<GroupWriteError> for PortFailure {
             | GroupWriteError::TooLarge { .. }
             | GroupWriteError::Groups(_)
             | GroupWriteError::Duplicate
-            | GroupWriteError::Cancelled
+            | GroupWriteError::Busy(_)
+            | GroupWriteError::Closed(_)
+            | GroupWriteError::PoolTimeout(_)
             | GroupWriteError::Stopped(_)) => Box::new(other),
         };
         Self { source }

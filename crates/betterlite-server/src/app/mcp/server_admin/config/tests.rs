@@ -44,6 +44,7 @@ use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 
 use super::{ProxyConfig, check_file_size, read_values, stage};
+use crate::app::agents::api::config_file::mcp::track_edit;
 use crate::app::agents::api::config_file::tests::held;
 use crate::app::agents::api::group_writer::SettingsGroupWriter;
 use crate::app::agents::api::public_groups::PublicAgentGroups;
@@ -619,6 +620,19 @@ fn publication_file_state(path: PathBuf) -> Arc<ServerState> {
     ))
 }
 
+async fn tracked_save(
+    state: &ServerState,
+    port: &Arc<ProxyConfig>,
+    values: StoredConfig,
+) -> Result<(), ConfigStateError> {
+    let store = Arc::clone(port);
+    track_edit(&state.shared.http.tracker, async move {
+        store.save_config(values).await
+    })
+    .await
+    .unwrap()
+}
+
 #[tokio::test]
 async fn file_save_preserves_the_proxy_snapshot_without_a_database() {
     let folder = tempdir().unwrap();
@@ -628,26 +642,27 @@ async fn file_save_preserves_the_proxy_snapshot_without_a_database() {
     let original: StoredConfig = serde_saphyr::from_str(yaml).unwrap();
     proxy.replace_snapshot(&original);
     let state = state_for(&config());
-    let port = ProxyConfig {
+    let port = Arc::new(ProxyConfig {
         proxy: Arc::new(proxy),
         live: Arc::clone(&state.shared.config_sync.live_config),
         overlay: Arc::clone(&state.shared.config_sync.config_overlay),
         database: None,
-    };
+    });
     let initial = port.get_config().await.unwrap();
     assert_eq!(initial, original);
     assert_eq!(stage(&port.live.lock().await).snapshot(), original);
-    let missing = port.save_config(initial).await.unwrap_err();
+    let missing = tracked_save(&state, &port, initial).await.unwrap_err();
     assert!(missing.to_string().contains("public_mcp_servers"));
     let snapshot: StoredConfig = serde_json::from_str(
         r#"{"model_list":[],"litellm_settings":{"drop_params":true,"public_mcp_servers":[]}}"#,
     )
     .unwrap();
-    let absent = port.save_config(snapshot.clone()).await.unwrap_err();
+    let save = || tracked_save(&state, &port, snapshot.clone());
+    let absent = save().await.unwrap_err();
     assert!(matches!(absent, ConfigStateError::WriteConfigFile { .. }));
     assert!(!fs::try_exists(&path).await.unwrap());
     fs::write(&path, yaml).await.unwrap();
-    port.save_config(snapshot.clone()).await.unwrap();
+    save().await.unwrap();
     assert_eq!(port.get_config().await.unwrap(), snapshot);
     assert_eq!(
         state.shared.config_sync.live_config.lock().await.snapshot(),
@@ -667,12 +682,12 @@ async fn agent_and_mcp_publications_at_once_keep_both_lists_in_the_file() {
     let path = folder.path().join("proxy.yaml");
     fs::write(&path, FILE_CONFIG).await.unwrap();
     let state = publication_file_state(path.clone());
-    let port = ProxyConfig {
+    let port = Arc::new(ProxyConfig {
         proxy: Arc::clone(&state.shared.proxy_config),
         live: Arc::clone(&state.shared.config_sync.live_config),
         overlay: Arc::clone(&state.shared.config_sync.config_overlay),
         database: None,
-    };
+    });
     let agents = SettingsGroupWriter {
         shared: Arc::clone(&state.shared),
         order: Arc::default(),
@@ -681,7 +696,7 @@ async fn agent_and_mcp_publications_at_once_keep_both_lists_in_the_file() {
     let first = names_listed(&["docs", "docs"]);
     let groups = vec![String::from("agent-1")];
     let (published, made_public) = join(
-        port.save_config(first),
+        tracked_save(&state, &port, first),
         agents.save_public_groups(groups, Arc::new(PublicAgentGroups::default())),
     )
     .await;
@@ -691,7 +706,7 @@ async fn agent_and_mcp_publications_at_once_keep_both_lists_in_the_file() {
     let regrouped = vec![String::from("agent-2")];
     let (regrouped_saved, cleared) = join(
         agents.save_public_groups(regrouped, Arc::new(PublicAgentGroups::default())),
-        port.save_config(names_listed(&[])),
+        tracked_save(&state, &port, names_listed(&[])),
     )
     .await;
     regrouped_saved.unwrap();
@@ -707,15 +722,15 @@ async fn a_save_waiting_on_the_file_lock_leaves_the_live_config_free() {
     fs::write(&path, FILE_CONFIG).await.unwrap();
     let state = publication_file_state(path.clone());
     let live = Arc::clone(&state.shared.config_sync.live_config);
-    let port = ProxyConfig {
+    let port = Arc::new(ProxyConfig {
         proxy: Arc::clone(&state.shared.proxy_config),
         live: Arc::clone(&live),
         overlay: Arc::clone(&state.shared.config_sync.config_overlay),
         database: None,
-    };
+    });
     port.get_config().await.unwrap();
     let holder = held(&path).await;
-    let mut saving = Box::pin(port.save_config(names_listed(&[])));
+    let mut saving = Box::pin(tracked_save(&state, &port, names_listed(&[])));
     assert!(saving.as_mut().now_or_never().is_none());
     sleep(Duration::from_millis(50)).await;
     assert!(saving.as_mut().now_or_never().is_none());
@@ -804,4 +819,75 @@ async fn assert_lists(path: &Path, servers: &[&str], groups: &[&str]) {
         settings["public_agent_groups"],
         JsonValue::from(groups.to_vec())
     );
+}
+
+#[tokio::test]
+async fn disconnect_after_file_write_still_updates_live_config_and_registry() {
+    let folder = tempdir().unwrap();
+    let path = folder.path().join("proxy.yaml");
+    fs::write(&path, FILE_CONFIG).await.unwrap();
+    let state = publication_file_state(path.clone());
+    let registry = &state.shared.mcp_registry.servers;
+    registry
+        .write()
+        .await
+        .set_public_mcp_servers(vec!["docs".to_owned()]);
+    let app = router(Arc::clone(&state), Router::new(), Router::new());
+    // Readers let validation run but keep the handler from completing the registry update.
+    let reader = registry.read().await;
+    let clear = r#"{"mcp_server_ids":[]}"#;
+    let mut request = Box::pin(send(&app, "POST", PUBLIC, clear, StatusCode::ACCEPTED));
+    let limit = Duration::from_secs(10);
+    timeout(limit, async {
+        loop {
+            assert!(request.as_mut().now_or_never().is_none());
+            let text = fs::read_to_string(&path).await.unwrap();
+            if file_is_cleared(&text) {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    drop(request);
+    drop(reader);
+    let tracker = &state.shared.http.tracker;
+    tracker.close();
+    timeout(limit, tracker.wait()).await.unwrap();
+    let live = state.shared.config_sync.live_config.lock().await.snapshot();
+    assert_eq!(
+        live["litellm_settings"]["public_mcp_servers"],
+        JsonValue::Array(Vec::new())
+    );
+    assert!(registry.read().await.public_mcp_servers().is_empty());
+}
+
+fn file_is_cleared(text: &str) -> bool {
+    let Ok(values) = serde_saphyr::from_str::<StoredConfig>(text) else {
+        return false;
+    };
+    values
+        .get("litellm_settings")
+        .and_then(|row| row.get("public_mcp_servers"))
+        == Some(&JsonValue::Array(Vec::new()))
+}
+
+#[tokio::test]
+async fn disconnect_while_waiting_for_the_file_cancels_the_mcp_save() {
+    let folder = tempdir().unwrap();
+    let path = folder.path().join("proxy.yaml");
+    fs::write(&path, FILE_CONFIG).await.unwrap();
+    let state = publication_file_state(path.clone());
+    let app = router(Arc::clone(&state), Router::new(), Router::new());
+    let holder = held(&path).await;
+    let clear = r#"{"mcp_server_ids":[]}"#;
+    let request = send(&app, "POST", PUBLIC, clear, StatusCode::ACCEPTED);
+    assert!(timeout(Duration::from_millis(100), request).await.is_err());
+    holder.release().await;
+    let tracker = &state.shared.http.tracker;
+    tracker.close();
+    timeout(Duration::from_secs(10), tracker.wait())
+        .await
+        .unwrap();
+    assert_eq!(fs::read_to_string(path).await.unwrap(), FILE_CONFIG);
 }

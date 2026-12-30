@@ -1,4 +1,6 @@
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use betterlite_config::sections::includes::ConfigMap;
 use betterlite_config::sections::settings::settings_store::Resolution;
@@ -16,6 +18,8 @@ use betterlite_server_ops::config_fields::rows::RedisParamChangePublisher;
 use betterlite_server_ops::config_overlay_port::ConfigOverlayPortError;
 use betterlite_server_ops::config_param_cache::ConfigParamCache;
 use betterlite_server_ops::config_param_cache::store::ConfigParamCacheInvalidator;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::time::timeout;
 use tokio_postgres::Error as PostgresError;
 
 use super::{
@@ -24,31 +28,62 @@ use super::{
 };
 use crate::state::shared::Shared;
 
-// PostgreSQL releases its lock before the committing task necessarily resumes.
-#[derive(Default)]
+const POOL_WAIT: Duration = Duration::from_secs(5);
+
+// Both pg_settings values use milliseconds, with zero meaning unlimited.
+const DEADLINES: &str =
+    "SELECT set_config(name, LEAST(NULLIF(setting::integer, 0), 5000)::text, true)
+    FROM pg_settings WHERE name IN ('statement_timeout', 'lock_timeout')";
+
 pub(crate) struct CommitOrder {
+    pub(super) slots: Arc<Semaphore>,
+    pub(super) turn: Arc<Semaphore>,
     next: AtomicU64,
     installed: AtomicU64,
     // A failed bulk save changes only the running list, never the committed snapshot.
     visible: AtomicU64,
 }
 
+impl Default for CommitOrder {
+    fn default() -> Self {
+        Self::with_queue_limit(32)
+    }
+}
+
 impl CommitOrder {
+    pub(in super::super) fn with_queue_limit(queued: usize) -> Self {
+        // Count the active writer too, so a zero queue still admits one publication.
+        let slots = queued.saturating_add(1).min(Semaphore::MAX_PERMITS);
+        Self {
+            slots: Arc::new(Semaphore::new(slots)),
+            turn: Arc::new(Semaphore::new(1)),
+            next: AtomicU64::default(),
+            installed: AtomicU64::default(),
+            visible: AtomicU64::default(),
+        }
+    }
+
+    pub(in super::super) fn show(
+        &self,
+        revision: u64,
+        publication: &Publication,
+        groups: &[String],
+    ) {
+        if revision >= self.visible.fetch_max(revision, Ordering::Relaxed) {
+            publication.running.set_groups(groups.to_vec());
+        }
+    }
+
     pub(in super::super) fn install(
         &self,
         revision: u64,
         live: &mut ProxyConfigState,
         publication: &Publication,
-        committed: Option<(&SettingsStore, SettingsStore)>,
+        (before, saved): (&SettingsStore, SettingsStore),
     ) {
-        if let Some((before, saved)) = committed
-            && revision >= self.installed.fetch_max(revision, Ordering::Relaxed)
-        {
+        if revision >= self.installed.fetch_max(revision, Ordering::Relaxed) {
             settle_groups(&mut live.litellm_settings, before, saved);
             update_snapshot(live, &publication.groups);
-        }
-        if revision >= self.visible.fetch_max(revision, Ordering::Relaxed) {
-            publication.running.set_groups(publication.groups.clone());
         }
     }
 }
@@ -59,7 +94,13 @@ fn failure(source: PostgresError) -> ConfigStateError {
     }
 }
 
-async fn locked_row(transaction: &DbSession<'_>) -> Result<ConfigMap, ConfigStateError> {
+pub(in super::super) async fn locked_row(
+    transaction: &DbSession<'_>,
+) -> Result<ConfigMap, ConfigStateError> {
+    transaction
+        .batch_execute(DEADLINES)
+        .await
+        .map_err(failure)?;
     // MCP uses the same section lock, which also serializes creation of a missing row.
     transaction.lock_section(SECTION).await?;
     let sql = format!("{READ_CONFIG_SQL} FOR UPDATE");
@@ -82,21 +123,26 @@ async fn write_row(
     staged: &mut ProxyConfigState,
     mut row: ConfigMap,
     groups: &[String],
-) -> Result<(), ConfigStateError> {
+) -> Result<bool, ConfigStateError> {
     let key = PUBLIC_AGENT_GROUPS.to_owned();
     let value = JsonValue::from(groups);
     if matches!(
         staged.litellm_settings.resolution(&key),
         Resolution::Config(_)
     ) {
-        return staged.reject_config_owned_writes(SECTION, &ConfigMap::from([(key, value)]));
+        staged.reject_config_owned_writes(SECTION, &ConfigMap::from([(key, value)]))?;
+        return Ok(false);
+    }
+    // The locked row is already staged, including any keys changed since the reload.
+    if row.get(&key) == Some(&value) {
+        return Ok(false);
     }
     row.insert(key, value);
     transaction.write_values(SECTION, &row).await?;
     staged
         .litellm_settings
         .apply_db_row(DbRow::LitellmSettings, row);
-    Ok(())
+    Ok(true)
 }
 
 impl SettingsGroupWriter {
@@ -104,29 +150,27 @@ impl SettingsGroupWriter {
         &self,
         mut publication: Publication,
         mut staged: ProxyConfigState,
+        turn: OwnedSemaphorePermit,
     ) -> Saved {
         let before = staged.litellm_settings.clone();
+        let revision = self.order.next.fetch_add(1, Ordering::Relaxed);
         let bulk = publication.append.is_none();
-        // Failures before lock acquisition have no transaction order.
-        let mut revision = self.order.next.fetch_add(1, Ordering::Relaxed);
-        let saved = self
-            .persist(&mut publication, &mut staged, &mut revision)
-            .await;
-        let committed = saved.is_ok() || matches!(saved, Err(GroupWriteError::Duplicate));
-        if saved.is_ok()
-            && matches!(
-                staged.litellm_settings.resolution(PUBLIC_AGENT_GROUPS),
-                Resolution::Db(_)
-            )
-        {
-            invalidate(&self.shared).await;
+        if bulk {
+            self.order.show(revision, &publication, &publication.groups);
         }
-        if committed || bulk {
-            let row = committed.then_some((&before, staged.litellm_settings));
+        let saved = self.persist(&mut publication, &mut staged, revision).await;
+        if saved.is_ok() || matches!(saved, Err(GroupWriteError::Duplicate)) {
+            let row = (&before, staged.litellm_settings);
             let mut live = self.shared.general_settings.state.config.lock().await;
             self.order.install(revision, &mut live, &publication, row);
+            if !bulk && saved.is_ok() {
+                self.order.show(revision, &publication, &publication.groups);
+            }
         }
-        saved?;
+        drop(turn);
+        if saved? {
+            invalidate(&self.shared).await;
+        }
         Ok(publication.groups)
     }
 
@@ -134,20 +178,18 @@ impl SettingsGroupWriter {
         &self,
         publication: &mut Publication,
         staged: &mut ProxyConfigState,
-        revision: &mut u64,
-    ) -> Result<(), GroupWriteError> {
+        revision: u64,
+    ) -> Result<bool, GroupWriteError> {
         let store = self
             .shared
             .db
             .as_deref()
             .ok_or(ConfigOverlayPortError::DatabaseUnavailable)?;
-        let mut client = store
-            .session()
-            .await
+        let mut client = timeout(POOL_WAIT, store.session())
+            .await?
             .map_err(|source| ConfigStateError::Database { source })?;
         let transaction = client.transaction().await.map_err(failure)?;
         let row = locked_row(&transaction).await?;
-        *revision = self.order.next.fetch_add(1, Ordering::Relaxed);
         staged
             .litellm_settings
             .apply_db_row(DbRow::LitellmSettings, row.clone());
@@ -160,12 +202,17 @@ impl SettingsGroupWriter {
                 Resolution::Db(_) | Resolution::Unset => listed_groups(Some(stored))?,
             },
         };
-        let merged = publication.merge(current);
-        if merged.is_ok() {
-            write_row(&transaction, staged, row, &publication.groups).await?;
+        if publication.append.is_some()
+            && let Some(groups) = &current
+        {
+            self.order.show(revision, publication, groups);
         }
+        let merged = publication.merge(current);
+        let changed =
+            merged.is_ok() && write_row(&transaction, staged, row, &publication.groups).await?;
         transaction.commit().await.map_err(failure)?;
-        merged
+        merged?;
+        Ok(changed)
     }
 }
 

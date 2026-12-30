@@ -295,9 +295,8 @@ impl PublicGroupConfigWriter for FakeConfig {
         groups: Vec<String>,
         running: Arc<dyn PublicGroupStore>,
     ) -> Result<Vec<String>, PortFailure> {
-        let saved = self.save(&groups);
         running.set_groups(groups.clone());
-        saved?;
+        self.save(&groups)?;
         Ok(groups)
     }
 }
