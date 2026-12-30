@@ -601,16 +601,18 @@ def test_mock_finish_only() -> None:
         assert finish.choices[0].delta.model_dump(exclude_none=True) == {}
 
 
-def test_mock_tool_calls_finish() -> None:
+@pytest.mark.parametrize(("reason", "expected"), [(None, "stop"), ("tool_calls", "tool_calls")])
+def test_mock_tool_calls_finish(reason: str | None, expected: str) -> None:
     tools: list[JsonValue] = [
         {"id": "call_lookup", "type": "function", "function": {"name": "lookup", "arguments": "{}"}},
     ]
-    choices: list[JsonValue] = [{"delta": {"tool_calls": tools}}]
+    choices: list[JsonValue] = [{"delta": {"tool_calls": tools}, "finish_reason": reason}]
     for delta, finish in mock_sequences(ModelResponseStream(choices=choices)):
         calls = delta.choices[0].delta.tool_calls
         assert calls is not None
         assert calls[0].id == "call_lookup"
-        assert finish.choices[0].finish_reason == "tool_calls"
+        assert delta.choices[0].finish_reason is None
+        assert finish.choices[0].finish_reason == expected
 
 
 def test_mock_multiple_choices() -> None:
