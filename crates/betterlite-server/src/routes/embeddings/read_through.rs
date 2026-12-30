@@ -34,6 +34,7 @@ use crate::route_read_through::route_with_read_through;
 use crate::routing::{router_weights, routing_budgets::period_inputs};
 use crate::state::ServerState;
 
+mod tests;
 pub(super) struct NotFound(String);
 pub(super) type SelectedRoute = (ChatDeployment, Option<String>);
 
@@ -131,7 +132,6 @@ impl EmbeddingCall for Bedrock {
         selected.embed(Input { request, ..call }).await
     }
 }
-
 type Rejection = Box<api::PlainFailure>;
 
 fn rejected(code: u16, message: String) -> Rejection {
