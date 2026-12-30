@@ -30,6 +30,7 @@ use betterlite_openai::batches::records::BatchObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::router_batch_create::RouterBatchCreate;
 use betterlite_sdk::router_call_contract::GenericCallExecutor;
+use futures_util::FutureExt as _;
 
 use self::access::ModelAccess;
 use self::failure::{managed_error, missing_param, pre_call_error, raised, route_error};
@@ -181,7 +182,7 @@ impl Call<'_> {
         validate_managed_id(require, id, ResourceKind::File, None, self.principal)
             .await
             .map_err(|error| managed_error(&error))?;
-        let batch = Box::pin(branches::execute(self, planned)).await?;
+        let batch = branches::execute(self, planned).boxed().await?;
         self.success(data, &batch).await
     }
 

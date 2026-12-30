@@ -34,6 +34,7 @@ use betterlite_openai::embedding::EmbeddingInput;
 use betterlite_server_ops::cache_routes::test_write::{ErrorLogger, SilentConsole};
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use chrono::{DateTime, Utc};
+use futures_util::FutureExt as _;
 use uuid::Uuid;
 
 use super::assembled::CollectedChunks;
@@ -81,7 +82,7 @@ pub(crate) struct CacheAttempt {
 impl CacheAttempt {
     // a lookup that fails is logged and the call goes upstream, as _async_get_cache's caller does
     pub(crate) async fn found(&mut self) -> Found {
-        match self.lookup().await {
+        match self.lookup().boxed().await {
             Ok(found) => found,
             Err(error) => {
                 tracing::warn!(%error, "the response cache lookup failed");

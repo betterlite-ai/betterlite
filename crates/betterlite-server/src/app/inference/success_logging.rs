@@ -12,6 +12,7 @@ use betterlite_logging::logging_success::owned::OwnedSuccessHandler;
 use betterlite_logging::logging_success::types::{SuccessRequest, SuccessResult};
 use betterlite_models::decisions::Json;
 use chrono::{DateTime, FixedOffset};
+use futures_util::future::BoxFuture;
 use tokio_util::task::TaskTracker;
 
 use self::dispatch::{SuccessEntry, spawn_success_dispatch};
@@ -112,29 +113,31 @@ impl SuccessExit {
     }
 
     // wrapper_async logs when the call answers; a deferring request logs after the post-call hook returned Ok, and a failed hook drops the log
-    pub(crate) async fn log_around_hook<Answer, Refusal, PostCall>(
-        &self,
-        state: &Arc<Mutex<LoggingState>>,
+    pub(crate) fn log_around_hook<'call, Answer, Refusal, PostCall>(
+        &'call self,
+        state: &'call Arc<Mutex<LoggingState>>,
         reply: FullReply,
         post_call: PostCall,
-    ) -> Result<Answer, Refusal>
+    ) -> BoxFuture<'call, Result<Answer, Refusal>>
     where
-        PostCall: Future<Output = Result<Answer, Refusal>>,
+        PostCall: Future<Output = Result<Answer, Refusal>> + Send + 'call,
     {
-        let deferred = state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .deferred
-            .defer_async_logging;
-        if !deferred {
-            self.log_full_reply(state, reply);
-            return post_call.await;
-        }
-        let answer = post_call.await;
-        if answer.is_ok() {
-            self.log_full_reply(state, reply);
-        }
-        answer
+        Box::pin(async move {
+            let deferred = state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .deferred
+                .defer_async_logging;
+            if !deferred {
+                self.log_full_reply(state, reply);
+                return post_call.await;
+            }
+            let answer = post_call.await;
+            if answer.is_ok() {
+                self.log_full_reply(state, reply);
+            }
+            answer
+        })
     }
 }
 

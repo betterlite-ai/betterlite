@@ -16,7 +16,7 @@ use betterlite_core::routes::{CallType, hook_call_type::HookCallType};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use chrono::{DateTime, FixedOffset, Utc};
-use futures_util::future::{Either, FutureExt as _, select};
+use futures_util::future::{BoxFuture, Either, FutureExt as _, select};
 use tokio::sync::OnceCell;
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
@@ -158,33 +158,37 @@ impl RouteHooks {
     }
 
     // LiteLLM starts the hook task before the call task and gathers both; the call still reaches the provider when the hook refuses
-    pub(crate) async fn during<T, E, F>(
-        &self,
-        data: &mut JsonMap,
-        call_id: &str,
+    pub(crate) fn during<'call, T, E, F>(
+        &'call self,
+        data: &'call mut JsonMap,
+        call_id: &'call str,
         call: F,
-    ) -> Result<T, CallFailure<E>>
+    ) -> BoxFuture<'call, Result<T, CallFailure<E>>>
     where
-        F: Future<Output = Result<T, E>>,
+        T: Send,
+        E: Send,
+        F: Future<Output = Result<T, E>> + Send + 'call,
     {
-        let call_type = HookCallType::Known(self.call_type);
-        let hook = pin!(during_call_hook(&self.logging, data, &self.key, call_type));
-        let dispatched = pin!(call);
-        let answer = match select(hook, dispatched).await {
-            Either::Left((Ok(()), pending)) => pending.await.map_err(CallFailure::Call)?,
-            Either::Left((Err(error), pending)) => {
-                // An immediate refusal still gives dispatch its first poll, but never waits on the provider.
-                drop(pending.now_or_never());
-                return Err(CallFailure::Hook(error));
-            }
-            Either::Right((Ok(answer), pending)) => {
-                pending.await.map_err(CallFailure::Hook)?;
-                answer
-            }
-            Either::Right((Err(error), _hook)) => return Err(CallFailure::Call(error)),
-        };
-        self.succeeded(call_id);
-        Ok(answer)
+        Box::pin(async move {
+            let call_type = HookCallType::Known(self.call_type);
+            let hook = pin!(during_call_hook(&self.logging, data, &self.key, call_type));
+            let dispatched = pin!(call);
+            let answer = match select(hook, dispatched).await {
+                Either::Left((Ok(()), pending)) => pending.await.map_err(CallFailure::Call)?,
+                Either::Left((Err(error), pending)) => {
+                    // An immediate refusal still gives dispatch its first poll, but never waits on the provider.
+                    drop(pending.now_or_never());
+                    return Err(CallFailure::Hook(error));
+                }
+                Either::Right((Ok(answer), pending)) => {
+                    pending.await.map_err(CallFailure::Hook)?;
+                    answer
+                }
+                Either::Right((Err(error), _hook)) => return Err(CallFailure::Call(error)),
+            };
+            self.succeeded(call_id);
+            Ok(answer)
+        })
     }
 
     // asyncio.create_task(update_request_status(...)): the write runs on the server's tracker and the answer never waits on it

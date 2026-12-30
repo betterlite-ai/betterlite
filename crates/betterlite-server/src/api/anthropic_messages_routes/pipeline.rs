@@ -6,7 +6,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use chrono::{DateTime, FixedOffset};
-use futures_util::future::try_join;
+use futures_util::future::{FutureExt as _, try_join};
 
 use crate::api::anthropic_messages_routes::errors::answer::sse_wrap_failure;
 use crate::api::anthropic_messages_routes::errors::{FailureKind, MessagesFailure};
@@ -98,7 +98,7 @@ impl MessagesPipeline {
                 Box::pin(pipeline.produce(parts, key, data, call)).await,
             )
         };
-        match open_sse_before_first_byte(Box::pin(produced), interval, MEDIA_TYPE, None).await {
+        match open_sse_before_first_byte(produced.boxed(), interval, MEDIA_TYPE, None).await {
             Ok(response) => response,
             Err(failure) => sse_wrap_failure(&failure),
         }
@@ -227,6 +227,6 @@ async fn run_call(
             .map(|outcome| (outcome, pipeline.success.handler.clock.now()))
             .map_err(|error| MessagesFailure::from_call(error, data))
     };
-    let (hooked, (outcome, answered_at)) = try_join(Box::pin(during), Box::pin(call)).await?;
+    let (hooked, (outcome, answered_at)) = try_join(Box::pin(during), call.boxed()).await?;
     Ok((outcome, hooked, answered_at))
 }
