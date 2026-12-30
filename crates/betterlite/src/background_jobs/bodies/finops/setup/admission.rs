@@ -58,8 +58,7 @@ pub(crate) fn pointfive_key(litellm_settings: Option<&JsonValue>, environment: &
     chosen.is_some_and(|key| present(&key))
 }
 
-// Whether the YAML Vantage name joins the list itself, and whether the general YAML logger fans into it.
-// The callbacks key extends litellm.callbacks with no limit, while _check_callback_list_size bounds every event list.
+// [the YAML name joins the list, the general YAML logger fans into it]: only the callbacks key has no limit
 pub(crate) fn yaml_room(settings: &CallbackSettings, list: VantageCallbackList) -> [bool; 2] {
     let limit = settings.max_callbacks;
     let position = |names: &[String]| names.iter().position(|name| name == VANTAGE_CALLBACK);
