@@ -176,17 +176,17 @@ pub(super) fn parameter_catalog(
     source: &ModelCatalog,
     history: &Memberships,
     model: &str,
-    platform: bool,
 ) -> Option<ModelCatalog> {
     let name = model
         .split_once("responses/")
         .map_or(model, |(_, rest)| rest);
-    let sets = [Set::OpenAiChatCompletion, Set::OpenAiTextCompletion];
-    let retained = (platform || is_finetune_key(name))
-        && sets
-            .iter()
-            .any(|set| history.get(set).is_some_and(|names| names.contains(name)));
-    if !retained {
+    let row = source.entries.get(name);
+    let current = row.map(|entry| entry.fields.metadata.litellm_provider.as_str());
+    let retained = |set| history.get(&set).is_some_and(|names| names.contains(name));
+    let chat =
+        retained(Set::OpenAiChatCompletion) && (current != Some("openai") || is_finetune_key(name));
+    let text = retained(Set::OpenAiTextCompletion) && current != Some("text-completion-openai");
+    if !chat && !text {
         return None;
     }
     let mut catalog = ModelCatalog::default();

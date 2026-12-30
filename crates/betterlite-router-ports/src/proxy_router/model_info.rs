@@ -249,11 +249,10 @@ async fn router_model_info(
         api_key: None,
     };
     let mut resolution = router.lookup.resolution(&costs.providers);
-    let platform = hosted(model, custom_llm_provider);
-    if platform {
+    if hosted(model, custom_llm_provider) {
         resolution.catalog = &costs.snapshot.catalog;
     }
-    let retained = parameter_catalog(resolution.catalog, &costs.history, model, platform);
+    let retained = parameter_catalog(resolution.catalog, &costs.history, model);
     resolution.catalog = retained.as_ref().unwrap_or(resolution.catalog);
     let static_cost = snapshot.entries.as_deref().unwrap_or(&costs.map.entries);
     let tables = ModelInfoTables {
