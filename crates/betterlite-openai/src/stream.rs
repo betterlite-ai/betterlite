@@ -11,8 +11,6 @@ use thiserror::Error;
 use tokio::time::error::Elapsed;
 
 const MAX_BUFFER_BYTES: usize = 0x0010_0000;
-// 4 KiB over the provider cap, for a gateway that normalizes an event at the cap before a route parses it again
-const RELAYED_BUFFER_BYTES: usize = 0x0010_1000;
 
 #[derive(Debug, Error)]
 pub enum SseError {
@@ -35,32 +33,14 @@ impl SseError {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct SseParser {
     buffer: Vec<u8>,
-    limit: usize,
-}
-
-impl Default for SseParser {
-    fn default() -> Self {
-        Self {
-            buffer: Vec::new(),
-            limit: RELAYED_BUFFER_BYTES,
-        }
-    }
 }
 
 impl SseParser {
-    #[must_use]
-    pub const fn provider() -> Self {
-        Self {
-            buffer: Vec::new(),
-            limit: MAX_BUFFER_BYTES,
-        }
-    }
-
     pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<Vec<u8>>, SseError> {
-        if self.buffer.len().saturating_add(bytes.len()) > self.limit {
+        if self.buffer.len().saturating_add(bytes.len()) > MAX_BUFFER_BYTES {
             return Err(SseError::TooLarge);
         }
         self.buffer.extend_from_slice(bytes);
