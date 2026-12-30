@@ -447,7 +447,7 @@ class TestCatalog:
         assert view["model_group_alias"] == self.router.model_group_alias == {"pool": "red"}
         assert view["routing_groups"] == []
 
-    @pytest.mark.parametrize(("field", "other"), [LISTS, LISTS[::-1]])
+    @pytest.mark.parametrize(("field", "other"), [LISTS, (LISTS[1], LISTS[0])])
     def test_settings_clear_fallbacks(self, field: str, other: str) -> None:
         self.router.update_settings(fallbacks=CHAIN, context_window_fallbacks=CHAIN)
         for value in (None, list[JsonValue]()):
