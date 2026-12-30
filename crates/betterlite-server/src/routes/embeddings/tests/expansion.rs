@@ -59,12 +59,17 @@ async fn foundry_expands_in_order(#[case] backend: &str, #[case] expected: &str)
     check_body(&sent.body, &wanted);
 }
 
+#[rstest]
+#[case::disallowed_backup(
+    1,
+    "'huggingface/https://blocked.example/models/*', api_key: own, order: 2"
+)]
+#[case::unadapted_primary(2, "openai/*, api_key: own, order: 1")]
 #[tokio::test]
-async fn primary_wins_over_a_disallowed_backup() {
+async fn foundry_serves_beside_another_row(#[case] order: u8, #[case] other: &str) {
     let upstream = serve(reply("200 OK", &[], FOUNDRY), Duration::ZERO).unwrap();
     let list = format!(
-        "- {{model_name: emb-*, litellm_params: {{model: azure_ai/embed, api_key: own, api_base: 'http://{}', order: 1}}}}
-- {{model_name: emb-*, litellm_params: {{model: 'huggingface/https://blocked.example/models/*', api_key: own, order: 2}}}}",
+        "- {{model_name: emb-*, litellm_params: {{model: azure_ai/embed, api_key: own, api_base: 'http://{}', order: {order}}}}}\n- {{model_name: emb-*, litellm_params: {{model: {other}}}}}",
         upstream.address
     );
     let body = r#"{"model":"emb-item","input":"hello"}"#;
