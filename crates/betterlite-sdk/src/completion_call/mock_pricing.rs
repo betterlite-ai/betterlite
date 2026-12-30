@@ -48,17 +48,11 @@ const TOOL_RATES: [&str; 2] = [
 ];
 type Priced = Result<Option<records::Usage>, CompletionCallError>;
 // a Router call bills its deployment entry when that entry prices anything, else the shared model key
-pub(super) async fn bill_usage(
-    history: Vec<Chunk>,
+fn billed_entries(
     call: &MockCall,
-    hidden: bool,
+    provider: &str,
     pricing: &dyn PricingRegistration,
-) -> Priced {
-    let provider = call.call.custom_llm_provider.as_deref().unwrap_or("openai");
-    let prompt = if hidden { Some(0) } else { call.prompt_tokens };
-    let messages: Vec<_> = from_value(to_value(&call.call.messages)?)?;
-    let requested = call.call.non_default_params.get("service_tier");
-    let tier: Option<String> = from_value(to_value(requested)?)?;
+) -> (JsonObject, JsonObject) {
     let kwargs = &call.call.kwargs;
     let mut request = build_custom_pricing_entry(provider, kwargs, None);
     let mut registered = pricing.registered_pricing(&format!("{provider}/{}", call.call.model));
@@ -75,20 +69,27 @@ pub(super) async fn bill_usage(
             .iter()
             .any(|(name, value)| priced(name.as_str()) && !matches!(value, Json::Null))
         {
-            // the deployment's own entry bills a missing rate at 0, but a tier table without an output rate keeps the backend's
-            let open = |row: &Json| !matches!(row, Json::Object(fields) if fields.contains_key("output_cost_per_token"));
-            let inherits = matches!(deployment.get("tiered_pricing"), Some(Json::List(rows)) if rows.iter().any(open));
-            let zero = Json::Number(Number::from(0_u8));
-            let input = "input_cost_per_token".to_owned();
-            deployment.entry(input).or_insert_with(|| zero.clone());
-            if !inherits {
-                deployment
-                    .entry("output_cost_per_token".to_owned())
-                    .or_insert(zero);
-            }
+            fill_missing_rates(&mut deployment);
             registered = deployment;
         }
     }
+    (request, registered)
+}
+// the deployment's own entry bills a missing rate at 0, but a tier table without an output rate keeps the backend's
+fn fill_missing_rates(deployment: &mut JsonObject) {
+    let open = |row: &Json| !matches!(row, Json::Object(fields) if fields.contains_key("output_cost_per_token"));
+    let inherits =
+        matches!(deployment.get("tiered_pricing"), Some(Json::List(rows)) if rows.iter().any(open));
+    let zero = Json::Number(Number::from(0_u8));
+    let input = "input_cost_per_token".to_owned();
+    deployment.entry(input).or_insert_with(|| zero.clone());
+    if !inherits {
+        let output = "output_cost_per_token".to_owned();
+        deployment.entry(output).or_insert(zero);
+    }
+}
+// request rates apply only as the set LiteLLM registers; tier rows keep their pricing keys and the rest keeps tool rates
+fn applied_rates(request: &JsonObject, registered: &JsonObject) -> (Option<Json>, JsonObject) {
     let has = |key: &str| request.contains_key(key);
     let pair = has("input_cost_per_token") && has("output_cost_per_token");
     let mut applied = registered.clone();
@@ -104,6 +105,21 @@ pub(super) async fn bill_usage(
         }
     }
     applied.retain(|key, _| TOOL_RATES.contains(&key.as_str()));
+    (tiers, applied)
+}
+pub(super) async fn bill_usage(
+    history: Vec<Chunk>,
+    call: &MockCall,
+    hidden: bool,
+    pricing: &dyn PricingRegistration,
+) -> Priced {
+    let provider = call.call.custom_llm_provider.as_deref().unwrap_or("openai");
+    let prompt = if hidden { Some(0) } else { call.prompt_tokens };
+    let messages: Vec<_> = from_value(to_value(&call.call.messages)?)?;
+    let requested = call.call.non_default_params.get("service_tier");
+    let tier: Option<String> = from_value(to_value(requested)?)?;
+    let (request, registered) = billed_entries(call, provider, pricing);
+    let (tiers, applied) = applied_rates(&request, &registered);
     let mut jobs = JoinSet::new();
     jobs.spawn_blocking(move || {
         let store = Store::bundled();
@@ -178,15 +194,13 @@ fn tool_charges(
     usage: &Usage,
     entry: &Entry,
     tools: &PriceFields,
-    mut amount: Decimal,
+    amount: Decimal,
     cited: bool,
 ) -> Charge<Decimal> {
     let meta = &entry.fields.metadata;
     let name = meta.litellm_provider.as_str();
-    let costs = tools
-        .search_context
-        .as_ref()
-        .or(entry.prices.search_context.as_ref());
+    let given = tools.search_context.as_ref();
+    let costs = given.or(entry.prices.search_context.as_ref());
     let details = usage.prompt_tokens_details.as_ref();
     let search = details.and_then(|data| data.web_search_requests);
     let server = Option::as_ref(&usage.server_tool_use).and_then(|op| op.web_search_requests);
@@ -212,15 +226,20 @@ fn tool_charges(
     };
     let map_queries = details.and_then(|data| data.google_maps_grounding_requests.filter(|_| maps));
     let rate = costs.and_then(|cost| cost.search_context_size_medium);
-    let other = &entry.prices.values.other;
-    let maps_rate = tools
-        .values
-        .other
-        .google_maps_query
-        .or(other.google_maps_query);
+    let given_maps = tools.values.other.google_maps_query;
+    let maps_rate = given_maps.or(entry.prices.values.other.google_maps_query);
     let web_price = rate.unwrap_or_else(|| Decimal::new(if google { 35 } else { 0 }, 3));
     let maps_price = maps_rate.unwrap_or_else(|| Decimal::new(if per_query { 14 } else { 25 }, 3));
-    for (count, price, grounded) in [(web, web_price, google), (map_queries, maps_price, true)] {
+    let fees = [(web, web_price, google), (map_queries, maps_price, true)];
+    add_fees(amount, fees, per_query)
+}
+// a grounded tool billed per prompt charges at most once
+fn add_fees(
+    mut amount: Decimal,
+    fees: [(Option<i64>, Decimal, bool); 2],
+    per_query: bool,
+) -> Charge<Decimal> {
+    for (count, price, grounded) in fees {
         let limit = if grounded && !per_query { 1 } else { i64::MAX };
         let units = Decimal::from(count.unwrap_or(0).clamp(0, limit));
         let fee = units.checked_mul(price).ok_or(CostError::Overflow)?;
