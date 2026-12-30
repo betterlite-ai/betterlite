@@ -2,9 +2,12 @@ use std::sync::atomic::AtomicBool;
 
 use axum::routing::MethodRouter;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_mcp::config_loader::config::McpServerConfig;
 use betterlite_mcp::config_loader::error::ConfigError;
 use betterlite_mcp::discovery_slots::settings::ON_STARTUP_VARIABLE;
+use betterlite_mcp::registry_reload::cleanup::ConfigOrigin;
 use betterlite_mcp::server_utils::prefixes::compute_short_server_prefix;
+use indexmap::IndexMap;
 
 use super::error::McpRegistryError;
 
@@ -752,34 +755,55 @@ async fn superseded_load_skips_discovery() {
     tasks.shutdown().await;
 }
 
+fn endpoint_configs(url: &str, archive: &str, tail: &str) -> (JsonValue, JsonValue) {
+    let docs = format!(
+        r#""docs":{{"server_id":"id","transport":"http","url":"{url}/tool","auth_type":"oauth2","oauth2_flow":"authorization_code""#
+    );
+    let unresolved = serde_json::from_str(&format!(r#"{{
+        "archive":{{"server_id":"archive-id","transport":"http","url":"https://archive.test","spec_path":"{archive}"}},
+        {docs}}},
+        "tail":{{"server_id":"tail-id","transport":"http","url":"https://tail.test","spec_path":"{tail}"}}
+    }}"#)).unwrap();
+    let explicit = serde_json::from_str(&format!(
+        r#"{{{docs},"authorization_url":"https://auth.test/authorize","token_url":"https://auth.test/token"}}}}"#
+    ))
+    .unwrap();
+    (unresolved, explicit)
+}
+
 #[tokio::test]
 async fn reversed_install_discovers_live() {
     let mut live = registry(&config());
     live.parts.spec_fetcher.validation = false;
     let mut tasks = JoinSet::new();
     let (url, probes) = upstream(&mut tasks, "no metadata").await;
-    let spec = delayed_document(&mut tasks, Document::OpenApi).await;
-    let pending = &spec.url;
-    let docs = format!(
-        r#""docs":{{"server_id":"id","transport":"http","url":"{url}/tool","auth_type":"oauth2","oauth2_flow":"authorization_code""#
-    );
-    let unresolved = serde_json::from_str(&format!(r#"{{
-        "archive":{{"server_id":"archive-id","transport":"http","url":"https://archive.test","spec_path":"{pending}"}},
-        {docs}}}
-    }}"#)).unwrap();
-    let explicit = serde_json::from_str(&format!(
-        r#"{{{docs},"authorization_url":"https://auth.test/authorize","token_url":"https://auth.test/token"}}}}"#
-    ))
-    .unwrap();
+    let archive = delayed_document(&mut tasks, Document::OpenApi).await;
+    let tail = delayed_document(&mut tasks, Document::OpenApi).await;
+    let (unresolved, explicit) = endpoint_configs(&url, &archive.url, &tail.url);
+    let parsed: IndexMap<String, McpServerConfig> =
+        serde_json::from_value(unresolved.clone()).unwrap();
+    let equal = ConfigOrigin::from_config(&parsed, None)
+        .into_iter()
+        .nth(1)
+        .unwrap();
     // The later load installs id first, then the earlier one replaces it with a definition that needs discovery.
     let later = async {
-        spec.started.notified().await;
+        archive.started.notified().await;
         live.load_servers_from_config(&explicit, None)
             .await
             .unwrap();
         drain(&live).await;
         assert_eq!(probes.load(Ordering::SeqCst), 0);
-        spec.resume.notify_one();
+        archive.resume.notify_one();
+        tail.started.notified().await;
+        // An equal revision recorded after that install doesn't decide whether its discovery starts.
+        live.parts
+            .sink
+            .latest
+            .lock()
+            .unwrap()
+            .insert("id".to_owned(), equal);
+        tail.resume.notify_one();
     };
     run_overlapping(&live, &unresolved, later).await.unwrap();
     drain(&live).await;

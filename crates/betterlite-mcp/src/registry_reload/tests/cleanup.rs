@@ -799,3 +799,75 @@ async fn exhausted_prefix_keeps_handler() {
     drop(held);
     tasks.shutdown().await;
 }
+
+use crate::config_loader::id::generate_stable_server_id;
+use betterlite_db::mcp_stored_contracts::MCPTransport;
+
+const OAUTH_DOCS: &str = r#"{"docs":{"server_id":"docs-id","transport":"http","url":"https://mcp.test","auth_type":"oauth2","oauth2_flow":"authorization_code"}}"#;
+
+// Deferred discovery runs on the slots' own tasks, and the fake fetcher answers at once.
+async fn probed_urls(fixture: &Fixture) -> Vec<String> {
+    sleep(Duration::from_millis(100)).await;
+    fixture.fetcher.calls()
+}
+
+#[tokio::test]
+async fn config_primes_installed_definition() {
+    let fixture = test_fixture();
+    let stage = ConfigStage::new(None);
+    load_stage(&fixture, &stage, OAUTH_DOCS).await.unwrap();
+    assert!(fixture.discovery.slot_exists("docs-id"));
+    assert!(!probed_urls(&fixture).await.is_empty());
+}
+
+#[tokio::test]
+async fn replaced_definition_skips_discovery() {
+    let mut tasks = JoinSet::new();
+    let upstream = spec_upstream(&mut tasks, "docs upstream").await;
+    let fixture = test_fixture();
+    // Another load replaces docs-id while this one registers its tools.
+    let replacement = server(
+        r#"{"server_id":"docs-id","name":"docs","transport":"http","url":"https://other.test","auth_type":"oauth2"}"#,
+    );
+    let stage = ConfigStage::new(Some((Arc::clone(&fixture.registry), replacement)));
+    let source = format!(
+        r#"{{"docs":{{"server_id":"docs-id","transport":"http","url":"{upstream}","spec_path":"{upstream}/spec.json","auth_type":"oauth2","oauth2_flow":"authorization_code"}}}}"#
+    );
+    load_stage(&fixture, &stage, &source).await.unwrap();
+    assert!(fixture.discovery.slot_exists("docs-id"));
+    assert!(probed_urls(&fixture).await.is_empty());
+    tasks.shutdown().await;
+}
+
+fn generated_id(server_name: &str, url: &str) -> String {
+    let auth = Some(MCPAuth::Oauth2);
+    generate_stable_server_id(server_name, url, Some(MCPTransport::Http), auth, None)
+}
+
+#[tokio::test]
+async fn database_row_keeps_slot() {
+    let fixture = test_fixture();
+    let plain = generated_id("docs", "https://docs.test");
+    let pending = generated_id("wiki", "https://wiki.test");
+    for server_id in [&plain, &pending] {
+        let mut row = server(r#"{"server_id":"row","name":"database","transport":"http"}"#);
+        row.fields.server_id.clone_from(server_id);
+        fixture.put_db_server(row).await;
+    }
+    // Only the wiki row waits for discovery of its own.
+    fixture.discovery.set_deferred(&pending, true);
+    let source = r#"{
+        "docs":{"transport":"http","url":"https://docs.test","auth_type":"oauth2","oauth2_flow":"authorization_code"},
+        "wiki":{"transport":"http","url":"https://wiki.test","auth_type":"oauth2","oauth2_flow":"authorization_code"}
+    }"#;
+    let stage = ConfigStage::new(None);
+    load_stage(&fixture, &stage, source).await.unwrap();
+    {
+        let held = fixture.registry.read().await;
+        assert!(held.config_servers.contains_key(&plain));
+        assert!(held.config_servers.contains_key(&pending));
+    }
+    assert!(!fixture.discovery.slot_exists(&plain));
+    assert!(fixture.discovery.slot_exists(&pending));
+    assert!(probed_urls(&fixture).await.is_empty());
+}
