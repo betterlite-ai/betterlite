@@ -15,7 +15,10 @@ mod deps {
         use betterlite_logging::passthrough_stream_lifecycle::ports::{
             StreamJobKind, StreamLoggingJob, StreamLoggingQueue as _,
         };
-        use betterlite_logging::worker::{Admission, LoggingWorker, Rejection, WorkerSettings};
+        use betterlite_logging::worker::{
+            Admission, DEFAULT_MAX_QUEUE_SIZE, DEFAULT_TIMEOUT_SUMMARY_WINDOW, LoggingWorker,
+            Rejection, WorkerSettings,
+        };
         use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
         use indexmap::IndexMap;
         use rstest::rstest;
@@ -108,10 +111,11 @@ mod deps {
                 .finish();
             let guard = set_default(subscriber);
             let settings = WorkerSettings {
+                max_queue_size: DEFAULT_MAX_QUEUE_SIZE,
                 concurrency: 1,
                 event_timeout: Duration::from_secs(5),
                 shutdown_drain: Duration::from_millis(30),
-                ..WorkerSettings::default()
+                timeout_summary_window: DEFAULT_TIMEOUT_SUMMARY_WINDOW,
             };
             let worker = Arc::new(LoggingWorker::start(settings).unwrap());
             let ran = Arc::new(AtomicBool::new(false));
