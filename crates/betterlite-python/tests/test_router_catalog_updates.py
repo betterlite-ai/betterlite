@@ -886,7 +886,7 @@ class TestMetadata:
     @pytest.mark.parametrize("price", [0.001, 0.002])
     def test_settings_price_upsert(self, tags: dict[str, tuple[Row]], price: float) -> None:
         key, original = "input_cost_per_token", 0.001
-        params = catalog.LiteLLM_Params.model_validate({**PARAMS, key: original, **tags})
+        params = catalog.LiteLLM_Params.model_validate(PARAMS | {key: original} | tags)
         self.blue["litellm_params"] = params.model_dump(mode="json", exclude_none=True)
         self.load(self.blue, model_group_alias={"nick": "blue"})
         self.blue["litellm_params"] = params.model_dump(exclude_none=True)

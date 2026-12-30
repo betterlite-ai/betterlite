@@ -40,17 +40,17 @@ def _alias_target(item: str | RouterModelGroupAliasItem) -> str:
 
 def _virtual_rows(concrete: _Sources, groups: list[RoutingGroup], aliases: _Aliases) -> _Sources:
     # Group members only ever name concrete deployments, even when another group has that name.
-    virtual = {
+    group_rows = {
         group.group_name: [
             row for member in group.models if member in concrete for row in concrete[member]
         ]
         for group in groups if group.group_name not in concrete and group.group_name not in aliases
     }
-    targets = concrete | virtual
-    for alias, item in aliases.items():
-        if (target := _alias_target(item)) in targets:
-            virtual[alias] = targets[target]
-    return virtual
+    targets = concrete | group_rows
+    return group_rows | {
+        alias: targets[target] for alias, item in aliases.items()
+        if (target := _alias_target(item)) in targets
+    }
 
 
 def _rank(pattern: str) -> tuple[int, int]:
