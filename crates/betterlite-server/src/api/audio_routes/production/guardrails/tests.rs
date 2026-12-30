@@ -124,10 +124,24 @@ async fn scans_share_generated_trace() {
     assert_eq!(first.texts, ["private"]);
     assert_eq!(second.texts, ["masked"]);
     assert_eq!(body["text"], "masked");
+    let usage = serde_json::from_str::<JsonValue>(r#"{"type":"duration","seconds":1.0}"#).unwrap();
+    assert_eq!(body["usage"], usage);
     assert_eq!(
         headers["x-litellm-applied-guardrails"],
         "input,first,second"
     );
+}
+
+#[rstest]
+#[case::fractional(r#"{"text":"private","usage":{"type":"duration","seconds":1.5}}"#)]
+#[case::tokens(concat!(
+    r#"{"text":"private","usage":{"type":"tokens","input_tokens":3,"output_tokens":1,"total_tokens":4,"#,
+    r#""input_token_details":{"audio_tokens":2,"text_tokens":1}}}"#
+))]
+#[tokio::test]
+async fn preserves_other_usage(#[case] transcript: &str) {
+    let (_, body, _) = transcribe(&[transcript], StatusCode::OK, false, &[]).await;
+    assert_eq!(body, serde_json::from_str::<JsonValue>(transcript).unwrap());
 }
 
 #[tokio::test]
