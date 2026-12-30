@@ -28,11 +28,10 @@ use betterlite_openai::chat::MockSettings;
 use betterlite_redact::secret::Redactor;
 use betterlite_streaming::provider_chunk_decode::wrapper::{StreamSetup, StreamWrapper};
 use betterlite_streaming::stream_chunk_shaping::creation::StreamInstant;
-use betterlite_streaming::stream_chunk_shaping::records::{JsonObject, JsonValue as Value};
 use futures_util::StreamExt as _;
 use futures_util::stream::FuturesUnordered;
 use serde::de::DeserializeOwned;
-use serde_json::{Number, from_value, to_value};
+use serde_json::{from_value, json, to_value};
 use std::sync::Arc;
 use uuid::Uuid;
 pub(crate) const MAX_MODEL_LIST_DEPLOYMENTS: usize = 100;
@@ -156,17 +155,12 @@ impl CompletionTarget<'_> {
     }
     fn mock_wrapper(&self, request: &PreparedCall) -> Result<StreamWrapper, CompletionCallError> {
         let created = self.clock.now().timestamp();
-        let mut info = optional_kwarg::<JsonObject>(request, "model_info")?.unwrap_or_default();
-        let provider = request.custom_llm_provider.as_deref().unwrap_or("openai");
-        let hidden = [
-            ("model_id", info.remove("id").unwrap_or(Value::Null)),
-            ("api_base", Value::String(String::new())),
-            ("custom_llm_provider", Value::String(provider.to_owned())),
-            ("additional_headers", Value::Object(JsonObject::new())),
-            ("response_cost", Value::Null),
-            ("created_at", Value::Number(Number::from(created))),
-        ]
-        .map(|(key, value)| (key.to_owned(), value));
+        let info = optional_kwarg::<RequestMap>(request, "model_info")?.unwrap_or_default();
+        let hidden = json!({
+            "model_id": info.get("id"), "api_base": "", "additional_headers": {},
+            "custom_llm_provider": request.custom_llm_provider.as_deref().unwrap_or("openai"),
+            "response_cost": null, "created_at": created,
+        });
         let merge = optional_kwarg(request, "merge_reasoning_content_in_choices")?;
         let options = request.non_default_params.get("stream_options");
         let setup = StreamSetup {
@@ -174,7 +168,7 @@ impl CompletionTarget<'_> {
             stream_options: from_value(to_value(options)?)?,
             merge_reasoning_in_choices: merge.unwrap_or(false),
             is_function_call: false,
-            base_hidden_params: JsonObject::from(hidden),
+            base_hidden_params: from_value(hidden)?,
             repeated_chunk_limit: 1,
             now: || StreamInstant {
                 seconds: 0,
@@ -232,7 +226,7 @@ impl CallTarget for CompletionTarget<'_> {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        CompletionArgs::bounded(&request, self.stream_bytes)
+        request::validate_mock(&request, self.stream_bytes)
             .map_err(|error| into_call_error(&error, "", "", &self.redactor))?;
         let encoded = serde_json::to_value(&request).map_err(|error| {
             into_call_error(&CompletionCallError::from(error), "", "", &self.redactor)

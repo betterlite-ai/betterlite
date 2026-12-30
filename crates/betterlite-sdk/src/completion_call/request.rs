@@ -19,7 +19,6 @@ use betterlite_core::operation::chat::{
 use betterlite_core::operation::{CallResult, Operation};
 use betterlite_http::error::HttpError;
 use betterlite_logging::fields::usage::parse::usage_from_mapping;
-use betterlite_models::billed_tokens::BilledTokenError as CostError;
 use betterlite_models::call_helpers::headers::{
     AdditionalHeaders, HeaderSource, process_response_headers,
 };
@@ -28,6 +27,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::source::CatalogStore as Store;
 use betterlite_models::token_cost::prompt_overlap::PromptExtras;
+use betterlite_models::{billed_tokens::BilledTokenError as CostError, tiered_pricing::Scalar};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::stream::SseParser;
 use betterlite_streaming::stream_chunk_shaping::records::StreamChunk as Chunk;
@@ -42,30 +42,28 @@ use serde_json::{from_value, to_value};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use uuid::Uuid;
-impl CompletionArgs {
-    pub(super) fn bounded(request: &RequestMap, bytes: usize) -> Result<(), CompletionCallError> {
-        if matches!(request.get("stream"), Some(Json::Bool(true)))
-            && let Some(body @ (Json::Object(_) | Json::List(_))) = request.get("mock_response")
-        {
-            let limit = MAX_MOCK_CHOICES;
-            let mut chunk = body;
-            if let Json::List(items) = body {
-                chunk = items.first().unwrap_or(body);
-            }
-            if let Json::Object(data) = chunk
-                && let Some(Json::List(choices)) = data.get("choices")
-            {
-                let count = u32::try_from(choices.len()).unwrap_or(u32::MAX);
-                if count > limit {
-                    let error = MockError::TooManyChoices { count, limit };
-                    return Err(CompletionCallError::Mock(error));
-                }
-            }
-            serde_json::to_writer(Vec::new().limit(bytes).writer(), body)
-                .map_err(|source| CompletionCallError::MockChunkBytes(bytes, source))?;
+pub(super) fn validate_mock(request: &RequestMap, bytes: usize) -> Result<(), CompletionCallError> {
+    if matches!(request.get("stream"), Some(Json::Bool(true)))
+        && let Some(body @ (Json::Object(_) | Json::List(_))) = request.get("mock_response")
+    {
+        let mut chunk = body;
+        if let Json::List(items) = body {
+            chunk = items.first().unwrap_or(body);
         }
-        Ok(())
+        if let Json::Object(data) = chunk
+            && let Some(Json::List(choices)) = data.get("choices")
+        {
+            let count = u32::try_from(choices.len()).unwrap_or(u32::MAX);
+            let limit = MAX_MOCK_CHOICES;
+            if count > limit {
+                let error = MockError::TooManyChoices { count, limit };
+                return Err(CompletionCallError::Mock(error));
+            }
+        }
+        serde_json::to_writer(Vec::new().limit(bytes).writer(), body)
+            .map_err(|source| CompletionCallError::MockChunkBytes(bytes, source))?;
     }
+    Ok(())
 }
 pub fn args_to_map(args: &CompletionArgs) -> Result<RequestMap, CompletionCallError> {
     let encoded = serde_json::to_value(args)?;
@@ -266,26 +264,29 @@ fn mock_usage(usage: &Usage) -> Option<UsageView> {
 type Charge = Result<(), CostError>;
 pub(super) fn price(usage: &mut Usage, first: &Chunk, store: Store, rates: Rates<'_>) -> Charge {
     let snapshot = store.load();
-    if let Some(view) = mock_usage(usage) {
-        usage.cost = stream_cost(first, &view, store, rates)?;
-    }
-    let model = snapshot.catalog.entries.get(&first.model);
-    if let (Some(amount), Some(entry)) = (&mut usage.cost, model) {
+    let Some(view) = mock_usage(usage) else {
+        return Ok(());
+    };
+    let (mut amount, record) = stream_cost(first, &view, store, rates)?;
+    if let Some(Scalar::Text(key)) = record.get("key")
+        && let Some(entry) = snapshot.catalog.entries.get(key)
+    {
         let terms = &entry.prices.provider_specific;
         let geo = usage.inference_geo.as_deref().map(str::to_ascii_lowercase);
         let regional = terms.us.filter(|_| geo.as_deref() == Some("us"));
         let speed = usage.speed.as_deref();
         let fast = terms.fast.filter(|_| speed == Some("fast"));
         for multiplier in [fast, regional].into_iter().flatten() {
-            *amount = amount.checked_mul(multiplier).ok_or(CostError::Overflow)?;
+            amount = amount.checked_mul(multiplier).ok_or(CostError::Overflow)?;
         }
         let search = &entry.prices.search_context;
         if let (Some(tools), Some(fees)) = (&usage.server_tool_use, search) {
             let count = Decimal::from(tools.web_search_requests.unwrap_or_default());
             let rate = fees.search_context_size_medium.unwrap_or_default();
             let fee = rate.checked_mul(count).ok_or(CostError::Overflow)?;
-            *amount = amount.checked_add(fee).ok_or(CostError::Overflow)?;
+            amount = amount.checked_add(fee).ok_or(CostError::Overflow)?;
         }
     }
+    usage.cost = (amount > Decimal::ZERO).then_some(amount);
     Ok(())
 }

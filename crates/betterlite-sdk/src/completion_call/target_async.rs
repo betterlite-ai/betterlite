@@ -14,7 +14,7 @@ use crate::mcp_loop::enrich_prepared;
 use async_trait::async_trait;
 use betterlite_context::agentic_callback::AgenticCallback;
 use betterlite_core::api::chat_agentic_loop::fake_stream::FakeStreamPort;
-use betterlite_core::mock::chat::assembled_usage;
+use betterlite_core::mock::chat::assembled_usage as assemble;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_models::request_pricing::entry::build_custom_pricing_entry;
@@ -140,7 +140,7 @@ impl CallTarget for AsyncCompletionTarget<'_> {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        CompletionArgs::bounded(&request, self.inner.stream_bytes)
+        request::validate_mock(&request, self.inner.stream_bytes)
             .map_err(|error| self.async_error(&error, "", None))?;
         let encoded = serde_json::to_value(&request)
             .map_err(|error| self.async_error(&CompletionCallError::from(error), "", None))?;
@@ -276,19 +276,21 @@ fn supplied_chunk(state: &mut Wrap, raw: JsonValue, provider: &str, is_async: bo
 type Priced = Result<Option<records::Usage>, CompletionCallError>;
 async fn priced_usage(history: Vec<Chunk>, call: &MockCall, prompt: Option<i64>) -> Priced {
     let messages: Vec<_> = decode(to_value(&call.call.messages)?)?;
-    let tier = call.call.non_default_params.get("service_tier");
-    let requested: Option<String> = decode(to_value(tier)?)?;
+    let tier: Option<String> = decode(to_value(call.call.non_default_params.get("service_tier"))?)?;
     let provider = call.call.custom_llm_provider.as_deref().unwrap_or("openai");
-    let rates = build_custom_pricing_entry(provider, &call.call.kwargs, None);
+    let mut rates = build_custom_pricing_entry(provider, &call.call.kwargs, None);
+    if let Some(Json::Object(info)) = call.call.kwargs.get("model_info") {
+        rates.extend(build_custom_pricing_entry(provider, info, None));
+    }
     let mut jobs = JoinSet::new();
     jobs.spawn_blocking(move || {
         let catalog = CatalogStore::bundled();
-        let Some(mut usage) = assembled_usage(&history, (&messages, prompt), &catalog.load())
-        else {
+        let Some(mut usage) = assemble(&history, (&messages, prompt), &catalog.load()) else {
             return Ok(history.first().map(|_| calculate_total_usage(&history)));
         };
         if let (None, Some(first)) = (usage.cost, history.first()) {
-            let prices = (requested.as_deref(), decode(to_value(rates)?)?);
+            let tiers = decode(to_value(rates.get("tiered_pricing"))?)?;
+            let prices = (tier.as_deref(), decode(to_value(rates)?)?, tiers);
             request::price(&mut usage, first, catalog, prices)?;
         }
         Ok(Some(decode(to_value(usage)?)?))

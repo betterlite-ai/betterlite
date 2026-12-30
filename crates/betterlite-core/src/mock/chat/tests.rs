@@ -11,6 +11,7 @@ use betterlite_models::billed_tokens::BilledTokenError;
 use betterlite_models::cost_usage::CostUsage;
 use betterlite_models::price_lookup::PriceRecord;
 use betterlite_models::source::CatalogStore;
+use betterlite_models::tiered_pricing::Scalar;
 use betterlite_models::token_cost::error::TokenCostError;
 use betterlite_models::token_cost::prompt_overlap::PromptExtras;
 use betterlite_openai::chat::response::ChatUsage;
@@ -24,7 +25,7 @@ use rstest::rstest;
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
-use super::{Cost, DEFAULT_CONTENT, MAX_MOCK_CHOICES, assembled_usage, response, stream_cost};
+use super::{DEFAULT_CONTENT, MAX_MOCK_CHOICES, assembled_usage, response, stream_cost};
 use crate::cost::call_price::usage::UsageView;
 use crate::cost::completion::usage::pricing::pricing_usage;
 
@@ -42,13 +43,14 @@ fn catalog_cost(
     usage: &Usage,
     catalog: CatalogStore,
     tier: Option<&str>,
-) -> Cost {
+) -> Result<Decimal, BilledTokenError> {
     stream_cost(
         first,
         &reported_usage(usage),
         catalog,
-        (tier, PriceRecord::new()),
+        (tier, PriceRecord::new(), None),
     )
+    .map(|(amount, _)| amount)
 }
 
 #[rstest]
@@ -96,7 +98,7 @@ fn supplied_usage_counts_the_delta_with_reserved_input() {
     assert_eq!(usage.total_tokens, 49);
     assert_eq!(
         catalog_cost(&chunks[0], &usage, catalog, None).unwrap(),
-        Some(Decimal::new(175, 6))
+        Decimal::new(175, 6)
     );
 }
 
@@ -129,7 +131,7 @@ fn supplied_mock_uses_catalog_pricing(
     .unwrap();
     assert_eq!(
         catalog_cost(&first, &usage, catalog, None).unwrap(),
-        Some(expected)
+        expected
     );
 }
 
@@ -188,7 +190,7 @@ fn requested_provider_and_tier(
     let usage = serde_json::from_str(r#"{"prompt_tokens":100,"completion_tokens":1}"#).unwrap();
     assert_eq!(
         catalog_cost(&first, &usage, catalog, tier).unwrap(),
-        Some(expected)
+        expected
     );
 }
 
@@ -221,11 +223,11 @@ fn supplied_mixed_output_costs(
     .unwrap();
     let catalog = CatalogStore::bundled();
     let price = catalog_cost(&first, &usage, catalog, None).unwrap();
-    assert_eq!(price, Some(expected));
+    assert_eq!(price, expected);
 }
 
 #[test]
-fn zero_catalog_cost_is_omitted() {
+fn zero_token_subtotal_survives_for_tool_billing() {
     let chunks: Vec<StreamChunk> = serde_json::from_str(
         r#"[{"id":"sample","model":"codestral/codestral-latest",
             "choices":[{"index":0,"delta":{"content":"hi"}}]}]"#,
@@ -236,8 +238,49 @@ fn zero_catalog_cost_is_omitted() {
     assert_eq!(usage.prompt_tokens, 8);
     assert_eq!(
         catalog_cost(&chunks[0], &usage, catalog, None).unwrap(),
-        None
+        Decimal::ZERO
     );
+}
+
+#[rstest]
+#[case::input("input_cost_per_second")]
+#[case::output("output_cost_per_second")]
+#[case::both("cost_per_second")]
+fn timed_registration_applies_custom_token_costs(#[case] time_key: &str) {
+    let first = serde_json::from_str(r#"{"model":"gpt-4o"}"#).unwrap();
+    let usage = serde_json::from_str(r#"{"prompt_tokens":8,"completion_tokens":1}"#).unwrap();
+    let rates = serde_json::from_str(&format!(
+        r#"{{"input_cost_per_token":0.1,"{time_key}":0.5}}"#,
+    ))
+    .unwrap();
+    let (price, _) = stream_cost(
+        &first,
+        &reported_usage(&usage),
+        CatalogStore::bundled(),
+        (None, rates, None),
+    )
+    .unwrap();
+    assert_eq!(price, Decimal::new(80_001, 5));
+}
+
+#[test]
+fn supplied_model_selects_the_provider_price_entry() {
+    let first = serde_json::from_str(
+        r#"{"model":"claude-sonnet-4-5","hidden_params":{
+            "custom_llm_provider":"anthropic","provider_response_model":"claude-sonnet-4-6"
+        }}"#,
+    )
+    .unwrap();
+    let usage = serde_json::from_str(r#"{"prompt_tokens":100,"completion_tokens":1}"#).unwrap();
+    let (subtotal, prices) = stream_cost(
+        &first,
+        &reported_usage(&usage),
+        CatalogStore::bundled(),
+        (None, PriceRecord::new(), None),
+    )
+    .unwrap();
+    assert_eq!(subtotal, Decimal::new(315, 6));
+    assert!(matches!(prices.get("key"), Some(Scalar::Text(key)) if key == "claude-sonnet-4-6"));
 }
 
 #[test]

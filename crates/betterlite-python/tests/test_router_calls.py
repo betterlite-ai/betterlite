@@ -405,6 +405,73 @@ def test_streams_reasoning_counts(total: int, reported: int | None, expected: in
         assert details["text_tokens"] == total - expected
 
 
+@pytest.mark.parametrize(
+    ("reported", "usage", "price"),
+    [
+        (
+            "claude-sonnet-4-6",
+            {"prompt_tokens": 100, "completion_tokens": 1, "inference_geo": "us"},
+            0.0003465,
+        ),
+        (
+            None,
+            {
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+                "server_tool_use": {"web_search_requests": 1},
+            },
+            0.01,
+        ),
+        (None, {"server_tool_use": {"web_search_requests": 1}, "cost": 0.25}, 0.25),
+    ],
+)
+def test_streams_billed_model(
+    reported: str | None, usage: dict[str, JsonValue], price: float,
+) -> None:
+    model = "anthropic/claude-sonnet-4-5"
+    choices: list[JsonValue] = [{"delta": {}, "finish_reason": "length"}]
+    mock = ModelResponseStream(model=reported, choices=choices, usage=usage)
+    for finish, closing in mock_sequences(mock, {"include_usage": True}, model=model):
+        assert finish.choices[0].finish_reason == "length"
+        billed = JSON_OBJECT.validate_python(closing.model_dump()["usage"])
+        assert billed["cost"] == pytest.approx(price)
+
+
+def test_streams_custom_tier() -> None:
+    tiers: list[JsonValue] = [
+        {"range": [0, 100], "input_cost_per_token": 0.5, "output_cost_per_token": 0.7},
+    ]
+    choices: list[JsonValue] = [{"delta": {"content": "hi"}}]
+    mock = ModelResponseStream(choices=choices)
+    options: dict[str, JsonValue] = {"include_usage": True}
+    response = completion(
+        STREAM_MODEL, PROMPT, stream=True, mock_response=mock, stream_options=options,
+        input_cost_per_token=0.1, output_cost_per_token=0.2, tiered_pricing=tiers,
+    )
+    closing = list(stream_response(response))[-1]
+    counts = JSON_OBJECT.validate_python(closing.model_dump()["usage"])
+    assert [counts["prompt_tokens"], counts["completion_tokens"]] == [8, 1]
+    assert counts["cost"] == pytest.approx(4.7)
+
+
+def test_streams_deployment_rates(live: Live) -> None:
+    entry = deployment(CHAT, STREAM_MODEL, live.chat_url, GOOD_KEY)
+    entry["model_info"] = {"id": "east", "input_cost_per_token": 0.1, "output_cost_per_token": 0.2}
+    router = Router(model_list=[entry], num_retries=0)
+    choices: list[JsonValue] = [{"delta": {"content": "hi"}}]
+    mock = ModelResponseStream(model="custom", choices=choices)
+    options: dict[str, JsonValue] = {"include_usage": True}
+    sync = router.completion(CHAT, PROMPT, stream=True, mock_response=mock, stream_options=options)
+    call = router.acompletion(CHAT, PROMPT, stream=True, mock_response=mock, stream_options=options)
+    synchronous: list[ModelResponseStream] = []
+    for item in stream_of(sync):
+        record_mock_chunk(synchronous, item)
+    for chunks in (synchronous, asyncio.run(read_async_mock_stream(call))):
+        assert hidden(chunks[0], "model_id") == "east"
+        billed = JSON_OBJECT.validate_python(chunks[-1].model_dump()["usage"])
+        assert billed["cost"] == pytest.approx(1.0)
+
+
 class OversizedMock(ModelResponseStream):
     @override
     def model_dump(self, **kwargs: Unpack[DumpOptions]) -> dict[str, JsonValue]:

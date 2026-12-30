@@ -449,10 +449,8 @@ fn pricing_error_keeps_its_source() {
 }
 
 #[rstest]
-#[case::sync(true)]
-#[case::asynchronous(false)]
 #[tokio::test]
-async fn supplied_finish_has_final_hidden_cost(#[case] sync: bool) {
+async fn supplied_finish_has_final_hidden_cost(#[values(true, false)] sync: bool) {
     let harness = Harness::new();
     let call = supplied_request(json(
         r#"{
@@ -479,10 +477,8 @@ async fn supplied_finish_has_final_hidden_cost(#[case] sync: bool) {
 }
 
 #[rstest]
-#[case::sync(true)]
-#[case::asynchronous(false)]
 #[tokio::test]
-async fn empty_delta_still_closes_without_usage(#[case] sync: bool) {
+async fn empty_delta_still_closes_without_usage(#[values(true, false)] sync: bool) {
     let harness = Harness::new();
     let mut call = supplied_request(json(r#"{"id":"sample","choices":[{"delta":{}}]}"#));
     include_usage(&mut call);
@@ -554,11 +550,25 @@ async fn usage_alone_is_suppressed_until_the_end() {
 }
 
 #[rstest]
-#[case::catalog(false, 175, 6)]
-#[case::custom(true, 56, 1)]
+#[case::catalog("{}", 175, 6)]
+#[case::input_only(r#"{"input_cost_per_token":0.1}"#, 175, 6)]
+#[case::output_only(r#"{"output_cost_per_token":0.2}"#, 175, 6)]
+#[case::info(
+    r#"{"model_info":{"input_cost_per_token":1,"output_cost_per_token":2}}"#,
+    56,
+    0
+)]
+#[case::custom(r#"{"input_cost_per_token":0.1,"output_cost_per_token":0.2}"#, 56, 1)]
+#[case::timed(r#"{"cost_per_second":0.5,"input_cost_per_token":0.1}"#, 420_007, 5)]
+#[case::tier(
+    r#"{"input_cost_per_token":0.1,"output_cost_per_token":0.2,
+    "tiered_pricing":[{"range":[0,100],"input_cost_per_token":0.5,"output_cost_per_token":0.7}]}"#,
+    259,
+    1
+)]
 #[tokio::test]
 async fn admission_count_prices_the_supplied_delta(
-    #[case] custom: bool,
+    #[case] rates: &str,
     #[case] amount: i64,
     #[case] scale: u32,
 ) {
@@ -568,10 +578,7 @@ async fn admission_count_prices_the_supplied_delta(
     include_usage(&mut call);
     let reservation = json(r#"{"user_api_key_budget_reservation":{"input_tokens":42}}"#);
     call.insert("metadata".to_owned(), reservation);
-    if custom {
-        call.insert("input_cost_per_token".to_owned(), json("0.1"));
-        call.insert("output_cost_per_token".to_owned(), json("0.2"));
-    }
+    call.extend(request(rates));
     let chunks = mock_chunks(harness.target().call(call, None).await.unwrap());
     let usage = chunks[2].usage.as_ref().unwrap();
     assert_eq!(usage.prompt_tokens, 42);
@@ -620,10 +627,8 @@ async fn mock_without_id_uses_target_ids() {
 }
 
 #[rstest]
-#[case::sync(true)]
-#[case::asynchronous(false)]
 #[tokio::test]
-async fn usage_rebuilds_the_delta_with_provider(#[case] sync: bool) {
+async fn usage_rebuilds_the_delta_with_provider(#[values(true, false)] sync: bool) {
     let mut harness = Harness::new();
     harness.metadata = FakeMetadata::resolving("claude-3-5-sonnet-20241022");
     harness.metadata.resolved_provider = Some("anthropic");
@@ -721,10 +726,8 @@ async fn supplied_reasoning_follows_the_merge_setting() {
 }
 
 #[rstest]
-#[case::sync(true)]
-#[case::asynchronous(false)]
 #[tokio::test]
-async fn supplied_chunk_byte_limit_is_inclusive(#[case] sync: bool) {
+async fn supplied_chunk_byte_limit_is_inclusive(#[values(true, false)] sync: bool) {
     let mut harness = Harness::new();
     let chunk = json(
         r#"{"id":"sample","object":"chat.completion.chunk","choices":[{"delta":{"content":"hello"}}]}"#,
@@ -749,10 +752,8 @@ fn many_choices(count: usize) -> RequestMap {
 }
 
 #[rstest]
-#[case::sync(true)]
-#[case::asynchronous(false)]
 #[tokio::test]
-async fn supplied_chunk_choice_limit_is_inclusive(#[case] sync: bool) {
+async fn supplied_chunk_choice_limit_is_inclusive(#[values(true, false)] sync: bool) {
     let harness = Harness::new();
     let accepted = call_mock(&harness, many_choices(128), sync).await.unwrap();
     let chunks = mock_chunks(accepted);
@@ -808,10 +809,8 @@ async fn mapping_mock_returns_the_finished_mapping() {
 }
 
 #[rstest]
-#[case::sync(true)]
-#[case::asynchronous(false)]
 #[tokio::test]
-async fn nonstream_mapping_uses_the_mock_decoder(#[case] sync: bool) {
+async fn nonstream_mapping_uses_the_mock_decoder(#[values(true, false)] sync: bool) {
     let mut harness = Harness::new();
     harness.stream_bytes = 1;
     let call = request(

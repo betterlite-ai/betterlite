@@ -14,12 +14,13 @@ use betterlite_models::price_lookup::{PriceLookup as _, PriceRecord};
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::source::{CatalogSnapshot as Catalog, CatalogStore as Store};
+use betterlite_models::tiered_pricing::Tier;
 use betterlite_models::token_cost::{GenericCostRequest, generic_cost_per_token};
 use betterlite_openai::chat::response::{
     AssistantMessage, ChatChoice, ChatResponse, ChatUsage, MessageProviderFields,
 };
 use betterlite_openai::chat::{FunctionCall, ToolCall, choice_finish_reason};
-use betterlite_streaming::collected_assembly::assemble_collected;
+use betterlite_streaming::collected_assembly::assemble_collected as assemble;
 use betterlite_streaming::collected_assembly::counter::{CollectedCounter, count_messages};
 use betterlite_streaming::stream_chunk_shaping::records::{JsonValue, StreamChunk as Chunk};
 use betterlite_streaming::stream_usage_assembly::wire::Usage;
@@ -31,7 +32,6 @@ use betterlite_tokenizer::selection::openai_tokenizer_encoding_name;
 use chrono::DateTime;
 use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
-use rust_decimal::Decimal;
 use serde_json::{from_value, to_value};
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -62,8 +62,8 @@ fn mock_prices(store: Store) -> CatalogLookup {
     };
     CatalogLookup::live(Arc::new(store), settings)
 }
-type Cost = Result<Option<Decimal>, BilledTokenError>;
-pub type Rates<'tier> = (Option<&'tier str>, PriceRecord);
+type Cost = Result<(rust_decimal::Decimal, PriceRecord), BilledTokenError>;
+pub type Rates<'tier> = (Option<&'tier str>, PriceRecord, Option<Vec<Tier>>);
 pub fn stream_cost(first: &Chunk, view: &UsageView, store: Store, rates: Rates<'_>) -> Cost {
     let field = |key: &str| first.hidden_params.get(key).and_then(JsonValue::as_str);
     let provider = field("custom_llm_provider");
@@ -72,7 +72,13 @@ pub fn stream_cost(first: &Chunk, view: &UsageView, store: Store, rates: Rates<'
     let lookup = |model: &str| prices.effective_priced_model(model, provider);
     let resolved = reported.and_then(lookup).or_else(|| lookup(&first.model));
     let mut pricing = resolved.unwrap_or_default();
-    pricing.record.extend(rates.1);
+    let has = |key: &str| rates.1.contains_key(key);
+    let tokens = has("input_cost_per_token") && has("output_cost_per_token");
+    let seconds = has("input_cost_per_second") || has("output_cost_per_second");
+    if tokens || seconds || has("cost_per_second") {
+        pricing.record.extend(rates.1);
+        pricing.tiered_pricing = rates.2.unwrap_or(pricing.tiered_pricing);
+    }
     let served = first.extra.get("service_tier").and_then(JsonValue::as_str);
     let billable = resolve_billable_service_tier(rates.0, served);
     let request = GenericCostRequest {
@@ -88,13 +94,11 @@ pub fn stream_cost(first: &Chunk, view: &UsageView, store: Store, rates: Rates<'
     };
     let cost = generic_cost_per_token(&request, &prices, &TimeZoneDatabase::none())?;
     let total = cost.prompt_cost.checked_add(cost.completion_cost);
-    let amount = total.ok_or(BilledTokenError::Overflow)?;
-    Ok((amount > Decimal::ZERO).then_some(amount))
+    Ok((total.ok_or(BilledTokenError::Overflow)?, pricing.record))
 }
 pub type Prompt<'messages> = (&'messages [Message], Option<i64>);
 #[must_use]
 pub fn assembled_usage(chunks: &[Chunk], input: Prompt<'_>, catalog: &Catalog) -> Option<Usage> {
-    let (messages, reserved) = input;
     let first = chunks.first()?;
     let text_model = first.usage.as_ref().map_or(first.model.as_str(), |_| "");
     let encoding = openai_tokenizer_encoding_name(text_model, &catalog.catalog);
@@ -103,8 +107,7 @@ pub fn assembled_usage(chunks: &[Chunk], input: Prompt<'_>, catalog: &Catalog) -
     let counter = CollectedCounter { engine };
     let mut projected: Vec<records::Chunk> = to_value(chunks).and_then(from_value).ok()?;
     projected.first_mut()?.hidden_params = Some(JsonValue::Object(first.hidden_params.clone()));
-    let Response::Chat(chat) = assemble_collected(&projected, &counter, first.created).ok()??
-    else {
+    let Response::Chat(chat) = assemble(&projected, &counter, first.created).ok()?? else {
         return None;
     };
     let mut usage = chat.usage;
@@ -116,9 +119,9 @@ pub fn assembled_usage(chunks: &[Chunk], input: Prompt<'_>, catalog: &Catalog) -
             details.reasoning_tokens = Some(reasoning);
             usage.completion_tokens = details.text_tokens?.checked_add(reasoning)?;
         }
-        usage.prompt_tokens = reserved
-            .or_else(|| count_messages(&counter, &first.model, Some(messages)).ok())
-            .unwrap_or_default();
+        usage.prompt_tokens = input.1.unwrap_or_else(|| {
+            count_messages(&counter, &first.model, Some(input.0)).unwrap_or_default()
+        });
         usage.total_tokens = usage.prompt_tokens.checked_add(usage.completion_tokens)?;
     }
     Some(usage)
