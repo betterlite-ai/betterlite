@@ -217,6 +217,7 @@ impl Tables {
 }
 
 type PatternRows = Vec<(Candidate, Option<Spec>)>;
+type Screened = Result<Vec<Spec>, LookupError>;
 
 struct EmbeddingView<'router> {
     source: CatalogView<'router>,
@@ -244,8 +245,8 @@ impl CandidateView for EmbeddingView<'_> {
     fn filter_access_groups(&self, _: &str, deployments: Vec<Spec>, _: Option<&str>) -> Vec<Spec> {
         deployments
     }
-    fn filter_reserved(&self, rows: Vec<Spec>, _: Option<&str>) -> Result<Vec<Spec>, LookupError> {
-        Ok(rows)
+    fn filter_reserved(&self, deployments: Vec<Spec>, _: Option<&str>) -> Screened {
+        Ok(deployments)
     }
     fn default_fallback(&self) -> Option<String> {
         let configured = || first_default_fallback(&self.source.0.settings.fallbacks);
@@ -254,11 +255,10 @@ impl CandidateView for EmbeddingView<'_> {
     }
     fn inferred_provider(&self, model: &str) -> Option<String> {
         // The resolver asks for inference only at the pattern stage. Pin its registrations before a cost reload.
-        let (router, catalog, _) = self.source;
-        let provider = (router.inferred)(model);
+        let provider = (self.source.0.inferred)(model);
         let rows = |index: &PatternCatalog| index.get_pattern_rows(model, provider.as_deref());
-        let matched = rows(&catalog.pattern_router).or_else(|| {
-            let team = catalog.team_pattern_routers.get(self.team?)?;
+        let matched = rows(&self.source.1.pattern_router).or_else(|| {
+            let team = self.source.1.team_pattern_routers.get(self.team?)?;
             rows(&team.router)
         });
         self.patterns.set(matched);
