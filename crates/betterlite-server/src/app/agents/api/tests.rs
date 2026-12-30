@@ -773,24 +773,37 @@ async fn store_model_in_db_the_file_turns_on_after_startup_sends_the_save_to_the
 #[tokio::test]
 async fn a_null_settings_section_saves_as_an_empty_mapping() {
     let (fixture, pool) = database().await;
-    let state = gateway_state("", Some(pool.clone()));
-    point_config(&state, PathBuf::from("proxy.yaml"), true).await;
-    let nulls: ConfigMap = serde_json::from_str(
-        r#"{"litellm_settings":null,"general_settings":null,"router_settings":null}"#,
-    )
-    .unwrap();
+    let stored = r#"{"litellm_settings":null,"general_settings":null,"router_settings":null}"#;
+    let nulls: ConfigMap = serde_json::from_str(stored).unwrap();
     let loaded = ConfigWithBaseline::with_baseline(nulls.clone(), nulls);
     let edit = database_edit(loaded, &names(&["agent-1"])).unwrap();
     let empty: JsonValue = serde_json::from_str("{}").unwrap();
-    let baseline = edit.baseline.clone().unwrap();
+    let baseline = edit.baseline.unwrap();
     for section in ["litellm_settings", "general_settings", "router_settings"] {
         assert_eq!(baseline[section], empty);
     }
     assert_eq!(edit.values["general_settings"], empty);
     assert_eq!(edit.values["router_settings"], empty);
-    let policy = state.settings.policy.as_ref();
-    ConfigSaver::save_config(policy, edit).await.unwrap();
-    let live = policy.store.state.config.lock().await.snapshot();
+    // the same null sections through the route's writer: reload, edit, then the database save
+    let cleared = Reload {
+        yaml: "{}",
+        general: "{}",
+        stored,
+    };
+    let state = reloading_state(pool.clone(), cleared).await;
+    writer_over(&state)
+        .save_public_groups(&names(&["agent-1"]))
+        .await
+        .unwrap();
+    let live = state
+        .settings
+        .policy
+        .store
+        .state
+        .config
+        .lock()
+        .await
+        .snapshot();
     assert_eq!(
         live["litellm_settings"]["public_agent_groups"][0],
         "agent-1"
