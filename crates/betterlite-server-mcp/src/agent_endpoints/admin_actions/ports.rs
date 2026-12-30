@@ -13,6 +13,7 @@ use betterlite_core::agents::kill_switch::ApiKeyHeader;
 use betterlite_core::agents::{
     AgentKillSwitchAuth, AgentKillSwitchConfig, AgentKillSwitchMethod, AgentKillSwitchResult,
 };
+use serde_json::value::RawValue;
 use thiserror::Error;
 
 use betterlite_server_base::audit_events::record::AuditLogRecord;
@@ -116,25 +117,33 @@ impl AgentRegistryLookup for AgentRegistry {
 
 // the registry keeps betterlite_auth's copy of the switch; the credentials move over as SecretString clones
 fn core_kill_switch(policy: &PolicyKillSwitch) -> Result<AgentKillSwitchConfig, serde_json::Error> {
-    let body = match policy.body.as_ref() {
-        Some(fields) => Some(
-            fields
-                .iter()
-                .map(|(key, raw)| {
-                    serde_json::from_str::<AgentJson>(raw.get()).map(|value| (key.clone(), value))
-                })
-                .collect::<Result<BTreeMap<String, AgentJson>, serde_json::Error>>()?,
-        ),
-        None => None,
-    };
-    Ok(AgentKillSwitchConfig {
-        url: serde_json::from_value(serde_json::to_value(&policy.url)?)?,
-        method: core_method(&policy.method),
-        headers: policy.headers.clone(),
-        query_params: policy.query_params.clone(),
+    // destructured, so a field added to either copy fails the build here instead of being dropped
+    let PolicyKillSwitch {
+        url,
+        method,
+        headers,
+        query_params,
         body,
-        auth: policy.auth.as_ref().map(core_auth).transpose()?,
+        auth,
+    } = policy;
+    let address = serde_json::to_value(url)?;
+    Ok(AgentKillSwitchConfig {
+        url: serde_json::from_value(address)?,
+        method: core_method(method),
+        headers: headers.clone(),
+        query_params: query_params.clone(),
+        body: body.as_ref().map(core_body).transpose()?,
+        auth: auth.as_ref().map(core_auth).transpose()?,
     })
+}
+
+fn core_body(
+    fields: &BTreeMap<String, Box<RawValue>>,
+) -> Result<BTreeMap<String, AgentJson>, serde_json::Error> {
+    fields
+        .iter()
+        .map(|(key, raw)| serde_json::from_str(raw.get()).map(|value| (key.clone(), value)))
+        .collect()
 }
 
 fn core_auth(auth: &PolicyAuth) -> Result<AgentKillSwitchAuth, serde_json::Error> {
