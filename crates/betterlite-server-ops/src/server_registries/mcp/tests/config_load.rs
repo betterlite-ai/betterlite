@@ -589,6 +589,38 @@ async fn ready_spec_precedes_next_fetch() {
 }
 
 #[tokio::test]
+async fn queued_writer_keeps_ready_spec() {
+    let mut live = registry(&config());
+    live.parts.spec_fetcher.validation = false;
+    let mut tasks = JoinSet::new();
+    let first = delayed_document(&mut tasks, Document::OpenApi).await;
+    let second = delayed_document(&mut tasks, Document::OpenApi).await;
+    let (writer, _) = upstream(&mut tasks, "writer").await;
+    let (archive, docs) = (&first.url, &second.url);
+    let servers = serde_json::from_str(&format!(r#"{{
+        "archive":{{"server_id":"writer","transport":"http","url":"{writer}","spec_path":"{archive}"}},
+        "docs":{{"server_id":"reader","transport":"http","url":"https://docs.test","spec_path":"{docs}"}}
+    }}"#)).unwrap();
+    let contention = async {
+        first.started.notified().await;
+        let reading = live.servers.read().await;
+        first.resume.notify_one();
+        // The docs install queues behind this reader, then an admin write queues behind the install.
+        sleep(Duration::from_millis(100)).await;
+        let admin = async { drop(live.servers.write().await) };
+        let release = async move { drop(reading) };
+        tokio::join!(admin, release);
+        second.started.notified().await;
+        assert_routes(&live, "writer", "archive", "read").await;
+        assert_eq!(invoke(&live, "archive-read").await, "writer");
+        second.resume.notify_one();
+    };
+    run_overlapping(&live, &servers, contention).await.unwrap();
+    assert_routes(&live, "reader", "docs", "read").await;
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
 async fn later_error_keeps_owned_tools() {
     let live = registry(&config());
     let mut existing = server_row("https://database.test/mcp");

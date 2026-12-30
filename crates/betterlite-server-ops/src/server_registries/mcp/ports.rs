@@ -92,12 +92,10 @@ impl CacheInvalidator for DiscoveryInvalidator {
 }
 
 impl ServerDefinitionCaches for ConfigLoad<'_> {
-    fn invalidate(&self, server_id: &str) {
+    fn invalidate(&self, held: &ServerRegistry, server_id: &str) {
         let live = self.live;
-        // Publish completed specs before the next fetch, leaving them staged if a writer holds the registry.
-        if let Ok(held) = live.servers.try_read() {
-            self.publish(&held, None);
-        }
+        // Completed specs go live before the next fetch.
+        self.publish(held, None);
         live.parts.invalidator.invalidate_server(server_id);
         let mut batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(origin) = batch.origins.next() else {
@@ -127,7 +125,7 @@ pub(super) fn prime_accepted(load: &ConfigLoad<'_>, held: &ServerRegistry) {
         if let Some(current) = revisions.get(id)
             && Arc::ptr_eq(current, origin)
             && let Some(server) = origin.installed(held, id)
-            && served.iter().any(|live| ptr::eq(*live, server))
+            && served.iter().any(|live| ptr::addr_eq(*live, server))
         {
             drop(load.live.slots.prime_one(server));
         }

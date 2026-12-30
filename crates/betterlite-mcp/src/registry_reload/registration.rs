@@ -20,6 +20,7 @@ use crate::config_loader::ports::{
 use crate::discovery_slots::clock::Clock;
 use crate::oauth_discovery::fetch::MetadataFetcher;
 use crate::openapi_tools::tool::OpenApiToolConfig;
+use crate::registry::servers::ServerRegistry;
 use crate::registry::tool_owner::ToolOwners;
 use crate::server_build::{Decryptor, DeferredSlots, ServerBuilder, StdioPolicy};
 use crate::server_record::{MCPServer, SecretCredential};
@@ -63,7 +64,7 @@ where
 {
     // only the config load path invalidates through the loader; the reload invalidates in publish
     #[cfg_attr(test, mutants::skip)]
-    fn invalidate(&self, server_id: &str) {
+    fn invalidate(&self, _: &ServerRegistry, server_id: &str) {
         self.inner.invalidate_server(server_id);
     }
 }

@@ -256,7 +256,7 @@ impl FakeCaches {
 }
 
 impl ServerDefinitionCaches for FakeCaches {
-    fn invalidate(&self, server_id: &str) {
+    fn invalidate(&self, _: &ServerRegistry, server_id: &str) {
         self.invalidated.lock().unwrap().push(server_id.to_owned());
     }
 }

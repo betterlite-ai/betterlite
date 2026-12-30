@@ -4,6 +4,7 @@ use betterlite_prompts::arguments::json::Object;
 
 use crate::dcr_hydration::{DcrClientStore, DcrHydration};
 use crate::openapi_tools::tool::OpenApiToolConfig;
+use crate::registry::servers::ServerRegistry;
 use crate::server_record::MCPServer;
 
 pub trait DcrHydrator: Send + Sync {
@@ -36,5 +37,6 @@ pub trait InstructionsCache: Send + Sync {
 }
 
 pub trait ServerDefinitionCaches: Send + Sync {
-    fn invalidate(&self, server_id: &str);
+    // Runs under the registry write guard, after the definition is installed and before readers see it.
+    fn invalidate(&self, held: &ServerRegistry, server_id: &str);
 }

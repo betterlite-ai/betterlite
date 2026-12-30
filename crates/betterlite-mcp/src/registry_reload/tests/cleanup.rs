@@ -512,6 +512,9 @@ struct ConfigStage {
     transport: Arc<ProxiedTransport>,
     staged: Mutex<StagedTools>,
     rival: Mutex<Rival>,
+    watched: Option<SharedRegistry>,
+    // The URL each invalidation saw, and whether a reader could get in at that moment.
+    seen: Mutex<Vec<(Option<String>, bool)>>,
 }
 
 impl ConfigStage {
@@ -520,6 +523,8 @@ impl ConfigStage {
             transport: Arc::new(ProxiedTransport(Arc::new(test_client()))),
             staged: Mutex::default(),
             rival: Mutex::new(rival),
+            watched: None,
+            seen: Mutex::default(),
         }
     }
 }
@@ -561,7 +566,11 @@ impl OpenApiToolSink for ConfigStage {
 }
 
 impl ServerDefinitionCaches for ConfigStage {
-    fn invalidate(&self, server_id: &str) {
+    fn invalidate(&self, held: &ServerRegistry, server_id: &str) {
+        let url = held.config_servers[server_id].fields.url.clone();
+        let watched = self.watched.as_ref();
+        let readable = watched.is_some_and(|registry| registry.try_read().is_ok());
+        self.seen.lock().unwrap().push((url, readable));
         let mut staged = self.staged.lock().unwrap();
         staged.insert(server_id.to_owned(), ServerTools::new());
     }
@@ -819,6 +828,20 @@ const OAUTH_DOCS: &str = r#"{"docs":{"server_id":"docs-id","transport":"http","u
 async fn probed_urls(fixture: &Fixture) -> Vec<String> {
     sleep(Duration::from_millis(100)).await;
     fixture.fetcher.calls()
+}
+
+#[tokio::test]
+async fn config_invalidates_before_readers() {
+    let fixture = test_fixture();
+    let old =
+        r#"{"server_id":"docs-id","name":"docs","transport":"http","url":"https://old.test"}"#;
+    fixture.put_config_server(server(old)).await;
+    let mut stage = ConfigStage::new(None);
+    stage.watched = Some(Arc::clone(&fixture.registry));
+    let source = r#"{"docs":{"server_id":"docs-id","transport":"http","url":"https://new.test"}}"#;
+    load_stage(&fixture, &stage, source).await.unwrap();
+    let seen = stage.seen.into_inner().unwrap();
+    assert_eq!(seen, [(Some("https://new.test".to_owned()), false)]);
 }
 
 // The caller primes discovery once the whole load is published.

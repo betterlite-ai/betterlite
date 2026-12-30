@@ -228,10 +228,8 @@ where
         }
         warn_delegate_auth(&server, "config", &self.builder.prefixes);
         warn_id_jag_gap(&server, self.id_jag_gap, &self.builder.prefixes);
-        // Invalidation runs once the install can't fail, in install order, while readers may still publish.
-        let reading = held.downgrade();
-        self.caches.invalidate(&server.fields.server_id);
-        drop(reading);
+        self.caches.invalidate(&held, &server.fields.server_id);
+        drop(held);
         Ok(server)
     }
 
