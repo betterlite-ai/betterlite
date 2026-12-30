@@ -38,23 +38,18 @@ def _alias_target(item: str | RouterModelGroupAliasItem) -> str:
             return item["model"]
 
 
-def _virtual_rows(
-    concrete: _Sources, groups: list[RoutingGroup], aliases: _Aliases,
-) -> _Sources:
+def _virtual_rows(concrete: _Sources, groups: list[RoutingGroup], aliases: _Aliases) -> _Sources:
     # Group members only ever name concrete deployments, even when another group has that name.
-    group_rows = {
+    virtual = {
         group.group_name: [
             row for member in group.models if member in concrete for row in concrete[member]
         ]
         for group in groups if group.group_name not in concrete and group.group_name not in aliases
     }
-    virtual = group_rows.copy()
+    targets = concrete | virtual
     for alias, item in aliases.items():
-        target = _alias_target(item)
-        if target in concrete:
-            virtual[alias] = concrete[target]
-        elif target in group_rows:
-            virtual[alias] = group_rows[target]
+        if (target := _alias_target(item)) in targets:
+            virtual[alias] = targets[target]
     return virtual
 
 
@@ -67,9 +62,7 @@ def _rank(pattern: str) -> tuple[int, int]:
 def _team(row: CatalogRow) -> tuple[str, str] | None:
     info = row["model_info"]
     team, public = info.get("team_id"), info.get("team_public_model_name")
-    if team is None or public is None:
-        return None
-    return str(team), str(public)
+    return None if team is None or public is None else (str(team), str(public))
 
 
 def _winning_rows(index: PatternIndex, name: str) -> list[CatalogRow]:
@@ -97,6 +90,10 @@ def _restore(rows: _Rows, sources: list[CatalogRow]) -> None:
         if "access_groups" not in JSON_OBJECT.validate_python(row["model_info"]):
             info.pop("access_groups", None)
         row["model_info"] = info
+        # JSON turns session tag tuples into lists even when the lookup only rewrites the model.
+        if (tags := source["litellm_params"].get("aws_session_tags")) is not None:
+            params = JSON_OBJECT.validate_python(row["litellm_params"])
+            row["litellm_params"] = {**params, "aws_session_tags": deepcopy(tags)}
 
 
 class RouterDeployments:
@@ -117,11 +114,11 @@ class RouterDeployments:
     def _index_rows(self, rows: list[CatalogRow]) -> None:
         names: dict[str, list[int]] = {}
         teams: dict[tuple[str, str], list[int]] = {}
-        for i, row in enumerate(rows):
+        for position, row in enumerate(rows):
             if name := row["model_name"]:
-                names.setdefault(name, []).append(i)
+                names.setdefault(name, []).append(position)
             if (key := _team(row)) is not None:
-                teams.setdefault(key, []).append(i)
+                teams.setdefault(key, []).append(position)
         self.model_name_to_deployment_indices = names
         self.team_model_to_deployment_indices = teams
         self.team_public_model_names = frozenset(name for _, name in teams)
@@ -168,6 +165,10 @@ class RouterDeployments:
             info = submitted.model_info.model_dump(mode="json", exclude_none=True)
             self._retained |= info != row["model_info"]
             row["model_info"] = info
+            params = submitted.litellm_params
+            if params.aws_session_tags is not None:
+                row["litellm_params"].update(params.model_dump(include={"aws_session_tags"}))
+                self._retained = True
             changed = Deployment.model_validate(row)
             ids[key] = len(retained)
             retained.append(row)
@@ -184,7 +185,7 @@ class RouterDeployments:
             self._retained = False
             self._index_rows(rows)
             self.model_id_to_deployment_index_map = {
-                str(row["model_info"]["id"]): i for i, row in enumerate(rows)
+                str(row["model_info"]["id"]): position for position, row in enumerate(rows)
             }
             self.pattern_router, self.team_pattern_routers = PatternIndex(), {}
             for row in rows:
@@ -206,17 +207,17 @@ class RouterDeployments:
     def upsert_deployment(self, deployment: Deployment) -> Deployment | None:
         key = deployment.model_info.id
         previous = self.get_deployment(key) if key is not None else None
-        same_target = (
+        if (
             previous is not None
             and previous.model_name == deployment.model_name
             and previous.litellm_params == deployment.litellm_params
-        )
-        if previous is not None and same_target and previous.model_info == deployment.model_info:
+            and previous.model_info == deployment.model_info
+        ):
             return None
         payload = deployment.model_dump_json(exclude_none=True)
         with native_errors():
             changed = self._edited(self._catalog.upsert_deployment(payload), deployment)
-            if changed is None and same_target:
+            if changed is None and previous is not None:
                 # Changes visible only in Python still move the deployment to the end.
                 self._catalog.delete_deployment(json.dumps(key))
                 return self._edited(self._catalog.add_deployment(payload), deployment)
@@ -233,7 +234,7 @@ class RouterDeployments:
     ) -> list[CatalogRow]:
         teams = self.team_model_to_deployment_indices
         indices = teams.get((team, name)) if team is not None else None
-        public: list[CatalogRow] = [] if indices is None else [self.model_list[i] for i in indices]
+        public: list[CatalogRow] = [self.model_list[index] for index in indices] if indices else []
         if not public and name in concrete:
             public = [
                 row for row in concrete[name]
@@ -252,7 +253,7 @@ class RouterDeployments:
         self, rows: _Rows, aliases: _Aliases, name: str | None, team: str | None,
     ) -> None:
         concrete = {
-            key: [self.model_list[i] for i in indices]
+            key: [self.model_list[index] for index in indices]
             for key, indices in self.model_name_to_deployment_indices.items()
         }
         settings_view = JSON_OBJECT.validate_json(self._snapshot())
@@ -270,9 +271,7 @@ class RouterDeployments:
         for key, items in displayed.items():
             _restore(items, virtual[key])
 
-    def get_model_list(
-        self, model_name: str | None = None, team_id: str | None = None,
-    ) -> _Rows:
+    def get_model_list(self, model_name: str | None = None, team_id: str | None = None) -> _Rows:
         with native_errors():
             aliases = self._sync_aliases()
             data = self._catalog.model_list(json.dumps(model_name), json.dumps(team_id))
