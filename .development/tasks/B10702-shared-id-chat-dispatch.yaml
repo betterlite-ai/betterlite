@@ -103,5 +103,5 @@ pitfalls:
   - Two explicitly declared copies of the ID fail PTU validation. Generate the other row's ID from its actual parameters.
   - In provenance.rs clone the override-bearing request before clients.update so acompletion sees both overrides.
   - Move the existing override_provider case into wildcard_provider_override, keeping its destination and logging assertions and replacing its OpenAI wire expectations.
-budget: {max_changed_lines: 300, max_new_expects: 0}
+budget: {max_changed_lines: 750, max_new_expects: 0}
 review_level: standard
