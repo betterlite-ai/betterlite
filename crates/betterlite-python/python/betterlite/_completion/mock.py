@@ -198,9 +198,11 @@ def mock_response_value(value: CallValue, model: str, provider: str) -> JsonValu
         case str():
             raise_text_mock(value, model, provider)
             return value
-        case {"model_response_stream": _} | {"object": "chat.completion.chunk"} as mapping:
-            charge_mock(mapping, MAX_MOCK_BYTES)
-            return JSON.validate_python(mapping)
+        case dict():
+            fields: dict[str, JsonValue] = value
+            if "model_response_stream" in fields or fields.get("object") == "chat.completion.chunk":
+                charge_mock(fields, MAX_MOCK_BYTES)
+            return JSON.validate_python(fields)
         case object():
             return JSON.validate_python(value)
 

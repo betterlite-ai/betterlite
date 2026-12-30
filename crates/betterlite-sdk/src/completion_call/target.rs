@@ -159,7 +159,7 @@ impl CompletionTarget<'_> {
         let provider = request.custom_llm_provider.as_deref().unwrap_or("openai");
         let provider_name = JsonValue::String(provider.to_owned());
         let timestamp = JsonValue::Number(serde_json::Number::from(created));
-        let hidden = [
+        let hidden_pairs = [
             ("model_id", model_id),
             ("api_base", JsonValue::String(String::new())),
             ("additional_headers", JsonValue::Object(JsonObject::new())),
@@ -167,6 +167,7 @@ impl CompletionTarget<'_> {
             ("response_cost", JsonValue::Null),
             ("created_at", timestamp),
         ];
+        let hidden = JsonObject::from(hidden_pairs.map(|(key, value)| (key.to_owned(), value)));
         let merge = optional_kwarg(request, "merge_reasoning_content_in_choices")?;
         let options = request.non_default_params.get("stream_options");
         let setup = StreamSetup {
@@ -174,9 +175,7 @@ impl CompletionTarget<'_> {
             stream_options: serde_json::from_value(serde_json::to_value(options)?)?,
             merge_reasoning_in_choices: merge.unwrap_or(false),
             is_function_call: false,
-            base_hidden_params: JsonObject::from(
-                hidden.map(|(key, value)| (key.to_owned(), value)),
-            ),
+            base_hidden_params: hidden,
             repeated_chunk_limit: 1,
             now: system_instant,
             next_id: Uuid::nil,
