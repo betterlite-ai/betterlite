@@ -6,13 +6,14 @@ mod deps {
     mod lifetimes {
         use std::convert::Infallible;
         use std::fs::read_to_string;
-        use std::future::pending;
+        use std::future::{pending, poll_fn};
+        use std::pin::Pin;
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         use std::sync::{Arc, Mutex, Weak};
         use std::time::Duration;
 
         use async_trait::async_trait;
-        use axum::body::{Body, to_bytes};
+        use axum::body::Body;
         use axum::http::{Extensions, Request, Response};
         use betterlite_auth::reservation_settlement::error::SettlementError;
         use betterlite_auth::reservation_settlement::handle::ReservationHandle;
@@ -234,14 +235,16 @@ mod deps {
                 releaser: Arc::clone(&releases),
                 tasks: TaskTracker::new(),
             };
-            let response = layer
-                .layer(reply)
-                .oneshot(Request::new(Body::empty()))
-                .await;
-            let streamed = response.unwrap().into_body();
+            let request = Request::new(Body::empty());
+            let response = layer.layer(reply).oneshot(request).await;
+            let mut streamed = response.unwrap().into_body();
             assert_eq!(releases.0.load(Ordering::SeqCst), 0);
-            assert_eq!(streamed.size_hint().exact(), Some(5));
-            assert_eq!(to_bytes(streamed, 64).await.unwrap(), "chunk");
+            let hint = (streamed.size_hint().exact(), streamed.is_end_stream());
+            assert_eq!(hint, (Some(5), false));
+            let frame = poll_fn(|cx| Pin::new(&mut streamed).poll_frame(cx)).await;
+            assert_eq!(frame.unwrap().unwrap().into_data().unwrap(), "chunk");
+            assert!(streamed.is_end_stream());
+            drop(streamed);
             let tracker = &state.shared.http.tracker;
             tracker.close();
             timeout(Duration::from_secs(5), tracker.wait())
@@ -768,7 +771,6 @@ mod registration {
 
     const MASTER_KEY: &str = "sk-pass-through-master";
     const MASTER: &str = "general_settings:\n  master_key: sk-pass-through-master\n";
-    const PUBLIC: &str = "  public_routes: [\"/registration-post-only\"]\n";
     const POST_ONLY: &str = r#"{"path": "/registration-post-only", "target": "http://127.0.0.1:9/post-only", "methods": ["POST"]}"#;
     const PROJECT_RELAY: &str = r#"{"path": "/project/registration-relay", "target": "http://127.0.0.1:9/relay", "methods": ["POST"]}"#;
 
@@ -955,24 +957,23 @@ mod registration {
         assert_ne!(status, StatusCode::REQUEST_TIMEOUT);
     }
 
+    // the fallback reads only a body the table serves, and never past the intake deadline
     #[rstest]
-    #[case::configured("", Some(POST_ONLY), StatusCode::REQUEST_TIMEOUT)]
-    #[case::unmapped_public(PUBLIC, None, StatusCode::NOT_FOUND)]
+    #[case::configured(booted, "/registration-post-only", StatusCode::REQUEST_TIMEOUT)]
+    #[case::unmapped(bare, "/registration-missing", StatusCode::NOT_FOUND)]
     #[tokio::test(start_paused = true)]
     async fn a_stalled_body_answers_by_what_the_table_serves(
-        #[case] extra: &str,
-        #[case] endpoint: Option<&str>,
+        #[case] app: fn(&Arc<ServerState>) -> Router,
+        #[case] path: &str,
         #[case] answer: StatusCode,
     ) {
-        let loader = ConfigLoader {
-            lookup: BTreeMap::<String, String>::new(),
-        };
-        let state = state_for(&loader.load(&format!("{MASTER}{extra}")).unwrap());
-        if let Some(json) = endpoint {
-            install(&state, json);
-        }
-        let status = stalled(booted(&state), "/registration-post-only").await;
-        assert_eq!(status, answer);
+        let state = server();
+        install(&state, POST_ONLY);
+        assert_eq!(stalled(app(&state), path).await, answer);
+    }
+
+    fn bare(state: &Arc<ServerState>) -> Router {
+        mount(Router::new(), state)
     }
 
     #[tokio::test]
