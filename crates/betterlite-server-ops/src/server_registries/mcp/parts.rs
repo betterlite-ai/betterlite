@@ -5,11 +5,11 @@ use betterlite_config::sections::mcp_env_values::StdioPolicy as ConfigStdioPolic
 use betterlite_config::sso_identity_bridge::load_bridge_settings;
 use betterlite_config::tls::Verification;
 use betterlite_config::types::Config;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::user_url::fetch::UserUrlFetcher;
 use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
-use betterlite_mcp::config_loader::ports::InstructionsCache;
 use betterlite_mcp::dcr_hydration::DcrHydration;
 use betterlite_mcp::discovery_slots::DiscoverySlots;
 use betterlite_mcp::discovery_slots::clock::TokioClock;
@@ -18,8 +18,9 @@ use betterlite_mcp::oauth_metadata_cache::OAuthMetadataCache;
 use betterlite_mcp::openapi_tools::transport::ProxiedTransport;
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry, SharedRegistry};
 use betterlite_mcp::registry::tool_owner::ToolOwners;
-use betterlite_mcp::registry_reload::WarnedIds;
 use betterlite_mcp::registry_reload::ports::SharedToolOwners;
+use betterlite_mcp::registry_reload::{RegistryMutator, WarnedIds};
+use betterlite_mcp::server_build::ServerBuilder;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use betterlite_mcp::tool_registry::registry::ToolRegistry;
 use betterlite_reporting::safe_proxy_config::ConfigValue;
@@ -34,10 +35,30 @@ use tokio_util::task::TaskTracker;
 use super::McpRegistryInputs;
 use super::error::McpRegistryError;
 use super::ports::{
-    DatabaseSlot, DbClientStore, DbServerRows, DiscoveryInvalidator, HttpMetadataFetcher, McpSlots,
-    RegistryToolSink,
+    DbClientStore, DbServerRows, DiscoveryInvalidator, HttpMetadataFetcher, InstructionsCacheCell,
+    McpSlots, RegistryToolSink, ToolListerCell,
 };
 use crate::cache_settings_read::route::stored_cipher;
+
+// startup opens the database after the registry exists, so the database readers share this slot and the lifespan fills it once
+pub type DatabaseSlot = Arc<OnceCell<RoutedStores>>;
+pub(super) type McpBuilder<'registry> =
+    ServerBuilder<'registry, DbCipher, HttpMetadataFetcher, ConfigStdioPolicy, McpSlots>;
+pub(super) type McpMutator<'registry, Rows> = RegistryMutator<
+    'registry,
+    DbCipher,
+    HttpMetadataFetcher,
+    ConfigStdioPolicy,
+    McpSlots,
+    TokioClock,
+    Rows,
+    DcrHydration<DbClientStore>,
+    ToolListerCell,
+    RegistryToolSink,
+    InstructionsCacheCell,
+    DiscoveryInvalidator,
+    SystemResolver,
+>;
 
 // RegistryMutator and ConfigLoader borrow these, so the registry owns them and lends them per call
 pub struct Collaborators {
@@ -196,19 +217,5 @@ pub(super) fn prefix_policy(config: &Config) -> PrefixPolicy {
     PrefixPolicy {
         separator: config.sections.mcp_env_values.prefix_separator.clone(),
         short_prefix_enabled: config.sections.mcp_gateway_env.short_tool_prefix,
-    }
-}
-
-// B8620's HealthService owns the instructions; until it installs itself nothing is cached, so a clear has nothing to drop
-#[derive(Default)]
-pub struct InstructionsCacheCell {
-    pub cache: OnceCell<Arc<dyn InstructionsCache>>,
-}
-
-impl InstructionsCache for InstructionsCacheCell {
-    fn clear(&self) {
-        if let Some(cache) = self.cache.get() {
-            cache.clear();
-        }
     }
 }

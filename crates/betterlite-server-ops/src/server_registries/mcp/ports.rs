@@ -6,7 +6,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
 use betterlite_db::mcp::table_access::filter::ServerFilter;
 use betterlite_db::mcp::table_access::store::McpTableStore;
@@ -16,7 +15,9 @@ use betterlite_db::mcp::table_access::{McpRows, db_find_mcp_server_rows, readabl
 use betterlite_db::mcp_stored_contracts::JsonValue;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_mcp::config_loader::ports::{OpenApiToolSink, ServerDefinitionCaches};
+use betterlite_mcp::config_loader::ports::{
+    InstructionsCache, OpenApiToolSink, ServerDefinitionCaches,
+};
 use betterlite_mcp::dcr_hydration::{DcrClientStore, StoreReadError};
 use betterlite_mcp::discovery_slots::DiscoverySlots;
 use betterlite_mcp::discovery_slots::clock::TokioClock;
@@ -25,10 +26,10 @@ use betterlite_mcp::oauth_metadata_cache::OAuthMetadataCache;
 use betterlite_mcp::openapi_tools::tool::{OpenApiTool, OpenApiToolConfig};
 use betterlite_mcp::openapi_tools::transport::{OpenApiTransport, ProxiedTransport};
 use betterlite_mcp::registry::servers::ServerRegistry;
-use betterlite_mcp::registry_reload::cleanup::ConfigOrigin;
+use betterlite_mcp::registry_reload::cleanup::{ConfigOrigin, server_names};
 use betterlite_mcp::registry_reload::ports::{
-    CacheInvalidator, ServerRows, ServerTools, SharedRegistrations, SharedToolOwners, StagedTools,
-    ToolChange, ToolListError, ToolLister, ToolRegistrySink,
+    CacheInvalidator, ServerRows, ServerTools, SharedRegistrations, SharedToolOwners, ToolChange,
+    ToolListError, ToolLister, ToolRegistrySink,
 };
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::tool_registry::handler::LocalTool;
@@ -44,10 +45,9 @@ use tokio::sync::OnceCell;
 use tokio::time;
 
 use super::ConfigLoad;
+use super::parts::DatabaseSlot;
 
 pub type McpSlots = DiscoverySlots<HttpMetadataFetcher, TokioClock>;
-// startup opens the database after the registry exists, so the database readers share this slot and the lifespan fills it once
-pub type DatabaseSlot = Arc<OnceCell<RoutedStores>>;
 type ListingResult = Result<Vec<McpTool>, ToolListError<ListingError>>;
 pub type ListedTools<'call> = Pin<Box<dyn Future<Output = ListingResult> + Send + 'call>>;
 
@@ -105,14 +105,13 @@ impl ServerDefinitionCaches for ConfigLoad<'_> {
         let sink = &self.live.parts.sink;
         let mut latest = sink.latest.lock().unwrap_or_else(PoisonError::into_inner);
         let id = server_id.to_owned();
-        // The write this guard holds starts the ID's generation, and an older definition's handlers leave with it.
+        // This write starts the ID's generation, so an older definition's handlers leave and its routes move before the fetch.
         let previous = latest.insert(id.clone(), Arc::clone(&origin));
         if previous.is_some_and(|prior| prior != origin) {
             sink.publish_tools(ToolChange::RetireConfig(id.clone()), &self.live.owners);
         }
         drop(latest);
-        // Completed specs and the routes this definition moves go live before its own fetch.
-        self.publish(held, None);
+        self.publish(Some(server_names(held, &self.live.prefixes)));
         let mut batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
         batch.accepted.push((id.clone(), Arc::clone(&origin)));
         batch.staged.push((id, ServerTools::new(), origin));
@@ -192,21 +191,11 @@ impl OpenApiToolSink for ConfigLoad<'_> {
         let sink = &self.live.parts.sink;
         let tool = sink.prepare(name, description, input_schema, config);
         let mut batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some((id, entry, origin)) = batch.staged.last_mut() else {
+        if let Some((_, entry, _)) = batch.staged.last_mut() {
+            entry.insert(name.to_owned(), tool);
+        } else {
             tracing::error!("MCP configuration supplied an operation without a server definition");
-            return;
-        };
-        entry.insert(name.to_owned(), tool);
-        let latest = sink.latest.lock().unwrap_or_else(PoisonError::into_inner);
-        // The spec so far replaces the ID's handlers as each one registers, unless a later write of the ID took over.
-        if latest
-            .get(id.as_str())
-            .is_some_and(|current| Arc::ptr_eq(current, origin))
-        {
-            let staged = StagedTools::from([(id.clone(), entry.clone())]);
-            sink.publish_tools(ToolChange::Stage(staged), &self.live.owners);
         }
-        drop(latest);
     }
 
     // Publication resolves both spellings, and the registry initializes owners after the load.
@@ -269,6 +258,20 @@ impl DcrClientStore for DbClientStore {
         db_find_dcr_client_blob(stores.read_target(), server_id)
             .await
             .map_err(|source| StoreReadError::Read { source })
+    }
+}
+
+// B8620's HealthService owns the instructions; until it installs itself nothing is cached, so a clear has nothing to drop
+#[derive(Default)]
+pub struct InstructionsCacheCell {
+    pub cache: OnceCell<Arc<dyn InstructionsCache>>,
+}
+
+impl InstructionsCache for InstructionsCacheCell {
+    fn clear(&self) {
+        if let Some(cache) = self.cache.get() {
+            cache.clear();
+        }
     }
 }
 

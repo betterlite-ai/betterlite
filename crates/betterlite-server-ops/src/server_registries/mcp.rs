@@ -5,18 +5,18 @@ pub mod ports;
 mod tests;
 
 use std::collections::BTreeMap;
+use std::future::poll_fn;
+use std::pin::pin;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::task::Poll;
 use std::time::Duration;
 use std::vec::IntoIter;
 
 use betterlite_config::loader::EnvironmentLookup;
-use betterlite_config::sections::mcp_env_values::StdioPolicy as ConfigStdioPolicy;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_db::database_replica::stores::RoutedStores;
-use betterlite_db::stored_cipher::DbCipher;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_http::user_url::validate::SystemResolver;
 use betterlite_mcp::config_loader::config::McpServerConfig;
 use betterlite_mcp::config_loader::error::ConfigError;
 use betterlite_mcp::config_loader::loader::ConfigLoader;
@@ -24,18 +24,17 @@ use betterlite_mcp::credential_contracts::byok_cache::{
     BYOK_CREDENTIAL_CACHE_MAX_SIZE, BYOK_CREDENTIAL_CACHE_TTL_SECS, ByokCredentialCache,
     SystemClock,
 };
-use betterlite_mcp::dcr_hydration::DcrHydration;
-use betterlite_mcp::discovery_slots::clock::TokioClock;
 use betterlite_mcp::discovery_slots::settings::DiscoverySettings;
 use betterlite_mcp::oauth_metadata_cache::OAuthMetadataCache;
-use betterlite_mcp::registry::servers::{ServerRegistry, SharedRegistry};
+use betterlite_mcp::registry::servers::SharedRegistry;
 use betterlite_mcp::registry_reload::RegistryMutator;
 use betterlite_mcp::registry_reload::cleanup::{
     ConfigOrigin, ToolRoutingCleanup as _, server_names,
 };
 use betterlite_mcp::registry_reload::owners::ToolOwnerInitialization as _;
 use betterlite_mcp::registry_reload::ports::{
-    LiveHydration, ServerRows, ServerTools, SharedToolOwners, ToolChange, ToolRegistrySink as _,
+    LiveHydration, ServerNames, ServerRows, ServerTools, SharedToolOwners, ToolChange,
+    ToolRegistrySink as _,
 };
 use betterlite_mcp::server_build::ServerBuilder;
 use betterlite_mcp::server_record::MCPServer;
@@ -46,29 +45,8 @@ use indexmap::IndexMap;
 use tokio_util::task::TaskTracker;
 
 use self::error::McpRegistryError;
-use self::parts::{Collaborators, InstructionsCacheCell, collaborators, prefix_policy, readers};
-use self::ports::{
-    DbClientStore, DiscoveryInvalidator, HttpMetadataFetcher, McpSlots, RegistryToolSink,
-    ToolListerCell, prime_accepted,
-};
-
-type McpBuilder<'registry> =
-    ServerBuilder<'registry, DbCipher, HttpMetadataFetcher, ConfigStdioPolicy, McpSlots>;
-type McpMutator<'registry, Rows> = RegistryMutator<
-    'registry,
-    DbCipher,
-    HttpMetadataFetcher,
-    ConfigStdioPolicy,
-    McpSlots,
-    TokioClock,
-    Rows,
-    DcrHydration<DbClientStore>,
-    ToolListerCell,
-    RegistryToolSink,
-    InstructionsCacheCell,
-    DiscoveryInvalidator,
-    SystemResolver,
->;
+use self::parts::{Collaborators, McpBuilder, McpMutator, collaborators, prefix_policy, readers};
+use self::ports::{HttpMetadataFetcher, InstructionsCacheCell, ToolListerCell, prime_accepted};
 
 pub struct McpRegistryInputs<'inputs, L> {
     pub config: &'inputs Config,
@@ -192,9 +170,9 @@ impl McpRegistry {
             client: parts.client.as_ref(),
             id_jag_gap: parts.id_jag_gap.as_deref(),
         };
-        let result = loader.load(&config, mcp_aliases.as_ref()).await;
+        let result = load.drive(loader.load(&config, mcp_aliases.as_ref())).await;
         let held = self.servers.read().await;
-        load.publish(&held, result.as_ref().err());
+        load.publish(Some(server_names(&held, &self.prefixes)));
         // A failed load never primes, and a later install or a database row keeps this load from priming the ID.
         if result.is_ok() {
             prime_accepted(&load, &held);
@@ -267,28 +245,56 @@ impl McpRegistry {
 }
 
 impl ConfigLoad<'_> {
-    fn publish(&self, held: &ServerRegistry, error: Option<&ConfigError>) {
+    // The loader registers a fetched spec without awaiting, so a filled slot is a whole spec whenever the load suspends.
+    async fn drive<F>(&self, load: F) -> Result<(), ConfigError>
+    where
+        F: Future<Output = Result<(), ConfigError>>,
+    {
+        let mut pending = pin!(load);
+        poll_fn(|context| {
+            let polled = pending.as_mut().poll(context);
+            if polled.is_pending() {
+                self.publish(None);
+            } else if matches!(polled, Poll::Ready(Err(ConfigError::OpenApi { .. }))) {
+                // The failed spec's slot is the last one, and its ID keeps the handlers it served.
+                self.batch
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .staged
+                    .pop();
+            }
+            polled
+        })
+        .await
+    }
+
+    // Empty slots replace what an ID served only with the names an install or the end of the load brings.
+    fn publish(&self, names: Option<ServerNames>) {
         let mut batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
-        if matches!(error, Some(ConfigError::OpenApi { .. })) {
-            batch.staged.pop();
-        }
         let sink = &self.live.parts.sink;
         let latest = sink.latest.lock().unwrap_or_else(PoisonError::into_inner);
         let mut specs = IndexMap::new();
-        for (id, tools, origin) in batch.staged.drain(..) {
+        let ready = batch
+            .staged
+            .extract_if(.., |(_, tools, _)| names.is_some() || !tools.is_empty());
+        for (id, tools, origin) in ready {
             // A later write of the ID owns its routes, even when its definition looks identical.
             if latest
                 .get(&id)
                 .is_some_and(|current| Arc::ptr_eq(current, &origin))
-                && origin.installed(held, &id).is_some()
             {
                 specs.insert(id, tools);
             }
         }
         drop(batch);
-        // Every installed definition, even one whose spec failed, can change how a shared prefix resolves.
-        let change = ToolChange::Configure(specs, server_names(held, &self.live.prefixes));
-        sink.publish_tools(change, &self.live.owners);
+        let Some(installed) = names else {
+            for (id, tools) in specs {
+                let staged = IndexMap::from([(id, tools)]);
+                sink.publish_tools(ToolChange::Stage(staged), &self.live.owners);
+            }
+            return;
+        };
+        sink.publish_tools(ToolChange::Configure(specs, installed), &self.live.owners);
         drop(latest);
     }
 }

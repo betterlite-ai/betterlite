@@ -2,6 +2,7 @@ use std::pin::Pin;
 use std::sync::Mutex;
 
 use betterlite_db::mcp_stored_contracts::MCPTokenEndpointAuthMethod;
+use betterlite_mcp::registry_reload::cleanup::server_names;
 use deadpool_postgres::Pool;
 use secrecy::ExposeSecret as _;
 
@@ -79,7 +80,7 @@ async fn config_generation_guards_tools() {
             live: &live,
             batch: Mutex::new(batch),
         };
-        load.publish(held, None);
+        load.publish(Some(server_names(held, &live.prefixes)));
     };
     let pending = delayed_document(&mut tasks, Document::OpenApi).await;
     let replacement = docs_config("docs", &new, &pending.url);
@@ -357,4 +358,62 @@ async fn database_add_hides_config_spec() {
     assert_eq!(config_calls.load(Ordering::SeqCst), 0);
     tasks.shutdown().await;
     database.close().await.unwrap();
+}
+
+// Answers each request with the next body and holds the second one, the refresh under test, until resume fires.
+async fn sequenced_spec(tasks: &mut JoinSet<()>, bodies: [&'static str; 3]) -> PendingDocument {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let pending = PendingDocument {
+        url: format!("http://{}/spec.json", listener.local_addr().unwrap()),
+        started: Arc::new(Notify::new()),
+        resume: Arc::new(Notify::new()),
+    };
+    let started = Arc::clone(&pending.started);
+    let resume = Arc::clone(&pending.resume);
+    let served = Arc::new(AtomicUsize::new(0));
+    let reply = get(move || async move {
+        let index = served.fetch_add(1, Ordering::SeqCst);
+        if index == 1 {
+            started.notify_one();
+            resume.notified().await;
+        }
+        bodies.get(index).copied().unwrap_or_default().to_owned()
+    });
+    let app = Router::new().route("/spec.json", reply);
+    tasks.spawn(async move { axum::serve(listener, app).await.unwrap() });
+    pending
+}
+
+#[tokio::test]
+async fn failed_identical_load_keeps_spec() {
+    let mut live = registry(&config());
+    live.parts.spec_fetcher.validation = false;
+    let mut tasks = JoinSet::new();
+    let (docs, _) = upstream(&mut tasks, "docs").await;
+    let both =
+        r#"{"paths":{"/tool":{"get":{"operationId":"read"},"post":{"operationId":"search"}}}}"#;
+    let spec = sequenced_spec(&mut tasks, [both, both, "not json"]).await;
+    let servers = docs_config("docs", &docs, &spec.url);
+    live.load_servers_from_config(&servers, None).await.unwrap();
+    let interrupting = async {
+        spec.started.notified().await;
+        let error = live
+            .load_servers_from_config(&servers, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            McpRegistryError::Config(ConfigError::OpenApi { .. })
+        ));
+        assert_routes(&live, "id", "docs", "search").await;
+        spec.resume.notify_one();
+    };
+    run_overlapping(&live, &servers, interrupting)
+        .await
+        .unwrap();
+    assert_routes(&live, "id", "docs", "read").await;
+    assert_routes(&live, "id", "docs", "search").await;
+    assert_eq!(invoke(&live, "docs-read").await, "docs");
+    assert_eq!(invoke(&live, "docs-search").await, "docs");
+    tasks.shutdown().await;
 }
