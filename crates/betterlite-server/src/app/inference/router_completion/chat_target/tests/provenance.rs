@@ -266,6 +266,18 @@ async fn startup_row_serves_unless_a_wildcard_meets_a_provider(
     assert_eq!(picked.litellm_model, "openai/gpt-4o");
 }
 
+#[tokio::test]
+async fn matching_provider_keeps_the_qualified_model() {
+    let source = "model_list:
+  - model_name: 'openai/*'
+    model_info: {id: pattern}
+    litellm_params: {model: 'openai/*', api_key: trusted}";
+    let state = state_from(source, &BTreeMap::new());
+    let request = attempt(r#","model_info":{"id":"pattern"},"custom_llm_provider":"openai""#);
+    let picked = target(&state).picker.pick(&request).unwrap();
+    assert_eq!(picked.litellm_model, "openai/gpt-4o");
+}
+
 #[rstest]
 #[case::anthropic_text(
     "alias/*",
