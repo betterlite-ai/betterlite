@@ -35,6 +35,10 @@ scope:
     - crates/betterlite-server/src/app/callbacks/prometheus_hook/**
     - crates/betterlite-server/src/app/callbacks/hooks.rs
     - crates/betterlite-server/src/state/callback_loggers.rs
+    - crates/betterlite-router-ports/src/completion_ports/fallbacks.rs
+    - crates/betterlite-router-ports/src/completion_ports/tests/support.rs
+    - crates/betterlite-router-ports/src/call_ports/tests/support.rs
+    - crates/betterlite-python/src/router_call/assembly/ports/config.rs
     - tools/oracle/cases/http/prometheus-composition/**
     - tools/oracle/litellm/pyproject.toml
     - tools/oracle/litellm/uv.lock
@@ -99,6 +103,7 @@ oracle_cases:
   - tools/oracle/cases/http/prometheus-composition/upstream-429.yaml
   - tools/oracle/cases/http/prometheus-composition/wrong-key.yaml
   - tools/oracle/cases/http/prometheus-composition/scrape-after-chat.yaml
+  - tools/oracle/cases/http/prometheus-composition/scrape-after-429.yaml
 deviations:
   - what: The exception_class label of litellm_proxy_failed_requests_metric is the class of betterlite's ProxyHookError variant, so a provider error LiteLLM labels with its provider and class (Openai.RateLimitError) reads ProxyException, with the same status_code.
     why: The proxy failure hook gets ProxyHookError, and it keeps no provider or LiteLLM exception class; carrying them needs a change to the error type that no task owns yet.
