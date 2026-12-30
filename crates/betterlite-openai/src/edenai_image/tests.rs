@@ -253,6 +253,11 @@ fn transform_response_maps_invalid_json_to_the_reply_error() {
 #[case::bad_request(400, "slow down", 400)]
 #[case::unprocessable_423(423, "locked", 423)]
 #[case::lower_case_timeout(422, "request timed out", 400)]
+#[case::rate_limit_message(422, "Rate limit exceeded", 429)]
+#[case::model_not_found(422, "invalid_request_error model_not_found", 404)]
+#[case::a_timeout_occurred(422, "A timeout occurred", 408)]
+#[case::not_found_status(404, "gone", 404)]
+#[case::gateway_timeout(504, "late", 504)]
 fn embedded_error_status_follows_exception_type(
     #[case] status: u16,
     #[case] message: &str,

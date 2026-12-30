@@ -75,3 +75,27 @@ steps:
       upstream_headers: [authorization, content-type]
       ignore: [{pointer: /error/message, why: Each gateway writes its own provider error message.}]
       body: whole
+  - name: embedded-rate-limit-message
+    request: *transcribe
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {error: {message: Rate limit exceeded}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: [{pointer: /error/message, why: Each gateway writes its own provider error message.}]
+      body: whole
+  - name: embedded-a-timeout-occurred
+    request: *transcribe
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {error: {message: A timeout occurred}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: [{pointer: /error/message, why: Each gateway writes its own provider error message.}]
+      body: whole

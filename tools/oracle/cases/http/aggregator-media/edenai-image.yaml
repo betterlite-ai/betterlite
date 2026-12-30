@@ -56,3 +56,27 @@ steps:
       upstream_headers: [authorization, content-type]
       ignore: [{pointer: /error/message, why: Each gateway writes its own provider error message.}]
       body: whole
+  - name: embedded-model-not-found
+    request: *generate
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {error: {message: invalid_request_error model_not_found}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: [{pointer: /error/message, why: Each gateway writes its own provider error message.}]
+      body: whole
+  - name: embedded-rate-limit-message
+    request: *generate
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {error: {message: Rate limit exceeded}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: [{pointer: /error/message, why: Each gateway writes its own provider error message.}]
+      body: whole

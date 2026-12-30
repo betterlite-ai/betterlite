@@ -1,6 +1,7 @@
+use betterlite_error::openai::{OpenaiExceptionInput, map_openai_exception};
 use secrecy::SecretString;
 
-use crate::edenai_common::EdenAiEnv;
+use crate::edenai_common::{EdenAiEnv, PROVIDER};
 use crate::openai_base_config::Headers;
 
 pub struct PlanInput<'request> {
@@ -16,7 +17,7 @@ pub struct MediaPlan {
     pub headers: Headers,
 }
 
-// exception_type raises litellm.Timeout on these phrases first, and a 422 BadRequestError without a response answers 400
+// exception_type raises litellm.Timeout on these phrases before _map_openai_exception runs
 const TIMEOUT_PHRASES: [&str; 4] = [
     "Request Timeout Error",
     "Request timed out",
@@ -24,13 +25,23 @@ const TIMEOUT_PHRASES: [&str; 4] = [
     "The read operation timed out",
 ];
 
+// convert_dict_to_response raises a bare Exception with no response: the class answers its default, so a 422 BadRequestError is 400
 #[must_use]
 pub fn embedded_error_status(status: u16, message: &str) -> u16 {
     if TIMEOUT_PHRASES.iter().any(|text| message.contains(text)) {
-        408
-    } else if status == 422 {
-        400
-    } else {
-        status
+        return 408;
+    }
+    let class = map_openai_exception(&OpenaiExceptionInput {
+        model: String::new(),
+        custom_llm_provider: PROVIDER.to_owned(),
+        error_str: message.to_owned(),
+        status_code: Some(status),
+        status_code_is_synthesized: true,
+        message: Some(message.to_owned()),
+        body: None,
+    });
+    match class.metadata().status_code {
+        422 => 400,
+        mapped => mapped,
     }
 }
