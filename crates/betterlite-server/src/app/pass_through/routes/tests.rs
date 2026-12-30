@@ -160,6 +160,48 @@ mod deps {
         }
     }
 
+    mod failures {
+        use std::io;
+        use std::sync::Arc;
+
+        use betterlite_logging::passthrough_stream_lifecycle::failure::{
+            StreamFailure, StreamFailureDispatch as _,
+        };
+        use betterlite_models::decisions::Json;
+
+        use super::{created, server_state};
+        use crate::app::pass_through::routes::deps::failure::StreamFailures;
+        use crate::passthrough::callbacks::TeamCallbackWiring;
+        use crate::proxy_logging::failure_ports::runtime::failure_runtime;
+
+        #[tokio::test]
+        async fn a_stream_failure_runs_the_async_failure_handlers_on_the_stream_state() {
+            let state = server_state();
+            let failures = StreamFailures {
+                runtime: Arc::new(failure_runtime(&state).unwrap()),
+            };
+            let logging = created(&TeamCallbackWiring::default());
+            let failure = StreamFailure::upstream(
+                "APIConnectionError".to_owned(),
+                "the upstream closed the stream".to_owned(),
+                String::new(),
+                Arc::new(io::Error::other("the upstream closed the stream")),
+            );
+            failures
+                .dispatch_failure(Arc::clone(&logging.object), &failure)
+                .await;
+            let logged = logging
+                .object
+                .read(&mut |held| {
+                    held.model_call_details
+                        .get("has_logged_async_failure")
+                        .cloned()
+                })
+                .unwrap();
+            assert_eq!(logged, Some(Json::Bool(true)));
+        }
+    }
+
     mod settings {
         use std::path::PathBuf;
         use std::sync::Arc;
@@ -365,6 +407,12 @@ mod registration {
         let reply = call(booted(&state), "GET", path, Some(MASTER_KEY)).await;
         assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
         assert_eq!(reply.allow.as_deref(), Some("POST"));
+    }
+
+    #[tokio::test]
+    async fn a_recognized_route_still_passes_the_gate() {
+        let reply = call(booted(&server()), "GET", "/v1/models", Some(MASTER_KEY)).await;
+        assert_ne!(reply.status, StatusCode::NOT_FOUND);
     }
 
     #[rstest]
