@@ -1,25 +1,42 @@
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use axum::Router;
 use axum::body::Body;
+use axum::extract::ws::{Message, WebSocketUpgrade};
 use axum::extract::{Request, State};
+use axum::http::StatusCode;
+use axum::middleware::{Next, from_fn_with_state};
 use axum::response::Response;
-use axum::routing::get;
+use axum::routing::{get, post};
+use axum::{Json, Router};
 use betterlite_auth::reservation_settlement::error::SettlementError;
 use betterlite_auth::reservation_settlement::handle::ReservationHandle;
 use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
 use betterlite_server_base::middleware::budget_release::{BudgetReleaseLayer, ReservationReleaser};
 use betterlite_server_passthrough::passthrough_openai_routes::socket::{
-    RouteSocket, SocketAuth, SocketFuture, SocketRoute, SocketServePort as _,
+    RouteSocket, SocketAuth, SocketFuture, SocketRoute, SocketServePort as _, WebSocketArgs,
 };
+use indexmap::IndexMap;
+use rstest::rstest;
 use rust_decimal::Decimal;
 use tokio::net::TcpListener;
+use tokio::sync::Notify;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
+use tower::ServiceExt as _;
+
+use crate::app::pass_through::mount;
+use crate::app::pass_through::routes::deps::PassThroughState;
+use crate::app::pass_through::routes::deps::runtime::shared_runtime;
+use crate::management_effects::wrapper::default_management_auth;
+use crate::passthrough::route_registration::{
+    PassThroughEndpoint, initialize_pass_through_endpoints,
+};
 
 use super::server_state;
 use crate::app::pass_through::routes::sockets::AxumSocketServe;
@@ -78,10 +95,8 @@ async fn an_upgraded_socket_keeps_its_reservation_past_the_release_layer() {
         .route("/deepgram/listen", get(reserved_socket))
         .with_state(server_state())
         .layer(release);
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
     let mut serving = JoinSet::new();
-    serving.spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let address = listen(app, &mut serving).await;
     let (mut client, answer) = RawClient::upgrade(address, "/deepgram/listen", &[]).await;
     assert_eq!(answer.status, 101);
     assert_eq!(client.read_data().await.1, b"held");
@@ -90,4 +105,144 @@ async fn an_upgraded_socket_keeps_its_reservation_past_the_release_layer() {
         .await
         .unwrap();
     assert_eq!(releases.0.load(Ordering::SeqCst), 0);
+}
+
+async fn listen(app: Router, serving: &mut JoinSet<()>) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    serving.spawn(async move { axum::serve(listener, app).await.unwrap() });
+    address
+}
+
+async fn stamp(State(handle): State<ReservationHandle>, req: Request, next: Next) -> Response {
+    let slot = req
+        .extensions()
+        .get::<ReservationSlot<ReservationHandle>>()
+        .unwrap();
+    slot.set(handle);
+    next.run(req).await
+}
+
+fn reserved(app: Router, handle: &ReservationHandle, releases: &Arc<LayerReleases>) -> Router {
+    app.layer(from_fn_with_state(handle.clone(), stamp))
+        .layer(BudgetReleaseLayer {
+            releaser: Arc::clone(releases),
+            tasks: TaskTracker::new(),
+        })
+}
+
+async fn relay_http(
+    server: &Arc<ServerState>,
+    provider: SocketAddr,
+    releases: &Arc<LayerReleases>,
+) -> ReservationHandle {
+    let text =
+        format!(r#"{{"path":"/paid","target":"http://{provider}/data","cost_per_request":1}}"#);
+    let entry: PassThroughEndpoint = serde_json::from_str(&text).unwrap();
+    let shared = &server.shared;
+    initialize_pass_through_endpoints(
+        &shared.config_sync.pass_through.routes,
+        &[entry],
+        None,
+        &shared.secrets,
+        &shared.environment,
+    )
+    .unwrap();
+    let handle = ReservationHandle::new(Decimal::ONE, Vec::new(), Decimal::ZERO);
+    let app = reserved(mount(Router::new(), server), &handle, releases);
+    let request = Request::post("/paid")
+        .header("content-type", "application/json")
+        .body(Body::from("{}"))
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    drop(response);
+    handle
+}
+
+struct Call {
+    ps: PassThroughState,
+    target: String,
+    done: Notify,
+}
+
+async fn relay_socket(State(call): State<Arc<Call>>, req: Request) -> Response {
+    let serving = Arc::clone(&call.ps.sockets);
+    let route: SocketRoute = Box::new(move |socket, _key| {
+        Box::pin(async move {
+            let args = WebSocketArgs {
+                target: call.target.clone(),
+                custom_headers: IndexMap::new(),
+                forward_headers: false,
+                endpoint: Some(socket.path().to_owned()),
+                cost_per_request: Some(Decimal::ONE),
+                accept_websocket: true,
+                setup_model_rewriter: None,
+            };
+            let auth = default_management_auth(None).unwrap();
+            call.ps.relay.relay(&args, socket.as_ref(), &auth).await;
+            call.done.notify_one();
+            Response::new(Body::empty())
+        })
+    });
+    serving.serve(req, SocketAuth::Route, route).await
+}
+
+async fn stop_queue(state: &Arc<ServerState>) {
+    let tracker = state.shared.audit.tasks.lock().unwrap().clone();
+    tracker.close();
+    timeout(Duration::from_secs(5), tracker.wait())
+        .await
+        .unwrap();
+}
+
+fn provider_app() -> Router {
+    Router::new()
+        .route(
+            "/data",
+            post(|| async { Json(BTreeMap::from([("ok", true)])) }),
+        )
+        .route(
+            "/socket",
+            get(|upgrade: WebSocketUpgrade| async move {
+                upgrade.on_upgrade(|mut socket| async move {
+                    socket.send(Message::Close(None)).await.unwrap();
+                })
+            }),
+        )
+}
+
+#[rstest]
+#[case::accepted(true)]
+#[case::rejected(false)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn success_jobs_claim_only_accepted_http_and_socket_reservations(#[case] accepted: bool) {
+    let server = server_state();
+    let mut serving = JoinSet::new();
+    let provider = listen(provider_app(), &mut serving).await;
+    let releases = Arc::new(LayerReleases::default());
+    let call = Arc::new(Call {
+        ps: PassThroughState::new(&server).unwrap(),
+        target: format!("ws://{provider}/socket"),
+        done: Notify::new(),
+    });
+    if !accepted {
+        drop(shared_runtime(&server).unwrap());
+        stop_queue(&server).await;
+    }
+    let http = relay_http(&server, provider, &releases).await;
+    assert_eq!(http.0.lock().unwrap().callback_bound, accepted);
+    let handle = ReservationHandle::new(Decimal::ONE, Vec::new(), Decimal::ZERO);
+    let app = Router::new()
+        .route("/ws", get(relay_socket))
+        .with_state(Arc::clone(&call));
+    let address = listen(reserved(app, &handle, &releases), &mut serving).await;
+    let (_client, answer) = RawClient::upgrade(address, "/ws", &[]).await;
+    assert_eq!(answer.status, 101);
+    timeout(Duration::from_secs(5), call.done.notified())
+        .await
+        .unwrap();
+    assert_eq!(handle.0.lock().unwrap().callback_bound, accepted);
+    assert_eq!(releases.0.load(Ordering::SeqCst), 0);
+    stop_queue(&server).await;
 }

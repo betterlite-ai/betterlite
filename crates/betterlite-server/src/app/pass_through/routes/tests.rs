@@ -40,7 +40,7 @@ mod deps {
 
         use super::server_state;
         use crate::app::pass_through::routes::deps::PassThroughState;
-        use crate::app::pass_through::routes::deps::handler::websocket;
+        use crate::app::pass_through::routes::deps::runtime::shared_runtime;
         use crate::app::pass_through::routes::deps::runtime::{stop_worker, worker_settings};
         use crate::budget_services::BudgetReleaser;
 
@@ -86,9 +86,9 @@ mod deps {
         #[tokio::test]
         async fn the_runtime_worker_drains_when_the_background_tracker_closes() {
             let state = server_state();
-            let built = PassThroughState::new(&state).unwrap();
+            let runtime = shared_runtime(&state).unwrap();
             let ran = Arc::new(AtomicBool::new(false));
-            let queue = &built.runtime.streaming.queue;
+            let queue = &runtime.streaming.queue;
             assert!(matches!(queue.submit(job(&ran)), Admission::Accepted));
             state.shared.shutdown.start_shutdown();
             let tracker = state.shared.audit.tasks.lock().unwrap().clone();
@@ -210,7 +210,7 @@ mod deps {
             let slot = ReservationSlot(Arc::new(Mutex::new(Some(handle.clone()))));
             let mut extensions = Extensions::new();
             extensions.insert(slot.clone());
-            let (routes, held) = built.routes.bound(&extensions);
+            let (routes, held) = built.routes.bound(&extensions).unwrap();
             assert!(slot.0.lock().unwrap().is_none());
             let mut params = IndexMap::new();
             routes.handler.deps.binder.bind(&mut params);
@@ -219,9 +219,8 @@ mod deps {
             routes.handler.deps.streaming.binder.bind(&mut params);
             assert!(bound(&handle));
             unbind(&handle);
-            let relay = websocket(&state, &routes.handler, &built.routes.parts);
-            drop((relay, held));
-            let (empty, nothing) = built.routes.bound(&Extensions::new());
+            drop(held);
+            let (empty, nothing) = built.routes.bound(&Extensions::new()).unwrap();
             empty.handler.deps.binder.bind(&mut params);
             assert!(!bound(&handle));
             assert!(nothing.handle.is_none());
@@ -241,7 +240,7 @@ mod deps {
                     .extensions()
                     .get::<ReservationSlot<ReservationHandle>>();
                 slot.unwrap().set(handle);
-                let (_routes, mut held) = routes.bound(request.extensions());
+                let (_routes, mut held) = routes.bound(request.extensions()).unwrap();
                 let recorded: Arc<BudgetReleaser> = Arc::<Releases>::clone(&counted);
                 held.releaser = recorded;
                 let body = Response::new(Body::from("chunk"));
@@ -273,6 +272,7 @@ mod deps {
     mod shared {
         use std::sync::Arc;
 
+        use axum::http::Extensions;
         use betterlite_models::price_lookup::PriceLookup as _;
 
         use super::server_state;
@@ -286,10 +286,17 @@ mod deps {
             let state = server_state();
             let mounted = PassThroughState::new(&state).unwrap();
             let public = PassThroughState::new(&state).unwrap();
+            let (first, _first_held) = mounted.routes.bound(&Extensions::new()).unwrap();
+            let (second, _second_held) = public.routes.bound(&Extensions::new()).unwrap();
             let stored = state.shared.pass_through_logging.get().unwrap();
-            assert!(Arc::ptr_eq(&mounted.runtime, &public.runtime));
-            assert!(Arc::ptr_eq(&mounted.runtime, stored));
-            assert!(Arc::ptr_eq(&mounted.routes.runtime, &public.routes.runtime));
+            assert!(Arc::ptr_eq(
+                &first.handler.deps.worker,
+                &second.handler.deps.worker
+            ));
+            assert!(Arc::ptr_eq(
+                &first.handler.deps.worker,
+                &stored.streaming.queue
+            ));
         }
 
         #[tokio::test]
@@ -380,6 +387,24 @@ mod deps {
                 route: AdapterRoute::Direct,
                 data: &data,
             };
+            let refusals = [
+                UrlTargets.add_litellm_data(enrich).await.unwrap_err(),
+                UrlTargets
+                    .pre_call_hook(&caller, JsonMap::new(), "pass_through_endpoint")
+                    .await
+                    .unwrap_err(),
+                UrlTargets.adapter_completion(completion).await.unwrap_err(),
+            ];
+            let kinds: Vec<&str> = refusals
+                .iter()
+                .map(|refusal| refusal.error_type.as_str())
+                .collect();
+            assert_eq!(kinds, ["internal_server_error"; 3]);
+        }
+
+        #[test]
+        fn adapter_headers_answer_an_internal_error() {
+            let caller = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
             let header_call = CustomHeaderCall {
                 key: &caller,
                 model_id: None,
@@ -388,20 +413,8 @@ mod deps {
                 version: None,
                 response_cost: None,
             };
-            let refusals = [
-                UrlTargets.add_litellm_data(enrich).await.unwrap_err(),
-                UrlTargets
-                    .pre_call_hook(&caller, JsonMap::new(), "pass_through_endpoint")
-                    .await
-                    .unwrap_err(),
-                UrlTargets.adapter_completion(completion).await.unwrap_err(),
-                UrlTargets.custom_headers(header_call).unwrap_err(),
-            ];
-            let kinds: Vec<&str> = refusals
-                .iter()
-                .map(|refusal| refusal.error_type.as_str())
-                .collect();
-            assert_eq!(kinds, ["internal_server_error"; 4]);
+            let error = UrlTargets.custom_headers(header_call).unwrap_err();
+            assert_eq!(error.error_type, "internal_server_error");
         }
     }
 
@@ -475,15 +488,15 @@ mod deps {
 
     mod settings {
         use std::path::PathBuf;
-        use std::sync::Arc;
 
         use betterlite_db::budget_permission_rows::JsonData;
         use rstest::rstest;
 
         use super::server_state;
         use crate::app::pass_through::routes::deps::config::{
-            FileEndpoints, NoTeams, RoleSettings, file_endpoints,
+            FileEndpoints, NoTeams, file_endpoints,
         };
+        use crate::app::pass_through::routes::deps::writes::Writer;
         use crate::endpoints::passthrough_config_reads::caller::CallerAccess;
         use crate::endpoints::passthrough_config_reads::ports::{
             ConfigEndpointsSource as _, GeneralSettingsReader as _, SettingsReadError,
@@ -510,9 +523,7 @@ mod deps {
             #[case] expected: SettingsReadError,
         ) {
             let state = server_state();
-            let reader = RoleSettings {
-                settings: Arc::clone(&state.shared.general_settings),
-            };
+            let reader = Writer::new(state);
             let read = reader
                 .general_setting("pass_through_endpoints", access)
                 .await;
@@ -569,11 +580,13 @@ mod sockets;
 mod registration {
     use std::collections::BTreeMap;
     use std::io;
+    use std::path::PathBuf;
     use std::sync::Arc;
     use std::time::Duration;
 
     use axum::Router;
     use axum::body::{Body, Bytes, to_bytes};
+    use axum::extract::State;
     use axum::http::{Request, StatusCode, header};
     use axum::routing::get;
     use betterlite_config::loader::ConfigLoader;
@@ -584,11 +597,13 @@ mod registration {
     use tokio::time::{sleep, timeout};
     use tower::ServiceExt as _;
 
-    use crate::app::pass_through::{mount, mount_public};
+    use crate::app::pass_through::routes::deps::PassThroughState;
+    use crate::app::pass_through::{bound_fallback, mount, mount_public};
     use crate::passthrough::route_registration::{
         PassThroughEndpoint, initialize_pass_through_endpoints,
     };
     use crate::routes::tests::{router, state_for};
+    use crate::server::listener::{ListenerOptions, Listening, TlsFiles};
     use crate::state::ServerState;
 
     const MASTER_KEY: &str = "sk-pass-through-master";
@@ -709,6 +724,38 @@ mod registration {
             &shared.environment,
         )
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn failed_listener_setup_leaves_no_stream_worker() {
+        let state = server();
+        let tracker = state.shared.audit.tasks.lock().unwrap().clone();
+        let initial = tracker.len();
+        let app = bare(&state);
+        let options = ListenerOptions {
+            tls: Some(TlsFiles {
+                certfile: PathBuf::new(),
+                keyfile: PathBuf::new(),
+            }),
+            ..ListenerOptions::default()
+        };
+        let result = Listening::prepare(&options, Arc::clone(&state.shared.in_flight)).await;
+        assert!(result.is_err());
+        drop(app);
+        assert!(state.shared.pass_through_logging.get().is_none());
+        assert_eq!(tracker.len(), initial);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_late_install_cannot_take_a_stalled_body_after_a_miss() {
+        let state = server();
+        let ps = PassThroughState::new(&state).unwrap();
+        let body = Body::from_stream(pending::<Result<Bytes, io::Error>>());
+        let request = Request::post("/registration-post-only").body(body).unwrap();
+        let dispatch = bound_fallback(State(Arc::new(ps)), request);
+        install(&state, POST_ONLY);
+        let reply = timeout(Duration::from_secs(1), dispatch).await.unwrap();
+        assert_eq!(reply.status(), StatusCode::NOT_FOUND);
     }
 
     async fn stalled(app: Router, path: &str) -> StatusCode {

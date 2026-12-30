@@ -1,21 +1,64 @@
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::ptr::from_ref;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::{FromRequestParts as _, Request};
 use axum::response::{IntoResponse as _, Response};
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_server_passthrough::passthrough_openai_routes::socket::{
-    RouteSocket, SocketAuth, SocketRoute, SocketServePort,
+    ClientSocket, RouteSocket, SocketAuth, SocketRoute, SocketServePort, WebSocketArgs,
+    WebSocketRelayPort,
 };
-use futures_util::FutureExt as _;
 use http::StatusCode;
 
-use super::deps::HeldReservation;
+use super::deps::handler::websocket;
+use super::deps::runtime::shared_runtime;
+use super::deps::{HeldReservation, RequestRoutes};
 use crate::app::pass_through::sockets::client::AxumClientSocket;
 use crate::app::pass_through::sockets::serve_client_socket;
+use crate::pass_through_lifecycle::websocket::WebSocketArgs as RelayArgs;
 use crate::state::ServerState;
 
 pub struct AxumSocketServe;
+
+pub struct SocketPorts {
+    pub(super) routes: Arc<RequestRoutes>,
+    pub(super) sessions: Sessions,
+}
+
+pub(super) type Sessions = Arc<Mutex<HashMap<usize, Arc<Session>>>>;
+
+pub(super) struct Session {
+    socket: Arc<AxumClientSocket>,
+    held: Option<HeldReservation>,
+}
+
+struct Registration {
+    sessions: Sessions,
+    id: usize,
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        self.sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.id);
+    }
+}
+
+#[async_trait]
+impl SocketServePort for SocketPorts {
+    async fn serve(&self, mut request: Request, auth: SocketAuth, route: SocketRoute) -> Response {
+        request
+            .extensions_mut()
+            .insert(Arc::clone(&self.routes.server));
+        request.extensions_mut().insert(Arc::clone(&self.sessions));
+        AxumSocketServe.serve(request, auth, route).await
+    }
+}
 
 #[async_trait]
 impl SocketServePort for AxumSocketServe {
@@ -23,6 +66,7 @@ impl SocketServePort for AxumSocketServe {
         let (mut parts, _body) = request.into_parts();
         let server = parts.extensions.get::<Arc<ServerState>>();
         let held = server.map(|found| HeldReservation::take(&parts.extensions, found));
+        let sessions = parts.extensions.remove::<Sessions>().unwrap_or_default();
         let upgrade = match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
             Ok(upgrade) => upgrade,
             Err(rejection) => {
@@ -34,9 +78,59 @@ impl SocketServePort for AxumSocketServe {
             SocketAuth::Route => None,
         };
         serve_client_socket(upgrade, parts, move |socket: Arc<AxumClientSocket>| {
+            // The route and relay see different traits on this same allocation.
+            let id = from_ref(socket.as_ref()).addr();
+            let session = Arc::new(Session {
+                socket: Arc::clone(&socket),
+                held,
+            });
+            sessions
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(id, session);
+            let registration = Registration { sessions, id };
             let route_socket: Arc<dyn RouteSocket> = socket;
-            Box::pin(route(route_socket, key).inspect(move |_answer| drop(held)))
+            Box::pin(async move {
+                let response = route(route_socket, key).await;
+                drop(registration);
+                response
+            })
         })
         .await
+    }
+}
+
+#[async_trait]
+impl WebSocketRelayPort for SocketPorts {
+    async fn relay(&self, args: &WebSocketArgs, client: &dyn ClientSocket, auth: &UserAPIKeyAuth) {
+        let session = self
+            .sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&from_ref(client).addr())
+            .cloned();
+        let Some(active) = session else {
+            tracing::error!("the upgraded pass-through socket is unavailable");
+            return;
+        };
+        let routes = &self.routes;
+        let Ok(runtime) = shared_runtime(&routes.server) else {
+            tracing::error!("the pass-through socket runtime is unavailable");
+            return;
+        };
+        let handle = active.held.as_ref().and_then(|held| held.handle.clone());
+        let relay = websocket(routes, &runtime, runtime.binder(handle));
+        let input = RelayArgs {
+            target: args.target.clone(),
+            custom_headers: args.custom_headers.clone(),
+            forward_headers: args.forward_headers,
+            endpoint: args.endpoint.clone(),
+            cost_per_request: args.cost_per_request,
+            accept_websocket: args.accept_websocket,
+            setup_model_rewriter: args.setup_model_rewriter.clone(),
+        };
+        if let Err(error) = Box::pin(relay.relay(&input, active.socket.as_ref(), auth)).await {
+            tracing::error!(%error, "the pass-through WebSocket relay failed");
+        }
     }
 }

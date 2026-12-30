@@ -7,10 +7,10 @@ use betterlite_logging::passthrough_stream_logging::router::StreamLoggingRouter;
 use betterlite_logging::reservation_binding::ReservationBinder;
 use betterlite_redact::secret::Redactor;
 
-use super::DepsError;
 use super::failure::StreamFailures;
 use super::logging::PassThroughLogs;
 use super::pool::SharedClientPool;
+use super::{DepsError, RequestRoutes};
 use crate::app::pass_through::ports::logging::HooksAdapter;
 use crate::app::pass_through::sockets::upstream::TungsteniteConnector;
 use crate::pass_through_lifecycle::handler::keepalive::CommentPingKeepalive;
@@ -92,20 +92,14 @@ pub fn handler(
 ) -> PassThroughHandler {
     let sections = &state.config.sections;
     let client = state.shared.http.clone();
-    let Collaborators {
-        hooks,
-        logs,
-        redactor,
-        ..
-    } = parts;
     let prep = RequestPrep::new(PassThroughDeps {
-        hooks: Arc::clone(hooks),
+        hooks: Arc::clone(&parts.hooks),
         client_pool: Arc::new(SharedClientPool {
             client: client.clone(),
         }),
         config: sections.passthrough_request_policies,
-        logs: Arc::clone(logs),
-        redactor: Arc::clone(redactor),
+        logs: Arc::clone(&parts.logs),
+        redactor: Arc::clone(&parts.redactor),
     });
     let settings = HandlerSettings {
         keepalive: sections.assistant_keepalive.clone(),
@@ -115,7 +109,7 @@ pub fn handler(
     let deps = HandlerDeps {
         prep,
         sender: UpstreamSender { client },
-        hooks: Arc::clone(hooks),
+        hooks: Arc::clone(&parts.hooks),
         headers: Arc::new(MergedCustomHeaders {
             timing: sections.detailed_timing,
         }),
@@ -131,25 +125,19 @@ pub fn handler(
 
 #[must_use]
 pub fn websocket(
-    state: &ServerState,
-    handler: &PassThroughHandler,
-    parts: &Collaborators,
+    routes: &RequestRoutes,
+    runtime: &PassThroughRuntime,
+    binder: Arc<dyn ReservationBinder>,
 ) -> WebSocketRelay {
-    let HandlerDeps {
-        hooks,
-        worker,
-        completion,
-        binder,
-        ..
-    } = &handler.deps;
+    let parts = &routes.parts;
     WebSocketRelay::new(WebSocketDeps {
-        hooks: Arc::clone(hooks),
+        hooks: Arc::clone(&parts.hooks),
         logs: Arc::clone(&parts.logs),
-        worker: Arc::clone(worker),
-        completion: Arc::clone(completion),
-        binder: Arc::clone(binder),
+        worker: Arc::clone(&runtime.streaming.queue),
+        completion: Arc::clone(&runtime.completion),
+        binder,
         connector: Arc::new(TungsteniteConnector {
-            proxy: Arc::clone(&state.shared.http.policy),
+            proxy: Arc::clone(&routes.server.shared.http.policy),
         }),
         redactor: Arc::clone(&parts.redactor),
     })

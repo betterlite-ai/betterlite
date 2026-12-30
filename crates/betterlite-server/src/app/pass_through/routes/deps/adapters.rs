@@ -34,7 +34,7 @@ impl Adapters for UrlTargets {
 #[async_trait]
 impl CompletionRuntime for UrlTargets {
     async fn add_litellm_data(&self, _call: EnrichCall<'_>) -> Result<JsonMap, Failure> {
-        Err(no_adapter())
+        Err(internal(NO_ADAPTER))
     }
 
     async fn pre_call_hook(
@@ -43,7 +43,7 @@ impl CompletionRuntime for UrlTargets {
         _data: JsonMap,
         _call_type: &str,
     ) -> Result<JsonMap, Failure> {
-        Err(no_adapter())
+        Err(internal(NO_ADAPTER))
     }
 
     async fn post_call_failure_hook(
@@ -65,17 +65,17 @@ impl CompletionRuntime for UrlTargets {
     }
 
     async fn adapter_completion(&self, _call: AdapterCall<'_>) -> Result<AdapterAnswer, Failure> {
-        Err(no_adapter())
+        Err(internal(NO_ADAPTER))
     }
 
     fn custom_headers(&self, _call: CustomHeaderCall<'_>) -> Result<HeaderMap, Failure> {
-        Err(no_adapter())
+        Err(internal(NO_ADAPTER))
     }
 }
 
-fn no_adapter() -> Failure {
+pub(super) fn internal(message: &str) -> Failure {
     Box::new(ProxyException::new(ProxyExceptionInit {
-        message: NO_ADAPTER.to_owned(),
+        message: message.to_owned(),
         error_type: "internal_server_error".to_owned(),
         param: None,
         code: ExceptionCode::Status(500_i64),
@@ -110,18 +110,11 @@ pub fn handler_routes(state: &ServerState, handler: &Arc<PassThroughHandler>) ->
 
 #[must_use]
 pub fn factory_parts(routes: HandlerRoutes) -> (Arc<PassThroughHandler>, FactoryParts) {
-    let HandlerRoutes {
-        handler,
-        completion,
-        adapters,
-        sse,
-        ping_interval_seconds,
-    } = routes;
     let parts = FactoryParts {
-        completion,
-        adapters,
-        sse,
-        ping_interval_seconds,
+        completion: routes.completion,
+        adapters: routes.adapters,
+        sse: routes.sse,
+        ping_interval_seconds: routes.ping_interval_seconds,
     };
-    (handler, parts)
+    (routes.handler, parts)
 }

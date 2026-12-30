@@ -4,6 +4,7 @@ pub mod failure;
 pub mod handler;
 pub mod logging;
 pub mod pool;
+pub(crate) mod publication;
 pub mod runtime;
 pub mod writes;
 
@@ -29,6 +30,7 @@ use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server_base::middleware::budget_release::ReservationReleaser as _;
 use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
 use betterlite_server_ops::server_registries::PassThroughState as Registries;
+use betterlite_server_passthrough::passthrough_openai_routes::socket::WebSocketRelayPort;
 use http_body::{Body as _, Frame, SizeHint};
 use thiserror::Error;
 use tokio_util::task::TaskTracker;
@@ -36,7 +38,7 @@ use tokio_util::task::TaskTracker;
 use self::adapters::handler_routes;
 use self::handler::{Collaborators, handler};
 use self::runtime::shared_runtime;
-use super::sockets::AxumSocketServe;
+use super::sockets::SocketPorts;
 use crate::app::inference::router_calls::error::RouterCallsError;
 use crate::app::inference::vector_files::mount::tables::ProviderEndpointTables;
 use crate::app::pass_through::llm_pipeline::LlmPipelinePorts;
@@ -44,7 +46,6 @@ use crate::app::pass_through::ports::{PassThroughPorts, PortInputs};
 use crate::budget_services::BudgetReleaser;
 use crate::passthrough_route_factory::{EndpointCall, PassThroughRouteParams};
 use crate::passthrough_route_helpers::routes::{HandlerRoutes, PassThroughRoutes};
-use crate::passthrough_runtime::PassThroughRuntime;
 use crate::server::ServerError;
 use crate::server::error::ChatCallsError;
 use crate::server::logging_start::SuccessInputsError;
@@ -77,10 +78,10 @@ pub enum DepsError {
 }
 
 pub struct PassThroughState {
-    pub runtime: Arc<PassThroughRuntime>,
     pub routes: Arc<RequestRoutes>,
     pub ports: PassThroughPorts,
-    pub sockets: Arc<AxumSocketServe>,
+    pub sockets: Arc<SocketPorts>,
+    pub relay: Arc<dyn WebSocketRelayPort>,
     pub registries: Arc<Registries>,
     pub pipeline: LlmPipelinePorts,
     pub config: Arc<Config>,
@@ -93,11 +94,13 @@ pub struct PassThroughState {
 impl PassThroughState {
     pub fn new(state: &Arc<ServerState>) -> Result<Self, DepsError> {
         let shared = &state.shared;
-        let runtime = shared_runtime(state)?;
         let routes = Arc::new(RequestRoutes {
             server: Arc::clone(state),
-            runtime: Arc::clone(&runtime),
             parts: Collaborators::new(state)?,
+        });
+        let sockets = Arc::new(SocketPorts {
+            routes: Arc::clone(&routes),
+            sessions: Arc::default(),
         });
         let inputs = PortInputs {
             routes: Arc::<RequestRoutes>::clone(&routes),
@@ -110,13 +113,13 @@ impl PassThroughState {
             ports: PassThroughPorts::new(state, inputs),
             pipeline: LlmPipelinePorts::new(state)
                 .map_err(|error| DepsError::Pipeline(Box::new(error)))?,
-            sockets: Arc::new(AxumSocketServe),
+            relay: Arc::<SocketPorts>::clone(&sockets),
+            sockets,
             registries: Arc::clone(&shared.config_sync.pass_through),
             config: Arc::new(state.config.clone()),
             secrets: Arc::clone(&shared.secrets),
             environment: Arc::new(shared.environment.clone()),
             model_cost: Arc::clone(&shared.model_cost),
-            runtime,
             routes,
         })
     }
@@ -124,17 +127,20 @@ impl PassThroughState {
 
 pub struct RequestRoutes {
     pub server: Arc<ServerState>,
-    pub runtime: Arc<PassThroughRuntime>,
     pub parts: Collaborators,
 }
 
 impl RequestRoutes {
-    #[must_use]
-    pub fn bound(&self, extensions: &Extensions) -> (HandlerRoutes, HeldReservation) {
+    pub fn bound(
+        &self,
+        extensions: &Extensions,
+    ) -> Result<(HandlerRoutes, HeldReservation), Box<ProxyException>> {
+        let runtime =
+            shared_runtime(&self.server).map_err(|error| adapters::internal(&error.to_string()))?;
         let held = HeldReservation::take(extensions, &self.server);
-        let binder = self.runtime.binder(held.handle.clone());
-        let built = handler(&self.server, &self.runtime, &self.parts, binder);
-        (handler_routes(&self.server, &Arc::new(built)), held)
+        let binder = runtime.binder(held.handle.clone());
+        let built = handler(&self.server, &runtime, &self.parts, binder);
+        Ok((handler_routes(&self.server, &Arc::new(built)), held))
     }
 }
 
@@ -146,7 +152,7 @@ impl PassThroughRoutes for RequestRoutes {
         params: PassThroughRouteParams,
         call: EndpointCall<'_>,
     ) -> Result<Response, Box<ProxyException>> {
-        let (routes, held) = self.bound(call.request.extensions());
+        let (routes, held) = self.bound(call.request.extensions())?;
         let response = routes.call_route(params, call).await?;
         Ok(held.attach(response))
     }
