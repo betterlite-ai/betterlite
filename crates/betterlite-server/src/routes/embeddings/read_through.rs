@@ -24,6 +24,7 @@ use betterlite_router::simple_shuffle::scoped::select;
 use betterlite_router_ports::router_caches::reads::{CatalogView, CooldownReads};
 
 use super::cached::selected_input_type;
+use super::stepped::qualified;
 use super::vertex::{Selected, Settings, startup_settings};
 use super::wildcard::{self, Source, WildcardError as Refused};
 use super::{Dispatch, EmbeddingState, Hooked, NoRules, TracingCallLog, internal_message, render};
@@ -203,12 +204,11 @@ async fn admitted(target: Selection, name: &str, scope: &router_weights::Scope) 
         Err(LookupError::NoHealthyDeployments { .. }) => return None,
         Err(error) => return Some(Err(rejected(400, error.to_string()))),
     };
-    let context = (server.as_ref(), saved, &source);
+    let context = (server.as_ref(), saved, &qualified(source));
     installed(context, (&found, &allowed, lookup), catalog).await
 }
 
 type Grants<'key> = (LookupRequest<'key>, access::KeyGrants);
-
 fn grant(found: &CatalogMatch, (req, key): Grants<'_>, db: &Queries<'_>) -> Option<Vec<Spec>> {
     let model = match &found.candidates {
         Candidates::Single(row) => (req.authority.proxy_admin

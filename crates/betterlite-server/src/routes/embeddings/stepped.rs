@@ -14,6 +14,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_provider::provider::Provider;
 use betterlite_redact::secret::Redactor;
 use betterlite_router::deployment_catalog::scope::litellm_model;
+use betterlite_router::model_catalog_lookup::fields::text;
 use serde::Deserialize as _;
 
 use crate::api::request_intake::IntakeCaller;
@@ -31,6 +32,7 @@ use crate::state::ServerState;
 
 use super::cached::{Logged, Served, embedding_attempt};
 use super::failed::{pre_call_failed, step_failure};
+use super::wildcard::Source;
 use super::{
     EmbeddingState, StepParts, execute, internal_message, parse_request, read_through, render,
 };
@@ -215,6 +217,27 @@ pub(super) async fn answered(
         Err(error) => {
             let raised = hook_exception(error, RaisedAt::Handler);
             exception_response(&raised, Some(call.id), call.include_call_id)
+        }
+    }
+}
+
+// get_llm_provider puts a declared custom_llm_provider ahead of an expansion whose first component names another provider
+pub(super) fn qualified(source: Source) -> Source {
+    match source {
+        Source::Direct => Source::Direct,
+        Source::Pattern(mut pairs) => {
+            for pair in &mut pairs {
+                let declared = text(&pair.deployment.litellm_params, "custom_llm_provider");
+                if let Some(provider) = declared.filter(|provider| !provider.is_empty())
+                    && pair
+                        .model
+                        .split_once('/')
+                        .is_none_or(|(head, _)| head != provider)
+                {
+                    pair.model = format!("{provider}/{}", pair.model);
+                }
+            }
+            Source::Pattern(pairs)
         }
     }
 }

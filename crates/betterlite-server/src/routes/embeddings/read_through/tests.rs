@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use betterlite_provider::provider::embedding::Adapter;
 use betterlite_router::deployment_catalog::types::{Authority, LookupRequest};
 use betterlite_router_ports::router_caches::reads::CatalogView;
 use rand::{SeedableRng as _, rngs::StdRng};
@@ -41,16 +42,32 @@ async fn shared_id_expands_each_row() {
         let context = (server, None, &source);
         let picked = installed(context, (&found, pool, lookup), catalog).await;
         let (row, _) = picked.unwrap().ok().unwrap();
-        (row.model_id, row.litellm_model)
+        // the adapter sends the provider model, so it must carry this row's own expansion too
+        let costs = &server.executor.model_cost;
+        let (adapter, name) = Adapter::select(&row, costs).unwrap();
+        assert!(matches!(adapter, Adapter::HuggingFace));
+        (
+            row.model_id.clone(),
+            row.litellm_model.clone(),
+            name.to_owned(),
+        )
     };
     let first = pick(0_usize).await;
     assert_eq!(
         first,
-        ("shared".to_owned(), "huggingface/org-a/query".to_owned())
+        (
+            "shared".to_owned(),
+            "huggingface/org-a/query".to_owned(),
+            "org-a/query".to_owned()
+        )
     );
     let second = pick(1_usize).await;
     assert_eq!(
         second,
-        ("shared".to_owned(), "huggingface/org-b/query".to_owned())
+        (
+            "shared".to_owned(),
+            "huggingface/org-b/query".to_owned(),
+            "org-b/query".to_owned()
+        )
     );
 }
