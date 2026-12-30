@@ -6,6 +6,7 @@ use std::time::Duration;
 use betterlite_http::client_kind::ClientKind;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::stream::BodyStream;
+use betterlite_http::proxy::transport_error::TransportError;
 use futures_util::{Stream, StreamExt as _, TryStreamExt as _, stream::try_unfold};
 use http::HeaderMap;
 use secrecy::SecretString;
@@ -117,6 +118,18 @@ pub fn status_error(status: u16, headers: HeaderMap, body: &[u8]) -> SdkError {
         param,
         code,
     }))
+}
+
+// LiteLLM maps an httpx deadline or connect timeout to a 408, streamed or buffered.
+impl From<TransportError> for SdkError {
+    fn from(source: TransportError) -> Self {
+        if let TransportError::Deadline(_) | TransportError::ConnectTimeout(_) = source {
+            return status_error(408, HeaderMap::new(), b"Request timed out.");
+        }
+        Self::Other {
+            message: source.to_string(),
+        }
+    }
 }
 
 impl RawCompletion {
