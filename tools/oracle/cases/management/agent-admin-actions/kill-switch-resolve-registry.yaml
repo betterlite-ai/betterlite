@@ -1,7 +1,6 @@
 # With a database connected, a config.yaml agent has no row, so the trigger falls back to the registry's kill
 # switch and fires it.
 # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L1109-L1123
-kind: http_scenario
 name: agent-admin-kill-switch-resolve-registry
 config: |
   general_settings:

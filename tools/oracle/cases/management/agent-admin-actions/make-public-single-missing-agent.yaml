@@ -1,6 +1,5 @@
 # An id neither the registry nor the agents table knows answers 404.
 # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L1184-L1192
-kind: http_scenario
 name: agent-admin-make-public-single-missing-agent
 config: |
   general_settings:

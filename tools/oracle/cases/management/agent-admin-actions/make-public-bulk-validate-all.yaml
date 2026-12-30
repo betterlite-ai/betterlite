@@ -2,7 +2,6 @@
 # billing is still the only public agent afterwards.
 # 66f62d18... is sha256("research"), 0c95c7ec... is sha256("billing").
 # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L1292-L1306
-kind: http_scenario
 name: agent-admin-make-public-bulk-validate-all
 config: |
   general_settings:

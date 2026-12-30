@@ -2,7 +2,6 @@
 # they decide about the a2a rows too: an agent row has no access group and no wildcard name.
 # 66f62d18... is sha256("research"), the config agent's id.
 # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L15501-L15518
-kind: http_scenario
 name: final-filters-apply-to-agents
 config: |
   general_settings:

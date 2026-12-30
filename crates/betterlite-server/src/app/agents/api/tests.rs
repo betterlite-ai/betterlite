@@ -245,6 +245,7 @@ const PUBLIC_AGENT: &str = "litellm_settings:\n  public_agent_groups: [agent-1]\
 const POLICY_AGENT: &str =
     r#"{"agent_id":"agent-1","agent_name":"Agent One","agent_card_params":{}}"#;
 const STOPPABLE: &str = r#"{"agent_name":"stoppable","agent_card_params":{"protocolVersion":"1.0","name":"stoppable","description":"Can be stopped","url":"","version":"1.0.0","defaultInputModes":["text"],"defaultOutputModes":["text"],"capabilities":{"streaming":false},"skills":[]},"kill_switch":{"url":"http://127.0.0.1:9/stop","method":"DELETE"}}"#;
+const PLAIN: &str = r#"{"agent_name":"plain","agent_card_params":{"protocolVersion":"1.0","name":"plain","description":"Has no kill switch","url":"","version":"1.0.0","defaultInputModes":["text"],"defaultOutputModes":["text"],"capabilities":{"streaming":false},"skills":[]}}"#;
 
 #[derive(Parser)]
 struct Environment {
@@ -486,13 +487,7 @@ async fn the_row_lookup_reads_an_agent_the_api_created() {
     let application = gateway("", Some(pool.clone()));
     let (created, agent) = call(&application, Method::POST, "/v1/agents", Some(STOPPABLE)).await;
     assert_eq!(created, StatusCode::OK);
-    let rows = DatabaseAgentRows {
-        reads: Arc::new(PgAgentReads {
-            store: Some(Arc::new(PostgresStore {
-                pool: Some(pool.clone()),
-            })),
-        }),
-    };
+    let rows = rows_over(&pool);
     let found = rows
         .agent_row(agent["agent_id"].as_str().unwrap())
         .await
@@ -505,4 +500,51 @@ async fn the_row_lookup_reads_an_agent_the_api_created() {
     drop(rows);
     pool.close();
     fixture.close_async().await.unwrap();
+}
+
+// the row's null kill_switch column reads as none configured, so the trigger answers 400 from the database row
+#[tokio::test]
+async fn a_row_without_a_kill_switch_answers_400() {
+    let (fixture, pool) = database().await;
+    let application = gateway("", Some(pool.clone()));
+    let (_created, agent) = call(&application, Method::POST, "/v1/agents", Some(PLAIN)).await;
+    let agent_id = agent["agent_id"].as_str().unwrap().to_owned();
+    let rows = rows_over(&pool);
+    let found = rows.agent_row(&agent_id).await.unwrap().unwrap();
+    assert_eq!(found.kill_switch, Some(AgentJson::Null));
+    let path = format!("/v1/agents/{agent_id}/kill_switch");
+    let (refused, body) = call(&application, Method::POST, &path, None).await;
+    assert_eq!(refused, StatusCode::BAD_REQUEST);
+    let expected = format!("Agent with ID {agent_id} has no kill_switch configured");
+    assert_eq!(body["detail"], expected.as_str());
+    drop(application);
+    drop(rows);
+    pool.close();
+    fixture.close_async().await.unwrap();
+}
+
+// docs/deviations/B8647.yaml: the literal make_public path wins over /v1/agents/{agent_id}
+#[rstest]
+#[case::read(Method::GET)]
+#[case::delete(Method::DELETE)]
+#[tokio::test]
+async fn other_methods_on_the_bulk_make_public_path_answer_405(#[case] method: Method) {
+    let request = Request::builder()
+        .method(method)
+        .uri("/v1/agents/make_public")
+        .header(AUTHORIZATION, "Bearer sk-master")
+        .body(Body::empty())
+        .unwrap();
+    let response = gateway("", None).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+}
+
+fn rows_over(pool: &Pool) -> DatabaseAgentRows {
+    DatabaseAgentRows {
+        reads: Arc::new(PgAgentReads {
+            store: Some(Arc::new(PostgresStore {
+                pool: Some(pool.clone()),
+            })),
+        }),
+    }
 }

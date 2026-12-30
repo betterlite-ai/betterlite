@@ -1,6 +1,5 @@
 # Once a database is connected, a caller who is not a proxy admin gets the 403 that names their role.
 # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L1268-L1290
-kind: http_scenario
 name: agent-admin-make-public-bulk-admin-check
 config: |
   general_settings:

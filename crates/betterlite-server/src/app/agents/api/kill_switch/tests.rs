@@ -28,6 +28,7 @@ use secrecy::SecretString;
 use super::{KillSwitchClientError, KillSwitchReply, ServerKillSwitchClient};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_CHUNKS: usize = 8;
 const NO_REDIRECTS: KillSwitchSendOptions = KillSwitchSendOptions {
     stream: true,
     follow_redirects: false,
@@ -66,10 +67,12 @@ fn reply_over(chunks: Vec<Result<Vec<u8>, HttpError>>) -> KillSwitchReply {
     }
 }
 
+// every body here decodes in a few chunks, so a reply that never ends fails instead of growing without bound
 async fn texts(reply: &mut KillSwitchReply) -> Vec<String> {
     let mut collected = Vec::new();
     while let Some(chunk) = reply.next_text_chunk().await {
         collected.push(chunk.unwrap());
+        assert!(collected.len() <= MAX_CHUNKS, "the reply never ended");
     }
     collected
 }

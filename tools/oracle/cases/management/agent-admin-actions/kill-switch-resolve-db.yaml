@@ -2,7 +2,6 @@
 # here has nothing listening, so the transport failure comes back as a 502 with no status code.
 # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L1109-L1123
 # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/kill_switch.py#L196-L216
-kind: http_scenario
 name: agent-admin-kill-switch-resolve-db
 config: |
   general_settings:

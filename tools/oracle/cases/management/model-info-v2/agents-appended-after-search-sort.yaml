@@ -3,7 +3,6 @@
 # 66f62d18... is sha256("research"), the config agent's id.
 # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L15485-L15518
 # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/model_list_helpers.py#L51-L95
-kind: http_scenario
 name: agents-appended-after-search-sort
 config: |
   general_settings:

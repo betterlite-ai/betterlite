@@ -2,7 +2,6 @@
 # included. A caller who is not a proxy admin also loses the headers, keys, kill switch and identity fields.
 # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L182-L213
 # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L467-L473
-kind: http_scenario
 name: agents-list-redacts-litellm-params
 config: |
   general_settings:

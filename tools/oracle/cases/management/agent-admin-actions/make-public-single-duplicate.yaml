@@ -1,6 +1,5 @@
 # An agent already in the public groups answers 400 and the list stays as it was.
 # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L1194-L1201
-kind: http_scenario
 name: agent-admin-make-public-single-duplicate
 config: |
   general_settings:

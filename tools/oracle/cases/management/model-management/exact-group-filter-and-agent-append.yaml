@@ -4,7 +4,6 @@
 # 66f62d18... is sha256("research"), the config agent's id.
 # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L16556-L16566
 # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/model_list_helpers.py#L14-L48
-kind: http_scenario
 name: exact-group-filter-and-agent-append
 config: |-
   model_list:

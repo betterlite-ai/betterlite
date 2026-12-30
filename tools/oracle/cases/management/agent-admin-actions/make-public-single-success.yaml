@@ -2,7 +2,6 @@
 # list marks the agent public.
 # 66f62d18... is sha256("research") and 0c95c7ec... is sha256("billing"), the config agents' ids.
 # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L1126-L1226
-kind: http_scenario
 name: agent-admin-make-public-single-success
 config: |
   general_settings:

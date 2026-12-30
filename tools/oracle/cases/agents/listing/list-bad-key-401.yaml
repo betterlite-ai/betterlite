@@ -1,6 +1,5 @@
 # A key the database does not hold is refused before the list runs.
 # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L378-L384
-kind: http_scenario
 name: agents-list-bad-key-401
 config: |
   general_settings:
