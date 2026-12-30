@@ -347,18 +347,39 @@ fn exchange_rejects_selected_proxy(#[case] mount: &str) {
     assert_proxy_failure(&error);
 }
 
-#[test]
-fn empty_token_before_bad_proxy() {
-    let bad_https = BTreeMap::from([("HTTPS_PROXY".to_owned(), "http://proxy:bad".to_owned())]);
-    let error = exchange_failure("", bad_https);
+fn assert_empty_token(error: &NativeErrorPayload) {
     assert_eq!(
-        object_field(&error.body.unwrap(), "type"),
+        object_field(error.body.as_ref().unwrap(), "type"),
         Some(&Json::Text("SubjectTokenProviderError".to_owned()))
     );
     assert!(error.message.contains("token file"), "{}", error.message);
     assert!(error.message.contains("is empty"), "{}", error.message);
     assert!(error.status_code.is_none());
     assert!(error.response_headers.is_none());
+}
+
+#[test]
+fn empty_token_before_bad_proxy() {
+    let bad_https = BTreeMap::from([("HTTPS_PROXY".to_owned(), "http://proxy:bad".to_owned())]);
+    let error = exchange_failure("", bad_https);
+    assert_empty_token(&error);
+}
+
+#[rstest]
+#[case::readable("mounted")]
+#[case::empty("")]
+fn unsupported_exchange_proxy(#[case] subject: &str) {
+    let listener = ProxyListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let proxy = format!("ftp://{}", listener.local_addr().unwrap());
+    let environment = BTreeMap::from([("HTTPS_PROXY".to_owned(), proxy)]);
+    let error = exchange_failure(subject, environment);
+    assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+    if subject.is_empty() {
+        assert_empty_token(&error);
+    } else {
+        assert_proxy_failure(&error);
+    }
 }
 
 #[rstest]
