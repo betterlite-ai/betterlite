@@ -26,7 +26,7 @@ use crate::proxy_router::construction::NO_FETCH;
 use crate::proxy_router::model_info::{
     InstalledRouter, RouterMetadata, RouterModelInfo, RouterModelInfoLookup as _,
 };
-use crate::proxy_router::parameters::{parameter_catalog, pricing_input};
+use crate::proxy_router::parameters::pricing_input;
 use crate::proxy_router::pre_call_inputs::RouterTokenLimits;
 use crate::proxy_router::router::ProxyRouter;
 use crate::proxy_router::{History, Memberships, live_keys};
@@ -755,90 +755,90 @@ fn listed(router: &ProxyRouter, name: &str, provider: Option<&str>) -> Vec<Json>
     params
 }
 
-const TUNED: &str = r#"[{"model_name":"tuned","litellm_params":{"model":"openai/x"},
-    "model_info":{"id":"ft:demo","litellm_provider":"openai"}}]"#;
 const OPENAI_TEXT: &str = "text-completion-openai";
+const GPT: &str = "top_p tool_choice audio user";
+const STUDIO_AUDIO: &str = "top_p audio user audio";
+const STUDIO: &str = "top_p audio user";
+const AUDIO: &str = "top_p tool_choice audio user audio";
+const SERIES: &str = "audio user reasoning_effort";
+const TEXT: &str = "top_p user tool_choice";
+const UNKNOWN: &str = "top_p tool_choice audio";
 
+fn check_list(mut params: Vec<Json>, expected: &str) {
+    let markers = ["top_p", "audio", "user", "reasoning_effort", "tool_choice"];
+    let last_audio = params.last() == Some(&Json::Text("audio".to_owned()));
+    assert_eq!(last_audio, expected.ends_with("user audio"));
+    params.retain(|key| matches!(key, Json::Text(text) if markers.contains(&text.as_str())));
+    let keys = expected.split(' ').map(|key| Json::Text(key.to_owned()));
+    assert_eq!(params, keys.collect::<Vec<_>>());
+}
+
+// LiteLLM get_supported_openai_params.py:34-58 passes the original ID to both paths.
 #[rstest]
-#[case::openai("[]", "", "retained-demo", "openai", true)]
-#[case::together_ai("[]", "", "retained-demo", "together_ai", true)]
-#[case::fine_tune(TUNED, "", "ft:demo", "together_ai", true)]
-#[case::fine_tune_row(TUNED, "openai", "ft:demo", "together_ai", true)]
-#[case::fine_tune_other(TUNED, "anthropic", "ft:demo", "together_ai", true)]
-#[case::price_only("[]", "openai", "ft:demo", "together_ai", false)]
-#[case::multi_colon("[]", "openai", "ft:demo:org", "together_ai", true)]
-#[case::never_openai("[]", "", "other-demo", "together_ai", false)]
-#[case::registered_openai(TUNED, "", "ft:demo", "openai", true)]
+#[case::openai("openai", "retained-demo", "openai", "", GPT)] // utils.py:8461
+#[case::openai_tuned("openai", "ft:demo", "openai", "", GPT)] // gpt_transformation.py:181
+#[case::openai_audio("openai", "demo-audio", "openai", "", GPT)] // utils.py:8731-8736
+#[case::openai_series("openai", "o3-demo-audio", "openai", "", SERIES)] // utils.py:8731
+#[case::studio("azure_ai", "demo", "openai", "", STUDIO)] // azure_ai/chat/transformation.py:77
+#[case::studio_tuned("azure_ai", "ft:demo", "openai", "", STUDIO)] // gpt_transformation.py:181
+#[case::studio_audio("azure_ai", "demo-audio", "openai", "", STUDIO_AUDIO)] // openai.py:197
+#[case::prefix_only("azure_ai", "azure_ai/o3-audio", "openai", "", STUDIO_AUDIO)] // o_series_transformation.py:118
+#[case::studio_series("azure_ai", "o3-demo-audio", "openai", "", SERIES)] // openai.py:193
+#[case::ragflow("ragflow", "demo", "openai", "", GPT)] // ragflow/chat/transformation.py:22
+#[case::ragflow_tuned("ragflow", "ft:demo", "openai", "", GPT)] // gpt_transformation.py:181
+#[case::ragflow_audio("ragflow", "demo-audio", "openai", "", AUDIO)] // gpt_audio_transformation.py:31
+#[case::ragflow_series("ragflow", "o3-demo-audio", "openai", "", SERIES)] // o_series_transformation.py:52
+#[case::text(OPENAI_TEXT, "demo", "openai", OPENAI_TEXT, TEXT)] // utils.py:8501
+#[case::text_tuned(OPENAI_TEXT, "ft:demo", "openai", OPENAI_TEXT, TEXT)] // openai/completion/transformation.py:121
+#[case::text_audio(OPENAI_TEXT, "demo-audio", "openai", "", TEXT)] // utils.py:8502
+#[case::text_series(OPENAI_TEXT, "o3-demo-audio", "openai", "", TEXT)] // utils.py:8502
+#[case::tenant("ragflow/tenant", "ft:demo-audio", "openai", "", AUDIO)] // get_supported_openai_params.py:48
+#[case::tuned_audio("azure_ai", "ft:demo-audio", "openai", "", STUDIO_AUDIO)] // openai.py:197
+#[case::reasoning("ragflow", "ft:gpt-5-audio", "openai", "", "user reasoning_effort")] // openai.py:195
+#[case::claude("azure_ai", "ft:claude-audio", "openai", "", "top_p tool_choice user")] // azure_ai/common_utils.py:334
+#[case::ragflow_text("ragflow", "ft:demo-audio", OPENAI_TEXT, "", GPT)] // gpt_audio_transformation.py:34
+#[case::studio_text("azure_ai", "ft:demo-audio", OPENAI_TEXT, "", STUDIO)] // gpt_audio_transformation.py:34
+#[case::together_ai("together_ai", "retained-demo", "", "", GPT)] // together_ai/chat/transformation.py:217
+#[case::fine_tune("together_ai", "ft:demo", "openai", "", GPT)] // utils.py:3429
+#[case::fine_tune_row("together_ai", "ft:demo", "openai", "openai", GPT)] // utils.py:3429
+#[case::fine_tune_other("together_ai", "ft:demo", "openai", "anthropic", GPT)] // utils.py:3429
+#[case::price_only("together_ai", "ft:demo", "", "openai", UNKNOWN)] // __init__.py:753
+#[case::multi_colon("together_ai", "ft:demo:org", "", "openai", GPT)] // __init__.py:753
+#[case::never_openai("together_ai", "other-demo", "", "", UNKNOWN)] // gpt_transformation.py:181
 fn follow_known_openai_params(
-    #[case] entries: &str,
-    #[case] bare: &str,
-    #[case] name: &str,
-    #[case] provider: &str,
-    #[case] user: bool,
-) {
-    let retained = r#"{"retained-demo":{"litellm_provider":"openai","mode":"chat"},
-        "text-demo":{"litellm_provider":"text-completion-openai"}}"#;
-    let router = build(entries, retained);
-    let first = router.costs();
-    let row = format!(r#""{provider}/{name}":{{"litellm_provider":"{provider}","mode":"chat"}}"#);
-    let rows = format!(r#""{name}":{{"litellm_provider":"{bare}","mode":"chat"}},"#);
-    let prefix = if bare.is_empty() { "" } else { &rows };
-    let hosted = format!("{{{prefix}{row}}}");
-    swap(&router, &hosted);
-    let next = router.costs();
-    for (model, expected) in [("retained-demo", "openai"), ("text-demo", OPENAI_TEXT)] {
-        assert!(parameter_catalog(&first.snapshot.catalog, &first.history, model).is_none());
-        let overlay = parameter_catalog(&next.snapshot.catalog, &next.history, model).unwrap();
-        let mut hints = overlay.entries.values();
-        let entry = hints.find(|hint| hint.name == model).unwrap();
-        assert_eq!(entry.fields.metadata.litellm_provider, expected);
-    }
-    assert_eq!(infers(&router, name, "openai"), user);
-    let params = listed(&router, name, Some(provider));
-    assert_eq!(params.contains(&Json::Text("user".to_owned())), user);
-    assert!(!params.contains(&Json::Text("reasoning_effort".to_owned())));
-}
-
-#[test]
-fn follow_text_target() {
-    let router = build("[]", r#"{"demo":{"litellm_provider":"openai"}}"#);
-    let text = r#"{"demo":{"litellm_provider":"text-completion-openai"}}"#;
-    swap(&router, text);
-    let costs = router.costs();
-    let catalog = &costs.providers.catalog;
-    assert!(infers(&router, "demo", "openai"));
-    assert_eq!(catalog.metadata("demo").unwrap().provider, OPENAI_TEXT);
-    assert!(parameter_catalog(catalog, &costs.history, "demo").is_none());
-}
-
-#[rstest]
-#[case::chat("openai", "ft:demo-audio", "ragflow", 2)]
-#[case::text(OPENAI_TEXT, "ft:demo-audio", "ragflow", 1)]
-#[case::ordinary("openai", "demo-audio", "ragflow", 2)]
-#[case::reasoning("openai", "ft:gpt-5-audio", "ragflow", 0)]
-#[case::azure_ai("openai", "ft:demo-audio", "azure_ai", 2)]
-#[case::tenant("openai", "ft:demo-audio", "ragflow/tenant", 2)]
-#[case::azure_text(OPENAI_TEXT, "ft:demo-audio", "azure_ai", 1)]
-#[case::azure_claude("openai", "ft:claude-audio", "azure_ai", 0)]
-fn follow_audio_params(
-    #[case] provider: &str,
-    #[case] name: &str,
     #[case] host: &str,
-    #[case] count: usize,
+    #[case] name: &str,
+    #[case] member: &str,
+    #[case] bare: &str,
+    #[case] expected: &str,
 ) {
-    let entries = format!(
+    let key = format!("{host}/{name}");
+    let row = |id: &str, provider: &str| {
+        format!(r#""{id}":{{"litellm_provider":"{provider}","mode":"chat"}}"#)
+    };
+    let entry = format!(
         r#"[{{"model_name":"tuned","litellm_params":{{"model":"openai/x"}},
-        "model_info":{{"id":"{name}","litellm_provider":"{provider}"}}}}]"#
+        "model_info":{{"id":"{name}","litellm_provider":"{member}"}}}}]"#
     );
-    let router = build(&entries, "{}");
-    let raw = format!(r#"{{"{host}/{name}":{{"litellm_provider":"{host}","mode":"chat"}}}}"#);
-    swap(&router, &raw);
-    let params = listed(&router, name, Some(host));
-    let audio = Json::Text("audio".to_owned());
-    let found = params.iter().filter(|param| **param == audio).count();
-    assert_eq!(found, count);
-    assert_eq!(params.last() == Some(&audio), count == 2);
-    assert!(params.contains(&Json::Text("user".to_owned())));
+    let entries = if member.is_empty() { "[]" } else { &entry };
+    let initial = row("retained-demo", "openai");
+    let learned = row(&key, member);
+    let prior = if member.is_empty() { initial } else { learned };
+    let router = build(entries, &format!("{{{prior}}}"));
+    let extra = format!(",{}", row(name, bare));
+    let suffix = if bare.is_empty() { "" } else { &extra };
+    swap(&router, &format!("{{{}{suffix}}}", row(&key, host)));
+    if bare == OPENAI_TEXT {
+        let catalog = &router.costs().providers.catalog;
+        assert_eq!(catalog.metadata(name).unwrap().provider, OPENAI_TEXT);
+    }
+    let chat = member != OPENAI_TEXT && expected != UNKNOWN && !name.contains('/');
+    assert_eq!(infers(&router, name, "openai"), chat);
+    check_list(listed(&router, name, Some(host)), expected);
+    if !member.is_empty() && !host.contains('/') {
+        assert!(infers(&router, &key, host));
+        check_list(listed(&router, &key, None), expected);
+    }
 }
 
 #[test]

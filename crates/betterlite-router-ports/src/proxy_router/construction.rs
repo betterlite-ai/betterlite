@@ -9,8 +9,10 @@ use betterlite_models::model_metadata_resolution::names::{ModelCostMap, VertexMo
 use betterlite_models::model_registration::{
     CostMapFetcher, JsonObject, ModelCostEntries, ModelRegistry, RegistrationEnvironment,
 };
+use betterlite_models::provider_model_sets::ProviderModelSet as Set;
 use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, resolve};
 use betterlite_models::source::CatalogSnapshot;
+use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_router::access_windows::window::access_windows_config_error;
 use betterlite_router::catalog_updates::admission::admit_provider;
 use betterlite_router::catalog_updates::catalog::{CatalogHandle, DeploymentCatalog};
@@ -216,6 +218,7 @@ pub(super) async fn attempt(
 
 pub struct RouterCosts {
     pub history: Memberships,
+    pub openai: CatalogCapabilities,
     pub providers: CatalogSnapshot,
     pub snapshot: Arc<CatalogSnapshot>,
     pub map: Arc<ModelCostMap>,
@@ -239,7 +242,12 @@ pub(super) fn registered_cost_map(
         catalog: Arc::new(provider_catalog(&snapshot.catalog, &history)),
         ..snapshot.as_ref().clone()
     };
+    let names = |set| history.get(&set).cloned().unwrap_or_default();
     Ok(Arc::new(RouterCosts {
+        openai: CatalogCapabilities {
+            chat_models: names(Set::OpenAiChatCompletion),
+            text_models: names(Set::OpenAiTextCompletion),
+        },
         history,
         providers,
         snapshot,

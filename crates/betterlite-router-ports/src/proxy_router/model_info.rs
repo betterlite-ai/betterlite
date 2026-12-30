@@ -5,6 +5,7 @@ use std::sync::{Arc, MutexGuard, PoisonError};
 use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::self_hosted_metadata::{SelfHostedCredentials, SelfHostedMetadata};
+use betterlite_models::decisions::Json;
 use betterlite_models::full_model_metadata::cache::{MetadataCaches, ModelInfoCache};
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_metadata_resolution::MetadataRequest;
@@ -14,6 +15,7 @@ use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::model_registration::{JsonObject, ModelInfoLookup, ModelRegistry};
 use betterlite_models::ollama_model_metadata::KnownModelNames;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_models::resolution::inferred::inferred_provider;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_model_info::cache::DiscoveryCache;
 use betterlite_router::deployment_model_info::discovery::CatalogSnapshot;
@@ -23,7 +25,7 @@ use betterlite_router::deployment_model_info::metadata::{
 use futures_util::FutureExt as _;
 
 use super::construction::RouterCosts;
-use super::parameters::{hosted, inherited_params, parameter_catalog};
+use super::parameters::{hosted, select_params};
 use super::router::ProxyRouter;
 use live_snapshot::LiveCostSnapshot;
 use record::{RecordTables, full_model_info};
@@ -223,8 +225,6 @@ async fn router_model_info(
     if hosted(model, custom_llm_provider) {
         resolution.catalog = &costs.snapshot.catalog;
     }
-    let retained = parameter_catalog(resolution.catalog, &costs.history, model);
-    resolution.catalog = retained.as_ref().unwrap_or(resolution.catalog);
     let static_cost = snapshot.entries.as_deref().unwrap_or(&costs.map.entries);
     let tables = ModelInfoTables {
         record: RecordTables {
@@ -238,8 +238,19 @@ async fn router_model_info(
     };
     let mut info =
         model_info_from_tables(&tables, &request, keys, &snapshot.metadata_caches).await?;
-    inherited_params(&mut info, &costs.history, model, custom_llm_provider);
+    if let Some(Json::List(params)) = info.get_mut("supported_openai_params")
+        && let Some(name) = provider(custom_llm_provider, model, &resolution)
+    {
+        select_params(&name, model, &costs.openai, &tables.record, params);
+    }
     Some(info)
+}
+
+fn provider(named: Option<&str>, model: &str, context: &ResolutionContext<'_>) -> Option<String> {
+    let declared = named.filter(|name| !name.is_empty());
+    declared
+        .map(str::to_owned)
+        .or_else(|| inferred_provider(model, context).map(|id| id.slug().to_owned()))
 }
 
 // The full record from one table set, over the router's self-hosted source or no dynamic source at all.

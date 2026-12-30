@@ -12,8 +12,11 @@ use betterlite_models::price_fields::PriceFields;
 use betterlite_models::provider_model_sets::ProviderModelSet as Set;
 use betterlite_models::resolution::inference::is_finetune_key;
 use betterlite_openai::openai_base_config::{CatalogCapabilities, ModelFamily, model_family};
+use betterlite_openai::reasoning_models::audio;
+use betterlite_provider::api::chat_params::ChatParams;
 
-use super::{Memberships, model_info::RouterMetadata};
+use super::Memberships;
+use super::model_info::{RouterMetadata, record::RecordTables};
 
 // Inference order matters across reloads. Only marked providers also learn from register_model.
 const INFERENCE: &[(Set, &str, bool)] = &[
@@ -172,73 +175,52 @@ pub(super) fn provider_catalog(source: &ModelCatalog, history: &Memberships) -> 
     catalog
 }
 
-// CompletionCatalog reads entry names, so a separate row can supply membership without changing any provider.
-pub(super) fn parameter_catalog(
-    source: &ModelCatalog,
-    history: &Memberships,
-    model: &str,
-) -> Option<ModelCatalog> {
-    let name = model
-        .split_once("responses/")
-        .map_or(model, |(_, rest)| rest);
-    let direct = source.entries.get(name);
-    let target = source.metadata(name).filter(|row| row.model == name);
-    let listed = |provider: &str| {
-        direct.is_some_and(|row| row.fields.metadata.litellm_provider == provider)
-            || target.is_some_and(|row| row.provider == provider)
+fn openai_series(model: &str, tables: &RecordTables<'_, '_>) -> Option<Vec<String>> {
+    let source = ChatParams {
+        resolution: tables.resolution,
+        cost_map: tables.cost_map,
     };
-    let retained = |set| history.get(&set).is_some_and(|names| names.contains(name));
-    let tuned = is_finetune_key(name);
-    let chat = retained(Set::OpenAiChatCompletion) && (tuned || !listed("openai"));
-    let text = retained(Set::OpenAiTextCompletion) && !listed("text-completion-openai");
-    // A text hint preserves shared GPT parameters for fine-tunes excluded from the chat set.
-    let provider = match (chat, text, tuned) {
-        (false, false, _) => return None,
-        (true, _, false) => "openai",
-        _ => "text-completion-openai",
-    };
-    let mut catalog = ModelCatalog::default();
-    catalog.entries.clone_from(&source.entries);
-    catalog.lookup.clone_from(&source.lookup);
-    catalog.generalizations =
-        CatalogGeneralizations::install(source.generalizations.rules.clone()).0;
-    let key = free_key(&catalog, &mut 0_usize);
-    name.clone_into(&mut hint(&mut catalog, &key, provider).name);
-    Some(catalog)
+    source.supported(model, Some("openai"), None)
 }
 
-// OpenAIConfig subclasses select the audio family using chat membership alone.
-pub(super) fn inherited_params(
-    info: &mut JsonObject,
-    history: &Memberships,
+pub(super) fn select_params(
+    effective: &str,
     model: &str,
-    declared: Option<&str>,
+    catalog: &CatalogCapabilities,
+    tables: &RecordTables<'_, '_>,
+    params: &mut Vec<Json>,
 ) {
-    match declared.and_then(|provider| provider.split('/').next()) {
-        Some("azure_ai") if foundry::select_config(model) != ChatConfigTag::AzureAnthropic => {}
-        Some("ragflow" | "chatgpt" | "github_copilot") if is_finetune_key(model) => {}
+    let provider = effective.split('/').next().unwrap_or(effective);
+    let family = model_family(model, catalog);
+    let parent = match provider {
+        "azure_ai" if foundry::select_config(model) == ChatConfigTag::AzureAnthropic => return,
+        "azure_ai" if family == ModelFamily::OSeries => openai_series(model, tables),
+        "azure_ai" | "ragflow" | "chatgpt" | "github_copilot" if family == ModelFamily::Audio => {
+            let names = audio::supported_params(model, catalog);
+            Some(names.into_iter().map(str::to_owned).collect())
+        }
+        "openai" | "together_ai" | "groq" | "azure_ai" | "ragflow" | "chatgpt"
+        | "github_copilot" => None,
         _ => return,
-    }
-    let names = |set| {
-        let members = history.get(&set);
-        [model, model.rsplit('/').next().unwrap_or(model)]
-            .into_iter()
-            .filter(|name| members.is_some_and(|known| known.contains(*name)))
-            .map(str::to_owned)
-            .collect()
     };
-    let catalog = CatalogCapabilities {
-        chat_models: names(Set::OpenAiChatCompletion),
-        text_models: names(Set::OpenAiTextCompletion),
-    };
-    if matches!(model_family(model, &catalog), ModelFamily::Audio)
-        && let Some(Json::List(params)) = info.get_mut("supported_openai_params")
-    {
-        // Copilot adds its own reasoning parameters after the parent list.
-        let tail = params
-            .iter()
-            .position(|key| matches!(key, Json::Text(text) if text == "thinking"));
-        params.insert(tail.unwrap_or(params.len()), Json::Text("audio".to_owned()));
+    let tail = params.iter().position(
+        |key| matches!(key, Json::Text(text) if text == "thinking" || text == "reasoning_effort"),
+    );
+    let end = tail.unwrap_or(params.len());
+    let user = Json::Text("user".to_owned());
+    if let Some(names) = parent {
+        let mut selected: Vec<_> = names.into_iter().map(Json::Text).collect();
+        selected.retain(|key| {
+            !matches!(key, Json::Text(text) if text == "tool_choice" || text == "stop")
+                || params.contains(key)
+        });
+        selected.extend(params.drain(end..));
+        *params = selected;
+    } else if catalog.is_catalog_model(model) && !params.contains(&user) {
+        if provider == "openai" && matches!(family, ModelFamily::Gpt | ModelFamily::Audio) {
+            params.truncate(end);
+        }
+        params.insert(end, user);
     }
 }
 
