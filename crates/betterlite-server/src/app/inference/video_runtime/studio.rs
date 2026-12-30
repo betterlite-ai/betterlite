@@ -13,6 +13,7 @@ use betterlite_core::api::video_selection::{VideoConfigTag, get_provider_video_c
 use betterlite_core::api::videos_http_transport::client::ClientError;
 use betterlite_core::operation::video_content::Direct;
 use betterlite_core::operation::video_generation::Job;
+use betterlite_error::error::{ErrorClass, details::ResponseDetails};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::limits::check_headers;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
@@ -30,6 +31,7 @@ use betterlite_vertex::studio_veo_operation::error::StudioVeoOperationError;
 use betterlite_vertex::studio_veo_operation::records::{status_request, status_response};
 use betterlite_vertex::studio_veo_operation::unsupported::UnsupportedOperation;
 use betterlite_vertex::studio_veo_request::environment::{KeySources, validate_environment};
+use betterlite_vertex::studio_veo_request::error::StudioVeoError;
 use betterlite_vertex::studio_veo_request::url::complete_url;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use secrecy::{ExposeSecret as _, SecretString};
@@ -135,7 +137,22 @@ impl Providers {
         };
         let mut values =
             validate_environment(extra, keys, &self.state.config.sections.studio_identity)
-                .map_err(|error| self.failure(error, "ValueError", Some(400)))?;
+                .map_err(|error| match error {
+                    StudioVeoError::MissingApiKey => {
+                        let message = error.to_string();
+                        let details =
+                            ResponseDetails::for_provider(message.clone(), None, "gemini");
+                        VideoRouterError::Mapped {
+                            class: ErrorClass::BadRequest(Box::new(details)),
+                            message,
+                        }
+                    }
+                    StudioVeoError::ImageNotAFile
+                    | StudioVeoError::ImageRead(_)
+                    | StudioVeoError::Parameters { .. } => {
+                        self.failure(error, "ValueError", Some(400))
+                    }
+                })?;
         for (name, value) in top_level.unwrap_or_default() {
             values.insert(name, SecretString::from(value));
         }

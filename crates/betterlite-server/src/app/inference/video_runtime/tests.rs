@@ -363,7 +363,11 @@ mod router_failure;
 #[path = "tests/studio_tls/tests.rs"]
 mod studio_tls;
 
+#[path = "tests/studio_artifact/tests.rs"]
+mod studio_artifact;
+
 mod all_video_entries {
+    use super::studio_artifact;
     use super::studio_tls::{content_tls, tls_request};
 
     use axum::body::{Body, to_bytes};
@@ -376,6 +380,7 @@ mod all_video_entries {
     use betterlite_http_fixture::server::Serving;
     use betterlite_http_fixture::server::{serve, serve_each};
     use betterlite_openai::openai_video_identifiers::ids::encode_video_id_with_provider;
+    use betterlite_vertex::studio_veo_request::error::StudioVeoError;
     use rstest::rstest;
     use std::time::Duration;
     use tower::ServiceExt as _;
@@ -630,12 +635,7 @@ mod all_video_entries {
         let base = format!("http://{}", server.address);
         let (app, _state) = boot(&config(&base, Deployment::Studio, "")).await;
         let body = r#"{"model":"studio","prompt":"sky","seconds":"8","size":"1280x720","custom_llm_provider":"openai"}"#;
-        let input = Request::post("/videos")
-            .header("authorization", "Bearer oracle-master")
-            .header("content-type", "application/json")
-            .body(Body::from(body))
-            .unwrap();
-        let response = app.oneshot(input).await.unwrap();
+        let response = app.oneshot(studio_request(body.to_owned())).await.unwrap();
         let status = response.status();
         let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
         assert_eq!(status, StatusCode::OK, "{bytes:?}");
@@ -659,6 +659,13 @@ mod all_video_entries {
         assert_eq!(data.pointer("/parameters/resolution").unwrap(), "720p");
     }
 
+    fn studio_lookup(id: &str, suffix: &str) -> Request<Body> {
+        Request::get(format!("/videos/{id}{suffix}"))
+            .header("authorization", "Bearer oracle-master")
+            .body(Body::empty())
+            .unwrap()
+    }
+
     async fn studio_get(id: &str, suffix: &str, body: &str, status: &str) -> Response {
         let answer = reply(status, &[("content-type", "application/json")], body);
         let server = serve(answer, Duration::from_millis(150)).unwrap();
@@ -671,11 +678,7 @@ mod all_video_entries {
             .litellm_params
             .timeout = Some(0.05);
         let (app, _state) = boot(&source).await;
-        let input = Request::get(format!("/videos/{id}{suffix}"))
-            .header("authorization", "Bearer oracle-master")
-            .body(Body::empty())
-            .unwrap();
-        let response = app.oneshot(input).await.unwrap();
+        let response = app.oneshot(studio_lookup(id, suffix)).await.unwrap();
         let sent = captured(server).await.unwrap();
         assert_eq!(sent.line, "GET /v1beta/operations/scene1 HTTP/1.1");
         assert!(
@@ -700,23 +703,14 @@ mod all_video_entries {
         assert_eq!(result.get("status").unwrap(), "completed");
     }
 
+    #[rstest]
+    #[case::foreign_origin(false)]
+    #[case::same_origin(true)]
     #[tokio::test]
-    async fn studio_content() {
-        let answer = reply(
-            "200 OK",
-            &[("content-type", "application/octet-stream")],
-            "a\0b",
-        );
-        let artifact = serve(answer, Duration::from_millis(150)).unwrap();
-        let uri = format!("http://{}/scene.mp4", artifact.address);
-        let body = format!(
-            r#"{{
-            "name":"operations/scene1","done":true,
-            "response":{{"generateVideoResponse":{{"generatedSamples":[{{"video":{{"uri":"{uri}"}}}}]}}}}
-        }}"#
-        );
+    async fn studio_content(#[case] same_origin: bool) {
         let id = encode_video_id_with_provider("operations/scene1", "gemini", Some(STUDIO));
-        let response = studio_get(&id, "/content", &body, "200 OK").await;
+        let input = studio_lookup(&id, "/content");
+        let (response, artifact) = studio_artifact::fetch(input, same_origin).await;
         assert_eq!(response.status(), StatusCode::OK);
         let headers = response.headers();
         assert_eq!(headers.get("content-type").unwrap(), "video/mp4");
@@ -728,13 +722,10 @@ mod all_video_entries {
         assert!(!headers.contains_key("x-litellm-call-id"));
         let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
         assert_eq!(bytes.as_ref(), b"a\0b");
-        let sent = captured(artifact).await.unwrap();
-        assert_eq!(sent.line, "GET /scene.mp4 HTTP/1.1");
-        assert!(!sent.head.to_ascii_lowercase().contains("x-goog-api-key"));
-        assert!(!sent.head.contains("studio-key"));
+        studio_artifact::check_headers(&artifact, same_origin);
     }
 
-    async fn check_error(response: Response, status: StatusCode, kind: &str) {
+    async fn check_error(response: Response, status: StatusCode, kind: &str) -> JsonValue {
         let actual = response.status();
         let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
         assert_eq!(actual, status, "{bytes:?}");
@@ -742,6 +733,7 @@ mod all_video_entries {
         assert_eq!(result.pointer("/error/type").unwrap(), kind);
         assert_eq!(result.pointer("/error/code").unwrap(), status.as_str());
         assert_eq!(result.pointer("/error/param").unwrap(), &JsonValue::Null);
+        result
     }
 
     #[tokio::test]
@@ -929,21 +921,29 @@ mod all_video_entries {
         ));
     }
 
+    #[rstest]
+    #[case::generation(None)]
+    #[case::status(Some(""))]
+    #[case::content(Some("/content"))]
     #[tokio::test]
-    async fn studio_missing_key() {
+    async fn studio_missing_key(#[case] suffix: Option<&str>) {
         let server = serve(reply("200 OK", &[], "unexpected"), Duration::ZERO).unwrap();
         let base = format!("http://{}", server.address);
         let mut source = config(&base, Deployment::Studio, "");
-        source
-            .model_list
-            .first_mut()
-            .unwrap()
-            .litellm_params
-            .api_key = None;
+        let row = source.model_list.first_mut().unwrap();
+        row.litellm_params.api_key = None;
         let (app, _state) = boot(&source).await;
-        let body = r#"{"model":"studio","prompt":"dusk"}"#;
-        let response = app.oneshot(studio_request(body.to_owned())).await.unwrap();
-        check_error(response, StatusCode::BAD_REQUEST, "invalid_request_error").await;
+        let input = match suffix {
+            Some(path) => {
+                let id = encode_video_id_with_provider("operations/scene1", "gemini", Some(STUDIO));
+                studio_lookup(&id, path)
+            }
+            None => studio_request(r#"{"model":"studio","prompt":"dusk"}"#.to_owned()),
+        };
+        let response = app.oneshot(input).await.unwrap();
+        let result = check_error(response, StatusCode::BAD_REQUEST, "invalid_request_error").await;
+        let message = StudioVeoError::MissingApiKey.to_string();
+        assert_eq!(result.pointer("/error/message").unwrap(), message.as_str());
         assert!(matches!(
             captured(server).await,
             Err(FixtureError::NoRequest)
