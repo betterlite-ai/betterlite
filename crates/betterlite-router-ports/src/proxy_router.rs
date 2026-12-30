@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{LockResult, Mutex, MutexGuard, TryLockResult};
+use std::sync::{LockResult, Mutex, MutexGuard, PoisonError, TryLockResult};
 
 use betterlite_models::lookup::cost_map_keys::{backend_cost_map_keys, cost_map_backend_model};
 use betterlite_models::model_metadata_resolution::names::{VertexModelSets, apply_aliases};
@@ -25,23 +25,20 @@ mod parameters;
 mod tests;
 
 pub type Memberships = BTreeMap<Set, BTreeSet<String>>;
+pub type RegistryGuard<'router> = MutexGuard<'router, ModelRegistry>;
 
 // Each live edit holds the registry lock from registration through refresh. Start its
 // OpenRouter set empty so even an unchanged ID gets recorded again by register_model.
 pub struct LiveRegistry(Mutex<ModelRegistry>);
 
 impl LiveRegistry {
-    pub fn lock(&self) -> LockResult<MutexGuard<'_, ModelRegistry>> {
+    pub fn lock(&self) -> LockResult<RegistryGuard<'_>> {
         let mut result = self.0.lock();
-        let held = match &mut result {
-            Ok(guard) => guard,
-            Err(error) => error.get_mut(),
-        };
-        Self::begin(held);
+        Self::begin(result.as_mut().unwrap_or_else(PoisonError::get_mut));
         result
     }
 
-    pub fn try_lock(&self) -> TryLockResult<MutexGuard<'_, ModelRegistry>> {
+    pub fn try_lock(&self) -> TryLockResult<RegistryGuard<'_>> {
         let mut guard = self.0.try_lock()?;
         Self::begin(&mut guard);
         Ok(guard)
@@ -151,10 +148,8 @@ fn memberships(
 ) -> Memberships {
     let providers = &registry.provider_sets;
     let committed = providers.models_by_provider.get("openrouter");
-    let earlier = committed
-        .into_iter()
-        .flatten()
-        .map(|name| (Set::Openrouter, name.as_str()));
+    let names = committed.into_iter().flatten();
+    let earlier = names.map(|name| (Set::Openrouter, name.as_str()));
     let now = members(&providers.sets).chain(earlier);
     let all = now.clone().chain(members(prior));
     let mut kept = History::default();
