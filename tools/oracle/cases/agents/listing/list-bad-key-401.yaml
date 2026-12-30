@@ -1,4 +1,4 @@
-# A key the database does not hold is refused before the list runs.
+# A key the database does not hold is refused before the query is checked, so top_k=0 answers 401 and not 422.
 # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L378-L384
 name: agents-list-bad-key-401
 config: |
@@ -10,7 +10,7 @@ database: {seed: {}}
 steps:
   - request:
       method: GET
-      path: /v1/agents
+      path: /v1/agents?top_k=0
       headers: {authorization: Bearer sk-not-a-key}
       body: null
     compare:

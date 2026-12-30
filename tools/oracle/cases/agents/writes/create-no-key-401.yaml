@@ -27,5 +27,5 @@ compare:
   headers_present: []
   upstream_headers: []
   ignore:
-    - pointer: ""
-      why: LiteLLM returns an unstructured body for a missing key, which docs/compatibility.md leaves out of parity
+    - pointer: /error/message
+      why: errors-match-litellm keeps the status, type, param and code and lets betterlite word the message

@@ -1,5 +1,5 @@
 # /v2/model/info appends the key's agents after the search and the sort ran, so the a2a row stays last even
-# when a descending sort would put it first, and a search that matches no model keeps it.
+# though an ascending model_name sort would put a2a/research before first, and a search that matches no model keeps it.
 # 66f62d18... is sha256("research"), the config agent's id.
 # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L15485-L15518
 # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/model_list_helpers.py#L51-L95
@@ -52,7 +52,7 @@ steps:
         - {pointer: "", why: setup step; each peer mints its own key and timestamps}
   - request:
       method: GET
-      path: /v2/model/info?sortBy=model_name&sortOrder=desc
+      path: /v2/model/info?sortBy=model_name&sortOrder=asc
       headers: &agent_key {authorization: "Bearer {{capture:agent-key:raw}}"}
       body: null
     compare: &plain {headers: [], headers_present: [], upstream_headers: [], ignore: []}
