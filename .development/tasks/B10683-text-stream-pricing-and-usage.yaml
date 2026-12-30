@@ -213,6 +213,7 @@ deviations: []
 out_of_scope:
   - B10662 owns stream opening, disconnect handling and empty histories.
   - Leave blocking text_completion, direct calls and unrelated routed endpoints unchanged.
+  - "Streamed text completion price cases the shared cost path does not cover yet (deployment IDs that start with a provider prefix, off-peak inheritance with cost_per_second, raw versus effective catalog lookup, tiered output-rate inheritance, base_model candidate order) and provider error codes on routed text streams (the original cause code, codes that start with sse:): B10714. This task keeps main's behavior there."
 pitfalls:
   - A tier's explicit zero reasoning rate wins over the output rate.
   - The text wrapper reads its own stream_options even when the chat provider received the right options.
