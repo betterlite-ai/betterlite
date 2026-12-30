@@ -136,8 +136,10 @@ async fn by_provider(
     let args = route
         .access
         .provider_args(call.front.principal, provider, data)?;
-    route.access.unservable(&args, requested, &call.not_found)?;
-    let read = Box::pin(route.provider.read(&args, provider, None)).await;
+    route
+        .access
+        .unservable(args.key.as_ref(), requested, &call.not_found)?;
+    let read = Box::pin(route.provider.read(&args.fields, provider, args.key)).await;
     let batch = read.map_err(|error| raised(&error, error.status()))?;
     let model = text_of(data, "model");
     let hidden = transcode(&hidden_params(data, provider, model.as_deref()))

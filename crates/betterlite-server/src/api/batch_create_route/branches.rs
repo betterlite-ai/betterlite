@@ -19,6 +19,8 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::batches::records::BatchObject;
 
+use secrecy::SecretString;
+
 use super::Call;
 use super::failure::{detail_error, raised, route_error, router_error, support_error};
 use super::provider::{RouterCreate, RouterCreateError};
@@ -184,8 +186,10 @@ async fn by_provider(
         "No such File object: {}",
         text_of(data, "input_file_id").unwrap_or_default()
     );
-    route.access.unservable(&args, requested, &message)?;
-    create_direct(call, &args, provider).await
+    route
+        .access
+        .unservable(args.key.as_ref(), requested, &message)?;
+    create_direct(call, &args.fields, provider, args.key).await
 }
 
 // prepare_data_with_credentials, then acreate_batch(custom_llm_provider=credentials["custom_llm_provider"], **data)
@@ -197,17 +201,22 @@ async fn create_with(
     let provider =
         text_of(credentials, PROVIDER).ok_or_else(|| raised(&format!("'{PROVIDER}'"), None))?;
     let _snapshot = prepare_data_with_credentials(&mut data, credentials, None, false);
-    create_direct(call, &data, &provider).await
+    create_direct(call, &data, &provider, None).await
 }
 
 async fn create_direct(
     call: &Call<'_>,
     data: &JsonObject,
     provider: &str,
+    key: Option<SecretString>,
 ) -> Result<BatchObject, TuningError> {
-    Box::pin(call.route.provider.create(data, provider, call.resolution))
-        .await
-        .map_err(|error| raised(&error, Some(error.status())))
+    Box::pin(
+        call.route
+            .provider
+            .create(data, provider, call.resolution, key),
+    )
+    .await
+    .map_err(|error| raised(&error, Some(error.status())))
 }
 
 // B1112's run for one input, over the router port, the Files API probe and the runner clock

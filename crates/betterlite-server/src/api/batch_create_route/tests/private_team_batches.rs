@@ -264,10 +264,27 @@ async fn caller_slot_is_never_trusted() {
         panic!("no authorized deployment should leave the fallback available");
     };
     assert_eq!(
-        serde_json::to_string(&args).unwrap(),
+        serde_json::to_string(&args.fields).unwrap(),
         r#"{"input_file_id":"file"}"#
     );
     assert_eq!(serde_json::to_string(&fields).unwrap(), raw);
+    assert!(args.key.is_none());
+}
+
+#[tokio::test]
+async fn team_key_stays_typed() {
+    let server = installed(&row("north", "https://north.example", "us-east1"));
+    let access = ModelAccess::new(&server);
+    let caller = caller_through_key_stage(
+        r#"{"api_key":"sk-user","team_id":"north","models":["model-north"]}"#,
+    );
+    let fields = serde_json::from_str::<JsonObject>(r#"{"api_key":"caller"}"#).unwrap();
+    let Ok(args) = access.provider_args(&caller.principal, "vertex_ai", &fields) else {
+        panic!("authorized deployment should supply a key");
+    };
+    assert!(args.key.is_some());
+    assert!(!args.fields.contains_key("api_key"));
+    assert!(!format!("{:?}", args.fields).contains("sk-hidden"));
 }
 
 #[tokio::test]

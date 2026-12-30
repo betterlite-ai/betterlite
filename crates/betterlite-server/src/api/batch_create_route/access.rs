@@ -4,7 +4,6 @@ use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_auth::auth_model_lists::wildcard::ExpansionContext;
 use betterlite_config::sections::batch_route_support::Settings as FallbackSettings;
-use betterlite_core::api::batch_create_route::text_of;
 use betterlite_core::api::batch_route_support::fallback::check_fallback_unservable;
 use betterlite_core::api::file_credentials::routing::{
     authorize_model_for_key, authorized_credentials,
@@ -39,6 +38,11 @@ const VERTEX_TARGET: [&str; 4] = [
 pub(in crate::api) enum CredentialUse {
     Upload,
     Batch,
+}
+
+pub(in crate::api) struct ProviderArgs {
+    pub(in crate::api) fields: JsonObject,
+    pub(in crate::api) key: Option<SecretString>,
 }
 
 // the installed router as the credential catalog, the caller's grants and the fallback settings every batch route resolves a model or provider through
@@ -168,7 +172,7 @@ impl ModelAccess {
         principal: &Principal,
         provider: &str,
         data: &JsonObject,
-    ) -> Result<JsonObject, TuningError> {
+    ) -> Result<ProviderArgs, TuningError> {
         let snapshot = CredentialSnapshot::default();
         let expansion = ExpansionContext {
             providers: &NoProviders,
@@ -186,35 +190,33 @@ impl ModelAccess {
             &expansion,
         )
         .map_err(|error| raised(&error, None))?;
-        let Some(mut pins) = trusted else {
-            return Ok(args);
-        };
-        if let Some(id) = pins.values.remove(SLOT) {
+        let mut pins = trusted.unwrap_or_default().values;
+        let mut key = pins.remove("api_key");
+        if let Some(id) = pins.remove(SLOT) {
             let mut fields =
                 vertex_fields(&self.shared, id.expose_secret()).map_err(TuningError::Proxy)?;
             fields.shift_remove("model");
-            for key in VERTEX_TARGET {
-                args.shift_remove(key);
+            if let Some(Json::Text(value)) = fields.shift_remove("api_key") {
+                key = Some(SecretString::from(value));
+            }
+            for field in VERTEX_TARGET {
+                args.shift_remove(field);
             }
             let _snapshot = prepare_data_with_credentials(&mut args, &fields, None, false);
-        } else if let Some(key) = pins.values.remove("api_key") {
-            args.insert(
-                "api_key".to_owned(),
-                Json::Text(key.expose_secret().to_owned()),
-            );
         }
-        Ok(args)
+        if let Some(Json::Text(value)) = args.shift_remove("api_key") {
+            key.get_or_insert_with(|| SecretString::from(value));
+        }
+        Ok(ProviderArgs { fields: args, key })
     }
 
-    // _raise_not_found_when_openai_fallback_unservable over the data's api_key
     pub(in crate::api) fn unservable(
         &self,
-        data: &JsonObject,
+        key: Option<&SecretString>,
         requested: Option<&str>,
         message: &str,
     ) -> Result<(), TuningError> {
-        let api_key = text_of(data, "api_key").map(SecretString::from);
-        check_fallback_unservable(requested, api_key.as_ref(), &self.fallback, message)
+        check_fallback_unservable(requested, key, &self.fallback, message)
             .map_err(TuningError::Proxy)
     }
 }
