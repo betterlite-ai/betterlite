@@ -1,0 +1,13 @@
+id: B10713
+milestone: R2 bug fixes
+title: "Python mock streams honor Router defaults and retain registered prices"
+status: todo
+depends_on: [B10663]
+file: tasks/B10713-python-mock-streams.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null
