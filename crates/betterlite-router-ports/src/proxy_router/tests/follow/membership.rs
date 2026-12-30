@@ -1,4 +1,6 @@
+use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::ptr::addr_eq;
 use std::sync::Arc;
 
 use betterlite_context::bedrock_model::get_bedrock_base_model;
@@ -24,6 +26,7 @@ use crate::proxy_router::construction::NO_FETCH;
 use crate::proxy_router::model_info::{
     InstalledRouter, RouterMetadata, RouterModelInfo, RouterModelInfoLookup as _,
 };
+use crate::proxy_router::parameters::pricing_input;
 use crate::proxy_router::pre_call_inputs::RouterTokenLimits;
 use crate::proxy_router::router::ProxyRouter;
 use crate::proxy_router::{History, Memberships, live_keys};
@@ -56,7 +59,15 @@ fn registered(router: &ProxyRouter, id: &str) -> JsonObject {
 fn check_cache(router: &ProxyRouter, provider: Option<&str>, expected: u64) {
     let info = router.model_info("azure/x", provider).unwrap();
     assert!(info.contains_key("key"));
-    assert_eq!(info[CACHE], Json::Number(Number::from(expected)));
+    assert_eq!(info[CACHE], number(expected));
+}
+
+fn number(value: u64) -> Json {
+    Json::Number(Number::from(value))
+}
+
+fn total(router: &ProxyRouter) -> usize {
+    router.costs().history.values().map(BTreeSet::len).sum()
 }
 
 #[rstest]
@@ -100,20 +111,12 @@ fn follow_bare_mistral() {
         "mistral"
     );
     assert_eq!(group(&router, "service").unwrap().providers, ["azure"]);
-    assert_eq!(
-        registered(&router, "custom")[CACHE],
-        Json::Number(Number::from(5_u64))
-    );
+    assert_eq!(registered(&router, "custom")[CACHE], number(5));
     check_cache(&router, None, 5);
 }
 
 fn fill_history(router: &ProxyRouter) {
-    let count = router
-        .costs()
-        .history
-        .values()
-        .map(BTreeSet::len)
-        .sum::<usize>();
+    let count = total(router);
     let mut registry = router.registry.lock().unwrap();
     let filler = (count..20_000)
         .map(|index| format!("old-{index}"))
@@ -123,12 +126,8 @@ fn fill_history(router: &ProxyRouter) {
     router.refresh_cost_map(&registry).unwrap();
     registry.provider_sets.sets.remove(&set);
     drop(registry);
-    let full = router.costs();
-    assert_eq!(
-        full.history.values().map(BTreeSet::len).sum::<usize>(),
-        20_000
-    );
-    assert!(full.history[&set].contains("old-19999"));
+    assert_eq!(total(router), 20_000);
+    assert!(router.costs().history[&set].contains("old-19999"));
 }
 
 fn deployment(entries: &str) -> DeploymentSpec {
@@ -279,14 +278,8 @@ fn follow_declared_azure_price() {
         "azure/azure/x":{"litellm_provider":"azure","mode":"chat","cache_read_input_token_cost":7}
     }"#,
     );
-    assert_eq!(
-        registered(&router, "custom")[CACHE],
-        Json::Number(Number::from(6_u64))
-    );
-    assert_eq!(
-        registered(&router, "azure/azure/x")[CACHE],
-        Json::Number(Number::from(7_u64))
-    );
+    assert_eq!(registered(&router, "custom")[CACHE], number(6));
+    assert_eq!(registered(&router, "azure/azure/x")[CACHE], number(7));
     assert!(router.model_info("azure/x", None).is_none());
     check_cache(&router, Some("azure"), 6);
 }
@@ -379,10 +372,7 @@ fn follow_overlap_defaults() {
     }"#,
     );
     check_cache(&router, None, 8);
-    assert_eq!(
-        registered(&router, "custom")[CACHE],
-        Json::Number(Number::from(8_u64))
-    );
+    assert_eq!(registered(&router, "custom")[CACHE], number(8));
 }
 
 #[test]
@@ -516,10 +506,7 @@ fn follow_mismatched_combined() {
     );
     check_cache(&router, Some("openai"), 7);
     check_cache(&router, None, 7);
-    assert_eq!(
-        registered(&router, "custom")[CACHE],
-        Json::Number(Number::from(7_u64))
-    );
+    assert_eq!(registered(&router, "custom")[CACHE], number(7));
 }
 
 #[test]
@@ -575,10 +562,7 @@ fn follow_replay_keeps_prefixes() {
         "azure/x":{"litellm_provider":"openai","mode":"chat","cache_read_input_token_cost":9}
     }"#,
     );
-    assert_eq!(
-        registered(&router, "custom")[CACHE],
-        Json::Number(Number::from(9_u64))
-    );
+    assert_eq!(registered(&router, "custom")[CACHE], number(9));
     assert_eq!(
         (router.inferred)("cohere/mistral/x").as_deref(),
         Some("cohere_chat")
@@ -617,10 +601,7 @@ fn follow_replay_order(#[case] name: &str, #[case] base: &str) {
 
     let earlier = build(&format!("[{consumer},{source_row}]"), "{}");
     swap(&earlier, &catalog);
-    assert_eq!(
-        registered(&earlier, "custom")[TIER],
-        Json::Number(Number::from(7_u64))
-    );
+    assert_eq!(registered(&earlier, "custom")[TIER], number(7));
 }
 
 #[test]
@@ -698,14 +679,9 @@ fn follow_alias_provider() {
     );
     assert_eq!((router.inferred)("cohere/y").as_deref(), Some("cohere"));
     assert_eq!(group(&router, "alias").unwrap().providers, ["azure"]);
-    assert_eq!(
-        registered(&router, "priced")[CACHE],
-        Json::Number(Number::from(6_u64))
-    );
-    assert_eq!(
-        router.model_info("azure/y", None).unwrap()[CACHE],
-        Json::Number(Number::from(6_u64))
-    );
+    assert_eq!(registered(&router, "priced")[CACHE], number(6));
+    let azure = router.model_info("azure/y", None).unwrap();
+    assert_eq!(azure[CACHE], number(6));
 }
 
 #[test]
@@ -753,10 +729,8 @@ fn follow_overlap_token_limits() {
     let service = group(&router, "service").unwrap();
     assert_eq!(service.providers, ["openai"]);
     assert_eq!(service.max_input_tokens, Some(Decimal::from(11_u32)));
-    assert_eq!(
-        router.model_info("azure/x", None).unwrap()["max_input_tokens"],
-        Json::Number(Number::from(11_u64))
-    );
+    let info = router.model_info("azure/x", None).unwrap();
+    assert_eq!(info["max_input_tokens"], number(11));
 }
 
 #[test]
@@ -801,45 +775,41 @@ fn follow_registration_spelling() {
     check_cache(&router, None, 2);
 }
 
+const ZEBRA: &str = r#"{"openrouter/zebra":{"litellm_provider":"openrouter","mode":"chat",
+    "input_cost_per_token":2}}"#;
+
 #[rstest]
-#[case::historical(
-    r#"{"openrouter/zebra":{"litellm_provider":"openrouter","mode":"chat",
-    "input_cost_per_token":2}}"#
-)]
+#[case::historical(ZEBRA, ProviderModelSet::OpenAiChatCompletion)]
 #[case::active(
     r#"{"openrouter/zebra":{"litellm_provider":"openrouter","mode":"chat",
-    "input_cost_per_token":2},"zebra":{"litellm_provider":"openrouter","mode":"chat"}}"#
+    "input_cost_per_token":2},"zebra":{"litellm_provider":"openrouter","mode":"chat"}}"#,
+    ProviderModelSet::OpenAiChatCompletion
 )]
 #[case::different_spelling(
     r#"{"openrouter/Zebra":{"litellm_provider":"openrouter","mode":"chat",
-    "input_cost_per_token":2},"zebra":{"litellm_provider":"openrouter","mode":"chat"}}"#
+    "input_cost_per_token":2},"zebra":{"litellm_provider":"openrouter","mode":"chat"}}"#,
+    ProviderModelSet::OpenAiChatCompletion
 )]
-fn follow_full_registry(#[case] catalog: &str) {
+#[case::openrouter(ZEBRA, ProviderModelSet::Openrouter)]
+fn follow_full_registry(#[case] catalog: &str, #[case] set: ProviderModelSet) {
     let router = build(
         WILDCARD,
         r#"{"zebra":{"litellm_provider":"openrouter","mode":"chat"}}"#,
     );
     swap(&router, catalog);
     let mut registry = router.registry.lock().unwrap();
-    let filler = (0_usize..19_998)
-        .map(|index| format!("old-{index}"))
-        .collect();
+    let names = (0_usize..19_998).map(|index| format!("old-{index}"));
     registry
         .provider_sets
         .sets
-        .insert(ProviderModelSet::OpenAiChatCompletion, filler);
+        .entry(set)
+        .or_default()
+        .extend(names);
     router.refresh_cost_map(&registry).unwrap();
     drop(registry);
-    assert_eq!(
-        router
-            .costs()
-            .history
-            .values()
-            .map(BTreeSet::len)
-            .sum::<usize>(),
-        20_000
-    );
+    assert_eq!(total(&router), 20_000);
     upsert(&router, &NIGHT.replace("fresh", "zebra"));
+    assert_eq!(total(&router), 20_000);
     let costs = router.costs();
     let active = &costs.history[&ProviderModelSet::Openrouter];
     assert!(active.contains("zebra"));
@@ -902,10 +872,7 @@ fn follow_prunes_aliased_tier() {
         &router,
         r#"{"azure/ada":{"litellm_provider":"openai","mode":"chat","input_cost_per_token_priority":7}}"#,
     );
-    assert_eq!(
-        registered(&router, "custom")[TIER],
-        Json::Number(Number::from(7_u64))
-    );
+    assert_eq!(registered(&router, "custom")[TIER], number(7));
     assert_eq!((router.inferred)("azure/ada").as_deref(), Some("openai"));
     assert!(!router.cost_map_snapshot().entries.contains_key("ada"));
 }
@@ -930,20 +897,103 @@ fn follow_bounded_alias_provider() {
     );
 }
 
-#[test]
-fn follow_known_openai_params() {
+#[rstest]
+#[case::openai("openai")]
+#[case::together_ai("together_ai")]
+fn follow_known_openai_params(#[case] provider: &str) {
     let router = build(
         "[]",
         r#"{"retained-demo":{"litellm_provider":"openai","mode":"chat"}}"#,
     );
-    swap(
-        &router,
-        r#"{"openai/retained-demo":{"litellm_provider":"openai","mode":"chat"}}"#,
+    let hosted = format!(
+        r#"{{"{provider}/retained-demo":{{"litellm_provider":"{provider}","mode":"chat"}}}}"#
     );
-    let info = router.model_info("retained-demo", Some("openai")).unwrap();
+    swap(&router, &hosted);
+    let info = router.model_info("retained-demo", Some(provider)).unwrap();
     let Json::List(params) = &info["supported_openai_params"] else {
         panic!("expected OpenAI parameters");
     };
     assert!(params.contains(&Json::Text("user".to_owned())));
     assert!(!params.contains(&Json::Text("reasoning_effort".to_owned())));
+}
+
+#[test]
+fn follow_hosted_base_model() {
+    let router = build(
+        r#"[{"model_name":"hosted","litellm_params":{"model":"perplexity/demo","base_model":"azure/x"},
+            "model_info":{"id":"custom","input_cost_per_token":4}}]"#,
+        MISTRAL,
+    );
+    swap(
+        &router,
+        r#"{
+        "perplexity/demo":{"litellm_provider":"perplexity","mode":"chat","cache_read_input_token_cost":6},
+        "azure/x":{"litellm_provider":"openai","mode":"chat","input_cost_per_token_priority":7}
+    }"#,
+    );
+    let row = registered(&router, "custom");
+    assert_eq!(price(&row), Decimal::from(4_u32));
+    assert_eq!(row[CACHE], number(6));
+    assert_eq!(row[TIER], number(7));
+}
+
+#[test]
+fn follow_cohere_target() {
+    let router = build(
+        r#"[{"model_name":"other","litellm_params":{"model":"openai/other"},
+            "model_info":{"id":"cohere_chat/0","off_peak_pricing":{"input_cost_per_token":1}}},
+        {"model_name":"service","litellm_params":{"model":"azure/x"},
+            "model_info":{"id":"custom","input_cost_per_token":4}}]"#,
+        r#"{"x":{"litellm_provider":"cohere_chat","mode":"chat"}}"#,
+    );
+    swap(
+        &router,
+        r#"{
+        "openai/other":{"litellm_provider":"openai","mode":"chat","input_cost_per_token":2},
+        "azure/x":{"litellm_provider":"openai","mode":"chat","cache_read_input_token_cost":9}
+    }"#,
+    );
+    let first = registered(&router, "cohere_chat/0");
+    assert_eq!(first["litellm_provider"], Json::Text("openai".to_owned()));
+    assert_eq!(registered(&router, "custom")[CACHE], number(9));
+}
+
+#[test]
+fn follow_retry_membership() {
+    let router = build(
+        r#"[{"model_name":"priced","litellm_params":{"model":"azure/other"},
+            "model_info":{"id":"custom","base_model":"fresh","input_cost_per_token":4}},
+        {"model_name":"waiting","litellm_params":{"model":"vendor/fresh"},
+            "model_info":{"id":"waiting-id","off_peak_pricing":{"input_cost_per_token":1}}}]"#,
+        "{}",
+    );
+    swap(
+        &router,
+        r#"{
+        "vendor/fresh":{"litellm_provider":"openrouter","mode":"chat","input_cost_per_token":2},
+        "fresh":{"litellm_provider":"vertex_ai-chat-models","mode":"chat","input_cost_per_token_priority":7}
+    }"#,
+    );
+    assert!(router.catalog_snapshot().provider_unresolved.is_empty());
+    let waiting = registered(&router, "waiting-id");
+    assert_eq!(price(&waiting), Decimal::from(2_u32));
+    assert_eq!((router.inferred)("fresh").as_deref(), Some("openrouter"));
+    let row = registered(&router, "custom");
+    assert_eq!(price(&row), Decimal::from(4_u32));
+    assert!(!row.contains_key(TIER));
+}
+
+#[test]
+fn follow_replay_params() {
+    let plain = deployment(AZURE).litellm_params;
+    let (borrowed, undeclared) = pricing_input(&plain, None);
+    assert!(matches!(borrowed, Cow::Borrowed(original) if addr_eq(original, &plain)));
+    assert!(matches!(undeclared, RouterMetadata::CostMapOnly));
+    let mut params = plain.clone();
+    let provider = Json::Text("azure".to_owned());
+    params.insert("custom_llm_provider".to_owned(), provider);
+    let (owned, declared) = pricing_input(&params, Some("azure"));
+    assert!(matches!(owned, Cow::Owned(pricing) if pricing == plain));
+    assert!(params.contains_key("custom_llm_provider"));
+    assert!(matches!(declared, RouterMetadata::Declared(name) if name == "azure"));
 }
