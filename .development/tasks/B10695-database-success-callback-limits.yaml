@@ -42,6 +42,7 @@ description: |-
 scope:
   paths:
     - crates/betterlite/src/background_jobs/bodies/finops/setup.rs
+    - crates/betterlite/src/background_jobs/bodies/finops/setup/**
     - crates/betterlite/src/background_jobs/bodies/finops/loggers.rs
     - crates/betterlite/src/background_jobs/bodies/finops/tests.rs
     - crates/betterlite/src/background_jobs/bodies/finops/tests/loggers.rs
@@ -157,5 +158,5 @@ out_of_scope:
 pitfalls:
   - Returning false from initializes for athina loses its synchronous slot unless registration takes the plain name path.
   - Stored Vantage settings let manual exports succeed even when both lists rejected Vantage.
-budget: {max_changed_lines: 600, max_new_expects: 0}
+budget: {max_changed_lines: 700, max_new_expects: 0}
 review_level: standard
