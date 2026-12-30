@@ -18,7 +18,7 @@ use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_openai::embedding::{
-    EmbeddingInput, EmbeddingRecord, EmbeddingRequest, EmbeddingVector, EncodingFormat,
+    EmbeddingInput, EmbeddingRecord, EmbeddingRequest, EmbeddingVector, EncodingFormat, ResponseRow,
 };
 use http::{HeaderMap, HeaderValue};
 use pyo3_async_runtimes::tokio::get_runtime;
@@ -603,6 +603,14 @@ fn request_mock_usage_keeps_total_tokens_at_zero() {
     );
 }
 #[rstest]
+#[case::score(
+    serde_json::from_str("-0.375").unwrap(),
+    r#"{"object":"embedding","index":3,"embedding":-0.375}"#
+)]
+#[case::zero(
+    serde_json::from_str("0").unwrap(),
+    r#"{"object":"embedding","index":3,"embedding":0}"#
+)]
 #[case::floats(EmbeddingVector::Floats(vec![Number::from(1_u32)]), r#"{"object":"embedding","index":3,"embedding":[1]}"#)]
 #[case::base64(
     EmbeddingVector::Base64(String::from("AAAA")),
@@ -615,6 +623,14 @@ fn request_records_keep_the_vector_shape(#[case] vector: EmbeddingVector, #[case
         index: 3_u32,
     };
     assert_eq!(text_of(&record_json(&record)), expected);
+}
+
+#[test]
+fn python_keeps_the_provider_similarity_index() {
+    let wire = r#"{"object":"embedding","index":4294967296,"embedding":0.5}"#;
+    let row: ResponseRow<u64> = serde_json::from_str(wire).unwrap();
+    let record = EmbeddingRecord::try_from(row).unwrap();
+    assert_eq!(text_of(&record_json(&record)), wire);
 }
 #[rstest]
 #[case::empty(None, None)]

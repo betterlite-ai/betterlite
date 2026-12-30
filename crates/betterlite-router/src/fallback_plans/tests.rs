@@ -6,15 +6,21 @@ use betterlite_config::sections::fallback_plans::chains::{
 };
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
+use betterlite_models::decisions::Json;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
+use betterlite_models::model_registration::JsonObject;
 use indexmap::IndexMap;
 use rstest::rstest;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
+use std::iter;
+use std::sync::Arc;
 
+use crate::fallback_attempts::targets::apply_target;
 use crate::fallback_plans::attempts::{AttemptedTargets, attempt_key, has_unattempted_targets};
 use crate::fallback_plans::chains::{
-    ChainMatch, ProviderNames, get_fallback_model_group, resolve_for_lookup_groups,
+    ChainMatch, Entries, ProviderNames, SearchChains, bind_target, decode_target,
+    get_fallback_model_group, resolve_for_lookup_groups, restore_chains,
 };
 use crate::fallback_plans::controls::HopRequest;
 use crate::fallback_plans::groups::{
@@ -152,6 +158,138 @@ fn the_prefixed_name_uses_the_inferred_provider(#[case] key: &str, #[case] match
     let prefixed = vec![group(key, vec![name("claude")])];
     let found = get_fallback_model_group(&prefixed, "gpt-4", &tables.provider_names());
     assert_eq!(found.is_some(), matches);
+}
+
+#[rstest]
+#[case::early_name(r#"["a",{"*":["wild"]},{"primary":["b"]}]"#, "tier", "a", false)]
+#[case::later_group(r#"[{"*":["wild"]},{"primary":["b"]}]"#, "tier", "b", false)]
+#[case::stripped(
+    r#"[{"*":["wild"]},{"gpt-4":["a"]},{"primary":["b"]}]"#,
+    "openai/gpt-4",
+    "a",
+    false
+)]
+#[case::prefixed(
+    r#"[{"openai/gpt-4":["a"]},{"*":["wild"]},{"primary":["b"]}]"#,
+    "gpt-4",
+    "a",
+    false
+)]
+#[case::wildcard(r#"[{"*":["first"]},{"*":["last"]}]"#, "tier", "last", true)]
+#[case::early_specific(r#"[{"tier":["a"]},{"*":["wild"]}]"#, "tier", "a", false)]
+fn first_specific_group_wins(
+    #[case] wire: &str,
+    #[case] first: &str,
+    #[case] expected: &str,
+    #[case] generic: bool,
+) {
+    let entries: Vec<FallbackChainEntry> = serde_json::from_str(wire).unwrap();
+    let tables = Tables::load();
+    let groups = [first, "primary"];
+    let found = resolve_for_lookup_groups(&entries, &groups, &tables.provider_names()).unwrap();
+    assert_eq!(target_models(&found.targets), [expected]);
+    assert_eq!(found.generic, generic);
+}
+
+#[test]
+fn prepared_fallbacks_keep_order() {
+    let mut request: JsonObject = serde_json::from_str(
+        r#"{"fallbacks":["missing",{"tags":["web"],"model":"web"}],
+            "context_window_fallbacks":[{"tags":["web"],"model":"other"}],
+            "content_policy_fallbacks":["old"],"query":"old"}"#,
+    )
+    .unwrap();
+    let mut prepared: JsonObject = serde_json::from_str(
+        r#"{"fallbacks":["missing",{"model":"web","tags":["web"]}],
+            "context_window_fallbacks":[{"model":"other","tags":["web"]}],
+            "query":"new","metadata":{"id":"prepared"}}"#,
+    )
+    .unwrap();
+    restore_chains(&mut request, &mut prepared);
+    let expected: JsonObject = serde_json::from_str(
+        r#"{"fallbacks":["missing",{"tags":["web"],"model":"web"}],
+            "context_window_fallbacks":[{"tags":["web"],"model":"other"}],
+            "query":"new","metadata":{"id":"prepared"}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::to_string(&prepared).unwrap(),
+        serde_json::to_string(&expected).unwrap()
+    );
+}
+
+#[rstest]
+#[case::first_key(r#"{"tags":["web"],"model":"web"}"#)]
+#[case::later_key(r#"{"model":"web","tags":["web"]}"#)]
+fn prepared_router_overrides_keep_order(#[case] input: &str) {
+    let request_with = |entry: &str| {
+        let wire = format!(
+            r#"{{"router_settings_override":{{
+                "fallbacks":["missing",{entry}],
+                "context_window_fallbacks":[{entry}],
+                "content_policy_fallbacks":[{entry}]
+            }}}}"#
+        );
+        serde_json::from_str::<JsonObject>(&wire).unwrap()
+    };
+    let mut request = request_with(input);
+    let Some(Json::Object(settings)) = request.get_mut("router_settings_override") else {
+        panic!("missing router overrides");
+    };
+    settings.insert(String::from("num_retries"), Json::Null);
+    let mut prepared = request_with(r#"{"model":"web","tags":["web"]}"#);
+    restore_chains(&mut request, &mut prepared);
+    assert_eq!(
+        serde_json::to_string(&prepared).unwrap(),
+        serde_json::to_string(&request_with(input)).unwrap()
+    );
+}
+
+#[test]
+fn hook_replacement_wins() {
+    let mut request: JsonObject = serde_json::from_str(r#"{"fallbacks":["old"]}"#).unwrap();
+    let mut prepared: JsonObject =
+        serde_json::from_str(r#"{"fallbacks":["new"],"content_policy_fallbacks":[]}"#).unwrap();
+    let expected = prepared.clone();
+    restore_chains(&mut request, &mut prepared);
+    assert_eq!(prepared, expected);
+}
+
+#[rstest]
+#[case::ordinary(r#"{"fallbacks":["missing",{"tags":["web"],"model":"web"}]}"#)]
+#[case::later_key(r#"{"fallbacks":["missing",{"model":"web","tags":["web"]}]}"#)]
+#[case::nested_direct(
+    r#"{"fallbacks":[{"tags":["a"],"model":"b","fallbacks":[{"z":["c"],"a":["d"]}]}]}"#
+)]
+#[case::nested_group(r#"{"fallbacks":[{"group":["a",{"model":"b","content_policy_fallbacks":[{"z":["c"],"model":"d"}]}]}]}"#)]
+#[case::unrelated(r#"{"metadata":{"fallbacks":[{"z":["a"],"a":["b"]}]},"fallbacks":null}"#)]
+#[case::late_parameter(r#"{"fallbacks":[{"tags":["a"],"messages":[]},{"timeout":0}]}"#)]
+#[case::dedicated(r#"{"content_policy_fallbacks":[{"tags":["web"],"timeout":0}]}"#)]
+fn nested_lookup_keeps_first_key(#[case] input: &str) {
+    let item: Json = serde_json::from_str(input).unwrap();
+    let target = decode_target(&item, "fallbacks").unwrap();
+    let mut hop: JsonObject = serde_json::from_str(r#"{"_target_order":7}"#).unwrap();
+    apply_target(&mut hop, &bind_target(&target.0, "primary")).unwrap();
+    let Json::Object(mut original) = target.1 else {
+        panic!("expected parameters");
+    };
+    restore_chains(&mut original, &mut hop);
+    assert_eq!(
+        hop.shift_remove("model"),
+        Some(Json::Text(String::from("primary")))
+    );
+    let Json::Object(expected) = item else {
+        panic!("expected input object");
+    };
+    assert_eq!(hop, expected);
+    assert_eq!(
+        serde_json::to_string(&hop.get("fallbacks")).unwrap(),
+        serde_json::to_string(&expected.get("fallbacks")).unwrap()
+    );
+    assert_eq!(
+        serde_json::to_string(&hop.get("content_policy_fallbacks")).unwrap(),
+        serde_json::to_string(&expected.get("content_policy_fallbacks")).unwrap()
+    );
 }
 
 fn lookup_names_resolve(names: &ProviderNames<'_>) {
@@ -470,4 +608,100 @@ fn the_hop_copies_the_metadata_and_keeps_the_controls() {
     assert_eq!(hop.metadata, request_state(carried, Bucket::default()));
     assert_eq!(get_pre_routing_selection(&hop.metadata), Some("tier"));
     assert_eq!(get_pre_routing_selection(&live), Some("changed"));
+}
+
+#[test]
+fn nested_parameters_keep_distinct_attempt_keys() {
+    let candidate = |other: &str| {
+        let wire = format!(r#"{{"model":"a","fallbacks":[{{"a":[],"other":["{other}"]}}]}}"#);
+        let item = serde_json::from_str(&wire).unwrap();
+        let decoded = decode_target(&item, "fallbacks").unwrap();
+        let bound = bind_target(&decoded.0, "primary");
+        assert_eq!(
+            bound,
+            serde_json::from_str::<FallbackTarget>(&wire).unwrap()
+        );
+        attempt_key(&bound)
+    };
+    assert_ne!(candidate("x"), candidate("y"));
+}
+
+#[test]
+fn decoded_overrides_do_not_expand_inherited_names() {
+    let long = "m".repeat(8192);
+    let named = Json::Text(long.clone());
+    let initial = Json::Object(JsonObject::from([("model".to_owned(), named.clone())]));
+    let timeout = serde_json::from_str(r#"{"timeout":2}"#).unwrap();
+    let targets: Vec<_> = iter::once(&initial)
+        .chain(iter::repeat_n(&timeout, 1024))
+        .map(|item| decode_target(item, "fallbacks").unwrap())
+        .collect();
+    let stored: usize = targets
+        .iter()
+        .map(|item| serde_json::to_string(&item.0).unwrap().len())
+        .sum();
+    assert!(stored < 0x0001_0000);
+    let last = targets.last().unwrap();
+    let first = bind_target(&last.0, &long);
+    let second = bind_target(&last.0, "backup");
+    let mut hop = JsonObject::new();
+    apply_target(&mut hop, &first).unwrap();
+    assert_eq!(hop.get("model"), Some(&named));
+    apply_target(&mut hop, &second).unwrap();
+    assert_eq!(hop.get("model"), Some(&Json::Text("backup".to_owned())));
+    assert_eq!(
+        hop.get("timeout"),
+        Some(&serde_json::from_str("2").unwrap())
+    );
+    assert_eq!(attempt_key(&last.0), attempt_key(&first));
+    assert_eq!(attempt_key(&first), attempt_key(&second));
+    let explicit = parameterized("backup", &[("timeout", json!(2_i64))]);
+    assert_ne!(attempt_key(&explicit), attempt_key(&second));
+}
+
+#[test]
+fn explicit_empty_model_is_not_inherited() {
+    let item = serde_json::from_str(r#"{"model":"","timeout":2}"#).unwrap();
+    let target = decode_target(&item, "fallbacks").unwrap();
+    assert_eq!(
+        bind_target(&target.0, "primary"),
+        parameterized("", &[("timeout", json!(2_i64))])
+    );
+}
+
+#[test]
+fn availability_distinguishes_empty_and_absent_lists() {
+    let absent = Entries::Absent;
+    let empty = Entries::Present(Arc::default(), Arc::default(), "fallbacks", false);
+    assert_eq!(absent.as_deref().map(<[_]>::len), None);
+    assert_eq!(empty.as_deref().map(<[_]>::len), Some(0));
+    assert!(absent.as_deref().unwrap_or_default().is_empty());
+}
+
+#[rstest]
+#[case::ordinary("fallbacks")]
+#[case::window("context_window_fallbacks")]
+#[case::policy("content_policy_fallbacks")]
+fn search_merges_only_unchanged_lists(#[case] field: &str) {
+    let ordered: Json = serde_json::from_str(r#"[{"tags":["web"],"model":"web"}]"#).unwrap();
+    let sorted: Json = serde_json::from_str(r#"[{"model":"web","tags":["web"]}]"#).unwrap();
+    let fields = JsonObject::from([(field.to_owned(), ordered.clone())]);
+    let nested = Json::Object(fields.clone());
+    let mut chains = SearchChains(fields);
+    let overridden = JsonObject::from([(field.to_owned(), sorted.clone())]);
+    chains.0.insert(
+        String::from("router_settings_override"),
+        Json::Object(overridden),
+    );
+    assert_eq!(
+        serde_json::to_string(chains.ordered(field, &sorted)).unwrap(),
+        serde_json::to_string(&ordered).unwrap()
+    );
+    assert_eq!(chains.ordered(field, &Json::Null), &Json::Null);
+    chains.0 = JsonObject::from([(String::from("router_settings_override"), nested)]);
+    assert_eq!(
+        serde_json::to_string(chains.ordered(field, &sorted)).unwrap(),
+        serde_json::to_string(&ordered).unwrap()
+    );
+    assert_eq!(chains.ordered(field, &Json::Null), &Json::Null);
 }

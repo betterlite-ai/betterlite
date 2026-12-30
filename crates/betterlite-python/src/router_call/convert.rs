@@ -10,8 +10,7 @@ use betterlite_router::fallback_attempts::targets::FallbackValidationError;
 use betterlite_router::strategy_dispatch::error::StrategyDispatchError;
 use betterlite_sdk::call_wrapper::error::{class_name, class_status};
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
-use betterlite_sdk::router_call_contract::GenericRequest;
-use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_sdk::router_call_contract::{GenericRequest, error::GenericError};
 use betterlite_sdk::router_completion::types::{AsyncAnswer, RouterError};
 use indexmap::IndexMap;
 use serde::Serialize;
@@ -210,8 +209,15 @@ impl NativeErrorPayload {
     pub(crate) fn from_router_error(error: &RouterError) -> Self {
         // LiteLLM raises the original exception of a mid-stream fallback envelope in its place.
         let class = error.original.as_deref().unwrap_or(&error.class);
-        Self::of_class(class, error.num_retries)
-            .with_response_headers(error.response_headers.as_deref())
+        let mut payload = Self::of_class(class, error.num_retries);
+        if let ErrorClass::RateLimit(details) = class
+            && details.context.body_type.is_none()
+            && details.context.body_param.is_none()
+            && details.context.body_code.is_none()
+        {
+            payload.body = None;
+        }
+        payload.with_response_headers(error.response_headers.as_deref())
     }
 
     #[must_use]
