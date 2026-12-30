@@ -270,6 +270,8 @@ fn follow_resolves_wildcards_from_the_new_catalog() {
     assert!(priced.entries.contains_key("learned"));
 
     swap(&router, "{}");
+    assert_eq!(candidates(&router, "learned"), chat);
+    assert_eq!(candidates(&router, "legacy"), legacy);
     let costs = router.cost_map_snapshot();
     assert!(!costs.entries.contains_key("legacy"));
     assert!(!costs.entries.contains_key("learned"));
@@ -398,3 +400,5 @@ fn follow_preserves_registered_provider_configuration() {
     let resolution = router.lookup.resolution(&costs.snapshot);
     assert!(resolution.custom_providers.contains(custom));
 }
+
+mod membership;

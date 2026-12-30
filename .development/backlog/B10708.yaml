@@ -1,13 +1,13 @@
 id: B10708
 milestone: R2 bug fixes
 title: Fix the embeddings handler's Send error and betterlite-server test lints
-status: todo
+status: done
 depends_on: []
 file: tasks/B10708-embeddings-send-and-test-lints.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
-superseded_by: null
+resolution: duplicate
+superseded_by: B10673
 blocked_reason: null
 pr: null
