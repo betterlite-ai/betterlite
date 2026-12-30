@@ -1,14 +1,16 @@
 use std::time::Duration;
 
 use axum::Router;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::deployment_filters::OrderedDeployment;
+use rstest::rstest;
 
 use super::adapters::{self, FOUNDRY, check_body};
-use super::{ErrorEnvelope, assert_mock, config_for, exchange, installed, post};
+use super::{assert_mock, config_for, exchange, installed, post};
 use crate::proxy_router::tests::router_over;
 
 const PRIORITIZED: &str = "- {model_name: emb-*, model_info: {id: starred}, litellm_params: {model: huggingface/org/embed, api_key: own, order: 2, mock_response: [1]}}
@@ -25,34 +27,45 @@ fn foundry(pattern: &str, backend: &str, extra: &str) -> (Router, Serving) {
 }
 
 // The answer echoes the requested model, so only the body the loopback Foundry receives shows what was sent.
-async fn foundry_model(pattern: &str, backend: &str, extra: &str, model: &str) -> String {
+async fn foundry_model(
+    pattern: &str,
+    backend: &str,
+    extra: &str,
+    model: &str,
+) -> (HeaderMap, String) {
     let (router, upstream) = foundry(pattern, backend, extra);
     let body = format!(r#"{{"model":"{model}","input":"hello"}}"#);
-    let _answer = exchange(router, &body, StatusCode::OK).await;
+    let (headers, _) = exchange(router, &body, StatusCode::OK).await;
     let sent = upstream.finish().unwrap();
     assert_eq!(sent.line, "POST /embeddings HTTP/1.1");
-    sent.body
+    (headers, sent.body)
 }
 
 #[tokio::test]
 async fn catch_all_strips_provider() {
     let provider = "custom_llm_provider: azure_ai, ";
-    let sent = foundry_model("*", "*", provider, "azure_ai/embed").await;
+    let (_, sent) = foundry_model("*", "*", provider, "azure_ai/embed").await;
     check_body(&sent, r#"{"model":"embed","input":"hello"}"#);
 }
 
 #[tokio::test]
 async fn excess_captures_use_request() {
     let backend = "azure_ai/deployments/*";
-    let sent = foundry_model("azure_ai/*/*", backend, "", "azure_ai/org/embed").await;
+    let (_, sent) = foundry_model("azure_ai/*/*", backend, "", "azure_ai/org/embed").await;
     check_body(&sent, r#"{"model":"org/embed","input":"hello"}"#);
 }
 
+// the response names the expansion before get_llm_provider qualifies it, and Foundry gets the same text
+#[rstest]
+#[case::path("*/*", "org/embed")]
+#[case::single_component("*-*", "org-embed")]
 #[tokio::test]
-async fn declared_provider_qualifies_fallback() {
+async fn declared_provider_qualifies_fallback(#[case] pattern: &str, #[case] model: &str) {
     let provider = "custom_llm_provider: azure_ai, ";
-    let sent = foundry_model("*/*", "azure_ai/deployments/*", provider, "org/embed").await;
-    check_body(&sent, r#"{"model":"org/embed","input":"hello"}"#);
+    let backend = "azure_ai/deployments/*";
+    let (headers, sent) = foundry_model(pattern, backend, provider, model).await;
+    assert_eq!(headers["x-litellm-model-name"], model);
+    check_body(&sent, &format!(r#"{{"model":"{model}","input":"hello"}}"#));
 }
 
 #[tokio::test]
@@ -60,10 +73,11 @@ async fn bare_provider_is_refused() {
     let (router, upstream) = foundry("*", "*", "custom_llm_provider: azure_ai, ");
     let body = r#"{"model":"azure_ai","input":"hello"}"#;
     let answer = post(router, body, StatusCode::BAD_REQUEST).await;
-    let ErrorEnvelope { error } = serde_json::from_slice(&answer).unwrap();
-    assert_eq!(error.error_type, "invalid_request_error");
-    assert!(error.param.is_none());
-    assert_eq!(error.code, "400");
+    let envelope: JsonValue = serde_json::from_slice(&answer).unwrap();
+    let error = &envelope["error"];
+    assert_eq!(error["type"], "invalid_request_error");
+    assert_eq!(error.get("param"), Some(&JsonValue::Null));
+    assert_eq!(error["code"], "400");
     assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
 }
 
