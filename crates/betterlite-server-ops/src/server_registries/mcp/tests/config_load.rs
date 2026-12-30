@@ -459,18 +459,7 @@ async fn failed_first_spec_keeps_position() {
     let foo = format!(
         r#""foo":{{"server_id":"foo-id","transport":"http","url":"{url}","spec_path":"{foo_path}"}}"#
     );
-    fs::remove_file(&archive_path).await.unwrap();
-    let broken = serde_json::from_str(&format!("{{{archive}}}")).unwrap();
-    let error = live
-        .load_servers_from_config(&broken, None)
-        .await
-        .unwrap_err();
-    assert!(matches!(
-        error,
-        McpRegistryError::Config(ConfigError::OpenApi { .. })
-    ));
-    assert_server_name(&live, "archive-id", "archive").await;
-    assert_retired(&live, "archive", "foo-read");
+    reject_first_archive_spec(&live, &archive, &archive_path).await;
     let writer = serde_json::from_str(&format!("{{{foo}}}")).unwrap();
     live.load_servers_from_config(&writer, None).await.unwrap();
     assert_routes(&live, "foo-id", "foo", "write").await;
@@ -486,6 +475,21 @@ async fn failed_first_spec_keeps_position() {
     tasks.shutdown().await;
 }
 
+async fn reject_first_archive_spec(live: &McpRegistry, entry: &str, path: &str) {
+    fs::remove_file(path).await.unwrap();
+    let broken = serde_json::from_str(&format!("{{{entry}}}")).unwrap();
+    let error = live
+        .load_servers_from_config(&broken, None)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        McpRegistryError::Config(ConfigError::OpenApi { .. })
+    ));
+    assert_server_name(live, "archive-id", "archive").await;
+    assert_retired(live, "archive", "foo-read");
+}
+
 async fn refreshed_exact_claim_beats_old_bare() {
     let live = registry(&config());
     let dir = TempDir::new().unwrap();
@@ -499,26 +503,30 @@ async fn refreshed_exact_claim_beats_old_bare() {
         "second":{{"server_id":"second-id","alias":"foo","transport":"http","url":"{second}","spec_path":"{overlapping}"}},
         "archive":{{"server_id":"archive-id","transport":"http","url":"https://archive.test"}}
     }}"#)).unwrap();
-    live.load_servers_from_config(&servers, None).await.unwrap();
-    assert_routes(&live, "second-id", "foo", "foo-read").await;
-    start_discovery(&live, Arc::new(LocalLister(Arc::clone(&live.tools))));
-    let tracker = &live.parts.tasks;
-    tracker.close();
-    tracker.wait().await;
-    tracker.reopen();
-    assert_eq!(live.owners.read().unwrap().mapping["foo-read"], "archive");
+    load_discovery_claim(&live, &servers).await;
 
     let read = operation_spec(&dir, "read").await;
     fs::copy(&read, &write).await.unwrap();
     fs::copy(&read, &overlapping).await.unwrap();
     live.load_servers_from_config(&servers, None).await.unwrap();
-    tracker.close();
-    tracker.wait().await;
+    live.parts.tasks.close();
+    live.parts.tasks.wait().await;
     assert_routes(&live, "second-id", "foo", "read").await;
     assert_eq!(invoke(&live, "foo-read").await, "second");
     assert_retired(&live, "foo", "write");
     assert!(live.tools.get_tool("foo-foo-read").is_none());
     tasks.shutdown().await;
+}
+
+async fn load_discovery_claim(live: &McpRegistry, servers: &JsonValue) {
+    live.load_servers_from_config(servers, None).await.unwrap();
+    assert_routes(live, "second-id", "foo", "foo-read").await;
+    start_discovery(live, Arc::new(LocalLister(Arc::clone(&live.tools))));
+    let tracker = &live.parts.tasks;
+    tracker.close();
+    tracker.wait().await;
+    tracker.reopen();
+    assert_eq!(live.owners.read().unwrap().mapping["foo-read"], "archive");
 }
 
 #[tokio::test]

@@ -61,7 +61,7 @@ use betterlite_mcp::config_loader::ports::InstructionsCache;
 use betterlite_mcp::oauth_discovery::fetch::MetadataFetcher as _;
 use betterlite_mcp::oauth_metadata_cache::CacheKey;
 use betterlite_mcp::registry_reload::ports::{
-    CacheInvalidator as _, ServerRows as _, ToolListError, ToolLister as _,
+    CacheInvalidator as _, ToolListError, ToolLister as _,
 };
 use betterlite_mcp::server_build::Decryptor as _;
 use betterlite_mcp::server_record::MCPServer;
@@ -743,6 +743,7 @@ async fn surviving_route_precedence() {
     secondary_name_retirement().await;
     failed_first_spec_keeps_position().await;
     refreshed_exact_claim_beats_old_bare().await;
+    relabeled_db_claim_retires().await;
 }
 
 async fn secondary_name_retirement() {
@@ -770,16 +771,7 @@ async fn secondary_name_retirement() {
     virtual_read(&live).await;
     retire_secondary(&database, &live, true).await;
     virtual_read(&live).await;
-    let remote = serde_json::from_str(
-        r#"{"archive":{"server_id":"archive-id","transport":"http","url":"https://archive.test"}}"#,
-    )
-    .unwrap();
-    live.load_servers_from_config(&remote, None).await.unwrap();
-    start_discovery(&live, Arc::new(LocalLister(Arc::clone(&live.tools))));
-    live.parts.tasks.close();
-    live.parts.tasks.wait().await;
-    assert_routes(&live, "foo-id", "foo", "read").await;
-    virtual_read(&live).await;
+    discover_archive_after_retirement(&live).await;
     assert_eq!(calls.load(Ordering::SeqCst), 3);
     tasks.shutdown().await;
     database.close().await.unwrap();
@@ -995,3 +987,4 @@ async fn removal_keeps_longer_name() {
 }
 
 include!("tests/config_load.rs");
+include!("tests/route_precedence.rs");

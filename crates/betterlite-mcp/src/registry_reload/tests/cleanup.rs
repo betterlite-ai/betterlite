@@ -121,11 +121,10 @@ async fn config_checks_upstream_headers() {
     .unwrap();
     let source = ConfigOrigin::from_config(&entries, None).pop().unwrap();
     fixture.put_config_server(docs.clone()).await;
-    {
-        let held = fixture.registry.read().await;
-        assert!(source.installed(&held, "id"));
-        assert!(!source.installed(&held, "missing"))
-    };
+    let held = fixture.registry.read().await;
+    assert!(source.installed(&held, "id"));
+    assert!(!source.installed(&held, "missing"));
+    drop(held);
     docs.fields.static_headers = None;
     fixture.put_config_server(docs).await;
     let replacement = fixture.registry.read().await;

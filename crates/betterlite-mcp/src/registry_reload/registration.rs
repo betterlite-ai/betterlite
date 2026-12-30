@@ -192,13 +192,13 @@ impl Visible {
             .retain(|_, owner| !stale.contains(&owner.replace(' ', "_")));
         // Change labels together so a label swap cannot move the same mapping twice.
         let mut relabeled = BTreeMap::new();
-        for (key, (prefix, _)) in &prior.claims {
+        for (key, (prefix, old)) in &prior.claims {
             let name = &key.0;
             if owners.mapping.get(name) != Some(prefix) {
                 continue;
             }
-            if let Some((current, _)) = self.claims.get(key) {
-                relabeled.insert(name.clone(), current.clone());
+            if let Some((next, _)) = self.claims.get(key).filter(|(_, exact)| !old || *exact) {
+                relabeled.insert(name.clone(), next.clone());
             } else {
                 owners.mapping.remove(name);
             }
