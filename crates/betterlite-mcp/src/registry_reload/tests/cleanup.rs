@@ -765,6 +765,13 @@ async fn config_ignores_shadowed_prefix() {
     second_takes_o5v(&fixture, None).await;
 }
 
+fn db_row(server_id: &str, short_prefix: Option<String>) -> MCPServer {
+    let mut row = server(r#"{"server_id":"row","name":"database","transport":"http"}"#);
+    row.fields.server_id = server_id.to_owned();
+    row.fields.short_prefix = short_prefix;
+    row
+}
+
 #[tokio::test]
 async fn exhausted_prefix_keeps_handler() {
     let mut tasks = JoinSet::new();
@@ -777,13 +784,16 @@ async fn exhausted_prefix_keeps_handler() {
     load_stage(&fixture, &stage, &first).await.unwrap();
     publish_stage(&fixture, stage, &[("config-129", "HwV")]).await;
     // Database rows hold every prefix config-129 can hash to.
-    for attempt in 0..1024_u32 {
-        let mut blocker = server(r#"{"server_id":"blocker","name":"blocker","transport":"http"}"#);
-        blocker.fields.server_id = format!("blocker-{attempt}");
-        blocker.fields.short_prefix =
-            Some(compute_short_server_prefix("config-129", attempt).unwrap());
-        fixture.put_db_server(blocker).await;
-    }
+    let blockers: Vec<MCPServer> = (0..1024_u32)
+        .map(|attempt| {
+            let prefix = compute_short_server_prefix("config-129", attempt).unwrap();
+            db_row(&format!("blocker-{attempt}"), Some(prefix))
+        })
+        .collect();
+    let rows = blockers
+        .into_iter()
+        .map(|row| (row.fields.server_id.clone(), row));
+    fixture.registry.write().await.db_servers.extend(rows);
     let retry = ConfigStage::new(None);
     let second = spec_entries(&[("first", "config-129", next.as_str())]);
     let error = load_stage(&fixture, &retry, &second).await.unwrap_err();
@@ -849,11 +859,8 @@ async fn database_row_keeps_slot() {
     let fixture = test_fixture();
     let plain = generated_id("docs", "https://docs.test");
     let pending = generated_id("wiki", "https://wiki.test");
-    for server_id in [&plain, &pending] {
-        let mut row = server(r#"{"server_id":"row","name":"database","transport":"http"}"#);
-        row.fields.server_id.clone_from(server_id);
-        fixture.put_db_server(row).await;
-    }
+    fixture.put_db_server(db_row(&plain, None)).await;
+    fixture.put_db_server(db_row(&pending, None)).await;
     // Only the wiki row waits for discovery of its own.
     fixture.discovery.set_deferred(&pending, true);
     let source = r#"{
