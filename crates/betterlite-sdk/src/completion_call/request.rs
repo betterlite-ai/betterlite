@@ -36,7 +36,6 @@ use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use secrecy::ExposeSecret as _;
 use serde_json::Number;
-use serde_json::{from_value as decode, to_value as encode};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use uuid::Uuid;
@@ -239,7 +238,7 @@ fn append_payloads(
     Ok(())
 }
 fn mock_usage(usage: &Usage) -> Option<UsageView> {
-    let fields = decode(encode(usage).ok()?).ok()?;
+    let fields = serde_json::from_value(serde_json::to_value(usage).ok()?).ok()?;
     let counts = pricing::pricing_usage(&usage_from_mapping(&fields).ok()?).ok()?;
     let cost = CostUsage::from(&counts);
     let prompt = counts.prompt_tokens_details.unwrap_or_default();
@@ -249,8 +248,9 @@ fn mock_usage(usage: &Usage) -> Option<UsageView> {
     let extras = PromptExtras {
         cache_write_tokens: prompt.cache_write_tokens,
         cache_creation_tokens: prompt.cache_creation_tokens,
-        cache_creation_token_details: decode(encode(writes).ok()?).ok()?,
-        cached_tokens_details: decode(encode(hits).ok()?).ok()?,
+        cache_creation_token_details: serde_json::from_value(serde_json::to_value(writes).ok()?)
+            .ok()?,
+        cached_tokens_details: serde_json::from_value(serde_json::to_value(hits).ok()?).ok()?,
         character_count: prompt.character_count,
         image_count: prompt.image_count,
         video_length_seconds: prompt.video_length_seconds,

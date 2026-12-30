@@ -24,8 +24,7 @@ use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
 use betterlite_streaming::provider_chunk_decode::wrapper::StreamWrapper as Wrap;
 use betterlite_streaming::stream_chunk_shaping::records::{self, JsonValue, StreamChunk as Chunk};
 use betterlite_streaming::stream_chunk_shaping::{creation, usage_totals::calculate_total_usage};
-use serde_json::{from_value as decode, to_value as encode};
-use std::iter;
+use std::iter::from_fn;
 use std::{sync::Arc, time::Duration};
 use tokio::task::JoinSet;
 pub(crate) mod tail;
@@ -214,10 +213,10 @@ pub(crate) fn provider_of(prepared: &PreparedCompletion) -> Option<&str> {
 type Chat = Result<CallOutcome, CompletionCallError>;
 pub(super) async fn chunk_mock(mut api: Wrap, call: &MockCall, raw: &Json, is_async: bool) -> Chat {
     let provider = call.call.custom_llm_provider.as_deref().unwrap_or("openai");
-    let delta = supplied_chunk(&mut api, decode(encode(raw)?)?, provider, is_async)?;
+    let source = serde_json::from_value(serde_json::to_value(raw)?)?;
+    let delta = supplied_chunk(&mut api, source, provider, is_async)?;
     let hidden = api.shaper.progress.sent_last_chunk && !api.has_stream_options;
-    let tail = iter::from_fn(|| api.finish());
-    let stream = delta.map(Ok).into_iter().chain(tail);
+    let stream = delta.map(Ok).into_iter().chain(from_fn(|| api.finish()));
     let mut chunks = stream.collect::<Result<Vec<_>, _>>()?;
     let history = api.shaper.chunks;
     let shared = history.first().is_some_and(|chunk| {
@@ -235,10 +234,10 @@ pub(super) async fn chunk_mock(mut api: Wrap, call: &MockCall, raw: &Json, is_as
     }
     if let Some(last) = chunks.last_mut() {
         if hidden {
-            let value = decode(encode(&usage)?)?;
-            let params = &mut last.hidden_params;
-            if let Some(initial) = params.insert("usage".to_owned(), value) {
-                params.insert("initial_usage".to_owned(), initial);
+            let value = serde_json::from_value(serde_json::to_value(&usage)?)?;
+            if let Some(initial) = last.hidden_params.insert("usage".to_owned(), value) {
+                last.hidden_params
+                    .insert("initial_usage".to_owned(), initial);
             }
         }
         if last.usage.is_some() {
@@ -246,7 +245,7 @@ pub(super) async fn chunk_mock(mut api: Wrap, call: &MockCall, raw: &Json, is_as
         }
     }
     Ok(CallOutcome::ChatStream(ChatStream {
-        model_response: decode(encode(chunks)?)?,
+        model_response: serde_json::from_value(serde_json::to_value(chunks)?)?,
         json_mode: false,
         converted_from_mock: true,
         additional_headers: AdditionalHeaders::new(),
@@ -265,7 +264,7 @@ fn supplied_chunk(state: &mut Wrap, raw: JsonValue, provider: &str, is_async: bo
             item.choices.push(records::StreamChoice::default());
         }
         if !is_async && !item.hidden_params.contains_key("usage") {
-            let hidden = decode(encode(usage)?)?;
+            let hidden = serde_json::from_value(serde_json::to_value(usage)?)?;
             item.hidden_params.insert("usage".to_owned(), hidden);
         }
     }
@@ -273,8 +272,10 @@ fn supplied_chunk(state: &mut Wrap, raw: JsonValue, provider: &str, is_async: bo
 }
 type Priced = Result<Option<records::Usage>, CompletionCallError>;
 async fn priced_usage(history: Vec<Chunk>, call: &MockCall, prompt: Option<i64>) -> Priced {
-    let messages: Vec<_> = decode(encode(&call.call.messages)?)?;
-    let tier: Option<String> = decode(encode(call.call.non_default_params.get("service_tier"))?)?;
+    let messages: Vec<_> = serde_json::from_value(serde_json::to_value(&call.call.messages)?)?;
+    let tier: Option<String> = serde_json::from_value(serde_json::to_value(
+        call.call.non_default_params.get("service_tier"),
+    )?)?;
     let provider = call.call.custom_llm_provider.as_deref().unwrap_or("openai");
     let mut rates = build_custom_pricing_entry(provider, &call.call.kwargs, None);
     if let Some(Json::Object(info)) = call.call.kwargs.get("model_info") {
@@ -287,11 +288,11 @@ async fn priced_usage(history: Vec<Chunk>, call: &MockCall, prompt: Option<i64>)
             return Ok(history.first().map(|_| calculate_total_usage(&history)));
         };
         if let (None, Some(first)) = (usage.cost, history.first()) {
-            let tiers = decode(encode(rates.get("tiered_pricing"))?)?;
-            let prices = (tier.as_deref(), decode(encode(rates)?)?, tiers);
-            request::price(&mut usage, first, catalog, prices)?;
+            let tiers = serde_json::from_value(serde_json::to_value(rates.get("tiered_pricing"))?)?;
+            let record = serde_json::from_value(serde_json::to_value(rates)?)?;
+            request::price(&mut usage, first, catalog, (tier.as_deref(), record, tiers))?;
         }
-        Ok(Some(decode(encode(usage)?)?))
+        Ok(Some(serde_json::from_value(serde_json::to_value(usage)?)?))
     });
     let job = jobs.join_next().await;
     job.and_then(Result::ok).unwrap_or(Ok(None))

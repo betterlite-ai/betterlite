@@ -31,7 +31,7 @@ use betterlite_streaming::stream_chunk_shaping::creation::StreamInstant;
 use futures_util::StreamExt as _;
 use futures_util::stream::FuturesUnordered;
 use serde::de::DeserializeOwned;
-use serde_json::{from_value as decode, json, to_value as encode};
+use serde_json::json;
 use std::sync::Arc;
 use uuid::Uuid;
 pub(crate) const MAX_MODEL_LIST_DEPLOYMENTS: usize = 100;
@@ -165,10 +165,10 @@ impl CompletionTarget<'_> {
         let options = request.non_default_params.get("stream_options");
         let setup = StreamSetup {
             model: request.model.clone(),
-            stream_options: decode(encode(options)?)?,
+            stream_options: serde_json::from_value(serde_json::to_value(options)?)?,
             merge_reasoning_in_choices: merge.unwrap_or(false),
             is_function_call: false,
-            base_hidden_params: decode(hidden)?,
+            base_hidden_params: serde_json::from_value(hidden)?,
             repeated_chunk_limit: 1,
             now: || StreamInstant {
                 seconds: 0,
