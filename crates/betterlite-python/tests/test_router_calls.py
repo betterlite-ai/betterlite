@@ -469,6 +469,39 @@ def test_streams_claude_search() -> None:
 
 
 @pytest.mark.parametrize(
+    ("searches", "details", "delta", "price"),
+    [
+        (None, None, {}, None),
+        (0, None, {}, 0.003),
+        (2, None, {}, 0.013),
+        (None, {"web_search_requests": 0}, {}, 0.003),
+        (None, None, {"annotations": [{"type": "url_citation"}]}, 0.003),
+        (None, None, {"annotations": [{"type": "file_citation"}]}, None),
+    ],
+)
+def test_streams_groq_browser(
+    searches: int | None, details: dict[str, JsonValue] | None,
+    delta: dict[str, JsonValue], price: float | None,
+) -> None:
+    tools: dict[str, JsonValue] = {"browser_open_requests": 3}
+    if searches is not None:
+        tools["web_search_requests"] = searches
+    usage: dict[str, JsonValue] = {
+        "prompt_tokens": 0, "completion_tokens": 0,
+        "server_tool_use": tools, "prompt_tokens_details": details,
+    }
+    choices: list[JsonValue] = [{"delta": delta, "finish_reason": "length"}]
+    mock = ModelResponseStream(choices=choices, usage=usage)
+    for chunks in mock_sequences(mock, {"include_usage": True}, model="groq/openai/gpt-oss-120b"):
+        billed = JSON_OBJECT.validate_python(chunks[-1].model_dump()["usage"])
+        assert billed["total_tokens"] == 0
+        if price is None:
+            assert "cost" not in billed
+        else:
+            assert billed["cost"] == pytest.approx(price)
+
+
+@pytest.mark.parametrize(
     ("model", "tools", "details", "price"),
     [
         ("gemini-2.5-flash", 2, None, 0.0350049),
