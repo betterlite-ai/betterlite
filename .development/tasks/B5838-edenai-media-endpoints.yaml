@@ -252,6 +252,7 @@ deviations:
   - what: A body that has a JSON content-type but is not valid JSON gives EdenAiError with status 502 and a message that names the endpoint.
     why: LiteLLM lets the JSONDecodeError from response.json() escape as an unhandled 500. A typed upstream error is clearer, and the decoder is fuzzed.
 out_of_scope:
+  - B10717 owns Eden stream events that normalization grows past the 1 MiB SSE parser cap, since the chat and completion relays parse the relayed bytes a second time (routes/chat/streaming/relay.rs, items.rs and routes/completions/streaming.rs).
   - B6100 owns common_utils.py (edenai_common), chat, embedding, responses and messages.
   - B8311 owns the dispatch branches for transcription, video, speech and image in litellm/main.py (the aspeech EdenAITextToSpeechConfig branch at main.py L8319), reading EDENAI_API_KEY and EDENAI_API_BASE into EdenAiEnv and building the configs in dispatch. The ProviderConfigManager entries are B5360's selection.
   - B3332 and B5360 own provider selection for video and media configs, and B2453 owns the native transcription HTTP path and subtitle replies.
