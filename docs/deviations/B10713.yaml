@@ -24,10 +24,4 @@ deviations:
   - what: On a mock stream, model_info rates count as custom pricing (so base_model and the reported model are skipped) only on a Router call, one whose metadata carries a deployment id, and off_peak_pricing alone in model_info does not count.
     why: The mock path reads the deployment's model_info from the call's model_info argument, which the Router sets together with the deployment id, and mock billing prices no off-peak window, so an off_peak_pricing table alone has no rate to apply.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L5584-L5594
-  - what: A mock stream bills a base_model or reported model at its registration under the key provider/name, so a name that already starts with a provider, such as openai/priced-base, misses the registration and bills the catalog entry or the requested model instead.
-    why: LiteLLM skips the prefix when the first segment is a known provider and then strips unregistered segments; mock_pricing.rs sits at its 300-line limit and the provider parse lives in another crate.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L872-L881
-  - what: An async completion whose mock_response is an error from the openai package itself raises it as is without registering the call's prices. Every other mock exception, a plain ValueError included, is mapped into betterlite's provider errors and registers before it raises, as text mocks and every sync call do.
-    why: The async path registers through an awaitable only when it catches betterlite's provider error base, so it never wraps the mock in a broad except, and the openai error is the one mock the mapping passes through untouched.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5529-L5541
 kept_bugs: []

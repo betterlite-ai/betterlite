@@ -1,16 +1,130 @@
 import asyncio
+import importlib
 import inspect
-from typing import Final
+import json
+from collections.abc import AsyncIterator, Iterator
+from contextlib import contextmanager
+from typing import Final, Protocol, TypedDict, runtime_checkable
 
 import pytest
-from completion_server import OPENAI, CallArgument
-from pydantic import JsonValue
-from test_completion import MESSAGES, NO_TIMEOUT, OPENAI_API_ERROR, RatelimitedError
-from test_router_calls import HI, final_usage, guarded
+from completion_server import OPENAI, CallArgument, LiteLLMSync
+from pydantic import InstanceOf, JsonValue, TypeAdapter
+from test_completion import (
+    MESSAGES,
+    NO_TIMEOUT,
+    OPENAI_API_ERROR,
+    RatelimitedError,
+    SerializedChunk,
+)
 
+from betterlite._completion.arguments import JSON, CallValue
 from betterlite._completion.completion import settle_outcome
 from betterlite.exceptions import BadRequestError, RateLimitError, Timeout
 from betterlite.main import completion
+
+HI: Final[dict[str, JsonValue]] = {"choices": [{"delta": {"content": "hi"}}]}
+
+
+class ReferenceRouter(Protocol):
+    def completion(self, **kwargs: CallValue) -> Iterator[SerializedChunk]: ...
+    async def acompletion(self, **kwargs: CallValue) -> AsyncIterator[SerializedChunk]: ...
+
+class RouterFactory(Protocol):
+    def __call__(
+        self, *, model_list: list[dict[str, JsonValue]],
+        default_litellm_params: dict[str, CallValue], num_retries: int,
+    ) -> ReferenceRouter: ...
+
+class Reference(Protocol):
+    def __getattr__(self, name: str) -> RouterFactory: ...
+
+
+class Billed(TypedDict):
+    prompt_tokens: int
+    completion_tokens: int
+    cost: float
+
+class Closing(TypedDict):
+    usage: Billed
+
+class Modules(Protocol):
+    def __getattr__(self, name: str) -> ReferenceRouter: ...
+
+CLOSING: Final = TypeAdapter(Closing)
+
+async def streamed(
+    library: str, entry: dict[str, JsonValue] | None, data: dict[str, JsonValue],
+    options: dict[str, CallArgument], *, sync: bool,
+) -> list[SerializedChunk]:
+    # one mock through either iterator of the library, direct or on a one-deployment Router
+    types: LiteLLMSync = importlib.import_module(f"{library}.types.utils")
+    kind = data.get("object")
+    build = types.ModelResponse if kind == "chat.completion" else types.ModelResponseStream
+    mock = build(**data)
+    prompt: list[JsonValue] = [{"role": "user", "content": "Hi"}]
+    kwargs: dict[str, CallArgument] = {"messages": prompt, "mock_response": mock, **options}
+    kwargs.update(stream=True, stream_options={"include_usage": True})
+    calls: ReferenceRouter
+    if entry is None:
+        modules: Modules = importlib.import_module(library)
+        calls = modules.main
+    else:
+        factory: Reference = importlib.import_module(library)
+        calls = factory.Router(model_list=[entry], default_litellm_params={}, num_retries=0)
+        kwargs["model"] = entry["model_name"]
+    if sync:
+        return list(calls.completion(**kwargs))
+    return [item async for item in await calls.acompletion(**kwargs)]
+
+async def final_usage(
+    library: str, entry: dict[str, JsonValue] | None, data: dict[str, JsonValue],
+    options: dict[str, CallArgument],
+) -> list[Billed]:
+    runs = [await streamed(library, entry, data, options, sync=sync) for sync in (True, False)]
+    dumps = [chunks[-1].model_dump_json(exclude_none=True) for chunks in runs]
+    return [CLOSING.validate_json(text)["usage"] for text in dumps]
+
+
+class Check(Protocol):
+    def __call__(self, value: CallValue, /, **options: CallValue) -> JsonValue: ...
+
+@runtime_checkable
+class Encoder(Protocol):
+    dumps: Check
+
+@runtime_checkable
+class Validator(Protocol):
+    validate_python: Check
+
+def holds(value: CallValue, target: CallValue) -> bool:
+    match value:
+        case dict():
+            return value is target or any(holds(member, target) for member in value.values())
+        case list():
+            return value is target or any(holds(member, target) for member in value)
+        case object():
+            return value is target
+
+class Guard:
+    # JSON validation or encoding that reaches the collection a limit must stop fails the test
+    def __init__(self, target: CallValue, check: Check) -> None:
+        self.target, self.check = target, check
+    def __call__(self, value: CallValue, /, **options: CallValue) -> JsonValue:
+        assert not holds(value, self.target), "JSON handling reached the oversized collection"
+        return self.check(value, **options)
+
+@contextmanager
+def guarded(target: CallValue) -> Iterator[None]:
+    encoders: TypeAdapter[Encoder] = TypeAdapter(InstanceOf[Encoder])
+    validators: TypeAdapter[Validator] = TypeAdapter(InstanceOf[Validator])
+    encoder, validator = encoders.validate_python(json), validators.validate_python(JSON)
+    dumps, validate = encoder.dumps, validator.validate_python
+    encoder.dumps, validator.validate_python = Guard(target, dumps), Guard(target, validate)
+    try:
+        yield
+    finally:
+        encoder.dumps, validator.validate_python = dumps, validate
+
 
 # fixed counts, so the registered pair bills 0.1 * 8 + 0.2 * 1
 COUNTS: Final[dict[str, JsonValue]] = {"prompt_tokens": 8, "completion_tokens": 1}
@@ -54,14 +168,13 @@ def test_raised_mock_keeps_prices(
         ("openai/gpt-4.1-nano", None, Timeout),
         ("openai/priced-async-text", "litellm.RateLimitError", RateLimitError),
         ("openai/priced-async-error", RatelimitedError("slow down"), RateLimitError),
-        ("openai/gpt-4.1-mini", OPENAI.APIError("refused", None, body=None), OPENAI_API_ERROR),
+        ("openai/priced-foreign", OPENAI.APIError("refused", None, body=None), OPENAI_API_ERROR),
     ],
 )
 def test_async_raised_mock_prices(
     model: str, mock: str | BaseException | None, raised: type[BaseException]
 ) -> None:
     # the awaitable registers before Python raises its mock, but a mock timeout raises first
-    # and an openai package error skips it, a listed deviation
     pending = completion(
         model, MESSAGES, timeout=NO_TIMEOUT, mock_timeout=mock is None, mock_response=mock,
         acompletion=True, input_cost_per_token=0.1, output_cost_per_token=0.2,
@@ -69,7 +182,7 @@ def test_async_raised_mock_prices(
     assert inspect.isawaitable(pending)
     with pytest.raises(raised):
         asyncio.run(settle_outcome(pending))
-    expected = billed("litellm", model) if raised in (Timeout, OPENAI_API_ERROR) else [1.0, 1.0]
+    expected = billed("litellm", model) if raised is Timeout else [1.0, 1.0]
     assert billed("betterlite", model) == pytest.approx(expected)
 
 
@@ -83,9 +196,7 @@ def test_base_model_registration(base: str) -> None:
         options: dict[str, CallArgument] = {"model": "openai/gpt-4o", "base_model": base}
         rows = asyncio.run(final_usage(library, None, COUNTED, options))
         costs += [row["cost"] for row in rows]
-    # betterlite keys a prefixed name as openai/openai/..., a listed deviation, and bills gpt-4o
-    plain = [1.0, 1.0] if base == "priced-base" else [3e-5, 3e-5]
-    assert costs == pytest.approx([1.0, 1.0, *plain])
+    assert costs == pytest.approx((1.0, 1.0, 1.0, 1.0))
 
 
 def test_search_sizes_merge() -> None:

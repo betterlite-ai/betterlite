@@ -18,6 +18,7 @@ from betterlite._completion.completion import (
     LOGGER,
     SKIPPED_KWARGS,
     check_mock_tiers,
+    mock_errors,
     mock_value,
     reject_unsupported_arguments,
 )
@@ -197,6 +198,18 @@ def model_groups(model: str | list[str]) -> str:
             return ",".join(model)
 
 
+def chat_request(
+    model: str, messages: Messages, kwargs: dict[str, CallValue],
+) -> tuple[str, Exception | None]:
+    prompt = messages_value(list(messages))
+    try:
+        request = request_text(model, prompt, kwargs)
+    except mock_errors(kwargs.get("mock_response")) as error:
+        kwargs["mock_response"] = "registered"
+        return request_text(model, prompt, kwargs), error
+    return request, None
+
+
 class RouterCalls:
     def __init__(self, native_router: NativeRouter) -> None:
         self._native_router = native_router
@@ -206,9 +219,13 @@ class RouterCalls:
         self, model: str, messages: Messages, **kwargs: CallValue
     ) -> ModelResponse | RouterStream:
         # the mock is encoded here, so it needs the stream flag the Router default supplies
-        kwargs.setdefault("stream", self.default_litellm_params.get("stream"))
-        request = request_text(model, messages_value(list(messages)), kwargs)
+        if kwargs.get("stream") is None:
+            kwargs["stream"] = self.default_litellm_params.get("stream")
+        request, failure = chat_request(model, messages, kwargs)
         with native_errors():
+            if failure is not None:
+                self._native_router.registration.register_prices(request)
+                raise failure
             return chat_result(self._native_router.completion(request))
 
     async def acompletion(
@@ -217,7 +234,11 @@ class RouterCalls:
         **kwargs: CallValue,
     ) -> ModelResponse | RouterStream:
         kwargs["stream"] = stream
-        request = request_text(model, messages_value(list(messages)), kwargs)
+        request, failure = chat_request(model, messages, kwargs)
+        if failure is not None:
+            with native_errors():
+                await self._native_router.registration.aregister_prices(request)
+            raise failure
         return await dispatch_chat(self._native_router.acompletion, request)
 
     async def anthropic_messages(

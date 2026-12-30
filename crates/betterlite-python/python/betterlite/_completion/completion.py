@@ -50,9 +50,7 @@ class MockTiers(TypedDict, total=False):
     tiered_pricing: SkipValidation[JsonValue]
     model_info: dict[str, SkipValidation[JsonValue]] | None
 
-
 MOCK_TIERS: Final[TypeAdapter[MockTiers]] = TypeAdapter(MockTiers)
-
 
 def tier_bytes(value: JsonValue, remaining: int) -> int:
     # the SDK's size of compact UTF-8 JSON, given up as soon as it passes the limit
@@ -74,15 +72,13 @@ def tier_bytes(value: JsonValue, remaining: int) -> int:
         raise ValueError("mock_response exceeds byte limit")
     return remaining
 
-
 def check_mock_tiers(values: Mapping[str, CallValue]) -> None:
     mocked = values.get("mock_response") is not None or values.get("mock_tool_calls") is not None
     if values.get("stream") is not True or not (mocked or values.get("mock_timeout") is True):
         return
     tables = MOCK_TIERS.validate_python(values)
     sources = [tables.get("tiered_pricing")]
-    info = tables.get("model_info")
-    if info is not None:
+    if (info := tables.get("model_info")) is not None:
         sources.append(info.get("tiered_pricing"))
     for tiers in sources:
         match tiers:
@@ -93,6 +89,13 @@ def check_mock_tiers(values: Mapping[str, CallValue]) -> None:
             case str() | int() | float() | None:
                 pass
 
+def mock_errors(mock: CallValue) -> tuple[type[Exception], ...]:
+    # An external OpenAI exception passes through unchanged. Text errors become provider errors.
+    match mock:
+        case Exception():
+            return ProviderError, type(mock)
+        case object():
+            return (ProviderError,)
 
 def mock_value(value: CallValue, model: str, provider: str, *, stream: bool) -> JsonValue:
     # mock_completion streams a ModelResponse as convert_model_response_to_streaming builds it
@@ -114,7 +117,6 @@ def mock_value(value: CallValue, model: str, provider: str, *, stream: bool) -> 
             return mock_response_value(chunk, model, provider)
         case object():
             return mock_response_value(value, model, provider)
-
 
 async def settle_outcome(
     outcome: CompletionOutcome | Awaitable[CompletionOutcome],
@@ -157,7 +159,7 @@ async def call_async(
     if mock is not None:
         try:
             forwarded["mock_response"] = mock_value(mock, model, provider, stream=stream)
-        except ProviderError:
+        except mock_errors(mock):
             # completion() registers prices before mock_completion raises the mock
             forwarded["mock_response"] = "registered"
             await native_answer(session.aregister_prices(json.dumps(payload)))
