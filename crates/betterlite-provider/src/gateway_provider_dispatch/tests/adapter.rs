@@ -17,7 +17,7 @@ use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::edenai_common::RESPONSE_COST_HEADER;
 use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Object};
-use betterlite_openai::stream::SseParser;
+use betterlite_openai::stream::{SseError, SseParser};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
@@ -445,4 +445,33 @@ async fn eden_stream_refuses_a_provider_event_over_the_cap_before_any_frame() {
     let mut relayed = with_cost(source).body_stream();
     let error = relayed.next().await.unwrap().unwrap_err();
     assert!(format!("{error:?}").contains("TooLarge"));
+}
+
+// the deviation: filling 256 missing tool-call types grows an event under the cap past it, and the route parser refuses it
+#[tokio::test]
+async fn eden_stream_frame_grown_past_the_cap_is_refused_downstream() {
+    let calls: Vec<String> = (0..256_u16)
+        .map(|index| format!("{{\"index\":{index},\"id\":\"call_{index}\",\"function\":{{\"name\":\"f\",\"arguments\":\"\"}}}}"))
+        .collect();
+    let opening =
+        "data: {\"id\":\"c\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"";
+    let padding = "a".repeat(1_031_013);
+    let listed = calls.join(",");
+    let closing = "]}}],\"cost\":0.5}\n\n";
+    let event = [opening, &padding, "\",\"tool_calls\":[", &listed, closing].concat();
+    assert_eq!(event.len(), 1_048_560);
+    let (head, lease, _) = eden_served("data: [DONE]\n\n").await;
+    let reads = [io::Result::Ok(event.into_bytes())];
+    let source = StreamResponse::from_stream(head, lease, stream::iter(reads));
+    let relayed: Vec<Vec<u8>> = with_cost(source).body_stream().try_collect().await.unwrap();
+    let [frame] = relayed.as_slice() else {
+        panic!("expected one normalized frame");
+    };
+    assert!(frame.len() > 0x0010_0000);
+    let typed = frame
+        .windows(17)
+        .filter(|window| *window == b"\"type\":\"function\"");
+    assert_eq!(typed.count(), 256);
+    let refused = SseParser::default().push(frame);
+    assert!(matches!(refused, Err(SseError::TooLarge)));
 }
