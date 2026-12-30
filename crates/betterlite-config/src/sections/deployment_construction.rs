@@ -6,6 +6,7 @@ use betterlite_secret_managers::secret_lookup::SecretLookup;
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::Deserialize;
+use serde_with::{DisplayFromStr, serde_as};
 
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::ptu_pricing::load_ptu_cost_flag;
@@ -63,22 +64,32 @@ struct RawInfo {
 }
 
 // Deployment tiers also accept the long-lived cache rate omitted by the catalog price model.
+#[serde_as]
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct MirroredTier {
     #[serde(rename = "input_cost_per_token")]
+    #[serde_as(as = "Option<DisplayFromStr>")]
     pub input_token: Option<Decimal>,
     #[serde(rename = "output_cost_per_token")]
+    #[serde_as(as = "Option<DisplayFromStr>")]
     pub output_token: Option<Decimal>,
     #[serde(rename = "output_cost_per_reasoning_token")]
+    #[serde_as(as = "Option<DisplayFromStr>")]
     pub output_reasoning_token: Option<Decimal>,
+    #[serde_as(as = "Option<DisplayFromStr>")]
     pub cache_read_input_token_cost: Option<Decimal>,
+    #[serde_as(as = "Option<DisplayFromStr>")]
     pub input_cost_per_query: Option<Decimal>,
     #[serde(rename = "cache_creation_input_token_cost")]
+    #[serde_as(as = "Option<DisplayFromStr>")]
     pub cache_create_token: Option<Decimal>,
     #[serde(rename = "cache_creation_input_token_cost_above_1hr")]
+    #[serde_as(as = "Option<DisplayFromStr>")]
     pub cache_creation_hour: Option<Decimal>,
+    #[serde_as(as = "Option<Vec<DisplayFromStr>>")]
     pub range: Option<Vec<Decimal>>,
+    #[serde_as(as = "Option<Vec<DisplayFromStr>>")]
     pub max_results_range: Option<Vec<Decimal>>,
 }
 
@@ -206,7 +217,7 @@ impl Section for Raw {
                     lookup,
                 )
             };
-            let litellm_params = ParameterFlags {
+            let flags = ParameterFlags {
                 allow_keepalive_override: flag(
                     params.allow_keepalive_override,
                     "allow_client_keepalive_override",
@@ -217,12 +228,7 @@ impl Section for Raw {
                     "merge_reasoning_content_in_choices",
                 )?,
             };
-            deployments.push(declaration(
-                index,
-                deployment.model_info,
-                litellm_params,
-                lookup,
-            )?);
+            deployments.push(declaration(index, deployment.model_info, flags, lookup)?);
         }
         Ok(Settings {
             environment: lookup.lookup(LITELLM_ENVIRONMENT_ENV_VAR),

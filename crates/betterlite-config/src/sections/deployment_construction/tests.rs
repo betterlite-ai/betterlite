@@ -86,6 +86,26 @@ fn mirrored_prices() {
 }
 
 #[test]
+fn mirrored_tier_precision() {
+    let rows = declared(
+        "{tiered_pricing: [{input_cost_per_token: 0.123456789012345678901, cache_creation_input_token_cost_above_1hr: 0.123456789012345678901, range: [0, 9007199254740993]}]}",
+        &[],
+    )
+    .unwrap();
+    let tier = &rows[0].prices.tiers[0];
+    let exact = Decimal::from_str_exact("0.123456789012345678901").unwrap();
+    assert_eq!(tier.input_token, Some(exact));
+    assert_eq!(tier.cache_creation_hour, Some(exact));
+    assert_eq!(
+        tier.range,
+        Some(vec![
+            Decimal::ZERO,
+            Decimal::from(9_007_199_254_740_993_i64)
+        ])
+    );
+}
+
+#[test]
 fn stored_deployment_fields() {
     let source = "model_list:
   - model_name: plain
