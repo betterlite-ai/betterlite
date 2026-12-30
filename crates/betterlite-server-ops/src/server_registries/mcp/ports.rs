@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
+use std::ptr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -25,6 +26,7 @@ use betterlite_mcp::oauth_discovery::fetch::{FetchError, FetchedDocument, Metada
 use betterlite_mcp::oauth_metadata_cache::OAuthMetadataCache;
 use betterlite_mcp::openapi_tools::tool::{OpenApiTool, OpenApiToolConfig};
 use betterlite_mcp::openapi_tools::transport::{OpenApiTransport, ProxiedTransport};
+use betterlite_mcp::registry::servers::ServerRegistry;
 use betterlite_mcp::registry_reload::cleanup::ConfigOrigin;
 use betterlite_mcp::registry_reload::ports::{
     CacheInvalidator, ServerRows, ServerTools, SharedRegistrations, SharedToolOwners, ToolChange,
@@ -51,7 +53,6 @@ pub type DatabaseSlot = Arc<OnceCell<RoutedStores>>;
 type ListingResult = Result<Vec<McpTool>, ToolListError<ListingError>>;
 pub type ListedTools<'call> = Pin<Box<dyn Future<Output = ListingResult> + Send + 'call>>;
 
-// reload_servers_from_database reads every loadable row; a proxy without a database has none
 pub struct DbServerRows {
     pub db: DatabaseSlot,
     pub cipher: Arc<DbCipher>,
@@ -76,7 +77,6 @@ impl ServerRows for DbServerRows {
     }
 }
 
-// _invalidate_server_definition_caches: the three discovery lists and the OAuth metadata cache
 pub struct DiscoveryInvalidator {
     pub lists: Arc<Lists>,
     pub oauth_metadata: OAuthMetadataCache,
@@ -90,28 +90,49 @@ impl CacheInvalidator for DiscoveryInvalidator {
 }
 
 impl ServerDefinitionCaches for ConfigLoad<'_> {
-    fn invalidate(&self, server_id: &str) {
+    type Revision = ConfigOrigin;
+
+    fn revision(&self, server_id: &str) -> Option<Arc<ConfigOrigin>> {
         let live = self.live;
-        // Publish completed specs before the next fetch, leaving them staged if a writer holds the registry.
-        if let Ok(held) = live.servers.try_read() {
-            self.publish(&held, None);
-        }
+        let revisions = live.installs.lock().unwrap_or_else(PoisonError::into_inner);
+        revisions.get(server_id).map(Arc::clone)
+    }
+
+    fn invalidate(&self, held: &ServerRegistry, server_id: &str) {
+        let live = self.live;
+        // Completed specs go live before the next fetch.
+        self.publish(held, None);
         live.parts.invalidator.invalidate_server(server_id);
         let mut batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(origin) = batch.origins.next() else {
             tracing::error!("Missing MCP configuration for {server_id}");
             return;
         };
-        let latest = &live.parts.sink.latest;
-        let mut revisions = latest.lock().unwrap_or_else(PoisonError::into_inner);
+        let sink = &live.parts.sink;
+        let mut latest = sink.latest.lock().unwrap_or_else(PoisonError::into_inner);
         let id = server_id.to_owned();
-        let previous = revisions.insert(id.clone(), Arc::clone(&origin));
+        let previous = latest.insert(id.clone(), Arc::clone(&origin));
         if previous.is_some_and(|prior| prior != origin) {
-            let change = ToolChange::RetireConfig(id.clone());
-            live.parts.sink.publish_tools(change, &live.owners);
+            sink.publish_tools(ToolChange::RetireConfig(id.clone()), &live.owners);
         }
-        drop(revisions);
+        drop(latest);
+        let mut revisions = live.installs.lock().unwrap_or_else(PoisonError::into_inner);
+        revisions.insert(id.clone(), Arc::clone(&origin));
+        batch.accepted.push((id.clone(), Arc::clone(&origin)));
         batch.staged.push((id, ServerTools::new(), origin));
+    }
+}
+
+pub(super) fn prime_accepted(load: &ConfigLoad<'_>, held: &ServerRegistry) {
+    let batch = load.batch.lock().unwrap_or_else(PoisonError::into_inner);
+    let served = held.get_registry();
+    for (id, origin) in &batch.accepted {
+        if load.is_current(id, origin)
+            && let Some(server) = origin.installed(held, id)
+            && served.iter().any(|live| ptr::addr_eq(*live, server))
+        {
+            drop(load.live.slots.prime_one(server));
+        }
     }
 }
 
@@ -157,7 +178,6 @@ impl MetadataFetcher for HttpMetadataFetcher {
     }
 }
 
-// the registry's OpenAPI tools call out through the shared proxied client, and their owners land in the one tool name map
 pub struct RegistryToolSink {
     pub registrations: SharedRegistrations,
     pub latest: Mutex<BTreeMap<String, Arc<ConfigOrigin>>>,
@@ -183,10 +203,8 @@ impl OpenApiToolSink for ConfigLoad<'_> {
         }
     }
 
-    // Publication derives both spellings from the configured prefix.
+    // Publication resolves both spellings, and the registry initializes owners after the load.
     fn set_tool_owner(&self, _: &str, _: &str) {}
-
-    // McpRegistry runs initialize_tool_owners once the config load returns, since that pass needs the mutator
     fn rebuild_tool_name_mapping(&self) {}
 }
 
