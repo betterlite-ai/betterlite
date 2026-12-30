@@ -219,9 +219,9 @@ impl Sink for &Ports {
     type State = LoggingState;
     type Error = ExecuteError;
     fn start(&self, data: Listing<'_>) -> impl Future<Output = Result<LoggingState>> + Send {
-        ready(data).map(|data| {
-            let fields = spend_data(&data)?;
-            state(&self.state, &fields, data.started_at, self.mcp.id)
+        ready(data).map(|input| {
+            let fields = spend_data(&input)?;
+            state(&self.state, &fields, input.started_at, self.mcp.id)
         })
     }
     fn success(
@@ -229,7 +229,7 @@ impl Sink for &Ports {
         state: LoggingState,
         counts: Counts<'_>,
     ) -> impl Future<Output = Result<()>> + Send {
-        ready(state).map(move |mut state| {
+        ready(state).map(move |mut active| {
             let outcome = wire_fields! { RequestData, Json;
                 "allowed_server_count":counts.allowed_server_count,
                 "tool_count_total":counts.tool_count_total,
@@ -237,20 +237,20 @@ impl Sink for &Ports {
                 "per_server_list_outcomes":counts.per_server_list_outcomes
             }
             .map_err(|source| ExecuteError::Metadata { source })?;
-            let Some(Json::Object(metadata)) = state.litellm_params.get_mut("metadata") else {
+            let Some(Json::Object(metadata)) = active.litellm_params.get_mut("metadata") else {
                 return Err(ExecuteError::Logging);
             };
             let Some(Json::Object(spend)) = metadata.get_mut("spend_logs_metadata") else {
                 return Err(ExecuteError::Logging);
             };
             spend.extend(outcome);
-            state
+            active
                 .model_call_details
-                .extend(state.litellm_params.clone());
+                .extend(active.litellm_params.clone());
             let result = SuccessResult::Typed(convert(&counts.tools).map_err(rejected)?);
             let exit = SuccessExit::for_server(&self.state).map_err(logging_failed)?;
             exit.log_full_reply(
-                &Arc::new(Mutex::new(state)),
+                &Arc::new(Mutex::new(active)),
                 FullReply {
                     result,
                     answered_at: counts.ended_at.fixed_offset(),

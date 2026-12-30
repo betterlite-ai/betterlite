@@ -188,11 +188,11 @@ impl CompletionTransport for ChatMcpCall {
             }
             yield Ok(parser.finish());
         };
-        let frames = batches
+        let events = batches
             .map_ok(|batch| iter(batch.into_iter().map(Ok::<_, ChatMcpError>)))
             .try_flatten()
             .boxed();
-        let stream = try_unfold(frames, |mut frames| async move {
+        let stream = try_unfold(events, |mut frames| async move {
             let batch = frames.try_next().await?;
             let payload = batch.as_deref().filter(|data| *data != b"[DONE]");
             let decoded = payload.map(serde_json::from_slice).transpose()?;
