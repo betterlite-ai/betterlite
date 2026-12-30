@@ -843,5 +843,55 @@ fn blocking_open_error(args: RequestMap) -> super::NativeErrorPayload {
     }
 }
 
+#[rstest]
+#[case::opening(
+    "401 Unauthorized",
+    r#"{"error":{"message":"unauthorized"}}"#,
+    Some(401)
+)]
+#[case::iteration(
+    "200 OK",
+    "data: {\"error\":{\"message\":\"stream failed\"}}\n\n",
+    Some(500)
+)]
+#[case::success("200 OK", "data: [DONE]\n\n", None)]
+#[tokio::test]
+async fn endpoint_text_stream_counts(
+    #[case] status: &str,
+    #[case] tail: &str,
+    #[case] expected: Option<u16>,
+) {
+    Python::initialize();
+    let response = if status == "200 OK" {
+        let body = format!("{TEXT_DELTA}\n\n{tail}");
+        reply(status, &[("content-type", "text/event-stream")], &body)
+    } else {
+        reply(
+            status,
+            &[("content-type", "application/json"), ("retry-after", "7")],
+            tail,
+        )
+    };
+    let server = serve(response, Duration::ZERO).unwrap();
+    let base = format!("http://{}/v1", server.address);
+    let (built, caches) = endpoint_assembly(TEXT_MODEL, &base);
+    let router = from_assembled(built, caches).unwrap();
+    let endpoints = NativeRouterEndpoints::new(&router).unwrap();
+    let args = r#"{"model":"g","prompt":"cat","stream":true,"max_retries":0}"#;
+    let request = endpoints.0.parse("text_completion", args).unwrap();
+    let answer = endpoints.0.run(request).await.unwrap();
+    let wire = Python::attach(|py| answer.extract::<String>(py)).unwrap();
+    let fields = arguments(&wire);
+    assert_eq!(text_chunks(&fields).is_empty(), expected == Some(401));
+    let error = fields
+        .get("error")
+        .and_then(|item| object_field(item, "status_code"));
+    assert_eq!(error.map(|code| convert::<u16, _>(code).unwrap()), expected);
+    let cooled =
+        assert_attempt_counts(&router, TEXT_MODEL, expected.is_some(), AttemptLeg::Sync).await;
+    assert_eq!(cooled.is_empty(), expected != Some(401));
+    server.finish().unwrap();
+}
+
 #[path = "../provider/text_options/tests.rs"]
 mod text;
