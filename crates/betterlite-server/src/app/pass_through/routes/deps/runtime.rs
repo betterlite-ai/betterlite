@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError};
+use std::time::Duration;
 
 use betterlite_bedrock::aws_endpoints::error::AwsEndpointError;
 use betterlite_bedrock::aws_endpoints::sts::{StsClientKwargs, StsSettings, sts_client_kwargs};
@@ -19,6 +20,9 @@ use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_streaming::stream_usage_assembly::UsageTokenCounter;
 use betterlite_tokenizer::count::Counter;
 use chrono::Utc;
+use tokio::runtime::Handle;
+use tokio::time::sleep;
+use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
 use super::DepsError;
@@ -70,12 +74,15 @@ struct Counters {
     costs: StreamCostPorts,
 }
 
+// how often the drain waiter looks for the outbound tracker's close
+const CLOSE_POLL: Duration = Duration::from_millis(100);
+
 // Everything the runtime inputs take that can fail, built before the inputs are filled.
 struct Built {
     service: Arc<CostService<ProviderFormulas>>,
     wiring: Arc<LoggingWiring>,
     counters: Counters,
-    worker: LoggingWorker<StreamLoggingJob>,
+    worker: Arc<LoggingWorker<StreamLoggingJob>>,
     credentials: SharedEndpointRouter,
     sts: StsClientKwargs,
     tinyfish: RunSettings,
@@ -90,9 +97,40 @@ pub fn shared_runtime(state: &Arc<ServerState>) -> Result<Arc<PassThroughRuntime
     if let Some(kept) = slot.get() {
         return Ok(Arc::clone(kept));
     }
-    let inputs = runtime_inputs(&state.shared, &state.config.sections, built(state)?);
+    let parts = built(state)?;
+    let worker = Arc::clone(&parts.worker);
+    let inputs = runtime_inputs(&state.shared, &state.config.sections, parts);
     let assembled = Arc::new(PassThroughRuntime::new(inputs));
-    Ok(Arc::clone(slot.get_or_init(|| assembled)))
+    let stored = slot.get_or_init(|| Arc::clone(&assembled));
+    // a build that lost the race stops its worker at once; the stored one drains when the server closes its outbound tracker
+    let won = Arc::ptr_eq(stored, &assembled);
+    stop_worker(&state.shared.http.tracker, worker, won);
+    Ok(Arc::clone(stored))
+}
+
+// ShutdownState exposes only a flag, so one tracked waiter stops the worker once the outbound tracker closes after the connections drain
+pub fn stop_worker(
+    tracker: &TaskTracker,
+    worker: Arc<LoggingWorker<StreamLoggingJob>>,
+    wait_for_close: bool,
+) {
+    let Ok(handle) = Handle::try_current() else {
+        return;
+    };
+    let closing = tracker.clone();
+    let waiter = async move {
+        while wait_for_close && !closing.is_closed() {
+            sleep(CLOSE_POLL).await;
+        }
+        let report = worker.stop().await;
+        if !report.drained {
+            tracing::warn!(
+                pending = report.dropped,
+                "the pass-through stream logging worker stopped before its queue drained"
+            );
+        }
+    };
+    let _task = tracker.spawn_on(waiter, &handle);
 }
 
 fn built(state: &Arc<ServerState>) -> Result<Built, DepsError> {
@@ -110,6 +148,7 @@ fn built(state: &Arc<ServerState>) -> Result<Built, DepsError> {
         .map_err(|error| DepsError::Redaction(Box::new(error)))?;
     // the worker starts its tasks, so it starts only once nothing after it can fail
     let worker = LoggingWorker::start(wiring.worker_settings)
+        .map(Arc::new)
         .map_err(|error| DepsError::Worker(Box::new(error)))?;
     Ok(Built {
         service: Arc::clone(service),
@@ -190,7 +229,7 @@ fn runtime_inputs(shared: &Shared, sections: &Sections, built: Built) -> Runtime
         payload_builder: Arc::clone(&built.wiring.success.payload_builder),
         success: Arc::clone(&built.wiring.success),
         stream_assembler: Arc::clone(&shared.stream_assembler),
-        worker: Arc::new(built.worker),
+        worker: built.worker,
         tasks: shared.http.tracker.clone(),
         http: shared.http.clone(),
         clock: Arc::clone(&built.wiring.success.clock),
