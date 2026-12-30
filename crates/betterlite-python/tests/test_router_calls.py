@@ -2,7 +2,7 @@ import asyncio
 import importlib
 import json
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Iterator
 from contextlib import aclosing, contextmanager
 from http import HTTPStatus
 from typing import Final, NamedTuple, Protocol, TypedDict, TypeVar, runtime_checkable
@@ -245,11 +245,9 @@ async def streamed(
 ) -> list[SerializedChunk]:
     # one mock through either iterator of the library, direct or on a one-deployment Router
     types: LiteLLMSync = importlib.import_module(f"{library}.types.utils")
-    match data:
-        case {"object": "chat.completion"}:
-            mock = types.ModelResponse(**data)
-        case object():
-            mock = types.ModelResponseStream(**data)
+    kind = data.get("object")
+    build = types.ModelResponse if kind == "chat.completion" else types.ModelResponseStream
+    mock = build(**data)
     kwargs: dict[str, CallArgument] = {**options, "messages": PROMPT, "mock_response": mock}
     kwargs.update(stream=True, stream_options={"include_usage": True})
     calls: ReferenceRouter
@@ -312,13 +310,16 @@ def test_streams_mock_response(*, routed: bool) -> None:
         assert answer.object == "chat.completion"
         assert answer.get("model_response_stream") == {}
 
+class Check(Protocol):
+    def __call__(self, value: CallValue, /, **options: CallValue) -> JsonValue: ...
+
 @runtime_checkable
 class Encoder(Protocol):
-    dumps: Callable[..., JsonValue]
+    dumps: Check
 
 @runtime_checkable
 class Validator(Protocol):
-    validate_python: Callable[..., JsonValue]
+    validate_python: Check
 
 def holds(value: CallValue, target: CallValue) -> bool:
     match value:
@@ -331,7 +332,7 @@ def holds(value: CallValue, target: CallValue) -> bool:
 
 class Guard:
     # JSON validation or encoding that reaches the collection a limit must stop fails the test
-    def __init__(self, target: CallValue, check: Callable[..., JsonValue]) -> None:
+    def __init__(self, target: CallValue, check: Check) -> None:
         self.target, self.check = target, check
     def __call__(self, value: CallValue, /, **options: CallValue) -> JsonValue:
         assert not holds(value, self.target), "JSON handling reached the oversized collection"
@@ -356,9 +357,9 @@ def test_streams_mock_default() -> None:
         assert router.default_litellm_params["mock_response"] is default
         override = router.completion(CHAT, PROMPT, stream=True, mock_response=stream_mock())
         check_stream_mock(list(stream_of(override)), None)
-        with pytest.raises(ValueError, match="^mock_response exceeds byte limit$"):
+        with pytest.raises(ValueError, match=r"^mock_response exceeds byte limit$"):
             router.completion(CHAT, PROMPT, stream=True)
-        with pytest.raises(ValueError, match="^mock_response exceeds byte limit$"):
+        with pytest.raises(ValueError, match=r"^mock_response exceeds byte limit$"):
             asyncio.run(router.acompletion(CHAT, PROMPT, stream=True))
 
 @pytest.mark.parametrize("routed", [False, True])
@@ -448,8 +449,8 @@ async def finished_mock(mock: ModelResponseStream) -> ModelResponseStream:
 
 def test_streams_finish_usage() -> None:
     choices: list[JsonValue] = [{"delta": {}, "finish_reason": "length"}]
-    counts: dict[str, JsonValue] = {"prompt_tokens": 21, "completion_tokens": 13}
-    mock = ModelResponseStream(choices=choices, usage=counts)
+    given: dict[str, JsonValue] = {"prompt_tokens": 21, "completion_tokens": 13}
+    mock = ModelResponseStream(choices=choices, usage=given)
     stream = stream_response(completion(STREAM_MODEL, PROMPT, stream=True, mock_response=mock))
     synchronous = next(stream)
     check_preliminary_usage(synchronous)
@@ -627,13 +628,12 @@ def test_streams_grounding_cost(
 
 def test_streams_custom_tier() -> None:
     # the pair stays registered for the interpreter, so it goes on a model no other test bills
-    options: dict[str, CallArgument] = {
-        "model": "openai/gpt-4o-2024-08-06", "input_cost_per_token": 0.1,
-        "output_cost_per_token": 0.2, "tiered_pricing": [TIER],
-    }
-    for usage in asyncio.run(final_usage("betterlite", None, HI, options)):
-        assert [usage["prompt_tokens"], usage["completion_tokens"]] == [8, 1]
-        assert usage["cost"] == pytest.approx(4.7)
+    model = "openai/gpt-4o-2024-08-06"
+    options: dict[str, CallArgument] = {"model": model, "tiered_pricing": [TIER]}
+    options.update(input_cost_per_token=0.1, output_cost_per_token=0.2)
+    billed = asyncio.run(final_usage("betterlite", None, HI, options))
+    assert [(row["prompt_tokens"], row["completion_tokens"]) for row in billed] == [(8, 1)] * 2
+    assert [row["cost"] for row in billed] == pytest.approx([4.7, 4.7])
 
 @pytest.mark.parametrize(
     ("info", "cost"),

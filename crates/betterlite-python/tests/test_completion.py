@@ -796,7 +796,7 @@ async def rated_cost(
     return arguments.JSON_OBJECT.validate_python(chunks[-1].model_dump()["usage"])["cost"]
 
 def test_mock_token_rates() -> None:
-    # litellm.model_cost keeps a registration for the process, so the test puts the catalog pair back
+    # litellm.model_cost keeps registrations for the process, so the catalog pair goes back
     try:
         assert asyncio.run(rated_cost(sync=True)) == pytest.approx(0.00003)
         assert asyncio.run(rated_cost(sync=True, rates=(0.1, 0.2))) == pytest.approx(1.0)

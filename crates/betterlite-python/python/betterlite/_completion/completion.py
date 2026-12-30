@@ -3,7 +3,8 @@ import logging
 from collections.abc import Awaitable, Mapping
 from typing import Final
 
-from pydantic import JsonValue, TypeAdapter
+from pydantic import JsonValue, SkipValidation, TypeAdapter
+from typing_extensions import TypedDict
 
 from betterlite._completion.arguments import (
     JSON,
@@ -45,6 +46,13 @@ MAX_MOCK_TIERS: Final = 128
 MAX_TIER_BYTES: Final = 64 * 1024
 
 
+class MockInfo(TypedDict, total=False):
+    tiered_pricing: SkipValidation[JsonValue]
+
+
+MOCK_INFO: Final[TypeAdapter[MockInfo | None]] = TypeAdapter(MockInfo | None)
+
+
 def check_mock_tiers(values: Mapping[str, CallValue]) -> None:
     match values:
         case {
@@ -55,11 +63,9 @@ def check_mock_tiers(values: Mapping[str, CallValue]) -> None:
         case object():
             return
     sources: list[CallValue] = [values.get("tiered_pricing")]
-    match values.get("model_info"):
-        case {"tiered_pricing": nested}:
-            sources.append(nested)
-        case object():
-            pass
+    info = MOCK_INFO.validate_python(values.get("model_info"))
+    if info is not None:
+        sources.append(info.get("tiered_pricing"))
     for tiers in sources:
         match tiers:
             case list() if len(tiers) > MAX_MOCK_TIERS:
@@ -71,7 +77,7 @@ def check_mock_tiers(values: Mapping[str, CallValue]) -> None:
 
 
 def mock_value(value: CallValue, model: str, provider: str, *, stream: bool) -> JsonValue:
-    # mock_completion streams a ModelResponse as the chunk convert_model_response_to_streaming builds
+    # mock_completion streams a ModelResponse as convert_model_response_to_streaming builds it
     match value:
         case ModelResponse() if stream:
             choices = [
