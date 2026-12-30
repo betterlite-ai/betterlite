@@ -3,9 +3,9 @@ import inspect
 from typing import Final
 
 import pytest
-from completion_server import CallArgument
+from completion_server import OPENAI, CallArgument
 from pydantic import JsonValue
-from test_completion import MESSAGES, NO_TIMEOUT, RatelimitedError
+from test_completion import MESSAGES, NO_TIMEOUT, OPENAI_API_ERROR, RatelimitedError
 from test_router_calls import HI, final_usage, guarded
 
 from betterlite._completion.completion import settle_outcome
@@ -54,12 +54,14 @@ def test_raised_mock_keeps_prices(
         ("openai/gpt-4.1-nano", None, Timeout),
         ("openai/priced-async-text", "litellm.RateLimitError", RateLimitError),
         ("openai/priced-async-error", RatelimitedError("slow down"), RateLimitError),
+        ("openai/gpt-4.1-mini", OPENAI.APIError("refused", None, body=None), OPENAI_API_ERROR),
     ],
 )
 def test_async_raised_mock_prices(
-    model: str, mock: str | Exception | None, raised: type[Exception]
+    model: str, mock: str | BaseException | None, raised: type[BaseException]
 ) -> None:
-    # the awaitable registers before Python raises its mock, but its mock timeout raises first
+    # the awaitable registers before Python raises its mock, but a mock timeout raises first
+    # and an openai package error skips it, a listed deviation
     pending = completion(
         model, MESSAGES, timeout=NO_TIMEOUT, mock_timeout=mock is None, mock_response=mock,
         acompletion=True, input_cost_per_token=0.1, output_cost_per_token=0.2,
@@ -67,18 +69,23 @@ def test_async_raised_mock_prices(
     assert inspect.isawaitable(pending)
     with pytest.raises(raised):
         asyncio.run(settle_outcome(pending))
-    expected = billed("litellm", model) if mock is None else [1.0, 1.0]
+    expected = billed("litellm", model) if raised in (Timeout, OPENAI_API_ERROR) else [1.0, 1.0]
     assert billed("betterlite", model) == pytest.approx(expected)
 
 
-@pytest.mark.parametrize("library", ["litellm", "betterlite"])
-def test_base_model_bills_registration(library: str) -> None:
-    # the cost calculator prefixes base_model with the provider and finds the earlier registration
+@pytest.mark.parametrize("base", ["priced-base", "openai/priced-base"])
+def test_base_model_registration(base: str) -> None:
+    # the cost calculator prefixes base_model with its provider and bills the earlier registration
     rates: dict[str, CallArgument] = {"input_cost_per_token": 0.1, "output_cost_per_token": 0.2}
-    asyncio.run(final_usage(library, None, COUNTED, {"model": "openai/priced-base", **rates}))
-    options: dict[str, CallArgument] = {"model": "openai/gpt-4o", "base_model": "priced-base"}
-    rows = asyncio.run(final_usage(library, None, COUNTED, options))
-    assert [row["cost"] for row in rows] == pytest.approx((1.0, 1.0))
+    costs: list[float] = []
+    for library in ("litellm", "betterlite"):
+        asyncio.run(final_usage(library, None, COUNTED, {"model": "openai/priced-base", **rates}))
+        options: dict[str, CallArgument] = {"model": "openai/gpt-4o", "base_model": base}
+        rows = asyncio.run(final_usage(library, None, COUNTED, options))
+        costs += [row["cost"] for row in rows]
+    # betterlite keys a prefixed name as openai/openai/..., a listed deviation, and bills gpt-4o
+    plain = [1.0, 1.0] if base == "priced-base" else [3e-5, 3e-5]
+    assert costs == pytest.approx([1.0, 1.0, *plain])
 
 
 def test_search_sizes_merge() -> None:
