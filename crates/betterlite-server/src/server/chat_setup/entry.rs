@@ -6,8 +6,12 @@ use betterlite_config::sections::Section as _;
 use betterlite_config::sections::anthropic_credentials::Settings as Credentials;
 use betterlite_config::sections::deployment_request_params::{self, DeploymentRequestParams};
 use betterlite_config::sections::drop_params::{self, DeploymentDropPolicy};
+use betterlite_config::sections::mock_response::Settings as Mocks;
 use betterlite_config::sections::{provider_resolution, xai_oauth_settings};
+use betterlite_config::tls::{TlsPolicy, TlsPolicyError};
 use betterlite_config::types::{Config, ModelDeployment};
+use betterlite_http::proxy::{limits::TransportLimits, pool::ClientPool};
+use betterlite_models::decisions::Json;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
@@ -45,6 +49,7 @@ pub(super) struct EntrySections {
     custom_llm_provider: Option<String>,
     drop_policy: DeploymentDropPolicy,
     request_params: DeploymentRequestParams,
+    base_model: Option<Json>,
     use_xai_oauth: bool,
 }
 
@@ -87,10 +92,15 @@ impl EntrySections {
         let identity = &sections.provider_resolution.deployments;
         let drop_policies = &sections.drop_params.policy.deployments;
         let request_parameters = &sections.deployment_request_params.deployments;
+        let pins = sections.vertex_embedding_dispatch.deployments.get(index);
+        let info = sections.model_info_v1.deployments.get(index);
+        let direct = pins.and_then(|row| row.0.get("base_model"));
+        let configured = direct.filter(|value| **value != Json::Null).cloned();
         Self {
             custom_llm_provider: identity.get(index).cloned().flatten(),
             drop_policy: drop_policies.get(index).cloned().unwrap_or_default(),
             request_params: request_parameters.get(index).cloned().unwrap_or_default(),
+            base_model: configured.or_else(|| info?.base_model.clone().map(Json::Text)),
             use_xai_oauth: sections.xai_oauth_settings.deployments.get(index) == Some(&true),
         }
     }
@@ -107,21 +117,14 @@ impl EntrySections {
         let (drops, _) = drop_params::Raw::parse(&document)?;
         let (parameters, _) = deployment_request_params::Raw::parse(&document)?;
         let (oauth, _) = xai_oauth_settings::Raw::parse(&document)?;
-        let custom_llm_provider = identity
-            .convert(environment)?
-            .deployments
-            .into_iter()
-            .next();
+        let providers = identity.convert(environment)?.deployments;
         let drop_policies = drops.convert(environment)?.policy.deployments;
-        let request_params = parameters
-            .convert(environment)?
-            .deployments
-            .into_iter()
-            .next();
+        let requests = parameters.convert(environment)?.deployments;
         Ok(Self {
-            custom_llm_provider: custom_llm_provider.flatten(),
+            custom_llm_provider: providers.into_iter().next().flatten(),
             drop_policy: drop_policies.first().cloned().unwrap_or_default(),
-            request_params: request_params.unwrap_or_default(),
+            request_params: requests.into_iter().next().unwrap_or_default(),
+            base_model: litellm_params.get("base_model").cloned(),
             use_xai_oauth: oauth.convert(environment)?.deployments.first() == Some(&true),
         })
     }
@@ -142,6 +145,7 @@ pub(super) fn resolve_entry(
     )?;
     chat.drop_policy = sections.drop_policy;
     chat.request_params = sections.request_params;
+    chat.base_model = sections.base_model;
     prefix_provider(&mut chat, custom_llm_provider);
     let provider = Provider::from_deployment(&chat, inputs.azure);
     if let Ok(Provider::Anthropic(adapter)) = &provider {
@@ -162,6 +166,10 @@ pub(super) fn resolve_entry(
 
 // the startup inputs a row the router gained after startup resolves with, kept for the router's chat target
 pub(crate) struct RowInputs {
+    pub(crate) mocks: Mocks,
+    pub(crate) verification: Vec<Option<bool>>,
+    pub(crate) overrides: [Result<TlsPolicy, Arc<TlsPolicyError>>; 2],
+    pub(crate) pool: Arc<ClientPool>,
     pub(crate) defaults: OpenAiDefaults,
     pub(crate) globals: GlobalCredentials,
     pub(crate) environment: BTreeMap<String, String>,
@@ -180,7 +188,17 @@ impl RowInputs {
         model_cost: Arc<CatalogStore>,
         azure: Arc<Composition>,
     ) -> Self {
+        let overrides = [false, true]
+            .map(|flag| TlsPolicy::resolve(config, &environment, Some(flag)).map_err(Arc::new));
         Self {
+            mocks: config.sections.mock_response.clone(),
+            verification: config
+                .model_list
+                .iter()
+                .map(|row| row.litellm_params.ssl_verify)
+                .collect(),
+            pool: Arc::new(ClientPool::new(overrides.len(), TransportLimits::DEFAULT)),
+            overrides,
             defaults: openai_defaults(config),
             globals: GlobalCredentials::from(config),
             environment,

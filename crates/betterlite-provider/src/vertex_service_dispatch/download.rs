@@ -1,0 +1,191 @@
+use super::files::{Storage, file_deployment, file_headers};
+use super::native::NativeError;
+use crate::api::file_provider_selection::FileProviderConfig;
+use betterlite_config::types::Config;
+use betterlite_core::api::batch_provider_cancel::http::sdk_timeout;
+use betterlite_core::api::file_content_stream::target::{
+    ContentOperation, ContentReply, GenericContent,
+};
+use betterlite_http::error::HttpError;
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
+use betterlite_logging::gcs_client::gcs_storage_auth::{
+    GcsBucketBase, error::GcsClientError, initialization_behaviors::initialize,
+};
+use betterlite_logging::gcs_logger::{
+    auth::GoogleCloudAuth,
+    transport::{GcsTransportError, PooledGcsClient},
+};
+use betterlite_logging::gcs_mock::auth::VertexAuth;
+use betterlite_logging::gcs_mock::client::{GcsHttpClient, GcsMockClient, GcsMockError};
+use betterlite_logging::gcs_mock::request::{GcsReadRequest, GcsRequest};
+use betterlite_models::decisions::Json;
+use betterlite_openai::batches::sdk::{Timeout, TimeoutError};
+use betterlite_openai::files::error::{FilesError, StatusError};
+use betterlite_openai::files::records::FileContentRequest;
+use betterlite_openai::files::stream::{FileContentStreamingResult, read_error_body};
+use betterlite_vertex::vertex_batch_download::records::ConversionContext;
+use betterlite_vertex::vertex_batch_download::streaming::FileContentStreamingResult as Source;
+use betterlite_vertex::vertex_batch_download::streaming::transform_file_content_stream;
+use betterlite_vertex::vertex_file_content::execution::error::FileContentError;
+use betterlite_vertex::vertex_file_content::execution::{ContentRead, file_content};
+use betterlite_vertex::vertex_file_content::settings::ReadDeployment;
+use betterlite_vertex::vertex_files::error::VertexFilesError;
+use betterlite_vertex::vertex_files::targets::{ReadTarget, read_url};
+use betterlite_vertex::vertex_interactions::mint::MintAccessToken;
+use futures_util::stream::once;
+use http::{HeaderMap, Method};
+use secrecy::ExposeSecret as _;
+use std::{collections::BTreeMap, future::ready, num::NonZeroUsize, sync::Arc};
+use thiserror::Error;
+use uuid::Uuid;
+
+#[derive(Debug, Error)]
+#[error(transparent)]
+pub enum DownloadError {
+    Deployment(#[from] NativeError),
+    Target(#[from] VertexFilesError),
+    Authentication(#[from] GcsClientError<GoogleCloudAuth, PooledGcsClient>),
+    Mock(#[from] GcsMockError<GcsTransportError>),
+    Deadline(#[from] TimeoutError),
+    Buffered(#[from] FileContentError<GoogleCloudAuth, PooledGcsClient>),
+    Files(#[from] FilesError),
+}
+
+pub struct Download {
+    pub config: Arc<Config>,
+    pub client: ProxiedClient,
+    pub environment: Arc<BTreeMap<String, String>>,
+    pub credentials: Arc<dyn MintAccessToken>,
+    pub buffered_auth: GoogleCloudAuth,
+    pub clock: fn() -> u64,
+    pub next_id: fn() -> Uuid,
+}
+
+impl Download {
+    pub async fn read(
+        &self,
+        content: &GenericContent<'_, FileProviderConfig, Self>,
+        operation: ContentOperation<'_>,
+    ) -> Result<ContentReply, DownloadError> {
+        let entry = file_deployment(&self.config, &self.environment, content.trusted, None)?;
+        let storage = &entry.storage;
+        let (client, environment) = (self.client.clone(), Arc::clone(&self.environment));
+        let http = PooledGcsClient { client };
+        let base = initialize(environment, None, self.buffered_auth.clone(), http)?;
+        let mut conversion = ConversionContext {
+            now: i64::try_from((self.clock)()).unwrap_or(i64::MAX),
+            ids: Box::new(self.next_id),
+        };
+        let settings = &self.config.sections.batch_cost_finalize;
+        let disabled = settings.disable_output_transformation;
+        let (request, chunk_size) = match operation {
+            ContentOperation::Streamed {
+                request,
+                chunk_size,
+            } => (request, chunk_size),
+            ContentOperation::Buffered { request } => {
+                return Ok(buffered(&base, request, storage, disabled, &mut conversion).await?);
+            }
+        };
+        let (id, timeout) = (&request.file_id, sdk_timeout(&content.mode.timeout));
+        let url = read_url(id, &storage.buckets, &storage.trusted, ReadTarget::Content)?;
+        let mock = base.is_mock_mode.then_some(&base.client);
+        let headers = if base.is_mock_mode {
+            HeaderMap::new()
+        } else {
+            let (api_key, tokens) = (content.params.api_key.as_ref(), self.credentials.as_ref());
+            file_headers(&entry, &content.headers, api_key, tokens).await?
+        };
+        let stream = open(&self.client, &url, headers, timeout, mock).await?;
+        Ok(streamed(stream, &url, disabled, conversion, chunk_size)
+            .await
+            .map_err(|source| FilesError::Body { source })?)
+    }
+}
+
+async fn open(
+    client: &ProxiedClient,
+    url: &str,
+    headers: HeaderMap,
+    timeout: Timeout,
+    mock: Option<&GcsMockClient<PooledGcsClient>>,
+) -> Result<Source, DownloadError> {
+    if let Some(mocked) = mock {
+        let read = GcsReadRequest {
+            url: url.to_owned(),
+            headers,
+            params: BTreeMap::new(),
+            follow_redirects: None,
+        };
+        let reply = mocked.send(GcsRequest::Get(read)).await?;
+        return Ok(Source {
+            headers: reply.headers,
+            stream: Box::pin(once(ready(Ok(reply.body)))),
+        });
+    }
+    let invalid = |source| FilesError::BaseUrl { source };
+    let outbound = OutboundRequest {
+        method: Method::GET,
+        url: url.parse().map_err(invalid)?,
+        query: Vec::new(),
+        body: RequestBody::Empty,
+        headers,
+        deadline: timeout.duration()?,
+    };
+    let failed = |source| FilesError::Transport { source };
+    let answer = client.send(outbound).await.map_err(failed)?;
+    let status = answer.response.status();
+    if !status.is_success() {
+        let body = read_error_body(answer.body_stream()).await;
+        let error = StatusError::from_response(status.as_u16(), &body);
+        return Err(DownloadError::Files(FilesError::Status(Box::new(error))));
+    }
+    Ok(Source {
+        headers: answer.response.headers().clone(),
+        stream: answer.body_stream(),
+    })
+}
+
+pub async fn streamed(
+    source: Source,
+    url: &str,
+    disabled: bool,
+    context: ConversionContext,
+    chunk_size: Option<NonZeroUsize>,
+) -> Result<ContentReply, HttpError> {
+    let converted =
+        transform_file_content_stream(source.stream, url, source.headers, disabled, context)
+            .await?;
+    let output = FileContentStreamingResult::new(converted.stream, &converted.headers, chunk_size);
+    Ok(ContentReply::Streamed(Box::new(output)))
+}
+
+pub async fn buffered<Auth, Http>(
+    base: &GcsBucketBase<Auth, Http>,
+    request: &FileContentRequest,
+    storage: &Storage,
+    disabled: bool,
+    state: &mut ConversionContext,
+) -> Result<ContentReply, FileContentError<Auth, Http>>
+where
+    Auth: VertexAuth + Clone,
+    Http: GcsHttpClient,
+{
+    let account = storage.account.as_ref();
+    let deployment = ReadDeployment {
+        gcs_bucket_name: storage.buckets.deployment.clone().map(Json::Text),
+        bucket_name: storage.buckets.deployment_alias.clone().map(Json::Text),
+        vertex_credentials: account.map(|key| Json::Text(key.expose_secret().to_owned())),
+    };
+    let read = ContentRead {
+        request,
+        deployment: &deployment,
+        trusted: &storage.trusted,
+        credentials: None,
+        disabled,
+    };
+    let result = file_content(base, &read, state).await?;
+    Ok(ContentReply::Buffered(Box::new(result)))
+}
+mod tests;

@@ -14,6 +14,18 @@ description: >-
   constructed with default_litellm_params containing the same mock.
 scope:
   paths:
+    - "crates/betterlite-sdk/src/completion_call.rs"
+    - "crates/betterlite-sdk/src/completion_call/mock_pricing.rs"
+    - "crates/betterlite-python/src/completion/targets.rs"
+    - "crates/betterlite-python/src/completion/*.rs"
+    - "crates/betterlite-sdk/src/completion_request/ports.rs"
+    - "crates/betterlite-python/src/completion/ports.rs"
+    - "crates/betterlite-python/python/betterlite/*.py"
+    - "crates/betterlite-sdk/src/completion_call/request.rs"
+    - "crates/betterlite-sdk/src/completion_call/target_async.rs"
+    - "crates/betterlite-python/python/betterlite/_completion/stream.py"
+    - "crates/betterlite-python/python/betterlite/_completion/wire.py"
+    - "crates/betterlite-sdk/src/completion_call/error.rs"
     - crates/betterlite-python/python/betterlite/_completion/mock.py
     - crates/betterlite-python/tests/test_completion.py
     - crates/betterlite-python/tests/test_router_calls.py
@@ -105,12 +117,14 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
+  - "B10713 owns eight mock pricing cases the last review found: Router deployment rates against direct-call model_info, tier-only deployment prices, the billing model under custom pricing, named tiers with extra keys, custom search and Maps rates, Gemini default grounding rates, Vertex Claude search billing, and per-call search fees with URL citations. B10713 also owns four later findings: the tier count and size bounds run before Python validation and serialization, model_info yields a bounded id without copying the whole mapping, Vertex Claude mocks keep their Maps grounding charge, and Groq mocks charge browser opens beside searches."
   - B8356 owns the Router constructor. Leave provider streams and non-streaming mocks unchanged.
+  - "Python callers that still call mock_response_value without the stream flag (_completion/completion.py, _router/calls.py), Router default validation before the mock encoder applies its limits (_router/settings.py), and mock pricing that persists across fresh sessions: B10713. This task keeps main's behavior there."
 pitfalls:
   - The iterator in utils.py yields once. The wrapper adds the finish and usage chunks.
   - Replace the one-chunk assertion from B8356's review when updating check_stream_mock.
   - Name the Python tests with mock in test_completion.py and streams in test_router_calls.py so both filters run them.
 review_level: standard
 budget:
-  max_changed_lines: 400
+  max_changed_lines: 490
   max_new_expects: 0

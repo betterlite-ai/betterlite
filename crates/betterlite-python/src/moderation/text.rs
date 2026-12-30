@@ -7,18 +7,20 @@ use super::error::{
 use super::session::{DeploymentFacts, TextSession, declared, secret_text};
 use crate::completion::setup::global_credentials;
 use betterlite_http::proxy::limits::TransportLimits;
+use betterlite_logging::datadog_llm_obs::values::as_text;
+use betterlite_models::call_helpers::drop_params::{drop_params_env_flag, normalize_drop_params};
 use betterlite_models::decisions::Json;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::completion_chat_bridge::CompletionEndpoint;
+use betterlite_openai::text_completion_execution::failure::PreparationError;
 use betterlite_openai::text_completion_execution::log::TracingCompletionLog;
+use betterlite_openai::text_completion_execution::request::prepared::PreparedText;
+use betterlite_openai::text_completion_execution::request::{LISTS, check_size};
 use betterlite_openai::text_completion_execution::{CompletionCallAnswer, CompletionSend};
-use betterlite_openai::text_completion_request::{
-    CompletionPrompt, CompletionRequest, PromptRefusal,
-};
+use betterlite_openai::text_completion_request::{CompletionPrompt, PromptRefusal};
 use betterlite_openai::text_completion_response::CompletionResponse;
 use betterlite_openai::text_completion_stream::shaped_chunk;
-use betterlite_openai::text_completion_transport::call::TextCompletionRequest as TransportRequest;
 use betterlite_openai::text_completion_transport::stream::CompletionStream;
 use betterlite_redact::secret::Redactor;
 use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
@@ -40,7 +42,7 @@ pub(crate) enum TextAnswer {
         messages: Vec<Json>,
     },
     #[serde(skip)]
-    Pending(Box<(ChatDeployment, TransportRequest)>),
+    Pending(Box<(ChatDeployment, PreparedText)>),
 }
 
 pub(crate) struct StreamBudget {
@@ -69,15 +71,32 @@ impl StreamBudget {
     }
 }
 
+pub(crate) fn global_drop(session: &TextSession, setting: Option<&Json>) -> bool {
+    normalize_drop_params(setting).unwrap_or_else(|| {
+        let value = session.environment.get("LITELLM_DROP_PARAMS");
+        drop_params_env_flag(value.map(String::as_str)).enabled
+    })
+}
+
 pub(crate) async fn call(
     session: &TextSession,
     wire: TextCallWire,
 ) -> Result<TextAnswer, CallFailure> {
     let TextCallWire {
-        arguments,
+        mut arguments,
         settings,
     } = wire;
+    let bytes = |value: &Json| as_text(value).map_or(usize::MAX, str::len);
+    for name in LISTS {
+        if let Some(Json::List(items)) = arguments.extra.get(name)
+            && let Err(error) = check_size(name, items.iter().map(bytes))
+        {
+            let model = arguments.model;
+            return Err(raised(Raised::BadRequest, error.message, model, None));
+        }
+    }
     let globals = global_credentials(&settings);
+    arguments.global_drop_params = settings.drop_params;
     let default_key = secret_text(settings.api_key.as_ref())
         .or_else(|| secret_text(settings.openai_key.as_ref()));
     prepare(session, arguments, &globals, default_key, false).await
@@ -91,8 +110,8 @@ pub(crate) async fn prepare(
     routed: bool,
 ) -> Result<TextAnswer, CallFailure> {
     let api_key = secret_text(arguments.api_key.as_ref()).or(default_key);
-    let requested = arguments.model.clone().unwrap_or_default();
-    let resolved = session.resolve(&requested, &arguments, api_key.as_ref(), globals)?;
+    let requested = arguments.model.as_deref().unwrap_or_default();
+    let resolved = session.resolve(requested, &arguments, api_key.as_ref(), globals)?;
     let provider = resolved.provider.slug().to_owned();
     let stripped = resolved.model.strip_prefix(&format!("{provider}/"));
     let model = stripped.map_or_else(|| resolved.model.clone(), str::to_owned);
@@ -114,20 +133,19 @@ pub(crate) async fn prepare(
         api_key,
         globals,
     };
-    let deployment = session.resolved(
-        &declared(&declared_facts),
-        declared_facts.model,
-        declared_facts.provider,
-        declared_facts.globals,
-    )?;
-    answer_for(session, &deployment, &arguments, &facts, routed).await
+    let listed = declared(&declared_facts);
+    let mut deployment = session.resolved(&listed, &model, &provider, declared_facts.globals)?;
+    if !routed {
+        deployment.global_drop_params = global_drop(session, arguments.global_drop_params.as_ref());
+    }
+    answer_for(session, &deployment, arguments, &facts, routed).await
 }
 
 // main.py's completion entry answers a mock itself, and sends everything else to the endpoint the deployment names
 async fn answer_for(
     session: &TextSession,
     deployment: &ChatDeployment,
-    arguments: &TextArguments,
+    arguments: TextArguments,
     facts: &CallFacts<'_>,
     routed: bool,
 ) -> Result<TextAnswer, CallFailure> {
@@ -136,43 +154,49 @@ async fn answer_for(
         .iter()
         .filter_map(|name| arguments.extra.get(*name))
         .any(|value| !matches!(value, Json::Null));
-    if answered || session.executor.endpoint(deployment) == CompletionEndpoint::Chat {
-        return chat_messages(arguments, answered, facts.provider)
+    let executor = &session.executor;
+    if answered || executor.endpoint(deployment) == CompletionEndpoint::Chat {
+        return chat_messages(&arguments, answered, facts.provider)
             .map(|messages| TextAnswer::Chat { messages })
             .map_err(|error| convert_failure(&error, facts));
     }
-    sent_text(session, deployment, arguments, facts, routed).await
+    let mut request =
+        completion_request(&arguments).map_err(|error| convert_failure(&error, facts))?;
+    request.scoped_headers = arguments.scoped_headers;
+    request.extra_headers = arguments.extra_headers;
+    let streamed = arguments.stream == Some(true);
+    let options = (streamed, routed.then_some(&arguments.provider_options));
+    let prepared = executor.prepare_text(deployment, &request, &session.agent_hosts, options);
+    let transport = prepared.await.map_err(|failure| {
+        if let PreparationError::Request(error) = failure {
+            return provider_failure(&RawSource::Completion(&error), facts, &session.redactor);
+        }
+        let model = Some(facts.model.to_owned());
+        let tag = Some(facts.provider.to_owned());
+        raised(Raised::UnsupportedParams, failure.to_string(), model, tag)
+    })?;
+    if routed && streamed {
+        let pending = Box::new((deployment.clone(), transport));
+        return Ok(TextAnswer::Pending(pending));
+    }
+    sent_text(session, deployment, transport, facts).await
 }
 
 async fn sent_text(
     session: &TextSession,
     deployment: &ChatDeployment,
-    arguments: &TextArguments,
+    transport: PreparedText,
     facts: &CallFacts<'_>,
-    routed: bool,
 ) -> Result<TextAnswer, CallFailure> {
-    let executor = &session.executor;
     let redactor = &session.redactor;
-    let request = completion_request(arguments).map_err(|error| convert_failure(&error, facts))?;
-    let streamed = arguments.stream == Some(true);
-    let mut transport = executor
-        .text_transport(deployment, &request, streamed, &session.agent_hosts)
-        .await
-        .map_err(|failure| provider_failure(&RawSource::Completion(&failure), facts, redactor))?;
-    transport
-        .optional_params
-        .extend(arguments.provider_options.clone());
-    forward_parameters(&request, &mut transport);
-    if routed && streamed {
-        let pending = Box::new((deployment.clone(), transport));
-        return Ok(TextAnswer::Pending(pending));
-    }
+    let flag = transport.request.optional_params.get("stream");
     let mut logger = TracingCompletionLog;
-    let answer = executor
+    let answer = session
+        .executor
         .send(CompletionSend {
             deployment,
+            streamed: flag.is_some_and(|value| value.as_bool() == Some(true)),
             request: transport,
-            streamed,
             redactor,
             logger: &mut logger,
         })
@@ -185,16 +209,6 @@ async fn sent_text(
         CompletionCallAnswer::Streamed(chunked) => Ok(TextAnswer::Chunks {
             chunks: collect_stream(chunked.stream, facts, redactor).await?,
         }),
-    }
-}
-
-fn forward_parameters(request: &CompletionRequest, transport: &mut TransportRequest) {
-    for name in ["best_of", "echo", "suffix"] {
-        if let Some(value) = request.passthrough.get(name) {
-            transport
-                .optional_params
-                .insert(name.to_owned(), value.clone());
-        }
     }
 }
 

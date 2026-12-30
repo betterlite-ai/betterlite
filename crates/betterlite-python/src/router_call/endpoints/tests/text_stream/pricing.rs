@@ -960,8 +960,9 @@ async fn endpoint_text_stream_backed(#[case] options: &str, #[case] expected: bo
     let TextAnswer::Pending(pending) = answer else {
         panic!("missing pending chat request")
     };
-    let (deployment, mut request) = *pending;
-    let (_, handler) = configure(&session, plan.chat.unwrap(), &mut request, &deployment)
+    let (deployment, mut prepared) = *pending;
+    let request = &mut prepared.request;
+    let (_, handler) = configure(&session, plan.chat.unwrap(), request, &deployment)
         .await
         .unwrap();
     assert_eq!(handler.unwrap().include_usage, expected);

@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
+use betterlite_config::types::Config;
 use betterlite_db::database_failures::metrics::SystemWallClock;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_http::proxy::ProxiedClient;
@@ -16,6 +17,9 @@ use betterlite_server_management::jobs::ptu::task::{PtuRollupInputs, ScheduledPt
 use betterlite_server_spend::finops::cloudzero_routes::transport::{
     ProxiedBillingTransport, SystemClock as BillingClock,
 };
+use betterlite_server_spend::finops::focus::export::FocusLoggerDeps;
+use betterlite_server_spend::finops::vantage::export::VantageLogger;
+use betterlite_server_spend::finops::vantage::settings::VantageLoggerParams;
 use futures_util::future::{FutureExt as _, Shared};
 use tokio::sync::Mutex as AsyncMutex;
 
@@ -26,6 +30,7 @@ use crate::background_jobs::adapters::prometheus_jobs::PrometheusLoggers;
 use crate::background_jobs::adapters::ptu_rollup::{PtuRollup, RouterDeployments};
 use crate::background_jobs::bodies::error::JobBodyError;
 use crate::background_jobs::bodies::finops::engines::{EngineParts, FocusEngines, MavvrikEngines};
+use crate::background_jobs::bodies::finops::setup::{EngineSetup, EventEngines, VantageEvents};
 use crate::background_jobs::bodies::finops::{CallbackNames, ExportCallbacks, FinopsExports};
 use crate::background_jobs::bodies::ports::FallbackMetricPort;
 use crate::background_jobs::ports::{
@@ -41,7 +46,7 @@ const CLOUDZERO_LIMITS: [&str; 2] = [
     "CLOUDZERO_MAX_FETCHED_DATA_RECORDS",
 ];
 
-// The first setup call follows add_deployment. All four exports share the loggers it builds.
+// Stored settings and the other exporters use the environment after add_deployment.
 struct LiveExports(Shared<BoxFuture<'static, Arc<dyn SpendExports>>>);
 
 #[async_trait]
@@ -131,7 +136,12 @@ pub(super) fn capture(
     }))
 }
 
-pub(super) fn exports(jobs: &Jobs<'_>, database: &DatabaseHandle) -> Arc<dyn SpendExports> {
+pub(super) fn exports(
+    jobs: &Jobs<'_>,
+    database: &DatabaseHandle,
+    config: &Config,
+    startup: &Env,
+) -> Arc<dyn SpendExports> {
     let client = Arc::new(jobs.assembled.chat.client.clone());
     let manager = &jobs.model.spend_leases.manager;
     let lock = Arc::clone(manager);
@@ -141,7 +151,8 @@ pub(super) fn exports(jobs: &Jobs<'_>, database: &DatabaseHandle) -> Arc<dyn Spe
     let names = callback_names(jobs);
     let tasks = jobs.first.tasks.clone();
     let timezone_database = jobs.model.job_settings.timezones.clone();
-    let engine_setup = engines(jobs, database, Arc::clone(&client));
+    let engine_setup = engines(jobs, database, Arc::clone(&client)).shared();
+    install(jobs, engine_setup.clone(), config, startup);
     let handle = database.clone();
     let build = async move {
         let (focus_factory, environment) = engine_setup.await;
@@ -200,6 +211,37 @@ fn engines(
         };
         (FocusEngines { parts }, environment)
     })
+}
+
+fn install(jobs: &Jobs<'_>, engines: EngineSetup, config: &Config, env: &Env) {
+    let factory = EventEngines {
+        environment: Arc::clone(&jobs.assembled.shared.environment),
+        engines,
+    };
+    let tasks = jobs.first.tasks.clone();
+    let lock = Arc::clone(&jobs.model.spend_leases.manager);
+    VantageEvents {
+        loggers: Arc::clone(&jobs.assembled.shared.vantage_loggers),
+        registry: Arc::clone(&jobs.assembled.shared.callbacks),
+        build: Box::new(move |environment| {
+            let pod_lock = Arc::clone(&lock);
+            let deps = FocusLoggerDeps {
+                factory: factory.clone(),
+                clock: Arc::new(SystemClock),
+                pod_lock: Some(pod_lock),
+                tasks: tasks.clone(),
+            };
+            let logger = VantageLogger::new(environment, VantageLoggerParams::default(), deps)
+                .inspect_err(|error| tracing::error!(%error, "Vantage registration failed"))
+                .ok()?;
+            Some(Arc::new(logger))
+        }),
+    }
+    .install(
+        &jobs.model.deployment_sync,
+        &config.sections.callback_settings,
+        env,
+    );
 }
 
 fn callback_names(jobs: &Jobs<'_>) -> CallbackNames {
