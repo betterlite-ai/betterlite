@@ -283,6 +283,14 @@ async fn startup_row_serves_unless_a_wildcard_meets_a_provider(
     "command-r-08-2024",
     "cohere_chat"
 )]
+#[case::cohere_chat_override(
+    "cohere/*",
+    "cohere/*",
+    "cohere/command-r-08-2024",
+    "cohere_chat",
+    "command-r-08-2024",
+    "cohere_chat"
+)]
 #[tokio::test]
 async fn wildcard_override_takes_the_renamed_provider(
     #[case] group: &str,

@@ -178,15 +178,15 @@ impl DeploymentPick for ChatTarget {
         }) {
             for_attempt(found, request)
         } else {
-            let merged = self.effective(request);
-            let mut row = row_of(&merged, wanted);
+            let mut row = row_of(request, wanted);
+            let copy = self.renamed(request, &mut row.litellm_params.model);
             // An object without an id leaves generation to ChatDeployment, even when it is empty.
             if !matches!(request.get("model_info"), Some(Json::Object(_))) {
                 row.model_info.id = Some(self.direct_key(request, &row.litellm_params)?);
             }
-            self.rows.resolve(&row, &merged).map_err(|error| {
-                row_error(&self.client, &row.model_name, error, wanted.is_some())
-            })?
+            let kwargs = copy.as_ref().unwrap_or(request);
+            let failed = |error| row_error(&self.client, &row.model_name, error, wanted.is_some());
+            self.rows.resolve(&row, kwargs).map_err(failed)?
         };
         if wanted.is_some() {
             sdk::apply_timeout(request, &mut picked)?;

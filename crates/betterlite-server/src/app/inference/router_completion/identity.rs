@@ -1,6 +1,5 @@
 pub(super) mod catalog;
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -68,16 +67,13 @@ pub(super) fn startup_ids(config: &Config) -> BTreeMap<String, StartupRow> {
 // _create_deployment merges an enabled file reservation's zeroed rates, written as the float 0.0, before LiteLLM_Params.
 fn ptu_priced(config: &Config, index: usize, mut loaded: JsonObject) -> Option<JsonObject> {
     let sections = &config.sections;
-    let declarations = &sections.deployment_construction.deployments;
-    let declared = declarations
-        .get(index)
-        .filter(|entry| entry.db_model != Some(true))?;
+    let listed = sections.deployment_construction.deployments.get(index);
+    let declared = listed.filter(|entry| entry.db_model != Some(true))?;
     let owner = sections.model_info_v1.deployments.get(index)?;
     let team = owner.team_id.clone().map(Scalar::Text);
     let count = declared.ptu_count.map(Number::from).map(Scalar::Number);
     let hourly = declared.cost_per_ptu_per_hour;
-    let parsed = hourly.and_then(|price| price.to_string().parse().ok());
-    let cost = parsed.map(Scalar::Number);
+    let cost = hourly.and_then(|price| price.to_string().parse().ok().map(Scalar::Number));
     let instant = |at: DateTime<Utc>| PtuInstantSource::DateTime(at.fixed_offset());
     let terms = PtuModelInfo {
         ptu_count: count.as_ref(),
@@ -91,14 +87,12 @@ fn ptu_priced(config: &Config, index: usize, mut loaded: JsonObject) -> Option<J
         match zero {
             PtuZero::Rate(rate) => rate.rescale(1),
             PtuZero::EmptyTiers => {}
-            PtuZero::SearchContext(table) => [
-                &mut table.search_context_size_low,
-                &mut table.search_context_size_medium,
-                &mut table.search_context_size_high,
-            ]
-            .into_iter()
-            .flatten()
-            .for_each(|rate| rate.rescale(1)),
+            PtuZero::SearchContext(table) => table
+                .search_context_size_low
+                .iter_mut()
+                .chain(&mut table.search_context_size_medium)
+                .chain(&mut table.search_context_size_high)
+                .for_each(|rate| rate.rescale(1)),
         }
     }
     write_ptu_pricing(&pricing, &mut loaded).ok()?;
@@ -129,25 +123,30 @@ pub(super) fn position(request: &JsonObject) -> Option<usize> {
 }
 
 impl ChatTarget {
-    // get_llm_provider can rename the caller's provider and strip its prefix (cohere/x to cohere_chat and x); resolve reports a failure.
-    pub(super) fn effective<'kw>(&self, request: &'kw JsonObject) -> Cow<'kw, JsonObject> {
+    // get_llm_provider can rename the provider (claude-2 to anthropic_text) and strip a model prefix (cohere/x to x); only a rename copies the kwargs.
+    pub(super) fn renamed(&self, kw: &JsonObject, name: &mut Option<String>) -> Option<JsonObject> {
         let asked = ResolutionRequest {
-            model: text(request, "model").unwrap_or_default(),
-            custom_llm_provider: text(request, "custom_llm_provider"),
+            model: text(kw, "model").unwrap_or_default(),
+            custom_llm_provider: text(kw, "custom_llm_provider"),
             api_base: None,
             api_key: None,
         };
         if let Some(literal) = asked.custom_llm_provider
             && let Ok(resolved) = self.rows.with_context(|context| resolve(&asked, context))
-            && resolved.provider.slug() != literal
         {
-            let mut renamed = request.clone();
-            let slug = Json::Text(resolved.provider.slug().to_owned());
-            renamed.insert("custom_llm_provider".to_owned(), slug);
-            renamed.insert("model".to_owned(), Json::Text(resolved.model));
-            return Cow::Owned(renamed);
+            let slug = resolved.provider.slug();
+            let qualified = format!("{slug}/{}", resolved.model);
+            if ![qualified.as_str(), resolved.model.as_str()].contains(&asked.model) {
+                *name = Some(resolved.model.clone());
+            }
+            if slug != literal {
+                let mut renamed = kw.clone();
+                let provider = Json::Text(slug.to_owned());
+                renamed.insert("custom_llm_provider".to_owned(), provider);
+                return Some(renamed);
+            }
         }
-        Cow::Borrowed(request)
+        None
     }
 
     pub(super) async fn attempt_calls(
