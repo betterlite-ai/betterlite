@@ -515,3 +515,22 @@ async fn failed_reload_keeps_owners() {
     assert_eq!(owners.mapping["read"], "srv-1");
     assert_eq!(owners.mapping["srv-1-read"], "srv-1");
 }
+
+#[tokio::test]
+async fn stale_spec_cannot_replace_row() {
+    use super::registration::OpenApiRegistration as _;
+    let fixture = test_fixture();
+    let builder = fixture.builder();
+    let mutator = fixture.mutator(&builder);
+    let mut prior = server(
+        r#"{"server_id":"srv-1","name":"old","alias":"old","url":"https://old.test","transport":"http"}"#,
+    );
+    prior.fields.spec_path = Some(corpus("petstore.json"));
+    let replacement = server(
+        r#"{"server_id":"srv-1","name":"new","alias":"new","url":"https://new.test","transport":"http"}"#,
+    );
+    fixture.put_db_server(replacement).await;
+    assert!(!mutator.register_openapi_tools(&prior).await.unwrap());
+    assert!(fixture.tools.tools().is_empty());
+    assert!(fixture.owners.read().unwrap().mapping.is_empty());
+}
