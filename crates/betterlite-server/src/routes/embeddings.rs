@@ -51,6 +51,7 @@ mod read_through;
 mod stepped;
 mod tests;
 pub(crate) mod vertex;
+mod wildcard;
 
 pub(crate) fn embedding_routes(
     executor: Arc<ChatExecutor>,

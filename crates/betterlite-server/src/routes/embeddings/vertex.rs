@@ -33,9 +33,8 @@ use betterlite_provider::provider::Provider;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
 
-use super::EmbeddingState;
-use super::embedding_port_failure;
 use super::provider_route::embed as provider_embed;
+use super::{EmbeddingState, embedding_port_failure, wildcard};
 use crate::server::chat_setup::entry::{RowError, RowInputs};
 use crate::server::chat_setup::legacy_providers::{Configured, LegacyProviders};
 use crate::server::chat_setup::provider_call::Runtimes;
@@ -234,6 +233,9 @@ impl EmbeddingCall for Selected {
             return Box::pin(legacy(chat, vertex, runtimes, call, selected)).await;
         };
         let context = self.context().await?;
+        if matches!(adapter, Adapter::Bedrock) {
+            wildcard::bedrock(model, call.request, context.defaults)?;
+        }
         Ok(Box::pin(adapter.embed(model, &call, context)).await?)
     }
 }
