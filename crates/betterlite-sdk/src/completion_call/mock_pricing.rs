@@ -249,13 +249,12 @@ fn tool_charges(
     let generic = !maps && !matches!(name, "anthropic" | "perplexity" | "xai");
     let per_query = meta.web_search_billing_unit == Some(Unit::PerQuery);
     let reported = search.filter(|count| google && *count > 0).or(server);
-    // perplexity bills searches inside its token formula, and xAI counts a usage field the stream usage lacks
-    let web = if matches!(name, "perplexity" | "xai") {
-        None
-    } else if generic {
-        signal.then_some(1)
-    } else {
-        reported
+    // xAI counts a usage field the stream usage lacks, and perplexity's token formula bills its prompt searches
+    let web = match name {
+        "xai" => None,
+        "perplexity" => search,
+        _ if generic => signal.then_some(1),
+        _ => reported,
     };
     let map_queries = details.and_then(|data| data.google_maps_grounding_requests.filter(|_| maps));
     let given_maps = tools.values.other.google_maps_query;
@@ -271,6 +270,8 @@ fn tool_charges(
             ..ToolModelInfo::default()
         };
         web_search_rate(options, Some(&info)).map_err(|_error| CostError::Overflow)?
+    } else if name == "perplexity" {
+        size(|costs| costs.search_context_size_low).unwrap_or_default()
     } else {
         medium.unwrap_or_else(|| Decimal::new(if google { 35 } else { 0 }, 3))
     };
