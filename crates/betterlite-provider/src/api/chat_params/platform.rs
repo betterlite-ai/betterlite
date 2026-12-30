@@ -1,6 +1,8 @@
 use betterlite_bedrock::mantle_settings::chat::MantleChatConfig;
 use betterlite_core::api::copilot_chat::copilot_params;
-use betterlite_foundry::chat::capabilities::supported_params as foundry_params;
+use betterlite_foundry::chat::capabilities::{
+    filter_params, gpt_reasoning_name, supported_params as foundry_params,
+};
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 
 use super::capabilities::Reasoning;
@@ -32,7 +34,13 @@ pub(super) async fn names(
                 environment: &mut environment,
                 cost_map: sources.cost_map,
             };
-            foundry_params(&mut reasoning, model, catalog, sources.resolution.catalog).await
+            if gpt_reasoning_name(model) {
+                foundry_params(&mut reasoning, model, catalog, sources.resolution.catalog).await
+            } else {
+                let mut parent = openai_subclass(lookup, model)?;
+                filter_params(&mut reasoning, model, &mut parent).await;
+                parent
+            }
         }
         PlatformConfig::BedrockMantleChat => {
             let mantle = MantleChatConfig::new(None);

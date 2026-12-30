@@ -323,6 +323,8 @@ jobs:
           TASK: ${{ inputs.task }}
           BRANCH: ${{ inputs.branch }}
         run: |
+          # rust-cache exports CARGO_INCREMENTAL=0, and any value set there overrides the profile that builds betterlite-server incrementally
+          unset CARGO_INCREMENTAL
           lint=(fmt clippy deny shear hooks similarity file-size module-tree case-ignores shared-names workflows)
           if [[ -n $TASK ]]; then
             local_checks=$(cargo gate list "$TASK" --local) || exit 1
