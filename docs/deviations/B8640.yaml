@@ -12,4 +12,7 @@ deviations:
   - what: A request to a configured pass-through endpoint answers 408 "request timed out" when key auth and the body read together take longer than 90 seconds.
     why: LiteLLM awaits the body with no deadline, so a client that trickles bytes holds the request open forever. The deadline ends once the body is in, so the endpoint's own upstream timeout and a streamed reply keep their length.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L1128
+  - what: An admitted path that no router and no configured endpoint serves answers 408 "request timed out" when key auth and its body read take longer than 30 seconds, and 404 Not Found otherwise.
+    why: Key auth buffers the body with no deadline, so a stalled body on a path that ends in the fallback's 404 would hold the request open forever. The fallback itself reads no body for a path the table does not serve.
+    link: ""
 kept_bugs: []

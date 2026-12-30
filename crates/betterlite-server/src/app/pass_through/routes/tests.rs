@@ -957,10 +957,11 @@ mod registration {
         assert_ne!(status, StatusCode::REQUEST_TIMEOUT);
     }
 
-    // the fallback reads only a body the table serves, and never past the intake deadline
+    // the fallback reads only a body the table serves, and key auth before it has a deadline
     #[rstest]
     #[case::configured(booted, "/registration-post-only", StatusCode::REQUEST_TIMEOUT)]
     #[case::unmapped(bare, "/registration-missing", StatusCode::NOT_FOUND)]
+    #[case::admitted(booted, "/openai/registration-missing", StatusCode::REQUEST_TIMEOUT)]
     #[tokio::test(start_paused = true)]
     async fn a_stalled_body_answers_by_what_the_table_serves(
         #[case] app: fn(&Arc<ServerState>) -> Router,
