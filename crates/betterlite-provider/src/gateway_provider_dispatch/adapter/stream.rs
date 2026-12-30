@@ -13,7 +13,7 @@ pub(crate) fn with_cost(raw: StreamResponse) -> StreamResponse {
     let (mut head, lease, mut body) = raw.into_parts();
     head.headers_mut().remove(CONTENT_LENGTH);
     let relayed = async_stream::stream! {
-        let mut parser = SseParser::default();
+        let mut parser = SseParser::provider();
         let mut ended = false;
         while !ended {
             let read = body.next().await;

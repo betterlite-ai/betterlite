@@ -9,4 +9,7 @@ deviations:
   - what: A transcription reply without a JSON content-type whose bytes are not UTF-8 returns EdenAiError with status 502.
     why: httpx decodes response.text with the charset it detects and replaces invalid bytes, while betterlite refuses bytes that are not UTF-8 instead of mangling them.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/edenai/audio_transcription/transformation.py#L76-L77
+  - what: The video character create and get routes answer custom_llm_provider edenai with the unavailable error, a 500, as they did before the Eden AI video config existed.
+    why: EdenAIVideoConfig inherits OpenAIVideoConfig's character transforms, so LiteLLM would forward the call to Eden's /v3/videos/characters, an endpoint Eden's video docs don't list. The character routes belong to B3345, and their transport has no Eden backend yet.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/videos/main.py#L1172-L1193
 kept_bugs: []

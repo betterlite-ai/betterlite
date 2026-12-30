@@ -429,3 +429,27 @@ async fn eden_stream_relays_each_joined_line_as_its_own_chunk() {
     assert_eq!(frames.len(), 10_002);
     assert_eq!(frames.last().unwrap().as_slice(), b"[DONE]");
 }
+
+#[tokio::test]
+async fn eden_stream_relays_a_near_limit_event_that_grows_when_normalized() {
+    let head =
+        "data: {\"id\":\"c\",\"created\":1,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"";
+    let tail = "\"}}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2,\"total_tokens\":3,\"completion_tokens_details\":{\"reasoning_tokens\":1}},\"cost\":0.5}\n\n";
+    let padding = "a".repeat(1_048_354);
+    let event = [head, padding.as_str(), tail].concat();
+    assert_eq!(event.len(), 1_048_560);
+    let frames = eden_frames(&[event.as_str(), "data: [DONE]\n\n"]).await;
+    let [chunk, done] = frames.as_slice() else {
+        panic!("expected the normalized chunk and the end marker");
+    };
+    assert!(chunk.len() > 0x000F_FFF8);
+    let decoded: Object = serde_json::from_slice(chunk).unwrap();
+    let usage = &decoded["usage"];
+    assert_eq!(
+        usage["completion_tokens_details"]["reasoning_tokens"],
+        1_u64
+    );
+    assert_eq!(usage["cost"].as_f64(), Some(0.5_f64));
+    assert_eq!(decoded["choices"][0]["delta"]["content"], padding.as_str());
+    assert_eq!(done.as_slice(), b"[DONE]");
+}
