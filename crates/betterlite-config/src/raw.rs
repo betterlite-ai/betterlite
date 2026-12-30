@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use betterlite_redis::redis_connection_settings::model::settings::RedisOverrides;
 use secrecy::SecretString;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -58,6 +59,9 @@ pub(super) struct RawInfo {
 pub(super) struct RawGeneral {
     pub(super) master_key: Option<SecretString>,
     pub(super) encryption_algorithm: Option<RawAlgorithm>,
+    // Startup resolves the original block from the config document once live secrets are available.
+    #[serde(rename = "coordination_redis")]
+    _coordination_redis: Option<RedisOverrides>,
 }
 
 #[derive(Debug, Deserialize)]
