@@ -1,3 +1,5 @@
+use std::future::{Future, ready};
+
 use betterlite_db::mcp::table_access::types::McpTableError;
 use betterlite_db::mcp_stored_contracts::MCPAuth;
 use betterlite_mcp::registry_reload::cleanup::ToolRoutingCleanup as _;
@@ -7,8 +9,10 @@ use betterlite_mcp::registry_reload::ports::ServerRows;
 struct OrderedRows(Vec<McpServerTable>);
 
 impl ServerRows for OrderedRows {
-    async fn find_active(&self) -> Result<Vec<McpServerTable>, McpTableError> {
-        Ok(self.0.clone())
+    fn find_active(
+        &self,
+    ) -> impl Future<Output = Result<Vec<McpServerTable>, McpTableError>> + Send {
+        ready(Ok(self.0.clone()))
     }
 }
 
