@@ -4,7 +4,7 @@ from collections.abc import Iterator
 from contextlib import ExitStack
 from copy import deepcopy
 from enum import Enum
-from typing import Final, Protocol
+from typing import Final
 
 import litellm
 import pytest
@@ -19,7 +19,7 @@ from test_router_catalog import LATENCY, MODELS, PARAMS, POOL, REFERENCE, AuthBu
 import betterlite
 from betterlite import Router
 from betterlite._completion.arguments import JSON_OBJECT
-from betterlite._settings.callbacks import Callback
+from betterlite._router.settings import CallbackLists
 from betterlite.exceptions import BadRequestError
 from betterlite.types import router as catalog
 from betterlite.types.router import Deployment, RetryPolicy, RouterRateLimitError, RoutingStrategy
@@ -47,17 +47,17 @@ def weighted(red_pair: Router, routers: Pair) -> None:
 @pytest.mark.parametrize("package", ["betterlite", "litellm"])
 class TestCatalog:
     @pytest.fixture(name="router", autouse=True)
-    def configure(self, routers: Pair, package: str) -> Router | Peer:
+    def configure(self, routers: Pair, package: str) -> Iterator[Router | Peer]:
         ours = package == "betterlite"
         self.router = routers[0] if ours else routers[1]
         self.error = RouterRateLimitError if ours else cases.ERRORS.RouterRateLimitError
         self.bad_request = BadRequestError if ours else REFERENCE_BAD_REQUEST
-        return self.router
+        yield self.router
+        del self.router
 
     @pytest.mark.parametrize(("model", "group", "sdk", "allowed"), [
-        (None, None, None, False), ("public", None, None, True),
-        (None, "public", None, True), (None, None, "public", True),
-        ("blue", "wrong", "wrong", True),
+        (None, None, None, False), ("public", None, None, True), (None, "public", None, True),
+        (None, None, "public", True), ("blue", "wrong", "wrong", True),
         ("wrong", "public", "public", False), (None, "wrong", "public", False),
     ])
     def test_select_team(self, model: str | None, group: str | None, sdk: str | None,
@@ -80,12 +80,10 @@ class TestCatalog:
                 asyncio.run(select("public", options))
 
     def test_select_team_ambiguity(self) -> None:
-        rows: list[Row] = [
-            {"model_name": team, "litellm_params": PARAMS.copy(),
-             "model_info": {"id": team, "team_id": team, "team_public_model_name": "public"}}
-            for team in ("east", "west")
-        ]
-        self.router.set_model_list(rows)
+        self.router.set_model_list([
+            Row(model_name=team, litellm_params=PARAMS.copy(),
+                model_info={"id": team, "team_id": team, "team_public_model_name": "public"})
+            for team in ("east", "west")])
         admin = cases.PROXY_TYPES.UserAPIKeyAuth(user_role="proxy_admin")
         options: dict[str, JsonValue | AuthBucket] = {"metadata": {"user_api_key_auth": admin}}
         options["model"] = "public"
@@ -381,59 +379,55 @@ class TestCatalog:
                                 routing_strategy_args={"ttft_percentile": 1})
         self.assert_latency(3600, 1)
 
-    @pytest.mark.parametrize("strategy", [LATENCY, cases.USAGE, "usage-based-routing-v2"])
-    def test_settings_null_init(self, router: Router | Peer, strategy: str) -> None:
+    @pytest.mark.parametrize("kind", [LATENCY, cases.USAGE, "usage-based-routing-v2"])
+    def test_settings_null_init(self, router: Router | Peer, kind: str) -> None:
         router.update_settings(timeout=5)
         before = router.get_settings()
         with pytest.raises(TypeError, match="mapping"):
-            router.update_settings(routing_strategy=strategy, routing_strategy_args=None,
-                                   timeout=20)
+            router.update_settings(routing_strategy=kind, routing_strategy_args=None, timeout=20)
         assert router.get_settings() == before
         assert router.routing_strategy_args == {}
         assert (router.routing_strategy, router.timeout) == ("simple-shuffle", 5)
-        router.update_settings(routing_strategy=strategy, timeout=20)
-        assert (router.routing_strategy, router.timeout) == (strategy, 20)
-        if strategy == LATENCY:
+        router.update_settings(routing_strategy=kind, timeout=20)
+        assert (router.routing_strategy, router.timeout) == (kind, 20)
+        if kind == LATENCY:
             self.assert_latency(3600)
 
-    def test_settings_direct_enum(self, latency: Router | Peer) -> None:
-        match latency:
-            case Router():
-                latency.routing_strategy = RoutingStrategy.LATENCY_BASED
-            case object():
-                latency.routing_strategy = REFERENCE_LATENCY
+    def test_settings_direct_enum(self, latency: Router | Peer, routers: Pair) -> None:
+        if latency is routers[0]:
+            routers[0].routing_strategy = RoutingStrategy.LATENCY_BASED
+        else:
+            routers[1].routing_strategy = REFERENCE_LATENCY
         assert latency.get_settings()["routing_strategy_args"] == {"ttl": 10}
         latency.update_settings(routing_strategy=LATENCY)
         assert latency.routing_strategy_args == {"ttl": 10}
         self.assert_latency(3600)
 
     def test_settings_latency_args(self, latency: Router | Peer) -> None:
-        latency.routing_strategy_args = {"ttl": 42}
+        latency.routing_strategy_args = Row(ttl=42)
         assert latency.routing_strategy_args == {"ttl": 42}
         self.assert_latency(10)
-        latency.update_settings(routing_strategy_args={"ttl": 42.0})
-        self.assert_latency(10)
-        latency.update_settings(routing_strategy_args={"ttl": 60})
-        assert latency.routing_strategy_args == {"ttl": 60}
-        self.assert_latency(60)
+        for ttl, effective in ((42.0, 10), (60, 60)):
+            latency.update_settings(routing_strategy_args={"ttl": ttl})
+            assert latency.routing_strategy_args == {"ttl": ttl}
+            self.assert_latency(effective)
 
     def test_settings_args_baseline(self, router: Router | Peer) -> None:
         router.update_settings(routing_strategy_args={"ttl": 10})
         router.update_settings(routing_strategy=LATENCY)
         self.assert_latency(3600)
-        router.routing_strategy_args = {"ttl": 42}
+        router.routing_strategy_args = Row(ttl=42)
         router.update_settings(routing_strategy_args={"ttl": 10})
         assert router.routing_strategy_args == {"ttl": 10}
         self.assert_latency(10)
 
-    def test_settings_enum_strategy(self, latency: Router | Peer) -> None:
-        args: dict[str, JsonValue] = {"routing_strategy_args": {"ttl": 42}}
-        latency.routing_strategy_args = {"ttl": 42}
-        match latency:
-            case Router():
-                latency.update_settings(routing_strategy=RoutingStrategy.LATENCY_BASED, **args)
-            case object():
-                latency.update_settings(routing_strategy=REFERENCE_LATENCY, **args)
+    def test_settings_enum_strategy(self, latency: Router | Peer, routers: Pair) -> None:
+        args: Row = {"routing_strategy_args": {"ttl": 42}}
+        latency.routing_strategy_args = Row(ttl=42)
+        if latency is routers[0]:
+            routers[0].update_settings(routing_strategy=RoutingStrategy.LATENCY_BASED, **args)
+        else:
+            routers[1].update_settings(routing_strategy=REFERENCE_LATENCY, **args)
         assert latency.routing_strategy_args == {"ttl": 42}
         self.assert_latency(10)
 
@@ -510,7 +504,7 @@ def test_settings_reset(routers: Pair, direct: float | None) -> None:
     assert router.cache.get_cache("saved") == "value"
     betterlite.success_callback, betterlite.failure_callback = ["sentry"], ["sentry"]
     for target in (router, reference):
-        target.timeout, target.routing_strategy_args = direct, {"ttl": 42}
+        target.timeout, target.routing_strategy_args = direct, Row(ttl=42)
         target.reset()
     assert betterlite.success_callback == betterlite.failure_callback == []
     assert betterlite.cache is None
@@ -526,23 +520,17 @@ def test_settings_reset(routers: Pair, direct: float | None) -> None:
         assert view["routing_strategy_args"] == router.routing_strategy_args == {"ttl": 42}
         assert (view["timeout"], router.timeout) == (direct, direct)
 
-class CallbackLists(Protocol):
-    _async_success_callback: list[Callback]
-    _async_failure_callback: list[Callback]
-
-class PackageCallbacks(CallbackLists):
-    def after_reset(self: CallbackLists, router: Router) -> tuple[list[Callback], list[Callback]]:
-        success, failure = self._async_success_callback, self._async_failure_callback
-        try:
-            self._async_success_callback, self._async_failure_callback = ["sentry"], ["sentry"]
-            router.reset()
-            return self._async_success_callback, self._async_failure_callback
-        finally:
-            self._async_success_callback, self._async_failure_callback = success, failure
-
 def test_settings_async_callbacks() -> None:
-    success, failure = PackageCallbacks.after_reset(betterlite, Router())
-    assert success == failure == []
+    router = Router()
+    before = CallbackLists.model_validate(betterlite, from_attributes=True)
+    with ExitStack() as cleanup:
+        for callbacks in (before.success, before.failure):
+            cleanup.callback(callbacks.extend, callbacks.copy())
+            cleanup.callback(callbacks.clear)
+            callbacks[:] = ["sentry"]
+        router.reset()
+        after = CallbackLists.model_validate(betterlite, from_attributes=True)
+        assert after.success == after.failure == []
 
 def test_settings_models(routers: Pair) -> None:
     router, reference = routers
@@ -675,6 +663,7 @@ class TestMetadata:
             self.cleanup.callback((costs := REFERENCE_COST.model_cost).update, deepcopy(costs))
             self.cleanup.callback(costs.clear)
             yield
+        del self.router, self.peer
 
     def load(self, *rows: Row, **settings: JsonValue) -> Pair:
         self.router, self.peer = Router(deepcopy(rows)), REFERENCE.Router(deepcopy(list(rows)))
@@ -724,6 +713,17 @@ class TestMetadata:
             assert target.delete_deployment("other") is not None
         assert self.listed()[:2] == self.listed("nick") == [first, last]
         assert self.indexed(str(last["id"]))[0].model_info.model_dump(exclude_none=True) == last
+
+    def test_settings_tag_ids(self) -> None:
+        params = catalog.LiteLLM_Params.model_validate(PARAMS)
+        params.aws_session_tags = ({"Key": "env", "Value": "dev"},)
+        for target in self.load(self.blue):
+            target.set_model_list([Row(model_name="blue", litellm_params=params.model_dump(
+                mode=mode, exclude_none=True)) for mode in ("json", "python")])
+        first, last = self.listed()
+        assert first["id"] != last["id"]
+        self.indexed(str(first["id"]))
+        self.indexed(str(last["id"]))
 
     @pytest.mark.parametrize("lookup", ["nick", "team", "group"])
     def test_settings_shared_id(self, lookup: str) -> None:
@@ -808,7 +808,7 @@ class TestMetadata:
                 target.set_model_list(deepcopy(rows))
             else:
                 assert target.get_model_names() == ["pool", "red", "blue"]
-            target.model_group_alias = {"pool": "blue"}
+            target.model_group_alias["pool"] = "blue"
             assert target.get_model_names() == ["pool", "pool", "red", "blue"]
         alias, pool, red, blue = before = self.listed()
         assert (alias, pool) == (blue, red)
@@ -868,7 +868,7 @@ class TestMetadata:
     def shadowed(self) -> list[Row]:
         for target in self.load(entry("red", id="r"), routing_groups=cases.SHUFFLE):
             assert target.get_model_list()
-            target.model_group_alias = {"pool": "red"}
+            target.model_group_alias["pool"] = "red"
         return self.listed()
 
     def test_deployment_round_trip(self, shadowed: list[Row]) -> None:
@@ -958,7 +958,7 @@ def test_settings_catalog_edits(routers: Pair, edit: str) -> None:
     router, reference = routers
     for target in routers:
         target.update_settings(timeout=5, routing_strategy_args={"ttl": 10}, fallbacks=CHAIN)
-        target.timeout, target.routing_strategy_args, target.fallbacks = 13.5, {"ttl": 42}, []
+        target.timeout, target.routing_strategy_args, target.fallbacks = 13.5, Row(ttl=42), []
         if edit == "delete":
             assert target.delete_deployment("red-1") is not None
     if edit != "delete":
