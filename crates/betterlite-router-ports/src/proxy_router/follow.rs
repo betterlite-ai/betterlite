@@ -152,9 +152,8 @@ async fn rebuild(
     };
     if !catalog.provider_unresolved.is_empty() {
         let waiting = Arc::make_mut(catalog);
-        // Each retry sees the earlier ones. Reapply then prices the first served deployment.
         for input in mem::take(&mut waiting.provider_unresolved) {
-            retry(&view, registry, waiting, &environment, input).await?;
+            attempt(&view, registry, waiting, &environment, input).await?;
             view.learn(registry, waiting);
         }
     }
@@ -162,7 +161,7 @@ async fn rebuild(
     reapply(registry, &environment, catalog, &pricing, &mut view).await
 }
 
-async fn retry(
+async fn attempt(
     view: &Replay<'_>,
     registry: &mut ModelRegistry,
     catalog: &mut DeploymentCatalog,
@@ -175,7 +174,7 @@ async fn retry(
         resolution: &view.resolution(model, declared),
         ..*shared.lookup
     };
-    let attempt = RegistrationEnvironment {
+    let environment = RegistrationEnvironment {
         lookup: &priced,
         ..*shared
     };
@@ -186,13 +185,13 @@ async fn retry(
     };
     let mut construction = Construction {
         registry,
-        environment: &attempt,
+        environment: &environment,
         pricing: &view.pricing,
         policy: &policy,
         new_id: || Uuid::new_v4().to_string(),
         ignore_invalid_deployments: true,
     };
-    admit(catalog, &mut construction, input).await
+    retry(catalog, &mut construction, input).await
 }
 
 async fn replay_price(
@@ -264,7 +263,7 @@ async fn reapply(
     Ok(())
 }
 
-async fn admit(
+async fn retry(
     catalog: &mut DeploymentCatalog,
     construction: &mut Construction<'_, RouterModelInfo<'_, '_>, NoFetch, ConfigPolicy<'_, '_>>,
     input: DeploymentInput,
