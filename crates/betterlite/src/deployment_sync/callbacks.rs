@@ -8,7 +8,9 @@ use betterlite_server_spend::finops::vantage_settings::VANTAGE_CALLBACK;
 
 use super::error::DeploymentSyncError;
 use crate::background_jobs::bodies::finops::setup::VantageRegistration;
-use crate::background_jobs::bodies::finops::setup::admission::{Pending, pointfive_key};
+use crate::background_jobs::bodies::finops::setup::admission::{
+    Marks, Pending, pointfive_key, room_left,
+};
 use crate::lifespan::ports::Env;
 
 // _DB_CONFIG_CALLBACK_EVENT_TYPES: the three litellm_settings keys and the events each one feeds
@@ -125,7 +127,7 @@ pub trait CallbackLists: Send + Sync {
 pub(crate) struct DatabaseRegistration {
     pub(crate) added: Vec<(CallbackList, CallbackEntry)>,
     pub(crate) displaced: Vec<(CallbackList, CallbackEntry)>,
-    pub(crate) reserved: BTreeSet<CallbackEvent>,
+    pub(crate) marks: Marks,
 }
 
 pub struct CallbackState {
@@ -184,14 +186,7 @@ impl CallbackState {
         pointfive_key: bool,
     ) {
         self.unregister_stale(&configured);
-        let kept = self.registrations.iter().flat_map(|((_, name), entry)| {
-            entry.reserved.iter().map(|&event| (event, name.clone()))
-        });
-        let mut pending = Pending {
-            environment,
-            pointfive_key,
-            slots: kept.collect(),
-        };
+        let mut pending = Pending::kept(environment, pointfive_key, &self.registrations);
         let mut next = BTreeMap::new();
         let mut vantage_events = BTreeSet::new();
         for key in configured {
@@ -201,7 +196,8 @@ impl CallbackState {
             let mut registration = self.registrations.get(&key).cloned().unwrap_or_default();
             if let (true, Some(vantage)) = (key.1 == VANTAGE_CALLBACK, &mut self.vantage) {
                 for &event in key.0.events() {
-                    vantage.register_event(event, self.lists.as_ref(), &pending, &mut registration);
+                    let lists = self.lists.as_ref();
+                    vantage.register_event(event, lists, &mut pending, &mut registration);
                 }
                 vantage_events.extend(key.0.events().iter().copied());
             } else {
@@ -226,18 +222,15 @@ impl CallbackState {
         if KNOWN_CALLBACKS.contains(&callback.as_str()) {
             for &event in setting.events() {
                 self.lists.add_custom_logger(callback, event);
-                let built = self.lists.entries().iter().any(|(list, entry)| {
+                let entries = self.lists.entries();
+                let built = entries.iter().any(|(list, entry)| {
                     event.lists().contains(list)
                         && matches!(entry, CallbackEntry::Logger(found) if found.class_name == *callback)
                 });
-                let slot = (event, callback.clone());
-                if !built && pending.initializes(callback) {
-                    pending.slots.insert(slot);
-                    registration.reserved.insert(event);
-                } else {
-                    pending.slots.remove(&slot);
-                    registration.reserved.remove(&event);
-                }
+                let vantage = self.vantage.as_ref().filter(|_| !built);
+                let room = vantage.map(|own| room_left(own, &entries, event, pending, callback));
+                let fits = room.unwrap_or_default();
+                pending.hold(callback, event, fits, &mut registration.marks);
             }
         } else {
             self.lists.add_name(setting.existing_list(), callback);

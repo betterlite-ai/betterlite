@@ -19,7 +19,7 @@ use futures_util::future::Shared;
 use indexmap::IndexMap;
 use tokio::sync::{Mutex as AsyncMutex, OnceCell};
 
-use self::admission::{Pending, occupied, yaml_room};
+use self::admission::{Pending, room_left, yaml_room};
 use super::engines::{FocusEngines, ProductionEngine, ProductionError};
 use super::{VantageLoggers, event_lists, vantage_lists};
 use crate::deployment_sync::callbacks::{
@@ -46,7 +46,6 @@ pub(crate) struct VantageRegistration {
     yaml_names: BTreeMap<CallbackEvent, usize>,
     // A YAML name whose logger failed to build holds its synchronous slot until a database logger is tried in its place.
     stranded: BTreeSet<CallbackEvent>,
-    yielded: BTreeSet<CallbackEvent>,
 }
 
 #[must_use]
@@ -61,18 +60,18 @@ pub(crate) fn bind(
     if !lists.is_empty() {
         cached = (events.build)(env);
         if let Some(logger) = &cached {
-            for list in lists
-                .into_iter()
-                .filter(|&candidate| yaml_room(settings, candidate).contains(&true))
-            {
-                events.loggers.register(Arc::clone(logger), list);
+            for list in lists {
+                let [_, joins, fans] = yaml_room(settings, list);
+                if joins || fans {
+                    events.loggers.register(Arc::clone(logger), list);
+                }
             }
         } else {
             for (event, list) in [
                 (CallbackEvent::Success, VantageCallbackList::Success),
                 (CallbackEvent::Failure, VantageCallbackList::Failure),
             ] {
-                let [named, _] = yaml_room(settings, list);
+                let [named, _, _] = yaml_room(settings, list);
                 if named {
                     stranded.insert(event);
                 }
@@ -94,7 +93,6 @@ pub(crate) fn bind(
             (CallbackEvent::Failure, settings.failure_callback.len()),
         ]),
         stranded,
-        yielded: BTreeSet::new(),
     }
 }
 
@@ -113,16 +111,21 @@ impl VantageRegistration {
         &mut self,
         event: CallbackEvent,
         lists: &dyn CallbackLists,
-        pending: &Pending<'_>,
+        pending: &mut Pending<'_>,
         registration: &mut DatabaseRegistration,
     ) {
         let before = lists.entries();
         let [sync, _] = event.lists();
-        let names = self.yaml_names.get(&event).copied().unwrap_or_default();
-        let [listed, other] = occupied(&before, event, self.capacity, names, &pending.slots);
-        let held = self.stranded.contains(&event) && !self.yielded.contains(&event);
-        let taken = [listed.saturating_add(usize::from(held)), other];
-        if self.admit(event, taken, pending.environment) {
+        let marks = &mut registration.marks;
+        // LiteLLM skips a logger class an event already lists, so a kept registration keeps the lists it joined
+        let kept = marks.admitted.contains(&event) && self.database.contains(&event);
+        let room = room_left(self, &before, event, pending, VANTAGE_CALLBACK);
+        if !kept
+            && self.admit(event, room, pending.environment)
+            && self.stranded.contains(&event)
+            && pending.yielded.insert(event)
+        {
+            marks.yielded.insert(event);
             for (list, entry) in &before {
                 if *list == sync && entry.class() == VANTAGE_CALLBACK {
                     lists.remove_entry(sync, entry);
@@ -131,6 +134,9 @@ impl VantageRegistration {
             let after = lists.entries();
             registration.displaced.extend(missing_from(&before, &after));
         }
+        if self.database.contains(&event) {
+            marks.admitted.insert(event);
+        }
         if let Some(identity) = self.publish(event) {
             let published = (sync, CallbackEntry::Logger(identity));
             registration.added.push(published);
@@ -138,7 +144,7 @@ impl VantageRegistration {
     }
 
     // _add_custom_logger_callback_to_specific_event: each list of the event checks its own length against the limit
-    pub(crate) fn admit(&mut self, event: CallbackEvent, taken: [usize; 2], env: &Env) -> bool {
+    pub(crate) fn admit(&mut self, event: CallbackEvent, room: [bool; 2], env: &Env) -> bool {
         let loggers = &self.events.loggers;
         let lists = event_lists(event);
         // The stale database setting is undone before the sync, so an event it held decides again, while a YAML logger keeps its lists.
@@ -156,7 +162,6 @@ impl VantageRegistration {
             self.identity.attributes = created.registration_identity().attributes;
             self.cached.insert(created)
         };
-        let room = taken.map(|count| count < self.capacity);
         for (list, fits) in lists.into_iter().zip(room) {
             if fits {
                 loggers.register(Arc::clone(logger), list);
@@ -170,14 +175,12 @@ impl VantageRegistration {
         } else {
             self.database.remove(&event);
         }
-        self.stranded.contains(&event) && self.yielded.insert(event)
+        true
     }
 
     // Replacements are published before this runs, so a manual export can always select the logger during a transfer.
     pub(crate) fn retain(&mut self, requested: &BTreeSet<CallbackEvent>) {
         let loggers = &self.events.loggers;
-        // Only removing the database registration gives the displaced YAML name its slot back.
-        self.yielded.retain(|event| requested.contains(event));
         self.database.retain(|event| {
             if requested.contains(event) {
                 return true;

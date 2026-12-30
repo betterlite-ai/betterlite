@@ -18,6 +18,7 @@ use betterlite_logging::registry::phases::{CallbackList as RegistryList, Callbac
 use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_logging::registry::{CallbackRegistry, Registration};
 use betterlite_models::decisions::Json;
+use betterlite_server::spend::callbacks::logger::CALLBACK_NAME as COST_LOGGER;
 use betterlite_server_base::auth_context::testing::master_caller;
 use betterlite_server_spend::finops::vantage::store::{VantageCallbackList, VantageLoggers};
 use betterlite_server_spend::finops::vantage_exports::{self, EXPORT_PATH, ExportState};
@@ -40,7 +41,9 @@ use crate::background_jobs::BackgroundJobInputs;
 use crate::background_jobs::bodies::finops::setup::admission::occupied;
 use crate::background_jobs::ports::{ExportJob, SpendExportKind, VantageSetup};
 use crate::deployment_sync::callback_lists::RegistryCallbackLists;
-use crate::deployment_sync::callbacks::{CallbackEvent, CallbackLists as _, CallbackSetting};
+use crate::deployment_sync::callbacks::{
+    CallbackEntry, CallbackEvent, CallbackList, CallbackLists as _, CallbackSetting,
+};
 use crate::lifespan::tests::handoff_support::{Extra, Handoff, HandoffSetup, start_handoff};
 
 const LIST: &str = r#"{"callbacks":["vantage"]}"#;
@@ -203,12 +206,9 @@ impl Destinations {
     }
 
     async fn webhook(&mut self, app: &Gateway, id: &str) {
-        let callbacks = app
-            .started
-            .callbacks
-            .read()
-            .unwrap()
-            .loggers(CallbackPhase::Success);
+        let registry = app.started.callbacks.read().unwrap();
+        let callbacks = registry.loggers(CallbackPhase::Success);
+        drop(registry);
         let mut hooks = callbacks
             .iter()
             .filter(|logger| logger.callback_name() == "generic_api");
@@ -231,14 +231,10 @@ impl Destinations {
             stream: false,
             guardrail_snapshot: None,
         });
-        timeout(LIMIT, hook.async_log_success_event(event))
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            timeout(LIMIT, self.uploads.recv()).await.unwrap().unwrap(),
-            id
-        );
+        let logged = timeout(LIMIT, hook.async_log_success_event(event));
+        logged.await.unwrap().unwrap();
+        let delivered = timeout(LIMIT, self.uploads.recv()).await.unwrap();
+        assert_eq!(delivered.unwrap(), id);
         assert!(self.uploads.is_empty());
     }
 }
@@ -294,9 +290,8 @@ async fn unregistered_cannot_export(#[case] webhook: Option<&str>) {
     let mut targets = Destinations::listen().await;
     let app = if let Some(callbacks) = webhook {
         let base = CONFIG.replace("store_model_in_db: true", "store_model_in_db: false");
-        let gateway = targets
-            .events(&format!("{base}{callbacks}"), "{}", &[])
-            .await;
+        let config = format!("{base}{callbacks}");
+        let gateway = targets.events(&config, "{}", &[]).await;
         let listed = listed_callbacks(&gateway).await;
         assert!(listed.success.iter().any(|name| name == "GenericAPILogger"));
         gateway
@@ -305,9 +300,8 @@ async fn unregistered_cannot_export(#[case] webhook: Option<&str>) {
     };
     let overlay = &app.started.config_sync.shared.config_overlay;
     let loaded = overlay.reload_config().await.unwrap();
-    let names = loaded.values["litellm_settings"]["success_callback"]
-        .as_array()
-        .unwrap();
+    let setting = &loaded.values["litellm_settings"]["success_callback"];
+    let names = setting.as_array().unwrap();
     assert!(names.iter().any(|name| name == "vantage"));
     if webhook.is_none() {
         app.started.model_sync.sync_port.add_deployment().await;
@@ -408,10 +402,8 @@ async fn listed_callbacks(app: &Gateway) -> ListedCallbacks {
         .header("x-forwarded-for", FIRST)
         .body(Body::empty())
         .unwrap();
-    let response = timeout(LIMIT, app.router.clone().oneshot(request))
-        .await
-        .unwrap()
-        .unwrap();
+    let sent = timeout(LIMIT, app.router.clone().oneshot(request));
+    let response = sent.await.unwrap().unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     serde_json::from_slice(&bytes).unwrap()
@@ -454,19 +446,11 @@ async fn admin_callbacks(app: &Gateway) -> AdminCallbacks {
 
 async fn assert_admin_rows(app: &Gateway) {
     let admin = admin_callbacks(app).await;
-    let configured = admin
-        .callbacks
-        .iter()
-        .filter(|row| row.name == "vantage")
-        .map(|row| row.read_only)
-        .collect::<Vec<_>>();
+    let rows = admin.callbacks.iter().filter(|row| row.name == "vantage");
+    let configured: Vec<bool> = rows.map(|row| row.read_only).collect();
     assert_eq!(configured, [false, false]);
-    assert!(
-        !admin
-            .callbacks
-            .iter()
-            .any(|row| row.name == "GenericAPILogger" || row.name == "generic_api")
-    );
+    let hidden = |row: &CallbackRow| row.name == "GenericAPILogger" || row.name == "generic_api";
+    assert!(!admin.callbacks.iter().any(hidden));
 }
 
 #[rstest]
@@ -492,9 +476,8 @@ litellm_settings:
 async fn plain_name_remains_until_sync(#[case] yaml: &str, #[case] webhook: Option<&str>) {
     let targets = Destinations::listen().await;
     let settings = r#"{"success_callback":["vantage","GenericAPILogger"]}"#;
-    let app = targets
-        .events(&format!("{CONFIG}{yaml}"), settings, &[])
-        .await;
+    let config = format!("{CONFIG}{yaml}");
+    let app = targets.events(&config, settings, &[]).await;
     let name = String::from("GenericAPILogger");
     let generic = |row: &CallbackRow| row.name == name;
     let initial = admin_callbacks(&app).await;
@@ -528,18 +511,11 @@ async fn plain_name_remains_until_sync(#[case] yaml: &str, #[case] webhook: Opti
 
 fn assert_named_webhook(app: &Gateway, admin: &AdminCallbacks, alias: &str) {
     let registry = app.started.callbacks.read().unwrap();
-    let failures = registry.loggers(CallbackPhase::Failure);
+    let fails = registry.loggers(CallbackPhase::Failure);
     drop(registry);
-    assert!(
-        failures
-            .iter()
-            .any(|logger| logger.callback_name() == alias)
-    );
-    let configured = admin
-        .callbacks
-        .iter()
-        .find(|row| row.name == alias)
-        .unwrap();
+    assert!(fails.iter().any(|logger| logger.callback_name() == alias));
+    let rows = &admin.callbacks;
+    let configured = rows.iter().find(|row| row.name == alias).unwrap();
     assert_eq!(configured.callback_type, "failure");
     assert!(!configured.read_only);
 }
@@ -555,10 +531,8 @@ async fn sync_lists_accepted_vantage() {
     assert!(listed_callbacks(&app).await.success.contains(&name));
     sync.add_deployment().await;
     assert!(listed_callbacks(&app).await.success.contains(&name));
-    assert!(Arc::ptr_eq(
-        &first[0],
-        &app.started.vantage_loggers.snapshot()[0]
-    ));
+    let again = app.started.vantage_loggers.snapshot();
+    assert!(Arc::ptr_eq(&first[0], &again[0]));
     targets.export(&app, "stored").await;
     set_callbacks(&app.started.database.as_ref().unwrap().store, EMPTY).await;
     sync.add_deployment().await;
@@ -872,16 +846,34 @@ async fn register_across_reload(handoff: &Handoff, inputs: &BackgroundJobInputs)
     exports.job(SpendExportKind::Vantage).await.unwrap()
 }
 
-struct Filler;
+struct Filler(&'static str);
 
 impl CallbackLogger for Filler {
     fn callback_name(&self) -> &str {
-        "filler"
+        self.0
     }
 }
 
-// Loggers that hold a synchronous and an asynchronous slot raise each event list to `taken`, on top of the general loggers that fan into every list.
+// A logger standing in for one of class `class` in a registry list
+fn stand_in(
+    registry: &Arc<RwLock<CallbackRegistry>>,
+    class: &'static str,
+    attributes: IndexMap<String, Attribute>,
+    list: RegistryList,
+) -> Registration {
+    let identity = CallbackIdentity {
+        class_name: class.to_owned(),
+        attributes,
+    };
+    let sink = CallbackSink::Logger(Arc::new(Filler(class)));
+    registry.write().unwrap().register(identity, sink, list)
+}
+
+// app::start skips spend::start here, so _ProxyDBLogger joins the general and success lists as spend startup registers it, then fillers holding a synchronous and an asynchronous slot raise each event list to `taken`.
 fn crowd(registry: &Arc<RwLock<CallbackRegistry>>, taken: usize) {
+    for list in [RegistryList::Callbacks, RegistryList::Success] {
+        let _registered = stand_in(registry, COST_LOGGER, IndexMap::new(), list);
+    }
     let lists = RegistryCallbackLists::new(Arc::clone(registry));
     let count = |event| occupied(&lists.entries(), event, usize::MAX, 0, &BTreeSet::new());
     for (mapped, event) in [
@@ -892,12 +884,7 @@ fn crowd(registry: &Arc<RwLock<CallbackRegistry>>, taken: usize) {
         for slot in sync.min(asynchronous)..taken {
             let number = Attribute::Integer(i64::try_from(slot).unwrap());
             let attributes = IndexMap::from([("slot".to_owned(), number)]);
-            let identity = CallbackIdentity {
-                class_name: "filler".to_owned(),
-                attributes,
-            };
-            let sink = CallbackSink::Logger(Arc::new(Filler));
-            let registered = registry.write().unwrap().register(identity, sink, mapped);
+            let registered = stand_in(registry, "filler", attributes, mapped);
             assert_eq!(registered, Registration::Registered);
         }
         assert!(count(event).iter().all(|&held| held >= taken));
@@ -938,8 +925,22 @@ async fn otel_v2_fills_both_slots() {
 
 #[tokio::test]
 async fn failed_yaml_leaves_cost_slots() {
+    let targets = Destinations::listen().await;
     let yaml = format!("{CONFIG}{SOON}litellm_settings:\n  callbacks: [vantage]\n");
-    crowded_out(&yaml, LIST, &[("LITELLM_MAX_CALLBACKS", "3")], 0).await;
+    let env = [("LITELLM_MAX_CALLBACKS", "3")];
+    let app = targets.crowded(&yaml, LIST, &env, 0).await;
+    // Vantage took no slot, so the lists still hold what the sync counted, the cost logger among them.
+    let entries = RegistryCallbackLists::new(Arc::clone(&app.started.callbacks)).entries();
+    let cost = |(list, entry): &(CallbackList, CallbackEntry)| {
+        *list == CallbackList::AsyncSuccessCallback && entry.class() == COST_LOGGER
+    };
+    assert!(entries.iter().any(cost));
+    let held = |event| occupied(&entries, event, 3, 0, &BTreeSet::new());
+    let [success, failure] = [CallbackEvent::Success, CallbackEvent::Failure].map(held);
+    assert!(success.iter().chain(&failure).all(|&count| count >= 3));
+    assert!(app.started.vantage_loggers.snapshot().is_empty());
+    targets.refused(&app).await;
+    targets.close(app).await;
 }
 
 #[tokio::test]
