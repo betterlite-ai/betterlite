@@ -33,7 +33,7 @@ pub(super) enum WildcardError {
     Row(#[from] RowError),
 }
 
-// the registered row whose expansion is exactly this pool row, from the global patterns or, when those match nothing, the caller's team patterns
+// the pool filters only drop rows, so a row equal to a registration's expansion is that expansion, whichever router the resolver took it from
 fn registration(
     row: &Spec,
     group: &str,
@@ -47,17 +47,18 @@ fn registration(
             .unwrap_or_default()
     };
     let team_patterns = team.and_then(|id| view.team_pattern_routers.get(id));
-    let found = match (matched(&view.pattern_router), team_patterns) {
-        (global, Some(patterns)) if global.is_empty() => matched(&patterns.router),
-        (global, Some(_) | None) => global,
-    };
-    found.into_iter().find_map(|(candidate, registered)| {
-        let template = registered?;
-        let mut expanded = template.clone();
-        let model = Json::Text(candidate.model);
-        expanded.litellm_params.insert("model".to_owned(), model);
-        (expanded == *row).then_some(template)
-    })
+    let team_rows = team_patterns.map_or_else(Vec::new, |patterns| matched(&patterns.router));
+    let global = matched(&view.pattern_router);
+    global
+        .into_iter()
+        .chain(team_rows)
+        .find_map(|(candidate, registered)| {
+            let template = registered?;
+            let mut expanded = template.clone();
+            let model = Json::Text(candidate.model);
+            expanded.litellm_params.insert("model".to_owned(), model);
+            (expanded == *row).then_some(template)
+        })
 }
 
 // an expansion leaves the pool only when its registered row decodes to a provider no embedding adapter serves; a decoding failure stays so its error is reported if it wins
@@ -79,7 +80,7 @@ pub(super) fn retain_adapted(
     }
 }
 
-// the selected row; an expansion takes its registered row's resolved settings and only its model text from the request
+// resolving the registered row instead of the expanded one keeps a captured os.environ/ reference literal
 pub(super) fn resolved(
     server: &ServerState,
     found: &CatalogMatch,

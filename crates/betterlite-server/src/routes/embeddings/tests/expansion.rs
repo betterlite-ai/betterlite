@@ -27,7 +27,7 @@ const BOTH: &str = "provider_url_destination_allowed_hosts: [hf.example, other.e
 const TITAN: &str = r#"{"embedding":[0.25,0.5],"inputTextTokenCount":1}"#;
 const ORDERED: &str = "- {model_name: emb-*, litellm_params: {model: azure_ai/embed, api_key: own, order: 1}}\n- {model_name: emb-*, litellm_params: {model: azure_ai/embed, api_key: own, order: 2, mock_response: [2]}}";
 
-// the installed catalog, with each upstream host resolved to a loopback listener whose certificate is accepted
+// the adapters only build https URLs for these hosts, so a test can intercept them only through loopback with a self-signed certificate
 fn serving(list: &str, settings: &str, hosts: &[(&str, SocketAddr)]) -> Arc<ServerState> {
     let mut state = installed(&format!("{list}\nlitellm_settings: {{{settings}}}"), list);
     let server = Arc::get_mut(&mut state).unwrap();
@@ -324,6 +324,8 @@ async fn team_patterns_are_checked(#[case] global: &str) {
         "- {{model_name: internal, model_info: {{team_id: red, team_public_model_name: 'tm-*'}}, litellm_params: {{model: huggingface/*, api_key: own, api_base: 'https://hf.example/fallback'}}}}{global}"
     );
     let key = caller_through_key_stage(r#"{"team_id":"red"}"#);
-    let team = |state| adapters::routes(state).layer(Extension(key));
-    assert_refused(&list, BOTH, "tm-https://other.example/x", team).await;
+    assert_refused(&list, BOTH, "tm-https://other.example/x", |state| {
+        adapters::routes(state).layer(Extension(key))
+    })
+    .await;
 }
