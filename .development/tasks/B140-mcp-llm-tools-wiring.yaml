@@ -27,6 +27,8 @@ description: >-
   Playground MCP tools. The dashboard playground's chat request turns MCP selection into tools of type "mcp" with server_label "litellm" and server_url "litellm_proxy/mcp" for all servers, "litellm_proxy/mcp/<alias or server_name>" with allowed_tools for one server, or server_label <toolset name> and "litellm_proxy/mcp/<encoded toolset name>" for a toolset, all with require_approval "never". Add tools/oracle/cases/ui/playground/chat-mcp-tools.yaml: one POST /v1/chat/completions per form against a mock MCP server, with B860's Postgres fixture with B9942's bootstrap. B9694 proves the playground's other inference bodies.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes/embeddings/read_through.rs"
+    - "crates/betterlite-server/src/app/mcp/rest/tools/tests.rs"
     - "crates/betterlite-provider/src/bedrock_dispatch/frames/projection.rs"
     - "crates/betterlite-core/src/api/responses_mcp_dispatch/interception/arm.rs"
     - "crates/betterlite-core/src/api/responses_mcp_dispatch/interception/input.rs"
