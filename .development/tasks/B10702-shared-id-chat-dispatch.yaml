@@ -26,6 +26,7 @@ description: |-
 scope:
   paths:
     - crates/betterlite-server/src/app/inference/router_completion/identity.rs
+    - crates/betterlite-server/src/app/inference/router_completion/identity/override.rs
     - crates/betterlite-server/src/app/inference/router_completion/identity/tests.rs
     - crates/betterlite-server/src/app/inference/router_completion/identity/tests/**
     - crates/betterlite-server/src/app/inference/router_completion/chat_target.rs
@@ -94,11 +95,12 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
+  - B10718 fills ProviderPolicies.models from the catalog for every resolver, so azure_ai on an Azure OpenAI base and ai21 jamba-1.5-mini resolve as in get_llm_provider_logic.py 687-690 and 738-745 (chat target, entry.rs and chat_setup.rs).
   - B10670 owns row selection and public ID propagation. Leave catalog indexing, PTU validation, pricing rules, routing weights, SDK and HTTP routes unchanged.
   - B10696 owns streaming signing credentials. Leave trusted Bedrock runtime and STS endpoint handling unchanged.
 pitfalls:
   - Two explicitly declared copies of the ID fail PTU validation. Generate the other row's ID from its actual parameters.
   - In provenance.rs clone the override-bearing request before clients.update so acompletion sees both overrides.
   - Move the existing override_provider case into wildcard_provider_override, keeping its destination and logging assertions and replacing its OpenAI wire expectations.
-budget: {max_changed_lines: 250, max_new_expects: 0}
+budget: {max_changed_lines: 300, max_new_expects: 0}
 review_level: standard
