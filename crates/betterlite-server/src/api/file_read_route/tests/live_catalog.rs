@@ -52,6 +52,8 @@ model_list:
   - model_name: north
     litellm_params: {model: vertex_ai/gemini-2.5-flash, litellm_credential_name: old, vertex_credentials: inline.json, vertex_project: inline-project, vertex_location: us-central1, gcs_bucket_name: inline-bucket}
     model_info: {id: '1'}
+  - model_name: south
+    litellm_params: {model: openai/gpt-4o, api_base: 'http://127.0.0.1:1/v1', api_key: sk-south}
 ";
 
 #[derive(Deserialize)]
@@ -92,7 +94,7 @@ impl CredentialExecutor for Recording {
     }
 }
 
-const NEW_FILE: &str = "gs://new-bucket/litellm-vertex-files/f";
+const NEW_FILE: &str = "gs://new-bucket/litellm-vertex-files/f?model=north";
 
 // points the live active row at another named credential, after the routes were built
 fn point(router: &ProxyRouter, credential: &str) {
@@ -105,8 +107,8 @@ fn point(router: &ProxyRouter, credential: &str) {
     *router.catalog.write().unwrap() = catalog;
 }
 
-async fn metadata(routes: &Router, file_id: &str) -> (StatusCode, String) {
-    let request = Request::get(format!("/v1/files/{file_id}?model=north"))
+async fn metadata(routes: &Router, path: &str) -> (StatusCode, String) {
+    let request = Request::get(format!("/v1/files/{path}"))
         .extension(caller())
         .body(Body::empty())
         .unwrap();
@@ -145,7 +147,11 @@ async fn live_file_metadata() {
         .with_state(Arc::new(read));
     let router = live.router.get().unwrap();
     point(&router, "new");
-    let (_, mismatch) = metadata(&routes, "gs://inline-bucket/litellm-vertex-files/f").await;
+    let (_, mismatch) = metadata(
+        &routes,
+        "gs://inline-bucket/litellm-vertex-files/f?model=north",
+    )
+    .await;
     assert!(
         mismatch.contains("file_id bucket does not match the configured storage bucket"),
         "{mismatch}"
@@ -159,6 +165,9 @@ async fn live_file_metadata() {
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{rejected}");
     assert!(rejected.contains("extra_headers"), "{rejected}");
     assert!(!rejected.contains("Bearer x"), "{rejected}");
+    // a non-Vertex row the live router selects keeps its startup transport credentials
+    let (openai, reached) = metadata(&routes, "file-abc?model=south").await;
+    assert_ne!(openai, StatusCode::BAD_REQUEST, "{reached}");
     // a deployment gone from the live router never falls back to its startup row
     *router.catalog.write().unwrap() = Arc::new(DeploymentCatalog::default());
     let (missing, unknown) = metadata(&routes, NEW_FILE).await;
