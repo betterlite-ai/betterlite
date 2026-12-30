@@ -1,18 +1,19 @@
 use betterlite_config::sections::provider_url_destination::pattern::AllowedDestination;
 use betterlite_http::url_policy::destination::destination_allowed;
-use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::chat::deployment::{ChatDeployment, Provider as Sent};
+use betterlite_provider::provider::embedding::Adapter;
+use betterlite_router::catalog_updates::catalog::DeploymentCatalog as Catalog;
 use betterlite_router::deployment_catalog::scope::litellm_model;
-use betterlite_router::deployment_catalog::types::CatalogMatch;
+use betterlite_router::deployment_catalog::types::{Candidates, CatalogMatch};
 use betterlite_router::deployment_identity::spec::DeploymentSpec as Spec;
 use betterlite_router::model_catalog_lookup::fields::text;
-use betterlite_router::wildcard_catalog::PatternCatalog;
-use betterlite_router_ports::router_caches::reads::CatalogView;
 use thiserror::Error;
 
+use super::vertex::{Settings, resolve};
+use crate::server::chat_setup::entry::RowError;
 use crate::state::ServerState;
 
-// the embedding adapters whose URLs an expansion is checked against; wildcard rows of other providers stay unrouted
-const ADAPTERS: [&str; 4] = ["azure_ai", "bedrock", "sagemaker", "huggingface"];
+type Resolved = (ChatDeployment, Settings);
 
 #[derive(Debug, Error)]
 pub(super) enum WildcardError {
@@ -26,6 +27,8 @@ pub(super) enum WildcardError {
     Host,
     #[error("the wildcard expansion holds a dot segment that would leave its deployment's path")]
     Path,
+    #[error(transparent)]
+    Row(#[from] RowError),
 }
 
 // a row the request names, rather than one a wildcard pattern expanded for it
@@ -36,93 +39,113 @@ fn plain(row: &Spec, group: &str) -> bool {
             && public.is_none_or(|name| name == group || !name.contains('*')))
 }
 
-pub(super) fn retain_adapted(rows: &mut Vec<Spec>, group: &str) {
-    rows.retain(|row| {
-        let (provider, _) = split(&row.litellm_params, litellm_model(row));
-        plain(row, group) || provider.is_some_and(|slug| ADAPTERS.contains(&slug))
-    });
-}
-
-// custom_llm_provider names the provider when set, else the text before the first slash does; the rest is what the adapter reads
-fn split<'model>(
-    params: &'model JsonObject,
-    model: &'model str,
-) -> (Option<&'model str>, &'model str) {
-    let Some(provider) = text(params, "custom_llm_provider") else {
-        return model
-            .split_once('/')
-            .map_or((None, model), |(slug, rest)| (Some(slug), rest));
-    };
-    let name = model
-        .strip_prefix(provider)
-        .and_then(|tail| tail.strip_prefix('/'));
-    (Some(provider), name.unwrap_or(model))
-}
-
-// every expansion the catalog's pattern lookup produced for this request, each against the row that registered it
-pub(super) fn checked(
-    found: &CatalogMatch,
-    team: Option<&str>,
-    (router, view, _): CatalogView<'_>,
+// the row a pattern registered, resolved from its own configuration, with the adapter and model text its provider settles on
+fn registered<'view>(
     server: &ServerState,
-) -> Result<(), WildcardError> {
-    let (group, pool) = (found.group.as_str(), found.candidates.deployments());
-    if pool.iter().all(|row| plain(row, group)) {
-        return Ok(());
+    view: &'view Catalog,
+    row: &Spec,
+) -> Result<(&'view Spec, (Adapter, String), Resolved), WildcardError> {
+    let index = row.id().and_then(|id| view.id_index.get(id));
+    let template = index
+        .and_then(|at| view.models.get(*at))
+        .ok_or(WildcardError::Provider)?;
+    let resolved = resolve(server, template)?;
+    let (adapter, pattern) =
+        Adapter::select(&resolved.0, &server.executor.model_cost).ok_or(WildcardError::Provider)?;
+    Ok((template, (adapter, pattern.to_owned()), resolved))
+}
+
+// a wildcard row stays in the pool only when the row it expands resolves to an embedding adapter
+pub(super) fn retain_adapted(found: &mut CatalogMatch, server: &ServerState, view: &Catalog) {
+    let group = found.group.as_str();
+    if let Candidates::Pool(rows) = &mut found.candidates {
+        rows.retain(|row| plain(row, group) || registered(server, view, row).is_ok());
     }
-    let hosts = &server
+}
+
+// the selected row, where an expansion takes its registered row's resolved settings and only its model text from the request
+pub(super) fn resolved(
+    server: &ServerState,
+    view: &Catalog,
+    row: &Spec,
+    group: &str,
+) -> Result<Resolved, WildcardError> {
+    if plain(row, group) {
+        return resolve(server, row).map_err(WildcardError::from);
+    }
+    let (template, (owner, pattern), (mut deployment, settings)) = registered(server, view, row)?;
+    let (configured, expanded) = (litellm_model(template), litellm_model(row));
+    let Sent::Unsupported { model } = &mut deployment.provider else {
+        return Err(WildcardError::Provider);
+    };
+    // the resolver puts a custom_llm_provider prefix ahead of the model once, unless the model already starts with it
+    let head = model
+        .strip_suffix(configured)
+        .ok_or(WildcardError::Provider)?;
+    let sent = if expanded.starts_with(head) {
+        expanded.to_owned()
+    } else {
+        format!("{head}{expanded}")
+    };
+    *model = sent;
+    expanded.clone_into(&mut deployment.litellm_model);
+    let (adapter, name) =
+        Adapter::select(&deployment, &server.executor.model_cost).ok_or(WildcardError::Provider)?;
+    let live = server
+        .shared
+        .config_sync
+        .runtime_overrides
+        .provider_url_allowed_hosts();
+    let startup = &server
         .config
         .sections
         .provider_url_destination
         .allowed_hosts;
-    let provider = (router.inferred)(group);
-    let matched = |patterns: &PatternCatalog| patterns.get_pattern_rows(group, provider.as_deref());
-    let team_patterns = team.and_then(|id| view.team_pattern_routers.get(id));
-    let expansions = matched(&view.pattern_router).or_else(|| matched(&team_patterns?.router));
-    for (candidate, registered) in expansions.into_iter().flatten() {
-        if let Some(template) = registered {
-            expansion(&template, &candidate.model, hosts)?;
+    let hosts = live.as_deref().unwrap_or(startup.as_slice());
+    match (owner, adapter) {
+        (Adapter::Foundry, Adapter::Foundry) => Ok(()),
+        (Adapter::Bedrock, Adapter::Bedrock) | (Adapter::Sagemaker, Adapter::Sagemaker) => {
+            dots(name)
         }
-    }
-    Ok(())
+        (Adapter::HuggingFace, Adapter::HuggingFace) => {
+            hub(&pattern, name, hosts).and_then(|()| dots(name))
+        }
+        (
+            Adapter::Foundry | Adapter::Bedrock | Adapter::Sagemaker | Adapter::HuggingFace,
+            Adapter::Foundry | Adapter::Bedrock | Adapter::Sagemaker | Adapter::HuggingFace,
+        ) => Err(WildcardError::Provider),
+    }?;
+    Ok((deployment, settings))
 }
 
-fn expansion(
-    template: &Spec,
-    expanded: &str,
-    hosts: &[AllowedDestination],
-) -> Result<(), WildcardError> {
-    let (params, configured) = (&template.litellm_params, litellm_model(template));
-    let (provider, model) = split(params, expanded);
-    if !configured.contains('*') || provider.is_none_or(|slug| !ADAPTERS.contains(&slug)) {
-        return Ok(());
-    }
-    let (registered, pattern) = split(params, configured);
-    if registered.is_some_and(|slug| Some(slug) != provider) {
-        return Err(WildcardError::Provider);
-    }
-    if provider == Some("huggingface") {
-        hub(pattern, model, hosts)?;
-    }
-    // URL parsing drops tabs and newlines and reads %2e as a dot, so either can hide a dot segment until the path is normalized
-    let escapes = model.split(['/', '\\']).any(|segment| {
-        let visible = segment.replace(['\t', '\n', '\r'], "").to_ascii_lowercase();
-        matches!(visible.replace("%2e", ".").as_str(), "." | "..")
+// URL parsing drops tabs and newlines, trims trailing controls and spaces, and reads %2e as a dot and a backslash as a slash
+fn dots(model: &str) -> Result<(), WildcardError> {
+    let visible = model.replace(['\t', '\n', '\r'], "");
+    let path = visible
+        .split_once(['?', '#'])
+        .map_or(visible.as_str(), |(head, _)| head);
+    let mut segments = path
+        .trim_end_matches(|character: char| character <= ' ')
+        .split(['/', '\\']);
+    let escapes = segments.any(|segment| {
+        let folded = segment.to_ascii_lowercase().replace("%2e", ".");
+        matches!(folded.as_str(), "." | "..")
     });
-    if escapes && provider != Some("azure_ai") {
-        return Err(WildcardError::Path);
+    if escapes {
+        Err(WildcardError::Path)
+    } else {
+        Ok(())
     }
-    Ok(())
 }
 
 // a Hugging Face model URL replaces the inference URL, so only a template URL may yield one, and it keeps the template's prefix
 fn hub(pattern: &str, model: &str, hosts: &[AllowedDestination]) -> Result<(), WildcardError> {
     let url = |value: &str| value.starts_with("http://") || value.starts_with("https://");
     let prefix = pattern.split_once('*').map_or(pattern, |(head, _)| head);
-    // the prefix pins scheme, host and port only when a slash closes the authority before the first star
+    // the prefix pins scheme, host and port only when a path, query or fragment delimiter closes the authority before the first star
     let pinned = prefix
         .split_once("://")
-        .is_some_and(|(_, rest)| rest.contains('/'));
+        .is_some_and(|(_, rest)| rest.contains(['/', '?', '#']));
     match (url(pattern), url(model)) {
         (false, false) => Ok(()),
         (true, true) if pinned && model.starts_with(prefix) => {

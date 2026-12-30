@@ -24,8 +24,8 @@ use betterlite_router::simple_shuffle::scoped::select;
 use betterlite_router_ports::router_caches::reads::{CatalogView, CooldownReads};
 
 use super::cached::selected_input_type;
-use super::vertex::{Selected, Settings, resolve, startup_settings};
-use super::wildcard;
+use super::vertex::{Selected, Settings, startup_settings};
+use super::wildcard::{self, WildcardError as Refused};
 use super::{Dispatch, EmbeddingState, Hooked, NoRules, TracingCallLog, internal_message, render};
 use crate::api::llm_api_exception::{self as api, convert::Raised};
 use crate::api::request_intake::IntakeCaller;
@@ -189,6 +189,9 @@ async fn admitted(target: Selection, name: &str, scope: &router_weights::Scope) 
     };
     let query = || router.catalog_queries(&view, &indexes);
     let mut resolved = router.resolve_candidates(&view, &indexes, &lookup);
+    if let Ok(found) = resolved.as_mut() {
+        wildcard::retain_adapted(found, &server, &view);
+    }
     let allowed = resolved.as_mut().map_or(Some(Vec::new()), |found| {
         grant(found, (lookup, grants), &query())
     })?;
@@ -213,11 +216,7 @@ fn grant(found: &mut CatalogMatch, (req, key): Grants<'_>, db: &Queries<'_>) -> 
         Candidates::Single(row) => (req.authority.proxy_admin
             || credentials::deployment_usable_by_team(row, req.authority.team_id))
         .then_some(req.model)?,
-        Candidates::Pool(rows) => {
-            let group = found.group.as_str();
-            wildcard::retain_adapted(rows, group);
-            group
-        }
+        Candidates::Pool(_) => found.group.as_str(),
     };
     let request = access::AccessFilterRequest {
         model,
@@ -248,9 +247,6 @@ async fn installed(context: Context<'_>, pool: Pool<'_>, catalog: CatalogView<'_
     let ((found, allowed, lookup), chat) = (pool, &server.executor);
     allowed.first()?;
     let ((now, zones), group, authority) = (period_inputs(server), &found.group, lookup.authority);
-    if let Err(error) = wildcard::checked(found, authority.team_id, catalog, server) {
-        return Some(Err(rejected(400, error.to_string())));
-    }
     let unreserved = reserved_deployments(group, allowed, authority.team_id, now, &zones);
     let available = match &found.candidates {
         Candidates::Single(_) => unreserved,
@@ -276,9 +272,13 @@ async fn installed(context: Context<'_>, pool: Pool<'_>, catalog: CatalogView<'_
         Candidates::Single(row) => row.as_ref(),
         Candidates::Pool(_) => open.get(pick_pool(chat, saved, &open)?)?,
     };
-    match resolve(server, selected) {
+    let (_, view, _) = catalog;
+    match wildcard::resolved(server, view, selected, group) {
         Ok((row, settings)) => Some(Ok((row, Some(settings)))),
-        Err(error) => {
+        Err(error @ (Refused::Provider | Refused::Origin | Refused::Host | Refused::Path)) => {
+            Some(Err(rejected(400, error.to_string())))
+        }
+        Err(Refused::Row(error)) => {
             tracing::warn!(cause = %chat.redactor.redact_internal_details(&error.to_string()));
             let message = "the embedding deployment could not be decoded".to_owned();
             Some(Err(rejected(500, message)))

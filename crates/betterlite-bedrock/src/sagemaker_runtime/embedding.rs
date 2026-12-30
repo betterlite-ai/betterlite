@@ -57,8 +57,8 @@ where
     let body = embedding_body(call.model, call.input, call.optional_params)?;
     let body_json = convert::prompt_body(&body);
     let text = dumps_object(&body_json);
-    // botocore serializes EndpointName as one path segment, so a slash in the name is escaped before signing
-    let name = quote_segment(endpoint::endpoint_name(call.model));
+    // the adapter already took the provider prefix off, and botocore sends the rest as one EndpointName path segment
+    let name = quote_segment(call.model);
     let url = endpoint::runtime_url(&EndpointRequest {
         model: &name,
         region: &region,
