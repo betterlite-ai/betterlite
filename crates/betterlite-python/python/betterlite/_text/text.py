@@ -81,7 +81,6 @@ class ChunksWire(BaseModel):
     error: ErrorPayload | None
 
 
-# a stream whose generator failed after its last chunk: the failure raises once, then it ends
 class FailedChunks(ChunkList):
     def __init__(self, chunks: list[str], error: BaseException | None) -> None:
         super().__init__(chunks)
@@ -90,11 +89,10 @@ class FailedChunks(ChunkList):
     @override
     def next_chunk(self) -> str | None:
         chunk = super().next_chunk()
-        error = self.error
-        if chunk is None and error is not None:
-            self.error = None
-            raise error
-        return chunk
+        if chunk is not None or self.error is None:
+            return chunk
+        error, self.error = self.error, None
+        raise error
 
 
 AnswerKind: TypeAlias = Annotated[TextWire | ChatWire | ChunksWire, Field(discriminator="kind")]
@@ -162,11 +160,8 @@ async def atext_completion(
     engine = TEXT.validate_python(values.pop("engine", None))
     if engine is not None and values.get("model") is None:
         values["model"] = engine
-    answer = await acall_native(
-        NativeTextSession("{}").atext_completion,
-        text_payload(values, acompletion=True),
-        NativeTextError,
-    )
+    payload = text_payload(values, acompletion=True)
+    answer = await acall_native(NativeTextSession("{}").atext_completion, payload, NativeTextError)
     return await async_answer(answer, values, outer)
 
 
@@ -257,16 +252,11 @@ def chunk_stream(
     error = None if wire.error is None else _build_error(wire.error)
     match error:
         case InternalServerError() | APIConnectionError() | RateLimitError():
-            # the wrapper's model, which the async iterator leaves as None when engine stood in
             error.model = model
         case BaseException() | None:
             pass
-    return TextCompletionStreamWrapper(
-        completion_stream=CustomStreamWrapper(FailedChunks(wire.chunks, error)),
-        model=model,
-        stream_options=OPTIONS.validate_python(values.get("stream_options")),
-        custom_llm_provider=provider,
-    )
+    named: dict[str, CallValue] = {**values, "model": model, "custom_llm_provider": provider}
+    return text_stream(CustomStreamWrapper(FailedChunks(wire.chunks, error)), named)
 
 
 def buffered_text(wire: TextResponseWire) -> TextCompletionResponse:
