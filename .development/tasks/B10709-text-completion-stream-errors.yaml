@@ -37,6 +37,11 @@ description: |-
   the test. Apply this to both keyword and provider failures.
 scope:
   paths:
+    - "crates/betterlite-python/src/moderation/native.rs"
+    - "crates/betterlite-python/python/betterlite/_native_moderation.pyi"
+    - "crates/betterlite-python/src/moderation.rs"
+    - "crates/betterlite-router-ports/src/router_caches/generic_attempts.rs"
+    - "crates/betterlite-openai/src/text_completion_transport/sdk.rs"
     - "crates/betterlite-python/src/moderation/convert.rs"
     - crates/betterlite-python/src/moderation/text.rs
     - crates/betterlite-python/src/moderation/text/stream.rs
