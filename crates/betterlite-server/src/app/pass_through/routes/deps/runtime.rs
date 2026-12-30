@@ -44,16 +44,24 @@ use crate::state::shared::Shared;
 pub struct ServicePrices(pub Arc<CostService<ProviderFormulas>>);
 
 impl PriceLookup for ServicePrices {
-    fn effective_model_info(&self, model: &str, provider: Option<&str>) -> Option<PriceRecord> {
-        PriceLookup::effective_model_info(&self.0.lookup, model, provider)
+    fn effective_model_info(
+        &self,
+        model: &str,
+        custom_llm_provider: Option<&str>,
+    ) -> Option<PriceRecord> {
+        PriceLookup::effective_model_info(&self.0.lookup, model, custom_llm_provider)
     }
 
     fn raw_cost_map_entry(&self, key: &str) -> Option<PriceRecord> {
         self.0.lookup.raw_cost_map_entry(key)
     }
 
-    fn effective_priced_model(&self, model: &str, provider: Option<&str>) -> Option<PricedModel> {
-        PriceLookup::effective_priced_model(&self.0.lookup, model, provider)
+    fn effective_priced_model(
+        &self,
+        model: &str,
+        custom_llm_provider: Option<&str>,
+    ) -> Option<PricedModel> {
+        PriceLookup::effective_priced_model(&self.0.lookup, model, custom_llm_provider)
     }
 }
 

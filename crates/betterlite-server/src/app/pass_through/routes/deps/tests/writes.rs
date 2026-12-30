@@ -309,6 +309,27 @@ async fn an_offline_audit_store_is_never_asked() {
     assert_eq!(audits.inserts.available_permits(), 0);
 }
 
+// the row is stored before the publish fails; the error answers and the turn is free again
+#[tokio::test]
+async fn a_failed_publish_answers_its_error_after_the_row_is_stored() {
+    let fakes = settings_fakes(true, Overlay::reloading());
+    let store = ProxySettingsStore {
+        state: config_field_state(&fakes, "{}"),
+        overlay: Arc::<Overlay>::clone(&fakes.overlay),
+    };
+    let writer = writer_over(Arc::new(store), TaskTracker::new(), AUDIT_SLOTS);
+    let caller = caller_store(&writer, &master_caller()).await;
+    let failed = caller.update_field(created()).await.unwrap_err();
+    assert_eq!(failed.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(fakes.store.inserted_rows().len(), 1);
+    assert_eq!(fakes.overlay.served_lists().len(), 1);
+    let next = timeout(
+        Duration::from_secs(5),
+        caller_store(&writer, &master_caller()),
+    );
+    drop(next.await.unwrap());
+}
+
 // one slot: the second row finds it taken and is dropped; past the insert deadline the slot frees for the third
 #[tokio::test(start_paused = true)]
 async fn an_audit_insert_waits_for_a_slot_and_gives_it_back_at_its_deadline() {

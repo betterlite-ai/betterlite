@@ -114,17 +114,13 @@ pub fn file_endpoints(config: &ProxyConfigState) -> Vec<JsonData> {
 
 pub fn routes(state: &Arc<ServerState>) -> Router {
     let shared = &state.shared;
-    let tasks = shared
-        .audit
-        .tasks
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
+    let tasks = shared.audit.tasks.lock();
+    let background = tasks.unwrap_or_else(PoisonError::into_inner).clone();
     let written = WriteBase {
         writer: Arc::new(Writer {
             settings: Arc::clone(&shared.general_settings),
             order: Arc::new(Mutex::new(())),
-            tasks,
+            tasks: background,
             audits: Arc::new(Semaphore::new(AUDIT_SLOTS)),
         }),
         routes: Arc::clone(&shared.config_sync.pass_through.routes),

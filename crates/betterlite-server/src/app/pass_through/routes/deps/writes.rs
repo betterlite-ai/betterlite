@@ -95,7 +95,6 @@ impl AuditLogRepository for Deferred {
         self.inner.available()
     }
 
-    // LiteLLM starts the audit row with asyncio.create_task; here an insert needs a free slot and has a deadline
     async fn insert_audit_log(&self, record: &AuditLogRecord) -> Result<(), AuditRepositoryError> {
         let Ok(slot) = Arc::clone(&self.writer.audits).try_acquire_owned() else {
             tracing::error!("Failed Creating audit log: {AUDIT_SLOTS} inserts are already waiting");

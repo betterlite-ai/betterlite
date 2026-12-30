@@ -99,15 +99,14 @@ impl PassThroughState {
             runtime: Arc::clone(&runtime),
             parts: Collaborators::new(state)?,
         });
-        let factory: Arc<dyn PassThroughRoutes> = Arc::<RequestRoutes>::clone(&routes);
         let inputs = PortInputs {
-            routes: factory,
+            routes: Arc::<RequestRoutes>::clone(&routes),
             tasks: shared.http.tracker.clone(),
             tables: Arc::new(ProviderEndpointTables),
         };
-        let tls = TlsPolicy::resolve(&state.config, &shared.environment, None)
-            .map_err(|error| DepsError::Tls(Box::new(error)))?;
         Ok(Self {
+            tls: TlsPolicy::resolve(&state.config, &shared.environment, None)
+                .map_err(|error| DepsError::Tls(Box::new(error)))?,
             ports: PassThroughPorts::new(state, inputs),
             pipeline: LlmPipelinePorts::new(state)
                 .map_err(|error| DepsError::Pipeline(Box::new(error)))?,
@@ -119,7 +118,6 @@ impl PassThroughState {
             model_cost: Arc::clone(&shared.model_cost),
             runtime,
             routes,
-            tls,
         })
     }
 }
@@ -209,15 +207,14 @@ impl http_body::Body for HeldBody {
 
 impl Drop for HeldReservation {
     fn drop(&mut self) {
-        let Some(handle) = self.handle.take() else {
-            return;
-        };
-        let releaser = Arc::clone(&self.releaser);
-        let release = async move {
-            if let Err(error) = releaser.release(&handle).await {
-                tracing::error!(%error, "releasing the pass-through budget reservation failed");
-            }
-        };
-        drop(self.tasks.spawn(release));
+        if let Some(handle) = self.handle.take() {
+            let releaser = Arc::clone(&self.releaser);
+            let release = async move {
+                if let Err(error) = releaser.release(&handle).await {
+                    tracing::error!(%error, "releasing the pass-through budget reservation failed");
+                }
+            };
+            drop(self.tasks.spawn(release));
+        }
     }
 }
