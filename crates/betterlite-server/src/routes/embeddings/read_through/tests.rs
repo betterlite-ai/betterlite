@@ -27,7 +27,8 @@ async fn shared_id_expands_each_row() {
     let (found, source) = candidates(catalog, &lookup, &state).unwrap();
     let pool = found.candidates.deployments();
     assert_eq!(pool.len(), 2);
-    let (server, random): (&ServerState, _) = (&state, &state.executor.random);
+    let server: &ServerState = &state;
+    let random = &server.executor.random;
     let pick = async |index: usize| {
         // Replay the seeded draw that lands on this position of the pool both rows share.
         let seed = (0_u64..100)
