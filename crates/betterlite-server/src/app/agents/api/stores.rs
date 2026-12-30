@@ -110,7 +110,8 @@ impl SettingsGroupWriter {
     async fn write(&self, groups: &[String]) -> Result<(), GroupWriteError> {
         let state = &self.policy.store.state;
         let mut staged = state.config.settings_snapshot().await;
-        if state.database.is_some() && staged.store_model_in_db_enabled() {
+        // the running flag, which the config saver requires before it writes the database
+        if state.database.is_some() && staged.store_model_in_db {
             let saved = database_edit(&staged, groups)?;
             return Ok(ConfigSaver::save_config(self.policy.as_ref(), saved).await?);
         }
