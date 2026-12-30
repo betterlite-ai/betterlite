@@ -971,7 +971,7 @@ impl ManagedProbe<'_> {
         self.ports.virtual_tool_call(call).await.unwrap_err()
     }
 
-    pub async fn reject(&self, nested: bool, log: &dyn CallLog) -> ToolCallFailure {
+    pub(super) async fn reject(&self, nested: bool, log: &dyn CallLog) -> ToolCallFailure {
         let raw = [("mcp-session-id".to_owned(), SecretString::from("session"))];
         if nested {
             return self.reject_virtual(log, BTreeMap::from(raw)).await;

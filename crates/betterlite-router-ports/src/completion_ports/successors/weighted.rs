@@ -10,7 +10,7 @@ use betterlite_router::fallback_attempts::engine::{FailedHop, Walk};
 use betterlite_router::fallback_attempts::error::FallbackError;
 use betterlite_router::fallback_attempts::metadata::request_metadata;
 use betterlite_router::fallback_categories::contracts::{
-    FallbackTarget as PolicyTarget, MetadataBucket, WeightedFailover,
+    FallbackSuccessor, FallbackTarget as PolicyTarget, MetadataBucket, WeightedFailover,
 };
 use betterlite_router::fallback_plans::groups::fallback_lookup_groups;
 use betterlite_router::router_core::candidates::deployment_ids;
@@ -189,6 +189,13 @@ fn provider_error(class: &ErrorClass) -> bool {
     }
 }
 
+// A weighted retry at the limit rethrows this error before dispatch can replace its details.
+pub(super) fn stops_at_limit(failed: &FailedHop<'_>, decision: &FallbackSuccessor) -> bool {
+    failed.depth >= failed.max_fallbacks
+        && matches!(decision, FallbackSuccessor::RunWeightedFailover { .. })
+        && !expected(&failed.error)
+}
+
 pub(super) fn expected(error: &FallbackError) -> bool {
     match error {
         FallbackError::Provider(failure) => provider_error(&failure.error),
@@ -206,16 +213,16 @@ pub(super) fn expected(error: &FallbackError) -> bool {
 
 // A nested retry may have used targets from the carried attempt set.
 pub(super) fn ordinary(
-    successors: &mut Successors,
+    successors: &Successors,
     failed: &FailedHop<'_>,
     walk: &Walk<'_, '_>,
 ) -> Targets {
-    let chains = Arc::clone(&successors.source.chains);
+    let chains = &successors.source.chains;
     if chains.client_format {
         return Arc::clone(&successors.client_targets);
     }
     let metadata = request_metadata(failed.request);
     let lookup = fallback_lookup_groups(&metadata, failed.group.as_deref());
-    let resolved = Successors::resolved(&chains, &lookup, walk);
-    successors.shared(&resolved.ordinary)
+    let resolved = Successors::resolved(chains, &lookup, walk);
+    resolved.ordinary.targets()
 }
