@@ -590,6 +590,7 @@ const MODEL_RATES: &str = r#"{"model_info":{"input_cost_per_token":1,"output_cos
 #[case::input_only(r#"{"input_cost_per_token":0.1,"base_model":"gpt-4o-mini"}"#, 175, 6)]
 #[case::output_only(r#"{"output_cost_per_token":0.2}"#, 175, 6)]
 #[case::info(MODEL_RATES, 175, 6)]
+#[case::reported(r#"{"mock_response":[{"object":"chat.completion.chunk","id":"sample","model":"gpt-4o-mini","created":4,"choices":[{"index":0,"delta":{"content":"litellm.RateLimitError"}}]}]}"#, 105, 7)]
 #[case::base_model(r#"{"base_model":"gpt-4o-mini"}"#, 105, 7)]
 #[case::info_base_model(r#"{"model_info":{"base_model":"gpt-4o-mini"}}"#, 105, 7)]
 #[case::custom(r#"{"input_cost_per_token":0.1,"output_cost_per_token":0.2}"#, 56, 1)]

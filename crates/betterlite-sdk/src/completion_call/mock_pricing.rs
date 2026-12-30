@@ -53,16 +53,15 @@ fn billed_entries(
         }
         // model_info rates mark custom pricing, but only the call's own pair registers over the deployment entry
         custom |= deployment.keys().any(|key| key != "litellm_provider");
-        deployment.extend(pricing.registered_pricing(&id));
+        update_dictionary(&mut deployment, &pricing.deployment_pricing(&id));
         // _cost_map_entry_prices_anything counts these and any per-token rate as a priced deployment entry
         let other = |name: &str| matches!(name, "input_cost_per_query" | "tiered_pricing");
         let rated = |name: &str| name.contains("cost_per") && name.contains("token");
         let priced = |name: &str| TIMED_RATES.contains(&name) || other(name) || rated(name);
-        if custom
-            && deployment
-                .iter()
-                .any(|(name, value)| priced(name.as_str()) && !matches!(value, Json::Null))
-        {
+        let mut present = deployment
+            .iter()
+            .filter(|(_, value)| !matches!(value, Json::Null));
+        if custom && present.any(|(name, _)| priced(name.as_str())) {
             fill_missing_rates(&mut deployment);
             registered = deployment;
         }
@@ -113,7 +112,8 @@ pub(super) async fn bill_usage(
     let opening = history.first();
     let reported = opening.and_then(|chunk| reported_model(call, chunk, custom));
     if let Some(name) = &reported {
-        registered = pricing.registered_pricing(&format!("{provider}/{name}"));
+        let bare = name.strip_prefix(&format!("{provider}/")).unwrap_or(name);
+        registered = pricing.registered_pricing(&format!("{provider}/{bare}"));
     }
     let (tiers, applied) = applied_rates(&request, &registered);
     let search = get_web_search_options(&call.call.non_default_params);

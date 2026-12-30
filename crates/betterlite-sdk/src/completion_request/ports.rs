@@ -129,6 +129,9 @@ pub trait PricingRegistration: Sync {
         &self,
         request: &CustomPricingRequest<'_>,
     ) -> Result<(), PricingFailure>;
+    fn deployment_pricing(&self, id: &str) -> JsonObject {
+        self.registered_pricing(id)
+    }
     // the entry earlier registrations left under a cost map key, which a mock stream bills with
     #[cfg_attr(test, mutants::skip)]
     fn registered_pricing(&self, _key: &str) -> JsonObject {
@@ -157,14 +160,15 @@ impl PricingRegistration for RetainedPricing {
         let key = router_deployment_id(request.kwargs)?.unwrap_or_else(shared);
         let size =
             |value: &JsonObject| serde_json::to_vec(value).map_or(usize::MAX, |text| text.len());
-        let limit = MAX_REGISTERED_BYTES;
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         if entries.len() >= MAX_REGISTERED_PRICES && !entries.contains_key(&key) {
             let limit = MAX_REGISTERED_PRICES;
             return Err(PricingFailure::Full { limit });
         }
-        let mut merged = entries.get(&key).cloned().unwrap_or_default();
-        let before = size(&merged);
+        let limit = MAX_REGISTERED_BYTES;
+        let previous = entries.get(&key);
+        let before = previous.map_or(0, size);
+        let mut merged = previous.cloned().unwrap_or_default();
         update_dictionary(&mut merged, &entry);
         let retained = self.bytes.load(Ordering::Relaxed).saturating_sub(before);
         let total = retained.saturating_add(size(&merged));

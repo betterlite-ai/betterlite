@@ -24,7 +24,7 @@ use betterlite_core::mock;
 use betterlite_core::operation::chat::ChatCall;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
-use betterlite_openai::chat::MockSettings;
+use betterlite_openai::chat::{MockSettings, response::ChatResponse};
 use betterlite_redact::secret::Redactor;
 use betterlite_streaming::provider_chunk_decode::wrapper::{StreamSetup, StreamWrapper};
 use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
@@ -136,19 +136,24 @@ impl CompletionTarget<'_> {
         if call.call.stream
             && let mock::chat::ChatAnswer::Content(content) = mock::chat::answer(&plan)?
         {
-            return text_stream(content, plan.choice_count, &call.call.model, &id, created);
+            let spec = mock::stream::StreamSpec {
+                content,
+                choice_count: plan.choice_count,
+                model: &call.call.model,
+                id: &id,
+                created,
+            };
+            let chunks: Vec<_> = mock::stream::chunks(&spec).collect();
+            return Ok(CallOutcome::ChatStream(ChatStream {
+                model_response: serde_json::from_value(serde_json::to_value(&chunks)?)?,
+                json_mode: false,
+                converted_from_mock: true,
+                additional_headers: AdditionalHeaders::new(),
+            }));
         }
-        let mut response =
-            mock::chat::response(&plan, self.mock.usage, &call.call.model, &id, created)?
-                .with_reasoning(finished.reasoning);
-        if let Some(cost) = finished.cost {
-            response
-                .usage
-                .passthrough
-                .insert("cost".to_owned(), serde_json::to_value(ReportedCost(cost))?);
-        }
-        let encoded = serde_json::to_value(&response)?;
-        Ok(CallOutcome::Response(serde_json::from_value(encoded)?))
+        let response =
+            mock::chat::response(&plan, self.mock.usage, &call.call.model, &id, created)?;
+        finish_object(response, finished)
     }
     fn mock_wrapper(&self, request: &PreparedCall) -> Result<StreamWrapper, CompletionCallError> {
         let created = self.clock.now().timestamp();
@@ -262,27 +267,19 @@ impl CallTarget for CompletionTarget<'_> {
         retry::with_retries(self, request, logging, self.sleeper).await
     }
 }
-fn text_stream(
-    content: &str,
-    choice_count: Option<u32>,
-    model: &str,
-    id: &str,
-    created: u64,
+fn finish_object(
+    response: ChatResponse,
+    fields: request::FinishedMock,
 ) -> Result<CallOutcome, CompletionCallError> {
-    let spec = mock::stream::StreamSpec {
-        content,
-        choice_count,
-        model,
-        id,
-        created,
-    };
-    let chunks: Vec<_> = mock::stream::chunks(&spec).collect();
-    Ok(CallOutcome::ChatStream(ChatStream {
-        model_response: serde_json::from_value(serde_json::to_value(&chunks)?)?,
-        json_mode: false,
-        converted_from_mock: true,
-        additional_headers: AdditionalHeaders::new(),
-    }))
+    let mut reply = response.with_reasoning(fields.reasoning);
+    if let Some(cost) = fields.cost {
+        reply
+            .usage
+            .passthrough
+            .insert("cost".to_owned(), serde_json::to_value(ReportedCost(cost))?);
+    }
+    let encoded = serde_json::to_value(reply)?;
+    Ok(CallOutcome::Response(serde_json::from_value(encoded)?))
 }
 fn optional_kwarg<T>(
     call: &PreparedCall,
