@@ -701,11 +701,22 @@ fn text_plan(args: &str) -> (TextSession, RequestMap) {
     (session, args_map)
 }
 
+#[rstest]
+#[case::before("", r#"{"message":"unavailable","code":503}"#)]
+#[case::after(
+    "hi",
+    r#"{"message":"The server had an error processing your request.","code":"server_error"}"#
+)]
 #[test]
-fn endpoint_text_stream_first_error() {
+fn endpoint_text_stream_first_error(#[case] partial: &str, #[case] error: &str) {
     use betterlite_error::error::ErrorClass;
-    let body = r#"data: {"error":{"message":"unavailable","code":503}}"#;
-    let server = complete_sse(&format!("{body}\n\n"));
+    let mut body = String::new();
+    if !partial.is_empty() {
+        let (delta, _) = RELAY_STREAM.split_once("\n\n").unwrap();
+        body.push_str(&delta.replace(r#""stop""#, "null"));
+        body.push_str("\n\n");
+    }
+    let server = complete_sse(&format!("{body}data: {{\"error\":{error}}}\n\n"));
     let args = arguments(&format!(
         r#"{{"model":"gpt-4o","prompt":"cat","api_key":"sk-test","api_base":"http://{}/v1","stream":true,"_router_text_pricing":{{}}}}"#,
         server.address
@@ -713,13 +724,17 @@ fn endpoint_text_stream_first_error() {
     let GenericOutcome::Stream(mut stream) = dispatch("atext_completion", args).unwrap() else {
         panic!("expected a live chat stream")
     };
+    if !partial.is_empty() {
+        let delivered = get_runtime().block_on(stream.next_chunk()).unwrap();
+        assert!(!delivered.unwrap().is_empty());
+    }
     let failure = get_runtime().block_on(stream.next_chunk()).unwrap_err();
     assert_eq!(failure.class().metadata().status_code, 500);
     let ErrorClass::MidStreamFallback(details) = failure.class() else {
         panic!("expected a stream failure")
     };
-    assert!(details.is_pre_first_chunk);
-    assert!(details.generated_content.is_empty());
+    assert_eq!(details.is_pre_first_chunk, partial.is_empty());
+    assert_eq!(details.generated_content, partial);
     server.finish().unwrap();
 }
 
