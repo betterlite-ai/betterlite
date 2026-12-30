@@ -12,8 +12,8 @@ use crate::completion_request::call::{
     MockCall, ModelListCall, PreparedCall, PreparedCompletion, PreparedTimeout,
     PreparedTimeoutPhases,
 };
-use crate::completion_request::error::PricingFailure;
-use crate::completion_request::ports::MAX_REGISTERED_PRICES;
+use crate::completion_request::error::PricingFailure::{Full, TooLarge};
+use crate::completion_request::ports::{MAX_REGISTERED_BYTES, MAX_REGISTERED_PRICES};
 use crate::completion_request::ports::{PricingRegistration as _, RetainedPricing};
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::mock::chat::Rates;
@@ -306,28 +306,28 @@ const MEDIUM: &str = r#"{"search_context_cost_per_query":{"search_context_size_m
 const SEARCH_LOW: &str = r#"{"web_search_options":{"search_context_size":"low"}}"#;
 const TOOL_LOW: &str = r#"{"tools":[{"type":"function"},{"search_context_size":"low"}]}"#;
 #[rstest]
-#[case::groq("groq/openai/gpt-oss-120b", GROQ_TOOLS, "{}", "{}", "{}", Some(13))]
-#[case::groq_prompt("groq/openai/gpt-oss-120b", GROQ_PROMPT, "{}", "{}", "{}", Some(3))]
-#[case::vertex_maps("vertex_ai/claude-opus-4-5", MAPS, "{}", "{}", "{}", Some(25))]
-#[case::preview_count("gpt-4o-search-preview", GROQ_TOOLS, "{}", "{}", "{}", Some(25))]
-#[case::preview_cited("gpt-4o-search-preview", "", CITED, "{}", "{}", Some(25))]
-#[case::preview_unsearched("gpt-4o-search-preview", "", "{}", "{}", "{}", None)]
-#[case::preview_low("gpt-4o-search-preview", "", CITED, LOW, SEARCH_LOW, Some(400))]
-#[case::preview_tool_low("gpt-4o-search-preview", "", CITED, LOW, TOOL_LOW, Some(400))]
-#[case::preview_high_merged("gpt-4o-search-preview", "", CITED, r#"{"search_context_cost_per_query":{"search_context_size_low":0.4,"search_context_size_medium":0.1}}"#, r#"{"tools":[{"type":"web_search","search_context_size":"high"}]}"#, Some(25))]
-#[case::perplexity("perplexity/sonar", GROQ_TOOLS, "{}", "{}", "{}", None)]
-#[case::perplexity_search("perplexity/sonar", BOTH, "{}", "{}", "{}", Some(10))]
-#[case::xai("xai/grok-4.3", GROQ_TOOLS, "{}", MEDIUM, "{}", None)]
-#[case::grounding_overrides("gemini/gemini-2.5-flash", BOTH, "{}", r#"{"search_context_cost_per_query":{"search_context_size_medium":0.4},"google_maps_grounding_cost_per_query":0.3}"#, SEARCH_LOW, Some(700))]
-#[case::grounding_catalog("gemini/gemini-2.5-flash", BOTH, "{}", "{}", "{}", Some(60))]
+#[case::groq("groq/openai/gpt-oss-120b", GROQ_TOOLS, "{}", ("{}", "{}"), Some(13))]
+#[case::groq_prompt("groq/openai/gpt-oss-120b", GROQ_PROMPT, "{}", ("{}", "{}"), Some(3))]
+#[case::vertex_maps("vertex_ai/claude-opus-4-5", MAPS, "{}", ("{}", "{}"), Some(25))]
+#[case::preview_count("gpt-4o-search-preview", GROQ_TOOLS, "{}", ("{}", "{}"), Some(25))]
+#[case::preview_cited("gpt-4o-search-preview", "", CITED, ("{}", "{}"), Some(25))]
+#[case::preview_unsearched("gpt-4o-search-preview", "", "{}", ("{}", "{}"), None)]
+#[case::preview_low("gpt-4o-search-preview", "", CITED, (LOW, SEARCH_LOW), Some(400))]
+#[case::preview_tool_low("gpt-4o-search-preview", "", CITED, (LOW, TOOL_LOW), Some(400))]
+#[case::preview_high_merged("gpt-4o-search-preview", "", CITED, (r#"{"search_context_cost_per_query":{"search_context_size_low":0.4,"search_context_size_medium":0.1}}"#, r#"{"tools":[{"type":"web_search","search_context_size":"high"}]}"#), Some(25))]
+#[case::perplexity("perplexity/sonar", GROQ_TOOLS, "{}", ("{}", "{}"), None)]
+#[case::perplexity_search("perplexity/sonar", BOTH, "{}", ("{}", "{}"), Some(10))]
+#[case::xai("xai/grok-4.3", GROQ_TOOLS, "{}", (MEDIUM, "{}"), None)]
+#[case::grounding_overrides("gemini/gemini-2.5-flash", BOTH, "{}", (r#"{"search_context_cost_per_query":{"search_context_size_medium":0.4},"google_maps_grounding_cost_per_query":0.3}"#, SEARCH_LOW), Some(700))]
+#[case::grounding_catalog("gemini/gemini-2.5-flash", BOTH, "{}", ("{}", "{}"), Some(60))]
 fn supplied_tool_fees(
     #[case] model: &str,
     #[case] tools: &str,
     #[case] delta: &str,
-    #[case] rates: &str,
-    #[case] search: &str,
+    #[case] given: (&str, &str),
     #[case] cost: Option<i64>,
 ) {
+    let (rates, search) = given;
     let chunk = format!(r#"{{"model":"{model}","choices":[{{"index":0,"delta":{delta}}}]}}"#);
     let first = serde_json::from_str(&chunk).unwrap();
     let mut usage = serde_json::from_str(&format!("{{{tools}}}")).unwrap();
@@ -557,15 +557,19 @@ async fn retained_prices_follow_the_billed_entry(
     assert_eq!(cost, Some(Decimal::new(amount, scale)));
 }
 #[rstest]
-#[case::below_the_limit((MAX_REGISTERED_PRICES.saturating_sub(1), "gpt-4o", true))]
-#[case::new_key_when_full((MAX_REGISTERED_PRICES, "gpt-4o", false))]
-#[case::known_key_when_full((MAX_REGISTERED_PRICES, "filler-0", true))]
+#[case::below_the_limit((MAX_REGISTERED_PRICES.saturating_sub(1), "gpt-4o", 0, true))]
+#[case::new_key_when_full((MAX_REGISTERED_PRICES, "gpt-4o", 0, false))]
+#[case::known_key_when_full((MAX_REGISTERED_PRICES, "filler-0", 0, true))]
+#[case::growth_within_the_bytes((0, "gpt-4o", MAX_REGISTERED_BYTES.saturating_sub(1024), true))]
+#[case::growth_past_the_bytes((0, "gpt-4o", MAX_REGISTERED_BYTES, false))]
 #[tokio::test]
-async fn full_registry_refuses_only_a_new_key(#[case] case: (usize, &str, bool)) {
-    let (filled, model, kept) = case;
+async fn full_registry_refuses_only_a_new_key(#[case] case: (usize, &str, usize, bool)) {
+    let (filled, model, padding, kept) = case;
     let (pricing, kwargs) = (RetainedPricing::default(), request(&format!("{{{PAIR}}}")));
     let fillers = (0..filled).map(|index| (format!("openai/filler-{index}"), JsonObject::new()));
-    pricing.entries.lock().unwrap().extend(fillers);
+    let note = JsonObject::from([(String::from("note"), Json::Text("x".repeat(padding)))]);
+    let grown = (padding > 0).then(|| (format!("openai/{model}"), note));
+    pricing.entries.lock().unwrap().extend(fillers.chain(grown));
     let entry = CustomPricingRequest {
         model,
         custom_llm_provider: "openai",
@@ -573,8 +577,9 @@ async fn full_registry_refuses_only_a_new_key(#[case] case: (usize, &str, bool))
         model_info: None,
     };
     let refused = pricing.register_custom_pricing(&entry).await.err();
-    let full = matches!(refused, Some(PricingFailure::Full { limit: 4096 }));
-    assert_eq!((refused.is_none(), full), (kept, !kept));
+    let full = matches!(&refused, Some(Full { limit: 4096 }));
+    let large = matches!(&refused, Some(TooLarge { limit: 0x0100_0000 }));
+    assert_eq!((refused.is_none(), full || large), (kept, !kept));
     let registered = pricing.registered_pricing(&format!("openai/{model}"));
     assert_eq!(registered.contains_key("input_cost_per_token"), kept);
 }
@@ -656,10 +661,8 @@ async fn usage_rebuilds_the_delta_with_provider(#[values(true, false)] sync: boo
     let model = "anthropic/claude-3-5-sonnet-20241022";
     let mut call = usage_request(r#"[{"index":0,"delta":{"content":"hi"}}]"#);
     call.insert(String::from("model"), Json::Text(model.to_owned()));
-    call.insert(
-        String::from("model_info"),
-        json(r#"{"id":"east","model_response":{"id":"unrelated"}}"#),
-    );
+    let info = json(r#"{"id":"east","model_response":{"id":"unrelated"}}"#);
+    call.insert(String::from("model_info"), info);
     let chunks = mock_chunks(call_mock(&harness, call, sync).await.unwrap());
     assert_eq!(chunks.len(), 3);
     assert_eq!(chunks[0].choices[0].delta.content.as_deref(), Some("hi"));
@@ -687,10 +690,8 @@ async fn stripped_metadata_and_reported_cost_survive() {
     include_usage(&mut call);
     let chunks = mock_chunks(harness.target().call(call, None).await.unwrap());
     assert_eq!(chunks.len(), 3);
-    assert_eq!(
-        chunks[0].provider_specific_fields.as_ref().unwrap()["tag"].as_str(),
-        Some("x")
-    );
+    let fields = chunks[0].provider_specific_fields.as_ref().unwrap();
+    assert_eq!(fields["tag"].as_str(), Some("x"));
     assert_eq!(chunks[0].choices, [StreamChoice::default()]);
     assert!(chunks[0].usage.is_none());
     assert_eq!(chunks[1].choices[0].finish_reason.as_deref(), Some("stop"));
@@ -726,10 +727,8 @@ async fn supplied_reasoning_follows_the_merge_setting() {
     let separate = mock_chunks(harness.target().call(call.clone(), None).await.unwrap());
     let reasoning = &separate[0].choices[0].delta;
     assert_eq!(reasoning.reasoning_content.as_deref(), Some("think"));
-    call.insert(
-        String::from("merge_reasoning_content_in_choices"),
-        Json::Bool(true),
-    );
+    let merge = String::from("merge_reasoning_content_in_choices");
+    call.insert(merge, Json::Bool(true));
     let merged = mock_chunks(harness.target().call(call, None).await.unwrap());
     let delta = &merged[0].choices[0].delta;
     assert_eq!(delta.content.as_deref(), Some("<think>think"));

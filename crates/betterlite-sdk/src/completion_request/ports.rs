@@ -16,6 +16,7 @@ use betterlite_models::resolution::{ResolutionError, ResolvedModel};
 use betterlite_prompts::message_content::Message;
 use secrecy::SecretString;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use thiserror::Error;
 pub struct ProviderLookup<'request> {
@@ -136,10 +137,13 @@ pub trait PricingRegistration: Sync {
 }
 // LiteLLM's model_cost grows without bound, so the retained table refuses a new key past this many
 pub const MAX_REGISTERED_PRICES: usize = 4096;
+// merged nested tables can grow one key at a time, so the compact JSON of every entry together is bounded too
+pub const MAX_REGISTERED_BYTES: usize = 16 * 1024 * 1024;
 // LiteLLM's model_cost outlives a call: a Router call registers under its deployment id, a direct one under provider/model
 #[derive(Debug, Default)]
 pub struct RetainedPricing {
     pub entries: Mutex<BTreeMap<String, JsonObject>>,
+    pub bytes: AtomicUsize,
 }
 #[async_trait]
 impl PricingRegistration for RetainedPricing {
@@ -151,12 +155,27 @@ impl PricingRegistration for RetainedPricing {
         let entry = build_custom_pricing_entry(provider, request.kwargs, request.model_info);
         let shared = || format!("{provider}/{}", request.model);
         let key = router_deployment_id(request.kwargs)?.unwrap_or_else(shared);
+        let size =
+            |value: &JsonObject| serde_json::to_vec(value).map_or(usize::MAX, |text| text.len());
+        let limit = MAX_REGISTERED_BYTES;
+        if size(&entry) > limit {
+            return Err(PricingFailure::TooLarge { limit });
+        }
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         if entries.len() >= MAX_REGISTERED_PRICES && !entries.contains_key(&key) {
             let limit = MAX_REGISTERED_PRICES;
             return Err(PricingFailure::Full { limit });
         }
-        update_dictionary(entries.entry(key).or_default(), &entry);
+        let mut merged = entries.get(&key).cloned().unwrap_or_default();
+        let before = size(&merged);
+        update_dictionary(&mut merged, &entry);
+        let retained = self.bytes.load(Ordering::Relaxed).saturating_sub(before);
+        let total = retained.saturating_add(size(&merged));
+        if total > limit {
+            return Err(PricingFailure::TooLarge { limit });
+        }
+        self.bytes.store(total, Ordering::Relaxed);
+        entries.insert(key, merged);
         Ok(())
     }
     fn registered_pricing(&self, key: &str) -> JsonObject {

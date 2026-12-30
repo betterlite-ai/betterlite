@@ -1,4 +1,6 @@
 use super::error::CompletionCallError;
+use super::request::pricing_tiers;
+use crate::completion_request::error::CompletionRequestError;
 use crate::completion_request::{args::JsonObject, call::MockCall, ports::PricingRegistration};
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::cost::{call_price::usage::UsageView, completion::usage::pricing};
@@ -6,6 +8,7 @@ use betterlite_core::mock::chat::{Rates, assembled_usage as assemble, stream_cos
 use betterlite_logging::fields::usage::parse::usage_from_mapping;
 use betterlite_models::catalog::CatalogEntry as Entry;
 use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::merge::update_dictionary;
 use betterlite_models::price_fields::{PriceFields, nested::SearchContextPricing as Sizes};
 use betterlite_models::request_pricing::entry::{build_custom_pricing_entry, router_deployment_id};
 use betterlite_models::tool_fees::model_info::{Rate, SearchContextRates, ToolModelInfo};
@@ -19,25 +22,12 @@ use betterlite_streaming::stream_chunk_shaping::records::{self, JsonValue, Strea
 use betterlite_streaming::stream_chunk_shaping::usage_totals::calculate_total_usage;
 use betterlite_streaming::stream_usage_assembly::wire::Usage;
 use rust_decimal::Decimal;
-use serde::de::Error as _;
 use serde_json::{Number, from_value, to_value};
 use tokio::task::JoinSet;
 const TIMED_RATES: [&str; 3] = [
     "input_cost_per_second",
     "output_cost_per_second",
     "cost_per_second",
-];
-// LiteLLM's tiered_pricing rows are open dictionaries, so a row keeps only the keys a tier prices with
-const TIER_FIELDS: [&str; 9] = [
-    "input_cost_per_token",
-    "output_cost_per_token",
-    "output_cost_per_reasoning_token",
-    "cache_read_input_token_cost",
-    "cache_creation_input_token_cost",
-    "cache_creation_input_token_cost_above_1hr",
-    "input_cost_per_query",
-    "range",
-    "max_results_range",
 ];
 const TOOL_RATES: [&str; 2] = [
     "search_context_cost_per_query",
@@ -102,17 +92,11 @@ fn applied_rates(request: &JsonObject, registered: &JsonObject) -> (Option<Json>
     let has = |key: &str| request.contains_key(key);
     let pair = has("input_cost_per_token") && has("output_cost_per_token");
     let mut applied = registered.clone();
+    // register_model merges the call's entry one nested key at a time, so a later size keeps the earlier ones
     if pair || TIMED_RATES.into_iter().any(has) {
-        applied.extend(request.clone());
+        update_dictionary(&mut applied, request);
     }
-    let mut tiers = applied.get("tiered_pricing").cloned();
-    if let Some(Json::List(rows)) = &mut tiers {
-        for row in rows {
-            if let Json::Object(fields) = row {
-                fields.retain(|key, _| TIER_FIELDS.contains(&key.as_str()));
-            }
-        }
-    }
+    let tiers = applied.get("tiered_pricing").map(pricing_tiers);
     applied.retain(|key, _| TOOL_RATES.contains(&key.as_str()));
     if let Some(Json::Object(sizes)) = applied.get_mut(TOOL_RATES[0]) {
         sizes.retain(|key, _| SEARCH_SIZES.contains(&key.as_str()));
@@ -133,7 +117,7 @@ pub(super) async fn bill_usage(
     let (request, registered) = billed_entries(call, provider, pricing);
     let (tiers, applied) = applied_rates(&request, &registered);
     let search = get_web_search_options(&call.call.non_default_params);
-    let options = search.map_err(serde_json::Error::custom)?;
+    let options = search.map_err(CompletionRequestError::from)?;
     let base = call.call.base_model.clone();
     let mut jobs = JoinSet::new();
     jobs.spawn_blocking(move || {
@@ -216,17 +200,10 @@ fn tool_charges(
 ) -> Charge<Decimal> {
     let meta = &entry.fields.metadata;
     let name = meta.litellm_provider.as_str();
-    let given = tools.search_context.as_ref();
-    let catalog = entry.prices.search_context.as_ref();
-    // register_model merges a given search table into the catalog's one size at a time
-    let size = |pick: Pick| given.and_then(pick).or_else(|| catalog.and_then(pick));
-    let sizes = Sizes {
-        search_context_size_low: size(|costs| costs.search_context_size_low),
-        search_context_size_medium: size(|costs| costs.search_context_size_medium),
-        search_context_size_high: size(|costs| costs.search_context_size_high),
-    };
-    let rate = |value: Option<Decimal>| value.map_or(Rate::Absent, Rate::Value);
-    let medium = sizes.search_context_size_medium;
+    let sizes = search_sizes(
+        tools.search_context.as_ref(),
+        entry.prices.search_context.as_ref(),
+    );
     let details = usage.prompt_tokens_details.as_ref();
     let search = details.and_then(|data| data.web_search_requests);
     let server = Option::as_ref(&usage.server_tool_use).and_then(|op| op.web_search_requests);
@@ -256,12 +233,34 @@ fn tool_charges(
     let map_queries = details.and_then(|data| data.google_maps_grounding_requests.filter(|_| maps));
     let given_maps = tools.values.other.google_maps_query;
     let maps_rate = given_maps.or(entry.prices.values.other.google_maps_query);
-    let web_price = if generic {
+    let search_price = web_price(name, (generic, google), &sizes, options)?;
+    let maps_price = maps_rate.unwrap_or_else(|| Decimal::new(if per_query { 14 } else { 25 }, 3));
+    let fees = [(web, search_price, google), (map_queries, maps_price, true)];
+    add_fees(amount, fees, per_query)
+}
+// register_model merges a given search table into the catalog's one size at a time
+fn search_sizes(given: Option<&Sizes>, catalog: Option<&Sizes>) -> Sizes {
+    let size = |pick: Pick| given.and_then(pick).or_else(|| catalog.and_then(pick));
+    Sizes {
+        search_context_size_low: size(|costs| costs.search_context_size_low),
+        search_context_size_medium: size(|costs| costs.search_context_size_medium),
+        search_context_size_high: size(|costs| costs.search_context_size_high),
+    }
+}
+// the generic calculator bills the size the call selects, perplexity its low rate, the rest medium
+fn web_price(
+    name: &str,
+    (generic, google): (bool, bool),
+    sizes: &Sizes,
+    options: Option<&Search>,
+) -> Charge<Decimal> {
+    let rate = |value: Option<Decimal>| value.map_or(Rate::Absent, Rate::Value);
+    if generic {
         let info = ToolModelInfo {
             litellm_provider: None,
             search_context: SearchContextRates {
                 low: rate(sizes.search_context_size_low),
-                medium: rate(medium),
+                medium: rate(sizes.search_context_size_medium),
                 high: rate(sizes.search_context_size_high),
             },
             file_search_per_gb_per_day: Rate::Absent,
@@ -271,15 +270,13 @@ fn tool_charges(
             computer_output_per_1k: Rate::Absent,
             code_interpreter_per_session: Rate::Absent,
         };
-        web_search_rate(options, Some(&info)).map_err(|_error| CostError::Overflow)?
-    } else if name == "perplexity" {
-        sizes.search_context_size_low.unwrap_or_default()
-    } else {
-        medium.unwrap_or_else(|| Decimal::new(if google { 35 } else { 0 }, 3))
-    };
-    let maps_price = maps_rate.unwrap_or_else(|| Decimal::new(if per_query { 14 } else { 25 }, 3));
-    let fees = [(web, web_price, google), (map_queries, maps_price, true)];
-    add_fees(amount, fees, per_query)
+        return web_search_rate(options, Some(&info)).map_err(|_error| CostError::Overflow);
+    }
+    if name == "perplexity" {
+        return Ok(sizes.search_context_size_low.unwrap_or_default());
+    }
+    let fallback = Decimal::new(if google { 35 } else { 0 }, 3);
+    Ok(sizes.search_context_size_medium.unwrap_or(fallback))
 }
 // a grounded tool billed per prompt charges at most once
 fn add_fees(

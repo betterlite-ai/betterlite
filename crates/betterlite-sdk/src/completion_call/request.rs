@@ -65,6 +65,29 @@ pub(super) fn validate_mock(request: &RequestMap, bytes: usize) -> Result<(), Co
     }
     Ok(())
 }
+// LiteLLM's tiered_pricing rows are open dictionaries, so a row keeps only the keys a tier prices with
+const TIER_FIELDS: [&str; 9] = [
+    "input_cost_per_token",
+    "output_cost_per_token",
+    "output_cost_per_reasoning_token",
+    "cache_read_input_token_cost",
+    "cache_creation_input_token_cost",
+    "cache_creation_input_token_cost_above_1hr",
+    "input_cost_per_query",
+    "range",
+    "max_results_range",
+];
+pub(super) fn pricing_tiers(tiers: &Json) -> Json {
+    let mut kept = tiers.clone();
+    if let Json::List(rows) = &mut kept {
+        for row in rows {
+            if let Json::Object(fields) = row {
+                fields.retain(|key, _| TIER_FIELDS.contains(&key.as_str()));
+            }
+        }
+    }
+    kept
+}
 pub fn args_to_map(args: &CompletionArgs) -> Result<RequestMap, CompletionCallError> {
     let encoded = serde_json::to_value(args)?;
     let mut map: RequestMap = serde_json::from_value(encoded)?;

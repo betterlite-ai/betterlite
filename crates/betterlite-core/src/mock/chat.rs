@@ -226,11 +226,10 @@ fn content_choices(content: &str, plan: &MockPlan<'_>) -> Result<Vec<MockChatCho
 }
 // ChatCompletionMessageToolCall fills a uuid id and the function type, and a missing argument list is empty
 fn wire_tool_call(call: &MockToolCall) -> ToolCall {
-    let fresh = || Uuid::new_v4().to_string();
-    let id = call.id.clone().unwrap_or_else(fresh);
+    let given = call.id.clone();
     let kind = call.kind.clone().unwrap_or_else(|| "function".to_owned());
     ToolCall {
-        id,
+        id: given.unwrap_or_else(|| Uuid::new_v4().to_string()),
         kind,
         function: FunctionCall {
             name: Some(call.function.name.clone()),
