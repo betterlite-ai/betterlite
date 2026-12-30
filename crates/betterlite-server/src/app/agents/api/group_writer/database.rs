@@ -163,7 +163,8 @@ impl SettingsGroupWriter {
             let row = (&before, staged.litellm_settings);
             let mut live = self.shared.general_settings.state.config.lock().await;
             self.order.install(revision, &mut live, &publication, row);
-            if !bulk && saved.is_ok() {
+            // The turn permit is still held, so showing a bulk list again changes nothing.
+            if saved.is_ok() {
                 self.order.show(revision, &publication, &publication.groups);
             }
         }

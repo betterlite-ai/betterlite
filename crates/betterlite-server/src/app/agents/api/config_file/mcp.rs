@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::extract::{Request, State};
-use axum::http::{Method, StatusCode};
+use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_server_mcp::proxy_config_state::error::ConfigStateError;
@@ -28,7 +28,8 @@ pub(crate) async fn track_publication(
     request: Request,
     next: Next,
 ) -> Response {
-    if request.method() != Method::POST || request.uri().path() != "/v1/mcp/make_public" {
+    // Only the MCP publication reaches open_for_edit, and its other methods answer 405 before the handler.
+    if request.uri().path() != "/v1/mcp/make_public" {
         return next.run(request).await;
     }
     track_edit(&tracker, next.run(request))
