@@ -246,7 +246,7 @@ def check_preliminary_usage(finish: ModelResponseStream) -> None:
     assert initial.completion_tokens_details is None
 
 async def finished_mock(mock: ModelResponseStream) -> ModelResponseStream:
-    result = await acompletion(STREAM_MODEL, PROMPT, stream=True, mock_response=mock)
+    result = await acompletion(STREAM_MODEL, MESSAGES, stream=True, mock_response=mock)
     stream = stream_response(result)
     finish = await anext(stream)
     check_preliminary_usage(finish)

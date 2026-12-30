@@ -54,11 +54,11 @@ async fn target_dispatch_returns_the_finished_response() {
     assert!(!seen[0].stream);
     assert_eq!(seen[0].model.as_deref(), Some("gpt-4o"));
 }
-fn provider_chunks(outcome: CallOutcome) -> Vec<Json> {
+fn stream_chunks(outcome: CallOutcome, from_mock: bool) -> Vec<Json> {
     let CallOutcome::ChatStream(stream) = outcome else {
         panic!("a streaming call answers a chat stream");
     };
-    assert!(!stream.converted_from_mock);
+    assert_eq!(stream.converted_from_mock, from_mock);
     let Json::List(chunks) = stream.model_response else {
         panic!("the stream holds its chunks");
     };
@@ -76,7 +76,7 @@ async fn target_stream_call_returns_the_chat_stream() {
     let text = format!(r#"{{"model":"gpt-4o","messages":[{USER}],"stream":true}}"#);
     let call = request(&text);
     let outcome = target.call(call, None).await.unwrap();
-    let chunks = provider_chunks(outcome);
+    let chunks = stream_chunks(outcome, false);
     assert_eq!(chunks.len(), 2);
     assert!(dig(&chunks[1], &["choices"]).is_some());
     assert!(harness.chat.seen()[0].stream);
@@ -195,13 +195,7 @@ async fn malformed_mock_names_the_argument(#[case] field: &str) {
 async fn target_mock_stream_is_a_chat_stream() {
     let kwargs = request(r#"{"mock_response":"hello"}"#);
     let outcome = Box::pin(run_prepared(streaming_call(), kwargs, true));
-    let CallOutcome::ChatStream(stream) = outcome.await.unwrap() else {
-        panic!("a streaming mock answers a chat stream");
-    };
-    assert!(stream.converted_from_mock);
-    let Json::List(chunks) = &stream.model_response else {
-        panic!("the mock stream holds its chunks");
-    };
+    let chunks = stream_chunks(outcome.await.unwrap(), true);
     assert_eq!(chunks.len(), 2, "five characters in three-character deltas");
 }
 fn supplied_request(chunk: Json) -> RequestMap {
@@ -359,11 +353,7 @@ async fn supplied_stream_keeps_the_delta_and_adds_stop() {
     assert!(harness.chat.seen().is_empty());
 }
 fn mock_chunks(outcome: CallOutcome) -> Vec<StreamChunk> {
-    let CallOutcome::ChatStream(stream) = outcome else {
-        panic!("expected a mock stream");
-    };
-    assert!(stream.converted_from_mock);
-    let encoded = serde_json::to_value(stream.model_response).unwrap();
+    let encoded = serde_json::to_value(stream_chunks(outcome, true)).unwrap();
     let chunks: Vec<StreamChunk> = serde_json::from_value(encoded).unwrap();
     assert!(chunks.iter().all(|chunk| chunk.id == "sample"
         && chunk.created == 1_700_000_000
@@ -556,13 +546,18 @@ async fn register(
     };
     table.register_custom_pricing(&entry).await
 }
-#[tokio::test]
-async fn full_registry_refuses_only_a_new_key() {
-    let (pricing, fields) = (RetainedPricing::default(), request(&format!("{{{PAIR}}}")));
+async fn full_registry(fields: &JsonObject) -> RetainedPricing {
+    let pricing = RetainedPricing::default();
     for index in 0..MAX_REGISTERED_PRICES {
         let key = index.to_string();
-        register(&pricing, &key, &fields).await.unwrap();
+        register(&pricing, &key, fields).await.unwrap();
     }
+    pricing
+}
+#[tokio::test]
+async fn full_registry_refuses_only_a_new_key() {
+    let fields = request(&format!("{{{PAIR}}}"));
+    let pricing = full_registry(&fields).await;
     let refused = register(&pricing, "extra", &fields).await;
     assert!(matches!(refused, Err(Full { limit: 4096 })));
     assert!(pricing.registered_pricing("openai/extra").is_empty());
@@ -589,12 +584,18 @@ async fn retained_bytes_cover_keys_and_nested_updates() {
     let overhead = key.len().saturating_add(empty.len());
     let padding = MAX_REGISTERED_BYTES.saturating_sub(overhead);
     let first = Json::Text("x".repeat(padding));
-    for (name, value) in [("a", first), ("b", json("1")), ("c", json("0"))] {
+    let update = |name: &str, value| {
         let nested = Json::Object(JsonObject::from([(name.to_owned(), value)]));
-        let update = JsonObject::from([(search.to_owned(), nested)]);
-        let result = register(&pricing, "gpt-4o", &update).await;
-        assert_eq!(matches!(result, Err(TooLarge { .. })), name == "c");
-    }
+        JsonObject::from([(search.to_owned(), nested)])
+    };
+    register(&pricing, "gpt-4o", &update("a", first))
+        .await
+        .unwrap();
+    register(&pricing, "gpt-4o", &update("b", json("1")))
+        .await
+        .unwrap();
+    let overflow = register(&pricing, "gpt-4o", &update("c", json("0"))).await;
+    assert!(matches!(overflow, Err(TooLarge { .. })));
     let extra = register(&pricing, "other", &request(r#"{"cost_per_second":1}"#)).await;
     assert!(matches!(extra, Err(TooLarge { .. })));
     let original = Json::Object(pricing.registered_pricing(key));
@@ -664,10 +665,7 @@ async fn mock_without_id_uses_target_ids() {
         r#"{"object":"chat.completion.chunk","choices":[{"delta":{"content":"hi"}}]}"#,
     ));
     let result = harness.target().call(call, None).await.unwrap();
-    let CallOutcome::ChatStream(stream) = result else {
-        panic!("expected a stream");
-    };
-    let encoded = serde_json::to_value(stream.model_response).unwrap();
+    let encoded = serde_json::to_value(stream_chunks(result, true)).unwrap();
     let chunks: Vec<StreamChunk> = serde_json::from_value(encoded).unwrap();
     assert_eq!(chunks.len(), 2);
     assert!(chunks.iter().all(|chunk| chunk.id == "chatcmpl-call-1"));
@@ -974,7 +972,7 @@ async fn target_stream_over_the_body_limit_fails_typed() {
     let prepared = PreparedCompletion::Dispatch(streaming_call());
     let run = Box::pin(fitting.run(prepared, &fitting, false, None));
     let outcome = run.await.unwrap();
-    assert_eq!(provider_chunks(outcome).len(), 1);
+    assert_eq!(stream_chunks(outcome, false).len(), 1);
     let mut over = Harness::new();
     over.chat.streams(&[frame]);
     let room = frame.len().saturating_sub(1);
