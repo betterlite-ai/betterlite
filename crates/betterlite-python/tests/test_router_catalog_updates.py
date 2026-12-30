@@ -3,7 +3,7 @@ import time
 from collections.abc import Iterator
 from contextlib import ExitStack
 from copy import deepcopy
-from typing import Final
+from typing import Final, TypedDict
 
 import litellm
 import pytest
@@ -11,7 +11,7 @@ import test_router_catalog as cases
 from litellm.exceptions import BadRequestError as ReferenceBadRequest
 from litellm.types import router as spec
 from opentelemetry.trace import INVALID_SPAN_CONTEXT, NonRecordingSpan
-from pydantic import AliasPath, BaseModel, Field, JsonValue, TypeAdapter
+from pydantic import BaseModel, Field, JsonValue, TypeAdapter
 from test_model_info import REFERENCE_COST
 from test_router_calls import PROMPT, Answer, hidden
 from test_router_catalog import LATENCY, MODELS, PARAMS, POOL, REFERENCE, AuthBucket, Peer
@@ -31,6 +31,7 @@ Snapshot = tuple[list[JsonValue], set[str], Row]
 routers, red_pair, provider = cases.routers, cases.red_pair, cases.provider
 SPAN: Final = "litellm_parent_otel_span"
 REFERENCE_BAD_REQUEST: Final[type[ReferenceBadRequest]] = ReferenceBadRequest
+REFERENCE_DEPLOYMENT: Final[type[spec.Deployment]] = spec.Deployment
 BAD_ARGS: Final[dict[str, JsonValue]] = {"confidence_threshold_low": 0.8}
 LISTS: Final = ("fallbacks", "context_window_fallbacks")
 CHAIN: Final[list[JsonValue]] = [{"red": ["blue"]}]
@@ -599,8 +600,8 @@ def entry(name: str, *extra: str, model: str = cases.GPT, restricted: bool = Tru
     return {"model_name": name, "litellm_params": {**PARAMS, "model": model},
             "model_info": {ENV: ["development", *extra], **info} if restricted else info}
 
-class ModelId(BaseModel):
-    id: str = Field(validation_alias=AliasPath("model_info", "id"))
+class ModelId(TypedDict):
+    id: str
 
 class Patterns(BaseModel):
     patterns: dict[str, list[Row]]
@@ -685,9 +686,8 @@ class TestMetadata:
             target.set_model_list([Row(model_name="red", model_info={"id": "dev", ENV: [env]},
                 litellm_params={**PARAMS, "aws_session_tags": [{"Key": "env", "Value": env}]})
                 for env in (PROD, "development")])
-        assert len(self.listed("nick")) == 1
         tags = self.indexed("dev")[0].litellm_params.aws_session_tags
-        assert tags == [{"Key": "env", "Value": "development"}]
+        assert (len(self.listed("nick")), tags) == (1, [{"Key": "env", "Value": "development"}])
 
     def test_settings_tag_ids(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("ROUTER_MODEL", cases.MINI)
@@ -764,13 +764,13 @@ class TestMetadata:
         assert JSON_OBJECT.validate_python(row["litellm_params"])["model"] == result
         assert self.router.model_list == before
 
-    @pytest.mark.parametrize("early", ["*", "*-chat"])
+    @pytest.mark.parametrize("early", ["*", "*-chat", "*at*at"])
     @pytest.mark.parametrize("late", ["blue-*", "bl**"])
     def test_pattern_specificity(self, early: str, late: str) -> None:
         self.load(entry(early, id="x"), entry(late, PROD, id="x"), entry(late, "staging", id="x"))
-        tied = (early, late) == ("*-chat", "blue-*")
-        rows = self.listed()
+        tied, rows = (early, late) == ("*-chat", "blue-*"), self.listed()
         assert self.listed("blue-chat") == (rows[:1] if tied else rows[1:])
+        assert self.listed("blue-\n-chat") == rows[1:]
 
     def test_pattern_long_name(self) -> None:
         router, _ = self.load(entry("*a*a*b", id="x"), entry("a*aa", PROD, id="x"))
@@ -862,15 +862,15 @@ class TestMetadata:
         (red,) = self.listed("red")
         submit(pair, self.red)
         assert self.indexed("dev")[0].model_name == "red"
-        assert self.listed("red") == self.listed("nick") == [red, red]
+        assert self.listed() == self.listed("red") * 2 == self.listed("nick") * 2 == [red] * 4
         assert self.router.get_model_names() == ["nick", "nick", "red", "red"]
-        assert self.listed() == [red] * 4
 
     def indexed(self, key: str) -> tuple[Deployment, cases.Dumpable]:
         ours, peer = self.router.get_deployment(key), self.peer.get_deployment(key)
         assert ours is not None
         assert peer is not None
-        assert ours.model_info.id == ModelId.model_validate(peer.model_dump()).id == key
+        info = REFERENCE_DEPLOYMENT.model_validate(peer).model_info.model_dump_json()
+        assert ours.model_info.id == TypeAdapter[ModelId](ModelId).validate_json(info)["id"] == key
         assert ours.model_dump() == peer.model_dump()
         return ours, peer
 
