@@ -1,9 +1,22 @@
+use std::error::Error;
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use betterlite_redis::breaker_metrics::BreakerMetrics;
+use betterlite_redis::cache_primitives::version::parse_major_version;
+use betterlite_redis::list_operations::{RedisListOperations, RedisListOperationsSettings};
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_cache_admin::RedisAdminError;
+use betterlite_redis::redis_cache_admin::RedisCacheAdmin;
+use betterlite_redis::redis_cache_values::{RedisCacheValues, RedisCacheValuesSettings};
+use betterlite_redis::redis_client_reuse::error::InitializationError;
+use betterlite_redis::redis_client_reuse::{
+    breaker_gate::BreakerGate, service_event::ServiceEvent, service_hooks::ServiceHooks,
+    transport::RedisTransport,
+};
+use betterlite_redis::redis_counters::RedisCounters;
+use betterlite_router::redis_failure_policy::{RedisFailurePolicy, gate::PolicyGate};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::text_to_bool;
 use tokio::time::timeout;
@@ -16,6 +29,7 @@ use super::settings::{
     CoordinationGeneralSettings, CoordinationLitellmSettings, CoordinationRedisBlock,
     CoordinationRedisSettings,
 };
+use crate::redis_cache_wiring::build::RedisCacheRequest;
 use crate::redis_cache_wiring::build::RedisCacheWiring;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::{
     BoolOrText, CoordinationRedisParams,
@@ -164,5 +178,82 @@ fn buffer_wanted(flag: Option<&BoolOrText>) -> bool {
         Some(BoolOrText::Bool(value)) => *value,
         Some(BoolOrText::Text(text)) => text_to_bool(text).unwrap_or(false),
         None => false,
+    }
+}
+
+struct AdminHooks(Arc<dyn ServiceHooks>);
+
+impl ServiceHooks for AdminHooks {
+    fn success(&self, event: &ServiceEvent) {
+        self.0.success(event);
+    }
+
+    fn failure(&self, event: &ServiceEvent, error: &(dyn Error + Send + Sync)) {
+        // Resolving the async client precedes the PING service call.
+        if !matches!(error.source(), Some(cause) if cause.is::<InitializationError>()) {
+            self.0.failure(event, error);
+        }
+    }
+}
+
+pub(super) fn assemble(
+    clients: RedisTransport,
+    request: &RedisCacheRequest,
+    wiring: &RedisCacheWiring,
+    list_options: RedisListOperationsSettings,
+) -> RedisCache {
+    let transport = Arc::new(clients);
+    let policy = RedisFailurePolicy::new(wiring.policy, BreakerMetrics::new(None));
+    let gate: Arc<dyn BreakerGate> = Arc::new(PolicyGate::new(policy, Arc::clone(&wiring.clock)));
+    let hooks = Arc::clone(&wiring.hooks);
+    let namespace = request.namespace.clone();
+    let default_ttl = wiring.default_ttl;
+    let redis_major_version =
+        parse_major_version(&list_options.redis_version, wiring.default_major_version);
+    let client = || Arc::clone(&transport);
+    let events = || Arc::clone(&hooks);
+    let breaker = || Arc::clone(&gate);
+    let name = || namespace.clone();
+    let admin = RedisCacheAdmin::new(client(), name(), Arc::new(AdminHooks(events())), breaker());
+    let counters = RedisCounters::new(client(), name(), default_ttl, events(), breaker());
+    let value_options = RedisCacheValuesSettings {
+        namespace: name(),
+        default_ttl: Some(default_ttl),
+        redis_flush_size: request.redis_flush_size,
+    };
+    let values = RedisCacheValues::new(value_options, client(), events(), breaker());
+    let lists = RedisListOperations::new(list_options, client(), events(), breaker());
+    RedisCache {
+        transport,
+        values,
+        counters,
+        admin: Arc::new(admin),
+        lists,
+        namespace,
+        default_ttl,
+        redis_major_version,
+        hooks,
+        gate,
+    }
+}
+
+pub(super) async fn sync_startup_ping(
+    transport: &RedisTransport,
+    hooks: &dyn ServiceHooks,
+    cluster_health: Option<bool>,
+) {
+    let health = match cluster_health {
+        Some(true) => Ok(()),
+        Some(false) => Err(RedisAdminError::StartupConnection),
+        None => transport.sync_startup_ping().await,
+    };
+    if let Err(error) = health {
+        let event = ServiceEvent {
+            call_type: "redis_sync_ping",
+            duration: Duration::ZERO,
+            key: None,
+        };
+        tracing::error!(error = %error, "Error connecting to Sync Redis client");
+        hooks.failure(&event, &error);
     }
 }

@@ -15,7 +15,7 @@ use tokio::time::timeout;
 use tracing::Level;
 
 use super::manager;
-use super::node::{redis_node, stall_startup_pings};
+use super::node::{redis_node, stall_sync_startup_ping};
 use crate::coord_redis_boot::attach::UsageAttach;
 use crate::coord_redis_boot::build::build_usage_redis;
 use crate::coord_redis_boot::init::{AdminPing, init_env_fallback};
@@ -85,13 +85,10 @@ async fn live_startup_hides_the_manager_service_name_on_failed_sentinel_discover
     let diagnostic = "Redis startup connection failed (NoSentinelMaster)";
     assert_eq!(
         failures.0.lock().unwrap().as_slice(),
-        [
-            ("async_ping", diagnostic.to_owned()),
-            ("redis_sync_ping", diagnostic.to_owned()),
-        ]
+        [("redis_sync_ping", diagnostic.to_owned())]
     );
     let errors = messages(&lines, Level::ERROR);
-    assert_eq!(errors.len(), 2);
+    assert_eq!(errors.len(), 1);
     assert!(errors.iter().all(|message| message.contains(diagnostic)));
     assert!(lines.iter().all(|line| !line.message.contains(service)));
 }
@@ -123,16 +120,16 @@ async fn live_sentinel_retry_hides_the_service_from_fallback_and_hooks() {
     .await;
     assert!(cache.is_none());
     assert!(caches.calls().is_empty());
-    assert!(
-        messages(&lines, Level::WARN)
-            .iter()
-            .any(|line| line.contains("not reachable"))
-    );
+    let warnings = messages(&lines, Level::WARN);
+    assert!(warnings.iter().any(|line| line.contains("not reachable")));
     assert!(lines.iter().all(|line| !line.message.contains(service)));
     let events = failures.0.lock().unwrap();
-    assert_eq!(events.len(), 3);
-    assert_eq!(events[2].0, "async_ping");
-    assert!(events[2].1.contains("[REDACTED]"));
+    assert_eq!(events.len(), 2);
+    assert!(
+        events
+            .iter()
+            .any(|(call, message)| *call == "async_ping" && message.contains("[REDACTED]"))
+    );
     assert!(events.iter().all(|(_, message)| !message.contains(service)));
 }
 
@@ -141,6 +138,7 @@ async fn attached_fallback_failures(port: u16) -> Arc<PingFailures> {
         ("REDIS_HOST", "127.0.0.1"),
         ("REDIS_PORT", &port.to_string()),
         ("REDIS_SOCKET_TIMEOUT", "0.3"),
+        ("REDIS_MAX_CONNECTIONS", "2"),
     ]);
     let secrets = live_with_reader(reader, None, Arc::default());
     let (wire, failures) = recording_wiring();
@@ -172,18 +170,17 @@ async fn live_fallback_attaches_when_each_startup_ping_fits_the_response_timeout
 }
 
 #[tokio::test]
-async fn live_timed_out_startup_pings_release_their_sockets_before_fallback() {
+async fn live_fallback_attaches_after_sync_ping_timeout() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let startup = attached_fallback_failures(port);
-    let (failures, ()) = timeout(
+    let (failures, _unanswered) = timeout(
         Duration::from_secs(3),
-        join(startup, stall_startup_pings(&listener)),
+        join(startup, stall_sync_startup_ping(&listener)),
     )
     .await
-    .expect("both startup sockets must close before the fixture answers the fallback PING");
+    .expect("the fallback PING gets its own reply");
     let events = failures.0.lock().unwrap();
-    assert_eq!(events.len(), 2);
-    assert_eq!(events[0].0, "async_ping");
-    assert_eq!(events[1].0, "redis_sync_ping");
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].0, "redis_sync_ping");
 }
