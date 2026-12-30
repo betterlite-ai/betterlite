@@ -152,25 +152,31 @@ fn text_chunks(fields: &RequestMap) -> Vec<StreamChunk> {
 }
 
 #[rstest]
-#[case::chunks(complete_sse(&text_stream_body(TEXT_USAGE, true)), false)]
-#[case::large_error(invalid_text(0x0010_0001), true)]
+#[case::chunks(complete_sse(&text_stream_body(TEXT_USAGE, true)), false, None)]
+#[case::large_error(invalid_text(0x0010_0001), false, Some(400))]
+#[case::async_error(invalid_text(0), true, Some(400))]
 #[tokio::test]
-async fn endpoint_direct_text_stream(#[case] server: Serving, #[case] invalid: bool) {
+async fn endpoint_direct_text_stream(
+    #[case] server: Serving,
+    #[case] asynchronous: bool,
+    #[case] failed: Option<u16>,
+) {
     let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
     let args = format!(
-        r#"{{"arguments":{{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat","api_base":"http://{}/v1","stream":true}},"settings":{{"openai_key":"sk-test"}}}}"#,
+        r#"{{"arguments":{{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat","api_base":"http://{}/v1","stream":true,"acompletion":{asynchronous}}},"settings":{{"openai_key":"sk-test"}}}}"#,
         server.address
     );
     let request = serde_json::from_str(&args).unwrap();
     let answer = direct_text(&session, request).await;
     let upstream = server.finish().unwrap();
-    if invalid {
-        assert!(matches!(answer, Err(error) if error.0.metadata().status_code == 400));
-        return;
-    }
-    let TextAnswer::Chunks { chunks } = answer.unwrap() else {
+    let TextAnswer::Chunks { chunks, error, .. } = answer.unwrap() else {
         panic!("direct stream returned a buffered answer");
     };
+    if failed.is_some() {
+        assert!(chunks.is_empty());
+        assert_eq!(error.unwrap().status_code, failed);
+        return;
+    }
     let last = arguments(chunks.last().unwrap());
     assert!(!last.contains_key("usage"));
     assert!(upstream.head.contains("Bearer sk-test"));

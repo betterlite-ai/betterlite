@@ -1,5 +1,7 @@
+use self::stream::{collect_stream, refused};
 use super::convert::{
-    ConvertError, TextArguments, TextCallWire, chat_messages, completion_request,
+    ConvertError, NativeTextErrorPayload, TextArguments, TextCallWire, chat_messages,
+    completion_request,
 };
 use super::error::{
     CallFacts, CallFailure, Raised, RawSource, convert_failure, provider_failure, raised,
@@ -17,17 +19,15 @@ use betterlite_openai::text_completion_execution::failure::PreparationError;
 use betterlite_openai::text_completion_execution::log::TracingCompletionLog;
 use betterlite_openai::text_completion_execution::request::prepared::PreparedText;
 use betterlite_openai::text_completion_execution::request::{LISTS, check_size};
-use betterlite_openai::text_completion_execution::{CompletionCallAnswer, CompletionSend};
+use betterlite_openai::text_completion_execution::{CompletionCallAnswer, CompletionSend, http};
 use betterlite_openai::text_completion_request::{CompletionPrompt, PromptRefusal};
 use betterlite_openai::text_completion_response::CompletionResponse;
-use betterlite_openai::text_completion_stream::shaped_chunk;
-use betterlite_openai::text_completion_transport::stream::CompletionStream;
-use betterlite_redact::secret::Redactor;
-use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
-use futures_util::StreamExt as _;
 use secrecy::SecretString;
 use serde::Serialize;
 use std::fmt::Display;
+
+mod stream;
+mod tests;
 
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -35,8 +35,12 @@ pub(crate) enum TextAnswer {
     Text {
         response: Box<CompletionResponse>,
     },
+    // the model and provider the synchronous wrapper and its failure carry
     Chunks {
         chunks: Vec<String>,
+        model: String,
+        provider: String,
+        error: Option<Box<NativeTextErrorPayload>>,
     },
     Chat {
         messages: Vec<Json>,
@@ -145,10 +149,15 @@ pub(crate) async fn prepare(
 async fn answer_for(
     session: &TextSession,
     deployment: &ChatDeployment,
-    arguments: TextArguments,
+    mut arguments: TextArguments,
     facts: &CallFacts<'_>,
     routed: bool,
 ) -> Result<TextAnswer, CallFailure> {
+    // text.py marks an atext_completion call, since its iterator maps failures differently
+    let asynchronous = matches!(
+        arguments.extra.shift_remove("acompletion"),
+        Some(Json::Bool(true))
+    );
     // a mock entry answers before any provider runs, and the SDK completion entry on the chat path applies it
     let answered = ["mock_response", "mock_tool_calls", "mock_timeout"]
         .iter()
@@ -175,78 +184,84 @@ async fn answer_for(
         let tag = Some(facts.provider.to_owned());
         raised(Raised::UnsupportedParams, failure.to_string(), model, tag)
     })?;
+    let requested = arguments.model.unwrap_or_default();
     if routed && streamed {
-        let pending = Box::new((deployment.clone(), transport));
-        return Ok(TextAnswer::Pending(pending));
+        let mut selected = deployment.clone();
+        // the router reports a failed stream under the selected deployment's own model
+        selected.litellm_model = requested;
+        return Ok(TextAnswer::Pending(Box::new((selected, transport))));
     }
-    sent_text(session, deployment, transport, facts).await
+    // main.py's sync wrapper names the inner model and provider, its async iterator the caller's model and openai
+    let (model, provider) = match (asynchronous, facts.provider) {
+        (true, _) => (requested, "openai"),
+        (false, "openai") => (format!("text-completion-openai/{}", facts.model), "openai"),
+        (false, provider) => (requested, provider),
+    };
+    let named = CallFacts {
+        model: &model,
+        provider,
+    };
+    sent_text(
+        session,
+        deployment,
+        transport,
+        (facts, &named, asynchronous),
+    )
+    .await
 }
 
 async fn sent_text(
     session: &TextSession,
     deployment: &ChatDeployment,
-    transport: PreparedText,
-    facts: &CallFacts<'_>,
+    mut transport: PreparedText,
+    (facts, named, asynchronous): (&CallFacts<'_>, &CallFacts<'_>, bool),
 ) -> Result<TextAnswer, CallFailure> {
     let redactor = &session.redactor;
     let flag = transport.request.optional_params.get("stream");
+    let streamed = flag.is_some_and(|value| value.as_bool() == Some(true));
     let mut logger = TracingCompletionLog;
-    let answer = session
-        .executor
-        .send(CompletionSend {
+    if !streamed {
+        let call = CompletionSend {
             deployment,
-            streamed: flag.is_some_and(|value| value.as_bool() == Some(true)),
+            streamed,
             request: transport,
             redactor,
             logger: &mut logger,
-        })
-        .await
-        .map_err(|failure| provider_failure(&RawSource::Completion(&failure), facts, redactor))?;
-    match answer {
-        CompletionCallAnswer::Buffered(buffered) => Ok(TextAnswer::Text {
-            response: buffered.response,
-        }),
-        CompletionCallAnswer::Streamed(chunked) => Ok(TextAnswer::Chunks {
-            chunks: collect_stream(chunked.stream, facts, redactor).await?,
-        }),
-    }
-}
-
-// The provider's stream, read to its end: a trailing usage-only chunk moves its usage onto the last chunk LiteLLM can convert.
-async fn collect_stream(
-    mut stream: CompletionStream,
-    facts: &CallFacts<'_>,
-    redactor: &Redactor,
-) -> Result<Vec<String>, CallFailure> {
-    let mut kept: Vec<StreamChunk> = Vec::new();
-    let mut budget = StreamBudget::default();
-    while let Some(item) = stream.next().await {
-        let chunk =
-            item.map_err(|error| provider_failure(&RawSource::Stream(&error), facts, redactor))?;
-        let bytes =
-            serde_json::to_vec(&chunk).map_err(|source| internal_failure(&source, facts))?;
-        budget
-            .charge(bytes.len())
-            .map_err(|limit| internal_failure(&limit, facts))?;
-        if !chunk.choices.is_empty() {
-            kept.push(chunk);
-            continue;
-        }
-        let Some(usage) = chunk.usage else {
-            continue;
         };
-        if let Some(last) = kept.last_mut() {
-            last.usage = Some(usage);
-        }
+        let answer = session.executor.send(call).await.map_err(|failure| {
+            provider_failure(&RawSource::Completion(&failure), facts, redactor)
+        })?;
+        return match answer {
+            CompletionCallAnswer::Buffered(buffered) => Ok(TextAnswer::Text {
+                response: buffered.response,
+            }),
+            CompletionCallAnswer::Streamed(_) => {
+                Err(internal_failure(&"a buffered call streamed", facts))
+            }
+        };
     }
-    let mut chunks = Vec::with_capacity(kept.len());
-    for chunk in kept {
-        let shaped = shaped_chunk(chunk, "").map_err(|source| internal_failure(&source, facts))?;
-        let text =
-            serde_json::to_string(&shaped).map_err(|source| internal_failure(&source, facts))?;
-        chunks.push(text);
-    }
-    Ok(chunks)
+    // the sync and async SDK clients name themselves in a refused keyword and map a failed send apart
+    transport.request.acompletion = asynchronous;
+    let call = CompletionSend {
+        deployment,
+        streamed,
+        request: transport,
+        redactor,
+        logger: &mut logger,
+    };
+    let pending = http::prepare_stream(&session.executor, call)
+        .map_err(|failure| refused(failure, facts, redactor))?;
+    // the SDK client and create() run inside the handler's generator, so they fail on the first read
+    let (chunks, failed) = match pending.await {
+        Ok(stream) => collect_stream(stream, (facts, named), redactor).await?,
+        Err(failure) => (Vec::new(), Some(refused(failure, named, redactor))),
+    };
+    Ok(TextAnswer::Chunks {
+        chunks,
+        model: named.model.to_owned(),
+        provider: named.provider.to_owned(),
+        error: failed.map(|failure| Box::new(NativeTextErrorPayload::from_class(&failure.0))),
+    })
 }
 
 fn internal_failure<Source>(source: &Source, facts: &CallFacts<'_>) -> CallFailure

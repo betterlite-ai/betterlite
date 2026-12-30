@@ -751,5 +751,26 @@ fn prepared_wire(options: &str) -> TextCallWire {
         .unwrap()
 }
 
+#[tokio::test]
+async fn routed_text_error_model() {
+    Python::initialize();
+    let message = "AsyncCompletions.create() failed";
+    let server = complete_sse(&format!(
+        "data: {{\"error\":{{\"message\":\"{message}\"}}}}\n\n"
+    ));
+    let base = format!("http://{}/v1", server.address);
+    let args = r#"{"model":"g","prompt":"cat","stream":true,"max_retries":0}"#;
+    let (_router, result) =
+        run_async_text(endpoint_assembly("together_ai/model", &base), args).await;
+    let payload = text_error_payload(&result.unwrap_err(), message);
+    assert_text_error(&payload, "InternalServerError", 500, "");
+    let text = |key: &str| payload.get(key).and_then(as_text);
+    assert_eq!(text("model"), Some("together_ai/model"));
+    assert_eq!(text("llm_provider"), Some("openai"));
+    let upstream = server.finish().unwrap();
+    let sent = arguments(&upstream.body);
+    assert_eq!(sent.get("model").and_then(as_text), Some("model"));
+}
+
 #[path = "../provider/text_options/tests.rs"]
 mod text;

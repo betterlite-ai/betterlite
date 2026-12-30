@@ -162,7 +162,7 @@ pub(super) async fn open(
     output: Output,
 ) -> Answer {
     let errors = Errors {
-        model: prepared.request.model.clone().unwrap_or_default(),
+        model: deployment.litellm_model.clone(),
         redactor: session.redactor.clone(),
     };
     let lazy = prepared.request.acompletion;
