@@ -550,7 +550,9 @@ async fn a_list_the_config_file_owns_is_refused_as_config_owned() {
         .save_public_groups(&names(&["agent-1", "agent-2"]))
         .await
         .unwrap_err();
-    let GroupWriteError::Save(ConfigStateError::ConfigOwned(detail)) = write_error(&failure) else {
+    // the port carries the ConfigStateError itself, so B4786's error mapping can downcast to it
+    let refusal = failure.source.downcast_ref::<ConfigStateError>();
+    let Some(ConfigStateError::ConfigOwned(detail)) = refusal else {
         panic!("expected a config-owned refusal");
     };
     assert_eq!(detail.keys, names(&["public_agent_groups"]));

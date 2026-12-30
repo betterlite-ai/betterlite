@@ -1,3 +1,4 @@
+use std::error::Error as StdError;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -86,7 +87,7 @@ impl AgentRowLookup for DatabaseAgentRows {
     }
 }
 
-// why a public_agent_groups save failed; ConfigOwned stays its own ConfigStateError inside Save
+// why a public_agent_groups save failed
 #[derive(Debug, Error)]
 pub enum GroupWriteError {
     #[error(transparent)]
@@ -138,9 +139,18 @@ pub(super) fn database_edit(
 #[async_trait]
 impl PublicGroupConfigWriter for SettingsGroupWriter {
     async fn save_public_groups(&self, groups: &[String]) -> Result<(), PortFailure> {
-        self.write(groups).await.map_err(|error| PortFailure {
-            source: Box::new(error),
-        })
+        let Err(error) = self.write(groups).await else {
+            return Ok(());
+        };
+        // a save error stays the ConfigStateError itself, so the route can find ConfigOwned by downcasting
+        let source: Box<dyn StdError + Send + Sync> = match error {
+            GroupWriteError::Save(saved) => Box::new(saved),
+            other @ (GroupWriteError::Settings(_)
+            | GroupWriteError::Read(_)
+            | GroupWriteError::Join(_)
+            | GroupWriteError::NotRun) => Box::new(other),
+        };
+        Err(PortFailure { source })
     }
 }
 
