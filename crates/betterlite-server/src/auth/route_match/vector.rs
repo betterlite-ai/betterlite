@@ -1,6 +1,5 @@
 use axum::body::{Body, to_bytes};
 use axum::extract::Request;
-use axum::http::Method;
 use axum::middleware::Next;
 use axum::response::Response;
 use betterlite_auth::request_ban_catalog::RequestBanCatalog;
@@ -20,6 +19,13 @@ use crate::error_body::denial_response;
 use crate::key_persistence::json::decision_from;
 use crate::state::ServerState;
 
+const FALLBACK_FIELDS: [&str; 4] = [
+    "fallbacks",
+    "context_window_fallbacks",
+    "content_policy_fallbacks",
+    "router_settings_override",
+];
+
 // Auth can see an empty form while the vector handler falls back to the original JSON bytes.
 pub(super) async fn checked(
     request: Request,
@@ -27,9 +33,9 @@ pub(super) async fn checked(
     path: &str,
     server: &ServerState,
 ) -> Response {
-    let search = match (request.method(), path) {
-        (&Method::POST, "/v1/vector_stores" | "/vector_stores") => false,
-        (&Method::POST, candidate) if search_id(candidate).is_some() => true,
+    let search = match (request.method().as_str(), path, search_id(path)) {
+        ("POST", "/v1/vector_stores" | "/vector_stores", None) => false,
+        ("POST", _, Some(_)) => true,
         _ => return next.run(request).await,
     };
     let limit = max_body_bytes(&request);
@@ -43,20 +49,13 @@ pub(super) async fn checked(
         Ok(RequestJson::NonObject(_)) => {}
         Ok(RequestJson::Object(data)) => {
             let fields = data
-                .iter()
-                .map(|(key, value)| (key.clone(), decision_from(value)))
+                .into_iter()
+                .map(|(key, value)| (key, decision_from(&value)))
                 .collect();
             if let Err(error) = scan_object(&server.request_body_safety, &fields) {
                 return denial_response(&error);
             }
-            if !search
-                && let Some(field) = ACCOUNT_FIELDS
-                    .into_iter()
-                    .find(|field| data.contains_key(*field))
-            {
-                return reserved_account(field);
-            }
-            if let Err(response) = nested_accounts(&fields, search) {
+            if let Err(response) = check_accounts(&fields, search) {
                 return *response;
             }
         }
@@ -65,7 +64,10 @@ pub(super) async fn checked(
         .await
 }
 
-fn nested_accounts(fields: &JsonObject, search: bool) -> Result<(), Box<Response>> {
+fn check_accounts(fields: &JsonObject, search: bool) -> Result<(), Box<Response>> {
+    if !search {
+        accounts(fields, search)?;
+    }
     let invalid_metadata =
         |error: SafetyError| Box::new(denial_response(&error.into_proxy_exception()));
     let catalog = RequestBanCatalog::pinned();
@@ -91,12 +93,7 @@ fn nested_accounts(fields: &JsonObject, search: bool) -> Result<(), Box<Response
     {
         accounts(&metadata, search)?;
     }
-    for key in [
-        "fallbacks",
-        "context_window_fallbacks",
-        "content_policy_fallbacks",
-        "router_settings_override",
-    ] {
+    for key in FALLBACK_FIELDS {
         if let Some(value) = fields.get(key) {
             fallback_accounts(value, search)?;
         }
