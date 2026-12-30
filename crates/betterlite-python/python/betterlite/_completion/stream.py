@@ -1,11 +1,9 @@
-from collections.abc import AsyncIterator, Awaitable, Generator, Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Awaitable, Iterator
 from typing import Protocol, TypeAlias
 
 from pydantic import JsonValue
 
 from betterlite._completion.arguments import JSON_OBJECT
-from betterlite._completion.errors import _build_error
 from betterlite._completion.wire import (
     CHUNK,
     WireChoice,
@@ -16,8 +14,7 @@ from betterlite._completion.wire import (
     WireStreamChoice,
     WireUsage,
 )
-from betterlite._native import NativeError, NativeRouterChatStream
-from betterlite.exceptions import MidStreamFallbackError
+from betterlite._native import NativeRouterChatStream
 from betterlite.types.utils import (
     Choices,
     Delta,
@@ -118,32 +115,6 @@ def chunk_from_wire(wire: WireChunk, *, first: bool) -> ModelResponseStream:
     )
 
 
-@contextmanager
-def _stream_errors() -> Generator[None, None, None]:
-    try:
-        yield
-    except NativeError as error:
-        match JSON_OBJECT.validate_json(str(error)):
-            case {"type": "MidStreamFallbackError", "llm_provider": "openai",
-                  "message": str() as msg, "model": str() as model, "status_code": int() as status,
-                  "body": {"generated_content": str() as text, "is_pre_first_chunk": bool() as pre,
-                    "context": {"body_type": str() as kind, "body_param": str() | None as param}}}:
-                original = _build_error({
-                    "type": kind, "message": msg, "llm_provider": "openai", "model": model,
-                    "status_code": status, "body": {"param": param, "code": str(status)},
-                })
-                match original:
-                    case Exception():
-                        raise MidStreamFallbackError(
-                            msg, model, "openai", original,
-                            generated_content=text, is_pre_first_chunk=pre,
-                        ) from error
-                    case BaseException():
-                        raise
-            case dict():
-                raise
-
-
 class CustomStreamWrapper:
     source: ChunkSource
     closed: bool
@@ -185,7 +156,6 @@ class CustomStreamWrapper:
                     pass
         return chunk
 
-    @_stream_errors()
     def __next__(self) -> ModelResponseStream:
         if self.closed:
             raise StopIteration
@@ -202,10 +172,9 @@ class CustomStreamWrapper:
     async def __anext__(self) -> ModelResponseStream:
         if self.closed:
             raise StopAsyncIteration
-        with _stream_errors():
+        text = await self.source.anext_chunk()
+        while self._updated(text):
             text = await self.source.anext_chunk()
-            while self._updated(text):
-                text = await self.source.anext_chunk()
         if text is None:
             raise StopAsyncIteration
         return self._chunk(text)

@@ -1,7 +1,4 @@
-use super::provider::text_stream::{
-    chat::configure,
-    pricing::{Pricing, billing_clock},
-};
+use super::provider::text_stream::{Route, chat::configure};
 use betterlite_streaming::stream_chunk_shaping::records::Usage as TextUsage;
 use rust_decimal::Decimal as TextCost;
 
@@ -41,17 +38,7 @@ async fn text_cost(
     let fields = answer.unwrap();
     let sent = server.finish().unwrap();
     assert!(sent.line.starts_with("POST /v1/completions "));
-    let request = arguments(&sent.body);
-    for key in [
-        "input_cost_per_token",
-        "tiered_pricing",
-        "base_model",
-        "extension",
-        "extra_body",
-        "_router_text_pricing",
-    ] {
-        assert!(!request.contains_key(key), "{key}");
-    }
+    assert_text_options(&arguments(&sent.body));
     assert_text_reply(&fields, TextReply::Chunks(Some(12)), 12);
     let chunks = text_chunks(&fields);
     let report = chunks.last().unwrap().usage.as_ref().unwrap();
@@ -61,6 +48,21 @@ async fn text_cost(
         };
         number.to_string().parse().unwrap()
     })
+}
+
+fn assert_text_options(request: &RequestMap) {
+    for key in [
+        "input_cost_per_token",
+        "output_cost_per_token",
+        "output_cost_per_reasoning_token",
+        "tiered_pricing",
+        "base_model",
+        "extension",
+        "extra_body",
+        "_router_text_pricing",
+    ] {
+        assert!(!request.contains_key(key), "{key}");
+    }
 }
 
 #[tokio::test]
@@ -127,39 +129,9 @@ async fn endpoint_text_stream_provider() {
     assert_eq!(cost, Some(DAVINCI_COST.parse().unwrap()));
 }
 
-#[tokio::test]
-async fn endpoint_text_stream_cache_only() {
-    let cache = r#","cache_read_input_token_cost":0.1"#;
-    let cost = text_cost("", cache, "", "davinci-002", "").await;
-    assert_eq!(cost, Some(INSTRUCT_COST.parse().unwrap()));
-}
-
-#[tokio::test]
-async fn endpoint_text_stream_fireworks() {
-    Python::initialize();
-    let bare = "accounts/fireworks/models/llama-v3p1-8b-instruct";
-    let backend = format!("fireworks_ai/{bare}");
-    let body = text_stream_body(TEXT_USAGE, true).replace(WIRE_INSTRUCT, bare);
-    let server = complete_sse(&body);
-    let router = endpoint_assembly(&backend, &format!("http://{}/v1", server.address));
-    let args = format!(r#"{{"model":"g","prompt":"cat","stream":true{SHOW_USAGE}}}"#);
-    let (_, answer) = run_async_text(router, &args).await;
-    let fields = answer.unwrap();
-    let sent = server.finish().unwrap();
-    assert!(sent.line.starts_with("POST /v1/completions "));
-    assert_eq!(
-        arguments(&sent.body).get("model").and_then(as_text),
-        Some(bare)
-    );
-    assert_text_reply(&fields, TextReply::Chunks(Some(12)), 12);
-    let chunks = text_chunks(&fields);
-    assert_stream_charge(chunks.last().unwrap(), "", "0.0000012");
-}
-
 #[rstest]
 #[case::unmapped(r#","base_model":"unpriced""#, INSTRUCT_COST)]
 #[case::prefer_base(INSTRUCT_BASE, INSTRUCT_COST)]
-#[case::chat_base(r#","base_model":"gpt-4o""#, INSTRUCT_COST)]
 #[tokio::test]
 async fn endpoint_text_stream_base_price(#[case] base: &str, #[case] expected: &str) {
     let cost = text_cost("", "", base, "davinci-002", "").await;
@@ -173,10 +145,6 @@ async fn endpoint_text_stream_base_price(#[case] base: &str, #[case] expected: &
 #[case::in_gap(r#","tiered_pricing":[{"range":[6,10],"input_cost_per_token":0.001,"output_cost_per_token":0.002},{"range":[0,2],"input_cost_per_token":0.1,"output_cost_per_token":0.2}]"#, "0.021")]
 #[case::no_reasoning(r#","tiered_pricing":[{"range":[0,3],"input_cost_per_token":0.001,"output_cost_per_token":0.002}]"#, "0.021")]
 #[case::zero_reasoning(r#","tiered_pricing":[{"range":[0,3],"input_cost_per_token":0.001,"output_cost_per_token":0.002,"output_cost_per_reasoning_token":0}]"#, "0.013")]
-#[case::input_only(
-    r#","tiered_pricing":[{"range":[0,3],"input_cost_per_token":0.001}]"#,
-    "0.003018"
-)]
 #[tokio::test]
 async fn endpoint_text_stream_pricing(#[case] params: &str, #[case] expected: &str) {
     let cost = text_cost(params, DAVINCI_BASE, "", "davinci-002", TEXT_REASONING).await;
@@ -435,20 +403,7 @@ async fn endpoint_text_stream_extra_body() {
 
 #[rstest]
 #[case::drop_body(TEXT_PAIR, DROP_TEXT_EXTRAS, "", "", "1.2")]
-#[case::cache(
-    TEXT_PAIR,
-    "",
-    "",
-    r#","prompt_tokens_details":{"cached_tokens":2}"#,
-    "1.0000025"
-)]
-#[case::tier(
-    r#","tiered_pricing":[{"range":[0,3],"input_cost_per_token":0.001}]"#,
-    "",
-    "",
-    "",
-    "0.00309"
-)]
+#[case::tier(TEXT_TIERS, "", "", TEXT_REASONING, "0.033")]
 #[case::priority("", "", r#","service_tier":"priority""#, "", "0.00016575")]
 #[case::standard(
     "",
@@ -465,17 +420,6 @@ async fn endpoint_text_stream_extra_body() {
     "0.0000975"
 )]
 #[case::requested_priority("", r#","service_tier":"priority""#, "", "", "0.00016575")]
-#[case::text_base("", DAVINCI_BASE, "", "", "0.0000975")]
-#[case::azure_base("", r#","base_model":"azure/gpt-4o-mini""#, "", "", "0.0000975")]
-#[case::missing_prefix("", r#","base_model":"openai/gpt-4o-mini""#, "", "", "0.00000585")]
-#[case::mixed("", r#","base_model":"openai/GPT-4O-MINI""#, "", "", "0.00000585")]
-#[case::fine_tune(
-    "",
-    r#","base_model":"openai/ft:gpt-4o-mini-2024-07-18:org:foo:bar""#,
-    "",
-    "",
-    "0.0000117"
-)]
 #[tokio::test]
 async fn endpoint_text_stream_chat_cost(
     #[case] params: &str,
@@ -574,10 +518,6 @@ async fn endpoint_text_stream_chat_params(
     r#"{"error":{"message":"provider failed","type":"api_error","code":"server_error"}}"#,
     "provider failed"
 )]
-#[case::numeric(
-    r#"{"error":{"message":"provider failed","code":400}}"#,
-    "provider failed"
-)]
 #[case::finish(r#"{"id":"chatcmpl-1","object":"chat.completion.chunk","created":7,"model":"gpt-4o","choices":[{"index":0,"delta":{},"finish_reason":"error"}]}"#, "finish_reason: error")]
 #[case::rate(
     r#"{"error":{"message":"Rate limit reached","param":"max_tokens","code":"over_quota"}}"#,
@@ -602,21 +542,6 @@ async fn endpoint_text_stream_chat_error(#[case] frame: &str, #[case] message: &
         500
     };
     assert_text_error(&payload, "MidStreamFallbackError", status, "");
-    let details = payload.get("body").unwrap();
-    if status == 429 {
-        let cause = object_field(details, "context").unwrap();
-        let kind = object_field(cause, "body_type").and_then(as_text);
-        let param = object_field(cause, "body_param").and_then(as_text);
-        assert_eq!((kind, param), (Some("RateLimitError"), Some("max_tokens")));
-    }
-    assert_eq!(
-        object_field(details, "generated_content").and_then(as_text),
-        Some("hi")
-    );
-    assert_eq!(
-        object_field(details, "is_pre_first_chunk"),
-        Some(&Json::Bool(false))
-    );
     server.finish().unwrap();
     assert_eq!(router.caches.counters.failures_for_minute("first"), 1);
     assert_eq!(router.caches.counters.successes_for_minute("first"), 0);
@@ -624,35 +549,6 @@ async fn endpoint_text_stream_chat_error(#[case] frame: &str, #[case] message: &
         router.caches.counters.read(&endpoint_keys(CHAT_MODEL).tpm),
         None
     );
-}
-
-#[rstest]
-#[case::text(r#""invalid_value""#)]
-#[case::numeric("400")]
-#[case::digits(r#""400""#)]
-#[tokio::test]
-async fn endpoint_text_stream_bad_input(#[case] code: &str) {
-    Python::initialize();
-    let body = format!(
-        r#"data: {{"error":{{"message":"invalid_request_error","type":"invalid_request_error","param":"max_tokens","code":{code}}}}}"#
-    );
-    let server = complete_sse(&format!("{body}\n\n"));
-    let assembly = endpoint_assembly(CHAT_MODEL, &format!("http://{}/v1", server.address));
-    let args = r#"{"model":"g","prompt":"cat","stream":true,"max_retries":0}"#;
-    let (router, answer) = run_async_text(assembly, args).await;
-    let payload = text_error_payload(&answer.unwrap_err(), "invalid_request_error");
-    assert_text_error(&payload, "BadRequestError", 400, "invalid_request_error");
-    let fields = payload.get("body").unwrap();
-    assert_eq!(
-        object_field(fields, "param").and_then(as_text),
-        Some("max_tokens")
-    );
-    assert_eq!(
-        object_field(fields, "code"),
-        Some(&serde_json::from_str::<Json>(code).unwrap())
-    );
-    assert_eq!(router.caches.counters.failures_for_minute("first"), 1);
-    server.finish().unwrap();
 }
 
 #[rstest]
@@ -689,7 +585,7 @@ async fn endpoint_text_stream_dropped(#[case] options: &str) {
 #[test]
 fn endpoint_text_stream_plan(#[case] args: &str, #[case] expected: Option<bool>) {
     let (session, mut request) = text_plan(args);
-    let plan = Pricing::take(&mut request, &session, billing_clock()).unwrap();
+    let plan = Route::take(&mut request, &session).unwrap();
     assert!(!request.contains_key("_router_text_pricing"));
     assert_eq!(plan.map(|pricing| pricing.chat.is_some()), expected);
 }
@@ -702,7 +598,7 @@ fn endpoint_text_stream_bad_price(#[case] value: &str, #[case] field: &str) {
     use betterlite_error::error::class_message;
     let args = format!(r#"{{"_routed_async_text":true,"stream":true,{value}}}"#);
     let (session, mut request) = text_plan(&args);
-    let Err(error) = Pricing::take(&mut request, &session, billing_clock()) else {
+    let Err(error) = Route::take(&mut request, &session) else {
         panic!("invalid pricing field was accepted")
     };
     let problem = error.class();
@@ -748,13 +644,6 @@ fn endpoint_text_stream_first_error() {
     assert!(details.is_pre_first_chunk);
     assert!(details.generated_content.is_empty());
     server.finish().unwrap();
-}
-
-#[tokio::test]
-async fn endpoint_text_stream_off_peak() {
-    let info = r#","off_peak_pricing":{"hours_utc":"00:00-00:00","input_cost_per_token":0.001}"#;
-    let cost = text_cost("", info, "", WIRE_INSTRUCT, "").await;
-    assert_eq!(cost, Some("0.003018".parse().unwrap()));
 }
 
 #[rstest]
@@ -969,9 +858,7 @@ async fn endpoint_text_stream_backed(#[case] options: &str, #[case] expected: bo
     let mut args = arguments(&format!(
         r#"{{"model":"gpt-4o","prompt":"cat","stream":true,"_router_text_pricing":{{}},"api_base":"https://api.openai.com/v1","api_key":"sk-test"{options}}}"#
     ));
-    let plan = Pricing::take(&mut args, &session, billing_clock())
-        .unwrap()
-        .unwrap();
+    let plan = Route::take(&mut args, &session).unwrap().unwrap();
     let mut wire = text_options::prepare(args, &session).await.unwrap();
     wire.arguments.custom_llm_provider = Some("text-completion-openai".to_owned());
     let globals = GlobalCredentials::default();

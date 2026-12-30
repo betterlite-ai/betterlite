@@ -1,6 +1,5 @@
 use std::sync::{Arc, Mutex as StdMutex};
 
-use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_sdk::router_completion::types::{RouterError, RouterStream, SyncChunkStream};
@@ -165,21 +164,7 @@ fn chunk_text(outcome: Result<Option<Json>, RouterError>) -> PyResult<Option<Str
         Ok(None) => return Ok(None),
         Ok(Some(chunk)) => chunk,
         Err(error) => {
-            let mut payload = NativeErrorPayload::from_router_error(&error);
-            if let ErrorClass::MidStreamFallback(details) = error.class
-                && details.context.body_type.is_some()
-            {
-                payload.body = serde_json::to_value(details)
-                    .and_then(serde_json::from_value)
-                    .map_err(|source| ConvertError::Encode { source })?;
-            } else if let Some(Json::Object(fields)) = &mut payload.body
-                && let Some(Json::Text(code)) = fields.get("code")
-                && let Some(raw) = code.strip_prefix("sse:")
-                && let Ok(value) = serde_json::from_str(raw)
-            {
-                fields.insert("code".to_owned(), value);
-            }
-            return Err(native(payload));
+            return Err(native(NativeErrorPayload::from_router_error(&error)));
         }
     };
     serde_json::to_string(&chunk)

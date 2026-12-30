@@ -35,10 +35,11 @@ use std::{cell::Cell, mem, sync::Arc, time::Instant};
 mod assembly;
 pub(in super::super) mod chat;
 mod duration;
-pub(in super::super) mod pricing;
+pub(in super::super) use assembly::Route;
 
 pub(super) struct Output {
-    pub(super) pricing: Option<pricing::Pricing>,
+    pub(super) route: Option<Route>,
+    pub(super) costs: Arc<crate::cost::engine::Engine>,
     pub(super) complete: bool,
     pub(super) late_usage: bool,
     pub(super) prompt: Option<Vec<Message>>,
@@ -183,19 +184,13 @@ pub(super) async fn open(
         exhaustion_pending: false,
         terminal: Cell::default(),
     });
-    let pricing = stream.output.pricing.as_mut();
-    if let Some(policy) = pricing.and_then(|plan| plan.chat.take()) {
+    let route = stream.output.route.as_mut();
+    if let Some(policy) = route.and_then(|plan| plan.chat.take()) {
         return chat::Chat::open(session, deployment, call.request, stream, policy).await;
     }
     let send =
         http::prepare_stream(&session.executor, call).map_err(|error| stream.errors.send(error))?;
-    if lazy {
-        let settings = loads_stream_duration_settings(&session.environment).map_err(internal)?;
-        stream.pending = Some((send, settings.max_streaming_duration_seconds));
-        return Ok(GenericOutcome::Stream(stream));
-    }
-    assembly::open(&mut stream, send).await?;
-    Ok(GenericOutcome::Stream(Box::new(Relay::Text(stream))))
+    assembly::start(session, stream, send).await
 }
 
 pub(crate) struct Live(pub(crate) Box<dyn RouterStream>, pub(crate) Redactor);

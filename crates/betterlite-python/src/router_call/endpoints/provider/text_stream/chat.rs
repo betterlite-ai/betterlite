@@ -1,11 +1,10 @@
 mod mapping;
 use super::super::fields::{http_headers, opt_text, secret_headers, text_at};
 use super::super::{RequestMap, convert, error::upstream, text_options::names};
-use super::{Answer, ChatDeployment, ErrorBody, ErrorClass, Errors, GenericError, GenericOutcome};
+use super::{Answer, ChatDeployment, ErrorClass, Errors, GenericError, GenericOutcome};
 use super::{Json, StreamBudget, assembly, context, loads_stream_duration_settings, object_field};
 use super::{TextCompletionRequest, TextSession, TextStream, internal, mid_stream_failure};
 use betterlite_context::non_default_params::filters;
-use betterlite_error::openai::sdk_body;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::stream::BodyStream;
 use betterlite_logging::datadog_llm_obs::values::as_text;
@@ -20,8 +19,6 @@ use betterlite_openai::{openai_base_config::Object, stream::SseParser};
 use betterlite_prompts::message_content::Message;
 use betterlite_prompts::message_fields::system_prompt::add_system_prompt_to_messages;
 use betterlite_provider::api::chat_params::ChatParams;
-use betterlite_router::chat_stream_fallback::ports::StreamFailure;
-use betterlite_sdk::call_wrapper::error::class_name;
 use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
 use betterlite_streaming::provider_chunk_decode::wrapper::{StreamSetup, StreamWrapper};
 use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
@@ -130,43 +127,34 @@ fn outbound(
     };
     let transformed = content.transform(Mode::Sync).map_err(internal)?;
     let mut body: Object = convert(&transformed.to_body().map_err(internal)?)?;
-    let pairs: Option<Vec<_>> = convert(&body.remove("extra_headers"))?;
-    let mut headers = secret_headers(pairs.unwrap_or_default().into_iter().collect());
-    let credential = deployment.credential();
-    let auth = credential.ok_or_else(|| internal(ChatError::MissingApiKey))?;
-    headers.entry("Authorization".to_owned()).or_insert(auth);
-    let organization = request.organization;
-    if let Some(org) = organization.or_else(|| deployment.organization.clone()) {
-        let entry = headers.entry("OpenAI-Organization".to_owned());
-        entry.or_insert_with(|| SecretString::from(org));
-    }
+    let headers = request_headers(&mut body, deployment, request.organization)?;
     if let Some(extra) = body.remove("extra_body") {
         body.extend(convert::<Object, _>(&extra)?);
     }
     Ok(OutboundRequest {
         method: Method::POST,
         url: deployment.endpoint.clone(),
-        headers: http_headers(headers)?,
+        headers,
         body: RequestBody::Json(serde_json::to_vec(&body).map_err(internal)?),
         deadline: deployment.timeout,
         query: Vec::new(),
     })
 }
-fn error_body(raw: &mut JsonValue) -> Option<ErrorBody> {
-    if let JsonValue::Object(fields) = raw
-        && let Some(code) = fields.get_mut("code")
-    {
-        *code = JsonValue::String(format!("sse:{}", serde_json::to_string(code).ok()?));
+fn request_headers(
+    body: &mut Object,
+    deployment: &ChatDeployment,
+    organization: Option<String>,
+) -> Checked<http::HeaderMap> {
+    let pairs: Option<Vec<_>> = convert(&body.remove("extra_headers"))?;
+    let mut headers = secret_headers(pairs.unwrap_or_default().into_iter().collect());
+    let credential = deployment.credential();
+    let auth = credential.ok_or_else(|| internal(ChatError::MissingApiKey))?;
+    headers.entry("Authorization".to_owned()).or_insert(auth);
+    if let Some(org) = organization.or_else(|| deployment.organization.clone()) {
+        let entry = headers.entry("OpenAI-Organization".to_owned());
+        entry.or_insert_with(|| SecretString::from(org));
     }
-    convert(raw).ok()
-}
-fn failure(mut caught: StreamFailure) -> GenericError {
-    let pair = (&mut caught.class, caught.original);
-    if let (ErrorClass::MidStreamFallback(info), Some(cause)) = pair {
-        info.context.body_type = Some(class_name(&cause).to_owned());
-        info.context.body_param = sdk_body(&cause).and_then(|fields| fields.param);
-    }
-    GenericError::from(caught.class)
+    http_headers(headers)
 }
 pub(super) struct Chat {
     bytes: Option<BodyStream>,
@@ -174,6 +162,24 @@ pub(super) struct Chat {
     events: VecDeque<Vec<u8>>,
     wrapper: StreamWrapper,
     budget: StreamBudget,
+}
+fn wrapper(model: String, stream_options: Option<StreamOptions>) -> StreamWrapper {
+    let setup = StreamSetup {
+        model,
+        stream_options,
+        merge_reasoning_in_choices: false,
+        is_function_call: false,
+        base_hidden_params: JsonObject::new(),
+        repeated_chunk_limit: 100,
+        now: system_instant,
+        next_id: Uuid::new_v4,
+    };
+    StreamWrapper::new("openai", setup)
+}
+fn remember_content(stream: &mut StreamWrapper, chunk: &Chunk) {
+    let choice = chunk.choices.first();
+    let content = choice.and_then(|row| row.delta.content.as_deref());
+    stream.decode.complete_response.extend(content);
 }
 impl Chat {
     pub(super) async fn open(
@@ -198,21 +204,11 @@ impl Chat {
             return Err(upstream(&error, &model, &session.redactor));
         }
         stream.duration = limit.map(|seconds| (Instant::now(), seconds));
-        let setup = StreamSetup {
-            model,
-            stream_options,
-            merge_reasoning_in_choices: false,
-            is_function_call: false,
-            base_hidden_params: JsonObject::new(),
-            repeated_chunk_limit: 100,
-            now: system_instant,
-            next_id: Uuid::new_v4,
-        };
         stream.pump = Some(assembly::Pump::Chat(Box::new(Self {
             bytes: Some(response.body_stream()),
             parser: SseParser::default(),
             events: VecDeque::new(),
-            wrapper: StreamWrapper::new("openai", setup),
+            wrapper: wrapper(model, stream_options),
             budget: StreamBudget::default(),
         })));
         Ok(GenericOutcome::Stream(stream))
@@ -223,7 +219,7 @@ impl Chat {
             let class = errors.classify(message, None, body);
             let partial = state.decode.complete_response.clone();
             let caught = mid_stream_failure(class, partial, first, &errors.model, Some("openai"));
-            failure(caught)
+            GenericError::from(caught.class)
         };
         while let Some(bytes) = &mut self.bytes {
             if self.events.is_empty()
@@ -240,19 +236,17 @@ impl Chat {
                 break;
             };
             self.budget.charge(payload.len()).map_err(internal)?;
-            let mut fields = serde_json::from_slice::<JsonObject>(&payload)
+            let fields = serde_json::from_slice::<JsonObject>(&payload)
                 .map_err(|error| fail(error.to_string(), None, stream))?;
-            if let Some(raw) = fields.get_mut("error")
+            if let Some(raw) = fields.get("error")
                 && let Some((message, _)) = extract_error_from_chunk(&convert(raw)?)
             {
-                return Err(fail(message, error_body(raw), stream));
+                return Err(fail(message, convert(raw).ok(), stream));
             }
             let chunk = ProviderChunk::Json(Box::new(JsonValue::Object(fields)));
             let shaped = stream.push(&chunk);
             if let Some(item) = shaped.map_err(|error| fail(error.to_string(), None, stream))? {
-                let choice = item.choices.first();
-                let content = choice.and_then(|row| row.delta.content.as_deref());
-                stream.decode.complete_response.extend(content);
+                remember_content(stream, &item);
                 return Ok(Some(item));
             }
         }

@@ -1,5 +1,5 @@
 use super::error::provider_status;
-use super::text_stream::pricing::{Pricing, billing_clock};
+use super::text_stream::Route;
 use super::{
     Answer, Executor, GenericCallExecutor, GenericError, GenericOutcome, GenericRequest, Json,
     RequestMap, SessionState, async_trait,
@@ -12,6 +12,8 @@ use super::{
     response_usage::ResponseTokens,
 };
 use super::{RouteMetadata, RuntimeApiBase, media, text_options, text_reply, text_stream};
+use crate::cost::engine::Engine;
+use crate::cost::settings::{Settings, SettingsWire};
 use crate::embeddings::{
     convert::{EmbeddingArguments, EmbeddingCallWire, EmbeddingSettingsWire},
     response::routed_answer,
@@ -30,6 +32,7 @@ use betterlite_core::api::responses_create::bridge::Created;
 use betterlite_core::api::responses_stream_driver::synthetic::CHUNK_SIZE;
 use betterlite_models::call_helpers::headers::{HeaderSource, process_response_headers};
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
+use betterlite_models::source::CatalogSnapshot;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_openai::files::error::StatusError;
 use betterlite_sdk::router_container::{
@@ -42,10 +45,16 @@ use betterlite_sdk::router_container::{
 use std::{sync::Arc, time::Duration};
 pub(super) struct Resources {
     text: TextSession,
+    costs: Arc<Engine>,
     embeddings: EmbeddingSession,
     images: ImageSession,
     batches: Batches,
     tokens: Arc<ResponseTokens>,
+}
+pub(super) fn cost_engine(snapshot: Arc<CatalogSnapshot>) -> Result<Arc<Engine>, GenericError> {
+    let settings = Settings::build(SettingsWire::default()).map_err(internal)?;
+    settings.lookup.model_cost.store(snapshot);
+    Ok(Arc::new(Engine { settings }))
 }
 impl Resources {
     pub(super) fn build(settings: &str, state: &SessionState) -> Result<Self, GenericError> {
@@ -61,6 +70,7 @@ impl Resources {
             redactor: state.redactor.clone(),
         };
         Ok(Self {
+            costs: cost_engine(text.model_cost.load())?,
             text,
             embeddings,
             images,
@@ -111,10 +121,10 @@ impl Resources {
     }
     async fn text(&self, mut args: RequestMap, asynchronous: bool) -> Answer {
         let complete_response = text_reply::take_complete_response(&mut args)?;
-        let plan = Pricing::take(&mut args, &self.text, billing_clock())?;
+        let route = Route::take(&mut args, &self.text)?;
         let original_messages = text_options::project_prompt(&mut args)?;
         let mut wire = text_options::prepare(args, &self.text).await?;
-        if plan.as_ref().is_some_and(|pricing| pricing.chat.is_some()) {
+        if route.as_ref().is_some_and(|plan| plan.chat.is_some()) {
             wire.arguments.custom_llm_provider = Some("text-completion-openai".to_owned());
         }
         let globals = GlobalCredentials::default();
@@ -129,7 +139,8 @@ impl Resources {
                 request.acompletion = asynchronous;
                 // Token ID prompts have no text messages for the estimator.
                 let output = text_stream::Output {
-                    pricing: plan,
+                    route,
+                    costs: Arc::clone(&self.costs),
                     late_usage: false,
                     complete: complete_response,
                     prompt: convert(&request.messages).ok().flatten(),
@@ -139,12 +150,10 @@ impl Resources {
             }
             TextAnswer::Chat { messages: fallback } => {
                 let messages = original_messages.unwrap_or(fallback);
+                let complete = Json::Bool(complete_response);
                 let fields = RequestMap::from([
                     ("router_chat_messages".to_owned(), Json::List(messages)),
-                    (
-                        "complete_response".to_owned(),
-                        Json::Bool(complete_response),
-                    ),
+                    ("complete_response".to_owned(), complete),
                 ]);
                 Ok(GenericOutcome::Json(Json::Object(fields)))
             }
