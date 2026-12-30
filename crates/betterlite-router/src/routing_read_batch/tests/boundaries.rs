@@ -945,7 +945,7 @@ async fn zero_reservation_capacity_reads_every_miss() {
     assert_eq!(reread, [Some(record)]);
 }
 
-// a cooldown cache over FakeRedis, loaded with this batch cache size and a ten-second read interval
+// every request lands inside the ten-second read interval, so only the reservation capacity decides whether Redis is read again
 async fn configured_cooldowns(size: &str, clock: &TestClock) -> (FakeRedis, CooldownCache) {
     let capacity = ("DEFAULT_MAX_REDIS_BATCH_CACHE_SIZE", size);
     let interval = ("DEFAULT_COOLDOWN_REDIS_READ_INTERVAL_SECONDS", "10");
@@ -963,7 +963,7 @@ async fn configured_cooldowns(size: &str, clock: &TestClock) -> (FakeRedis, Cool
     (server, cache)
 }
 
-// one request's cooldown read at the given time, through a fresh batch
+// a fresh batch and request per call, so only the tier's reservations carry over between reads
 async fn cooldown_read(
     cache: &CooldownCache,
     clock: &TestClock,
