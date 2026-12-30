@@ -56,7 +56,7 @@ pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
 }
 
 async fn bound_fallback(State(ps): State<Arc<PassThroughState>>, mut request: Request) -> Response {
-    let found = table_route(&ps.registries.routes, &request);
+    let found = configured_route(&ps.registries.routes, &request);
     if matches!(found, Some(RouteMatch::Found { .. })) {
         let read = timeout(CONFIGURED_INTAKE, read_request_body(&mut request)).await;
         if let Some(IntakeDone(done)) = request.extensions().get::<IntakeDone>() {
@@ -111,12 +111,10 @@ pub fn start(_state: &Arc<ServerState>) -> Ready<()> {
     ready(())
 }
 
-pub(crate) fn configured_route(request: &Request) -> Option<RouteMatch> {
-    let server = request.extensions().get::<Arc<ServerState>>()?;
-    table_route(&server.shared.config_sync.pass_through.routes, request)
-}
-
-fn table_route(table: &SharedPassThroughRoutes, request: &Request) -> Option<RouteMatch> {
+pub(crate) fn configured_route(
+    table: &SharedPassThroughRoutes,
+    request: &Request,
+) -> Option<RouteMatch> {
     if request.extensions().get::<MatchedPath>().is_some() {
         return None;
     }

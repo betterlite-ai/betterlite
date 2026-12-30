@@ -97,7 +97,9 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     if let Some(endpoint) = matched.and_then(|path| video::endpoint(path.as_str())) {
         return Box::pin(video::admit(endpoint, mark_admitted(request), next)).await;
     }
-    if let Some(found) = pass_through::configured_route(&request) {
+    let server = request.extensions().get::<Arc<ServerState>>();
+    let table = server.map(|state| &state.shared.config_sync.pass_through.routes);
+    if let Some(found) = table.and_then(|routes| pass_through::configured_route(routes, &request)) {
         return Box::pin(admit_configured(found, request, next, &route)).await;
     }
     if matched.is_none() && route.starts_with("/project/") {
