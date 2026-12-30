@@ -226,8 +226,7 @@ pub(super) async fn chunk_mock(mut api: Wrap, call: &MockCall, raw: &Json, is_as
     if let (Some(last), Some(first)) = (closing, history.first()) {
         creation::stamp_served_service_tier(last, first);
     }
-    let prompt = if hidden { Some(0) } else { call.prompt_tokens };
-    let usage = priced_usage(history, call, prompt).await?;
+    let usage = bill_usage(history, call, hidden, provider).await?;
     let price = usage.as_ref().and_then(|counts| counts.cost.clone());
     if let (true, Some(item), Some(cost)) = (shared, chunks.first_mut(), price) {
         item.hidden_params.insert("response_cost".to_owned(), cost);
@@ -235,12 +234,10 @@ pub(super) async fn chunk_mock(mut api: Wrap, call: &MockCall, raw: &Json, is_as
     if let Some(last) = chunks.last_mut() {
         if hidden {
             let value = serde_json::from_value(serde_json::to_value(&usage)?)?;
-            if let Some(initial) = last.hidden_params.insert("usage".to_owned(), value) {
-                last.hidden_params
-                    .insert("initial_usage".to_owned(), initial);
+            if let Some(old) = last.hidden_params.insert("usage".to_owned(), value) {
+                last.hidden_params.insert("initial_usage".to_owned(), old);
             }
-        }
-        if last.usage.is_some() {
+        } else if last.usage.is_some() {
             last.usage = usage;
         }
     }
@@ -271,12 +268,11 @@ fn supplied_chunk(state: &mut Wrap, raw: JsonValue, provider: &str, is_async: bo
     Ok(visible)
 }
 type Priced = Result<Option<records::Usage>, CompletionCallError>;
-async fn priced_usage(history: Vec<Chunk>, call: &MockCall, prompt: Option<i64>) -> Priced {
+async fn bill_usage(history: Vec<Chunk>, call: &MockCall, hidden: bool, provider: &str) -> Priced {
+    let prompt = if hidden { Some(0) } else { call.prompt_tokens };
     let messages: Vec<_> = serde_json::from_value(serde_json::to_value(&call.call.messages)?)?;
-    let tier: Option<String> = serde_json::from_value(serde_json::to_value(
-        call.call.non_default_params.get("service_tier"),
-    )?)?;
-    let provider = call.call.custom_llm_provider.as_deref().unwrap_or("openai");
+    let requested = call.call.non_default_params.get("service_tier");
+    let tier: Option<String> = serde_json::from_value(serde_json::to_value(requested)?)?;
     let mut rates = build_custom_pricing_entry(provider, &call.call.kwargs, None);
     if let Some(Json::Object(info)) = call.call.kwargs.get("model_info") {
         rates.extend(build_custom_pricing_entry(provider, info, None));

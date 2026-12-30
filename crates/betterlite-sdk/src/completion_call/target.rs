@@ -18,6 +18,7 @@ use async_trait::async_trait;
 use betterlite_config::sections::mock_response::failure::MockError;
 use betterlite_config::sections::mock_response::selection::resolve_mock;
 use betterlite_config::sections::mock_response::{MockResponse, MockToolCall};
+use betterlite_core::api::chat_response_stream_tools::fields::list;
 use betterlite_core::dispatch::Dispatch;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::mock;
@@ -27,7 +28,7 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::chat::MockSettings;
 use betterlite_redact::secret::Redactor;
 use betterlite_streaming::provider_chunk_decode::wrapper::{StreamSetup, StreamWrapper};
-use betterlite_streaming::stream_chunk_shaping::creation::StreamInstant;
+use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
 use futures_util::StreamExt as _;
 use futures_util::stream::FuturesUnordered;
 use serde::de::DeserializeOwned;
@@ -63,9 +64,7 @@ impl CompletionTarget<'_> {
             PreparedCompletion::McpLoop(call) => self.mcp.run(&call, target, acompletion).await,
             PreparedCompletion::Mock(call) if call.call.stream => {
                 let mock = call.call.kwargs.get("mock_response");
-                if let Some(Json::List(items)) = mock
-                    && let [raw @ Json::Object(_)] = items.as_slice()
-                {
+                if let Some([raw @ Json::Object(_)]) = mock.and_then(list) {
                     let wrapper = self.mock_wrapper(&call.call)?;
                     return chunk_mock(wrapper, &call, raw, acompletion).await;
                 }
@@ -170,10 +169,7 @@ impl CompletionTarget<'_> {
             is_function_call: false,
             base_hidden_params: serde_json::from_value(hidden)?,
             repeated_chunk_limit: 1,
-            now: || StreamInstant {
-                seconds: 0,
-                timestamp: 0.0,
-            },
+            now: system_instant,
             next_id: Uuid::nil,
         };
         let mut wrapper = StreamWrapper::new("openai", setup);

@@ -6,6 +6,7 @@ use crate::completion_request::args::CompletionArgs;
 use crate::completion_request::call::{PreparedCall, PreparedTimeout};
 use betterlite_config::sections::mock_response::failure::MockError::TooManyChoices;
 use betterlite_context::call_context::{CallContext, CallInputs};
+use betterlite_core::api::chat_response_stream_tools::fields::{list, object};
 use betterlite_core::cost::{call_price::usage::UsageView, completion::usage::pricing};
 use betterlite_core::dispatch::Dispatch;
 use betterlite_core::mock::chat::{MAX_MOCK_CHOICES, Rates, stream_cost};
@@ -43,19 +44,13 @@ pub(super) fn validate_mock(request: &RequestMap, bytes: usize) -> Result<(), Co
     if matches!(request.get("stream"), Some(Json::Bool(true)))
         && let Some(body @ (Json::Object(_) | Json::List(_))) = request.get("mock_response")
     {
-        let chunk = if let Json::List(items) = body {
-            items.first()
-        } else {
-            Some(body)
-        };
-        if let Some(Json::Object(data)) = chunk
-            && let Some(Json::List(choices)) = data.get("choices")
-        {
-            let count = u32::try_from(choices.len()).unwrap_or(u32::MAX);
-            let limit = MAX_MOCK_CHOICES;
-            if count > limit {
-                return Err(CompletionCallError::from(TooManyChoices { count, limit }));
-            }
+        let chunk = list(body).and_then(<[Json]>::first).unwrap_or(body);
+        let choices = object(chunk).and_then(|data| data.get("choices"));
+        let length = choices.and_then(list).map_or(0, <[Json]>::len);
+        let count = u32::try_from(length).unwrap_or(u32::MAX);
+        let limit = MAX_MOCK_CHOICES;
+        if count > limit {
+            return Err(CompletionCallError::from(TooManyChoices { count, limit }));
         }
         serde_json::to_writer(Vec::new().limit(bytes).writer(), body)
             .map_err(|err| CompletionCallError::MockArgument("mock_response byte limit", err))?;
