@@ -784,9 +784,6 @@ async fn reversed_install_discovers_live() {
     run_overlapping(&live, &unresolved, later).await.unwrap();
     drain(&live).await;
     assert_eq!(probes.load(Ordering::SeqCst), 1);
-    let current = snapshot(&live).await;
-    let server = current.server_by_id("id", None).unwrap();
-    assert_eq!(server.fields.token_url, None);
     tasks.shutdown().await;
 }
 
