@@ -413,7 +413,13 @@ async fn the_kill_switch_falls_back_to_the_registry_without_a_database() {
 #[tokio::test]
 async fn a_make_public_call_is_seen_by_the_next_list() {
     let (fixture, pool) = database().await;
-    let application = gateway("", Some(pool.clone()));
+    let folder = tempdir().unwrap();
+    let file = folder.path().join("proxy.yaml");
+    fs::write(&file, MASTER).await.unwrap();
+    let state = gateway_state("", Some(pool.clone()));
+    // a database without store_model_in_db: LiteLLM rewrites the config file, and so does betterlite
+    point_config(&state, file.clone(), false).await;
+    let application = router(Arc::clone(&state), Router::new(), Router::new());
     let (listed, before) = call(&application, Method::GET, "/v1/agents", None).await;
     assert_eq!(listed, StatusCode::OK);
     assert_eq!(before[0]["litellm_params"]["is_public"], false);
@@ -429,7 +435,13 @@ async fn a_make_public_call_is_seen_by_the_next_list() {
         refused["detail"],
         "Agent with name Agent One already in public agent groups"
     );
+    let saved = config(&fs::read_to_string(&file).await.unwrap(), &[]);
+    assert_eq!(
+        saved.sections.agent_routes.public_agent_groups,
+        Some(names(&["agent-1"]))
+    );
     drop(application);
+    drop(state);
     pool.close();
     fixture.close_async().await.unwrap();
 }
