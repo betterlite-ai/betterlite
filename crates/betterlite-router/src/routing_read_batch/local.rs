@@ -143,19 +143,6 @@ where
         merged
     }
 
-    // _apply_batch_get writes in Redis key order, and a repeated key can become due after its first request position
-    pub fn apply_in(
-        &self,
-        keys: &[RouteKey],
-        local: &[Option<V>],
-        order: &[RouteKey],
-        fetched: &BTreeMap<RouteKey, V>,
-    ) -> Vec<Option<V>> {
-        let merged = merged_values(keys, local, fetched);
-        self.promote_in(order, fetched);
-        merged
-    }
-
     // set_cache for an add: evict first, keep a surviving live key's deadline, otherwise start the TTL now
     pub fn store(&self, key: &RouteKey, value: &V, ttl: f64, now: f64) {
         let entry = LocalEntry {
@@ -168,7 +155,8 @@ where
             .write(key.clone(), entry, now, self.settings.max_entries);
     }
 
-    fn promote_in(&self, order: &[RouteKey], fetched: &BTreeMap<RouteKey, V>) {
+    // _apply_batch_get writes in Redis key order, and a repeated key can become due after its first request position
+    pub(super) fn promote_in(&self, order: &[RouteKey], fetched: &BTreeMap<RouteKey, V>) {
         let mut promoted = IndexMap::new();
         for key in order {
             if let Some(value) = fetched.get(key) {
@@ -213,7 +201,7 @@ where
     Some(entry.value.clone())
 }
 
-fn merged_values<V>(
+pub(super) fn merged_values<V>(
     keys: &[RouteKey],
     local: &[Option<V>],
     fetched: &BTreeMap<RouteKey, V>,

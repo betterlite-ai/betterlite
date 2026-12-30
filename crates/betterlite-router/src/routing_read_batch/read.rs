@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use crate::routing_value_store::RouteKey;
 
-use super::local::{LocalTier, PreparedRead, push_unique};
+use super::local::{LocalTier, PreparedRead, merged_values, push_unique};
 use super::store::{BatchReadStore, ReadWarning};
 use super::{
     PrefetchedUsage, ReadTiers, RoutingPrefetch, RoutingReadBatch, RoutingReadResults,
@@ -226,5 +226,7 @@ where
             fetched.insert(key.clone(), value.clone());
         }
     }
-    tier.apply_in(keys, &prepared.local, &prepared.reservation.due, &fetched)
+    let merged = merged_values(keys, &prepared.local, &fetched);
+    tier.promote_in(&prepared.reservation.due, &fetched);
+    merged
 }
