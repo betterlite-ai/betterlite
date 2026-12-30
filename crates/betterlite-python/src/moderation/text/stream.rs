@@ -2,6 +2,7 @@ use super::{TextAnswer, collect_stream, internal_failure};
 use crate::moderation::convert::NativeTextErrorPayload;
 use crate::moderation::error::{CallFacts, CallFailure, RawSource, provider_failure};
 use crate::moderation::session::TextSession;
+use ::http::HeaderMap;
 use betterlite_config::api::responses_stream_primitives::loads_stream_duration_settings;
 use betterlite_error::error::ErrorClass::{
     BadRequest, ContentPolicyViolation, InternalServer, RateLimit,
@@ -26,7 +27,6 @@ use betterlite_router::chat_stream_fallback::ports::mid_stream_failure;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError::Shape;
 use betterlite_streaming::stream_chunk_shaping::{StreamShapeError, records::StreamChunk};
-use http::HeaderMap;
 use std::time::{Duration, Instant};
 use tokio::time::timeout;
 
