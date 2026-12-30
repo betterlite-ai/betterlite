@@ -10,7 +10,7 @@ use crate::api::responses_mcp_discovery::error::{
     DiscoveryPrepError, ResponsesMcpDiscoveryError as Discovery,
 };
 use crate::api::responses_mcp_dispatch::error::ResponsesMcpDispatchError as Dispatch;
-use crate::api::responses_mcp_dispatch::interception::{DispatchPolicy, adapt};
+use crate::api::responses_mcp_dispatch::interception::{DispatchPolicy, SessionFailure, adapt};
 use crate::api::responses_mcp_execute::error::ExecuteError;
 use betterlite_mcp::allowed_union::UnionError;
 use std::convert::identity;
@@ -19,8 +19,8 @@ use std::iter::successors;
 
 // The scripted core ports use the same failure for all three calls.
 impl<T: McpToolListing> DispatchPolicy<T::Error, T::Error> for T {
-    const CREATE: fn(Self::Error) -> RoundError = |_| RoundError::Session;
-    const FOLLOW: fn(Self::Error) -> RoundError = |_| RoundError::Session;
+    const CREATE: fn(Self::Error) -> RoundError = |_| RoundError::Session(SessionFailure::Answer);
+    const FOLLOW: fn(Self::Error) -> RoundError = Self::CREATE;
     fn listing(_: Self::Error) -> ListingFailure {
         ListingFailure::Caller
     }

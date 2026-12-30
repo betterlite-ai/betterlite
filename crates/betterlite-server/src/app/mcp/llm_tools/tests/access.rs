@@ -14,7 +14,7 @@ use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_core::api::{
     responses_create::error::ListingFailure,
     responses_mcp_discovery::AllowedServersRequest,
-    responses_mcp_dispatch::interception::DispatchPolicy as _,
+    responses_mcp_dispatch::interception::DispatchPolicy,
     responses_mcp_execute::error::ExecuteError,
     responses_mcp_selection::{
         permissions::apply_toolset_permissions, ports::McpServerRegistry as _,
@@ -479,6 +479,44 @@ fn byok_challenge_keeps_details() {
     assert_eq!(source.server_name, "alpha");
     assert_eq!(source.message, "missing credential");
     assert_eq!(source.www_authenticate.as_deref(), Some("Bearer"));
+}
+
+#[test]
+fn session_create_keeps_sources() {
+    use betterlite_core::api::{
+        responses_create_call::error::{AsyncCreateCause, AsyncCreateError},
+        responses_mcp_dispatch::{gateway_ports::GatewayPortError, interception::SessionFailure},
+    };
+    use betterlite_logging::logging_state::LoggingStateError;
+    use betterlite_sdk::mcp_loop::responses_ports::ResponsesMcpPorts as Ports;
+    use std::error::Error as _;
+
+    type Port = GatewayPortError<SessionFailure>;
+    let provider = AsyncCreateError {
+        cause: Box::new(AsyncCreateCause::NullResponse),
+        provider: "openai".to_owned(),
+        model: "mcp-model".to_owned(),
+    };
+    let initial =
+        <Ports as DispatchPolicy<SessionFailure, Port>>::CREATE(SessionFailure::Create(provider));
+    let source = initial.source().unwrap().source().unwrap();
+    let create = source.downcast_ref::<AsyncCreateError>().unwrap();
+    assert_eq!(create.provider, "openai");
+    assert_eq!(create.model, "mcp-model");
+    assert!(matches!(
+        create.cause.as_ref(),
+        AsyncCreateCause::NullResponse
+    ));
+
+    let logging = LoggingStateError::FieldType { field: "model" };
+    let follow = <Ports as DispatchPolicy<SessionFailure, Port>>::FOLLOW(Port::Create(
+        SessionFailure::Logging(logging),
+    ));
+    let logged = follow.source().unwrap().source().unwrap();
+    assert_eq!(
+        logged.downcast_ref::<LoggingStateError>(),
+        Some(&LoggingStateError::FieldType { field: "model" })
+    );
 }
 
 #[test]

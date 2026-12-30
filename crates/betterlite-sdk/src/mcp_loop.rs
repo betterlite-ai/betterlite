@@ -45,10 +45,13 @@ mod transport;
 mod tests;
 
 use self::responses_ports::{ResponsesMcpPorts, ResponsesPortsError as PortError};
-impl<C> DispatchPolicy<C, Port<C>> for ResponsesMcpPorts {
-    const CREATE: fn(C) -> RoundError = |_| RoundError::Session;
+impl<C> DispatchPolicy<C, Port<C>> for ResponsesMcpPorts
+where
+    RoundError: From<C>,
+{
+    const CREATE: fn(C) -> RoundError = RoundError::from;
     const FOLLOW: fn(Port<C>) -> RoundError = |error| match error {
-        Port::Create(_) => RoundError::Session,
+        Port::Create(source) => RoundError::from(source),
         Port::Rewrite(source) => RoundError::Request(FollowUpError::Rewrite(source)),
         Port::UnexpectedAnswer => RoundError::Request(FollowUpError::UnexpectedAnswer),
     };

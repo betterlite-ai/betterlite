@@ -18,6 +18,7 @@ use crate::api::responses_create_http::error::ParamError as HttpParamError;
 use crate::api::responses_mcp_discovery::error::{
     DiscoveryPrepError, ResponsesMcpDiscoveryError as DiscoveryError,
 };
+use crate::api::responses_mcp_dispatch::interception::SessionFailure;
 use crate::api::responses_mcp_dispatch::{adapter::FollowUpError, error::DispatchError};
 use crate::api::responses_mcp_stream_loop::error::LoopError;
 use crate::api::responses_parameters::error::{
@@ -69,7 +70,7 @@ pub enum RoundError {
     #[error("{0}")]
     Search(#[from] InterceptionError),
     #[error("the session create call failed")]
-    Session,
+    Session(#[from] SessionFailure),
 }
 #[derive(Debug, Error)]
 pub enum ListingFailure {

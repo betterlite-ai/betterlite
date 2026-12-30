@@ -12,19 +12,23 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_logging::logging_state::LoggingStateError;
 use betterlite_mcp::tools::schemas::McpTool;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 use betterlite_openai::api::vector_store_records::records::vector::VectorStoreSearchResponse;
+use betterlite_redact::error::RedactionError;
 
 use crate::api::api_boundaries::ApiLimits;
 use crate::api::response_id_traversal::response_id::ResponseRewriteError;
+use crate::api::response_synthetic_events::error::SyntheticEventsError;
 use crate::api::responses_create::bridge::Created;
 use crate::api::responses_create::error::InterceptionError;
 use crate::api::responses_create::error::{InterceptionCause, ListingFailure, RoundError};
 use crate::api::responses_create::interception::{
     CreateInterception, DispatchArgs, FileSearchArgs, Interception, InterceptionResult,
 };
+use crate::api::responses_create_call::error::AsyncCreateError;
 use crate::api::responses_file_search_loop::error::FileSearchLoopError as Search;
 use crate::api::responses_file_search_loop::ports::{
     FollowUpRequest, ResponsesFollowUp, SearchRequest, VectorStoreSearches,
@@ -53,6 +57,31 @@ use crate::api::responses_routes::interception::FILE_SEARCH_ENTRY;
 use self::answer::file_search_answer;
 
 use super::{GatewayCreate, RefetchTools};
+
+// The session adapter owns the native exception type. Keep its causes available to both rounds.
+#[derive(Debug, thiserror::Error)]
+pub enum SessionFailure {
+    #[error("{0}")]
+    Create(#[source] AsyncCreateError),
+    #[error("the responses payload is not valid JSON")]
+    Payload(#[source] serde_json::Error),
+    #[error("the responses request is malformed: {0}")]
+    Request(String),
+    #[error("{0}")]
+    Logging(#[source] LoggingStateError),
+    #[error("{0}")]
+    Rewrite(#[source] ResponseRewriteError),
+    #[error("{0}")]
+    Redaction(#[source] RedactionError),
+    #[error("the responses stream could not be built")]
+    Synthetic(#[source] SyntheticEventsError),
+    #[error("the responses answer is not valid JSON")]
+    Encode(#[source] serde_json::Error),
+    #[error("the gateway create call is malformed: {0}")]
+    Gateway(String),
+    #[error("the call did not return a Responses answer")]
+    Answer,
+}
 
 pub trait DispatchPolicy<C, F>: McpToolListing {
     const CREATE: fn(C) -> RoundError;
