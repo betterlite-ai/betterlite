@@ -127,10 +127,10 @@ impl Deferred {
                     .ok_or(RegistrationError::MissingAdaptiveConfig)?;
                 let configured =
                     AdaptiveRouterConfig::resolve(input).map_err(RegistrationError::from)?;
-                for name in &configured.available_models {
-                    self.preference(name, settings, facts)?;
-                }
+                let names = configured.available_models.iter().map(String::as_str);
+                resolve_preferences(&mut self.preferences, names, settings, facts)?;
                 *slot = Some(configured);
+                Ok(())
             }
             Marker::Complexity(tiers) if tiers.adaptive.adaptive => {
                 let scoring = Scoring::resolve(&tiers.scoring).map_err(RegistrationError::from)?;
@@ -138,38 +138,45 @@ impl Deferred {
                     TierModelValue::Single(name) => slice::from_ref(name),
                     TierModelValue::Pool(models) => models.as_slice(),
                 });
-                for name in names {
-                    self.preference(name, settings, facts)?;
-                }
+                resolve_preferences(
+                    &mut self.preferences,
+                    names.map(String::as_str),
+                    settings,
+                    facts,
+                )
             }
-            Marker::Semantic(_) | Marker::Quality(_) | Marker::Complexity(_) => {}
+            Marker::Semantic(_) | Marker::Quality(_) | Marker::Complexity(_) => Ok(()),
         }
-        Ok(())
     }
+}
 
-    fn preference(
-        &mut self,
-        name: &str,
-        settings: &Settings,
-        facts: &mut CatalogFacts,
-    ) -> Result<(), CatalogError> {
-        let Some((index, model)) = facts
+fn resolve_preferences<'name, Names>(
+    errors: &mut BTreeMap<usize, ConfigError>,
+    names: Names,
+    settings: &Settings,
+    facts: &mut CatalogFacts,
+) -> Result<(), CatalogError>
+where
+    Names: IntoIterator<Item = &'name str>,
+{
+    names.into_iter().try_for_each(|name| {
+        let candidate = facts
             .models
             .iter_mut()
             .enumerate()
-            .find(|(_, model)| model.model_name == name)
-        else {
-            return Ok(());
-        };
-        let declared = checked_row(&mut self.preferences, settings, index)?;
-        if model.preferences.is_none()
-            && let Some(input) = declared.and_then(|row| row.preferences.as_ref())
-        {
-            model.preferences =
-                Some(AdaptiveRouterPreferences::resolve(input).map_err(RegistrationError::from)?);
+            .find(|(_, model)| model.model_name == name);
+        if let Some((index, model)) = candidate {
+            let declared = checked_row(errors, settings, index)?;
+            if model.preferences.is_none() {
+                model.preferences = declared
+                    .and_then(|row| row.preferences.as_ref())
+                    .map(AdaptiveRouterPreferences::resolve)
+                    .transpose()
+                    .map_err(RegistrationError::from)?;
+            }
         }
         Ok(())
-    }
+    })
 }
 
 fn checked_row<'settings>(
