@@ -38,45 +38,53 @@ pub struct Gateway {
     pub urls: UserUrlFetcher<SystemResolver>,
     pub credentials: Arc<CredentialCache>,
 }
-impl Gateway {
+
+// The zone batch timestamps convert in and the display ID each create draws, kept apart from deployment selection.
+pub struct LocalGateway<'gateway, Ids> {
+    pub gateway: &'gateway Gateway,
+    pub local: LocalTimeContext,
+    pub display_ids: Ids,
+}
+
+// Production batch calls run in the system zone and name each create with a fresh UUID v4.
+impl<'gateway> From<&'gateway Gateway> for LocalGateway<'gateway, fn() -> Uuid> {
+    fn from(gateway: &'gateway Gateway) -> Self {
+        Self {
+            gateway,
+            local: LocalTimeContext {
+                zone: TimeZone::system(),
+            },
+            display_ids: Uuid::new_v4,
+        }
+    }
+}
+
+fn single(reply: Reply) -> Result<BatchObject, NativeError> {
+    let Reply::Batch(batch) = reply else {
+        return Err(NativeError::Unsupported);
+    };
+    Ok(*batch)
+}
+
+impl<Ids: Fn() -> Uuid + Send + Sync> LocalGateway<'_, Ids> {
     async fn job(
         &self,
         entry: Deployment,
         job: Job<'_>,
         timeout: Option<Duration>,
     ) -> Result<Reply, NativeError> {
-        let (client, urls) = (&self.fallback.client, &self.urls);
+        let (client, urls) = (&self.gateway.fallback.client, &self.gateway.urls);
         let fetcher = SafeGet { urls, client };
-        let zone = TimeZone::system();
         let services = Services {
             transport: client,
             fetcher: &fetcher,
-            credentials: &self.credentials,
-            local: &LocalTimeContext { zone },
+            credentials: &self.gateway.credentials,
+            local: &self.local,
         };
         Ok(run_batch(&entry, job, timeout, &services).await?)
     }
 
-    async fn single_job(
-        &self,
-        entry: Deployment,
-        job: Job<'_>,
-        timeout: Option<Duration>,
-    ) -> Result<BatchObject, NativeError> {
-        let Reply::Batch(batch) = self.job(entry, job, timeout).await? else {
-            return Err(NativeError::Unsupported);
-        };
-        Ok(*batch)
-    }
-
-    pub async fn list(&self, window: Window, call: List) -> Result<Page, NativeError> {
-        let account = match call.vertex_credentials {
-            Some(ListCredentials::Path(path)) => Some(path),
-            Some(ListCredentials::ServiceAccount(fields)) => Some(serde_json::to_string(&fields)?),
-            None => None,
-        };
-        let base = Some(call.api_base);
-        let entry = Deployment::resolved(base, call.vertex_project, call.vertex_location, account)?;
+    pub async fn page(&self, entry: Deployment, window: &Window) -> Result<Page, NativeError> {
         let (after, limit) = (window.after.as_deref(), window.limit);
         let job = Job::List { after, limit };
         let Reply::Batches(page) = self.job(entry, job, None).await? else {
@@ -91,6 +99,21 @@ impl Gateway {
             next_page_token: Some(page.next_page_token),
             extra: BTreeMap::new(),
         })
+    }
+}
+
+impl Gateway {
+    pub async fn list(&self, window: Window, call: List) -> Result<Page, NativeError> {
+        let account = match call.vertex_credentials {
+            Some(ListCredentials::Path(path)) => Some(path),
+            Some(ListCredentials::ServiceAccount(fields)) => Some(serde_json::to_string(&fields)?),
+            None => None,
+        };
+        let base = Some(call.api_base);
+        let entry = Deployment::resolved(base, call.vertex_project, call.vertex_location, account)?;
+        LocalGateway::<fn() -> Uuid>::from(self)
+            .page(entry, &window)
+            .await
     }
 }
 
@@ -116,10 +139,10 @@ fn create_deployment(input: &ProviderBatchCall) -> Result<Deployment, NativeErro
     Ok(entry)
 }
 
-impl BatchCreateTransport for Gateway {
+impl<Ids: Fn() -> Uuid + Send + Sync> BatchCreateTransport for LocalGateway<'_, Ids> {
     async fn create(&self, call: &Create) -> Result<BatchObject, CreateFailure> {
         let Create::VertexAi(input) = call else {
-            return self.fallback.create(call).await;
+            return self.gateway.fallback.create(call).await;
         };
         let failure = |error: NativeError| CreateFailure::Provider {
             status: error.status(),
@@ -127,17 +150,18 @@ impl BatchCreateTransport for Gateway {
         let entry = create_deployment(input).map_err(failure)?;
         let job = Job::Create {
             request: &input.body,
-            display_id: Uuid::new_v4(),
+            display_id: (self.display_ids)(),
         };
-        self.single_job(entry, job, None).await.map_err(failure)
+        let reply = self.job(entry, job, None).await;
+        reply.and_then(single).map_err(failure)
     }
 }
-impl BatchReadDispatch for Gateway {
+impl<Ids: Fn() -> Uuid + Send + Sync> BatchReadDispatch for LocalGateway<'_, Ids> {
     type Error = ReadFailure;
     async fn retrieve(&self, call: &Read) -> Result<BatchObject, ReadFailure> {
         use VertexReadCredentials::{Path, ServiceAccount};
         let Read::VertexAi(input) = call else {
-            return self.fallback.retrieve(call).await;
+            return self.gateway.fallback.retrieve(call).await;
         };
         let failure = |error: NativeError| ReadFailure::Status {
             status: error.status(),
@@ -155,14 +179,15 @@ impl BatchReadDispatch for Gateway {
         let (project, location) = (input.vertex_project.clone(), input.vertex_location.clone());
         let entry = Deployment::resolved(base, project, location, account).map_err(failure)?;
         let job = Job::Retrieve { batch_id };
-        self.single_job(entry, job, None).await.map_err(failure)
+        let reply = self.job(entry, job, None).await;
+        reply.and_then(single).map_err(failure)
     }
 }
-impl BatchCancelDispatch for Gateway {
+impl<Ids: Fn() -> Uuid + Send + Sync> BatchCancelDispatch for LocalGateway<'_, Ids> {
     type Error = CancelFailure;
     async fn cancel(&self, target: CancelTarget<'_>) -> Result<BatchObject, CancelFailure> {
         let CancelTarget::Vertex(input) = target else {
-            return self.fallback.cancel(target).await;
+            return self.gateway.fallback.cancel(target).await;
         };
         let failure = |error: NativeError| CancelFailure::Status {
             status: error.status(),
@@ -177,8 +202,29 @@ impl BatchCancelDispatch for Gateway {
         let entry = Deployment::resolved(base, project, location, account).map_err(failure)?;
         let job = Job::Cancel { batch_id };
         let timeout = sdk_timeout(input.values.timeout).duration()?;
-        self.single_job(entry, job, Some(timeout))
+        let reply = self.job(entry, job, Some(timeout)).await;
+        reply.and_then(single).map_err(failure)
+    }
+}
+
+impl BatchCreateTransport for Gateway {
+    async fn create(&self, call: &Create) -> Result<BatchObject, CreateFailure> {
+        LocalGateway::<fn() -> Uuid>::from(self).create(call).await
+    }
+}
+impl BatchReadDispatch for Gateway {
+    type Error = ReadFailure;
+    async fn retrieve(&self, call: &Read) -> Result<BatchObject, ReadFailure> {
+        LocalGateway::<fn() -> Uuid>::from(self)
+            .retrieve(call)
             .await
-            .map_err(failure)
+    }
+}
+impl BatchCancelDispatch for Gateway {
+    type Error = CancelFailure;
+    async fn cancel(&self, target: CancelTarget<'_>) -> Result<BatchObject, CancelFailure> {
+        LocalGateway::<fn() -> Uuid>::from(self)
+            .cancel(target)
+            .await
     }
 }
