@@ -201,8 +201,7 @@ class TestCatalog:
         assert router.timeout == router.get_settings()["timeout"] == 0
 
     def reject_lar1(self) -> None:
-        router = self.router
-        before = router.get_settings()
+        before = (router := self.router).get_settings()
         with pytest.raises(ValueError, match="threshold"):
             router.update_settings(routing_strategy="lar1", routing_strategy_args=BAD_ARGS,
                                    timeout=20)
@@ -242,8 +241,7 @@ class TestCatalog:
     def test_settings_missing_timeout(self) -> None:
         del self.router.timeout
         assert "timeout" not in self.router.get_settings()
-        retries = 5
-        self.router.update_settings(num_retries=retries)
+        self.router.update_settings(num_retries=(retries := 5))
         assert "timeout" not in self.router.get_settings()
         assert self.router.get_settings()["num_retries"] == retries
         with pytest.raises(AttributeError):
@@ -582,10 +580,8 @@ def listings(pair: Pair, **changes: JsonValue) -> list[str]:
     if changes:
         for target in pair:
             target.update_settings(**deepcopy(changes))
-    assert pair[0].get_model_list() == pair[1].get_model_list()
-    names = pair[0].get_model_names()
-    assert names == pair[1].get_model_names()
-    return names
+    cases.compare_catalog(*pair)
+    return pair[0].get_model_names()
 
 def test_settings_alias_order(routers: Pair) -> None:
     aliases: Row = {"zeta": "red", "alpha": "red"}
@@ -620,8 +616,7 @@ def test_settings_rejected_timeout(initial: float) -> None:
     assert JSON_OBJECT.validate_json(router.reader.get_settings()) == expected
 
 def test_settings_prefix_write() -> None:
-    router = cases.EarlyReader(timeout=5)
-    router.timeout = 13.5
+    (router := cases.EarlyReader(timeout=5)).timeout = 13.5
     router.tag_routing_prefix = "route:"
     assert router.writes == [[["tag_routing_prefix", "route:"]]]
     expected = {**router.early, "tag_routing_prefix": "route:"}
@@ -888,13 +883,18 @@ class TestMetadata:
         fields: dict[str, JsonValue | tuple[Row]] = {**PARAMS, key: original, **tags}
         params = catalog.LiteLLM_Params.model_validate(fields)
         self.blue["litellm_params"] = params.model_dump(mode="json", exclude_none=True)
-        self.load(self.blue, model_group_alias={"nick": "blue"})
+        pair = self.load(deepcopy(self.blue), self.blue, model_group_alias={"nick": "blue"})
         self.blue["litellm_params"] = params.model_dump(exclude_none=True)
         self.blue["model_info"] = {"id": "other", key: price}
         self.upsert(self.blue, changed=price != original or bool(tags))
         assert self.indexed("other")[0].model_info.model_dump()[key] == price
-        assert self.listed("nick")[0][key] == self.listed()[-1][key] == price
+        assert self.listed("nick")[-1][key] == self.listed()[-1][key] == price
         self.upsert(self.blue, changed=False)
+        if price == original:
+            for target in pair:
+                target.set_model_list(target.get_model_list())
+            self.listed()
+            self.upsert(self.blue, changed=False)
 
     @pytest.mark.parametrize("remove", [False, True])
     def test_settings_env_upsert(self, shadowed: list[Row], *, remove: bool) -> None:
