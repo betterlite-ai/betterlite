@@ -903,6 +903,8 @@ class StreamCall(TypedDict, total=False):
     engine: str
     max_completion_tokens: int
     allowed_openai_params: list[JsonValue]
+    api_base: str
+    api_key: str
 
 NAMES: Final[dict[bool, tuple[str | None, str | None]]] = {
     False: (f"{TEXT_PROVIDER}/{TEXT_MODEL}", "openai"), True: (OPENAI_TEXT, None),
@@ -911,14 +913,11 @@ NAMES: Final[dict[bool, tuple[str | None, str | None]]] = {
 def opened_stream(
     server: TextServer, call: StreamCall, *, asynchronous: bool
 ) -> TextCompletionStreamWrapper:
-    url = server.url
+    call["api_base"] = server.url
+    call["api_key"] = GOOD_KEY
     if asynchronous:
-        outcome = asyncio.run(
-            atext_completion("hi", stream=True, api_base=url, api_key=GOOD_KEY, **call)
-        )
-    else:
-        outcome = text_completion("hi", stream=True, api_base=url, api_key=GOOD_KEY, **call)
-    return STREAM.validate_python(outcome)
+        return STREAM.validate_python(asyncio.run(atext_completion("hi", stream=True, **call)))
+    return STREAM.validate_python(text_completion("hi", stream=True, **call))
 
 def next_chunk(
     stream: TextCompletionStreamWrapper, *, asynchronous: bool
