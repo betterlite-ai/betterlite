@@ -19,8 +19,7 @@ from betterlite._router import calls
 from betterlite._text.stream import TextCompletionStreamWrapper
 from betterlite._text.text import sync_answer, text_from_chat, text_stream
 from betterlite.batches._create_retrieve import LiteLLMBatch
-from betterlite.exceptions._http import Request
-from betterlite.exceptions._openai_base import APIConnectionError, APITimeoutError, OpenAIError
+from betterlite.exceptions._openai_base import moderation_error
 from betterlite.types import utils as u
 from betterlite.types.containers import main as ct
 from betterlite.types.llms.openai import OpenAIFileObject, OpenAIModerationResponse
@@ -251,15 +250,9 @@ class BoundCall:
         except _native.NativeError as exc:
             direct = self.call_type == "moderation" and kwargs.get("model") is None
             if direct and "response_headers" not in (data := calls.FAILURE.validate_json(str(exc))):
-                if (kind := data["type"]) == "AuthenticationError":
-                    raise OpenAIError("Missing credentials for moderation") from exc
-                match data.get("body"):
-                    case {"type": "TypeError"} if "message" in data:
-                        raise TypeError(data["message"]) from exc
-                    case list() | dict() | bool() | float() | str() | int() | None:
-                        if kind in {"Timeout", "APIConnectionError"} and "message" in data:
-                            exception = APITimeoutError if kind == "Timeout" else APIConnectionError
-                            raise exception(request=Request("POST", data["message"])) from exc
+                error = moderation_error(data["type"], data.get("message"), data.get("body"))
+                if error is not None:
+                    raise error from exc
             raise calls.router_error(exc) from exc
         return answer_from(self.call_type, raw, kwargs)
 
