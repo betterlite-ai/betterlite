@@ -6,7 +6,7 @@ use betterlite_core::agents::AgentMakePublicResponse;
 
 use super::AgentAdminState;
 use super::caller::AdminCaller;
-use super::error::{missing_agent, unexpected_failure};
+use super::error::{missing_agent, save_failure, unexpected_failure};
 use super::ports::{AgentRowLookup, KnownAgent};
 use crate::agent_endpoints::identity_admin::error::{Detail, IdentityAdminError};
 
@@ -43,7 +43,7 @@ pub(super) async fn make_single(
     let mut updated = current;
     updated.push(agent.agent_id);
     if let Err(error) = state.config.save_public_groups(&updated).await {
-        return unexpected_failure(error).into_response();
+        return save_failure(error);
     }
     state.public_groups.set_groups(updated.clone());
     Json(make_public_response(updated, caller)).into_response()
@@ -62,7 +62,7 @@ pub(super) async fn make_bulk(
     let groups = agent_ids.to_vec();
     state.public_groups.set_groups(groups.clone());
     if let Err(error) = state.config.save_public_groups(&groups).await {
-        return unexpected_failure(error).into_response();
+        return save_failure(error);
     }
     Json(make_public_response(groups, caller)).into_response()
 }

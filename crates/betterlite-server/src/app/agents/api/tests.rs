@@ -604,6 +604,30 @@ async fn ownership_the_file_gains_after_startup_refuses_the_database_save() {
     fixture.close_async().await.unwrap();
 }
 
+// make_public re-raises save_config's HTTPException, so both mounted routes answer the structured 400
+#[rstest]
+#[case::single("/v1/agents/agent-1/make_public", None)]
+#[case::bulk("/v1/agents/make_public", Some(r#"{"agent_ids":["agent-1"]}"#))]
+#[tokio::test]
+async fn both_make_public_routes_answer_400_for_a_list_the_file_owns(
+    #[case] path: &str,
+    #[case] body: Option<&str>,
+) {
+    let (fixture, pool) = database().await;
+    let state = reloading_state(pool.clone(), OWNED_LIST).await;
+    let agent: PolicyAgent = serde_json::from_str(POLICY_AGENT).unwrap();
+    state.shared.agents.registry.register_agent(agent);
+    let application = router(Arc::clone(&state), Router::new(), Router::new());
+    let (status, refused) = call(&application, Method::POST, path, body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(refused["detail"]["keys"][0], "public_agent_groups");
+    assert_eq!(refused["detail"]["section"], "litellm_settings");
+    drop(application);
+    drop(state);
+    pool.close();
+    fixture.close_async().await.unwrap();
+}
+
 #[tokio::test]
 async fn ownership_the_file_drops_after_startup_lets_the_database_save() {
     let (fixture, pool) = database().await;
