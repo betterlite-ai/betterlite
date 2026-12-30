@@ -26,6 +26,10 @@ mod deps {
                 &mounted.handler.deps.completion,
                 &public.runtime.completion
             ));
+            assert!(Arc::ptr_eq(
+                &mounted.handler.deps.streaming.queue,
+                &public.handler.deps.streaming.queue
+            ));
         }
 
         #[tokio::test]
@@ -284,6 +288,8 @@ mod deps {
         }
     }
 }
+
+mod sockets;
 
 mod registration {
     use std::collections::BTreeMap;

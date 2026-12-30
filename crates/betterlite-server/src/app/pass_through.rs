@@ -8,7 +8,7 @@ use std::future::{Ready, ready};
 use std::sync::{Arc, PoisonError};
 
 use axum::Router;
-use axum::extract::{MatchedPath, Request};
+use axum::extract::Request;
 use axum::handler::Handler as _;
 
 use self::configured::configured_fallback;
@@ -18,8 +18,8 @@ use self::routes::deps::config;
 use self::routes::{aws_speech, langfuse, openai_common, saas_vgw, vertex_azure};
 use crate::state::ServerState;
 
-// B3617's and B8520's templates, which no route table the route gate reads lists
-const CONFIG_ROUTES: [&str; 3] = [
+// B3617's and B8520's templates; the route gate's management area admits them
+pub(crate) const PATHS: [&str; 3] = [
     "/config/pass_through_endpoint",
     "/config/pass_through_endpoint/{endpoint_id}",
     "/config/pass_through_endpoint/team/{team_id}",
@@ -55,16 +55,12 @@ pub fn start(_state: &Arc<ServerState>) -> Ready<()> {
     ready(())
 }
 
-// the route gate admits the config routes and every path the shared route table holds, so the fallback answers it
+// the route gate admits every path the shared route table holds, so the configured fallback answers it
 pub(crate) fn is_mounted(request: &Request) -> bool {
-    let extensions = request.extensions();
-    let config_route = extensions
-        .get::<MatchedPath>()
-        .is_some_and(|path| CONFIG_ROUTES.contains(&path.as_str()));
-    config_route
-        || extensions
-            .get::<Arc<ServerState>>()
-            .is_some_and(|server| configured(server, request))
+    request
+        .extensions()
+        .get::<Arc<ServerState>>()
+        .is_some_and(|server| configured(server, request))
 }
 
 fn configured(server: &ServerState, request: &Request) -> bool {
