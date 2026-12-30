@@ -249,12 +249,11 @@ impl Sink for &Ports {
         log.model_call_details.extend(log.litellm_params.clone());
         let result = SuccessResult::Typed(convert(&counts.tools).map_err(rejected)?);
         let exit = SuccessExit::for_server(&self.state).map_err(|_| ExecuteError::Logging)?;
-        let answered_at = counts.ended_at.fixed_offset();
         exit.log_full_reply(
             &Arc::new(Mutex::new(log)),
             FullReply {
                 result,
-                answered_at,
+                answered_at: counts.ended_at.fixed_offset(),
             },
         );
         Ok(())

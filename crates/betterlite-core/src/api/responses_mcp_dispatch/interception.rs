@@ -191,10 +191,7 @@ pub struct NoFileSearch;
 impl ResponsesFollowUp for NoFileSearch {
     type Error = InterceptionError;
 
-    async fn call(
-        &self,
-        _request: FollowUpRequest<'_>,
-    ) -> Result<ResponsesApiResponse, InterceptionError> {
+    async fn call(&self, _: FollowUpRequest<'_>) -> Result<ResponsesApiResponse, Self::Error> {
         Err(InterceptionError {
             message: String::from(FILE_SEARCH_ENTRY),
             source: None,

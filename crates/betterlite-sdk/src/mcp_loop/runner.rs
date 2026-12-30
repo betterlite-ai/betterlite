@@ -44,6 +44,7 @@ use super::service::{McpService, McpTransports};
 use super::transport::{TargetProxy, TargetTransport, drive_target_task};
 use super::{CallContext as Context, Catalog, Execute, Grants, Listing, Log, PortRunner, Registry};
 use super::{GatewayCaller, gateway_context};
+
 // LiteLLM's MCP client defaults to 60s per request; the whole gateway loop gets a wider bound.
 const PLAN_TIMEOUT: Duration = Duration::from_secs(60);
 const LOOP_TIMEOUT: Duration = Duration::from_secs(300);

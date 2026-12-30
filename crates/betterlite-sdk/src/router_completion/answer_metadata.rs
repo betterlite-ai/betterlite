@@ -32,9 +32,8 @@ pub(super) async fn timed_call(
 ) -> Result<Answered, CallError> {
     let request = arguments.clone();
     let start = parts.clock.now();
-    let outcome = target
-        .call_for(arguments, scope.logging.as_ref(), scope.caller.as_deref())
-        .await?;
+    let (logging, caller) = (scope.logging.as_ref(), scope.caller.as_deref());
+    let outcome = target.call_for(arguments, logging, caller).await?;
     let times = CallTimes {
         start,
         end: parts.clock.now(),
