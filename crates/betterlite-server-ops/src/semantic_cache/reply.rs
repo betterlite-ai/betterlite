@@ -43,6 +43,7 @@ impl TryFrom<WireVector> for Vector {
 
     fn try_from(row: WireVector) -> Result<Self, Self::Error> {
         let embedding = match row.embedding {
+            EmbeddingVector::Score(_) => return Err(VectorError::Number),
             EmbeddingVector::Floats(numbers) => numbers
                 .iter()
                 .map(Number::as_f64)

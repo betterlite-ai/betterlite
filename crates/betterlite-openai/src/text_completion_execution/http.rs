@@ -11,7 +11,6 @@ use crate::text_completion_transport::{
 };
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
-use betterlite_http::proxy::transport_error::TransportError;
 use futures_util::future::BoxFuture;
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
@@ -232,13 +231,9 @@ async fn streamed_completion(
         request.deadline = Duration::MAX;
     }
     let started = Instant::now();
-    let response = match with_timeout(limit, client.send(request)).await {
-        Ok(Ok(response)) => response,
-        Err(_) | Ok(Err(TransportError::Deadline(_) | TransportError::ConnectTimeout(_))) => {
-            return Err(status_error(408, HeaderMap::new(), b"Request timed out."));
-        }
-        Ok(Err(error)) => return Err(sdk_other(error)),
-    };
+    let response = with_timeout(limit, client.send(request))
+        .await
+        .map_err(|_elapsed| status_error(408, HeaderMap::new(), b"Request timed out."))??;
     let elapsed = started.elapsed();
     let status = response.response.status().as_u16();
     let headers = response.response.headers().clone();
@@ -252,7 +247,7 @@ async fn buffered_completion(
     facts: &Mutex<Option<UpstreamFacts>>,
 ) -> Result<RawCompletion, SdkError> {
     let started = Instant::now();
-    let response = client.send_buffered(request).await.map_err(sdk_other)?;
+    let response = client.send_buffered(request).await?;
     record_facts(facts, &response.headers, started.elapsed());
     Ok(RawCompletion::Buffered {
         status: response.status,

@@ -145,7 +145,7 @@ async fn hub_merges_selected_defaults_and_headers(
 async fn outbound_body(
     params: &str,
     selected: &str,
-    stale: Option<&str>,
+    startup_options: Option<&str>,
     overrides: &str,
     response: &str,
 ) -> JsonValue {
@@ -157,10 +157,10 @@ async fn outbound_body(
         )
     };
     let active = rows(selected);
-    let state = match stale {
-        Some(startup) => installed(&rows(startup), &active),
-        None => state_for(&config_for(&format!("model_list:\n{active}"))),
-    };
+    let state = startup_options.map_or_else(
+        || state_for(&config_for(&format!("model_list:\n{active}"))),
+        |startup| installed(&rows(startup), &active),
+    );
     let request = format!(r#"{{"model":"emb","input":"hello"{overrides}}}"#);
     let _answer = post(adapters::routes(state), &request, StatusCode::OK).await;
     let sent = upstream.finish().unwrap();
@@ -180,7 +180,11 @@ async fn hub_integer_truncate(
 ) {
     let params = "model: huggingface/org/embed, input_type: feature-extraction";
     let body = outbound_body(params, "truncate: 128", stale, overrides, "[[0.25,0.5]]").await;
-    assert_eq!(body, json!({"inputs":"hello", "truncate":expected}));
+    let expected_body = JsonValue::from_iter([
+        ("inputs", JsonValue::from("hello")),
+        ("truncate", JsonValue::from(expected)),
+    ]);
+    assert_eq!(body, expected_body);
 }
 
 struct NativeOptions {
@@ -273,41 +277,45 @@ async fn bedrock_native_options(
 #[rstest]
 #[case::request(
     "input_type: search_query",
-    r#","encoding_format":"float","embeddingTypes":["binary"],"dimensions":1024,"embedding_dimension":256"#, "float", 1024
+    r#","encoding_format":"float","embeddingTypes":["binary"],"dimensions":1024,"embedding_dimension":256"#,
+    "float",
+    1_024_i32
 )]
 #[case::deployment(
     "encoding_format: float, dimensions: 1024, embeddingTypes: [binary], embedding_dimension: 256",
     "",
     "float",
-    1024
+    1_024_i32
 )]
 #[case::mixed(
     "embeddingTypes: [binary], embedding_dimension: 256",
     r#","encoding_format":"float","dimensions":1024"#,
     "float",
-    1024
+    1_024_i32
 )]
 #[case::all_request(
     "input_type: search_query",
     r#","encoding_format":"float","embeddingTypes":["binary"],"dimensions":1024,"embedding_dimension":256,"embedding_types":["int8"],"output_dimension":512"#,
-    "int8", 512
+    "int8",
+    512_i32
 )]
 #[case::all_defaults(
     "encoding_format: float, dimensions: 1024, embeddingTypes: [binary], embedding_dimension: 256, embedding_types: [int8], output_dimension: 512",
     "",
     "int8",
-    512
+    512_i32
 )]
 #[case::native_defaults(
     "embeddingTypes: [binary], embedding_dimension: 256, embedding_types: [int8], output_dimension: 512",
     r#","encoding_format":"float","dimensions":1024,"embedding_types":null,"output_dimension":null"#,
-    "int8", 512
+    "int8",
+    512_i32
 )]
 #[case::native_request(
     "encoding_format: float, dimensions: 1024, embeddingTypes: [binary], embedding_dimension: 256, embedding_types: [binary], output_dimension: 256",
     r#","embedding_types":["int8"],"output_dimension":512"#,
     "int8",
-    512
+    512_i32
 )]
 #[tokio::test]
 async fn cohere_keeps_mapped_options_with_amazon_keys(
@@ -324,7 +332,7 @@ async fn cohere_keeps_mapped_options_with_amazon_keys(
         r#"{"embeddings":[[0.25,0.5]],"meta":{"billed_units":{"input_tokens":5}}}"#,
     )
     .await;
-    assert_eq!(body["embedding_types"], json!([kind]));
+    assert_eq!(body["embedding_types"], JsonValue::from(vec![kind]));
     assert_eq!(body["output_dimension"], size);
     assert!(body.get("embeddingTypes").is_none());
     assert!(body.get("embedding_dimension").is_none());
