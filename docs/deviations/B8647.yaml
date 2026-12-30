@@ -9,4 +9,7 @@ deviations:
   - what: GET, PUT, PATCH and DELETE on /v1/agents/make_public answer 405, where LiteLLM reads make_public as an agent_id and runs the single-agent read, update or delete.
     why: The router gives the literal make_public path priority over /v1/agents/{agent_id}. Agent ids are uuid4 or sha256 values, so no agent is named make_public.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L1229-L1235
+  - what: With store_model_in_db on, a make_public call that would change a public_agent_groups value the YAML file sets answers 500 with the refusal as text, where LiteLLM answers the structured 400 config-owned error.
+    why: B4786's unexpected_failure (crates/betterlite-server-mcp/src/agent_endpoints/admin_actions/error.rs) turns every PortFailure into 500, and that file is outside B8647's scope. The writer already hands over the ConfigStateError itself, so mapping ConfigOwned to 400 there is a one-downcast change. Nothing is saved in either case.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L1222-L1223
 kept_bugs: []
