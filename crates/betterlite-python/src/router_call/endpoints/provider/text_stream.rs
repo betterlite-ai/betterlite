@@ -1,5 +1,6 @@
 use super::response_usage::ResponseTokens;
 use super::{Answer, GenericError, GenericOutcome, Json, error::internal, relay::Relay};
+use crate::cost::engine::Engine;
 use crate::images::error::context;
 use crate::moderation::{session::TextSession, text::StreamBudget};
 use async_trait::async_trait;
@@ -35,11 +36,11 @@ use std::{cell::Cell, mem, sync::Arc, time::Instant};
 mod assembly;
 pub(in super::super) mod chat;
 mod duration;
-pub(in super::super) use assembly::Route;
+pub(in super::super) mod pricing;
 
 pub(super) struct Output {
-    pub(super) route: Option<Route>,
-    pub(super) costs: Arc<crate::cost::engine::Engine>,
+    pub(super) route: Option<pricing::Route>,
+    pub(super) costs: Arc<Engine>,
     pub(super) complete: bool,
     pub(super) late_usage: bool,
     pub(super) prompt: Option<Vec<Message>>,

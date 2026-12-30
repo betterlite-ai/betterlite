@@ -1,5 +1,5 @@
 use super::error::provider_status;
-use super::text_stream::Route;
+use super::text_stream::pricing::Route;
 use super::{
     Answer, Executor, GenericCallExecutor, GenericError, GenericOutcome, GenericRequest, Json,
     RequestMap, SessionState, async_trait,
@@ -42,6 +42,7 @@ use betterlite_sdk::router_container::{
     stack::{Configs, NoCosts, SessionClock},
     transport::AsyncTransport,
 };
+use chrono::Utc;
 use std::{sync::Arc, time::Duration};
 pub(super) struct Resources {
     text: TextSession,
@@ -121,7 +122,7 @@ impl Resources {
     }
     async fn text(&self, mut args: RequestMap, asynchronous: bool) -> Answer {
         let complete_response = text_reply::take_complete_response(&mut args)?;
-        let route = Route::take(&mut args, &self.text)?;
+        let route = Route::take(&mut args, &self.text, Utc::now)?;
         let original_messages = text_options::project_prompt(&mut args)?;
         let mut wire = text_options::prepare(args, &self.text).await?;
         if route.as_ref().is_some_and(|plan| plan.chat.is_some()) {

@@ -1,4 +1,4 @@
-use super::provider::text_stream::{Route, chat::configure};
+use super::provider::text_stream::{chat::configure, pricing::Route};
 use betterlite_streaming::stream_chunk_shaping::records::Usage as TextUsage;
 use chrono::Utc;
 use rust_decimal::Decimal as TextCost;

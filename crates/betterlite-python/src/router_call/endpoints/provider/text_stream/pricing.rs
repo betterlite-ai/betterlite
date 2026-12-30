@@ -1,0 +1,147 @@
+use super::super::{EndpointError, convert, fields::text_at, resources::cost_engine, text_options};
+use super::{GenericError, Json, RequestMap, TextSession, chat, internal, object_field};
+use crate::cost::engine::Engine;
+use betterlite_core::cost::context::response_time::ResponseTiming;
+use betterlite_core::cost::prepare::{ResponseView, TypedResponse};
+use betterlite_core::cost::recording::identity::metadata::{base_model, uses_custom_pricing};
+use betterlite_core::cost::recording::{
+    CostRequest, answer_parts::AnswerParts, breakdown::Capture,
+};
+use betterlite_core::cost::special::request::LoggingView;
+use betterlite_core::cost::usage::{BillingUsage, ResponseKind};
+use betterlite_logging::datadog_llm_obs::values::as_text;
+use betterlite_logging::fields::timestamps::Moment;
+use betterlite_models::model_metadata_resolution::names::ModelCostMap;
+use betterlite_streaming::streamed_response_assembly::response::ChatResponse;
+use chrono::{DateTime, Utc};
+use rust_decimal::Decimal;
+use std::{sync::Arc, time::SystemTime};
+
+mod tests;
+
+pub(in crate::router_call::endpoints) struct Route {
+    pub(in crate::router_call::endpoints) chat: Option<chat::Policy>,
+    model: String,
+    provider: String,
+    base: Option<String>,
+    deployment: Option<String>,
+    custom: bool,
+    options: RequestMap,
+    prices: RequestMap,
+    start: Moment,
+    clock: fn() -> DateTime<Utc>,
+}
+
+impl Route {
+    pub(in crate::router_call::endpoints) fn take(
+        args: &mut RequestMap,
+        session: &TextSession,
+        clock: fn() -> DateTime<Utc>,
+    ) -> Result<Option<Self>, GenericError> {
+        let Some((mut prices, options)) = text_options::stream_billing(args)? else {
+            return Ok(None);
+        };
+        let requested = args.get("model").and_then(as_text).unwrap_or_default();
+        let supplied = text_at(args, "custom_llm_provider")?;
+        let (selected, bare) = text_options::target(requested, supplied.as_deref(), session);
+        let provider = selected.to_owned();
+        let model = bare.to_owned();
+        let info = args
+            .get("model_info")
+            .and_then(|data| object_field(data, "id"));
+        let deployment = info.and_then(as_text).map(str::to_owned);
+        let custom = uses_custom_pricing(args).map_err(EndpointError::Invalid)?;
+        prices.insert("litellm_provider".to_owned(), Json::Text(provider.clone()));
+        Ok(Some(Self {
+            chat: (provider == "openai")
+                .then(|| chat::policy(session, args, &model))
+                .transpose()?,
+            base: base_model(args).map_err(EndpointError::Invalid)?,
+            model,
+            provider,
+            deployment,
+            custom,
+            options,
+            prices,
+            start: Moment::DateTime(clock().fixed_offset()),
+            clock,
+        }))
+    }
+
+    fn engine(&self, shared: &Arc<Engine>) -> Result<Arc<Engine>, GenericError> {
+        let (true, Some(id)) = (self.custom, &self.deployment) else {
+            return Ok(Arc::clone(shared));
+        };
+        // A caller override must never change prices for another stream.
+        let mut catalog = shared.settings.lookup.model_cost.load();
+        let snapshot = Arc::make_mut(&mut catalog);
+        let raw = serde_json::value::to_raw_value(&self.prices).map_err(internal)?;
+        let mut entries = snapshot.cost_map.entries.clone();
+        entries.insert(id.clone(), raw);
+        snapshot.cost_map = Arc::new(ModelCostMap {
+            entries,
+            vertex: snapshot.cost_map.vertex.clone(),
+        });
+        cost_engine(catalog)
+    }
+
+    pub(super) async fn cost(
+        &self,
+        shared: &Arc<Engine>,
+        answer: &ChatResponse,
+    ) -> Result<Decimal, GenericError> {
+        let usage = convert(&answer.usage)?;
+        let hidden = convert(&answer.hidden_params)?;
+        let response = ResponseView::Typed(TypedResponse {
+            kind: ResponseKind::TextCompletion,
+            model: Some(&answer.model),
+            usage: BillingUsage::Mapping(&usage),
+            service_tier: answer.service_tier.as_deref(),
+            hidden_params: Some(&hidden),
+        });
+        self.calculate(shared, &response, (self.clock)()).await
+    }
+
+    async fn calculate(
+        &self,
+        shared: &Arc<Engine>,
+        response: &ResponseView<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<Decimal, GenericError> {
+        let end = Moment::DateTime(now.fixed_offset());
+        let logging = LoggingView {
+            model: Some(&self.model),
+            params: None,
+            timing: Some(ResponseTiming {
+                start_time: Some(&self.start),
+                end_time: Some(&end),
+                now: &end,
+            }),
+        };
+        let request = CostRequest {
+            model: &self.model,
+            cache_hit: None,
+            custom_llm_provider: Some(&self.provider),
+            base_model: self.base.as_deref(),
+            call_type: "atext_completion",
+            optional_params: &self.options,
+            custom_pricing: self.custom,
+            prompt: "",
+            standard_built_in_tools_params: &RequestMap::new(),
+            router_model_id: self.deployment.as_deref(),
+            data_residency: None,
+            vertex_location: None,
+            region_name: None,
+            body: None,
+            logging,
+            response,
+        };
+        let engine = self.engine(shared)?;
+        let parts = AnswerParts::read(&request).map_err(internal)?;
+        let args = parts.completion_args(&request);
+        engine
+            .charge(&args, &mut || SystemTime::from(now), None::<&mut Capture>)
+            .await
+            .map_err(internal)
+    }
+}
