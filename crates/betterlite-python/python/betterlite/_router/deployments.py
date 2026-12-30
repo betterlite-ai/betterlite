@@ -10,25 +10,26 @@ from pydantic import AliasPath, BaseModel, Field, InstanceOf, JsonValue, TypeAda
 from pydantic.types import OnErrorOmit, StrictStr
 from pydantic_core import to_json
 
-from betterlite._completion.arguments import JSON_OBJECT, CallValue
+from betterlite._completion.arguments import JSON_OBJECT, CallValue, response_format_value
 from betterlite._native import NativeRouterCatalog
 from betterlite._provider.lookup import inferred_provider
 from betterlite._router import settings
 from betterlite._router.calls import native_errors
 from betterlite._router_types import Deployment, RouterModelGroupAliasItem, RoutingGroup
-from betterlite.types.router import CatalogRow, CredentialLiteLLMParams, PatternIndex
+from betterlite.types.router import CatalogRow, GenericLiteLLMParams, PatternIndex
 
 _Rows: TypeAlias = list[dict[str, JsonValue]]
 _Catalog: TypeAlias = tuple[list[CatalogRow], set[str], dict[str, JsonValue]]
 _Aliases: TypeAlias = dict[str, str | RouterModelGroupAliasItem]
 _Sources: TypeAlias = dict[str, list[CatalogRow]]
-_TagQueues: TypeAlias = defaultdict[tuple[str, tuple[str, ...] | None], deque[JsonValue]]
+_QueueKey: TypeAlias = tuple[str, tuple[str, ...] | None]
+_ParamQueues: TypeAlias = defaultdict[_QueueKey, deque[dict[str, JsonValue]]]
 _ROWS: Final[TypeAdapter[_Rows]] = TypeAdapter(_Rows)
 _CATALOG: Final[TypeAdapter[_Catalog]] = TypeAdapter(_Catalog)
 _GROUPS: Final[TypeAdapter[list[RoutingGroup]]] = TypeAdapter(list[RoutingGroup])
 _DEPLOYMENT: Final[TypeAdapter[Deployment | None]] = TypeAdapter(Deployment | None)
 _TEXT_PARAMS: Final[TypeAdapter[dict[str, str]]] = TypeAdapter(dict[str, OnErrorOmit[StrictStr]])
-_TAGS: Final = "aws_session_tags"
+_PRESERVED: Final[set[str]] = {"aws_session_tags", "response_format"}
 
 class _ListRow(BaseModel, hide_input_in_errors=True):
     model_name: str
@@ -78,31 +79,32 @@ def _restore(rows: _Rows, sources: list[CatalogRow]) -> None:
         if "access_groups" not in JSON_OBJECT.validate_python(row["model_info"]):
             info.pop("access_groups", None)
         row["model_info"] = info
-        # JSON turns session tag tuples into lists even when the lookup only rewrites the model.
-        if (tags := source["litellm_params"].get(_TAGS)) is not None:
+        # Native JSON cannot distinguish tuples from lists or model classes from schemas.
+        if fields := (original := source["litellm_params"]).keys() & _PRESERVED:
             params = JSON_OBJECT.validate_python(row["litellm_params"])
-            row["litellm_params"] = {**params, _TAGS: deepcopy(tags)}
+            row["litellm_params"] = params | {key: deepcopy(original[key]) for key in fields}
 
-def _list_payload(entries: list[Mapping[str, CallValue]]) -> tuple[str, _TagQueues]:
-    tags: _TagQueues = defaultdict(deque)
-    tagged: dict[int, _ListRow] = {}
+def _list_payload(entries: list[Mapping[str, CallValue]]) -> tuple[str, _ParamQueues]:
+    queues: _ParamQueues = defaultdict(deque)
+    sources: dict[int, _ListRow] = {}
     for position, entry in enumerate(entries):
-        source = _ListRow.model_validate(entry)
-        if (value := source.litellm_params.get(_TAGS)) is None:
+        params = (source := _ListRow.model_validate(entry)).litellm_params
+        values = {key: params[key] for key in _PRESERVED if params.get(key) is not None}
+        if not values:
             continue
-        tagged[position] = source
-        creds = CredentialLiteLLMParams.model_validate(dict[str, CallValue](aws_session_tags=value))
-        saved = tags[source.model_name, source.environments]
+        sources[position] = source
+        selected = GenericLiteLLMParams.model_validate(values)
+        saved = queues[source.model_name, source.environments]
         match source.organization:
             case list() as names:
-                saved.extend(creds.model_dump()[_TAGS] for _name in names)
+                saved.extend(selected.model_dump(exclude_unset=True) for _name in names)
             case str() | None:
-                saved.append(creds.model_dump()[_TAGS])
-        wire = {**source.litellm_params, _TAGS: creds.model_dump(mode="json")[_TAGS]}
-        entries[position] = {**entry, "litellm_params": wire}
+                saved.append(selected.model_dump(exclude_unset=True))
+        wire = selected.model_dump(mode="json", exclude_unset=True, exclude={"response_format"})
+        entries[position] = {**entry, "litellm_params": {**params, **wire}}
     text = settings.settings_text(inspect.Signature(), model_list=entries)
     incoming = _ROWS.validate_python(JSON_OBJECT.validate_json(text)["model_list"])
-    for position, source in tagged.items():
+    for position, source in sources.items():
         raw = (item := incoming[position]).get("model_info")
         info: dict[str, JsonValue] = {} if raw is None else JSON_OBJECT.validate_python(raw)
         if "id" not in info:
@@ -112,7 +114,7 @@ def _list_payload(entries: list[Mapping[str, CallValue]]) -> tuple[str, _TagQueu
                 if param.startswith("os.environ/"):
                     resolved[key] = wire_params[key]
             item["model_info"] = {**info, "id": settings.deployment_id(source.model_name, resolved)}
-    return json.dumps(incoming), tags
+    return json.dumps(incoming), queues
 
 class RouterDeployments:
     model_list: list[CatalogRow]
@@ -158,8 +160,7 @@ class RouterDeployments:
             return None
         key = str(changed.model_info.id)
         rows, self.model_names, _ = _CATALOG.validate_json(self._catalog.attributes())
-        ids = self.model_id_to_deployment_index_map
-        retained = self.model_list.copy()
+        ids, retained = self.model_id_to_deployment_index_map, self.model_list.copy()
         if (removed := ids.pop(key, None)) is not None:
             previous = retained.pop(removed)
             for other, position in ids.items():
@@ -178,8 +179,8 @@ class RouterDeployments:
             info = submitted.model_info.model_dump(mode="json", exclude_none=True)
             self._retained |= info != row["model_info"]
             row["model_info"] = info
-            if (params := submitted.litellm_params).aws_session_tags is not None:
-                row["litellm_params"].update(params.model_dump(include={_TAGS}))
+            if params := submitted.litellm_params.model_dump(include=_PRESERVED, exclude_none=True):
+                row["litellm_params"].update(params)
                 self._retained = True
             changed = Deployment.model_validate(row)
             ids[key] = len(retained)
@@ -189,17 +190,17 @@ class RouterDeployments:
         return changed
 
     def set_model_list(self, model_list: Sequence[Mapping[str, CallValue]]) -> None:
-        payload, tags = _list_payload(list(model_list))
+        payload, queues = _list_payload(list(model_list))
         with native_errors():
             self._catalog.set_model_list(payload)
             rows, self.model_names, _ = _CATALOG.validate_json(self._catalog.attributes())
-            self._retained = bool(tags)
+            self._retained = bool(queues)
             self.model_id_to_deployment_index_map: dict[str, int] = {}
             for position, row in enumerate(rows):
                 self.model_id_to_deployment_index_map[str(row["model_info"]["id"])] = position
-                if _TAGS in (restored := row["litellm_params"]):
+                if (params := row["litellm_params"]).keys() & _PRESERVED:
                     source = _ListRow.model_validate(row)
-                    restored[_TAGS] = tags[source.model_name, source.environments].popleft()
+                    params.update(queues[source.model_name, source.environments].popleft())
             self._index_rows(rows)
             self.pattern_router, self.team_pattern_routers = PatternIndex(), {}
             self._register_patterns(rows)
@@ -217,7 +218,7 @@ class RouterDeployments:
             previous.model_name, previous.litellm_params, previous.model_info,
         ) == (deployment.model_name, deployment.litellm_params, deployment.model_info):
             return None
-        payload = deployment.model_dump_json(exclude_none=True)
+        payload = deployment.model_dump_json(exclude_none=True, fallback=response_format_value)
         with native_errors():
             changed = self._edited(self._catalog.upsert_deployment(payload), deployment)
             if changed is None and previous is not None:
@@ -252,10 +253,8 @@ class RouterDeployments:
         indices = teams.get((team, name)) if team is not None else None
         public: list[CatalogRow] = [self.model_list[index] for index in indices] if indices else []
         if not public and name in concrete:
-            public = [
-                row for row in concrete[name]
-                if team is None or row["model_info"].get("team_id") in (None, team)
-            ]
+            public = [row for row in concrete[name]
+                      if team is None or row["model_info"].get("team_id") in (None, team)]
         if name in virtual:
             public.extend(virtual[name])
         if public:

@@ -723,7 +723,7 @@ class TestMetadata:
                 for fmt in (Answer, response_format_value(Answer))])
         first, second = ids = self.peer.get_model_ids()
         assert self.router.get_model_ids() == ids != [second, first]
-        typed, schema = [self.indexed(key)[0].model_dump(exclude_none=True) for key in ids]
+        typed, schema = (self.indexed(key)[0].model_dump(exclude_none=True) for key in ids)
         assert [typed, schema] == self.router.get_model_list() == self.peer.get_model_list()
         for source in (schema, typed):
             edit: Row = {**typed, "litellm_params": source["litellm_params"]}

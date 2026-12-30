@@ -7,7 +7,7 @@ from pydantic import BaseModel, InstanceOf, JsonValue, TypeAdapter
 from pydantic_core import to_json
 
 import betterlite
-from betterlite._completion.arguments import JSON_OBJECT, messages_value
+from betterlite._completion.arguments import JSON_OBJECT, messages_value, response_format_value
 from betterlite._native import NativeError, NativeRouter, NativeRouterCatalog
 from betterlite._router import settings
 from betterlite._router.calls import FAILURE, Messages, native_errors, router_error
@@ -188,7 +188,7 @@ class RouterCatalog(RouterDeployments):
 
     def add_deployment(self, deployment: Deployment) -> Deployment | None:
         with native_errors():
-            payload = deployment.model_dump_json(exclude_none=True)
+            payload = deployment.model_dump_json(exclude_none=True, fallback=response_format_value)
             return self._edited(self._catalog.add_deployment(payload), deployment)
 
     def get_model_info(self, id: str) -> dict[str, JsonValue] | None:  # noqa: A002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10802
