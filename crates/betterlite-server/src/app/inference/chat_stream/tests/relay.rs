@@ -84,21 +84,30 @@ struct Closing {
 }
 
 #[rstest]
-#[case::openai(false, "openai/gpt-4o-mini", "gpt-4o-mini", "gpt-4o-mini")]
-#[case::azure_generator(false, "azure/production", "up", "production")]
-#[case::azure_bare(true, "azure/production", "up", "production")]
+#[case::openai(
+    false,
+    "openai/gpt-4o-mini",
+    "model-router",
+    "gpt-4o-mini",
+    "gpt-4o-mini"
+)]
+#[case::azure_generator(false, "azure/production", "model-router", "up", "production")]
+#[case::azure_bare(true, "azure/production", "model-router", "up", "production")]
+#[case::alias_generator(false, "azure/production", "chat", "chat", "chat")]
+#[case::alias_bare(true, "azure/production", "chat", "chat", "chat")]
 #[tokio::test]
 async fn router_path_keeps_served_model(
     #[case] bare: bool,
     #[case] deployment: &str,
-    #[case] served: &str,
-    #[case] wrapper: &str,
+    #[case] group: &str,
+    #[case] original: &str,
+    #[case] rebuilt: &str,
 ) {
     let frames = format!("{FIRST}{EARLY}{STOP}{DONE}").replace("gpt-4o-mini", "up");
     let answer = reply("200 OK", &[("content-type", "text/event-stream")], &frames);
     let upstream = serve(answer, Duration::ZERO).unwrap();
     let yaml = config(&upstream.address.to_string(), "")
-        .replace("model_name: chat", "model_name: model-router")
+        .replace("model_name: chat", &format!("model_name: {group}"))
         .replace("openai/gpt-4o-mini", deployment);
     let (app, state) = booted(&yaml).await;
     let router = if bare {
@@ -107,12 +116,16 @@ async fn router_path_keeps_served_model(
         app
     };
     let request = posted(
-        "/openai/deployments/model-router/chat/completions",
+        &format!("/openai/deployments/{group}/chat/completions"),
         r#"{"messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"#,
     );
     let response = exchanged(router, request, upstream).await;
     assert_eq!(response.status, StatusCode::OK, "{}", response.body);
-    let data = response.body.strip_suffix(DONE).unwrap();
+    assert_path_models(&response.body, original, rebuilt);
+}
+
+fn assert_path_models(body: &str, original: &str, rebuilt: &str) {
+    let data = body.strip_suffix(DONE).unwrap();
     let mut events = data.lines().filter_map(|line| line.strip_prefix("data: "));
     let report: Closing = serde_json::from_str(events.next_back().unwrap()).unwrap();
     let chunks: Vec<Chunk> = events
@@ -120,11 +133,13 @@ async fn router_path_keeps_served_model(
         .collect();
     assert_eq!(chunks.len(), 3);
     assert_eq!(chunks[0].choices[0].delta.content.as_deref(), Some("good"));
-    assert_eq!(chunks[0].model, served);
+    assert_eq!(chunks[0].model, original);
     assert_eq!(chunks[1].choices[0].delta.content.as_deref(), Some("paid"));
-    assert_eq!(chunks[1].model, wrapper);
+    assert_eq!(chunks[1].model, rebuilt);
     assert!(chunks[1].usage.is_none());
-    assert_eq!(report.model, wrapper);
+    assert_eq!(chunks[2].choices[0].finish_reason.as_deref(), Some("stop"));
+    assert_eq!(chunks[2].model, original);
+    assert_eq!(report.model, rebuilt);
     assert_eq!(report.usage.cost, Some(Decimal::new(125, 4)));
 }
 
