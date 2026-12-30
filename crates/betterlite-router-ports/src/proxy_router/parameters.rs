@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use betterlite_context::chat_config_selection::{foundry, tags::ChatConfigTag};
 use betterlite_models::catalog::{CatalogEntry, ModelCatalog};
 use betterlite_models::catalog_generalizations::CatalogGeneralizations;
 use betterlite_models::decisions::Json;
@@ -180,26 +181,27 @@ pub(super) fn parameter_catalog(
     let name = model
         .split_once("responses/")
         .map_or(model, |(_, rest)| rest);
-    let row = source.entries.get(name);
-    let current = row.map(|entry| entry.fields.metadata.litellm_provider.as_str());
+    let direct = source.entries.get(name);
+    let target = source.metadata(name).filter(|row| row.model == name);
+    let listed = |provider: &str| {
+        direct.is_some_and(|row| row.fields.metadata.litellm_provider == provider)
+            || target.is_some_and(|row| row.provider == provider)
+    };
     let retained = |set| history.get(&set).is_some_and(|names| names.contains(name));
-    let chat =
-        retained(Set::OpenAiChatCompletion) && (current != Some("openai") || is_finetune_key(name));
-    let text = retained(Set::OpenAiTextCompletion) && current != Some("text-completion-openai");
-    if !chat && !text {
-        return None;
-    }
-
+    let tuned = is_finetune_key(name);
+    let chat = retained(Set::OpenAiChatCompletion) && (tuned || !listed("openai"));
+    let text = retained(Set::OpenAiTextCompletion) && !listed("text-completion-openai");
+    // A text hint preserves shared GPT parameters for fine-tunes excluded from the chat set.
+    let provider = match (chat, text, tuned) {
+        (false, false, _) => return None,
+        (true, _, false) => "openai",
+        _ => "text-completion-openai",
+    };
     let mut catalog = ModelCatalog::default();
     catalog.entries.clone_from(&source.entries);
     catalog.lookup.clone_from(&source.lookup);
     catalog.generalizations =
         CatalogGeneralizations::install(source.generalizations.rules.clone()).0;
-    // A text hint preserves shared GPT parameters for fine-tunes excluded from the chat set.
-    let provider = match (chat, is_finetune_key(name)) {
-        (true, false) => "openai",
-        _ => "text-completion-openai",
-    };
     let key = free_key(&catalog, &mut 0_usize);
     name.clone_into(&mut hint(&mut catalog, &key, provider).name);
     Some(catalog)
@@ -212,11 +214,10 @@ pub(super) fn inherited_params(
     model: &str,
     declared: Option<&str>,
 ) {
-    let Some("ragflow" | "chatgpt" | "github_copilot") = declared else {
-        return;
-    };
-    if !is_finetune_key(model) {
-        return;
+    match declared.and_then(|provider| provider.split('/').next()) {
+        Some("azure_ai") if foundry::select_config(model) != ChatConfigTag::AzureAnthropic => {}
+        Some("ragflow" | "chatgpt" | "github_copilot") if is_finetune_key(model) => {}
+        _ => return,
     }
     let names = |set| {
         let members = history.get(&set);

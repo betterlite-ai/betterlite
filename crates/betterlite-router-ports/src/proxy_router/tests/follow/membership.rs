@@ -126,14 +126,8 @@ fn fill_history(router: &ProxyRouter) {
 
 fn deployment(entries: &str) -> DeploymentSpec {
     let entry = parts(entries).entries.pop().unwrap();
-    DeploymentSpec::new(
-        entry.model_name,
-        entry.litellm_params,
-        entry.model_info,
-        entry.extra,
-        String::new,
-    )
-    .unwrap()
+    let (name, params, info) = (entry.model_name, entry.litellm_params, entry.model_info);
+    DeploymentSpec::new(name, params, info, entry.extra, String::new).unwrap()
 }
 
 fn upsert(router: &ProxyRouter, entries: &str) {
@@ -170,17 +164,13 @@ fn upsert(router: &ProxyRouter, entries: &str) {
 
 #[test]
 fn follow_case_variant_ids() {
-    let router = build(
-        r#"[{"model_name":"openrouter/*","litellm_params":{"model":"openrouter/*"},"model_info":{"id":"wild"}},
+    let entries = r#"[{"model_name":"openrouter/*","litellm_params":{"model":"openrouter/*"},"model_info":{"id":"wild"}},
         {"model_name":"stable-group","litellm_params":{"model":"openrouter/stable"},
-         "model_info":{"id":"night-id","litellm_provider":"openrouter","input_cost_per_token":1}}
-    ]"#,
-        r#"{"openrouter/fresh":{"litellm_provider":"openrouter","mode":"chat","input_cost_per_token":2},
-            "old-openai":{"litellm_provider":"openai","mode":"chat"}}"#,
-    );
-    let fresh = r#"[{"model_name":"fresh-group","litellm_params":{"model":"openrouter/fresh"},
-        "model_info":{"id":"NIGHT-ID","off_peak_pricing":{"input_cost_per_token":1}}}]"#;
-    upsert(&router, fresh);
+         "model_info":{"id":"night-id","litellm_provider":"openrouter","input_cost_per_token":1}}]"#;
+    let initial = r#"{"openrouter/fresh":{"litellm_provider":"openrouter","mode":"chat","input_cost_per_token":2},
+            "old-openai":{"litellm_provider":"openai","mode":"chat"}}"#;
+    let router = build(entries, initial);
+    upsert(&router, &NIGHT.replace("night-id", "NIGHT-ID"));
     assert!(!router.cost_map_snapshot().entries.contains_key("NIGHT-ID"));
     let row = registered(&router, "night-id");
     assert_eq!(price(&row), Decimal::from(2_u32));
@@ -206,12 +196,10 @@ fn follow_case_variant_ids() {
 
 fn check_tier(router: &ProxyRouter, rate: u64) {
     let raw = format!(
-        r#"{{
-        "azure/x":{{"litellm_provider":"openai","mode":"chat","input_cost_per_token_priority":{rate},
+        r#"{{"azure/x":{{"litellm_provider":"openai","mode":"chat","input_cost_per_token_priority":{rate},
                     "cache_read_input_token_cost":9}},
         "azure/deploy":{{"litellm_provider":"azure","mode":"chat","cache_read_input_token_cost":6}},
-        "azure/other":{{"litellm_provider":"azure","mode":"chat","input_cost_per_token_priority":1}}
-    }}"#
+        "azure/other":{{"litellm_provider":"azure","mode":"chat","input_cost_per_token_priority":1}}}}"#
     );
     swap(router, &raw);
     let row = registered(router, "custom");
@@ -350,18 +338,14 @@ fn follow_exact_ids_and_prefixes() {
     let raw = r#"{"id":{"litellm_provider":"openrouter"},"ID":{"litellm_provider":"anthropic"}}"#;
     let router = build("[]", raw);
     let mut catalog = DeploymentCatalog::default();
-    catalog.push(deployment(
-        r#"[{"model_name":"yes","litellm_params":{"model":"openrouter/responses/keep"},
-        "model_info":{"id":"id","off_peak_pricing":{"input_cost_per_token":1}}}]"#,
-    ));
-    catalog.push(deployment(
-        r#"[{"model_name":"no","litellm_params":{"model":"openrouter/drop"},
-        "model_info":{"id":"ID","off_peak_pricing":{"input_cost_per_token":1}}}]"#,
-    ));
-    catalog.push(deployment(
-        r#"[{"model_name":"other","litellm_params":{"model":"cohere/sample"},
-        "model_info":{"id":"broken"}}]"#,
-    ));
+    let responses = NIGHT.replace("fresh", "responses/keep");
+    let keep = responses.replace("night-id", "id");
+    let drop_key = NIGHT.replace("fresh", "drop").replace("night-id", "ID");
+    let other = r#"[{"model_name":"other","litellm_params":{"model":"cohere/sample"},
+        "model_info":{"id":"broken"}}]"#;
+    catalog.push(deployment(&keep));
+    catalog.push(deployment(&drop_key));
+    catalog.push(deployment(other));
     let mut malformed = deployment(AZURE);
     malformed.litellm_params.clear();
     catalog.push(malformed);
@@ -480,10 +464,8 @@ fn follow_replay_order(#[case] name: &str, #[case] base: &str) {
     let source = NIGHT.trim_matches(['[', ']']);
     let priced = r#"{"model_name":"priced","litellm_params":{"model":"azure/other"},
         "model_info":{"id":"custom","base_model":"fresh","input_cost_per_token":4}}"#;
-    let rates = r#"{
-        "openrouter/fresh":{"litellm_provider":"openrouter","mode":"chat","input_cost_per_token":2},
-        "fresh":{"litellm_provider":"vertex_ai-chat-models","mode":"chat","input_cost_per_token_priority":7}
-    }"#;
+    let rates = r#"{"openrouter/fresh":{"litellm_provider":"openrouter","mode":"chat","input_cost_per_token":2},
+        "fresh":{"litellm_provider":"vertex_ai-chat-models","mode":"chat","input_cost_per_token_priority":7}}"#;
     let source_row = source.replace("fresh", name);
     let consumer = priced.replace("fresh", base);
     let catalog = rates.replace("fresh", name);
@@ -775,6 +757,7 @@ fn listed(router: &ProxyRouter, name: &str, provider: Option<&str>) -> Vec<Json>
 
 const TUNED: &str = r#"[{"model_name":"tuned","litellm_params":{"model":"openai/x"},
     "model_info":{"id":"ft:demo","litellm_provider":"openai"}}]"#;
+const OPENAI_TEXT: &str = "text-completion-openai";
 
 #[rstest]
 #[case::openai("[]", "", "retained-demo", "openai", true)]
@@ -796,19 +779,15 @@ fn follow_known_openai_params(
     let retained = r#"{"retained-demo":{"litellm_provider":"openai","mode":"chat"},
         "text-demo":{"litellm_provider":"text-completion-openai"}}"#;
     let router = build(entries, retained);
-    let current = router.costs();
-    let source = &current.snapshot.catalog;
+    let first = router.costs();
     let row = format!(r#""{provider}/{name}":{{"litellm_provider":"{provider}","mode":"chat"}}"#);
     let rows = format!(r#""{name}":{{"litellm_provider":"{bare}","mode":"chat"}},"#);
     let prefix = if bare.is_empty() { "" } else { &rows };
     let hosted = format!("{{{prefix}{row}}}");
     swap(&router, &hosted);
     let next = router.costs();
-    for (model, expected) in [
-        ("retained-demo", "openai"),
-        ("text-demo", "text-completion-openai"),
-    ] {
-        assert!(parameter_catalog(source, &current.history, model).is_none());
+    for (model, expected) in [("retained-demo", "openai"), ("text-demo", OPENAI_TEXT)] {
+        assert!(parameter_catalog(&first.snapshot.catalog, &first.history, model).is_none());
         let overlay = parameter_catalog(&next.snapshot.catalog, &next.history, model).unwrap();
         let mut hints = overlay.entries.values();
         let entry = hints.find(|hint| hint.name == model).unwrap();
@@ -820,20 +799,41 @@ fn follow_known_openai_params(
     assert!(!params.contains(&Json::Text("reasoning_effort".to_owned())));
 }
 
+#[test]
+fn follow_text_target() {
+    let router = build("[]", r#"{"demo":{"litellm_provider":"openai"}}"#);
+    let text = r#"{"demo":{"litellm_provider":"text-completion-openai"}}"#;
+    swap(&router, text);
+    let costs = router.costs();
+    let catalog = &costs.providers.catalog;
+    assert!(infers(&router, "demo", "openai"));
+    assert_eq!(catalog.metadata("demo").unwrap().provider, OPENAI_TEXT);
+    assert!(parameter_catalog(catalog, &costs.history, "demo").is_none());
+}
+
 #[rstest]
-#[case::chat("openai", "ft:demo-audio", 2)]
-#[case::text("text-completion-openai", "ft:demo-audio", 1)]
-#[case::ordinary("openai", "demo-audio", 2)]
-#[case::reasoning("openai", "ft:gpt-5-audio", 0)]
-fn follow_audio_params(#[case] provider: &str, #[case] name: &str, #[case] count: usize) {
+#[case::chat("openai", "ft:demo-audio", "ragflow", 2)]
+#[case::text(OPENAI_TEXT, "ft:demo-audio", "ragflow", 1)]
+#[case::ordinary("openai", "demo-audio", "ragflow", 2)]
+#[case::reasoning("openai", "ft:gpt-5-audio", "ragflow", 0)]
+#[case::azure_ai("openai", "ft:demo-audio", "azure_ai", 2)]
+#[case::tenant("openai", "ft:demo-audio", "ragflow/tenant", 2)]
+#[case::azure_text(OPENAI_TEXT, "ft:demo-audio", "azure_ai", 1)]
+#[case::azure_claude("openai", "ft:claude-audio", "azure_ai", 0)]
+fn follow_audio_params(
+    #[case] provider: &str,
+    #[case] name: &str,
+    #[case] host: &str,
+    #[case] count: usize,
+) {
     let entries = format!(
         r#"[{{"model_name":"tuned","litellm_params":{{"model":"openai/x"}},
         "model_info":{{"id":"{name}","litellm_provider":"{provider}"}}}}]"#
     );
     let router = build(&entries, "{}");
-    let raw = format!(r#"{{"ragflow/{name}":{{"litellm_provider":"ragflow","mode":"chat"}}}}"#);
+    let raw = format!(r#"{{"{host}/{name}":{{"litellm_provider":"{host}","mode":"chat"}}}}"#);
     swap(&router, &raw);
-    let params = listed(&router, name, Some("ragflow"));
+    let params = listed(&router, name, Some(host));
     let audio = Json::Text("audio".to_owned());
     let found = params.iter().filter(|param| **param == audio).count();
     assert_eq!(found, count);
