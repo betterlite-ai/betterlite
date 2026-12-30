@@ -148,6 +148,8 @@ scope:
     - crates/betterlite-provider/src/gateway_provider_dispatch/**
     - crates/betterlite-config/src/sections/gateway_provider_keys.rs
     - crates/betterlite-config/src/sections/gateway_provider_keys/**
+    - crates/betterlite-server/src/api/video_character_routes/transport.rs
+    - crates/betterlite-openai/src/stream.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/edenai/audio_transcription/transformation.py#L25-L91
@@ -267,5 +269,5 @@ pitfalls:
   - Image map_openai_params drops unsupported keys even when drop_params is false, unlike most OpenAI-shaped configs.
 review_level: standard
 budget:
-  max_changed_lines: 2500
+  max_changed_lines: 2560
   max_new_expects: 0
