@@ -107,5 +107,5 @@ pitfalls:
   - "A configured endpoint case needs the oracle's mock provider as the target; take its URL from the case placeholder, never a fixed host."
 review_level: security
 budget:
-  max_changed_lines: 1800
+  max_changed_lines: 2100
   max_new_expects: 0
