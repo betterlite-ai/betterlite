@@ -49,10 +49,10 @@ pub(super) async fn route(
     let redactor = &state.executor.redactor;
     route_with_read_through(model, state.read_through.as_deref(), move || {
         let requested = model_text.as_deref();
-        let picked = match target.clone() {
-            Some(input) => admitted(input, requested.unwrap_or_default(), &scope),
-            None => scope.pick(&chat).ok().map(|row| Ok((row.clone(), None))),
-        };
+        let picked = target.clone().map_or_else(
+            || scope.pick(&chat).ok().map(|row| Ok((row.clone(), None))),
+            |input| admitted(input, requested.unwrap_or_default(), &scope),
+        );
         let endpoint = route_endpoint("aembedding").unwrap_or("aembedding");
         let name = requested.unwrap_or("None");
         ready(picked.ok_or_else(|| ProxyModelNotFoundError::new(endpoint, name, true)))
