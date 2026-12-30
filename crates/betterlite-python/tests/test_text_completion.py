@@ -983,7 +983,9 @@ def test_async_text_open_headers() -> None:
         ))
     with pytest.raises(AuthenticationError) as raised:
         next_chunk(STREAM.validate_python(outcome), asynchronous=True)
-    assert raised.value.response.headers["content-type"] == JSON_TYPE
+    response = raised.value.response
+    assert response is not None
+    assert response.headers["content-type"] == JSON_TYPE
 
 @pytest.mark.parametrize(("asynchronous", "expected"), [
     (False, InternalServerError), (True, APIConnectionError),
