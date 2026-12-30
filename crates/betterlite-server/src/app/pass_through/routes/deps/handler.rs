@@ -26,7 +26,6 @@ use crate::proxy_logging::failure_ports::runtime::failure_runtime;
 use crate::state::ServerState;
 use crate::state::logging_wiring::Slot;
 
-// What every request's handler and relay share: B8641's hooks, the logging objects, one redactor and the stream failure ports.
 pub struct Collaborators {
     pub hooks: Arc<dyn ProxyHooks>,
     pub logs: Arc<dyn LoggingObjectFactory>,
@@ -37,7 +36,6 @@ pub struct Collaborators {
 }
 
 impl Collaborators {
-    // one failure runtime and clock for the process; each request's lifecycle adds its own binder
     pub fn new(state: &Arc<ServerState>) -> Result<Self, DepsError> {
         let wiring = Slot::wiring(state).map_err(|error| DepsError::Logging(Box::new(error)))?;
         let failures =
@@ -61,7 +59,6 @@ impl Collaborators {
         })
     }
 
-    // B3609's stream ports over the one runtime's queue, with the binder of the request the stream belongs to
     #[must_use]
     pub fn streaming(
         &self,
@@ -86,7 +83,6 @@ impl Collaborators {
     }
 }
 
-// B3613's handler over the runtime's completion, queue and stream handles; the binder marks one request's reservation.
 #[must_use]
 pub fn handler(
     state: &ServerState,
@@ -133,7 +129,6 @@ pub fn handler(
     PassThroughHandler { deps }
 }
 
-// B3612's relay over the HTTP handler's own hooks, stream queue, completion and binder, so both log alike.
 #[must_use]
 pub fn websocket(
     state: &ServerState,

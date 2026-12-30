@@ -82,20 +82,22 @@ mod deps {
             Arc::new(LoggingWorker::start(WorkerSettings::default()).unwrap())
         }
 
+        // Background::drain waits for this tracker with no cap before the outbound drain and pipeline.stop
         #[tokio::test]
-        async fn the_runtime_worker_drains_when_the_outbound_tracker_closes() {
+        async fn the_runtime_worker_drains_when_the_background_tracker_closes() {
             let state = server_state();
             let built = PassThroughState::new(&state).unwrap();
             let ran = Arc::new(AtomicBool::new(false));
             let queue = &built.runtime.streaming.queue;
             assert!(matches!(queue.submit(job(&ran)), Admission::Accepted));
             state.shared.shutdown.start_shutdown();
-            let tracker = &state.shared.http.tracker;
+            let tracker = state.shared.audit.tasks.lock().unwrap().clone();
             tracker.close();
             timeout(Duration::from_secs(5), tracker.wait())
                 .await
                 .unwrap();
             assert!(ran.load(Ordering::SeqCst));
+            assert!(!state.shared.http.tracker.is_closed());
             let late = queue.submit(job(&Arc::new(AtomicBool::new(false))));
             assert!(matches!(late, Admission::Rejected(Rejection::Closed)));
         }
@@ -135,8 +137,21 @@ mod deps {
             }
         }
 
+        fn six_seconds(ran: &Arc<AtomicBool>) -> StreamLoggingJob {
+            let flag = Arc::clone(ran);
+            StreamLoggingJob {
+                kind: StreamJobKind::Success,
+                work: Box::pin(async move {
+                    sleep(Duration::from_secs(6)).await;
+                    flag.store(true, Ordering::SeqCst);
+                }),
+            }
+        }
+
+        // a 10 s MAX_TIME_TO_CLEAR_QUEUE window finishes a 6 s callback and cuts off one that never ends
         #[rstest]
         #[case::drained(job, false)]
+        #[case::slow(six_seconds, false)]
         #[case::cut_off(hanging, true)]
         #[tokio::test(start_paused = true)]
         async fn a_worker_stopped_before_its_queue_drains_warns(
@@ -153,8 +168,8 @@ mod deps {
             let settings = WorkerSettings {
                 max_queue_size: DEFAULT_MAX_QUEUE_SIZE,
                 concurrency: 1,
-                event_timeout: Duration::from_secs(5),
-                shutdown_drain: Duration::from_millis(30),
+                event_timeout: Duration::from_secs(30),
+                shutdown_drain: Duration::from_secs(10),
                 timeout_summary_window: DEFAULT_TIMEOUT_SUMMARY_WINDOW,
             };
             let stopping = Arc::new(LoggingWorker::start(settings).unwrap());
@@ -164,12 +179,13 @@ mod deps {
             let tracker = TaskTracker::new();
             stop_worker(&tracker, stopping, Weak::<()>::new());
             tracker.close();
-            timeout(Duration::from_secs(5), tracker.wait())
+            timeout(Duration::from_secs(20), tracker.wait())
                 .await
                 .unwrap();
             drop(guard);
             let written = read_to_string(log.path()).unwrap();
             assert_eq!(written.contains("stopped before its queue drained"), warned);
+            assert_eq!(ran.load(Ordering::SeqCst), !warned);
         }
 
         #[rstest]
@@ -540,205 +556,11 @@ mod deps {
     }
 
     mod writes {
-        use std::sync::{Arc, Mutex as StdMutex};
-        use std::time::Duration;
+        include!("deps/tests/writes.rs");
+    }
 
-        use async_trait::async_trait;
-        use axum::body::Body;
-        use axum::http::{Request, StatusCode};
-        use betterlite_config::sections::settings::JsonValue;
-        use betterlite_db::budget_permission_rows::JsonData;
-        use betterlite_server_base::auth_context::AuthContext;
-        use betterlite_server_base::auth_context::testing::{
-            caller_through_key_stage, master_caller,
-        };
-        use futures_util::FutureExt as _;
-        use tokio::sync::Mutex;
-        use tokio::time::timeout;
-        use tokio_util::task::TaskTracker;
-        use tower::ServiceExt as _;
-
-        use super::server_state;
-        use crate::app::pass_through::configured::matching::{RouteMatch, match_route};
-        use crate::app::pass_through::routes::deps::writes::{CallerSettings, WriteBase, routes};
-        use crate::config_fields::ports::ConfigFieldCaller;
-        use crate::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
-        use crate::endpoints::passthrough_config_writes::settings_port::{
-            ConfigFieldUpdate, GeneralSettingsStore as _,
-        };
-        use crate::proxy_config_state::snapshot::ConfigWithBaseline;
-        use crate::proxy_config_state::state::ProxyConfigState;
-        use crate::shared_ports::settings::ProxySettingsStore;
-        use crate::shared_ports::tests::support::{
-            Overlay, SettingsFakes, config_field_state, settings_fakes, value,
-        };
-        use crate::state::ServerState;
-
-        const FIELD: &str = "pass_through_endpoints";
-        const CREATED_PATH: &str = "/writes-created";
-        const CREATED: &str =
-            r#"{"path": "/writes-created", "target": "http://127.0.0.1:9/created"}"#;
-        const READER: &str = r#"{"user_id": "reader", "user_role": "internal_user", "allowed_routes": ["/config/pass_through_endpoint"]}"#;
-
-        // publish_pass_through's shape: the overlay worker locks the live config the write just edited
-        struct LiveOverlay {
-            config: Arc<Mutex<ProxyConfigState>>,
-            served: StdMutex<Vec<Vec<JsonValue>>>,
-        }
-
-        #[async_trait]
-        impl ConfigOverlayPort for LiveOverlay {
-            async fn reload_config(&self) -> Result<ConfigWithBaseline, ConfigOverlayPortError> {
-                Err(ConfigOverlayPortError::Reload)
-            }
-
-            async fn serve_pass_through_endpoints(
-                &self,
-                db_endpoints: &[JsonValue],
-            ) -> Result<(), ConfigOverlayPortError> {
-                drop(self.config.lock().await);
-                self.served.lock().unwrap().push(db_endpoints.to_vec());
-                Ok(())
-            }
-        }
-
-        struct Written {
-            status: StatusCode,
-            fakes: SettingsFakes,
-            overlay: Arc<LiveOverlay>,
-            state: Arc<ServerState>,
-        }
-
-        fn settings(fakes: &SettingsFakes) -> (Arc<ProxySettingsStore>, Arc<LiveOverlay>) {
-            let state = config_field_state(fakes, "{}");
-            let overlay = Arc::new(LiveOverlay {
-                config: Arc::clone(&state.config),
-                served: StdMutex::new(Vec::new()),
-            });
-            let store = ProxySettingsStore {
-                state,
-                overlay: Arc::<LiveOverlay>::clone(&overlay),
-            };
-            (Arc::new(store), overlay)
-        }
-
-        fn caller_store(store: &Arc<ProxySettingsStore>, context: &AuthContext) -> CallerSettings {
-            CallerSettings {
-                settings: Arc::clone(store),
-                caller: ConfigFieldCaller::from_principal(&context.principal).unwrap(),
-                order: Arc::new(Mutex::new(())),
-                tasks: TaskTracker::new(),
-            }
-        }
-
-        async fn create_as(caller: Option<AuthContext>) -> Written {
-            let state = server_state();
-            let fakes = settings_fakes(true, Overlay::working());
-            let (store, overlay) = settings(&fakes);
-            let shared = &state.shared;
-            let app = routes(WriteBase {
-                settings: store,
-                order: Arc::new(Mutex::new(())),
-                tasks: TaskTracker::new(),
-                routes: Arc::clone(&shared.config_sync.pass_through.routes),
-                secrets: Arc::clone(&shared.secrets),
-                environment: Arc::new(shared.environment.clone()),
-            });
-            let mut request = Request::post("/config/pass_through_endpoint");
-            if let Some(context) = caller {
-                request = request.extension(context);
-            }
-            let sent = app.oneshot(request.body(Body::from(CREATED)).unwrap());
-            let response = timeout(Duration::from_secs(5), sent)
-                .await
-                .unwrap()
-                .unwrap();
-            Written {
-                status: response.status(),
-                fakes,
-                overlay,
-                state,
-            }
-        }
-
-        fn served_live(state: &ServerState) -> bool {
-            let routes = state.shared.config_sync.pass_through.routes.lock().unwrap();
-            matches!(
-                match_route(&routes, CREATED_PATH, "POST"),
-                RouteMatch::Found { .. }
-            )
-        }
-
-        #[tokio::test]
-        async fn an_admin_create_stores_publishes_and_serves_the_endpoint() {
-            let written = create_as(Some(master_caller())).await;
-            assert_eq!(written.status, StatusCode::OK);
-            let inserted = written.fakes.store.inserted_rows();
-            assert_eq!(inserted.len(), 1);
-            assert!(inserted[0].1.to_string().contains(CREATED_PATH));
-            let served = written.overlay.served.lock().unwrap().clone();
-            assert_eq!(served.len(), 1);
-            assert!(served[0][0].to_string().contains(CREATED_PATH));
-            assert!(served_live(&written.state));
-        }
-
-        #[tokio::test]
-        async fn a_granted_non_admin_key_changes_no_endpoint() {
-            let written = create_as(Some(caller_through_key_stage(READER))).await;
-            assert_eq!(written.status, StatusCode::BAD_REQUEST);
-            assert!(written.fakes.store.inserted_rows().is_empty());
-            assert!(written.overlay.served.lock().unwrap().is_empty());
-            assert!(!served_live(&written.state));
-        }
-
-        #[tokio::test]
-        async fn a_write_without_a_caller_answers_unauthorized() {
-            let written = create_as(None).await;
-            assert_eq!(written.status, StatusCode::UNAUTHORIZED);
-            assert!(written.fakes.store.inserted_rows().is_empty());
-        }
-
-        #[tokio::test]
-        async fn the_caller_store_reads_the_stored_list_with_the_callers_role() {
-            let fakes = settings_fakes(true, Overlay::working());
-            let row = format!(r#"{{"pass_through_endpoints": [{CREATED}]}}"#);
-            fakes.rows.set("general_settings", value(&row));
-            let (store, _overlay) = settings(&fakes);
-            let info = caller_store(&store, &master_caller())
-                .get_field(FIELD)
-                .await
-                .unwrap();
-            assert_eq!(info.field_name, FIELD);
-            let JsonData::Array(items) = info.field_value else {
-                panic!("a stored list");
-            };
-            assert_eq!(items.len(), 1);
-            let refused = caller_store(&store, &caller_through_key_stage(READER))
-                .get_field(FIELD)
-                .await
-                .unwrap_err();
-            assert_eq!(refused.status, StatusCode::BAD_REQUEST);
-        }
-
-        // the request goes away after its first poll; the tracked write still stores and publishes the list
-        #[tokio::test]
-        async fn a_cancelled_write_still_stores_and_publishes_the_list() {
-            let fakes = settings_fakes(true, Overlay::working());
-            let (store, overlay) = settings(&fakes);
-            let writer = caller_store(&store, &master_caller());
-            let field_value = serde_json::from_str(&format!("[{CREATED}]")).unwrap();
-            let update = ConfigFieldUpdate {
-                field_name: FIELD.to_owned(),
-                field_value,
-            };
-            drop(writer.update_field(update).now_or_never());
-            writer.tasks.close();
-            timeout(Duration::from_secs(5), writer.tasks.wait())
-                .await
-                .unwrap();
-            assert_eq!(fakes.store.inserted_rows().len(), 1);
-            assert_eq!(overlay.served.lock().unwrap().len(), 1);
-        }
+    mod held_socket {
+        include!("deps/tests/held_socket.rs");
     }
 }
 

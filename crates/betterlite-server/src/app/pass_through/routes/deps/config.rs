@@ -29,7 +29,6 @@ use crate::state::shared::routed_stores;
 
 const GENERAL_SETTINGS: &str = "general_settings";
 
-// get_config_general_settings with the caller's own role, so a view-only admin reads the redacted values
 pub struct RoleSettings {
     pub settings: Arc<ProxySettingsStore>,
 }
@@ -59,7 +58,6 @@ impl GeneralSettingsReader for RoleSettings {
     }
 }
 
-// get_config_general_settings over a copy of the live config, so its database read holds no shared guard
 pub async fn read_field(
     settings: &ProxySettingsStore,
     caller: &ConfigFieldCaller,
@@ -78,7 +76,6 @@ pub async fn read_field(
     Box::pin(get_config_general_settings(services, caller, name)).await
 }
 
-// config_passthrough_endpoints: the list load_config read from the config file
 pub struct FileEndpoints {
     pub entries: Vec<JsonData>,
 }
@@ -99,7 +96,6 @@ impl TeamLookup for NoTeams {
     }
 }
 
-// config_passthrough_endpoints: load_config's general_settings list after get_config resolved it; null or absent lists none
 #[must_use]
 pub fn file_endpoints(config: &ProxyConfigState) -> Vec<JsonData> {
     let declared = config
@@ -117,7 +113,6 @@ pub fn file_endpoints(config: &ProxyConfigState) -> Vec<JsonData> {
         .unwrap_or_default()
 }
 
-// B3617's two reads and B8520's three writes over the settings store B8641's ports hold
 pub fn routes(state: &Arc<ServerState>) -> Router {
     let shared = &state.shared;
     let written = WriteBase {

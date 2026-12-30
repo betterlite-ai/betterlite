@@ -41,7 +41,6 @@ use crate::state::ServerState;
 use crate::state::logging_wiring::Slot;
 use crate::state::shared::Shared;
 
-// The cost service's catalog lookup, which loads Shared.model_cost per call, so a cost map reload reaches every rate.
 pub struct ServicePrices(pub Arc<CostService<ProviderFormulas>>);
 
 impl PriceLookup for ServicePrices {
@@ -66,7 +65,6 @@ impl PriceLookup for ServicePrices {
     }
 }
 
-// The chat calls' tokenizer for billing and usage, the bundled one for relays, and the stream cost ports over the one service.
 struct Counters {
     billing: Arc<dyn BillingTokenCounter>,
     usage: Arc<dyn UsageTokenCounter>,
@@ -74,14 +72,12 @@ struct Counters {
     costs: StreamCostPorts,
 }
 
-// how often the drain waiter looks for the outbound tracker's close
 const CLOSE_POLL: Duration = Duration::from_millis(100);
 
 // litellm/constants.py L641: LiteLLM's exit flush of the queued logging jobs stops after this many seconds
 const CLEAR_QUEUE_VARIABLE: &str = "MAX_TIME_TO_CLEAR_QUEUE";
 const DEFAULT_CLEAR_QUEUE: Duration = Duration::from_secs(5);
 
-// Everything the runtime inputs take that can fail, built before the inputs are filled.
 struct Built {
     service: Arc<CostService<ProviderFormulas>>,
     wiring: Arc<LoggingWiring>,
@@ -95,7 +91,6 @@ struct Built {
     decision: Decision,
 }
 
-// B8931's one runtime: the first mount stores it in Shared and every later build reads the stored Arc.
 pub fn shared_runtime(state: &Arc<ServerState>) -> Result<Arc<PassThroughRuntime>, DepsError> {
     let slot = &state.shared.pass_through_logging;
     if let Some(kept) = slot.get() {
@@ -106,17 +101,19 @@ pub fn shared_runtime(state: &Arc<ServerState>) -> Result<Arc<PassThroughRuntime
     let inputs = runtime_inputs(&state.shared, &state.config.sections, parts);
     let assembled = Arc::new(PassThroughRuntime::new(inputs));
     let stored = slot.get_or_init(|| Arc::clone(&assembled));
-    // a build that lost the race stops its worker at once; the stored one drains when the server closes its outbound tracker
+    // a lost build stops its worker at once; shutdown waits for the stored one before outbound and the pipeline stop
     let owner = if Arc::ptr_eq(stored, &assembled) {
         Arc::downgrade(state)
     } else {
         Weak::new()
     };
-    stop_worker(&state.shared.http.tracker, worker, owner);
+    let tasks = state.shared.audit.tasks.lock();
+    let background = tasks.unwrap_or_else(PoisonError::into_inner).clone();
+    stop_worker(&background, worker, owner);
     Ok(Arc::clone(stored))
 }
 
-// ShutdownState exposes only a flag, so one tracked waiter stops the worker once the outbound tracker closes or its server is gone
+// ShutdownState exposes only a flag, so one tracked waiter stops the worker once its tracker closes or its server is gone
 pub fn stop_worker<Owner: Send + Sync + 'static>(
     tracker: &TaskTracker,
     worker: Arc<LoggingWorker<StreamLoggingJob>>,
@@ -141,7 +138,6 @@ pub fn stop_worker<Owner: Send + Sync + 'static>(
     let _task = tracker.spawn_on(waiter, &handle);
 }
 
-// the stream worker drains as long as LiteLLM's exit flush, so the default fits the 5 s outbound wait
 pub fn worker_settings(
     base: WorkerSettings,
     environment: &BTreeMap<String, String>,
@@ -222,7 +218,6 @@ fn counters(state: &ServerState) -> Result<Counters, DepsError> {
     })
 }
 
-// the one router Shared holds, with the router's own live secrets read once outside its lock
 fn credentials(shared: &Shared) -> SharedEndpointRouter {
     let router = Arc::clone(&shared.config_sync.pass_through.credentials);
     let secrets = router
@@ -233,7 +228,6 @@ fn credentials(shared: &Shared) -> SharedEndpointRouter {
     SharedEndpointRouter { router, secrets }
 }
 
-// boto3's STS client for the Transcribe price reads: no endpoint override and the process region
 fn sts_kwargs(environment: &BTreeMap<String, String>) -> Result<StsClientKwargs, AwsEndpointError> {
     let settings = StsSettings {
         endpoint: None,

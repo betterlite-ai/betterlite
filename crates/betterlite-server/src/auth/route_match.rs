@@ -114,7 +114,6 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     if admit(&route, &method).is_err() && !debugging::is_mounted(&request) {
         return RouteMatchError::Unrecognized.into_response();
     }
-    // an unmounted path only reaches the fallback's 404, so its key auth and body read get the deadline too
     let deadline = matched.map(MatchedPath::as_str).is_none_or(|pattern| {
         server_admin::is_admin_write(pattern, &method) || pass_through::PATHS.contains(&pattern)
     });

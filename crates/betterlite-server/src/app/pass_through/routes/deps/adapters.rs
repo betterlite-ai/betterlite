@@ -34,7 +34,6 @@ impl Adapters for UrlTargets {
     fn install(&self, _adapter_id: &str, _adapter: Arc<dyn CompletionAdapter>) {}
 }
 
-// The adapter branch's runtime; resolve never answers an adapter, so a call here is a bug that answers 500.
 #[async_trait]
 impl CompletionRuntime for UrlTargets {
     async fn add_litellm_data(
@@ -98,7 +97,6 @@ fn no_adapter() -> Box<ProxyException> {
     }))
 }
 
-// B3615's factory over the one handler, the first-byte SSE opener and the configured ping interval.
 #[must_use]
 pub fn handler_routes(state: &ServerState, handler: &Arc<PassThroughHandler>) -> HandlerRoutes {
     let shared = &state.shared;
@@ -122,7 +120,6 @@ pub fn handler_routes(state: &ServerState, handler: &Arc<PassThroughHandler>) ->
     }
 }
 
-// the configured fallback moves its own request's handler and collaborators into its dispatch
 #[must_use]
 pub fn factory_parts(routes: HandlerRoutes) -> (Arc<PassThroughHandler>, FactoryParts) {
     let HandlerRoutes {

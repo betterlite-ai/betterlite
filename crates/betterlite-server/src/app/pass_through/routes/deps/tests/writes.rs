@@ -1,0 +1,266 @@
+use std::future::pending;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_server_base::auth_context::AuthContext;
+use betterlite_server_base::auth_context::testing::{caller_through_key_stage, master_caller};
+use futures_util::FutureExt as _;
+use tokio::sync::{Mutex, Semaphore};
+use tokio::time::timeout;
+use tokio_util::task::TaskTracker;
+use tower::ServiceExt as _;
+
+use super::server_state;
+use crate::app::pass_through::configured::matching::{RouteMatch, match_route};
+use crate::app::pass_through::routes::deps::writes::{CallerSettings, WriteBase, routes};
+use crate::audit_events::record::AuditLogRecord;
+use crate::audit_events::sink::{AuditLogRepository, AuditRepositoryError};
+use crate::config_fields::ConfigFieldState;
+use crate::config_fields::ports::ConfigFieldCaller;
+use crate::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
+use crate::endpoints::passthrough_config_writes::settings_port::{
+    ConfigFieldUpdate, GeneralSettingsStore as _,
+};
+use crate::proxy_config_state::snapshot::ConfigWithBaseline;
+use crate::proxy_config_state::state::ProxyConfigState;
+use crate::shared_ports::settings::ProxySettingsStore;
+use crate::shared_ports::tests::support::{
+    Overlay, SettingsFakes, config_field_state, settings_fakes, value,
+};
+use crate::state::ServerState;
+
+const FIELD: &str = "pass_through_endpoints";
+const CREATED_PATH: &str = "/writes-created";
+const CREATED: &str = r#"{"path": "/writes-created", "target": "http://127.0.0.1:9/created"}"#;
+const READER: &str = r#"{"user_id": "reader", "user_role": "internal_user", "allowed_routes": ["/config/pass_through_endpoint"]}"#;
+
+// publish_pass_through's shape: the overlay worker locks the live config the write just edited
+struct LiveOverlay {
+    config: Arc<Mutex<ProxyConfigState>>,
+    served: StdMutex<Vec<Vec<JsonValue>>>,
+}
+
+#[async_trait]
+impl ConfigOverlayPort for LiveOverlay {
+    async fn reload_config(&self) -> Result<ConfigWithBaseline, ConfigOverlayPortError> {
+        Err(ConfigOverlayPortError::Reload)
+    }
+
+    async fn serve_pass_through_endpoints(
+        &self,
+        db_endpoints: &[JsonValue],
+    ) -> Result<(), ConfigOverlayPortError> {
+        drop(self.config.lock().await);
+        self.served.lock().unwrap().push(db_endpoints.to_vec());
+        Ok(())
+    }
+}
+
+struct Written {
+    status: StatusCode,
+    fakes: SettingsFakes,
+    overlay: Arc<LiveOverlay>,
+    state: Arc<ServerState>,
+}
+
+// an audit store that is offline, or one whose insert never ends
+struct Audits {
+    online: bool,
+    inserts: Semaphore,
+}
+
+#[async_trait]
+impl AuditLogRepository for Audits {
+    fn available(&self) -> bool {
+        self.online
+    }
+
+    async fn insert_audit_log(&self, _record: &AuditLogRecord) -> Result<(), AuditRepositoryError> {
+        self.inserts.add_permits(1);
+        pending().await
+    }
+}
+
+fn settings(fakes: &SettingsFakes) -> (Arc<ProxySettingsStore>, Arc<LiveOverlay>) {
+    store_over(config_field_state(fakes, "{}"))
+}
+
+fn store_over(state: ConfigFieldState) -> (Arc<ProxySettingsStore>, Arc<LiveOverlay>) {
+    let overlay = Arc::new(LiveOverlay {
+        config: Arc::clone(&state.config),
+        served: StdMutex::new(Vec::new()),
+    });
+    let store = ProxySettingsStore {
+        state,
+        overlay: Arc::<LiveOverlay>::clone(&overlay),
+    };
+    (Arc::new(store), overlay)
+}
+
+fn caller_store(store: &Arc<ProxySettingsStore>, context: &AuthContext) -> CallerSettings {
+    CallerSettings {
+        settings: Arc::clone(store),
+        caller: ConfigFieldCaller::from_principal(&context.principal).unwrap(),
+        order: Arc::new(Mutex::new(())),
+        tasks: TaskTracker::new(),
+    }
+}
+
+async fn create_as(caller: Option<AuthContext>) -> Written {
+    let state = server_state();
+    let fakes = settings_fakes(true, Overlay::working());
+    let (store, overlay) = settings(&fakes);
+    let shared = &state.shared;
+    let app = routes(WriteBase {
+        settings: store,
+        order: Arc::new(Mutex::new(())),
+        tasks: TaskTracker::new(),
+        routes: Arc::clone(&shared.config_sync.pass_through.routes),
+        secrets: Arc::clone(&shared.secrets),
+        environment: Arc::new(shared.environment.clone()),
+    });
+    let mut request = Request::post("/config/pass_through_endpoint");
+    if let Some(context) = caller {
+        request = request.extension(context);
+    }
+    let sent = app.oneshot(request.body(Body::from(CREATED)).unwrap());
+    let response = timeout(Duration::from_secs(5), sent)
+        .await
+        .unwrap()
+        .unwrap();
+    Written {
+        status: response.status(),
+        fakes,
+        overlay,
+        state,
+    }
+}
+
+fn served_live(state: &ServerState) -> bool {
+    let routes = state.shared.config_sync.pass_through.routes.lock().unwrap();
+    matches!(
+        match_route(&routes, CREATED_PATH, "POST"),
+        RouteMatch::Found { .. }
+    )
+}
+
+#[tokio::test]
+async fn an_admin_create_stores_publishes_and_serves_the_endpoint() {
+    let written = create_as(Some(master_caller())).await;
+    assert_eq!(written.status, StatusCode::OK);
+    let inserted = written.fakes.store.inserted_rows();
+    assert_eq!(inserted.len(), 1);
+    assert!(inserted[0].1.to_string().contains(CREATED_PATH));
+    let served = written.overlay.served.lock().unwrap().clone();
+    assert_eq!(served.len(), 1);
+    assert!(served[0][0].to_string().contains(CREATED_PATH));
+    assert!(served_live(&written.state));
+}
+
+#[tokio::test]
+async fn a_granted_non_admin_key_changes_no_endpoint() {
+    let written = create_as(Some(caller_through_key_stage(READER))).await;
+    assert_eq!(written.status, StatusCode::BAD_REQUEST);
+    assert!(written.fakes.store.inserted_rows().is_empty());
+    assert!(written.overlay.served.lock().unwrap().is_empty());
+    assert!(!served_live(&written.state));
+}
+
+#[tokio::test]
+async fn a_write_without_a_caller_answers_unauthorized() {
+    let written = create_as(None).await;
+    assert_eq!(written.status, StatusCode::UNAUTHORIZED);
+    assert!(written.fakes.store.inserted_rows().is_empty());
+}
+
+#[tokio::test]
+async fn the_caller_store_reads_the_stored_list_with_the_callers_role() {
+    let fakes = settings_fakes(true, Overlay::working());
+    let row = format!(r#"{{"pass_through_endpoints": [{CREATED}]}}"#);
+    fakes.rows.set("general_settings", value(&row));
+    let (store, _overlay) = settings(&fakes);
+    let info = caller_store(&store, &master_caller())
+        .get_field(FIELD)
+        .await
+        .unwrap();
+    assert_eq!(info.field_name, FIELD);
+    let JsonData::Array(items) = info.field_value else {
+        panic!("a stored list");
+    };
+    assert_eq!(items.len(), 1);
+    let refused = caller_store(&store, &caller_through_key_stage(READER))
+        .get_field(FIELD)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+}
+
+// the request goes away after its first poll; the tracked write still stores and publishes the list
+#[tokio::test]
+async fn a_cancelled_write_still_stores_and_publishes_the_list() {
+    let fakes = settings_fakes(true, Overlay::working());
+    let (store, overlay) = settings(&fakes);
+    let writer = caller_store(&store, &master_caller());
+    drop(writer.update_field(created()).now_or_never());
+    writer.tasks.close();
+    timeout(Duration::from_secs(5), writer.tasks.wait())
+        .await
+        .unwrap();
+    assert_eq!(fakes.store.inserted_rows().len(), 1);
+    assert_eq!(overlay.served.lock().unwrap().len(), 1);
+    assert_eq!(fakes.repository.inserted().len(), 1);
+}
+
+fn created() -> ConfigFieldUpdate {
+    ConfigFieldUpdate {
+        field_name: FIELD.to_owned(),
+        field_value: serde_json::from_str(&format!("[{CREATED}]")).unwrap(),
+    }
+}
+
+fn audited_by(
+    fakes: &SettingsFakes,
+    online: bool,
+) -> (CallerSettings, Arc<LiveOverlay>, Arc<Audits>) {
+    let audits = Arc::new(Audits {
+        online,
+        inserts: Semaphore::new(0),
+    });
+    let mut state = config_field_state(fakes, "{}");
+    Arc::get_mut(&mut state.audit).unwrap().repository = Arc::<Audits>::clone(&audits);
+    let (store, overlay) = store_over(state);
+    (caller_store(&store, &master_caller()), overlay, audits)
+}
+
+// LiteLLM starts the audit row with asyncio.create_task, so an insert that never ends holds neither this write nor the next
+#[tokio::test]
+async fn a_stalled_audit_insert_holds_no_write() {
+    let fakes = settings_fakes(true, Overlay::working());
+    let (writer, overlay, audits) = audited_by(&fakes, true);
+    let first = timeout(Duration::from_secs(5), writer.update_field(created()));
+    first.await.unwrap().unwrap();
+    let second = timeout(Duration::from_secs(5), writer.update_field(created()));
+    second.await.unwrap().unwrap();
+    assert_eq!(fakes.store.inserted_rows().len(), 2);
+    assert_eq!(overlay.served.lock().unwrap().len(), 2);
+    let both = timeout(Duration::from_secs(5), audits.inserts.acquire_many(2));
+    drop(both.await.unwrap().unwrap());
+}
+
+#[tokio::test]
+async fn an_offline_audit_store_is_never_asked() {
+    let fakes = settings_fakes(true, Overlay::working());
+    let (writer, overlay, audits) = audited_by(&fakes, false);
+    writer.update_field(created()).await.unwrap();
+    writer.tasks.close();
+    timeout(Duration::from_secs(5), writer.tasks.wait())
+        .await
+        .unwrap();
+    assert_eq!(overlay.served.lock().unwrap().len(), 1);
+    assert_eq!(audits.inserts.available_permits(), 0);
+}

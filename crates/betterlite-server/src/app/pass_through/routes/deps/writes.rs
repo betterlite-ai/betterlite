@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::response::{IntoResponse as _, Response};
@@ -17,6 +18,8 @@ use tower::ServiceExt as _;
 
 use super::config::read_field;
 use crate::app::pass_through::PATHS;
+use crate::audit_events::record::AuditLogRecord;
+use crate::audit_events::sink::{AuditEventSink, AuditLogRepository, AuditRepositoryError};
 use crate::auth::body_buffering::max_body_bytes;
 use crate::auth_context::AuthContext;
 use crate::config_fields::error::ConfigFieldError;
@@ -36,11 +39,9 @@ use crate::shared_ports::settings::ProxySettingsStore;
 // a write that waits this long behind earlier ones answers an error and changes nothing
 const WRITE_WAIT: Duration = Duration::from_secs(30);
 
-// get_config_general_settings and update_config_general_settings with the caller LiteLLM hands them as user_api_key_dict
 pub struct CallerSettings {
     pub settings: Arc<ProxySettingsStore>,
     pub caller: ConfigFieldCaller,
-    // writes publish their lists in the order they stored their rows
     pub order: Arc<Mutex<()>>,
     pub tasks: TaskTracker,
 }
@@ -56,7 +57,7 @@ impl GeneralSettingsStore for CallerSettings {
         })
     }
 
-    // the write runs in its own tracked task, so a request that times out still publishes what it stored
+    // a tracked task, so a request that goes away still publishes what it stored
     async fn update_field(&self, update: ConfigFieldUpdate) -> Result<(), GeneralSettingsError> {
         let row = RowFieldUpdate {
             field_name: update.field_name,
@@ -66,7 +67,8 @@ impl GeneralSettingsStore for CallerSettings {
         };
         let settings = Arc::clone(&self.settings);
         let order = Arc::clone(&self.order);
-        let write = commit(settings, self.caller.clone(), order, row);
+        let tasks = self.tasks.clone();
+        let write = commit(settings, self.caller.clone(), order, tasks, row);
         self.tasks
             .spawn(write)
             .await
@@ -74,24 +76,61 @@ impl GeneralSettingsStore for CallerSettings {
     }
 }
 
-// one write at a time against a copy of the live config; the overlay sets the live list and routes before the audit
+// update_config_general_settings starts the audit row with asyncio.create_task, so no write waits for its insert
+struct TrackedAudit {
+    inner: Arc<dyn AuditLogRepository>,
+    tasks: TaskTracker,
+}
+
+#[async_trait]
+impl AuditLogRepository for TrackedAudit {
+    fn available(&self) -> bool {
+        self.inner.available()
+    }
+
+    async fn insert_audit_log(&self, record: &AuditLogRecord) -> Result<(), AuditRepositoryError> {
+        let inner = Arc::clone(&self.inner);
+        let owned = record.clone();
+        let insert = async move {
+            if let Err(error) = inner.insert_audit_log(&owned).await {
+                tracing::error!("Failed Creating audit log {error}");
+            }
+        };
+        drop(self.tasks.spawn(insert));
+        Ok(())
+    }
+}
+
+// one write at a time against a copy of the live config, so lists publish in the order their rows were stored
 async fn commit(
     settings: Arc<ProxySettingsStore>,
     caller: ConfigFieldCaller,
     order: Arc<Mutex<()>>,
+    tasks: TaskTracker,
     row: RowFieldUpdate,
 ) -> Result<(), GeneralSettingsError> {
     let turn = timeout(WRITE_WAIT, order.lock())
         .await
         .map_err(|_busy| internal_failure())?;
     let store = &settings.state;
+    let sink = &store.audit;
+    let audit = AuditEventSink {
+        settings: Arc::clone(&sink.settings),
+        callbacks: Arc::clone(&sink.callbacks),
+        repository: Arc::new(TrackedAudit {
+            inner: Arc::clone(&sink.repository),
+            tasks,
+        }),
+        clock: Arc::clone(&sink.clock),
+        new_id: Arc::clone(&sink.new_id),
+    };
     let mut copy = store.config.settings_snapshot().await;
     let services = ConfigFieldServices {
         state: &mut copy,
         database: store.database.as_ref(),
         runtime: store.runtime.as_ref(),
         plugins: store.plugins.as_ref(),
-        audit: store.audit.as_ref(),
+        audit: &audit,
         overlay: settings.overlay.as_ref(),
     };
     Box::pin(update_config_general_settings(services, &caller, &row)).await?;
@@ -99,7 +138,6 @@ async fn commit(
     Ok(())
 }
 
-// what every write request shares; each request adds its own caller
 pub struct WriteBase {
     pub settings: Arc<ProxySettingsStore>,
     pub order: Arc<Mutex<()>>,
@@ -109,7 +147,6 @@ pub struct WriteBase {
     pub environment: Arc<BTreeMap<String, String>>,
 }
 
-// B8520's three writes, each served by a store bound to the caller key auth resolved
 pub fn routes(base: WriteBase) -> Router {
     let [endpoints, endpoint, _team] = PATHS;
     Router::new()
@@ -129,7 +166,6 @@ async fn caller_writes(State(base): State<Arc<WriteBase>>, request: Request) -> 
     {
         Some(Ok(resolved)) => resolved,
         Some(Err(_unreadable)) => return ConfigFieldError::Internal.into_response(),
-        // B8520's require_caller answers 401 before the store is asked
         None => ConfigFieldCaller {
             user_id: None,
             user_role: None,

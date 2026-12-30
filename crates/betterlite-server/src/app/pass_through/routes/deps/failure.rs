@@ -14,7 +14,6 @@ use tokio::runtime::Handle;
 use crate::proxy_logging::failure_ports::dispatch::run_failure;
 use crate::proxy_logging::failure_ports::runtime::FailureRuntime;
 
-// dispatch_failure_handlers with prefer_async_handlers: the async failure handlers run on the stream's own state
 pub struct StreamFailures {
     pub runtime: Arc<FailureRuntime>,
 }
@@ -39,7 +38,6 @@ impl StreamFailureDispatch for StreamFailures {
     }
 }
 
-// the blocking handlers own the stream's state while they run and put it back when they end, unwind, or outlive their caller
 pub struct Restore {
     pub logging_obj: Arc<StreamLoggingObject>,
     pub held: Option<StreamLoggingState>,
@@ -52,7 +50,6 @@ impl Drop for Restore {
             .slot
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        // a state another owner put back meanwhile stays
         if slot.is_none() {
             *slot = self.held.take();
         }

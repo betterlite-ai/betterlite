@@ -78,7 +78,6 @@ pub enum DepsError {
     Redaction(#[source] Box<RedactionError>),
 }
 
-// What every pass-through family reads; the stateful values come from Shared, the rest hold none of their own.
 pub struct PassThroughState {
     pub runtime: Arc<PassThroughRuntime>,
     pub routes: Arc<RequestRoutes>,
@@ -128,7 +127,6 @@ impl PassThroughState {
     }
 }
 
-// B3615's factory over a handler built for each call from the calling request's reservation
 pub struct RequestRoutes {
     pub server: Arc<ServerState>,
     pub runtime: Arc<PassThroughRuntime>,
@@ -136,19 +134,11 @@ pub struct RequestRoutes {
 }
 
 impl RequestRoutes {
-    // the reservation leaves the release layer's slot, so it settles when the reply ends rather than when its headers go out
     #[must_use]
     pub fn bound(&self, extensions: &Extensions) -> (HandlerRoutes, HeldReservation) {
-        let slot = extensions.get::<ReservationSlot<ReservationHandle>>();
-        let taken =
-            slot.and_then(|held| held.0.lock().unwrap_or_else(PoisonError::into_inner).take());
-        let binder = self.runtime.binder(taken.clone());
+        let held = HeldReservation::take(extensions, &self.server);
+        let binder = self.runtime.binder(held.handle.clone());
         let built = handler(&self.server, &self.runtime, &self.parts, binder);
-        let held = HeldReservation {
-            handle: taken,
-            releaser: self.server.shared.budget.releaser(),
-            tasks: self.server.shared.http.tracker.clone(),
-        };
         (handler_routes(&self.server, &Arc::new(built)), held)
     }
 }
@@ -168,7 +158,6 @@ impl PassThroughRoutes for RequestRoutes {
     }
 }
 
-// release_unbound_budget_reservation once the reply is sent: dropped with its body, it releases unless a callback bound it
 pub struct HeldReservation {
     pub handle: Option<ReservationHandle>,
     pub releaser: Arc<BudgetReleaser>,
@@ -176,6 +165,19 @@ pub struct HeldReservation {
 }
 
 impl HeldReservation {
+    // out of the release layer's slot, so it settles when the reply or the socket ends rather than at the headers
+    #[must_use]
+    pub fn take(extensions: &Extensions, server: &ServerState) -> Self {
+        let slot = extensions.get::<ReservationSlot<ReservationHandle>>();
+        let handle =
+            slot.and_then(|held| held.0.lock().unwrap_or_else(PoisonError::into_inner).take());
+        Self {
+            handle,
+            releaser: server.shared.budget.releaser(),
+            tasks: server.shared.http.tracker.clone(),
+        }
+    }
+
     #[must_use]
     pub fn attach(self, response: Response) -> Response {
         if self.handle.is_none() {
@@ -185,7 +187,6 @@ impl HeldReservation {
     }
 }
 
-// the reply's own body with the reservation beside it, so its size and end still reach the gzip layer
 pub struct HeldBody {
     pub body: Body,
     pub held: HeldReservation,

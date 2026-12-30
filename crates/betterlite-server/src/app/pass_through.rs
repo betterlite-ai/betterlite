@@ -33,18 +33,15 @@ use crate::state::ServerState;
 // key auth and the body read of a configured endpoint share this deadline; the upstream call after them has its own
 const CONFIGURED_INTAKE: Duration = Duration::from_secs(90);
 
-// the gate's mark on a configured request: the fallback signals it once the body is in
 #[derive(Clone)]
 pub(crate) struct IntakeDone(pub(crate) Arc<Notify>);
 
-// B3617's and B8520's templates; the route gate's management area admits them
 pub(crate) const PATHS: [&str; 3] = [
     "/config/pass_through_endpoint",
     "/config/pass_through_endpoint/{endpoint_id}",
     "/config/pass_through_endpoint/team/{team_id}",
 ];
 
-// LiteLLM includes the openai and llm pass-through routers, then the config router; every family mounts at startup
 pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
     let configured_routes = config::routes(state);
     let Some(built) = pass_through_state(state) else {
@@ -55,15 +52,12 @@ pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
     let with_speech = aws_speech::mount(with_openai, &ps);
     let with_vertex = vertex_azure::mount(with_speech, &ps);
     let with_saas = saas_vgw::mount(with_vertex, &ps);
-    // the only fallback in the app: a configured endpoint, or the 404 Not Found body for a miss
     with_saas
         .merge(configured_routes)
         .fallback_service(bound_fallback.with_state(ps))
 }
 
-// B8643's fallback over a handler bound to this request's reservation, held until the reply's last frame is out
 async fn bound_fallback(State(ps): State<Arc<PassThroughState>>, mut request: Request) -> Response {
-    // only an endpoint the table serves reads its body, and never past the intake deadline
     if matches!(configured_route(&request), Some(RouteMatch::Found { .. })) {
         let read = timeout(CONFIGURED_INTAKE, read_request_body(&mut request)).await;
         if let Some(IntakeDone(done)) = request.extensions().get::<IntakeDone>() {
@@ -119,7 +113,6 @@ pub fn start(_state: &Arc<ServerState>) -> Ready<()> {
     ready(())
 }
 
-// what the shared route table holds for a request no router matched, so the route gate answers it before key auth runs
 pub(crate) fn configured_route(request: &Request) -> Option<RouteMatch> {
     let extensions = request.extensions();
     if extensions.get::<MatchedPath>().is_some() {
@@ -138,7 +131,6 @@ pub(crate) fn configured_route(request: &Request) -> Option<RouteMatch> {
     (!matches!(found, RouteMatch::Missing)).then_some(found)
 }
 
-// a failed build leaves the families and the configured fallback unmounted, and says why
 fn pass_through_state(state: &Arc<ServerState>) -> Option<PassThroughState> {
     PassThroughState::new(state)
         .inspect_err(|error| {
