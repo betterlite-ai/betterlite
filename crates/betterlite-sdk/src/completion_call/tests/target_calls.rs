@@ -319,7 +319,6 @@ fn include_usage(call: &mut RequestMap) {
     call.insert("stream_options".to_owned(), options);
 }
 
-const MAPS: &str = r#""prompt_tokens_details":{"google_maps_grounding_requests":2}"#;
 const BOTH: &str =
     r#""prompt_tokens_details":{"web_search_requests":2,"google_maps_grounding_requests":2}"#;
 const SEARCH_USAGE: &str = r#""server_tool_use":{"web_search_requests":2}"#;
@@ -334,7 +333,8 @@ const SEARCH_USAGE: &str = r#""server_tool_use":{"web_search_requests":2}"#;
 #[case::standard("claude-opus-4-8", r#""speed":"standard""#, 525, 6)]
 #[case::search("claude-sonnet-4-5", SEARCH_USAGE, 20_315, 6)]
 #[case::google_search_fallback("gemini-2.5-flash", r#""prompt_tokens_details":{"web_search_requests":0},"server_tool_use":{"web_search_requests":2}"#, 350_325, 7)]
-#[case::google_maps("gemini-2.5-flash", MAPS, 250_325, 7)]
+#[case::prompt_defaults("gemini-2.5-computer-use-preview-10-2025", BOTH, 60_135, 6)]
+#[case::maps_query_default("gemini-robotics-er-2-preview", BOTH, 56_105, 6)]
 #[case::per_query("gemini-3-flash-preview", BOTH, 56_053, 6)]
 #[tokio::test]
 async fn supplied_cache_breakdown(

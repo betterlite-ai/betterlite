@@ -198,10 +198,9 @@ def mock_response_value(value: CallValue, model: str, provider: str) -> JsonValu
         case str():
             raise_text_mock(value, model, provider)
             return value
-        case dict() if (
-            "model_response_stream" in value or value.get("object") == "chat.completion.chunk"
-        ):
-            charge_mock(value, MAX_MOCK_BYTES)
+        case dict():
+            if "model_response_stream" in value or value.get("object") == "chat.completion.chunk":
+                charge_mock(value, MAX_MOCK_BYTES)
             return JSON.validate_python(value)
         case object():
             return JSON.validate_python(value)

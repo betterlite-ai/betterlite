@@ -475,6 +475,11 @@ def test_streams_claude_search() -> None:
         ("gemini-2.5-flash", 0, {"google_maps_grounding_requests": 2}, 0.0250049),
         ("gemini-2.5-flash", 2, {"web_search_requests": 0}, 0.0350049),
         (
+            "gemini-2.5-computer-use-preview-10-2025", 2,
+            {"google_maps_grounding_requests": 2}, 0.06002,
+        ),
+        ("gemini-robotics-er-2-preview", 0, {"google_maps_grounding_requests": 2}, 0.028013),
+        (
             "gemini-3-flash-preview",
             4,
             {"web_search_requests": 2, "google_maps_grounding_requests": 1},

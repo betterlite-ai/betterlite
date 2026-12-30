@@ -45,9 +45,8 @@ pub(super) fn validate_mock(request: &RequestMap, bytes: usize) -> Result<(), Co
         && let Some(body @ (Json::Object(_) | Json::List(_))) = request.get("mock_response")
     {
         let chunk = list(body).and_then(<[Json]>::first).unwrap_or(body);
-        let choices = object(chunk).and_then(|data| data.get("choices"));
-        let length = choices.and_then(list).map_or(0, <[Json]>::len);
-        let count = u32::try_from(length).unwrap_or(u32::MAX);
+        let choices = object(chunk).and_then(|data| list(data.get("choices")?));
+        let count = choices.map_or(0, |items| u32::try_from(items.len()).unwrap_or(u32::MAX));
         let limit = MAX_MOCK_CHOICES;
         if count > limit {
             return Err(CompletionCallError::from(TooManyChoices { count, limit }));
@@ -284,8 +283,10 @@ pub(super) fn price(usage: &mut Usage, first: &Chunk, store: Store, rates: Rates
             let costs = entry.prices.search_context.as_ref();
             let rate = costs.and_then(|cost| cost.search_context_size_medium);
             let maps_rate = entry.prices.values.other.google_maps_query;
-            for (requests, price) in [web.zip(rate), maps.zip(maps_rate)].into_iter().flatten() {
-                let units = Decimal::from(requests.clamp(0, limit));
+            let web_price = rate.unwrap_or(Decimal::new(if google { 35 } else { 0 }, 3));
+            let maps_price = maps_rate.unwrap_or(Decimal::new(if per_query { 14 } else { 25 }, 3));
+            for (requests, price) in [(web, web_price), (maps, maps_price)] {
+                let units = Decimal::from(requests.unwrap_or(0).clamp(0, limit));
                 let fee = units.checked_mul(price).ok_or(CostError::Overflow)?;
                 amount = amount.checked_add(fee).ok_or(CostError::Overflow)?;
             }

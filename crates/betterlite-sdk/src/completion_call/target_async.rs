@@ -27,7 +27,8 @@ use betterlite_streaming::stream_chunk_shaping::records::{self, JsonValue, Strea
 use betterlite_streaming::stream_chunk_shaping::{creation, usage_totals::calculate_total_usage};
 use std::iter::from_fn;
 use std::{sync::Arc, time::Duration};
-use tokio::task::JoinSet;
+use tokio::task::spawn_blocking;
+use tokio_util::task::AbortOnDropHandle;
 pub(crate) mod tail;
 const TEXT_COMPLETION_PROVIDERS: [&str; 3] = [
     "text-completion-openai",
@@ -280,8 +281,7 @@ async fn bill_usage(history: Vec<Chunk>, call: &MockCall, hidden: bool, provider
     {
         rates.extend(build_custom_pricing_entry(provider, info, None));
     }
-    let mut jobs = JoinSet::new();
-    jobs.spawn_blocking(move || {
+    let job = spawn_blocking(move || {
         let catalog = CatalogStore::bundled();
         let Some(mut usage) = assemble(&history, (&messages, prompt), &catalog.load()) else {
             return Ok(history.first().map(|_| calculate_total_usage(&history)));
@@ -293,6 +293,5 @@ async fn bill_usage(history: Vec<Chunk>, call: &MockCall, hidden: bool, provider
         }
         Ok(Some(serde_json::from_value(serde_json::to_value(usage)?)?))
     });
-    let job = jobs.join_next().await;
-    job.and_then(Result::ok).unwrap_or(Ok(None))
+    AbortOnDropHandle::new(job).await.unwrap_or(Ok(None))
 }
