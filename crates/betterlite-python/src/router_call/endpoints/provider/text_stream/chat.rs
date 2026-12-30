@@ -1,20 +1,23 @@
 mod mapping;
-use super::super::fields::{http_headers, opt_text, secret_headers, text_at};
+use super::super::fields::{http_headers, opt_text, text_at};
 use super::super::{RequestMap, convert, error::upstream, text_options::names};
 use super::{Answer, ChatDeployment, ErrorClass, Errors, GenericError, GenericOutcome};
 use super::{Json, StreamBudget, assembly, context, loads_stream_duration_settings, object_field};
-use super::{TextCompletionRequest, TextSession, TextStream, internal, mid_stream_failure};
+use super::{PreparedText, TextSession, TextStream, internal, mid_stream_failure};
+use crate::moderation::text::global_drop;
 use betterlite_context::non_default_params::filters;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::stream::BodyStream;
 use betterlite_logging::datadog_llm_obs::values::as_text;
-use betterlite_models::call_helpers::drop_params::{drop_params_env_flag, normalize_drop_params};
+use betterlite_models::call_helpers::drop_params::normalize_drop_params;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_openai::chat::{ChatMessage, execution::ChatError};
 use betterlite_openai::chat_choices::stream::extract_error_from_chunk;
 use betterlite_openai::chat_content::{ChatContent, Mode, RefuseDownloads};
 use betterlite_openai::credentials::stream_options::apply_stream_options;
 use betterlite_openai::reasoning_models::DropParams;
+use betterlite_openai::text_completion_execution::http::headers::Headers;
+use betterlite_openai::text_completion_transport::call::TextCompletionRequest;
 use betterlite_openai::{openai_base_config::Object, stream::SseParser};
 use betterlite_prompts::message_content::Message;
 use betterlite_prompts::message_fields::system_prompt::add_system_prompt_to_messages;
@@ -27,7 +30,10 @@ use betterlite_streaming::stream_chunk_shaping::records::{JsonObject, JsonValue,
 use futures_util::StreamExt as _;
 use http::Method;
 use secrecy::SecretString;
-use std::{collections::VecDeque, time::Instant};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    time::Instant,
+};
 use uuid::Uuid;
 type Checked<T> = Result<T, GenericError>;
 pub(in crate::router_call::endpoints) struct Policy {
@@ -52,10 +58,7 @@ pub(super) fn policy(session: &TextSession, args: &mut RequestMap, model: &str) 
         resolution: &session.context(&GlobalCredentials::default()),
         cost_map: &session.model_cost.load().cost_map,
     };
-    let global = normalize_drop_params(args.get("_litellm_drop_params")).unwrap_or_else(|| {
-        let value = session.environment.get("LITELLM_DROP_PARAMS");
-        drop_params_env_flag(value.map(String::as_str)).enabled
-    });
+    let global = global_drop(session, args.get("_litellm_drop_params"));
     let request = normalize_drop_params(args.get("drop_params")) == Some(true);
     let supported = params.supported(model, Some("openai"), base);
     Ok(Policy {
@@ -112,8 +115,9 @@ fn outbound(
     deployment: &ChatDeployment,
     model: &str,
     messages: &[ChatMessage],
-    request: TextCompletionRequest,
+    prepared: PreparedText,
 ) -> Checked<OutboundRequest> {
+    let request = prepared.request;
     let content = ChatContent {
         model,
         messages,
@@ -127,7 +131,7 @@ fn outbound(
     };
     let transformed = content.transform(Mode::Sync).map_err(internal)?;
     let mut body: Object = convert(&transformed.to_body().map_err(internal)?)?;
-    let headers = request_headers(&mut body, deployment, request.organization)?;
+    let headers = request_headers(prepared.headers, deployment, request.organization)?;
     if let Some(extra) = body.remove("extra_body") {
         body.extend(convert::<Object, _>(&extra)?);
     }
@@ -141,12 +145,14 @@ fn outbound(
     })
 }
 fn request_headers(
-    body: &mut Object,
+    extras: Headers,
     deployment: &ChatDeployment,
     organization: Option<String>,
 ) -> Checked<http::HeaderMap> {
-    let pairs: Option<Vec<_>> = convert(&body.remove("extra_headers"))?;
-    let mut headers = secret_headers(pairs.unwrap_or_default().into_iter().collect());
+    let mut headers: BTreeMap<_, _> = extras
+        .into_iter()
+        .map(|(name, value)| (name, value.0))
+        .collect();
     let credential = deployment.credential();
     let auth = credential.ok_or_else(|| internal(ChatError::MissingApiKey))?;
     headers.entry("Authorization".to_owned()).or_insert(auth);
@@ -185,16 +191,17 @@ impl Chat {
     pub(super) async fn open(
         session: &TextSession,
         deployment: &ChatDeployment,
-        mut request: TextCompletionRequest,
+        mut prepared: PreparedText,
         mut stream: Box<TextStream>,
         policy: Policy,
     ) -> Answer {
-        let (chat, stream_options) = configure(session, policy, &mut request, deployment).await?;
+        let request = &mut prepared.request;
+        let (chat, stream_options) = configure(session, policy, request, deployment).await?;
         let settings = loads_stream_duration_settings(&session.environment).map_err(internal)?;
         let limit = settings.max_streaming_duration_seconds;
         stream.output.prompt = Some(convert(&chat)?);
         let model = request.model.take().unwrap_or_default();
-        let wire = outbound(session, deployment, &model, &chat, request)?;
+        let wire = outbound(session, deployment, &model, &chat, prepared)?;
         let clients = &session.client.deployments;
         let client = clients.get(&deployment.model_id).unwrap_or(&session.client);
         let response = client.send_following(wire).await.map_err(internal)?;
