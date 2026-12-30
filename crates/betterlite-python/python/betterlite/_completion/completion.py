@@ -1,6 +1,7 @@
 import json
 import logging
-from collections.abc import Awaitable, Mapping
+from collections.abc import Awaitable, Generator, Mapping
+from contextlib import contextmanager
 from typing import Final
 
 from pydantic import JsonValue, SkipValidation, TypeAdapter
@@ -51,7 +52,6 @@ class MockTiers(TypedDict, total=False):
 MOCK_TIERS: Final[TypeAdapter[MockTiers]] = TypeAdapter(MockTiers)
 
 def tier_bytes(value: JsonValue, remaining: int) -> int:
-    # the SDK's size of compact UTF-8 JSON, given up as soon as it passes the limit
     match value:
         case dict():
             remaining -= 2 * len(value) + 1 if value else 2
@@ -64,8 +64,7 @@ def tier_bytes(value: JsonValue, remaining: int) -> int:
         case str() if len(value) > remaining:
             remaining = -1
         case str() | int() | float() | None:
-            text = json.dumps(value, ensure_ascii=False)
-            remaining -= len(text.encode(errors="surrogatepass"))
+            remaining -= len(json.dumps(value, ensure_ascii=False).encode(errors="surrogatepass"))
     if remaining < 0:
         raise ValueError("mock_response exceeds byte limit")
     return remaining
@@ -140,27 +139,19 @@ def outcome_from_native(answer: str | NativeChatStream, mock: CallValue) -> Comp
         case NativeChatStream():
             return CustomStreamWrapper(answer)
 
-def call_sync(text: str, mock: CallValue, failure: Exception | None) -> CompletionOutcome:
-    session = NativeSession.priced("{}", REGISTERED_PRICES)
+@contextmanager
+def priced_session() -> Generator[NativeSession, None, None]:
     try:
-        if failure is not None:
-            session.register_prices(text)
-            raise failure
-        answer = session.completion(text)
+        yield NativeSession.priced("{}", REGISTERED_PRICES)
     except NativeError as error:
         raise_native_error(error)
-    return outcome_from_native(answer, mock)
 
 async def call_async(text: str, mock: CallValue, failure: Exception | None) -> CompletionOutcome:
-    session = NativeSession.priced("{}", REGISTERED_PRICES)
-    try:
+    with priced_session() as session:
         if failure is not None:
             await session.aregister_prices(text)
             raise failure
-        answer = await session.acompletion(text)
-    except NativeError as error:
-        raise_native_error(error)
-    return outcome_from_native(answer, mock)
+        return outcome_from_native(await session.acompletion(text), mock)
 
 def call_arguments_from(
     args: tuple[JsonValue, ...], kwargs: dict[str, CallValue]
@@ -175,19 +166,29 @@ def reject_unsupported_arguments(values: dict[str, CallValue]) -> None:
         if values.pop(name, None) is not None:
             raise UnsupportedCallArgument(name)
 
-def encode_mock(
-    fields: dict[str, JsonValue], mock: CallValue, model: str, provider: str, *, timed_out: bool,
-) -> Exception | None:
+def dispatch_completion(
+    model: str, fields: dict[str, JsonValue], mock: CallValue,
+    mock_timeout: JsonValue, *, asynchronous: bool,
+) -> CompletionOutcome | Awaitable[CompletionOutcome]:
+    failure: Exception | None = None
     try:
-        if timed_out:
-            raise_mock_timeout(fields["timeout"], model)
+        if mock_timeout is not None:
+            raise_mock_timeout(mock_timeout, model)
         if mock is not None:
+            provider = provider_name(fields.get("custom_llm_provider"))
             stream = fields.get("stream") is True
             fields["mock_response"] = mock_value(mock, model, provider, stream=stream)
     except mock_errors(mock) as error:
         fields["mock_response"] = "registered"
-        return error
-    return None
+        failure = error
+    text = json.dumps({"arguments": fields, "settings": settings_snapshot()})
+    if asynchronous:
+        return call_async(text, mock, failure)
+    with priced_session() as session:
+        if failure is not None:
+            session.register_prices(text)
+            raise failure
+        return outcome_from_native(session.completion(text), mock)
 
 def completion_from_arguments(
     arguments: Mapping[str, CallValue],
@@ -198,15 +199,15 @@ def completion_from_arguments(
         raise ValueError("model param not passed in.")
     reject_unsupported_arguments(values)
     check_mock_tiers(values)
-    if values.pop("logger_fn", None) is not None:
+    logger_fn = values.pop("logger_fn", None)
+    if logger_fn is not None:
         LOGGER.warning("logger_fn is not called: the completion runs in Rust")
-    provider = provider_name(values.get("custom_llm_provider"))
     timeout = values.pop("timeout", None)
     forwarded_timeout = None if timeout is None else timeout_value(timeout)
-    acompletion_flag = values.get("acompletion")
-    timed_out = values.get("mock_timeout") is True and forwarded_timeout is not None
-    if timed_out and acompletion_flag is True:
-        return araise_mock_timeout(forwarded_timeout, model)
+    asynchronous = values.get("acompletion") is True
+    mock_timeout = forwarded_timeout if values.get("mock_timeout") is True else None
+    if mock_timeout is not None and asynchronous:
+        return araise_mock_timeout(mock_timeout, model)
     forwarded: dict[str, JsonValue] = {
         "model": model,
         "messages": MESSAGES.validate_python(values.pop("messages", [])),
@@ -222,19 +223,18 @@ def completion_from_arguments(
         for name, value in values.items()
         if value is not None and name not in SKIPPED_KWARGS
     }
-    payload: dict[str, JsonValue] = {"arguments": forwarded, "settings": settings_snapshot()}
-    failure = encode_mock(forwarded, mock, model, provider, timed_out=timed_out)
-    text = json.dumps(payload)
-    if acompletion_flag is True:
-        return call_async(text, mock, failure)
-    return call_sync(text, mock, failure)
+    return dispatch_completion(model, forwarded, mock, mock_timeout, asynchronous=asynchronous)
 
 def completion(
     model: str | None,
     messages: list[dict[str, JsonValue] | Message] = [],
     timeout: float | str | TimeoutValues | None = None,
-    temperature: JsonValue = None, top_p: JsonValue = None, n: JsonValue = None,
-    stream: JsonValue = None, stream_options: JsonValue = None, stop: JsonValue = None,
+    temperature: JsonValue = None,
+    top_p: JsonValue = None,
+    n: JsonValue = None,
+    stream: JsonValue = None,
+    stream_options: JsonValue = None,
+    stop: JsonValue = None,
     max_completion_tokens: JsonValue = None,
     max_tokens: JsonValue = None,
     modalities: JsonValue = None,
