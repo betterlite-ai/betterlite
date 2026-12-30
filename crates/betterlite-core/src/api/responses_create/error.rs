@@ -1,8 +1,10 @@
 use crate::api::responses_mcp_execute::error::ExecuteError;
 use crate::dispatch::error::DispatchError as RouteError;
 use betterlite_auth::resolved_key::auth::AuthError;
+use betterlite_db::mcp_user_credentials::types::CredentialError as StoredError;
 use betterlite_mcp::{
     allowed_union::UnionError, auth::object_permission_hydration::record::AuthDecodeError,
+    credential_contracts::errors::CredError, credentials::CredentialError,
     faults::list_outcomes::ListCarrier, rest_access::error::RestAccessError,
 };
 use std::error::Error as StdError;
@@ -84,13 +86,29 @@ pub enum ListingFailure {
     #[error("MCP caller facts unavailable")]
     Caller,
     #[error("MCP header resolution failed")]
-    Headers,
+    HeaderSpec(#[source] CredError),
+    #[error("MCP header resolution failed")]
+    Headers(#[source] CredentialError),
     #[error("MCP credential resolution failed")]
-    Credential,
+    Spec(#[source] CredError),
+    #[error("MCP credential resolution failed")]
+    Byok(#[source] StoredError),
+    #[error("MCP credential resolution failed")]
+    Challenge(#[source] ByokChallenge),
     #[error("MCP upstream listing failed")]
     Upstream(ListCarrier),
     #[error("the session denied access to {0}")]
     SessionDenied(String),
+}
+#[derive(Debug, Error)]
+#[error("{message}")]
+pub struct ByokChallenge {
+    pub status: u16,
+    pub error: &'static str,
+    pub server_id: String,
+    pub server_name: String,
+    pub message: &'static str,
+    pub www_authenticate: Option<String>,
 }
 impl InterceptionError {
     pub(crate) fn caused_by<E>(error: E) -> Self

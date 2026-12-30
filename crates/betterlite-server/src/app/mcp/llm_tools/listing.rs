@@ -9,7 +9,9 @@ use betterlite_core::api::{
     request_destination::RequestData,
     request_principal_metadata::PrincipalFacts,
     response_id_traversal::response_id::ResponseRewriteError,
-    responses_create::error::{InterceptionError, ListingFailure as Failure, RoundError},
+    responses_create::error::{
+        ByokChallenge, InterceptionError, ListingFailure as Failure, RoundError,
+    },
     responses_mcp_discovery::ToolListingRequest as Tools,
     responses_mcp_dispatch::interception::{DispatchPolicy, input::tag_texts},
     responses_mcp_execute::error::ExecuteError,
@@ -27,9 +29,10 @@ use betterlite_models::decisions::Json;
 use betterlite_sdk::{completion_call::error::CompletionCallError, mcp_loop::gateway_principal};
 use betterlite_server_mcp::mcp::{
     catalog_guard::headers::HeaderSanitizeContext,
-    ops_auth::{HeaderError, HeaderInput},
+    ops_auth::{HeaderError, HeaderInput, byok::ByokError},
     ops_listing::{
         Request,
+        credentials::CredentialError,
         error::OperationsError as Ops,
         logging::{Disabled, RequestData as Listing, SpendLog},
     },
@@ -162,9 +165,25 @@ impl DispatchPolicy<RoundError, InterceptionError> for McpLlmTools {
                 Ops::Service(err) => Failure::Read(err),
                 Ops::Headers(HeaderError::Upstream(source)) => match source {
                     HeaderAuthError::Admission(err) => Failure::Json(err),
-                    HeaderAuthError::Spec(_) | HeaderAuthError::Credential(_) => Failure::Headers,
+                    HeaderAuthError::Spec(err) => Failure::HeaderSpec(err),
+                    HeaderAuthError::Credential(err) => Failure::Headers(err),
                 },
-                Ops::Credential(_) => Failure::Credential,
+                Ops::Credential(CredentialError::Spec(err)) => Failure::Spec(err),
+                Ops::Credential(CredentialError::Byok(err)) => match err {
+                    ByokError::Store(source) => Failure::Byok(source),
+                    ByokError::Challenge {
+                        status,
+                        detail,
+                        www_authenticate,
+                    } => Failure::Challenge(ByokChallenge {
+                        status,
+                        error: detail.error,
+                        server_id: detail.server_id,
+                        server_name: detail.server_name,
+                        message: detail.message,
+                        www_authenticate,
+                    }),
+                },
                 Ops::Upstream(Failed { carrier, .. }) => Failure::Upstream(carrier),
             },
         }

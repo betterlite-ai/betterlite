@@ -12,16 +12,23 @@ use crate::app::inference::router_completion::router_completion;
 use axum::http::StatusCode;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_core::api::{
+    responses_create::error::ListingFailure,
     responses_mcp_discovery::AllowedServersRequest,
+    responses_mcp_dispatch::interception::DispatchPolicy as _,
     responses_mcp_execute::error::ExecuteError,
     responses_mcp_selection::{
         permissions::apply_toolset_permissions, ports::McpServerRegistry as _,
         records::McpPermissionContext,
     },
 };
+use betterlite_db::mcp_user_credentials::types::CredentialError as StoredError;
+use betterlite_mcp::{credential_contracts::errors::CredError, credentials::CredentialError};
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_server_mcp::mcp::{
-    ops_listing::error::OperationsError, ops_scoping::denial::Denial,
+    ops_auth::{HeaderError, byok::ByokError},
+    ops_listing::{credentials::CredentialError as Resolution, error::OperationsError},
+    ops_scoping::denial::Denial,
+    upstream_auth::AuthError,
 };
 use rstest::rstest;
 use std::sync::{Arc, Mutex};
@@ -385,8 +392,6 @@ fn listing_source_survives() {
 
 #[test]
 fn responses_listing_keeps_source() {
-    use betterlite_core::api::responses_create::error::ListingFailure;
-    use betterlite_core::api::responses_mcp_dispatch::interception::DispatchPolicy as _;
     use betterlite_mcp::rest_access::error::RestAccessError;
 
     let port_error = ListingError::from(OperationsError::Service(RestAccessError::Port(
@@ -400,10 +405,6 @@ fn responses_listing_keeps_source() {
 
 #[test]
 fn malformed_credential_is_typed() {
-    use betterlite_core::api::responses_create::error::ListingFailure;
-    use betterlite_core::api::responses_mcp_dispatch::interception::DispatchPolicy as _;
-    use betterlite_server_mcp::mcp::{ops_auth::HeaderError, upstream_auth::AuthError};
-
     let malformed = serde_json::from_str::<String>("[]").unwrap_err();
     let port_error = ListingError::from(OperationsError::Headers(HeaderError::Upstream(
         AuthError::Admission(malformed),
@@ -412,6 +413,72 @@ fn malformed_credential_is_typed() {
         panic!("the credential decode error must remain typed");
     };
     assert!(source.is_data());
+}
+
+#[test]
+fn header_errors_keep_sources() {
+    let header = |error| {
+        let failure = OperationsError::Headers(HeaderError::Upstream(error));
+        McpLlmTools::<UserAPIKeyAuth>::listing(ListingError::from(failure))
+    };
+    assert!(matches!(
+        header(AuthError::Spec(CredError::UrlCredentialsNotAllowed)),
+        ListingFailure::HeaderSpec(CredError::UrlCredentialsNotAllowed)
+    ));
+    assert!(matches!(
+        header(AuthError::Credential(CredentialError::AuthenticationFailed)),
+        ListingFailure::Headers(CredentialError::AuthenticationFailed)
+    ));
+}
+
+#[test]
+fn listing_keeps_credential_cause() {
+    use betterlite_db::mcp::table_access::types::McpTableError;
+    use betterlite_db::postgres_store::errors::DbError;
+
+    let resolve = |error| {
+        let failure = OperationsError::Credential(error);
+        McpLlmTools::<UserAPIKeyAuth>::listing(ListingError::from(failure))
+    };
+    assert!(matches!(
+        resolve(Resolution::Spec(CredError::UrlCredentialsNotAllowed)),
+        ListingFailure::Spec(CredError::UrlCredentialsNotAllowed)
+    ));
+    let database = McpTableError::Database(DbError::NoDbConnected);
+    let store = ByokError::Store(StoredError::Table(database));
+    assert!(matches!(
+        resolve(Resolution::Byok(store)),
+        ListingFailure::Byok(StoredError::Table(McpTableError::Database(
+            DbError::NoDbConnected
+        )))
+    ));
+}
+
+#[test]
+fn byok_challenge_keeps_details() {
+    use betterlite_server_mcp::mcp::ops_auth::byok::ChallengeDetail;
+
+    let challenge = ByokError::Challenge {
+        status: 401,
+        detail: ChallengeDetail {
+            error: "byok_auth_required",
+            server_id: "alpha-id".to_owned(),
+            server_name: "alpha".to_owned(),
+            message: "missing credential",
+        },
+        www_authenticate: Some("Bearer".to_owned()),
+    };
+    let failure = OperationsError::Credential(Resolution::Byok(challenge));
+    let error = McpLlmTools::<UserAPIKeyAuth>::listing(ListingError::from(failure));
+    let ListingFailure::Challenge(source) = error else {
+        panic!("a challenge must remain distinct from a store failure");
+    };
+    assert_eq!(source.status, 401);
+    assert_eq!(source.error, "byok_auth_required");
+    assert_eq!(source.server_id, "alpha-id");
+    assert_eq!(source.server_name, "alpha");
+    assert_eq!(source.message, "missing credential");
+    assert_eq!(source.www_authenticate.as_deref(), Some("Bearer"));
 }
 
 #[test]

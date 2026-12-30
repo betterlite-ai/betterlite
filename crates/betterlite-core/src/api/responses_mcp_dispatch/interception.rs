@@ -48,7 +48,7 @@ use crate::api::responses_mcp_selection::tools::{
 use crate::api::responses_mcp_stream_loop::records::ToolExecutor;
 use crate::api::responses_mcp_stream_round::log::RoundLog;
 use crate::api::responses_mcp_stream_round::provider::InitialProvider;
-use crate::api::responses_routes::interception::{FILE_SEARCH_ENTRY, refusal};
+use crate::api::responses_routes::interception::FILE_SEARCH_ENTRY;
 
 use self::answer::file_search_answer;
 
@@ -160,7 +160,10 @@ where
 
     async fn file_search(&self, args: &FileSearchArgs<'_>, _context: ()) -> InterceptionResult<()> {
         let Some((follow_up, searches)) = &self.search else {
-            return Err(refusal(FILE_SEARCH_ENTRY));
+            return Err(InterceptionError {
+                message: FILE_SEARCH_ENTRY.to_owned(),
+                source: None,
+            });
         };
         let service = self.service((follow_up, searches));
         match service
@@ -237,7 +240,10 @@ impl ResponsesFollowUp for NoFileSearch {
         &self,
         _request: FollowUpRequest<'_>,
     ) -> Result<ResponsesApiResponse, InterceptionError> {
-        Err(refusal(FILE_SEARCH_ENTRY))
+        Err(InterceptionError {
+            message: FILE_SEARCH_ENTRY.to_owned(),
+            source: None,
+        })
     }
 }
 
@@ -249,6 +255,9 @@ impl VectorStoreSearches for NoFileSearch {
         &self,
         _request: SearchRequest<'_>,
     ) -> Result<VectorStoreSearchResponse, InterceptionError> {
-        Err(refusal(FILE_SEARCH_ENTRY))
+        Err(InterceptionError {
+            message: FILE_SEARCH_ENTRY.to_owned(),
+            source: None,
+        })
     }
 }

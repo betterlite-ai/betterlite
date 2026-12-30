@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use super::super::interception::{FILE_SEARCH_ENTRY, refusal, refusal_entry};
+use super::super::interception::{FILE_SEARCH_ENTRY, refusal_entry};
 use crate::api::responses_create::error::{
     InterceptionCause, InterceptionError, ListingFailure, RoundError,
 };
@@ -15,6 +15,7 @@ use crate::api::responses_mcp_execute::error::ExecuteError;
 use betterlite_mcp::allowed_union::UnionError;
 use std::convert::identity;
 use std::error::Error as _;
+use std::iter::successors;
 
 // The scripted core ports use the same failure for all three calls.
 impl<T: McpToolListing> DispatchPolicy<T::Error, T::Error> for T {
@@ -27,12 +28,18 @@ impl<T: McpToolListing> DispatchPolicy<T::Error, T::Error> for T {
 
 #[test]
 fn only_file_search_is_refused() {
-    let file_search = refusal(FILE_SEARCH_ENTRY);
+    let file_search = InterceptionError {
+        message: FILE_SEARCH_ENTRY.to_owned(),
+        source: None,
+    };
     assert_eq!(file_search.message, "responses_emulated_file_search");
     assert!(file_search.source.is_none());
     assert_eq!(refusal_entry(&file_search), Some(FILE_SEARCH_ENTRY));
     assert!(file_search.discovery_denial().is_none());
-    let other = refusal("responses_mcp_gateway");
+    let other = InterceptionError {
+        message: "responses_mcp_gateway".to_owned(),
+        source: None,
+    };
     assert_eq!(refusal_entry(&other), None);
 }
 
@@ -98,6 +105,28 @@ fn listing_keeps_access_error() {
         failure.source.as_deref(),
         Some(InterceptionCause::Discovery(Discovery::Listing(
             ListingFailure::Access(UnionError::CacheShape)
+        )))
+    ));
+}
+
+#[test]
+fn refetch_keeps_byok_failure() {
+    use betterlite_db::mcp::table_access::types::McpTableError;
+    use betterlite_db::mcp_user_credentials::types::CredentialError;
+    use betterlite_db::postgres_store::errors::DbError;
+
+    let database = McpTableError::Database(DbError::NoDbConnected);
+    let listing = Discovery::Listing(CredentialError::Table(database));
+    let failure = InterceptionError::discovery(listing, ListingFailure::Byok);
+    let cause = adapt(Dispatch::Refetch(failure), identity, RoundError::Search);
+    let repeated = InterceptionError::caused_by(cause);
+    assert!(repeated.discovery_denial().is_none());
+    let stored = successors(repeated.source(), |&error| error.source())
+        .find_map(|error| error.downcast_ref::<CredentialError>());
+    assert!(matches!(
+        stored,
+        Some(CredentialError::Table(McpTableError::Database(
+            DbError::NoDbConnected
         )))
     ));
 }
