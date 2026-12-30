@@ -177,8 +177,8 @@ impl LoggerCatalog {
         if matches!(callback, CallbackName::Focus | CallbackName::Vantage)
             && let Err(error) = FocusSchedule::from_environment(self.inputs.env.as_ref())
         {
-            let message = error.to_string();
-            return self.resolve_built(callback, Err(CatalogError::Init { message }));
+            tracing::error!(%error, "[Non-Blocking Error] Error initializing custom logger");
+            return Ok(None);
         }
         let shared = self.shared();
         let mut in_memory = self
