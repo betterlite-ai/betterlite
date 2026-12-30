@@ -1,6 +1,7 @@
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use betterlite_db::budget_permission_rows::JsonData;
@@ -24,11 +25,13 @@ use betterlite_mcp::oauth_discovery::fetch::{FetchError, FetchedDocument, Metada
 use betterlite_mcp::oauth_metadata_cache::OAuthMetadataCache;
 use betterlite_mcp::openapi_tools::tool::{OpenApiTool, OpenApiToolConfig};
 use betterlite_mcp::openapi_tools::transport::{OpenApiTransport, ProxiedTransport};
+use betterlite_mcp::registry_reload::cleanup::ConfigOrigin;
 use betterlite_mcp::registry_reload::ports::{
-    CacheInvalidator, ServerRows, SharedToolOwners, ToolListError, ToolLister,
-    ToolRegistrySink as ToolPrefixSink,
+    CacheInvalidator, ServerRows, ServerTools, SharedRegistrations, SharedToolOwners, ToolChange,
+    ToolListError, ToolLister, ToolRegistrySink,
 };
 use betterlite_mcp::server_record::MCPServer;
+use betterlite_mcp::tool_registry::handler::LocalTool;
 use betterlite_mcp::tool_registry::openapi_handler::OpenApiToolHandler;
 use betterlite_mcp::tool_registry::registry::ToolRegistry;
 use betterlite_mcp::tools::schemas::McpTool;
@@ -39,6 +42,8 @@ use betterlite_server_mcp::mcp::upstream_discovery::Lists;
 use http::StatusCode;
 use tokio::sync::OnceCell;
 use tokio::time;
+
+use super::ConfigLoad;
 
 pub type McpSlots = DiscoverySlots<HttpMetadataFetcher, TokioClock>;
 // startup opens the database after the registry exists, so the database readers share this slot and the lifespan fills it once
@@ -84,9 +89,29 @@ impl CacheInvalidator for DiscoveryInvalidator {
     }
 }
 
-impl ServerDefinitionCaches for DiscoveryInvalidator {
+impl ServerDefinitionCaches for ConfigLoad<'_> {
     fn invalidate(&self, server_id: &str) {
-        self.invalidate_server(server_id);
+        let live = self.live;
+        // Publish completed specs before the next fetch, leaving them staged if a writer holds the registry.
+        if let Ok(held) = live.servers.try_read() {
+            self.publish(&held, None);
+        }
+        live.parts.invalidator.invalidate_server(server_id);
+        let mut batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(origin) = batch.origins.next() else {
+            tracing::error!("Missing MCP configuration for {server_id}");
+            return;
+        };
+        let latest = &live.parts.sink.latest;
+        let mut revisions = latest.lock().unwrap_or_else(PoisonError::into_inner);
+        let id = server_id.to_owned();
+        let previous = revisions.insert(id.clone(), Arc::clone(&origin));
+        if previous.is_some_and(|prior| prior != origin) {
+            let change = ToolChange::RetireConfig(id.clone());
+            live.parts.sink.publish_tools(change, &live.owners);
+        }
+        drop(revisions);
+        batch.staged.push((id, ServerTools::new(), origin));
     }
 }
 
@@ -134,12 +159,13 @@ impl MetadataFetcher for HttpMetadataFetcher {
 
 // the registry's OpenAPI tools call out through the shared proxied client, and their owners land in the one tool name map
 pub struct RegistryToolSink {
+    pub registrations: SharedRegistrations,
+    pub latest: Mutex<BTreeMap<String, Arc<ConfigOrigin>>>,
     pub tools: Arc<ToolRegistry>,
-    pub owners: SharedToolOwners,
     pub transport: Arc<ProxiedTransport>,
 }
 
-impl OpenApiToolSink for RegistryToolSink {
+impl OpenApiToolSink for ConfigLoad<'_> {
     fn register_tool(
         &self,
         name: &str,
@@ -147,29 +173,53 @@ impl OpenApiToolSink for RegistryToolSink {
         input_schema: Object,
         config: OpenApiToolConfig,
     ) {
-        let transport: Arc<dyn OpenApiTransport> = Arc::<ProxiedTransport>::clone(&self.transport);
-        let handler = OpenApiToolHandler {
-            tool: OpenApiTool::new(config),
-            transport,
-        };
-        self.tools
-            .register_tool(name, description, input_schema, Arc::new(handler));
+        let sink = &self.live.parts.sink;
+        let tool = sink.prepare(name, description, input_schema, config);
+        let mut batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, entry, _)) = batch.staged.last_mut() {
+            entry.insert(name.to_owned(), tool);
+        } else {
+            tracing::error!("MCP configuration supplied an operation without a server definition");
+        }
     }
 
-    fn set_tool_owner(&self, tool_name: &str, server_prefix: &str) {
-        let mut owners = self.owners.write().unwrap_or_else(PoisonError::into_inner);
-        owners
-            .mapping
-            .insert(tool_name.to_owned(), server_prefix.to_owned());
-    }
+    // Publication derives both spellings from the configured prefix.
+    fn set_tool_owner(&self, _: &str, _: &str) {}
 
     // McpRegistry runs initialize_tool_owners once the config load returns, since that pass needs the mutator
     fn rebuild_tool_name_mapping(&self) {}
 }
 
-impl ToolPrefixSink for RegistryToolSink {
-    fn unregister_prefix(&self, prefix: &str) -> usize {
-        self.tools.unregister_tools_with_prefix(prefix)
+impl ToolRegistrySink for RegistryToolSink {
+    fn prepare(
+        &self,
+        name: &str,
+        description: &str,
+        input_schema: Object,
+        config: OpenApiToolConfig,
+    ) -> Arc<LocalTool> {
+        let transport: Arc<dyn OpenApiTransport> = Arc::<ProxiedTransport>::clone(&self.transport);
+        let handler = OpenApiToolHandler {
+            tool: OpenApiTool::new(config),
+            transport,
+        };
+        Arc::new(LocalTool {
+            name: name.to_owned(),
+            description: description.to_owned(),
+            input_schema,
+            handler: Arc::new(handler),
+        })
+    }
+
+    fn registrations(&self) -> &SharedRegistrations {
+        &self.registrations
+    }
+
+    fn publish_tools(&self, change: ToolChange, owners: &SharedToolOwners) {
+        let store = &self.registrations;
+        let mut registrations = store.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = owners.write().unwrap_or_else(PoisonError::into_inner);
+        registrations.publish(change, &self.tools, &mut held);
     }
 }
 
