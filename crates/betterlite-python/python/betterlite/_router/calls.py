@@ -200,10 +200,13 @@ def model_groups(model: str | list[str]) -> str:
 class RouterCalls:
     def __init__(self, native_router: NativeRouter) -> None:
         self._native_router = native_router
+        self.default_litellm_params: dict[str, CallValue] = {}
 
     def completion(
         self, model: str, messages: Messages, **kwargs: CallValue
     ) -> ModelResponse | RouterStream:
+        # the mock is encoded here, so it needs the stream flag the Router default supplies
+        kwargs.setdefault("stream", self.default_litellm_params.get("stream"))
         request = request_text(model, messages_value(list(messages)), kwargs)
         with native_errors():
             return chat_result(self._native_router.completion(request))

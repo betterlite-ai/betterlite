@@ -15,7 +15,6 @@ use crate::completion_request::ports::CompletionPorts;
 use crate::completion_request::prepare_completion;
 use crate::mcp_loop::enrich_prepared;
 use async_trait::async_trait;
-use betterlite_config::sections::mock_response::failure::MockError;
 use betterlite_config::sections::mock_response::selection::resolve_mock;
 use betterlite_config::sections::mock_response::{MockResponse, MockToolCall};
 use betterlite_core::api::chat_response_stream_tools::fields::list;
@@ -128,10 +127,10 @@ impl CompletionTarget<'_> {
         plan.prompt_tokens = call.prompt_tokens.map(u64::try_from).and_then(Result::ok);
         let id = format!("chatcmpl-{}", self.ids.next_call_id());
         let created = u64::try_from(self.clock.now().timestamp()).unwrap_or(0);
-        if call.call.stream {
-            let mock::chat::ChatAnswer::Content(content) = mock::chat::answer(&plan)? else {
-                return Err(CompletionCallError::from(MockError::ObjectStream));
-            };
+        // mock_completion returns a dictionary as a ModelResponse before it looks at stream
+        if call.call.stream
+            && let mock::chat::ChatAnswer::Content(content) = mock::chat::answer(&plan)?
+        {
             let spec = mock::stream::StreamSpec {
                 content,
                 choice_count: plan.choice_count,

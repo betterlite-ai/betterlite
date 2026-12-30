@@ -845,7 +845,7 @@ async fn nonstream_mapping_uses_the_mock_decoder(#[values(true, false)] sync: bo
     assert!(answer_choices(answer).is_empty());
 }
 #[tokio::test]
-async fn finished_response_is_not_a_stream_mock() {
+async fn finished_dictionary_streams_as_a_response() {
     let harness = Harness::new();
     let call = request(
         r#"{
@@ -854,8 +854,9 @@ async fn finished_response_is_not_a_stream_mock() {
             "choices":[{"index":0,"message":{"role":"assistant","content":"done"}}]}
     }"#,
     );
-    let error = harness.target().call(call, None).await.unwrap_err();
-    assert_eq!(class_status(&error.class), Some(400));
+    let result = harness.target().call(call, None).await.unwrap();
+    let object = json(r#""chat.completion""#);
+    assert_eq!(dig(body_text(&result).unwrap(), &["object"]), Some(&object));
 }
 #[tokio::test]
 async fn streaming_text_sentinel_is_still_rate_limited() {

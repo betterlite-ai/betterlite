@@ -284,9 +284,10 @@ def mock_replies(router: Router | None, mock: CallValue, *, stream: bool) -> lis
 @pytest.mark.parametrize("routed", [False, True])
 def test_streams_mock_response(*, routed: bool) -> None:
     entry = ROUTED if routed else None
-    choices: list[JsonValue] = [{"message": {"role": "assistant", "content": "known"}}]
-    data: dict[str, JsonValue] = {"id": "chatcmpl-known", "choices": choices}
-    data["object"] = "chat.completion"
+    choices: list[JsonValue] = [{"index": 1, "finish_reason": "length", "message": {"content": "known"}}]
+    finished: dict[str, JsonValue] = {"id": "chatcmpl-known", "choices": choices}
+    usage: dict[str, JsonValue] = {"prompt_tokens": 8, "completion_tokens": 1, "total_tokens": 9}
+    data: dict[str, JsonValue] = {**finished, "usage": usage, "object": "chat.completion"}
     options: dict[str, CallArgument] = {"model": STREAM_MODEL}
     for sync in (True, False):
         views: list[list[dict[str, JsonValue]]] = []
@@ -296,19 +297,25 @@ def test_streams_mock_response(*, routed: bool) -> None:
             views.append([JSON_OBJECT.validate_json(text) for text in dumps])
         for view in views[0] + views[1]:
             view.pop("created")
+        closings = [JSON_OBJECT.validate_python(view[-1].pop("usage")) for view in views]
+        assert closings[0].pop("cost") == pytest.approx(closings[1].pop("cost"))
+        assert closings[0] == closings[1]
         assert views[0] == views[1]
         assert views[0][0]["id"] == "chatcmpl-known"
-        assert ["usage" in view for view in views[0]].count(True) == 1
-        assert "usage" in views[0][-1]
-    router = Router(model_list=[ROUTED], num_retries=0) if routed else None
+        assert not any("usage" in view for view in views[0])
+    router = Router(model_list=[ROUTED], default_litellm_params={"stream": True}) if routed else None
     original = ModelResponse(id="chatcmpl-known", choices=choices)
     for answer in mock_replies(router, original, stream=False):
         assert answer.id == "chatcmpl-known"
         assert answer.choices[0].message.content == "known"
     marker: dict[str, JsonValue] = {"model_response_stream": {}}
-    for answer in mock_replies(router, marker, stream=True):
-        assert answer.object == "chat.completion"
-        assert answer.get("model_response_stream") == {}
+    for mock in (marker, finished):
+        for answer in mock_replies(router, mock, stream=True):
+            assert answer.object == "chat.completion"
+            assert answer.get("model_response_stream") == mock.get("model_response_stream")
+    if router is not None:
+        known = stream_of(router.completion(CHAT, PROMPT, mock_response=original))
+        assert next(known).id == "chatcmpl-known"
 
 class Check(Protocol):
     def __call__(self, value: CallValue, /, **options: CallValue) -> JsonValue: ...
@@ -351,10 +358,10 @@ def guarded(target: CallValue) -> Iterator[None]:
         encoder.dumps, validator.validate_python = dumps, validate
 
 def test_streams_mock_default() -> None:
-    default: dict[str, JsonValue] = {"model_response_stream": {}, "outer": "x" * 16 * 1024 * 1024}
-    with guarded(default):
+    outer = "x" * 16 * 1024 * 1024
+    default: dict[str, JsonValue] = {"model_response_stream": {}, "outer": outer}
+    with guarded(outer):
         router = Router(model_list=[ROUTED], default_litellm_params={"mock_response": default})
-        assert router.default_litellm_params["mock_response"] is default
         override = router.completion(CHAT, PROMPT, stream=True, mock_response=stream_mock())
         check_stream_mock(list(stream_of(override)), None)
         with pytest.raises(ValueError, match=r"^mock_response exceeds byte limit$"):
@@ -645,9 +652,7 @@ def test_streams_custom_tier() -> None:
     ],
 )
 def test_streams_deployment_rates(info: dict[str, JsonValue], cost: float | None) -> None:
-    entry: dict[str, JsonValue] = {
-        "model_name": CHAT, "litellm_params": {"model": STREAM_MODEL}, "model_info": info,
-    }
+    entry: dict[str, JsonValue] = {**ROUTED, "model_info": info}
     ours = [usage["cost"] for usage in asyncio.run(final_usage("betterlite", entry, HI, {}))]
     expected: list[float] = [cost, cost] if cost is not None else [
         usage["cost"] for usage in asyncio.run(final_usage("litellm", entry, HI, {}))]
@@ -657,10 +662,7 @@ def test_streams_direct_info() -> None:
     info: dict[str, JsonValue] = {"input_cost_per_token": 0.1, "output_cost_per_token": 0.2}
     options: dict[str, CallArgument] = {"model": STREAM_MODEL, "model_info": info}
     direct = asyncio.run(final_usage("betterlite", None, HI, options))
-    entry: dict[str, JsonValue] = {
-        "model_name": CHAT, "litellm_params": {"model": STREAM_MODEL},
-        "model_info": {**info, "id": "info"},
-    }
+    entry: dict[str, JsonValue] = {**ROUTED, "model_info": {**info, "id": "info"}}
     routed = asyncio.run(final_usage("betterlite", entry, HI, {}))
     costs = [usage["cost"] for usage in direct + routed]
     assert costs == pytest.approx((0.00003, 0.00003, 1.0, 1.0))
