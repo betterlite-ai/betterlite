@@ -2,11 +2,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use betterlite_db::mcp_stored_contracts::secret::StoredSecret;
 use betterlite_http::user_url::validate::Resolve;
 use betterlite_prompts::arguments::json::Object;
+use secrecy::SecretString;
 
 use super::RegistryMutator;
-use super::cleanup::server_names;
+use super::cleanup::{ConfigOrigin, server_names};
 use super::error::MutationError;
 use super::ports::{
     CacheInvalidator, ServerRows, ServerTools, ToolChange, ToolLister, ToolRegistrySink,
@@ -20,7 +22,7 @@ use crate::oauth_discovery::fetch::MetadataFetcher;
 use crate::openapi_tools::tool::OpenApiToolConfig;
 use crate::registry::tool_owner::ToolOwners;
 use crate::server_build::{Decryptor, DeferredSlots, ServerBuilder, StdioPolicy};
-use crate::server_record::MCPServer;
+use crate::server_record::{MCPServer, SecretCredential};
 use crate::tool_registry::handler::LocalTool;
 
 // LiteLLM registers with initialize_mapping=False, so the caller runs the mapping rebuild itself
@@ -103,16 +105,17 @@ where
         if held.db_servers.get(&server.fields.server_id) != Some(server) {
             return staged.map(|_| false);
         }
-        let id = server.fields.server_id.clone();
+        let (id, origin) = ConfigOrigin::database(server);
         let store = self.tools.registrations();
         let mut latest = store.lock().unwrap_or_else(PoisonError::into_inner);
         latest.revision = Arc::default();
-        let prior = latest.origins.insert(id.clone(), server.clone());
+        let unchanged = staged.is_err() && latest.origins.get(&id) == Some(&origin);
+        latest.origins.insert(id.clone(), origin);
         drop(latest);
         let (tools, result) = match staged {
             Ok(Some(handlers)) => (handlers, Ok(true)),
             Ok(None) => (ServerTools::new(), Ok(false)),
-            Err(error) if prior.is_some_and(|old| same_openapi(&old, server)) => return Err(error),
+            Err(error) if unchanged => return Err(error),
             Err(error) => (ServerTools::new(), Err(error)),
         };
         let names = server_names(&held, &self.builder.prefixes);
@@ -159,17 +162,13 @@ where
     }
 }
 
-pub(super) fn same_openapi(previous: &MCPServer, server: &MCPServer) -> bool {
-    let old = &previous.fields;
-    let new = &server.fields;
-    old.name == new.name
-        && old.server_name == new.server_name
-        && old.spec_path == new.spec_path
-        && old.url.as_deref().unwrap_or_default() == new.url.as_deref().unwrap_or_default()
-        && old.auth_type == new.auth_type
-        && old.authentication_token == new.authentication_token
-        && old.upstream_token_header == new.upstream_token_header
-        && old.static_headers == new.static_headers
+pub(super) fn secret_map(raw: &BTreeMap<String, String>) -> BTreeMap<String, SecretCredential> {
+    let mut headers = BTreeMap::new();
+    for (name, value) in raw {
+        let secret = StoredSecret(SecretString::from(value.as_str()));
+        headers.insert(name.clone(), SecretCredential(secret));
+    }
+    headers
 }
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]

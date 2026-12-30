@@ -108,7 +108,7 @@ async fn cleanup_owned_mapping_values_lists_prefixes_and_name() {
 
 use super::cleanup::{ConfigOrigin, server_names};
 use super::ports::StagedTools;
-use super::registration::same_openapi;
+use super::registration::secret_map;
 use crate::server_record::ServerFields;
 use betterlite_db::mcp_stored_contracts::MCPAuth;
 use rstest::rstest;
@@ -124,13 +124,23 @@ use rstest::rstest;
 #[case::static_headers(|fields: &mut ServerFields| {
     fields.static_headers = Some(BTreeMap::from([("X-Tenant".to_owned(), "other".to_owned())]));
 })]
+#[case::removed_headers(|fields: &mut ServerFields| fields.static_headers = None)]
 fn admin_openapi_identity(#[case] change: fn(&mut ServerFields)) {
-    let original = server(
-        r#"{"server_id":"id","name":"docs","transport":"http","url":"https://docs.test","spec_path":"openapi.json"}"#,
+    let mut docs = server(
+        r#"{"server_id":"id","name":"docs","transport":"http","url":"https://docs.test","spec_path":"openapi.json","static_headers":{"X-Tenant":"first"}}"#,
     );
-    let mut changed = original.clone();
-    change(&mut changed.fields);
-    assert!(!same_openapi(&original, &changed));
+    let (_, origin) = ConfigOrigin::database(&docs);
+    assert!(origin == ConfigOrigin::database(&docs).1);
+    change(&mut docs.fields);
+    assert!(origin != ConfigOrigin::database(&docs).1);
+}
+
+#[test]
+fn origin_headers_hide_values() {
+    let raw = BTreeMap::from([("X-Tenant".to_owned(), "private-tenant".to_owned())]);
+    let headers = secret_map(&raw);
+    assert!(headers.contains_key("X-Tenant"));
+    assert!(!format!("{headers:?}").contains("private-tenant"));
 }
 
 #[tokio::test]
@@ -149,10 +159,18 @@ async fn config_checks_upstream_headers() {
     assert!(source.installed(&held, "id"));
     assert!(!source.installed(&held, "missing"));
     drop(held);
-    docs.fields.static_headers = None;
-    fixture.put_config_server(docs).await;
+    docs.fields.static_headers = Some(BTreeMap::from([(
+        "X-Tenant".to_owned(),
+        "other".to_owned(),
+    )]));
+    fixture.put_config_server(docs.clone()).await;
     let replacement = fixture.registry.read().await;
     assert!(!source.installed(&replacement, "id"));
+    drop(replacement);
+    docs.fields.static_headers = None;
+    fixture.put_config_server(docs).await;
+    let removed = fixture.registry.read().await;
+    assert!(!source.installed(&removed, "id"));
 }
 
 #[tokio::test]

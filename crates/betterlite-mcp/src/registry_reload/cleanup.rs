@@ -12,7 +12,7 @@ use super::ports::{
     CacheInvalidator, Names, ServerNames, ServerRows, ServerTools, SharedRegistrations,
     SharedToolOwners, StagedTools, ToolChange, ToolLister, ToolRegistrySink,
 };
-use super::registration::{Source, Visible};
+use super::registration::{Source, Visible, secret_map};
 use super::reload::RegistryReload as _;
 use crate::config_loader::checks::assigned_alias;
 use crate::config_loader::config::McpServerConfig;
@@ -142,7 +142,7 @@ pub struct Registrations {
     pub installed: ServerTools,
     pub configured: StagedTools,
     pub database: StagedTools,
-    pub origins: IndexMap<String, MCPServer>,
+    pub origins: IndexMap<String, ConfigOrigin>,
     pub names: ServerNames,
 }
 
@@ -234,14 +234,14 @@ impl ServerNames {
 
 #[derive(PartialEq)]
 pub struct ConfigOrigin {
-    name: String,
-    alias: Option<String>,
+    server_name: Option<String>,
+    label: Option<String>,
     url: String,
     spec: Option<String>,
     auth: Option<MCPAuth>,
     token: Option<SecretCredential>,
     token_header: Option<String>,
-    headers: Option<BTreeMap<String, String>>,
+    headers: Option<BTreeMap<String, SecretCredential>>,
 }
 
 impl ConfigOrigin {
@@ -250,41 +250,50 @@ impl ConfigOrigin {
         config: &IndexMap<String, McpServerConfig>,
         aliases: Option<&IndexMap<String, String>>,
     ) -> Vec<Arc<Self>> {
-        config
-            .iter()
-            .map(|(name, entry)| {
-                let token = entry
-                    .authentication_token
-                    .as_ref()
-                    .or(entry.auth_value.as_ref());
-                Arc::new(Self {
-                    name: name.clone(),
-                    alias: assigned_alias(name, entry, aliases),
-                    url: entry.url.clone().unwrap_or_default(),
-                    spec: entry.spec_path.clone(),
-                    auth: entry.auth_type,
-                    token: token.cloned().map(SecretCredential),
-                    token_header: blank_to_none(entry.upstream_token_header.as_deref())
-                        .map(str::to_owned),
-                    headers: entry.static_headers.clone(),
-                })
-            })
-            .collect()
+        let mut origins = Vec::with_capacity(config.len());
+        for (name, entry) in config {
+            let auth = entry.authentication_token.as_ref();
+            let token = auth.or(entry.auth_value.as_ref());
+            origins.push(Arc::new(Self {
+                server_name: Some(name.clone()),
+                label: assigned_alias(name, entry, aliases),
+                url: entry.url.clone().unwrap_or_default(),
+                spec: entry.spec_path.clone(),
+                auth: entry.auth_type,
+                token: token.cloned().map(SecretCredential),
+                token_header: blank_to_none(entry.upstream_token_header.as_deref())
+                    .map(str::to_owned),
+                headers: entry.static_headers.as_ref().map(secret_map),
+            }));
+        }
+        origins
+    }
+
+    pub(super) fn database(server: &MCPServer) -> (String, Self) {
+        let fields = &server.fields;
+        let origin = Self::from_server(server, Some(fields.name.clone()));
+        (fields.server_id.clone(), origin)
+    }
+
+    fn from_server(server: &MCPServer, label: Option<String>) -> Self {
+        let fields = &server.fields;
+        Self {
+            server_name: fields.server_name.clone(),
+            label,
+            url: fields.url.clone().unwrap_or_default(),
+            spec: fields.spec_path.clone(),
+            auth: fields.auth_type,
+            token: fields.authentication_token.clone(),
+            token_header: fields.upstream_token_header.clone(),
+            headers: fields.static_headers.as_ref().map(secret_map),
+        }
     }
 
     #[must_use]
     pub fn installed(&self, registry: &ServerRegistry, id: &str) -> bool {
-        let Some(server) = registry.config_servers.get(id) else {
-            return false;
-        };
-        let fields = &server.fields;
-        fields.server_name.as_ref() == Some(&self.name)
-            && fields.alias == self.alias
-            && fields.url.as_ref() == Some(&self.url)
-            && fields.spec_path == self.spec
-            && fields.auth_type == self.auth
-            && fields.authentication_token == self.token
-            && fields.upstream_token_header == self.token_header
-            && fields.static_headers == self.headers
+        registry.config_servers.get(id).is_some_and(|server| {
+            server.fields.url.is_some()
+                && *self == Self::from_server(server, server.fields.alias.clone())
+        })
     }
 }

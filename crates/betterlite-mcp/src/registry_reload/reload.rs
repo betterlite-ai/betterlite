@@ -7,7 +7,7 @@ use betterlite_http::user_url::validate::Resolve;
 use chrono::{DateTime, NaiveDateTime, Utc};
 use indexmap::IndexMap;
 
-use super::cleanup::{reserve_reload, server_names};
+use super::cleanup::{ConfigOrigin, reserve_reload, server_names};
 use super::error::MutationError;
 use super::hydrate::hydrate_config_servers;
 use super::owners::ToolOwnerInitialization as _;
@@ -91,8 +91,9 @@ where
         let rows = self.rows.find_active().await?;
         tracing::info!("Found {} MCP servers in database", rows.len());
         let mut staged = self.stage_rows(&rows, &previous).await;
-        let (registered, tools) = self.register_staged(&mut staged).await;
-        self.publish(revision, previous, registered, tools).await;
+        let (registered, openapi_tools) = self.register_staged(&mut staged).await;
+        self.publish(revision, previous, registered, openapi_tools)
+            .await;
         Ok(())
     }
 
@@ -175,16 +176,14 @@ where
                 continue;
             }
             match self.stage_spec(server).await {
-                Ok(Some(tools)) => {
-                    openapi_tools.insert(server_id.clone(), tools);
+                Ok(spec) => {
+                    if let Some(tools) = spec {
+                        openapi_tools.insert(server_id.clone(), tools);
+                    }
+                    registered.insert(server_id, server.clone());
                 }
-                Ok(None) => {}
-                Err(error) => {
-                    log_skip(server, &error);
-                    continue;
-                }
+                Err(error) => log_skip(server, &error),
             }
-            registered.insert(server_id, server.clone());
         }
         (registered, openapi_tools)
     }
@@ -202,14 +201,15 @@ where
         if !Arc::ptr_eq(&revision, &latest.revision) || held.db_servers != previous {
             return;
         }
-        latest.origins.clone_from(&registered);
+        latest.origins = registered.values().map(ConfigOrigin::database).collect();
         drop(latest);
         for (server_id, server) in &previous {
             if !registered.contains_key(server_id) {
                 self.slots.invalidate_state(&server.fields.server_id);
             }
         }
-        let ids: BTreeSet<_> = previous.keys().chain(registered.keys()).collect();
+        let mut ids: BTreeSet<&String> = previous.keys().collect();
+        ids.extend(registered.keys());
         for server_id in ids {
             if previous.get(server_id) != registered.get(server_id) {
                 self.caches.invalidate_server(server_id);
