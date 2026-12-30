@@ -836,26 +836,29 @@ fn follow_bounded_alias_provider() {
     let costs = router.costs();
     assert!(costs.providers.catalog.entries.contains_key("short"));
     assert!(!costs.providers.catalog.entries.contains_key("long"));
-    assert_eq!(
-        costs.providers.catalog.metadata("long").unwrap().provider,
-        over
-    );
+    let long = costs.providers.catalog.metadata("long").unwrap();
+    assert_eq!(long.provider, over);
 }
 
 #[rstest]
-#[case::openai("[]", "retained-demo", "openai")]
-#[case::together_ai("[]", "retained-demo", "together_ai")]
+#[case::openai("[]", "retained-demo", "openai", true)]
+#[case::together_ai("[]", "retained-demo", "together_ai", true)]
 #[case::fine_tune(
     r#"[{"model_name":"tuned","litellm_params":{"model":"openai/x"},
     "model_info":{"id":"ft:demo","litellm_provider":"openai"}}]"#,
     "ft:demo",
-    "together_ai"
+    "together_ai",
+    true
 )]
-fn follow_known_openai_params(#[case] entries: &str, #[case] name: &str, #[case] provider: &str) {
-    let router = build(
-        entries,
-        r#"{"retained-demo":{"litellm_provider":"openai","mode":"chat"}}"#,
-    );
+#[case::never_openai("[]", "other-demo", "together_ai", false)]
+fn follow_known_openai_params(
+    #[case] entries: &str,
+    #[case] name: &str,
+    #[case] provider: &str,
+    #[case] user: bool,
+) {
+    let retained = r#"{"retained-demo":{"litellm_provider":"openai","mode":"chat"}}"#;
+    let router = build(entries, retained);
     let hosted =
         format!(r#"{{"{provider}/{name}":{{"litellm_provider":"{provider}","mode":"chat"}}}}"#);
     swap(&router, &hosted);
@@ -863,7 +866,7 @@ fn follow_known_openai_params(#[case] entries: &str, #[case] name: &str, #[case]
     let Json::List(params) = &info["supported_openai_params"] else {
         panic!("expected OpenAI parameters");
     };
-    assert!(params.contains(&Json::Text("user".to_owned())));
+    assert_eq!(params.contains(&Json::Text("user".to_owned())), user);
     assert!(!params.contains(&Json::Text("reasoning_effort".to_owned())));
 }
 
@@ -937,31 +940,31 @@ fn follow_retry_membership() {
 
 // One swap retries each waiting deployment once, in order, over what the attempts before it registered.
 #[rstest]
-#[case::source_first(true)]
-#[case::bare_first(false)]
-fn follow_retry_order(#[case] source_first: bool) {
-    let source = r#"{"model_name":"night","litellm_params":{"model":"vendor/fresh"},
-        "model_info":{"id":"night-id","off_peak_pricing":{"input_cost_per_token":1}}}"#;
-    let bare =
-        r#"{"model_name":"bare","litellm_params":{"model":"fresh"},"model_info":{"id":"bare-id"}}"#;
-    let pair = if source_first {
-        [source, bare]
-    } else {
-        [bare, source]
-    };
-    let joined = pair.join(",");
+#[case::source_first(&[0, 1], 0)]
+#[case::bare_first(&[1, 0], 1)]
+#[case::priced_chain(&[0, 2, 3], 0)]
+fn follow_retry_order(#[case] order: &[usize], #[case] waiting: usize) {
+    let rows = [
+        r#"{"model_name":"night","litellm_params":{"model":"vendor/fresh"},
+        "model_info":{"id":"night-id","off_peak_pricing":{"input_cost_per_token":1}}}"#,
+        r#"{"model_name":"bare","litellm_params":{"model":"fresh"}}"#,
+        r#"{"model_name":"priced","litellm_params":{"model":"fresh"},
+        "model_info":{"id":"tail","off_peak_pricing":{"input_cost_per_token":1}}}"#,
+        r#"{"model_name":"tail","litellm_params":{"model":"tail"}}"#,
+    ];
+    let chosen: Vec<&str> = order.iter().map(|index| rows[*index]).collect();
+    let joined = chosen.join(",");
     let router = build(&format!("[{joined}]"), "{}");
-    assert_eq!(router.catalog_snapshot().provider_unresolved.len(), 2);
-    swap(
-        &router,
-        r#"{"vendor/fresh":{"litellm_provider":"openrouter","mode":"chat","input_cost_per_token":2}}"#,
-    );
-    let waiting = router.catalog_snapshot().provider_unresolved.len();
-    assert_eq!(waiting, usize::from(!source_first));
     assert_eq!(
-        price(&registered(&router, "night-id")),
-        Decimal::from(2_u32)
+        router.catalog_snapshot().provider_unresolved.len(),
+        order.len()
     );
+    let raw = r#"{"vendor/fresh":{"litellm_provider":"openrouter","mode":"chat","input_cost_per_token":2},
+        "openrouter/fresh":{"litellm_provider":"openrouter","mode":"chat","input_cost_per_token":3}}"#;
+    swap(&router, raw);
+    assert_eq!(router.catalog_snapshot().provider_unresolved.len(), waiting);
+    let night = registered(&router, "night-id");
+    assert_eq!(price(&night), Decimal::from(2_u32));
 }
 
 // The first swap admits the deployment over full history. Its publication keeps mistral/x for the second.
