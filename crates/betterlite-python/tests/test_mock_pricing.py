@@ -71,6 +71,16 @@ def test_async_raised_mock_prices(
     assert billed("betterlite", model) == pytest.approx(expected)
 
 
+@pytest.mark.parametrize("library", ["litellm", "betterlite"])
+def test_base_model_bills_registration(library: str) -> None:
+    # the cost calculator prefixes base_model with the provider and finds the earlier registration
+    rates: dict[str, CallArgument] = {"input_cost_per_token": 0.1, "output_cost_per_token": 0.2}
+    asyncio.run(final_usage(library, None, COUNTED, {"model": "openai/priced-base", **rates}))
+    options: dict[str, CallArgument] = {"model": "openai/gpt-4o", "base_model": "priced-base"}
+    rows = asyncio.run(final_usage(library, None, COUNTED, options))
+    assert [row["cost"] for row in rows] == pytest.approx((1.0, 1.0))
+
+
 def test_search_sizes_merge() -> None:
     # register_model merges search sizes one key at a time, so the second call keeps medium 0.4
     model = "openai/gpt-4o-mini-search-preview"

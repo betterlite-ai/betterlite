@@ -57,37 +57,33 @@ fn mock_prices(store: Store) -> CatalogLookup {
     CatalogLookup::live(Arc::new(store), settings)
 }
 type Cost = Result<(rust_decimal::Decimal, PriceRecord), BilledTokenError>;
-// request rates apply only as the pair LiteLLM registers, but model_info rates also mark custom pricing; a registered entry prices the requested model
+// the caller names the reported model it bills and passes that model's registration; request rates apply only as the pair LiteLLM registers
 #[derive(Debug, Default)]
 pub struct Rates<'tier> {
     pub service_tier: Option<&'tier str>,
-    pub base_model: Option<&'tier str>,
+    pub reported: Option<&'tier str>,
     pub request: PriceRecord,
     pub registered: PriceRecord,
     pub tiers: Option<Vec<Tier>>,
-    pub info_priced: bool,
 }
 pub fn stream_cost(first: &Chunk, view: &UsageView, store: &Store, rates: Rates<'_>) -> Cost {
     let field = |key: &str| first.hidden_params.get(key).and_then(JsonValue::as_str);
     let provider = field("custom_llm_provider");
-    let custom = rates.info_priced || rates.request.keys().any(|key| key != "litellm_provider");
-    let response = field("provider_response_model");
-    let named = rates.base_model.or(response);
-    let reported = named.filter(|name| !custom && *name != first.model);
     let prices = mock_prices(Store::from(store.load()));
     let lookup = |model: &str| prices.effective_priced_model(model, provider);
-    let chosen = reported.and_then(lookup);
-    let requested = chosen.is_none();
+    let chosen = rates.reported.and_then(lookup);
+    // a reported model off the catalog falls back to the requested one, which the registration does not price
+    let matched = chosen.is_some() == rates.reported.is_some();
     let mut pricing = chosen.or_else(|| lookup(&first.model)).unwrap_or_default();
     let has = |key: &str| rates.request.contains_key(key);
     let tokens = has("input_cost_per_token") && has("output_cost_per_token");
     let seconds = has("input_cost_per_second") || has("output_cost_per_second");
-    let registered = rates.registered.into_iter().filter(|_| requested);
+    let registered = rates.registered.into_iter().filter(|_| matched);
     pricing.record.extend(registered);
     if tokens || seconds || has("cost_per_second") {
         pricing.record.extend(rates.request);
     }
-    let tiers = rates.tiers.filter(|_| requested);
+    let tiers = rates.tiers.filter(|_| matched);
     pricing.tiered_pricing = tiers.unwrap_or(pricing.tiered_pricing);
     let served = first.extra.get("service_tier").and_then(JsonValue::as_str);
     let billable = resolve_billable_service_tier(rates.service_tier, served);

@@ -587,7 +587,7 @@ async fn full_registry_refuses_only_a_new_key(#[case] case: (usize, &str, usize,
 const MODEL_RATES: &str = r#"{"model_info":{"input_cost_per_token":1,"output_cost_per_token":2}}"#;
 #[rstest]
 #[case::catalog("{}", 175, 6)]
-#[case::input_only(r#"{"input_cost_per_token":0.1}"#, 175, 6)]
+#[case::input_only(r#"{"input_cost_per_token":0.1,"base_model":"gpt-4o-mini"}"#, 175, 6)]
 #[case::output_only(r#"{"output_cost_per_token":0.2}"#, 175, 6)]
 #[case::info(MODEL_RATES, 175, 6)]
 #[case::base_model(r#"{"base_model":"gpt-4o-mini"}"#, 105, 7)]

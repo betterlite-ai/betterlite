@@ -1,13 +1,10 @@
-use super::error::CompletionCallError;
-use super::request::pricing_tiers;
+use super::{error::CompletionCallError, request::pricing_tiers};
 use crate::completion_request::error::CompletionRequestError;
 use crate::completion_request::{args::JsonObject, call::MockCall, ports::PricingRegistration};
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::cost::{call_price::usage::UsageView, completion::usage::pricing};
 use betterlite_core::mock::chat::{Rates, assembled_usage as assemble, stream_cost};
 use betterlite_logging::fields::usage::parse::usage_from_mapping;
-use betterlite_models::catalog::CatalogEntry as Entry;
-use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::merge::update_dictionary;
 use betterlite_models::price_fields::{PriceFields, nested::SearchContextPricing as Sizes};
 use betterlite_models::request_pricing::entry::{build_custom_pricing_entry, router_deployment_id};
@@ -15,6 +12,7 @@ use betterlite_models::tool_fees::model_info::{Rate, SearchContextRates, ToolMod
 use betterlite_models::tool_fees::scalar::web_search_rate;
 use betterlite_models::tool_signals::kwargs::{WebSearchOptions as Search, get_web_search_options};
 use betterlite_models::{billed_tokens::BilledTokenError as CostError, tiered_pricing::Scalar};
+use betterlite_models::{catalog::CatalogEntry as Entry, decisions::Json};
 use betterlite_models::{cost_usage::CostUsage, metadata::vendor::WebSearchBillingUnit as Unit};
 use betterlite_models::{source::CatalogStore as Store, token_cost::prompt_overlap::PromptExtras};
 use betterlite_openai::groq_cost::{ServerToolUse, web_search_cost};
@@ -38,7 +36,6 @@ const SEARCH_SIZES: [&str; 3] = [
     "search_context_size_medium",
     "search_context_size_high",
 ];
-type Priced = Result<Option<records::Usage>, CompletionCallError>;
 // a Router call carrying prices bills its deployment entry when that entry prices anything, else the shared model key
 fn billed_entries(
     call: &MockCall,
@@ -48,15 +45,14 @@ fn billed_entries(
     let kwargs = &call.call.kwargs;
     let request = build_custom_pricing_entry(provider, kwargs, None);
     let mut registered = pricing.registered_pricing(&format!("{provider}/{}", call.call.model));
-    let mut info_priced = false;
+    let mut custom = request.keys().any(|key| key != "litellm_provider");
     if let Ok(Some(id)) = router_deployment_id(kwargs) {
         let mut deployment = JsonObject::new();
         if let Some(Json::Object(info)) = kwargs.get("model_info") {
             deployment.extend(build_custom_pricing_entry(provider, info, None));
         }
         // model_info rates mark custom pricing, but only the call's own pair registers over the deployment entry
-        info_priced = deployment.keys().any(|key| key != "litellm_provider");
-        let custom = info_priced || request.keys().any(|key| key != "litellm_provider");
+        custom |= deployment.keys().any(|key| key != "litellm_provider");
         deployment.extend(pricing.registered_pricing(&id));
         // _cost_map_entry_prices_anything counts these and any per-token rate as a priced deployment entry
         let other = |name: &str| matches!(name, "input_cost_per_query" | "tiered_pricing");
@@ -71,7 +67,7 @@ fn billed_entries(
             registered = deployment;
         }
     }
-    (request, registered, info_priced)
+    (request, registered, custom)
 }
 // the deployment's own entry bills a missing rate at 0, but a tier table without an output rate keeps the backend's
 fn fill_missing_rates(deployment: &mut JsonObject) {
@@ -107,17 +103,21 @@ pub(super) async fn bill_usage(
     call: &MockCall,
     hidden: bool,
     pricing: &dyn PricingRegistration,
-) -> Priced {
+) -> Result<Option<records::Usage>, CompletionCallError> {
     let provider = call.call.custom_llm_provider.as_deref().unwrap_or("openai");
     let prompt = if hidden { Some(0) } else { call.prompt_tokens };
     let messages: Vec<_> = from_value(to_value(&call.call.messages)?)?;
     let requested = call.call.non_default_params.get("service_tier");
     let tier: Option<String> = from_value(to_value(requested)?)?;
-    let (request, registered, info_priced) = billed_entries(call, provider, pricing);
+    let (request, mut registered, custom) = billed_entries(call, provider, pricing);
+    let opening = history.first();
+    let reported = opening.and_then(|chunk| reported_model(call, chunk, custom));
+    if let Some(name) = &reported {
+        registered = pricing.registered_pricing(&format!("{provider}/{name}"));
+    }
     let (tiers, applied) = applied_rates(&request, &registered);
     let search = get_web_search_options(&call.call.non_default_params);
     let options = search.map_err(CompletionRequestError::from)?;
-    let base = call.call.base_model.clone();
     let mut jobs = JoinSet::new();
     jobs.spawn_blocking(move || {
         let store = Store::bundled();
@@ -127,11 +127,10 @@ pub(super) async fn bill_usage(
         if let (None, Some(first)) = (usage.cost, history.first()) {
             let rates = Rates {
                 service_tier: tier.as_deref(),
-                base_model: base.as_deref(),
+                reported: reported.as_deref(),
                 request: from_value(to_value(request)?)?,
                 registered: from_value(to_value(registered)?)?,
                 tiers: from_value(to_value(tiers)?)?,
-                info_priced,
             };
             let tools = from_value(to_value(applied)?)?;
             price(&mut usage, first, &store, rates, (&tools, options.as_ref()))?;
@@ -140,6 +139,13 @@ pub(super) async fn bill_usage(
     });
     let result = jobs.join_next().await.and_then(Result::ok);
     result.unwrap_or(Ok(None))
+}
+// cost_calculator bills base_model, else the reported model, at its own cost map entry unless the call prices itself
+fn reported_model(call: &MockCall, first: &Chunk, custom: bool) -> Option<String> {
+    let response = first.hidden_params.get("provider_response_model");
+    let base = call.call.base_model.as_deref();
+    let named = base.or_else(|| response?.as_str())?;
+    (!custom && named != first.model).then(|| named.to_owned())
 }
 fn mock_usage(usage: &Usage) -> Option<UsageView> {
     let logged = usage_from_mapping(&transcode(usage).ok()?).ok()?;
