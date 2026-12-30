@@ -155,7 +155,7 @@ pub(crate) fn pointfive_key(litellm_settings: Option<&JsonValue>, environment: &
 pub(crate) fn yaml_room(settings: &CallbackSettings, list: VantageCallbackList) -> [bool; 3] {
     let limit = settings.max_callbacks;
     let position = |names: &[String]| names.iter().position(|name| name == VANTAGE_CALLBACK);
-    let named = |names: &[String]| position(names).is_some_and(|index| index < limit);
+    let named = |names: &[String]| position(names).is_some();
     // model_max_budget_limiter and every callbacks entry fan out before the YAML event names build their loggers
     let loggers = settings.callbacks.len().saturating_add(1);
     let joins = |names: &[String], sync: bool| {

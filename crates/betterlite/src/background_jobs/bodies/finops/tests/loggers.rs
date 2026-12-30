@@ -538,19 +538,44 @@ fn general_loggers_fill_event_slots() {
     assert_eq!(admitted_at(3, alone, limited), [true, true]);
 }
 
-// A YAML generic API webhook named vantage is another logger, so it takes the slots it holds
-#[test]
-fn vantage_webhook_takes_its_slots() {
-    let mut registry = CallbackRegistry::new(100);
+fn webhook() -> CallbackIdentity {
     let endpoint = Attribute::Text("https://webhook.test".to_owned());
-    let webhook = CallbackIdentity {
+    CallbackIdentity {
         class_name: "vantage".to_owned(),
         attributes: IndexMap::from([("endpoint".to_owned(), endpoint)]),
-    };
+    }
+}
+
+fn webhook_registry() -> CallbackRegistry {
+    let mut registry = CallbackRegistry::new(100);
     let sink = CallbackSink::Logger(Arc::new(TestLogger("vantage")));
-    let _registered = registry.register(webhook, sink, RegistryList::Success);
+    let _registered = registry.register(webhook(), sink, RegistryList::Success);
+    registry
+}
+
+// A YAML generic API webhook named vantage is another logger: it takes the slots it holds and stays listed beside Vantage
+#[test]
+fn vantage_webhook_takes_its_slots() {
     let alone = r#"{"success_callback":["vantage"]}"#;
-    assert_eq!(admitted_at(2, alone, registry), [false, false]);
+    assert_eq!(admitted_at(2, alone, webhook_registry()), [false, false]);
+    let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
+    let mut settings = Settings::default();
+    settings.max_callbacks = 3;
+    let source = events(&exports, webhook_registry());
+    let registry = Arc::clone(&source.registry);
+    let lists: Arc<dyn CallbackLists> = Arc::new(RegistryCallbackLists::new(registry));
+    let mut state = CallbackState::new(Arc::clone(&lists));
+    state.vantage = Some(bind(source, &settings, &exports.environment));
+    let config = serde_json::from_str(alone).unwrap();
+    let env = &exports.environment;
+    state.sync_with_environment(Some(&config), env).unwrap();
+    let loggers = &exports.vantage_loggers;
+    assert!(loggers.has_registered_in(VantageCallbackList::Success));
+    let listed = (
+        CallbackList::SuccessCallback,
+        CallbackEntry::Logger(webhook()),
+    );
+    assert!(lists.entries().contains(&listed));
 }
 
 fn bound_lists(callbacks: &[&str], success: &[&str], failure: &[&str], limit: usize) -> [bool; 5] {
