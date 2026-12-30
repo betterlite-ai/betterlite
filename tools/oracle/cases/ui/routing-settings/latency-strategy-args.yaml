@@ -74,7 +74,7 @@ steps:
           rust: latency-based-routing
           why: the stored strategy is applied to the router and merged over its attributes in the read
           link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/router_settings_endpoints.py#L115-L135
-  # the buffer changes while the strategy stays, so the router reapplies only the args
+  # the buffer changes while the strategy stays, and the admin types an alias map
   - request:
       method: POST
       path: *update
@@ -90,7 +90,7 @@ steps:
           retry_after: 0
           fallbacks: null
           context_window_fallbacks: null
-          model_group_alias: {}
+          model_group_alias: {fast: route-fast}
           enable_weighted_failover: false
           enable_tag_filtering: false
           tag_routing_prefix: ""
@@ -134,7 +134,7 @@ steps:
           retry_after: 0
           fallbacks: null
           context_window_fallbacks: null
-          model_group_alias: {}
+          model_group_alias: {fast: route-fast}
           enable_weighted_failover: false
           enable_tag_filtering: false
           tag_routing_prefix: ""
