@@ -5,7 +5,7 @@ config: |-
   router_settings: {num_retries: 0}
   model_list:
     - model_name: cinema
-      litellm_params: {model: openai/sora-2, api_key: cinema-key, api_base: "{{upstream}}/cinema/v1"}
+      litellm_params: {model: openai/sora-2, api_key: cinema-key, api_base: "{{upstream}}/v1"}
       model_info: {id: cinema-1}
 env: {}
 steps:
