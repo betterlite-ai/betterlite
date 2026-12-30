@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use axum::Router;
 use axum::body::Body;
-use axum::http::{Method, Request, StatusCode};
+use axum::http::{HeaderMap, Method, Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::video_router_calls::calls::VideoRouterError;
@@ -17,6 +17,7 @@ use betterlite_core::operation::video_generation::Job;
 use betterlite_guardrails::guardrail_startup::from_config::start_from_config;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::request::Request as Captured;
 use betterlite_http_fixture::server::serve_each;
 use betterlite_openai::openai_video_identifiers::ids::encode_video_id_with_provider;
 use betterlite_openai::videos::VideoOptions;
@@ -47,6 +48,8 @@ model_list:
     litellm_params: {{model: openai/sora-2, api_key: deployed, api_base: 'http://{address}'}}
     model_info: {{id: cinema}}
 guardrails:
+  - guardrail_name: prisma
+    litellm_params: {{guardrail: panw_prisma_airs, mode: pre_call, api_base: 'http://{address}', api_key: scanner, profile_name: profile}}
   - guardrail_name: first
     litellm_params: {{guardrail: generic_guardrail_api, mode: pre_call, default_on: true, api_base: 'http://{address}', api_key: sk-first}}
   - guardrail_name: second
@@ -68,6 +71,38 @@ guardrails:
     router(state, Router::new(), Router::new())
 }
 
+async fn denied_video(
+    path: &str,
+    request_body: &str,
+    include_call_id: bool,
+    allow: Option<&str>,
+) -> (HeaderMap, Vec<Captured>) {
+    let fields = [("content-type", "application/json")];
+    let block = r#"{"action":"BLOCKED","blocked_reason":"restricted prompt"}"#;
+    let answers = allow
+        .into_iter()
+        .chain([block])
+        .map(|body| reply("200 OK", &fields, body));
+    let upstream = serve_each(answers.collect()).unwrap();
+    let app = guardrailed_app(upstream.address, include_call_id).await;
+    let mut input = request(Method::POST, path, request_body);
+    input
+        .headers_mut()
+        .insert("x-litellm-call-id", "video-call".parse().unwrap());
+    let (headers, bytes) = send(app, input, StatusCode::BAD_REQUEST).await;
+    assert_eq!(headers["x-litellm-call-id"], "video-call");
+    assert_eq!(headers["x-litellm-response-cost"], "0");
+    assert_eq!(headers["x-litellm-key-spend"], "0");
+    error_fields(&bytes, "invalid_request_error", None, "400");
+    let body: JsonValue = serde_json::from_slice(&bytes).unwrap();
+    let expected = include_call_id.then(|| JsonValue::from("video-call"));
+    assert_eq!(body.pointer("/error/litellm_call_id"), expected.as_ref());
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || upstream.finish());
+    let sent = tasks.join_next().await.unwrap().unwrap().unwrap();
+    (headers, sent)
+}
+
 #[rstest]
 #[case::generation("/v1/videos".to_owned(), r#"{"model":"cinema","prompt":"new"}"#.to_owned())]
 #[case::remix(
@@ -82,36 +117,40 @@ async fn guardrail_denial(
     #[case] request_body: String,
     #[values(false, true)] include_call_id: bool,
 ) {
-    let fields = [("content-type", "application/json")];
-    let upstream = serve_each(vec![
-        reply("200 OK", &fields, r#"{"action":"NONE"}"#),
-        reply(
-            "200 OK",
-            &fields,
-            r#"{"action":"BLOCKED","blocked_reason":"restricted prompt"}"#,
-        ),
-    ])
-    .unwrap();
-    let app = guardrailed_app(upstream.address, include_call_id).await;
-    let mut input = request(Method::POST, &path, &request_body);
-    input
-        .headers_mut()
-        .insert("x-litellm-call-id", "video-call".parse().unwrap());
-    let (headers, bytes) = send(app, input, StatusCode::BAD_REQUEST).await;
-    assert_eq!(headers["x-litellm-call-id"], "video-call");
+    let allow = r#"{"action":"NONE"}"#;
+    let (headers, sent) = denied_video(&path, &request_body, include_call_id, Some(allow)).await;
     assert_eq!(headers["x-litellm-applied-guardrails"], "first,second");
-    assert_eq!(headers["x-litellm-response-cost"], "0");
-    assert_eq!(headers["x-litellm-key-spend"], "0");
-    error_fields(&bytes, "invalid_request_error", None, "400");
-    let body: JsonValue = serde_json::from_slice(&bytes).unwrap();
-    let expected = include_call_id.then(|| JsonValue::from("video-call"));
-    assert_eq!(body.pointer("/error/litellm_call_id"), expected.as_ref());
-    let mut tasks = JoinSet::new();
-    tasks.spawn_blocking(move || upstream.finish());
-    let sent = tasks.join_next().await.unwrap().unwrap().unwrap();
     assert_eq!(sent.len(), 2);
     let first = scan_trace(&sent[0].body);
     assert_eq!(first, scan_trace(&sent[1].body));
+}
+
+#[tokio::test]
+async fn first_block_keeps_selection() {
+    let body = r#"{"model":"cinema","prompt":"new","guardrails":["first","second"]}"#;
+    let (headers, sent) = denied_video("/v1/videos", body, false, None).await;
+    assert_eq!(sent.len(), 1);
+    assert_eq!(headers["x-litellm-applied-guardrails"], "first,second");
+    assert!(!headers.contains_key("x-litellm-guardrail-scan-id"));
+    assert!(!headers.contains_key("x-litellm-guardrail-scan-metadata"));
+}
+
+#[tokio::test]
+async fn block_keeps_prisma_scan() {
+    let body = r#"{"model":"cinema","prompt":"new","guardrails":["prisma","first"]}"#;
+    let allow = r#"{"action":"allow","category":"benign","scan_id":"video-1","report_id":"Rvideo-1","profile_name":"profile","tr_id":"video-call"}"#;
+    let (headers, sent) = denied_video("/v1/videos", body, false, Some(allow)).await;
+    assert_eq!(sent.len(), 2);
+    let prisma: JsonValue = serde_json::from_str(&sent[0].body).unwrap();
+    let generic: JsonValue = serde_json::from_str(&sent[1].body).unwrap();
+    assert_eq!(prisma["contents"][0_usize]["prompt"], "new");
+    assert_eq!(generic["texts"][0_usize], "new");
+    assert_eq!(headers["x-litellm-applied-guardrails"], "prisma,first");
+    assert_eq!(headers["x-litellm-guardrail-scan-id"], "video-1");
+    assert_eq!(
+        headers["x-litellm-guardrail-scan-metadata"],
+        r#"[{"guardrail":"prisma","stage":"pre_call","provider":"panw_prisma_airs","scan_id":"video-1"}]"#
+    );
 }
 
 fn video_reference() -> String {
