@@ -18,6 +18,7 @@ use betterlite_models::source::CatalogStore;
 use indexmap::IndexMap;
 use tower::ServiceExt as _;
 
+use crate::app::inference::router_completion::tests::install_router;
 use crate::routes;
 use crate::routes::tests::state_for;
 use crate::server::shared_state::shared;
@@ -33,7 +34,8 @@ const CONFIG: &str = "model_list:
 const LISTED: &str = concat!(
     r#"{"data":[{"id":"oracle-shared","object":"model","created":1677610602,"owned_by":"openai"},"#,
     r#"{"id":"oracle-azure","object":"model","created":1677610602,"owned_by":"openai"},"#,
-    r#"{"id":"oracle-bare","object":"model","created":1677610602,"owned_by":"openai"}],"object":"list"}"#
+    r#"{"id":"oracle-bare","object":"model","created":1677610602,"owned_by":"openai","mode":"chat","#,
+    r#""max_input_tokens":128000,"max_output_tokens":16384}],"object":"list"}"#
 );
 
 const WILDCARD_CONFIG: &str = "model_list:
@@ -119,6 +121,7 @@ async fn listing_reads_authorized_models() {
         authorized,
         ["oracle-shared", "oracle-azure", "oracle-bare"].map(str::to_owned)
     );
+    assert!(install_router(&state, false));
     let application = routes::tests::router(Arc::clone(&state), Router::new(), Router::new());
     let response = application
         .oneshot(

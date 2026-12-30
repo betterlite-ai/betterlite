@@ -4,6 +4,8 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_with::rust::double_option as nullable;
 
+use crate::logging_metadata::params::MetadataMap;
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct StandardLoggingMetadata {
@@ -26,7 +28,8 @@ pub struct StandardLoggingMetadata {
     pub user_api_key_team_alias: Option<String>,
     pub user_api_key_end_user_id: Option<String>,
     pub user_api_key_request_route: Option<String>,
-    pub user_api_key_auth_metadata: Option<IndexMap<String, String>>,
+    // LiteLLM copies the key's metadata values as they are, numbers included
+    pub user_api_key_auth_metadata: Option<MetadataMap>,
     pub spend_logs_metadata: Option<Json>,
     pub requester_ip_address: Option<String>,
     pub user_agent: Option<String>,
