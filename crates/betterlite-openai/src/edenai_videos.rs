@@ -122,9 +122,9 @@ pub fn status_response(
     headers: &Headers,
 ) -> Result<VideoObject, EdenAiVideoError> {
     check_status(status, body, headers)?;
-    let mut video = openai_status_response(body, provider)?;
-    video.usage = Some(usage_with_reported_cost(video.usage.as_ref(), body));
-    Ok(video)
+    let video = openai_status_response(body, provider)?;
+    let usage = Some(usage_with_reported_cost(video.usage.as_ref(), body));
+    Ok(VideoObject { usage, ..video })
 }
 
 pub fn content_response(raw: &UpstreamResponse) -> Result<Vec<u8>, EdenAiVideoError> {
