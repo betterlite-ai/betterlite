@@ -174,10 +174,13 @@ async fn live_batch_targets() {
     assert_eq!(calls.len(), 2);
     assert!(calls[0].line.contains("/projects/active-project/"));
     assert!(signer(&calls[0]).contains("active@active.iam"));
+    // the named credential fills the project the row left unset, and the row's own location stays
     assert!(
         calls[1]
             .line
-            .contains("/projects/named-project/locations/us-east1/")
+            .contains("/projects/named-project/locations/us-central1/"),
+        "{}",
+        calls[1].line
     );
     assert!(signer(&calls[1]).contains("named@named.iam"));
     assert!(

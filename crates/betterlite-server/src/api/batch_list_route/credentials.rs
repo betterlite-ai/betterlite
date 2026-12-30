@@ -20,10 +20,14 @@ use betterlite_core::api::file_credentials::routing::{
 use betterlite_core::api::model_credentials::{CredentialLookupError, CredentialSource};
 use betterlite_core::api::vertex_service_bindings::deployment_fields;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use betterlite_logging::python_json::dumps_object;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
-use betterlite_router::deployment_credentials::selection::credential_deployment;
+use betterlite_router::deployment_credentials::params::CredentialParams;
+use betterlite_router::deployment_credentials::selection::{
+    credential_deployment, deployment_by_id,
+};
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 use std::collections::BTreeMap;
@@ -72,6 +76,33 @@ impl RouteCatalog<'_> {
             fields.extend(vertex);
         }
         fields
+    }
+
+    // Router.alist_batches lists a row with its own litellm_params, so its named credential fills only the keys the row left unset
+    pub(super) fn target_fields(&self, id: &str) -> Result<Option<JsonObject>, ProxyException> {
+        let Some(mut fields) = self.credentials_with_provider(id, None)? else {
+            return Ok(None);
+        };
+        if text_field(&fields, "custom_llm_provider").as_deref() == Some("vertex_ai")
+            && let Some(router) = self.server.shared.router.get()
+            && let Some(row) =
+                deployment_by_id(&router.catalog_snapshot(), id).map_err(|error| failed(&error))?
+        {
+            let inline = CredentialParams::project(&row.deployment.litellm_params)
+                .map_err(|error| failed(&error))?;
+            for (key, value) in inline.fields {
+                let own = match value {
+                    Json::Object(account) => Json::Text(dumps_object(&account)),
+                    other @ (Json::Null
+                    | Json::Bool(_)
+                    | Json::Number(_)
+                    | Json::Text(_)
+                    | Json::List(_)) => other,
+                };
+                fields.insert(key, own);
+            }
+        }
+        Ok(Some(fields))
     }
 
     fn deployment(&self, model_id: &str) -> Option<&ChatDeployment> {

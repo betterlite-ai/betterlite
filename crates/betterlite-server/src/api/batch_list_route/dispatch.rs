@@ -12,7 +12,6 @@ use betterlite_core::api::batch_list_route::BatchListRouteInput;
 use betterlite_core::api::batch_list_route::page::BatchListRouteResult;
 use betterlite_core::api::file_credentials::routing::authorized_credentials;
 use betterlite_core::api::file_credentials::team::{TeamCredentialError, apply_team_credentials};
-use betterlite_core::api::model_credentials::CredentialSource as _;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::model_registration::JsonObject;
 use std::sync::Arc;
@@ -109,7 +108,7 @@ async fn list_target_deployments(
     };
     let mut pages = Vec::with_capacity(ids.len());
     for id in ids {
-        let Ok(Some(data)) = catalog.credentials_with_provider(&id, None) else {
+        let Ok(Some(data)) = catalog.target_fields(&id) else {
             continue;
         };
         let provider = match credentials::text_field(&data, "custom_llm_provider").as_deref() {
