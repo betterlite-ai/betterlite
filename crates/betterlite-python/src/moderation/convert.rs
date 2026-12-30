@@ -44,6 +44,7 @@ pub(crate) struct TextCallWire {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub(crate) struct TextArguments {
+    pub(crate) acompletion: bool,
     pub(crate) model: Option<String>,
     pub(crate) prompt: Option<Json>,
     pub(crate) stream: Option<bool>,
@@ -137,6 +138,8 @@ pub(crate) struct NativeTextErrorPayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) sdk_body: Option<OpenaiSdkBody>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) body: Option<OpenaiSdkBody>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) response_headers: Option<IndexMap<String, String>>,
 }
 
@@ -156,6 +159,7 @@ impl NativeTextErrorPayload {
             model: metadata.model,
             headers,
             sdk_body: None,
+            body: None,
             response_headers: None,
         }
     }

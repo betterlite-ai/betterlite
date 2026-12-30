@@ -6,7 +6,7 @@ import threading
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import ClassVar, Final, Protocol, TypeVar
+from typing import ClassVar, Final, Protocol, TypeVar, runtime_checkable
 
 import pytest
 from pydantic import InstanceOf, JsonValue, TypeAdapter
@@ -25,7 +25,9 @@ from betterlite.exceptions import (
     Timeout,
     UnsupportedParamsError,
 )
+from betterlite.exceptions._http import Headers
 from betterlite.main import atext_completion, text_completion
+from betterlite.router import Router
 from betterlite.types.utils import TextCompletionResponse
 
 HOST: Final = "127.0.0.1"
@@ -187,26 +189,17 @@ def prompt_texts(value: JsonValue) -> list[str]:
 
 def text_frame(index: int, text: str, finish_reason: str | None) -> dict[str, JsonValue]:
     choice: dict[str, JsonValue] = {
-        "index": index,
-        "text": text,
-        "finish_reason": finish_reason,
-        "logprobs": None,
+        "index": index, "text": text, "finish_reason": finish_reason, "logprobs": None,
     }
     return {
-        "id": COMPLETION_ID,
-        "object": "text_completion",
-        "created": CREATED,
-        "model": TEXT_MODEL,
+        "id": COMPLETION_ID, "object": "text_completion", "created": CREATED, "model": TEXT_MODEL,
         "choices": [choice],
     }
 
 
 def usage_frame() -> dict[str, JsonValue]:
     return {
-        "id": COMPLETION_ID,
-        "object": "text_completion",
-        "created": CREATED,
-        "model": TEXT_MODEL,
+        "id": COMPLETION_ID, "object": "text_completion", "created": CREATED, "model": TEXT_MODEL,
         "choices": [],
         "usage": USAGE,
     }
@@ -215,15 +208,10 @@ def usage_frame() -> dict[str, JsonValue]:
 def chat_frame(content: str | None, finish_reason: str | None) -> dict[str, JsonValue]:
     delta: dict[str, JsonValue] = {} if content is None else {"content": content}
     choice: dict[str, JsonValue] = {
-        "index": 0,
-        "delta": delta,
-        "finish_reason": finish_reason,
+        "index": 0, "delta": delta, "finish_reason": finish_reason,
     }
     return {
-        "id": CHAT_ID,
-        "object": "chat.completion.chunk",
-        "created": CREATED,
-        "model": CHAT_MODEL,
+        "id": CHAT_ID, "object": "chat.completion.chunk", "created": CREATED, "model": CHAT_MODEL,
         "choices": [choice],
     }
 
@@ -235,6 +223,7 @@ class TextServer(ThreadingHTTPServer):
     def __init__(self, failure: str | None = None, *texts: str) -> None:
         super().__init__((HOST, 0), TextHandler)
         self.calls = []
+        self.status = OK
         self.failure = failure
         self.texts = texts
         TextHandler.owner = self
@@ -265,6 +254,11 @@ class TextHandler(BaseHTTPRequestHandler):
         if self.headers.get("Authorization") != f"Bearer {GOOD_KEY}":
             self.reply(UNAUTHORIZED, AUTH_BODY)
             return
+        if self.owner.status != OK:
+            self.reply(self.owner.status, {"error": {
+                "message": "provider failed", "type": "vendor", "param": "prompt", "code": "busy",
+            }})
+            return
         if self.path in {TEXT_PATH, "/v1/fim/completions"}:
             self.text_answer(body)
             return
@@ -287,15 +281,7 @@ class TextHandler(BaseHTTPRequestHandler):
             }
             for index, prompt in enumerate(prompts)
         ]
-        payload: dict[str, JsonValue] = {
-            "id": COMPLETION_ID,
-            "object": "text_completion",
-            "created": CREATED,
-            "model": TEXT_MODEL,
-            "choices": choices,
-            "usage": USAGE,
-        }
-        self.reply(OK, payload)
+        self.reply(OK, {**usage_frame(), "choices": choices})
 
     def chat_answer(self, body: dict[str, JsonValue]) -> None:
         if body.get("stream") is True:
@@ -354,6 +340,8 @@ class TextHandler(BaseHTTPRequestHandler):
         encoded = json.dumps(payload).encode()
         self.send_response(status)
         self.send_header("Content-Type", JSON_TYPE)
+        self.send_header("Retry-After", "7")
+        self.send_header("X-Request-ID", "req-42")
         self.send_header("Content-Length", str(len(encoded)))
         self.end_headers()
         self.wfile.write(encoded)
@@ -409,13 +397,8 @@ def requested(
 ) -> tuple[list[ResponseView], RecordedCall]:
     with closing(TextServer()) as server:
         outcome = text_completion(
-            model=model,
-            prompt=prompt,
-            custom_llm_provider=provider,
-            stream=stream,
-            stream_options=options,
-            api_base=server.url,
-            api_key=GOOD_KEY,
+            model=model, prompt=prompt, custom_llm_provider=provider, stream=stream,
+            stream_options=options, api_base=server.url, api_key=GOOD_KEY,
         )
         call = server.calls[-1]
     if stream is True:
@@ -432,7 +415,6 @@ def test_signature_matches_litellm() -> None:
     )
     assert not inspect.iscoroutinefunction(text_completion)
     assert inspect.iscoroutinefunction(atext_completion)
-
 
 @pytest.mark.parametrize(
     ("given", "sent", "count"),
@@ -454,13 +436,11 @@ def test_prompts_reach_the_wire(given: JsonValue, sent: JsonValue, count: int) -
     assert views[0]["object"] == "text_completion"
     assert [len(view["choices"]) for view in views] == [count]
 
-
 def test_prompts_join_indexes() -> None:
     views, _call = requested(["first", "second"])
     choices = views[0]["choices"]
     assert [choice.get("index") for choice in choices] == [0, 1]
     assert [choice.get("text") for choice in choices] == ["done first", "done second"]
-
 
 def test_prompts_parameters_reach() -> None:
     expected: dict[str, JsonValue] = {
@@ -477,7 +457,6 @@ def test_prompts_parameters_reach() -> None:
         assert expected.items() <= server.calls[-1]["body"].items()
     assert answer_of(outcome).model_dump()["object"] == "text_completion"
 
-
 def test_prompts_engine_alias() -> None:
     with closing(TextServer()) as server:
         outcome = text_completion(
@@ -486,7 +465,6 @@ def test_prompts_engine_alias() -> None:
         call = server.calls[-1]
     assert call["body"]["model"] == TEXT_MODEL
     assert first_choice(view_of(answer_of(outcome)))["text"] == "done hi"
-
 
 # main.py's async entry hands engine to text_completion, which reads it as the model
 def test_prompts_async_engine() -> None:
@@ -502,7 +480,6 @@ def test_prompts_async_engine() -> None:
     assert call["body"]["model"] == TEXT_MODEL
     assert first_choice(view_of(answer_of(outcome)))["text"] == "done hi"
 
-
 def test_prompts_text_endpoint() -> None:
     views, call = requested("hi", CHAT_MODEL, TEXT_PROVIDER)
     assert call["path"] == TEXT_PATH
@@ -510,12 +487,10 @@ def test_prompts_text_endpoint() -> None:
     assert call["body"]["prompt"] == "hi"
     assert views[0]["object"] == "text_completion"
 
-
 def test_prompts_unmapped_plain() -> None:
     with pytest.raises(Exception, match="Unmapped prompt format") as caught:
         text_completion(model=TEXT_MODEL, prompt=7)
     assert caught.value.__class__ is Exception
-
 
 def test_prompts_auth_error() -> None:
     with closing(TextServer()) as server, pytest.raises(AuthenticationError) as caught:
@@ -529,13 +504,11 @@ def test_prompts_auth_error() -> None:
     assert cause is not None
     assert cause.__class__.__name__ == "NativeTextError"
 
-
 def test_prompts_unknown_param() -> None:
     with pytest.raises(UnsupportedParamsError) as caught:
         text_completion(model=TEXT_MODEL, prompt="hi", api_type="openai")
     assert caught.value.status_code == BAD_REQUEST
     assert "api_type" in caught.value.message
-
 
 # betterlite reports a missing model as a 400 where LiteLLM's async entry raises APIConnectionError
 def test_prompts_async_model_none() -> None:
@@ -543,7 +516,6 @@ def test_prompts_async_model_none() -> None:
         asyncio.run(atext_completion(model=None, prompt="hi"))
     assert caught.value.status_code == BAD_REQUEST
     assert "LLM Provider NOT provided" in caught.value.message
-
 
 # main.py's completion entry answers a mock before any provider runs, for a text endpoint model too
 def test_prompts_mock_answer() -> None:
@@ -562,7 +534,6 @@ def test_prompts_mock_answer() -> None:
         assert tool_server.calls == []
     assert first_choice(view_of(answer_of(tool_outcome)))["text"] == MOCK_DEFAULT
 
-
 # a mock answers a token prompt on a text provider, where a chat provider refuses it first
 def test_prompts_mock_token_prompt() -> None:
     with closing(TextServer()) as server:
@@ -579,18 +550,15 @@ def test_prompts_mock_token_prompt() -> None:
     assert caught.value.__class__ is Exception
     assert first_choice(view_of(answer_of(outcome)))["text"] == MOCK_TEXT
 
-
 def test_prompts_mock_timeout() -> None:
     with pytest.raises(Timeout) as caught:
         text_completion(model=TEXT_MODEL, prompt="hi", mock_timeout=True, timeout=0)
     assert caught.value.status_code == TIMEOUT_STATUS
 
-
 def test_prompts_mock_no_timeout() -> None:
     with pytest.raises(BadRequestError) as caught:
         text_completion(model=TEXT_MODEL, prompt="hi", mock_timeout=True)
     assert caught.value.status_code == BAD_REQUEST
-
 
 def test_chat_one_user_message() -> None:
     views, call = requested("hello", CHAT_MODEL)
@@ -601,7 +569,6 @@ def test_chat_one_user_message() -> None:
     assert first_choice(views[0]).get("text") == CHAT_ANSWER
     assert views[0]["model"] == CHAT_MODEL
 
-
 def test_chat_string_messages() -> None:
     views, call = requested(["first", "second"], CHAT_MODEL)
     messages: Final[JsonValue] = [
@@ -610,7 +577,6 @@ def test_chat_string_messages() -> None:
     ]
     assert call["body"]["messages"] == messages
     assert views[0]["object"] == "text_completion"
-
 
 def test_chat_parameters_sent() -> None:
     with closing(TextServer()) as server:
@@ -624,18 +590,15 @@ def test_chat_parameters_sent() -> None:
     assert body["temperature"] == CHAT_TEMPERATURE
     assert body["user"] == "reader"
 
-
 def test_chat_tokens_refused() -> None:
     with pytest.raises(Exception, match="Unmapped prompt format") as caught:
         text_completion(model=CHAT_MODEL, prompt=[1, 2])
     assert caught.value.__class__ is Exception
 
-
 def test_chat_client_is_refused() -> None:
     with pytest.raises(UnsupportedCallArgument) as caught:
         text_completion(model=CHAT_MODEL, prompt="hi", client=object())
     assert caught.value.argument == "client"
-
 
 def test_stream_text_chunks() -> None:
     views, call = requested("hi", stream=True)
@@ -646,7 +609,6 @@ def test_stream_text_chunks() -> None:
     ]
     assert views[0]["object"] == "text_completion"
 
-
 def test_stream_text_usage_last() -> None:
     views, call = requested("hi", stream=True, options={"include_usage": True})
     assert call["body"]["stream_options"] == {"include_usage": True}
@@ -656,20 +618,17 @@ def test_stream_text_usage_last() -> None:
     assert last["prompt_tokens"] == PROMPT_TOKENS
     assert views[0]["usage"] is None
 
-
 def test_stream_without_usage() -> None:
     views, _call = requested("hi", stream=True)
     usage = views[-1]["usage"]
     assert usage is not None
     assert usage["total_tokens"] == 0
 
-
 def test_stream_async_text_chunks() -> None:
     with closing(TextServer()) as server:
         stream = opened_stream(server, {"model": TEXT_MODEL}, asynchronous=True)
     views = asyncio.run(async_texts_of(stream))
     assert [first_choice(view).get("text") for view in views] == ["hi a", "hi b", "hi c", None]
-
 
 def test_stream_chat_chunks() -> None:
     views, call = requested("hello", CHAT_MODEL, stream=True)
@@ -678,19 +637,13 @@ def test_stream_chat_chunks() -> None:
     assert [text for text in texts if text] == list(STREAM_PARTS)
     assert first_choice(views[-1])["finish_reason"] == FINISH_REASON
 
-
 def test_stream_unknown_argument() -> None:
     with closing(TextServer()) as server, pytest.raises(UnsupportedCallArgument):
         _ = text_completion(
-            model=TEXT_MODEL,
-            prompt="hi",
-            stream=True,
-            shared_session=object(),
-            api_base=server.url,
-            api_key=GOOD_KEY,
+            model=TEXT_MODEL, prompt="hi", stream=True, shared_session=object(),
+            api_base=server.url, api_key=GOOD_KEY,
         )
     assert server.calls == []
-
 
 def test_text_provider_options() -> None:
     with closing(TextServer()) as server:
@@ -707,7 +660,6 @@ def test_text_provider_options() -> None:
     assert sent["body"]["context_length_exceeded_behavior"] == "truncate"
     assert sent["body"]["safe_tokenization"] is False
 
-
 def test_fireworks_text_reasoning() -> None:
     with closing(TextServer()) as server:
         text_completion(
@@ -720,7 +672,6 @@ def test_fireworks_text_reasoning() -> None:
     assert sent["body"]["reasoning_history"] == "preserve"
     assert "chat_template_kwargs" not in sent["body"]
 
-
 @pytest.fixture(autouse=False)
 def policy_server() -> Iterator[TextServer]:
     original = betterlite.drop_params
@@ -731,9 +682,7 @@ def policy_server() -> Iterator[TextServer]:
     finally:
         betterlite.drop_params = original
 
-
 TokenError = TypeVar("TokenError", UnsupportedParamsError, InternalServerError)
-
 
 @contextmanager
 def token_limit_error(
@@ -744,7 +693,6 @@ def token_limit_error(
     assert raised.value.status_code == status
     assert not server.calls
 
-
 def test_text_unsupported(policy_server: TextServer) -> None:
     with token_limit_error(policy_server, UnsupportedParamsError, BAD_REQUEST):
         text_completion(
@@ -752,11 +700,9 @@ def test_text_unsupported(policy_server: TextServer) -> None:
             drop_params=False, api_key=GOOD_KEY, api_base=policy_server.url,
         )
 
-
 class ToolMock(TypedDict):
     tool_choice: str
     mock_response: str
-
 
 class TextOptions(TypedDict, total=False):
     mock_response: str
@@ -766,7 +712,6 @@ class TextOptions(TypedDict, total=False):
     stream: bool
     allowed_openai_params: list[str]
 
-
 class InceptionCall(TypedDict):
     prompt: str
     model: str
@@ -774,7 +719,6 @@ class InceptionCall(TypedDict):
     drop_params: bool
     api_key: str
     api_base: str
-
 
 @pytest.mark.parametrize("asynchronous", [False, True])
 def test_text_global_drop_setting(
@@ -784,12 +728,9 @@ def test_text_global_drop_setting(
     betterlite.drop_params = env_settings().drop_params
     assert betterlite.drop_params
     options: InceptionCall = {
-        "prompt": "hi",
-        "model": "text-completion-inception/mercury-coder",
-        "temperature": TEMPERATURE,
-        "drop_params": False,
-        "api_key": GOOD_KEY,
-        "api_base": policy_server.url,
+        "prompt": "hi", "model": "text-completion-inception/mercury-coder",
+        "temperature": TEMPERATURE, "drop_params": False,
+        "api_key": GOOD_KEY, "api_base": policy_server.url,
     }
     if asynchronous:
         asyncio.run(atext_completion(**options))
@@ -798,7 +739,6 @@ def test_text_global_drop_setting(
     (sent,) = policy_server.calls
     assert sent["path"] == "/v1/fim/completions"
     assert "temperature" not in sent["body"]
-
 
 @pytest.mark.parametrize("field", ["allowed_openai_params", "additional_drop_params"])
 @pytest.mark.parametrize(("count", "length"), [(256, 1), (1, 65_536)])
@@ -816,7 +756,6 @@ def test_text_parameter_limits(field: str, count: int, length: int) -> None:
             ))
         assert [call["path"] for call in server.calls] == [TEXT_PATH]
 
-
 @pytest.mark.parametrize(("model", "allowed"), [
     ("together_ai/model", []),
     (f"openai/{TEXT_MODEL}", ["max_completion_tokens"]),
@@ -830,7 +769,6 @@ def test_keyword_after_stream_drop(
             additional_drop_params=["stream"], allowed_openai_params=[*allowed],
             api_base=policy_server.url, api_key=GOOD_KEY,
         )
-
 
 @pytest.mark.parametrize("provider", ["fireworks_ai", "text-completion-openai"])
 @pytest.mark.parametrize("by_count", [True, False])
@@ -860,7 +798,6 @@ def test_text_scope_limits(policy_server: TextServer, provider: str, *, by_count
         assert header_of(sent, name) == "end"
     else:
         assert name not in sent["headers"]
-
 
 @pytest.mark.parametrize("asynchronous", [False, True])
 def test_text_stream_drop(policy_server: TextServer, *, asynchronous: bool) -> None:
@@ -895,7 +832,7 @@ def opened_stream(
     server: TextServer, call: StreamCall, *, asynchronous: bool
 ) -> TextCompletionStreamWrapper:
     call["api_base"] = server.url
-    call["api_key"] = GOOD_KEY
+    call.setdefault("api_key", GOOD_KEY)
     if asynchronous:
         outcome = asyncio.run(atext_completion(prompt="hi", stream=True, **call))
         return STREAM.validate_python(outcome)
@@ -976,16 +913,76 @@ def test_async_text_engine_error(message: str, expected: type[Exception], status
     with pytest.raises(KeyError, match="model"):
         asyncio.run(atext_completion(prompt="hi", engine=TOGETHER_MODEL, stream=True))
 
-def test_async_text_open_headers() -> None:
-    with closing(TextServer()) as server:
-        outcome = asyncio.run(atext_completion(
-            model=OPENAI_TEXT, prompt="hi", stream=True, api_base=server.url, api_key=BAD_KEY,
-        ))
+@runtime_checkable
+class ProviderHeaders(Protocol):
+    litellm_response_headers: Headers
+
+@pytest.mark.parametrize(("asynchronous", "requested"), [
+    (False, OPENAI_TEXT), (True, OPENAI_TEXT), (True, None),
+])
+def test_text_open_headers(
+    policy_server: TextServer, requested: str | None, *, asynchronous: bool,
+) -> None:
+    call: StreamCall = {"model": requested, "api_key": BAD_KEY}
+    if requested is None:
+        call["engine"] = TOGETHER_MODEL
+    stream = opened_stream(policy_server, call, asynchronous=asynchronous)
+    model, provider = (requested, None) if asynchronous else NAMES[False]
+    assert (stream.model, stream.custom_llm_provider) == (model, provider)
     with pytest.raises(AuthenticationError) as raised:
-        next_chunk(STREAM.validate_python(outcome), asynchronous=True)
-    response = raised.value.response
+        next_chunk(stream, asynchronous=asynchronous)
+    error = raised.value
+    assert (error.model, error.llm_provider, error.status_code) == (model, "openai", UNAUTHORIZED)
+    match error:
+        case ProviderHeaders() as failure:
+            headers = failure.litellm_response_headers
+            assert headers["Retry-After"] == "7"
+            assert headers["X-Request-ID"] == "req-42"
+        case AuthenticationError():
+            pytest.fail("missing provider headers")
+    response = error.response
     assert response is not None
-    assert response.headers["content-type"] == JSON_TYPE
+    if requested is None:
+        assert policy_server.calls[0]["body"]["model"] == "model"
+    if asynchronous:
+        assert response.headers["content-type"] == JSON_TYPE
+        assert response.headers["retry-after"] == "7"
+        assert error.request_id == "req-42"
+    else:
+        assert "retry-after" not in response.headers
+        assert "x-request-id" not in response.headers
+        assert error.request_id is None
+
+@pytest.mark.parametrize(("status", "expected", "kind", "code"), [
+    (429, RateLimitError, "throttling_error", "429"),
+    (500, InternalServerError, "internal_server_error", "busy"),
+])
+def test_async_text_open_body(
+    policy_server: TextServer, status: int, expected: type[RateLimitError | InternalServerError],
+    kind: str, code: str,
+) -> None:
+    policy_server.status = status
+    stream = opened_stream(policy_server, {"model": OPENAI_TEXT}, asynchronous=True)
+    with pytest.raises(expected) as raised:
+        next_chunk(stream, asynchronous=True)
+    error = raised.value
+    assert error.status_code == status
+    assert (error.type, error.param, error.code) == (kind, "prompt", code)
+
+def test_router_text_before_error() -> None:
+    with closing(TextServer("stream failed", "hello")) as server:
+        params = {"model": TOGETHER_MODEL, "api_base": server.url, "api_key": GOOD_KEY}
+        entry = {"model_name": TOGETHER_MODEL, "litellm_params": params}
+        router = Router(model_list=[entry], num_retries=0)
+        stream = STREAM.validate_python(router.text_completion(TOGETHER_MODEL, "hi", stream=True))
+        assert (stream.model, stream.custom_llm_provider) == (TOGETHER_MODEL, "together_ai")
+        assert next(stream).choices[0].text == "hello"
+        with pytest.raises(InternalServerError) as raised:
+            next(stream)
+        assert (raised.value.model, raised.value.llm_provider) == (TOGETHER_MODEL, "together_ai")
+        assert raised.value.status_code == CONNECTION_STATUS
+        assert next(stream, None) is None
+        assert server.calls[0]["body"]["model"] == "model"
 
 @pytest.mark.parametrize(("asynchronous", "expected"), [
     (False, InternalServerError), (True, APIConnectionError),

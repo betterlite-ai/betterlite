@@ -1,10 +1,9 @@
 from collections.abc import Awaitable, Mapping
-from typing import Annotated, Final, Literal, TypeAlias
+from typing import Annotated, Final, Literal, Protocol, TypeAlias, runtime_checkable
 
 from pydantic import BaseModel, Field, JsonValue, TypeAdapter
 from typing_extensions import NotRequired, TypedDict, override
 
-from betterlite import exceptions
 from betterlite._completion import CustomStreamWrapper
 from betterlite._completion.completion import completion_from_arguments, settle_outcome
 from betterlite._completion.errors import ErrorPayload, _build_error
@@ -22,6 +21,7 @@ from betterlite._endpoints import (
 )
 from betterlite._native import NativeTextError, NativeTextSession
 from betterlite._text.stream import ChunkList, TextCompletionStreamWrapper
+from betterlite.exceptions._http import Headers
 from betterlite.types.utils import ModelResponse, TextChoices, TextCompletionResponse
 from betterlite.types.utils.text_completion import HiddenParams
 
@@ -33,21 +33,25 @@ NAMED_ARGUMENTS: Final[tuple[str, ...]] = (
     "custom_llm_provider",
 )
 SKIPPED_KWARGS: Final[tuple[str, ...]] = (
-    "acompletion", "client", "litellm_logging_obj", "logger_fn", "model_list", "prompt",
-    "shared_session", "text_completion",
+    "acompletion",
+    "client",
+    "litellm_logging_obj",
+    "logger_fn",
+    "model_list",
+    "prompt",
+    "shared_session",
+    "text_completion",
 )
 CHAT_AWAITABLE: Final = "the chat fallback answered an awaitable to a synchronous call"
 
 TEXT: Final[TypeAdapter[str | None]] = TypeAdapter(str | None)
 OPTIONS: Final[TypeAdapter[dict[str, JsonValue] | None]] = TypeAdapter(dict[str, JsonValue] | None)
 
-
 class TextChoiceWire(TypedDict):
     index: int
     text: NotRequired[str | None]
     finish_reason: NotRequired[str | None]
     logprobs: NotRequired[JsonValue]
-
 
 class TextResponseWire(TypedDict):
     id: str
@@ -56,16 +60,13 @@ class TextResponseWire(TypedDict):
     choices: list[TextChoiceWire]
     usage: NotRequired[WireUsage | None]
 
-
 class TextWire(BaseModel):
     kind: Literal["text"]
     response: TextResponseWire
 
-
 class ChatWire(BaseModel):
     kind: Literal["chat"]
     messages: list[JsonValue]
-
 
 class ChunksWire(BaseModel):
     kind: Literal["chunks"]
@@ -74,11 +75,14 @@ class ChunksWire(BaseModel):
     provider: str | None = None
     error: ErrorPayload | None = None
 
+@runtime_checkable
+class StreamError(Protocol):
+    model: str | None
+    @override
+    def __setattr__(self, name: str, value: CallValue) -> None: ...
 
 class FailedChunks(ChunkList):
-    def __init__(self, chunks: list[str], error: BaseException | None) -> None:
-        super().__init__(chunks)
-        self.error = error
+    error: BaseException | None = None
 
     @override
     def next_chunk(self) -> str | None:
@@ -88,21 +92,15 @@ class FailedChunks(ChunkList):
         error, self.error = self.error, None
         raise error
 
-
 AnswerKind: TypeAlias = Annotated[TextWire | ChatWire | ChunksWire, Field(discriminator="kind")]
 ANSWER: Final[TypeAdapter[AnswerKind]] = TypeAdapter(AnswerKind)
 
 
 def text_completion(
-    prompt: JsonValue,
-    model: str | None = None,
-    best_of: int | None = None,
-    echo: bool | None = None,
-    frequency_penalty: float | None = None,
+    prompt: JsonValue, model: str | None = None, best_of: int | None = None,
+    echo: bool | None = None, frequency_penalty: float | None = None,
     logit_bias: JsonValue = None,
-    logprobs: int | None = None,
-    max_tokens: int | None = None,
-    n: int | None = None,
+    logprobs: int | None = None, max_tokens: int | None = None, n: int | None = None,
     presence_penalty: float | None = None,
     stop: JsonValue = None,
     stream: bool | None = None,
@@ -132,7 +130,6 @@ def text_completion(
         "top_p": top_p, "user": user, "api_base": api_base, "api_version": api_version,
         "api_key": api_key, "model_list": model_list, "custom_llm_provider": custom_llm_provider,
     }
-    # main.py hands its own *args to completion; betterlite has none left for them
     _ = args
     values: dict[str, CallValue] = {**kwargs, **named}
     answer = call_native(
@@ -244,17 +241,21 @@ def text_stream(
 def chunk_stream(
     wire: ChunksWire, values: Mapping[str, CallValue], model: str | None, provider: str | None
 ) -> TextCompletionStreamWrapper:
-    error = None if wire.error is None else _build_error(wire.error)
-    match error:
-        case (
-            exceptions.InternalServerError() | exceptions.APIConnectionError()
-            | exceptions.RateLimitError() | exceptions.Timeout() | exceptions.BadRequestError()
-        ):
-            error.model = model
-        case BaseException() | None:
-            pass
+    chunks = FailedChunks(wire.chunks)
+    if wire.error is not None:
+        headers = wire.error.get("response_headers")
+        # Only the sync wrapper names a provider. Its synthetic response has no upstream headers.
+        if provider is not None:
+            wire.error.pop("response_headers", None)
+        chunks.error = _build_error(wire.error)
+        match chunks.error:
+            case StreamError() as failure:
+                failure.model = model
+                failure.litellm_response_headers = None if headers is None else Headers(headers)
+            case BaseException():
+                pass
     named: dict[str, CallValue] = {**values, "model": model, "custom_llm_provider": provider}
-    return text_stream(CustomStreamWrapper(FailedChunks(wire.chunks, error)), named)
+    return text_stream(CustomStreamWrapper(chunks), named)
 
 
 def buffered_text(wire: TextResponseWire) -> TextCompletionResponse:

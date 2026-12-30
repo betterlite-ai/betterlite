@@ -5,6 +5,7 @@ use super::{TextAnswer, call};
 use crate::moderation::convert::NativeTextErrorPayload;
 use crate::moderation::error::{CallFacts, CallFailure};
 use crate::moderation::session::TextSession;
+use betterlite_error::openai::OpenaiSdkBody;
 use betterlite_openai::text_completion_transport::error::{
     ErrorSource, ErrorStatus, TextCompletionError, TextCompletionFailure,
 };
@@ -142,28 +143,42 @@ fn open_failure(#[case] failure: TextCompletionFailure, #[case] kind: &str, #[ca
     assert_failure(&refused(failure, &NAMED, &redactor).0, kind, code);
 }
 
-// Only BadRequestError and ContentPolicyViolationError hand the SDK body on; every opening error keeps its headers
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Body {
+    Sdk,
+    Constructor,
+    Absent,
+}
+
 #[rstest]
-#[case::bad_request(status_error(400, "invalid prompt"), Some(("invalid_request_error", "prompt", "invalid_value")))]
-#[case::policy(status_error(400, "invalid_request_error: content_policy_violation"), Some(("invalid_request_error", "prompt", "invalid_value")))]
-#[case::authentication(status_error(401, "invalid prompt"), None)]
-#[case::rate_limit(status_error(429, "slow down"), None)]
-#[case::conflict(status_error(409, "conflict"), None)]
-#[case::wrapped(wrapped_headers(), None)]
-fn open_payload(#[case] failure: TextCompletionFailure, #[case] body: Option<(&str, &str, &str)>) {
+#[case::bad_request(status_error(400, "invalid prompt"), Body::Sdk)]
+#[case::policy(
+    status_error(400, "invalid_request_error: content_policy_violation"),
+    Body::Sdk
+)]
+#[case::authentication(status_error(401, "invalid prompt"), Body::Absent)]
+#[case::rate_limit(status_error(429, "slow down"), Body::Constructor)]
+#[case::server(status_error(500, "server failed"), Body::Constructor)]
+#[case::conflict(status_error(409, "conflict"), Body::Absent)]
+#[case::wrapped(wrapped_headers(), Body::Absent)]
+fn open_payload(#[case] failure: TextCompletionFailure, #[case] body: Body) {
     let redactor = TextSession::build(r#"{"environment":{}}"#)
         .unwrap()
         .redactor;
     let (_mapped, payload) = refused(failure, &NAMED, &redactor);
-    let found = payload.sdk_body.as_ref().map(|sent| {
-        (
-            sent.kind.as_deref(),
-            sent.param.as_deref(),
-            sent.code.as_deref(),
-        )
-    });
-    let expected = body.map(|(kind, param, code)| (Some(kind), Some(param), Some(code)));
-    assert_eq!(found, expected);
+    let fields = OpenaiSdkBody {
+        kind: Some("invalid_request_error".to_owned()),
+        param: Some("prompt".to_owned()),
+        code: Some("invalid_value".to_owned()),
+    };
+    assert_eq!(
+        payload.sdk_body.as_ref(),
+        (body == Body::Sdk).then_some(&fields)
+    );
+    assert_eq!(
+        payload.body.as_ref(),
+        (body == Body::Constructor).then_some(&fields)
+    );
     let headers = payload.response_headers.unwrap();
     assert_eq!(headers.get("retry-after").map(String::as_str), Some("7"));
 }

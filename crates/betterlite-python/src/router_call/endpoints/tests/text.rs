@@ -1,4 +1,4 @@
-use super::provider::{text_options, text_reply};
+use super::provider::{convert, text_options, text_reply};
 use crate::moderation::convert::{NativeTextErrorPayload, TextCallWire};
 use crate::moderation::session::TextSession;
 use betterlite_http::proxy::limits::TransportLimits;
@@ -788,6 +788,31 @@ async fn routed_text_error_model(#[case] model: &str, #[case] upstream_model: &s
     let upstream = server.finish().unwrap();
     let sent = arguments(&upstream.body);
     assert_eq!(sent.get("model").and_then(as_text), Some(upstream_model));
+}
+
+#[rstest]
+#[tokio::test]
+async fn endpoint_text_stream_open_wait(#[values(false, true)] asynchronous: bool) {
+    let events = text_stream_body("", true);
+    let response = reply("200 OK", &[("content-type", "text/event-stream")], &events);
+    let server = serve(response, Duration::from_millis(300)).unwrap();
+    let session =
+        TextSession::build(r#"{"environment":{"LITELLM_MAX_STREAMING_DURATION_SECONDS":"0.2"}}"#)
+            .unwrap();
+    let mut args = text_args(server.address, TEXT_MODEL);
+    args.insert("acompletion".to_owned(), Json::Bool(asynchronous));
+    args.extend(arguments(r#"{"stream":true,"timeout":30}"#));
+    let wire = RequestMap::from([("arguments".to_owned(), Json::Object(args))]);
+    let request = convert(&wire).unwrap();
+    let answer = direct_text(&session, request).await.unwrap();
+    server.finish().unwrap();
+    let TextAnswer::Chunks { chunks, error, .. } = answer else {
+        panic!("expected streamed text")
+    };
+    assert_eq!(error.map(|payload| payload.message), None);
+    let mut items = chunks.iter();
+    assert!(items.next().unwrap().contains(r#""content":"h""#));
+    assert!(items.next().unwrap().contains(r#""content":"i""#));
 }
 
 #[path = "../provider/text_options/tests.rs"]

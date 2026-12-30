@@ -1,4 +1,4 @@
-use self::stream::{Reader, collect_stream, refused};
+use self::stream::Reader;
 use super::convert::{
     ConvertError, NativeTextErrorPayload, TextArguments, TextCallWire, chat_messages,
     completion_request,
@@ -8,7 +8,6 @@ use super::error::{
 };
 use super::session::{DeploymentFacts, TextSession, declared, secret_text};
 use crate::completion::setup::global_credentials;
-use betterlite_config::api::responses_stream_primitives::loads_stream_duration_settings;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_logging::datadog_llm_obs::values::as_text;
 use betterlite_models::call_helpers::drop_params::{drop_params_env_flag, normalize_drop_params};
@@ -20,16 +19,20 @@ use betterlite_openai::text_completion_execution::failure::PreparationError;
 use betterlite_openai::text_completion_execution::log::TracingCompletionLog;
 use betterlite_openai::text_completion_execution::request::prepared::PreparedText;
 use betterlite_openai::text_completion_execution::request::{LISTS, check_size};
-use betterlite_openai::text_completion_execution::{CompletionCallAnswer, CompletionSend, http};
+use betterlite_openai::text_completion_execution::{CompletionCallAnswer, CompletionSend};
 use betterlite_openai::text_completion_request::{CompletionPrompt, PromptRefusal};
 use betterlite_openai::text_completion_response::CompletionResponse;
+use betterlite_openai::text_completion_stream::shaped_chunk;
+use betterlite_openai::text_completion_transport::{
+    error::TextCompletionError, stream::StreamState,
+};
+use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
 use secrecy::SecretString;
 use serde::Serialize;
 use std::fmt::Display;
-use std::time::{Duration, Instant};
-use tokio::time::timeout;
+use std::time::Instant;
 
-mod stream;
+pub(crate) mod stream;
 mod tests;
 
 #[derive(Serialize)]
@@ -110,7 +113,7 @@ pub(crate) async fn call(
 
 pub(crate) async fn prepare(
     session: &TextSession,
-    arguments: TextArguments,
+    mut arguments: TextArguments,
     globals: &GlobalCredentials,
     default_key: Option<SecretString>,
     routed: bool,
@@ -144,6 +147,7 @@ pub(crate) async fn prepare(
     if !routed {
         deployment.global_drop_params = global_drop(session, arguments.global_drop_params.as_ref());
     }
+    deployment.litellm_model = arguments.model.take().unwrap_or_default();
     answer_for(session, &deployment, arguments, &facts, routed).await
 }
 
@@ -151,12 +155,10 @@ pub(crate) async fn prepare(
 async fn answer_for(
     session: &TextSession,
     deployment: &ChatDeployment,
-    mut arguments: TextArguments,
+    arguments: TextArguments,
     facts: &CallFacts<'_>,
     routed: bool,
 ) -> Result<TextAnswer, CallFailure> {
-    // text.py marks an atext_completion call, since its iterator maps failures differently
-    let asynchronous = arguments.extra.shift_remove("acompletion") == Some(Json::Bool(true));
     // a mock entry answers before any provider runs, and the SDK completion entry on the chat path applies it
     let answered = ["mock_response", "mock_tool_calls", "mock_timeout"]
         .iter()
@@ -183,103 +185,86 @@ async fn answer_for(
         let tag = Some(facts.provider.to_owned());
         raised(Raised::UnsupportedParams, failure.to_string(), model, tag)
     })?;
-    let requested = arguments.model.unwrap_or_default();
     if routed && streamed {
-        let mut selected = deployment.clone();
-        // the router reports a failed stream under the selected deployment's own model
-        selected.litellm_model = requested;
-        return Ok(TextAnswer::Pending(Box::new((selected, transport))));
+        let pending = Box::new((deployment.clone(), transport));
+        return Ok(TextAnswer::Pending(pending));
     }
-    let names = (facts, requested, asynchronous);
-    sent_text(session, deployment, transport, names).await
+    sent_text(session, deployment, transport, facts, arguments.acompletion).await
 }
 
 async fn sent_text(
     session: &TextSession,
     deployment: &ChatDeployment,
-    transport: PreparedText,
-    (facts, requested, asynchronous): (&CallFacts<'_>, String, bool),
+    mut transport: PreparedText,
+    facts: &CallFacts<'_>,
+    asynchronous: bool,
 ) -> Result<TextAnswer, CallFailure> {
+    let redactor = &session.redactor;
     let flag = transport.request.optional_params.get("stream");
     if flag.is_some_and(|value| value.as_bool() == Some(true)) {
-        // main.py's sync wrapper names the inner model and provider, its async iterator the caller's model and openai
-        let (model, provider) = match (asynchronous, facts.provider) {
-            (true, _) => (requested, "openai"),
-            (false, "openai") => (format!("text-completion-openai/{}", facts.model), "openai"),
-            (false, provider) => (requested, provider),
-        };
-        let named = CallFacts {
-            model: &model,
-            provider,
-        };
-        let stream_facts = (facts, &named, asynchronous);
-        return streamed_text(session, deployment, transport, stream_facts).await;
+        transport.request.acompletion = asynchronous;
+        return stream::open(session, deployment, transport, false).await;
     }
-    let redactor = &session.redactor;
-    let call = CompletionSend {
-        deployment,
-        streamed: false,
-        request: transport,
-        redactor,
-        logger: &mut TracingCompletionLog,
-    };
-    match session.executor.send(call).await {
-        Ok(CompletionCallAnswer::Buffered(buffered)) => Ok(TextAnswer::Text {
+    let mut logger = TracingCompletionLog;
+    let answer = session
+        .executor
+        .send(CompletionSend {
+            deployment,
+            streamed: false,
+            request: transport,
+            redactor,
+            logger: &mut logger,
+        })
+        .await
+        .map_err(|failure| provider_failure(&RawSource::Completion(&failure), facts, redactor))?;
+    match answer {
+        CompletionCallAnswer::Buffered(buffered) => Ok(TextAnswer::Text {
             response: buffered.response,
         }),
-        Ok(CompletionCallAnswer::Streamed(_)) => {
+        CompletionCallAnswer::Streamed(_) => {
             Err(internal_failure(&"a buffered call streamed", facts))
         }
-        Err(failure) => Err(provider_failure(
-            &RawSource::Completion(&failure),
-            facts,
-            redactor,
-        )),
     }
 }
 
-async fn streamed_text(
-    session: &TextSession,
-    deployment: &ChatDeployment,
-    mut transport: PreparedText,
-    (facts, named, asynchronous): (&CallFacts<'_>, &CallFacts<'_>, bool),
-) -> Result<TextAnswer, CallFailure> {
-    let redactor = &session.redactor;
-    let settings = loads_stream_duration_settings(&session.environment)
-        .map_err(|error| internal_failure(&error, facts))?;
-    let deadline = Duration::try_from_secs_f64(transport.request.timeout).unwrap_or(Duration::MAX);
-    transport.request.acompletion = asynchronous;
-    let call = CompletionSend {
-        deployment,
-        streamed: true,
-        request: transport,
-        redactor,
-        logger: &mut TracingCompletionLog,
-    };
-    let reader = Reader {
-        started: Instant::now(),
-        deadline,
-        longest: settings.max_streaming_duration_seconds,
-        named,
-        redactor,
-    };
-    let pending = http::prepare_stream(&session.executor, call)
-        .map_err(|failure| refused(failure, facts, redactor).0)?;
-    let (chunks, failed) = match timeout(deadline, pending).await {
-        Ok(Ok(stream)) => collect_stream(stream, facts, &reader).await?,
-        Ok(Err(failure)) => (Vec::new(), Some(refused(failure, named, redactor).1)),
-        Err(_elapsed) => {
-            let expired = reader.timed_out("Request timed out.".to_owned()).0;
-            let payload = Box::new(NativeTextErrorPayload::from_class(&expired));
-            (Vec::new(), Some(payload))
+async fn collect_stream(
+    mut stream: StreamState<TextCompletionError>,
+    facts: &CallFacts<'_>,
+    reader: &Reader<'_>,
+) -> Result<(Vec<String>, Option<Box<NativeTextErrorPayload>>), CallFailure> {
+    let opened = Instant::now();
+    let mut kept: Vec<StreamChunk> = Vec::new();
+    let mut budget = StreamBudget::default();
+    let failed = loop {
+        let chunk = match reader.read(&mut stream, kept.is_empty(), opened).await {
+            Ok(Some(chunk)) => chunk,
+            Ok(None) => break None,
+            Err(error) => break Some(Box::new(NativeTextErrorPayload::from_class(&error.0))),
+        };
+        let bytes =
+            serde_json::to_vec(&chunk).map_err(|source| internal_failure(&source, facts))?;
+        budget
+            .charge(bytes.len())
+            .map_err(|limit| internal_failure(&limit, facts))?;
+        if !chunk.choices.is_empty() {
+            kept.push(chunk);
+            continue;
+        }
+        let Some(usage) = chunk.usage else {
+            continue;
+        };
+        if let Some(last) = kept.last_mut() {
+            last.usage = Some(usage);
         }
     };
-    Ok(TextAnswer::Chunks {
-        chunks,
-        model: named.model.to_owned(),
-        provider: named.provider.to_owned(),
-        error: failed,
-    })
+    let mut chunks = Vec::with_capacity(kept.len());
+    for chunk in kept {
+        let shaped = shaped_chunk(chunk, "").map_err(|source| internal_failure(&source, facts))?;
+        let text =
+            serde_json::to_string(&shaped).map_err(|source| internal_failure(&source, facts))?;
+        chunks.push(text);
+    }
+    Ok((chunks, failed))
 }
 
 fn internal_failure<Source>(source: &Source, facts: &CallFacts<'_>) -> CallFailure

@@ -1,15 +1,22 @@
-use super::{StreamBudget, internal_failure};
+use super::{TextAnswer, collect_stream, internal_failure};
 use crate::moderation::convert::NativeTextErrorPayload;
 use crate::moderation::error::{CallFacts, CallFailure, RawSource, provider_failure};
-use betterlite_error::error::ErrorClass::{BadRequest, ContentPolicyViolation};
+use crate::moderation::session::TextSession;
+use betterlite_config::api::responses_stream_primitives::loads_stream_duration_settings;
+use betterlite_error::error::ErrorClass::{
+    BadRequest, ContentPolicyViolation, InternalServer, RateLimit,
+};
 use betterlite_error::error::class_message;
 use betterlite_error::openai::OpenaiSdkBody;
+use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::text_completion_execution::failure::CompletionFailure;
-use betterlite_openai::text_completion_stream::shaped_chunk;
+use betterlite_openai::text_completion_execution::{
+    CompletionSend, http, log::TracingCompletionLog, request::prepared::PreparedText,
+};
 use betterlite_openai::text_completion_transport::error::{
     ErrorSource, ErrorStatus, TextCompletionError, TextCompletionFailure,
 };
-use betterlite_openai::text_completion_transport::sdk::SdkError;
+use betterlite_openai::text_completion_transport::sdk::{SdkError, StatusError};
 use betterlite_openai::text_completion_transport::stream::{
     StreamState, TEXT_COMPLETION_PROVIDER, next_chunk,
 };
@@ -35,24 +42,7 @@ pub(super) fn refused(
             error
         }
         TextCompletionFailure::Raw(SdkError::Status(details)) => {
-            let body = OpenaiSdkBody {
-                kind: details.error_type,
-                param: details.param,
-                code: details.code,
-            };
-            let completion = CompletionFailure {
-                status: details.status.unwrap_or(500),
-                error_type: body.kind.clone(),
-                param: body.param.clone(),
-                message: details.message,
-            };
-            let mapped = provider_failure(&RawSource::Completion(&completion), named, redactor);
-            let mut payload = NativeTextErrorPayload::from_class(&mapped.0);
-            if matches!(*mapped.0, BadRequest(_) | ContentPolicyViolation(_)) {
-                payload.sdk_body = Some(body);
-            }
-            payload.response_headers = Some(ResponseHeaders::from(&details.headers).0);
-            return (mapped, Box::new(payload));
+            return status_failure(*details, named, redactor);
         }
         TextCompletionFailure::Raw(source) => TextCompletionError {
             status: ErrorStatus::Missing,
@@ -64,6 +54,33 @@ pub(super) fn refused(
     let mapped = provider_failure(&RawSource::Stream(&error), named, redactor);
     let mut payload = NativeTextErrorPayload::from_class(&mapped.0);
     payload.response_headers = error.headers.map(|fields| fields.0.into_iter().collect());
+    (mapped, Box::new(payload))
+}
+
+fn status_failure(
+    details: StatusError,
+    named: &CallFacts<'_>,
+    redactor: &Redactor,
+) -> (CallFailure, Box<NativeTextErrorPayload>) {
+    let completion = CompletionFailure {
+        status: details.status.unwrap_or(500),
+        error_type: details.error_type,
+        param: details.param,
+        message: details.message,
+    };
+    let mapped = provider_failure(&RawSource::Completion(&completion), named, redactor);
+    let mut payload = NativeTextErrorPayload::from_class(&mapped.0);
+    let body = OpenaiSdkBody {
+        kind: completion.error_type,
+        param: completion.param,
+        code: details.code,
+    };
+    if matches!(*mapped.0, BadRequest(_) | ContentPolicyViolation(_)) {
+        payload.sdk_body = Some(body);
+    } else if matches!(*mapped.0, RateLimit(_) | InternalServer(_)) {
+        payload.body = Some(body);
+    }
+    payload.response_headers = Some(ResponseHeaders::from(&details.headers).0);
     (mapped, Box::new(payload))
 }
 
@@ -101,21 +118,106 @@ pub(super) fn caught(
     provider_failure(&RawSource::Completion(&failure), named, redactor)
 }
 
+fn wrapper(deployment: &ChatDeployment, asynchronous: bool) -> (String, &str) {
+    let requested = &deployment.litellm_model;
+    if asynchronous {
+        return (requested.clone(), "openai");
+    }
+    match &deployment.provider {
+        Provider::OpenAi { model } => (format!("text-completion-openai/{model}"), "openai"),
+        Provider::Unsupported { model } => {
+            let provider = model
+                .split_once('/')
+                .map_or(model.as_str(), |(name, _)| name);
+            (requested.clone(), provider)
+        }
+    }
+}
+
+pub(crate) fn prepare(
+    session: &TextSession,
+    deployment: &ChatDeployment,
+    request: PreparedText,
+) -> Result<http::PendingStream, TextCompletionFailure> {
+    let call = CompletionSend {
+        deployment,
+        streamed: true,
+        request,
+        redactor: &session.redactor,
+        logger: &mut TracingCompletionLog,
+    };
+    http::prepare_stream(&session.executor, call)
+}
+
+pub(crate) async fn open(
+    session: &TextSession,
+    deployment: &ChatDeployment,
+    transport: PreparedText,
+    routed: bool,
+) -> Result<TextAnswer, CallFailure> {
+    let (model, provider) = wrapper(deployment, transport.request.acompletion);
+    let facts = &CallFacts {
+        model: &model,
+        provider,
+    };
+    let redactor = &session.redactor;
+    let settings = loads_stream_duration_settings(&session.environment)
+        .map_err(|error| internal_failure(&error, facts))?;
+    let deadline = Duration::try_from_secs_f64(transport.request.timeout).unwrap_or(Duration::MAX);
+    let pending = prepare(session, deployment, transport)
+        .map_err(|failure| refused(failure, facts, redactor).0)?;
+    let reader = Reader {
+        started: Instant::now(),
+        deadline,
+        longest: settings.max_streaming_duration_seconds,
+        named: facts,
+        redactor,
+    };
+    let (chunks, error) = reader.receive(pending, routed).await?;
+    Ok(TextAnswer::Chunks {
+        chunks,
+        model,
+        provider: provider.to_owned(),
+        error,
+    })
+}
+
 pub(super) struct Reader<'call> {
-    pub(super) started: Instant,
-    pub(super) deadline: Duration,
-    pub(super) longest: Option<f64>,
-    pub(super) named: &'call CallFacts<'call>,
-    pub(super) redactor: &'call Redactor,
+    started: Instant,
+    deadline: Duration,
+    longest: Option<f64>,
+    named: &'call CallFacts<'call>,
+    redactor: &'call Redactor,
 }
 
 impl Reader<'_> {
-    async fn read(
+    async fn receive(
+        &self,
+        pending: http::PendingStream,
+        routed: bool,
+    ) -> Result<(Vec<String>, Option<Box<NativeTextErrorPayload>>), CallFailure> {
+        let (mapped, payload) = match timeout(self.deadline, pending).await {
+            Ok(Ok(stream)) => return collect_stream(stream, self.named, self).await,
+            Ok(Err(failure)) => refused(failure, self.named, self.redactor),
+            Err(_elapsed) => {
+                let expired = self.timed_out("Request timed out.".to_owned());
+                let payload = NativeTextErrorPayload::from_class(&expired.0);
+                (expired, Box::new(payload))
+            }
+        };
+        if routed {
+            return Err(mapped);
+        }
+        Ok((Vec::new(), Some(payload)))
+    }
+
+    pub(super) async fn read(
         &self,
         stream: &mut StreamState<TextCompletionError>,
         first: bool,
+        opened: Instant,
     ) -> Result<Option<StreamChunk>, CallFailure> {
-        let elapsed = self.started.elapsed().as_secs_f64();
+        let elapsed = opened.elapsed().as_secs_f64();
         if let Some(limit) = self.longest
             && elapsed > limit
         {
@@ -132,7 +234,7 @@ impl Reader<'_> {
             .map_err(|error| caught(&error, first, self.named, self.redactor))
     }
 
-    pub(super) fn timed_out(&self, message: String) -> CallFailure {
+    fn timed_out(&self, message: String) -> CallFailure {
         let failure = CompletionFailure {
             status: 408,
             error_type: None,
@@ -141,47 +243,4 @@ impl Reader<'_> {
         };
         provider_failure(&RawSource::Completion(&failure), self.named, self.redactor)
     }
-}
-
-pub(super) async fn collect_stream(
-    mut stream: StreamState<TextCompletionError>,
-    facts: &CallFacts<'_>,
-    reader: &Reader<'_>,
-) -> Result<(Vec<String>, Option<Box<NativeTextErrorPayload>>), CallFailure> {
-    let mut kept: Vec<StreamChunk> = Vec::new();
-    let mut budget = StreamBudget::default();
-    let mut failed = None;
-    loop {
-        let chunk = match reader.read(&mut stream, kept.is_empty()).await {
-            Ok(Some(chunk)) => chunk,
-            Ok(None) => break,
-            Err(failure) => {
-                failed = Some(Box::new(NativeTextErrorPayload::from_class(&failure.0)));
-                break;
-            }
-        };
-        let bytes =
-            serde_json::to_vec(&chunk).map_err(|source| internal_failure(&source, facts))?;
-        budget
-            .charge(bytes.len())
-            .map_err(|limit| internal_failure(&limit, facts))?;
-        if !chunk.choices.is_empty() {
-            kept.push(chunk);
-            continue;
-        }
-        let Some(usage) = chunk.usage else {
-            continue;
-        };
-        if let Some(last) = kept.last_mut() {
-            last.usage = Some(usage);
-        }
-    }
-    let mut chunks = Vec::with_capacity(kept.len());
-    for chunk in kept {
-        let shaped = shaped_chunk(chunk, "").map_err(|source| internal_failure(&source, facts))?;
-        let text =
-            serde_json::to_string(&shaped).map_err(|source| internal_failure(&source, facts))?;
-        chunks.push(text);
-    }
-    Ok((chunks, failed))
 }

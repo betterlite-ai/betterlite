@@ -1,7 +1,8 @@
 use super::response_usage::ResponseTokens;
-use super::{Answer, GenericError, GenericOutcome, Json, error::internal, relay::Relay};
+use super::{Answer, GenericError, GenericOutcome, Json, convert, error::internal, relay::Relay};
 use crate::cost::engine::Engine;
 use crate::images::error::context;
+use crate::moderation::text::stream;
 use crate::moderation::{session::TextSession, text::StreamBudget};
 use async_trait::async_trait;
 use betterlite_config::api::responses_stream_primitives::loads_stream_duration_settings;
@@ -14,7 +15,7 @@ use betterlite_models::decisions::HiddenParams;
 use betterlite_openai::text_completion_execution::request::prepared::PreparedText;
 use betterlite_openai::{
     chat::deployment::ChatDeployment,
-    text_completion_execution::{CompletionSend, http, log::TracingCompletionLog},
+    text_completion_execution::http,
     text_completion_transport::{
         error::{ErrorSource, ErrorStatus, TextCompletionError, TextCompletionFailure},
         sdk::SdkError,
@@ -161,6 +162,12 @@ pub(super) async fn open(
     prepared: PreparedText,
     output: Output,
 ) -> Answer {
+    if !prepared.request.acompletion && !output.complete {
+        let answer = stream::open(session, deployment, prepared, true)
+            .await
+            .map_err(|failure| GenericError::from(*failure.0))?;
+        return Ok(GenericOutcome::Json(convert(&answer)?));
+    }
     let errors = Errors {
         model: deployment.litellm_model.clone(),
         redactor: session.redactor.clone(),
@@ -182,15 +189,8 @@ pub(super) async fn open(
     if let Some(policy) = route.and_then(|plan| plan.chat.take()) {
         return chat::Chat::open(session, deployment, prepared, stream, policy).await;
     }
-    let call = CompletionSend {
-        deployment,
-        request: prepared,
-        streamed: true,
-        redactor: &session.redactor,
-        logger: &mut TracingCompletionLog,
-    };
-    let send =
-        http::prepare_stream(&session.executor, call).map_err(|error| stream.errors.send(error))?;
+    let send = stream::prepare(session, deployment, prepared)
+        .map_err(|error| stream.errors.send(error))?;
     assembly::start(session, stream, send).await
 }
 
