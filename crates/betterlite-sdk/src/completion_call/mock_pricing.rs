@@ -15,7 +15,7 @@ use betterlite_streaming::stream_chunk_shaping::records::{self, JsonValue, Strea
 use betterlite_streaming::stream_chunk_shaping::usage_totals::calculate_total_usage;
 use betterlite_streaming::stream_usage_assembly::wire::Usage;
 use rust_decimal::Decimal;
-use serde_json::{from_value, to_value};
+use serde_json::{Number, from_value, to_value};
 use tokio::task::JoinSet;
 // _cost_map_entry_prices_anything counts these and any per-token rate as a priced deployment entry
 const NON_TOKEN_RATES: [&str; 5] = [
@@ -75,6 +75,17 @@ pub(super) async fn bill_usage(
             .iter()
             .any(|(name, value)| priced(name.as_str()) && !matches!(value, Json::Null))
         {
+            // the deployment's own entry bills a missing rate at 0, but a tier table without an output rate keeps the backend's
+            let open = |row: &Json| !matches!(row, Json::Object(fields) if fields.contains_key("output_cost_per_token"));
+            let inherits = matches!(deployment.get("tiered_pricing"), Some(Json::List(rows)) if rows.iter().any(open));
+            let zero = Json::Number(Number::from(0_u8));
+            let input = "input_cost_per_token".to_owned();
+            deployment.entry(input).or_insert_with(|| zero.clone());
+            if !inherits {
+                deployment
+                    .entry("output_cost_per_token".to_owned())
+                    .or_insert(zero);
+            }
             registered = deployment;
         }
     }
