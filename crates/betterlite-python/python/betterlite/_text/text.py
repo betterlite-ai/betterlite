@@ -152,12 +152,13 @@ async def atext_completion(
             return live_stream(answer, values, outer, None)
         case str():
             result = JSON.validate_json(answer)
-    match ANSWER.validate_python(result):
-        case ChatWire(messages=messages):
-            arguments = passing_arguments(values, messages=messages, acompletion=True)
-            return sync_outcome(await settle_outcome(completion_from_arguments(arguments)), values)
-        case TextWire() | ChunksWire():
-            return sync_answer(result, values)
+            match ANSWER.validate_python(result):
+                case ChatWire(messages=messages):
+                    arguments = passing_arguments(values, messages=messages, acompletion=True)
+                    call = completion_from_arguments(arguments)
+                    return sync_outcome(await settle_outcome(call), values)
+                case TextWire() | ChunksWire():
+                    return sync_answer(result, values)
 
 def text_payload(values: Mapping[str, CallValue], *, acompletion: bool = False) -> CallPayload:
     arguments = passing_arguments(values, acompletion=acompletion, prompt=values.get("prompt"))
@@ -166,9 +167,8 @@ def text_payload(values: Mapping[str, CallValue], *, acompletion: bool = False) 
         payload[key] = values.get(key)
     return to_call_payload(payload)
 
-def passing_arguments(
-    values: Mapping[str, CallValue], **extra: CallValue,
-) -> dict[str, CallValue]:
+
+def passing_arguments(values: Mapping[str, CallValue], **extra: CallValue) -> dict[str, CallValue]:
     arguments: dict[str, CallValue] = {
         name: value for name, value in values.items()
         if value is not None and name not in SKIPPED_KWARGS
