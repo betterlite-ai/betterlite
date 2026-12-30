@@ -908,13 +908,18 @@ fn follow_retry_membership() {
 const SOURCE: &str = r#"{"vendor/fresh":{"litellm_provider":"openrouter","mode":"chat","input_cost_per_token":2},
     "openrouter/fresh":{"litellm_provider":"openrouter","mode":"chat","input_cost_per_token":3}}"#;
 
+// Bare fresh inherits a price under Fresh but not one under openrouter/fresh.
+const FRESH_CHAIN: &str = r#"{"vendor/fresh":{"litellm_provider":"openrouter","mode":"chat","input_cost_per_token":2},
+    "Fresh":{"litellm_provider":"openrouter","mode":"chat","input_cost_per_token":3}}"#;
+
 // One swap retries each waiting deployment once, in order, over what the attempts before it registered.
 #[rstest]
 #[case::source_first(&[0, 1], SOURCE, &[])]
 #[case::bare_first(&[1, 0], SOURCE, &["bare"])]
-#[case::priced_chain(&[0, 2, 3], SOURCE, &[])]
+#[case::priced_chain(&[0, 2, 3], SOURCE, &["tail"])]
 #[case::own_registration(&[2], r#"{"Fresh":{"litellm_provider":"openrouter","mode":"chat","input_cost_per_token":3}}"#, &[])]
 #[case::fine_tune(&[4, 5], r#"{"vendor/fresh":{"litellm_provider":"openai","mode":"chat","input_cost_per_token":2}}"#, &[])]
+#[case::fresh_chain(&[0, 2, 3], FRESH_CHAIN, &[])]
 fn follow_retry_order(#[case] order: &[usize], #[case] raw: &str, #[case] waiting: &[&str]) {
     let rows = [
         r#"{"model_name":"night","litellm_params":{"model":"vendor/fresh"},

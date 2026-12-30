@@ -144,25 +144,25 @@ async fn rebuild(
     catalog: &mut Arc<DeploymentCatalog>,
     lookup: &RouterModelInfo<'_, '_>,
 ) -> Result<(), UpdateError> {
+    let router = view.router;
     let environment = RegistrationEnvironment {
         lookup,
         fetcher: &NO_FETCH,
         generalizations: &lookup.resolution.catalog.generalizations,
         bedrock_base_model: get_bedrock_base_model,
     };
-    if !catalog.provider_unresolved.is_empty() {
-        let waiting = Arc::make_mut(catalog);
-        waiting.provider_unresolved = retry(&mut view, registry, waiting, &environment).await?;
-    }
-    let pricing = pricing_inputs(view.router);
-    reapply(registry, &environment, catalog, &pricing, &mut view).await
-}
-
-fn pricing_inputs(router: &ProxyRouter) -> PricingInputs {
-    PricingInputs {
+    let pricing = PricingInputs {
         ptu_cost_attribution: router.ptu_cost_attribution,
         is_strategy_router: |model| classify_strategy_router_model(model).is_some(),
+    };
+    if !catalog.provider_unresolved.is_empty() {
+        let waiting = Arc::make_mut(catalog);
+        let verdicts = retry(&mut view, registry, waiting, &environment, &pricing).await?;
+        let mut kept = verdicts.into_iter();
+        let queue = &mut waiting.provider_unresolved;
+        queue.retain(|_| kept.next() == Some(true));
     }
+    reapply(registry, &environment, catalog, &pricing, &mut view).await
 }
 
 async fn attempt(
@@ -170,6 +170,7 @@ async fn attempt(
     registry: &mut ModelRegistry,
     shared: &Environment<'_, '_>,
     input: &DeploymentInput,
+    pricing: &PricingInputs,
 ) -> Result<Created, DeploymentError<NoFetchError>> {
     let model = text(&input.litellm_params, "model").unwrap_or_default();
     let declared = text(&input.litellm_params, "custom_llm_provider");
@@ -189,7 +190,7 @@ async fn attempt(
     let mut construction = Construction {
         registry,
         environment: &environment,
-        pricing: &pricing_inputs(view.router),
+        pricing,
         policy: &policy,
         new_id: || Uuid::new_v4().to_string(),
         ignore_invalid_deployments: true,
@@ -271,25 +272,24 @@ async fn retry(
     registry: &mut ModelRegistry,
     catalog: &mut DeploymentCatalog,
     shared: &Environment<'_, '_>,
-) -> Result<Vec<DeploymentInput>, UpdateError> {
+    pricing: &PricingInputs,
+) -> Result<Vec<bool>, DeploymentError<NoFetchError>> {
     let mut waiting = Vec::new();
-    for input in catalog.provider_unresolved.clone() {
-        let created = attempt(view, registry, shared, &input).await?;
+    // Every attempt records one verdict, so the verdict count is the next queue index.
+    while let Some(input) = catalog.provider_unresolved.get(waiting.len()) {
+        let created = attempt(view, registry, shared, input, pricing).await?;
         view.learn(registry, catalog);
-        let resolution = view.resolution("", None);
         let Some(mut spec) = created.deployment else {
-            if created.provider_unresolved {
-                waiting.push(input);
-            }
+            waiting.push(created.provider_unresolved);
             continue;
         };
-        normalize(&mut spec, resolution.environment);
-        if let Err(error) = admit_provider(&spec, &resolution) {
-            if ignore_or_raise::<NoFetchError>(true, DeploymentError::Invalid(error))? {
-                waiting.push(input);
-            }
+        normalize(&mut spec, view.resolution("", None).environment);
+        if let Err(error) = admit_provider(&spec, &view.resolution("", None)) {
+            let raised = ignore_or_raise::<NoFetchError>(true, DeploymentError::Invalid(error))?;
+            waiting.push(raised);
             continue;
         }
+        waiting.push(false);
         if let Err(error) = catalog.index_patterns(&spec) {
             tracing::error!(%error, "could not index a retried deployment");
             continue;
