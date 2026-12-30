@@ -1,0 +1,189 @@
+id: B10718
+title: Chat deployments resolve azure_ai and ai21 against the cost map's model sets
+description: |-
+  B10702's worker found that nothing fills ProviderPolicies.models. Every
+  ResolutionContext gets ProviderPolicies::default(), so ModelSets stays
+  empty. Two get_llm_provider branches read LiteLLM's model sets. azure_ai
+  becomes azure when the model is an OpenAI chat or text model and api_base
+  is not a Foundry inference host (get_llm_provider_logic.py L738-L745).
+  ai21 becomes ai21_chat with AI21's base and key when the model is an ai21
+  chat model (L687-L690). betterlite ports both in provider_defaults_a/azure.rs
+  and special.rs, but they only ever see empty sets. The bare-model branches
+  at L411-L422 and L465 already read the catalog in resolution/inference.rs
+  and stay as they are.
+
+  Build the sets once in betterlite-models. Give ModelSets in
+  provider_defaults_a/policies.rs a builder that takes
+  open_ai_chat_completion_models, open_ai_text_completion_models and
+  ai21_chat_models from ProviderModelSets::add_known_models. LiteLLM's sets
+  only grow across reloads, so CatalogStore in source.rs keeps a
+  CatalogDerived<ModelSets> and CatalogStore::model_sets(snapshot) folds each
+  new snapshot into the sets it already has. Make ProviderPolicies.models an
+  Arc<ModelSets> with a From<Arc<ModelSets>> for ProviderPolicies, so a
+  context clones a pointer and ProviderPolicies::default() keeps compiling
+  everywhere. CompletionCatalog in betterlite-openai
+  text_completion_execution/catalog.rs walks the same two OpenAI sets today;
+  build it on the new builder instead.
+
+  On the server chat path every ResolutionContext takes its sets from the
+  store it already loads: RowInputs::with_context in
+  server/chat_setup/entry.rs (row resolution and B10702's override path),
+  and resolution_context in server/chat_setup.rs with its three callers:
+  chat_deployments (startup rows), ServerDecisions::send in
+  app/inference/router_calls/decisions.rs and DirectEmbedding in
+  shared_ports/cache/embedding/direct.rs.
+
+  The renamed provider must also reach dispatch. ChatDeployment keeps only
+  an OpenAI identity: resolved_provider in betterlite-openai
+  chat/deployment/provider.rs stores the written model, and Provider::slug
+  reads its prefix, so azure_ai/gpt-4o would still pick the AzureAi adapter.
+  main.py dispatches on the provider get_llm_provider returns. In its own
+  function next to resolved_provider, match the declared provider (the
+  custom_llm_provider argument, else the written model's prefix) against the
+  resolved one. For azure_ai resolved to azure and ai21 resolved to
+  ai21_chat, store {resolved slug}/{resolved model}. Every other identity
+  keeps the written model. prefix_provider in entry.rs then adds the declared
+  prefix only while the stored model is still the row's litellm_model.
+
+  B10702 adds ChatTarget::resolution_kwargs in
+  router_completion/identity/override.rs (at 47a19740341 on its branch). It
+  resolves a caller's custom_llm_provider with api_base None. LiteLLM
+  resolves with the call's api_base, and its router has merged the selected
+  row's api_base into the call. betterlite's clients.update removes api_base
+  from the request map instead. Pass the selected row's configured api_base
+  (the startup row when there is one, else the row's litellm_params), never
+  the caller's.
+scope:
+  paths:
+    - crates/betterlite-models/src/provider_defaults_a/policies.rs
+    - crates/betterlite-models/src/provider_defaults_a/resolve.rs
+    - crates/betterlite-models/src/provider_defaults_a/resolve/tests.rs
+    - crates/betterlite-models/src/source.rs
+    - crates/betterlite-models/src/source/derived.rs
+    - crates/betterlite-models/src/source/tests.rs
+    - crates/betterlite-core/src/api/passthrough_call/aws.rs
+    - crates/betterlite-openai/src/chat/deployment/provider.rs
+    - crates/betterlite-openai/src/chat/deployment/tests.rs
+    - crates/betterlite-openai/src/text_completion_execution/catalog.rs
+    - crates/betterlite-server/src/server/chat_setup.rs
+    - crates/betterlite-server/src/server/chat_setup/entry.rs
+    - crates/betterlite-server/src/server/chat_setup/tests.rs
+    - crates/betterlite-server/src/server/chat_setup/tests/row_resolution.rs
+    - crates/betterlite-server/src/app/inference/router_calls/decisions.rs
+    - crates/betterlite-server/src/shared_ports/cache/embedding/direct.rs
+    - crates/betterlite-server/src/app/inference/router_completion/identity.rs
+    - crates/betterlite-server/src/app/inference/router_completion/identity/override.rs
+    - crates/betterlite-server/src/app/inference/router_completion/chat_target.rs
+    - crates/betterlite-server/src/app/inference/router_completion/chat_target/tests/provenance.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L738-L745
+    why: The azure_ai branch hands the model, api_base and key to AzureAIStudioConfig and takes the provider it returns.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/azure_ai/chat/transformation.py#L259-L282
+    why: An OpenAI chat, text or embedding model on an api_base that is not a Foundry inference host becomes azure. Only the membership test strips the model's first segment.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/azure_ai/common_utils.py#L18-L23
+    why: A services.ai.azure.com host without /openai/deployments in its path keeps azure_ai.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L687-L690
+    why: ai21 with a model in ai21_chat_models becomes ai21_chat with AI21_API_BASE or the studio default and AI21_API_KEY.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L207-L210
+    why: A custom_llm_provider that differs from the model's first segment goes in front of it, so openai/gpt-4o under azure_ai stays openai/gpt-4o after the split.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/__init__.py#L753-L758
+    why: openai rows except single-colon ft keys fill the chat set, and text-completion-openai rows fill the text set.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/__init__.py#L826-L830
+    why: Only ai21 rows with mode chat enter ai21_chat_models.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/__init__.py#L1009-L1016
+    why: add_known_models folds a new map into the sets it already holds, so a reload never drops a model.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5485-L5494
+    why: completion resolves the provider with the call's api_base.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5867-L5870
+    why: completion dispatches on the provider get_llm_provider returned, so a renamed azure_ai call takes the Azure OpenAI handler.
+dod:
+  - text: >-
+      In provider_defaults_a::resolve::tests::catalog_model_sets parse a
+      catalog with gpt-4o (openai, chat), ft:gpt-4o (openai),
+      gpt-3.5-turbo-instruct (text-completion-openai), jamba-1.5-mini (ai21,
+      chat) and j2-light (ai21, completion). Assert the built sets hold
+      gpt-4o, gpt-3.5-turbo-instruct and jamba-1.5-mini and leave out
+      ft:gpt-4o and j2-light. With policies over these sets, azure_ai gpt-4o
+      at https://res.openai.azure.com/ resolves to azure and at
+      https://res.services.ai.azure.com/models stays azure_ai. ai21
+      jamba-1.5-mini resolves to ai21_chat with https://api.ai21.com/studio/v1
+      and the AI21_API_KEY value, and j2-light stays ai21 with no base.
+    proof: [model-sets, regressions]
+  - text: >-
+      In source::tests::model_sets_grow seed a CatalogStore with that catalog
+      and read model_sets for its snapshot. Store a second snapshot without
+      gpt-4o and assert model_sets still holds gpt-4o and also holds a model
+      only the second snapshot adds. Reading the same snapshot twice returns
+      the same Arc.
+    proof: [model-sets, regressions]
+  - text: >-
+      In chat::deployment::tests::model_set_renames resolve rows through a
+      context whose policies hold ModelSets built from the bundled catalog.
+      azure_ai/gpt-4o with api_base https://res.openai.azure.com/ stores
+      Provider::Unsupported with model azure/gpt-4o. ai21/jamba-1.5-mini
+      stores ai21_chat/jamba-1.5-mini with api_base
+      https://api.ai21.com/studio/v1. With ProviderPolicies::default() both
+      keep the model they were written with, and cohere/command-r keeps
+      cohere/command-r under either policy.
+    proof: [deployment-renames, regressions]
+  - text: >-
+      In server::chat_setup::tests::row_resolution::model_set_rows load six
+      rows with AI21_API_KEY=ai21-env-key in the environment: azure_ai/gpt-4o
+      at https://res.openai.azure.com/, gpt-4o declaring custom_llm_provider
+      azure_ai at the same base, azure_ai/gpt-4o at
+      https://res.services.ai.azure.com/models, azure_ai/m at the Azure OpenAI
+      base, ai21/jamba-1.5-mini and ai21/j2-light. For chat_executor's startup
+      deployments and for RowInputs::resolve of each row assert Provider::slug
+      is azure, azure, azure_ai, azure_ai, ai21_chat and ai21. The two azure
+      rows store azure/gpt-4o. The jamba row has api_base
+      https://api.ai21.com/studio/v1 and key ai21-env-key.
+    proof: [chat-rows, regressions]
+  - text: >-
+      In app::inference::router_completion::chat_target::tests::provenance::azure_ai_override_base
+      use B10702's wildcard override rig with openai/* targeting openai/*
+      at a mock origin. Send gpt-4o with custom_llm_provider=azure_ai and a
+      caller api_base at a second origin through the assembled router's
+      acompletion. Assert the row's origin receives one POST under
+      /openai/deployments/ and the caller's origin stays idle. The same call
+      with model m reaches the row's origin outside /openai/deployments/, as
+      azure_ai does today.
+    proof: [override-base, regressions]
+checks:
+  optional: []
+  commands:
+    - id: model-sets
+      why: Empty sets, a model dropped on reload or a finetune key in the chat set all change which provider azure_ai and ai21 pick.
+      run: cargo nextest run --locked -p betterlite-models --no-tests=fail -E 'test(/^provider_defaults_a::resolve::tests::catalog_model_sets$/) | test(/^source::tests::model_sets_grow$/)'
+    - id: deployment-renames
+      why: Resolving to azure is lost if the stored model keeps the azure_ai prefix that Provider::slug reads.
+      run: cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^chat::deployment::tests::model_set_renames$/)'
+    - id: chat-rows
+      why: Startup rows and rows resolved after startup take different contexts, and either can keep empty sets.
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::chat_setup::tests::row_resolution::model_set_rows$/)'
+    - id: override-base
+      why: Without the row's api_base the azure_ai branch never sees a base and keeps azure_ai.
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_completion::chat_target::tests::provenance::azure_ai_override_base$/)'
+    - id: regressions
+      why: Keep default-policy resolution, text completion routing, startup selection, decisions and direct embeddings unchanged for models outside the sets.
+      run: >-
+        cargo nextest run --locked -p betterlite-models -p betterlite-openai -p betterlite-core -p betterlite-server --no-tests=fail -E 'test(/^provider_defaults_a::/) | test(/^resolution::/) | test(/^source::/) | test(/^chat::deployment::/) | test(/^text_completion_execution::/) | test(/^api::passthrough_call::/) | test(/^server::chat_setup::/) | test(/^app::inference::router_completion::/) | test(/^app::inference::router_calls::/) | test(/^shared_ports::cache::embedding::direct::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - Leave the 61 other production files that build ProviderPolicies::default() as they are. That is betterlite-python 19, the rest of betterlite-server 22, betterlite-provider 5, two each in core, guardrails, openai and server-ops, and one each in the betterlite binary, harness, models (CatalogTables::context), router, router-ports (LookupSettings in build.rs, owned by B10690 now), server-management and vertex.
+  - Renames that prefix classification makes before the defaults step (cohere_chat, anthropic_text) keep today's stored model and adapter.
+  - Alias keys from a custom cost map (get_model_cost_map.py L496-L530) stay out of the sets. The pinned map has none, and router-ports' expanded() stays where it is.
+  - B10702 owns wildcard override selection and the PTU fingerprint. Change only the api_base resolution_kwargs passes to resolution.
+pitfalls:
+  - entry.rs has 297 lines and chat_target.rs 298 on B10702's branch, against the 300-line source limit. with_context's policies fit one line through ProviderPolicies::from(self.model_cost.model_sets(&snapshot)).
+  - resolved_provider already spans 44 lines, near clippy's too-many-lines threshold of 40 (clippy.toml). Put the rename in its own function.
+  - CompletionCatalog::grown, grown_listings in state/auth_model_lists.rs and the fold in cost_service/view.rs already grow sets from snapshots. Build on one shape instead of a fourth near copy for the similarity check to flag.
+  - ProviderModelSets::add_known_models already drops single-colon ft keys from the OpenAI chat set and puts only mode chat ai21 rows in Ai21Chat. Reuse it rather than filtering again.
+  - azure.rs counts text-embedding-ada-002 as OpenAI whatever the sets hold. Keep that.
+  - B10702's overrides() reads a wildcard row's provider as the prefix in front of litellm_model. A wildcard model is never in the sets, so it keeps that shape.
+  - clients.update removes api_base from the request before the chat target picks, so the row's base has to come from the selected row, not the request map.
+review_level: standard
+budget:
+  max_changed_lines: 250
+  max_new_expects: 0
