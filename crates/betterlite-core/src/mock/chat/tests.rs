@@ -28,33 +28,56 @@ use super::{Cost, DEFAULT_CONTENT, MAX_MOCK_CHOICES, assembled_usage, response, 
 use crate::cost::call_price::usage::UsageView;
 use crate::cost::completion::usage::pricing::pricing_usage;
 
+fn reported_usage(usage: &Usage) -> UsageView {
+    let fields = serde_json::from_value(serde_json::to_value(usage).unwrap()).unwrap();
+    let logged = usage_from_mapping(&fields).unwrap();
+    UsageView {
+        cost: CostUsage::from(&pricing_usage(&logged).unwrap()),
+        extras: PromptExtras::default(),
+    }
+}
+
 fn catalog_cost(
     first: &StreamChunk,
     usage: &Usage,
     catalog: CatalogStore,
     tier: Option<&str>,
 ) -> Cost {
-    let fields = serde_json::from_value(serde_json::to_value(usage).unwrap()).unwrap();
-    let logged = usage_from_mapping(&fields).unwrap();
-    let view = UsageView {
-        cost: CostUsage::from(&pricing_usage(&logged).unwrap()),
-        extras: PromptExtras::default(),
-    };
-    stream_cost(first, &view, catalog, (tier, PriceRecord::new()))
+    stream_cost(
+        first,
+        &reported_usage(usage),
+        catalog,
+        (tier, PriceRecord::new()),
+    )
 }
 
-#[test]
-fn supplied_reasoning_uses_default_encoding() {
-    let chunks: Vec<StreamChunk> = serde_json::from_str(
-        r#"[{"model":"gpt-4o","choices":[{"delta":{"reasoning_content":"你好世界","content":"你好世界"}}]}]"#,
-    ).unwrap();
+#[rstest]
+#[case::estimated("null", 2, 7, 15)]
+#[case::reported(
+    r#"{"prompt_tokens":8,"completion_tokens":9,"total_tokens":17}"#,
+    4,
+    9,
+    17
+)]
+fn supplied_reasoning_uses_default_encoding(
+    #[case] reported: &str,
+    #[case] text: i64,
+    #[case] completion: i64,
+    #[case] total: i64,
+) {
+    let chunks: Vec<StreamChunk> = serde_json::from_str(&format!(
+        r#"[{{"model":"gpt-4o","choices":[{{"delta":{{
+            "reasoning_content":"\u4f60\u597d\u4e16\u754c","content":"\u4f60\u597d\u4e16\u754c"
+        }}}}],"usage":{reported}}}]"#,
+    ))
+    .unwrap();
     let catalog = CatalogStore::bundled();
     let usage = assembled_usage(&chunks, (&[], Some(8)), &catalog.load()).unwrap();
     let details = usage.completion_tokens_details.unwrap();
     assert_eq!(details.reasoning_tokens, Some(5));
-    assert_eq!(details.text_tokens, Some(2));
-    assert_eq!(usage.completion_tokens, 7);
-    assert_eq!(usage.total_tokens, 15);
+    assert_eq!(details.text_tokens, Some(text));
+    assert_eq!(usage.completion_tokens, completion);
+    assert_eq!(usage.total_tokens, total);
 }
 
 #[test]

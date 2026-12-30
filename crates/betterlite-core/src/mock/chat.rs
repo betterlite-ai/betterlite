@@ -63,7 +63,7 @@ fn mock_prices(store: Store) -> CatalogLookup {
     CatalogLookup::live(Arc::new(store), settings)
 }
 type Cost = Result<Option<Decimal>, BilledTokenError>;
-pub type Rates<'a> = (Option<&'a str>, PriceRecord);
+pub type Rates<'tier> = (Option<&'tier str>, PriceRecord);
 pub fn stream_cost(first: &Chunk, view: &UsageView, store: Store, rates: Rates<'_>) -> Cost {
     let field = |key: &str| first.hidden_params.get(key).and_then(JsonValue::as_str);
     let provider = field("custom_llm_provider");
@@ -91,12 +91,13 @@ pub fn stream_cost(first: &Chunk, view: &UsageView, store: Store, rates: Rates<'
     let amount = total.ok_or(BilledTokenError::Overflow)?;
     Ok((amount > Decimal::ZERO).then_some(amount))
 }
-pub type Prompt<'a> = (&'a [Message], Option<i64>);
+pub type Prompt<'messages> = (&'messages [Message], Option<i64>);
 #[must_use]
 pub fn assembled_usage(chunks: &[Chunk], input: Prompt<'_>, catalog: &Catalog) -> Option<Usage> {
     let (messages, reserved) = input;
     let first = chunks.first()?;
-    let encoding = openai_tokenizer_encoding_name(&first.model, &catalog.catalog);
+    let text_model = first.usage.as_ref().map_or(first.model.as_str(), |_| "");
+    let encoding = openai_tokenizer_encoding_name(text_model, &catalog.catalog);
     let bpe = TiktokenEngine::from_bpe_file(encoding, &assets::bundled(encoding)?).ok()?;
     let engine = Engine::Tiktoken(Arc::new(bpe));
     let counter = CollectedCounter { engine };
