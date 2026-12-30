@@ -184,9 +184,9 @@ impl DeploymentPick for ChatTarget {
             if !matches!(request.get("model_info"), Some(Json::Object(_))) {
                 row.model_info.id = Some(self.direct_key(request, &row.litellm_params)?);
             }
-            let kwargs = copy.as_ref().unwrap_or(request);
-            let failed = |error| row_error(&self.client, &row.model_name, error, wanted.is_some());
-            self.rows.resolve(&row, kwargs).map_err(failed)?
+            self.rows
+                .resolve(&row, copy.as_ref().unwrap_or(request))
+                .map_err(|flaw| row_error(&self.client, &row.model_name, flaw, wanted.is_some()))?
         };
         if wanted.is_some() {
             sdk::apply_timeout(request, &mut picked)?;

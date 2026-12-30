@@ -137,7 +137,7 @@ impl ChatTarget {
             let slug = resolved.provider.slug();
             let qualified = format!("{slug}/{}", resolved.model);
             if ![qualified.as_str(), resolved.model.as_str()].contains(&asked.model) {
-                *name = Some(resolved.model.clone());
+                *name = Some(resolved.model);
             }
             if slug != literal {
                 let mut renamed = kw.clone();
