@@ -492,10 +492,11 @@ mod registration {
     use axum::http::{Request, StatusCode, header};
     use axum::routing::get;
     use betterlite_config::loader::ConfigLoader;
-    use futures_util::stream::pending;
+    use futures_util::StreamExt as _;
+    use futures_util::stream::{iter, pending};
     use rstest::rstest;
     use serde::Deserialize;
-    use tokio::time::timeout;
+    use tokio::time::{sleep, timeout};
     use tower::ServiceExt as _;
 
     use crate::app::pass_through::{mount, mount_public};
@@ -650,6 +651,24 @@ mod registration {
     async fn a_stalled_config_write_answers_request_timeout() {
         let status = stalled(booted(&server()), "/config/pass_through_endpoint").await;
         assert_eq!(status, StatusCode::REQUEST_TIMEOUT);
+    }
+
+    // each chunk lands inside the idle bound, so the upload runs past the config routes' 30 second deadline
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_configured_upload_outlives_the_config_deadline() {
+        let state = server();
+        install(&state, POST_ONLY);
+        let chunks = iter([" ", " ", " ", "{}"]).then(|chunk| async move {
+            sleep(Duration::from_secs(20)).await;
+            Ok::<Bytes, io::Error>(Bytes::from_static(chunk.as_bytes()))
+        });
+        let request = Request::post("/registration-post-only")
+            .header(header::AUTHORIZATION, format!("Bearer {MASTER_KEY}"))
+            .body(Body::from_stream(chunks))
+            .unwrap();
+        let answered = timeout(Duration::from_secs(300), booted(&state).oneshot(request));
+        let status = answered.await.unwrap().unwrap().status();
+        assert_ne!(status, StatusCode::REQUEST_TIMEOUT);
     }
 
     #[tokio::test(start_paused = true)]
