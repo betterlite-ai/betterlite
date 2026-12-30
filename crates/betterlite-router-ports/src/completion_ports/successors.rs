@@ -1,8 +1,6 @@
 mod walk;
 mod weighted;
 
-use std::collections::BTreeMap;
-use std::ptr::from_ref;
 use std::sync::{Arc, Mutex};
 
 use betterlite_config::sections::fallback_plans::chains::FallbackTarget;
@@ -39,7 +37,6 @@ pub(super) struct Successors {
     returned: Option<RouterError>,
     weighted: bool,
     client_targets: Targets,
-    groups: BTreeMap<usize, Targets>,
     orders: OrderCache,
     nested: NestedChains,
 }
@@ -105,7 +102,6 @@ impl Successors {
             weighted,
             client_targets,
             nested: NestedChains::default(),
-            groups: BTreeMap::new(),
             orders: OrderCache::default(),
         }
     }
@@ -227,7 +223,7 @@ impl Successors {
             } => weighted::targets(request, bucket, targets, excluded_deployment_ids),
             FallbackSuccessor::RunClientFallbacks => Next::Run(client),
             FallbackSuccessor::RunTargets { source, .. } => {
-                Next::Run(self.shared(resolved.source(source)))
+                Next::Run(resolved.source(source).targets())
             }
             FallbackSuccessor::RunOrder {
                 client_fallbacks_after,
@@ -236,7 +232,7 @@ impl Successors {
                 let tail = if client_fallbacks_after {
                     client
                 } else {
-                    self.shared(&resolved.ordinary)
+                    resolved.ordinary.targets()
                 };
                 let orders = self.orders.remaining(
                     order.model_group,
@@ -246,22 +242,6 @@ impl Successors {
                 Next::Ordered(orders, tail)
             }
         }
-    }
-
-    pub(super) fn shared(&mut self, state: &ChainState<'_>) -> Targets {
-        let ChainState::Resolved(found) = state else {
-            return Arc::default();
-        };
-        let Some(first) = state.targets().first() else {
-            return Arc::default();
-        };
-        // A resolved group supplies its entire list. The source and nested cache keep addresses stable.
-        let key = from_ref(*first).addr();
-        let cached = self
-            .groups
-            .entry(key)
-            .or_insert_with(|| found.targets.iter().copied().cloned().collect());
-        Arc::clone(cached)
     }
 }
 

@@ -206,16 +206,16 @@ pub(super) fn expected(error: &FallbackError) -> bool {
 
 // A nested retry may have used targets from the carried attempt set.
 pub(super) fn ordinary(
-    successors: &mut Successors,
+    successors: &Successors,
     failed: &FailedHop<'_>,
     walk: &Walk<'_, '_>,
 ) -> Targets {
-    let chains = Arc::clone(&successors.source.chains);
+    let chains = &successors.source.chains;
     if chains.client_format {
         return Arc::clone(&successors.client_targets);
     }
     let metadata = request_metadata(failed.request);
     let lookup = fallback_lookup_groups(&metadata, failed.group.as_deref());
-    let resolved = Successors::resolved(&chains, &lookup, walk);
-    successors.shared(&resolved.ordinary)
+    let resolved = Successors::resolved(chains, &lookup, walk);
+    resolved.ordinary.targets()
 }
