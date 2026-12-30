@@ -29,6 +29,8 @@ description: |-
   separately and keep the original parameters for registration.
 scope:
   paths:
+    - "crates/betterlite-router-ports/src/proxy_router/router.rs"
+    - "crates/betterlite-router-ports/src/proxy_router/construction.rs"
     - crates/betterlite-router-ports/src/proxy_router.rs
     - crates/betterlite-router-ports/src/proxy_router/follow.rs
     - crates/betterlite-router-ports/src/proxy_router/parameters.rs
