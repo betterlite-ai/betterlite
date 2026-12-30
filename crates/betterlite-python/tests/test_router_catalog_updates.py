@@ -49,10 +49,12 @@ class TestCatalog:
     def configure(self, routers: Pair, package: str) -> Iterator[Router | Peer]:
         ours = package == "betterlite"
         self.router = routers[0] if ours else routers[1]
+        self.select = self.router.async_get_available_deployment
+        self.pick, self.update = self.router.get_available_deployment, self.router.update_settings
         self.error = RouterRateLimitError if ours else cases.ERRORS.RouterRateLimitError
         self.bad_request = BadRequestError if ours else REFERENCE_BAD_REQUEST
         yield self.router
-        del self.router
+        del self.router, self.select, self.pick, self.update
 
     @pytest.mark.parametrize(("model", "group", "sdk", "allowed"), [
         (None, None, None, False), ("public", None, None, True), (None, "public", None, True),
@@ -68,14 +70,12 @@ class TestCatalog:
             options["metadata"] = {"user_api_key_auth": admin, "model_group": group}
         if sdk is not None:
             options["litellm_metadata"] = {"model_group": sdk}
-        direct = self.router.get_available_deployment("public", request_kwargs=deepcopy(options))
-        assert direct["model_info"]["id"] == "blue-2"
-        select = self.router.async_get_available_deployment
+        assert self.pick("public", request_kwargs=deepcopy(options))["model_info"]["id"] == "blue-2"
         if allowed:
-            assert asyncio.run(select("public", options))["model_info"]["id"] == "blue-2"
+            assert asyncio.run(self.select("public", options))["model_info"]["id"] == "blue-2"
         else:
             with pytest.RaisesExc[ValueError](self.error):
-                asyncio.run(select("public", options))
+                asyncio.run(self.select("public", options))
 
     def test_select_team_ambiguity(self) -> None:
         self.router.set_model_list([
@@ -85,17 +85,16 @@ class TestCatalog:
         admin = cases.PROXY_TYPES.UserAPIKeyAuth(user_role="proxy_admin")
         options: dict[str, JsonValue | AuthBucket] = {"metadata": {"user_api_key_auth": admin}}
         options["model"] = "public"
-        select = self.router.async_get_available_deployment
         # Looking up "public" directly would reject the shared name before the team filter.
         with pytest.RaisesExc[BadRequestError | ReferenceBadRequest](
             self.bad_request, match="'public' matches deployments from multiple teams"):
-            asyncio.run(select(cases.GPT, deepcopy(options), specific_deployment=True))
+            asyncio.run(self.select(cases.GPT, deepcopy(options), specific_deployment=True))
         del options["model"]
         with pytest.RaisesExc[ValueError](self.error):
-            asyncio.run(select(cases.GPT, deepcopy(options), specific_deployment=True))
+            asyncio.run(self.select(cases.GPT, deepcopy(options), specific_deployment=True))
         options["metadata"] = {"user_api_key_auth": admin, "user_api_key_team_id": "west"}
         options["model"] = "east"
-        assert asyncio.run(select("public", options))["model_info"]["id"] == "west"
+        assert asyncio.run(self.select("public", options))["model_info"]["id"] == "west"
 
     @pytest.mark.usefixtures("weighted")
     @pytest.mark.parametrize(("models", "team_models", "expected"), [
@@ -108,8 +107,8 @@ class TestCatalog:
         grants = cases.PROXY_TYPES.UserAPIKeyAuth(models=models, team_models=team_models)
         options: dict[str, AuthBucket] = {"metadata": {"user_api_key_auth": grants},
                                           "_router_weights": {"red": {"two": 1}}}
-        sync = self.router.get_available_deployment("red", request_kwargs=deepcopy(options))
-        result = asyncio.run(self.router.async_get_available_deployment("red", options))
+        sync = self.pick("red", request_kwargs=deepcopy(options))
+        result = asyncio.run(self.select("red", options))
         assert sync["model_info"]["id"] == result["model_info"]["id"] == expected
 
     @pytest.mark.usefixtures("weighted")
@@ -126,11 +125,9 @@ class TestCatalog:
         original = deepcopy(options, memo)
         requests: tuple[cases.Request, ...] = (cases.EXCLUDED.copy(), options)
         if asynchronous:
-            select = self.router.async_get_available_deployment
-            expected, selected = (asyncio.run(select("red", data)) for data in requests)
+            expected, selected = (asyncio.run(self.select("red", data)) for data in requests)
         else:
-            pick = self.router.get_available_deployment
-            expected, selected = (pick("red", request_kwargs=data) for data in requests)
+            expected, selected = (self.pick("red", request_kwargs=data) for data in requests)
         assert selected == expected
         assert selected["model_info"]["id"] == "two"
         if package == "betterlite":
@@ -145,8 +142,7 @@ class TestCatalog:
         self.router.set_model_list(rows)
         span = NonRecordingSpan(INVALID_SPAN_CONTEXT)
         options: dict[str, AuthBucket] = {"metadata": {SPAN: span, "user_agent": "catalog/1"}}
-        selected = asyncio.run(self.router.async_get_available_deployment("pool", options))
-        assert selected["model_info"]["id"] == "client"
+        assert asyncio.run(self.select("pool", options))["model_info"]["id"] == "client"
 
     @pytest.mark.parametrize("prefix", ["route:", "os.environ/BLUE:"])
     def test_select_literal_prefix(self, monkeypatch: pytest.MonkeyPatch, prefix: str) -> None:
@@ -158,22 +154,19 @@ class TestCatalog:
         assert router.tag_routing_prefix == router.get_settings()["tag_routing_prefix"] == prefix
         router.set_model_list(deepcopy(cases.RANKED_ROWS))
         options: dict[str, JsonValue] = {"metadata": {"tags": [f"{prefix}deep"]}}
-        result = asyncio.run(router.async_get_available_deployment("pool", options))
-        assert result["model_info"]["id"] == "deep"
+        assert asyncio.run(self.select("pool", options))["model_info"]["id"] == "deep"
 
     @pytest.mark.usefixtures("weighted")
     def test_select_alias_weights(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        (router := self.router).update_settings(model_group_alias={"nick": "red"})
+        self.update(model_group_alias={"nick": "red"})
         monkeypatch.setitem(betterlite.model_alias_map, "red", "green")
         monkeypatch.setitem(litellm.model_alias_map, "red", "green")
         mapped: Row = {"_router_weights": {"green": {"two": 1}, "red": {"red-1": 1}}}
-        sync = router.get_available_deployment("nick", request_kwargs=deepcopy(mapped))
-        assert sync["model_info"]["id"] == "two"
-        result = asyncio.run(router.async_get_available_deployment("nick", deepcopy(mapped)))
-        assert result["model_info"]["id"] == "red-1"
+        assert self.pick("nick", request_kwargs=deepcopy(mapped))["model_info"]["id"] == "two"
+        assert asyncio.run(self.select("nick", deepcopy(mapped)))["model_info"]["id"] == "red-1"
         mapped["_excluded_deployment_ids"] = ["red-1", "two"]
         with pytest.RaisesExc[ValueError](self.error) as caught:
-            router.get_available_deployment("nick", request_kwargs=mapped)
+            self.pick("nick", request_kwargs=mapped)
         details = cases.LimitDetails.model_validate(caught.value, from_attributes=True)
         assert details.model == "green"
 
@@ -192,8 +185,7 @@ class TestCatalog:
     def reject_lar1(self) -> None:
         before = (router := self.router).get_settings()
         with pytest.raises(ValueError, match="threshold"):
-            router.update_settings(routing_strategy="lar1", routing_strategy_args=BAD_ARGS,
-                                   timeout=20)
+            self.update(routing_strategy="lar1", routing_strategy_args=BAD_ARGS, timeout=20)
         assert router.get_settings() == before
         assert before["routing_strategy"] == router.routing_strategy == "simple-shuffle"
         assert before["routing_strategy_args"] == router.routing_strategy_args == {}
@@ -203,8 +195,7 @@ class TestCatalog:
         router.update_settings(timeout=5)
         self.reject_lar1()
         with pytest.raises(ValueError, match=r"bad|timeout"):
-            router.update_settings(routing_strategy=LATENCY, timeout="bad",
-                                   routing_strategy_args={"ttl": 17})
+            self.update(routing_strategy=LATENCY, timeout="bad", routing_strategy_args={"ttl": 17})
         assert router.routing_strategy_args == {}
         assert (router.timeout, router.get_settings()["timeout"]) == (5, 5)
         self.assert_latency(17)
@@ -242,8 +233,7 @@ class TestCatalog:
         before = router.get_settings()
         with (pytest.raises(ValueError, match="cooldown_time")
               if package == "betterlite" else pytest.raises(TypeError)):
-            router.update_settings(routing_strategy=LATENCY, cooldown_time=None,
-                                   timeout=20, max_retries=2)
+            self.update(routing_strategy=LATENCY, cooldown_time=None, timeout=20, max_retries=2)
         self.assert_latency(3600)
         after = router.get_settings()
         assert after["cooldown_time"] == router.cooldown_time == before["cooldown_time"]
@@ -310,15 +300,6 @@ class TestCatalog:
         assert view["routing_strategy"] == LATENCY
         assert view["routing_strategy_args"] == router.routing_strategy_args == {"ttl": 10}
 
-    @pytest.mark.parametrize("strategy", [cases.USAGE, "usage-based-routing-v2"])
-    def test_settings_failed_selector(self, latency: Router | Peer, strategy: str) -> None:
-        with pytest.raises(TypeError, match="mapping"):
-            latency.update_settings(routing_strategy=strategy, routing_strategy_args=None)
-        assert (latency.routing_strategy, latency.routing_strategy_args) == (LATENCY, {"ttl": 10})
-        assert latency.get_settings()["routing_strategy_args"] == {"ttl": 10}
-        latency.update_settings(routing_strategy_args={"ttl": 20})
-        assert latency.get_settings()["routing_strategy_args"] == {"ttl": 20}
-
     @pytest.mark.parametrize("shadow", [False, True])
     def test_settings_lar1_selector(self, latency: Router | Peer, *, shadow: bool) -> None:
         groups: list[JsonValue] = [cases.PRIORITY.model_dump()]
@@ -343,11 +324,18 @@ class TestCatalog:
             self.assert_latency(20)
 
     @pytest.mark.parametrize("strategy", ["simple-shuffle", "least-busy", "cost-based-routing",
-                                          "provider-budget-routing"])
+        "provider-budget-routing", cases.USAGE, "usage-based-routing-v2"])
     def test_settings_switch_selector(self, latency: Router | Peer, strategy: str) -> None:
-        latency.update_settings(routing_strategy=strategy, routing_strategy_args=None)
-        assert latency.get_settings()["routing_strategy"] == strategy
-        latency.routing_strategy = LATENCY
+        if strategy in (cases.USAGE, "usage-based-routing-v2"):
+            with pytest.raises(TypeError, match="mapping"):
+                latency.update_settings(routing_strategy=strategy, routing_strategy_args=None)
+            view = latency.get_settings()
+            assert latency.routing_strategy == LATENCY
+            assert view["routing_strategy_args"] == latency.routing_strategy_args == {"ttl": 10}
+        else:
+            latency.update_settings(routing_strategy=strategy, routing_strategy_args=None)
+            assert latency.get_settings()["routing_strategy"] == strategy
+            latency.routing_strategy = LATENCY
         latency.update_settings(routing_strategy_args={"ttl": 20})
         assert latency.get_settings()["routing_strategy_args"] == {"ttl": 20}
 
@@ -363,8 +351,7 @@ class TestCatalog:
         assert latency.routing_strategy == "simple-shuffle"
         assert latency.routing_strategy_args == {"ttl": 10}
         assert (latency.timeout, before["timeout"]) == (5, 5)
-        latency.update_settings(routing_strategy=LATENCY,
-                                routing_strategy_args={"ttft_percentile": 1})
+        self.update(routing_strategy=LATENCY, routing_strategy_args={"ttft_percentile": 1})
         self.assert_latency(3600, 1)
 
     @pytest.mark.parametrize("kind", [LATENCY, cases.USAGE, "usage-based-routing-v2"])
@@ -382,10 +369,8 @@ class TestCatalog:
             self.assert_latency(3600)
 
     def test_settings_direct_enum(self, latency: Router | Peer, routers: Pair) -> None:
-        if latency is routers[0]:
-            routers[0].routing_strategy = RoutingStrategy.LATENCY_BASED
-        else:
-            routers[1].routing_strategy = spec.RoutingStrategy.LATENCY_BASED
+        routers[0].routing_strategy = RoutingStrategy.LATENCY_BASED
+        routers[1].routing_strategy = spec.RoutingStrategy.LATENCY_BASED
         assert latency.get_settings()["routing_strategy_args"] == {"ttl": 10}
         latency.update_settings(routing_strategy=LATENCY)
         self.assert_latency(3600, supplied=10)
@@ -408,10 +393,8 @@ class TestCatalog:
     def test_settings_enum_strategy(self, latency: Router | Peer, routers: Pair) -> None:
         args: Row = {"routing_strategy_args": {"ttl": 42}}
         latency.routing_strategy_args = Row(ttl=42)
-        if latency is routers[0]:
-            routers[0].update_settings(routing_strategy=RoutingStrategy.LATENCY_BASED, **args)
-        else:
-            routers[1].update_settings(routing_strategy=spec.RoutingStrategy.LATENCY_BASED, **args)
+        routers[0].update_settings(routing_strategy=RoutingStrategy.LATENCY_BASED, **args)
+        routers[1].update_settings(routing_strategy=spec.RoutingStrategy.LATENCY_BASED, **args)
         self.assert_latency(10, supplied=42)
 
     @pytest.mark.parametrize("replacement", [None, list[JsonValue]()])
@@ -638,6 +621,15 @@ class Indexes(BaseModel):
     defaults: list[str] = Field(alias="provider_default_deployment_ids")
     team_pattern_routers: dict[str, Patterns]
 
+def submit(pair: Pair, row: Row, *, action: str = "upsert", changed: bool = True) -> None:
+    ours = pair[0].add_deployment if action == "add" else pair[0].upsert_deployment
+    theirs = pair[1].add_deployment if action == "add" else pair[1].upsert_deployment
+    result = ours(Deployment.model_validate(deepcopy(row)))
+    expected = theirs(MODELS.Deployment(**deepcopy(row)))
+    assert (result is not None) == changed == (expected is not None)
+    if result is not None and expected is not None:
+        assert result.model_dump() == expected.model_dump()
+
 class TestMetadata:
     @pytest.fixture(autouse=True)
     def prepare(self, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
@@ -648,15 +640,16 @@ class TestMetadata:
             self.cleanup.callback((costs := REFERENCE_COST.model_cost).update, deepcopy(costs))
             self.cleanup.callback(costs.clear)
             yield
-        del self.router, self.peer
+        del self.router, self.peer, self.pair
 
     def load(self, *rows: Row, **settings: JsonValue) -> Pair:
-        self.router, self.peer = Router(deepcopy(rows)), REFERENCE.Router(deepcopy(list(rows)))
+        self.pair = Router(deepcopy(rows)), REFERENCE.Router(deepcopy(list(rows)))
+        self.router, self.peer = self.pair
         self.cleanup.callback(self.peer.discard)
-        for target in (self.router, self.peer):
+        for target in self.pair:
             target.update_settings(**deepcopy(settings))
         assert self.router.model_list == self.peer.model_list
-        return self.router, self.peer
+        return self.pair
 
     def listed(self, name: str | None = None, team: str | None = None) -> list[Row]:
         rows = self.router.get_model_list(name, team)
@@ -692,11 +685,11 @@ class TestMetadata:
         first, last = self.listed("red")
         assert first["id"] == last["id"]
         assert (first[ENV], last[ENV]) == (["development"], ["development", PROD])
-        assert self.listed()[:2] == self.listed("nick") == [first, last]
-        assert self.indexed(str(last["id"]))[0].model_info.model_dump(exclude_none=True) == last
-        assert all(target.delete_deployment("other") is not None for target in pair)
-        assert self.listed()[:2] == self.listed("nick") == [first, last]
-        assert self.indexed(str(last["id"]))[0].model_info.model_dump(exclude_none=True) == last
+        for remove in (False, True):
+            if remove:
+                assert all(target.delete_deployment("other") is not None for target in pair)
+            assert self.listed()[:2] == self.listed("nick") == [first, last]
+            assert self.indexed(str(last["id"]))[0].model_info.model_dump(exclude_none=True) == last
         for target in pair:
             target.set_model_list([Row(model_name="red", model_info={"id": "dev", ENV: [env]},
                 litellm_params={**PARAMS, "aws_session_tags": [{"Key": "env", "Value": env}]})
@@ -727,9 +720,28 @@ class TestMetadata:
         assert [typed, schema] == self.router.get_model_list() == self.peer.get_model_list()
         for source in (schema, typed):
             edit: Row = {**typed, "litellm_params": source["litellm_params"]}
-            self.upsert(edit, changed=True)
+            submit(pair, edit)
             assert [item["id"] for item in self.listed()] == [second, first]
-            self.upsert(edit, changed=False)
+            submit(pair, edit, changed=False)
+
+    def test_settings_formats(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("SPEECH_FMT", "mp3")
+        monkeypatch.delenv("MISSING_FMT", raising=False)
+        formats = ("os.environ/SPEECH_FMT", "os.environ/MISSING_FMT", "wav")
+        for target in (pair := self.load(self.red)):
+            target.set_model_list([Row(model_name="red", litellm_params={
+                **PARAMS, "response_format": value}) for value in formats])
+        assert len(self.listed()) == len(formats)
+        for row in self.router.get_model_list():
+            submit(pair, row, changed=False)
+        params = dict[str, CallValue](PARAMS, response_format=Answer)
+        typed = catalog.LiteLLM_Params.model_validate(params).model_dump(exclude_none=True)
+        submit(pair, {**self.blue, "litellm_params": typed}, action="add")
+        assert self.indexed("other")[0].model_info.id == self.listed()[-1]["id"]
+        for target in pair:
+            target.set_model_list(target.get_model_list())
+        typed["response_format"] = response_format_value(Answer)
+        submit(pair, {**self.blue, "litellm_params": typed})
 
     @pytest.mark.parametrize("lookup", ["nick", "team", "group"])
     def test_settings_shared_id(self, lookup: str) -> None:
@@ -785,7 +797,7 @@ class TestMetadata:
         pair = self.load(self.red, broad)
         for team in ("east", "west"):
             row = entry(f"openai/{best}", PROD, id="dev", team_id=team, team_public_model_name="h*")
-            self.upsert(row, changed=True)
+            submit(pair, row)
             assert self.listed("gpt-4o") == self.listed("hit", team) == self.listed()[1:]
         assert all(target.delete_deployment("dev") is not None for target in pair)
         assert self.listed("gpt-4o") == self.listed() == self.listed(f"openai/{base}")
@@ -805,7 +817,7 @@ class TestMetadata:
     def cache_group(self, *, replace: bool) -> tuple[Pair, list[Row]]:
         rows = [self.red, entry("blue", PROD, id="other")]
         ours, peer = self.load(*(rows[::-1] if replace else rows), routing_groups=cases.SHUFFLE)
-        for target in (ours, peer):
+        for target in self.pair:
             if replace:
                 target.set_model_list(deepcopy(rows))
             else:
@@ -814,7 +826,7 @@ class TestMetadata:
         assert ours.get_model_names() == peer.get_model_names() == ["pool", "pool", "red", "blue"]
         alias, pool, red, blue = before = self.listed()
         assert (alias, pool) == (blue, red)
-        return (ours, peer), before
+        return self.pair, before
 
     @pytest.mark.parametrize("invalidate", ["edit", "rebuild"])
     def test_settings_cached_group(self, invalidate: str) -> None:
@@ -846,7 +858,7 @@ class TestMetadata:
             assert target.delete_deployment("dev") is not None
             assert target.get_deployment("dev") is None
         (red,) = self.listed("red")
-        self.upsert(self.red, changed=True)
+        submit(pair, self.red)
         assert self.indexed("dev")[0].model_name == "red"
         assert self.listed("red") == self.listed("nick") == [red, red]
         assert self.router.get_model_names() == ["nick", "nick", "red", "red"]
@@ -861,13 +873,6 @@ class TestMetadata:
         assert current.model_info.id == reader.validate_json(info.model_dump_json())["id"] == key
         assert current.model_dump() == expected.model_dump()
         return current, expected
-
-    def upsert(self, row: Row, *, changed: bool) -> None:
-        result = self.router.upsert_deployment(Deployment.model_validate(deepcopy(row)))
-        expected = self.peer.upsert_deployment(MODELS.Deployment(**deepcopy(row)))
-        assert (result is not None) == changed == (expected is not None)
-        if result is not None and expected is not None:
-            assert result.model_dump() == expected.model_dump()
 
     @pytest.fixture(autouse=False)
     def shadowed(self) -> list[Row]:
@@ -891,19 +896,19 @@ class TestMetadata:
         pair = self.load(deepcopy(self.blue), self.blue, model_group_alias={"nick": "blue"})
         self.blue["litellm_params"] = params.model_dump(exclude_none=True)
         self.blue["model_info"] = {"id": "other", key: price}
-        self.upsert(self.blue, changed=price != original or bool(tags))
+        submit(pair, self.blue, changed=price != original or bool(tags))
         assert self.indexed("other")[0].model_info.model_dump()[key] == price
         assert self.listed("nick")[-1][key] == self.listed()[-1][key] == price
-        self.upsert(self.blue, changed=False)
+        submit(pair, self.blue, changed=False)
         if price == original:
             for target in pair:
                 target.set_model_list(target.get_model_list())
             self.listed()
-            self.upsert(self.blue, changed=False)
+            submit(pair, self.blue, changed=False)
 
     @pytest.mark.parametrize("remove", [False, True])
     def test_settings_env_upsert(self, shadowed: list[Row], *, remove: bool) -> None:
-        self.upsert(entry("red", id="r", restricted=not remove), changed=remove)
+        submit(self.pair, entry("red", id="r", restricted=not remove), changed=remove)
         (alias,) = self.listed("pool")
         assert (ENV in self.indexed("r")[0].model_info.model_dump()) == (ENV in alias) != remove
         assert self.listed() == ([alias, alias] if remove else shadowed)
@@ -911,20 +916,20 @@ class TestMetadata:
     @pytest.mark.parametrize("name", ["red", "red-*"])
     def test_settings_delete_metadata(self, name: str) -> None:
         stored = self.load(row := entry(name, id="dev"), self.blue)[0].model_list[0]
-        for target in (self.router, self.peer):
+        for target in self.pair:
             before = deepcopy(public := target.model_list)
             assert target.delete_deployment("missing") is None
             assert target.model_list is public == before
             assert target.delete_deployment("other") is not None
             assert target.model_list == before[:1]
-        self.upsert(row, changed=False)
+        submit(self.pair, row, changed=False)
         assert self.router.model_list[0] is stored
         assert self.listed(name) == self.listed() == [stored["model_info"]]
 
     @pytest.mark.parametrize("params", [None, PARAMS, EXPANDED])
     def test_settings_reuse_id(self, params: Row | None) -> None:
         router, reference = self.load(self.red, self.blue)
-        data = (new := cases.deployment("red", "dev", {}, **PARAMS)).model_dump(exclude_none=True)
+        data = cases.deployment("red", "dev", {}, **PARAMS).model_dump(exclude_none=True)
         if params is not None:
             for target in (router, reference):
                 target.set_model_list([deepcopy({**data, "litellm_params": params})])
@@ -932,8 +937,7 @@ class TestMetadata:
             removed = router.delete_deployment("dev")
             assert removed is not None
             assert removed.model_dump(exclude_none=True) == reference.delete_deployment("dev")
-            assert router.add_deployment(new) is not None
-            assert reference.add_deployment(MODELS.Deployment(**data)) is not None
+            submit(self.pair, data, action="add")
         cases.compare_catalog(router, reference)
         assert ENV not in router.model_list[-1]["model_info"]
         self.listed()
@@ -942,12 +946,12 @@ class TestMetadata:
     def test_settings_upsert_metadata(self, field: str) -> None:
         router, reference = self.load(self.red, self.blue)
         public, before = router.model_list, deepcopy(reference.model_list)
-        self.upsert(self.red, changed=False)
+        submit(self.pair, self.red, changed=False)
         assert router.model_list is public == reference.model_list == before
         assert router.get_model_names() == reference.get_model_names() == ["red", "blue"]
         name = "green" if field == "name" else "red"
-        self.upsert(entry(name, id="dev", model=cases.MINI if field == "params" else cases.GPT,
-                          restricted=field != "restriction"), changed=True)
+        submit(self.pair, entry(name, id="dev", restricted=field != "restriction",
+                                model=cases.MINI if field == "params" else cases.GPT))
         cases.compare_catalog(router, reference)
         assert router.get_model_names() == ["blue", name]
         assert (ENV in router.model_list[-1]["model_info"]) == (field != "restriction")
@@ -962,12 +966,8 @@ def test_settings_catalog_edits(routers: Pair, edit: str) -> None:
         if edit == "delete":
             assert target.delete_deployment("red-1") is not None
     if edit != "delete":
-        new = cases.deployment("green", "green-1" if edit == "add" else "red-1", {}, **PARAMS)
-        peer = MODELS.Deployment(**new.model_dump(exclude_none=True))
-        ours = router.add_deployment if edit == "add" else router.upsert_deployment
-        theirs = reference.add_deployment if edit == "add" else reference.upsert_deployment
-        assert ours(new) is not None
-        assert theirs(peer) is not None
+        submit(routers, entry("green", id="green-1" if edit == "add" else "red-1",
+                              restricted=False), action=edit)
     cases.compare_catalog(router, reference)
     cases.compare_settings(router, reference)
     view = router.get_settings()
