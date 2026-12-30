@@ -360,11 +360,13 @@ from unittest.mock import patch
 with (
     patch.object(sys, 'path', [source, packages, *sys.path]),
     patch.dict(sys.modules, {'betterlite._native': native}),
-    patch.dict(os.environ, settings, clear=True),
+    patch.dict(os.environ, {'LITELLM_MODE': 'PRODUCTION'}, clear=True),
 ):
     from betterlite import Router
     from betterlite.exceptions._openai_base import APIConnectionError, SubjectTokenProviderError
 
+    # The unrelated budget client reads proxy settings during package import.
+    os.environ.update(settings)
     router = Router(num_retries=0)
     check = TestCase()
     with check.assertRaises(SubjectTokenProviderError) as raised:
@@ -381,13 +383,8 @@ fn check_python_proxy_errors() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("python");
     let packages = python_packages();
     let token = NamedTempFile::new().unwrap();
-    let settings = identity_environment(
-        &token,
-        BTreeMap::from([
-            ("HTTPS_PROXY".to_owned(), "http://proxy:bad".to_owned()),
-            ("LITELLM_MODE".to_owned(), "PRODUCTION".to_owned()),
-        ]),
-    );
+    let proxy = BTreeMap::from([("HTTPS_PROXY".to_owned(), "http://proxy:bad".to_owned())]);
+    let settings = identity_environment(&token, proxy);
     Python::initialize();
     Python::attach(|py| {
         let globals = PyDict::new(py);
