@@ -44,18 +44,17 @@ pub(super) fn resolve_server_id(
         },
         Clone::clone,
     );
-    // Only the pinned ID can collide, and a database row may claim it mid-load.
-    let db_backed: BTreeSet<String> = held
-        .db_servers
-        .get_key_value(&server_id)
-        .map(|(id, _)| id.clone())
+    let is_pinned = pinned.is_some();
+    // Only a pinned ID can collide with a database row, and one may arrive mid-load.
+    let db_backed: BTreeSet<String> = pinned
         .into_iter()
+        .filter(|id| held.db_servers.contains_key(id))
         .collect();
     reject_id_collision(CollisionCheck {
         assigned_server_ids: &state.assigned_server_ids,
         server_id: &server_id,
         server_name: entry.server_name,
-        pinned: pinned.is_some(),
+        pinned: is_pinned,
         db_backed_server_ids: &db_backed,
         identifier_owners: &state.identifier_owners,
     })?;

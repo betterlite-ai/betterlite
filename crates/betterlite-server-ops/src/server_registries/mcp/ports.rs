@@ -25,7 +25,6 @@ use betterlite_mcp::oauth_discovery::fetch::{FetchError, FetchedDocument, Metada
 use betterlite_mcp::oauth_metadata_cache::OAuthMetadataCache;
 use betterlite_mcp::openapi_tools::tool::{OpenApiTool, OpenApiToolConfig};
 use betterlite_mcp::openapi_tools::transport::{OpenApiTransport, ProxiedTransport};
-use betterlite_mcp::registry::servers::ServerRegistry;
 use betterlite_mcp::registry_reload::cleanup::ConfigOrigin;
 use betterlite_mcp::registry_reload::ports::{
     CacheInvalidator, ServerRows, ServerTools, SharedRegistrations, SharedToolOwners, ToolChange,
@@ -112,26 +111,8 @@ impl ServerDefinitionCaches for ConfigLoad<'_> {
             live.parts.sink.publish_tools(change, &live.owners);
         }
         drop(revisions);
-        batch.accepted.push((id.clone(), Arc::clone(&origin)));
         batch.staged.push((id, ServerTools::new(), origin));
     }
-}
-
-pub(super) fn accepted(load: &ConfigLoad<'_>, held: &ServerRegistry) -> Vec<MCPServer> {
-    let batch = load.batch.lock().unwrap_or_else(PoisonError::into_inner);
-    let latest = &load.live.parts.sink.latest;
-    let revisions = latest.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut servers = Vec::new();
-    for (id, origin) in &batch.accepted {
-        if revisions.get(id).map(Arc::as_ptr) == Some(Arc::as_ptr(origin))
-            && origin.installed(held, id)
-            && !held.db_servers.contains_key(id)
-            && let Some(server) = held.config_servers.get(id)
-        {
-            servers.push(server.clone());
-        }
-    }
-    servers
 }
 
 #[derive(Clone)]

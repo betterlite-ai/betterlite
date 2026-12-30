@@ -702,7 +702,7 @@ async fn startup_fetch_keeps_database_row() {
         provider.resume.notify_one();
     };
     run_overlapping(&live, &servers, admin).await.unwrap();
-    assert!(live.servers.read().await.config_servers.contains_key("id"));
+    assert!(live.servers.read().await.is_config_declared_server("id"));
     assert_server_name(&live, "id", "github").await;
     tasks.shutdown().await;
 }
@@ -749,6 +749,44 @@ async fn superseded_load_skips_discovery() {
     second_result.unwrap();
     drain(&live).await;
     assert_eq!(probes.load(Ordering::SeqCst), 1);
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn reversed_install_discovers_live() {
+    let mut live = registry(&config());
+    live.parts.spec_fetcher.validation = false;
+    let mut tasks = JoinSet::new();
+    let (url, probes) = upstream(&mut tasks, "no metadata").await;
+    let spec = delayed_document(&mut tasks, Document::OpenApi).await;
+    let pending = &spec.url;
+    let docs = format!(
+        r#""docs":{{"server_id":"id","transport":"http","url":"{url}/tool","auth_type":"oauth2","oauth2_flow":"authorization_code""#
+    );
+    let unresolved = serde_json::from_str(&format!(r#"{{
+        "archive":{{"server_id":"archive-id","transport":"http","url":"https://archive.test","spec_path":"{pending}"}},
+        {docs}}}
+    }}"#)).unwrap();
+    let explicit = serde_json::from_str(&format!(
+        r#"{{{docs},"authorization_url":"https://auth.test/authorize","token_url":"https://auth.test/token"}}}}"#
+    ))
+    .unwrap();
+    // The later load installs id first, then the earlier one replaces it with a definition that needs discovery.
+    let later = async {
+        spec.started.notified().await;
+        live.load_servers_from_config(&explicit, None)
+            .await
+            .unwrap();
+        drain(&live).await;
+        assert_eq!(probes.load(Ordering::SeqCst), 0);
+        spec.resume.notify_one();
+    };
+    run_overlapping(&live, &unresolved, later).await.unwrap();
+    drain(&live).await;
+    assert_eq!(probes.load(Ordering::SeqCst), 1);
+    let current = snapshot(&live).await;
+    let server = current.server_by_id("id", None).unwrap();
+    assert_eq!(server.fields.token_url, None);
     tasks.shutdown().await;
 }
 

@@ -49,7 +49,7 @@ use self::error::McpRegistryError;
 use self::parts::{Collaborators, collaborators, prefix_policy, readers};
 use self::ports::{
     DbClientStore, DiscoveryInvalidator, HttpMetadataFetcher, InstructionsCacheCell, McpSlots,
-    RegistryToolSink, ToolListerCell, accepted,
+    RegistryToolSink, ToolListerCell,
 };
 
 type McpBuilder<'registry> =
@@ -103,7 +103,6 @@ struct ConfigLoad<'load> {
 struct ConfigBatch {
     origins: IntoIter<Arc<ConfigOrigin>>,
     staged: Vec<(String, ServerTools, Arc<ConfigOrigin>)>,
-    accepted: Vec<(String, Arc<ConfigOrigin>)>,
 }
 
 impl McpRegistry {
@@ -173,7 +172,6 @@ impl McpRegistry {
         let batch = Mutex::new(ConfigBatch {
             origins,
             staged: Vec::new(),
-            accepted: Vec::new(),
         });
         let load = ConfigLoad { live: self, batch };
         let loader = ConfigLoader {
@@ -191,11 +189,8 @@ impl McpRegistry {
         let result = loader.load(&config, mcp_aliases.as_ref()).await;
         let held = self.servers.read().await;
         load.publish(&held, result.as_ref().err());
-        let primed = accepted(&load, &held);
         drop(held);
         result?;
-        // _prime_oauth_metadata_discovery_for_servers, skipping superseded and database-shadowed definitions
-        self.slots.prime(&primed);
         self.snapshot_config_servers().await;
         // load_servers_from_config ends with initialize_tool_name_to_mcp_server_name_mapping
         if self.lister.lister.initialized() {
@@ -272,7 +267,7 @@ impl ConfigLoad<'_> {
         let mut latest = sink.latest.lock().unwrap_or_else(PoisonError::into_inner);
         let mut specs = IndexMap::new();
         for (id, tools, origin) in batch.staged.drain(..) {
-            // Invalidation precedes the registry write. Only identical definitions need a tie-breaker.
+            // Invalidation follows a successful registry write. Only identical definitions need a tie-breaker.
             if origin.installed(held, &id)
                 && let Some(current) = latest.get_mut(&id)
                 && (Arc::ptr_eq(current, &origin) || current.as_ref() != origin.as_ref())
