@@ -1,9 +1,9 @@
 use super::{StreamBudget, internal_failure};
 use crate::moderation::convert::NativeTextErrorPayload;
 use crate::moderation::error::{CallFacts, CallFailure, RawSource, provider_failure};
-use betterlite_error::error::ErrorClass::{Api, BadRequest, ContentPolicyViolation as Policy};
+use betterlite_error::error::ErrorClass::{BadRequest, ContentPolicyViolation};
 use betterlite_error::error::class_message;
-use betterlite_error::openai::sdk_body;
+use betterlite_error::openai::OpenaiSdkBody;
 use betterlite_openai::text_completion_execution::failure::CompletionFailure;
 use betterlite_openai::text_completion_stream::shaped_chunk;
 use betterlite_openai::text_completion_transport::error::{
@@ -35,19 +35,21 @@ pub(super) fn refused(
             error
         }
         TextCompletionFailure::Raw(SdkError::Status(details)) => {
+            let body = OpenaiSdkBody {
+                kind: details.error_type,
+                param: details.param,
+                code: details.code,
+            };
             let completion = CompletionFailure {
                 status: details.status.unwrap_or(500),
-                error_type: details.error_type,
-                param: details.param,
+                error_type: body.kind.clone(),
+                param: body.param.clone(),
                 message: details.message,
             };
             let mapped = provider_failure(&RawSource::Completion(&completion), named, redactor);
             let mut payload = NativeTextErrorPayload::from_class(&mapped.0);
-            if matches!(*mapped.0, Api(_) | BadRequest(_) | Policy(_)) {
-                payload.sdk_body = sdk_body(&mapped.0);
-            }
-            if let Some(body) = payload.sdk_body.as_mut() {
-                body.code = details.code;
+            if matches!(*mapped.0, BadRequest(_) | ContentPolicyViolation(_)) {
+                payload.sdk_body = Some(body);
             }
             payload.response_headers = Some(ResponseHeaders::from(&details.headers).0);
             return (mapped, Box::new(payload));

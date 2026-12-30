@@ -88,12 +88,12 @@ fn iteration_status(#[case] error: TextCompletionError, #[case] kind: &str, #[ca
     assert_failure(&failure, kind, code);
 }
 
-fn status_error(status: u16) -> TextCompletionFailure {
+fn status_error(status: u16, message: &str) -> TextCompletionFailure {
     let mut headers = HeaderMap::new();
     headers.insert("retry-after", HeaderValue::from_static("7"));
     TextCompletionFailure::Raw(SdkError::Status(Box::new(StatusError {
         status: Some(status),
-        message: "invalid prompt".to_owned(),
+        message: message.to_owned(),
         headers,
         error_type: Some("invalid_request_error".to_owned()),
         param: Some("prompt".to_owned()),
@@ -119,7 +119,15 @@ fn wrapped_headers() -> TextCompletionFailure {
     "APIConnectionError",
     500
 )]
-#[case::status(status_error(400), "BadRequestError", 400)]
+#[case::status(status_error(400, "invalid prompt"), "BadRequestError", 400)]
+#[case::policy(
+    status_error(400, "invalid_request_error: content_policy_violation"),
+    "ContentPolicyViolationError",
+    400
+)]
+#[case::rate_limit(status_error(429, "slow down"), "RateLimitError", 429)]
+#[case::server(status_error(500, "server failed"), "InternalServerError", 500)]
+#[case::conflict(status_error(409, "conflict"), "APIError", 409)]
 fn open_failure(#[case] failure: TextCompletionFailure, #[case] kind: &str, #[case] code: u16) {
     let redactor = TextSession::build(r#"{"environment":{}}"#)
         .unwrap()
@@ -127,10 +135,13 @@ fn open_failure(#[case] failure: TextCompletionFailure, #[case] kind: &str, #[ca
     assert_failure(&refused(failure, &NAMED, &redactor).0, kind, code);
 }
 
-// BadRequestError, ContentPolicyViolationError and APIError hand the SDK body on; every opening error keeps its headers
+// Only BadRequestError and ContentPolicyViolationError hand the SDK body on; every opening error keeps its headers
 #[rstest]
-#[case::bad_request(status_error(400), Some(("invalid_request_error", "prompt", "invalid_value")))]
-#[case::authentication(status_error(401), None)]
+#[case::bad_request(status_error(400, "invalid prompt"), Some(("invalid_request_error", "prompt", "invalid_value")))]
+#[case::policy(status_error(400, "invalid_request_error: content_policy_violation"), Some(("invalid_request_error", "prompt", "invalid_value")))]
+#[case::authentication(status_error(401, "invalid prompt"), None)]
+#[case::rate_limit(status_error(429, "slow down"), None)]
+#[case::conflict(status_error(409, "conflict"), None)]
 #[case::wrapped(wrapped_headers(), None)]
 fn open_payload(#[case] failure: TextCompletionFailure, #[case] body: Option<(&str, &str, &str)>) {
     let redactor = TextSession::build(r#"{"environment":{}}"#)

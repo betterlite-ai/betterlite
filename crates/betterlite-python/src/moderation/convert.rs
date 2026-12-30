@@ -125,7 +125,7 @@ pub(crate) enum ConvertError {
     Prompt,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct NativeTextErrorPayload {
     #[serde(rename = "type")]
     pub(crate) kind: String,
