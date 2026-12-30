@@ -16,6 +16,6 @@ deviations:
     why: betterlite refuses to start from a config file over that limit, so writing it would report success and leave a proxy that cannot restart.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5587-L5588
   - what: Without store_model_in_db, a make_public file save and a public_mcp_servers file save each read, edit and rewrite the config file under an exclusive lock on that file, so two saves at once keep both lists. LiteLLM reads the config, awaits, then writes it back, so a second save in between is lost.
-    why: Both requests answer success, so a lost list is silent data loss. The lock is taken in a blocking task off the runtime and is held only for the file edit, so it orders the two writes without holding the live config while the file is read or written, and it also orders writers in other processes that share the file.
+    why: Both requests answer success, so a lost list is silent data loss. The lock is taken in a blocking task off the runtime and is held only for the file edit, so it orders the two writes without holding the live config while the file is read or written, and it also orders betterlite processes that share the file.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L1194-L1209
 kept_bugs: []
