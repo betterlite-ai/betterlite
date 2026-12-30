@@ -1,0 +1,9 @@
+task: B8640
+deviations:
+  - what: Every pass-through family is mounted at startup instead of on the first request to its prefix.
+    why: LiteLLM's lazy slot only delays the Python import; the routes and their order are the same once loaded.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L19966
+  - what: A configured pass-through target is always a URL. A target that names a Python CustomLogger adapter is not imported, so the endpoint forwards to that text as a URL.
+    why: get_instance_fn imports a Python callable from the config folder, and betterlite runs no Python code, so the adapter branch has nothing to call.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L2004-L2024
+kept_bugs: []
