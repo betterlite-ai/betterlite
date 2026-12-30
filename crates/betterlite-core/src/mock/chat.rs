@@ -72,9 +72,12 @@ pub fn stream_cost(first: &Chunk, view: &UsageView, store: &Store, rates: Rates<
     let prices = mock_prices(Store::from(store.load()));
     let lookup = |model: &str| prices.effective_priced_model(model, provider);
     let chosen = rates.reported.and_then(lookup);
-    // a reported model off the catalog falls back to the requested one, which the registration does not price
-    let matched = chosen.is_some() == rates.reported.is_some();
-    let mut pricing = chosen.or_else(|| lookup(&first.model)).unwrap_or_default();
+    // register_model makes a reported model known; one neither registered nor in the catalog falls back to the requested one
+    let registered_only =
+        chosen.is_none() && rates.reported.is_some() && !rates.registered.is_empty();
+    let matched = chosen.is_some() == rates.reported.is_some() || registered_only;
+    let fallback = || lookup(&first.model).filter(|_| !registered_only);
+    let mut pricing = chosen.or_else(fallback).unwrap_or_default();
     let has = |key: &str| rates.request.contains_key(key);
     let tokens = has("input_cost_per_token") && has("output_cost_per_token");
     let seconds = has("input_cost_per_second") || has("output_cost_per_second");

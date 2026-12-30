@@ -347,13 +347,14 @@ const PAIR: &str = r#"{"input_cost_per_token":0.1,"output_cost_per_token":0.2}"#
     Decimal::new(8_000_006, 7),
     "gpt-4o-mini"
 )]
-#[case::reported_off_catalog(
+#[case::registered_off_catalog(
     "{}",
-    r#"{"input_cost_per_token":0.1}"#,
-    Some("not-a-catalog-model"),
-    Decimal::new(3, 5),
-    "gpt-4o"
+    r#"{"key":"priced-base","input_cost_per_token":0.1,"output_cost_per_token":0.2}"#,
+    Some("priced-base"),
+    Decimal::ONE,
+    "priced-base"
 )]
+#[case::reported_off_catalog("{}", "{}", Some("not-a-catalog-model"), Decimal::new(3, 5), "gpt-4o")]
 fn request_rates_select_the_requested_model(
     #[case] rates: &str,
     #[case] registered: &str,
