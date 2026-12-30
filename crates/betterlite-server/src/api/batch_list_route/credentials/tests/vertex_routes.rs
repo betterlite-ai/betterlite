@@ -85,10 +85,14 @@ async fn list(gateway: Router, query: &str) -> String {
 
 #[tokio::test]
 async fn live_batch_model() {
-    let upstream = serve_each(vec![page("named-project", "777")]).unwrap();
+    let openai = r#"{"object":"list","data":[],"first_id":null,"last_id":null,"has_more":false}"#;
+    let answers = vec![page("named-project", "777"), reply("200 OK", &[], openai)];
+    let upstream = serve_each(answers).unwrap();
     let base = format!("http://{}", upstream.address);
     let config = account(CREDENTIALS, "NAMED", "named");
-    let seed = "  - {model_name: seed, litellm_params: {model: openai/gpt-4o, api_key: sk-seed}}\n";
+    let seed = format!(
+        "  - {{model_name: seed, litellm_params: {{model: openai/gpt-4o, api_base: '{base}/v1', api_key: sk-seed}}, model_info: {{id: seed-id}}}}\n"
+    );
     let server = boot(&Scenario {
         config: format!("{config}{seed}"),
         env: BTreeMap::new(),
@@ -98,13 +102,21 @@ async fn live_batch_model() {
         "  - model_name: late\n    litellm_params: {{model: vertex_ai/gemini-2.5-flash, api_base: '{base}', litellm_credential_name: named, vertex_project: inline-project, vertex_location: us-central1, vertex_credentials: 'INLINE'}}\n    model_info: {{id: late-id}}\n"
     );
     add_after_startup(&server, &config, &account(&late, "INLINE", "inline"));
-    let body = list(gateway, "model=late").await;
+    let body = list(gateway.clone(), "model=late").await;
     assert!(
         body.contains(r#""id":"batch_bGl0ZWxsbTo3Nzc7bW9kZWwsbGF0ZQ""#),
         "{body}"
     );
+    // a non-Vertex row the router selects keeps its startup transport credentials
+    list(gateway, "model=seed").await;
     let calls = upstream.finish().unwrap();
-    assert_eq!(calls.len(), 1);
+    assert_eq!(calls.len(), 2);
+    assert!(
+        calls[1].line.starts_with("GET /v1/batches"),
+        "{}",
+        calls[1].line
+    );
+    assert!(calls[1].head.contains("Bearer sk-seed"));
     let path = "/projects/named-project/locations/us-east1/batchPredictionJobs";
     assert!(calls[0].line.contains(path), "{}", calls[0].line);
     let claims = signer(&calls[0]);
