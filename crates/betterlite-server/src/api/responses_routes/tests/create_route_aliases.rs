@@ -325,7 +325,7 @@ async fn invalid_discovery_input(
         timeout: None,
         custom_llm_provider: None,
     };
-    assert_discovery_error(&args, reason).await;
+    Box::pin(assert_discovery_error(&args, reason)).await;
 }
 
 async fn assert_discovery_error(args: &DispatchArgs<'_>, reason: &str) {

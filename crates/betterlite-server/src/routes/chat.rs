@@ -239,6 +239,7 @@ async fn execute_chat(
     let log = Arc::new(TracingCallLog);
     let dispatch = Dispatch::new(vec![deployment.clone()], Arc::new(NoRules), log);
     let planned = ChatMcpCall::select(&prepared, deployment, &state.calls).await;
+    let stepped = prepared.stepped.as_ref();
     let operation = Operation::Chat(DispatchChatRequest {
         call_id: call.id.to_owned(),
         model_id: deployment.model_id.clone(),
@@ -248,12 +249,9 @@ async fn execute_chat(
             Ok(calls) => calls,
             Err(error) => return Box::pin(call_failed(error, &prepared, call, deployment)).await,
         },
-        logging: prepared
-            .stepped
-            .as_ref()
-            .map(|step| Arc::clone(&step.hooked.logging)),
+        logging: stepped.map(|step| Arc::clone(&step.hooked.logging)),
     });
-    if let Some(step) = &prepared.stepped {
+    if let Some(step) = stepped {
         let streaming = prepared.request.stream;
         let logging = &step.hooked.logging;
         step.exit.defer_for_guardrails(logging, streaming).await;

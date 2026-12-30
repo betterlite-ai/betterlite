@@ -83,7 +83,7 @@ pub(super) async fn effective(
     let allowed = ports.allowed_servers(auth).await?;
     let own = McpAuth::from_auth(auth)?
         .object_permission
-        .and_then(|permission| permission.mcp_tool_permissions);
+        .and_then(|direct| direct.mcp_tool_permissions);
     let registry = ports.mcp.core.registry.servers.read().await;
     let mut grants = registry.expand_tool_permissions(own.as_ref());
     let selected =

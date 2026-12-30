@@ -420,7 +420,9 @@ async fn chat_auto_streams() {
     let fields = &end["choices"][0]["delta"]["provider_specific_fields"];
     assert_eq!(fields["mcp_tool_calls"][0]["id"], "call_1");
     assert_eq!(fields["mcp_call_results"][0]["tool_call_id"], "call_1");
-    assert!(body.contains("finished") && body.contains("[DONE]"));
+    assert!(body.contains("finished"));
+    assert_eq!(events.next_back().map(str::trim), Some("[DONE]"));
+    assert_eq!(body.matches("data: [DONE]").count(), 1);
     assert_eq!(*record.actions.lock().unwrap(), CHAT_ACTIONS);
 }
 
@@ -555,10 +557,8 @@ async fn stream_requires_approval() {
     let (status, body, actions) = manual("litellm_proxy", true, None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(actions, ["list", "model"]);
-    assert!(
-        body.contains("mcp_list_tools") && body.contains("[DONE]"),
-        "{body}"
-    );
+    assert!(body.contains("mcp_list_tools"), "{body}");
+    assert!(body.trim_end().ends_with("data: [DONE]"), "{body}");
     assert!(!body.contains("mcp_call_results"));
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -96,11 +96,14 @@ impl Ports {
         };
         managed.call(request).await
     }
-    pub(in crate::app::mcp) async fn model_tools<L: ListingLog>(
+    pub(in crate::app::mcp) async fn model_tools<L>(
         &self,
         request: &Request<'_>,
         log: L,
-    ) -> Result<Vec<MCPTool>, ListingError> {
+    ) -> Result<Vec<MCPTool>, ListingError>
+    where
+        L: ListingLog,
+    {
         let key = request.headers.auth;
         let hook = guard::Guard(Arc::clone(&self.hooks), key);
         let raw = request.headers.raw;

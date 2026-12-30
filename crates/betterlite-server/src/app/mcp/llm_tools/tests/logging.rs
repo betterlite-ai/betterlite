@@ -191,7 +191,7 @@ async fn logged_tools(#[case] url: &str, #[case] requested: Option<Vec<String>>)
     attributed_call(&state, &data).await;
     {
         let requests = record.requests.lock().unwrap();
-        assert!(requests.last().unwrap().to_string().contains("rewritten"))
+        assert!(requests.last().unwrap().to_string().contains("rewritten"));
     };
     shutdown(&state, &mut tasks).await;
     let events = capture.0.lock().unwrap();

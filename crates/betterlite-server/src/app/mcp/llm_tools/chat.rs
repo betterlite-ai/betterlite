@@ -227,11 +227,8 @@ impl ChatCall for ChatMcpCall {
     }
     async fn complete(&self, _: ChatCallInput<'_>, _: ControlOptions) -> Answer<Buffered> {
         let reply = self.initial().await?;
-        match self
-            .runner
-            .run_loop(&self.plan, reply, self, &self.context)
-            .await
-        {
+        let result = self.runner.run_loop(&self.plan, reply, self, &self.context);
+        match result.await {
             Ok(Reply::Completion(mut response)) => {
                 add_listing(&self.plan, &mut response)?;
                 Ok(Buffered {
@@ -253,28 +250,34 @@ impl ChatCall for ChatMcpCall {
 fn stream_answer(transport: ChatMcpCall, first: Reply<'static>) -> ChatStreamAnswer {
     let upstream_headers = transport.headers.load().as_ref().clone();
     let upstream_time = transport.start.elapsed();
-    let body = async_stream::try_stream! {
-        let reply = transport.runner.run_loop(&transport.plan, first, &transport, &transport.context)
-            .await.map_err(stream_error)?;
+    let body = async_stream::stream! {
+        let plan = &transport.plan;
+        let reply = match transport.runner.run_loop(plan, first, &transport, &transport.context).await {
+            Ok(answer) => answer,
+            Err(error) => { yield Err(stream_error(error)); return; }
+        };
         if let Reply::Stream(mut chunks) = reply {
             while let Some(item) = chunks.next().await {
-                let mut chunk = item.map_err(stream_error)?;
-                if transport.plan.follow_up.is_none() && !transport.plan.openai_tools.is_empty() {
-                    for choice in chunk.choices.iter_mut().filter(|choice| choice.finish_reason.is_some()) {
-                        let tools = serde_json::to_value(&transport.plan.openai_tools)
-                            .and_then(serde_json::from_value).map_err(stream_error)?;
-                        choice.delta.provider_specific_fields.get_or_insert_default()
-                            .insert("mcp_list_tools".to_owned(), tools);
+                let frame = item.and_then(|mut chunk| {
+                    if plan.follow_up.is_none() && !plan.openai_tools.is_empty() {
+                        for choice in chunk.choices.iter_mut().filter(|choice| choice.finish_reason.is_some()) {
+                            let tools = serde_json::from_value(serde_json::to_value(&plan.openai_tools)?)?;
+                            choice.delta.provider_specific_fields.get_or_insert_default()
+                                .insert("mcp_list_tools".to_owned(), tools);
+                        }
                     }
+                    let mut fields: JsonMap = serde_json::from_value(serde_json::to_value(&chunk)?)?;
+                    fields.retain(|name, value| name != "hidden_params" && (name != "provider_specific_fields" || !value.is_null()));
+                    let json = serde_json::to_string(&fields)?;
+                    Ok(format!("data: {json}\n\n").into_bytes())
+                });
+                match frame {
+                    Ok(bytes) => yield Ok(bytes),
+                    Err(error) => { yield Err(stream_error(error)); return; }
                 }
-                let mut frame: JsonMap = serde_json::from_value(serde_json::to_value(&chunk).map_err(stream_error)?)
-                    .map_err(stream_error)?;
-                frame.retain(|name, value| name != "hidden_params" && (name != "provider_specific_fields" || !value.is_null()));
-                let json = serde_json::to_string(&frame).map_err(stream_error)?;
-                yield format!("data: {json}\n\n").into_bytes();
             }
         }
-        yield b"data: [DONE]\n\n".to_vec();
+        yield Ok(b"data: [DONE]\n\n".to_vec());
     };
     ChatStreamAnswer {
         body: body.boxed(),
@@ -282,7 +285,10 @@ fn stream_answer(transport: ChatMcpCall, first: Reply<'static>) -> ChatStreamAns
         upstream_time,
     }
 }
-fn stream_error<E: Display>(error: E) -> HttpError {
+fn stream_error<E>(error: E) -> HttpError
+where
+    E: Display,
+{
     tracing::warn!(%error, "MCP stream stopped");
     HttpError::Timeout
 }
