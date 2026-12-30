@@ -1,4 +1,5 @@
 pub(super) mod catalog;
+pub(super) mod r#override;
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -10,6 +11,9 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::pool::PoolError;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::ptu_pricing::zeroed::{PtuZero, zeroed_ptu_pricing};
+use betterlite_models::ptu_pricing::{PtuInstantSource, PtuModelInfo};
+use betterlite_models::tiered_pricing::Scalar;
 use betterlite_openai::chat::MockSettings;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
@@ -19,7 +23,10 @@ use betterlite_redact::secret::Redactor;
 use betterlite_router::deployment_identity::params::litellm_params;
 use betterlite_router::deployment_identity::stable_id::generated_ids;
 use betterlite_router::model_catalog_lookup::fields::text;
+use betterlite_server_management::model_ptu_pricing::zeroed::write_ptu_pricing;
+use chrono::{DateTime, Utc};
 use rand::SeedableRng as _;
+use serde_json::Number;
 use thiserror::Error;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinError;
@@ -37,21 +44,64 @@ pub(super) struct StartupRow {
 // Timeout settings follow file positions, even when the router filters the catalog.
 pub(super) fn startup_ids(config: &Config) -> BTreeMap<String, StartupRow> {
     let declarations = &config.sections.deployment_construction.deployments;
-    config
-        .model_list
-        .iter()
-        .zip(generated_ids(config).iter())
-        .enumerate()
-        .filter_map(|(index, (row, generated))| {
-            let id = row.model_info.id.as_ref().or(generated.as_ref())?;
-            let db_model = declarations
-                .get(index)
-                .is_some_and(|entry| entry.db_model == Some(true));
-            let params = litellm_params(&chat_params(config, index)?).ok()?;
-            catalog::row_key((id, db_model), &row.model_name, &params)
-                .map(|key| (key, StartupRow { index }))
-        })
-        .collect()
+    let mut ids = BTreeMap::new();
+    let fallback_ids = generated_ids(config);
+    let rows = config.model_list.iter().zip(fallback_ids.iter());
+    for (index, (row, generated)) in rows.enumerate() {
+        let identity = row.model_info.id.as_ref().or(generated.as_ref());
+        let db_model = declarations.get(index).and_then(|entry| entry.db_model) == Some(true);
+        let (Some(id), Some(loaded)) = (identity, chat_params(config, index)) else {
+            continue;
+        };
+        // The router reads the PTU flag only once built, so a reservation keeps both fingerprints and takes no other row's.
+        let priced = ptu_priced(config, index, &loaded);
+        let reserved = priced.is_some();
+        let group = &row.model_name;
+        for raw in [Some(loaded), priced].into_iter().flatten() {
+            let params = litellm_params(&raw).ok();
+            let hashed = params.and_then(|found| catalog::row_key((id, db_model), group, &found));
+            if let Some(key) = hashed.filter(|taken| !reserved || !ids.contains_key(taken)) {
+                ids.insert(key, StartupRow { index });
+            }
+        }
+    }
+    ids
+}
+
+// _create_deployment merges an enabled file reservation's zeroed rates, written as the float 0.0, before LiteLLM_Params.
+fn ptu_priced(config: &Config, index: usize, loaded: &JsonObject) -> Option<JsonObject> {
+    let sections = &config.sections;
+    let listed = sections.deployment_construction.deployments.get(index);
+    let declared = listed.filter(|entry| entry.db_model != Some(true))?;
+    let owner = sections.model_info_v1.deployments.get(index)?;
+    let team = owner.team_id.clone().map(Scalar::Text);
+    let count = Scalar::Number(Number::from(declared.ptu_count?));
+    let hourly = declared.cost_per_ptu_per_hour?;
+    let cost = Scalar::Number(hourly.to_string().parse().ok()?);
+    let instant = |at: DateTime<Utc>| PtuInstantSource::DateTime(at.fixed_offset());
+    let terms = PtuModelInfo {
+        ptu_count: Some(&count),
+        cost_per_ptu_per_hour: Some(&cost),
+        team_id: team.as_ref(),
+        ptu_effective_from: declared.ptu_effective_from.map(instant),
+        ptu_effective_to: declared.ptu_effective_to.map(instant),
+    };
+    let mut pricing = zeroed_ptu_pricing(&terms, &loaded.keys().cloned().collect(), true)?;
+    for zero in pricing.entries.values_mut() {
+        match zero {
+            PtuZero::Rate(rate) => rate.rescale(1),
+            PtuZero::EmptyTiers => {}
+            PtuZero::SearchContext(table) => table
+                .search_context_size_low
+                .iter_mut()
+                .chain(&mut table.search_context_size_medium)
+                .chain(&mut table.search_context_size_high)
+                .for_each(|rate| rate.rescale(1)),
+        }
+    }
+    let mut priced = loaded.clone();
+    write_ptu_pricing(&pricing, &mut priced).ok()?;
+    Some(priced)
 }
 
 // A live database row can replace a file row, but a file row can itself declare db_model.
