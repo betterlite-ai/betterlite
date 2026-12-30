@@ -157,7 +157,7 @@ impl ProxyCallback for Filter {
         mut model_names: Vec<String>,
     ) -> Result<Vec<String>, ProxyHookError> {
         assert!(user_api_key_has_admin_view(auth));
-        assert_eq!(model_names, ["gpt-4o", "private", "nickname"]);
+        assert_eq!(model_names, ["nickname", "gpt-4o", "private"]);
         match self {
             Self::HidePrivate => {
                 model_names.retain(|name| name != "private");

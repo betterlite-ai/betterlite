@@ -6,10 +6,364 @@ use betterlite_config::sections::mock_response::{
     MockChatChoice, MockChatMessage, MockChatObject, MockFunctionCall, MockResponse, MockToolCall,
     MockUsage, UsageDefaults,
 };
+use betterlite_logging::fields::usage::parse::usage_from_mapping;
+use betterlite_models::billed_tokens::BilledTokenError;
+use betterlite_models::cost_usage::CostUsage;
+use betterlite_models::price_lookup::PriceRecord;
+use betterlite_models::source::CatalogStore;
+use betterlite_models::tiered_pricing::Scalar;
+use betterlite_models::token_cost::error::TokenCostError;
+use betterlite_models::token_cost::prompt_overlap::PromptExtras;
 use betterlite_openai::chat::response::ChatUsage;
+use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
+use betterlite_streaming::provider_chunk_decode::wrapper::{StreamSetup, StreamWrapper};
+use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
+use betterlite_streaming::stream_chunk_shaping::records::{JsonObject, StreamChunk};
+use betterlite_streaming::stream_usage_assembly::wire::Usage;
+use betterlite_tokenizer::count::request::Message;
 use rstest::rstest;
+use rust_decimal::Decimal;
+use uuid::Uuid;
 
-use super::{DEFAULT_CONTENT, MAX_MOCK_CHOICES, response};
+use super::{DEFAULT_CONTENT, MAX_MOCK_CHOICES, assembled_usage, response, stream_cost};
+use crate::cost::call_price::usage::UsageView;
+use crate::cost::completion::usage::pricing::pricing_usage;
+
+fn reported_usage(usage: &Usage) -> UsageView {
+    let fields = serde_json::from_value(serde_json::to_value(usage).unwrap()).unwrap();
+    let logged = usage_from_mapping(&fields).unwrap();
+    UsageView {
+        cost: CostUsage::from(&pricing_usage(&logged).unwrap()),
+        extras: PromptExtras::default(),
+    }
+}
+
+fn catalog_cost(
+    first: &StreamChunk,
+    usage: &Usage,
+    catalog: &CatalogStore,
+    tier: Option<&str>,
+) -> Result<Decimal, BilledTokenError> {
+    stream_cost(
+        first,
+        &reported_usage(usage),
+        catalog,
+        (tier, PriceRecord::new(), None),
+    )
+    .map(|(amount, _)| amount)
+}
+
+#[rstest]
+#[case::estimated("null", 2, 7, 15)]
+#[case::reported(
+    r#"{"prompt_tokens":8,"completion_tokens":9,"total_tokens":17}"#,
+    4,
+    9,
+    17
+)]
+fn supplied_reasoning_uses_default_encoding(
+    #[case] reported: &str,
+    #[case] text: i64,
+    #[case] completion: i64,
+    #[case] total: i64,
+) {
+    let chunks: Vec<StreamChunk> = serde_json::from_str(&format!(
+        r#"[{{"model":"gpt-4o","choices":[{{"delta":{{
+            "reasoning_content":"\u4f60\u597d\u4e16\u754c","content":"\u4f60\u597d\u4e16\u754c"
+        }}}}],"usage":{reported}}}]"#,
+    ))
+    .unwrap();
+    let catalog = CatalogStore::bundled();
+    let usage = assembled_usage(&chunks, (&[], Some(8)), &catalog.load()).unwrap();
+    let details = usage.completion_tokens_details.unwrap();
+    assert_eq!(details.reasoning_tokens, Some(5));
+    assert_eq!(details.text_tokens, Some(text));
+    assert_eq!(usage.completion_tokens, completion);
+    assert_eq!(usage.total_tokens, total);
+}
+
+#[test]
+fn supplied_usage_counts_the_delta_with_reserved_input() {
+    let chunks: Vec<StreamChunk> = serde_json::from_str(
+        r#"[{"id":"sample","model":"gpt-4o","choices":[{"index":0,
+             "delta":{"role":"assistant","content":"litellm.RateLimitError"}}]}]"#,
+    )
+    .unwrap();
+    let messages: Vec<Message> =
+        serde_json::from_str(r#"[{"role":"user","content":"hi"}]"#).unwrap();
+    let catalog = CatalogStore::bundled();
+    let usage = assembled_usage(&chunks, (&messages, Some(42)), &catalog.load()).unwrap();
+    assert_eq!(usage.prompt_tokens, 42);
+    assert_eq!(usage.completion_tokens, 7);
+    assert_eq!(usage.total_tokens, 49);
+    assert_eq!(
+        catalog_cost(&chunks[0], &usage, &catalog, None).unwrap(),
+        Decimal::new(175, 6)
+    );
+}
+
+#[rstest]
+#[case::threshold("gpt-5.4", "default", 272_000, 0, Decimal::new(680_015, 6))]
+#[case::crossed("gpt-5.4", "default", 272_001, 0, Decimal::new(13_600_275, 7))]
+#[case::above("gpt-5.4", "default", 300_000, 0, Decimal::new(15_000_225, 7))]
+#[case::cached("gpt-5.4", "default", 300_000, 100_000, Decimal::new(10_500_225, 7))]
+#[case::flex("gpt-5", "flex", 8, 0, Decimal::new(1, 5))]
+#[case::priority("gpt-4o", "priority", 100, 80, Decimal::new(272, 6))]
+#[case::standard("gpt-4o", "default", 100, 80, Decimal::new(16, 5))]
+fn supplied_mock_uses_catalog_pricing(
+    #[case] model: &str,
+    #[case] service: &str,
+    #[case] prompt: i64,
+    #[case] cached: i64,
+    #[case] expected: Decimal,
+) {
+    let catalog = CatalogStore::bundled();
+    let first: StreamChunk = serde_json::from_str(&format!(
+        r#"{{"model":"{model}","service_tier":"{service}"}}"#
+    ))
+    .unwrap();
+    let usage = serde_json::from_str(&format!(
+        r#"{{
+        "prompt_tokens":{prompt},"completion_tokens":1,
+        "prompt_tokens_details":{{"cached_tokens":{cached}}}
+    }}"#
+    ))
+    .unwrap();
+    assert_eq!(
+        catalog_cost(&first, &usage, &catalog, None).unwrap(),
+        expected
+    );
+}
+
+#[rstest]
+#[case::qualified(
+    r#"{"model":"mistral-small-latest","hidden_params":{"custom_llm_provider":"mistral"}}"#,
+    None,
+    Decimal::new(156, 7)
+)]
+#[case::tiered(
+    r#"{"model":"qwen-flash","hidden_params":{"custom_llm_provider":"dashscope"}}"#,
+    None,
+    Decimal::new(54, 7)
+)]
+#[case::requested(
+    r#"{"model":"gpt-4o","hidden_params":{"custom_llm_provider":"openai"}}"#,
+    Some("priority"),
+    Decimal::new(442, 6)
+)]
+#[case::cheaper(
+    r#"{"model":"gpt-4o","hidden_params":{
+        "custom_llm_provider":"openai","provider_response_model":"gpt-4o-mini"
+    }}"#,
+    None,
+    Decimal::new(156, 7)
+)]
+#[case::unknown(
+    r#"{"model":"gpt-4o","hidden_params":{
+        "custom_llm_provider":"openai","provider_response_model":"custom"
+    }}"#,
+    None,
+    Decimal::new(26, 5)
+)]
+#[case::off_peak(
+    r#"{"model":"deepseek/deepseek-flash","created":3599}"#,
+    None,
+    Decimal::new(156, 7)
+)]
+#[case::peak(
+    r#"{"model":"deepseek/deepseek-flash","created":3600}"#,
+    None,
+    Decimal::new(312, 7)
+)]
+#[case::regional(
+    r#"{"model":"us-east-1/openai.gpt-oss-120b","hidden_params":{"custom_llm_provider":"bedrock_mantle"}}"#,
+    None,
+    Decimal::new(156, 7)
+)]
+fn requested_provider_and_tier(
+    #[case] chunk: &str,
+    #[case] tier: Option<&str>,
+    #[case] expected: Decimal,
+) {
+    let catalog = CatalogStore::bundled();
+    let first = serde_json::from_str(chunk).unwrap();
+    let usage = serde_json::from_str(r#"{"prompt_tokens":100,"completion_tokens":1}"#).unwrap();
+    assert_eq!(
+        catalog_cost(&first, &usage, &catalog, tier).unwrap(),
+        expected
+    );
+}
+
+const QWEN_PLUS: &str = "dashscope/qwen-plus-2025-07-14";
+
+#[rstest]
+#[case::reported(QWEN_PLUS, 2, r#""reasoning_tokens":8"#, Decimal::new(744, 7))]
+#[case::inferred(QWEN_PLUS, 0, r#""reasoning_tokens":8"#, Decimal::new(744, 7))]
+#[case::nested(QWEN_PLUS, 10, r#""reasoning_tokens":8"#, Decimal::new(744, 7))]
+#[case::partial(QWEN_PLUS, 1, r#""reasoning_tokens":8"#, Decimal::new(732, 7))]
+#[case::audio("gpt-4o", 2, r#""audio_tokens":8"#, Decimal::new(35, 5))]
+#[case::audio_rate("gpt-audio", 2, r#""audio_tokens":8"#, Decimal::new(782, 6))]
+#[case::visual(
+    "gpt-4o",
+    2,
+    r#""image_tokens":3,"video_tokens":5"#,
+    Decimal::new(35, 5)
+)]
+fn supplied_mixed_output_costs(
+    #[case] model: &str,
+    #[case] text: i64,
+    #[case] details: &str,
+    #[case] expected: Decimal,
+) {
+    let first = serde_json::from_str(&format!(r#"{{"model":"{model}"}}"#)).unwrap();
+    let usage = serde_json::from_str(&format!(
+        r#"{{"prompt_tokens":100,"completion_tokens":10,"total_tokens":110,
+            "completion_tokens_details":{{"text_tokens":{text},{details}}}}}"#,
+    ))
+    .unwrap();
+    let catalog = CatalogStore::bundled();
+    let price = catalog_cost(&first, &usage, &catalog, None).unwrap();
+    assert_eq!(price, expected);
+}
+
+#[test]
+fn zero_token_subtotal_survives_for_tool_billing() {
+    let chunks: Vec<StreamChunk> = serde_json::from_str(
+        r#"[{"id":"sample","model":"codestral/codestral-latest",
+            "choices":[{"index":0,"delta":{"content":"hi"}}]}]"#,
+    )
+    .unwrap();
+    let catalog = CatalogStore::bundled();
+    let usage = assembled_usage(&chunks, (&[], Some(8)), &catalog.load()).unwrap();
+    assert_eq!(usage.prompt_tokens, 8);
+    assert_eq!(
+        catalog_cost(&chunks[0], &usage, &catalog, None).unwrap(),
+        Decimal::ZERO
+    );
+}
+
+#[rstest]
+#[case::input("input_cost_per_second")]
+#[case::output("output_cost_per_second")]
+#[case::both("cost_per_second")]
+fn timed_registration_applies_custom_token_costs(#[case] time_key: &str) {
+    let first = serde_json::from_str(r#"{"model":"gpt-4o"}"#).unwrap();
+    let usage = serde_json::from_str(r#"{"prompt_tokens":8,"completion_tokens":1}"#).unwrap();
+    let rates = serde_json::from_str(&format!(
+        r#"{{"input_cost_per_token":0.1,"{time_key}":0.5}}"#,
+    ))
+    .unwrap();
+    let (price, _) = stream_cost(
+        &first,
+        &reported_usage(&usage),
+        &CatalogStore::bundled(),
+        (None, rates, None),
+    )
+    .unwrap();
+    assert_eq!(price, Decimal::new(80_001, 5));
+}
+
+#[test]
+fn supplied_model_selects_the_provider_price_entry() {
+    let first = serde_json::from_str(
+        r#"{"model":"claude-sonnet-4-5","hidden_params":{
+            "custom_llm_provider":"anthropic","provider_response_model":"claude-sonnet-4-6"
+        }}"#,
+    )
+    .unwrap();
+    let usage = serde_json::from_str(r#"{"prompt_tokens":100,"completion_tokens":1}"#).unwrap();
+    let (subtotal, prices) = stream_cost(
+        &first,
+        &reported_usage(&usage),
+        &CatalogStore::bundled(),
+        (None, PriceRecord::new(), None),
+    )
+    .unwrap();
+    assert_eq!(subtotal, Decimal::new(315, 6));
+    assert!(matches!(prices.get("key"), Some(Scalar::Text(key)) if key == "claude-sonnet-4-6"));
+}
+
+#[rstest]
+#[case::no_rates("{}", Decimal::new(18, 7))]
+#[case::partial(r#"{"input_cost_per_token":0.1}"#, Decimal::new(3, 5))]
+#[case::complete(
+    r#"{"input_cost_per_token":0.1,"output_cost_per_token":0.2}"#,
+    Decimal::ONE
+)]
+fn request_rates_select_the_requested_model(#[case] rates: &str, #[case] expected: Decimal) {
+    let first = serde_json::from_str(
+        r#"{"model":"gpt-4o","hidden_params":{"custom_llm_provider":"openai","provider_response_model":"gpt-4o-mini"}}"#,
+    )
+    .unwrap();
+    let usage = serde_json::from_str(r#"{"prompt_tokens":8,"completion_tokens":1}"#).unwrap();
+    let record = serde_json::from_str(rates).unwrap();
+    let (price, _) = stream_cost(
+        &first,
+        &reported_usage(&usage),
+        &CatalogStore::bundled(),
+        (None, record, None),
+    )
+    .unwrap();
+    assert_eq!(price, expected);
+}
+
+#[test]
+fn supplied_cost_retains_token_overflow() {
+    let catalog = CatalogStore::bundled();
+    let first = serde_json::from_str(r#"{"model":"gpt-4o"}"#).unwrap();
+    let usage = serde_json::from_str(
+        r#"{
+        "prompt_tokens":9223372036854775807,"prompt_tokens_details":{"cached_tokens":-1}
+    }"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        catalog_cost(&first, &usage, &catalog, None),
+        Err(BilledTokenError::TokenCost(TokenCostError::Overflow))
+    ));
+}
+
+#[test]
+fn supplied_delta_bypasses_text_errors() {
+    let input = serde_json::from_str(r#"{
+        "id":"given","model":"custom","object":"chat.completion.chunk",
+        "system_fingerprint":"fp","created":2,"usage":{"prompt_tokens":2},
+        "choices":[{"index":3,"delta":{"content":"litellm.RateLimitError"},"finish_reason":"length"}]
+    }"#).unwrap();
+    let mut wrapper = StreamWrapper::new(
+        "openai",
+        StreamSetup {
+            model: String::from("gpt-4o"),
+            stream_options: None,
+            merge_reasoning_in_choices: false,
+            is_function_call: false,
+            base_hidden_params: JsonObject::new(),
+            repeated_chunk_limit: 1,
+            now: system_instant,
+            next_id: Uuid::new_v4,
+        },
+    );
+    wrapper.shaper.created = Some(21);
+    let supplied = ProviderChunk::Json(Box::new(input));
+    let chunk = wrapper.push(&supplied).unwrap().unwrap();
+    assert_eq!(chunk.id, "given");
+    assert_eq!(chunk.model, "gpt-4o");
+    let usage = wrapper.shaper.chunks[0].usage.as_ref().unwrap();
+    assert_eq!(usage.prompt_tokens, 2);
+    assert_eq!(chunk.created, 21);
+    assert_eq!(chunk.choices.len(), 1);
+    let choice = &chunk.choices[0];
+    assert_eq!(choice.index, 3);
+    assert_eq!(choice.delta.role.as_deref(), Some("assistant"));
+    assert_eq!(
+        choice.delta.content.as_deref(),
+        Some("litellm.RateLimitError")
+    );
+    assert_eq!(choice.finish_reason, None);
+    let finish = wrapper.finish().unwrap().unwrap();
+    assert_eq!(finish.system_fingerprint.as_deref(), Some("fp"));
+    assert_eq!(finish.choices[0].finish_reason.as_deref(), Some("length"));
+}
 
 fn defaults() -> UsageDefaults {
     UsageDefaults {
@@ -361,7 +715,7 @@ fn tool_calls_fill_litellm_defaults() {
     assert_eq!(attached[0].kind, "function");
     assert_eq!(attached[0].function.name.as_deref(), Some("lookup"));
     assert_eq!(attached[0].function.arguments, r#"{"a":1}"#);
-    uuid::Uuid::parse_str(&attached[0].id).expect("generated id");
+    Uuid::parse_str(&attached[0].id).expect("generated id");
 }
 
 #[rstest]

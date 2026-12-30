@@ -7,13 +7,12 @@ use super::{
     error::{provider_status, status},
     fields::{opt_text, reject_remaining},
 };
-use super::{Auth, Exchange, Identity, IdentityError, resolve_httpx};
+use super::{Auth, Identity, IdentityError};
 use crate::completion::ports::TokioSleeper;
 use crate::embeddings::error::CallFailure;
 use crate::embeddings::session::header_map;
 use crate::images::session::SilentImageLogger;
 use async_trait::async_trait;
-use betterlite_config::proxy::ProxyRoute;
 use betterlite_core::operation::image_generation::{
     ImageGenerationCall, ImageGenerationResult, ImageRouteFailure,
 };
@@ -34,7 +33,6 @@ use betterlite_openai::image_generation::transport::ImageGenerationTransport;
 use betterlite_openai::moderation_execution::{self, ModerationError};
 use betterlite_openai::moderation_request::ModerationRequest;
 use betterlite_openai::moderation_response::ModerationResponse;
-use betterlite_openai::workload_identity::exchange::TOKEN_EXCHANGE_URL;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::completion_call::ports::Sleeper;
@@ -211,6 +209,20 @@ impl ImageTransport<'_> {
     }
 }
 
+pub(in crate::router_call::endpoints) trait Exchange:
+    Send + Sync
+{
+    fn dispatch(
+        &self,
+        client: &ProxiedClient,
+        request: OutboundRequest,
+    ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send;
+
+    fn message(url: Url, error: &IdentityError) -> String;
+}
+
+pub(in crate::router_call::endpoints) struct SdkExchange;
+
 // The shared moderation executor would add a model the caller omitted.
 pub(in crate::router_call::endpoints) async fn model_free<T>(
     calls: &Calls<T>,
@@ -252,7 +264,7 @@ where
             backoff = backoff.saturating_mul(2).min(Duration::from_secs(8));
             continue;
         }
-        return client::finish(result, &deployment.litellm_model, state, url);
+        return client::finish::<T>(result, &deployment.litellm_model, state, url);
     }
     Err(argument("DEFAULT_MAX_RETRIES", "a nonnegative integer"))
 }
@@ -266,11 +278,6 @@ where
     T: Exchange,
 {
     if let Some(identity) = auth {
-        let exchange = Url::parse(TOKEN_EXCHANGE_URL).map_err(Invalid)?;
-        let policy = resolve_httpx(&state.environment);
-        if !matches!(policy.route(&exchange), None | Some(ProxyRoute::Forward(_))) {
-            return Err(argument("proxy", "a supported HTTP proxy URL"));
-        }
         let token = match identity.get_token().await {
             Ok(token) => token,
             Err(error) => return Ok(Err(error)),
@@ -284,5 +291,9 @@ where
         request.headers.insert(AUTHORIZATION, field);
     }
     let response = request.send_with_redirect_cookies(&state.executor.client, 0x0200_0000);
-    Ok(response.await.map_err(IdentityError::Transport))
+    // A provider proxy rejection is separate from failure to build the exchange client.
+    match response.await {
+        Err(error @ TransportError::Rejected(_)) => Err(transport(error)),
+        result => Ok(result.map_err(IdentityError::Transport)),
+    }
 }

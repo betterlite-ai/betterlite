@@ -1,6 +1,6 @@
 from typing import Final
 
-from pydantic import JsonValue, TypeAdapter
+from pydantic import ConfigDict, JsonValue, TypeAdapter, with_config
 from typing_extensions import NotRequired, TypedDict
 
 from betterlite.types.utils import ServerToolUse
@@ -42,7 +42,12 @@ class WireUsage(TypedDict):
     completion_tokens_details: NotRequired[dict[str, JsonValue] | None]
 
 
+@with_config(ConfigDict(extra="allow"))
 class WireResponse(TypedDict):
+    object: NotRequired[str | None]
+
+
+class WireChat(TypedDict):
     id: str
     created: int
     model: str
@@ -54,6 +59,7 @@ class WireResponse(TypedDict):
     moderation: NotRequired[JsonValue]
 
 
+@with_config(ConfigDict(extra="allow"))
 class WireDelta(TypedDict):
     content: NotRequired[JsonValue]
     role: NotRequired[str | None]
@@ -67,6 +73,7 @@ class WireDelta(TypedDict):
     provider_specific_fields: NotRequired[dict[str, JsonValue] | None]
 
 
+@with_config(ConfigDict(extra="allow"))
 class WireStreamChoice(TypedDict):
     index: int
     delta: WireDelta
@@ -74,6 +81,7 @@ class WireStreamChoice(TypedDict):
     logprobs: NotRequired[JsonValue]
 
 
+@with_config(ConfigDict(extra="allow"))
 class WireChunk(TypedDict):
     id: str
     created: int
@@ -88,4 +96,5 @@ class WireChunk(TypedDict):
 
 
 RESPONSE: Final[TypeAdapter[WireResponse]] = TypeAdapter(WireResponse)
+CHAT: Final[TypeAdapter[WireChat]] = TypeAdapter(WireChat)
 CHUNK: Final[TypeAdapter[WireChunk]] = TypeAdapter(WireChunk)

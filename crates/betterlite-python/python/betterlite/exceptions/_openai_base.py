@@ -7,6 +7,14 @@ class OpenAIError(Exception):
     pass
 
 
+class SubjectTokenProviderError(OpenAIError):
+    response: Response | None
+
+    def __init__(self, message: str, *, response: Response | None = None) -> None:
+        super().__init__(message)
+        self.response = response
+
+
 class APIError(OpenAIError):
     message: str
     request: Request | None
@@ -71,6 +79,23 @@ class APIConnectionError(APIError):
 class APITimeoutError(APIConnectionError):
     def __init__(self, request: Request) -> None:
         super().__init__(message="Request timed out.", request=request)
+
+
+def moderation_error(kind: str, message: str | None, body: JsonValue) -> Exception | None:
+    if kind == "AuthenticationError":
+        return OpenAIError("Missing credentials for moderation")
+    if message is None:
+        return None
+    match body:
+        case {"type": "TypeError"}:
+            return TypeError(message)
+        case {"type": "SubjectTokenProviderError"}:
+            return SubjectTokenProviderError(message)
+        case list() | dict() | bool() | float() | str() | int() | None:
+            if kind in {"Timeout", "APIConnectionError"}:
+                exception = APITimeoutError if kind == "Timeout" else APIConnectionError
+                return exception(request=Request("POST", message))
+            return None
 
 
 class BadRequestError(APIStatusError):
