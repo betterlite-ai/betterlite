@@ -71,7 +71,10 @@ fn billed_entries(
         if let Some(Json::Object(info)) = kwargs.get("model_info") {
             deployment.extend(build_custom_pricing_entry(provider, info, None));
         }
-        request.extend(deployment.clone());
+        // the call's own rates are registered over the deployment's, so they win a shared key
+        for (key, value) in &deployment {
+            request.entry(key.clone()).or_insert_with(|| value.clone());
+        }
         let custom = request.keys().any(|key| key != "litellm_provider");
         deployment.extend(pricing.registered_pricing(&id));
         let rated = |name: &str| name.contains("cost_per") && name.contains("token");

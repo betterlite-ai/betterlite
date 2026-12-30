@@ -78,8 +78,7 @@ async fn target_stream_call_returns_the_chat_stream() {
         panic!("the stream holds its chunks");
     };
     assert_eq!(chunks.len(), 2);
-    let second = dig(&chunks[1], &["choices"]);
-    assert!(second.is_some(), "the second chunk is the provider's");
+    assert!(dig(&chunks[1], &["choices"]).is_some());
     assert!(harness.chat.seen()[0].stream);
 }
 #[tokio::test]
@@ -529,6 +528,7 @@ const TIER: &str = r#""tiered_pricing":[{"range":[0,100],"input_cost_per_token":
 #[case::router_retained(&[PAIR, EAST], &[EAST, r#""model_info":{"input_cost_per_token":0.2}"#], 56, 1)]
 #[case::unpriced_deployment(&[PAIR], &[EAST, r#""model_info":{"search_context_cost_per_query":{"search_context_size_medium":0.5}}"#], 56, 1)]
 #[case::deployment_tier(&[], &[EAST, r#""model_info":{"tiered_pricing":[{"range":[0,100],"input_cost_per_token":0.5,"output_cost_per_token":0.7}]}"#], 259, 1)]
+#[case::request_over_deployment(&[], &[PAIR, EAST, r#""model_info":{"input_cost_per_token":0.5}"#], 56, 1)]
 #[case::deployment_input(&[], &[EAST, r#""model_info":{"input_cost_per_token":0.1}"#], 42, 1)]
 #[case::deployment_output(&[], &[EAST, r#""model_info":{"output_cost_per_token":0.2}"#], 14, 1)]
 #[case::open_tier(&[], &[EAST, r#""model_info":{"tiered_pricing":[{"range":[0,100],"input_cost_per_token":0.5}]}"#], 2_100_007, 5)]
