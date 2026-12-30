@@ -57,7 +57,6 @@ class _Attributes(AliasSettings):
 class _Span(Protocol):
     def is_recording(self) -> bool: ...
 
-
 _STRATEGY, _ARGS, _GROUPS = "routing_strategy", "routing_strategy_args", "routing_groups"
 _Value: TypeAlias = InitValue | models.RoutingStrategy
 _View = dict[str, JsonValue | models.RoutingStrategy | RetryPolicy | dict[str, RetryPolicy]]
@@ -182,6 +181,11 @@ class RouterCatalog(RouterDeployments):
         elif name == "context_window_fallbacks":
             context = cfg.context_window_fallbacks
             self.context_window_fallbacks = settings.Omitted() if context is None else context
+
+    def add_deployment(self, deployment: Deployment) -> Deployment | None:
+        with native_errors():
+            payload = deployment.model_dump_json(exclude_none=True)
+            return self._edited(self._catalog.add_deployment(payload), deployment)
 
     def delete_deployment(self, id: str) -> Deployment | None:  # noqa: A002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10183
         with native_errors():
