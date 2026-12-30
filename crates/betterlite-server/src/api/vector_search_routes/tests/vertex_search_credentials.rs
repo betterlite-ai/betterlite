@@ -2,11 +2,12 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode, header::CONTENT_TYPE};
 use axum::routing::post as post_route;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
@@ -22,7 +23,7 @@ use super::{SEARCH, assert_error, finish, gateway, post, send, state_for};
 use crate::api::batch_create_route::tests::{assert_issuer, vertex_account};
 use crate::api::vector_file_routes::processing::ProcessorSettings;
 use crate::api::vector_search_routes::{Routes, handle};
-use crate::api::vector_store_routes::validate_destination;
+use crate::api::vector_store_routes::{inline_account, validate_destination};
 
 const RAG: &str = "vertex_ai/rag_api";
 const DISCOVERY: &str = "vertex_ai/search_api";
@@ -375,4 +376,81 @@ async fn unknown_named_field_rejected() {
     assert!(error.to_string().contains("vertex_unknown"));
     assert!(!error.to_string().contains("secret"));
     assert!(matches!(finish(server).await, Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
+async fn form_cannot_bypass_opt_in() {
+    let (server, settings) = store(RAG, "", "");
+    let app = gateway(&settings, defaults());
+    let account = vertex_account("unapproved");
+    let body = format!(r#"{{"query":"notes","vertex_credentials":{account}}}"#);
+    let mut request = post(SEARCH, &body);
+    request.headers_mut().insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("multipart/form-data; boundary=missing"),
+    );
+    let (_, error) = send(&app, request, StatusCode::UNAUTHORIZED).await;
+    assert!(error.to_string().contains("vertex_credentials"));
+    assert!(matches!(finish(server).await, Err(FixtureError::NoRequest)));
+}
+
+#[rstest]
+#[case::rag(RAG, r#""extra_body":{"vertex_ai_credentials":"secret.json"}"#)]
+#[case::discovery(DISCOVERY, r#""extra_body":{"vertex_ai_credentials":"secret.json"}"#)]
+#[case::metadata(RAG, r#""metadata":"{\"vertex_ai_credentials\":\"secret.json\"}""#)]
+#[case::nested(
+    DISCOVERY,
+    r#""litellm_params":{"metadata":{"vertex_ai_credentials":false}}"#
+)]
+#[case::fallback(
+    RAG,
+    r#""fallbacks":[{"model":"other","vertex_ai_credentials":"secret"}]"#
+)]
+#[case::tree(RAG, r#""metadata[vertex_ai_credentials][file]":"secret""#)]
+#[case::brackets(DISCOVERY, r#""litellm_metadata[vertex_ai_credentials]":"secret""#)]
+#[tokio::test]
+async fn nested_source_is_rejected(#[case] provider: &str, #[case] fields: &str) {
+    let (server, settings) = store(provider, "", "");
+    let app = gateway(&format!("{ALLOW}{settings}"), defaults());
+    let body = format!(r#"{{"query":"notes",{fields}}}"#);
+    let (_, error) = send(&app, post(SEARCH, &body), StatusCode::BAD_REQUEST).await;
+    assert!(error.to_string().contains("vertex_ai_credentials"));
+    assert!(!error.to_string().contains("secret"));
+    assert!(matches!(finish(server).await, Err(FixtureError::NoRequest)));
+}
+
+#[rstest]
+#[case::create("/v1/vector_stores", "vertex_credentials")]
+#[case::update("/v1/vector_stores/vs_a", "vertex_ai_credentials")]
+#[tokio::test]
+async fn writes_refuse_caller_accounts(#[case] path: &str, #[case] field: &str) {
+    let (server, settings) = store(RAG, "", "");
+    let app = gateway(&format!("{ALLOW}{settings}"), defaults());
+    let account = vertex_account("writer");
+    let body =
+        format!(r#"{{"name":"notes","custom_llm_provider":"vertex_ai","{field}":{account}}}"#);
+    let (_, error) = send(&app, post(path, &body), StatusCode::BAD_REQUEST).await;
+    assert!(error.to_string().contains(field));
+    assert!(matches!(finish(server).await, Err(FixtureError::NoRequest)));
+}
+
+#[rstest]
+fn replays_the_vertex_account_corpus(#[files("fuzz/corpus/vertex_account/*")] path: PathBuf) {
+    let bytes = fs::read(&path).unwrap();
+    assert_eq!(inline_account(&bytes), path.ends_with("valid.json"));
+}
+
+#[tokio::test]
+async fn nested_inline_is_checked() {
+    let (server, settings) = store(RAG, "", "");
+    let app = gateway(&format!("{ALLOW}{settings}"), defaults());
+    let account = vertex_account("nested");
+    let payload = format!(r#"{{"query":"notes","metadata":{{"vertex_credentials":{account}}}}}"#);
+    let _answer = send(&app, post(SEARCH, &payload), StatusCode::OK).await;
+    dispatched(
+        server,
+        "default",
+        Some("default-project/locations/us-east1"),
+    )
+    .await;
 }

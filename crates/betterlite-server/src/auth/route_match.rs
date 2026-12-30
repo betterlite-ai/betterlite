@@ -31,6 +31,7 @@ mod models;
 mod operations;
 mod spend;
 mod tests;
+mod vector;
 
 // B1709's callback-ingest path: the route and this gate must admit exactly the same string
 pub(crate) const CALLBACK_LOGS_PATH: &str = "/v1/rust_control_plane/logs";
@@ -172,11 +173,16 @@ async fn vector_auth(mut request: Request, next: Next, path: &str, method: &str)
         return next.run(request).await;
     };
     let Some(master) = server.config.general_settings.master_key.clone() else {
-        return next.run(request).await;
+        return vector::checked(request, next, path, &server).await;
     };
-    let auth = authorize(server, Some(master), request, stage_failure_response);
+    let auth = authorize(
+        Arc::clone(&server),
+        Some(master),
+        request,
+        stage_failure_response,
+    );
     match Box::pin(auth).await {
-        Ok(authorized) => next.run(authorized).await,
+        Ok(authorized) => vector::checked(authorized, next, path, &server).await,
         Err(denial) => {
             let failure = denial.failure.as_deref();
             if matches!(failure, Some(StageFailure::AuthRequestPolicy(_))) {

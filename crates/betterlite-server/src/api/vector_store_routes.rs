@@ -18,6 +18,7 @@ use betterlite_config::sections::vertex_credential_sources::credential_source::{
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_body::{DecodedJson, RequestBodyError};
 use betterlite_core::api::vector_store_http_write::service::{ClientSource, WriteTransport};
+use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_server_base::request_body::decode_request_body;
 use rustls::pki_types::{PrivatePkcs8KeyDer, pem::PemObject as _};
@@ -30,6 +31,7 @@ use super::responses_read_routes::error::pre_call_failure;
 use super::vector_file_routes::failure::detail_response;
 use super::vector_management_read::query::QueryError;
 use super::vector_search_routes::{Routes, registry::Stores, search_id};
+use crate::key_persistence::json::decision_from;
 use crate::mcp::oauth_routes::body_failure;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::PreCallInput;
@@ -78,6 +80,12 @@ impl<'path> Operation<'path> {
             Self::Delete(id) => (id, RouteType::VectorStoreDelete, Object::new()),
             Self::Update(id) => {
                 let data = update(body).map_err(|error| Box::new(body_failure(&error)))?;
+                if let Some(field) = ACCOUNT_FIELDS
+                    .into_iter()
+                    .find(|field| data.contains_key(*field))
+                {
+                    return Err(Box::new(reserved_account(field)));
+                }
                 validate_destination(&data)?;
                 (id, RouteType::VectorStoreUpdate, data)
             }
@@ -171,6 +179,15 @@ impl Call<'_> {
     }
 }
 
+pub(crate) const ACCOUNT_FIELDS: [&str; 2] = ["vertex_credentials", "vertex_ai_credentials"];
+
+pub(crate) fn reserved_account(field: &str) -> Response {
+    detail_response(
+        400,
+        &format!("{field} is reserved for server configuration"),
+    )
+}
+
 pub(super) fn validate_destination(data: &Object) -> Result<(), Box<Response>> {
     // Validate both caller credentials before the trusted store overlay can hide either one.
     if let Some(field) = ["api_base", "base_url", "extra_headers", "mock_response"]
@@ -179,15 +196,13 @@ pub(super) fn validate_destination(data: &Object) -> Result<(), Box<Response>> {
         .chain(["vertex_location", "vertex_ai_location"])
         .find(|field| data.contains_key(*field))
         .or_else(|| {
-            ["vertex_credentials", "vertex_ai_credentials"]
-                .into_iter()
-                .find(|field| data.get(*field).is_some_and(|value| !inline_account(value)))
+            ACCOUNT_FIELDS.into_iter().find(|field| {
+                data.get(*field)
+                    .is_some_and(|value| !valid_account(&decision_from(value)))
+            })
         })
     {
-        return Err(Box::new(detail_response(
-            400,
-            &format!("{field} is reserved for server configuration"),
-        )));
+        return Err(Box::new(reserved_account(field)));
     }
     Ok(())
 }
@@ -202,21 +217,18 @@ struct CallerAccount {
     fields: BTreeMap<String, String>,
 }
 
-fn inline_account(value: &JsonValue) -> bool {
-    let encoded;
-    let bytes = match value {
-        JsonValue::String(text) => text.as_bytes(),
-        JsonValue::Object(fields) => {
-            let Ok(document) = serde_json::to_vec(fields) else {
-                return false;
-            };
-            encoded = document;
-            encoded.as_slice()
+pub(crate) fn valid_account(value: &Json) -> bool {
+    match value {
+        Json::Text(text) => inline_account(text.as_bytes()),
+        Json::Object(fields) => {
+            serde_json::to_vec(fields).is_ok_and(|bytes| inline_account(&bytes))
         }
-        JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Array(_) => {
-            return false;
-        }
-    };
+        Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) => false,
+    }
+}
+
+#[must_use]
+pub fn inline_account(bytes: &[u8]) -> bool {
     let Ok(CredentialSource::ServiceAccount(account)) = decode_vertex_credentials(bytes) else {
         return false;
     };
