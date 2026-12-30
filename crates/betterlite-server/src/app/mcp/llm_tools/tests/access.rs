@@ -1,4 +1,5 @@
 use super::super::listing::ListingError;
+use super::json;
 use super::{
     McpLlmTools, McpState, McpToolListing, ToolListingRequest, ToolsetCatalog, ToolsetLookup,
     ToolsetLookupRequest, UserAPIKeyAuth,
@@ -23,7 +24,6 @@ use betterlite_server_mcp::mcp::{
     ops_listing::error::OperationsError, ops_scoping::denial::Denial,
 };
 use rstest::rstest;
-use serde_json::json;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::task::{JoinSet, yield_now};
@@ -94,7 +94,7 @@ async fn responses_dispatch_denied(
         &state.shared.proxy_logging,
         Arc::<RecordingProxyHooks>::clone(&logged.hooks),
     );
-    let data = json!({"model":"mcp-model","input":"go","tools":[{"type":"mcp","server_label":name,"server_url":format!("litellm_proxy/mcp/{name}"),"require_approval":"never"}]});
+    let data = json!({"model":"mcp-model","input":"go","tools":[{"type":"mcp","server_label":name,"server_url":(format!("litellm_proxy/mcp/{name}")),"require_approval":"never"}]});
     let (status, body) = post_gateway(app, "/responses", &data).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     let response: super::JsonValue = serde_json::from_str(&body).unwrap();
@@ -177,7 +177,7 @@ fn typed_tool_failures() {
         ExecuteError::Http { status: 401 }
     ));
     assert_hook_failures();
-    let timeout = CallError::Timeout { seconds: 1.0 };
+    let timeout = CallError::Timeout { seconds: 1.0_f64 };
     assert!(matches!(
         dispatch_error(DispatchError::Call(timeout), &slot),
         ExecuteError::Http { status: 504 }

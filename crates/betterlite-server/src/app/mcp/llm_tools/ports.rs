@@ -59,14 +59,16 @@ impl<A> ToolsetPermissionSource for McpLlmTools<A> {
     type Error = UnionError;
     async fn resolve_toolset_permissions(
         &self,
-        ids: &[String],
+        toolset_ids: &[String],
     ) -> Result<BTreeMap<String, Vec<String>>, UnionError> {
         let area = self.area()?;
         let callers = area.identity.callers.as_ref().map_err(failed)?;
         let data = callers.sources.snapshot().await?;
         let models = data.models();
         let view = data.view(&models);
-        union(&view).resolve_toolset_permissions(ids, false).await
+        union(&view)
+            .resolve_toolset_permissions(toolset_ids, false)
+            .await
     }
 }
 #[async_trait]
@@ -81,25 +83,25 @@ where
     }
     async fn list_tools(
         &self,
-        input: &ToolListingRequest<'_, A>,
+        request: &ToolListingRequest<'_, A>,
     ) -> Result<Vec<McpTool>, ListingError> {
-        listing::list(self, input).await
+        listing::list(self, request).await
     }
     async fn allowed_servers(
         &self,
-        input: &AllowedServersRequest<'_, A>,
+        request: &AllowedServersRequest<'_, A>,
     ) -> Result<Vec<MCPServer>, ListingError> {
         let ports = self.services()?;
-        let key = listing::effective(&ports, self.key.as_deref(), input.permissions).await?;
-        let request = listing::request(&ports, key.as_ref(), input.servers);
-        let servers = (&ports).servers(&request).await;
+        let key = listing::effective(&ports, self.key.as_deref(), request.permissions).await?;
+        let scoped = listing::request(&ports, key.as_ref(), request.servers);
+        let servers = (&ports).servers(&scoped).await;
         servers.map_err(|error| ListingError::Operations(OperationsError::Scope(error)))
     }
     async fn lookup_toolset(
         &self,
-        input: &ToolsetLookupRequest<'_, A>,
+        request: &ToolsetLookupRequest<'_, A>,
     ) -> Result<ToolsetLookup, ListingError> {
-        let Some(row) = self.toolset_by_name_cached(input.name).await? else {
+        let Some(row) = self.toolset_by_name_cached(request.name).await? else {
             return Ok(ToolsetLookup::Missing);
         };
         let Some(key) = self.key.as_deref() else {
@@ -110,7 +112,7 @@ where
         let data = callers.sources.snapshot().await?;
         let models = data.models();
         let view = data.view(&models);
-        let grants = view.session().granted_toolset_ids(key).await;
+        let grants = Box::pin(view.session().granted_toolset_ids(key)).await;
         if user_api_key_has_admin_view(key) || grants.contains(&row.toolset_id) {
             Ok(ToolsetLookup::Found {
                 toolset_id: row.toolset_id,

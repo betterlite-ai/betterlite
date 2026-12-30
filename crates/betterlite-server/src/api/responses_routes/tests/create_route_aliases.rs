@@ -336,9 +336,9 @@ async fn invalid_discovery_input(
 
 #[tokio::test]
 async fn mcp_execution_identity() {
+    use crate::routes::chat::call_hooks::tests::json;
     use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
     use betterlite_core::api::responses_create::call::ResponsesCreateCall;
-    use serde_json::json;
 
     let mut provider = continuation_for("127.0.0.1:8000".parse().unwrap()).provider;
     let fields = serde_json::from_value(json!({

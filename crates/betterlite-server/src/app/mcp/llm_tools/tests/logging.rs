@@ -1,3 +1,4 @@
+use super::json;
 use super::{
     McpLlmTools, McpState, Record, RecordingProxyHooks, UserAPIKeyAuth, boot, caller,
     install_hooks_service, post_gateway, proxy_logging, shutdown,
@@ -25,7 +26,6 @@ use betterlite_server_guardrails::guardrails::callback_caps::errors::{
 use chrono::DateTime;
 use indexmap::IndexMap;
 use rstest::rstest;
-use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use tokio::task::JoinSet;
@@ -47,10 +47,10 @@ async fn callback_guardrail_details(#[case] status: u16, #[case] blocked_content
         status,
         blocked_content,
     };
-    let received = recorded_failure(|tools| {
+    let received = Box::pin(recorded_failure(|tools| {
         let cause = DispatchError::Call(CallError::Hook(original.clone()));
         dispatch_error(cause, &tools.rejection)
-    })
+    }))
     .await;
     assert_eq!(received, original);
 }
@@ -66,7 +66,10 @@ async fn callback_sensitive_route() {
         sticky_session_routing: true,
         detection_info: BTreeMap::from([("entity_type".to_owned(), json!("EMAIL"))]),
     }));
-    let callback = recorded_failure(|tools| capture(original.clone(), &tools.rejection)).await;
+    let callback = Box::pin(recorded_failure(|tools| {
+        capture(original.clone(), &tools.rejection)
+    }))
+    .await;
     assert_eq!(callback, original);
     assert!(
         matches!(rejected(callback), ExecuteError::Pii { guardrail, entity }
@@ -115,9 +118,9 @@ impl CallbackLogger for Capture {
                 spend.get("requested_mcp_servers").cloned(),
                 self.1.as_ref().map(|names| json!(names))
             );
-            assert_eq!(spend["allowed_server_count"], 1);
-            assert_eq!(spend["tool_count_total"], 1);
-            assert_eq!(spend["per_server_tool_counts"]["alpha"], 1);
+            assert_eq!(spend["allowed_server_count"], 1_u64);
+            assert_eq!(spend["tool_count_total"], 1_u64);
+            assert_eq!(spend["per_server_tool_counts"]["alpha"], 1_u64);
             assert_eq!(spend["per_server_list_outcomes"]["alpha"]["status"], "ok");
         }
         self.0.lock().unwrap().push(event.payload.call_type.clone());
@@ -185,8 +188,8 @@ async fn logged_tools(#[case] url: &str, #[case] requested: Option<Vec<String>>)
     attributed_call(&state, &data).await;
     {
         let requests = record.requests.lock().unwrap();
-        assert!(requests.last().unwrap().to_string().contains("rewritten"));
-    }
+        assert!(requests.last().unwrap().to_string().contains("rewritten"))
+    };
     shutdown(&state, &mut tasks).await;
     let events = capture.0.lock().unwrap();
     let count = |label: &str| {
@@ -207,7 +210,7 @@ async fn logged_tools(#[case] url: &str, #[case] requested: Option<Vec<String>>)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn logged_challenge(#[case] source: ExecuteError, #[case] status: u16) {
     let detail = source.to_string();
-    let failure = recorded_failure(|_| source).await;
+    let failure = Box::pin(recorded_failure(|_| source)).await;
     assert!(is_client_error(&failure));
     assert_eq!(failure, ProxyHookError::Http { status, detail });
 }
@@ -219,7 +222,7 @@ async fn start_call(tools: &McpLlmTools) -> (LogRequest, CallContext) {
         route: "/responses/mcp/call_tool",
         data: serde_json::from_value(json!({
             "model":"MCP: alpha-echo","call_type":"call_mcp_tool",
-            "litellm_call_id":tools.new_call_id(),"input":[{"role":"tool","content":"go"}]
+            "litellm_call_id":(tools.new_call_id()),"input":[{"role":"tool","content":"go"}]
         }))
         .unwrap(),
     };

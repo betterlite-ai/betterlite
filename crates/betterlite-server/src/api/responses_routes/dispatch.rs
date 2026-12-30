@@ -119,7 +119,7 @@ impl ResponsesCall for Pipeline {
             state: &mut logging,
             env: &env,
         };
-        let answered = self.provider.invoke(call, &mut log).await;
+        let answered = Box::pin(self.provider.invoke(call, &mut log)).await;
         // the route's exits log on this state after the call, a failed call's included
         *self.logging.lock().unwrap_or_else(PoisonError::into_inner) = Some(logging);
         answered.map_err(|error| self.error(&error))

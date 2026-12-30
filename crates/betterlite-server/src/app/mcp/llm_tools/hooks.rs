@@ -70,12 +70,10 @@ pub(super) fn dispatch_error(
                 status: raise_public(&source).status_code,
             }
         }
-        DispatchError::Precheck(check) => match check.denial() {
-            Some(denied) => Failure::Http {
-                status: denied.status,
-            },
-            None => transport(check),
-        },
+        DispatchError::Precheck(check) => check
+            .denial()
+            .map(|denied| denied.status)
+            .map_or_else(|| transport(check), |status| Failure::Http { status }),
         DispatchError::Call(CallError::Check(CheckError::Denied(denied))) => Failure::Http {
             status: denied.status,
         },

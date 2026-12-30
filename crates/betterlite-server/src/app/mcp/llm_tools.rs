@@ -9,7 +9,7 @@ mod tests;
 use super::rest::tools::{Ports, scan_settings};
 use super::state::McpState;
 use crate::api::mcp_rest_tools::ScanSettings;
-use crate::state::{ServerState, shared::Shared};
+use crate::state::ServerState;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::responses_mcp_execute::Settings;
 use betterlite_core::api::responses_mcp_discovery::records::DiscoverySettings;
@@ -25,7 +25,7 @@ use uuid::Uuid;
 // The SDK uses opaque JSON for discovery. Only the key captured at admission grants access.
 #[derive(Clone)]
 pub(crate) struct McpLlmTools<A = UserAPIKeyAuth> {
-    shared: Weak<Shared>,
+    lookup_area: Arc<dyn Fn() -> Option<Arc<McpState>> + Send + Sync>,
     servers: Arc<[MCPServer]>,
     pub(crate) execution: Settings,
     writer: Arc<GuardrailLogWriter>,
@@ -47,8 +47,9 @@ impl<A> McpLlmTools<A> {
             disable_user_agent_tags: false,
             extra_spend_tag_headers: Vec::new(),
         };
+        let shared = Arc::downgrade(&state.shared);
         Self {
-            shared: Arc::downgrade(&state.shared),
+            lookup_area: Arc::new(move || shared.upgrade()?.mcp_area.get().cloned()),
             servers: Arc::default(),
             execution: sections.responses_mcp_execute,
             writer: Arc::new(GuardrailLogWriter {
@@ -69,10 +70,7 @@ impl<A> McpLlmTools<A> {
     }
     // Completion targets can be installed before the MCP area mounts. Avoid keeping Shared alive through its router.
     pub(crate) fn area(&self) -> Result<Arc<McpState>, UnionError> {
-        self.shared
-            .upgrade()
-            .and_then(|state| state.mcp_area.get().cloned())
-            .ok_or_else(|| UnionError::Failed("MCP is unavailable".to_owned()))
+        (self.lookup_area)().ok_or_else(|| UnionError::Failed("MCP is unavailable".to_owned()))
     }
     fn services(&self) -> Result<Ports, UnionError> {
         let area = self.area()?;
