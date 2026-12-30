@@ -227,12 +227,12 @@ async fn wildcard_options_stay_literal_outside_the_sdk_body() {
     let source = "model_list:
   - model_name: alias/*
     model_info: {id: pattern}
-    litellm_params: {model: '*', custom_llm_provider: anthropic, drop_params: true}";
+    litellm_params: {model: '*', custom_llm_provider: anthropic, drop_params: true, extra_body: {vendor_flag: configured}}";
     let picked = pick_pattern(
         source,
         "alias/gpt-4o",
         r#"{"custom_llm_provider":"openai","drop_params":false,"additional_drop_params":["extra_body.private"],
-        "prompt_cache_retention":"os.environ/LITERAL","base_model":"gpt-4o",
+        "prompt_cache_retention":"os.environ/LITERAL","base_model":"gpt-4o","extra_body":null,
         "reasoning":{"effort":"low"},"output_config":{"effort":"high"}}"#,
     ).await;
     assert_eq!(picked.drop_policy.drop_params, Some(false));
@@ -243,16 +243,20 @@ async fn wildcard_options_stay_literal_outside_the_sdk_body() {
     assert_eq!(picked.base_model, Some(Json::Text("gpt-4o".to_owned())));
     let params = picked.request_params;
     assert_eq!(
+        params.extra_body,
+        Some(serde_json::from_str::<Json>(r#"{"vendor_flag":"configured"}"#).unwrap())
+    );
+    assert_eq!(
         params.prompt_cache_retention.as_deref(),
         Some("os.environ/LITERAL")
     );
     assert_eq!(
         params.reasoning,
-        Some(serde_json::from_str(r#"{"effort":"low"}"#).unwrap())
+        Some(serde_json::from_str::<Json>(r#"{"effort":"low"}"#).unwrap())
     );
     assert_eq!(
         params.output_config,
-        Some(serde_json::from_str(r#"{"effort":"high"}"#).unwrap())
+        Some(serde_json::from_str::<Json>(r#"{"effort":"high"}"#).unwrap())
     );
 }
 

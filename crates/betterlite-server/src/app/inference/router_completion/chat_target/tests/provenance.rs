@@ -457,6 +457,12 @@ async fn ptu_keeps_startup_runtime() {
     let zero = serde_json::from_str::<Json>("0.0").unwrap();
     assert_eq!(reserved["cost_per_second"], zero);
     assert_eq!(reserved["input_cost_per_token"], zero);
+    assert_eq!(reserved["tiered_pricing"], Json::List(Vec::new()));
+    let search = serde_json::from_str::<Json>(
+        r#"{"search_context_size_low":0.0,"search_context_size_medium":0.0,"search_context_size_high":0.0}"#,
+    )
+    .unwrap();
+    assert_eq!(reserved["search_context_cost_per_query"], search);
 }
 
 #[tokio::test]
