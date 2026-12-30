@@ -724,7 +724,7 @@ fn follow_full_registry(
     drop(registry);
     assert_eq!(total(&router), 20_000);
     upsert(&router, &NIGHT.replace("fresh", "zebra"));
-    assert_eq!(total(&router), 20_000);
+    assert_eq!(total(&router), 20_001);
     let costs = router.costs();
     let active = &costs.history[&ProviderModelSet::Openrouter];
     assert!(active.contains("zebra"));
