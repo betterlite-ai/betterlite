@@ -20,6 +20,7 @@ litellm.suppress_debug_info = True
 VIDEO: Callable[[], EdenAIVideoConfig] = EdenAIVideoConfig
 SPEECH: Callable[[], EdenAITextToSpeechConfig] = EdenAITextToSpeechConfig
 AUDIO: Callable[[], EdenAIAudioTranscriptionConfig] = EdenAIAudioTranscriptionConfig
+VIDEOS = httpx.Request("GET", "https://mock/v3/videos")
 
 
 class Transcript(TypedDict):
@@ -76,8 +77,7 @@ class SpeechBody(TypedDict):
 def video_errors(status: int) -> list[JsonValue]:
     video = VIDEO()
     log = logging_object(CallTypes.video_generation)
-    request = httpx.Request("GET", "https://mock/v3/videos")
-    raw = httpx.Response(status, content=b"bad", request=request)
+    raw = httpx.Response(status, content=b"bad", request=VIDEOS)
     codes: list[JsonValue] = []
     for decode in (
         video.transform_video_status_retrieve_response,
@@ -111,23 +111,25 @@ def speech_request(step: Speech) -> JsonValue:
 
 
 def media_reply(step: Step) -> JsonValue:
+    if "image" in step:
+        return image_request(step["image"])
+    if "speech" in step:
+        return speech_request(step["speech"])
     if "form" in step:
         form = AUDIO().transform_audio_transcription_request("m", b"wav", {**step["form"]}, {})
         return FormData.model_validate(form, from_attributes=True).data
     if "transcript" in step:
         data = step["transcript"]
-        raw = httpx.Response(
-            200, content=data["body"].encode(), headers={"content-type": data["content_type"]}
-        )
+        headers = {"content-type": data["content_type"]}
+        raw = httpx.Response(200, content=data["body"].encode(), headers=headers)
         reply = AUDIO().transform_audio_transcription_response(raw)
         hidden = HiddenCarrier.model_validate(reply, from_attributes=True).params
         text = TypeAdapter(TextReply).validate_json(reply.model_dump_json())["text"]
         return {"text": text, "cost": hidden.additional_headers.get(RESPONSE_COST_HEADER)}
     if "cost" in step:
         raw = httpx.Response(200, headers=step["cost"], content=b"mp3")
-        binary = SPEECH().transform_text_to_speech_response(
-            "m", raw, logging_object(CallTypes.speech)
-        )
+        log = logging_object(CallTypes.speech)
+        binary = SPEECH().transform_text_to_speech_response("m", raw, log)
         return BinaryReply.model_validate(binary, from_attributes=True).params.get("response_cost")
     return video_reply(step)
 
@@ -145,42 +147,27 @@ def video_reply(step: Step) -> JsonValue:
         }
     if "usage" in step:
         log = logging_object(CallTypes.video_generation)
-        raw = httpx.Response(
-            200,
-            content=step["usage"].encode(),
-            request=httpx.Request("GET", "https://mock/v3/videos"),
-        )
+        raw = httpx.Response(200, content=step["usage"].encode(), request=VIDEOS)
         video = VIDEO()
         created = video.transform_video_create_response("m", raw, log)
         status = video.transform_video_status_retrieve_response(raw, log)
-        return [
-            TypeAdapter(VideoReply).validate_json(item.model_dump_json())["usage"]
-            for item in (created, status)
-        ]
+        reply = TypeAdapter(VideoReply)
+        return [reply.validate_json(item.model_dump_json())["usage"] for item in (created, status)]
     if "error" in step:
         return video_errors(step["error"])
     raise ValueError("missing Eden media operation")
 
 
 def image_request(step: Image) -> JsonValue:
-    image = EdenAIImageGenerationConfig()
-    mapped = image.map_openai_params(
-        {**step["given"]}, {**step["params"]}, "m", step["drop_params"]
-    )
-    body = image.transform_image_generation_request("m", "lake", mapped, {}, {})
+    eden = EdenAIImageGenerationConfig()
+    given = eden.map_openai_params({**step["given"]}, {**step["params"]}, "m", step["drop_params"])
+    body = eden.transform_image_generation_request("m", "lake", given, {}, {})
     return {
-        "supported": [*image.get_supported_openai_params("m")],
+        "supported": [*eden.get_supported_openai_params("m")],
         "body": TypeAdapter(Object).validate_python(body),
     }
 
 
 def run(input_value: Case) -> JsonValue:
-    results: list[JsonValue] = []
-    for step in input_value["steps"]:
-        if "image" in step:
-            results.append(image_request(step["image"]))
-        elif "speech" in step:
-            results.append(speech_request(step["speech"]))
-        else:
-            results.append(media_reply(step))
+    results: list[JsonValue] = [media_reply(step) for step in input_value["steps"]]
     return {"steps": results}

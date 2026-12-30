@@ -30,7 +30,6 @@ pub(crate) fn with_cost(raw: StreamResponse) -> StreamResponse {
     StreamResponse::from_stream(head, lease, relayed)
 }
 
-// LiteLLM reads its lines one by one and stops at the end marker
 fn frames<'part, Parts>(parts: Parts) -> io::Result<Vec<u8>>
 where
     Parts: IntoIterator<Item = &'part [u8]>,

@@ -25,19 +25,16 @@ pub fn transcription_reply(
     let mut decoded = edenai_transcription::transform_response(&raw.body, content_type)?;
     let extra = &mut decoded.response.extra;
     extra.entry("usage").or_insert_with(Default::default);
-    let additional = if let Some(Json::Object(headers)) =
-        decoded.hidden_params.shift_remove("additional_headers")
-    {
+    let found = decoded.hidden_params.shift_remove("additional_headers");
+    let additional = if let Some(Json::Object(headers)) = found {
         headers
     } else {
         AdditionalHeaders::new()
     };
+    let upstream = flatten_headers(&raw.headers);
     Ok(TranscriptionReply {
         response: decoded.response,
-        provider_headers: set_provider_response_headers(
-            &additional,
-            &flatten_headers(&raw.headers),
-        ),
+        provider_headers: set_provider_response_headers(&additional, &upstream),
     })
 }
 
@@ -65,10 +62,6 @@ pub fn transcription_request(
     };
     let request = edenai_transcription::transform_request(&fields, audio, files)?;
     let url = Url::parse(&plan.url)?;
-    Ok(ordered_request(
-        url,
-        plan.headers.into_iter().collect(),
-        request,
-        timeout,
-    )?)
+    let wire = ordered_request(url, plan.headers.into_iter().collect(), request, timeout)?;
+    Ok(wire)
 }

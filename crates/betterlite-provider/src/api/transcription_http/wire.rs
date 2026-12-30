@@ -16,13 +16,14 @@ use betterlite_openai::containers::container_file_http::request::read_params;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::transcription::client::SharedSession;
 use http::header::{HeaderMap, HeaderName, HeaderValue};
-use indexmap::IndexMap;
 use url::Url;
 use uuid::Uuid;
 
 use super::config::{ClientRequest, ClientSource, Headers, TranscriptionHttpConfig};
 use super::error::TranscriptionHttpError;
 use super::{Prepared, TranscriptionDeps, logged_object};
+
+type Fields = indexmap::IndexMap<String, Json>;
 
 pub struct TranscriptionRequest {
     pub url: Url,
@@ -135,7 +136,7 @@ fn wire_body(
 
 pub(super) fn multipart(
     headers: &Headers,
-    fields: IndexMap<String, Json>,
+    fields: Fields,
     files: &AudioTranscriptionFiles,
 ) -> Result<TranscriptionBody, TranscriptionHttpError> {
     let parts = multipart_parts(fields, files)?;
@@ -168,7 +169,7 @@ pub(super) fn multipart(
 }
 
 fn multipart_parts(
-    fields: IndexMap<String, Json>,
+    fields: Fields,
     files: &AudioTranscriptionFiles,
 ) -> Result<Vec<MultipartPart>, TranscriptionHttpError> {
     let mut parts: Vec<MultipartPart> = form_pairs(fields)?
@@ -223,9 +224,7 @@ fn boundary_from_content_type(declared: &str) -> Option<String> {
     None
 }
 
-pub(super) fn form(
-    fields: IndexMap<String, Json>,
-) -> Result<TranscriptionBody, TranscriptionHttpError> {
+pub(super) fn form(fields: Fields) -> Result<TranscriptionBody, TranscriptionHttpError> {
     let mut serializer = url::form_urlencoded::Serializer::new(String::new());
     for (name, text) in form_pairs(fields)? {
         serializer.append_pair(&name, &text);
@@ -238,9 +237,7 @@ pub(super) fn form(
 }
 
 // A list repeats its key, as httpx's _iter_fields does for both forms
-fn form_pairs(
-    fields: IndexMap<String, Json>,
-) -> Result<Vec<(String, String)>, TranscriptionHttpError> {
+fn form_pairs(fields: Fields) -> Result<Vec<(String, String)>, TranscriptionHttpError> {
     let mut pairs = Vec::new();
     for (name, converted) in fields {
         match converted {
@@ -254,8 +251,7 @@ fn form_pairs(
             | Json::Number(_)
             | Json::Text(_)
             | Json::Object(_)) => {
-                let text = field_text(&name, item)?;
-                pairs.push((name, text));
+                pairs.push((name.clone(), field_text(&name, item)?));
             }
         }
     }

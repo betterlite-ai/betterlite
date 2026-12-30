@@ -51,11 +51,7 @@ impl Helper for Op {
     type Input = Case;
 
     fn run(input: &Case) -> HelperResult {
-        let steps = input
-            .steps
-            .iter()
-            .map(step)
-            .collect::<Result<Vec<_>, _>>()?;
+        let steps: Vec<_> = input.steps.iter().map(step).collect::<Result<_, _>>()?;
         Ok(json!({"steps": steps}))
     }
 }
@@ -71,9 +67,8 @@ fn step(input: &Step) -> HelperResult {
         }
         Step::Video(params) => {
             let form = videos::create_request("m", "lake", "https://mock/v3/videos", params, None);
-            Ok(
-                json!({"data": form.fields, "files": form.files.len(), "multipart": videos::USE_MULTIPART_FORM_DATA}),
-            )
+            let multipart = videos::USE_MULTIPART_FORM_DATA;
+            Ok(json!({"data": form.fields, "files": form.files.len(), "multipart": multipart}))
         }
         Step::Usage(body) => {
             let raw = UpstreamResponse {
@@ -89,9 +84,8 @@ fn step(input: &Step) -> HelperResult {
         Step::Speech { voice, params } => {
             let (mapped, options) = speech::map_openai_params(voice.as_ref(), params);
             let request = speech::transform_request("m", "hello", mapped.as_deref(), &options);
-            Ok(
-                json!({"supported": speech::SUPPORTED_PARAMS, "voice": mapped, "body": request.dict_body}),
-            )
+            let supported = speech::SUPPORTED_PARAMS;
+            Ok(json!({"supported": supported, "voice": mapped, "body": request.dict_body}))
         }
         Step::Cost(headers) => speech_cost(headers),
         Step::Image { params, given } => {

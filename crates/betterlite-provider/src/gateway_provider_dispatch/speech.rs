@@ -4,7 +4,7 @@ use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_openai::api::speech_provider_contract::{SpeechVoice, TextToSpeechRequestData};
 use betterlite_openai::edenai_common::{EdenAiEnv, MissingApiKey};
 use betterlite_openai::edenai_image::media::PlanInput;
-use betterlite_openai::edenai_speech::{self, SpeechPlan, SpeechReply};
+use betterlite_openai::edenai_speech::{self, SUPPORTED_PARAMS, SpeechPlan, SpeechReply};
 use betterlite_openai::files::records::BinaryContent;
 use betterlite_openai::openai_base_config::{Headers, Object};
 use indexmap::IndexMap;
@@ -87,10 +87,7 @@ impl TextToSpeechConfig for SpeechPlan {
     }
 
     fn supported_openai_params(&self, _model: &str) -> Vec<String> {
-        edenai_speech::SUPPORTED_PARAMS
-            .into_iter()
-            .map(str::to_owned)
-            .collect()
+        SUPPORTED_PARAMS.into_iter().map(str::to_owned).collect()
     }
 
     fn map_openai_params(

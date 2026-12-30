@@ -86,10 +86,8 @@ pub fn usage_with_reported_cost(usage: Option<&Object>, body: &[u8]) -> Object {
     if let Some(cost) = reported_cost_from_bytes(body)
         && let Ok(written) = Number::from_str(&cost.normalize().to_string())
     {
-        rebuilt.insert(
-            "provider_reported_cost_usd".to_owned(),
-            Value::Number(written),
-        );
+        let key = "provider_reported_cost_usd".to_owned();
+        rebuilt.insert(key, Value::Number(written));
     }
     rebuilt
 }

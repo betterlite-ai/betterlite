@@ -148,11 +148,8 @@ async fn eden_image(
         eden_failure(request, eden_transport_status(error), &message)
     })?;
     if raw.status >= 400 {
-        return Err(eden_failure(
-            request,
-            raw.status,
-            &decode_replacing_invalid(&raw.body),
-        ));
+        let text = decode_replacing_invalid(&raw.body);
+        return Err(eden_failure(request, raw.status, &text));
     }
     let image_reply = transform_response(&raw.body, now_seconds()).map_err(|error| {
         let status = if let ImageReplyError::ResponseObject { status, .. } = &error {
