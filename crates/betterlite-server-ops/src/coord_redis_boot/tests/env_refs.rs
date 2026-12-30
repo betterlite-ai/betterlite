@@ -161,6 +161,17 @@ async fn resolve_params_keeps_a_password_literal_in_a_secret_string() {
 }
 
 #[tokio::test]
+async fn resolve_params_rejects_an_invalid_literal_credential() {
+    let secrets = live(environment(&[]));
+    let error = block(r#"{"sentinel_password":false}"#)
+        .resolve_params(&secrets, ReferenceRead::Secret)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, CoordRedisError::Params(_)));
+    assert!(error.to_string().contains("sentinel_password"));
+}
+
+#[tokio::test]
 async fn resolve_params_rejects_a_boolean_secret_in_the_password_field() {
     let env = environment(&[("COORD_PASSWORD", "true")]);
     let secrets = live(env);

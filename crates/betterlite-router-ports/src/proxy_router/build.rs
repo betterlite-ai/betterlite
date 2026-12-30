@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use betterlite_config::sections::routing_groups::RoutingGroupSettings;
 use betterlite_core::cost::completion::lookup::{
@@ -38,8 +38,9 @@ use super::construction::build_catalog;
 use super::error::ProxyRouterError;
 use super::indexes::RouterIndexes;
 use super::model_info::{RouterMetadata, RouterModelInfo, live_snapshot::LiveCostSnapshot};
+use super::parameters::expanded;
 use super::parts::RouterParts;
-use super::router::{InferredProvider, ProxyRouter, RouterSources};
+use super::router::{InferredProvider, LiveCosts, ProxyRouter, RouterSources};
 
 impl fmt::Debug for ProxyRouter {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -149,7 +150,7 @@ pub(super) fn seeded_registry(
         .map(|(key, entry)| Ok((key.clone(), serde_json::from_str(entry.get())?)))
         .collect::<Result<JsonObject, serde_json::Error>>()?;
     let mut provider_sets = ProviderModelSets::default();
-    provider_sets.add_known_models(&snapshot.catalog);
+    provider_sets.add_known_models(&expanded(&snapshot.catalog));
     Ok(ModelRegistry {
         model_cost,
         runtime_registered,
@@ -177,10 +178,10 @@ fn model_cost_lookup(sources: RouterSources, parts: &RouterParts) -> ModelCostLo
 }
 
 // litellm's inferred_provider behind the wildcard lookup's closure.
-pub(super) fn inferred_names(lookup: Arc<ModelCostLookup>) -> InferredProvider {
+pub(super) fn inferred_names(lookup: Arc<ModelCostLookup>, costs: LiveCosts) -> InferredProvider {
     Box::new(move |model: &str| {
-        let cost_snapshot = lookup.model_cost.load();
-        let resolution = lookup.resolution(&cost_snapshot);
+        let installed = Arc::clone(&costs.read().unwrap_or_else(PoisonError::into_inner));
+        let resolution = lookup.resolution(&installed.providers);
         inferred_provider(model, &resolution).map(|provider| provider.slug().to_owned())
     })
 }
