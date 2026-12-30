@@ -1,4 +1,5 @@
-# The prompt caching requests table outside its populated range and with a larger page: a 2026-01-01 to 2026-01-03 window answers an empty page with no cursor for all and injected, then 2026-01-14 to 2026-01-16 at the 25-row page size returns both cached rows on one page, and the hits tab narrows it. The 2026-01-20 row never shows. Prices are binary fractions, so net savings come out exact.
+# The prompt caching requests table outside its populated range and with a larger page: a 2026-01-01 to 2026-01-03 window answers an empty page with no cursor for all and injected, then 2026-01-14 to 2026-01-16 at the 25-row page size returns all twelve matching rows on one page with no cursor.
+# The hits tab drops the injected write-only row and still shows eleven, more than the default page of ten; the injected tab shows the two injected rows. The 2026-01-20 row never shows. Prices are binary fractions, so net savings come out exact.
 name: ui-cost-caching-requests-empty-and-page-size
 config: |
   general_settings:
@@ -35,11 +36,26 @@ database:
           total_tokens: 900, prompt_tokens: 800, completion_tokens: 100,
           metadata: {litellm_gateway_injected_cache: page-dep-claude, cost_breakdown: {input_cost: 0.1875, output_cost: 0.0625},
             usage_object: {prompt_tokens: 800, completion_tokens: 100, total_tokens: 900, cache_read_input_tokens: 600, cache_creation_input_tokens: 100}}}
-        - {request_id: page-gpt-provider, call_type: acompletion, start_time: "2026-01-14 08:00:00", end_time: "2026-01-14 08:00:01", key_index: 0,
+        # injected for every deployment with a cache write and no read: in all and injected, never in hits
+        - {request_id: page-claude-write-only, call_type: acompletion, start_time: "2026-01-15 07:15:00", end_time: "2026-01-15 07:15:01", key_index: 0,
+          model: claude-3-5-haiku-20241022, model_id: page-dep-claude, model_group: page-claude, custom_llm_provider: anthropic, status: success, spend: 0.375,
+          total_tokens: 660, prompt_tokens: 600, completion_tokens: 60,
+          metadata: {litellm_gateway_injected_cache: "", cost_breakdown: {input_cost: 0.3125, output_cost: 0.0625},
+            usage_object: {prompt_tokens: 600, completion_tokens: 60, total_tokens: 660, cache_creation_input_tokens: 300}}}
+        - &provider {request_id: page-gpt-provider, call_type: acompletion, start_time: "2026-01-14 08:00:00", end_time: "2026-01-14 08:00:01", key_index: 0,
           model: gpt-4o-mini, model_id: page-dep-gpt, model_group: page-gpt, custom_llm_provider: openai, status: success, spend: 0.125,
           total_tokens: 450, prompt_tokens: 400, completion_tokens: 50,
           metadata: {cost_breakdown: {input_cost: 0.09375, output_cost: 0.03125},
             usage_object: {prompt_tokens: 400, completion_tokens: 50, total_tokens: 450, prompt_tokens_details: {cached_tokens: 128}}}}
+        - {<<: *provider, request_id: page-gpt-01, start_time: "2026-01-16 21:00:00", end_time: "2026-01-16 21:00:01"}
+        - {<<: *provider, request_id: page-gpt-02, start_time: "2026-01-16 18:30:00", end_time: "2026-01-16 18:30:01"}
+        - {<<: *provider, request_id: page-gpt-03, start_time: "2026-01-16 11:45:00", end_time: "2026-01-16 11:45:01"}
+        - {<<: *provider, request_id: page-gpt-04, start_time: "2026-01-16 02:10:00", end_time: "2026-01-16 02:10:01"}
+        - {<<: *provider, request_id: page-gpt-05, start_time: "2026-01-15 22:20:00", end_time: "2026-01-15 22:20:01"}
+        - {<<: *provider, request_id: page-gpt-06, start_time: "2026-01-15 16:05:00", end_time: "2026-01-15 16:05:01"}
+        - {<<: *provider, request_id: page-gpt-07, start_time: "2026-01-15 03:40:00", end_time: "2026-01-15 03:40:01"}
+        - {<<: *provider, request_id: page-gpt-08, start_time: "2026-01-14 19:25:00", end_time: "2026-01-14 19:25:01"}
+        - {<<: *provider, request_id: page-gpt-09, start_time: "2026-01-14 13:50:00", end_time: "2026-01-14 13:50:01"}
         - {request_id: page-later, call_type: acompletion, start_time: "2026-01-20 10:00:00", end_time: "2026-01-20 10:00:01", key_index: 0,
           model: gpt-4o-mini, model_id: page-dep-gpt, model_group: page-gpt, custom_llm_provider: openai, status: success, spend: 0.125,
           total_tokens: 450, prompt_tokens: 400, completion_tokens: 50,
@@ -68,6 +84,12 @@ steps:
   - request:
       method: GET
       path: "/cost_optimization/prompt_caching/requests?start_date=2026-01-14T00%3A00%3A00.000Z&end_date=2026-01-16T23%3A59%3A59.999Z&filter=hits&page_size=25"
+      headers: *admin
+      body: null
+    compare: *json
+  - request:
+      method: GET
+      path: "/cost_optimization/prompt_caching/requests?start_date=2026-01-14T00%3A00%3A00.000Z&end_date=2026-01-16T23%3A59%3A59.999Z&filter=injected&page_size=25"
       headers: *admin
       body: null
     compare: *json

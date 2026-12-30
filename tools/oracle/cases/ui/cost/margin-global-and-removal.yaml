@@ -42,6 +42,9 @@ steps:
   # removing OpenAI falls back to the global row
   - request: {method: PATCH, path: *margin, headers: *admin, body: {global: {fixed_amount: 0.25}}}
     compare: *json
+  # the save re-reads the map, so the table shows only the global row
+  - request: {method: GET, path: *margin, headers: *admin, body: null}
+    compare: *json
   - request:
       method: POST
       path: *estimate
