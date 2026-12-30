@@ -1,3 +1,9 @@
 task: B10710
-deviations: []
+deviations:
+  - what: A config load that installs a server whose ID a database row shadows leaves that ID's discovery slot alone and doesn't prime it.
+    why: LiteLLM resets the slot for every configured ID, so a config load cancels or restarts the discovery that belongs to the database row that wins the lookup.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2684-L2687
+  - what: At the end of a config load, discovery starts only for the definitions that load installed and that are still the live ones, not for every configured server.
+    why: LiteLLM primes all configured servers, so a load that another load overtook during a spec fetch starts discovery for the newer definition before that load finishes staging.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2705
 kept_bugs: []
