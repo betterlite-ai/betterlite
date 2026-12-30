@@ -104,41 +104,37 @@ pub fn create_response(
     Ok(video)
 }
 
-fn check_status(status: u16, body: &[u8], headers: &Headers) -> Result<(), EdenAiError> {
-    if (200..300).contains(&status) {
+fn check_status(raw: &UpstreamResponse) -> Result<(), EdenAiError> {
+    if (200..300).contains(&raw.status) {
         return Ok(());
     }
-    let message = from_utf8(body).map_or_else(
-        |_not_text| format!("{} bytes that are not UTF-8", body.len()),
+    let message = from_utf8(&raw.body).map_or_else(
+        |_not_text| format!("{} bytes that are not UTF-8", raw.body.len()),
         str::to_owned,
     );
-    Err(get_error_class(&message, status, Some(headers)))
+    let headers = flatten_headers(&raw.headers).into_iter().collect();
+    Err(get_error_class(&message, raw.status, Some(&headers)))
 }
 
 pub fn status_response(
-    status: u16,
-    body: &[u8],
+    raw: &UpstreamResponse,
     provider: Option<&str>,
-    headers: &Headers,
 ) -> Result<VideoObject, EdenAiVideoError> {
-    check_status(status, body, headers)?;
-    let video = openai_status_response(body, provider)?;
-    let usage = Some(usage_with_reported_cost(video.usage.as_ref(), body));
+    check_status(raw)?;
+    let video = openai_status_response(&raw.body, provider)?;
+    let usage = Some(usage_with_reported_cost(video.usage.as_ref(), &raw.body));
     Ok(VideoObject { usage, ..video })
 }
 
 pub fn content_response(raw: &UpstreamResponse) -> Result<Vec<u8>, EdenAiVideoError> {
-    let headers = flatten_headers(&raw.headers).into_iter().collect();
-    check_status(raw.status, &raw.body, &headers)?;
+    check_status(raw)?;
     Ok(raw.body.clone())
 }
 
 pub fn list_response(
-    status: u16,
-    body: &[u8],
+    raw: &UpstreamResponse,
     provider: Option<&str>,
-    headers: &Headers,
 ) -> Result<VideoList, EdenAiVideoError> {
-    check_status(status, body, headers)?;
-    openai_list_response(body, provider).map_err(EdenAiVideoError::from)
+    check_status(raw)?;
+    openai_list_response(&raw.body, provider).map_err(EdenAiVideoError::from)
 }

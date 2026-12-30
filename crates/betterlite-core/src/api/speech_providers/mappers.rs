@@ -5,7 +5,6 @@ use betterlite_context::non_default_params::Params;
 use betterlite_context::non_default_params::error::MapperError;
 use betterlite_context::non_default_params::mapper::OptionalParamsMapper;
 use betterlite_openai::openai_base_config::Object;
-use betterlite_openai::transcription::config::{TranscriptionFamily, supported_openai_params};
 
 use crate::api::deepgram::transcription::request as deepgram;
 use crate::api::elevenlabs::transcription::mapping as elevenlabs;
@@ -13,7 +12,13 @@ use crate::api::riva::records as riva;
 use crate::api::soniox::records::SUPPORTED_OPENAI_PARAMS as SONIOX_SUPPORTED;
 use crate::api::soniox::records::params as soniox;
 
-const WHISPER_PARAMS: &[&str] = supported_openai_params(TranscriptionFamily::Whisper);
+const HOSTED_VLLM_SUPPORTED: [&str; 5] = [
+    "language",
+    "prompt",
+    "response_format",
+    "temperature",
+    "timestamp_granularities",
+];
 
 fn records_error<E>(source: &E) -> MapperError
 where
@@ -31,7 +36,7 @@ enum Family {
     Deepgram,
     Soniox,
     Riva,
-    Whisper,
+    HostedVllm,
 }
 impl Family {
     const fn supported(self) -> &'static [&'static str] {
@@ -40,7 +45,7 @@ impl Family {
             Self::Deepgram => &deepgram::SUPPORTED_OPENAI_PARAMS,
             Self::Soniox => &SONIOX_SUPPORTED,
             Self::Riva => &riva::SUPPORTED_OPENAI_PARAMS,
-            Self::Whisper => WHISPER_PARAMS,
+            Self::HostedVllm => &HOSTED_VLLM_SUPPORTED,
         }
     }
 }
@@ -82,11 +87,11 @@ impl OptionalParamsMapper for SpeechProviderMapper {
                     .map_err(|source| records_error(&source))?;
                 mapped.extend(options);
             }
-            Family::Whisper => {
+            Family::HostedVllm => {
                 mapped.extend(
                     non_default
                         .into_iter()
-                        .filter(|(name, _value)| WHISPER_PARAMS.contains(&name.as_str())),
+                        .filter(|(name, _value)| HOSTED_VLLM_SUPPORTED.contains(&name.as_str())),
                 );
             }
         }
@@ -119,7 +124,7 @@ impl Default for SpeechProviderMappers {
                 family: Family::Riva,
             },
             hosted_vllm: SpeechProviderMapper {
-                family: Family::Whisper,
+                family: Family::HostedVllm,
             },
         }
     }

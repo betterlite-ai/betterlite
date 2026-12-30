@@ -203,7 +203,6 @@ pub(super) fn upstream(raw: &UpstreamResponse) -> UpstreamReply {
     }
 }
 
-// The inherited video operations use the same upload and pooled client as the OpenAI transport.
 #[derive(Clone)]
 pub(super) struct Eden {
     pub(super) openai: OpenAi,

@@ -38,7 +38,6 @@ use super::creation::{Creator, Creators};
 use super::openai::{OpenAi, eden_error};
 use super::queue::Eden;
 use super::sdk::{Calls, NoBlockingClient, rejected};
-use betterlite_core::api::fal::video_results::content::joined_headers;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::video_generation_call::providers::VideoGenerationProviders;
 use betterlite_core::api::videos_http_transport::video_config;
@@ -273,14 +272,8 @@ impl VideoStatusConfig for Eden {
         reply: VideoReply<'_>,
         _client: Option<&NoBlockingClient>,
     ) -> Result<VideoObject, ProviderFailure> {
-        let raw = reply.raw_response;
-        let video = edenai_videos::status_response(
-            raw.status,
-            &raw.body,
-            reply.custom_llm_provider,
-            &joined_headers(&raw.headers),
-        )
-        .map_err(eden_error)?;
+        let video = edenai_videos::status_response(reply.raw_response, reply.custom_llm_provider)
+            .map_err(eden_error)?;
         transcode(&video).map_err(provider_failure)
     }
 

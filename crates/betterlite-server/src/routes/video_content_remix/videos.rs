@@ -25,7 +25,6 @@ use serde::Deserialize;
 use super::creation::Creators;
 use super::queue::Eden;
 use super::sdk::{Calls, call_failure, rejected};
-use betterlite_core::api::fal::video_results::content::joined_headers;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::video_records::VideoObject;
 use betterlite_core::api::video_remix_call::config::VideoConfigLookup;
@@ -253,14 +252,8 @@ impl VideoRemixListConfig for Eden {
         &self,
         reply: remix::VideoReply<'_>,
     ) -> Result<Params, ConfigFailure> {
-        let raw = reply.raw_response;
-        let list = edenai_videos::list_response(
-            raw.status,
-            &raw.body,
-            reply.custom_llm_provider,
-            &joined_headers(&raw.headers),
-        )
-        .map_err(config_failure)?;
+        let list = edenai_videos::list_response(reply.raw_response, reply.custom_llm_provider)
+            .map_err(config_failure)?;
         transcode(&list).map_err(config_failure)
     }
 

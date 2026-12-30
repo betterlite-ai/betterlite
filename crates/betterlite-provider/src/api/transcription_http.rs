@@ -115,7 +115,6 @@ where
     reply::transform_response(config, call.optional_params, &answer)
 }
 
-// Ordered native uploads share the regular transcription timeout and provider error handling.
 pub async fn send_request<Client: TranscriptionTransport>(
     client: &Client,
     request: TranscriptionRequest,

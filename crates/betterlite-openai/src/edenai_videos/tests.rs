@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use betterlite_http::proxy::UpstreamResponse;
-use http::HeaderMap;
+use http::{HeaderMap, HeaderValue};
 use rstest::rstest;
 use secrecy::SecretString;
 use serde_json::{Map, Value};
@@ -42,6 +42,14 @@ fn options(text: &str) -> VideoCreate {
 
 fn body(text: &str) -> Vec<u8> {
     text.as_bytes().to_vec()
+}
+
+fn reply(status: u16, content: &[u8]) -> UpstreamResponse {
+    UpstreamResponse {
+        status,
+        headers: HeaderMap::new(),
+        body: content.to_vec(),
+    }
 }
 
 #[test]
@@ -308,7 +316,7 @@ fn status_response_keeps_the_provider_usage_and_adds_the_cost() {
         r#"{"id": "video_1", "object": "video", "status": "completed",
             "usage": {"input_tokens": 3, "note": null}, "cost": 0.5}"#,
     );
-    let video = status_response(200, &raw, None, &Headers::new()).unwrap();
+    let video = status_response(&reply(200, &raw), None).unwrap();
     let usage = video.usage.expect("the usage");
     assert_eq!(usage.get("input_tokens"), Some(&Value::from(3_i32)));
     assert_eq!(usage.get("note"), None);
@@ -321,7 +329,7 @@ fn status_response_keeps_the_provider_usage_and_adds_the_cost() {
 #[test]
 fn status_response_without_usage_or_cost_still_writes_the_usage() {
     let raw = body(r#"{"id": "video_1", "object": "video", "status": "queued"}"#);
-    let video = status_response(200, &raw, None, &Headers::new()).unwrap();
+    let video = status_response(&reply(200, &raw), None).unwrap();
     assert_eq!(video.usage, Some(Map::new()));
 }
 
@@ -330,16 +338,11 @@ fn status_response_without_usage_or_cost_still_writes_the_usage() {
 #[case::content("content")]
 #[case::list("list")]
 fn video_get_rejects_redirect(#[case] endpoint: &str) {
-    let raw = UpstreamResponse {
-        status: 302,
-        headers: HeaderMap::new(),
-        body: b"redirected".to_vec(),
-    };
-    let headers = Headers::new();
+    let raw = reply(302, b"redirected");
     let error = match endpoint {
-        "status" => status_response(raw.status, &raw.body, None, &headers).unwrap_err(),
+        "status" => status_response(&raw, None).unwrap_err(),
         "content" => content_response(&raw).unwrap_err(),
-        "list" => list_response(raw.status, &raw.body, None, &headers).unwrap_err(),
+        "list" => list_response(&raw, None).unwrap_err(),
         _ => panic!("unexpected fixture endpoint"),
     };
     let EdenAiVideoError::EdenAi(failure) = error else {
@@ -351,8 +354,10 @@ fn video_get_rejects_redirect(#[case] endpoint: &str) {
 
 #[test]
 fn status_response_fails_before_reading_a_4xx_body() {
-    let headers = caller_headers(&[("x-request-id", "1")]);
-    let error = status_response(404, b"not json", None, &headers).unwrap_err();
+    let mut raw = reply(404, b"not json");
+    raw.headers
+        .insert("x-request-id", HeaderValue::from_static("1"));
+    let error = status_response(&raw, None).unwrap_err();
     let EdenAiVideoError::EdenAi(failure) = error else {
         panic!("the error is not an EdenAiError");
     };
@@ -366,7 +371,7 @@ fn status_response_fails_before_reading_a_4xx_body() {
 
 #[test]
 fn status_response_fails_before_reading_a_5xx_body() {
-    let error = status_response(500, b"\xff", None, &Headers::new()).unwrap_err();
+    let error = status_response(&reply(500, b"\xff"), None).unwrap_err();
     let EdenAiVideoError::EdenAi(failure) = error else {
         panic!("the error is not an EdenAiError");
     };
@@ -376,23 +381,13 @@ fn status_response_fails_before_reading_a_5xx_body() {
 
 #[test]
 fn content_response_returns_the_body_on_success() {
-    let bytes = content_response(&UpstreamResponse {
-        status: 200,
-        headers: HeaderMap::new(),
-        body: b"video-bytes".to_vec(),
-    })
-    .unwrap();
+    let bytes = content_response(&reply(200, b"video-bytes")).unwrap();
     assert_eq!(bytes, b"video-bytes");
 }
 
 #[test]
 fn content_response_fails_before_reading_an_error_body() {
-    let error = content_response(&UpstreamResponse {
-        status: 401,
-        headers: HeaderMap::new(),
-        body: b"denied".to_vec(),
-    })
-    .unwrap_err();
+    let error = content_response(&reply(401, b"denied")).unwrap_err();
     let EdenAiVideoError::EdenAi(failure) = error else {
         panic!("the error is not an EdenAiError");
     };
@@ -404,7 +399,7 @@ fn list_response_wraps_ids_on_success() {
     let raw = body(
         r#"{"object": "list", "data": [{"id": "video_1", "model": "sora-2"}], "has_more": false}"#,
     );
-    let list = list_response(200, &raw, Some("edenai"), &Headers::new()).unwrap();
+    let list = list_response(&reply(200, &raw), Some("edenai")).unwrap();
     assert_eq!(list.data.len(), 1);
     let decoded = decode_video_id_with_provider(list.data[0].id.as_deref().unwrap());
     assert_eq!(decoded.video_id, "video_1");
@@ -414,7 +409,7 @@ fn list_response_wraps_ids_on_success() {
 
 #[test]
 fn list_response_fails_before_reading_an_error_body() {
-    let error = list_response(503, b"not json", None, &Headers::new()).unwrap_err();
+    let error = list_response(&reply(503, b"not json"), None).unwrap_err();
     let EdenAiVideoError::EdenAi(failure) = error else {
         panic!("the error is not an EdenAiError");
     };

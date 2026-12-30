@@ -76,10 +76,13 @@ fn step(input: &Step) -> HelperResult {
             )
         }
         Step::Usage(body) => {
-            let raw = body.as_bytes();
-            let created = videos::create_response("m", raw, None).or_value_error()?;
-            let status =
-                videos::status_response(200, raw, None, &Headers::new()).or_value_error()?;
+            let raw = UpstreamResponse {
+                status: 200,
+                headers: HeaderMap::new(),
+                body: body.as_bytes().to_vec(),
+            };
+            let created = videos::create_response("m", &raw.body, None).or_value_error()?;
+            let status = videos::status_response(&raw, None).or_value_error()?;
             Ok(json!([created.usage, status.usage]))
         }
         Step::Error(status) => Ok(json!(error_statuses(*status))),
@@ -114,16 +117,15 @@ fn speech_cost(input: &Headers) -> HelperResult {
 }
 
 fn error_statuses(status: u16) -> [Option<u16>; 3] {
-    let headers = Headers::new();
     let raw = UpstreamResponse {
         status,
         headers: HeaderMap::new(),
         body: b"bad".to_vec(),
     };
     let failures = [
-        videos::status_response(status, b"bad", None, &headers).err(),
+        videos::status_response(&raw, None).err(),
         videos::content_response(&raw).err(),
-        videos::list_response(status, b"bad", None, &headers).err(),
+        videos::list_response(&raw, None).err(),
     ];
     failures.map(|failure| {
         let Some(videos::EdenAiVideoError::EdenAi(error)) = failure else {
