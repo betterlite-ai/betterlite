@@ -1,17 +1,31 @@
+use std::error::Error as _;
 use std::time::Duration;
 
 use betterlite_core::dispatch::error::DispatchError;
+use betterlite_error::error::class_message;
 use betterlite_http::error::HttpError;
+use betterlite_models::billed_tokens::BilledTokenError;
 use betterlite_models::decisions::Json;
+use betterlite_models::price_lookup::PriceRecord;
+use betterlite_models::source::CatalogStore;
+use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError;
+use betterlite_streaming::provider_chunk_decode::wrapper::WrapperError;
+use betterlite_streaming::stream_chunk_shaping::records::{
+    JsonValue, StreamChoice, StreamChunk, StreamDelta,
+};
+use betterlite_streaming::stream_chunk_shaping::usage_totals::resolve_provider_reported_cost;
+use rstest::rstest;
+use rust_decimal::Decimal;
 
-use super::support::{Harness, args_from, dig, prepared_call, request};
-use super::{USER, answer_choices, body_text};
+use super::support::{FakeMetadata, Harness, args_from, dig, json, prepared_call, request};
+use super::{USER, answer_choices, body_text, mapped as map_error};
+use crate::call_setup::RequestMap;
 use crate::call_setup::correlation::CallOutcome;
-use crate::call_wrapper::error::{class_name, class_status};
+use crate::call_wrapper::error::{CallError, class_name, class_status};
 use crate::call_wrapper::target::CallTarget as _;
 use crate::completion_call::error::{CompletionCallError, into_call_error};
-use crate::completion_call::request;
 use crate::completion_call::target::MAX_MODEL_LIST_DEPLOYMENTS;
+use crate::completion_call::{mock_pricing, request};
 use crate::completion_request::args::JsonObject;
 use crate::completion_request::call::{
     MockCall, ModelListCall, PreparedCall, PreparedCompletion, PreparedTimeout,
@@ -172,66 +186,63 @@ async fn target_model_list_over_the_deployment_cap_is_refused() {
     assert_eq!(class_status(&mapped.class), Some(400));
 }
 
-#[tokio::test]
-async fn target_mock_answers_from_the_mock_response() {
+async fn run_prepared(
+    mut call: PreparedCall,
+    kwargs: RequestMap,
+    acompletion: bool,
+) -> Result<CallOutcome, CompletionCallError> {
     let harness = Harness::new();
     let target = harness.target();
-    let mut kwargs = JsonObject::new();
-    kwargs.insert(
-        String::from("mock_response"),
-        Json::Text(String::from("hi")),
-    );
-    let mut prepared = prepared_call("gpt-4o");
-    prepared.kwargs = kwargs;
-    let call = MockCall {
-        call: prepared,
-        acompletion: false,
+    call.kwargs = kwargs;
+    let mock = MockCall {
+        call,
+        acompletion,
         mock_delay: None,
         prompt_tokens: None,
     };
-    let outcome = Box::pin(target.run(PreparedCompletion::Mock(call), &target, false, None))
-        .await
-        .unwrap();
-    let Some(answer) = body_text(&outcome) else {
-        panic!("a mock answers a finished response");
-    };
-    let choices = answer_choices(answer);
-    assert_eq!(
-        dig(&choices[0], &["message", "content"]),
-        Some(&Json::Text(String::from("hi")))
-    );
-    assert_eq!(
-        dig(answer, &["id"]),
-        Some(&Json::Text(String::from("chatcmpl-call-1")))
-    );
+    Box::pin(target.run(PreparedCompletion::Mock(mock), &target, acompletion, None)).await
+}
+
+#[tokio::test]
+async fn target_mock_answers_from_the_mock_response() {
+    let kwargs = request(r#"{"mock_response":"hi"}"#);
+    let call = prepared_call("gpt-4o");
+    let outcome = Box::pin(run_prepared(call, kwargs, false)).await.unwrap();
+    let answer = body_text(&outcome).unwrap();
+    let first = &answer_choices(answer)[0];
+    assert_eq!(dig(first, &["message", "content"]), Some(&json(r#""hi""#)));
+    assert_eq!(dig(answer, &["id"]), Some(&json(r#""chatcmpl-call-1""#)));
     assert!(matches!(
         dig(answer, &["created"]),
         Some(Json::Number(number)) if number.as_u64() == Some(1_700_000_000)
     ));
 }
 
+async fn mock_error(kwargs: RequestMap) -> (CompletionCallError, String) {
+    let error = Box::pin(run_prepared(streaming_call(), kwargs, false))
+        .await
+        .unwrap_err();
+    let failure = map_error(&error);
+    assert_eq!(class_status(&failure.class), Some(400));
+    (error, class_message(&failure.class))
+}
+
+#[rstest]
+#[case::response("mock_response")]
+#[case::tool_calls("mock_tool_calls")]
+#[tokio::test]
+async fn malformed_mock_names_the_argument(#[case] field: &str) {
+    let kwargs = RequestMap::from([(field.to_owned(), Json::Bool(true))]);
+    let (error, message) = Box::pin(mock_error(kwargs)).await;
+    assert!(error.source().unwrap().is::<serde_json::Error>());
+    assert!(message.contains(field));
+}
+
 #[tokio::test]
 async fn target_mock_stream_is_a_chat_stream() {
-    let harness = Harness::new();
-    let target = harness.target();
-    let mut kwargs = JsonObject::new();
-    kwargs.insert(
-        String::from("mock_response"),
-        Json::Text(String::from("hello")),
-    );
-    let mut prepared = prepared_call("gpt-4o");
-    prepared.kwargs = kwargs;
-    prepared.stream = true;
-    let call = MockCall {
-        call: prepared,
-        acompletion: true,
-        mock_delay: None,
-        prompt_tokens: None,
-    };
-    let outcome = Box::pin(target.run(PreparedCompletion::Mock(call), &target, true, None))
-        .await
-        .unwrap();
-    let CallOutcome::ChatStream(stream) = outcome else {
+    let kwargs = request(r#"{"mock_response":"hello"}"#);
+    let outcome = Box::pin(run_prepared(streaming_call(), kwargs, true));
+    let CallOutcome::ChatStream(stream) = outcome.await.unwrap() else {
         panic!("a streaming mock answers a chat stream");
     };
     assert!(stream.converted_from_mock);
@@ -239,6 +250,614 @@ async fn target_mock_stream_is_a_chat_stream() {
         panic!("the mock stream holds its chunks");
     };
     assert_eq!(chunks.len(), 2, "five characters in three-character deltas");
+}
+
+fn supplied_request(chunk: Json) -> RequestMap {
+    let mut call =
+        request(r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"stream":true}"#);
+    call.insert(String::from("mock_response"), Json::List(vec![chunk]));
+    call
+}
+
+async fn call_mock(
+    harness: &Harness,
+    call: RequestMap,
+    sync: bool,
+) -> Result<CallOutcome, CallError> {
+    if sync {
+        harness.target().call(call, None).await
+    } else {
+        harness.async_target().call(call, None).await
+    }
+}
+
+fn sentinel_request() -> RequestMap {
+    let mut call = supplied_request(json(
+        r#"{
+        "object":"chat.completion.chunk","id":"sample","model":"custom","created":4,
+        "choices":[{"index":0,"delta":{"content":"litellm.RateLimitError"}}]
+    }"#,
+    ));
+    call.insert(String::from("model"), json(r#""openai/gpt-4o""#));
+    call.insert(String::from("n"), json("2"));
+    call
+}
+
+fn include_usage(call: &mut RequestMap) {
+    let options = json(r#"{"include_usage":true}"#);
+    call.insert("stream_options".to_owned(), options);
+}
+
+const BOTH: &str =
+    r#""prompt_tokens_details":{"web_search_requests":2,"google_maps_grounding_requests":2}"#;
+const SEARCH_USAGE: &str = r#""server_tool_use":{"web_search_requests":2}"#;
+
+#[rstest]
+#[case::one_hour_writes("claude-sonnet-4-5",
+    r#""prompt_tokens_details":{"cache_write_tokens":80,"cache_creation_token_details":{"ephemeral_1h_input_tokens":80}}"#, 555, 6)]
+#[case::cached_audio("gpt-audio",
+    r#""prompt_tokens_details":{"text_tokens":60,"audio_tokens":40,"cached_tokens":20,"cached_tokens_details":{"audio_tokens":20}}"#, 850, 6)]
+#[case::us("claude-sonnet-4-6", r#""inference_geo":"US""#, 3465, 7)]
+#[case::fast("claude-opus-4-8", r#""speed":"fast""#, 105, 5)]
+#[case::standard("claude-opus-4-8", r#""speed":"standard""#, 525, 6)]
+#[case::search("claude-sonnet-4-5", SEARCH_USAGE, 20_315, 6)]
+#[case::google_search_fallback("gemini-2.5-flash", r#""prompt_tokens_details":{"web_search_requests":0},"server_tool_use":{"web_search_requests":2}"#, 350_325, 7)]
+#[case::prompt_defaults("gemini-2.5-computer-use-preview-10-2025", BOTH, 60_135, 6)]
+#[case::maps_query_default("gemini-robotics-er-2-preview", BOTH, 56_105, 6)]
+#[case::per_query("gemini-3-flash-preview", BOTH, 56_053, 6)]
+#[case::unpriced_search("gpt-4o", SEARCH_USAGE, 26, 5)]
+#[tokio::test]
+async fn supplied_cache_breakdown(
+    #[case] model: &str,
+    #[case] details: &str,
+    #[case] amount: i64,
+    #[case] scale: u32,
+) {
+    let mut harness = Harness::new();
+    harness.metadata = FakeMetadata::resolving(model);
+    harness.metadata.resolved_provider = match model.split('-').next() {
+        Some("claude") => Some("anthropic"),
+        Some("gemini") if model == "gemini-2.5-flash" => Some("vertex_ai"),
+        Some("gemini") => Some("gemini"),
+        Some(_) | None => None,
+    };
+    let mut chunk = request(r#"{"id":"sample","choices":[{"delta":{"content":"hi"}}]}"#);
+    let usage = format!(r#"{{"prompt_tokens":100,"completion_tokens":1,{details}}}"#);
+    chunk.insert("usage".to_owned(), json(&usage));
+    let mut call = supplied_request(Json::Object(chunk));
+    include_usage(&mut call);
+    let chunks = mock_chunks(harness.target().call(call, None).await.unwrap());
+    check_cost(&chunks[2], amount, scale);
+}
+
+fn check_cost(chunk: &StreamChunk, amount: i64, scale: u32) {
+    let usage = chunk.usage.as_ref().unwrap();
+    let cost = resolve_provider_reported_cost(usage.cost.as_ref().unwrap());
+    assert_eq!(cost, Some(Decimal::new(amount, scale)));
+}
+
+const GROQ_TOOLS: &str =
+    r#"{"server_tool_use":{"web_search_requests":2,"browser_open_requests":3}}"#;
+const GROQ_PROMPT: &str = r#"{"server_tool_use":{"browser_open_requests":3},"prompt_tokens_details":{"web_search_requests":0}}"#;
+const MAPS: &str = r#"{"prompt_tokens_details":{"google_maps_grounding_requests":2}}"#;
+#[rstest]
+#[case::groq("groq/openai/gpt-oss-120b", GROQ_TOOLS, 13)]
+#[case::groq_prompt("groq/openai/gpt-oss-120b", GROQ_PROMPT, 3)]
+#[case::vertex_maps("vertex_ai/claude-opus-4-5", MAPS, 25)]
+fn supplied_tool_fees(#[case] model: &str, #[case] tools: &str, #[case] cost: i64) {
+    let first = serde_json::from_str(&format!(r#"{{"model":"{model}"}}"#)).unwrap();
+    let mut usage = serde_json::from_str(tools).unwrap();
+    let rates = (None, PriceRecord::new(), None);
+    mock_pricing::price(&mut usage, &first, &CatalogStore::bundled(), rates).unwrap();
+    assert_eq!(usage.cost, Some(Decimal::new(cost, 3)));
+}
+
+#[tokio::test]
+async fn supplied_stream_keeps_the_delta_and_adds_stop() {
+    let mut harness = Harness::new();
+    harness.metadata = FakeMetadata::resolving("gpt-4o");
+    let call = sentinel_request();
+    let chunks = mock_chunks(harness.target().call(call.clone(), None).await.unwrap());
+    assert_eq!(chunks.len(), 2);
+    let delta = &chunks[0].choices[0].delta;
+    assert_eq!(delta.content.as_deref(), Some("litellm.RateLimitError"));
+    assert_eq!(delta.role.as_deref(), Some("assistant"));
+    assert_eq!(chunks[0].choices[0].finish_reason, None);
+    assert_eq!(chunks[0].hidden_params["response_cost"], JsonValue::Null);
+    assert_eq!(chunks[1].hidden_params["response_cost"], JsonValue::Null);
+    let finish = &chunks[1].choices[0];
+    assert_eq!(finish.finish_reason.as_deref(), Some("stop"));
+    assert_eq!(finish.delta, StreamDelta::default());
+    assert!(chunks[1].hidden_params.contains_key("usage"));
+    assert!(chunks.iter().all(|chunk| chunk.usage.is_none()));
+    let mut with_usage = call;
+    include_usage(&mut with_usage);
+    let outcome = harness.async_target().call(with_usage, None).await.unwrap();
+    let counted = mock_chunks(outcome);
+    assert_eq!(counted.len(), 3);
+    assert_eq!(counted[0].choices, chunks[0].choices);
+    assert_eq!(counted[1].choices, chunks[1].choices);
+    assert!(!counted[1].hidden_params.contains_key("usage"));
+    assert_eq!(counted[2].choices, [StreamChoice::default()]);
+    let usage = counted[2].usage.as_ref().unwrap();
+    assert_eq!(usage.prompt_tokens, 8);
+    assert_eq!(usage.completion_tokens, 7);
+    assert_eq!(usage.total_tokens, 15);
+    check_cost(&counted[2], 9, 5);
+    assert!(counted.iter().all(|chunk| chunk.model == "gpt-4o"));
+    assert!(chunks.iter().all(|chunk| chunk.model == "gpt-4o"));
+    assert!(harness.chat.seen().is_empty());
+}
+
+fn mock_chunks(outcome: CallOutcome) -> Vec<StreamChunk> {
+    let CallOutcome::ChatStream(stream) = outcome else {
+        panic!("expected a mock stream");
+    };
+    assert!(stream.converted_from_mock);
+    let encoded = serde_json::to_value(stream.model_response).unwrap();
+    let chunks: Vec<StreamChunk> = serde_json::from_value(encoded).unwrap();
+    assert!(chunks.iter().all(|chunk| chunk.id == "sample"
+        && chunk.created == 1_700_000_000
+        && chunk.hidden_params["created_at"].as_i64() == Some(chunk.created)
+        && chunk.object == "chat.completion.chunk"));
+    chunks
+}
+
+#[tokio::test]
+async fn finished_mock_has_no_second_finish() {
+    let harness = Harness::new();
+    let chunk = json(r#"{"id":"sample","choices":[{"delta":{},"finish_reason":"length"}]}"#);
+    let mut call = supplied_request(chunk);
+    let implicit = mock_chunks(harness.target().call(call.clone(), None).await.unwrap());
+    let params = &implicit[0].hidden_params;
+    assert_eq!(params["response_cost"], JsonValue::Null);
+    let JsonValue::Object(counts) = &params["usage"] else {
+        panic!("missing hidden usage");
+    };
+    assert_eq!(counts["total_tokens"].as_i64(), Some(0));
+    assert!(!counts.contains_key("cost"));
+    let options = json(r#"{"include_usage":false}"#);
+    call.insert("stream_options".to_owned(), options);
+    let chunks = mock_chunks(harness.target().call(call, None).await.unwrap());
+    assert_eq!(chunks.len(), 1);
+    assert!(!chunks[0].hidden_params.contains_key("usage"));
+    let price = resolve_provider_reported_cost(&chunks[0].hidden_params["response_cost"]);
+    assert_eq!(price, Some(Decimal::new(2, 5)));
+    let finish = &chunks[0].choices[0];
+    assert_eq!(finish.finish_reason.as_deref(), Some("length"));
+}
+
+#[test]
+fn pricing_error_keeps_its_source() {
+    let error = CompletionCallError::from(BilledTokenError::Overflow);
+    assert!(error.source().unwrap().is::<BilledTokenError>());
+    let failure = map_error(&error);
+    assert_eq!(class_status(&failure.class), Some(400));
+    assert!(class_message(&failure.class).contains("billed token arithmetic overflowed"));
+}
+
+#[rstest]
+#[tokio::test]
+async fn supplied_finish_has_final_hidden_cost(#[values(true, false)] sync: bool) {
+    let harness = Harness::new();
+    let call = supplied_request(json(
+        r#"{
+        "id":"sample","usage":{"prompt_tokens":21,"completion_tokens":13},
+        "choices":[{"index":0,"delta":{},"finish_reason":"length"}]
+    }"#,
+    ));
+    let chunks = mock_chunks(call_mock(&harness, call, sync).await.unwrap());
+    assert_eq!(chunks.len(), 1);
+    assert!(chunks[0].usage.is_none());
+    let JsonValue::Object(initial) = &chunks[0].hidden_params["initial_usage"] else {
+        panic!("missing preliminary usage");
+    };
+    assert_eq!(initial["total_tokens"].as_i64(), Some(34));
+    let JsonValue::Object(counts) = &chunks[0].hidden_params["usage"] else {
+        panic!("expected hidden usage");
+    };
+    let cost = resolve_provider_reported_cost(&counts["cost"]);
+    assert_eq!(cost, Some(Decimal::new(1825, 7)));
+    let JsonValue::Object(details) = &counts["completion_tokens_details"] else {
+        panic!("expected completion details");
+    };
+    assert_eq!(details["text_tokens"].as_i64(), Some(13));
+}
+
+#[rstest]
+#[tokio::test]
+async fn empty_delta_still_closes_without_usage(#[values(true, false)] sync: bool) {
+    let harness = Harness::new();
+    let mut call = supplied_request(json(r#"{"id":"sample","choices":[{"delta":{}}]}"#));
+    include_usage(&mut call);
+    let chunks = mock_chunks(call_mock(&harness, call, sync).await.unwrap());
+    assert_eq!(chunks.len(), 2);
+    assert_eq!(chunks[0].choices[0].finish_reason.as_deref(), Some("stop"));
+    assert_eq!(chunks[1].choices, [StreamChoice::default()]);
+    assert!(chunks[1].usage.is_none());
+}
+
+fn usage_request(choices: &str) -> RequestMap {
+    let mut call = supplied_request(json(&format!(
+        r#"{{"object":"chat.completion.chunk","id":"sample","choices":{choices},
+            "usage":{{"prompt_tokens":21,"completion_tokens":13,"total_tokens":34}}}}"#
+    )));
+    include_usage(&mut call);
+    call
+}
+
+#[tokio::test]
+async fn supplied_usage_moves_to_the_last_chunk() {
+    let harness = Harness::new();
+    let call = usage_request(r#"[{"index":0,"delta":{"content":"part"}}]"#);
+    let chunks = mock_chunks(harness.target().call(call.clone(), None).await.unwrap());
+    assert_eq!(chunks.len(), 3);
+    assert_eq!(chunks[0].choices[0].delta.content.as_deref(), Some("part"));
+    assert!(chunks[0].usage.is_none());
+    assert!(chunks[0].hidden_params.contains_key("usage"));
+    assert_eq!(chunks[0].hidden_params["response_cost"], JsonValue::Null);
+    assert!(chunks[1].usage.is_none());
+    assert_eq!(chunks[1].choices[0].finish_reason.as_deref(), Some("stop"));
+    let usage = chunks[2].usage.as_ref().unwrap();
+    assert_eq!(usage.prompt_tokens, 21);
+    assert_eq!(usage.completion_tokens, 13);
+    assert_eq!(usage.total_tokens, 34);
+    let asynchronous = mock_chunks(harness.async_target().call(call, None).await.unwrap());
+    assert!(!asynchronous[0].hidden_params.contains_key("usage"));
+    assert_eq!(asynchronous[2].usage.as_ref(), Some(usage));
+}
+
+#[tokio::test]
+async fn supplied_finish_error_names_the_cause() {
+    let kwargs = supplied_request(json(
+        r#"{
+        "object":"chat.completion.chunk","id":"sample",
+        "choices":[{"index":0,"delta":{},"finish_reason":"error"}]
+    }"#,
+    ));
+    let (error, message) = Box::pin(mock_error(kwargs)).await;
+    assert!(matches!(
+        error.source().unwrap().downcast_ref::<WrapperError>(),
+        Some(WrapperError::Chunk(ProviderChunkError::FinishReasonError { provider })) if provider == "openai"
+    ));
+    assert!(message.contains("finish_reason: error"));
+}
+
+#[tokio::test]
+async fn usage_alone_is_suppressed_until_the_end() {
+    let harness = Harness::new();
+    let call = usage_request("[]");
+    let chunks = mock_chunks(harness.target().call(call, None).await.unwrap());
+    assert_eq!(chunks.len(), 2);
+    assert_eq!(chunks[0].choices[0].finish_reason.as_deref(), Some("stop"));
+    assert_eq!(chunks[1].usage.as_ref().unwrap().total_tokens, 34);
+}
+
+const MODEL_RATES: &str = r#"{"model_info":{"input_cost_per_token":1,"output_cost_per_token":2}}"#;
+
+#[rstest]
+#[case::catalog("{}", 175, 6)]
+#[case::input_only(r#"{"input_cost_per_token":0.1}"#, 175, 6)]
+#[case::output_only(r#"{"output_cost_per_token":0.2}"#, 175, 6)]
+#[case::info(MODEL_RATES, 175, 6)]
+#[case::custom(r#"{"input_cost_per_token":0.1,"output_cost_per_token":0.2}"#, 56, 1)]
+#[case::timed(r#"{"cost_per_second":0.5,"input_cost_per_token":0.1}"#, 420_007, 5)]
+#[case::tier(
+    r#"{"input_cost_per_token":0.1,"output_cost_per_token":0.2,
+    "tiered_pricing":[{"range":[0,100],"input_cost_per_token":0.5,"output_cost_per_token":0.7}]}"#,
+    259,
+    1
+)]
+#[tokio::test]
+async fn admission_count_prices_the_supplied_delta(
+    #[case] rates: &str,
+    #[case] amount: i64,
+    #[case] scale: u32,
+    #[values(true, false)] sync: bool,
+) {
+    let mut harness = Harness::new();
+    harness.metadata = FakeMetadata::resolving("gpt-4o");
+    let mut call = sentinel_request();
+    include_usage(&mut call);
+    let reservation = json(r#"{"user_api_key_budget_reservation":{"input_tokens":42}}"#);
+    call.insert("metadata".to_owned(), reservation);
+    call.extend(request(rates));
+    let chunks = mock_chunks(call_mock(&harness, call, sync).await.unwrap());
+    let usage = chunks[2].usage.as_ref().unwrap();
+    assert_eq!((usage.prompt_tokens, usage.completion_tokens), (42, 7));
+    assert_eq!(usage.total_tokens, 49);
+    check_cost(&chunks[2], amount, scale);
+}
+
+#[tokio::test]
+async fn generated_chunks_use_the_resolved_provider() {
+    let mut harness = Harness::new();
+    harness.metadata = FakeMetadata::resolving("claude-3-5-sonnet-20241022");
+    harness.metadata.resolved_provider = Some("anthropic");
+    harness.metadata.resolved_base = Some(String::from("https://test.example"));
+    let mut call = sentinel_request();
+    let model = "anthropic/claude-3-5-sonnet-20241022";
+    call.insert(String::from("model"), Json::Text(model.to_owned()));
+    include_usage(&mut call);
+    let chunks = mock_chunks(harness.target().call(call, None).await.unwrap());
+    assert_eq!(chunks.len(), 3);
+    assert_eq!(chunks[0].model, "claude-3-5-sonnet-20241022");
+    assert_eq!(chunks[1].model, model);
+    assert_eq!(chunks[2].model, model);
+    assert!(chunks.iter().all(|chunk| {
+        let hidden = &chunk.hidden_params;
+        hidden["custom_llm_provider"].as_str() == Some("anthropic")
+            && hidden["api_base"].as_str() == Some("")
+            && hidden["model_id"] == JsonValue::Null
+    }));
+}
+
+#[tokio::test]
+async fn mock_without_id_uses_target_ids() {
+    let harness = Harness::new();
+    let call = supplied_request(json(
+        r#"{"object":"chat.completion.chunk","choices":[{"delta":{"content":"hi"}}]}"#,
+    ));
+    let result = harness.target().call(call, None).await.unwrap();
+    let CallOutcome::ChatStream(stream) = result else {
+        panic!("expected a stream");
+    };
+    let encoded = serde_json::to_value(stream.model_response).unwrap();
+    let chunks: Vec<StreamChunk> = serde_json::from_value(encoded).unwrap();
+    assert_eq!(chunks.len(), 2);
+    assert!(chunks.iter().all(|chunk| chunk.id == "chatcmpl-call-1"));
+}
+
+#[rstest]
+#[tokio::test]
+async fn usage_rebuilds_the_delta_with_provider(#[values(true, false)] sync: bool) {
+    let mut harness = Harness::new();
+    harness.metadata = FakeMetadata::resolving("claude-3-5-sonnet-20241022");
+    harness.metadata.resolved_provider = Some("anthropic");
+    let model = "anthropic/claude-3-5-sonnet-20241022";
+    let mut call = usage_request(r#"[{"index":0,"delta":{"content":"hi"}}]"#);
+    call.insert(String::from("model"), Json::Text(model.to_owned()));
+    call.insert(
+        String::from("model_info"),
+        json(r#"{"id":"east","model_response":{"id":"unrelated"}}"#),
+    );
+    let chunks = mock_chunks(call_mock(&harness, call, sync).await.unwrap());
+    assert_eq!(chunks.len(), 3);
+    assert_eq!(chunks[0].choices[0].delta.content.as_deref(), Some("hi"));
+    assert!(chunks.iter().all(|chunk| chunk.model == model));
+    let usage = chunks[2].usage.as_ref().unwrap();
+    assert_eq!(usage.prompt_tokens, 21);
+    assert_eq!(usage.completion_tokens, 1);
+    assert_eq!(usage.total_tokens, 22);
+    assert!(chunks.iter().all(|chunk| {
+        let hidden = &chunk.hidden_params;
+        hidden["model_id"].as_str() == Some("east")
+            && hidden["custom_llm_provider"].as_str() == Some("anthropic")
+    }));
+}
+
+#[tokio::test]
+async fn stripped_metadata_and_reported_cost_survive() {
+    let harness = Harness::new();
+    let mut call = supplied_request(json(
+        r#"{
+        "object":"chat.completion.chunk","id":"sample","choices":[],
+        "provider_specific_fields":{"tag":"x"},
+        "usage":{"prompt_tokens":21,"completion_tokens":13,"total_tokens":34,"cost":0.25}
+    }"#,
+    ));
+    include_usage(&mut call);
+    let chunks = mock_chunks(harness.target().call(call, None).await.unwrap());
+    assert_eq!(chunks.len(), 3);
+    assert_eq!(
+        chunks[0].provider_specific_fields.as_ref().unwrap()["tag"].as_str(),
+        Some("x")
+    );
+    assert_eq!(chunks[0].choices, [StreamChoice::default()]);
+    assert!(chunks[0].usage.is_none());
+    assert_eq!(chunks[1].choices[0].finish_reason.as_deref(), Some("stop"));
+    check_cost(&chunks[2], 25, 2);
+}
+
+#[tokio::test]
+async fn priority_tier_is_priced_and_stamped() {
+    let harness = Harness::new();
+    let mut call = supplied_request(json(
+        r#"{
+        "object":"chat.completion.chunk","id":"sample","service_tier":"priority",
+        "choices":[{"delta":{"content":"hello","reasoning_items":[{"id":"a"}]}}]
+    }"#,
+    ));
+    include_usage(&mut call);
+    let chunks = mock_chunks(harness.target().call(call, None).await.unwrap());
+    let delta = &chunks[0].choices[0].delta;
+    assert!(delta.extra.contains_key("reasoning_items"));
+    assert_eq!(chunks[0].extra["service_tier"].as_str(), Some("priority"));
+    assert!(!chunks[1].extra.contains_key("service_tier"));
+    assert_eq!(chunks[2].extra["service_tier"].as_str(), Some("priority"));
+    check_cost(&chunks[2], 51, 6);
+}
+
+#[tokio::test]
+async fn supplied_reasoning_follows_the_merge_setting() {
+    let harness = Harness::new();
+    let mut call = supplied_request(json(
+        r#"{
+        "object":"chat.completion.chunk","id":"sample",
+        "choices":[{"delta":{"reasoning_content":"think"}}]
+    }"#,
+    ));
+    let separate = mock_chunks(harness.target().call(call.clone(), None).await.unwrap());
+    let reasoning = &separate[0].choices[0].delta;
+    assert_eq!(reasoning.reasoning_content.as_deref(), Some("think"));
+    call.insert(
+        String::from("merge_reasoning_content_in_choices"),
+        Json::Bool(true),
+    );
+    let merged = mock_chunks(harness.target().call(call, None).await.unwrap());
+    let delta = &merged[0].choices[0].delta;
+    assert_eq!(delta.content.as_deref(), Some("<think>think"));
+    assert_eq!(delta.reasoning_content, None);
+}
+
+#[rstest]
+#[tokio::test]
+async fn supplied_chunk_byte_limit_is_inclusive(
+    #[values(true, false)] sync: bool,
+    #[values("mock_response", "model_info")] field: &str,
+) {
+    let mut harness = Harness::new();
+    let mut call = many_choices(1);
+    if field == "model_info" {
+        let sibling = "x".repeat(512);
+        call.extend(request(&format!(
+            r#"{{"model_info":{{"id":"east","extra":"{sibling}"}}}}"#
+        )));
+    }
+    harness.stream_bytes = serde_json::to_vec(&call[field]).unwrap().len();
+    call_mock(&harness, call.clone(), sync).await.unwrap();
+    harness.stream_bytes = harness.stream_bytes.checked_sub(1).unwrap();
+    let error = call_mock(&harness, call, sync).await.unwrap_err();
+    assert_eq!(class_status(&error.class), Some(400));
+    assert!(class_message(&error.class).contains("byte limit"));
+}
+
+fn tier_bytes(bytes: usize) -> Json {
+    let empty = r#"[{"input_cost_per_token":""}]"#;
+    let rate = "0".repeat(bytes.checked_sub(empty.len()).unwrap());
+    json(&format!(r#"[{{"input_cost_per_token":"{rate}"}}]"#))
+}
+
+#[rstest]
+#[case::count(Json::List(vec![json("{}"); 128]), Json::List(vec![json("{}"); 129]), 100_000)]
+#[case::bytes(tier_bytes(0x0001_0000), tier_bytes(0x0001_0001), 100_000)]
+#[case::stream_limit(tier_bytes(512), tier_bytes(513), 512)]
+fn mock_tier_limits_are_inclusive(
+    #[case] at_limit: Json,
+    #[case] over: Json,
+    #[case] bytes: usize,
+    #[values(true, false)] deployment: bool,
+) {
+    let validate = |tiers| {
+        let mut call = sentinel_request();
+        let rates = RequestMap::from([("tiered_pricing".to_owned(), tiers)]);
+        if deployment {
+            call.insert("model_info".to_owned(), Json::Object(rates));
+            let limit = bytes.saturating_add(r#"{"tiered_pricing":}"#.len());
+            return request::validate_mock(&call, limit);
+        }
+        call.extend(rates);
+        request::validate_mock(&call, bytes)
+    };
+    validate(at_limit).unwrap();
+    let error = validate(over).unwrap_err();
+    assert!(error.to_string().contains("mock_response byte limit"));
+}
+
+fn many_choices(count: usize) -> RequestMap {
+    let mut fields = request(r#"{"id":"sample","object":"chat.completion.chunk"}"#);
+    let choice = json(r#"{"delta":{"content":"hi"}}"#);
+    fields.insert(String::from("choices"), Json::List(vec![choice; count]));
+    supplied_request(Json::Object(fields))
+}
+
+#[rstest]
+#[tokio::test]
+async fn supplied_chunk_choice_limit_is_inclusive(#[values(true, false)] sync: bool) {
+    let harness = Harness::new();
+    let chunks = mock_chunks(call_mock(&harness, many_choices(128), sync).await.unwrap());
+    assert_eq!(chunks[0].choices.len(), 128);
+    let first = &chunks[0].choices[0].delta;
+    assert_eq!(first.role.as_deref(), Some("assistant"));
+    assert_eq!(chunks[0].choices[1].delta.role, None);
+    let oversized = many_choices(129);
+    let error = call_mock(&harness, oversized, sync).await.unwrap_err();
+    assert_eq!(class_status(&error.class), Some(400));
+    assert!(class_message(&error.class).contains("129 choices"));
+}
+
+#[rstest]
+#[case::choices(129, 100_000, "129 choices")]
+#[case::outer_choices(129, 8, "129 choices")]
+#[case::outer_bytes(1, 8, "byte limit")]
+#[tokio::test]
+async fn oversized_mock_precedes_preparation(
+    #[values(true, false)] sync: bool,
+    #[case] choices: usize,
+    #[case] limit: usize,
+    #[values(None, Some(Json::Bool(true)))] model: Option<Json>,
+    #[case] message: &str,
+) {
+    let mut harness = Harness::new();
+    harness.stream_bytes = limit;
+    let mut call = many_choices(choices);
+    if limit == 8 {
+        let mut body = request(r#"{"model_response_stream":{},"outer":"oversized"}"#);
+        let items = vec![json("{}"); choices];
+        body.insert("choices".to_owned(), Json::List(items));
+        call.insert(String::from("mock_response"), Json::Object(body));
+    }
+    call.shift_remove("model");
+    if let Some(value) = model {
+        call.insert(String::from("model"), value);
+    }
+    let error = call_mock(&harness, call, sync).await.unwrap_err();
+    assert_eq!(class_status(&error.class), Some(400));
+    assert!(class_message(&error.class).contains(message));
+}
+
+#[tokio::test]
+async fn mapping_mock_returns_the_finished_mapping() {
+    let harness = Harness::new();
+    let mut call = sentinel_request();
+    let expected =
+        json(r#"{"model_response_stream":{"choices":[]},"id":"sample","model":"custom"}"#);
+    call.insert("mock_response".to_owned(), expected.clone());
+    let result = harness.target().call(call, None).await.unwrap();
+    assert_eq!(body_text(&result), Some(&expected));
+}
+
+#[rstest]
+#[tokio::test]
+async fn nonstream_mapping_uses_the_mock_decoder(#[values(true, false)] sync: bool) {
+    let mut harness = Harness::new();
+    harness.stream_bytes = 1;
+    let call = request(
+        r#"{
+        "model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"stream":false,
+        "mock_response":{"object":"chat.completion.chunk","model":"custom","choices":[]}
+    }"#,
+    );
+    let result = call_mock(&harness, call, sync).await.unwrap();
+    let answer = body_text(&result).unwrap();
+    assert_eq!(dig(answer, &["model"]), Some(&json(r#""custom""#)));
+    let object = json(r#""chat.completion""#);
+    assert_eq!(dig(answer, &["object"]), Some(&object));
+    assert!(answer_choices(answer).is_empty());
+}
+
+#[tokio::test]
+async fn finished_response_is_not_a_stream_mock() {
+    let harness = Harness::new();
+    let call = request(
+        r#"{
+        "model":"gpt-4o","stream":true,"messages":[{"role":"user","content":"hi"}],
+        "mock_response":{"object":"chat.completion","id":"sample",
+            "choices":[{"index":0,"message":{"role":"assistant","content":"done"}}]}
+    }"#,
+    );
+    let error = harness.target().call(call, None).await.unwrap_err();
+    assert_eq!(class_status(&error.class), Some(400));
+}
+
+#[tokio::test]
+async fn streaming_text_sentinel_is_still_rate_limited() {
+    let harness = Harness::new();
+    let call = request(&format!(
+        r#"{{"model":"gpt-4o","messages":[{USER}],"stream":true,"mock_response":"litellm.RateLimitError"}}"#
+    ));
+    let error = harness.target().call(call, None).await.unwrap_err();
+    assert_eq!(class_status(&error.class), Some(429));
 }
 
 #[tokio::test]
@@ -301,20 +920,16 @@ async fn target_prepared_timeout_bounds_the_call() {
 
 #[test]
 fn target_timeout_forms_map_to_one_deadline() {
-    assert_eq!(
-        request::timeout_duration(&PreparedTimeout::Seconds(2.5)),
-        Some(Duration::from_millis(2_500))
-    );
+    let seconds = request::timeout_duration(&PreparedTimeout::Seconds(2.5));
+    assert_eq!(seconds, Some(Duration::from_millis(2_500)));
     let phases = PreparedTimeout::Phases(PreparedTimeoutPhases {
         connect: Some(1.0_f64),
         read: Some(2.0_f64),
         write: None,
         pool: Some(0.5_f64),
     });
-    assert_eq!(
-        request::timeout_duration(&phases),
-        Some(Duration::from_millis(3_500))
-    );
+    let combined = request::timeout_duration(&phases);
+    assert_eq!(combined, Some(Duration::from_millis(3_500)));
     let absent = PreparedTimeout::Phases(PreparedTimeoutPhases {
         connect: None,
         read: None,
@@ -322,14 +937,14 @@ fn target_timeout_forms_map_to_one_deadline() {
         pool: None,
     });
     assert_eq!(request::timeout_duration(&absent), None);
-    assert_eq!(
-        request::timeout_duration(&PreparedTimeout::Seconds(-1.0_f64)),
-        None
-    );
-    assert_eq!(
-        request::timeout_duration(&PreparedTimeout::Seconds(f64::INFINITY)),
-        None
-    );
+}
+
+#[rstest]
+#[case::negative(-1.0_f64)]
+#[case::infinite(f64::INFINITY)]
+fn invalid_timeout_seconds_have_no_deadline(#[case] value: f64) {
+    let timeout = PreparedTimeout::Seconds(value);
+    assert_eq!(request::timeout_duration(&timeout), None);
 }
 
 #[tokio::test]
