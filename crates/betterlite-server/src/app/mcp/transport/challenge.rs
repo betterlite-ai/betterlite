@@ -159,10 +159,10 @@ impl ChallengePorts for ProdPorts {
     }
 
     async fn cache_instructions(&self, server: &MCPServer) -> Result<(), McpHttpError> {
-        // The async method captures the two independent borrows. Box the lookup and
-        // the probe together so join_all doesn't carry the concrete backend type.
+        // Box the lookup and probe together to keep the backend type out of join_all.
         async {
-            let health = &self.tools()?.mcp.core.health;
+            let tools = self.tools()?;
+            let health = &tools.mcp.core.health;
             health.ensure_instructions_cached(server).await;
             Ok(())
         }
