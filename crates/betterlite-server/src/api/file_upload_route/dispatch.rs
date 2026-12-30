@@ -223,11 +223,11 @@ fn upload_options(upload: &mut UploadInput<(), ()>, mut params: JsonObject) -> R
     apply_kwargs(&mut upload.params, &params);
     if let Some(headers) = params.shift_remove("extra_headers") {
         upload.extra_headers =
-            transcode(&headers).map_err(|_| internal("Invalid extra_headers"))?;
+            transcode(&headers).map_err(|_error| internal("Invalid extra_headers"))?;
     }
     upload.params.timeout = match params.shift_remove("timeout") {
         Some(value @ Json::Object(_)) => Some(WriteTimeout::Structured(
-            transcode(&value).map_err(|_| internal("Invalid timeout"))?,
+            transcode(&value).map_err(|_error| internal("Invalid timeout"))?,
         )),
         value => scalar_timeout("timeout", value)?.map(WriteTimeout::Value),
     };

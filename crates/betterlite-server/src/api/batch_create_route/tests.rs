@@ -146,7 +146,7 @@ pub(in crate::api) async fn upstream(
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(line);
-            let reply = body.replace("{authorization}", &authorization);
+            let reply = body.replace("<authorization>", &authorization);
             (status, [(CONTENT_TYPE, "application/json")], reply).into_response()
         }
     });

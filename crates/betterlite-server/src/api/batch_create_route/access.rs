@@ -265,7 +265,7 @@ pub(super) fn upload_timeout(data: &Object, row: &JsonObject, settings: &Timeout
             None | Some(Json::Null) => {}
             Some(Json::Number(number)) if number.as_f64() == Some(0.0_f64) => {}
             Some(Json::Text(text)) if text.is_empty() => {}
-            Some(value) => return value.clone(),
+            Some(deadline) => return deadline.clone(),
         }
     }
     let global = settings.global;

@@ -294,7 +294,7 @@ async fn team_key_stays_typed() {
 #[case::bad_job(StatusCode::BAD_REQUEST, "bad job")]
 #[case::echoed_bearer(
     StatusCode::FORBIDDEN,
-    r#"{"error":"private-north rejected {authorization}"}"#
+    r#"{"error":"private-north rejected <authorization>"}"#
 )]
 #[tokio::test]
 async fn private_on_provider_error(#[case] expected: StatusCode, #[case] body: &'static str) {
