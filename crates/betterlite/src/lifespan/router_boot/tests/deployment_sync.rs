@@ -119,8 +119,8 @@ fn upsert_refreshes_prices_and_fast_mode() {
     );
     let fast = exact_capability(&costs.fast_mode, "fresh-id", "supports_fast_mode").unwrap();
     assert_eq!(fast, Some(true));
-    assert!(!costs.map.entries.contains_key("admitted"));
-
+    assert!(costs.map.entries.contains_key("admitted"));
+    assert!(!router.catalog_snapshot().id_index.contains_key("admitted"));
     let ReloadOutcome::Reloaded(adopted) = source.refetch_cost_map().now_or_never().unwrap() else {
         panic!("the local reload failed");
     };
@@ -129,6 +129,7 @@ fn upsert_refreshes_prices_and_fast_mode() {
     let replayed = router.costs();
     assert!(!Arc::ptr_eq(&costs, &replayed));
     assert!(replayed.map.entries.contains_key("admitted"));
+    assert!(router.catalog_snapshot().id_index.contains_key("admitted"));
     let registered: JsonObject =
         serde_json::from_str(replayed.map.entries["fresh-id"].get()).unwrap();
     assert_eq!(
