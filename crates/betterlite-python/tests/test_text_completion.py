@@ -3,19 +3,23 @@ import importlib
 import inspect
 import json
 import threading
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import ClassVar, Final, Protocol
+from typing import ClassVar, Final, Protocol, TypeVar
 
 import pytest
-from pydantic import JsonValue, TypeAdapter
+from pydantic import InstanceOf, JsonValue, TypeAdapter
 from typing_extensions import TypedDict
 
+import betterlite
 from betterlite._completion.errors import UnsupportedCallArgument
+from betterlite._settings.env import env_settings
 from betterlite._text import TextCompletionStreamWrapper
 from betterlite.exceptions import (
     AuthenticationError,
     BadRequestError,
+    InternalServerError,
     Timeout,
     UnsupportedParamsError,
 )
@@ -58,6 +62,7 @@ TEMPERATURE: Final = 0.2
 TOP_P: Final = 0.9
 CHAT_TEMPERATURE: Final = 0.1
 BAD_REQUEST: Final = 400
+CONNECTION_STATUS: Final = 500
 TIMEOUT_STATUS: Final = 408
 USAGE: Final[dict[str, JsonValue]] = {
     "prompt_tokens": PROMPT_TOKENS,
@@ -102,6 +107,9 @@ class ResponseView(TypedDict):
 
 
 VIEW: Final[TypeAdapter[ResponseView]] = TypeAdapter(ResponseView)
+STREAM: Final[TypeAdapter[TextCompletionStreamWrapper]] = TypeAdapter(
+    InstanceOf[TextCompletionStreamWrapper]
+)
 
 
 class ReferenceCall(Protocol):
@@ -251,7 +259,7 @@ class TextHandler(BaseHTTPRequestHandler):
         if self.headers.get("Authorization") != f"Bearer {GOOD_KEY}":
             self.reply(UNAUTHORIZED, AUTH_BODY)
             return
-        if self.path == TEXT_PATH:
+        if self.path in {TEXT_PATH, "/v1/fim/completions"}:
             self.text_answer(body)
             return
         if self.path == CHAT_PATH:
@@ -398,13 +406,9 @@ def requested(
             api_key=GOOD_KEY,
         )
         call = server.calls[-1]
-    match outcome:
-        case TextCompletionResponse():
-            assert stream is not True
-            return [view_of(outcome)], call
-        case TextCompletionStreamWrapper():
-            assert stream is True
-            return chunk_views(outcome), call
+    if stream is True:
+        return chunk_views(STREAM.validate_python(outcome)), call
+    return [view_of(answer_of(outcome))], call
 
 
 async def async_requested(prompt: str) -> list[ResponseView]:
@@ -416,11 +420,7 @@ async def async_requested(prompt: str) -> list[ResponseView]:
             api_base=server.url,
             api_key=GOOD_KEY,
         )
-    match outcome:
-        case TextCompletionResponse():
-            raise AssertionError("a streaming call answered a complete response")
-        case TextCompletionStreamWrapper():
-            return await async_texts_of(outcome)
+    return await async_texts_of(STREAM.validate_python(outcome))
 
 
 def test_signature_matches_litellm() -> None:
@@ -721,3 +721,191 @@ def test_stream_unknown_argument() -> None:
             api_key=GOOD_KEY,
         )
     assert server.calls == []
+
+
+def test_text_provider_options() -> None:
+    with closing(TextServer()) as server:
+        text_completion(
+            prompt="hi", model="fireworks_ai/llama-v3p1-8b-instruct", top_k=MAX_TOKENS,
+            context_length_exceeded_behavior="truncate", safe_tokenization=False,
+            metadata={"session_id": "abc"}, provider_affinity_header="x-session",
+            api_base=server.url, api_key=GOOD_KEY,
+        )
+        (sent,) = server.calls
+    assert header_of(sent, "x-session") == "abc"
+    assert "metadata" not in sent["body"]
+    assert sent["body"]["top_k"] == MAX_TOKENS
+    assert sent["body"]["context_length_exceeded_behavior"] == "truncate"
+    assert sent["body"]["safe_tokenization"] is False
+
+
+def test_fireworks_text_reasoning() -> None:
+    with closing(TextServer()) as server:
+        text_completion(
+            prompt="hi", model="fireworks_ai/accounts/fireworks/models/deepseek-v3p1",
+            drop_params=False, chat_template_kwargs={"enable_thinking": False},
+            reasoning_history="preserve", api_base=server.url, api_key=GOOD_KEY,
+        )
+        (sent,) = server.calls
+    assert sent["body"]["reasoning_effort"] == "none"
+    assert sent["body"]["reasoning_history"] == "preserve"
+    assert "chat_template_kwargs" not in sent["body"]
+
+
+@pytest.fixture(autouse=False)
+def policy_server() -> Iterator[TextServer]:
+    original = betterlite.drop_params
+    try:
+        betterlite.drop_params = False
+        with closing(TextServer()) as server:
+            yield server
+    finally:
+        betterlite.drop_params = original
+
+
+TokenError = TypeVar("TokenError", UnsupportedParamsError, InternalServerError)
+
+
+@contextmanager
+def token_limit_error(
+    server: TextServer, expected: type[TokenError], status: int,
+) -> Iterator[None]:
+    with pytest.raises(expected, match="max_completion_tokens") as raised:
+        yield
+    assert raised.value.status_code == status
+    assert not server.calls
+
+
+def test_text_unsupported(policy_server: TextServer) -> None:
+    with token_limit_error(policy_server, UnsupportedParamsError, BAD_REQUEST):
+        text_completion(
+            prompt="hi", model=f"{TEXT_PROVIDER}/{TEXT_MODEL}", max_completion_tokens=2,
+            drop_params=False, api_key=GOOD_KEY, api_base=policy_server.url,
+        )
+
+
+class ToolMock(TypedDict):
+    tool_choice: str
+    mock_response: str
+
+
+class TextOptions(TypedDict, total=False):
+    mock_response: str
+    mock_tool_calls: JsonValue
+    max_completion_tokens: int
+    drop_params: bool
+    stream: bool
+    allowed_openai_params: list[str]
+
+
+class InceptionCall(TypedDict):
+    prompt: str
+    model: str
+    temperature: float
+    drop_params: bool
+    api_key: str
+    api_base: str
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_text_global_drop_setting(
+    policy_server: TextServer, monkeypatch: pytest.MonkeyPatch, *, asynchronous: bool,
+) -> None:
+    monkeypatch.setenv("LITELLM_DROP_PARAMS", "true")
+    betterlite.drop_params = env_settings().drop_params
+    assert betterlite.drop_params
+    options: InceptionCall = {
+        "prompt": "hi",
+        "model": "text-completion-inception/mercury-coder",
+        "temperature": TEMPERATURE,
+        "drop_params": False,
+        "api_key": GOOD_KEY,
+        "api_base": policy_server.url,
+    }
+    if asynchronous:
+        asyncio.run(atext_completion(**options))
+    else:
+        text_completion(**options)
+    (sent,) = policy_server.calls
+    assert sent["path"] == "/v1/fim/completions"
+    assert "temperature" not in sent["body"]
+
+
+@pytest.mark.parametrize("field", ["allowed_openai_params", "additional_drop_params"])
+@pytest.mark.parametrize(("count", "length"), [(256, 1), (1, 65_536)])
+def test_text_parameter_limits(field: str, count: int, length: int) -> None:
+    with closing(TextServer()) as server:
+        names: list[str] = ["x" * length] * count
+        args = {field: names}
+        asyncio.run(atext_completion(
+            prompt="hi", model=TEXT_MODEL, api_key=GOOD_KEY, api_base=server.url, **args,
+        ))
+        names.append("x")
+        with pytest.raises(BadRequestError, match=field):
+            asyncio.run(atext_completion(
+                prompt="hi", model=TEXT_MODEL, api_key=GOOD_KEY, api_base=server.url, **args,
+            ))
+        assert [call["path"] for call in server.calls] == [TEXT_PATH]
+
+
+@pytest.mark.parametrize(("model", "allowed"), [
+    ("together_ai/model", []),
+    (f"openai/{TEXT_MODEL}", ["max_completion_tokens"]),
+])
+def test_keyword_after_stream_drop(
+    policy_server: TextServer, model: str, allowed: list[str],
+) -> None:
+    with token_limit_error(policy_server, InternalServerError, CONNECTION_STATUS):
+        text_completion(
+            model=model, prompt="hi", stream=True, max_completion_tokens=2,
+            additional_drop_params=["stream"], allowed_openai_params=[*allowed],
+            api_base=policy_server.url, api_key=GOOD_KEY,
+        )
+
+
+@pytest.mark.parametrize("provider", ["fireworks_ai", "text-completion-openai"])
+@pytest.mark.parametrize("by_count", [True, False])
+def test_text_scope_limits(policy_server: TextServer, provider: str, *, by_count: bool) -> None:
+    name = "x-scope"
+    capacity = 65_536 - 2 * (len(provider) + len(name)) - len("end")
+    count, width = (255, 1) if by_count else (1, capacity)
+    scopes: list[JsonValue] = [
+        {"custom_llm_provider": provider, "extra_headers": {name: "x" * width}}
+    ] * count
+    scopes.append({"custom_llm_provider": provider, "extra_headers": {name: "end"}})
+    text_completion(
+        prompt="hi", model=TEXT_MODEL, api_base=policy_server.url, api_key=GOOD_KEY,
+        provider_specific_header=scopes,
+    )
+    if by_count:
+        scopes.append(scopes[-1])
+    else:
+        scopes[-1] = {"custom_llm_provider": provider, "extra_headers": {name: "ends"}}
+    with pytest.raises(BadRequestError, match="provider_specific_header"):
+        text_completion(
+            prompt="hi", model=TEXT_MODEL, api_base=policy_server.url, api_key=GOOD_KEY,
+            provider_specific_header=scopes,
+        )
+    (sent,) = policy_server.calls
+    if provider == TEXT_PROVIDER:
+        assert header_of(sent, name) == "end"
+    else:
+        assert name not in sent["headers"]
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_text_stream_drop(policy_server: TextServer, *, asynchronous: bool) -> None:
+    model = "together_ai/model"
+    if asynchronous:
+        result = asyncio.run(atext_completion(
+            prompt="hi", model=model, stream=True, additional_drop_params=["stream"],
+            api_base=policy_server.url, api_key=GOOD_KEY,
+        ))
+    else:
+        result = text_completion(
+            prompt="hi", model=model, stream=True, additional_drop_params=["stream"],
+            api_base=policy_server.url, api_key=GOOD_KEY,
+        )
+    assert first_choice(view_of(answer_of(result)))["text"] == "done hi"
+    (sent,) = policy_server.calls
+    assert "stream" not in sent["body"]

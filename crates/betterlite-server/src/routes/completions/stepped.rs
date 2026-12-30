@@ -20,6 +20,9 @@ use super::failed::pre_call_failed;
 use super::options::parse_input;
 use super::{CompletionState, read_through};
 
+const TEXT_CONTROLS: &str = "timeout max_retries base_model provider_specific_header \
+    provider_affinity_header session_id litellm_session_id metadata litellm_metadata";
+
 pub(super) struct StepRequest<'req> {
     pub(super) parts: &'req Parts,
     pub(super) path_model: Option<String>,
@@ -73,7 +76,7 @@ async fn routed_completion(
     };
     let controls = CUSTOM_PROMPT_PARAMS
         .into_iter()
-        .chain(["timeout", "max_retries"]);
+        .chain(TEXT_CONTROLS.split_whitespace());
     let mut fields = provider_body(&request.data, &hooked.data, controls);
     // The request overrides the deployment default, but the global flag always enables dropping.
     let call_drop = match fields.get("drop_params") {

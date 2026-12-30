@@ -23,7 +23,7 @@ from betterlite._text.stream import ChunkList, TextCompletionStreamWrapper
 from betterlite.types.utils import ModelResponse, TextChoices, TextCompletionResponse
 from betterlite.types.utils.text_completion import HiddenParams
 
-SETTINGS: Final[tuple[str, ...]] = ("api_base", "api_key", "openai_key")
+SETTINGS: Final[tuple[str, ...]] = ("api_base", "api_key", "openai_key", "drop_params")
 NAMED_ARGUMENTS: Final[tuple[str, ...]] = (
     "prompt", "model", "best_of", "echo", "frequency_penalty", "logit_bias", "logprobs",
     "max_tokens", "n", "presence_penalty", "stop", "stream", "stream_options", "suffix",
