@@ -123,6 +123,7 @@ pub fn routes(state: &Arc<ServerState>) -> Router {
     let written = WriteBase {
         settings: Arc::clone(&shared.general_settings),
         order: Arc::new(Mutex::new(())),
+        tasks: shared.http.tracker.clone(),
         routes: Arc::clone(&shared.config_sync.pass_through.routes),
         secrets: Arc::clone(&shared.secrets),
         environment: Arc::new(shared.environment.clone()),
