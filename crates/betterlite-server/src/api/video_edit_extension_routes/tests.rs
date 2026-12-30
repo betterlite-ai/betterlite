@@ -21,6 +21,7 @@ use betterlite_core::api::video_edit_transport::seams::{VideoLoggingHandle as _,
 use betterlite_core::api::video_extension_call::VideoExtensionConfigLookup;
 use betterlite_core::api::video_router_calls::route::VideoRouteView as _;
 use betterlite_core::api::video_selection::VideoConfigTag;
+use betterlite_core::dispatch::llm_passthrough::ports::BlockedModels as _;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
@@ -466,14 +467,24 @@ fn edit_catalog(blocked: bool) -> (Router, Serving, VideoRuntime) {
     (app, provider, runtime)
 }
 
+#[rstest]
+#[case::internal("cinema", true)]
+#[case::team_public("private", false)]
 #[tokio::test]
-async fn blocked_edit() {
-    let (app, provider, _runtime) = edit_catalog(true);
-    let mut call = post("/videos/edits", BODY);
+async fn blocked_edit(#[case] model: &str, #[case] blocked_without_team: bool) {
+    let (app, provider, runtime) = edit_catalog(true);
+    assert_eq!(runtime.view.all_blocked(model, None), blocked_without_team);
+    assert!(runtime.view.all_blocked(model, Some("team")));
+    let mut call = post("/videos/edits", &BODY.replace("cinema", model));
     call.extensions_mut()
         .insert(caller_through_key_stage(r#"{"team_id":"team"}"#));
     let response = app.oneshot(call).await.unwrap();
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+    let body: JsonValue = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body.pointer("/error/type").unwrap(), "permission_error");
+    assert_eq!(body.pointer("/error/param"), Some(&JsonValue::Null));
+    assert_eq!(body.pointer("/error/code").unwrap(), "403");
     assert!(matches!(
         finish(provider).await,
         Err(FixtureError::NoRequest)
