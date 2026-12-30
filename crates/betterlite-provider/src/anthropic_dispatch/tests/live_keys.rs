@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::iter::repeat_with;
 use std::sync::Arc;
 
+use betterlite_models::params::ParameterError;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use rstest::rstest;
 use secrecy::SecretString;
@@ -353,6 +354,7 @@ async fn live_an_oauth_first_authorization_replaces_every_casing(
 }
 
 // LiteLLM would send both plain values upstream, and one header map carries one, so the call is refused naming the header
+// the chat route answers this request error as a 400 carrying its message
 #[rstest]
 #[case::lower_first("authorization", "Authorization")]
 #[case::upper_first("Authorization", "authorization")]
@@ -363,14 +365,15 @@ async fn live_a_plain_first_authorization_beside_another_casing_is_refused(
 ) {
     let live = live_harness(&[API_KEY], 0).await;
     let body = two_casings(first_name, PLAIN, second_name, OAUTH);
-    let Err(OperationError::Provider { response }) =
-        support::complete(&live.harness, support::chat(&body)).await
+    let Err(OperationError::Parameters {
+        source: ParameterError::Encode { source },
+    }) = support::complete(&live.harness, support::chat(&body)).await
     else {
-        panic!("two authorization casings behind a plain bearer are refused");
+        panic!("two authorization casings behind a plain bearer are a request error");
     };
-    assert_eq!(response.status, 400);
-    let message = String::from_utf8(response.body).unwrap();
+    let message = source.to_string();
     assert!(message.contains("Authorization"), "{message}");
     assert!(!message.contains("plain-token"), "{message}");
+    assert!(!message.contains("sk-ant-oat01-live"), "{message}");
     assert!(live.reader.reads.lock().unwrap().is_empty());
 }

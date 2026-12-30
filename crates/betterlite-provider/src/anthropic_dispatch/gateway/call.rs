@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::io::Error as IoError;
 
 use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
 use betterlite_anthropic::anthropic_http_stream::error::StreamFailure;
@@ -19,6 +20,7 @@ use betterlite_prompts::anthropic_invokes::file_blocks::RemoteFileBlocks;
 use betterlite_tokenizer::engine::Engine;
 use chrono::Utc;
 use indexmap::IndexMap;
+use serde_json::Error as JsonError;
 use uuid::Uuid;
 
 use crate::anthropic_dispatch::base::Surface;
@@ -67,7 +69,9 @@ pub(crate) async fn execute(
     let entries = chat_request
         .supplied_header_entries()
         .map_err(supplied_error)?;
-    let supplied_headers = live_credentials::caller_headers(entries)?;
+    // the request error keeps the cause, so the caller's 400 names Authorization
+    let supplied_headers = live_credentials::caller_headers(entries)
+        .map_err(|source| supplied_error(JsonError::io(IoError::other(source))))?;
     let request = Request {
         messages,
         params: fields.params,
