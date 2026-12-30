@@ -25,6 +25,7 @@ from betterlite.types import router as catalog
 from betterlite.types.router import Deployment, RetryPolicy, RouterRateLimitError, RoutingStrategy
 
 Pair = tuple[Router, Peer]
+Aliases = dict[str, str | catalog.RouterModelGroupAliasItem]
 Row = dict[str, JsonValue]
 Snapshot = tuple[list[JsonValue], set[str], Row]
 routers, red_pair, provider = cases.routers, cases.red_pair, cases.provider
@@ -446,8 +447,7 @@ class TestCatalog:
         self.router.update_settings(fallbacks=CHAIN, context_window_fallbacks=CHAIN)
         for value in (None, list[JsonValue]()):
             self.router.update_settings(**{field: value})
-            view = self.router.get_settings()
-            assert (view[field], view[other]) == (value, CHAIN)
+            assert [self.router.get_settings()[key] for key in (field, other)] == [value, CHAIN]
 
     @pytest.mark.parametrize("field", LISTS)
     def test_settings_direct_lists(self, router: Router | Peer, field: str) -> None:
@@ -581,7 +581,7 @@ def test_settings_alias_collision(routers: Pair) -> None:
 
 def test_settings_direct_alias(routers: Pair) -> None:
     listings(routers, model_group_alias={"old": "red"})
-    aliases: dict[str, str | catalog.RouterModelGroupAliasItem] = {"green": "red"}
+    aliases = Aliases(green="red")
     routers[0].model_group_alias, routers[1].model_group_alias = aliases, {"green": "red"}
     assert listings(routers, timeout=5) == ["green", "red", "blue"]
     aliases["yellow"] = routers[1].model_group_alias["yellow"] = "red"
@@ -802,17 +802,17 @@ class TestMetadata:
 
     def cache_group(self, *, replace: bool) -> tuple[Pair, list[Row]]:
         rows = [self.red, entry("blue", PROD, id="other")]
-        pair = self.load(*(rows[::-1] if replace else rows), routing_groups=cases.SHUFFLE)
-        for target in pair:
+        ours, peer = self.load(*(rows[::-1] if replace else rows), routing_groups=cases.SHUFFLE)
+        for target in (ours, peer):
             if replace:
                 target.set_model_list(deepcopy(rows))
             else:
                 assert target.get_model_names() == ["pool", "red", "blue"]
-            target.model_group_alias["pool"] = "blue"
-            assert target.get_model_names() == ["pool", "pool", "red", "blue"]
+        ours.model_group_alias, peer.model_group_alias = Aliases(pool="blue"), {"pool": "blue"}
+        assert ours.get_model_names() == peer.get_model_names() == ["pool", "pool", "red", "blue"]
         alias, pool, red, blue = before = self.listed()
         assert (alias, pool) == (blue, red)
-        return pair, before
+        return (ours, peer), before
 
     @pytest.mark.parametrize("invalidate", ["edit", "rebuild"])
     def test_settings_cached_group(self, invalidate: str) -> None:
@@ -866,9 +866,9 @@ class TestMetadata:
 
     @pytest.fixture(autouse=False)
     def shadowed(self) -> list[Row]:
-        for target in self.load(entry("red", id="r"), routing_groups=cases.SHUFFLE):
-            assert target.get_model_list()
-            target.model_group_alias["pool"] = "red"
+        ours, peer = self.load(entry("red", id="r"), routing_groups=cases.SHUFFLE)
+        assert self.listed()
+        ours.model_group_alias, peer.model_group_alias = Aliases(pool="red"), {"pool": "red"}
         return self.listed()
 
     def test_deployment_round_trip(self, shadowed: list[Row]) -> None:
