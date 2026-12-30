@@ -167,15 +167,17 @@ fn chunk_text(outcome: Result<Option<Json>, RouterError>) -> PyResult<Option<Str
         Err(error) => {
             let mut payload = NativeErrorPayload::from_router_error(&error);
             if let ErrorClass::MidStreamFallback(details) = error.class
-                && error.original.is_none()
-                && payload.llm_provider.as_deref() == Some("openai")
+                && details.context.body_type.is_some()
             {
-                let content = Json::Text(details.generated_content);
-                let first = Json::Bool(details.is_pre_first_chunk);
-                payload.body = Some(Json::Object(JsonObject::from([
-                    ("generated_content".to_owned(), content),
-                    ("is_pre_first_chunk".to_owned(), first),
-                ])));
+                payload.body = serde_json::to_value(details)
+                    .and_then(serde_json::from_value)
+                    .map_err(|source| ConvertError::Encode { source })?;
+            } else if let Some(Json::Object(fields)) = &mut payload.body
+                && let Some(Json::Text(code)) = fields.get("code")
+                && let Some(raw) = code.strip_prefix("sse:")
+                && let Ok(value) = serde_json::from_str(raw)
+            {
+                fields.insert("code".to_owned(), value);
             }
             return Err(native(payload));
         }

@@ -5,6 +5,7 @@ from typing import Protocol, TypeAlias
 from pydantic import JsonValue
 
 from betterlite._completion.arguments import JSON_OBJECT
+from betterlite._completion.errors import _build_error
 from betterlite._completion.wire import (
     CHUNK,
     WireChoice,
@@ -16,7 +17,7 @@ from betterlite._completion.wire import (
     WireUsage,
 )
 from betterlite._native import NativeError, NativeRouterChatStream
-from betterlite.exceptions import APIError, MidStreamFallbackError
+from betterlite.exceptions import MidStreamFallbackError
 from betterlite.types.utils import (
     Choices,
     Delta,
@@ -123,15 +124,22 @@ def _stream_errors() -> Generator[None, None, None]:
         yield
     except NativeError as error:
         match JSON_OBJECT.validate_json(str(error)):
-            case {
-                "type": "MidStreamFallbackError", "llm_provider": "openai",
-                "message": str() as msg, "model": str() as model, "status_code": int() as status,
-                "body": {"generated_content": str() as text, "is_pre_first_chunk": bool() as pre},
-            }:
-                original = APIError(status, msg, "openai", model)
-                raise MidStreamFallbackError(
-                    msg, model, "openai", original, generated_content=text, is_pre_first_chunk=pre,
-                ) from error
+            case {"type": "MidStreamFallbackError", "llm_provider": "openai",
+                  "message": str() as msg, "model": str() as model, "status_code": int() as status,
+                  "body": {"generated_content": str() as text, "is_pre_first_chunk": bool() as pre,
+                    "context": {"body_type": str() as kind, "body_param": str() | None as param}}}:
+                original = _build_error({
+                    "type": kind, "message": msg, "llm_provider": "openai", "model": model,
+                    "status_code": status, "body": {"param": param, "code": str(status)},
+                })
+                match original:
+                    case Exception():
+                        raise MidStreamFallbackError(
+                            msg, model, "openai", original,
+                            generated_content=text, is_pre_first_chunk=pre,
+                        ) from error
+                    case BaseException():
+                        raise
             case dict():
                 raise
 
@@ -151,13 +159,13 @@ class CustomStreamWrapper:
         return self
 
     def _updated(self, text: str | None) -> bool:
-        if self._finish is not None and text is not None:
-            frame = JSON_OBJECT.validate_json(text)
-            if "_router_text_finish_usage" in frame:
-                self._finish["usage"] = frame["_router_text_finish_usage"]
-                self._finish = None
-                return True
-        return False
+        if self._finish is None or text is None:
+            return False
+        if (usage := JSON_OBJECT.validate_json(text).get("_router_text_finish_usage")) is None:
+            return False
+        self._finish["usage"] = usage
+        self._finish = None
+        return True
 
     def _chunk(self, text: str) -> ModelResponseStream:
         # only the first chunk carries the assistant role LiteLLM writes
@@ -192,11 +200,15 @@ class CustomStreamWrapper:
         return self
 
     async def __anext__(self) -> ModelResponseStream:
+        if self.closed:
+            raise StopAsyncIteration
         with _stream_errors():
-            while not self.closed and (text := await self.source.anext_chunk()) is not None:
-                if not self._updated(text):
-                    return self._chunk(text)
-        raise StopAsyncIteration
+            text = await self.source.anext_chunk()
+            while self._updated(text):
+                text = await self.source.anext_chunk()
+        if text is None:
+            raise StopAsyncIteration
+        return self._chunk(text)
 
     def close(self) -> None:
         self.closed = True

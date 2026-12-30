@@ -1,5 +1,4 @@
 mod tests;
-
 use super::{ChatMessage, DropParams, Json, Object, RequestMap, TextSession, as_text};
 use betterlite_models::model_capability_predicates::CapabilityRequest as Query;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
@@ -9,9 +8,7 @@ use betterlite_openai::reasoning_models::{
     catalogue_declares_default, gpt_5, o_series,
 };
 use std::future::ready;
-
 struct Flags<'catalog>(&'catalog ModelCostMap, RequestMap);
-
 impl ReasoningCapabilities for Flags<'_> {
     fn supports_factory(&mut self, _: &Query<'_>, key: &str) -> impl Future<Output = bool> + Send {
         ready(self.1.get(key) == Some(&Json::Bool(true)))
@@ -31,14 +28,13 @@ impl ReasoningCapabilities for Flags<'_> {
         ready(self.1.get(key) == Some(&Json::Bool(false)))
     }
     async fn supports_response_schema(&mut self, request: &Query<'_>) -> bool {
-        self.supports_factory(request, "supports_response_schema")
-            .await
+        let field = "supports_response_schema";
+        self.supports_factory(request, field).await
     }
     fn catalogue_declares_default(&mut self) -> bool {
         catalogue_declares_default(self.0.entries.values().map(|row| row.get()))
     }
 }
-
 struct OpenAi;
 impl ProviderResolution for OpenAi {
     fn resolve_provider(&mut self, model: &str) -> Option<ResolvedModel> {
@@ -48,7 +44,6 @@ impl ProviderResolution for OpenAi {
         })
     }
 }
-
 pub(super) async fn map(
     session: &TextSession,
     model: &str,
@@ -85,7 +80,6 @@ pub(super) async fn map(
             gpt_5::map_params(&mut flags, &mut mapping).await
         }
         ModelFamily::Audio | ModelFamily::Gpt | ModelFamily::Unknown => {
-            // The audio mapper delegates to the same OpenAI config as ordinary GPT.
             audio::map_params(model, non_default_params, optional_params, catalog);
             Ok(())
         }
