@@ -7,6 +7,7 @@ from copy import deepcopy
 from typing import Annotated, Final, TypeAlias
 
 from pydantic import AliasPath, BaseModel, Field, InstanceOf, JsonValue, TypeAdapter
+from pydantic.types import OnErrorOmit, StrictStr
 from pydantic_core import to_json
 
 from betterlite._completion.arguments import JSON_OBJECT, CallValue
@@ -26,6 +27,7 @@ _ROWS: Final[TypeAdapter[_Rows]] = TypeAdapter(_Rows)
 _CATALOG: Final[TypeAdapter[_Catalog]] = TypeAdapter(_Catalog)
 _GROUPS: Final[TypeAdapter[list[RoutingGroup]]] = TypeAdapter(list[RoutingGroup])
 _DEPLOYMENT: Final[TypeAdapter[Deployment | None]] = TypeAdapter(Deployment | None)
+_TEXT_PARAMS: Final[TypeAdapter[dict[str, str]]] = TypeAdapter(dict[str, OnErrorOmit[StrictStr]])
 _TAGS: Final = "aws_session_tags"
 
 class _ListRow(BaseModel, hide_input_in_errors=True):
@@ -106,12 +108,9 @@ def _list_payload(entries: list[Mapping[str, CallValue]]) -> tuple[str, _TagQueu
         if "id" not in info:
             wire_params = JSON_OBJECT.validate_python(item["litellm_params"])
             resolved = dict(source.litellm_params)
-            for key, param in source.litellm_params.items():
-                match key, param:
-                    case str(), str() as ref if ref.startswith("os.environ/"):
-                        resolved[key] = wire_params[key]
-                    case object():
-                        pass
+            for key, param in _TEXT_PARAMS.validate_python(resolved).items():
+                if param.startswith("os.environ/"):
+                    resolved[key] = wire_params[key]
             item["model_info"] = {**info, "id": settings.deployment_id(source.model_name, resolved)}
     return json.dumps(incoming), tags
 
@@ -207,8 +206,9 @@ class RouterDeployments:
         self.get_model_list()
 
     def get_deployment(self, model_id: str) -> Deployment | None:
-        pos = self.model_id_to_deployment_index_map.get(model_id)
-        return None if pos is None else Deployment.model_validate(deepcopy(self.model_list[pos]))
+        if (index := self.model_id_to_deployment_index_map.get(model_id)) is None:
+            return None
+        return Deployment.model_validate(deepcopy(self.model_list[index]))
 
     def upsert_deployment(self, deployment: Deployment) -> Deployment | None:
         key = deployment.model_info.id
