@@ -650,7 +650,9 @@ async fn file_save_preserves_the_proxy_snapshot_without_a_database() {
     });
     let initial = port.get_config().await.unwrap();
     assert_eq!(initial, original);
-    assert_eq!(stage(&port.live.lock().await).snapshot(), original);
+    let live = port.live.lock().await;
+    assert_eq!(stage(&live).snapshot(), original);
+    drop(live);
     let missing = tracked_save(&state, &port, initial).await.unwrap_err();
     assert!(missing.to_string().contains("public_mcp_servers"));
     let snapshot: StoredConfig = serde_json::from_str(

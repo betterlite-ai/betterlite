@@ -144,7 +144,9 @@ impl ConfigStore for ProxyConfig {
             })?;
         let database = self.database.as_ref().map(|backing| backing.store.as_ref());
         // Only the list belongs to this edit. Another settings writer can run while the handler checks IDs.
-        let mut staged = stage(&self.live.lock().await);
+        let current = self.live.lock().await;
+        let mut staged = stage(&current);
+        drop(current);
         let before = staged.litellm_settings.clone();
         if database.is_some() && staged.store_model_in_db_enabled() {
             let mut next = edited(staged.snapshot(), list)?;
