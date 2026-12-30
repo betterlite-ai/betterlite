@@ -192,7 +192,7 @@ impl Accumulator {
         }
     }
 
-    // The generator logs the served model before stamping the client's closing report.
+    // The generator logs the served model before stamping the synthesized stop and usage report.
     pub fn take_for_logging(&mut self) -> (Self, Option<String>) {
         let mut collected = mem::take(self);
         let wrapper = collected.wrapper_model.take();
@@ -211,6 +211,7 @@ impl Accumulator {
             finish_reason,
             logprobs: None,
         };
+        body.model = finished.wrapper_model.take().unwrap_or(body.model);
         if !finished.sent_last_chunk {
             let pending = finished.finish_reason.take();
             body.choices = vec![empty(Some(pending.unwrap_or_else(|| String::from("stop"))))];
@@ -220,7 +221,6 @@ impl Accumulator {
             return Ok(frames);
         };
         body.choices = vec![empty(None)];
-        body.model = finished.wrapper_model.take().unwrap_or(body.model);
         let mut assembled = match finished.assemble(counter, body.created).await {
             Ok(usage) => usage,
             Err(error @ ClosingError::Assembly(AssemblyError::Usage(ServerToolUse { .. }))) => {

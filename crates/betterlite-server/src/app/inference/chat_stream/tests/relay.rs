@@ -1,7 +1,8 @@
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, SystemTime};
 
-use axum::http::StatusCode;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
 use betterlite_http_fixture::{reply::reply, server::serve};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::model_registration::JsonObject;
@@ -103,7 +104,49 @@ async fn router_path_keeps_served_model(
     #[case] original: &str,
     #[case] rebuilt: &str,
 ) {
-    let frames = format!("{FIRST}{EARLY}{STOP}{DONE}").replace("gpt-4o-mini", "up");
+    let request = path_request(group);
+    let body = model_stream(bare, deployment, group, request, STOP).await;
+    assert_frame_models(&body, original, rebuilt, original);
+}
+
+#[rstest]
+#[case::generator(false)]
+#[case::bare(true)]
+#[tokio::test]
+async fn router_body_keeps_wrapper(#[case] bare: bool) {
+    let request = posted(
+        "/v1/chat/completions",
+        &WITH_USAGE.replace("chat", "model-router"),
+    );
+    let body = model_stream(bare, "azure/production", "model-router", request, STOP).await;
+    assert_frame_models(&body, "up", "production", "up");
+}
+
+#[rstest]
+#[case::generator(false)]
+#[case::bare(true)]
+#[tokio::test]
+async fn router_stop_uses_wrapper_model(#[case] bare: bool) {
+    let request = path_request("model-router");
+    let body = model_stream(bare, "azure/production", "model-router", request, "").await;
+    assert_frame_models(&body, "up", "production", "production");
+}
+
+fn path_request(group: &str) -> Request<Body> {
+    posted(
+        &format!("/openai/deployments/{group}/chat/completions"),
+        r#"{"messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"#,
+    )
+}
+
+async fn model_stream(
+    bare: bool,
+    deployment: &str,
+    group: &str,
+    request: Request<Body>,
+    stop: &str,
+) -> String {
+    let frames = format!("{FIRST}{EARLY}{stop}{DONE}").replace("gpt-4o-mini", "up");
     let answer = reply("200 OK", &[("content-type", "text/event-stream")], &frames);
     let upstream = serve(answer, Duration::ZERO).unwrap();
     let yaml = config(&upstream.address.to_string(), "")
@@ -115,16 +158,12 @@ async fn router_path_keeps_served_model(
     } else {
         app
     };
-    let request = posted(
-        &format!("/openai/deployments/{group}/chat/completions"),
-        r#"{"messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"#,
-    );
     let response = exchanged(router, request, upstream).await;
     assert_eq!(response.status, StatusCode::OK, "{}", response.body);
-    assert_path_models(&response.body, original, rebuilt);
+    response.body
 }
 
-fn assert_path_models(body: &str, original: &str, rebuilt: &str) {
+fn assert_frame_models(body: &str, original: &str, rebuilt: &str, stop: &str) {
     let data = body.strip_suffix(DONE).unwrap();
     let mut events = data.lines().filter_map(|line| line.strip_prefix("data: "));
     let report: Closing = serde_json::from_str(events.next_back().unwrap()).unwrap();
@@ -138,7 +177,7 @@ fn assert_path_models(body: &str, original: &str, rebuilt: &str) {
     assert_eq!(chunks[1].model, rebuilt);
     assert!(chunks[1].usage.is_none());
     assert_eq!(chunks[2].choices[0].finish_reason.as_deref(), Some("stop"));
-    assert_eq!(chunks[2].model, original);
+    assert_eq!(chunks[2].model, stop);
     assert_eq!(report.model, rebuilt);
     assert_eq!(report.usage.cost, Some(Decimal::new(125, 4)));
 }

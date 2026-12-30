@@ -287,15 +287,15 @@ async fn requested_estimate_closes_both_callers(
     let (_app, server) = booted(&yaml).await;
     let (end, _state) = logged_end(&server);
     let log = end.log.clone();
-    let first = delta_event(delta);
-    let data = format!("{first}{STOP}{tail}").replace(r#""up""#, r#""gpt-4o""#);
+    let data = format!("{}{STOP}{tail}", delta_event(delta)).replace(r#""up""#, r#""gpt-4o""#);
     let source = source_for(&server, end, vec![Ok(data.as_bytes().to_vec())]);
     let streamed = upstream_items(source, &deployment_for(&server, provider));
     let items: Vec<_> = streamed.try_collect().await.unwrap();
     assert_eq!(items.len(), 3);
     check_logged_model(&log, model);
     let body = serde_json::to_value(&last_chunk(&items).body).unwrap();
-    assert_eq!(body["model"], "chat");
+    let azure = matches!(provider, "azure" | "azure_ai");
+    assert_eq!(body["model"], if azure { "test" } else { "chat" });
     let closing: Closing = serde_json::from_value(body).unwrap();
     let count = closing.usage.completion_tokens;
     if let Some(tokens) = expected {

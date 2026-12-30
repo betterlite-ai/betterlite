@@ -75,6 +75,7 @@ where
     let mut reader = Reader {
         report: None,
         usage: Accumulator::new(billing.pricing.is_none(), &messages, header, limit, models),
+        stamp_alias: models.1.is_none() && !source.model.is_empty(),
         source,
         origin: Origin::from(deployment),
         parser: SseParser::default(),
@@ -110,6 +111,8 @@ struct Reader {
     buffered: IntoIter<Vec<u8>>,
     billing: Arc<Billing>,
     usage: Accumulator,
+    // Only the generator can decide whether to restamp a wrapper's per-frame models.
+    stamp_alias: bool,
     report: Option<JsonObject>,
 }
 
@@ -158,7 +161,7 @@ impl Reader {
                     };
                     let mut items: Vec<_> = frames
                         .into_iter()
-                        .map(|frame| Ok(self.logged_chunk(frame, None)))
+                        .map(|frame| Ok(self.logged_chunk(frame, wrapper.clone())))
                         .collect();
                     let item = report.map(|body| self.logged_chunk(body, wrapper));
                     items.extend(item.filter(|_| self.source.include_usage).map(Ok));
@@ -218,12 +221,8 @@ impl Reader {
             .unwrap_or_else(PoisonError::into_inner)
             .chunks
             .push(logged);
-        let model = if self.source.model.is_empty() {
-            wrapper
-        } else {
-            Some(self.source.model.clone())
-        };
-        if let Some(name) = model {
+        let alias = self.stamp_alias.then(|| self.source.model.clone());
+        if let Some(name) = wrapper.or(alias) {
             body.insert("model".to_owned(), Json::Text(name));
         }
         body.shift_remove("_hidden_params");
