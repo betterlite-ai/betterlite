@@ -8,12 +8,15 @@ use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::operation::embedding::{WireResponse, route_error};
 use betterlite_core::routes::CallType;
+use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_provider::provider::Provider;
 use betterlite_redact::secret::Redactor;
 use betterlite_router::deployment_catalog::scope::litellm_model;
+use betterlite_router::deployment_credentials::selection::SelectedDeployment;
+use betterlite_router::deployment_identity::spec::DeploymentSpec as Spec;
 use betterlite_router::model_catalog_lookup::fields::text;
 use serde::Deserialize as _;
 
@@ -221,30 +224,39 @@ pub(super) async fn answered(
     }
 }
 
-// get_llm_provider puts a declared custom_llm_provider ahead of an expansion whose first component names another provider
-pub(super) fn qualified(source: Source) -> Source {
-    match source {
-        Source::Direct => Source::Direct,
-        Source::Pattern(pairs) => {
-            let mut kept = Vec::with_capacity(pairs.len());
-            for mut pair in pairs {
-                let declared = text(&pair.deployment.litellm_params, "custom_llm_provider");
-                match declared.filter(|provider| !provider.is_empty()) {
-                    // LiteLLM answers 400 for a bare provider name, so its row keeps no registration and decode refuses it
-                    Some(provider) if pair.model == provider => continue,
-                    Some(provider)
-                        if pair
-                            .model
-                            .split_once('/')
-                            .is_none_or(|(head, _)| head != provider) =>
-                    {
-                        pair.model = format!("{provider}/{}", pair.model);
-                    }
-                    Some(_) | None => {}
-                }
-                kept.push(pair);
-            }
-            Source::Pattern(kept)
+// get_llm_provider adds a declared custom_llm_provider unless the expansion starts with it, and wildcard::resolved does so once the template drops that prefix
+pub(super) fn declared(row: &Spec, source: &Source) -> (Spec, Source) {
+    let Source::Pattern(pairs) = source else {
+        return (row.clone(), Source::Direct);
+    };
+    let mut kept = Vec::with_capacity(pairs.len());
+    for pair in pairs {
+        let provider = text(&pair.deployment.litellm_params, "custom_llm_provider");
+        // LiteLLM answers 400 for a bare provider name, so its row keeps no registration and decode refuses it
+        if provider.is_some_and(|name| !name.is_empty() && pair.model == name) {
+            continue;
         }
+        kept.push(SelectedDeployment {
+            deployment: unqualified(&pair.deployment),
+            model: pair.model.clone(),
+        });
     }
+    (unqualified(row), Source::Pattern(kept))
+}
+
+fn unqualified(template: &Spec) -> Spec {
+    let mut copy = template.clone();
+    let provider = text(&template.litellm_params, "custom_llm_provider");
+    let stripped = provider.filter(|name| !name.is_empty()).and_then(|name| {
+        let rest = litellm_model(template)
+            .strip_prefix(name)?
+            .strip_prefix('/')?;
+        // a second prefix would stay on the resolved model, so that template keeps the one it names
+        (!rest.starts_with(&format!("{name}/"))).then_some(rest)
+    });
+    if let Some(rest) = stripped {
+        let model = Json::Text(rest.to_owned());
+        copy.litellm_params.insert("model".to_owned(), model);
+    }
+    copy
 }

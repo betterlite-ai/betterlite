@@ -24,7 +24,7 @@ use betterlite_router::simple_shuffle::scoped::select;
 use betterlite_router_ports::router_caches::reads::{CatalogView, CooldownReads};
 
 use super::cached::selected_input_type;
-use super::stepped::qualified;
+use super::stepped::declared;
 use super::vertex::{Selected, Settings, startup_settings};
 use super::wildcard::{self, Source, WildcardError as Refused};
 use super::{Dispatch, EmbeddingState, Hooked, NoRules, TracingCallLog, internal_message, render};
@@ -204,7 +204,7 @@ async fn admitted(target: Selection, name: &str, scope: &router_weights::Scope) 
         Err(LookupError::NoHealthyDeployments { .. }) => return None,
         Err(error) => return Some(Err(rejected(400, error.to_string()))),
     };
-    let context = (server.as_ref(), saved, &qualified(source));
+    let context = (server.as_ref(), saved, &source);
     installed(context, (&found, &allowed, lookup), catalog).await
 }
 
@@ -270,11 +270,11 @@ async fn installed(context: Context<'_>, pool: Pool<'_>, catalog: CatalogView<'_
         Candidates::Single(row) => row.as_ref(),
         Candidates::Pool(_) => open.get(pick_pool(chat, saved, &open)?)?,
     };
-    Some(decode(server, selected, source))
+    Some(decode(server, declared(selected, source)))
 }
 
-fn decode(server: &ServerState, selected: &Spec, source: &Source) -> Pick {
-    match wildcard::resolved(server, selected, source) {
+fn decode(server: &ServerState, (selected, source): (Spec, Source)) -> Pick {
+    match wildcard::resolved(server, &selected, &source) {
         Ok((row, settings)) => Ok((row, Some(settings))),
         Err(
             error @ (Refused::Provider
