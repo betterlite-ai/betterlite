@@ -24,4 +24,10 @@ deviations:
   - what: With store_model_in_db enabled, single and bulk publications lock the settings section and read the row FOR UPDATE in one transaction. Single publications check duplicates and append to the locked list. The proxy installs the committed list and evicts the cached row even if the caller disconnects.
     why: Two replicas can read the same list and both report success while one agent disappears. The section lock also orders inserts when the row is absent and coordinates with MCP saves.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L1194-L1209
+  - what: Agent publications wait in a queue as long as admission_control max_queued_requests (32 by default) plus the one running; a publication past that answers 500 at once. A request dropped while it waits for its turn or its reload never starts persistence. LiteLLM starts every request and never refuses one.
+    why: Each started publication outlives its caller, so without a bound a stalled reload or database collects tasks that each hold a whole request list, including ones nobody waits for.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L1306-L1315
+  - what: A database publication waits at most 5 seconds for a pooled connection, and its transaction runs with statement_timeout and lock_timeout at 5000 ms or the shorter configured value. Past either limit the save fails with a 500. LiteLLM waits for the lock and the statement without a deadline.
+    why: The publication runs on after the HTTP timeout, so an unbounded wait on a held lock keeps a pooled connection forever and stops the task tracker from draining at shutdown.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5612-L5627
 kept_bugs: []
