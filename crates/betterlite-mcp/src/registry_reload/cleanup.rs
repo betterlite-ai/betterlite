@@ -187,9 +187,10 @@ impl Registrations {
     fn visible(&self) -> Visible {
         let mut visible = Visible::default();
         let resolved = self.names.resolve(&mut visible.known);
-        for (id, tools) in &self.configured {
+        for id in self.names.config.keys() {
             if !self.names.database.contains_key(id)
                 && let Some(&label) = resolved.get(id)
+                && let Some(tools) = self.configured.get(id)
             {
                 visible.include(tools, &Source::Config(id.clone()), label);
             }

@@ -161,7 +161,7 @@ pub(super) struct Visible {
     pub(super) exact: BTreeMap<String, String>,
     candidates: BTreeMap<(String, String), Arc<LocalTool>>,
     routes: BTreeMap<String, (Source, String)>,
-    claims: BTreeMap<(String, Source), String>,
+    claims: BTreeMap<(String, Source), (String, bool)>,
     pub(super) known: BTreeSet<String>,
 }
 
@@ -177,7 +177,8 @@ impl Visible {
                 let key = (spelling.to_owned(), owner.to_owned());
                 self.candidates.insert(key, Arc::clone(candidate));
                 let claim = (spelling.to_owned(), source.clone());
-                self.claims.insert(claim, owner.to_owned());
+                self.claims
+                    .insert(claim, (owner.to_owned(), candidate.name == spelling));
                 self.routes
                     .insert(spelling.to_owned(), (source.clone(), owner.to_owned()));
             }
@@ -191,12 +192,12 @@ impl Visible {
             .retain(|_, owner| !stale.contains(&owner.replace(' ', "_")));
         // Change labels together so a label swap cannot move the same mapping twice.
         let mut relabeled = BTreeMap::new();
-        for (key, prefix) in &prior.claims {
+        for (key, (prefix, _)) in &prior.claims {
             let name = &key.0;
             if owners.mapping.get(name) != Some(prefix) {
                 continue;
             }
-            if let Some(current) = self.claims.get(key) {
+            if let Some((current, _)) = self.claims.get(key) {
                 relabeled.insert(name.clone(), current.clone());
             } else {
                 owners.mapping.remove(name);
@@ -209,7 +210,9 @@ impl Visible {
                 .get(name)
                 .is_some_and(|(_, old)| owners.mapping.get(name) == Some(old));
             let key = (name.clone(), source.clone());
-            let fresh = !prior.claims.contains_key(&key);
+            let fresh = prior.claims.get(&key).is_none_or(|(_, exact)| {
+                !exact && self.claims.get(&key).is_some_and(|(_, current)| *current)
+            });
             let entry = owners.mapping.entry(key.0);
             if fresh && (config || matches!(source, Source::Database(_)) || prior_local) {
                 entry.insert_entry(prefix.clone());

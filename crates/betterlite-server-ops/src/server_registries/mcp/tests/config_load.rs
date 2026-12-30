@@ -365,15 +365,11 @@ async fn failed_refresh_keeps_handler() {
     assert_routes(&live, "id", "docs", "read").await;
 
     fs::remove_file(&read).await.unwrap();
-    let refresh = json!({
-        "archive": {
-            "server_id": "writer",
-            "transport": "http",
-            "url": "https://archive.test",
-            "spec_path": write
-        },
-        "docs": initial.get("docs").unwrap()
-    });
+    let docs = initial.get("docs").unwrap();
+    let refresh = serde_json::from_str(&format!(r#"{{
+        "archive":{{"server_id":"writer","transport":"http","url":"https://archive.test","spec_path":"{write}"}},
+        "docs":{docs}
+    }}"#)).unwrap();
     let error = live
         .load_servers_from_config(&refresh, None)
         .await
@@ -450,6 +446,81 @@ async fn failed_replacement_retries() {
     tasks.shutdown().await;
 }
 
+async fn failed_first_spec_keeps_position() {
+    let live = registry(&config());
+    let dir = TempDir::new().unwrap();
+    let mut tasks = JoinSet::new();
+    let (url, _) = upstream(&mut tasks, "foo response").await;
+    let archive_path = operation_spec(&dir, "foo-read").await;
+    let foo_path = operation_spec(&dir, "write").await;
+    let archive = format!(
+        r#""archive":{{"server_id":"archive-id","transport":"http","url":"https://archive.test","spec_path":"{archive_path}"}}"#
+    );
+    let foo = format!(
+        r#""foo":{{"server_id":"foo-id","transport":"http","url":"{url}","spec_path":"{foo_path}"}}"#
+    );
+    fs::remove_file(&archive_path).await.unwrap();
+    let broken = serde_json::from_str(&format!("{{{archive}}}")).unwrap();
+    let error = live
+        .load_servers_from_config(&broken, None)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        McpRegistryError::Config(ConfigError::OpenApi { .. })
+    ));
+    assert_server_name(&live, "archive-id", "archive").await;
+    assert_retired(&live, "archive", "foo-read");
+    let writer = serde_json::from_str(&format!("{{{foo}}}")).unwrap();
+    live.load_servers_from_config(&writer, None).await.unwrap();
+    assert_routes(&live, "foo-id", "foo", "write").await;
+
+    operation_spec(&dir, "foo-read").await;
+    let read = operation_spec(&dir, "read").await;
+    fs::copy(read, foo_path).await.unwrap();
+    let retry = serde_json::from_str(&format!("{{{archive},{foo}}}")).unwrap();
+    live.load_servers_from_config(&retry, None).await.unwrap();
+    assert!(live.tools.get_tool("archive-foo-read").is_some());
+    assert_routes(&live, "foo-id", "foo", "read").await;
+    virtual_read(&live).await;
+    tasks.shutdown().await;
+}
+
+async fn refreshed_exact_claim_beats_old_bare() {
+    let live = registry(&config());
+    let dir = TempDir::new().unwrap();
+    let mut tasks = JoinSet::new();
+    let (first, _) = upstream(&mut tasks, "first").await;
+    let (second, _) = upstream(&mut tasks, "second").await;
+    let write = operation_spec(&dir, "write").await;
+    let overlapping = operation_spec(&dir, "foo-read").await;
+    let servers = serde_json::from_str(&format!(r#"{{
+        "first":{{"server_id":"first-id","alias":"foo","transport":"http","url":"{first}","spec_path":"{write}"}},
+        "second":{{"server_id":"second-id","alias":"foo","transport":"http","url":"{second}","spec_path":"{overlapping}"}},
+        "archive":{{"server_id":"archive-id","transport":"http","url":"https://archive.test"}}
+    }}"#)).unwrap();
+    live.load_servers_from_config(&servers, None).await.unwrap();
+    assert_routes(&live, "second-id", "foo", "foo-read").await;
+    start_discovery(&live, Arc::new(LocalLister(Arc::clone(&live.tools))));
+    let tracker = &live.parts.tasks;
+    tracker.close();
+    tracker.wait().await;
+    tracker.reopen();
+    assert_eq!(live.owners.read().unwrap().mapping["foo-read"], "archive");
+
+    let read = operation_spec(&dir, "read").await;
+    fs::copy(&read, &write).await.unwrap();
+    fs::copy(&read, &overlapping).await.unwrap();
+    live.load_servers_from_config(&servers, None).await.unwrap();
+    tracker.close();
+    tracker.wait().await;
+    assert_routes(&live, "second-id", "foo", "read").await;
+    assert_eq!(invoke(&live, "foo-read").await, "second");
+    assert_retired(&live, "foo", "write");
+    assert!(live.tools.get_tool("foo-foo-read").is_none());
+    tasks.shutdown().await;
+}
+
 #[tokio::test]
 async fn ready_spec_precedes_next_fetch() {
     let mut live = registry(&config());
@@ -459,20 +530,11 @@ async fn ready_spec_precedes_next_fetch() {
     let pending = delayed_document(&mut tasks, Document::OpenApi).await;
     let (writer, _) = upstream(&mut tasks, "writer").await;
     let write = operation_spec(&dir, "write").await;
-    let servers = json!({
-        "archive": {
-            "server_id": "writer",
-            "transport": "http",
-            "url": writer,
-            "spec_path": write
-        },
-        "docs": {
-            "server_id": "reader",
-            "transport": "http",
-            "url": "https://docs.test",
-            "spec_path": pending.url
-        }
-    });
+    let spec = &pending.url;
+    let servers = serde_json::from_str(&format!(r#"{{
+        "archive":{{"server_id":"writer","transport":"http","url":"{writer}","spec_path":"{write}"}},
+        "docs":{{"server_id":"reader","transport":"http","url":"https://docs.test","spec_path":"{spec}"}}
+    }}"#)).unwrap();
     let dispatch = async {
         pending.started.notified().await;
         assert_routes(&live, "writer", "archive", "write").await;

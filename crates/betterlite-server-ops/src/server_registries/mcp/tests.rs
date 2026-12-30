@@ -740,6 +740,12 @@ async fn retire_secondary(database: &TestDatabase, live: &McpRegistry, missing: 
 
 #[tokio::test]
 async fn surviving_route_precedence() {
+    secondary_name_retirement().await;
+    failed_first_spec_keeps_position().await;
+    refreshed_exact_claim_beats_old_bare().await;
+}
+
+async fn secondary_name_retirement() {
     let (database, live) = db_registry().await;
     let dir = TempDir::new().unwrap();
     let mut tasks = JoinSet::new();

@@ -124,8 +124,8 @@ async fn config_checks_upstream_headers() {
     {
         let held = fixture.registry.read().await;
         assert!(source.installed(&held, "id"));
-        assert!(!source.installed(&held, "missing"));
-    }
+        assert!(!source.installed(&held, "missing"))
+    };
     docs.fields.static_headers = None;
     fixture.put_config_server(docs).await;
     let replacement = fixture.registry.read().await;
