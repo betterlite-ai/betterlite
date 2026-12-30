@@ -27,12 +27,12 @@ pub(super) const OPENROUTER_TITLE: &str = "X-Title";
 // LiteLLM's dispatch arms for the gateway providers; the skip keeps the exhaustive no-op arm within clippy's line limit
 #[rustfmt::skip]
 #[must_use]
-pub fn dispatch<R: Serialize>(
+pub fn dispatch<R>(
     tag: ChatConfigTag,
     context: &DispatchContext<'_>,
     handler: &(dyn ChatCompletionHandler<Reply = R> + Sync),
     log: &mut LogContext<'_, '_>,
-) -> Option<Result<R, DispatchError>> {
+) -> Option<Result<R, DispatchError>> where R: Serialize {
     match tag {
         ChatConfigTag::EdenAiChat => Some(submit(handler, log, &edenai(context), context.messages)),
         ChatConfigTag::Openrouter => Some(complete(context, handler, log, &Gateway::OPENROUTER)),
@@ -124,12 +124,15 @@ pub(super) const fn chains(settings: DispatchSettings<'_>, which: Which) -> Chai
     }
 }
 
-fn complete<R: Serialize>(
+fn complete<R>(
     context: &DispatchContext<'_>,
     handler: &(dyn ChatCompletionHandler<Reply = R> + Sync),
     log: &mut LogContext<'_, '_>,
     gateway: &Gateway,
-) -> Result<R, DispatchError> {
+) -> Result<R, DispatchError>
+where
+    R: Serialize,
+{
     let values = chains(context.settings, gateway.which);
     let mut call = CompletionCall::from_context(context);
     call.api_base = Some(
@@ -204,12 +207,15 @@ fn edenai(context: &DispatchContext<'_>) -> CompletionCall {
     }
 }
 
-fn submit<R: Serialize>(
+fn submit<R>(
     handler: &(dyn ChatCompletionHandler<Reply = R> + Sync),
     log: &mut LogContext<'_, '_>,
     call: &CompletionCall,
     messages: &[Message],
-) -> Result<R, DispatchError> {
+) -> Result<R, DispatchError>
+where
+    R: Serialize,
+{
     let reply = handler.complete(call)?;
     let original = if call.custom_llm_provider == PROVIDER {
         serde_json::to_value(&reply)

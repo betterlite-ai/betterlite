@@ -115,11 +115,14 @@ where
     reply::transform_response(config, call.optional_params, &answer)
 }
 
-pub async fn send_request<Client: TranscriptionTransport>(
+pub async fn send_request<Client>(
     client: &Client,
     request: TranscriptionRequest,
     mode: ClientKind,
-) -> Result<UpstreamResponse, TranscriptionHttpError> {
+) -> Result<UpstreamResponse, TranscriptionHttpError>
+where
+    Client: TranscriptionTransport,
+{
     let timeout = request.timeout;
     let started = Instant::now();
     let reply = client.send(request).await;

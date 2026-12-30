@@ -852,12 +852,8 @@ async fn eden_media_generation(
     } else {
         "200 OK"
     };
-    let response_bytes = reply(
-        status,
-        &[("content-type", "application/json")],
-        provider_body,
-    );
-    let server = serve(response_bytes, Duration::ZERO).unwrap();
+    let headers = [("content-type", "application/json")];
+    let server = serve(reply(status, &headers, provider_body), Duration::ZERO).unwrap();
     let app = eden_media_router(model, &format!("http://{}/v3", server.address));
     let body = format!(r#"{{"model":"media","prompt":"lake","{option}":{value}}}"#);
     let response = app
@@ -955,12 +951,12 @@ async fn eden_chat_stream_cost(
     #[case] text: &str,
     #[case] cost: Option<&str>,
 ) {
-    let response = reply(
+    let answer = reply(
         "200 OK",
         &[("content-type", "text/event-stream")],
         "data: {\"id\":\"usage-eden\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"openai/gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hello\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2},\"cost\":0.125,\"x-edenai-cost\":\"0.25\"}\n\ndata: [DONE]\n\n",
     );
-    let upstream = serve(response, Duration::ZERO).unwrap();
+    let upstream = serve(answer, Duration::ZERO).unwrap();
     let base = format!("http://{}/v3", upstream.address);
     let app = eden_media_router("openai/gpt-4o-mini", &base);
     let request = Request::post(path)
@@ -988,10 +984,9 @@ async fn eden_chat_stream_cost(
     if let Some(expected) = cost {
         assert_eq!(usage, Some(serde_json::from_str(expected).unwrap()));
     }
-    tokio::task::spawn_blocking(move || upstream.finish())
-        .await
-        .unwrap()
-        .unwrap();
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || upstream.finish());
+    tasks.join_next().await.unwrap().unwrap().unwrap();
 }
 
 mod media_providers;

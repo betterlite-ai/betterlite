@@ -1,3 +1,4 @@
+use std::future;
 use std::time::Duration;
 
 use betterlite_core::api::vector_store_http_write::error::ClientError;
@@ -101,14 +102,17 @@ fn assert_eden_speech_mapping(config: &dyn TextToSpeechConfig) {
 #[derive(Clone, Copy)]
 struct SpeechUpstream {
     status: u16,
+    ssl_verify: Option<bool>,
 }
 
 impl ClientSource for SpeechUpstream {
     type Client = Self;
 
     fn client(&self, ssl_verify: Option<bool>) -> Result<Self, ClientError> {
-        assert_eq!(ssl_verify, Some(true));
-        Ok(*self)
+        Ok(Self {
+            ssl_verify,
+            ..*self
+        })
     }
 }
 
@@ -117,7 +121,11 @@ impl WriteTransport for SpeechUpstream {
         Duration::from_secs(30)
     }
 
-    async fn send(&self, request: WriteRequest) -> Result<UpstreamResponse, TransportError> {
+    fn send(
+        &self,
+        request: WriteRequest,
+    ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send {
+        assert_eq!(self.ssl_verify, Some(true));
         assert_eq!(request.method, Method::POST);
         assert_eq!(request.url.as_str(), "https://mock/v3/audio/speech");
         assert_eq!(request.timeout, Some(Duration::from_secs(5)));
@@ -141,11 +149,11 @@ impl WriteTransport for SpeechUpstream {
         } else {
             b"quota exhausted".to_vec()
         };
-        Ok(UpstreamResponse {
+        future::ready(Ok(UpstreamResponse {
             status: self.status,
             headers,
             body: bytes,
-        })
+        }))
     }
 }
 
@@ -180,7 +188,13 @@ async fn speech_reply(status: u16) -> Result<SpeechReply, SpeechError> {
         env: &env,
     };
     prepared
-        .dispatch(&SpeechUpstream { status }, &mut log)
+        .dispatch(
+            &SpeechUpstream {
+                status,
+                ssl_verify: None,
+            },
+            &mut log,
+        )
         .await
 }
 

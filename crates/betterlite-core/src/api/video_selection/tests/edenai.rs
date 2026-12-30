@@ -57,5 +57,5 @@ fn eden_prefix_with_openai_provider_still_requires_a_file_reference() {
         "input_reference".to_owned(),
         serde_json::from_str(r#"{"file_id":"file_lake"}"#).unwrap(),
     );
-    assert!(requested_optional_params(&mut call).is_err());
+    requested_optional_params(&mut call).unwrap_err();
 }

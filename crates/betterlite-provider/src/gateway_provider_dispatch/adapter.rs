@@ -33,7 +33,7 @@ use crate::transform_retry::TransformRetry;
 
 use super::context::first_secret;
 
-mod stream;
+pub(crate) mod stream;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EdenAi;
@@ -166,13 +166,8 @@ fn prepare_chat(
     };
     let body = edenai_chat::transform_request(&input, Mode::AsyncSubclass)
         .map_err(|error| failure(error.status_code(), error.to_string()))?;
-    prepared(
-        deployment,
-        request.model.clone(),
-        &gpt_complete_url(Some(&base)),
-        headers,
-        &body,
-    )
+    let url = gpt_complete_url(Some(&base));
+    prepared(deployment, request.model.clone(), &url, headers, &body)
 }
 
 fn prepare_embedding(
@@ -191,7 +186,7 @@ fn prepare_embedding(
     let mut headers = supplied("headers")?;
     headers.extend(supplied("extra_headers")?);
     check_extra_headers(&headers)
-        .map_err(|_| failure(400, "the request headers exceed the size limit".to_owned()))?;
+        .map_err(|_full| failure(400, "the request headers exceed the size limit".to_owned()))?;
     let input = edenai_embedding::TransformInput {
         model: &embedding.model,
         input: &request.input,
@@ -203,23 +198,21 @@ fn prepare_embedding(
     };
     let plan = edenai_embedding::plan_embedding(&input)
         .map_err(|error| failure(error.status_code(), error.to_string()))?;
-    let headers = header_map(&plan.headers).map_err(encode_error)?;
-    prepared(
-        deployment,
-        request.model.clone(),
-        &plan.url,
-        headers,
-        &plan.body,
-    )
+    let wire = header_map(&plan.headers).map_err(encode_error)?;
+    let model = request.model.clone();
+    prepared(deployment, model, &plan.url, wire, &plan.body)
 }
 
-fn prepared<Body: Serialize>(
+fn prepared<Body>(
     deployment: &Deployment,
     client_model: Option<String>,
     endpoint: &str,
     headers: HeaderMap,
     body: &Body,
-) -> Result<Box<PreparedChat>, OperationError> {
+) -> Result<Box<PreparedChat>, OperationError>
+where
+    Body: Serialize,
+{
     let url = Url::parse(endpoint).map_err(encode_error)?;
     let bytes = serde_json::to_vec(body).map_err(|source| OperationError::Encode { source })?;
     Ok(Box::new(PreparedChat {
@@ -236,7 +229,10 @@ fn prepared<Body: Serialize>(
     }))
 }
 
-fn encode_error<E: Error + Send + Sync + 'static>(error: E) -> OperationError {
+fn encode_error<E>(error: E) -> OperationError
+where
+    E: Error + Send + Sync + 'static,
+{
     OperationError::Encode {
         source: JsonError::io(IoError::other(error)),
     }

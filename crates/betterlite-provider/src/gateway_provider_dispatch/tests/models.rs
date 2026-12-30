@@ -1,6 +1,7 @@
 use std::error::Error as _;
 use std::sync::{Mutex, PoisonError};
 
+use betterlite_openai::openai_base_config::Headers;
 use betterlite_openai::vercel_ai_gateway::models_error::ModelsError as VercelModelsError;
 use rstest::rstest;
 
@@ -30,7 +31,7 @@ impl Transport {
             reply: Ok(ModelsResponse {
                 status,
                 body: body.as_bytes().to_vec(),
-                headers: Default::default(),
+                headers: Headers::default(),
             }),
         }
     }

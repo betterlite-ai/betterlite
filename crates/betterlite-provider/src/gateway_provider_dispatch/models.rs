@@ -44,6 +44,7 @@ where
     },
 }
 
+#[derive(Clone, Copy)]
 pub enum ModelsCatalog {
     Vercel,
     EdenAi,

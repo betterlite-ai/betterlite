@@ -22,7 +22,7 @@ enum Config<'call> {
 }
 
 pub struct Prepared<'call> {
-    pub call: SpeechCall<'call>,
+    pub(crate) call: SpeechCall<'call>,
     config: Config<'call>,
 }
 
@@ -130,7 +130,7 @@ impl TextToSpeechConfig for SpeechPlan {
         )
     }
 
-    fn speech_response(&self, _model: &str, raw: UpstreamResponse) -> BinaryContent {
-        BinaryContent::from_response(raw)
+    fn speech_response(&self, _model: &str, raw_response: UpstreamResponse) -> BinaryContent {
+        BinaryContent::from_response(raw_response)
     }
 }

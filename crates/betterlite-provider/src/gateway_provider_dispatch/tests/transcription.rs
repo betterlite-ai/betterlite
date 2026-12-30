@@ -1,17 +1,27 @@
+use std::collections::BTreeMap;
+use std::io::{self, Read};
+use std::path::Path;
+use std::time::Duration;
+
 use betterlite_http::proxy::outbound::RequestBody;
 use betterlite_models::decisions::Json;
+use betterlite_openai::api::audio_file_input::{AudioFile, AuthorizedAudioFiles};
 use betterlite_openai::api::transcription_contract::{
     AudioTranscriptionFile, AudioTranscriptionFileValue, AudioTranscriptionFiles,
     AudioTranscriptionRequestData,
 };
+use betterlite_openai::edenai_common::EdenAiEnv;
+use betterlite_openai::edenai_image::media::PlanInput;
 use betterlite_openai::edenai_transcription::form_fields;
 use indexmap::IndexMap;
+use secrecy::SecretString;
 use serde_json::Number;
 use url::Url;
 
 use crate::api::transcription_http::config::Headers;
 use crate::api::transcription_http::ordered_request;
 use crate::api::transcription_http::wire::TranscriptionBody;
+use crate::gateway_provider_dispatch::media::transcription_request;
 
 #[test]
 fn eden_ordered_form_keeps_repeated_fields_and_named_audio() {
@@ -43,19 +53,9 @@ fn eden_ordered_form_keeps_repeated_fields_and_named_audio() {
     let TranscriptionBody::Encoded(RequestBody::Multipart { parts, .. }) = wire.body else {
         panic!("expected multipart");
     };
-    assert_eq!(
-        parts
-            .iter()
-            .map(|part| part.name.as_str())
-            .collect::<Vec<_>>(),
-        [
-            "timestamp_granularities",
-            "timestamp_granularities",
-            "language",
-            "model",
-            "file"
-        ]
-    );
+    let names: Vec<_> = parts.iter().map(|part| part.name.as_str()).collect();
+    let expected = "timestamp_granularities,timestamp_granularities,language,model,file";
+    assert_eq!(names.join(","), expected);
     assert_eq!(parts[0].data, b"word");
     assert_eq!(parts[1].data, b"segment");
     assert_eq!(parts[2].data, b"en");
@@ -76,11 +76,11 @@ fn eden_native_transcription_selects_whisper_params_without_a_default_format() {
         ("unknown".to_owned(), JsonValue::Null),
     ]);
     let mappers = SpeechProviderMappers::default();
-    let mapper = mappers
+    let selected = mappers
         .select("edenai", Some(AudioTranscriptionConfigTag::EdenAI))
         .unwrap();
     assert_eq!(
-        mapper.supported_openai_params("openai/whisper-1"),
+        selected.supported_openai_params("openai/whisper-1"),
         [
             "language",
             "prompt",
@@ -89,37 +89,27 @@ fn eden_native_transcription_selects_whisper_params_without_a_default_format() {
             "timestamp_granularities"
         ]
     );
-    let mapped = mapper
+    let kept = selected
         .map_openai_params(&params, Params::new(), "openai/whisper-1", false)
         .unwrap();
-    assert_eq!(mapped.len(), 1);
-    assert_eq!(mapped.get("prompt"), params.get("prompt"));
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept.get("prompt"), params.get("prompt"));
+}
+
+struct MemoryOnly;
+
+impl AuthorizedAudioFiles for MemoryOnly {
+    fn read(&self, _path: &Path) -> io::Result<Vec<u8>> {
+        Err(io::Error::other("byte input needs no path"))
+    }
+
+    fn open(&self, _path: &Path) -> io::Result<Box<dyn Read + Send>> {
+        Err(io::Error::other("byte input needs no path"))
+    }
 }
 
 #[test]
 fn eden_transcription_assembles_the_request_for_the_native_transport() {
-    use crate::gateway_provider_dispatch::media::transcription_request;
-    use betterlite_openai::api::audio_file_input::{AudioFile, AuthorizedAudioFiles};
-    use betterlite_openai::edenai_common::EdenAiEnv;
-    use betterlite_openai::edenai_image::media::PlanInput;
-    use secrecy::SecretString;
-    use std::collections::BTreeMap;
-    use std::io::{self, Read};
-    use std::path::Path;
-    use std::time::Duration;
-
-    struct MemoryOnly;
-
-    impl AuthorizedAudioFiles for MemoryOnly {
-        fn read(&self, _path: &Path) -> io::Result<Vec<u8>> {
-            panic!("byte input needs no path")
-        }
-
-        fn open(&self, _path: &Path) -> io::Result<Box<dyn Read + Send>> {
-            panic!("byte input needs no path")
-        }
-    }
-
     let env = EdenAiEnv {
         api_base: Some(String::from("https://mock/v3")),
         api_key: Some(SecretString::from("test-key")),
