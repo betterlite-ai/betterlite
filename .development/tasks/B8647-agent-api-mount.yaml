@@ -140,5 +140,5 @@ pitfalls:
   - JWT_ISSUER and JWT_AUDIENCE are read once into IdentitySettings; reading the environment per request breaks the config crate rule.
 review_level: security
 budget:
-  max_changed_lines: 1800
+  max_changed_lines: 2100
   max_new_expects: 0
