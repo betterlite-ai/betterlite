@@ -8,6 +8,7 @@ use betterlite_http::error::HttpError;
 use betterlite_models::billed_tokens::BilledTokenError;
 use betterlite_models::decisions::Json;
 use betterlite_models::request_pricing::register::CustomPricingRequest;
+use betterlite_models::tool_signals::kwargs::get_web_search_options;
 use betterlite_models::{price_fields::PriceFields, source::CatalogStore};
 use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError;
 use betterlite_streaming::provider_chunk_decode::wrapper::WrapperError;
@@ -313,7 +314,7 @@ const MAPS: &str = r#""prompt_tokens_details":{"google_maps_grounding_requests":
 const LOW: &str = r#"{"search_context_cost_per_query":{"search_context_size_low":0.4}}"#;
 const MEDIUM: &str = r#"{"search_context_cost_per_query":{"search_context_size_medium":0.4}}"#;
 const SEARCH_LOW: &str = r#"{"web_search_options":{"search_context_size":"low"}}"#;
-const TOOL_LOW: &str = r#"{"search_context_size":"low"}"#;
+const TOOL_LOW: &str = r#"{"tools":[{"type":"function"},{"search_context_size":"low"}]}"#;
 #[rstest]
 #[case::groq("groq/openai/gpt-oss-120b", GROQ_TOOLS, "{}", "{}", "{}", Some(13))]
 #[case::groq_prompt("groq/openai/gpt-oss-120b", GROQ_PROMPT, "{}", "{}", "{}", Some(3))]
@@ -323,7 +324,7 @@ const TOOL_LOW: &str = r#"{"search_context_size":"low"}"#;
 #[case::preview_unsearched("gpt-4o-search-preview", "", "{}", "{}", "{}", None)]
 #[case::preview_low("gpt-4o-search-preview", "", CITED, LOW, SEARCH_LOW, Some(400))]
 #[case::preview_tool_low("gpt-4o-search-preview", "", CITED, LOW, TOOL_LOW, Some(400))]
-#[case::preview_high_merged("gpt-4o-search-preview", "", CITED, r#"{"search_context_cost_per_query":{"search_context_size_low":0.4,"search_context_size_medium":0.1}}"#, r#"{"type":"web_search","search_context_size":"high"}"#, Some(25))]
+#[case::preview_high_merged("gpt-4o-search-preview", "", CITED, r#"{"search_context_cost_per_query":{"search_context_size_low":0.4,"search_context_size_medium":0.1}}"#, r#"{"tools":[{"type":"web_search","search_context_size":"high"}]}"#, Some(25))]
 #[case::perplexity("perplexity/sonar", GROQ_TOOLS, "{}", "{}", "{}", None)]
 #[case::xai("xai/grok-4.3", GROQ_TOOLS, "{}", MEDIUM, "{}", None)]
 #[case::grounding_overrides("gemini/gemini-2.5-flash", BOTH, "{}", r#"{"search_context_cost_per_query":{"search_context_size_medium":0.4},"google_maps_grounding_cost_per_query":0.3}"#, SEARCH_LOW, Some(700))]
@@ -340,13 +341,9 @@ fn supplied_tool_fees(
     let first = serde_json::from_str(&chunk).unwrap();
     let mut usage = serde_json::from_str(&format!("{{{tools}}}")).unwrap();
     let given: PriceFields = serde_json::from_str(rates).unwrap();
-    let mut call = prepared_call(model);
-    call.non_default_params = request(search);
-    let function = json(r#"{"type":"function"}"#);
-    call.tools = Some(vec![function, Json::Object(request(search))]);
-    let size = mock_pricing::search_size(&call);
+    let options = get_web_search_options(&request(search)).unwrap();
     let store = CatalogStore::bundled();
-    let tool_rates = (&given, size.as_deref());
+    let tool_rates = (&given, options.as_ref());
     mock_pricing::price(&mut usage, &first, &store, Rates::default(), tool_rates).unwrap();
     assert_eq!(usage.cost, cost.map(|amount| Decimal::new(amount, 3)));
 }
@@ -575,6 +572,7 @@ const MODEL_RATES: &str = r#"{"model_info":{"input_cost_per_token":1,"output_cos
 #[case::info(MODEL_RATES, 175, 6)]
 #[case::custom(r#"{"input_cost_per_token":0.1,"output_cost_per_token":0.2}"#, 56, 1)]
 #[case::timed(r#"{"cost_per_second":0.5,"input_cost_per_token":0.1}"#, 420_007, 5)]
+#[case::search_options(r#"{"input_cost_per_token":0.1,"output_cost_per_token":0.2,"search_context_cost_per_query":{"search_context_size_low":0.4},"web_search_options":{"search_context_size":"low"},"mock_response":[{"object":"chat.completion.chunk","id":"sample","model":"custom","created":4,"choices":[{"index":0,"delta":{"content":"litellm.RateLimitError","annotations":[{"type":"url_citation"}]}}]}]}"#, 6, 0)]
 #[case::tier(r#"{"input_cost_per_token":0.1,"output_cost_per_token":0.2,"tiered_pricing":[{"range":[0,100],"input_cost_per_token":0.5,"output_cost_per_token":0.7}]}"#, 259, 1)]
 #[tokio::test]
 async fn admission_count_prices_the_supplied_delta(
@@ -890,9 +888,8 @@ async fn target_mcp_loop_without_a_runner_fails_by_name() {
     let harness = Harness::new();
     let target = harness.target();
     let prepared = PreparedCompletion::McpLoop(PreparedCall::default());
-    let error = Box::pin(target.run(prepared, &target, false, None))
-        .await
-        .unwrap_err();
+    let run = Box::pin(target.run(prepared, &target, false, None));
+    let error = run.await.unwrap_err();
     assert!(matches!(&error, CompletionCallError::NoMcpLoop));
 }
 #[tokio::test]
@@ -900,9 +897,8 @@ async fn target_responses_bridge_reaches_the_responses_entry() {
     let harness = Harness::new();
     let target = harness.target();
     let prepared = PreparedCompletion::ResponsesBridge(PreparedCall::default());
-    let error = Box::pin(target.run(prepared, &target, false, None))
-        .await
-        .unwrap_err();
+    let run = Box::pin(target.run(prepared, &target, false, None));
+    let error = run.await.unwrap_err();
     let CompletionCallError::Dispatch(DispatchError::NotBuilt { entry }) = error else {
         panic!("the bridge goes to the responses entry");
     };
