@@ -82,7 +82,7 @@ def tier_bytes(value: JsonValue, remaining: int) -> int:
 
 def check_mock_tiers(values: Mapping[str, CallValue]) -> None:
     mocked = values.get("mock_response") is not None or values.get("mock_tool_calls") is not None
-    if values.get("stream") is not True or not mocked:
+    if values.get("stream") is not True or not (mocked or values.get("mock_timeout") is True):
         return
     tables = MOCK_TIERS.validate_python(values)
     sources = [tables.get("tiered_pricing")]

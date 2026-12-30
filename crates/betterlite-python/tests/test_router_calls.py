@@ -285,7 +285,7 @@ def test_streams_mock_response(*, routed: bool) -> None:
     choice: dict[str, JsonValue] = {"index": 1, "finish_reason": "length"}
     choices: list[JsonValue] = [{**choice, "message": {"content": "known"}}]
     finished: dict[str, JsonValue] = {"id": "chatcmpl-known", "choices": choices}
-    usage: dict[str, JsonValue] = {"prompt_tokens": 8, "completion_tokens": 1, "total_tokens": 9}
+    usage: dict[str, JsonValue] = {"prompt_tokens": 21, "completion_tokens": 13, "total_tokens": 34}
     data: dict[str, JsonValue] = {**finished, "usage": usage, "object": "chat.completion"}
     for sync in (True, False):
         views: list[list[dict[str, JsonValue]]] = []
@@ -298,6 +298,7 @@ def test_streams_mock_response(*, routed: bool) -> None:
         closings = [JSON_OBJECT.validate_python(view[-1].pop("usage")) for view in views]
         assert closings[0].pop("cost") == pytest.approx(closings[1].pop("cost"))
         assert closings[0] == closings[1]
+        assert (closings[0]["prompt_tokens"], closings[0]["completion_tokens"]) == (21, 13)
         assert views[0] == views[1]
         assert views[0][0]["id"] == "chatcmpl-known"
         assert not any("usage" in view for view in views[0])
@@ -392,7 +393,7 @@ def test_streams_tier_limits(entry: dict[str, JsonValue] | None, *, nested: bool
         {}, {"mock_response": "hi"}, {"mock_response": None, "mock_tool_calls": [{"id": "x"}]}]
     for sync in (True, False):
         if message is None:
-            asyncio.run(streamed("betterlite", None, HI, options, sync=sync))
+            asyncio.run(streamed("betterlite", entry, HI, options, sync=sync))
         for form in forms if message is not None else []:
             with guarded(tiers), pytest.raises(ValueError, match=message):
                 asyncio.run(streamed("betterlite", entry, HI, {**options, **form}, sync=sync))

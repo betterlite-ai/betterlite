@@ -1,6 +1,6 @@
 task: B10713
 deviations:
-  - what: A streamed mock call of any form (a chunk, a ModelResponse, a dictionary, text or mock_tool_calls) with per-call tiered_pricing, at the top level or in model_info, raises ValueError past 128 tiers or 64 KiB of compact UTF-8 JSON before Python validates or encodes the table.
+  - what: A streamed mock call of any form (a chunk, a ModelResponse, a dictionary, text, mock_tool_calls or mock_timeout) with per-call tiered_pricing, at the top level or in model_info, raises ValueError past 128 tiers or 64 KiB of compact UTF-8 JSON before Python validates or encodes the table.
     why: The SDK mock path enforces those limits, and checking first keeps an oversized table from being copied through JSON validation; LiteLLM accepts any open dictionary list.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L3724
   - what: When a Router deployment's own cost map entry is billed, betterlite lays its rates over the backend model's catalog record and sets a missing input or output token rate to 0, so rates LiteLLM's standalone entry lacks (cache reads without an input rate, long-context and audio rates) still come from the catalog.
@@ -9,8 +9,8 @@ deviations:
   - what: Retained registrations live in one table the native module creates when the interpreter imports it, and only mock stream billing reads it; the stripped shared-key entry a Router deployment registers is not stored.
     why: Non-mock cost paths are outside this task, and the stripped entry carries no prices, so storing it changes no cost.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10115-L10125
-  - what: The retained table holds at most 4096 keys. Once it is full, a call that would register a new key fails with a pricing error naming the limit, which the completion maps to 400 as it does every preparation error, while a key already in the table still takes new rates.
-    why: litellm.model_cost grows by one entry per new model or deployment id with custom rates and never shrinks, so a caller that varies the model name could grow the process without bound.
+  - what: The retained table holds at most 4096 keys and 16 MiB of compact JSON across its entries. Once it is full, a call that would register a new key, or grow the table past 16 MiB, fails with a pricing error naming the limit, which the completion maps to 400 as it does every preparation error. A key already in the table still takes new rates while the bytes fit.
+    why: litellm.model_cost grows by one entry per new model or deployment id with custom rates and never shrinks, and a merged nested table such as search_context_cost_per_query can grow under one key, so a caller could grow the process without bound.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5529-L5541
   - what: A ModelResponse streamed as a mock, per call or as a Router default, raises ValueError past 128 choices or 16 MiB before it is converted to a chunk, the same limits a supplied chunk already has.
     why: convert_model_response_to_streaming copies every choice and message, so an unbounded mock could take any amount of memory before the SDK rejects it.

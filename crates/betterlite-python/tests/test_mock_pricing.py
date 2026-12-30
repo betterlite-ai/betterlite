@@ -5,7 +5,7 @@ import pytest
 from completion_server import CallArgument
 from pydantic import JsonValue
 from test_completion import MESSAGES, NO_TIMEOUT, RatelimitedError
-from test_router_calls import HI, final_usage
+from test_router_calls import HI, final_usage, guarded
 
 from betterlite._completion.completion import settle_outcome
 from betterlite.exceptions import BadRequestError, RateLimitError, Timeout
@@ -57,3 +57,31 @@ def test_async_timeout_no_prices() -> None:
     with pytest.raises(Timeout):
         asyncio.run(settle_outcome(pending))
     assert billed("betterlite", model) == pytest.approx(billed("litellm", model))
+
+
+def test_search_sizes_merge() -> None:
+    # register_model merges search sizes one key at a time, so the second call keeps medium 0.4
+    model = "openai/gpt-4o-mini-search-preview"
+    notes: list[JsonValue] = [{"type": "url_citation"}]
+    cited: list[JsonValue] = [{"delta": {"content": "hi", "annotations": notes}}]
+    data: dict[str, JsonValue] = {"choices": cited, "usage": COUNTS}
+    costs: list[float] = []
+    for size, rate in (("search_context_size_medium", 0.4), ("search_context_size_low", 0.1)):
+        options: dict[str, CallArgument] = {"model": model, "input_cost_per_token": 0.1}
+        options.update(output_cost_per_token=0.2, search_context_cost_per_query={size: rate})
+        rows = asyncio.run(final_usage("betterlite", None, data, options))
+        costs += [row["cost"] for row in rows]
+    assert costs == pytest.approx((1.4, 1.4, 1.4, 1.4))
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_timeout_tier_limits(*, nested: bool) -> None:
+    # a streamed timeout is a mock dispatch too, so its tier tables are checked before JSON handling
+    tiers: list[JsonValue] = [{}] * 129
+    info: dict[str, JsonValue] | None = {"tiered_pricing": tiers} if nested else None
+    with guarded(tiers), pytest.raises(ValueError, match=r"^too many pricing tiers$"):
+        completion(
+            "openai/priced-timeout-tiers", MESSAGES, stream=True, timeout=NO_TIMEOUT,
+            mock_timeout=True, tiered_pricing=None if nested else tiers, model_info=info,
+            input_cost_per_token=0.1, output_cost_per_token=0.2,
+        )
