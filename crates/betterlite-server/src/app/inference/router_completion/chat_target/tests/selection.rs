@@ -551,10 +551,10 @@ async fn bedrock_uses_its_runtime_when_another_group_shares_the_id() {
         "model_list:
   - model_name: other
     model_info: {{id: shared}}
-    litellm_params: {{model: openai/gpt-4o, mock_response: unrelated}}
+    litellm_params: {{model: bedrock/chat_completions/test, api_base: 'http://{0}', aws_region_name: us-east-1, aws_access_key_id: other-access, aws_secret_access_key: other-secret, mock_response: unrelated}}
   - model_name: chat
     model_info: {{id: shared}}
-    litellm_params: {{model: bedrock/chat_completions/test, api_key: trusted, api_base: 'http://{}', aws_region_name: us-east-1}}
+    litellm_params: {{model: bedrock/chat_completions/test, api_base: 'http://{0}', aws_region_name: us-east-1, aws_access_key_id: chat-access, aws_secret_access_key: chat-secret}}
 router_settings: {{num_retries: 0}}", upstream.address
     );
     let state = state_from(&source, &BTreeMap::new());
@@ -570,7 +570,7 @@ router_settings: {{num_retries: 0}}", upstream.address
     assert!(
         sent.head
             .to_ascii_lowercase()
-            .contains("authorization: bearer trusted")
+            .contains("authorization: aws4-hmac-sha256 credential=chat-access/")
     );
 }
 
