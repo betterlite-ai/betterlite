@@ -783,11 +783,12 @@ class TestMetadata:
         assert self.router.model_list == before
 
     @pytest.mark.parametrize("early", ["*", "*-chat"])
-    def test_pattern_specificity(self, early: str) -> None:
-        self.load(entry(early, id="x"), entry("blue-*", PROD, id="x"),
-                  entry("blue-*", "staging", id="x"))
+    @pytest.mark.parametrize("late", ["blue-*", "bl**"])
+    def test_pattern_specificity(self, early: str, late: str) -> None:
+        self.load(entry(early, id="x"), entry(late, PROD, id="x"), entry(late, "staging", id="x"))
+        tied = (early, late) == ("*-chat", "blue-*")
         rows = self.listed()
-        assert self.listed("blue-chat") == (rows[1:] if early == "*" else rows[:1])
+        assert self.listed("blue-chat") == (rows[:1] if tied else rows[1:])
 
     def test_team_pattern_source(self) -> None:
         self.load(entry("blue-*", id="x"),
@@ -958,8 +959,7 @@ def test_settings_catalog_edits(routers: Pair, edit: str) -> None:
         if edit == "delete":
             assert target.delete_deployment("red-1") is not None
     if edit != "delete":
-        key = "green-1" if edit == "add" else "red-1"
-        new = cases.deployment("green", key, {}, **PARAMS)
+        new = cases.deployment("green", "green-1" if edit == "add" else "red-1", {}, **PARAMS)
         peer = MODELS.Deployment(**new.model_dump(exclude_none=True))
         ours = router.add_deployment if edit == "add" else router.upsert_deployment
         theirs = reference.add_deployment if edit == "add" else reference.upsert_deployment
