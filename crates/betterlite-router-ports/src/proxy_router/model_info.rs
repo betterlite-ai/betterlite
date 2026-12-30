@@ -23,6 +23,7 @@ use betterlite_router::deployment_model_info::metadata::{
 use futures_util::FutureExt as _;
 
 use super::construction::RouterCosts;
+use super::parameters::hosted;
 use super::router::ProxyRouter;
 use live_snapshot::LiveCostSnapshot;
 use record::{RecordTables, full_model_info};
@@ -47,6 +48,7 @@ pub enum RouterMetadata {
     // boxed to satisfy the denied clippy::large_enum_variant lint
     SelfHosted(Box<SelfHostedLookups>),
     CostMapOnly,
+    Declared(String),
 }
 
 // The full and helper metadata caches, both sized to one capacity.
@@ -81,14 +83,18 @@ impl ModelInfoLookup for RouterModelInfo<'_, '_> {
         keys: &mut ModelCostKeys,
     ) -> Option<JsonObject> {
         keys.lowercase_index = None;
+        let declared = match self.metadata {
+            RouterMetadata::Declared(provider) => Some(provider.as_str()),
+            RouterMetadata::SelfHosted(_) | RouterMetadata::CostMapOnly => None,
+        };
         let request = MetadataRequest {
             model,
-            custom_llm_provider: None,
+            custom_llm_provider: declared,
             api_base: None,
             api_key: None,
         };
         let static_cost =
-            static_cost_entries(model, None, self.resolution, self.cost_map, model_cost);
+            static_cost_entries(model, declared, self.resolution, self.cost_map, model_cost);
         let tables = ModelInfoTables {
             record: RecordTables {
                 cost_map: self.cost_map,
@@ -153,7 +159,7 @@ impl<'router, 'view> InstalledRouter<'router, 'view> {
     {
         let resolution = self
             .context
-            .get_or_init(|| self.source.router.lookup.resolution(&self.costs.snapshot));
+            .get_or_init(|| self.source.router.lookup.resolution(&self.costs.providers));
         InstalledRouterMetadata {
             snapshot: catalog,
             discovery: self.discovery,
@@ -213,7 +219,10 @@ async fn router_model_info(
         api_base: None,
         api_key: None,
     };
-    let resolution = router.lookup.resolution(&costs.snapshot);
+    let mut resolution = router.lookup.resolution(&costs.providers);
+    if hosted(model, custom_llm_provider) {
+        resolution.catalog = &costs.snapshot.catalog;
+    }
     let static_cost = snapshot.entries.as_deref().unwrap_or(&costs.map.entries);
     let tables = ModelInfoTables {
         record: RecordTables {
@@ -244,7 +253,7 @@ async fn model_info_from_tables(
             };
             full_model_info(&tables.record, &dynamic, request, keys, caches).await
         }
-        RouterMetadata::CostMapOnly => {
+        RouterMetadata::CostMapOnly | RouterMetadata::Declared(_) => {
             full_model_info(&tables.record, &NoDynamicMetadata, request, keys, caches).await
         }
     }

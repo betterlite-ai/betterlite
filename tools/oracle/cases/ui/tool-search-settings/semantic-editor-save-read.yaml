@@ -1,0 +1,96 @@
+name: ui-tool-search-settings-semantic-editor-save-read
+config: |
+  general_settings: {master_key: oracle-master, store_model_in_db: true}
+  model_list:
+    - model_name: oracle-embed
+      litellm_params: {model: openai/text-embedding-3-small, api_key: oracle-key, api_base: "{{upstream}}/v1"}
+env: {ORACLE_CASE_GROUP: ui-tool-search-settings-semantic-editor}
+database:
+  seed:
+    users: [{user_id: admin-user, user_email: admin@example.com}]
+    keys: [{token: sk-admin, user_id: admin-user, role: proxy_admin}]
+# An empty MCP registry lets this editor save without an index build.
+upstream: []
+steps:
+  - request: &read
+      method: GET
+      path: /get/mcp_semantic_filter_settings
+      headers: &admin {authorization: Bearer sk-admin, content-type: application/json}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /values
+          reference: &defaults {enabled: false, embedding_model: text-embedding-3-small, top_k: 10, similarity_threshold: 0.3}
+          rust: *defaults
+          why: The mounted editor starts with all four semantic filter defaults.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L473-L498
+        - pointer: /field_schema/properties/enabled/description
+          reference: Enable semantic filtering of MCP tools based on query relevance
+          rust: Enable semantic filtering of MCP tools based on query relevance
+          why: The switch displays the schema description returned with the values.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L476-L479
+  - request:
+      method: PATCH
+      path: /update/mcp_semantic_filter_settings
+      headers: *admin
+      body: &enabled
+        enabled: true
+        embedding_model: oracle-embed
+        top_k: 1
+        similarity_threshold: 0.7
+    compare:
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /settings
+          reference: *enabled
+          rust: *enabled
+          why: Save returns the complete projection with the selected embedding group.
+          link: &save https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1515-L1529
+  - request: *read
+    compare:
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /values
+          reference: *enabled
+          rust: *enabled
+          why: The refetch must return the saved settings independently of the PATCH response.
+          link: &get https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1487-L1493
+  # The fields stay mounted when the user turns filtering off.
+  - request:
+      method: PATCH
+      path: /update/mcp_semantic_filter_settings
+      headers: *admin
+      body: &disabled {enabled: false, embedding_model: oracle-embed, top_k: 12, similarity_threshold: 0}
+    compare:
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /settings
+          reference: *disabled
+          rust: *disabled
+          why: The disabled submission still sends the chosen model and both numeric fields.
+          link: *save
+  - request: *read
+    compare:
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /values
+          reference: *disabled
+          rust: *disabled
+          why: Disabling replaces the previous cutoff with zero and keeps the model.
+          link: *get
