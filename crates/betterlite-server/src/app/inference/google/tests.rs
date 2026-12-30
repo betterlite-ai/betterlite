@@ -91,7 +91,9 @@ async fn the_model_info_route_still_answers_beside_the_unversioned_prefix() {
         .header(AUTHORIZATION, "Bearer sk-master")
         .body(Body::empty())
         .unwrap();
-    let response = router(server(BTreeMap::new()), Router::new(), Router::new())
+    let state = server(BTreeMap::new());
+    assert!(install_router(&state, false));
+    let response = router(state, Router::new(), Router::new())
         .oneshot(request)
         .await
         .unwrap();

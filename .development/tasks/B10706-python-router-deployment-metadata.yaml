@@ -30,6 +30,7 @@ description: |-
   and assertions to make room while keeping the existing cases.
 scope:
   paths:
+    - "crates/betterlite-python/python/betterlite/_router/catalog.py"
     - crates/betterlite-python/python/betterlite/_router/deployments.py
     - crates/betterlite-python/tests/test_router_catalog_updates.py
   lint_tables: false
