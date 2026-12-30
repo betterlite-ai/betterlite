@@ -107,7 +107,7 @@ macro_rules! discover {
 }
 // Both gateway entry points forward the same credentials, but only a logged call can omit arguments.
 macro_rules! invoke {
-    ($ports:ident, $variant:ident, $kind:ident, $call:ident, $server:expr, $guardrails:expr, $root:expr, $log:expr, $sink:expr) => {{
+    ($ports:ident, $variant:ident, $kind:ident, $call:ident, $server:expr, $guardrails:expr, $root:expr, $log:expr, $progress:expr) => {{
         let input = Invocation::$variant($kind {
             name: $call.name,
             arguments: $call.arguments,
@@ -126,7 +126,7 @@ macro_rules! invoke {
             wire_compat: $call.wire_compat,
             start_time: $call.start_time,
         });
-        execute($ports, input, $log, $sink).await
+        execute($ports, input, $log, $progress).await
     }};
 }
 type CatalogReply = Result<AggregateToolListing<MCPTool>, Error>;
@@ -189,7 +189,7 @@ impl GatewayBackend for Ports {
     async fn read_resource(&self, mut call: DetailCall<'_>, url: Url) -> ResourceReply {
         discover!(self, read_resource, call, url)
     }
-    async fn call_tool(&self, call: ToolCall<'_>, sink: Progress<'_>) -> ToolReply {
+    async fn call_tool(&self, call: ToolCall<'_>, progress: Progress<'_>) -> ToolReply {
         let root = &self.upstream.clients.settings.scalar_root_path;
         let runtime = Arc::new(failure_runtime(&self.state).map_err(failure)?);
         let factory = StateLoggingFactory { runtime };
@@ -206,15 +206,15 @@ impl GatewayBackend for Ports {
         let log = self.call_log(state, call.request_data);
         let handle = Some(log.logging());
         invoke!(
-            self, Logged, LoggedCall, call, None, None, root, handle, sink
+            self, Logged, LoggedCall, call, None, None, root, handle, progress
         )
         .map_err(tool_failure)
     }
-    async fn execute_tool(&self, call: ExecuteCall<'_>, sink: Progress<'_>) -> ToolReply {
+    async fn execute_tool(&self, call: ExecuteCall<'_>, progress: Progress<'_>) -> ToolReply {
         let root = &self.upstream.clients.settings.scalar_root_path;
-        let server = call.requested_server_id.as_deref();
+        let id = call.requested_server_id.as_deref();
         let guard = call.guardrail_context;
-        invoke!(self, Direct, Call, call, server, guard, root, None, sink).map_err(tool_failure)
+        invoke!(self, Direct, Call, call, id, guard, root, None, progress).map_err(tool_failure)
     }
     async fn execute_with_log(
         &self,
@@ -222,9 +222,9 @@ impl GatewayBackend for Ports {
         root: &str,
         log: Option<&dyn ToolCallLog>,
     ) -> ToolReply {
-        let server = call.requested_server_id.as_deref();
+        let id = call.requested_server_id.as_deref();
         let guard = call.guardrail_context;
-        invoke!(self, Direct, Call, call, server, guard, root, log, None).map_err(Error::from)
+        invoke!(self, Direct, Call, call, id, guard, root, log, None).map_err(Error::from)
     }
     async fn dispatch_virtual(&self, call: VirtualCall<'_>) -> VirtualReply {
         let context = OperationContext {
@@ -291,8 +291,8 @@ borrowed_backend! {
     denial(call: ScopedCall<'_>) -> Error;
     get_prompt(call: DetailCall<'_>, params: GetPromptRequestParams) -> Result<GetPromptResult, Error>;
     read_resource(call: DetailCall<'_>, url: Url) -> ResourceReply;
-    call_tool(call: ToolCall<'_>, sink: Progress<'_>) -> ToolReply;
-    execute_tool(call: ExecuteCall<'_>, sink: Progress<'_>) -> ToolReply;
+    call_tool(call: ToolCall<'_>, progress: Progress<'_>) -> ToolReply;
+    execute_tool(call: ExecuteCall<'_>, progress: Progress<'_>) -> ToolReply;
     execute_with_log(call: ExecuteCall<'_>, root: &str, log: Option<&dyn ToolCallLog>) -> ToolReply;
     dispatch_virtual(call: VirtualCall<'_>) -> VirtualReply;
     enrich_logging(call: EnrichCall<'_>) -> Result<RequestData, Error>;

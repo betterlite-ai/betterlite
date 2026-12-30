@@ -267,8 +267,13 @@ impl ChallengePorts for TestPorts {
         ready(Ok(()))
     }
 
-    async fn token_exchange_challenge(&self, server: &MCPServer, root_path: &str) -> McpHttpError {
-        McpHttpError::from(raise_token_exchange_challenge(server, root_path, "", None))
+    fn token_exchange_challenge(
+        &self,
+        server: &MCPServer,
+        root_path: &str,
+    ) -> impl Future<Output = McpHttpError> + Send {
+        let challenge = raise_token_exchange_challenge(server, root_path, "", None);
+        ready(McpHttpError::from(challenge))
     }
 
     fn allowed_servers(
