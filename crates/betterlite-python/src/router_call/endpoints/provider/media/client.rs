@@ -116,7 +116,10 @@ const fn connection_failure(error: &IdentityError) -> bool {
                     | Request(_)
                     | Body(_)
                     | TooManyRedirects { .. }
-                    | Rejected(HttpError::InvalidProxyUrl { .. })
+                    | Rejected(
+                        HttpError::InvalidProxyUrl { .. }
+                            | HttpError::UnsupportedProxyScheme { .. }
+                    )
             )
     )
 }

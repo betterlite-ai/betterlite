@@ -7,13 +7,12 @@ use super::{
     error::{provider_status, status},
     fields::{opt_text, reject_remaining},
 };
-use super::{Auth, Exchange, Identity, IdentityError, resolve_httpx};
+use super::{Auth, Exchange, Identity, IdentityError};
 use crate::completion::ports::TokioSleeper;
 use crate::embeddings::error::CallFailure;
 use crate::embeddings::session::header_map;
 use crate::images::session::SilentImageLogger;
 use async_trait::async_trait;
-use betterlite_config::proxy::ProxyRoute;
 use betterlite_core::operation::image_generation::{
     ImageGenerationCall, ImageGenerationResult, ImageRouteFailure,
 };
@@ -34,7 +33,6 @@ use betterlite_openai::image_generation::transport::ImageGenerationTransport;
 use betterlite_openai::moderation_execution::{self, ModerationError};
 use betterlite_openai::moderation_request::ModerationRequest;
 use betterlite_openai::moderation_response::ModerationResponse;
-use betterlite_openai::workload_identity::exchange::TOKEN_EXCHANGE_URL;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::completion_call::ports::Sleeper;
@@ -45,7 +43,6 @@ use secrecy::ExposeSecret as _;
 use serde_json::Number;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
-use url::Url;
 pub(super) fn embedding_error(error: CallFailure) -> GenericError {
     match error {
         CallFailure::Class(class) => GenericError::from(*class),
@@ -266,11 +263,6 @@ where
     T: Exchange,
 {
     if let Some(identity) = auth {
-        let exchange = Url::parse(TOKEN_EXCHANGE_URL).map_err(Invalid)?;
-        let policy = resolve_httpx(&state.environment);
-        if let Some(ProxyRoute::Unsupported { .. }) = policy.route(&exchange) {
-            return Err(argument("proxy", "a supported HTTP proxy URL"));
-        }
         let token = match identity.get_token().await {
             Ok(token) => token,
             Err(error) => return Ok(Err(error)),
