@@ -107,7 +107,8 @@ async fn handle(State(init): State<Setup>, id: Option<Path<String>>, mut req: Re
             parts: &parts,
             key: &key,
         };
-        Ok(Box::pin(process(&call, input)).await)
+        let response: BoxFuture<'_, Response> = Box::pin(process(&call, input));
+        Ok(response.await)
     };
     result.await.unwrap_or_else(|err: Box<Response>| *err)
 }

@@ -1,9 +1,8 @@
-use std::collections::BTreeMap;
-use std::io::Cursor;
-use std::sync::Arc;
-use std::time::Duration;
+use std::{collections::BTreeMap, io::Cursor, sync::Arc, time::Duration};
 
-use betterlite_config::sections::settings::JsonValue;
+use betterlite_config::sections::{
+    settings::JsonValue, studio_identity::Settings, vertex_credential_sources::VertexSettings,
+};
 use betterlite_context::owned_parameter_names::is_litellm_owned_kwarg;
 use betterlite_core::api::bfl::edit::media::SuppliedMedia;
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
@@ -44,13 +43,12 @@ use betterlite_vertex::studio_veo_request::params::{
 };
 use betterlite_vertex::studio_veo_request::url::complete_url;
 use betterlite_vertex::vertex_veo_request::image::{B1120Mime, ImageInput};
+use futures_util::FutureExt as _;
 use secrecy::SecretString;
 use serde::Deserialize;
 use thiserror::Error;
 
 use super::{Prepared, Providers, client};
-use crate::state::ServerState;
-use betterlite_http::proxy::pool::ClientPool;
 
 #[derive(Deserialize)]
 pub(crate) struct Creation {
@@ -84,9 +82,11 @@ enum Failure {
     Lookup,
 }
 
+// Keep the full server state out of the SDK's generic transport future.
 struct Studio<'call> {
-    state: &'call ServerState,
-    pool: Arc<ClientPool>,
+    identity: &'call Settings,
+    vertex: &'call VertexSettings,
+    clients: &'call dyn ClientSource<Client = ProxiedClient>,
     image: Option<Field>,
     headers: Headers,
     overrides: Params,
@@ -125,8 +125,9 @@ impl Providers {
             None
         };
         let providers = Studio {
-            state: &self.state,
-            pool: Arc::clone(&self.pool),
+            identity: &self.state.config.sections.studio_identity,
+            vertex: &self.state.config.sections.vertex_credential_sources,
+            clients: self,
             headers: text_headers(&headers),
             image,
             overrides,
@@ -157,7 +158,9 @@ impl Providers {
             state: logging.state()?,
             env: &env,
         };
-        let video = Box::pin(caller.avideo_generation(request, None, &resolution, context))
+        let video = caller
+            .avideo_generation(request, None, &resolution, context)
+            .boxed()
             .await
             .map_err(|error| VideoRouterError::Mapped {
                 class: error.class,
@@ -179,7 +182,7 @@ impl VideoGenerationProviders for Studio<'_> {
 impl ClientSource for Studio<'_> {
     type Client = ProxiedClient;
     fn client(&self, request: ClientRequest<'_>) -> Result<Self::Client, ClientError> {
-        client(self.state, &self.pool, request.ssl_verify)
+        self.clients.client(request)
     }
 }
 
@@ -222,11 +225,7 @@ impl VideoHttpConfig for Studio<'_> {
         api_base: Option<&str>,
         _params: &Params,
     ) -> Result<String, Failure> {
-        Ok(complete_url(
-            model,
-            api_base,
-            &self.state.config.sections.studio_identity,
-        ))
+        Ok(complete_url(model, api_base, self.identity))
     }
 
     fn transform_video_create_request(
@@ -261,7 +260,7 @@ impl VideoHttpConfig for Studio<'_> {
         let context = VideoContext {
             provider: reply.custom_llm_provider,
             request_data: data.as_ref(),
-            settings: &self.state.config.sections.vertex_credential_sources,
+            settings: self.vertex,
         };
         let record = create_response(model, &reply.raw_response.body, &context)?;
         Ok(transcode(&record)?)
@@ -284,6 +283,14 @@ impl VideoHttpConfig for Studio<'_> {
         _logging: &mut VideoLogging,
     ) -> Result<Vec<u8>, Failure> {
         Ok(response.body.clone())
+    }
+}
+
+impl ClientSource for Providers {
+    type Client = ProxiedClient;
+
+    fn client(&self, request: ClientRequest<'_>) -> Result<Self::Client, ClientError> {
+        client(&self.state, &self.pool, request.ssl_verify)
     }
 }
 

@@ -3,13 +3,13 @@
 use betterlite_core::api::videos_http_transport::video_config::{
     Headers, Params, VideoHttpConfig as _, VideoLogging, VideoRequestContext,
 };
-use betterlite_http::proxy::UpstreamResponse;
+use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use http::HeaderMap;
 use serde_json::Number;
 
 use super::{
-    CatalogTables, Field, LogContext, Redactor, ServerState, TransportGenerationHandler,
-    VideoGenerationCaller, VideoGenerationRequest,
+    CatalogTables, ClientError, ClientRequest, ClientSource, Failure, Field, LogContext, Redactor,
+    Studio, TransportGenerationHandler, VideoGenerationCaller, VideoGenerationRequest,
 };
 use betterlite_core::api::video_generation_call::ASYNC_CALL;
 use betterlite_core::api::video_generation_call::call::VideoGenerationWork;
@@ -19,15 +19,26 @@ use betterlite_vertex::genai::session::logging_env;
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::{ClientPool, Failure, Studio};
 use crate::routes::tests::{empty_config, state_for};
+use crate::state::ServerState;
+
+struct TestClients(ProxiedClient);
+
+impl ClientSource for TestClients {
+    type Client = ProxiedClient;
+
+    fn client(&self, _request: ClientRequest<'_>) -> Result<Self::Client, ClientError> {
+        Ok(self.0.clone())
+    }
+}
 
 #[tokio::test]
 async fn content_requires_lookup() {
     let state = state_for(&empty_config());
     let config = Studio {
-        state: &state,
-        pool: Arc::new(ClientPool::new(2, state.shared.http.limits)),
+        identity: &state.config.sections.studio_identity,
+        vertex: &state.config.sections.vertex_credential_sources,
+        clients: &TestClients(state.shared.http.clone()),
         image: None,
         headers: Headers::new(),
         overrides: Params::new(),
@@ -51,16 +62,18 @@ async fn content_requires_lookup() {
     assert_eq!(data, reply.body);
 }
 
-fn studio_call(
-    state: &ServerState,
+fn studio_call<'call>(
+    state: &'call ServerState,
+    clients: &'call TestClients,
 ) -> (
-    VideoGenerationCaller<Studio<'_>, TransportGenerationHandler>,
+    VideoGenerationCaller<Studio<'call>, TransportGenerationHandler>,
     VideoGenerationRequest,
 ) {
     let caller = VideoGenerationCaller {
         providers: Studio {
-            state,
-            pool: Arc::new(ClientPool::new(2, state.shared.http.limits)),
+            identity: &state.config.sections.studio_identity,
+            vertex: &state.config.sections.vertex_credential_sources,
+            clients,
             image: Some(serde_json::from_str(r#"{"bytesBase64Encoded":"Y2xvdWR5"}"#).unwrap()),
             headers: Headers::new(),
             overrides: serde_json::from_str(r#"{"image":{"bytesBase64Encoded":"c3Vubnk="}}"#)
@@ -100,7 +113,8 @@ async fn studio_logging() {
         state: &mut log,
         env: &env,
     };
-    let (caller, request) = studio_call(&state);
+    let clients = TestClients(state.shared.http.clone());
+    let (caller, request) = studio_call(&state, &clients);
     let tables = CatalogTables::new(Arc::clone(&state.shared.model_cost));
     let snapshot = tables.model_cost.load();
     // The SDK updates the request log before returning the provider future.

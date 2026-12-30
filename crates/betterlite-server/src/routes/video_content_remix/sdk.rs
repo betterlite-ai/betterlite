@@ -36,6 +36,7 @@ use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::source::CatalogStore;
 use betterlite_openai::videos::VideoOptions;
 use chrono::{DateTime, FixedOffset};
+use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -227,7 +228,8 @@ impl Direct for Calls {
     async fn content(&self, fields: VideoOptions) -> Result<Vec<u8>, VideoRouterError> {
         let (input, mut logging) = self.prepare::<Content>(fields)?;
         let (caller, request) = self.content_call(input);
-        match Box::pin(caller.avideo_content(request, None, logging.state()?)).await {
+        let content = caller.avideo_content(request, None, logging.state()?);
+        match content.boxed().await {
             Ok(bytes) => Ok(bytes),
             Err(VideoContentCallError::Mapped { class, message }) => {
                 Err(VideoRouterError::Mapped { class, message })
@@ -251,12 +253,13 @@ impl Direct for Calls {
             source: self.caller.providers.clone(),
         };
         let env = self.env();
-        let answer = Box::pin(avideo_remix(RemixRequest {
+        let answer = avideo_remix(RemixRequest {
             transport: &transport,
             deps: self.deps(logging.state()?, &env),
             call: &VideoRemixCall::from(input),
             client: None,
-        }))
+        })
+        .boxed()
         .await
         .map_err(|failure| VideoRouterError::Mapped {
             class: failure.class,

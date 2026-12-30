@@ -33,6 +33,7 @@ use betterlite_openai::videos::VideoOptions;
 use betterlite_openai::videos::config::complete_url;
 use betterlite_openai::videos::segment::path_url;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use futures_util::FutureExt as _;
 use serde::Deserialize;
 
 use super::creation::{Creator, Creators};
@@ -178,7 +179,8 @@ pub(super) async fn status(
     let (input, mut logging) = calls.prepare::<Status>(fields)?;
     let env = calls.env();
     let (caller, request) = status_call(calls, input, &env)?;
-    match Box::pin(caller.avideo_status(request, None, logging.state()?)).await {
+    let lookup = caller.avideo_status(request, None, logging.state()?);
+    match lookup.boxed().await {
         Ok(video) => serde_json::to_value(video).map_err(|error| rejected(error.to_string())),
         Err(VideoStatusCallError::Mapped { class, message }) => {
             Err(VideoRouterError::Mapped { class, message })

@@ -35,6 +35,7 @@ use betterlite_core::operation::video_edit::{Job, Routing, VideoEditRequest, inv
 use betterlite_core::routes::{CallType, hook_call_type::HookCallType};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object;
+use futures_util::future::BoxFuture;
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 use uuid::Uuid;
@@ -92,11 +93,11 @@ async fn handle(
         source,
         parts: &parts,
     };
-    let prepared = call.prepare(&body);
-    match prepared {
-        Ok(args) => Box::pin(call.process(args)).await,
-        Err(error) => Box::pin(handle_exception(&call, error.exception(), Object::new())).await,
-    }
+    let response: BoxFuture<'_, Response> = match call.prepare(&body) {
+        Ok(args) => Box::pin(call.process(args)),
+        Err(error) => Box::pin(handle_exception(&call, error.exception(), Object::new())),
+    };
+    response.await
 }
 
 struct Call<'request> {

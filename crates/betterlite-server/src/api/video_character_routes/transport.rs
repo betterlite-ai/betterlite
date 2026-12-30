@@ -3,6 +3,8 @@ use std::{error::Error, io::Cursor};
 use super::{azure, sdk::Arguments};
 use crate::state::ServerState;
 use betterlite_azure::resource_urls::{self, AzureResource, UrlRequest, error::ResourceUrlError};
+use betterlite_config::loader::EnvironmentLookup;
+use betterlite_config::sections::resource_sdk_settings::Settings;
 use betterlite_config::types::LiteLlmParams;
 use betterlite_core::api::bfl::edit::media::SuppliedMedia;
 use betterlite_core::api::video_character_calls::error::{
@@ -40,7 +42,8 @@ enum Backend {
 }
 
 pub(super) struct Provider<'call> {
-    server: &'call ServerState,
+    settings: &'call Settings,
+    environment: &'call dyn EnvironmentLookup,
     filename: Option<&'call str>,
     pub(super) base: Option<String>,
     backend: Backend,
@@ -73,7 +76,8 @@ impl<'call> Provider<'call> {
             Err(error) => return Err(failed(server, name, error)),
         };
         Ok(Self {
-            server,
+            settings: &server.config.sections.resource_sdk_settings,
+            environment: &server.shared.environment,
             filename,
             base,
             backend,
@@ -159,7 +163,7 @@ impl ErrorClasses for Provider<'_> {
 
 impl CharacterConfig for Provider<'_> {
     fn validate_environment(&self, environment: CharacterEnvironment<'_>) -> RequestHeaders {
-        let settings = &self.server.config.sections.resource_sdk_settings;
+        let settings = self.settings;
         let mut headers = environment.headers;
         let key = match &self.backend {
             Backend::Azure(prepared) => {
@@ -185,7 +189,7 @@ impl CharacterConfig for Provider<'_> {
         _: Option<&str>,
         litellm_params: &Params,
     ) -> Result<String, Failure> {
-        let env = &self.server.shared.environment;
+        let env = self.environment;
         let base = self.base.as_deref();
         let prepared = match &self.backend {
             Backend::Azure(prepared) => prepared,

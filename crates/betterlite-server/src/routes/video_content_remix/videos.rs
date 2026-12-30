@@ -17,6 +17,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::resolution::CatalogTables;
 use betterlite_openai::videos::VideoOptions;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::Deserialize;
@@ -128,7 +129,9 @@ pub(super) async fn generation(
         state: logging.state()?,
         env: &env,
     };
-    let video = Box::pin(caller.avideo_generation(request, None, &resolution, context))
+    let video = caller
+        .avideo_generation(request, None, &resolution, context)
+        .boxed()
         .await
         .map_err(|failure| VideoRouterError::Mapped {
             class: failure.class,
@@ -155,7 +158,8 @@ pub(super) async fn list(
         call: &VideoListCall::from(input),
         client: None,
     };
-    let page = Box::pin(avideo_list(request, &resolution))
+    let page = avideo_list(request, &resolution)
+        .boxed()
         .await
         .map_err(|failure| VideoRouterError::Mapped {
             class: failure.class,
