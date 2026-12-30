@@ -222,9 +222,9 @@ impl CallbackState {
         if CallbackName::from_name(callback).is_some() {
             for &event in setting.events() {
                 self.lists.add_custom_logger(callback, event);
-                let [sync, _] = event.lists();
                 let built = self.lists.entries().iter().any(|(list, entry)| {
-                    *list == sync && matches!(entry, CallbackEntry::Logger(found) if found.class_name == *callback)
+                    event.lists().contains(list)
+                        && matches!(entry, CallbackEntry::Logger(found) if found.class_name == *callback)
                 });
                 if !built && !KNOWN_CALLBACKS.contains(&callback.as_str()) {
                     // LiteLLM keeps a name outside its compatible set as a string, whether or not a logger can be built

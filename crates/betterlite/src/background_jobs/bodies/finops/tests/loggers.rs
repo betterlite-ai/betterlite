@@ -325,11 +325,10 @@ fn failed_yaml_logger_can_retry_on_sync() {
     assert!(lists.entries().is_empty());
 }
 
-fn admitted_at_one(names: &str) -> [bool; 2] {
+fn admitted_at_one(names: &str, registry: CallbackRegistry) -> [bool; 2] {
     let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
     let mut settings = Settings::default();
     settings.max_callbacks = 1;
-    let registry = CallbackRegistry::new(100).with_resolver(Arc::new(TestResolver));
     let source = events(&exports, registry);
     let lists = Arc::new(RegistryCallbackLists::new(Arc::clone(&source.registry)));
     let mut state = CallbackState::new(lists);
@@ -348,14 +347,66 @@ fn admitted_at_one(names: &str) -> [bool; 2] {
 // LiteLLM keeps athina as a synchronous string and dynamodb as an asynchronous one, while a compatible logger takes both
 #[test]
 fn plain_success_names_hold_one_slot() {
+    let resolved = || CallbackRegistry::new(100).with_resolver(Arc::new(TestResolver));
     let athina = r#"{"success_callback":["athina","vantage"]}"#;
-    assert_eq!(admitted_at_one(athina), [false, true]);
+    assert_eq!(admitted_at_one(athina, resolved()), [false, true]);
+    assert_eq!(
+        admitted_at_one(athina, CallbackRegistry::new(100)),
+        [false, true]
+    );
     let dynamodb = r#"{"success_callback":["dynamodb","vantage"]}"#;
-    assert_eq!(admitted_at_one(dynamodb), [true, false]);
+    assert_eq!(admitted_at_one(dynamodb, resolved()), [true, false]);
     let langfuse = r#"{"success_callback":["langfuse","vantage"]}"#;
-    assert_eq!(admitted_at_one(langfuse), [false, false]);
+    assert_eq!(admitted_at_one(langfuse, resolved()), [false, false]);
+    // Before the resolver is installed a logger takes its slots only when LiteLLM would initialize it.
+    assert_eq!(
+        admitted_at_one(langfuse, CallbackRegistry::new(100)),
+        [true, true]
+    );
+    let focus = r#"{"success_callback":["focus","vantage"]}"#;
+    assert_eq!(
+        admitted_at_one(focus, CallbackRegistry::new(100)),
+        [false, false]
+    );
     let alone = r#"{"success_callback":["vantage"]}"#;
-    assert_eq!(admitted_at_one(alone), [true, true]);
+    assert_eq!(admitted_at_one(alone, resolved()), [true, true]);
+}
+
+// Trying the database logger removes the stranded YAML name from its synchronous list alone, and the undo restores it
+#[test]
+fn stranded_yaml_name_leaves_its_list() {
+    let mut settings = Settings::default();
+    settings.success_callback.push("vantage".to_owned());
+    settings.max_callbacks = 1;
+    let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
+    let source = events(&exports, CallbackRegistry::new(100));
+    let registry = Arc::clone(&source.registry);
+    let lists: Arc<dyn CallbackLists> = Arc::new(RegistryCallbackLists::new(registry));
+    lists.add_name(CallbackList::SuccessCallback, "vantage");
+    let mut state = CallbackState::new(Arc::clone(&lists));
+    let invalid = environment_from(&[("FOCUS_CRON_OFFSET", "soon")]);
+    state.vantage = Some(bind(source, &settings, &invalid));
+    let config = serde_json::from_str(r#"{"success_callback":["my_handler","vantage"]}"#).unwrap();
+    let corrected = environment_from(&[("FOCUS_CRON_OFFSET", "5")]);
+    state
+        .sync_with_environment(Some(&config), &corrected)
+        .unwrap();
+    let loggers = &exports.vantage_loggers;
+    assert!(!loggers.has_registered_in(VantageCallbackList::Success));
+    assert!(loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
+    let entries = lists.entries();
+    let handler = CallbackEntry::Name("my_handler".to_owned());
+    assert!(entries.contains(&(CallbackList::SuccessCallback, handler)));
+    let synchronous = entries
+        .iter()
+        .filter(|(list, _)| *list == CallbackList::SuccessCallback);
+    assert_eq!(synchronous.count(), 2);
+    assert!(entries.iter().any(|(list, entry)| {
+        *list == CallbackList::AsyncSuccessCallback && entry.class() == "vantage"
+    }));
+    state.sync_with_environment(None, &corrected).unwrap();
+    let plain = CallbackEntry::Name("vantage".to_owned());
+    assert_eq!(lists.entries(), [(CallbackList::SuccessCallback, plain)]);
 }
 
 // A database logger the registry cannot build yet still takes its slots when LiteLLM would initialize it
@@ -380,6 +431,7 @@ fn pending_loggers_follow_the_environment() {
     assert!(unkeyed.initializes("otel"));
     assert!(!unkeyed.initializes("focus"));
     assert!(!unkeyed.initializes("pointfive"));
+    assert!(!unkeyed.initializes("langfuse"));
 }
 
 // pointfive_params.api_key wins over POINTFIVE_API_KEY, and an empty value counts as unset

@@ -474,10 +474,17 @@ fn incompatible_name_keeps_string_until_built() {
     let registry = Arc::new(RwLock::new(CallbackRegistry::new(100)));
     let lists: Arc<dyn CallbackLists> = Arc::new(RegistryCallbackLists::new(Arc::clone(&registry)));
     let mut state = CallbackState::new(Arc::clone(&lists));
-    let settings = json_value(r#"{"success_callback":["athina","langfuse"]}"#);
+    let settings = json_value(r#"{"success_callback":["my_handler","athina","langfuse"]}"#);
     state.sync(Some(&settings)).unwrap();
+    let handler = CallbackEntry::Name("my_handler".to_owned());
     let plain = CallbackEntry::Name("athina".to_owned());
-    assert_eq!(lists.entries(), [(CallbackList::SuccessCallback, plain)]);
+    assert_eq!(
+        lists.entries(),
+        [
+            (CallbackList::SuccessCallback, handler),
+            (CallbackList::SuccessCallback, plain)
+        ]
+    );
     set_resolver(&mut registry.write().unwrap(), Arc::new(BuildAll));
     state.sync(Some(&settings)).unwrap();
     let built = (CallbackList::AsyncSuccessCallback, logger_entry("athina"));
