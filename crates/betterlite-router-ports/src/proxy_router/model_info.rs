@@ -23,7 +23,7 @@ use betterlite_router::deployment_model_info::metadata::{
 use futures_util::FutureExt as _;
 
 use super::construction::RouterCosts;
-use super::parameters::{hosted, parameter_catalog};
+use super::parameters::{hosted, inherited_params, parameter_catalog};
 use super::router::ProxyRouter;
 use live_snapshot::LiveCostSnapshot;
 use record::{RecordTables, full_model_info};
@@ -236,7 +236,10 @@ async fn router_model_info(
         metadata: &router.metadata,
         known: static_cost,
     };
-    model_info_from_tables(&tables, &request, keys, &snapshot.metadata_caches).await
+    let mut info =
+        model_info_from_tables(&tables, &request, keys, &snapshot.metadata_caches).await?;
+    inherited_params(&mut info, &costs.history, model, custom_llm_provider);
+    Some(info)
 }
 
 // The full record from one table set, over the router's self-hosted source or no dynamic source at all.

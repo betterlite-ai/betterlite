@@ -36,6 +36,7 @@ mod registration;
 const CACHE: &str = "cache_read_input_token_cost";
 const TIER: &str = "input_cost_per_token_priority";
 const MISTRAL: &str = r#"{"mistral/x":{"litellm_provider":"mistral","mode":"chat"}}"#;
+const COHERE: &str = r#"{"x":{"litellm_provider":"cohere_chat","mode":"chat"}}"#;
 const AZURE: &str = r#"[{"model_name":"service","litellm_params":{"model":"azure/x"},
     "model_info":{"id":"custom","input_cost_per_token":4}}]"#;
 
@@ -537,11 +538,9 @@ fn follow_reactivated_history() {
 
 #[test]
 fn follow_alias_provider() {
-    let router = build(
-        r#"[{"model_name":"alias","litellm_params":{"model":"azure/y"},
-        "model_info":{"id":"priced","input_cost_per_token":4}}]"#,
-        r#"{"x":{"litellm_provider":"cohere_chat","mode":"chat"}}"#,
-    );
+    let entries = r#"[{"model_name":"alias","litellm_params":{"model":"azure/y"},
+        "model_info":{"id":"priced","input_cost_per_token":4}}]"#;
+    let router = build(entries, COHERE);
     let raw = r#"{"x":{"litellm_provider":"groq","mode":"chat","aliases":["y"]},
         "azure/y":{"litellm_provider":"azure","mode":"chat","cache_read_input_token_cost":6}}"#;
     swap(&router, raw);
@@ -669,7 +668,7 @@ fn fill_registry(router: &ProxyRouter, set: Set, count: usize, catalog: &str, kn
 // Inactive filler names can also keep the OpenRouter cost rows their deleted deployments registered.
 #[rstest]
 #[case::historical(ZEBRA, Set::OpenAiChatCompletion, 19_998, false, "night-id")]
-#[case::active(BOTH, Set::OpenAiChatCompletion, 19_998, false, "night-id")]
+#[case::active(BOTH, Set::OpenAiChatCompletion, 19_999, false, "night-id")]
 #[case::different_spelling(&BOTH.replacen("zebra", "Zebra", 1), Set::OpenAiChatCompletion, 19_998, false, "night-id")]
 #[case::openrouter(ZEBRA, Set::Openrouter, 19_998, false, "night-id")]
 #[case::cased_openrouter(CASED, Set::Openrouter, 19_998, false, "night-id")]
@@ -713,22 +712,16 @@ fn follow_full_registry(
 #[case::reasoning("reasoning_effort")]
 #[case::web_search("web_search_options")]
 fn follow_hosted_capabilities(#[case] name: &str) {
-    let router = build(
-        r#"[{"model_name":"hosted","litellm_params":{"model":"perplexity/capable-model"},
-            "model_info":{"id":"perplexity/capable-model"}}]"#,
-        r#"{"perplexity/capable-model":{"litellm_provider":"cohere_chat","mode":"chat"}}"#,
-    );
+    let entries = r#"[{"model_name":"hosted","litellm_params":{"model":"perplexity/capable-model"},
+            "model_info":{"id":"perplexity/capable-model"}}]"#;
+    let original =
+        r#"{"perplexity/capable-model":{"litellm_provider":"cohere_chat","mode":"chat"}}"#;
+    let router = build(entries, original);
     let capable = r#"{"perplexity/capable-model":{"litellm_provider":"perplexity","mode":"chat",
         "supports_reasoning":true,"supports_web_search":true}}"#;
     let plain = r#"{"perplexity/capable-model":{"litellm_provider":"perplexity","mode":"chat"}}"#;
     let parameter = Json::Text(name.to_owned());
-    let supported = || {
-        let info = router.model_info("perplexity/capable-model", None).unwrap();
-        let Json::List(params) = &info["supported_openai_params"] else {
-            panic!("expected the hosted provider's supported parameters");
-        };
-        params.contains(&parameter)
-    };
+    let supported = || listed(&router, "perplexity/capable-model", None).contains(&parameter);
     swap(&router, capable);
     assert!(supported());
     let before = group(&router, "hosted").unwrap();
@@ -772,6 +765,14 @@ fn follow_bounded_alias_provider() {
     assert_eq!(long.provider, over);
 }
 
+fn listed(router: &ProxyRouter, name: &str, provider: Option<&str>) -> Vec<Json> {
+    let mut info = router.model_info(name, provider).unwrap();
+    let Some(Json::List(params)) = info.shift_remove("supported_openai_params") else {
+        panic!("expected OpenAI parameters");
+    };
+    params
+}
+
 const TUNED: &str = r#"[{"model_name":"tuned","litellm_params":{"model":"openai/x"},
     "model_info":{"id":"ft:demo","litellm_provider":"openai"}}]"#;
 
@@ -797,45 +798,46 @@ fn follow_known_openai_params(
     let router = build(entries, retained);
     let current = router.costs();
     let source = &current.snapshot.catalog;
-    for known in ["retained-demo", "text-demo"] {
-        assert!(parameter_catalog(source, &current.history, known).is_none());
-    }
     let row = format!(r#""{provider}/{name}":{{"litellm_provider":"{provider}","mode":"chat"}}"#);
     let rows = format!(r#""{name}":{{"litellm_provider":"{bare}","mode":"chat"}},"#);
     let prefix = if bare.is_empty() { "" } else { &rows };
     let hosted = format!("{{{prefix}{row}}}");
     swap(&router, &hosted);
-    let updated = router.costs();
-    let catalog = &updated.snapshot.catalog;
-    assert!(parameter_catalog(catalog, &updated.history, "text-demo").is_some());
+    let next = router.costs();
+    for (model, expected) in [
+        ("retained-demo", "openai"),
+        ("text-demo", "text-completion-openai"),
+    ] {
+        assert!(parameter_catalog(source, &current.history, model).is_none());
+        let overlay = parameter_catalog(&next.snapshot.catalog, &next.history, model).unwrap();
+        let mut hints = overlay.entries.values();
+        let entry = hints.find(|hint| hint.name == model).unwrap();
+        assert_eq!(entry.fields.metadata.litellm_provider, expected);
+    }
     assert_eq!(infers(&router, name, "openai"), user);
-    let info = router.model_info(name, Some(provider)).unwrap();
-    let Json::List(params) = &info["supported_openai_params"] else {
-        panic!("expected OpenAI parameters");
-    };
+    let params = listed(&router, name, Some(provider));
     assert_eq!(params.contains(&Json::Text("user".to_owned())), user);
     assert!(!params.contains(&Json::Text("reasoning_effort".to_owned())));
 }
 
 #[rstest]
-#[case::chat("openai", 2)]
-#[case::text("text-completion-openai", 1)]
-fn follow_audio_params(#[case] provider: &str, #[case] count: usize) {
-    let name = "ft:demo-audio";
+#[case::chat("openai", "ft:demo-audio", 2)]
+#[case::text("text-completion-openai", "ft:demo-audio", 1)]
+#[case::ordinary("openai", "demo-audio", 2)]
+#[case::reasoning("openai", "ft:gpt-5-audio", 0)]
+fn follow_audio_params(#[case] provider: &str, #[case] name: &str, #[case] count: usize) {
     let entries = format!(
         r#"[{{"model_name":"tuned","litellm_params":{{"model":"openai/x"}},
         "model_info":{{"id":"{name}","litellm_provider":"{provider}"}}}}]"#
     );
     let router = build(&entries, "{}");
-    let raw = r#"{"ragflow/ft:demo-audio":{"litellm_provider":"ragflow","mode":"chat"}}"#;
-    swap(&router, raw);
-    let info = router.model_info(name, Some("ragflow")).unwrap();
-    let Json::List(params) = &info["supported_openai_params"] else {
-        panic!("expected OpenAI parameters");
-    };
+    let raw = format!(r#"{{"ragflow/{name}":{{"litellm_provider":"ragflow","mode":"chat"}}}}"#);
+    swap(&router, &raw);
+    let params = listed(&router, name, Some("ragflow"));
     let audio = Json::Text("audio".to_owned());
     let found = params.iter().filter(|param| **param == audio).count();
     assert_eq!(found, count);
+    assert_eq!(params.last() == Some(&audio), count == 2);
     assert!(params.contains(&Json::Text("user".to_owned())));
 }
 
@@ -855,13 +857,11 @@ fn follow_hosted_base_model() {
 
 #[test]
 fn follow_cohere_target() {
-    let router = build(
-        r#"[{"model_name":"other","litellm_params":{"model":"openai/other"},
+    let entries = r#"[{"model_name":"other","litellm_params":{"model":"openai/other"},
             "model_info":{"id":"cohere_chat/0","off_peak_pricing":{"input_cost_per_token":1}}},
         {"model_name":"service","litellm_params":{"model":"azure/x"},
-            "model_info":{"id":"custom","input_cost_per_token":4}}]"#,
-        r#"{"x":{"litellm_provider":"cohere_chat","mode":"chat"}}"#,
-    );
+            "model_info":{"id":"custom","input_cost_per_token":4}}]"#;
+    let router = build(entries, COHERE);
     let raw = r#"{"openai/other":{"litellm_provider":"openai","mode":"chat","input_cost_per_token":2},
         "azure/x":{"litellm_provider":"openai","mode":"chat","cache_read_input_token_cost":9}}"#;
     swap(&router, raw);
