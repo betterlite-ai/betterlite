@@ -53,7 +53,6 @@ use crate::api::responses_routes::interception::{FILE_SEARCH_ENTRY, refusal};
 use self::answer::file_search_answer;
 
 use super::{GatewayCreate, RefetchTools};
-use super::{file_search::FileSearchOps as _, prepare::prepare_tools};
 
 pub trait DispatchPolicy<C, F>: McpToolListing {
     const CREATE: fn(C) -> RoundError;
@@ -163,25 +162,23 @@ where
         let Some((follow_up, searches)) = &self.search else {
             return Err(refusal(FILE_SEARCH_ENTRY));
         };
-        let prepared = self.search_input(args).await?;
-        // The input forces emulation. Keep the tool validation normally done by run.
-        prepare_tools(&prepared).map_err(|error| {
-            InterceptionError::caused_by(InterceptionCause::Dispatch(Failure::Rewrite(error)))
-        })?;
         let service = self.service((follow_up, searches));
-        let ResponsesMcpDispatchResult::FileSearch(found) = service
-            .file_search(&prepared)
+        match service
+            .run(&self.search_input(args).await?)
             .await
-            .map_err(|error| InterceptionError {
-                message: error.to_string(),
-                source: Some(Box::new(adapt(error, Listing::CREATE, Listing::FOLLOW))),
-            })?
-        else {
-            return Err(refusal(
-                "the emulated file search dispatch did not run its loop",
-            ));
-        };
-        Ok(Interception::Handled(Box::new(file_search_answer(*found))))
+            .map_err(|error| {
+                InterceptionError::caused_by(adapt(error, Listing::CREATE, Listing::FOLLOW))
+            })? {
+            ResponsesMcpDispatchResult::FileSearch(found) => {
+                Ok(Interception::Handled(Box::new(file_search_answer(*found))))
+            }
+            ResponsesMcpDispatchResult::Direct | ResponsesMcpDispatchResult::Handled(_) => {
+                Err(InterceptionError {
+                    source: None,
+                    message: String::from("the emulated file search dispatch did not run its loop"),
+                })
+            }
+        }
     }
 }
 
@@ -239,8 +236,11 @@ impl ResponsesFollowUp for NoFileSearch {
     async fn call(
         &self,
         _request: FollowUpRequest<'_>,
-    ) -> Result<ResponsesApiResponse, Self::Error> {
-        Err(refusal(FILE_SEARCH_ENTRY))
+    ) -> Result<ResponsesApiResponse, InterceptionError> {
+        Err(InterceptionError {
+            message: String::from(FILE_SEARCH_ENTRY),
+            source: None,
+        })
     }
 }
 
@@ -251,7 +251,10 @@ impl VectorStoreSearches for NoFileSearch {
     async fn asearch(
         &self,
         _request: SearchRequest<'_>,
-    ) -> Result<VectorStoreSearchResponse, Self::Error> {
-        Err(refusal(FILE_SEARCH_ENTRY))
+    ) -> Result<VectorStoreSearchResponse, InterceptionError> {
+        Err(InterceptionError {
+            message: String::from(FILE_SEARCH_ENTRY),
+            source: None,
+        })
     }
 }

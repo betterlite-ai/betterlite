@@ -35,7 +35,7 @@ fn only_file_search_is_refused() {
     assert_eq!(refusal_entry(&file_search), Some(FILE_SEARCH_ENTRY));
     assert!(file_search.discovery_denial().is_none());
     let other = InterceptionError {
-        message: String::from("something else"),
+        message: String::from("responses_mcp_gateway"),
         source: None,
     };
     assert_eq!(refusal_entry(&other), None);
