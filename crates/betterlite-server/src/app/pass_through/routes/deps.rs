@@ -8,9 +8,10 @@ pub mod runtime;
 pub mod writes;
 
 use std::collections::BTreeMap;
-use std::future::ready;
 use std::num::ParseFloatError;
+use std::pin::Pin;
 use std::sync::{Arc, PoisonError};
+use std::task::{Context, Poll};
 
 use async_trait::async_trait;
 use axum::body::{Body, Bytes};
@@ -28,8 +29,7 @@ use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server_base::middleware::budget_release::ReservationReleaser as _;
 use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
 use betterlite_server_ops::server_registries::PassThroughState as Registries;
-use futures_util::StreamExt as _;
-use futures_util::stream;
+use http_body::{Body as _, Frame, SizeHint};
 use thiserror::Error;
 use tokio_util::task::TaskTracker;
 
@@ -181,9 +181,33 @@ impl HeldReservation {
         if self.handle.is_none() {
             return response;
         }
-        let last = stream::once(async move { drop(self) });
-        let tail = last.filter_map(|()| ready(None::<Result<Bytes, axum::Error>>));
-        response.map(|body| Body::from_stream(body.into_data_stream().chain(tail)))
+        response.map(|body| Body::new(HeldBody { body, held: self }))
+    }
+}
+
+// the reply's own body with the reservation beside it, so its size and end still reach the gzip layer
+pub struct HeldBody {
+    pub body: Body,
+    pub held: HeldReservation,
+}
+
+impl http_body::Body for HeldBody {
+    type Data = Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, axum::Error>>> {
+        Pin::new(&mut self.get_mut().body).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
     }
 }
 

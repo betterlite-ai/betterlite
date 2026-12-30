@@ -7,13 +7,12 @@ mod deps {
         use std::convert::Infallible;
         use std::fs::read_to_string;
         use std::future::pending;
-        use std::io;
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         use std::sync::{Arc, Mutex, Weak};
         use std::time::Duration;
 
         use async_trait::async_trait;
-        use axum::body::{Body, Bytes, to_bytes};
+        use axum::body::{Body, to_bytes};
         use axum::http::{Extensions, Request, Response};
         use betterlite_auth::reservation_settlement::error::SettlementError;
         use betterlite_auth::reservation_settlement::handle::ReservationHandle;
@@ -28,7 +27,7 @@ mod deps {
         use betterlite_server_base::middleware::budget_release::{
             BudgetReleaseLayer, ReservationReleaser,
         };
-        use futures_util::stream;
+        use http_body::Body as _;
         use indexmap::IndexMap;
         use rstest::rstest;
         use rust_decimal::Decimal;
@@ -211,9 +210,9 @@ mod deps {
             assert!(nothing.handle.is_none());
         }
 
-        // the release layer finds the slot empty, so only the reply's last frame releases the reservation
+        // the release layer finds the slot empty, so only the dropped body releases it, and its exact size stays for gzip
         #[tokio::test]
-        async fn a_streamed_reply_keeps_its_reservation_past_the_release_layer() {
+        async fn a_reply_keeps_its_reservation_past_the_release_layer() {
             let state = server_state();
             let built = Arc::new(PassThroughState::new(&state).unwrap());
             let releases = Arc::new(Releases::default());
@@ -228,8 +227,7 @@ mod deps {
                 let (_routes, mut held) = routes.bound(request.extensions());
                 let recorded: Arc<BudgetReleaser> = Arc::<Releases>::clone(&counted);
                 held.releaser = recorded;
-                let chunks = stream::iter([Ok::<_, io::Error>(Bytes::from_static(b"chunk"))]);
-                let body = Response::new(Body::from_stream(chunks));
+                let body = Response::new(Body::from("chunk"));
                 async move { Ok::<_, Infallible>(held.attach(body)) }
             });
             let layer = BudgetReleaseLayer {
@@ -242,6 +240,7 @@ mod deps {
                 .await;
             let streamed = response.unwrap().into_body();
             assert_eq!(releases.0.load(Ordering::SeqCst), 0);
+            assert_eq!(streamed.size_hint().exact(), Some(5));
             assert_eq!(to_bytes(streamed, 64).await.unwrap(), "chunk");
             let tracker = &state.shared.http.tracker;
             tracker.close();
@@ -558,9 +557,7 @@ mod deps {
 
         use super::server_state;
         use crate::app::pass_through::configured::matching::{RouteMatch, match_route};
-        use crate::app::pass_through::routes::deps::writes::{
-            CallerSettings, DeferredOverlay, WriteBase, routes,
-        };
+        use crate::app::pass_through::routes::deps::writes::{CallerSettings, WriteBase, routes};
         use crate::config_fields::ports::ConfigFieldCaller;
         use crate::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
         use crate::endpoints::passthrough_config_writes::settings_port::{
@@ -739,18 +736,6 @@ mod deps {
             assert_eq!(fakes.store.inserted_rows().len(), 1);
             assert_eq!(overlay.served.lock().unwrap().len(), 1);
         }
-
-        #[tokio::test]
-        async fn the_deferred_overlay_holds_the_list_and_refuses_a_reload() {
-            let deferred = DeferredOverlay::default();
-            assert_eq!(
-                deferred.reload_config().await.unwrap_err(),
-                ConfigOverlayPortError::Reload
-            );
-            let list = vec![value(CREATED)];
-            deferred.serve_pass_through_endpoints(&list).await.unwrap();
-            assert_eq!(deferred.published.into_inner(), Some(list));
-        }
     }
 }
 
@@ -783,6 +768,7 @@ mod registration {
 
     const MASTER_KEY: &str = "sk-pass-through-master";
     const MASTER: &str = "general_settings:\n  master_key: sk-pass-through-master\n";
+    const PUBLIC: &str = "  public_routes: [\"/registration-post-only\"]\n";
     const POST_ONLY: &str = r#"{"path": "/registration-post-only", "target": "http://127.0.0.1:9/post-only", "methods": ["POST"]}"#;
     const PROJECT_RELAY: &str = r#"{"path": "/project/registration-relay", "target": "http://127.0.0.1:9/relay", "methods": ["POST"]}"#;
 
@@ -969,12 +955,24 @@ mod registration {
         assert_ne!(status, StatusCode::REQUEST_TIMEOUT);
     }
 
+    #[rstest]
+    #[case::configured("", Some(POST_ONLY), StatusCode::REQUEST_TIMEOUT)]
+    #[case::unmapped_public(PUBLIC, None, StatusCode::NOT_FOUND)]
     #[tokio::test(start_paused = true)]
-    async fn a_stalled_configured_body_answers_request_timeout() {
-        let state = server();
-        install(&state, POST_ONLY);
+    async fn a_stalled_body_answers_by_what_the_table_serves(
+        #[case] extra: &str,
+        #[case] endpoint: Option<&str>,
+        #[case] answer: StatusCode,
+    ) {
+        let loader = ConfigLoader {
+            lookup: BTreeMap::<String, String>::new(),
+        };
+        let state = state_for(&loader.load(&format!("{MASTER}{extra}")).unwrap());
+        if let Some(json) = endpoint {
+            install(&state, json);
+        }
         let status = stalled(booted(&state), "/registration-post-only").await;
-        assert_eq!(status, StatusCode::REQUEST_TIMEOUT);
+        assert_eq!(status, answer);
     }
 
     #[tokio::test]

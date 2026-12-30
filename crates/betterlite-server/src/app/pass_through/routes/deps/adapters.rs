@@ -122,13 +122,21 @@ pub fn handler_routes(state: &ServerState, handler: &Arc<PassThroughHandler>) ->
     }
 }
 
-// the configured fallback builds its endpoints from the same collaborators the families use
+// the configured fallback moves its own request's handler and collaborators into its dispatch
 #[must_use]
-pub fn factory_parts(routes: &HandlerRoutes) -> FactoryParts {
-    FactoryParts {
-        completion: Arc::clone(&routes.completion),
-        adapters: Arc::clone(&routes.adapters),
-        sse: Arc::clone(&routes.sse),
-        ping_interval_seconds: routes.ping_interval_seconds.clone(),
-    }
+pub fn factory_parts(routes: HandlerRoutes) -> (Arc<PassThroughHandler>, FactoryParts) {
+    let HandlerRoutes {
+        handler,
+        completion,
+        adapters,
+        sse,
+        ping_interval_seconds,
+    } = routes;
+    let parts = FactoryParts {
+        completion,
+        adapters,
+        sse,
+        ping_interval_seconds,
+    };
+    (handler, parts)
 }

@@ -2,12 +2,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use async_trait::async_trait;
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
-use betterlite_config::sections::settings::{DbRow, JsonValue, Section};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server_ops::signup_defaults_routes::state::SettingsSource as _;
@@ -22,12 +20,9 @@ use crate::app::pass_through::PATHS;
 use crate::auth::body_buffering::max_body_bytes;
 use crate::auth_context::AuthContext;
 use crate::config_fields::error::ConfigFieldError;
-use crate::config_fields::ports::{ConfigFieldCaller, ConfigFieldServices, object_entries};
-use crate::config_fields::records::{
-    ConfigFieldUpdate as RowFieldUpdate, ConfigFieldUpdateResponse, ConfigType,
-};
+use crate::config_fields::ports::{ConfigFieldCaller, ConfigFieldServices};
+use crate::config_fields::records::{ConfigFieldUpdate as RowFieldUpdate, ConfigType};
 use crate::config_fields::write::update_config_general_settings;
-use crate::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
 use crate::endpoints::passthrough_config_writes::routes::{
     PassThroughWriteState, routes as writes,
 };
@@ -36,7 +31,6 @@ use crate::endpoints::passthrough_config_writes::settings_port::{
     internal_failure,
 };
 use crate::passthrough::route_registration::SharedPassThroughRoutes;
-use crate::proxy_config_state::snapshot::ConfigWithBaseline;
 use crate::shared_ports::settings::ProxySettingsStore;
 
 // a write that waits this long behind earlier ones answers an error and changes nothing
@@ -80,7 +74,7 @@ impl GeneralSettingsStore for CallerSettings {
     }
 }
 
-// one write at a time against a copy of the live config; the live config is locked only to apply the stored row
+// one write at a time against a copy of the live config; the overlay sets the live list and routes before the audit
 async fn commit(
     settings: Arc<ProxySettingsStore>,
     caller: ConfigFieldCaller,
@@ -92,51 +86,17 @@ async fn commit(
         .map_err(|_busy| internal_failure())?;
     let store = &settings.state;
     let mut copy = store.config.settings_snapshot().await;
-    let deferred = DeferredOverlay::default();
     let services = ConfigFieldServices {
         state: &mut copy,
         database: store.database.as_ref(),
         runtime: store.runtime.as_ref(),
         plugins: store.plugins.as_ref(),
         audit: store.audit.as_ref(),
-        overlay: &deferred,
+        overlay: settings.overlay.as_ref(),
     };
-    let written = Box::pin(update_config_general_settings(services, &caller, &row)).await?;
-    // the overlay publishes the list beside the row, so the row lands first, as store_row does before serve_pass_through
-    if let ConfigFieldUpdateResponse::Row(stored) = written {
-        let entries = object_entries(Some(&stored.param_value))?;
-        let mut live = store.config.lock().await;
-        live.apply_section_row(Section::GeneralSettings, DbRow::GeneralSettings, entries);
-        drop(live);
-    }
-    if let Some(list) = deferred.published.into_inner() {
-        let served = settings.overlay.serve_pass_through_endpoints(&list).await;
-        served.map_err(ConfigFieldError::from)?;
-    }
+    Box::pin(update_config_general_settings(services, &caller, &row)).await?;
     drop(turn);
     Ok(())
-}
-
-// the list update_config_general_settings re-serves, held until the stored row is in the live config
-#[derive(Default)]
-pub struct DeferredOverlay {
-    pub published: Mutex<Option<Vec<JsonValue>>>,
-}
-
-#[async_trait]
-impl ConfigOverlayPort for DeferredOverlay {
-    // the pass-through writes edit a resource list, never a UI field that reloads the config
-    async fn reload_config(&self) -> Result<ConfigWithBaseline, ConfigOverlayPortError> {
-        Err(ConfigOverlayPortError::Reload)
-    }
-
-    async fn serve_pass_through_endpoints(
-        &self,
-        db_endpoints: &[JsonValue],
-    ) -> Result<(), ConfigOverlayPortError> {
-        *self.published.lock().await = Some(db_endpoints.to_vec());
-        Ok(())
-    }
 }
 
 // what every write request shares; each request adds its own caller

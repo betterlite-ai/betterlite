@@ -63,19 +63,32 @@ pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
 
 // B8643's fallback over a handler bound to this request's reservation, held until the reply's last frame is out
 async fn bound_fallback(State(ps): State<Arc<PassThroughState>>, mut request: Request) -> Response {
-    let read = read_request_body(&mut request).await;
-    if let Some(IntakeDone(done)) = request.extensions().get::<IntakeDone>() {
-        done.notify_one();
-    }
-    match read {
-        Ok(body) => *request.body_mut() = Body::from(body),
-        Err(failure) => return exception_response(&failure),
+    // only an endpoint the table serves reads its body, and never past the intake deadline
+    if matches!(configured_route(&request), Some(RouteMatch::Found { .. })) {
+        let read = timeout(CONFIGURED_INTAKE, read_request_body(&mut request)).await;
+        if let Some(IntakeDone(done)) = request.extensions().get::<IntakeDone>() {
+            done.notify_one();
+        }
+        match read {
+            Ok(Ok(body)) => *request.body_mut() = Body::from(body),
+            Ok(Err(failure)) => return exception_response(&failure),
+            Err(_elapsed) => return intake_timeout(),
+        }
     }
     let (routes, held) = ps.routes.bound(request.extensions());
+    let (handler, parts) = factory_parts(routes);
     let table = Arc::clone(&ps.registries.routes);
-    let dispatch =
-        ConfiguredDispatch::new(Arc::clone(&routes.handler), factory_parts(&routes), table);
+    let dispatch = ConfiguredDispatch::new(handler, parts, table);
     held.attach(configured_fallback(State(dispatch), request).await)
+}
+
+fn intake_timeout() -> Response {
+    json_error(
+        StatusCode::REQUEST_TIMEOUT,
+        "request timed out",
+        "invalid_request_error",
+        "408",
+    )
 }
 
 // the route gate's wait on a configured request: 408 if key auth and the body read outlast the deadline, then no limit
@@ -88,12 +101,7 @@ where
     match select(running, intake).await {
         Either::Left((response, _intake)) => response,
         Either::Right((Ok(()), rest)) => rest.await,
-        Either::Right((Err(_elapsed), _rest)) => json_error(
-            StatusCode::REQUEST_TIMEOUT,
-            "request timed out",
-            "invalid_request_error",
-            "408",
-        ),
+        Either::Right((Err(_elapsed), _rest)) => intake_timeout(),
     }
 }
 
