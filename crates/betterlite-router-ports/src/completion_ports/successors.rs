@@ -197,11 +197,7 @@ impl Successors {
             ordinary: resolved.ordinary(),
         });
         failed.request.shift_remove(EXCLUDED_IDS);
-        // A weighted retry at the limit rethrows this error before dispatch can replace its details.
-        if failed.depth >= failed.max_fallbacks
-            && matches!(decision, FallbackSuccessor::RunWeightedFailover { .. })
-            && !weighted::expected(&failed.error)
-        {
+        if weighted::stops_at_limit(failed, &decision) {
             return Ok(Next::Stop);
         }
         let plan = (decision, pool.bucket);

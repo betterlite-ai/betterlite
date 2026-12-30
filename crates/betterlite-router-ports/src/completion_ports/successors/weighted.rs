@@ -10,7 +10,7 @@ use betterlite_router::fallback_attempts::engine::{FailedHop, Walk};
 use betterlite_router::fallback_attempts::error::FallbackError;
 use betterlite_router::fallback_attempts::metadata::request_metadata;
 use betterlite_router::fallback_categories::contracts::{
-    FallbackTarget as PolicyTarget, MetadataBucket, WeightedFailover,
+    FallbackSuccessor, FallbackTarget as PolicyTarget, MetadataBucket, WeightedFailover,
 };
 use betterlite_router::fallback_plans::groups::fallback_lookup_groups;
 use betterlite_router::router_core::candidates::deployment_ids;
@@ -187,6 +187,13 @@ fn provider_error(class: &ErrorClass) -> bool {
         | ErrorClass::UnsupportedParams(_)
         | ErrorClass::MidStreamFallback(_) => true,
     }
+}
+
+// A weighted retry at the limit rethrows this error before dispatch can replace its details.
+pub(super) fn stops_at_limit(failed: &FailedHop<'_>, decision: &FallbackSuccessor) -> bool {
+    failed.depth >= failed.max_fallbacks
+        && matches!(decision, FallbackSuccessor::RunWeightedFailover { .. })
+        && !expected(&failed.error)
 }
 
 pub(super) fn expected(error: &FallbackError) -> bool {
