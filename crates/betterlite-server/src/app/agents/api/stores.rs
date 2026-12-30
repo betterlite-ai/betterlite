@@ -114,14 +114,17 @@ impl SettingsGroupWriter {
                 return Ok(ConfigSaver::save_config(self.policy.as_ref(), saved).await?);
             }
         }
+        // held from the read to the write, as the MCP publication's file save holds it, so neither list is lost
+        let live = store.state.config.lock().await;
+        let root = live.config_file_path.clone();
         // the file as written, so os.environ references stay unresolved: docs/deviations/B8647.yaml
-        let root = store.state.config.lock().await.config_file_path.clone();
         let reading = root.clone();
         let mut tasks = JoinSet::new();
         tasks.spawn_blocking(move || resolve_includes(read_config(&reading)?, &reading));
         let file = tasks.join_next().await.ok_or(GroupWriteError::NotRun)???;
         let yaml = checked_yaml(&with_groups(file, groups)?)?;
         let written = fs::write(&root, yaml).await;
+        drop(live);
         Ok(written.map_err(|source| ConfigStateError::WriteConfigFile { path: root, source })?)
     }
 }

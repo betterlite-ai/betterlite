@@ -21,6 +21,7 @@ use betterlite_core::environment_validation::config_args::MAX_CONFIG_BYTES;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_mcp::registry::public_list::PublicMcpServers as _;
+use betterlite_server_mcp::agent_endpoints::admin_actions::ports::PublicGroupConfigWriter as _;
 use betterlite_server_mcp::mcp::server_admin::ports::{ConfigStore as _, StoredConfig};
 use betterlite_server_mcp::proxy_config_state::database::postgres::{
     READ_CONFIG_SQL, decode_section_values,
@@ -32,13 +33,15 @@ use betterlite_server_ops::config_fields::ports::{ConfigFieldRowError, ConfigFie
 use betterlite_server_ops::config_fields::rows::TableConfigFieldRows;
 use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
 use futures_util::FutureExt as _;
+use futures_util::future::join;
 use rstest::rstest;
 use tempfile::tempdir;
 use tokio::fs;
 use tokio::sync::Notify;
 use tokio::time::timeout;
 
-use super::{ProxyConfig, check_file_size, file_values};
+use super::{ProxyConfig, check_file_size, file_values, stage};
+use crate::app::agents::api::stores::SettingsGroupWriter;
 use crate::app::mcp::server_admin::tests::{CREATE, PUBLIC, SERVER, config, send};
 use crate::routes::tests::{executor_and_shared, router, state_for};
 use crate::shared_ports::tests::support::AgentDatabase;
@@ -626,7 +629,7 @@ async fn file_save_preserves_the_proxy_snapshot_without_a_database() {
     };
     let initial = port.get_config().await.unwrap();
     assert_eq!(initial, original);
-    assert_eq!(port.stage().await.snapshot(), original);
+    assert_eq!(stage(&port.live.lock().await).snapshot(), original);
     let missing = port.save_config(initial).await.unwrap_err();
     assert!(missing.to_string().contains("public_mcp_servers"));
     let snapshot: StoredConfig = serde_json::from_str(
@@ -647,5 +650,65 @@ async fn file_save_preserves_the_proxy_snapshot_without_a_database() {
     assert_eq!(
         serde_saphyr::from_str::<StoredConfig>(&text).unwrap(),
         snapshot
+    );
+}
+
+// both file-backed publications hold the live config lock from their read to their write, so neither list is lost
+#[tokio::test]
+async fn agent_and_mcp_publications_at_once_keep_both_lists_in_the_file() {
+    let folder = tempdir().unwrap();
+    let path = folder.path().join("proxy.yaml");
+    fs::write(&path, FILE_CONFIG).await.unwrap();
+    let state = publication_file_state(path.clone());
+    let port = ProxyConfig {
+        proxy: Arc::clone(&state.shared.proxy_config),
+        live: Arc::clone(&state.shared.config_sync.live_config),
+        overlay: Arc::clone(&state.shared.config_sync.config_overlay),
+        database: None,
+    };
+    let agents = SettingsGroupWriter {
+        policy: Arc::clone(&state.settings.policy),
+    };
+    port.get_config().await.unwrap();
+    let first = names_listed(&["docs", "docs"]);
+    let groups = vec![String::from("agent-1")];
+    let (published, made_public) =
+        join(port.save_config(first), agents.save_public_groups(&groups)).await;
+    published.unwrap();
+    made_public.unwrap();
+    assert_lists(&path, &["docs", "docs"], &["agent-1"]).await;
+    let regrouped = vec![String::from("agent-2")];
+    let (made_public, published) = join(
+        agents.save_public_groups(&regrouped),
+        port.save_config(names_listed(&[])),
+    )
+    .await;
+    made_public.unwrap();
+    published.unwrap();
+    assert_lists(&path, &[], &["agent-2"]).await;
+}
+
+fn names_listed(servers: &[&str]) -> StoredConfig {
+    let listed = servers
+        .iter()
+        .map(|server| JsonValue::String((*server).to_owned()))
+        .collect();
+    let settings = BTreeMap::from([(String::from("public_mcp_servers"), JsonValue::Array(listed))]);
+    StoredConfig::from([(
+        String::from("litellm_settings"),
+        JsonValue::Object(settings.into_iter().collect()),
+    )])
+}
+
+async fn assert_lists(path: &Path, servers: &[&str], groups: &[&str]) {
+    let saved = file_values(path).await.unwrap();
+    let settings = &saved["litellm_settings"];
+    assert_eq!(
+        settings["public_mcp_servers"],
+        JsonValue::from(servers.to_vec())
+    );
+    assert_eq!(
+        settings["public_agent_groups"],
+        JsonValue::from(groups.to_vec())
     );
 }

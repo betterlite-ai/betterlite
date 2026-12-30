@@ -96,20 +96,25 @@ impl ProxyConfig {
         }
         Ok(live.snapshot())
     }
+}
 
-    async fn stage(&self) -> ProxyConfigState {
-        let live = self.live.lock().await;
-        let mut state = ProxyConfigState::new(
-            live.config_file_path.clone(),
-            live.store_model_in_db_enabled(),
-        );
-        state.litellm_settings.clone_from(&live.litellm_settings);
-        state.snapshot = live.snapshot();
-        if state.snapshot.get(SETTINGS) == Some(&JsonValue::Null) {
-            state.snapshot.remove(SETTINGS);
-        }
-        state
+fn stage(live: &ProxyConfigState) -> ProxyConfigState {
+    let mut state = ProxyConfigState::new(
+        live.config_file_path.clone(),
+        live.store_model_in_db_enabled(),
+    );
+    state.litellm_settings.clone_from(&live.litellm_settings);
+    state.snapshot = live.snapshot();
+    if state.snapshot.get(SETTINGS) == Some(&JsonValue::Null) {
+        state.snapshot.remove(SETTINGS);
     }
+    state
+}
+
+fn edited(values: StoredConfig, list: &JsonValue) -> Result<ConfigWithBaseline, ConfigStateError> {
+    let mut next = ConfigWithBaseline::from_values(values);
+    set_list(&mut next.values, list.clone())?;
+    Ok(next)
 }
 
 #[async_trait]
@@ -134,24 +139,22 @@ impl ConfigStore for ProxyConfig {
                 field: PUBLIC,
                 expected: "present",
             })?;
-        // Only the list belongs to this edit. Another settings writer can run while the handler checks IDs.
-        let mut staged = self.stage().await;
-        let before = staged.litellm_settings.clone();
         let database = self.database.as_ref().map(|backing| backing.store.as_ref());
-        // Merge includes before editing, while environment references are still safe to persist.
-        let in_database = database.is_some() && staged.store_model_in_db_enabled();
-        let values = if in_database {
-            staged.snapshot()
-        } else {
-            file_values(&staged.config_file_path).await?
-        };
-        let mut next = ConfigWithBaseline::from_values(values);
-        set_list(&mut next.values, list.clone())?;
-        if !in_database {
-            check_file_size(&staged.config_file_path, &next.values)?;
-        }
-        save_config(&mut staged, &mut next, false, database).await?;
         let mut live = self.live.lock().await;
+        // Only the list belongs to this edit. Another settings writer can run while the handler checks IDs.
+        let mut staged = stage(&live);
+        let before = staged.litellm_settings.clone();
+        if database.is_some() && staged.store_model_in_db_enabled() {
+            drop(live);
+            let mut next = edited(staged.snapshot(), list)?;
+            save_config(&mut staged, &mut next, false, database).await?;
+            live = self.live.lock().await;
+        } else {
+            // Held from the include-merging read to the write, as the agents publication holds it, so neither list is lost.
+            let mut next = edited(file_values(&staged.config_file_path).await?, list)?;
+            check_file_size(&staged.config_file_path, &next.values)?;
+            save_config(&mut staged, &mut next, false, database).await?;
+        }
         set_list(&mut live.snapshot, list.clone())?;
         if live.litellm_settings == before {
             live.litellm_settings = staged.litellm_settings;
