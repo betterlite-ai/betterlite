@@ -351,6 +351,24 @@ def test_streams_finish_no_usage() -> None:
         assert hidden(finish, "response_cost") is None
 
 
+@pytest.mark.parametrize(("reason", "expected"), [(None, "stop"), ("tool_calls", "tool_calls")])
+def test_streams_tool_calls_finish(reason: str | None, expected: str) -> None:
+    tools: list[JsonValue] = [
+        {
+            "id": "call_lookup",
+            "type": "function",
+            "function": {"name": "lookup", "arguments": "{}"},
+        },
+    ]
+    choices: list[JsonValue] = [{"delta": {"tool_calls": tools}, "finish_reason": reason}]
+    for delta, finish in mock_sequences(ModelResponseStream(choices=choices)):
+        calls = delta.choices[0].delta.tool_calls
+        assert calls is not None
+        assert calls[0].id == "call_lookup"
+        assert delta.choices[0].finish_reason is None
+        assert finish.choices[0].finish_reason == expected
+
+
 def test_streams_hidden_usage() -> None:
     for chunks in mock_sequences(stream_mock()):
         assert hidden_usage(chunks[-1]).total_tokens == 0
