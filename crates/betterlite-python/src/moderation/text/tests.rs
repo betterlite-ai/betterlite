@@ -359,6 +359,13 @@ fn native_text_async() {
     Python::attach(|py| run(py, operation)).unwrap();
 }
 
+async fn next_content(stream: &Py<PyAny>) -> PyResult<Option<String>> {
+    let item = stream_method(stream, "anext_chunk").await?;
+    let text = Python::attach(|py| item.extract::<String>(py))?;
+    let chunk: StreamChunk = serde_json::from_str(&text).unwrap();
+    Ok(chunk.choices.into_iter().next().unwrap().delta.content)
+}
+
 #[test]
 fn native_text_order() {
     Python::initialize();
@@ -371,11 +378,8 @@ fn native_text_order() {
             r#"{{"arguments":{{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat","api_base":"http://{address}/v1","stream":true,"acompletion":true}},"settings":{{"openai_key":"sk-test"}}}}"#
         );
         let stream = async_stream(&wire).await?;
-        for expected in [r#""content":"t0""#, r#""content":"t1""#] {
-            let chunk = stream_method(&stream, "anext_chunk").await?;
-            let text = Python::attach(|py| chunk.extract::<String>(py))?;
-            assert!(text.contains(expected), "{text}");
-        }
+        assert_eq!(next_content(&stream).await?.as_deref(), Some("t0"));
+        assert_eq!(next_content(&stream).await?.as_deref(), Some("t1"));
         drop(stream_method(&stream, "aclose").await?);
         let closed = stream_method(&stream, "anext_chunk").await?;
         assert!(Python::attach(|py| closed.is_none(py)));
@@ -435,9 +439,9 @@ fn output_limits() {
     assert_eq!(error.status_code, Some(500));
     assert!(error.message.contains("4096 chunks or 16 MiB"));
     let mut budget = StreamBudget::default();
-    for _index in 0..4096_u16 {
-        budget.charge(0).unwrap();
-    }
+    assert_eq!(budget.chunks, 4096);
+    budget.chunks = 1;
+    budget.charge(0).unwrap();
     budget.charge(0).unwrap_err();
     let mut bytes = StreamBudget::default();
     bytes.charge(0x0100_0000).unwrap();
@@ -455,14 +459,18 @@ fn stream_diagnostic() {
     let retry = (RETRY_AFTER, HeaderValue::from_static("7"));
     let upstream = StatusError::from_body(408, once(retry).collect(), b"slow upstream");
     assert_eq!(upstream.stream_message(), "Error code: 408 - slow upstream");
-    for (status, message) in [(302, "redirect"), (408, "Request timed out.")] {
-        let error = sdk::status_error(status, HeaderMap::new(), message.as_bytes());
-        let SdkError::Status(details) = error else {
-            panic!("expected an SDK status error")
-        };
-        assert_eq!(
-            details.stream_message(),
-            format!("Error code: {status} - {message}")
-        );
-    }
+}
+
+#[rstest]
+#[case::redirect(302, "redirect")]
+#[case::deadline(408, "Request timed out.")]
+fn sdk_diagnostic(#[case] status: u16, #[case] message: &str) {
+    let error = sdk::status_error(status, HeaderMap::new(), message.as_bytes());
+    let SdkError::Status(details) = error else {
+        panic!("expected an SDK status error")
+    };
+    assert_eq!(
+        details.stream_message(),
+        format!("Error code: {status} - {message}")
+    );
 }

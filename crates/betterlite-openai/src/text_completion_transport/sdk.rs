@@ -105,8 +105,7 @@ fn error_fields(body: &[u8]) -> (Option<String>, Option<String>, Option<String>)
 }
 
 impl StatusError {
-    // Only an async provider refusal stores HTTP content in message.
-    // Redirects and local deadlines already carry an SDK diagnostic.
+    // Async provider refusals carry raw content, while redirects and local deadlines already have an SDK diagnostic.
     #[must_use]
     pub fn stream_message(&self) -> String {
         match self.status {
