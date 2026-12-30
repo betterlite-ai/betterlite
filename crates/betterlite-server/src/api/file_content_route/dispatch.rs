@@ -34,6 +34,7 @@ use betterlite_openai::files::{
 use betterlite_provider::api::file_provider_selection::{
     FileProviderConfig, file_config_selection,
 };
+use betterlite_provider::vertex_service_dispatch::download::{Download, DownloadError};
 use chrono::{DateTime, FixedOffset};
 
 use super::open::{NoCache, NoMaterializer};
@@ -41,11 +42,13 @@ use crate::api::managed_file_routes::native::{NativeFiles, SYSTEM, native_name};
 use betterlite_vertex::studio_files::RequestParams;
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum DispatchError {
+pub(crate) enum DispatchError {
     #[error(transparent)]
     Files(#[from] FilesError),
     #[error(transparent)]
     Azure(#[from] AzureFilesError),
+    #[error(transparent)]
+    Vertex(#[from] DownloadError),
     #[error("the {config} file content call is not implemented in this build")]
     Unbuilt { config: &'static str },
     #[error("the file content dispatch answered with another reply kind")]
@@ -61,7 +64,7 @@ pub(super) struct ContentDispatch {
 
 impl FileContentDispatch for ContentDispatch {
     type Config = FileProviderConfig;
-    type Client = ();
+    type Client = Download;
     type Logging = SilentLogging;
     type Error = DispatchError;
 
@@ -76,7 +79,7 @@ impl FileContentDispatch for ContentDispatch {
 
     async fn content(
         &self,
-        target: ContentTarget<'_, FileProviderConfig, ()>,
+        target: ContentTarget<'_, Self::Config, Self::Client>,
         operation: ContentOperation<'_>,
     ) -> Result<ContentReply, DispatchError> {
         let connection = match target {
@@ -85,6 +88,12 @@ impl FileContentDispatch for ContentDispatch {
             }
             ContentTarget::Azure(content) => {
                 OpenedClient::Azure(Box::new(open_azure(self, &content)?))
+            }
+            ContentTarget::Generic(content)
+                if content.config == FileProviderConfig::VertexAi
+                    && let Some(supplied) = content.client =>
+            {
+                return Ok(supplied.transport.read(&content, operation).await?);
             }
             ContentTarget::Generic(content) if native_name(content.config, true).is_some() => {
                 let api_key = content.params.api_key;
@@ -236,7 +245,7 @@ impl ClientMaterializer for NoMaterializer {
 }
 
 // B250 and B251 have no production bridge in this build, so a streamed file logs to nothing
-pub(super) struct SilentLogging;
+pub(crate) struct SilentLogging;
 
 impl ContentLogging for SilentLogging {
     fn record_identity(&self, _identity: &StreamIdentity<'_>) {}

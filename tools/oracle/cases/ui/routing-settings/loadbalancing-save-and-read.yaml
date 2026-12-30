@@ -9,7 +9,7 @@ config: |
       litellm_params: {model: openai/route-fast-upstream, api_base: "{{upstream}}", api_key: oracle-key}
     - model_name: route-smart
       litellm_params: {model: openai/route-smart-upstream, api_base: "{{upstream}}", api_key: oracle-key}
-env: {}
+env: {ORACLE_CASE_GROUP: ui-routing-settings-loadbalancing-save-and-read}
 upstream: []
 database:
   seed:
@@ -32,10 +32,9 @@ steps:
           cooldown_time: 12.5
           num_retries: 3
           timeout: 45
-          max_retries: null
           retry_after: 1
-          fallbacks: []
-          context_window_fallbacks: []
+          fallbacks: null
+          context_window_fallbacks: null
           model_group_alias: {fast: route-fast}
           enable_weighted_failover: false
           enable_tag_filtering: true
@@ -72,10 +71,9 @@ steps:
           cooldown_time: 12.5
           num_retries: null
           timeout: 45
-          max_retries: null
           retry_after: 1
-          fallbacks: []
-          context_window_fallbacks: []
+          fallbacks: null
+          context_window_fallbacks: null
           model_group_alias: {fast: route-fast}
           enable_weighted_failover: false
           enable_tag_filtering: false

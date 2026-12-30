@@ -49,6 +49,8 @@ pub(crate) struct ChatCalls {
     pub(crate) executor: Arc<ChatExecutor>,
     pub(crate) counter: Arc<Counter>,
     pub(crate) anthropic: Arc<AnthropicRuntime>,
+    pub(crate) owns_bedrock: bool,
+    pub(crate) bedrock_key: Option<String>,
     pub(crate) regional: Arc<RegionalRuntime>,
     pub(crate) self_hosted: Arc<SelfHostedRuntime>,
     pub(crate) subscription: Arc<SubscriptionRuntime>,
@@ -74,6 +76,8 @@ impl ChatCalls {
         let completion =
             CompletionExecutor::new(executor.client.clone(), Arc::clone(&executor.model_cost));
         Ok(Self {
+            owns_bedrock: Arc::ptr_eq(&state.executor, &executor),
+            bedrock_key: None,
             executor,
             counter: Arc::new(counter),
             anthropic: state.anthropic_runtime.runtime.clone()?,
@@ -116,9 +120,12 @@ impl ChatCall for ChatCalls {
 
     async fn complete(
         &self,
-        call: ChatCallInput<'_>,
+        mut call: ChatCallInput<'_>,
         control: ControlOptions,
     ) -> Result<ChatCompletionAnswer, ChatFailure> {
+        if let Some(key) = &self.bedrock_key {
+            call.deployment.model_id.clone_from(key);
+        }
         let (result, upstream_headers, upstream_time) = answer_chat(
             &self.executor,
             call.request,
@@ -156,9 +163,12 @@ impl ChatCall for ChatCalls {
 
     async fn stream(
         &self,
-        call: ChatCallInput<'_>,
+        mut call: ChatCallInput<'_>,
         control: ControlOptions,
     ) -> Result<ChatStreamAnswer, ChatFailure> {
+        if let Some(key) = &self.bedrock_key {
+            call.deployment.model_id.clone_from(key);
+        }
         let executor = &self.executor;
         if let Some(answered) = resolved_stream(executor, &call)? {
             return Ok(answered);

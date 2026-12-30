@@ -18,24 +18,22 @@ use betterlite_sdk::call_setup::{RequestMap, correlation::CallOutcome};
 use betterlite_sdk::call_wrapper::error::{
     CallError, class_name, class_status, field_error, plain_error,
 };
-use betterlite_sdk::call_wrapper::state::LoggingHandle;
-use betterlite_sdk::call_wrapper::target::CallTarget;
+use betterlite_sdk::call_wrapper::{state::LoggingHandle, target::CallTarget};
 use secrecy::SecretString;
 
+use super::identity::{STARTUP_INDEX, position};
 use crate::app::inference::completion_target::targets::{Attempt, DeploymentPick, for_tools};
 use crate::app::inference::completion_target::{Client, CompletionError};
 use crate::app::inference::failure_logging::FailureExit;
 use crate::server::chat_setup::entry::{RowError, RowInputs};
 use crate::server::error::ChatSetupError;
 
-// acompletion's async attempt or completion's blocking one; both legs share the target's lookup and state step
 #[derive(Clone, Copy)]
 pub(crate) enum Leg {
     Async,
     Blocking,
 }
 
-// Router._acompletion's litellm.acompletion: the deployment the router picked, called through the gateway's one ChatCalls
 pub(crate) struct ChatTarget {
     pub(crate) client: Arc<Client>,
     pub(crate) rows: Arc<RowInputs>,
@@ -152,10 +150,8 @@ fn exception_facts(error: &CallError) -> ExceptionFacts {
         }
         .to_owned()
     });
-    facts.litellm_response_headers = error
-        .response_headers
-        .as_ref()
-        .map(|headers| headers.0.clone());
+    let headers = error.response_headers.as_ref();
+    facts.litellm_response_headers = headers.map(|values| values.0.clone());
     facts
 }
 
@@ -164,11 +160,15 @@ impl DeploymentPick for ChatTarget {
         &self.client
     }
 
-    // a config row keeps its startup deployment and client by model_info.id; a row the router gained later resolves here
     fn pick(&self, request: &RequestMap) -> Result<ChatDeployment, CallError> {
         let wanted = model_info_id(request);
         let startup = &self.client.calls.executor.deployments;
-        let matching = wanted.and_then(|id| startup.iter().find(|row| row.model_id == id));
+        let matching = if request.contains_key(STARTUP_INDEX) {
+            let selected = position(request).and_then(|index| startup.get(index));
+            selected.filter(|row| Some(row.model_id.as_str()) == wanted)
+        } else {
+            wanted.and_then(|id| startup.iter().find(|row| row.model_id == id))
+        };
         let mut picked = if let Some(found) = matching {
             for_attempt(found, request)
         } else {
@@ -269,7 +269,6 @@ fn row_of(request: &RequestMap, id: Option<&str>) -> ModelDeployment {
     }
 }
 
-// an invalid deployment raises inside litellm.acompletion, so a row that does not resolve answers resolve_with's error
 fn row_error(client: &Client, model: &str, error: RowError, routed: bool) -> CallError {
     let message = error.to_string();
     if let RowError::Setup(setup) = error

@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use betterlite_config::sections::settings::{FieldSource, JsonValue, SettingsStore};
+use betterlite_config::sections::callback_settings::Settings as CallbackSettings;
+use betterlite_config::sections::settings::{JsonValue, SettingsStore};
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_logging::finops::cloudzero::delivery::transport::{BillingTransport, Clock};
 use betterlite_logging::finops::metering::clock::UtcClock;
@@ -22,14 +23,14 @@ use betterlite_server_spend::finops::vantage_settings::VANTAGE_CALLBACK;
 use jiff::tz::TimeZoneDatabase;
 use tokio_util::task::TaskTracker;
 
-use crate::deployment_sync::callbacks::CallbackSetting;
+use crate::deployment_sync::callbacks::CallbackEvent;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::job_scheduler::BoxFuture;
 
 mod capture;
 pub mod engines;
 mod loggers;
-mod setup;
+pub mod setup;
 mod tests;
 
 pub type CallbackNames = Arc<dyn Fn() -> BoxFuture<'static, ExportCallbacks> + Send + Sync>;
@@ -86,7 +87,6 @@ where
 
 pub struct ExportCallbacks {
     names: Vec<String>,
-    vantage: Vec<VantageCallbackList>,
 }
 
 impl ExportCallbacks {
@@ -105,41 +105,42 @@ impl ExportCallbacks {
                 JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Object(_),
             ) => Vec::new(),
         };
-        Self {
-            names,
-            vantage: vantage_lists(settings),
-        }
+        Self { names }
     }
 }
 
-fn vantage_lists(settings: &SettingsStore) -> Vec<VantageCallbackList> {
-    let requested = |setting: CallbackSetting| {
-        settings
-            .get(setting.name())
-            .and_then(JsonValue::as_array)
-            .is_some_and(|entries| {
-                entries
-                    .iter()
-                    .any(|entry| entry.as_str() == Some(VANTAGE_CALLBACK))
-            })
-    };
+fn vantage_lists(settings: &CallbackSettings) -> Vec<VantageCallbackList> {
+    let generic = settings.generic_api_entries();
+    if generic
+        .get(VANTAGE_CALLBACK)
+        .is_some_and(|entry| entry.endpoint.is_some() && entry.headers.is_some())
+    {
+        return Vec::new();
+    }
+    let requested = |names: &[String]| names.iter().any(|name| name == VANTAGE_CALLBACK);
     let mut lists = Vec::new();
-    let both = requested(CallbackSetting::Callbacks);
-    // The database expands "callbacks" into events without owning a general callback.
-    if both && settings.resolution("callbacks").source() != FieldSource::Db {
+    let both = requested(&settings.callbacks);
+    if both {
         lists.push(VantageCallbackList::Callbacks);
     }
-    if both || requested(CallbackSetting::SuccessCallback) {
-        lists.extend([
-            VantageCallbackList::Success,
-            VantageCallbackList::AsyncSuccess,
-        ]);
+    if both || requested(&settings.success_callback) {
+        lists.extend(event_lists(CallbackEvent::Success));
     }
-    if both || requested(CallbackSetting::FailureCallback) {
-        lists.extend([
-            VantageCallbackList::Failure,
-            VantageCallbackList::AsyncFailure,
-        ]);
+    if both || requested(&settings.failure_callback) {
+        lists.extend(event_lists(CallbackEvent::Failure));
     }
     lists
+}
+
+const fn event_lists(event: CallbackEvent) -> [VantageCallbackList; 2] {
+    match event {
+        CallbackEvent::Success => [
+            VantageCallbackList::Success,
+            VantageCallbackList::AsyncSuccess,
+        ],
+        CallbackEvent::Failure => [
+            VantageCallbackList::Failure,
+            VantageCallbackList::AsyncFailure,
+        ],
+    }
 }

@@ -6,8 +6,12 @@ use betterlite_config::sections::Section as _;
 use betterlite_config::sections::anthropic_credentials::Settings as Credentials;
 use betterlite_config::sections::deployment_request_params::{self, DeploymentRequestParams};
 use betterlite_config::sections::drop_params::{self, DeploymentDropPolicy};
+use betterlite_config::sections::mock_response::Settings as Mocks;
 use betterlite_config::sections::{provider_resolution, xai_oauth_settings};
+use betterlite_config::tls::{TlsPolicy, TlsPolicyError};
 use betterlite_config::types::{Config, ModelDeployment};
+use betterlite_http::proxy::limits::TransportLimits;
+use betterlite_http::proxy::pool::ClientPool;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
@@ -162,6 +166,10 @@ pub(super) fn resolve_entry(
 
 // the startup inputs a row the router gained after startup resolves with, kept for the router's chat target
 pub(crate) struct RowInputs {
+    pub(crate) mocks: Mocks,
+    pub(crate) verification: Vec<Option<bool>>,
+    pub(crate) overrides: [Result<TlsPolicy, Arc<TlsPolicyError>>; 2],
+    pub(crate) pool: Arc<ClientPool>,
     pub(crate) defaults: OpenAiDefaults,
     pub(crate) globals: GlobalCredentials,
     pub(crate) environment: BTreeMap<String, String>,
@@ -180,7 +188,17 @@ impl RowInputs {
         model_cost: Arc<CatalogStore>,
         azure: Arc<Composition>,
     ) -> Self {
+        let overrides = [false, true]
+            .map(|flag| TlsPolicy::resolve(config, &environment, Some(flag)).map_err(Arc::new));
         Self {
+            mocks: config.sections.mock_response.clone(),
+            verification: config
+                .model_list
+                .iter()
+                .map(|row| row.litellm_params.ssl_verify)
+                .collect(),
+            pool: Arc::new(ClientPool::new(overrides.len(), TransportLimits::DEFAULT)),
+            overrides,
             defaults: openai_defaults(config),
             globals: GlobalCredentials::from(config),
             environment,
