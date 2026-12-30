@@ -504,18 +504,27 @@ async fn refreshed_exact_claim_beats_old_bare() {
         "archive":{{"server_id":"archive-id","transport":"http","url":"https://archive.test"}}
     }}"#)).unwrap();
     load_discovery_claim(&live, &servers).await;
-
-    let read = operation_spec(&dir, "read").await;
-    fs::copy(&read, &write).await.unwrap();
-    fs::copy(&read, &overlapping).await.unwrap();
-    live.load_servers_from_config(&servers, None).await.unwrap();
-    live.parts.tasks.close();
-    live.parts.tasks.wait().await;
+    refresh_shared_specs(&live, &servers, &dir, &write, &overlapping).await;
     assert_routes(&live, "second-id", "foo", "read").await;
     assert_eq!(invoke(&live, "foo-read").await, "second");
     assert_retired(&live, "foo", "write");
     assert!(live.tools.get_tool("foo-foo-read").is_none());
     tasks.shutdown().await;
+}
+
+async fn refresh_shared_specs(
+    live: &McpRegistry,
+    servers: &JsonValue,
+    dir: &TempDir,
+    first: &str,
+    second: &str,
+) {
+    let read = operation_spec(dir, "read").await;
+    fs::copy(&read, first).await.unwrap();
+    fs::copy(&read, second).await.unwrap();
+    live.load_servers_from_config(servers, None).await.unwrap();
+    live.parts.tasks.close();
+    live.parts.tasks.wait().await;
 }
 
 async fn load_discovery_claim(live: &McpRegistry, servers: &JsonValue) {
