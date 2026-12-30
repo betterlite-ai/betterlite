@@ -4,6 +4,7 @@ use axum::body::Body;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_mcp::client_auth_headers::lookup::ServerAuthHeaders;
+use futures_util::FutureExt as _;
 use secrecy::SecretString;
 
 use crate::mcp::auth_challenge::preemptive::{PreemptiveInput, preemptive_challenge};
@@ -118,8 +119,11 @@ where
             raw_headers: inputs.raw,
         },
     )
+    .boxed()
     .await?;
-    check_passthrough_auth(ports, &inputs.view_scope.view, &inputs.view_scope.scope).await
+    check_passthrough_auth(ports, &inputs.view_scope.view, &inputs.view_scope.scope)
+        .boxed()
+        .await
 }
 
 pub(super) fn header_map(pairs: &[(String, String)]) -> HeaderMap {

@@ -8,6 +8,7 @@ use betterlite_mcp::gateway_dcr::single_use::ClaimBackend;
 use betterlite_mcp::gateway_dcr::subject_token::ExchangeSubjectToken;
 use betterlite_mcp::gateway_token::introspection::introspect_gateway_token;
 use chrono::Utc;
+use futures_util::future::BoxFuture;
 use secrecy::ExposeSecret as _;
 
 use super::reply::token_reply_response;
@@ -21,10 +22,10 @@ use betterlite_server_base::request_form::last_value;
 
 // The virtual-key dependency runs before the form is read, so no key is a 401 even with no body.
 #[rustfmt::skip]
-pub(crate) async fn introspect_endpoint<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>(
+pub(crate) fn introspect_endpoint<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>(
     State(root): RootState<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>,
     request: Request,
-) -> Response
+) -> BoxFuture<'static, Response>
 where
     Flows: OauthFlows + 'static,
     Signer: JwtSigner + 'static,
@@ -35,27 +36,29 @@ where
     Context: Send + Sync + 'static,
     Auth: RouteAuth + 'static,
 {
-    let (parts, body) = request.into_parts();
-    let snapshot = trusted_snapshot(&root.trusted_network, &parts);
-    let api_key = presented_key(&snapshot.headers);
-    if let Err(failure) = root.route_auth.authenticate(&snapshot, &api_key, &RequestData::new()).await {
-        return denial_response(as_proxy_exception(&failure).exception());
-    }
-    let form = match required_form(Request::from_parts(parts, body), &["token"]).await {
-        Ok(form) => form,
-        Err(response) => return *response,
-    };
-    let setup = signing_setup(root.master_key.as_ref(), &root.signing);
-    token_reply_response(
-        introspect_gateway_token(
-            last_value(&form, "token").unwrap_or_default(),
-            &setup,
-            &root.reload_user,
-            &root.guard,
-            root.clock.now().with_timezone(&Utc),
+    Box::pin(async move {
+        let (parts, body) = request.into_parts();
+        let snapshot = trusted_snapshot(&root.trusted_network, &parts);
+        let api_key = presented_key(&snapshot.headers);
+        if let Err(failure) = root.route_auth.authenticate(&snapshot, &api_key, &RequestData::new()).await {
+            return denial_response(as_proxy_exception(&failure).exception());
+        }
+        let form = match required_form(Request::from_parts(parts, body), &["token"]).await {
+            Ok(form) => form,
+            Err(response) => return *response,
+        };
+        let setup = signing_setup(root.master_key.as_ref(), &root.signing);
+        token_reply_response(
+            introspect_gateway_token(
+                last_value(&form, "token").unwrap_or_default(),
+                &setup,
+                &root.reload_user,
+                &root.guard,
+                root.clock.now().with_timezone(&Utc),
+            )
+            .await,
         )
-        .await,
-    )
+    })
 }
 
 // LiteLLM's user_api_key_auth reads x-litellm-api-key first, then the raw Authorization header, then the other key headers.

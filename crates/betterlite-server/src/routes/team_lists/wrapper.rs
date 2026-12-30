@@ -5,6 +5,7 @@ use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_server_management::team_list_query::TeamListQueryError;
 use betterlite_server_management::team_lists::TeamListError;
+use futures_util::future::BoxFuture;
 use serde::Serialize;
 
 use crate::management_effects::wrapper::{
@@ -13,24 +14,26 @@ use crate::management_effects::wrapper::{
 use betterlite_logging::logging_metadata::exception::failure_facts;
 
 // LiteLLM decorates list_team_v2 and list_team with management_endpoint_wrapper; neither route carries an effect
-pub(super) async fn managed_route<R, Handler>(
-    call: ManagementCall<'_>,
-    default_auth: &UserAPIKeyAuth,
+pub(super) fn managed_route<'call, R, Handler>(
+    call: ManagementCall<'call>,
+    default_auth: &'call UserAPIKeyAuth,
     handler: Handler,
-) -> Result<R, TeamListError>
+) -> BoxFuture<'call, Result<R, TeamListError>>
 where
-    R: Serialize + Send + Sync,
-    Handler: Future<Output = Result<R, TeamListError>> + Send,
+    R: Serialize + Send + Sync + 'call,
+    Handler: Future<Output = Result<R, TeamListError>> + Send + 'call,
 {
-    let body_settings = RequestBodySettings::default();
-    let limits = ApiLimits::default();
-    let effects = NoEffects;
-    let deps = no_effect_deps(&body_settings, &limits, &effects, default_auth);
-    // the wrapper future outgrows clippy's size limit once the handler is inside it
-    Box::pin(management_endpoint_wrapper(call, deps, async move {
-        handler.await.map_err(management_failure)
-    }))
-    .await
+    Box::pin(async move {
+        let body_settings = RequestBodySettings::default();
+        let limits = ApiLimits::default();
+        let effects = NoEffects;
+        let deps = no_effect_deps(&body_settings, &limits, &effects, default_auth);
+        // the wrapper future outgrows clippy's size limit once the handler is inside it
+        Box::pin(management_endpoint_wrapper(call, deps, async move {
+            handler.await.map_err(management_failure)
+        }))
+        .await
+    })
 }
 
 // the failure span's facts: LiteLLM's exception class, the raised message and the status the route answers with
