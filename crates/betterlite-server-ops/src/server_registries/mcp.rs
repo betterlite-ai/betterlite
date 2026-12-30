@@ -172,9 +172,8 @@ impl McpRegistry {
                 .map_err(|source| McpRegistryError::AliasesShape { source })?;
         let builder = self.builder();
         let parts = &self.parts;
-        let origins = ConfigOrigin::from_config(&config, mcp_aliases.as_ref()).into_iter();
         let batch = Mutex::new(ConfigBatch {
-            origins,
+            origins: ConfigOrigin::from_config(&config, mcp_aliases.as_ref()).into_iter(),
             staged: Vec::new(),
             accepted: Vec::new(),
         });

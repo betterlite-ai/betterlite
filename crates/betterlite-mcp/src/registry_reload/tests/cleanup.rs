@@ -793,15 +793,11 @@ async fn exhausted_prefix_keeps_handler() {
     load_stage(&fixture, &stage, &first).await.unwrap();
     publish_stage(&fixture, stage, &[("config-129", "HwV")]).await;
     // Database rows hold every prefix config-129 can hash to.
-    let blockers: Vec<MCPServer> = (0..1024_u32)
-        .map(|attempt| {
-            let prefix = compute_short_server_prefix("config-129", attempt).unwrap();
-            db_row(&format!("blocker-{attempt}"), Some(prefix))
-        })
-        .collect();
-    let rows = blockers
-        .into_iter()
-        .map(|row| (row.fields.server_id.clone(), row));
+    let rows = (0..1024_u32).map(|attempt| {
+        let prefix = compute_short_server_prefix("config-129", attempt).unwrap();
+        let row = db_row(&format!("blocker-{attempt}"), Some(prefix));
+        (row.fields.server_id.clone(), row)
+    });
     fixture.registry.write().await.db_servers.extend(rows);
     let retry = ConfigStage::new(None);
     let second = spec_entries(&[("first", "config-129", next.as_str())]);
