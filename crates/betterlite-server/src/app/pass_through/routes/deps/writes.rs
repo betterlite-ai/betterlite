@@ -7,11 +7,11 @@ use axum::Router;
 use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
-use betterlite_server_ops::signup_defaults_routes::state::SettingsSource as _;
 use serde::Deserialize as _;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OwnedMutexGuard, Semaphore};
 use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
@@ -26,6 +26,7 @@ use crate::config_fields::error::ConfigFieldError;
 use crate::config_fields::ports::{ConfigFieldCaller, ConfigFieldServices};
 use crate::config_fields::records::{ConfigFieldUpdate as RowFieldUpdate, ConfigType};
 use crate::config_fields::write::update_config_general_settings;
+use crate::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
 use crate::endpoints::passthrough_config_writes::routes::{
     PassThroughWriteState, routes as writes,
 };
@@ -34,21 +35,29 @@ use crate::endpoints::passthrough_config_writes::settings_port::{
     internal_failure,
 };
 use crate::passthrough::route_registration::SharedPassThroughRoutes;
+use crate::proxy_config_state::snapshot::ConfigWithBaseline;
 use crate::shared_ports::settings::ProxySettingsStore;
 
-// a write that waits this long behind earlier ones answers an error and changes nothing
 const WRITE_WAIT: Duration = Duration::from_secs(30);
+const AUDIT_WAIT: Duration = Duration::from_secs(10);
+pub const AUDIT_SLOTS: usize = 64;
 
-pub struct CallerSettings {
+pub struct Writer {
     pub settings: Arc<ProxySettingsStore>,
-    pub caller: ConfigFieldCaller,
     pub order: Arc<Mutex<()>>,
     pub tasks: TaskTracker,
+    pub audits: Arc<Semaphore>,
+}
+
+pub struct CallerSettings {
+    pub writer: Arc<Writer>,
+    pub caller: ConfigFieldCaller,
+    pub turn: Mutex<Option<OwnedMutexGuard<()>>>,
 }
 
 impl GeneralSettingsStore for CallerSettings {
     async fn get_field(&self, name: &str) -> Result<ConfigFieldInfo, GeneralSettingsError> {
-        let row = read_field(&self.settings, &self.caller, name).await?;
+        let row = read_field(&self.writer.settings, &self.caller, name).await?;
         let field_value =
             JsonData::deserialize(row.field_value).map_err(|_undecodable| internal_failure())?;
         Ok(ConfigFieldInfo {
@@ -57,7 +66,6 @@ impl GeneralSettingsStore for CallerSettings {
         })
     }
 
-    // a tracked task, so a request that goes away still publishes what it stored
     async fn update_field(&self, update: ConfigFieldUpdate) -> Result<(), GeneralSettingsError> {
         let row = RowFieldUpdate {
             field_name: update.field_name,
@@ -65,83 +73,109 @@ impl GeneralSettingsStore for CallerSettings {
                 .map_err(|_invalid| internal_failure())?,
             config_type: ConfigType::GeneralSettings,
         };
-        let settings = Arc::clone(&self.settings);
-        let order = Arc::clone(&self.order);
-        let tasks = self.tasks.clone();
-        let write = commit(settings, self.caller.clone(), order, tasks, row);
-        self.tasks
-            .spawn(write)
-            .await
-            .map_err(|_stopped| internal_failure())?
+        let Some(turn) = self.turn.lock().await.take() else {
+            return Err(internal_failure());
+        };
+        let write = commit(Arc::clone(&self.writer), self.caller.clone(), turn, row);
+        let joined = self.writer.tasks.spawn(write).await;
+        joined.map_err(|_stopped| internal_failure())?
     }
 }
 
-// update_config_general_settings starts the audit row with asyncio.create_task, so no write waits for its insert
-struct TrackedAudit {
+struct Deferred {
     inner: Arc<dyn AuditLogRepository>,
-    tasks: TaskTracker,
+    overlay: Arc<dyn ConfigOverlayPort>,
+    writer: Arc<Writer>,
+    endpoints: Mutex<Option<Vec<JsonValue>>>,
 }
 
 #[async_trait]
-impl AuditLogRepository for TrackedAudit {
+impl AuditLogRepository for Deferred {
     fn available(&self) -> bool {
         self.inner.available()
     }
 
+    // LiteLLM starts the audit row with asyncio.create_task; here an insert needs a free slot and has a deadline
     async fn insert_audit_log(&self, record: &AuditLogRecord) -> Result<(), AuditRepositoryError> {
+        let Ok(slot) = Arc::clone(&self.writer.audits).try_acquire_owned() else {
+            tracing::error!("Failed Creating audit log: {AUDIT_SLOTS} inserts are already waiting");
+            return Ok(());
+        };
         let inner = Arc::clone(&self.inner);
         let owned = record.clone();
         let insert = async move {
-            if let Err(error) = inner.insert_audit_log(&owned).await {
-                tracing::error!("Failed Creating audit log {error}");
+            match timeout(AUDIT_WAIT, inner.insert_audit_log(&owned)).await {
+                Ok(Ok(())) => (),
+                Ok(Err(error)) => tracing::error!("Failed Creating audit log {error}"),
+                Err(_elapsed) => tracing::error!("Failed Creating audit log: the insert timed out"),
             }
+            drop(slot);
         };
-        drop(self.tasks.spawn(insert));
+        drop(self.writer.tasks.spawn(insert));
         Ok(())
     }
 }
 
-// one write at a time against a copy of the live config, so lists publish in the order their rows were stored
+#[async_trait]
+impl ConfigOverlayPort for Deferred {
+    async fn reload_config(&self) -> Result<ConfigWithBaseline, ConfigOverlayPortError> {
+        self.overlay.reload_config().await
+    }
+
+    async fn serve_pass_through_endpoints(
+        &self,
+        db_endpoints: &[JsonValue],
+    ) -> Result<(), ConfigOverlayPortError> {
+        *self.endpoints.lock().await = Some(db_endpoints.to_vec());
+        Ok(())
+    }
+}
+
 async fn commit(
-    settings: Arc<ProxySettingsStore>,
+    writer: Arc<Writer>,
     caller: ConfigFieldCaller,
-    order: Arc<Mutex<()>>,
-    tasks: TaskTracker,
+    turn: OwnedMutexGuard<()>,
     row: RowFieldUpdate,
 ) -> Result<(), GeneralSettingsError> {
-    let turn = timeout(WRITE_WAIT, order.lock())
-        .await
-        .map_err(|_busy| internal_failure())?;
+    let settings = Arc::clone(&writer.settings);
     let store = &settings.state;
     let sink = &store.audit;
+    let deferred = Arc::new(Deferred {
+        inner: Arc::clone(&sink.repository),
+        overlay: Arc::clone(&settings.overlay),
+        writer,
+        endpoints: Mutex::new(None),
+    });
     let audit = AuditEventSink {
         settings: Arc::clone(&sink.settings),
         callbacks: Arc::clone(&sink.callbacks),
-        repository: Arc::new(TrackedAudit {
-            inner: Arc::clone(&sink.repository),
-            tasks,
-        }),
+        repository: Arc::<Deferred>::clone(&deferred),
         clock: Arc::clone(&sink.clock),
         new_id: Arc::clone(&sink.new_id),
     };
-    let mut copy = store.config.settings_snapshot().await;
+    let mut live = store.config.lock().await;
     let services = ConfigFieldServices {
-        state: &mut copy,
+        state: &mut live,
         database: store.database.as_ref(),
         runtime: store.runtime.as_ref(),
         plugins: store.plugins.as_ref(),
         audit: &audit,
-        overlay: settings.overlay.as_ref(),
+        overlay: deferred.as_ref(),
     };
-    Box::pin(update_config_general_settings(services, &caller, &row)).await?;
+    let written = Box::pin(update_config_general_settings(services, &caller, &row)).await;
+    drop(live);
+    written?;
+    let pending = deferred.endpoints.lock().await.take();
+    if let Some(list) = pending {
+        let served = settings.overlay.serve_pass_through_endpoints(&list).await;
+        served.map_err(|error| GeneralSettingsError::from(ConfigFieldError::from(error)))?;
+    }
     drop(turn);
     Ok(())
 }
 
 pub struct WriteBase {
-    pub settings: Arc<ProxySettingsStore>,
-    pub order: Arc<Mutex<()>>,
-    pub tasks: TaskTracker,
+    pub writer: Arc<Writer>,
     pub routes: SharedPassThroughRoutes,
     pub secrets: Arc<SecretLookup>,
     pub environment: Arc<BTreeMap<String, String>>,
@@ -156,7 +190,6 @@ pub fn routes(base: WriteBase) -> Router {
 }
 
 async fn caller_writes(State(base): State<Arc<WriteBase>>, request: Request) -> Response {
-    // the request stack's extractor limit stays with the parts this function drops
     let limit = max_body_bytes(&request);
     let (mut parts, body) = request.into_parts();
     let context = parts.extensions.remove::<AuthContext>();
@@ -172,27 +205,25 @@ async fn caller_writes(State(base): State<Arc<WriteBase>>, request: Request) -> 
             api_key: None,
         },
     };
-    // this router's path params would double the inner router's, so the inner request carries only the caller
-    let mut inner = Request::new(body);
-    *inner.method_mut() = parts.method;
-    *inner.uri_mut() = parts.uri;
-    *inner.version_mut() = parts.version;
-    *inner.headers_mut() = parts.headers;
+    let waited = timeout(WRITE_WAIT, Arc::clone(&base.writer.order).lock_owned()).await;
+    let Ok(turn) = waited else {
+        return ConfigFieldError::Internal.into_response();
+    };
+    parts.extensions.clear();
     if let Some(found) = context {
-        inner.extensions_mut().insert(found);
+        parts.extensions.insert(found);
     }
     let state = PassThroughWriteState {
         settings: Arc::new(CallerSettings {
-            settings: Arc::clone(&base.settings),
+            writer: Arc::clone(&base.writer),
             caller,
-            order: Arc::clone(&base.order),
-            tasks: base.tasks.clone(),
+            turn: Mutex::new(Some(turn)),
         }),
         routes: Arc::clone(&base.routes),
         secrets: Arc::clone(&base.secrets),
         environment: Arc::clone(&base.environment),
     };
     let inner_routes = writes(state).layer(DefaultBodyLimit::max(limit));
-    let Ok(response) = inner_routes.oneshot(inner).await;
+    let Ok(response) = inner_routes.oneshot(Request::from_parts(parts, body)).await;
     response
 }

@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use async_trait::async_trait;
 use axum::Router;
@@ -6,9 +6,9 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::team_repository::repository::TeamQueryError;
 use betterlite_server_ops::signup_defaults_routes::state::SettingsSource as _;
 use serde::Deserialize as _;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Semaphore};
 
-use super::writes::{WriteBase, routes as writes};
+use super::writes::{AUDIT_SLOTS, WriteBase, Writer, routes as writes};
 use crate::config_fields::error::ConfigFieldError;
 use crate::config_fields::ports::{
     ConfigFieldCaller, ConfigFieldServices, PROXY_ADMIN_ROLE, PROXY_ADMIN_VIEWER_ROLE,
@@ -86,7 +86,6 @@ impl ConfigEndpointsSource for FileEndpoints {
     }
 }
 
-// get_pass_through_endpoints answers db_not_connected before it reads a team, so this lookup is never asked
 pub struct NoTeams;
 
 #[async_trait]
@@ -115,10 +114,19 @@ pub fn file_endpoints(config: &ProxyConfigState) -> Vec<JsonData> {
 
 pub fn routes(state: &Arc<ServerState>) -> Router {
     let shared = &state.shared;
+    let tasks = shared
+        .audit
+        .tasks
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
     let written = WriteBase {
-        settings: Arc::clone(&shared.general_settings),
-        order: Arc::new(Mutex::new(())),
-        tasks: shared.http.tracker.clone(),
+        writer: Arc::new(Writer {
+            settings: Arc::clone(&shared.general_settings),
+            order: Arc::new(Mutex::new(())),
+            tasks,
+            audits: Arc::new(Semaphore::new(AUDIT_SLOTS)),
+        }),
         routes: Arc::clone(&shared.config_sync.pass_through.routes),
         secrets: Arc::clone(&shared.secrets),
         environment: Arc::new(shared.environment.clone()),

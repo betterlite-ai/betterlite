@@ -15,4 +15,7 @@ deviations:
   - what: An admitted path that no router and no configured endpoint serves answers 408 "request timed out" when key auth and its body read take longer than 30 seconds, and 404 Not Found otherwise.
     why: Key auth buffers the body with no deadline, so a stalled body on a path that ends in the fallback's 404 would hold the request open forever. The fallback itself reads no body for a path the table does not serve.
     link: ""
+  - what: A config write waits at most 30 seconds for the one write turn and answers 500 after that. Its audit row is inserted in the background with at most 64 inserts waiting and a 10 second deadline each; a row past either limit is logged and dropped.
+    why: LiteLLM starts every audit insert with asyncio.create_task and no limit, so a stalled database would pile up tasks without end; one turn from read to publish keeps two creates from building on the same list.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L18360
 kept_bugs: []
