@@ -11,8 +11,9 @@ use betterlite_logging::logging_failure::{FailureClock as _, FailureReport};
 use betterlite_logging::logging_metadata::exception::{ExceptionFacts, failure_facts};
 use betterlite_logging::logging_state::updates::update_environment_variables;
 use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError, Provider};
+use betterlite_provider::provider::Provider as Adapter;
+use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_router::router_observations::logged::model_info_id;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
@@ -168,7 +169,13 @@ impl DeploymentPick for ChatTarget {
         } else {
             wanted.and_then(|id| startup.iter().find(|row| row.model_id == id))
         };
-        let mut picked = if let Some(found) = matching {
+        // The merged kwargs carry the caller's custom_llm_provider over the row's, so the expanded model resolves again.
+        let provider = text(request, "custom_llm_provider");
+        let pinned = matching.filter(|row| {
+            !row.litellm_model.contains('*')
+                || provider.is_none_or(|slug| slug == Adapter::slug(row))
+        });
+        let mut picked = if let Some(found) = pinned {
             for_attempt(found, request)
         } else {
             let mut row = row_of(request, wanted);
@@ -230,7 +237,7 @@ pub(in crate::app::inference) fn record_attempt(
 
 // the picked row read back from the attempt's kwargs, which _update_kwargs_with_deployment merged its litellm_params into
 fn row_of(request: &RequestMap, id: Option<&str>) -> ModelDeployment {
-    let model = text(request, "model");
+    let model = text(request, "model").map(str::to_owned);
     let direct_seconds = |key: &str| {
         if let (None, Some(Json::Number(value))) = (id, request.get(key)) {
             value.as_f64()
@@ -251,9 +258,9 @@ fn row_of(request: &RequestMap, id: Option<&str>) -> ModelDeployment {
         litellm_params: LiteLlmParams {
             ssl_verify,
             model,
-            api_base: text(request, "api_base"),
+            api_base: text(request, "api_base").map(str::to_owned),
             api_key: text(request, "api_key").map(SecretString::from),
-            api_version: text(request, "api_version"),
+            api_version: text(request, "api_version").map(str::to_owned),
             timeout: direct_seconds("timeout"),
             stream_timeout: direct_seconds("stream_timeout"),
             max_retries: None,
@@ -285,16 +292,8 @@ fn model_group(request: &RequestMap) -> Option<String> {
     ["metadata", "litellm_metadata"]
         .into_iter()
         .find_map(|key| match request.get(key) {
-            Some(Json::Object(fields)) => text(fields, "model_group"),
+            Some(Json::Object(fields)) => text(fields, "model_group").map(str::to_owned),
             Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_))
             | None => None,
         })
-}
-
-fn text(fields: &JsonObject, key: &str) -> Option<String> {
-    match fields.get(key) {
-        Some(Json::Text(value)) => Some(value.clone()),
-        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
-        | None => None,
-    }
 }
