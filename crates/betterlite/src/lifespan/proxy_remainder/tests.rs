@@ -40,7 +40,7 @@ async fn audit_disabled_dotted_config_updates_the_shared_service_once() {
     handoff.stop().await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn manager_bootstraps_before_reference_resolution() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -67,10 +67,8 @@ async fn manager_bootstraps_before_reference_resolution() {
         extras: &[],
     }).await;
     let started = handoff.started();
-    assert_eq!(
-        handoff.pointer("start_audit secrets"),
-        address(&started.secrets)
-    );
+    let audit_secrets = handoff.pointer("start_audit secrets");
+    assert_eq!(audit_secrets, address(&started.secrets));
     assert_eq!(
         started
             .environment
