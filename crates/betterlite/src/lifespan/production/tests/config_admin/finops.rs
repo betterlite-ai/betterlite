@@ -1,5 +1,6 @@
 mod slots;
 
+use std::collections::BTreeMap;
 use std::future::poll_fn;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -934,8 +935,11 @@ async fn focus_fills_failure_slots() {
     .await;
     let inputs = handoff.take_job_inputs().unwrap();
     let settings = CallbackSettings {
+        callbacks: Vec::new(),
+        success_callback: Vec::new(),
+        failure_callback: Vec::new(),
+        callback_settings: BTreeMap::new(),
         max_callbacks: 15,
-        ..CallbackSettings::default()
     };
     crowd(&handoff.started().callbacks, &settings, 14);
     let db = r#"{"failure_callback":["focus","vantage"]}"#;

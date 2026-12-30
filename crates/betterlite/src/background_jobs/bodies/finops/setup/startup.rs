@@ -150,20 +150,19 @@ impl Replay {
 
     // Each general string that builds is replaced in place, then every general logger fans into the four event lists
     fn fan_out(&mut self, starts: &dyn Fn(&str) -> bool) {
+        let mut general = Vec::new();
         for (list, item) in &mut self.lists {
-            if *list == CallbackList::Callbacks && item.text && starts(item.entry.class()) {
+            if *list != CallbackList::Callbacks {
+                continue;
+            }
+            if item.text && starts(item.entry.class()) {
                 let replaced = built(item.entry.class());
                 *item = replaced;
             }
+            if matches!(item.entry, CallbackEntry::Logger(_)) {
+                general.push(item.clone());
+            }
         }
-        let general: Vec<Item> = self
-            .lists
-            .iter()
-            .filter(|(list, item)| {
-                *list == CallbackList::Callbacks && matches!(item.entry, CallbackEntry::Logger(_))
-            })
-            .map(|(_, item)| item.clone())
-            .collect();
         for item in general {
             for list in [
                 CallbackList::SuccessCallback,
