@@ -49,10 +49,8 @@ async fn target_dispatch_returns_the_finished_response() {
         panic!("a plain call answers a finished response");
     };
     let choices = answer_choices(answer);
-    assert_eq!(
-        dig(&choices[0], &["message", "content"]),
-        Some(&Json::Text(String::from("hello")))
-    );
+    let content = dig(&choices[0], &["message", "content"]);
+    assert_eq!(content, Some(&Json::Text(String::from("hello"))));
     let seen = harness.chat.seen();
     assert_eq!(seen.len(), 1);
     assert!(!seen[0].stream);
@@ -79,10 +77,8 @@ async fn target_stream_call_returns_the_chat_stream() {
         panic!("the stream holds its chunks");
     };
     assert_eq!(chunks.len(), 2);
-    assert!(
-        dig(&chunks[1], &["choices"]).is_some(),
-        "the second chunk is the provider's"
-    );
+    let second = dig(&chunks[1], &["choices"]);
+    assert!(second.is_some(), "the second chunk is the provider's");
     assert!(harness.chat.seen()[0].stream);
 }
 #[tokio::test]
@@ -310,35 +306,48 @@ fn check_cost(chunk: &StreamChunk, amount: i64, scale: u32) {
     let cost = resolve_provider_reported_cost(usage.cost.as_ref().unwrap());
     assert_eq!(cost, Some(Decimal::new(amount, scale)));
 }
-const GROQ_TOOLS: &str =
-    r#"{"server_tool_use":{"web_search_requests":2,"browser_open_requests":3}}"#;
-const GROQ_PROMPT: &str = r#"{"server_tool_use":{"browser_open_requests":3},"prompt_tokens_details":{"web_search_requests":0}}"#;
+const GROQ_TOOLS: &str = r#""server_tool_use":{"web_search_requests":2,"browser_open_requests":3}"#;
+const GROQ_PROMPT: &str = r#""server_tool_use":{"browser_open_requests":3},"prompt_tokens_details":{"web_search_requests":0}"#;
 const CITED: &str = r#"{"annotations":[{"type":"url_citation"}]}"#;
-const GROUNDED: &str =
-    r#"{"prompt_tokens_details":{"web_search_requests":2,"google_maps_grounding_requests":2}}"#;
-const MAPS: &str = r#"{"prompt_tokens_details":{"google_maps_grounding_requests":2}}"#;
+const MAPS: &str = r#""prompt_tokens_details":{"google_maps_grounding_requests":2}"#;
+const LOW: &str = r#"{"search_context_cost_per_query":{"search_context_size_low":0.4}}"#;
+const MEDIUM: &str = r#"{"search_context_cost_per_query":{"search_context_size_medium":0.4}}"#;
+const SEARCH_LOW: &str = r#"{"web_search_options":{"search_context_size":"low"}}"#;
+const TOOL_LOW: &str = r#"{"search_context_size":"low"}"#;
 #[rstest]
-#[case::groq("groq/openai/gpt-oss-120b", GROQ_TOOLS, "{}", "{}", Some(13))]
-#[case::groq_prompt("groq/openai/gpt-oss-120b", GROQ_PROMPT, "{}", "{}", Some(3))]
-#[case::vertex_maps("vertex_ai/claude-opus-4-5", MAPS, "{}", "{}", Some(25))]
-#[case::preview_count("gpt-4o-search-preview", GROQ_TOOLS, "{}", "{}", Some(25))]
-#[case::preview_cited("gpt-4o-search-preview", "{}", CITED, "{}", Some(25))]
-#[case::preview_unsearched("gpt-4o-search-preview", "{}", "{}", "{}", None)]
-#[case::grounding_overrides("gemini/gemini-2.5-flash", GROUNDED, "{}", r#"{"search_context_cost_per_query":{"search_context_size_medium":0.4},"google_maps_grounding_cost_per_query":0.3}"#, Some(700))]
-#[case::grounding_catalog("gemini/gemini-2.5-flash", GROUNDED, "{}", "{}", Some(60))]
+#[case::groq("groq/openai/gpt-oss-120b", GROQ_TOOLS, "{}", "{}", "{}", Some(13))]
+#[case::groq_prompt("groq/openai/gpt-oss-120b", GROQ_PROMPT, "{}", "{}", "{}", Some(3))]
+#[case::vertex_maps("vertex_ai/claude-opus-4-5", MAPS, "{}", "{}", "{}", Some(25))]
+#[case::preview_count("gpt-4o-search-preview", GROQ_TOOLS, "{}", "{}", "{}", Some(25))]
+#[case::preview_cited("gpt-4o-search-preview", "", CITED, "{}", "{}", Some(25))]
+#[case::preview_unsearched("gpt-4o-search-preview", "", "{}", "{}", "{}", None)]
+#[case::preview_low("gpt-4o-search-preview", "", CITED, LOW, SEARCH_LOW, Some(400))]
+#[case::preview_tool_low("gpt-4o-search-preview", "", CITED, LOW, TOOL_LOW, Some(400))]
+#[case::preview_high_merged("gpt-4o-search-preview", "", CITED, r#"{"search_context_cost_per_query":{"search_context_size_low":0.4,"search_context_size_medium":0.1}}"#, r#"{"type":"web_search","search_context_size":"high"}"#, Some(25))]
+#[case::perplexity("perplexity/sonar", GROQ_TOOLS, "{}", "{}", "{}", None)]
+#[case::xai("xai/grok-4.3", GROQ_TOOLS, "{}", MEDIUM, "{}", None)]
+#[case::grounding_overrides("gemini/gemini-2.5-flash", BOTH, "{}", r#"{"search_context_cost_per_query":{"search_context_size_medium":0.4},"google_maps_grounding_cost_per_query":0.3}"#, SEARCH_LOW, Some(700))]
+#[case::grounding_catalog("gemini/gemini-2.5-flash", BOTH, "{}", "{}", "{}", Some(60))]
 fn supplied_tool_fees(
     #[case] model: &str,
     #[case] tools: &str,
     #[case] delta: &str,
     #[case] rates: &str,
+    #[case] search: &str,
     #[case] cost: Option<i64>,
 ) {
     let chunk = format!(r#"{{"model":"{model}","choices":[{{"index":0,"delta":{delta}}}]}}"#);
     let first = serde_json::from_str(&chunk).unwrap();
-    let mut usage = serde_json::from_str(tools).unwrap();
-    let overrides: PriceFields = serde_json::from_str(rates).unwrap();
+    let mut usage = serde_json::from_str(&format!("{{{tools}}}")).unwrap();
+    let given: PriceFields = serde_json::from_str(rates).unwrap();
+    let mut call = prepared_call(model);
+    call.non_default_params = request(search);
+    let function = json(r#"{"type":"function"}"#);
+    call.tools = Some(vec![function, Json::Object(request(search))]);
+    let size = mock_pricing::search_size(&call);
     let store = CatalogStore::bundled();
-    mock_pricing::price(&mut usage, &first, &store, Rates::default(), &overrides).unwrap();
+    let tool_rates = (&given, size.as_deref());
+    mock_pricing::price(&mut usage, &first, &store, Rates::default(), tool_rates).unwrap();
     assert_eq!(usage.cost, cost.map(|amount| Decimal::new(amount, 3)));
 }
 #[tokio::test]
@@ -526,6 +535,7 @@ const TIER: &str = r#""tiered_pricing":[{"range":[0,100],"input_cost_per_token":
 #[case::open_tier(&[], &[EAST, r#""model_info":{"tiered_pricing":[{"range":[0,100],"input_cost_per_token":0.5}]}"#], 2_100_007, 5)]
 #[case::lone_rate_tier(&[], &[r#""input_cost_per_token":0.1"#, TIER], 175, 6)]
 #[case::pair_tier(&[], &[PAIR, TIER], 259, 1)]
+#[case::open_search(&[], &[PAIR, r#""search_context_cost_per_query":{"search_context_size_medium":0.5,"note":"open"}"#], 56, 1)]
 #[tokio::test]
 async fn retained_prices_follow_the_billed_entry(
     #[case] earlier: &[&str],
@@ -565,12 +575,7 @@ const MODEL_RATES: &str = r#"{"model_info":{"input_cost_per_token":1,"output_cos
 #[case::info(MODEL_RATES, 175, 6)]
 #[case::custom(r#"{"input_cost_per_token":0.1,"output_cost_per_token":0.2}"#, 56, 1)]
 #[case::timed(r#"{"cost_per_second":0.5,"input_cost_per_token":0.1}"#, 420_007, 5)]
-#[case::tier(
-    r#"{"input_cost_per_token":0.1,"output_cost_per_token":0.2,
-    "tiered_pricing":[{"range":[0,100],"input_cost_per_token":0.5,"output_cost_per_token":0.7}]}"#,
-    259,
-    1
-)]
+#[case::tier(r#"{"input_cost_per_token":0.1,"output_cost_per_token":0.2,"tiered_pricing":[{"range":[0,100],"input_cost_per_token":0.5,"output_cost_per_token":0.7}]}"#, 259, 1)]
 #[tokio::test]
 async fn admission_count_prices_the_supplied_delta(
     #[case] rates: &str,
@@ -820,11 +825,10 @@ async fn oversized_mock_precedes_preparation(
 async fn mapping_mock_returns_the_finished_mapping() {
     let harness = Harness::new();
     let mut call = sentinel_request();
-    let expected =
-        json(r#"{"model_response_stream":{"choices":[]},"id":"sample","model":"custom"}"#);
-    call.insert("mock_response".to_owned(), expected.clone());
+    let mock = json(r#"{"model_response_stream":{"choices":[]},"id":"sample","model":"custom"}"#);
+    call.insert("mock_response".to_owned(), mock.clone());
     let result = harness.target().call(call, None).await.unwrap();
-    assert_eq!(body_text(&result), Some(&expected));
+    assert_eq!(body_text(&result), Some(&mock));
 }
 #[rstest]
 #[tokio::test]
@@ -878,11 +882,8 @@ async fn target_palm_raises_its_value_error() {
         .unwrap_err();
     assert!(matches!(&error, CompletionCallError::Palm));
     let mapped = into_call_error(&error, "palm", "", &target.redactor);
-    assert!(
-        mapped
-            .to_string()
-            .contains("Palm was decommi\u{73}ioned on October 2024")
-    );
+    let text = mapped.to_string();
+    assert!(text.contains("Palm was decommi\u{73}ioned on October 2024"));
 }
 #[tokio::test]
 async fn target_mcp_loop_without_a_runner_fails_by_name() {

@@ -12,4 +12,7 @@ deviations:
   - what: A ModelResponse streamed as a mock, per call or as a Router default, raises ValueError past 128 choices or 16 MiB before it is converted to a chunk, the same limits a supplied chunk already has.
     why: convert_model_response_to_streaming copies every choice and message, so an unbounded mock could take any amount of memory before the SDK rejects it.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L967-L971
+  - what: An xAI mock stream bills no web search fee, because the stream usage it is priced from has no server_side_tool_usage_details.web_search_calls count.
+    why: The stream usage type comes from B10663's chunk assembly and keeps only the fields it declares, so the count LiteLLM's xAI calculator reads never reaches pricing.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/xai/cost_calculator.py#L124-L144
 kept_bugs: []

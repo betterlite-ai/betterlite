@@ -1,14 +1,16 @@
 use super::error::CompletionCallError;
-use crate::completion_request::{args::JsonObject, call::MockCall, ports::PricingRegistration};
+use crate::completion_request::call::{MockCall, PreparedCall};
+use crate::completion_request::{args::JsonObject, ports::PricingRegistration};
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::cost::{call_price::usage::UsageView, completion::usage::pricing};
 use betterlite_core::mock::chat::{Rates, assembled_usage as assemble, stream_cost};
 use betterlite_logging::fields::usage::parse::usage_from_mapping;
 use betterlite_models::catalog::CatalogEntry as Entry;
+use betterlite_models::decisions::Json;
+use betterlite_models::price_fields::{PriceFields, nested::SearchContextPricing as Sizes};
 use betterlite_models::request_pricing::entry::{build_custom_pricing_entry, router_deployment_id};
 use betterlite_models::{billed_tokens::BilledTokenError as CostError, tiered_pricing::Scalar};
 use betterlite_models::{cost_usage::CostUsage, metadata::vendor::WebSearchBillingUnit as Unit};
-use betterlite_models::{decisions::Json, price_fields::PriceFields};
 use betterlite_models::{source::CatalogStore as Store, token_cost::prompt_overlap::PromptExtras};
 use betterlite_openai::groq_cost::{ServerToolUse, web_search_cost};
 use betterlite_streaming::stream_chunk_shaping::records::{self, JsonValue, StreamChunk as Chunk};
@@ -45,6 +47,11 @@ const TIER_FIELDS: [&str; 9] = [
 const TOOL_RATES: [&str; 2] = [
     "search_context_cost_per_query",
     "google_maps_grounding_cost_per_query",
+];
+const SEARCH_SIZES: [&str; 3] = [
+    "search_context_size_low",
+    "search_context_size_medium",
+    "search_context_size_high",
 ];
 type Priced = Result<Option<records::Usage>, CompletionCallError>;
 // a Router call bills its deployment entry when that entry prices anything, else the shared model key
@@ -105,7 +112,31 @@ fn applied_rates(request: &JsonObject, registered: &JsonObject) -> (Option<Json>
         }
     }
     applied.retain(|key, _| TOOL_RATES.contains(&key.as_str()));
+    if let Some(Json::Object(sizes)) = applied.get_mut(TOOL_RATES[0]) {
+        sizes.retain(|key, _| SEARCH_SIZES.contains(&key.as_str()));
+    }
     (tiers, applied)
+}
+// _get_web_search_options: the request's options, else the first web search tool
+pub(super) fn search_size(call: &PreparedCall) -> Option<String> {
+    let searching = |tool: &&Json| match tool {
+        Json::Object(fields) => {
+            let kind = fields.get("type");
+            let named = matches!(kind, Some(Json::Text(name)) if name == "web_search" || name == "web_search_preview");
+            named || fields.contains_key("search_context_size")
+        }
+        Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => false,
+    };
+    let mut tools = call.tools.iter().flatten();
+    let options = call.non_default_params.get("web_search_options");
+    let chosen = options.or_else(|| tools.find(searching));
+    let Some(Json::Object(fields)) = chosen else {
+        return None;
+    };
+    let Some(Json::Text(size)) = fields.get("search_context_size") else {
+        return None;
+    };
+    Some(size.clone())
 }
 pub(super) async fn bill_usage(
     history: Vec<Chunk>,
@@ -120,6 +151,7 @@ pub(super) async fn bill_usage(
     let tier: Option<String> = from_value(to_value(requested)?)?;
     let (request, registered) = billed_entries(call, provider, pricing);
     let (tiers, applied) = applied_rates(&request, &registered);
+    let size = search_size(&call.call);
     let mut jobs = JoinSet::new();
     jobs.spawn_blocking(move || {
         let store = Store::bundled();
@@ -134,7 +166,7 @@ pub(super) async fn bill_usage(
                 tiers: from_value(to_value(tiers)?)?,
             };
             let tools = from_value(to_value(applied)?)?;
-            price(&mut usage, first, &store, rates, &tools)?;
+            price(&mut usage, first, &store, rates, (&tools, size.as_deref()))?;
         }
         Ok(Some(from_value(to_value(usage)?)?))
     });
@@ -166,7 +198,7 @@ pub(super) fn price(
     first: &Chunk,
     store: &Store,
     rates: Rates<'_>,
-    tools: &PriceFields,
+    tools: (&PriceFields, Option<&str>),
 ) -> Charge {
     if let Some(view) = mock_usage(usage) {
         let (mut amount, record) = stream_cost(first, &view, store, rates)?;
@@ -189,18 +221,29 @@ pub(super) fn price(
     }
     Ok(())
 }
-// request tool rates override the catalog's, and a provider without its own search calculator bills one search
+// request tool rates override the catalog's per size, and a provider without its own search calculator bills one search
 fn tool_charges(
     usage: &Usage,
     entry: &Entry,
-    tools: &PriceFields,
+    (tools, size): (&PriceFields, Option<&str>),
     amount: Decimal,
     cited: bool,
 ) -> Charge<Decimal> {
     let meta = &entry.fields.metadata;
     let name = meta.litellm_provider.as_str();
-    let given = tools.search_context.as_ref();
-    let costs = given.or(entry.prices.search_context.as_ref());
+    let given = tools.search_context.clone().unwrap_or_default();
+    let catalog = entry.prices.search_context.clone().unwrap_or_default();
+    let merged = Sizes {
+        search_context_size_low: given
+            .search_context_size_low
+            .or(catalog.search_context_size_low),
+        search_context_size_medium: given
+            .search_context_size_medium
+            .or(catalog.search_context_size_medium),
+        search_context_size_high: given
+            .search_context_size_high
+            .or(catalog.search_context_size_high),
+    };
     let details = usage.prompt_tokens_details.as_ref();
     let search = details.and_then(|data| data.web_search_requests);
     let server = Option::as_ref(&usage.server_tool_use).and_then(|op| op.web_search_requests);
@@ -211,7 +254,8 @@ fn tool_charges(
             web_search_requests: server.and_then(count),
             browser_open_requests: tool.browser_open_requests.and_then(count),
         });
-        let fee = web_search_cost(calls.as_ref(), costs).map_err(|_error| CostError::Overflow)?;
+        let fee =
+            web_search_cost(calls.as_ref(), Some(&merged)).map_err(|_error| CostError::Overflow)?;
         return amount.checked_add(fee).ok_or(CostError::Overflow);
     }
     let maps = name == "gemini" || name.starts_with("vertex_ai");
@@ -219,13 +263,20 @@ fn tool_charges(
     let generic = !maps && !matches!(name, "anthropic" | "perplexity" | "xai");
     let per_query = meta.web_search_billing_unit == Some(Unit::PerQuery);
     let reported = search.filter(|count| google && *count > 0).or(server);
-    let web = if generic {
+    // perplexity's calculator bills no search, and xAI's counts a usage field the stream usage lacks
+    let web = if matches!(name, "perplexity" | "xai") {
+        None
+    } else if generic {
         signal.then_some(1)
     } else {
         reported
     };
     let map_queries = details.and_then(|data| data.google_maps_grounding_requests.filter(|_| maps));
-    let rate = costs.and_then(|cost| cost.search_context_size_medium);
+    let rate = match size.filter(|_| generic) {
+        Some("low") => merged.search_context_size_low,
+        Some("high") => merged.search_context_size_high,
+        Some(_) | None => merged.search_context_size_medium,
+    };
     let given_maps = tools.values.other.google_maps_query;
     let maps_rate = given_maps.or(entry.prices.values.other.google_maps_query);
     let web_price = rate.unwrap_or_else(|| Decimal::new(if google { 35 } else { 0 }, 3));
